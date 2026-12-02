@@ -8,7 +8,10 @@ use std::ops::Range;
 
 pub(crate) enum Piece {
     Rule,
-    Content { inlines: Inlines, heading: Option<u8> },
+    Content {
+        inlines: Inlines,
+        heading: Option<u8>,
+    },
 }
 
 pub(crate) struct Out {
@@ -117,10 +120,20 @@ pub(crate) fn simplify(lit: &str, base: u32) -> Option<Vec<Out>> {
                 return;
             }
             let f = first.unwrap_or(0);
-            self.out.push(Out { lines: self.base + f..self.base + self.last.max(f) + 1, kind: Piece::Content { inlines, heading } });
+            self.out.push(Out {
+                lines: self.base + f..self.base + self.last.max(f) + 1,
+                kind: Piece::Content { inlines, heading },
+            });
         }
     }
-    let mut st = St { b: Builder::new(), first: None, last: 0, heading: None, out: Vec::new(), base };
+    let mut st = St {
+        b: Builder::new(),
+        first: None,
+        last: 0,
+        heading: None,
+        out: Vec::new(),
+        base,
+    };
     let bytes = lit.as_bytes();
     let mut line = 0u32;
     let mut i = 0usize;
@@ -155,8 +168,14 @@ pub(crate) fn simplify(lit: &str, base: u32) -> Option<Vec<Out>> {
                     }
                 }
                 if name == "hr" {
-                    st.out.push(Out { lines: base + line..base + line + 1, kind: Piece::Rule });
-                } else if let (Some(d), false) = (name.strip_prefix('h').and_then(|d| d.parse::<u8>().ok()), tag.closing) {
+                    st.out.push(Out {
+                        lines: base + line..base + line + 1,
+                        kind: Piece::Rule,
+                    });
+                } else if let (Some(d), false) = (
+                    name.strip_prefix('h').and_then(|d| d.parse::<u8>().ok()),
+                    tag.closing,
+                ) {
                     if (1..=6).contains(&d) && st.b.text_len() == 0 {
                         st.heading = Some(d);
                     }

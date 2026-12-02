@@ -100,7 +100,13 @@ fn step(h: &mut Hl, ls: usize, st: LineState) -> (usize, LineState) {
     h.in_table = st.in_table;
     h.line_end = le;
     h.line(ls, le, end);
-    (end, LineState { state: h.state, in_table: h.in_table })
+    (
+        end,
+        LineState {
+            state: h.state,
+            in_table: h.in_table,
+        },
+    )
 }
 
 /// The table flag at the start of line `to`, when all lines in `from..to` are `Normal` lines that do not open
@@ -112,7 +118,11 @@ fn table_at(h: &mut Hl, from: usize, to: usize, init: bool) -> bool {
     let mut replay_from = from;
     let mut tbl = init;
     while e > from {
-        let ls = if e - 1 > from { prev_line_start(b, e).max(from) } else { from };
+        let ls = if e - 1 > from {
+            prev_line_start(b, e).max(from)
+        } else {
+            from
+        };
         let (le, _) = line_bounds(b, ls);
         if resets_table(b, ls, le) {
             replay_from = line_bounds(b, ls).1;
@@ -123,7 +133,14 @@ fn table_at(h: &mut Hl, from: usize, to: usize, init: bool) -> bool {
     }
     let mut pos = replay_from;
     while pos < to {
-        let (end, st) = step(h, pos, LineState { state: State::Normal, in_table: tbl });
+        let (end, st) = step(
+            h,
+            pos,
+            LineState {
+                state: State::Normal,
+                in_table: tbl,
+            },
+        );
         tbl = st.in_table;
         pos = end;
     }
@@ -140,7 +157,11 @@ struct Candidates<'a> {
 impl<'a> Candidates<'a> {
     fn new(b: &'a [u8]) -> Self {
         let f = |p: &'static [u8]| Finder::new(p);
-        Candidates { b, finders: [f(b"```"), f(b"~~~"), f(b"$$"), f(b"<!--"), f(b"%%")], next: [0; 5] }
+        Candidates {
+            b,
+            finders: [f(b"```"), f(b"~~~"), f(b"$$"), f(b"<!--"), f(b"%%")],
+            next: [0; 5],
+        }
     }
 
     /// Start of the first line at or after `pos` that contains a pattern; `None` when there is none.
@@ -149,7 +170,9 @@ impl<'a> Candidates<'a> {
         for i in 0..5 {
             // `next[i]` is the first hit at or after the last search start; reuse it while it is still ahead.
             if self.next[i] < pos {
-                self.next[i] = self.finders[i].find(&self.b[pos..]).map_or(usize::MAX, |p| pos + p);
+                self.next[i] = self.finders[i]
+                    .find(&self.b[pos..])
+                    .map_or(usize::MAX, |p| pos + p);
             }
             best = best.min(self.next[i]);
         }
@@ -179,8 +202,11 @@ impl Sync<'_> {
         // The line starting at the end of the edit is unchanged only when the edit also ended at a line start before it.
         let old_end = (self.new_end as isize - self.delta) as usize;
         let starts_line = |t: &[u8], at: usize| at == 0 || t.get(at - 1) == Some(&b'\n');
-        let mut l =
-            if starts_line(b, self.new_end) && starts_line(self.old_text, old_end) { self.new_end } else { line_bounds(b, self.new_end.min(b.len())).1 };
+        let mut l = if starts_line(b, self.new_end) && starts_line(self.old_text, old_end) {
+            self.new_end
+        } else {
+            line_bounds(b, self.new_end.min(b.len())).1
+        };
         l = l.max(from);
         while l <= upto && l < b.len() {
             let old_pos = (l as isize - self.delta) as usize;
@@ -219,7 +245,11 @@ fn scan(h: &mut Hl, from: usize, init: LineState, sync: Option<&Sync>) -> Scanne
         if st.state == State::Normal {
             let cs = cand.line_from(pos);
             if let Some(l) = sync.and_then(|sy| sy.find(b, pos, cs.unwrap_or(n))) {
-                return Scanned { regions, stop: line_bounds(b, l).1, synced: true };
+                return Scanned {
+                    regions,
+                    stop: line_bounds(b, l).1,
+                    synced: true,
+                };
             }
             let Some(cs) = cs else { break };
             st.in_table = table_at(h, pos, cs, st.in_table);
@@ -233,7 +263,12 @@ fn scan(h: &mut Hl, from: usize, init: LineState, sync: Option<&Sync>) -> Scanne
             if was != State::Normal
                 && let Some((a, _, tbl)) = open.take()
             {
-                regions.push(Region { a, b: pos, st: was, tbl });
+                regions.push(Region {
+                    a,
+                    b: pos,
+                    st: was,
+                    tbl,
+                });
             }
             if next.state != State::Normal {
                 open = Some((end, next.state, next.in_table));
@@ -245,9 +280,18 @@ fn scan(h: &mut Hl, from: usize, init: LineState, sync: Option<&Sync>) -> Scanne
     if let Some((a, s, tbl)) = open.take()
         && a < n
     {
-        regions.push(Region { a, b: last_ls, st: s, tbl });
+        regions.push(Region {
+            a,
+            b: last_ls,
+            st: s,
+            tbl,
+        });
     }
-    Scanned { regions, stop: n, synced: false }
+    Scanned {
+        regions,
+        stop: n,
+        synced: false,
+    }
 }
 
 impl WindowHighlighter {
@@ -263,7 +307,15 @@ impl WindowHighlighter {
     fn rebuild(&mut self, text: &str) {
         let b = text.as_bytes();
         let mut scratch = Vec::new();
-        let mut h = Hl { s: text, b, out: &mut scratch, pos: 0, state: State::Normal, in_table: false, line_end: 0 };
+        let mut h = Hl {
+            s: text,
+            b,
+            out: &mut scratch,
+            pos: 0,
+            state: State::Normal,
+            in_table: false,
+            line_end: 0,
+        };
         let from = self.fm_end.unwrap_or(0);
         self.regions = scan(&mut h, from, LINE_START, None).regions;
         self.built = true;
@@ -293,8 +345,14 @@ impl WindowHighlighter {
             let new_end = n - s;
             let recompute = match self.fm_end {
                 Some(e) => p <= e,
-                None if self.fm_open && self.built && memchr::memchr(b'\n', nb).is_some_and(|nl| p > nl) => {
-                    let (lo, hi) = (line_start_of(nb, p), line_bounds(nb, line_start_of(nb, new_end)).1);
+                None if self.fm_open
+                    && self.built
+                    && memchr::memchr(b'\n', nb).is_some_and(|nl| p > nl) =>
+                {
+                    let (lo, hi) = (
+                        line_start_of(nb, p),
+                        line_bounds(nb, line_start_of(nb, new_end)).1,
+                    );
                     let r = &nb[lo..hi];
                     r.windows(3).any(|w| w == b"---" || w == b"...")
                 }
@@ -302,7 +360,15 @@ impl WindowHighlighter {
             };
             if recompute {
                 let mut scratch = Vec::new();
-                let h = Hl { s: new, b: nb, out: &mut scratch, pos: 0, state: State::Normal, in_table: false, line_end: 0 };
+                let h = Hl {
+                    s: new,
+                    b: nb,
+                    out: &mut scratch,
+                    pos: 0,
+                    state: State::Normal,
+                    in_table: false,
+                    line_end: 0,
+                };
                 let e = h.front_matter_end();
                 self.fm_open = e.is_none() && nb.starts_with(b"---");
                 e
@@ -320,7 +386,11 @@ impl WindowHighlighter {
         // Anchor: the line before the line of the first changed byte (a table header looks one line ahead), or the
         // opener of the region that contains it.
         let ls_p = line_start_of(nb, p);
-        let mut anchor = if ls_p > 0 { prev_line_start(nb, ls_p) } else { 0 };
+        let mut anchor = if ls_p > 0 {
+            prev_line_start(nb, ls_p)
+        } else {
+            0
+        };
         let mut k = self.regions.partition_point(|r| r.b < anchor);
         while let Some(r) = self.regions.get(k).filter(|r| r.a <= anchor) {
             anchor = prev_line_start(nb, r.a);
@@ -330,10 +400,23 @@ impl WindowHighlighter {
         let delta = n as isize - old_len as isize;
         let new_end = n - s;
         let mut scratch = Vec::new();
-        let mut h = Hl { s: new, b: nb, out: &mut scratch, pos: 0, state: State::Normal, in_table: false, line_end: 0 };
+        let mut h = Hl {
+            s: new,
+            b: nb,
+            out: &mut scratch,
+            pos: 0,
+            state: State::Normal,
+            in_table: false,
+            line_end: 0,
+        };
         // State at the anchor: its lines are part of the unchanged prefix.
         let init = state_in(&self.regions[..k], &mut h, fm_end, anchor);
-        let sync = Sync { new_end, delta, old: &self.regions, old_text: old.as_bytes() };
+        let sync = Sync {
+            new_end,
+            delta,
+            old: &self.regions,
+            old_text: old.as_bytes(),
+        };
         let sc = scan(&mut h, anchor, init, Some(&sync));
         let added = sc.regions.len();
         if sc.synced {
@@ -360,7 +443,10 @@ impl WindowHighlighter {
     /// one line scan, however far above the opener lies.
     pub fn fence_block(&self, text: &str, ls: usize) -> Option<(Range<usize>, Range<usize>)> {
         let b = text.as_bytes();
-        let r = self.regions.get(self.regions.partition_point(|r| r.b < ls)).filter(|r| r.a <= ls)?;
+        let r = self
+            .regions
+            .get(self.regions.partition_point(|r| r.b < ls))
+            .filter(|r| r.a <= ls)?;
         if !matches!(r.st, State::Fence { quote: false, .. }) || r.a == 0 || r.a >= b.len() {
             return None;
         }
@@ -369,8 +455,26 @@ impl WindowHighlighter {
             return None;
         }
         let mut scratch = Vec::new();
-        let mut h = Hl { s: text, b, out: &mut scratch, pos: 0, state: State::Normal, in_table: false, line_end: 0 };
-        let closed = step(&mut h, r.b, LineState { state: r.st, in_table: r.tbl }).1.state == State::Normal;
+        let mut h = Hl {
+            s: text,
+            b,
+            out: &mut scratch,
+            pos: 0,
+            state: State::Normal,
+            in_table: false,
+            line_end: 0,
+        };
+        let closed = step(
+            &mut h,
+            r.b,
+            LineState {
+                state: r.st,
+                in_table: r.tbl,
+            },
+        )
+        .1
+        .state
+            == State::Normal;
         if closed && ls == r.b {
             return None;
         }
@@ -395,7 +499,15 @@ impl WindowHighlighter {
             return;
         }
         let mut scratch = Vec::new();
-        let mut h = Hl { s: text, b, out: &mut scratch, pos: 0, state: State::Normal, in_table: false, line_end: 0 };
+        let mut h = Hl {
+            s: text,
+            b,
+            out: &mut scratch,
+            pos: 0,
+            state: State::Normal,
+            in_table: false,
+            line_end: 0,
+        };
         let mut st = state_in(&self.regions, &mut h, fm_end, ls);
         while ls < n && ls <= end {
             let (le, e) = line_bounds(b, ls);
@@ -409,7 +521,10 @@ impl WindowHighlighter {
             for sp in h.out.iter() {
                 out.push(((sp.range.end - sp.range.start) as u32, sp.tok));
             }
-            st = LineState { state: h.state, in_table: h.in_table };
+            st = LineState {
+                state: h.state,
+                in_table: h.in_table,
+            };
             ls = e;
         }
     }
@@ -419,14 +534,23 @@ impl WindowHighlighter {
 fn state_in(regions: &[Region], h: &mut Hl, fm_end: usize, ls: usize) -> LineState {
     let i = regions.partition_point(|r| r.b < ls);
     if let Some(r) = regions.get(i).filter(|r| r.a <= ls) {
-        return LineState { state: r.st, in_table: r.tbl };
+        return LineState {
+            state: r.st,
+            in_table: r.tbl,
+        };
     }
     let (lo, init) = match i.checked_sub(1).map(|j| &regions[j]) {
         Some(r) => (line_bounds(h.b, r.b).1.max(fm_end), r.tbl_after()),
         None => (fm_end, false),
     };
     if ls <= lo {
-        return LineState { state: State::Normal, in_table: init };
+        return LineState {
+            state: State::Normal,
+            in_table: init,
+        };
     }
-    LineState { state: State::Normal, in_table: table_at(h, lo, ls, init) }
+    LineState {
+        state: State::Normal,
+        in_table: table_at(h, lo, ls, init),
+    }
 }

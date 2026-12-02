@@ -98,14 +98,27 @@ mod tests {
     use super::*;
 
     fn pane(content: f32, viewport: f32, pts: Vec<(f32, f32)>) -> PaneScroll {
-        PaneScroll { content_h: content, viewport_h: viewport, map: ScrollMap::from_points(pts), ..Default::default() }
+        PaneScroll {
+            content_h: content,
+            viewport_h: viewport,
+            map: ScrollMap::from_points(pts),
+            ..Default::default()
+        }
     }
 
     fn tab() -> Tab {
         let mut t = Tab::new(1, "a.md".into());
         // Editor: 20 px per line, 100 lines. Preview: 30 px per line.
-        t.editor_scroll = pane(2000.0, 400.0, (0..100).map(|l| (l as f32, l as f32 * 20.0)).collect());
-        t.preview_scroll = pane(3300.0, 600.0, (0..100).map(|l| (l as f32, l as f32 * 30.0)).collect());
+        t.editor_scroll = pane(
+            2000.0,
+            400.0,
+            (0..100).map(|l| (l as f32, l as f32 * 20.0)).collect(),
+        );
+        t.preview_scroll = pane(
+            3300.0,
+            600.0,
+            (0..100).map(|l| (l as f32, l as f32 * 30.0)).collect(),
+        );
         t
     }
 
@@ -115,8 +128,15 @@ mod tests {
         t.editor_scroll.offset = 400.0;
         t.resync = true;
         sync(&mut t, true);
-        assert!((t.preview_scroll.force.unwrap() - 600.0).abs() < 0.01, "preview follows the editor's line 20");
-        assert_eq!(t.preview_scroll.follow, Some(Follow::Line(20.0)), "and keeps following while its layout settles");
+        assert!(
+            (t.preview_scroll.force.unwrap() - 600.0).abs() < 0.01,
+            "preview follows the editor's line 20"
+        );
+        assert_eq!(
+            t.preview_scroll.follow,
+            Some(Follow::Line(20.0)),
+            "and keeps following while its layout settles"
+        );
         assert!(!t.resync, "only once");
         t.preview_scroll.force = None;
         sync(&mut t, true);
@@ -205,7 +225,8 @@ mod tests {
         let f = t.preview_scroll.follow.expect("follow set");
         assert!(matches!(f, Follow::Line(l) if (l - 20.0).abs() < 0.01));
         // The preview's blocks turn out taller: same line, new offset.
-        t.preview_scroll.map = ScrollMap::from_points((0..100).map(|l| (l as f32, l as f32 * 40.0)).collect());
+        t.preview_scroll.map =
+            ScrollMap::from_points((0..100).map(|l| (l as f32, l as f32 * 40.0)).collect());
         t.preview_scroll.content_h = 4400.0;
         let max = t.preview_scroll.max_offset();
         assert!((t.preview_scroll.follow_offset(f, max) - 800.0).abs() < 0.01);
@@ -222,17 +243,28 @@ mod tests {
         t.editor_scroll.user_scrolled = true;
         sync(&mut t, true);
         assert_eq!(t.preview_scroll.follow, Some(Follow::Bottom));
-        assert_eq!(t.preview_scroll.follow_offset(Follow::Bottom, 3000.0), 3000.0);
+        assert_eq!(
+            t.preview_scroll.follow_offset(Follow::Bottom, 3000.0),
+            3000.0
+        );
     }
 
     #[test]
     fn follower_is_monotonic_and_exact_over_a_scale_change() {
         // Editor: 20 px per line. Preview: 10 px per line, except a one-line block 200 px high at line 50.
         let mut t = Tab::new(1, "a.md".into());
-        t.editor_scroll = pane(2000.0, 400.0, (0..100).map(|l| (l as f32, l as f32 * 20.0)).collect());
+        t.editor_scroll = pane(
+            2000.0,
+            400.0,
+            (0..100).map(|l| (l as f32, l as f32 * 20.0)).collect(),
+        );
         let mut pts = Vec::new();
         for l in 0..100 {
-            let y = if l <= 50 { l as f32 * 10.0 } else { 500.0 + 190.0 + (l - 51) as f32 * 10.0 };
+            let y = if l <= 50 {
+                l as f32 * 10.0
+            } else {
+                500.0 + 190.0 + (l - 51) as f32 * 10.0
+            };
             pts.push((l as f32, y));
         }
         t.preview_scroll = pane(1700.0, 400.0, pts);
@@ -243,7 +275,10 @@ mod tests {
             sync(&mut t, true);
             let y = t.preview_scroll.force.expect("force");
             // Exactly the map's value (no one-sided rounding, no estimate drift) and never backwards.
-            let want = t.preview_scroll.map.y_for_line(t.editor_scroll.map.line_for_y(t.editor_scroll.offset));
+            let want = t
+                .preview_scroll
+                .map
+                .y_for_line(t.editor_scroll.map.line_for_y(t.editor_scroll.offset));
             assert!((y - want).abs() < 1e-3);
             assert!(y >= prev, "monotonic");
             prev = y;

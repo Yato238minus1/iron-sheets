@@ -31,7 +31,10 @@ pub fn parse_target(t: &str) -> Target {
             None => (n, Part::Heading(r.trim().to_string())),
         },
     };
-    Target { name: name.trim().to_string(), part }
+    Target {
+        name: name.trim().to_string(),
+        part,
+    }
 }
 
 /// Blocks of `doc` an embed shows: a heading up to the next heading of the same or a higher level, or the one
@@ -41,15 +44,21 @@ pub fn slice(doc: &Document, part: &Part) -> Range<usize> {
     match part {
         Part::Whole => 0..n,
         Part::Heading(h) => {
-            let Some(s) = doc.find_heading(h) else { return 0..0 };
-            let BlockKind::Heading { level, .. } = &doc.blocks[s].kind else { return 0..0 };
+            let Some(s) = doc.find_heading(h) else {
+                return 0..0;
+            };
+            let BlockKind::Heading { level, .. } = &doc.blocks[s].kind else {
+                return 0..0;
+            };
             let e = (s + 1..n).find(|&j| matches!(&doc.blocks[j].kind, BlockKind::Heading { level: l, .. } if l <= level)).unwrap_or(n);
             s..e
         }
         Part::Block(id) => {
             let tag = format!("^{id}");
             let found = doc.blocks.iter().position(|b| match &b.kind {
-                BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => i.text.trim_end().ends_with(&tag),
+                BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => {
+                    i.text.trim_end().ends_with(&tag)
+                }
                 _ => false,
             });
             found.map_or(0..0, |i| i..i + 1)
@@ -83,8 +92,14 @@ fn stamp(path: &Path, open: &DocStore) -> u64 {
     match open.get(path) {
         Some(d) => d.version | 1 << 63,
         None => {
-            let Ok(m) = std::fs::metadata(path) else { return 0 };
-            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+            let Ok(m) = std::fs::metadata(path) else {
+                return 0;
+            };
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as u64);
             ((t ^ m.len().rotate_left(40)) & !(1 << 63)).max(1)
         }
     }
@@ -122,7 +137,10 @@ impl EmbedCache {
         // Of the image blocks only Excalidraw drawings are laid out like embeds (from their target's content).
         let embed_like = match &b.kind {
             BlockKind::Embed { .. } => true,
-            BlockKind::Image { src, .. } => iron_sheets_core::FileKind::from_path(Path::new(src)) == iron_sheets_core::FileKind::Excalidraw,
+            BlockKind::Image { src, .. } => {
+                iron_sheets_core::FileKind::from_path(Path::new(src))
+                    == iron_sheets_core::FileKind::Excalidraw
+            }
             _ => false,
         };
         if !embed_like && tracked.is_none() {
@@ -134,7 +152,8 @@ impl EmbedCache {
             _ => self.res_epoch << 1,
         };
         let settings = (self.mode as u64) << 56 ^ (self.max_depth as u64) << 48;
-        (b.hash ^ self.host.rotate_left(17) ^ settings ^ epoch.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ self.expanded.contains(&b.hash) as u64
+        (b.hash ^ self.host.rotate_left(17) ^ settings ^ epoch.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ self.expanded.contains(&b.hash) as u64
     }
 
     #[cfg(feature = "excalidraw")]
@@ -155,7 +174,9 @@ impl EmbedCache {
         let slot = self.slot(b);
         self.targets.insert(slot, target.map(Path::to_path_buf));
         if let Some(p) = target {
-            self.watch.entry(p.to_path_buf()).or_insert_with(|| (stamp(p, open), 0));
+            self.watch
+                .entry(p.to_path_buf())
+                .or_insert_with(|| (stamp(p, open), 0));
         }
     }
 
@@ -215,15 +236,26 @@ mod tests {
 
     #[test]
     fn targets() {
-        assert_eq!(parse_target("Note"), Target { name: "Note".into(), part: Part::Whole });
-        assert_eq!(parse_target("Note#Head ing|x").part, Part::Heading("Head ing".into()));
+        assert_eq!(
+            parse_target("Note"),
+            Target {
+                name: "Note".into(),
+                part: Part::Whole
+            }
+        );
+        assert_eq!(
+            parse_target("Note#Head ing|x").part,
+            Part::Heading("Head ing".into())
+        );
         assert_eq!(parse_target("Note#^abc").part, Part::Block("abc".into()));
         assert_eq!(parse_target("Note#").part, Part::Whole);
     }
 
     #[test]
     fn slices() {
-        let d = iron_sheets_md::parse("intro\n\n# A\n\na1\n\n## A1\n\ndeep\n\n# B\n\nb1\n\nlast ^id1\n");
+        let d = iron_sheets_md::parse(
+            "intro\n\n# A\n\na1\n\n## A1\n\ndeep\n\n# B\n\nb1\n\nlast ^id1\n",
+        );
         assert_eq!(slice(&d, &Part::Whole), 0..d.blocks.len());
         // From "# A" up to "# B": the sub-heading stays inside.
         assert_eq!(slice(&d, &Part::Heading("A".into())), 1..5);
@@ -238,7 +270,10 @@ mod tests {
     fn unregistered_and_registered_epochs_never_share_a_key() {
         let d = iron_sheets_md::parse("![[E]]\n");
         let b = &d.blocks[0];
-        let mut c = EmbedCache { res_epoch: 1, ..Default::default() };
+        let mut c = EmbedCache {
+            res_epoch: 1,
+            ..Default::default()
+        };
         // Laid out before its target was registered (after the first index scan).
         let before = c.hash(b);
         // Registered, then the target changed once: the stale first layout must not be reused.
@@ -251,11 +286,16 @@ mod tests {
     #[cfg(feature = "excalidraw")]
     #[test]
     fn only_excalidraw_images_follow_the_index_epoch() {
-        let d = iron_sheets_md::parse("![[pic.png]]
+        let d = iron_sheets_md::parse(
+            "![[pic.png]]
 
 ![[draw.excalidraw]]
-");
-        let mut c = EmbedCache { res_epoch: 1, ..Default::default() };
+",
+        );
+        let mut c = EmbedCache {
+            res_epoch: 1,
+            ..Default::default()
+        };
         let (pic, draw) = (c.hash(&d.blocks[0]), c.hash(&d.blocks[1]));
         c.res_epoch += 1; // an autosave or index change
         assert_eq!(c.hash(&d.blocks[0]), pic);

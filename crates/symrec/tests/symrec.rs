@@ -26,7 +26,14 @@ fn degenerate_inputs_do_not_panic() {
     let line = r.recognize(&[vec![[0.0, 0.0], [100.0, 0.0]]], 3);
     assert_eq!(line[0].id, 1, "horizontal line is the minus");
     let _ = r.recognize(&[vec![[0.0, 0.0], [100.0, 100.0]]], 3);
-    let bad = [vec![[f32::NAN, 1.0], [f32::INFINITY, 2.0], [3.0, f32::NEG_INFINITY]], vec![[1e30, 1e30], [-1e30, 5.0]]];
+    let bad = [
+        vec![
+            [f32::NAN, 1.0],
+            [f32::INFINITY, 2.0],
+            [3.0, f32::NEG_INFINITY],
+        ],
+        vec![[1e30, 1e30], [-1e30, 5.0]],
+    ];
     let _ = r.recognize(&bad, 5);
     let _ = r.recognize(&[vec![[f32::NAN, f32::NAN]]], 5);
     assert!(r.recognize(&[vec![[0.0, 0.0], [1.0, 1.0]]], 0).is_empty());
@@ -71,12 +78,21 @@ fn accuracy_floors() {
     let r = Recognizer::build(&[math], with_aliases(&syms));
     let acc = equivalence(math, &syms, 0.8);
     for qf in &fonts {
-        let o = |d| Opts { distort: d, trials: 1, italic_greek_only: false, seed: 7 };
+        let o = |d| Opts {
+            distort: d,
+            trials: 1,
+            italic_greek_only: false,
+            seed: 7,
+        };
         let p = evaluate(&r, &cfg, &qf.data, &syms, &acc, o(false)).pct();
         let d = evaluate(&r, &cfg, &qf.data, &syms, &acc, o(true)).pct();
         eprintln!("{} plain {:?} dist {:?}", qf.name, p, d);
         assert!(p.1 >= 83.0 && p.2 >= 86.0, "{} plain {p:?}", qf.name);
-        assert!(d.0 >= 53.0 && d.1 >= 77.0 && d.2 >= 82.0, "{} dist {d:?}", qf.name);
+        assert!(
+            d.0 >= 53.0 && d.1 >= 77.0 && d.2 >= 82.0,
+            "{} dist {d:?}",
+            qf.name
+        );
     }
 }
 
@@ -85,7 +101,10 @@ fn chaotic_scribble_returns_empty_and_real_symbols_pass() {
     let (r, _) = rec_all();
 
     let minus = vec![vec![[10.0, 50.0], [90.0, 50.0]]];
-    let plus = vec![vec![[20.0, 50.0], [80.0, 50.0]], vec![[50.0, 20.0], [50.0, 80.0]]];
+    let plus = vec![
+        vec![[20.0, 50.0], [80.0, 50.0]],
+        vec![[50.0, 20.0], [50.0, 80.0]],
+    ];
     // Dense multi-loop chaotic scribble covering the canvas.
     let mut scribble = Vec::new();
     let mut pts = Vec::new();
@@ -106,6 +125,12 @@ fn chaotic_scribble_returns_empty_and_real_symbols_pass() {
 
     assert!(!r.recognize(&minus, 5).is_empty(), "minus must still match");
     assert!(!r.recognize(&plus, 5).is_empty(), "plus must still match");
-    assert!(r.recognize(&scribble, 5).is_empty(), "chaotic scribble should return empty");
-    assert!(r.recognize(&dense, 5).is_empty(), "dense criss-cross scribble should return empty");
+    assert!(
+        r.recognize(&scribble, 5).is_empty(),
+        "chaotic scribble should return empty"
+    );
+    assert!(
+        r.recognize(&dense, 5).is_empty(),
+        "dense criss-cross scribble should return empty"
+    );
 }

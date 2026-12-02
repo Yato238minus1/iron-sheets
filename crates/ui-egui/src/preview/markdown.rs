@@ -40,11 +40,11 @@ pub(crate) mod mermaid;
 #[cfg(feature = "mermaid")]
 #[path = "md/mermaid_render.rs"]
 mod mermaid_render;
+#[path = "md/select.rs"]
+mod select;
 #[cfg(any(feature = "mermaid", feature = "excalidraw"))]
 #[path = "md/svgfonts.rs"]
 pub(crate) mod svgfonts;
-#[path = "md/select.rs"]
-mod select;
 
 use super::popup;
 use crate::command::Command;
@@ -54,12 +54,15 @@ use crate::scrollsync_egui::scroll_pane;
 use crate::state::AppState;
 use crate::theme::PreviewStyle;
 use egui::epaint::text::Galley;
-use egui::{Align2, Color32, Context, CursorIcon, Id, Pos2, Rect, Sense, Stroke, TextureId, UiBuilder, pos2, vec2};
+use egui::{
+    Align2, Color32, Context, CursorIcon, Id, Pos2, Rect, Sense, Stroke, TextureId, UiBuilder,
+    pos2, vec2,
+};
 use embed::EmbedCache;
 use images::ImageCache;
+use iron_sheets_md::model::*;
 pub(super) use layout::percent_decode;
 use layout::*;
-use iron_sheets_md::model::*;
 use rustc_hash::FxHashMap;
 use select::{Pos as SelPos, Sel};
 use std::ops::Range;
@@ -188,7 +191,16 @@ impl ParseWorker {
                             spare.push(job.text);
                         }
                     }
-                    if tx.send(ParseDone { path, version: job.version, doc, took, latency }).is_err() {
+                    if tx
+                        .send(ParseDone {
+                            path,
+                            version: job.version,
+                            doc,
+                            took,
+                            latency,
+                        })
+                        .is_err()
+                    {
                         return;
                     }
                     job.ctx.request_repaint();
@@ -199,12 +211,19 @@ impl ParseWorker {
     }
 
     fn in_flight(&self) -> usize {
-        self.shared.queue.lock().jobs.len() + usize::from(self.shared.active.load(std::sync::atomic::Ordering::Acquire))
+        self.shared.queue.lock().jobs.len()
+            + usize::from(
+                self.shared
+                    .active
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
     }
 
     fn set_paused(&self, paused: bool) {
         let _q = self.shared.queue.lock();
-        self.shared.paused.store(paused, std::sync::atomic::Ordering::Release);
+        self.shared
+            .paused
+            .store(paused, std::sync::atomic::Ordering::Release);
         if !paused {
             self.shared.wake.notify_all();
         }
@@ -214,8 +233,17 @@ impl ParseWorker {
         let mut buf = self.shared.spare.lock().pop().unwrap_or_default();
         buf.clear();
         buf.push_str(text);
-        let job = ParseJob { version, text: buf, submitted: Instant::now(), ctx: ctx.clone() };
-        self.shared.queue.lock().jobs.insert(path.to_path_buf(), job);
+        let job = ParseJob {
+            version,
+            text: buf,
+            submitted: Instant::now(),
+            ctx: ctx.clone(),
+        };
+        self.shared
+            .queue
+            .lock()
+            .jobs
+            .insert(path.to_path_buf(), job);
         self.shared.wake.notify_one();
     }
 
@@ -230,7 +258,9 @@ impl ParseWorker {
 
 impl Drop for ParseWorker {
     fn drop(&mut self) {
-        self.shared.closed.store(true, std::sync::atomic::Ordering::Release);
+        self.shared
+            .closed
+            .store(true, std::sync::atomic::Ordering::Release);
         self.shared.wake.notify_all();
     }
 }
@@ -332,18 +362,31 @@ pub struct ImageWin {
 
 /// Natural size of an image in points; a placeholder size until it is decoded.
 fn image_size(images: &mut ImageCache, p: &Path, ppp: f32) -> egui::Vec2 {
-    images.texture(p).map_or(vec2(120.0, 40.0), |t| t.size_vec2() / ppp)
+    images
+        .texture(p)
+        .map_or(vec2(120.0, 40.0), |t| t.size_vec2() / ppp)
 }
 
 /// An image in a viewer at `r`. Not decoded (again) yet: a placeholder until the worker reports; the decode wakes the UI.
 fn paint_image(ui: &egui::Ui, images: &mut ImageCache, p: &Path, r: Rect) {
     match images.texture(p) {
         Some(t) => {
-            ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            ui.painter().image(
+                t.id(),
+                r,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
         }
         None => {
             images.info(p);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "Loading...", egui::FontId::proportional(16.0), Color32::from_gray(160)); // readable on the dark overlay and in the window
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                "Loading...",
+                egui::FontId::proportional(16.0),
+                Color32::from_gray(160),
+            ); // readable on the dark overlay and in the window
         }
     }
 }
@@ -373,7 +416,10 @@ fn block_key(e: &EmbedCache, hold: bool, g: Geom, doc: &Document, i: usize) -> K
     }
     // A diagram layout carries its block's slot: identical diagrams must not share one (see `diagrams_current`).
     let ord = (layout::mermaid_ordinal(doc, i) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    Key { hash: (e.hash(b) ^ ord) ^ (hold as u64) << 60, g }
+    Key {
+        hash: (e.hash(b) ^ ord) ^ (hold as u64) << 60,
+        g,
+    }
 }
 
 fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
@@ -399,18 +445,35 @@ fn find_range(dv: &DocView, y0: f32, y1: f32) -> Range<usize> {
 /// Common prefix and suffix length of two hash lists (the suffix never overlaps the prefix).
 fn common_ends(a: &[u64], b: &[u64]) -> (usize, usize) {
     let p = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let s = a[p..].iter().rev().zip(b[p..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let s = a[p..]
+        .iter()
+        .rev()
+        .zip(b[p..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
     (p, s)
 }
 
 /// `reuse`: the geometry is unchanged, so blocks with the same hash at the start and end of the note keep their
 /// height without a cache lookup (an edit changes a few blocks in the middle of 100 000).
-fn rebuild_heights(c: &mut Core, dv: &mut DocView, doc: &Document, size: f32, width: f32, keep_old: bool, reuse: bool) {
+fn rebuild_heights(
+    c: &mut Core,
+    dv: &mut DocView,
+    doc: &Document,
+    size: f32,
+    width: f32,
+    keep_old: bool,
+    reuse: bool,
+) {
     let old = std::mem::take(&mut dv.heights);
     let old_exact = std::mem::take(&mut dv.exact);
     let old_hashes = std::mem::take(&mut dv.hashes);
     dv.hashes = doc.blocks.iter().map(|b| b.hash).collect();
-    let (p, suf) = if reuse && old.len() == old_hashes.len() && old.len() == old_exact.len() { common_ends(&old_hashes, &dv.hashes) } else { (0, 0) };
+    let (p, suf) = if reuse && old.len() == old_hashes.len() && old.len() == old_exact.len() {
+        common_ends(&old_hashes, &dv.hashes)
+    } else {
+        (0, 0)
+    };
     let n = doc.blocks.len();
     dv.heights = Vec::with_capacity(n);
     dv.exact = Vec::with_capacity(n);
@@ -426,7 +489,11 @@ fn rebuild_heights(c: &mut Core, dv: &mut DocView, doc: &Document, size: f32, wi
                 dv.exact.push(true);
             }
             None => {
-                let h = if keep_old && old.len() == n { old[i] } else { estimate(&doc.blocks[i], width, size) };
+                let h = if keep_old && old.len() == n {
+                    old[i]
+                } else {
+                    estimate(&doc.blocks[i], width, size)
+                };
                 dv.heights.push(h);
                 dv.exact.push(false);
             }
@@ -449,9 +516,15 @@ fn apply_results(
 ) -> bool {
     let mut changed = false;
     while let Ok(r) = worker.done.try_recv() {
-        let target = if r.path == path { Some(&mut *dv) } else { others.get_mut(&r.path) };
+        let target = if r.path == path {
+            Some(&mut *dv)
+        } else {
+            others.get_mut(&r.path)
+        };
         // Results of a view with nothing outstanding are stale (a sync parse replaced the job).
-        let Some(t) = target.filter(|t| t.submitted.is_some()) else { continue };
+        let Some(t) = target.filter(|t| t.submitted.is_some()) else {
+            continue;
+        };
         perf.record("md.parse", r.took);
         perf.record("md.parse.latency", r.latency);
         *parse_count += 1;
@@ -508,7 +581,11 @@ fn update_parse(
             dv.dirty_since = None;
             changed = true;
         } else if dv.submitted.is_none_or(|(v, _)| v != version) {
-            let debounce = if text.len() > BIG_TEXT { DEBOUNCE } else { Duration::ZERO };
+            let debounce = if text.len() > BIG_TEXT {
+                DEBOUNCE
+            } else {
+                Duration::ZERO
+            };
             let since = *dv.dirty_since.get_or_insert_with(Instant::now);
             if dv.doc.is_none() || since.elapsed() >= debounce {
                 if worker.is_none() {
@@ -557,10 +634,14 @@ fn get_layout(
     laid: &mut usize,
 ) -> Arc<BlockLayout> {
     let k = key(&c.embeds, dv, doc, i);
-    let cached = c.lcache.get_mut(&k).filter(|e| !e.layout.pending && e.layout.diagrams_current(&c.images)).map(|e| {
-        e.used = frame;
-        e.layout.clone()
-    });
+    let cached = c
+        .lcache
+        .get_mut(&k)
+        .filter(|e| !e.layout.pending && e.layout.diagrams_current(&c.images))
+        .map(|e| {
+            e.used = frame;
+            e.layout.clone()
+        });
     let hit = cached.is_some();
     let l = cached.unwrap_or_else(|| {
         let mut env = Env {
@@ -597,7 +678,13 @@ fn get_layout(
     }
     c.hcache.insert(k, l.height);
     if keep {
-        c.lcache.insert(k, Cached { layout: l.clone(), used: frame });
+        c.lcache.insert(
+            k,
+            Cached {
+                layout: l.clone(),
+                used: frame,
+            },
+        );
     }
     l
 }
@@ -651,7 +738,10 @@ struct Pc<'a> {
 }
 
 /// The row and glyph at char index `i`.
-fn char_row(g: &Galley, i: usize) -> Option<(&egui::epaint::text::PlacedRow, &egui::epaint::text::Glyph)> {
+fn char_row(
+    g: &Galley,
+    i: usize,
+) -> Option<(&egui::epaint::text::PlacedRow, &egui::epaint::text::Glyph)> {
     let mut base = 0usize;
     for row in &g.rows {
         let local = i.checked_sub(base)?;
@@ -665,7 +755,10 @@ fn char_row(g: &Galley, i: usize) -> Option<(&egui::epaint::text::PlacedRow, &eg
 
 fn char_rect(g: &Galley, i: usize) -> Option<Rect> {
     let (row, gl) = char_row(g, i)?;
-    Some(Rect::from_min_size(pos2(row.pos.x + gl.pos.x, row.pos.y), vec2(gl.advance_width, row.size.y)))
+    Some(Rect::from_min_size(
+        pos2(row.pos.x + gl.pos.x, row.pos.y),
+        vec2(gl.advance_width, row.size.y),
+    ))
 }
 
 fn char_at_pos(g: &Galley, pos: egui::Vec2) -> Option<usize> {
@@ -692,8 +785,15 @@ fn tex_for_math(pc: &mut Pc, ctx: &Context, bm: &crate::services::MathBitmap) ->
     pc.textures
         .entry(bm.key)
         .or_insert_with(|| {
-            let img = egui::ColorImage::from_rgba_premultiplied([bm.width as usize, bm.height as usize], &bm.rgba_premul);
-            ctx.load_texture(format!("md-math-{}", bm.key), img, egui::TextureOptions::LINEAR)
+            let img = egui::ColorImage::from_rgba_premultiplied(
+                [bm.width as usize, bm.height as usize],
+                &bm.rgba_premul,
+            );
+            ctx.load_texture(
+                format!("md-math-{}", bm.key),
+                img,
+                egui::TextureOptions::LINEAR,
+            )
         })
         .id()
 }
@@ -701,8 +801,17 @@ fn tex_for_math(pc: &mut Pc, ctx: &Context, bm: &crate::services::MathBitmap) ->
 /// Hover text for a formula in Auto mode; only looked at while the pointer is over the formula.
 fn math_tip(ui: &egui::Ui, pc: &Pc, rect: Rect, bm: &crate::services::MathBitmap) {
     if pc.math_tip && ui.rect_contains_pointer(rect) {
-        let text = if bm.latex { "Rendered as LaTeX" } else { "Rendered as Typst" };
-        ui.interact(rect, ui.scope_id().with(("math_tip", bm.key)), egui::Sense::hover()).on_hover_text(text);
+        let text = if bm.latex {
+            "Rendered as LaTeX"
+        } else {
+            "Rendered as Typst"
+        };
+        ui.interact(
+            rect,
+            ui.scope_id().with(("math_tip", bm.key)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(text);
     }
 }
 
@@ -717,8 +826,15 @@ fn scroll_heading(pc: &mut Pc, name: &str) {
     let name = percent_decode(name);
     if let Some(p) = pc.embed.clone() {
         // Inside an embed the heading is in the embedded note: open it there.
-        let note = p.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        pc.cmds.push(Command::OpenLink { note, heading: Some(name), from: Some(p.to_path_buf()), new_tab: false });
+        let note = p
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        pc.cmds.push(Command::OpenLink {
+            note,
+            heading: Some(name),
+            from: Some(p.to_path_buf()),
+            new_tab: false,
+        });
         return;
     }
     if let Some(i) = pc.doc.find_heading(&name) {
@@ -736,7 +852,8 @@ fn open_url(pc: &mut Pc, u: &str, new_tab: bool) {
 /// What a link target other than `#heading` opens, seen from `note`: a web address, a file next to the note or a note.
 fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
     let lower = u.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
         return Some(Command::OpenUrl(u.to_string()));
     }
     let (p, frag) = match u.split_once('#') {
@@ -749,14 +866,25 @@ fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
     }
     let full = note.parent().unwrap_or_else(|| Path::new("")).join(&dec);
     if full.is_file() {
-        return Some(Command::OpenPath { path: full, new_tab, line: None });
+        return Some(Command::OpenPath {
+            path: full,
+            new_tab,
+            line: None,
+        });
     }
     let name = dec.strip_suffix(".md").unwrap_or(&dec).to_string();
-    Some(Command::OpenLink { note: name, heading: frag, from: Some(note.to_path_buf()), new_tab })
+    Some(Command::OpenLink {
+        note: name,
+        heading: frag,
+        from: Some(note.to_path_buf()),
+        new_tab,
+    })
 }
 
 fn click_link(pc: &mut Pc, l: &LinkSpan, new_tab: bool) {
-    let LinkAction::Target(t) = &l.action else { return };
+    let LinkAction::Target(t) = &l.action else {
+        return;
+    };
     match t {
         LinkTarget::Url(u) => open_url(pc, u, new_tab),
         LinkTarget::Wiki { note, heading, .. } => {
@@ -765,20 +893,35 @@ fn click_link(pc: &mut Pc, l: &LinkSpan, new_tab: bool) {
                     scroll_heading(pc, h);
                 }
             } else {
-                pc.cmds.push(Command::OpenLink { note: note.clone(), heading: heading.clone(), from: Some(pc.note().to_path_buf()), new_tab });
+                pc.cmds.push(Command::OpenLink {
+                    note: note.clone(),
+                    heading: heading.clone(),
+                    from: Some(pc.note().to_path_buf()),
+                    new_tab,
+                });
             }
         }
         LinkTarget::Footnote(_) if pc.embed.is_some() => {
             let path = pc.note().to_path_buf();
-            pc.cmds.push(Command::OpenPath { path, new_tab, line: None });
+            pc.cmds.push(Command::OpenPath {
+                path,
+                new_tab,
+                line: None,
+            });
         }
         LinkTarget::Footnote(label) => {
-            let i = pc.doc.blocks.iter().position(|b| b.containers.iter().any(|c| matches!(&c.kind, ContainerKind::Footnote { label: l } if l == label)));
+            let i = pc.doc.blocks.iter().position(|b| {
+                b.containers
+                    .iter()
+                    .any(|c| matches!(&c.kind, ContainerKind::Footnote { label: l } if l == label))
+            });
             if let Some(i) = i {
                 *pc.scroll_to = Some((pc.tops[i] - 8.0).max(0.0));
             }
         }
-        LinkTarget::Tag(t) => pc.cmds.push(Command::GlobalSearch { query: Some(format!("#{t}")) }),
+        LinkTarget::Tag(t) => pc.cmds.push(Command::GlobalSearch {
+            query: Some(format!("#{t}")),
+        }),
     }
 }
 
@@ -787,7 +930,8 @@ fn highlight(ui: &egui::Ui, pc: &Pc, pos: Pos2, g: &Galley, seg: usize) {
     let Some((lo, hi)) = pc.sel else { return };
     if let Some(r) = select::seg_range(lo, hi, pc.cur, pc.seg_off + seg) {
         for rect in select::sel_rects(g, &r) {
-            ui.painter().rect_filled(rect.translate(pos.to_vec2()), 0.0, pc.sel_color);
+            ui.painter()
+                .rect_filled(rect.translate(pos.to_vec2()), 0.0, pc.sel_color);
         }
     }
 }
@@ -796,19 +940,35 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
     let ctx = ui.ctx().clone();
     for k in &tb.kbds {
         let r = k.rect.translate(pos.to_vec2());
-        ui.painter().rect(r, 3.0, k.fill, Stroke::new(1.0, k.border), egui::StrokeKind::Inside);
+        ui.painter().rect(
+            r,
+            3.0,
+            k.fill,
+            Stroke::new(1.0, k.border),
+            egui::StrokeKind::Inside,
+        );
         pc.hits.push((r, "kbd".into())); // for tests
     }
     highlight(ui, pc, pos, &tb.galley, seg);
-    ui.painter().galley(pos, tb.galley.clone(), Color32::PLACEHOLDER);
+    ui.painter()
+        .galley(pos, tb.galley.clone(), Color32::PLACEHOLDER);
     let rect = Rect::from_min_size(pos, tb.size());
     // Before the image buttons of the slots: egui gives a tied hit to the widget registered last.
     let resp = (!tb.links.is_empty()).then(|| ui.interact(rect, id, Sense::click()));
     let mut over_image = false;
-    for s in tb.slots.iter().filter(|s| !matches!(s.content, SlotContent::Text)) {
+    for s in tb
+        .slots
+        .iter()
+        .filter(|s| !matches!(s.content, SlotContent::Text))
+    {
         // The row comes from the char lookup: finding it again by y picks the previous row when rounding makes rows overlap.
-        let Some((row, gl)) = char_row(&tb.galley, s.ch) else { continue };
-        let r = Rect::from_min_size(pos2(row.pos.x + gl.pos.x, row.pos.y), vec2(gl.advance_width, row.size.y));
+        let Some((row, gl)) = char_row(&tb.galley, s.ch) else {
+            continue;
+        };
+        let r = Rect::from_min_size(
+            pos2(row.pos.x + gl.pos.x, row.pos.y),
+            vec2(gl.advance_width, row.size.y),
+        );
         let baseline = row.pos.y + (row.size.y - s.row_l) / 2.0 + s.row_a;
         let rect = Rect::from_min_size(pos + vec2(r.min.x, baseline - s.baseline), vec2(s.w, s.h));
         let tex = match &s.content {
@@ -820,16 +980,24 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         };
         if let Some(t) = tex {
             pc.painted += 1;
-            ui.painter().image(t, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            ui.painter().image(
+                t,
+                rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
             pc.hits.push((rect, "slot".into())); // for tests
             match &s.content {
                 SlotContent::Text => {}
                 SlotContent::Math(bm) => math_tip(ui, pc, rect, bm),
                 SlotContent::Image(p) => {
                     // An image inside a link is the link: a click follows it, no view buttons.
-                    let linked = tb.links.iter().any(|l| matches!(l.action, LinkAction::Target(_)) && l.chars.contains(&s.ch));
+                    let linked = tb.links.iter().any(|l| {
+                        matches!(l.action, LinkAction::Target(_)) && l.chars.contains(&s.ch)
+                    });
                     // An image is a picture, not text: no caret over it or its buttons (like a diagram's background).
-                    over_image |= ui.rect_contains_pointer(if linked { rect } else { view_area(rect) });
+                    over_image |=
+                        ui.rect_contains_pointer(if linked { rect } else { view_area(rect) });
                     if !linked {
                         if let Some(w) = view_buttons(ui, pc, rect, id.with(("slot-img", s.ch))) {
                             pc.view_image = Some((p.clone(), w));
@@ -839,11 +1007,17 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
                 #[cfg(feature = "excalidraw")]
                 SlotContent::Excalidraw { target, .. } => {
                     over_image |= ui.rect_contains_pointer(rect);
-                    let resp = ui.interact(rect, id.with(("slot-exc", s.ch)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    let resp = ui
+                        .interact(rect, id.with(("slot-exc", s.ch)), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
                     pc.hits.push((rect, "excalidraw".into()));
                     if resp.clicked() || resp.middle_clicked() {
                         let new_tab = ui.input(|i| i.modifiers.command) || resp.middle_clicked();
-                        pc.cmds.push(Command::OpenPath { path: target.clone(), new_tab, line: None });
+                        pc.cmds.push(Command::OpenPath {
+                            path: target.clone(),
+                            new_tab,
+                            line: None,
+                        });
                     }
                 }
             }
@@ -851,14 +1025,21 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
     }
     // A caret only over the text itself, not the empty end of a short row.
     let over_text = ui.rect_contains_pointer(rect)
-        && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| tb.galley.rows.iter().any(|r| r.rect_without_leading_space().translate(pos.to_vec2()).contains(p)));
+        && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
+            tb.galley.rows.iter().any(|r| {
+                r.rect_without_leading_space()
+                    .translate(pos.to_vec2())
+                    .contains(p)
+            })
+        });
     if over_text && !over_image {
         ctx.set_cursor_icon(CursorIcon::Text);
     }
     let Some(resp) = resp else { return };
     for l in &tb.links {
         if let Some(r) = char_rect(&tb.galley, l.chars.start) {
-            pc.hits.push((r.translate(pos.to_vec2()), format!("link:{}", l.tip)));
+            pc.hits
+                .push((r.translate(pos.to_vec2()), format!("link:{}", l.tip)));
         }
     }
     if let Some(hp) = resp.hover_pos() {
@@ -868,8 +1049,15 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if let LinkAction::Target(t) = &l.action {
-                    if let (Some((note, heading)), Some(r)) = (popup::internal_target(t), char_rect(&tb.galley, ci)) {
-                        *pc.hover = Some(popup::LinkHover { note, heading, from: pc.note().to_path_buf(), rect: r.translate(pos.to_vec2()) });
+                    if let (Some((note, heading)), Some(r)) =
+                        (popup::internal_target(t), char_rect(&tb.galley, ci))
+                    {
+                        *pc.hover = Some(popup::LinkHover {
+                            note,
+                            heading,
+                            from: pc.note().to_path_buf(),
+                            rect: r.translate(pos.to_vec2()),
+                        });
                     }
                 }
                 let tip = l.tip.clone();
@@ -890,9 +1078,19 @@ const COPY_W: f32 = 24.0;
 
 /// Copy icon button in the top-right corner of a code block; clicking copies the block's text (no fences) and shows
 /// a check mark for a moment. Returns whether the pointer is over the button.
-fn copy_button(ui: &mut egui::Ui, pc: &mut Pc, code: Rect, id: Id, just_copied: bool, b: &Block) -> bool {
+fn copy_button(
+    ui: &mut egui::Ui,
+    pc: &mut Pc,
+    code: Rect,
+    id: Id,
+    just_copied: bool,
+    b: &Block,
+) -> bool {
     let st = pc.style;
-    let r = Rect::from_min_size(pos2(code.max.x - COPY_W - 4.0, code.min.y + 3.0), vec2(COPY_W, 18.0));
+    let r = Rect::from_min_size(
+        pos2(code.max.x - COPY_W - 4.0, code.min.y + 3.0),
+        vec2(COPY_W, 18.0),
+    );
     let rs = ui.interact(r, id, Sense::click()).on_hover_text("Copy");
     crate::icons::name(&rs, "Copy");
     if rs.hovered() {
@@ -903,16 +1101,28 @@ fn copy_button(ui: &mut egui::Ui, pc: &mut Pc, code: Rect, id: Id, just_copied: 
         *pc.copied = Some((id, Instant::now()));
         ui.ctx().request_repaint_after(COPIED_FOR);
     }
-    let fill = if rs.hovered() { st.rule.gamma_multiply(0.5) } else { st.rule.gamma_multiply(0.25) };
+    let fill = if rs.hovered() {
+        st.rule.gamma_multiply(0.5)
+    } else {
+        st.rule.gamma_multiply(0.25)
+    };
     ui.painter().rect_filled(r, 3.0, fill);
-    crate::icons::paint(ui.painter(), r, if just_copied { Icon::Check } else { Icon::Copy }, st.text);
+    crate::icons::paint(
+        ui.painter(),
+        r,
+        if just_copied { Icon::Check } else { Icon::Copy },
+        st.text,
+    );
     pc.hits.push((r, "code-copy".into())); // for tests
     rs.hovered()
 }
 
 /// A picture with the strip of its view buttons, which stick out of a tiny picture.
 fn view_area(pic: Rect) -> Rect {
-    pic.union(Rect::from_min_max(pos2(pic.max.x - 60.0, pic.min.y), pos2(pic.max.x, pic.min.y + 26.0)))
+    pic.union(Rect::from_min_max(
+        pos2(pic.max.x - 60.0, pic.min.y),
+        pos2(pic.max.x, pic.min.y + 26.0),
+    ))
 }
 
 /// Fullscreen and open-in-window icon buttons in the top-right corner of a diagram or image (shown while the pointer
@@ -925,11 +1135,19 @@ fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<boo
     let st = pc.style;
     let mut clicked = None;
     let mut x = pic.max.x - 4.0;
-    for (k, (tip, icon)) in [("Open in new window", Icon::Window), ("Fullscreen", Icon::Fullscreen)].into_iter().enumerate() {
+    for (k, (tip, icon)) in [
+        ("Open in new window", Icon::Window),
+        ("Fullscreen", Icon::Fullscreen),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         x -= 24.0;
         let r = Rect::from_min_size(pos2(x, pic.min.y + 4.0), vec2(24.0, 18.0));
         x -= 4.0;
-        let rs = ui.interact(r, id.with(("diagram-btn", k)), Sense::click()).on_hover_text(tip);
+        let rs = ui
+            .interact(r, id.with(("diagram-btn", k)), Sense::click())
+            .on_hover_text(tip);
         crate::icons::name(&rs, tip);
         if rs.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -937,9 +1155,25 @@ fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<boo
         if rs.clicked() {
             clicked = Some(k == 0);
         }
-        ui.painter().rect_filled(r, 3.0, if rs.hovered() { st.rule.gamma_multiply(0.7) } else { st.rule.gamma_multiply(0.45) });
+        ui.painter().rect_filled(
+            r,
+            3.0,
+            if rs.hovered() {
+                st.rule.gamma_multiply(0.7)
+            } else {
+                st.rule.gamma_multiply(0.45)
+            },
+        );
         crate::icons::paint(ui.painter(), r, icon, st.text);
-        pc.hits.push((r, if k == 0 { "view-window" } else { "view-fullscreen" }.into())); // for tests
+        pc.hits.push((
+            r,
+            if k == 0 {
+                "view-window"
+            } else {
+                "view-fullscreen"
+            }
+            .into(),
+        )); // for tests
     }
     clicked
 }
@@ -950,18 +1184,31 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
     let stroke = Stroke::new(1.0, st.table_border);
     let mut y = origin.y;
     let total_h: f32 = t.rows_h.iter().sum();
-    ui.painter().rect_filled(Rect::from_min_size(origin, vec2(t.total_w, t.rows_h[0])), 0.0, st.code_bg);
+    ui.painter().rect_filled(
+        Rect::from_min_size(origin, vec2(t.total_w, t.rows_h[0])),
+        0.0,
+        st.code_bg,
+    );
     for (r, rh) in t.rows_h.iter().enumerate() {
         let mut x = origin.x;
         for c in 0..ncols {
             let tb = &t.cells[r * ncols + c];
-            paint_tb(ui, pc, pos2(x + TABLE_PAD_X + cell_dx(t, c, tb), y + TABLE_PAD_Y), tb, id.with((r, c)), r * ncols + c);
+            paint_tb(
+                ui,
+                pc,
+                pos2(x + TABLE_PAD_X + cell_dx(t, c, tb), y + TABLE_PAD_Y),
+                tb,
+                id.with((r, c)),
+                r * ncols + c,
+            );
             x += t.cols[c];
         }
         y += rh;
-        ui.painter().hline(origin.x..=origin.x + t.total_w, y, stroke);
+        ui.painter()
+            .hline(origin.x..=origin.x + t.total_w, y, stroke);
     }
-    ui.painter().hline(origin.x..=origin.x + t.total_w, origin.y, stroke);
+    ui.painter()
+        .hline(origin.x..=origin.x + t.total_w, origin.y, stroke);
     let mut x = origin.x;
     for w in std::iter::once(&0.0).chain(t.cols.iter()) {
         x += w;
@@ -971,7 +1218,16 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
 
 #[allow(clippy::too_many_arguments)]
 /// Paints block `i` of `doc` at screen `top` in the column starting at `x0` (the note's own blocks, and those of an embed).
-fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f32, x0: f32, col_w: f32, l: &BlockLayout) {
+fn paint_block(
+    ui: &mut egui::Ui,
+    pc: &mut Pc,
+    doc: &Document,
+    i: usize,
+    top: f32,
+    x0: f32,
+    col_w: f32,
+    l: &BlockLayout,
+) {
     let st = pc.style;
     let b = &doc.blocks[i];
     let bottom = top + l.height;
@@ -990,12 +1246,24 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
         let ytop = if up { top - gap_before } else { top };
         match &c.kind {
             ContainerKind::Quote => {
-                ui.painter().rect_filled(Rect::from_min_max(pos2(lx + 3.0, ytop), pos2(lx + 6.0, bottom)), 0.0, st.quote_bar);
+                ui.painter().rect_filled(
+                    Rect::from_min_max(pos2(lx + 3.0, ytop), pos2(lx + 6.0, bottom)),
+                    0.0,
+                    st.quote_bar,
+                );
             }
             ContainerKind::Alert { kind, .. } => {
                 let col = alert_color(kind, st.dark);
-                ui.painter().rect_filled(Rect::from_min_max(pos2(lx, ytop), pos2(right, bottom)), 0.0, col.gamma_multiply(0.08));
-                ui.painter().rect_filled(Rect::from_min_max(pos2(lx, ytop), pos2(lx + 3.0, bottom)), 0.0, col);
+                ui.painter().rect_filled(
+                    Rect::from_min_max(pos2(lx, ytop), pos2(right, bottom)),
+                    0.0,
+                    col.gamma_multiply(0.08),
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_max(pos2(lx, ytop), pos2(lx + 3.0, bottom)),
+                    0.0,
+                    col,
+                );
             }
             ContainerKind::ListItem { ordered, task } => {
                 if c.first {
@@ -1004,21 +1272,40 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
                         let r = Rect::from_center_size(pos2(mx - 2.0, yc), vec2(14.0, 14.0));
                         let id = ui.scope_id().with(("md-task", tab_id, i, k));
                         let rs = ui.interact(r, id, Sense::click());
-                        let fill = if t.checked { st.link } else { Color32::TRANSPARENT };
-                        ui.painter().rect(r, 3.0, fill, Stroke::new(1.2, if rs.hovered() { st.link } else { st.text }), egui::StrokeKind::Inside);
+                        let fill = if t.checked {
+                            st.link
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        ui.painter().rect(
+                            r,
+                            3.0,
+                            fill,
+                            Stroke::new(1.2, if rs.hovered() { st.link } else { st.text }),
+                            egui::StrokeKind::Inside,
+                        );
                         if t.checked {
                             let s = Stroke::new(1.8, Color32::WHITE);
                             let c0 = r.center();
-                            ui.painter().line_segment([c0 + vec2(-3.5, 0.0), c0 + vec2(-1.0, 3.0)], s);
-                            ui.painter().line_segment([c0 + vec2(-1.0, 3.0), c0 + vec2(4.0, -3.5)], s);
+                            ui.painter()
+                                .line_segment([c0 + vec2(-3.5, 0.0), c0 + vec2(-1.0, 3.0)], s);
+                            ui.painter()
+                                .line_segment([c0 + vec2(-1.0, 3.0), c0 + vec2(4.0, -3.5)], s);
                         }
                         pc.hits.push((r, format!("task:{}", t.offset)));
                         if rs.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if rs.clicked() && pc.text_ok {
-                            if let Some(op) = iron_sheets_md::edit::toggle_task(pc.text, t.offset as usize) {
-                                pc.cmds.push(Command::ApplyEdit { path: pc.path.to_path_buf(), range: op.range, insert: op.insert, select: None });
+                            if let Some(op) =
+                                iron_sheets_md::edit::toggle_task(pc.text, t.offset as usize)
+                            {
+                                pc.cmds.push(Command::ApplyEdit {
+                                    path: pc.path.to_path_buf(),
+                                    range: op.range,
+                                    insert: op.insert,
+                                    select: None,
+                                });
                             }
                         }
                     } else if let Some(n) = ordered {
@@ -1032,7 +1319,8 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
                     } else if list_depth % 2 == 0 {
                         ui.painter().circle_filled(pos2(mx, yc), 2.5, st.text);
                     } else {
-                        ui.painter().circle_stroke(pos2(mx, yc), 2.5, Stroke::new(1.0, st.text));
+                        ui.painter()
+                            .circle_stroke(pos2(mx, yc), 2.5, Stroke::new(1.0, st.text));
                     }
                 }
                 list_depth += 1;
@@ -1070,25 +1358,53 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
                 ui.painter().hline(bx..=right, y, Stroke::new(1.0, st.rule));
             }
         }
-        Body::Code { galley, lang, text_w } => {
+        Body::Code {
+            galley,
+            lang,
+            text_w,
+        } => {
             let r = Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h));
             ui.painter().rect_filled(r, 4.0, st.code_bg);
             highlight(ui, pc, r.min + vec2(CODE_PAD, CODE_PAD), galley, 0);
             if text_w + 2.0 * CODE_PAD > bw {
-                let mut child = ui.new_child(UiBuilder::new().id_salt(("md-code", tab_id, i)).max_rect(r));
-                egui::ScrollArea::horizontal().id_salt(("md-code-sa", tab_id, i)).auto_shrink([false, false]).show(&mut child, |ui| {
-                    let (rr, _) = ui.allocate_exact_size(vec2(text_w + 2.0 * CODE_PAD, l.body_h), Sense::hover());
-                    ui.painter().galley(rr.min + vec2(CODE_PAD, CODE_PAD), galley.clone(), Color32::PLACEHOLDER);
-                });
+                let mut child =
+                    ui.new_child(UiBuilder::new().id_salt(("md-code", tab_id, i)).max_rect(r));
+                egui::ScrollArea::horizontal()
+                    .id_salt(("md-code-sa", tab_id, i))
+                    .auto_shrink([false, false])
+                    .show(&mut child, |ui| {
+                        let (rr, _) = ui.allocate_exact_size(
+                            vec2(text_w + 2.0 * CODE_PAD, l.body_h),
+                            Sense::hover(),
+                        );
+                        ui.painter().galley(
+                            rr.min + vec2(CODE_PAD, CODE_PAD),
+                            galley.clone(),
+                            Color32::PLACEHOLDER,
+                        );
+                    });
             } else {
-                ui.painter().galley(r.min + vec2(CODE_PAD, CODE_PAD), galley.clone(), Color32::PLACEHOLDER);
+                ui.painter().galley(
+                    r.min + vec2(CODE_PAD, CODE_PAD),
+                    galley.clone(),
+                    Color32::PLACEHOLDER,
+                );
             }
             let copy_id = ui.scope_id().with(("md-code-copy", pc.tab_id, i));
-            let just_copied = pc.copied.is_some_and(|(c, t)| c == copy_id && t.elapsed() < COPIED_FOR);
-            let copy_btn = (ui.rect_contains_pointer(r) || just_copied).then(|| copy_button(ui, pc, r, copy_id, just_copied, b));
+            let just_copied = pc
+                .copied
+                .is_some_and(|(c, t)| c == copy_id && t.elapsed() < COPIED_FOR);
+            let copy_btn = (ui.rect_contains_pointer(r) || just_copied)
+                .then(|| copy_button(ui, pc, r, copy_id, just_copied, b));
             let lang_x = r.max.x - 6.0 - if copy_btn.is_some() { COPY_W } else { 0.0 };
             if !lang.is_empty() && text_w + 2.0 * CODE_PAD + 60.0 < bw {
-                ui.painter().text(pos2(lang_x, r.min.y + 2.0), Align2::RIGHT_TOP, lang, egui::FontId::proportional(10.5), st.rule);
+                ui.painter().text(
+                    pos2(lang_x, r.min.y + 2.0),
+                    Align2::RIGHT_TOP,
+                    lang,
+                    egui::FontId::proportional(10.5),
+                    st.rule,
+                );
             }
             if ui.rect_contains_pointer(r) && !copy_btn.unwrap_or(false) {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);
@@ -1097,24 +1413,36 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
         Body::Table(t) => {
             if t.total_w > bw {
                 let r = Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h));
-                let mut child = ui.new_child(UiBuilder::new().id_salt(("md-tbl", tab_id, i)).max_rect(r));
-                egui::ScrollArea::horizontal().id_salt(("md-tbl-sa", tab_id, i)).auto_shrink([false, false]).show(&mut child, |ui| {
-                    let (rr, _) = ui.allocate_exact_size(vec2(t.total_w, l.body_h), Sense::hover());
-                    paint_table(ui, pc, rr.min, t, id);
-                });
+                let mut child =
+                    ui.new_child(UiBuilder::new().id_salt(("md-tbl", tab_id, i)).max_rect(r));
+                egui::ScrollArea::horizontal()
+                    .id_salt(("md-tbl-sa", tab_id, i))
+                    .auto_shrink([false, false])
+                    .show(&mut child, |ui| {
+                        let (rr, _) =
+                            ui.allocate_exact_size(vec2(t.total_w, l.body_h), Sense::hover());
+                        paint_table(ui, pc, rr.min, t, id);
+                    });
             } else {
                 paint_table(ui, pc, pos2(bx, by), t, id);
             }
         }
         Body::Rule => {
-            ui.painter().hline(bx..=right, by + 5.0, Stroke::new(1.5, st.rule));
+            ui.painter()
+                .hline(bx..=right, by + 5.0, Stroke::new(1.5, st.rule));
         }
         Body::Math { bm, w, h } => {
             let ctx = ui.ctx().clone();
             let t = tex_for_math(pc, &ctx, bm);
             pc.painted += 1;
-            let r = Rect::from_min_size(pos2(bx + ((bw - w) / 2.0).max(0.0), by + 4.0), vec2(*w, *h));
-            ui.painter().image(t, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            let r =
+                Rect::from_min_size(pos2(bx + ((bw - w) / 2.0).max(0.0), by + 4.0), vec2(*w, *h));
+            ui.painter().image(
+                t,
+                r,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
             math_tip(ui, pc, r, bm);
         }
         Body::Embed(e) => {
@@ -1125,14 +1453,25 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
             pc.tab_id = tid.rotate_left(13) ^ (i as u64 + 1);
             pc.text_ok = false;
             pc.embed = Some(e.path.clone());
-            paint_embed(ui, pc, e, Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h)), id);
+            paint_embed(
+                ui,
+                pc,
+                e,
+                Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h)),
+                id,
+            );
             (pc.tab_id, pc.text_ok, pc.embed) = (tid, ok, outer);
         }
         Body::Diagram(d) => {
             let r = Rect::from_min_size(pos2(bx, by), d.size);
             match pc.images.texture(&d.path) {
                 Some(t) => {
-                    ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    ui.painter().image(
+                        t.id(),
+                        r,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
                 }
                 None => {
                     ui.painter().rect_filled(r, 2.0, st.code_bg);
@@ -1146,21 +1485,34 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
             // Registered before the text boxes: where both lie, the (later) text box wins.
             for (sh, k) in &d.shapes {
                 let sh = sh.translate(r.min.to_vec2());
-                let resp = ui.interact(sh, id.with(("diagram-node", *k)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                let resp = ui
+                    .interact(sh, id.with(("diagram-node", *k)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
                 pc.hits.push((sh, "diagram-node".into())); // for tests
                 if let Some(l) = d.texts[*k].1.links.first() {
                     if resp.clicked() || resp.middle_clicked() {
-                        click_link(pc, l, ui.input(|i| i.modifiers.command) || resp.middle_clicked());
+                        click_link(
+                            pc,
+                            l,
+                            ui.input(|i| i.modifiers.command) || resp.middle_clicked(),
+                        );
                     }
                 }
             }
             for (k, (p, tb)) in d.texts.iter().enumerate() {
-                pc.hits.push((Rect::from_min_size(r.min + *p, tb.size()), "diagram-text".into())); // for tests
+                pc.hits.push((
+                    Rect::from_min_size(r.min + *p, tb.size()),
+                    "diagram-text".into(),
+                )); // for tests
                 paint_tb(ui, pc, r.min + *p, tb, id.with(("diagram", k)), k);
             }
             pc.sel_color = sel_color;
             if let Some(g) = &d.err {
-                ui.painter().galley(pos2(bx, by + d.size.y + 4.0), g.clone(), Color32::PLACEHOLDER);
+                ui.painter().galley(
+                    pos2(bx, by + d.size.y + 4.0),
+                    g.clone(),
+                    Color32::PLACEHOLDER,
+                );
             }
             if let Some(w) = view_buttons(ui, pc, r, id) {
                 pc.open_diagram = Some((d.slot, w));
@@ -1173,7 +1525,12 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
                 match pc.images.texture(&e.path) {
                     Some(t) => {
                         pc.painted += 1;
-                        ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        ui.painter().image(
+                            t.id(),
+                            r,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
                     }
                     None => {
                         ui.painter().rect_filled(r, 4.0, st.code_bg);
@@ -1181,8 +1538,13 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
                 }
             }
             if let Some(g) = &e.err {
-                let ey = if e.size.y > 0.0 { by + e.size.y + 4.0 } else { by + 4.0 };
-                ui.painter().galley(pos2(bx, ey), g.clone(), Color32::PLACEHOLDER);
+                let ey = if e.size.y > 0.0 {
+                    by + e.size.y + 4.0
+                } else {
+                    by + 4.0
+                };
+                ui.painter()
+                    .galley(pos2(bx, ey), g.clone(), Color32::PLACEHOLDER);
             }
             let click_r = if e.size.y > 0.0 {
                 r
@@ -1209,7 +1571,12 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
             let r = Rect::from_min_size(pos2(bx, by), *size);
             match pc.images.texture(path) {
                 Some(t) => {
-                    ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    ui.painter().image(
+                        t.id(),
+                        r,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
                     pc.hits.push((r, "image".into())); // for tests
                     if let Some(w) = view_buttons(ui, pc, r, id.with("img")) {
                         pc.view_image = Some((path.clone(), w));
@@ -1226,9 +1593,17 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
         if pc.embed.is_none()
             && i >= lo.blk
             && i <= hi.blk
-            && !matches!(l.body, Body::Text { .. } | Body::Code { .. } | Body::Table(_) | Body::Diagram(_) | Body::Embed(_))
+            && !matches!(
+                l.body,
+                Body::Text { .. }
+                    | Body::Code { .. }
+                    | Body::Table(_)
+                    | Body::Diagram(_)
+                    | Body::Embed(_)
+            )
         {
-            ui.painter().rect_filled(block_rect, 2.0, pc.sel_color.gamma_multiply(0.5));
+            ui.painter()
+                .rect_filled(block_rect, 2.0, pc.sel_color.gamma_multiply(0.5));
         }
     }
 }
@@ -1236,7 +1611,11 @@ fn paint_block(ui: &mut egui::Ui, pc: &mut Pc, doc: &Document, i: usize, top: f3
 fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id: Id) {
     let st = pc.style;
     ui.painter().rect_filled(frame, 4.0, st.code_bg);
-    ui.painter().rect_filled(Rect::from_min_size(frame.min, vec2(3.0, frame.height())), 0.0, st.rule);
+    ui.painter().rect_filled(
+        Rect::from_min_size(frame.min, vec2(3.0, frame.height())),
+        0.0,
+        st.rule,
+    );
     let x = frame.min.x + EMBED_PAD;
     let title_pos = pos2(x, frame.min.y + EMBED_PAD);
     let base = pc.seg_off;
@@ -1258,7 +1637,16 @@ fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id:
     let mut n = base;
     for (k, y, l) in &e.items {
         pc.seg_off = n;
-        paint_block(ui, pc, &e.doc, *k, y0 + y, x, frame.width() - 2.0 * EMBED_PAD, l);
+        paint_block(
+            ui,
+            pc,
+            &e.doc,
+            *k,
+            y0 + y,
+            x,
+            frame.width() - 2.0 * EMBED_PAD,
+            l,
+        );
         if pc.sel.is_some() {
             n += select::seg_count(l); // only needed while something is selected
         }
@@ -1301,10 +1689,25 @@ impl MarkdownPreview {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
-        let Some(tab) = state.tabs.tabs.get(tab_index) else { return };
-        let (path, tab_id, split) = (tab.path.clone(), tab.id, tab.view == iron_sheets_core::config::ViewMode::Split);
+        let Some(tab) = state.tabs.tabs.get(tab_index) else {
+            return;
+        };
+        let (path, tab_id, split) = (
+            tab.path.clone(),
+            tab.id,
+            tab.view == iron_sheets_core::config::ViewMode::Split,
+        );
         let mut scroll = std::mem::take(&mut state.tabs.tabs[tab_index].preview_scroll);
-        let hover = self.show_doc(ui, state, &path, tab_id, None, &mut scroll, split && state.config.sync_scroll, None);
+        let hover = self.show_doc(
+            ui,
+            state,
+            &path,
+            tab_id,
+            None,
+            &mut scroll,
+            split && state.config.sync_scroll,
+            None,
+        );
         if let Some(t) = state.tabs.tabs.get_mut(tab_index) {
             t.preview_scroll = scroll;
         }
@@ -1330,7 +1733,9 @@ impl MarkdownPreview {
     ) -> Option<popup::LinkHover> {
         let ctx = ui.ctx().clone();
         let path = path.to_path_buf();
-        let Some((text, version)) = text.or_else(|| state.docs.get(&path).map(|d| (d.text.as_str(), d.version))) else {
+        let Some((text, version)) =
+            text.or_else(|| state.docs.get(&path).map(|d| (d.text.as_str(), d.version)))
+        else {
             ui.label("Document not loaded");
             return None;
         };
@@ -1362,10 +1767,25 @@ impl MarkdownPreview {
 
         let mut dv = self.docs.remove(&path).unwrap_or_default();
         dv.used = self.frame;
-        dv.hold = state.config.mermaid_render == "save" && state.docs.get(&path).is_some_and(|d| d.is_dirty());
-        let prefetched = if dv.doc.is_none() || dv.parsed_version != version { state.docs.prefetch.parsed(&path, text) } else { None };
-        let doc_changed =
-            update_parse(&mut self.worker, &mut self.docs, &path, &mut dv, text, version, &ctx, &mut state.perf, &mut self.parse_count, prefetched);
+        dv.hold = state.config.mermaid_render == "save"
+            && state.docs.get(&path).is_some_and(|d| d.is_dirty());
+        let prefetched = if dv.doc.is_none() || dv.parsed_version != version {
+            state.docs.prefetch.parsed(&path, text)
+        } else {
+            None
+        };
+        let doc_changed = update_parse(
+            &mut self.worker,
+            &mut self.docs,
+            &path,
+            &mut dv,
+            text,
+            version,
+            &ctx,
+            &mut state.perf,
+            &mut self.parse_count,
+            prefetched,
+        );
         let Some(docp) = dv.doc.clone() else {
             loading_skeleton(ui, state.config.animations);
             self.docs.insert(path, dv);
@@ -1382,10 +1802,15 @@ impl MarkdownPreview {
         let style = &state.ui.theme.preview;
         let size = style.body_size;
         let avail = ui.available_width() - ui.spacing().scroll.allocated_width();
-        let max_w = if state.config.preview_full_width { f32::MAX } else { MAX_W };
+        let max_w = if state.config.preview_full_width {
+            f32::MAX
+        } else {
+            MAX_W
+        };
         let col_w = (avail - 2.0 * MARGIN).clamp(120.0, max_w).floor();
         let left = MARGIN + ((avail - 2.0 * MARGIN - col_w) / 2.0).max(0.0);
-        let state_math_auto = state.config.math_in_markdown && state.config.math_syntax == iron_sheets_core::config::MathSyntax::Auto;
+        let state_math_auto = state.config.math_in_markdown
+            && state.config.math_syntax == iron_sheets_core::config::MathSyntax::Auto;
         let geom = Geom {
             width: col_w as u32,
             theme: state.ui.theme.generation
@@ -1417,12 +1842,20 @@ impl MarkdownPreview {
                 }
             }
         }
-        let math: &dyn crate::services::MathRenderer = if state.config.math_in_markdown { &*state.math } else { &crate::services::NoMath };
+        let math: &dyn crate::services::MathRenderer = if state.config.math_in_markdown {
+            &*state.math
+        } else {
+            &crate::services::NoMath
+        };
         let n = docp.blocks.len();
 
         // Visible range from last frame's offset (or the forced one).
         let off = scroll.force.unwrap_or(scroll.offset);
-        let vh = if scroll.viewport_h > 0.0 { scroll.viewport_h } else { ui.available_height() };
+        let vh = if scroll.viewport_h > 0.0 {
+            scroll.viewport_h
+        } else {
+            ui.available_height()
+        };
         let had_force = scroll.force.is_some();
         // A jump can land on blocks the idle pass laid since the last rebuild: their tops must be current before they
         // are placed, not up to 7 frames later.
@@ -1436,7 +1869,22 @@ impl MarkdownPreview {
         let t0 = Instant::now();
         let mut laid = 0usize;
         for i in r.clone() {
-            get_layout(&mut self.core, &mut dv, &docp, i, &ctx, style, math, &index, &state.docs, &path, ppp, self.frame, true, &mut laid);
+            get_layout(
+                &mut self.core,
+                &mut dv,
+                &docp,
+                i,
+                &ctx,
+                style,
+                math,
+                &index,
+                &state.docs,
+                &path,
+                ppp,
+                self.frame,
+                true,
+                &mut laid,
+            );
         }
         // Idle work: exact heights for the rest, nearest the viewport first.
         let scrolling = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
@@ -1453,7 +1901,22 @@ impl MarkdownPreview {
                     remaining += 1;
                     continue;
                 }
-                get_layout(&mut self.core, &mut dv, &docp, i, &ctx, style, math, &index, &state.docs, &path, ppp, self.frame, false, &mut laid);
+                get_layout(
+                    &mut self.core,
+                    &mut dv,
+                    &docp,
+                    i,
+                    &ctx,
+                    style,
+                    math,
+                    &index,
+                    &state.docs,
+                    &path,
+                    ppp,
+                    self.frame,
+                    false,
+                    &mut laid,
+                );
                 // Blocks about to scroll into view must not be drawn at stale positions.
                 if dv.tops_dirty && i < r.end + NEAR {
                     dv.urgent = true;
@@ -1508,8 +1971,16 @@ impl MarkdownPreview {
                 let h = dv.heights[i];
                 let (mut s1, mut e1) = (s0, e0);
                 if h > 3.0 * line_px * (e0 - s0).max(1.0) {
-                    let prev_end = if i > 0 { docp.blocks[i - 1].lines.end as f32 } else { s0 };
-                    let next_start = if i + 1 < nb { docp.blocks[i + 1].lines.start as f32 } else { docp.line_count as f32 };
+                    let prev_end = if i > 0 {
+                        docp.blocks[i - 1].lines.end as f32
+                    } else {
+                        s0
+                    };
+                    let next_start = if i + 1 < nb {
+                        docp.blocks[i + 1].lines.start as f32
+                    } else {
+                        docp.line_count as f32
+                    };
                     s1 = s0 - BORROW * (s0 - prev_end).max(0.0);
                     e1 = e0 + BORROW * (next_start - e0).max(0.0);
                 }
@@ -1545,7 +2016,14 @@ impl MarkdownPreview {
         let mut pending_visible = false;
         let text_ok = popup.is_none() && dv.parsed_version == version;
         let total = dv.total;
-        let Core { lcache, textures, images, embeds, copied, .. } = &mut self.core;
+        let Core {
+            lcache,
+            textures,
+            images,
+            embeds,
+            copied,
+            ..
+        } = &mut self.core;
         let hits = &mut self.hits;
         let block_rects = &mut self.block_rects;
         let mut sel = dv.sel;
@@ -1571,8 +2049,17 @@ impl MarkdownPreview {
             let (y0, y1) = (clip.min.y - origin.y, clip.max.y - origin.y);
             let a = tops.partition_point(|t| *t < y0).saturating_sub(1);
             let b = tops.partition_point(|t| *t <= y1).max(a);
-            let bg = ui.interact(clip, ui.scope_id().with("md-select"), Sense::click_and_drag());
-            let geo = select::Geo { doc: &docp, tops, origin, x0: origin.x + left };
+            let bg = ui.interact(
+                clip,
+                ui.scope_id().with("md-select"),
+                Sense::click_and_drag(),
+            );
+            let geo = select::Geo {
+                doc: &docp,
+                tops,
+                origin,
+                x0: origin.x + left,
+            };
             let mut layout_of = |i: usize| {
                 let e = lcache.get_mut(&block_key(embeds, hold, geom, &docp, i))?;
                 e.used = frame;
@@ -1658,7 +2145,11 @@ impl MarkdownPreview {
                 ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
             }
             if let Some(s) = sel.filter(|_| copy || menu_copy) {
-                ctx.copy_text(select::selected_text(&docp, &s, |i| lcache.get(&block_key(embeds, hold, geom, &docp, i)).map(|e| e.layout.clone())));
+                ctx.copy_text(select::selected_text(&docp, &s, |i| {
+                    lcache
+                        .get(&block_key(embeds, hold, geom, &docp, i))
+                        .map(|e| e.layout.clone())
+                }));
             }
         });
         if popup.is_none() {
@@ -1668,8 +2159,14 @@ impl MarkdownPreview {
                     ctx.request_repaint_after(STALE_CUE_AFTER - elapsed);
                 } else {
                     let badge_rect = Rect::from_min_max(
-                        pos2((pane_rect.right() - 160.0).max(pane_rect.left() + 8.0), pane_rect.top() + 8.0),
-                        pos2((pane_rect.right() - 10.0).max(pane_rect.left() + 80.0), pane_rect.top() + 36.0),
+                        pos2(
+                            (pane_rect.right() - 160.0).max(pane_rect.left() + 8.0),
+                            pane_rect.top() + 8.0,
+                        ),
+                        pos2(
+                            (pane_rect.right() - 10.0).max(pane_rect.left() + 80.0),
+                            pane_rect.top() + 36.0,
+                        ),
                     );
                     let mut overlay = ui.new_child(
                         UiBuilder::new()
@@ -1696,7 +2193,13 @@ impl MarkdownPreview {
             cmds.push(Command::ScrollToLine(l));
         }
         if let Some((p, window)) = opened {
-            let w = Some(ImageWin { path: p, note: path.clone(), view: Default::default(), geom: Default::default(), focus: true });
+            let w = Some(ImageWin {
+                path: p,
+                note: path.clone(),
+                view: Default::default(),
+                geom: Default::default(),
+                focus: true,
+            });
             if window {
                 self.image_win = w;
             } else {
@@ -1726,7 +2229,10 @@ impl MarkdownPreview {
             }
         }
         // Zoomed rasters live as long as their viewer.
-        for (k, open) in [self.diagram_full.is_some(), self.diagram_win.is_some()].into_iter().enumerate() {
+        for (k, open) in [self.diagram_full.is_some(), self.diagram_win.is_some()]
+            .into_iter()
+            .enumerate()
+        {
             if !open {
                 self.core.images.release_zoom(k);
             }
@@ -1738,18 +2244,39 @@ impl MarkdownPreview {
         let images = &mut self.core.images;
         if let Some(w) = &mut self.image_full {
             let size = image_size(images, &w.path, ppp);
-            if crate::viewer::show_with(&ctx, Id::NULL.with("md-image-viewer"), &mut w.view, size, 1.0, &|_| true, |ui, r, _, _| {
-                paint_image(ui, images, &w.path, r)
-            }) {
+            if crate::viewer::show_with(
+                &ctx,
+                Id::NULL.with("md-image-viewer"),
+                &mut w.view,
+                size,
+                1.0,
+                &|_| true,
+                |ui, r, _, _| paint_image(ui, images, &w.path, r),
+            ) {
                 self.image_full = None;
             }
         }
         // shortcut: drawn only while its note's preview is, like the diagram window.
         if let Some(w) = self.image_win.as_mut().filter(|w| w.note == path) {
-            let spec = crate::aux_window::AuxSpec { id: "image-viewer", title: "Image", default_size: vec2(900.0, 650.0), min_size: vec2(320.0, 240.0) };
+            let spec = crate::aux_window::AuxSpec {
+                id: "image-viewer",
+                title: "Image",
+                default_size: vec2(900.0, 650.0),
+                min_size: vec2(320.0, 240.0),
+            };
             let size = image_size(images, &w.path, ppp);
             let focus = std::mem::take(&mut w.focus);
-            if crate::viewer::window(&ctx, &spec, &mut w.geom, focus, &mut w.view, size, 1.0, &|_| true, |ui, r, _| paint_image(ui, images, &w.path, r)) {
+            if crate::viewer::window(
+                &ctx,
+                &spec,
+                &mut w.geom,
+                focus,
+                &mut w.view,
+                size,
+                1.0,
+                &|_| true,
+                |ui, r, _| paint_image(ui, images, &w.path, r),
+            ) {
                 self.image_win = None;
             }
         }
@@ -1798,7 +2325,22 @@ impl MarkdownPreview {
                     break;
                 }
                 let mut none = 0;
-                let l = get_layout(&mut self.core, &mut dv, &docp, i, &ctx, style, math, &index, &state.docs, &path, ppp, self.frame, true, &mut none);
+                let l = get_layout(
+                    &mut self.core,
+                    &mut dv,
+                    &docp,
+                    i,
+                    &ctx,
+                    style,
+                    math,
+                    &index,
+                    &state.docs,
+                    &path,
+                    ppp,
+                    self.frame,
+                    true,
+                    &mut none,
+                );
                 let imgs = &mut self.core.images;
                 match &l.body {
                     Body::Image { path, .. } => imgs.want(path),
@@ -1820,7 +2362,12 @@ impl MarkdownPreview {
         }
         self.docs.insert(path, dv);
         if self.docs.len() > MAX_DOCS {
-            if let Some(old) = self.docs.iter().min_by_key(|(_, d)| d.used).map(|(p, _)| p.clone()) {
+            if let Some(old) = self
+                .docs
+                .iter()
+                .min_by_key(|(_, d)| d.used)
+                .map(|(p, _)| p.clone())
+            {
                 self.docs.remove(&old);
             }
         }

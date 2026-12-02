@@ -16,7 +16,9 @@ impl Document {
     /// Headings as `(level, text, 0-based source line)`.
     pub fn outline(&self) -> impl Iterator<Item = (u8, &str, u32)> {
         self.blocks.iter().filter_map(|b| match &b.kind {
-            BlockKind::Heading { level, content, .. } => Some((*level, content.text.as_str(), b.lines.start)),
+            BlockKind::Heading { level, content, .. } => {
+                Some((*level, content.text.as_str(), b.lines.start))
+            }
             _ => None,
         })
     }
@@ -30,7 +32,10 @@ impl Document {
         self.blocks.iter().position(|b| match &b.kind {
             BlockKind::Heading { content, slug, .. } => {
                 let t = content.text.replace('\u{FFFC}', "");
-                t.trim().to_lowercase() == lower || *slug == lower || *slug == name_slug || slug_base(slug) == name_slug
+                t.trim().to_lowercase() == lower
+                    || *slug == lower
+                    || *slug == name_slug
+                    || slug_base(slug) == name_slug
             }
             _ => false,
         })
@@ -133,16 +138,42 @@ impl Hash for Task {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BlockKind {
     Paragraph(Inlines),
-    Heading { level: u8, content: Inlines, slug: String },
-    Code { lang: String, text: String },
-    Math { source: String },
-    Typst { source: String },
-    Table { aligns: Vec<Align>, header: Vec<Inlines>, rows: Vec<Vec<Inlines>> },
+    Heading {
+        level: u8,
+        content: Inlines,
+        slug: String,
+    },
+    Code {
+        lang: String,
+        text: String,
+    },
+    Math {
+        source: String,
+    },
+    Typst {
+        source: String,
+    },
+    Table {
+        aligns: Vec<Align>,
+        header: Vec<Inlines>,
+        rows: Vec<Vec<Inlines>>,
+    },
     Rule,
-    Image { src: String, alt: String, title: Option<String>, wiki: bool },
-    Embed { target: String },
-    Html { text: String },
-    FrontMatter { text: String },
+    Image {
+        src: String,
+        alt: String,
+        title: Option<String>,
+        wiki: bool,
+    },
+    Embed {
+        target: String,
+    },
+    Html {
+        text: String,
+    },
+    FrontMatter {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -187,7 +218,11 @@ pub struct Link {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LinkTarget {
     Url(String),
-    Wiki { note: String, heading: Option<String>, block: Option<String> },
+    Wiki {
+        note: String,
+        heading: Option<String>,
+        block: Option<String>,
+    },
     Footnote(String),
     Tag(String),
 }
@@ -201,8 +236,15 @@ pub struct InlineObject {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ObjectKind {
-    Math { source: String },
-    Image { src: String, alt: String, title: Option<String>, wiki: bool },
+    Math {
+        source: String,
+    },
+    Image {
+        src: String,
+        alt: String,
+        title: Option<String>,
+        wiki: bool,
+    },
 }
 
 /// Inline style flags (bitflags-like).

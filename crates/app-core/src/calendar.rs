@@ -35,7 +35,11 @@ impl Ymd {
     pub fn today() -> Ymd {
         use chrono::Datelike;
         let n = chrono::Local::now().date_naive();
-        Ymd { y: n.year(), m: n.month(), d: n.day() }
+        Ymd {
+            y: n.year(),
+            m: n.month(),
+            d: n.day(),
+        }
     }
 
     /// Seconds until the next local midnight (+1), for one scheduled repaint that moves the today highlight.
@@ -60,7 +64,11 @@ impl Ymd {
         let mp = (5 * doy + 2) / 153;
         let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
         let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-        Ymd { y: (yoe + era * 400) as i32 + i32::from(m <= 2), m, d }
+        Ymd {
+            y: (yoe + era * 400) as i32 + i32::from(m <= 2),
+            m,
+            d,
+        }
     }
 
     pub fn add_days(self, n: i64) -> Ymd {
@@ -71,7 +79,11 @@ impl Ymd {
     pub fn add_months(self, n: i32) -> Ymd {
         let t = self.y * 12 + self.m as i32 - 1 + n;
         let (y, m) = (t.div_euclid(12), t.rem_euclid(12) as u32 + 1);
-        Ymd { y, m, d: self.d.min(days_in_month(y, m)) }
+        Ymd {
+            y,
+            m,
+            d: self.d.min(days_in_month(y, m)),
+        }
     }
 
     /// 0 = Monday.
@@ -85,8 +97,14 @@ pub const DEFAULT_FORMAT: &str = "YYYY-MM-DD";
 
 /// `YYYY`, `MM` and `DD` replaced; a pattern that lacks one of them (every day would be the same file) falls back to the default.
 pub fn format_name(fmt: &str, d: Ymd) -> String {
-    let fmt = if ["YYYY", "MM", "DD"].iter().all(|t| fmt.contains(t)) { fmt } else { DEFAULT_FORMAT };
-    fmt.replace("YYYY", &format!("{:04}", d.y)).replace("MM", &format!("{:02}", d.m)).replace("DD", &format!("{:02}", d.d))
+    let fmt = if ["YYYY", "MM", "DD"].iter().all(|t| fmt.contains(t)) {
+        fmt
+    } else {
+        DEFAULT_FORMAT
+    };
+    fmt.replace("YYYY", &format!("{:04}", d.y))
+        .replace("MM", &format!("{:02}", d.m))
+        .replace("DD", &format!("{:02}", d.d))
 }
 
 /// Pushes the components of a relative setting one by one (so separators are native and the keys equal the walker's);
@@ -98,7 +116,9 @@ fn push_rel(p: &mut PathBuf, setting: &str, v: &str, allow_empty: bool) -> Resul
     }
     for c in v.split(['/', '\\']) {
         if c.is_empty() || c == "." || c == ".." || c.contains(':') {
-            return Err(format!("{setting}: \"{v}\" must be a relative path inside the first workspace folder"));
+            return Err(format!(
+                "{setting}: \"{v}\" must be a relative path inside the first workspace folder"
+            ));
         }
         p.push(c);
     }
@@ -130,7 +150,9 @@ fn read_template(cfg: &AppConfig, root: &Path) -> Result<String, String> {
         return Err("Daily note template: not a file".into());
     }
     let mut text = String::new();
-    f.take(TEMPLATE_MAX + 1).read_to_string(&mut text).map_err(|e| format!("Daily note template: {e}"))?;
+    f.take(TEMPLATE_MAX + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("Daily note template: {e}"))?;
     if text.len() as u64 > TEMPLATE_MAX {
         return Err("Daily note template: larger than 1 MiB".into());
     }
@@ -155,7 +177,12 @@ impl Default for CalendarModel {
 
 impl CalendarModel {
     pub fn new(today: Ymd) -> Self {
-        CalendarModel { month: (today.y, today.m), sel: today, marks: 0, key: None }
+        CalendarModel {
+            month: (today.y, today.m),
+            sel: today,
+            marks: 0,
+            key: None,
+        }
     }
 
     pub fn has_note(&self, day: u32) -> bool {
@@ -177,8 +204,16 @@ impl CalendarModel {
     }
 
     /// Rebuilds the marks when the month, the index or the settings changed; false = the index was busy (retry next frame).
-    pub fn update(&mut self, idx: &parking_lot::RwLock<Index>, cfg: &AppConfig, config_gen: u64, root: Option<&Path>) -> bool {
-        let Some(g) = idx.try_read() else { return false };
+    pub fn update(
+        &mut self,
+        idx: &parking_lot::RwLock<Index>,
+        cfg: &AppConfig,
+        config_gen: u64,
+        root: Option<&Path>,
+    ) -> bool {
+        let Some(g) = idx.try_read() else {
+            return false;
+        };
         let key = Some((self.month, g.generation(), config_gen));
         if self.key == key {
             return true;
@@ -186,7 +221,15 @@ impl CalendarModel {
         self.marks = 0;
         if let Some(root) = root {
             for d in 1..=days_in_month(self.month.0, self.month.1) {
-                let path = daily_path(cfg, root, Ymd { y: self.month.0, m: self.month.1, d });
+                let path = daily_path(
+                    cfg,
+                    root,
+                    Ymd {
+                        y: self.month.0,
+                        m: self.month.1,
+                        d,
+                    },
+                );
                 if path.is_ok_and(|p| g.by_path(&p).is_some()) {
                     self.marks |= 1 << d;
                 }
@@ -226,15 +269,24 @@ pub(crate) fn open_daily(state: &mut CoreMut<'_>, date: Option<Ymd>) {
             })
         };
         // shortcut: create_dir_all and create_new run on the UI thread (tiny writes, but a network share can block); move to a worker if that hurts.
-        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut f) => f.write_all(text.as_bytes()),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-                Err(e) => Err(e),
-            }
-        });
+        let made = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(mut f) => f.write_all(text.as_bytes()),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                    Err(e) => Err(e),
+                }
+            });
         if let Err(e) = made {
-            state.status.error(format!("Cannot create {}: {e}", path.display()));
+            state
+                .status
+                .error(format!("Cannot create {}: {e}", path.display()));
             return;
         }
         state.tree.invalidate(&root);
@@ -259,7 +311,15 @@ mod tests {
     #[test]
     fn leap_years_and_month_lengths() {
         assert!(is_leap(2024) && is_leap(2000) && !is_leap(1900) && !is_leap(2023));
-        assert_eq!((days_in_month(2024, 2), days_in_month(2023, 2), days_in_month(2023, 4), days_in_month(2023, 12)), (29, 28, 30, 31));
+        assert_eq!(
+            (
+                days_in_month(2024, 2),
+                days_in_month(2023, 2),
+                days_in_month(2023, 4),
+                days_in_month(2023, 12)
+            ),
+            (29, 28, 30, 31)
+        );
     }
 
     #[test]
@@ -271,7 +331,10 @@ mod tests {
         assert_eq!(ymd(2000, 3, 1).add_days(-1), ymd(2000, 2, 29));
         assert_eq!(ymd(2023, 12, 31).add_days(1), ymd(2024, 1, 1));
         assert_eq!(ymd(1969, 12, 31).add_days(1), ymd(1970, 1, 1));
-        assert_eq!(ymd(2026, 11, 24).add_days(400).add_days(-400), ymd(2026, 11, 24));
+        assert_eq!(
+            ymd(2026, 11, 24).add_days(400).add_days(-400),
+            ymd(2026, 11, 24)
+        );
         assert_eq!(ymd(2024, 1, 31).add_months(1), ymd(2024, 2, 29));
         assert_eq!(ymd(2024, 1, 15).add_months(-1), ymd(2023, 12, 15));
         assert_eq!(ymd(2024, 12, 15).add_months(1), ymd(2025, 1, 15));
@@ -283,18 +346,51 @@ mod tests {
         assert_eq!(format_name("YYYY-MM-DD", d), "2026-03-07");
         assert_eq!(format_name("DD.MM.YYYY", d), "07.03.2026");
         assert_eq!(format_name("YYYY/MM/YYYY-MM-DD", d), "2026/03/2026-03-07");
-        assert_eq!(format_name("daily", d), "2026-03-07", "a pattern without all tokens falls back");
-        let cfg = AppConfig { daily_folder: "Journal\\Sub/x".into(), ..Default::default() };
-        assert_eq!(daily_path(&cfg, Path::new("r"), d), Ok(Path::new("r").join("Journal").join("Sub").join("x").join("2026-03-07.md")));
-        let cfg = AppConfig { daily_folder: String::new(), ..Default::default() };
-        assert_eq!(daily_path(&cfg, Path::new("r"), d), Ok(Path::new("r").join("2026-03-07.md")));
+        assert_eq!(
+            format_name("daily", d),
+            "2026-03-07",
+            "a pattern without all tokens falls back"
+        );
+        let cfg = AppConfig {
+            daily_folder: "Journal\\Sub/x".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            daily_path(&cfg, Path::new("r"), d),
+            Ok(Path::new("r")
+                .join("Journal")
+                .join("Sub")
+                .join("x")
+                .join("2026-03-07.md"))
+        );
+        let cfg = AppConfig {
+            daily_folder: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            daily_path(&cfg, Path::new("r"), d),
+            Ok(Path::new("r").join("2026-03-07.md"))
+        );
         for bad in ["../x", "a/../b", "/abs", "a//b", "a/", "C:\\x", "C:x", "."] {
-            let cfg = AppConfig { daily_folder: bad.into(), ..Default::default() };
-            assert!(daily_path(&cfg, Path::new("r"), d).is_err_and(|e| e.contains("Daily notes folder")), "{bad}");
+            let cfg = AppConfig {
+                daily_folder: bad.into(),
+                ..Default::default()
+            };
+            assert!(
+                daily_path(&cfg, Path::new("r"), d)
+                    .is_err_and(|e| e.contains("Daily notes folder")),
+                "{bad}"
+            );
         }
         for bad in ["YYYY-MM-DD/", "../YYYY-MM-DD", "/YYYY-MM-DD", "YYYY//MM-DD"] {
-            let cfg = AppConfig { daily_format: bad.into(), ..Default::default() };
-            assert!(daily_path(&cfg, Path::new("r"), d).is_err_and(|e| e.contains("Daily note name")), "{bad}");
+            let cfg = AppConfig {
+                daily_format: bad.into(),
+                ..Default::default()
+            };
+            assert!(
+                daily_path(&cfg, Path::new("r"), d).is_err_and(|e| e.contains("Daily note name")),
+                "{bad}"
+            );
         }
     }
 
@@ -315,7 +411,10 @@ mod tests {
         st.config.daily_format = "DD.MM.YYYY".into();
         st.config.daily_template = "tpl.md".into();
         st.config.module_calendar = true;
-        let cx = &mut crate::modules::ModuleCx { waker: &st.waker, commands: &mut st.commands };
+        let cx = &mut crate::modules::ModuleCx {
+            waker: &st.waker,
+            commands: &mut st.commands,
+        };
         st.modules.sync(crate::modules::DEFS, &st.config, cx);
         let day = ymd(2026, 11, 24);
         let _ = execute(&mut st, &mut P, Command::OpenDaily(Some(day)));
@@ -329,22 +428,34 @@ mod tests {
         // Without a template: a heading with the name.
         st.config.daily_template.clear();
         let _ = execute(&mut st, &mut P, Command::OpenDaily(Some(ymd(2026, 11, 25))));
-        assert_eq!(std::fs::read_to_string(st.vault_path("Logs/Daily/25.11.2026.md")).unwrap(), "# 25.11.2026\n");
+        assert_eq!(
+            std::fs::read_to_string(st.vault_path("Logs/Daily/25.11.2026.md")).unwrap(),
+            "# 25.11.2026\n"
+        );
     }
 
     #[test]
     fn bad_settings_create_nothing_and_report() {
         let (_d, mut st) = crate::test_support::state_with(&[("tpl.md", "x")]);
-        let cx = &mut crate::modules::ModuleCx { waker: &st.waker, commands: &mut st.commands };
+        let cx = &mut crate::modules::ModuleCx {
+            waker: &st.waker,
+            commands: &mut st.commands,
+        };
         st.modules.sync(crate::modules::DEFS, &st.config, cx);
-        for (folder, fmt, tpl) in [("../out", "YYYY-MM-DD", ""), ("Daily", "YYYY-MM-DD/", ""), ("Daily", "YYYY-MM-DD", "../tpl.md")] {
+        for (folder, fmt, tpl) in [
+            ("../out", "YYYY-MM-DD", ""),
+            ("Daily", "YYYY-MM-DD/", ""),
+            ("Daily", "YYYY-MM-DD", "../tpl.md"),
+        ] {
             st.config.daily_folder = folder.into();
             st.config.daily_format = fmt.into();
             st.config.daily_template = tpl.into();
             let _ = execute(&mut st, &mut P, Command::OpenDaily(Some(ymd(2026, 1, 2))));
             assert!(st.status.current().is_some_and(|m| m.error));
         }
-        assert!(!st.vault_path("../out").exists() && !st.vault_path("Daily/2026-01-02/.md").exists());
+        assert!(
+            !st.vault_path("../out").exists() && !st.vault_path("Daily/2026-01-02/.md").exists()
+        );
     }
 
     #[test]
@@ -353,7 +464,10 @@ mod tests {
         let root = st.workspace.roots[0].clone();
         std::fs::write(root.join("big.md"), vec![b'a'; (TEMPLATE_MAX + 1) as usize]).unwrap();
         std::fs::create_dir(root.join("dir")).unwrap();
-        let cfg = |t: &str| AppConfig { daily_template: t.into(), ..Default::default() };
+        let cfg = |t: &str| AppConfig {
+            daily_template: t.into(),
+            ..Default::default()
+        };
         assert!(read_template(&cfg("big.md"), &root).is_err_and(|e| e.contains("1 MiB")));
         assert!(read_template(&cfg("dir"), &root).is_err());
         assert!(read_template(&cfg("nope.md"), &root).is_err());
@@ -361,18 +475,40 @@ mod tests {
 
     #[test]
     fn marks_follow_the_index() {
-        let (_d, st) = crate::test_support::state_with(&[("Daily/2026-11-03.md", "x"), ("Daily/2026-12-03.md", "x"), ("Daily/Sub/2026-11-05.md", "x")]);
+        let (_d, st) = crate::test_support::state_with(&[
+            ("Daily/2026-11-03.md", "x"),
+            ("Daily/2026-12-03.md", "x"),
+            ("Daily/Sub/2026-11-05.md", "x"),
+        ]);
         let mut m = CalendarModel::new(ymd(2026, 11, 24));
         let root = st.workspace.roots.first().cloned();
-        assert!(m.update(&st.indexer.index(), &st.config, st.config_gen, root.as_deref()));
+        assert!(m.update(
+            &st.indexer.index(),
+            &st.config,
+            st.config_gen,
+            root.as_deref()
+        ));
         assert!((1..=30).all(|d| m.has_note(d) == (d == 3)));
         m.move_months(1);
-        assert!(m.update(&st.indexer.index(), &st.config, st.config_gen, root.as_deref()));
+        assert!(m.update(
+            &st.indexer.index(),
+            &st.config,
+            st.config_gen,
+            root.as_deref()
+        ));
         assert!(m.has_note(3) && !m.has_note(4));
         // A nested folder written with mixed separators finds the walker's keys.
-        let cfg = AppConfig { daily_folder: "Daily\\Sub".into(), ..Default::default() };
+        let cfg = AppConfig {
+            daily_folder: "Daily\\Sub".into(),
+            ..Default::default()
+        };
         m.move_months(-1);
-        assert!(m.update(&st.indexer.index(), &cfg, st.config_gen + 1, root.as_deref()));
+        assert!(m.update(
+            &st.indexer.index(),
+            &cfg,
+            st.config_gen + 1,
+            root.as_deref()
+        ));
         assert!((1..=30).all(|d| m.has_note(d) == (d == 5)));
     }
 }

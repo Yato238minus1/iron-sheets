@@ -79,7 +79,10 @@ pub fn launch_size(opts: AppOptions, size: Vec2, step_dt: f32) -> H {
                     a.frame(ui);
                 }
             },
-            Slot { opts: Some(opts), app: None },
+            Slot {
+                opts: Some(opts),
+                app: None,
+            },
         );
     common::settle(&mut h);
     h
@@ -102,7 +105,10 @@ pub fn launch_a11y(opts: AppOptions) -> H {
                     a.frame(ui);
                 }
             },
-            Slot { opts: Some(opts), app: None },
+            Slot {
+                opts: Some(opts),
+                app: None,
+            },
         );
     common::settle(&mut h);
     assert_a11y_ok(&mut h);
@@ -137,7 +143,10 @@ pub fn wait_until(h: &mut H, timeout: Duration, what: &str, mut pred: impl FnMut
         if pred(h) {
             return;
         }
-        assert!(t0.elapsed() < timeout, "timed out after {timeout:?} waiting for: {what}");
+        assert!(
+            t0.elapsed() < timeout,
+            "timed out after {timeout:?} waiting for: {what}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -151,11 +160,16 @@ pub fn has_label_contains(h: &H, sub: &str) -> bool {
 }
 
 pub fn wait_indexed(h: &mut H) {
-    wait_until(h, Duration::from_secs(12), "workspace indexing finished", |h| {
-        !has_label_contains(h, "Indexing")
-            && !has_label_contains(h, "indexing")
-            && has_label_contains(h, " note")
-    });
+    wait_until(
+        h,
+        Duration::from_secs(12),
+        "workspace indexing finished",
+        |h| {
+            !has_label_contains(h, "Indexing")
+                && !has_label_contains(h, "indexing")
+                && has_label_contains(h, " note")
+        },
+    );
     settle(h);
 }
 
@@ -383,7 +397,9 @@ pub fn editor_visible_center(h: &H) -> Pos2 {
     let screen = h.ctx.content_rect();
     let r = editor_rect(h);
     egui::pos2(
-        r.center().x.clamp(screen.left() + 40.0, screen.right() - 40.0),
+        r.center()
+            .x
+            .clamp(screen.left() + 40.0, screen.right() - 40.0),
         (screen.top() + screen.bottom()) * 0.5,
     )
 }
@@ -425,7 +441,13 @@ pub fn switch_sidebar(h: &mut H, label: &str) {
 }
 
 /// Scans `area` with pointer hover events until a NEW tooltip containing `tip_substr` appears.
-pub fn find_tooltip_pos(h: &mut H, area: Rect, step_x: f32, step_y: f32, tip_substr: &str) -> Option<Pos2> {
+pub fn find_tooltip_pos(
+    h: &mut H,
+    area: Rect,
+    step_x: f32,
+    step_y: f32,
+    tip_substr: &str,
+) -> Option<Pos2> {
     h.event(Event::PointerGone);
     h.step();
     let baseline = h.query_all_by_label_contains(tip_substr).count();
@@ -448,7 +470,13 @@ pub fn find_tooltip_pos(h: &mut H, area: Rect, step_x: f32, step_y: f32, tip_sub
 
 /// Like `find_tooltip_pos`, but dwells >0.5s (`tooltip_delay`) at each point with a still pointer
 /// so delayed `on_hover_text` / `Tooltip::for_widget` popups appear regardless of `step_dt`.
-pub fn find_tooltip_pos_dwell(h: &mut H, area: Rect, step_x: f32, step_y: f32, tip_substr: &str) -> Option<Pos2> {
+pub fn find_tooltip_pos_dwell(
+    h: &mut H,
+    area: Rect,
+    step_x: f32,
+    step_y: f32,
+    tip_substr: &str,
+) -> Option<Pos2> {
     h.event(Event::PointerGone);
     h.step();
     let baseline = h.query_all_by_label_contains(tip_substr).count();
@@ -487,7 +515,12 @@ pub fn distinct_colors_in_rect(img: &image::RgbaImage, logical_rect: Rect, ppp: 
     seen.len()
 }
 
-pub fn rect_pixels_differ(a: &image::RgbaImage, b: &image::RgbaImage, logical_rect: Rect, ppp: f32) -> bool {
+pub fn rect_pixels_differ(
+    a: &image::RgbaImage,
+    b: &image::RgbaImage,
+    logical_rect: Rect,
+    ppp: f32,
+) -> bool {
     let x0 = ((logical_rect.left() * ppp).max(0.0) as u32).min(a.width().min(b.width()));
     let y0 = ((logical_rect.top() * ppp).max(0.0) as u32).min(a.height().min(b.height()));
     let x1 = ((logical_rect.right() * ppp).ceil().max(0.0) as u32).min(a.width().min(b.width()));
@@ -662,7 +695,11 @@ pub fn lz_compress_b64(input: &str) -> String {
     bw.out
 }
 
-pub fn obsidian_excalidraw_md(json: &str, text_elements: &str, embedded: Option<(&str, &str)>) -> String {
+pub fn obsidian_excalidraw_md(
+    json: &str,
+    text_elements: &str,
+    embedded: Option<(&str, &str)>,
+) -> String {
     let b64 = lz_compress_b64(json);
     let wrapped = b64
         .as_bytes()

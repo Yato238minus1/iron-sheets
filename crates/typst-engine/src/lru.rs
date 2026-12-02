@@ -21,7 +21,13 @@ struct Entry<V> {
 
 impl<K: Hash + Eq + Copy, V> Lru<K, V> {
     pub fn new(budget: usize) -> Self {
-        Lru { map: FxHashMap::default(), order: BTreeMap::new(), tick: 0, bytes: 0, budget }
+        Lru {
+            map: FxHashMap::default(),
+            order: BTreeMap::new(),
+            tick: 0,
+            bytes: 0,
+            budget,
+        }
     }
 
     pub fn get(&mut self, key: &K) -> Option<&V> {
@@ -38,9 +44,18 @@ impl<K: Hash + Eq + Copy, V> Lru<K, V> {
         self.tick += 1;
         self.order.insert(self.tick, key);
         self.bytes += size;
-        self.map.insert(key, Entry { value, tick: self.tick, size });
+        self.map.insert(
+            key,
+            Entry {
+                value,
+                tick: self.tick,
+                size,
+            },
+        );
         while self.bytes > self.budget && self.map.len() > 1 {
-            let Some((&tick, &oldest)) = self.order.iter().next() else { break };
+            let Some((&tick, &oldest)) = self.order.iter().next() else {
+                break;
+            };
             self.order.remove(&tick);
             if let Some(entry) = self.map.remove(&oldest) {
                 self.bytes -= entry.size;

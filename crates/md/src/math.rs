@@ -133,7 +133,11 @@ pub fn inline_end(b: &[u8], i: usize, limit: usize) -> Option<InlineMath> {
         }
         let before_ws = is_space(prev);
         if open_blank.is_none() && !before_ws {
-            return Some(InlineMath { end: q + 1, open_blank: None, close_blank: None });
+            return Some(InlineMath {
+                end: q + 1,
+                open_blank: None,
+                close_blank: None,
+            });
         }
         // Relaxed.
         if before_ws {
@@ -158,7 +162,11 @@ pub fn inline_end(b: &[u8], i: usize, limit: usize) -> Option<InlineMath> {
         if !word_or_symbolic(&b[k..ce]) {
             return None;
         }
-        return Some(InlineMath { end: q + 1, open_blank, close_blank: before_ws.then_some(q - 1) });
+        return Some(InlineMath {
+            end: q + 1,
+            open_blank,
+            close_blank: before_ws.then_some(q - 1),
+        });
     }
 }
 
@@ -281,7 +289,11 @@ fn skip_display(b: &[u8], from: usize, run: usize) -> Option<usize> {
 
 /// Turns [`MASK`] bytes back into spaces.
 pub(crate) fn unmask(s: &str) -> Cow<'_, str> {
-    if memchr::memchr(MASK, s.as_bytes()).is_some() { Cow::Owned(s.replace(MASK as char, " ")) } else { Cow::Borrowed(s) }
+    if memchr::memchr(MASK, s.as_bytes()).is_some() {
+        Cow::Owned(s.replace(MASK as char, " "))
+    } else {
+        Cow::Borrowed(s)
+    }
 }
 
 #[cfg(test)]
@@ -297,7 +309,9 @@ mod tests {
     }
 
     fn masked(s: &str) -> String {
-        mask_relaxed(s).unwrap_or_else(|| s.to_owned()).replace(MASK as char, "_")
+        mask_relaxed(s)
+            .unwrap_or_else(|| s.to_owned())
+            .replace(MASK as char, "_")
     }
 
     #[test]
@@ -328,9 +342,21 @@ mod tests {
 
     #[test]
     fn currency_stays_text() {
-        for s in ["costs $5 and $10", "$5 – $10", "$ 5", "a lone $", "$", "$ 5 and $ 10", "$5 and $ later", "pay $ 5 or $6"] {
+        for s in [
+            "costs $5 and $10",
+            "$5 – $10",
+            "$ 5",
+            "a lone $",
+            "$",
+            "$ 5 and $ 10",
+            "$5 and $ later",
+            "pay $ 5 or $6",
+        ] {
             assert!(mask_relaxed(s).is_none(), "{s:?}");
-            assert!(first(s).is_none() || !first(s).unwrap().contains(' ') || s == "$5 – $10", "{s:?}");
+            assert!(
+                first(s).is_none() || !first(s).unwrap().contains(' ') || s == "$5 – $10",
+                "{s:?}"
+            );
         }
         assert!(first("costs $5 and $10").is_none());
         assert!(first("$ 5").is_none());
@@ -386,7 +412,10 @@ mod tests {
 
     #[test]
     fn several_formulas_and_text_after() {
-        assert_eq!(masked("$a + b $ and $ c + d $ end"), "$a + b_$ and $_c + d_$ end");
+        assert_eq!(
+            masked("$a + b $ and $ c + d $ end"),
+            "$a + b_$ and $_c + d_$ end"
+        );
         // after a failed attempt the next `$` opens
         assert_eq!(masked("$5 and $ x + y $"), "$5 and $_x + y_$");
     }

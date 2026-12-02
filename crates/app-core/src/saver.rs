@@ -46,9 +46,16 @@ pub(crate) fn run(job: SaveJob) -> SaveDone {
         }
     } else {
         let dir = job.path.parent().filter(|_| job.mkdir);
-        dir.map_or(Ok(()), std::fs::create_dir_all).and_then(|()| textio::save_text(&job.path, &job.text, job.ending, job.bom))
+        dir.map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| textio::save_text(&job.path, &job.text, job.ending, job.bom))
     };
-    SaveDone { len: job.text.len(), hash: hash_text(&job.text), path: job.path, version: job.version, result }
+    SaveDone {
+        len: job.text.len(),
+        hash: hash_text(&job.text),
+        path: job.path,
+        version: job.version,
+        result,
+    }
 }
 
 #[derive(Default)]
@@ -65,14 +72,16 @@ impl Saver {
             let (tx, jobs) = unbounded::<SaveJob>();
             let (done_tx, rx) = unbounded();
             let w = waker.clone();
-            let spawned = std::thread::Builder::new().name("iron-sheets-save".into()).spawn(move || {
-                for job in jobs {
-                    if done_tx.send(run(job)).is_err() {
-                        return;
+            let spawned = std::thread::Builder::new()
+                .name("iron-sheets-save".into())
+                .spawn(move || {
+                    for job in jobs {
+                        if done_tx.send(run(job)).is_err() {
+                            return;
+                        }
+                        w.wake();
                     }
-                    w.wake();
-                }
-            });
+                });
             match spawned {
                 Ok(h) => (self.tx, self.rx, self.thread) = (Some(tx), Some(rx), Some(h)),
                 Err(_) => return Err(job),
@@ -83,7 +92,9 @@ impl Saver {
     }
 
     pub fn try_recv(&self) -> Result<SaveDone, TryRecvError> {
-        self.rx.as_ref().map_or(Err(TryRecvError::Empty), |rx| rx.try_recv())
+        self.rx
+            .as_ref()
+            .map_or(Err(TryRecvError::Empty), |rx| rx.try_recv())
     }
 
     /// Blocks for the next result; `None` when the worker is gone.

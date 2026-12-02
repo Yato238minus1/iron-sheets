@@ -16,7 +16,12 @@ pub struct TabState {
 
 impl Default for TabState {
     fn default() -> Self {
-        TabState { path: PathBuf::new(), view: ViewMode::Split, cursor: 0, scroll: 0.0 }
+        TabState {
+            path: PathBuf::new(),
+            view: ViewMode::Split,
+            cursor: 0,
+            scroll: 0.0,
+        }
     }
 }
 
@@ -65,7 +70,12 @@ fn normalize(p: &Path) -> PathBuf {
 
 impl Workspace {
     pub fn new(name: impl Into<String>) -> Self {
-        Workspace { name: name.into(), roots: Vec::new(), session: Session::default(), tree_sort: Default::default() }
+        Workspace {
+            name: name.into(),
+            roots: Vec::new(),
+            session: Session::default(),
+            tree_sort: Default::default(),
+        }
     }
 
     pub fn add_root(&mut self, path: &Path) -> AddRoot {
@@ -108,11 +118,18 @@ impl Workspace {
 
     /// Index of the (deepest) root containing `path`.
     pub fn root_of(&self, path: &Path) -> Option<usize> {
-        self.roots.iter().enumerate().filter(|(_, r)| path.starts_with(r)).max_by_key(|(_, r)| r.components().count()).map(|(i, _)| i)
+        self.roots
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| path.starts_with(r))
+            .max_by_key(|(_, r)| r.components().count())
+            .map(|(i, _)| i)
     }
 
     fn folder_name(p: &Path) -> String {
-        p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string())
     }
 
     /// Folder name, with the parent folder name prepended when two roots share it.
@@ -121,7 +138,11 @@ impl Workspace {
             return String::new();
         };
         let name = Self::folder_name(root);
-        let clash = self.roots.iter().enumerate().any(|(i, r)| i != idx && Self::folder_name(r) == name);
+        let clash = self
+            .roots
+            .iter()
+            .enumerate()
+            .any(|(i, r)| i != idx && Self::folder_name(r) == name);
         if clash {
             if let Some(parent) = root.parent().and_then(|p| p.file_name()) {
                 return format!("{}/{}", parent.to_string_lossy(), name);
@@ -191,7 +212,10 @@ fn unslug(s: &str) -> Option<String> {
 
 impl WorkspaceStore {
     pub fn new(dirs: &AppDirs) -> Self {
-        WorkspaceStore { dir: dirs.config.join("workspaces"), cache: dirs.cache.clone() }
+        WorkspaceStore {
+            dir: dirs.config.join("workspaces"),
+            cache: dirs.cache.clone(),
+        }
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -248,9 +272,14 @@ impl WorkspaceStore {
             return Ok(());
         }
         if self.file(new).exists() {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "workspace exists"));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "workspace exists",
+            ));
         }
-        let mut ws = self.load(old).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "workspace missing or corrupt"))?;
+        let mut ws = self.load(old).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "workspace missing or corrupt")
+        })?;
         ws.name = new.to_string();
         self.save(&ws)?;
         let _ = std::fs::rename(self.index_cache_file(old), self.index_cache_file(new));
@@ -301,7 +330,10 @@ mod tests {
         let mut ws = Workspace::new("w");
         assert_eq!(ws.add_root(&a), AddRoot::Added);
         assert_eq!(ws.add_root(&a), AddRoot::AlreadyPresent);
-        assert_eq!(ws.add_root(&a.join("..").join("notes")), AddRoot::AlreadyPresent);
+        assert_eq!(
+            ws.add_root(&a.join("..").join("notes")),
+            AddRoot::AlreadyPresent
+        );
         assert_eq!(ws.add_root(&t.path().join("file")), AddRoot::NotADirectory);
         assert_eq!(ws.add_root(&t.path().join("nope")), AddRoot::NotADirectory);
         assert_eq!(ws.add_root(&t.path().join("a")), AddRoot::Nested);
@@ -314,7 +346,10 @@ mod tests {
         assert_eq!(ws.root_of(&t.path().join("zzz")), None);
         assert_eq!(ws.root_label(0), "a/notes");
         assert_eq!(ws.root_label(1), "b/notes");
-        assert_eq!(ws.display_path(&b.join("sub").join("x.md")), "b/notes/sub/x.md");
+        assert_eq!(
+            ws.display_path(&b.join("sub").join("x.md")),
+            "b/notes/sub/x.md"
+        );
         ws.remove_root(0);
         assert_eq!(ws.root_label(0), "notes");
         ws.remove_root(9);
@@ -329,11 +364,19 @@ mod tests {
         assert!(store.load("x").is_none());
         let mut ws = Workspace::new("My Notes/ü");
         ws.roots.push(t.path().to_path_buf());
-        ws.session.tabs.push(TabState { path: t.path().join("a.md"), view: ViewMode::Preview, cursor: 5, scroll: 2.5 });
+        ws.session.tabs.push(TabState {
+            path: t.path().join("a.md"),
+            view: ViewMode::Preview,
+            cursor: 5,
+            scroll: 2.5,
+        });
         ws.session.active = Some(0);
         store.save(&ws).unwrap();
         store.save(&Workspace::new("alpha")).unwrap();
-        assert_eq!(store.list(), vec!["alpha".to_string(), "My Notes/ü".to_string()]);
+        assert_eq!(
+            store.list(),
+            vec!["alpha".to_string(), "My Notes/ü".to_string()]
+        );
         assert_eq!(store.load("My Notes/ü").unwrap(), ws);
         std::fs::write(store.file("alpha"), "garbage{").unwrap();
         assert!(store.load("alpha").is_none());
@@ -353,7 +396,10 @@ mod tests {
         std::fs::write(store.tree_cache_file("Gamma"), b"tree-bytes").unwrap();
         store.rename("Gamma", "Delta").unwrap();
         assert!(!store.tree_cache_file("Gamma").exists());
-        assert_eq!(std::fs::read(store.tree_cache_file("Delta")).unwrap(), b"tree-bytes");
+        assert_eq!(
+            std::fs::read(store.tree_cache_file("Delta")).unwrap(),
+            b"tree-bytes"
+        );
         store.delete("Delta").unwrap();
         assert!(!store.tree_cache_file("Delta").exists());
     }

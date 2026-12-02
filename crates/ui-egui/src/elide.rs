@@ -31,7 +31,11 @@ pub fn elide_middle(name: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> Co
     }
     let (stem, ext) = split_ext(name);
     // Byte offset of every char start, plus the end: slices at these offsets are always valid.
-    let offs: Vec<usize> = stem.char_indices().map(|(i, _)| i).chain(std::iter::once(stem.len())).collect();
+    let offs: Vec<usize> = stem
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(stem.len()))
+        .collect();
     let n = offs.len() - 1;
     // `k` kept characters: head = k / 2, tail = k - head (the tail gets the odd one).
     let build = |k: usize| -> String {
@@ -90,7 +94,13 @@ thread_local! {
 /// `font_gen` or the pixel density changes, so a steady frame does no allocation and no text layout. The galley is
 /// laid out with `Color32::PLACEHOLDER`: pass the real colour to `Painter::galley`. `font_gen` must change whenever
 /// egui may have dropped its glyph atlas (the theme generation does).
-pub fn title_galley(painter: &egui::Painter, name: &str, max_w: f32, font_gen: u64, font: &egui::FontId) -> Arc<egui::Galley> {
+pub fn title_galley(
+    painter: &egui::Painter,
+    name: &str,
+    max_w: f32,
+    font_gen: u64,
+    font: &egui::FontId,
+) -> Arc<egui::Galley> {
     let bucket = (max_w / 4.0).floor().max(0.0) as u32;
     let key = (stable_hash(name), bucket);
     let gen_key = (font_gen, painter.pixels_per_point().to_bits());
@@ -103,7 +113,9 @@ pub fn title_galley(painter: &egui::Painter, name: &str, max_w: f32, font_gen: u
         g.map.get(&key).cloned()
     });
     hit.unwrap_or_else(|| {
-        let layout = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::PLACEHOLDER);
+        let layout = |s: &str| {
+            painter.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::PLACEHOLDER)
+        };
         let shown = elide_middle(name, bucket as f32 * 4.0, |s| layout(s).size().x);
         let galley = layout(&shown);
         GALLEYS.with(|g| g.borrow_mut().map.insert(key, galley.clone()));
@@ -113,7 +125,12 @@ pub fn title_galley(painter: &egui::Painter, name: &str, max_w: f32, font_gen: u
 
 /// [`elide_middle`] with a cache. `font_gen` must change whenever the font (family, size) changes; the width is
 /// rounded to 4 px so a window that is dragged smoothly does not fill the cache. Hits cost one hash of the name.
-pub fn elide_cached(name: &str, max_w: f32, font_gen: u64, measure: impl Fn(&str) -> f32) -> Rc<str> {
+pub fn elide_cached(
+    name: &str,
+    max_w: f32,
+    font_gen: u64,
+    measure: impl Fn(&str) -> f32,
+) -> Rc<str> {
     let bucket = (max_w / 4.0).floor().max(0.0) as u32;
     // Measure against the bucket's lower edge so the result never overflows the real width.
     let w = bucket as f32 * 4.0;
@@ -181,9 +198,16 @@ mod tests {
 
     #[test]
     fn works_on_char_boundaries() {
-        assert_eq!(elide_middle("日本語のとても長いファイル名.md", 8.0, m), "日本…ル名.md");
-        for name in ["日本語のとても長いファイル名.md", "ünïcödé-nämé-lóng.md", "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀.typ", "a\u{301}b\u{301}c\u{301}d\u{301}e\u{301}f.md"]
-        {
+        assert_eq!(
+            elide_middle("日本語のとても長いファイル名.md", 8.0, m),
+            "日本…ル名.md"
+        );
+        for name in [
+            "日本語のとても長いファイル名.md",
+            "ünïcödé-nämé-lóng.md",
+            "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀.typ",
+            "a\u{301}b\u{301}c\u{301}d\u{301}e\u{301}f.md",
+        ] {
             for w in 0..=20 {
                 let r = elide_middle(name, w as f32, m);
                 if m(name) > w as f32 {
@@ -232,7 +256,11 @@ mod tests {
             let a = title_galley(ui.painter(), name, 120.0, 1, &font);
             let b = title_galley(ui.painter(), name, 121.0, 1, &font);
             assert!(Arc::ptr_eq(&a, &b), "same bucket: same galley");
-            assert!(a.size().x <= 120.0 && a.text().contains('…') && a.text().ends_with(".md"), "{}", a.text());
+            assert!(
+                a.size().x <= 120.0 && a.text().contains('…') && a.text().ends_with(".md"),
+                "{}",
+                a.text()
+            );
             // A new generation empties the cache (egui's own cache may still hand back the same galley).
             title_galley(ui.painter(), name, 120.0, 2, &font);
             assert_eq!(GALLEYS.with(|g| g.borrow().map.len()), 1);

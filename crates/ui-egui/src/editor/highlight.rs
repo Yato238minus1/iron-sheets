@@ -41,21 +41,37 @@ struct Cache<H> {
 
 impl<H: Default> Cache<H> {
     const fn new() -> Self {
-        Cache { slots: Vec::new(), clock: 0 }
+        Cache {
+            slots: Vec::new(),
+            clock: 0,
+        }
     }
 
     /// The cache whose text is most similar to `text` (`sim` = shared prefix + suffix bytes); a new or the
     /// least recently used one when nothing is similar enough.
     fn pick_idx(&mut self, text_len: usize, sim: impl Fn(&H) -> usize) -> (usize, u64, &mut H) {
         self.clock += 1;
-        let best = self.slots.iter().enumerate().map(|(i, s)| (sim(&s.hl), i)).max();
+        let best = self
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (sim(&s.hl), i))
+            .max();
         let i = match best {
             Some((score, i)) if score * 2 >= text_len => i,
             _ if self.slots.len() < SLOTS => {
-                self.slots.push(Slot { hl: H::default(), used: 0 });
+                self.slots.push(Slot {
+                    hl: H::default(),
+                    used: 0,
+                });
                 self.slots.len() - 1
             }
-            _ => self.slots.iter().enumerate().min_by_key(|(_, s)| s.used).map_or(0, |(i, _)| i),
+            _ => self
+                .slots
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, s)| s.used)
+                .map_or(0, |(i, _)| i),
         };
         let stamp = self.clock;
         let slot = &mut self.slots[i];
@@ -167,7 +183,9 @@ const LIGA: &[u8] = b"-<>=!:|/*&+.~#?_%^$\\@;()[]{}";
 /// Starting a new section there keeps the font from joining them: runs of 2+ get one section per character.
 pub(crate) fn split_points(text: &str, range: std::ops::Range<usize>) -> Vec<usize> {
     let b = text.as_bytes();
-    (range.start + 1..range.end).filter(|&p| LIGA.contains(&b[p - 1]) && LIGA.contains(&b[p])).collect()
+    (range.start + 1..range.end)
+        .filter(|&p| LIGA.contains(&b[p - 1]) && LIGA.contains(&b[p]))
+        .collect()
 }
 
 impl Formats {
@@ -187,7 +205,12 @@ fn literalize(text: &str, secs: &mut Vec<LayoutSection>, fmts: &Formats) {
         .iter()
         .enumerate()
         .filter(|(_, s)| fmts.literal(&s.format))
-        .map(|(i, s)| (i, split_points(text, s.byte_range.start.0..s.byte_range.end.0)))
+        .map(|(i, s)| {
+            (
+                i,
+                split_points(text, s.byte_range.start.0..s.byte_range.end.0),
+            )
+        })
         .filter(|(_, p)| !p.is_empty())
         .collect();
     if splits.is_empty() {
@@ -204,7 +227,10 @@ fn literalize(text: &str, secs: &mut Vec<LayoutSection>, fmts: &Formats) {
         };
         let mut from = s.byte_range.start.0;
         for p in pts.into_iter().chain([s.byte_range.end.0]) {
-            secs.push(LayoutSection { byte_range: ByteIndex(from)..ByteIndex(p), ..s.clone() });
+            secs.push(LayoutSection {
+                byte_range: ByteIndex(from)..ByteIndex(p),
+                ..s.clone()
+            });
             from = p;
         }
     }
@@ -240,7 +266,10 @@ impl Formats {
         }
         set(F::Bold, with(fam.mono_bold.clone(), style.strong));
         set(F::Italic, with(fam.mono_italic.clone(), style.emphasis));
-        set(F::BoldItalic, with(fam.mono_bold_italic.clone(), style.strong));
+        set(
+            F::BoldItalic,
+            with(fam.mono_bold_italic.clone(), style.strong),
+        );
         let mut strike = plain(style.marker);
         strike.strikethrough = Stroke::new(1.0, style.marker);
         set(F::Strike, strike);
@@ -260,7 +289,10 @@ impl Formats {
         set(F::ListMark, with(fam.mono_bold.clone(), style.keyword));
         set(F::Quote, plain(style.quote));
         set(F::Comment, plain(style.comment));
-        set(F::CommentItalic, with(fam.mono_italic.clone(), style.comment));
+        set(
+            F::CommentItalic,
+            with(fam.mono_italic.clone(), style.comment),
+        );
         set(F::Math, plain(style.math));
         set(F::Tag, plain(style.tag));
         let mut hl = plain(style.text);
@@ -287,7 +319,11 @@ impl Formats {
             f.color = color;
             set(slot, f);
         }
-        Formats { slots: v, active: style.font_ligates && !(style.ligatures && style.ligatures_in_code), all_literal: !style.ligatures }
+        Formats {
+            slots: v,
+            active: style.font_ligates && !(style.ligatures && style.ligatures_in_code),
+            all_literal: !style.ligatures,
+        }
     }
 }
 
@@ -363,7 +399,13 @@ fn with_code(toks: &[(u32, Tok)], spans: &[(usize, usize, Option<CodeClass>)]) -
 
 /// Builds the job: one section per token (equal neighbouring formats merged inside a line), none spanning a
 /// line break. `tokens` are `(length, format slot)` and tile `text`.
-fn build_job(text: &str, wrap_width: f32, fmts: &Formats, tokens: impl Iterator<Item = (u32, F)>, n_tokens: usize) -> LayoutJob {
+fn build_job(
+    text: &str,
+    wrap_width: f32,
+    fmts: &Formats,
+    tokens: impl Iterator<Item = (u32, F)>,
+    n_tokens: usize,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
     job.text.push_str(text);
@@ -377,8 +419,14 @@ fn build_job(text: &str, wrap_width: f32, fmts: &Formats, tokens: impl Iterator<
             continue;
         }
         match job.sections.last_mut() {
-            Some(sec) if last.is_some_and(|l| l as u8 == slot as u8) && bytes[at - 1] != b'\n' => sec.byte_range.end = ByteIndex(end),
-            _ => job.sections.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(at)..ByteIndex(end), format: fmts.slots[slot as usize].clone() }),
+            Some(sec) if last.is_some_and(|l| l as u8 == slot as u8) && bytes[at - 1] != b'\n' => {
+                sec.byte_range.end = ByteIndex(end)
+            }
+            _ => job.sections.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: ByteIndex(at)..ByteIndex(end),
+                format: fmts.slots[slot as usize].clone(),
+            }),
         }
         last = Some(slot);
         at = end;
@@ -496,7 +544,11 @@ impl MdEntry {
         if redone == 0 {
             return 0..0;
         }
-        let dirty_line = if old_fm != self.fm_end { 0 } else { a0.saturating_sub(1) };
+        let dirty_line = if old_fm != self.fm_end {
+            0
+        } else {
+            a0.saturating_sub(1)
+        };
         let last_idx = self.lines.len().saturating_sub(1);
         let mut start_line = dirty_line.min(last_idx);
         let mut end_line = (dirty_line + redone).min(last_idx);
@@ -591,12 +643,22 @@ impl TypEntry {
         if n_old == 0 || n_new == 0 {
             return 0..text.len();
         }
-        let max_pfx = self.lines[1..].partition_point(|&(end, _)| (end as usize) <= p).min(n_old).min(n_new);
+        let max_pfx = self.lines[1..]
+            .partition_point(|&(end, _)| (end as usize) <= p)
+            .min(n_old)
+            .min(n_new);
         let min_sfx_byte = text.len() - s;
-        let sfx_line = self.lines[..n_new].partition_point(|&(start, _)| (start as usize) < min_sfx_byte);
-        let max_sfx = n_new.saturating_sub(sfx_line).min(n_old.saturating_sub(max_pfx));
-        let pfx = (0..max_pfx).take_while(|&i| old_hashes[i] == self.hashes[i]).count();
-        let sfx = (0..max_sfx).take_while(|&k| old_hashes[n_old - 1 - k] == self.hashes[n_new - 1 - k]).count();
+        let sfx_line =
+            self.lines[..n_new].partition_point(|&(start, _)| (start as usize) < min_sfx_byte);
+        let max_sfx = n_new
+            .saturating_sub(sfx_line)
+            .min(n_old.saturating_sub(max_pfx));
+        let pfx = (0..max_pfx)
+            .take_while(|&i| old_hashes[i] == self.hashes[i])
+            .count();
+        let sfx = (0..max_sfx)
+            .take_while(|&k| old_hashes[n_old - 1 - k] == self.hashes[n_new - 1 - k])
+            .count();
         let start_line = pfx.min(n_new);
         let end_line = (n_new - sfx).max(start_line).min(n_new);
         self.lines[start_line].0 as usize..self.lines[end_line].0 as usize
@@ -620,7 +682,12 @@ type CodeSpan = (usize, usize, Option<CodeClass>);
 type Memo = (std::ops::Range<usize>, Vec<CodeSpan>, bool);
 
 /// `block_spans` for a block of `text`; the flag tells that `code` answered `Pending` for it.
-fn block_memo(code: &dyn CodeHighlighter, text: &str, opener: std::ops::Range<usize>, body: std::ops::Range<usize>) -> Memo {
+fn block_memo(
+    code: &dyn CodeHighlighter,
+    text: &str,
+    opener: std::ops::Range<usize>,
+    body: std::ops::Range<usize>,
+) -> Memo {
     let pending = std::cell::Cell::new(false);
     let spans = super::codehl::block_spans(text, opener, body.clone(), |l, b| {
         let r = code.get(l, b);
@@ -631,7 +698,14 @@ fn block_memo(code: &dyn CodeHighlighter, text: &str, opener: std::ops::Range<us
 }
 
 pub fn big_source<'a>(hl: Option<&'a WindowHighlighter>, style: &EditorStyle) -> BigSource<'a> {
-    BigSource { hl, fmts: formats(style), plain: TextFormat::simple(style.font_id.clone(), style.text), code: None, memo: Default::default(), pending: Default::default() }
+    BigSource {
+        hl,
+        fmts: formats(style),
+        plain: TextFormat::simple(style.font_id.clone(), style.text),
+        code: None,
+        memo: Default::default(),
+        pending: Default::default(),
+    }
 }
 
 impl<'a> BigSource<'a> {
@@ -642,25 +716,49 @@ impl<'a> BigSource<'a> {
     }
 
     /// Code spans of the fenced block that has the line starting at `ls` in its body, shifted by `-ls`.
-    fn code_spans(&self, code: &dyn CodeHighlighter, hl: &WindowHighlighter, text: &str, ls: usize, end: usize) -> Vec<CodeSpan> {
+    fn code_spans(
+        &self,
+        code: &dyn CodeHighlighter,
+        hl: &WindowHighlighter,
+        text: &str,
+        ls: usize,
+        end: usize,
+    ) -> Vec<CodeSpan> {
         let mut memo = self.memo.borrow_mut();
         if !memo.as_ref().is_some_and(|(r, ..)| r.contains(&ls)) {
-            *memo = hl.fence_block(text, ls).map(|(op, body)| block_memo(code, text, op, body));
+            *memo = hl
+                .fence_block(text, ls)
+                .map(|(op, body)| block_memo(code, text, op, body));
         }
-        let Some((_, spans, pending)) = memo.as_ref() else { return Vec::new() };
+        let Some((_, spans, pending)) = memo.as_ref() else {
+            return Vec::new();
+        };
         self.pending.set(self.pending.get() || *pending);
         let i = spans.partition_point(|s| s.1 <= ls);
-        spans[i..].iter().take_while(|s| s.0 < end).map(|&(a, b, c)| (a - ls.min(a), b - ls, c)).collect()
+        spans[i..]
+            .iter()
+            .take_while(|s| s.0 < end)
+            .map(|&(a, b, c)| (a - ls.min(a), b - ls, c))
+            .collect()
     }
 }
 
 #[inline]
-fn push_section(out: &mut Vec<LayoutSection>, last: &mut Option<F>, a: usize, b: usize, slot: F, fmts: &Formats) {
+fn push_section(
+    out: &mut Vec<LayoutSection>,
+    last: &mut Option<F>,
+    a: usize,
+    b: usize,
+    slot: F,
+    fmts: &Formats,
+) {
     if a >= b {
         return;
     }
     match out.last_mut() {
-        Some(sec) if last.is_some_and(|l| l as u8 == slot as u8) => sec.byte_range.end = ByteIndex(b),
+        Some(sec) if last.is_some_and(|l| l as u8 == slot as u8) => {
+            sec.byte_range.end = ByteIndex(b)
+        }
         _ => out.push(LayoutSection {
             leading_space: 0.0,
             byte_range: ByteIndex(a)..ByteIndex(b),
@@ -675,11 +773,26 @@ fn line_slice(lines: &[(u32, u32)], start: usize) -> Option<(usize, usize, usize
     if num_lines == 0 {
         return None;
     }
-    let li = lines[..num_lines].partition_point(|&(ls, _)| (ls as usize) <= start).saturating_sub(1);
-    Some((li, lines[li].0 as usize, lines[li].1 as usize, lines[li + 1].1 as usize))
+    let li = lines[..num_lines]
+        .partition_point(|&(ls, _)| (ls as usize) <= start)
+        .saturating_sub(1);
+    Some((
+        li,
+        lines[li].0 as usize,
+        lines[li].1 as usize,
+        lines[li + 1].1 as usize,
+    ))
 }
 
-fn emit_line_sections<T: Copy>(line_start: usize, start: usize, end: usize, spans: &[(u32, T)], slot_of: fn(T) -> F, fmts: &Formats, out: &mut Vec<LayoutSection>) {
+fn emit_line_sections<T: Copy>(
+    line_start: usize,
+    start: usize,
+    end: usize,
+    spans: &[(u32, T)],
+    slot_of: fn(T) -> F,
+    fmts: &Formats,
+    out: &mut Vec<LayoutSection>,
+) {
     let mut at = line_start;
     if start == end {
         // An empty line: egui takes the height from the (empty) section of its line break.
@@ -717,14 +830,26 @@ fn emit_line_sections<T: Copy>(line_start: usize, start: usize, end: usize, span
     }
 }
 
-fn emit_code_sections(start: usize, end: usize, code_spans: &[CodeSpan], fmts: &Formats, out: &mut Vec<LayoutSection>) {
+fn emit_code_sections(
+    start: usize,
+    end: usize,
+    code_spans: &[CodeSpan],
+    fmts: &Formats,
+    out: &mut Vec<LayoutSection>,
+) {
     if start == end {
         let idx = code_spans.partition_point(|s| s.1 <= start);
         let slot = match code_spans.get(idx) {
-            Some(&(a, b, class)) if a <= start && start < b => class.map_or(F::CodePlain, code_slot),
+            Some(&(a, b, class)) if a <= start && start < b => {
+                class.map_or(F::CodePlain, code_slot)
+            }
             _ => F::Code,
         };
-        out.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(0)..ByteIndex(0), format: fmts.slots[slot as usize].clone() });
+        out.push(LayoutSection {
+            leading_space: 0.0,
+            byte_range: ByteIndex(0)..ByteIndex(0),
+            format: fmts.slots[slot as usize].clone(),
+        });
         return;
     }
     let mut p = start;
@@ -738,7 +863,14 @@ fn emit_code_sections(start: usize, end: usize, code_spans: &[CodeSpan], fmts: &
                     p = a;
                 }
                 let e = b.min(end);
-                push_section(out, &mut last, p - start, e - start, class.map_or(F::CodePlain, code_slot), fmts);
+                push_section(
+                    out,
+                    &mut last,
+                    p - start,
+                    e - start,
+                    class.map_or(F::CodePlain, code_slot),
+                    fmts,
+                );
                 p = e;
                 if b <= end {
                     si += 1;
@@ -753,7 +885,12 @@ fn emit_code_sections(start: usize, end: usize, code_spans: &[CodeSpan], fmts: &
 }
 
 /// Finds the enclosing `(opener, body)` byte ranges for an unquoted, unindented Markdown fenced code block.
-fn md_fence_block(text: &str, lines: &[(u32, u32)], spans: &[(u32, Tok)], li: usize) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+fn md_fence_block(
+    text: &str,
+    lines: &[(u32, u32)],
+    spans: &[(u32, Tok)],
+    li: usize,
+) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
     let is_plain_code_line = |idx: usize| -> bool {
         let (a, b) = (lines[idx].1 as usize, lines[idx + 1].1 as usize);
         matches!(&spans[a..b], [(_, Tok::CodeBlock)])
@@ -772,7 +909,9 @@ fn md_fence_block(text: &str, lines: &[(u32, u32)], spans: &[(u32, Tok)], li: us
     let (op_a, op_b) = (lines[op_idx].1 as usize, lines[op_idx + 1].1 as usize);
     let opener_start = lines[op_idx].0 as usize;
     let opener_end = lines[lo].0 as usize;
-    if !matches!(&spans[op_a..op_b], [(_, Tok::CodeFence)]) || !matches!(text.as_bytes().get(opener_start), Some(b'`' | b'~')) {
+    if !matches!(&spans[op_a..op_b], [(_, Tok::CodeFence)])
+        || !matches!(text.as_bytes().get(opener_start), Some(b'`' | b'~'))
+    {
         return None;
     }
     let num_lines = lines.len().saturating_sub(1);
@@ -823,7 +962,11 @@ pub(super) fn incremental_source<'a>(
     (src, dirty)
 }
 
-pub(super) fn incremental_source_lazy<'a>(kind: FileKind, style: &EditorStyle, code: Option<&'a dyn CodeHighlighter>) -> IncrementalSource<'a> {
+pub(super) fn incremental_source_lazy<'a>(
+    kind: FileKind,
+    style: &EditorStyle,
+    code: Option<&'a dyn CodeHighlighter>,
+) -> IncrementalSource<'a> {
     IncrementalSource {
         kind,
         fmts: formats(style),
@@ -835,7 +978,11 @@ pub(super) fn incremental_source_lazy<'a>(kind: FileKind, style: &EditorStyle, c
     }
 }
 
-fn with_md_slot<R>(text: &str, slot_cell: &std::cell::Cell<Option<(usize, u64)>>, f: impl FnOnce(&MdEntry) -> R) -> R {
+fn with_md_slot<R>(
+    text: &str,
+    slot_cell: &std::cell::Cell<Option<(usize, u64)>>,
+    f: impl FnOnce(&MdEntry) -> R,
+) -> R {
     MD_CACHE.with(|cell| {
         if let Some((idx, stamp)) = slot_cell.get() {
             let cache = cell.borrow();
@@ -856,7 +1003,11 @@ fn with_md_slot<R>(text: &str, slot_cell: &std::cell::Cell<Option<(usize, u64)>>
 }
 
 #[cfg(feature = "typst")]
-fn with_typ_slot<R>(text: &str, slot_cell: &std::cell::Cell<Option<(usize, u64)>>, f: impl FnOnce(&TypEntry) -> R) -> R {
+fn with_typ_slot<R>(
+    text: &str,
+    slot_cell: &std::cell::Cell<Option<(usize, u64)>>,
+    f: impl FnOnce(&TypEntry) -> R,
+) -> R {
     TYP_CACHE.with(|cell| {
         if let Some((idx, stamp)) = slot_cell.get() {
             let cache = cell.borrow();
@@ -900,15 +1051,23 @@ impl IncrementalSource<'_> {
         }
         match self.kind {
             FileKind::Markdown => with_md_slot(text, &self.slot, |entry| {
-                let Some((li, line_start, sp0, sp1)) = line_slice(&entry.lines, start) else { return };
+                let Some((li, line_start, sp0, sp1)) = line_slice(&entry.lines, start) else {
+                    return;
+                };
                 let spans = entry.hl.tokens();
                 let line_spans = &spans[sp0..sp1];
-                if let Some(code) = self.code.filter(|_| line_spans.iter().any(|&(_, t)| t == Tok::CodeBlock)) {
+                if let Some(code) = self
+                    .code
+                    .filter(|_| line_spans.iter().any(|&(_, t)| t == Tok::CodeBlock))
+                {
                     let mut memo = self.memo.borrow_mut();
                     if !memo.as_ref().is_some_and(|(r, ..)| r.contains(&line_start)) {
-                        *memo = md_fence_block(text, &entry.lines, spans, li).map(|(op, body)| block_memo(code, text, op, body));
+                        *memo = md_fence_block(text, &entry.lines, spans, li)
+                            .map(|(op, body)| block_memo(code, text, op, body));
                     }
-                    if let Some((_, code_spans, pending)) = memo.as_ref().filter(|(_, s, _)| !s.is_empty()) {
+                    if let Some((_, code_spans, pending)) =
+                        memo.as_ref().filter(|(_, s, _)| !s.is_empty())
+                    {
                         self.pending.set(self.pending.get() || *pending);
                         emit_code_sections(start, end, code_spans, &self.fmts, out);
                         return;
@@ -918,11 +1077,19 @@ impl IncrementalSource<'_> {
             }),
             #[cfg(feature = "typst")]
             FileKind::Typst => with_typ_slot(text, &self.slot, |entry| {
-                let Some((_, line_start, sp0, sp1)) = line_slice(&entry.lines, start) else { return };
+                let Some((_, line_start, sp0, sp1)) = line_slice(&entry.lines, start) else {
+                    return;
+                };
                 let line_spans = &entry.hl.tokens()[sp0..sp1];
-                emit_line_sections(line_start, start, end, line_spans, typ_slot, &self.fmts, out);
+                emit_line_sections(
+                    line_start, start, end, line_spans, typ_slot, &self.fmts, out,
+                );
             }),
-            _ => out.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(0)..ByteIndex(end - start), format: self.plain.clone() }),
+            _ => out.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: ByteIndex(0)..ByteIndex(end - start),
+                format: self.plain.clone(),
+            }),
         }
     }
 }
@@ -947,7 +1114,11 @@ impl BigSource<'_> {
     fn raw_sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<LayoutSection>) {
         out.clear();
         let Some(hl) = self.hl else {
-            out.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(0)..ByteIndex(end - start), format: self.plain.clone() });
+            out.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: ByteIndex(0)..ByteIndex(end - start),
+                format: self.plain.clone(),
+            });
             return;
         };
         let mut toks = Vec::new();
@@ -957,11 +1128,18 @@ impl BigSource<'_> {
         if start == end {
             // An empty line: egui takes the height from the (empty) section of its line break.
             if let Some(&(_, tok)) = toks.first() {
-                out.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(0)..ByteIndex(0), format: self.fmts.slots[md_slot(tok) as usize].clone() });
+                out.push(LayoutSection {
+                    leading_space: 0.0,
+                    byte_range: ByteIndex(0)..ByteIndex(0),
+                    format: self.fmts.slots[md_slot(tok) as usize].clone(),
+                });
             }
             return;
         }
-        let toks: Vec<(u32, F)> = match self.code.filter(|_| toks.iter().any(|t| t.1 == Tok::CodeBlock)) {
+        let toks: Vec<(u32, F)> = match self
+            .code
+            .filter(|_| toks.iter().any(|t| t.1 == Tok::CodeBlock))
+        {
             Some(code) => with_code(&toks, &self.code_spans(code, hl, text, start, end)),
             None => toks.iter().map(|&(l, t)| (l, md_slot(t))).collect(),
         };
@@ -971,7 +1149,9 @@ impl BigSource<'_> {
             }
             let e = (at + len as usize).min(end);
             match out.last_mut() {
-                Some(sec) if last.is_some_and(|l| l as u8 == slot as u8) => sec.byte_range.end = ByteIndex(e - start),
+                Some(sec) if last.is_some_and(|l| l as u8 == slot as u8) => {
+                    sec.byte_range.end = ByteIndex(e - start)
+                }
                 _ => out.push(LayoutSection {
                     leading_space: 0.0,
                     byte_range: ByteIndex(at - start)..ByteIndex(e - start),
@@ -989,7 +1169,13 @@ pub fn layout(text: &str, kind: FileKind, style: &EditorStyle, wrap_width: f32) 
 }
 
 /// `layout`, with the fenced code blocks of a Markdown text coloured by `code` (see `codehl`).
-pub fn layout_with(text: &str, kind: FileKind, style: &EditorStyle, wrap_width: f32, code: Option<&dyn CodeHighlighter>) -> LayoutJob {
+pub fn layout_with(
+    text: &str,
+    kind: FileKind,
+    style: &EditorStyle,
+    wrap_width: f32,
+    code: Option<&dyn CodeHighlighter>,
+) -> LayoutJob {
     if text.len() > limit() || text.is_empty() {
         return plain_job(text, style, wrap_width);
     }
@@ -1003,12 +1189,26 @@ pub fn layout_with(text: &str, kind: FileKind, style: &EditorStyle, wrap_width: 
                 slot.lines.clear();
             }
             let toks = slot.hl.tokens();
-            let spans = code.map(|c| super::codehl::spans(text, toks, |lang, body| c.get(lang, body))).unwrap_or_default();
+            let spans = code
+                .map(|c| super::codehl::spans(text, toks, |lang, body| c.get(lang, body)))
+                .unwrap_or_default();
             if spans.is_empty() {
-                build_job(text, wrap_width, &formats(style), toks.iter().map(|&(l, t)| (l, md_slot(t))), toks.len())
+                build_job(
+                    text,
+                    wrap_width,
+                    &formats(style),
+                    toks.iter().map(|&(l, t)| (l, md_slot(t))),
+                    toks.len(),
+                )
             } else {
                 let toks = with_code(toks, &spans);
-                build_job(text, wrap_width, &formats(style), toks.iter().copied(), toks.len())
+                build_job(
+                    text,
+                    wrap_width,
+                    &formats(style),
+                    toks.iter().copied(),
+                    toks.len(),
+                )
             }
         }),
         #[cfg(feature = "typst")]
@@ -1018,12 +1218,21 @@ pub fn layout_with(text: &str, kind: FileKind, style: &EditorStyle, wrap_width: 
             let old_len = slot.hl.text().len();
             let old_inc = slot.hl.incremental_updates();
             slot.hl.update(text);
-            if slot.hl.children_redone() > 0 || slot.hl.incremental_updates() != old_inc || slot.hl.text().len() != old_len {
+            if slot.hl.children_redone() > 0
+                || slot.hl.incremental_updates() != old_inc
+                || slot.hl.text().len() != old_len
+            {
                 slot.lines.clear();
                 slot.hashes.clear();
             }
             let toks = slot.hl.tokens();
-            build_job(text, wrap_width, &formats(style), toks.iter().map(|&(l, t)| (l, typ_slot(t))), toks.len())
+            build_job(
+                text,
+                wrap_width,
+                &formats(style),
+                toks.iter().map(|&(l, t)| (l, typ_slot(t))),
+                toks.len(),
+            )
         }),
         _ => return plain_job(text, style, wrap_width),
     };
@@ -1086,7 +1295,10 @@ mod tests {
             assert_eq!(s.byte_range.start.0, at, "sections tile the text");
             assert!(s.byte_range.end.0 > at);
             let piece = &text.as_bytes()[at..s.byte_range.end.0];
-            assert!(!piece[..piece.len() - 1].contains(&b'\n'), "a section spans a line break: {piece:?}");
+            assert!(
+                !piece[..piece.len() - 1].contains(&b'\n'),
+                "a section spans a line break: {piece:?}"
+            );
             at = s.byte_range.end.0;
         }
         assert_eq!(at, text.len());
@@ -1107,12 +1319,17 @@ mod tests {
         let mut text = rich();
         let mut seed = 12345u64;
         for i in 0..120 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let mut at = (seed >> 33) as usize % (text.len() + 1);
             while !text.is_char_boundary(at) {
                 at -= 1;
             }
-            text.insert_str(at, ["a", "\n", "```\n", "$$", "---\n", "|", "*"][(seed >> 20) as usize % 7]);
+            text.insert_str(
+                at,
+                ["a", "\n", "```\n", "$$", "---\n", "|", "*"][(seed >> 20) as usize % 7],
+            );
             let job = layout(&text, FileKind::Markdown, &st, 500.0);
             check_job(&job, &text);
             // fresh: a text no cache matches closely (reversed order of calls through a different cache slot count is
@@ -1136,8 +1353,20 @@ mod tests {
         for (i, (x, y)) in a.rows.iter().zip(&b.rows).enumerate() {
             assert_eq!(x.pos, y.pos, "{ctx}: row {i} pos");
             assert_eq!(x.ends_with_newline, y.ends_with_newline, "{ctx}: row {i}");
-            assert_eq!(x.row.glyphs.len(), y.row.glyphs.len(), "{ctx}: row {i} glyphs");
-            let col = |r: &egui::epaint::text::PlacedRow| r.row.visuals.mesh.vertices.iter().map(|v| (v.pos, v.color)).collect::<Vec<_>>();
+            assert_eq!(
+                x.row.glyphs.len(),
+                y.row.glyphs.len(),
+                "{ctx}: row {i} glyphs"
+            );
+            let col = |r: &egui::epaint::text::PlacedRow| {
+                r.row
+                    .visuals
+                    .mesh
+                    .vertices
+                    .iter()
+                    .map(|v| (v.pos, v.color))
+                    .collect::<Vec<_>>()
+            };
             assert!(col(x) == col(y), "{ctx}: row {i} colours differ");
         }
     }
@@ -1149,7 +1378,13 @@ mod tests {
         use super::super::paragraphs::{LineCache, View};
         let st = style();
         let ctx = egui::Context::default();
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 500.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 500.0),
+            )),
+            ..Default::default()
+        };
         let mut out = ctx.run_ui(input, |ui| {
             for seed0 in [777u64, 4242, 99] {
                 let mut text = rich();
@@ -1157,7 +1392,9 @@ mod tests {
                 let mut big = super::super::paragraphs::LineCache::default();
                 let mut seed = seed0;
                 for i in 0..150 {
-                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
                     let mut at = (seed >> 33) as usize % (text.len() + 1);
                     while !text.is_char_boundary(at) {
                         at -= 1;
@@ -1170,20 +1407,40 @@ mod tests {
                             }
                             text.replace_range(at..end, "");
                         }
-                        _ => text.insert_str(at, ["a", "\n", "```\n", "$$", "---\n", "|", "*", "<!--", "-->\n", "\n\n"][(seed >> 20) as usize % 10]),
+                        _ => text.insert_str(
+                            at,
+                            [
+                                "a", "\n", "```\n", "$$", "---\n", "|", "*", "<!--", "-->\n",
+                                "\n\n",
+                            ][(seed >> 20) as usize % 10],
+                        ),
                     }
                     let wrap = if i % 40 == 39 { 300.0 } else { 500.0 };
                     let dirty = hl.update(big.text(), &text);
                     let src = big_source(Some(&hl), &st);
                     // A random viewport: only part is exact; then make everything exact and compare.
-                    let view = View { y: ((seed >> 5) % 4000) as f32, h: 500.0, carets: [Some(at.min(text.len())), None], target: None };
+                    let view = View {
+                        y: ((seed >> 5) % 4000) as f32,
+                        h: 500.0,
+                        carets: [Some(at.min(text.len())), None],
+                        target: None,
+                    };
                     let partial = big.layout_big(ui, &text, wrap, &src, dirty, &view).galley;
-                    let bad = partial.rows.windows(2).position(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0);
-                    assert!(bad.is_none(), "seed {seed0} edit {i}: partial layout has a gap or overlap at row {bad:?}");
+                    let bad = partial
+                        .rows
+                        .windows(2)
+                        .position(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0);
+                    assert!(
+                        bad.is_none(),
+                        "seed {seed0} edit {i}: partial layout has a gap or overlap at row {bad:?}"
+                    );
                     let l = big.refocus_with(ui, &View::all(), Some(&src));
                     let mine = match l {
                         Some(l) => l.galley,
-                        None => big.layout_big(ui, &text, wrap, &src, 0..0, &View::all()).galley,
+                        None => {
+                            big.layout_big(ui, &text, wrap, &src, 0..0, &View::all())
+                                .galley
+                        }
                     };
                     let job = layout(&text, FileKind::Markdown, &st, wrap);
                     let want = LineCache::default().layout(ui, job, &View::all()).galley;
@@ -1204,10 +1461,18 @@ mod tests {
         impl Waker for NoWake {
             fn wake(&self) {}
         }
-        let shared = crate::preview::markdown::codehl::SyntectHighlighter::shared(&(std::sync::Arc::new(NoWake) as std::sync::Arc<dyn Waker>));
+        let shared = crate::preview::markdown::codehl::SyntectHighlighter::shared(
+            &(std::sync::Arc::new(NoWake) as std::sync::Arc<dyn Waker>),
+        );
         let st = style();
         let ctx = egui::Context::default();
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        };
         let mut out = ctx.run_ui(input, |ui| {
             for mb in [1usize, 5] {
               for on in [false, true] {
@@ -1273,12 +1538,17 @@ mod tests {
         }
         let mut seed = 99u64;
         for i in 0..60 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let mut at = (seed >> 33) as usize % (text.len() + 1);
             while !text.is_char_boundary(at) {
                 at -= 1;
             }
-            text.insert_str(at, ["a", "\n", "#", "(", " ", "*"][(seed >> 20) as usize % 6]);
+            text.insert_str(
+                at,
+                ["a", "\n", "#", "(", " ", "*"][(seed >> 20) as usize % 6],
+            );
             let job = layout(&text, FileKind::Typst, &st, 500.0);
             check_job(&job, &text);
             let mut spans = Vec::new();
@@ -1302,22 +1572,54 @@ mod tests {
             fn get(&self, _: &str, body: &str) -> CodeHl {
                 // everything up to the first space (it may cross the line break) is a keyword
                 let end = body.find(' ').unwrap_or(body.len()) as u32;
-                CodeHl::Runs(vec![CodeRun { start: 0, end, class: CodeClass::Kw }].into())
+                CodeHl::Runs(
+                    vec![CodeRun {
+                        start: 0,
+                        end,
+                        class: CodeClass::Kw,
+                    }]
+                    .into(),
+                )
             }
         }
         let st = style();
         let text = "a\n```rs\nfn\né x\n```\n";
         let job = layout_with(text, FileKind::Markdown, &st, 500.0, Some(&Fake));
         check_job(&job, text);
-        let at = |b: usize| job.sections.iter().find(|s| s.byte_range.contains(&ByteIndex(b))).map(|s| s.format.color).unwrap_or_default();
+        let at = |b: usize| {
+            job.sections
+                .iter()
+                .find(|s| s.byte_range.contains(&ByteIndex(b)))
+                .map(|s| s.format.color)
+                .unwrap_or_default()
+        };
         let (fn_at, x_at) = (text.find("fn").unwrap_or(0), text.find("x\n").unwrap_or(0));
         assert_eq!(at(fn_at), st.keyword);
-        assert_eq!(at(x_at), st.text, "gaps between runs use the plain text colour");
+        assert_eq!(
+            at(x_at),
+            st.text,
+            "gaps between runs use the plain text colour"
+        );
         let t2 = "```rs\nplain\n```\n```zz\nplain\n```\n";
         let j2 = layout_with(t2, FileKind::Markdown, &st, 500.0, Some(&NoHighlight));
-        assert!(j2.sections.iter().filter(|s| s.format.background != egui::Color32::TRANSPARENT).all(|s| s.format.expand_bg == 0.0));
-        let at2 = |b: usize| j2.sections.iter().find(|s| s.byte_range.contains(&ByteIndex(b))).map(|s| s.format.color).unwrap_or_default();
-        assert_eq!(at2(7), st.text, "block without runs uses the plain text colour");
+        assert!(
+            j2.sections
+                .iter()
+                .filter(|s| s.format.background != egui::Color32::TRANSPARENT)
+                .all(|s| s.format.expand_bg == 0.0)
+        );
+        let at2 = |b: usize| {
+            j2.sections
+                .iter()
+                .find(|s| s.byte_range.contains(&ByteIndex(b)))
+                .map(|s| s.format.color)
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            at2(7),
+            st.text,
+            "block without runs uses the plain text colour"
+        );
         assert_eq!(at(0), st.text);
         // without a highlighter nothing changes
         assert!(per_byte(&layout(text, FileKind::Markdown, &st, 500.0)) != per_byte(&job));
@@ -1352,7 +1654,11 @@ mod tests {
         out
     }
 
-    fn job_line_sections(job: &LayoutJob, start: usize, end: usize) -> Vec<(std::ops::Range<usize>, TextFormat)> {
+    fn job_line_sections(
+        job: &LayoutJob,
+        start: usize,
+        end: usize,
+    ) -> Vec<(std::ops::Range<usize>, TextFormat)> {
         if start == end {
             for s in &job.sections {
                 if s.byte_range.start.0 <= start && start < s.byte_range.end.0 {
@@ -1375,7 +1681,13 @@ mod tests {
         out
     }
 
-    fn assert_sections_match_layout_with(text: &str, kind: FileKind, st: &EditorStyle, code: Option<&dyn CodeHighlighter>, ctx: &str) {
+    fn assert_sections_match_layout_with(
+        text: &str,
+        kind: FileKind,
+        st: &EditorStyle,
+        code: Option<&dyn CodeHighlighter>,
+        ctx: &str,
+    ) {
         use super::super::paragraphs::Sections;
         let want_job = layout_with(text, kind, st, 500.0, code);
         let (eager, _) = incremental_source(text, kind, st, code);
@@ -1385,7 +1697,10 @@ mod tests {
             let want = job_line_sections(&want_job, start, end);
             for (mode, src) in [("eager", &eager), ("lazy", &lazy)] {
                 src.sections(text, start, end, &mut out);
-                let got: Vec<_> = out.iter().map(|s| (s.byte_range.start.0..s.byte_range.end.0, s.format.clone())).collect();
+                let got: Vec<_> = out
+                    .iter()
+                    .map(|s| (s.byte_range.start.0..s.byte_range.end.0, s.format.clone()))
+                    .collect();
                 assert_eq!(got, want, "{ctx} ({mode}) line {i} ({start}..{end})");
             }
         }
@@ -1401,8 +1716,24 @@ mod tests {
                     return CodeHl::Plain;
                 }
                 let mid = body.len() / 2;
-                let mid = (mid..=body.len()).find(|&i| body.is_char_boundary(i)).unwrap_or(body.len());
-                CodeHl::Runs(vec![CodeRun { start: 0, end: mid as u32, class: CodeClass::Kw }, CodeRun { start: mid as u32, end: body.len() as u32, class: CodeClass::Comment }].into())
+                let mid = (mid..=body.len())
+                    .find(|&i| body.is_char_boundary(i))
+                    .unwrap_or(body.len());
+                CodeHl::Runs(
+                    vec![
+                        CodeRun {
+                            start: 0,
+                            end: mid as u32,
+                            class: CodeClass::Kw,
+                        },
+                        CodeRun {
+                            start: mid as u32,
+                            end: body.len() as u32,
+                            class: CodeClass::Comment,
+                        },
+                    ]
+                    .into(),
+                )
             }
         }
         let st = style();
@@ -1413,9 +1744,27 @@ mod tests {
             "a\n\n",
         ];
         for (i, md) in md_cases.iter().enumerate() {
-            assert_sections_match_layout_with(md, FileKind::Markdown, &st, None, &format!("md plain {i}"));
-            assert_sections_match_layout_with(md, FileKind::Markdown, &st, Some(&MultiLineCode), &format!("md codehl {i}"));
-            assert_sections_match_layout_with(md, FileKind::Markdown, &st, Some(&NoHighlight), &format!("md nohl {i}"));
+            assert_sections_match_layout_with(
+                md,
+                FileKind::Markdown,
+                &st,
+                None,
+                &format!("md plain {i}"),
+            );
+            assert_sections_match_layout_with(
+                md,
+                FileKind::Markdown,
+                &st,
+                Some(&MultiLineCode),
+                &format!("md codehl {i}"),
+            );
+            assert_sections_match_layout_with(
+                md,
+                FileKind::Markdown,
+                &st,
+                Some(&NoHighlight),
+                &format!("md nohl {i}"),
+            );
         }
 
         #[cfg(feature = "typst")]
@@ -1426,7 +1775,13 @@ mod tests {
                 "a\n\n",
             ];
             for (i, typ) in typ_cases.iter().enumerate() {
-                assert_sections_match_layout_with(typ, FileKind::Typst, &st, None, &format!("typ {i}"));
+                assert_sections_match_layout_with(
+                    typ,
+                    FileKind::Typst,
+                    &st,
+                    None,
+                    &format!("typ {i}"),
+                );
             }
         }
     }
@@ -1439,20 +1794,36 @@ mod tests {
         impl CodeHighlighter for Fake {
             fn get(&self, _: &str, body: &str) -> CodeHl {
                 let end = body.find(' ').unwrap_or(body.len()) as u32;
-                CodeHl::Runs(vec![CodeRun { start: 0, end, class: CodeClass::Kw }].into())
+                CodeHl::Runs(
+                    vec![CodeRun {
+                        start: 0,
+                        end,
+                        class: CodeClass::Kw,
+                    }]
+                    .into(),
+                )
             }
         }
         let st = style();
         let ctx = egui::Context::default();
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 500.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 500.0),
+            )),
+            ..Default::default()
+        };
         let mut out = ctx.run_ui(input, |ui| {
             for (use_code, seed0) in [(false, 777u64), (true, 4242u64)] {
-                let code: Option<&dyn CodeHighlighter> = use_code.then_some(&Fake as &dyn CodeHighlighter);
+                let code: Option<&dyn CodeHighlighter> =
+                    use_code.then_some(&Fake as &dyn CodeHighlighter);
                 let mut text = format!("---\ntitle: Test\n---\n\n{}", rich());
                 let mut cache = LineCache::default();
                 let mut seed = seed0;
                 for i in 0..120 {
-                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
                     let mut at = (seed >> 33) as usize % (text.len() + 1);
                     while !text.is_char_boundary(at) {
                         at -= 1;
@@ -1465,22 +1836,47 @@ mod tests {
                             }
                             text.replace_range(at..end, "");
                         }
-                        _ => text.insert_str(at, ["a", "\n", "```\n", "$$", "---\n", "|", "*", "<!--", "-->\n", "\n\n"][(seed >> 20) as usize % 10]),
+                        _ => text.insert_str(
+                            at,
+                            [
+                                "a", "\n", "```\n", "$$", "---\n", "|", "*", "<!--", "-->\n",
+                                "\n\n",
+                            ][(seed >> 20) as usize % 10],
+                        ),
                     }
                     let wrap = if i % 40 == 39 { 300.0 } else { 500.0 };
                     let (src, dirty) = incremental_source(&text, FileKind::Markdown, &st, code);
-                    let view = View { y: ((seed >> 5) % 4000) as f32, h: 500.0, carets: [Some(at.min(text.len())), None], target: None };
+                    let view = View {
+                        y: ((seed >> 5) % 4000) as f32,
+                        h: 500.0,
+                        carets: [Some(at.min(text.len())), None],
+                        target: None,
+                    };
                     let partial = cache.layout_big(ui, &text, wrap, &src, dirty, &view).galley;
-                    let bad = partial.rows.windows(2).position(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0);
-                    assert!(bad.is_none(), "code={use_code} seed={seed0} edit={i}: partial layout overlap at {bad:?}");
+                    let bad = partial
+                        .rows
+                        .windows(2)
+                        .position(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0);
+                    assert!(
+                        bad.is_none(),
+                        "code={use_code} seed={seed0} edit={i}: partial layout overlap at {bad:?}"
+                    );
                     let lazy = incremental_source_lazy(FileKind::Markdown, &st, code);
                     let mine = match cache.refocus_with(ui, &View::all(), Some(&lazy)) {
                         Some(l) => l.galley,
-                        None => cache.layout_big(ui, &text, wrap, &lazy, 0..0, &View::all()).galley,
+                        None => {
+                            cache
+                                .layout_big(ui, &text, wrap, &lazy, 0..0, &View::all())
+                                .galley
+                        }
                     };
                     let job = layout_with(&text, FileKind::Markdown, &st, wrap, code);
                     let want = LineCache::default().layout(ui, job, &View::all()).galley;
-                    same_galley(&mine, &want, &format!("md incremental code={use_code} seed={seed0} edit={i}"));
+                    same_galley(
+                        &mine,
+                        &want,
+                        &format!("md incremental code={use_code} seed={seed0} edit={i}"),
+                    );
                 }
             }
         });
@@ -1493,7 +1889,13 @@ mod tests {
         use super::super::paragraphs::{LineCache, View};
         let st = style();
         let ctx = egui::Context::default();
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 500.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 500.0),
+            )),
+            ..Default::default()
+        };
         let mut out = ctx.run_ui(input, |ui| {
             let mut text = String::new();
             for i in 0..40 {
@@ -1540,16 +1942,35 @@ mod tests {
     fn split_points_only_between_ligature_characters() {
         assert_eq!(split_points("a -> b", 0..6), vec![3]);
         assert_eq!(split_points("a<=>b", 0..5), vec![2, 3]);
-        assert!(split_points("a - b >", 0..7).is_empty(), "single characters stay");
-        assert_eq!(split_points("->=", 1..3), vec![2], "range ends are not split");
-        assert_eq!(split_points("é->", 0..4), vec![3], "non-ASCII neighbours are fine");
+        assert!(
+            split_points("a - b >", 0..7).is_empty(),
+            "single characters stay"
+        );
+        assert_eq!(
+            split_points("->=", 1..3),
+            vec![2],
+            "range ends are not split"
+        );
+        assert_eq!(
+            split_points("é->", 0..4),
+            vec![3],
+            "non-ASCII neighbours are fine"
+        );
         assert!(split_points("", 0..0).is_empty());
     }
 
     fn sections_of(text: &str, st: &EditorStyle) -> Vec<(String, bool)> {
         let job = layout(text, FileKind::Markdown, st, 800.0);
         check_job(&job, text);
-        job.sections.iter().map(|s| (text[s.byte_range.start.0..s.byte_range.end.0].to_string(), s.format.background != Color32::TRANSPARENT)).collect()
+        job.sections
+            .iter()
+            .map(|s| {
+                (
+                    text[s.byte_range.start.0..s.byte_range.end.0].to_string(),
+                    s.format.background != Color32::TRANSPARENT,
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -1561,7 +1982,10 @@ mod tests {
         // Default: prose keeps `->` together, code is split.
         let v = sections_of(text, &st);
         assert!(has(&v, "a -> b "), "{v:?}");
-        assert!(has(&v, "`x-") && has(&v, ">y`") && has(&v, "=") && has(&v, ">\n"), "{v:?}");
+        assert!(
+            has(&v, "`x-") && has(&v, ">y`") && has(&v, "=") && has(&v, ">\n"),
+            "{v:?}"
+        );
         // In code too: nothing is split.
         st.ligatures_in_code = true;
         let v = sections_of(text, &st);
@@ -1577,7 +2001,10 @@ mod tests {
         st.font_ligates = true;
         st.code_bg = Color32::TRANSPARENT;
         let v = sections_of(text, &st);
-        assert!(has(&v, "a -> b ") && has(&v, "`x-") && has(&v, ">y`"), "{v:?}");
+        assert!(
+            has(&v, "a -> b ") && has(&v, "`x-") && has(&v, ">y`"),
+            "{v:?}"
+        );
     }
 
     #[test]
@@ -1595,28 +2022,52 @@ mod tests {
     #[cfg(feature = "font-lilex")]
     fn lilex_arrow_is_a_ligature_unless_split() {
         let ctx = egui::Context::default();
-        let choice = crate::theme::FontChoice { editor: "lilex".into(), ..Default::default() };
+        let choice = crate::theme::FontChoice {
+            editor: "lilex".into(),
+            ..Default::default()
+        };
         assert!(crate::theme::install_fonts(&ctx, &choice).is_empty());
         let fam = FontFamily::Name("editor".into());
         let fmt = TextFormat::simple(FontId::new(40.0, fam), Color32::WHITE);
         let text = "a -> b";
         let one = LayoutJob::single_section(text.into(), fmt.clone());
-        let mut split = LayoutJob { text: text.into(), ..Default::default() };
+        let mut split = LayoutJob {
+            text: text.into(),
+            ..Default::default()
+        };
         for (a, b) in [(0, 3), (3, 4), (4, 6)] {
-            split.sections.push(LayoutSection { leading_space: 0.0, byte_range: ByteIndex(a)..ByteIndex(b), format: fmt.clone() });
+            split.sections.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: ByteIndex(a)..ByteIndex(b),
+                format: fmt.clone(),
+            });
         }
         assert_eq!(split.sections.len(), 3);
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 200.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 200.0),
+            )),
+            ..Default::default()
+        };
         let lay = |ui: &mut egui::Ui| {
-            let (g1, g2) = ui.fonts_mut(|f| (f.layout_job(one.clone()), f.layout_job(split.clone())));
+            let (g1, g2) =
+                ui.fonts_mut(|f| (f.layout_job(one.clone()), f.layout_job(split.clone())));
             let a = &g1.rows[0].glyphs;
             let b = &g2.rows[0].glyphs;
             assert_eq!(a.len(), text.chars().count(), "one glyph per char");
             assert_eq!(b.len(), a.len());
             let xs: Vec<f32> = a.iter().map(|g| g.pos.x).collect();
-            assert!(xs.windows(2).all(|w| w[0] < w[1]), "caret positions grow: {xs:?}");
+            assert!(
+                xs.windows(2).all(|w| w[0] < w[1]),
+                "caret positions grow: {xs:?}"
+            );
             let (l, r) = (&a[2..4], &b[2..4]);
-            assert_ne!([l[0].uv_rect.size, l[1].uv_rect.size], [r[0].uv_rect.size, r[1].uv_rect.size], "the ligature draws other shapes");
+            assert_ne!(
+                [l[0].uv_rect.size, l[1].uv_rect.size],
+                [r[0].uv_rect.size, r[1].uv_rect.size],
+                "the ligature draws other shapes"
+            );
             assert_eq!(a[0].uv_rect.size, b[0].uv_rect.size, "`a` is the same");
         };
         // Fonts set with `set_fonts` apply at the start of the next pass.
@@ -1661,15 +2112,30 @@ mod bench {
     /// Cost of the literal splitting: sections and job build time (no shaping) of a 100 KB note, and one shaped paragraph.
     #[test]
     fn ligature_split_cost() {
-        let text = md_note().replace("`code`,", "`a->b => c`, | --- | -->").replace("quote", "quote ->");
+        let text = md_note()
+            .replace("`code`,", "`a->b => c`, | --- | -->")
+            .replace("quote", "quote ->");
         let para = "Paragraph: a -> b => c != d with `x->y` and [[Ideas]] https://example.org/a-b, again -> and => here.";
         let ctx = egui::Context::default();
-        let choice = crate::theme::FontChoice { editor: "lilex".into(), ..Default::default() };
+        let choice = crate::theme::FontChoice {
+            editor: "lilex".into(),
+            ..Default::default()
+        };
         crate::theme::install_fonts(&ctx, &choice);
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0))), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 400.0),
+            )),
+            ..Default::default()
+        };
         ctx.run_ui(input.clone(), |_| {}).textures_delta.clear();
         let mut shaped = [0.0f64; 3];
-        let modes = [("all ligatures", true, true), ("default (not in code)", true, false), ("off", false, false)];
+        let modes = [
+            ("all ligatures", true, true),
+            ("default (not in code)", true, false),
+            ("off", false, false),
+        ];
         for (k, (label, lig, code)) in modes.into_iter().enumerate() {
             let mut st = EditorStyle::from_model(&editor_colors(false, 14.0));
             (st.ligatures, st.ligatures_in_code, st.font_ligates) = (lig, code, true);
@@ -1694,7 +2160,11 @@ mod bench {
             .textures_delta
             .clear();
             shaped[k] = med(sh);
-            eprintln!("LIG {label}: {n} sections, job build median {:.3} ms, shaped paragraph median {:.4} ms", med(v), shaped[k]);
+            eprintln!(
+                "LIG {label}: {n} sections, job build median {:.3} ms, shaped paragraph median {:.4} ms",
+                med(v),
+                shaped[k]
+            );
         }
     }
 
@@ -1711,7 +2181,10 @@ mod bench {
             seed ^= seed >> 7;
             seed ^= seed << 17;
             // type inside prose: after the anchor text at a random occurrence
-            let occ: Vec<usize> = text.match_indices(anchor).map(|(k, m)| k + m.len()).collect();
+            let occ: Vec<usize> = text
+                .match_indices(anchor)
+                .map(|(k, m)| k + m.len())
+                .collect();
             let at = occ[(seed >> 8) as usize % occ.len()];
             text.insert(at, 'x');
             let t = Instant::now();
@@ -1719,15 +2192,29 @@ mod bench {
             v.push(t.elapsed().as_secs_f64() * 1e3);
             std::hint::black_box(j);
         }
-        eprintln!("HLBENCH {label}: {} bytes, {sections} sections; first layout {open:.3} ms; per keystroke layout median {:.3} ms", text.len(), med(v));
+        eprintln!(
+            "HLBENCH {label}: {} bytes, {sections} sections; first layout {open:.3} ms; per keystroke layout median {:.3} ms",
+            text.len(),
+            med(v)
+        );
     }
 
     #[test]
     #[ignore]
     fn layout_bench() {
-        run("markdown", FileKind::Markdown, md_note(), "Lorem ipsum dolor sit amet, ");
+        run(
+            "markdown",
+            FileKind::Markdown,
+            md_note(),
+            "Lorem ipsum dolor sit amet, ",
+        );
         #[cfg(feature = "typst")]
-        run("typst", FileKind::Typst, typ_note(), "lorem ipsum dolor sit amet");
+        run(
+            "typst",
+            FileKind::Typst,
+            typ_note(),
+            "lorem ipsum dolor sit amet",
+        );
     }
 
     /// Keystroke layout with and without the code highlighter (20 rust blocks in 100 KB).
@@ -1750,7 +2237,9 @@ mod bench {
             }
             s
         };
-        let hl = crate::preview::markdown::codehl::SyntectHighlighter::shared(&(Arc::new(NoWake) as Arc<dyn Waker>));
+        let hl = crate::preview::markdown::codehl::SyntectHighlighter::shared(
+            &(Arc::new(NoWake) as Arc<dyn Waker>),
+        );
         let st = EditorStyle::from_model(&editor_colors(false, 14.0));
         let _ = layout_with(&note, FileKind::Markdown, &st, 800.0, Some(&*hl));
         std::thread::sleep(std::time::Duration::from_millis(1500));

@@ -39,7 +39,10 @@ pub fn scan(text: &str, query: &str, case: bool) -> Vec<Match> {
         last_c += text[last_b..b].chars().count();
         last_b = b;
         let len_c = text[b..b + n.len()].chars().count();
-        out.push(Match { b: b..b + n.len(), c: last_c..last_c + len_c });
+        out.push(Match {
+            b: b..b + n.len(),
+            c: last_c..last_c + len_c,
+        });
     }
     out
 }
@@ -48,11 +51,18 @@ pub fn scan(text: &str, query: &str, case: bool) -> Vec<Match> {
 pub fn scan_regex(text: &str, re: &Regex) -> Vec<Match> {
     let mut out = Vec::new();
     let (mut last_b, mut last_c) = (0usize, 0usize);
-    for m in re.find_iter(text).filter(|m| !m.is_empty()).take(MAX_MATCHES) {
+    for m in re
+        .find_iter(text)
+        .filter(|m| !m.is_empty())
+        .take(MAX_MATCHES)
+    {
         last_c += text[last_b..m.start()].chars().count();
         last_b = m.start();
         let len_c = m.as_str().chars().count();
-        out.push(Match { b: m.range(), c: last_c..last_c + len_c });
+        out.push(Match {
+            b: m.range(),
+            c: last_c..last_c + len_c,
+        });
     }
     out
 }
@@ -148,7 +158,9 @@ impl FindModel {
 
     /// The compile error of the current query only (not of an earlier one, e.g. after the query was cleared).
     fn compile_error(&self) -> Option<&(String, String)> {
-        let c = self.compiled.as_ref().filter(|c| self.regex && !self.query.is_empty() && c.query == self.query && c.case == self.case)?;
+        let c = self.compiled.as_ref().filter(|c| {
+            self.regex && !self.query.is_empty() && c.query == self.query && c.case == self.case
+        })?;
         c.re.as_ref().err()
     }
 
@@ -186,16 +198,26 @@ impl FindModel {
             Vec::new()
         } else {
             self.compile();
-            self.regex_ref().map(|re| scan_regex(text, re)).unwrap_or_default()
+            self.regex_ref()
+                .map(|re| scan_regex(text, re))
+                .unwrap_or_default()
         };
         if first || self.cur >= self.matches.len() {
-            self.cur = self.matches.iter().position(|m| m.b.start >= from).unwrap_or(0);
+            self.cur = self
+                .matches
+                .iter()
+                .position(|m| m.b.start >= from)
+                .unwrap_or(0);
         }
     }
 
     /// Compiles the query unless the cached pattern is for the same (query, case).
     fn compile(&mut self) {
-        if self.compiled.as_ref().is_some_and(|c| c.query == self.query && c.case == self.case) {
+        if self
+            .compiled
+            .as_ref()
+            .is_some_and(|c| c.query == self.query && c.case == self.case)
+        {
             return;
         }
         #[cfg(test)]
@@ -210,7 +232,11 @@ impl FindModel {
             .dfa_size_limit(1 << 20)
             .build()
             .map_err(|e| (short_error(&e.to_string()), e.to_string()));
-        self.compiled = Some(Compiled { query: self.query.clone(), case: self.case, re });
+        self.compiled = Some(Compiled {
+            query: self.query.clone(),
+            case: self.case,
+            re,
+        });
     }
 
     /// Replacement text for match `m` of `text`: literal in plain mode; in regex mode `$1`/`${name}`/`$$` expanded.
@@ -270,11 +296,19 @@ impl FindModel {
     }
 
     fn replace_current_parts(&self, tabs: &mut Tabs, docs: &mut DocStore, ti: usize) -> bool {
-        let Some(m) = self.matches.get(self.cur).cloned() else { return false };
-        let Some(path) = tabs.tabs.get(ti).map(|t| t.path.clone()) else { return false };
-        let Some(doc) = docs.get_mut(&path).filter(|d| !d.read_only) else { return false };
+        let Some(m) = self.matches.get(self.cur).cloned() else {
+            return false;
+        };
+        let Some(path) = tabs.tabs.get(ti).map(|t| t.path.clone()) else {
+            return false;
+        };
+        let Some(doc) = docs.get_mut(&path).filter(|d| !d.read_only) else {
+            return false;
+        };
         // Stale match (doc moved on): refuse; the next frame rescans.
-        let Some(rep) = self.replacement(&doc.text, &m) else { return false };
+        let Some(rep) = self.replacement(&doc.text, &m) else {
+            return false;
+        };
         let at = m.b.start + rep.len();
         let ok = doc.apply_edit(m.b.clone(), &rep);
         if ok {
@@ -288,7 +322,12 @@ impl FindModel {
         self.replace_and_select_next_parts(&mut state.tabs, &mut state.docs, ti)
     }
 
-    fn replace_and_select_next_parts(&mut self, tabs: &mut Tabs, docs: &mut DocStore, ti: usize) -> bool {
+    fn replace_and_select_next_parts(
+        &mut self,
+        tabs: &mut Tabs,
+        docs: &mut DocStore,
+        ti: usize,
+    ) -> bool {
         if !self.replace_current_parts(tabs, docs, ti) {
             return false;
         }
@@ -308,17 +347,25 @@ impl FindModel {
     }
 
     fn replace_all_parts(&self, tabs: &mut Tabs, docs: &mut DocStore, ti: usize) -> bool {
-        let (Some(first), Some(last)) = (self.matches.first(), self.matches.last()) else { return false };
+        let (Some(first), Some(last)) = (self.matches.first(), self.matches.last()) else {
+            return false;
+        };
         let (s, e) = (first.b.start, last.b.end);
-        let Some(path) = tabs.tabs.get(ti).map(|t| t.path.clone()) else { return false };
-        let Some(doc) = docs.get_mut(&path) else { return false };
+        let Some(path) = tabs.tabs.get(ti).map(|t| t.path.clone()) else {
+            return false;
+        };
+        let Some(doc) = docs.get_mut(&path) else {
+            return false;
+        };
         if doc.read_only {
             return false;
         }
         let mut new = String::with_capacity(e - s);
         let mut at = s;
         for m in &self.matches {
-            let Some(rep) = self.replacement(&doc.text, m) else { return false };
+            let Some(rep) = self.replacement(&doc.text, m) else {
+                return false;
+            };
             new.push_str(&doc.text[at..m.b.start]);
             new.push_str(&rep);
             at = m.b.end;
@@ -355,7 +402,10 @@ mod tests {
 
     #[test]
     fn refresh_current_and_wrap() {
-        let mut f = FindModel { query: "ab".into(), ..Default::default() };
+        let mut f = FindModel {
+            query: "ab".into(),
+            ..Default::default()
+        };
         let text = "ab x ab y AB";
         f.refresh(text, 1, 3);
         assert_eq!(f.matches().len(), 3);
@@ -372,7 +422,11 @@ mod tests {
         assert_eq!(f.matches().len(), 3);
         assert_eq!(f.current_index(), 2);
         f.refresh("ab", 3, 0);
-        assert_eq!(f.current_index(), 0, "index past the end resets to the cursor match");
+        assert_eq!(
+            f.current_index(),
+            0,
+            "index past the end resets to the cursor match"
+        );
     }
 
     #[test]
@@ -407,7 +461,12 @@ mod tests {
     }
 
     fn rx(query: &str) -> FindModel {
-        FindModel { query: query.into(), regex: true, case: true, ..Default::default() }
+        FindModel {
+            query: query.into(),
+            regex: true,
+            case: true,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -452,7 +511,11 @@ mod tests {
         f.refresh("(ab ab", 1, 0);
         f.toggle_regex();
         f.refresh("(ab ab", 1, 0);
-        assert_eq!((f.error(), f.matches().len()), (None, 1), "plain mode: literal");
+        assert_eq!(
+            (f.error(), f.matches().len()),
+            (None, 1),
+            "plain mode: literal"
+        );
     }
 
     #[test]
@@ -479,11 +542,20 @@ mod tests {
         }
 
         fn text<U>(state: &AppState<U>) -> String {
-            state.docs.get(&state.vault_path("n.md")).expect("doc").text.clone()
+            state
+                .docs
+                .get(&state.vault_path("n.md"))
+                .expect("doc")
+                .text
+                .clone()
         }
 
         fn model<U>(state: &AppState<U>, query: &str, replace: &str) -> FindModel {
-            let mut f = FindModel { query: query.into(), replace: replace.into(), ..Default::default() };
+            let mut f = FindModel {
+                query: query.into(),
+                replace: replace.into(),
+                ..Default::default()
+            };
             let doc = state.docs.get(&state.vault_path("n.md")).expect("doc");
             f.refresh(&doc.text, doc.version, 0);
             f
@@ -517,10 +589,18 @@ mod tests {
         fn replace_all_is_one_edit() {
             let (_d, mut state) = setup("a-b-a-b-a");
             let f = model(&state, "a", "xyz");
-            let v0 = state.docs.get(&state.vault_path("n.md")).expect("doc").version;
+            let v0 = state
+                .docs
+                .get(&state.vault_path("n.md"))
+                .expect("doc")
+                .version;
             assert!(f.replace_all(&mut state, 0));
             assert_eq!(text(&state), "xyz-b-xyz-b-xyz");
-            let v1 = state.docs.get(&state.vault_path("n.md")).expect("doc").version;
+            let v1 = state
+                .docs
+                .get(&state.vault_path("n.md"))
+                .expect("doc")
+                .version;
             assert_eq!(v1, v0 + 1, "a single version bump, a single undo step");
             assert_eq!(state.tabs.tabs[0].pending_cursor, Some(0..0));
             let none = model(&state, "nothing", "x");
@@ -528,7 +608,13 @@ mod tests {
         }
 
         fn rmodel<U>(state: &AppState<U>, query: &str, replace: &str, regex: bool) -> FindModel {
-            let mut f = FindModel { query: query.into(), replace: replace.into(), regex, case: true, ..Default::default() };
+            let mut f = FindModel {
+                query: query.into(),
+                replace: replace.into(),
+                regex,
+                case: true,
+                ..Default::default()
+            };
             let doc = state.docs.get(&state.vault_path("n.md")).expect("doc");
             f.refresh(&doc.text, doc.version, 0);
             f
@@ -541,10 +627,21 @@ mod tests {
             assert!(f.replace_current(&mut state, 0));
             assert_eq!(text(&state), "v1=k1 $ k2=v2");
             f.refresh(&text(&state), 99, 0);
-            let v0 = state.docs.get(&state.vault_path("n.md")).expect("doc").version;
+            let v0 = state
+                .docs
+                .get(&state.vault_path("n.md"))
+                .expect("doc")
+                .version;
             assert!(f.replace_all(&mut state, 0));
             assert_eq!(text(&state), "v1=k1 $ v2=k2 $");
-            assert_eq!(state.docs.get(&state.vault_path("n.md")).expect("doc").version, v0 + 1);
+            assert_eq!(
+                state
+                    .docs
+                    .get(&state.vault_path("n.md"))
+                    .expect("doc")
+                    .version,
+                v0 + 1
+            );
         }
 
         #[test]

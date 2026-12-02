@@ -13,7 +13,10 @@
 //! The persisted geometry is plain numbers (`AuxWindowGeom`, no egui types). Position is only recorded and restored
 //! where the platform reports one (X11, Windows, macOS); on Wayland clients can neither read nor set window positions,
 //! `outer_rect` is `None` and the compositor places the window.
-use egui::{Align2, Context, Id, LayerId, Order, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportCommand, ViewportId};
+use egui::{
+    Align2, Context, Id, LayerId, Order, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportCommand,
+    ViewportId,
+};
 use iron_sheets_core::config::AuxWindowGeom;
 
 /// What identifies and sizes an auxiliary window.
@@ -71,7 +74,13 @@ fn sane_pos(x: f32, y: f32) -> bool {
 }
 
 /// Shows the window. `focus` raises and focuses it (also the frame it is created in). `add` draws the content.
-pub fn show(ctx: &Context, spec: &AuxSpec, geom: &mut AuxWindowGeom, focus: bool, mut add: impl FnMut(&mut Ui)) -> Shown {
+pub fn show(
+    ctx: &Context,
+    spec: &AuxSpec,
+    geom: &mut AuxWindowGeom,
+    focus: bool,
+    mut add: impl FnMut(&mut Ui),
+) -> Shown {
     if !is_native(ctx) {
         return show_embedded(ctx, spec, focus, add);
     }
@@ -80,12 +89,20 @@ pub fn show(ctx: &Context, spec: &AuxSpec, geom: &mut AuxWindowGeom, focus: bool
     let first = ctx.data(|d| d.get_temp::<Initial>(key));
     let initial = first.unwrap_or_else(|| {
         let size = Vec2::new(geom.width, geom.height).max(spec.min_size);
-        let pos = geom.x.zip(geom.y).filter(|&(x, y)| sane_pos(x, y)).map(|(x, y)| egui::pos2(x, y));
+        let pos = geom
+            .x
+            .zip(geom.y)
+            .filter(|&(x, y)| sane_pos(x, y))
+            .map(|(x, y)| egui::pos2(x, y));
         let i = Initial { size, pos };
         ctx.data_mut(|d| d.insert_temp(key, i));
         i
     });
-    let mut builder = ViewportBuilder::default().with_title(spec.title).with_app_id("iron-sheets").with_inner_size(initial.size).with_min_inner_size(spec.min_size);
+    let mut builder = ViewportBuilder::default()
+        .with_title(spec.title)
+        .with_app_id("iron-sheets")
+        .with_inner_size(initial.size)
+        .with_min_inner_size(spec.min_size);
     if let Some(p) = initial.pos {
         builder = builder.with_position(p);
     }
@@ -105,7 +122,12 @@ pub fn show(ctx: &Context, spec: &AuxSpec, geom: &mut AuxWindowGeom, focus: bool
             // `inner_rect` is `None` on Wayland (no window positions); the viewport rect is the window size everywhere.
             let (close_requested, inner, outer, minimized) = ctx.input(|i| {
                 let v = i.viewport();
-                (v.close_requested(), v.inner_rect.unwrap_or_else(|| i.viewport_rect()), v.outer_rect, v.minimized.unwrap_or(false))
+                (
+                    v.close_requested(),
+                    v.inner_rect.unwrap_or_else(|| i.viewport_rect()),
+                    v.outer_rect,
+                    v.minimized.unwrap_or(false),
+                )
             });
             if !minimized {
                 let mut g = *geom;
@@ -117,7 +139,10 @@ pub fn show(ctx: &Context, spec: &AuxSpec, geom: &mut AuxWindowGeom, focus: bool
                     g.x = Some(o.min.x);
                     g.y = Some(o.min.y);
                 }
-                let moved = (g.width - geom.width).abs() > 0.5 || (g.height - geom.height).abs() > 0.5 || g.x != geom.x || g.y != geom.y;
+                let moved = (g.width - geom.width).abs() > 0.5
+                    || (g.height - geom.height).abs() > 0.5
+                    || g.x != geom.x
+                    || g.y != geom.y;
                 if moved {
                     *geom = g;
                     out.geom_changed = true;
@@ -149,11 +174,19 @@ pub fn show(ctx: &Context, spec: &AuxSpec, geom: &mut AuxWindowGeom, focus: bool
     out
 }
 
-fn show_embedded(ctx: &Context, spec: &AuxSpec, focus: bool, mut add: impl FnMut(&mut Ui)) -> Shown {
+fn show_embedded(
+    ctx: &Context,
+    spec: &AuxSpec,
+    focus: bool,
+    mut add: impl FnMut(&mut Ui),
+) -> Shown {
     // Centred, and always fully inside the app window, also after the window was made smaller.
     let screen = ctx.content_rect();
     let room = screen.shrink(6.0);
-    let size = Vec2::new(spec.default_size.x.min(room.width()), spec.default_size.y.min(room.height()));
+    let size = Vec2::new(
+        spec.default_size.x.min(room.width()),
+        spec.default_size.y.min(room.height()),
+    );
     let mut open = true;
     let win_id = Id::unique(("aux_window_embedded", spec.id));
     let layer = LayerId::new(Order::Middle, win_id);
@@ -171,9 +204,14 @@ fn show_embedded(ctx: &Context, spec: &AuxSpec, focus: bool, mut add: impl FnMut
         .constrain_to(room)
         .collapsible(false)
         .show(ctx, |ui| add(ui));
-    let mut out = Shown { close: !open, geom_changed: false };
+    let mut out = Shown {
+        close: !open,
+        geom_changed: false,
+    };
     // Esc closes it while it is the top window (a palette or dialog above it takes the key first).
-    if ctx.top_layer_id() == Some(layer) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if ctx.top_layer_id() == Some(layer)
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
         out.close = true;
     }
     out

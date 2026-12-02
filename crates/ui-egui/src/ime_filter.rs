@@ -46,7 +46,10 @@ mod tests {
     use egui::{Event, ImeEvent};
 
     fn pre(t: &str) -> Event {
-        Event::Ime(ImeEvent::Preedit { text: t.into(), active_range_chars: None })
+        Event::Ime(ImeEvent::Preedit {
+            text: t.into(),
+            active_range_chars: None,
+        })
     }
 
     #[test]
@@ -79,8 +82,15 @@ mod tests {
     #[test]
     fn commit_ends_the_composition() {
         let mut f = ImeFilter::default();
-        let mut ev = vec![pre("ka"), Event::Ime(ImeEvent::Commit("か".into())), pre("")];
+        let mut ev = vec![
+            pre("ka"),
+            Event::Ime(ImeEvent::Commit("か".into())),
+            pre(""),
+        ];
         f.filter(&mut ev);
-        assert_eq!(ev, vec![pre("ka"), Event::Ime(ImeEvent::Commit("か".into()))]);
+        assert_eq!(
+            ev,
+            vec![pre("ka"), Event::Ime(ImeEvent::Commit("か".into()))]
+        );
     }
 }

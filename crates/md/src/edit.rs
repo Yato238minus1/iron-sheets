@@ -86,18 +86,32 @@ fn parse_line(text: &str, ls: usize, le: usize) -> Parsed {
         }
     }
     let q = skip_blank(b, p, le);
-    let mut res = Parsed { marker_start: q, quote_end, marker: None, marker_end: q, content: q, task: false, quoted };
+    let mut res = Parsed {
+        marker_start: q,
+        quote_end,
+        marker: None,
+        marker_end: q,
+        content: q,
+        task: false,
+        quoted,
+    };
     if q >= le {
         return res;
     }
     let (marker, mend) = match b[q] {
-        c @ (b'-' | b'*' | b'+') if q + 1 == le || matches!(b[q + 1], b' ' | b'\t') => (Marker::Bullet(c), q + 1),
+        c @ (b'-' | b'*' | b'+') if q + 1 == le || matches!(b[q + 1], b' ' | b'\t') => {
+            (Marker::Bullet(c), q + 1)
+        }
         b'0'..=b'9' => {
             let mut k = q;
             while k < le && b[k].is_ascii_digit() {
                 k += 1;
             }
-            if k - q <= 9 && k < le && matches!(b[k], b'.' | b')') && (k + 1 == le || matches!(b[k + 1], b' ' | b'\t')) {
+            if k - q <= 9
+                && k < le
+                && matches!(b[k], b'.' | b')')
+                && (k + 1 == le || matches!(b[k + 1], b' ' | b'\t'))
+            {
                 let num = text[q..k].parse().unwrap_or(0);
                 (Marker::Ordered { num, delim: b[k] }, k + 1)
             } else {
@@ -110,7 +124,12 @@ fn parse_line(text: &str, ls: usize, le: usize) -> Parsed {
     res.marker_end = mend;
     let mut c = skip_blank(b, mend, le);
     // a single space is part of the marker; keep it simple and take all blanks
-    if c + 3 <= le && b[c] == b'[' && matches!(b[c + 1], b' ' | b'x' | b'X') && b[c + 2] == b']' && (c + 3 == le || matches!(b[c + 3], b' ' | b'\t')) {
+    if c + 3 <= le
+        && b[c] == b'['
+        && matches!(b[c + 1], b' ' | b'x' | b'X')
+        && b[c + 2] == b']'
+        && (c + 3 == le || matches!(b[c + 3], b' ' | b'\t'))
+    {
         res.task = true;
         c = skip_blank(b, c + 3, le);
     }
@@ -134,15 +153,27 @@ pub fn on_enter(text: &str, cursor: usize) -> Option<EditOp> {
     if p.marker.is_none() && cursor < p.quote_end {
         return None;
     }
-    let empty = if p.marker.is_some() { p.content >= le || text[p.content..le].trim().is_empty() } else { text[p.quote_end.min(le)..le].trim().is_empty() };
+    let empty = if p.marker.is_some() {
+        p.content >= le || text[p.content..le].trim().is_empty()
+    } else {
+        text[p.quote_end.min(le)..le].trim().is_empty()
+    };
     if empty {
         if cursor < le && !text[cursor..le].trim().is_empty() {
             return None;
         }
         // Empty item: drop the marker (keep an enclosing quote prefix).
-        let keep = if p.marker.is_some() && p.quoted { text[ls..p.quote_end].to_owned() } else { String::new() };
+        let keep = if p.marker.is_some() && p.quoted {
+            text[ls..p.quote_end].to_owned()
+        } else {
+            String::new()
+        };
         let at = ls + keep.len();
-        return Some(EditOp { range: ls..le, insert: keep, select: at..at });
+        return Some(EditOp {
+            range: ls..le,
+            insert: keep,
+            select: at..at,
+        });
     }
     let prefix_end = p.marker_start;
     let mut ins = String::from("\n");
@@ -172,7 +203,11 @@ pub fn on_enter(text: &str, cursor: usize) -> Option<EditOp> {
         }
     }
     let at = cursor + ins.len();
-    Some(EditOp { range: cursor..cursor, insert: ins, select: at..at })
+    Some(EditOp {
+        range: cursor..cursor,
+        insert: ins,
+        select: at..at,
+    })
 }
 
 /// Tab / Shift+Tab. Indents or outdents the list item under the cursor or every selected
@@ -184,7 +219,11 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
         std::mem::swap(&mut s, &mut e);
     }
     let first = line_start(text, s);
-    let last_pos = if e > s && text.as_bytes()[e - 1] == b'\n' { e - 1 } else { e };
+    let last_pos = if e > s && text.as_bytes()[e - 1] == b'\n' {
+        e - 1
+    } else {
+        e
+    };
     let last_le = line_end(text, last_pos);
     let region = &text[first..last_le];
     let multi = region.contains('\n');
@@ -203,7 +242,11 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
         let line = &text[ls..le];
         let parsed = parse_line(text, ls, le);
         let is_item = parsed.marker.is_some();
-        let width = if matches!(parsed.marker, Some(Marker::Ordered { .. })) { 4 } else { 2 };
+        let width = if matches!(parsed.marker, Some(Marker::Ordered { .. })) {
+            4
+        } else {
+            2
+        };
         let (mut add, mut remove) = (0, 0);
         let applies = multi || is_item || (outdent && line.starts_with([' ', '\t']));
         if applies {
@@ -221,7 +264,12 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
             out.push_str(&" ".repeat(add));
         }
         out.push_str(&line[remove..]);
-        lines.push(L { old_start: ls, old_len: le - ls, add, remove });
+        lines.push(L {
+            old_start: ls,
+            old_len: le - ls,
+            add,
+            remove,
+        });
         if le >= last_le {
             break;
         }
@@ -235,7 +283,10 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
     let map = |pos: usize, is_start: bool| -> usize {
         if pos > last_le {
             // selection end sitting at the start of the (excluded) following line
-            let delta: isize = lines.iter().map(|l| l.add as isize - l.remove as isize).sum();
+            let delta: isize = lines
+                .iter()
+                .map(|l| l.add as isize - l.remove as isize)
+                .sum();
             return (pos as isize + delta) as usize;
         }
         let mut new_start = first;
@@ -243,7 +294,11 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
             if pos >= l.old_start && pos <= l.old_start + l.old_len {
                 let off = pos - l.old_start;
                 return if l.add > 0 {
-                    if off == 0 && is_start && !collapsed { new_start } else { new_start + l.add + off }
+                    if off == 0 && is_start && !collapsed {
+                        new_start
+                    } else {
+                        new_start + l.add + off
+                    }
                 } else if off <= l.remove {
                     new_start
                 } else {
@@ -255,7 +310,11 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
         pos
     };
     let select = map(s, true)..map(e, false);
-    Some(EditOp { range: first..last_le, insert: out, select })
+    Some(EditOp {
+        range: first..last_le,
+        insert: out,
+        select,
+    })
 }
 
 fn is_word(c: char) -> bool {
@@ -323,7 +382,14 @@ fn wrap_range(text: &str, s: usize, e: usize, marker: &str) -> (EditOp, Wrapped)
         if ok {
             let content = inner[m..inner.len() - m].to_owned();
             let n = content.len();
-            return (EditOp { range: s..e, insert: content, select: s..s + n }, Wrapped::Inner);
+            return (
+                EditOp {
+                    range: s..e,
+                    insert: content,
+                    select: s..s + n,
+                },
+                Wrapped::Inner,
+            );
         }
     }
     let before = &text[..s];
@@ -337,14 +403,28 @@ fn wrap_range(text: &str, s: usize, e: usize, marker: &str) -> (EditOp, Wrapped)
             true
         };
         if ok {
-            return (EditOp { range: s - m..e + m, insert: inner.to_owned(), select: s - m..e - m }, Wrapped::Outer);
+            return (
+                EditOp {
+                    range: s - m..e + m,
+                    insert: inner.to_owned(),
+                    select: s - m..e - m,
+                },
+                Wrapped::Outer,
+            );
         }
     }
     let mut ins = String::with_capacity(inner.len() + 2 * m);
     ins.push_str(marker);
     ins.push_str(inner);
     ins.push_str(marker);
-    (EditOp { range: s..e, insert: ins, select: s + m..e + m }, Wrapped::Added)
+    (
+        EditOp {
+            range: s..e,
+            insert: ins,
+            select: s + m..e + m,
+        },
+        Wrapped::Added,
+    )
 }
 
 /// Copies the lines touched by `sel` above (`up`) or below the block; the selection ends on the copy that
@@ -355,10 +435,18 @@ pub fn duplicate_lines(text: &str, sel: Range<usize>, up: bool) -> EditOp {
     let end = text[b..].find('\n').map_or(text.len(), |i| b + i);
     let block = &text[start..end];
     if up {
-        EditOp { range: start..start, insert: format!("{block}\n"), select: a..b }
+        EditOp {
+            range: start..start,
+            insert: format!("{block}\n"),
+            select: a..b,
+        }
     } else {
         let d = block.len() + 1;
-        EditOp { range: end..end, insert: format!("\n{block}"), select: a + d..b + d }
+        EditOp {
+            range: end..end,
+            insert: format!("\n{block}"),
+            select: a + d..b + d,
+        }
     }
 }
 
@@ -371,7 +459,11 @@ pub fn toggle_wrap(text: &str, sel: Range<usize>, marker: &str) -> EditOp {
         std::mem::swap(&mut s, &mut e);
     }
     if marker.is_empty() {
-        return EditOp { range: s..e, insert: text[s..e].to_owned(), select: s..e };
+        return EditOp {
+            range: s..e,
+            insert: text[s..e].to_owned(),
+            select: s..e,
+        };
     }
     let m = marker.len();
     if s != e {
@@ -380,10 +472,18 @@ pub fn toggle_wrap(text: &str, sel: Range<usize>, marker: &str) -> EditOp {
     let (ws, we) = word_bounds(text, s);
     if ws == we {
         if text[..s].ends_with(marker) && text[s..].starts_with(marker) {
-            return EditOp { range: s - m..s + m, insert: String::new(), select: s - m..s - m };
+            return EditOp {
+                range: s - m..s + m,
+                insert: String::new(),
+                select: s - m..s - m,
+            };
         }
         let ins = format!("{marker}{marker}");
-        return EditOp { range: s..s, insert: ins, select: s + m..s + m };
+        return EditOp {
+            range: s..s,
+            insert: ins,
+            select: s + m..s + m,
+        };
     }
     let (mut op, kind) = wrap_range(text, ws, we, marker);
     let caret = match kind {
@@ -408,7 +508,11 @@ pub fn toggle_task(text: &str, offset: usize) -> Option<EditOp> {
     }
     let new = if c == ' ' { "x" } else { " " };
     let end = offset + c.len_utf8();
-    Some(EditOp { range: offset..end, insert: new.to_owned(), select: offset + 1..offset + 1 })
+    Some(EditOp {
+        range: offset..end,
+        insert: new.to_owned(),
+        select: offset + 1..offset + 1,
+    })
 }
 
 /// Link insertion: `[sel](|)` for a selection, `[|]()` otherwise.
@@ -418,11 +522,19 @@ pub fn insert_link(text: &str, sel: Range<usize>) -> EditOp {
         std::mem::swap(&mut s, &mut e);
     }
     if s == e {
-        return EditOp { range: s..s, insert: "[]()".to_owned(), select: s + 1..s + 1 };
+        return EditOp {
+            range: s..s,
+            insert: "[]()".to_owned(),
+            select: s + 1..s + 1,
+        };
     }
     let inner = &text[s..e];
     let at = s + 1 + inner.len() + 2;
-    EditOp { range: s..e, insert: format!("[{inner}]()"), select: at..at }
+    EditOp {
+        range: s..e,
+        insert: format!("[{inner}]()"),
+        select: at..at,
+    }
 }
 
 /// Where a `[[` link is being typed.
@@ -444,7 +556,10 @@ pub fn wikilink_context(text: &str, cursor: usize) -> Option<WikiCtx<'_>> {
     if query.contains(['|', '#', ']', '[']) {
         return None;
     }
-    Some(WikiCtx { start: ls + idx + 2, query })
+    Some(WikiCtx {
+        start: ls + idx + 2,
+        query,
+    })
 }
 
 fn is_space(c: u8) -> bool {
@@ -465,7 +580,11 @@ fn opens_inline(b: &[u8], q: usize) -> bool {
     let mut k = q + 1;
     while let Some(p) = memchr::memchr(b'$', &b[k..le]) {
         let c = k + p;
-        if c > q + 1 && !is_space(b[c - 1]) && b[c - 1] != b'\\' && !b.get(c + 1).is_some_and(u8::is_ascii_digit) {
+        if c > q + 1
+            && !is_space(b[c - 1])
+            && b[c - 1] != b'\\'
+            && !b.get(c + 1).is_some_and(u8::is_ascii_digit)
+        {
             return true;
         }
         k = c + 1;
@@ -484,7 +603,9 @@ pub fn in_math(text: &str, cursor: usize) -> bool {
     let mut last = 0usize;
     let mut open_at = 0usize;
     while i < cursor {
-        let Some(p) = memchr::memchr(b'$', &b[i..cursor]) else { break };
+        let Some(p) = memchr::memchr(b'$', &b[i..cursor]) else {
+            break;
+        };
         let q = i + p;
         let bs = b[..q].iter().rev().take_while(|&&c| c == b'\\').count();
         if bs % 2 == 1 {
@@ -544,7 +665,10 @@ pub fn looks_like_latex(src: &str) -> bool {
         }
         !in_str
             && match (c, b.get(i + 1)) {
-                (b'\\', Some(&n)) => (n.is_ascii_alphabetic() && !(n == b'u' && b.get(i + 2) == Some(&b'{'))) || n == b'\\',
+                (b'\\', Some(&n)) => {
+                    (n.is_ascii_alphabetic() && !(n == b'u' && b.get(i + 2) == Some(&b'{')))
+                        || n == b'\\'
+                }
                 (b'^' | b'_', Some(&b'{')) => true,
                 _ => false,
             }
@@ -560,8 +684,13 @@ pub fn math_at(text: &str, cursor: usize) -> Option<&str> {
     }
     let b = text.as_bytes();
     let unescaped = |q: usize| b[..q].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 0;
-    let start = (0..cursor).rev().find(|&q| b[q] == b'$' && unescaped(q)).map_or(0, |q| q + 1);
-    let end = (cursor..b.len()).find(|&q| b[q] == b'$' && unescaped(q)).unwrap_or(b.len());
+    let start = (0..cursor)
+        .rev()
+        .find(|&q| b[q] == b'$' && unescaped(q))
+        .map_or(0, |q| q + 1);
+    let end = (cursor..b.len())
+        .find(|&q| b[q] == b'$' && unescaped(q))
+        .unwrap_or(b.len());
     Some(&text[start..end])
 }
 
@@ -602,7 +731,11 @@ pub fn set_heading(text: &str, cursor: usize, level: u8) -> EditOp {
         Some((_, hs, end)) => (hs, end),
         None => (ls, ls),
     };
-    let new = if level == 0 || cur.map(|c| c.0) == Some(level) { String::new() } else { format!("{} ", "#".repeat(level as usize)) };
+    let new = if level == 0 || cur.map(|c| c.0) == Some(level) {
+        String::new()
+    } else {
+        format!("{} ", "#".repeat(level as usize))
+    };
     let caret = if cursor < rs {
         cursor
     } else if cursor <= re {
@@ -610,7 +743,11 @@ pub fn set_heading(text: &str, cursor: usize, level: u8) -> EditOp {
     } else {
         cursor + new.len() - (re - rs)
     };
-    EditOp { range: rs..re, insert: new, select: caret..caret }
+    EditOp {
+        range: rs..re,
+        insert: new,
+        select: caret..caret,
+    }
 }
 
 #[cfg(test)]
@@ -619,7 +756,14 @@ mod math_auto_tests {
 
     #[test]
     fn detects_latex_only_by_its_own_markers() {
-        for s in [r"\alpha + 1", r"\frac{a}{b}", r"x^{2}", r"a_{i}", r"a \\ b", r"1+\sin x"] {
+        for s in [
+            r"\alpha + 1",
+            r"\frac{a}{b}",
+            r"x^{2}",
+            r"a_{i}",
+            r"a \\ b",
+            r"1+\sin x",
+        ] {
             assert!(l(s), "{s}");
         }
         for s in [
@@ -670,7 +814,10 @@ mod math_auto_bench {
                 n += super::looks_like_latex(std::hint::black_box(f)) as usize;
             }
         }
-        eprintln!("looks_like_latex: {:.1} ns per formula ({n})", t.elapsed().as_nanos() as f64 / 600_000.0);
+        eprintln!(
+            "looks_like_latex: {:.1} ns per formula ({n})",
+            t.elapsed().as_nanos() as f64 / 600_000.0
+        );
     }
 }
 
@@ -685,12 +832,18 @@ mod duplicate_lines_tests {
 
     #[test]
     fn single_line_down_keeps_the_caret_on_the_copy() {
-        assert_eq!(run("a\nbcd\ne", 3..3, false), ("a\nbcd\nbcd\ne".into(), 7..7));
+        assert_eq!(
+            run("a\nbcd\ne", 3..3, false),
+            ("a\nbcd\nbcd\ne".into(), 7..7)
+        );
     }
 
     #[test]
     fn single_line_up_keeps_the_caret_on_the_upper_copy() {
-        assert_eq!(run("a\nbcd\ne", 3..3, true), ("a\nbcd\nbcd\ne".into(), 3..3));
+        assert_eq!(
+            run("a\nbcd\ne", 3..3, true),
+            ("a\nbcd\nbcd\ne".into(), 3..3)
+        );
     }
 
     #[test]

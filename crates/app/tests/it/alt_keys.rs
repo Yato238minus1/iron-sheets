@@ -14,8 +14,15 @@ fn setup(name: &str, body: &str) -> (Fx, H, PathBuf) {
     let path = fx.notes().join(name);
     std::fs::write(&path, body).expect("write note");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    h.get_all_by_label(name).next().expect("file in tree").click();
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.get_all_by_label(name)
+        .next()
+        .expect("file in tree")
+        .click();
     settle(&mut h);
     // Focus the editor.
     h.get_by_role(Role::MultilineTextInput).click();
@@ -24,7 +31,14 @@ fn setup(name: &str, body: &str) -> (Fx, H, PathBuf) {
 }
 
 fn text(h: &mut H, p: &std::path::Path) -> String {
-    h.state_mut().app().state.docs.get(p).expect("doc").text.clone()
+    h.state_mut()
+        .app()
+        .state
+        .docs
+        .get(p)
+        .expect("doc")
+        .text
+        .clone()
 }
 
 fn select(h: &mut H, range: std::ops::Range<usize>) {
@@ -35,7 +49,12 @@ fn select(h: &mut H, range: std::ops::Range<usize>) {
 }
 
 fn cursor(h: &mut H) -> Option<std::ops::Range<usize>> {
-    h.state_mut().app().state.tabs.active_tab().and_then(|t| t.cursor.clone())
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab()
+        .and_then(|t| t.cursor.clone())
 }
 
 /// One frame with what egui-winit sends for Alt+key on Linux/Windows: the key, and the typed character as well
@@ -44,16 +63,33 @@ fn cursor(h: &mut H) -> Option<std::ops::Range<usize>> {
 fn alt_press(h: &mut H, m: Modifiers, key: Key, typed: Option<&str>) -> Option<String> {
     let ev = &mut h.input_mut().events;
     ev.push(Event::ModifiersChanged(m));
-    ev.push(Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: m });
+    ev.push(Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: m,
+    });
     if let Some(t) = typed {
         ev.push(Event::Text(t.into()));
     }
-    ev.push(Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: m });
-    h.step();
-    let copied = h.output().platform_output.commands.iter().find_map(|c| match c {
-        egui::OutputCommand::CopyText(t) => Some(t.clone()),
-        _ => None,
+    ev.push(Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: false,
+        repeat: false,
+        modifiers: m,
     });
+    h.step();
+    let copied = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        });
     h.event(Event::ModifiersChanged(Modifiers::default()));
     settle(h);
     copied
@@ -78,10 +114,20 @@ fn alt_up_down_move_lines() {
 fn alt_shift_up_down_duplicate_lines_and_do_not_move() {
     let (_fx, mut h, p) = setup("D.md", "one\ntwo\nthree\n");
     select(&mut h, 5..5);
-    alt_press(&mut h, Modifiers::ALT | Modifiers::SHIFT, Key::ArrowDown, None);
+    alt_press(
+        &mut h,
+        Modifiers::ALT | Modifiers::SHIFT,
+        Key::ArrowDown,
+        None,
+    );
     assert_eq!(text(&mut h, &p), "one\ntwo\ntwo\nthree\n");
     assert_eq!(cursor(&mut h), Some(9..9), "caret on the lower copy");
-    alt_press(&mut h, Modifiers::ALT | Modifiers::SHIFT, Key::ArrowUp, None);
+    alt_press(
+        &mut h,
+        Modifiers::ALT | Modifiers::SHIFT,
+        Key::ArrowUp,
+        None,
+    );
     assert_eq!(text(&mut h, &p), "one\ntwo\ntwo\ntwo\nthree\n");
     assert_eq!(cursor(&mut h), Some(9..9), "caret stays on the upper copy");
     shot(&mut h, "alt-keys-duplicate");
@@ -93,17 +139,30 @@ fn alt_x_cuts_alt_c_copies_and_no_character_leaks() {
     select(&mut h, 6..10);
     let copied = alt_press(&mut h, Modifiers::ALT, Key::C, Some("c"));
     assert_eq!(copied.as_deref(), Some("beta"));
-    assert_eq!(text(&mut h, &p), "alpha beta gamma\n", "Alt+C neither edits nor types");
+    assert_eq!(
+        text(&mut h, &p),
+        "alpha beta gamma\n",
+        "Alt+C neither edits nor types"
+    );
     let cut = alt_press(&mut h, Modifiers::ALT, Key::X, Some("x"));
     assert_eq!(cut.as_deref(), Some("beta"));
-    assert_eq!(text(&mut h, &p), "alpha  gamma\n", "selection removed, no x typed");
+    assert_eq!(
+        text(&mut h, &p),
+        "alpha  gamma\n",
+        "selection removed, no x typed"
+    );
     // Empty selection: like Ctrl+X, nothing happens.
     select(&mut h, 0..0);
     assert_eq!(alt_press(&mut h, Modifiers::ALT, Key::X, Some("x")), None);
     assert_eq!(text(&mut h, &p), "alpha  gamma\n");
     // AltGr (Ctrl+Alt) is not Alt: nothing is cut.
     select(&mut h, 0..5);
-    let altgr = Modifiers { alt: true, ctrl: true, command: true, ..Default::default() };
+    let altgr = Modifiers {
+        alt: true,
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
     alt_press(&mut h, altgr, Key::X, None);
     assert_eq!(text(&mut h, &p), "alpha  gamma\n");
 }
@@ -115,8 +174,19 @@ fn alt_left_still_navigates_back() {
         std::fs::write(fx.notes().join(n), "x\n").expect("write");
     }
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    let active = |h: &mut H| h.state_mut().app().state.tabs.active_path().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    let active = |h: &mut H| {
+        h.state_mut()
+            .app()
+            .state
+            .tabs
+            .active_path()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+    };
     h.get_all_by_label("A.md").next().expect("A").click();
     settle(&mut h);
     h.get_all_by_label("B.md").next().expect("B").click();

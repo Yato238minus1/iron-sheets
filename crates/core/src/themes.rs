@@ -40,13 +40,27 @@ pub fn themes_dir(dirs: &AppDirs) -> PathBuf {
 
 /// Parse one theme file. The error names the file and carries the parser's line information.
 pub fn parse(id: &str, text: &str) -> Result<ThemeFile, String> {
-    let raw: Raw = toml::from_str(text).map_err(|e| format!("{id}.toml: {}", e.to_string().lines().next().unwrap_or("invalid")))?;
+    let raw: Raw = toml::from_str(text).map_err(|e| {
+        format!(
+            "{id}.toml: {}",
+            e.to_string().lines().next().unwrap_or("invalid")
+        )
+    })?;
     let dark = match raw.base.as_deref().unwrap_or("dark") {
         "dark" => true,
         "light" => false,
-        other => return Err(format!("{id}.toml: base must be \"dark\" or \"light\", not \"{other}\"")),
+        other => {
+            return Err(format!(
+                "{id}.toml: base must be \"dark\" or \"light\", not \"{other}\""
+            ));
+        }
     };
-    Ok(ThemeFile { id: id.to_string(), name: raw.name.unwrap_or_else(|| id.to_string()), dark, colors: raw.colors })
+    Ok(ThemeFile {
+        id: id.to_string(),
+        name: raw.name.unwrap_or_else(|| id.to_string()),
+        dark,
+        colors: raw.colors,
+    })
 }
 
 /// The theme `id`: its file in the themes folder (one file is read), else the built-in of that id.
@@ -56,7 +70,9 @@ pub fn load(dirs: &AppDirs, id: &str) -> Result<ThemeFile, String> {
     if plain {
         match std::fs::read_to_string(themes_dir(dirs).join(format!("{id}.toml"))) {
             Ok(text) => return parse(id, &text),
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{id}.toml: {e}")),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{id}.toml: {e}"));
+            }
             Err(_) => {}
         }
     }
@@ -69,7 +85,11 @@ pub fn load(dirs: &AppDirs, id: &str) -> Result<ThemeFile, String> {
 /// (id, display name) of every theme: built-ins, then the files of the themes folder (read now). A file that does not
 /// parse is listed under its id.
 pub fn list(dirs: &AppDirs) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = BUILTIN.iter().filter_map(|(id, t)| parse(id, t).ok()).map(|t| (t.id, t.name)).collect();
+    let mut out: Vec<(String, String)> = BUILTIN
+        .iter()
+        .filter_map(|(id, t)| parse(id, t).ok())
+        .map(|t| (t.id, t.name))
+        .collect();
     if let Ok(rd) = std::fs::read_dir(themes_dir(dirs)) {
         let mut files: Vec<(String, String)> = rd
             .flatten()
@@ -77,7 +97,10 @@ pub fn list(dirs: &AppDirs) -> Vec<(String, String)> {
                 let p = e.path();
                 let id = p.file_stem()?.to_str()?.to_string();
                 (p.extension()? == "toml").then(|| {
-                    let name = std::fs::read_to_string(&p).ok().and_then(|t| parse(&id, &t).ok()).map_or_else(|| id.clone(), |t| t.name);
+                    let name = std::fs::read_to_string(&p)
+                        .ok()
+                        .and_then(|t| parse(&id, &t).ok())
+                        .map_or_else(|| id.clone(), |t| t.name);
                     (id, name)
                 })
             })
@@ -99,18 +122,32 @@ mod tests {
 
     #[test]
     fn parses_base_name_and_colors() {
-        let t = parse("x", "name = \"X\"\nbase = \"light\"\n[colors]\naccent = \"#112233\"\n").unwrap();
+        let t = parse(
+            "x",
+            "name = \"X\"\nbase = \"light\"\n[colors]\naccent = \"#112233\"\n",
+        )
+        .unwrap();
         assert!(!t.dark);
-        assert_eq!((t.name.as_str(), t.colors["accent"].as_str()), ("X", "#112233"));
+        assert_eq!(
+            (t.name.as_str(), t.colors["accent"].as_str()),
+            ("X", "#112233")
+        );
         let d = parse("y", "").unwrap();
-        assert!(d.dark && d.name == "y" && d.colors.is_empty(), "everything is optional");
+        assert!(
+            d.dark && d.name == "y" && d.colors.is_empty(),
+            "everything is optional"
+        );
     }
 
     #[test]
     fn errors_name_file_and_line() {
         let e = parse("bad", "name = \"x\"\nbase = = 1\n").unwrap_err();
         assert!(e.starts_with("bad.toml: ") && e.contains("line 2"), "{e}");
-        assert!(parse("b", "base = \"blue\"").unwrap_err().contains("base must be"));
+        assert!(
+            parse("b", "base = \"blue\"")
+                .unwrap_err()
+                .contains("base must be")
+        );
     }
 
     #[test]

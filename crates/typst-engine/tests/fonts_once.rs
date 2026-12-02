@@ -26,7 +26,9 @@ fn system_fonts_arriving_do_not_recompile_the_first_document() {
     };
     let first = t0.elapsed();
     if first > Duration::from_millis(290) {
-        eprintln!("font scan slower than the compile's 300 ms wait (loaded machine): fallback path, nothing to check");
+        eprintln!(
+            "font scan slower than the compile's 300 ms wait (loaded machine): fallback path, nothing to check"
+        );
         return;
     }
     // Long enough for the font scan to finish and (before the fix) trigger a recompile.
@@ -36,5 +38,8 @@ fn system_fonts_arriving_do_not_recompile_the_first_document() {
     let notified = notified.load(Ordering::SeqCst);
     let later = engine.document(1).expect("snapshot");
     eprintln!("first snapshot after {first:?}, notifications: {notified}");
-    assert!(Arc::ptr_eq(&snap, &later), "the document was compiled more than once");
+    assert!(
+        Arc::ptr_eq(&snap, &later),
+        "the document was compiled more than once"
+    );
 }

@@ -31,11 +31,25 @@ impl Default for Pasting {
 
 impl Pasting {
     /// Encode and write on a worker thread; the result arrives on `rx` and wakes the UI.
-    pub fn start(&self, ctx: &egui::Context, img: Arc<ColorImage>, dir: PathBuf, note: PathBuf, caret: Range<usize>, version: u64) {
+    pub fn start(
+        &self,
+        ctx: &egui::Context,
+        img: Arc<ColorImage>,
+        dir: PathBuf,
+        note: PathBuf,
+        caret: Range<usize>,
+        version: u64,
+    ) {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let res = write_png(&dir, &img, now_stamp());
-            let _ = tx.send(Done { note, dir, caret, version, res });
+            let _ = tx.send(Done {
+                note,
+                dir,
+                caret,
+                version,
+                res,
+            });
             ctx.request_repaint();
         });
     }
@@ -43,15 +57,33 @@ impl Pasting {
 
 /// Folder for pasted images of `note` per the settings, and a message when a bad setting made it fall back to
 /// `<note dir>/assets`. `roots` are the workspace root folders.
-pub fn attachment_dir(cfg: &AppConfig, note: &Path, roots: &[PathBuf]) -> (PathBuf, Option<&'static str>) {
+pub fn attachment_dir(
+    cfg: &AppConfig,
+    note: &Path,
+    roots: &[PathBuf],
+) -> (PathBuf, Option<&'static str>) {
     let base = note.parent().unwrap_or_else(|| Path::new(""));
     let default = base.join("assets");
     match cfg.attachment_mode.as_str() {
         "same" => (base.to_path_buf(), None),
-        "root" => (roots.iter().find(|r| note.starts_with(r)).cloned().unwrap_or_else(|| base.to_path_buf()), None),
+        "root" => (
+            roots
+                .iter()
+                .find(|r| note.starts_with(r))
+                .cloned()
+                .unwrap_or_else(|| base.to_path_buf()),
+            None,
+        ),
         "folder" => {
             let f = Path::new(cfg.attachment_folder.trim());
-            if f.is_absolute() { (f.to_path_buf(), None) } else { (default, Some("The attachment folder must be an absolute path; using assets")) }
+            if f.is_absolute() {
+                (f.to_path_buf(), None)
+            } else {
+                (
+                    default,
+                    Some("The attachment folder must be an absolute path; using assets"),
+                )
+            }
         }
         _ => {
             let sub = cfg.attachment_subfolder.trim();
@@ -61,7 +93,10 @@ pub fn attachment_dir(cfg: &AppConfig, note: &Path, roots: &[PathBuf]) -> (PathB
             } else if p.components().all(|c| matches!(c, Component::Normal(_))) {
                 (base.join(p), None)
             } else {
-                (default, Some("Invalid attachment subfolder name; using assets"))
+                (
+                    default,
+                    Some("Invalid attachment subfolder name; using assets"),
+                )
             }
         }
     }
@@ -76,13 +111,26 @@ fn now_stamp() -> String {
 fn write_png(dir: &Path, img: &ColorImage, stamp: String) -> Result<String, String> {
     let mut png = Vec::new();
     let [w, h] = img.size;
-    let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    let rgba: Vec<u8> = img
+        .pixels
+        .iter()
+        .flat_map(|c| c.to_srgba_unmultiplied())
+        .collect();
     let buf = image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("bad image size")?;
-    buf.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    buf.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for n in 0..1000 {
-        let name = if n == 0 { format!("Pasted image {stamp}.png") } else { format!("Pasted image {stamp} {n}.png") };
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&name)) {
+        let name = if n == 0 {
+            format!("Pasted image {stamp}.png")
+        } else {
+            format!("Pasted image {stamp} {n}.png")
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(&name))
+        {
             Ok(mut f) => {
                 let r = f.write_all(&png);
                 drop(f);
@@ -106,7 +154,10 @@ mod tests {
     #[test]
     fn stamp_has_14_digits() {
         let t = now_stamp();
-        assert!(t.len() == 14 && t.bytes().all(|b| b.is_ascii_digit()), "{t}");
+        assert!(
+            t.len() == 14 && t.bytes().all(|b| b.is_ascii_digit()),
+            "{t}"
+        );
     }
 
     #[test]
@@ -114,7 +165,10 @@ mod tests {
         let note = Path::new("/ws/a/sub/n.md");
         let roots = [PathBuf::from("/other"), PathBuf::from("/ws/a")];
         let mut c = AppConfig::default();
-        assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/ws/a/sub/assets"));
+        assert_eq!(
+            attachment_dir(&c, note, &roots).0,
+            Path::new("/ws/a/sub/assets")
+        );
         c.attachment_mode = "same".into();
         assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/ws/a/sub"));
         c.attachment_mode = "root".into();
@@ -131,16 +185,24 @@ mod tests {
         let (d, msg) = attachment_dir(&c, note, &roots);
         assert!(d == Path::new("/ws/a/sub/assets") && msg.is_some());
         c.attachment_subfolder = "img/pasted".into();
-        assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/ws/a/sub/img/pasted"));
+        assert_eq!(
+            attachment_dir(&c, note, &roots).0,
+            Path::new("/ws/a/sub/img/pasted")
+        );
     }
 
     #[test]
     fn never_overwrites() {
-        let dir = std::env::temp_dir().join(format!("iron-sheets-paste-{}", std::process::id())).join("assets");
+        let dir = std::env::temp_dir()
+            .join(format!("iron-sheets-paste-{}", std::process::id()))
+            .join("assets");
         let img = ColorImage::filled([2, 2], egui::Color32::RED);
         let a = write_png(&dir, &img, "1".into()).expect("a");
         let b = write_png(&dir, &img, "1".into()).expect("b");
-        assert_eq!((a.as_str(), b.as_str()), ("Pasted image 1.png", "Pasted image 1 1.png"));
+        assert_eq!(
+            (a.as_str(), b.as_str()),
+            ("Pasted image 1.png", "Pasted image 1 1.png")
+        );
         assert!(image::open(dir.join(&a)).is_ok());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap_or(&dir));
     }

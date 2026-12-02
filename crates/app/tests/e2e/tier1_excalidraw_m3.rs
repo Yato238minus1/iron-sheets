@@ -34,11 +34,16 @@ const BOX_EXCALIDRAW: &str = r##"{
 
 #[cfg(feature = "excalidraw")]
 fn wait_nonblank_drawing(h: &mut H) -> image::RgbaImage {
-    wait_until(h, Duration::from_secs(12), "Excalidraw toolbar ready", |h| {
-        has_label(h, "Fit")
-            && has_label(h, "Edit externally")
-            && !has_label_contains(h, "Cannot show drawing:")
-    });
+    wait_until(
+        h,
+        Duration::from_secs(12),
+        "Excalidraw toolbar ready",
+        |h| {
+            has_label(h, "Fit")
+                && has_label(h, "Edit externally")
+                && !has_label_contains(h, "Cannot show drawing:")
+        },
+    );
     let area = preview_area_rect(h);
     let ppp = h.ctx.pixels_per_point();
     let t0 = std::time::Instant::now();
@@ -72,7 +77,10 @@ fn t1_f10_open_excalidraw_json_renders() {
         distinct_colors_in_rect(&img, area, h.ctx.pixels_per_point()) >= 4,
         "Excalidraw JSON drawing must render non-blank shapes/text"
     );
-    assert!(h.query_by_role(Role::MultilineTextInput).is_none(), "opens in Preview mode by default");
+    assert!(
+        h.query_by_role(Role::MultilineTextInput).is_none(),
+        "opens in Preview mode by default"
+    );
 }
 
 #[cfg(feature = "excalidraw")]
@@ -119,8 +127,14 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
 
     // Zoom toolbar: "+" updates zoom percentage, "100%" resets, "Fit" fits.
     click_label(&mut h, "+");
-    assert!(h.query_by_label("125%").is_some(), "clicking + zooms to 125%");
-    h.get_all_by_label("100%").next().expect("100% button").click();
+    assert!(
+        h.query_by_label("125%").is_some(),
+        "clicking + zooms to 125%"
+    );
+    h.get_all_by_label("100%")
+        .next()
+        .expect("100% button")
+        .click();
     settle(&mut h);
     click_label(&mut h, "Fit");
     assert_eq!(
@@ -141,7 +155,9 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
     assert!(
         h.query_all_by_role(Role::Label).any(|n| {
             n.value().is_some_and(|s| {
-                s != "100%" && s.strip_suffix('%').is_some_and(|d| d.parse::<u32>().is_ok())
+                s != "100%"
+                    && s.strip_suffix('%')
+                        .is_some_and(|d| d.parse::<u32>().is_ok())
             })
         }),
         "wheel zoom must display a non-100% zoom percentage label"
@@ -163,7 +179,10 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
 
     // Verify "Edit externally" button + tooltip presence (Export PNG is not present in this viewer;
     // do not click Edit externally in headless tests as it spawns an OS viewer).
-    let ext_btn = h.get_all_by_label("Edit externally").next().expect("Edit externally");
+    let ext_btn = h
+        .get_all_by_label("Edit externally")
+        .next()
+        .expect("Edit externally");
     ext_btn.hover();
     for _ in 0..14 {
         h.step();
@@ -171,15 +190,24 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
     assert!(has_label_contains(&h, "Open in the default app"));
 
     // Toggle "Source" -> reveals editor with raw JSON, edit it, and switch back to Preview.
-    h.get_all_by_label("Source").last().expect("Source button").click();
+    h.get_all_by_label("Source")
+        .last()
+        .expect("Source button")
+        .click();
     settle(&mut h);
-    assert!(h.query_by_role(Role::MultilineTextInput).is_some(), "Source toggle reveals editor");
+    assert!(
+        h.query_by_role(Role::MultilineTextInput).is_some(),
+        "Source toggle reveals editor"
+    );
     assert!(editor_text(&h).contains("Box Label"));
     h.get_by_role(Role::MultilineTextInput).click();
     settle(&mut h);
     press_shortcut(&mut h, Modifiers::COMMAND, Key::A);
     type_text(&mut h, SAMPLE_EXCALIDRAW);
-    h.get_all_by_label("Preview").next().expect("Preview button").click();
+    h.get_all_by_label("Preview")
+        .next()
+        .expect("Preview button")
+        .click();
     settle(&mut h);
     let updated_img = wait_nonblank_drawing(&mut h);
     assert!(
@@ -226,7 +254,9 @@ fn t1_f10_excalidraw_markdown_embed_and_click_open() {
         h.step();
     }
     if !has_label_contains(&h, "Click to open Excalidraw drawing") {
-        if let Some(p) = find_tooltip_pos(&mut h, area, 30.0, 20.0, "Click to open Excalidraw drawing") {
+        if let Some(p) =
+            find_tooltip_pos(&mut h, area, 30.0, 20.0, "Click to open Excalidraw drawing")
+        {
             click_pos(&mut h, p);
         } else {
             click_pos(&mut h, pos);
@@ -235,10 +265,17 @@ fn t1_f10_excalidraw_markdown_embed_and_click_open() {
         click_pos(&mut h, pos);
     }
 
-    wait_until(&mut h, Duration::from_secs(8), "clicked embed opened diagram tab", |h| {
-        has_label(h, "Fit")
-            && h.query_all_by_role_and_label(Role::Tab, "diagram.excalidraw").next().is_some()
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(8),
+        "clicked embed opened diagram tab",
+        |h| {
+            has_label(h, "Fit")
+                && h.query_all_by_role_and_label(Role::Tab, "diagram.excalidraw")
+                    .next()
+                    .is_some()
+        },
+    );
 }
 
 #[cfg(feature = "excalidraw")]
@@ -265,15 +302,19 @@ fn t1_f10_excalidraw_text_search_and_rename_relink() {
     // Workspace search finds text in .excalidraw.md ## Text Elements.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     type_text(&mut h, "GatewayNode");
-    wait_until(&mut h, Duration::from_secs(10), "search finds GatewayNode", |h| {
-        has_label_contains(h, "ArchDiagram.excalidraw.md")
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "search finds GatewayNode",
+        |h| has_label_contains(h, "ArchDiagram.excalidraw.md"),
+    );
 
     // Switch to Files, open ArchRaw.excalidraw, rename via F2 -> confirm link update.
     switch_sidebar(&mut h, "Files");
     click_tree_item(&mut h, "ArchRaw.excalidraw");
     wait_until(&mut h, Duration::from_secs(5), "ArchRaw opened", |h| {
-        h.query_by_role_and_label(Role::Tab, "ArchRaw.excalidraw").is_some()
+        h.query_by_role_and_label(Role::Tab, "ArchRaw.excalidraw")
+            .is_some()
     });
     press_key(&mut h, Key::F2);
     wait_until(&mut h, Duration::from_secs(5), "Rename prompt open", |h| {
@@ -283,19 +324,27 @@ fn t1_f10_excalidraw_text_search_and_rename_relink() {
     type_text(&mut h, "ArchRenamed.excalidraw");
     click_label(&mut h, "OK");
 
-    wait_until(&mut h, Duration::from_secs(5), "Update links confirmation", |h| {
-        has_label_contains(h, "Update links in 1 note?")
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(5),
+        "Update links confirmation",
+        |h| has_label_contains(h, "Update links in 1 note?"),
+    );
     click_label(&mut h, "Update");
 
-    wait_until(&mut h, Duration::from_secs(8), "renamed file & updated link on disk", |h| {
-        let _ = h;
-        fx.notes().join("ArchRenamed.excalidraw").exists()
-            && !raw.exists()
-            && std::fs::read_to_string(&ref_note)
-                .map(|s| s.contains("[[ArchRenamed.excalidraw]]"))
-                .unwrap_or(false)
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(8),
+        "renamed file & updated link on disk",
+        |h| {
+            let _ = h;
+            fx.notes().join("ArchRenamed.excalidraw").exists()
+                && !raw.exists()
+                && std::fs::read_to_string(&ref_note)
+                    .map(|s| s.contains("[[ArchRenamed.excalidraw]]"))
+                    .unwrap_or(false)
+        },
+    );
 }
 
 #[cfg(not(feature = "excalidraw"))]

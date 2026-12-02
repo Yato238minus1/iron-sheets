@@ -41,7 +41,11 @@ pub struct WindowGeom {
 
 impl Default for WindowGeom {
     fn default() -> Self {
-        WindowGeom { width: 1200.0, height: 800.0, maximized: false }
+        WindowGeom {
+            width: 1200.0,
+            height: 800.0,
+            maximized: false,
+        }
     }
 }
 
@@ -59,7 +63,13 @@ pub struct AuxWindowGeom {
 
 impl Default for AuxWindowGeom {
     fn default() -> Self {
-        AuxWindowGeom { width: 760.0, height: 560.0, x: None, y: None, open: false }
+        AuxWindowGeom {
+            width: 760.0,
+            height: 560.0,
+            x: None,
+            y: None,
+            open: false,
+        }
     }
 }
 
@@ -339,7 +349,15 @@ impl AppConfig {
         let bytes = match std::fs::read(&file) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return (Self::default(), None),
-            Err(e) => return (Self::default(), Some(format!("Cannot read {}: {e}; using default settings", file.display()))),
+            Err(e) => {
+                return (
+                    Self::default(),
+                    Some(format!(
+                        "Cannot read {}: {e}; using default settings",
+                        file.display()
+                    )),
+                );
+            }
         };
         Self::from_json(&bytes, &file.display().to_string())
     }
@@ -361,8 +379,12 @@ impl AppConfig {
         if let Ok(c) = serde_json::from_slice::<AppConfig>(bytes) {
             return (c, None);
         }
-        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-            return (Self::default(), Some(format!("{what} is not valid JSON; using default settings")));
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes)
+        else {
+            return (
+                Self::default(),
+                Some(format!("{what} is not valid JSON; using default settings")),
+            );
         };
         let mut good = serde_json::Map::new();
         let mut bad = Vec::new();
@@ -376,7 +398,13 @@ impl AppConfig {
             }
         }
         let c = serde_json::from_value(serde_json::Value::Object(good)).unwrap_or_default();
-        (c, Some(format!("Ignored invalid settings in {what}: {}", bad.join(", "))))
+        (
+            c,
+            Some(format!(
+                "Ignored invalid settings in {what}: {}",
+                bad.join(", ")
+            )),
+        )
     }
 
     pub fn save(&self, dirs: &AppDirs) -> io::Result<()> {
@@ -392,16 +420,25 @@ mod tests {
 
     #[test]
     fn old_config_without_trail_options_gets_their_defaults() {
-        let (c, note) = AppConfig::from_json(br#"{"caret_trail": false, "caret_glide_ms": 60}"#, "t");
+        let (c, note) =
+            AppConfig::from_json(br#"{"caret_trail": false, "caret_glide_ms": 60}"#, "t");
         assert!(note.is_none() && !c.caret_trail && c.caret_glide_ms == 60);
-        assert_eq!((c.caret_trail_ms, c.caret_trail_opacity, c.caret_trail_width), (110, 0.5, 0.3));
+        assert_eq!(
+            (c.caret_trail_ms, c.caret_trail_opacity, c.caret_trail_width),
+            (110, 0.5, 0.3)
+        );
     }
 
     #[test]
     fn old_config_without_theme_and_newtab_keys_loads() {
         let (c, note) = AppConfig::from_json(br#"{"theme": "Dark"}"#, "t");
         assert!(note.is_none() && c.theme == ThemePref::Dark);
-        assert!(c.theme_file.is_empty() && !c.professional && c.newtab_quotes && c.newtab_image.is_empty());
+        assert!(
+            c.theme_file.is_empty()
+                && !c.professional
+                && c.newtab_quotes
+                && c.newtab_image.is_empty()
+        );
     }
 
     #[test]
@@ -411,7 +448,11 @@ mod tests {
         assert_eq!(AppConfig::load(&dirs), AppConfig::default());
         let c = AppConfig {
             theme: ThemePref::Dark,
-            window: Some(WindowGeom { width: 10.0, height: 20.0, maximized: true }),
+            window: Some(WindowGeom {
+                width: 10.0,
+                height: 20.0,
+                maximized: true,
+            }),
             last_workspace: Some("w".into()),
             ..Default::default()
         };
@@ -424,7 +465,10 @@ mod tests {
         assert!(!AppConfig::default().custom_title_bar);
         let t = tempfile::tempdir().unwrap();
         let dirs = AppDirs::at(t.path());
-        let c = AppConfig { custom_title_bar: true, ..Default::default() };
+        let c = AppConfig {
+            custom_title_bar: true,
+            ..Default::default()
+        };
         c.save(&dirs).unwrap();
         assert!(AppConfig::load(&dirs).custom_title_bar);
     }
@@ -433,9 +477,14 @@ mod tests {
     fn old_ligatures_key_loads_into_the_module() {
         let d = AppConfig::default();
         assert!(d.module_ligatures && d.ligatures_in_preview && !d.ligatures_in_code);
-        let (c, note) = AppConfig::from_json(br#"{"ligatures": false, "ligatures_in_code": true}"#, "t");
+        let (c, note) =
+            AppConfig::from_json(br#"{"ligatures": false, "ligatures_in_code": true}"#, "t");
         assert!(note.is_none() && !c.module_ligatures && c.ligatures_in_code);
-        assert!(AppConfig::from_json(br#"{"ligatures": true}"#, "t").0.module_ligatures);
+        assert!(
+            AppConfig::from_json(br#"{"ligatures": true}"#, "t")
+                .0
+                .module_ligatures
+        );
         let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
         assert!(!back.module_ligatures);
     }
@@ -443,8 +492,15 @@ mod tests {
     #[test]
     fn confirm_trash_defaults_true_and_roundtrips() {
         assert!(AppConfig::default().confirm_trash);
-        assert!(AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t").0.confirm_trash);
-        let c = AppConfig { confirm_trash: false, ..Default::default() };
+        assert!(
+            AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t")
+                .0
+                .confirm_trash
+        );
+        let c = AppConfig {
+            confirm_trash: false,
+            ..Default::default()
+        };
         let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
         assert!(!back.confirm_trash);
     }
@@ -458,11 +514,23 @@ mod tests {
         std::fs::write(AppConfig::file(&dirs), r#"{"ui_zoom": 1.25}"#).unwrap();
         assert_eq!(AppConfig::load(&dirs).settings_window, None);
         // a partial entry fills the rest from the defaults
-        std::fs::write(AppConfig::file(&dirs), r#"{"settings_window": {"open": true, "width": 900.0}}"#).unwrap();
+        std::fs::write(
+            AppConfig::file(&dirs),
+            r#"{"settings_window": {"open": true, "width": 900.0}}"#,
+        )
+        .unwrap();
         let g = AppConfig::load(&dirs).settings_window.unwrap();
         assert!(g.open && g.width == 900.0 && g.height == 560.0 && g.x.is_none() && g.y.is_none());
-        let c =
-            AppConfig { settings_window: Some(AuxWindowGeom { width: 800.0, height: 600.0, x: Some(10.0), y: Some(-20.0), open: true }), ..Default::default() };
+        let c = AppConfig {
+            settings_window: Some(AuxWindowGeom {
+                width: 800.0,
+                height: 600.0,
+                x: Some(10.0),
+                y: Some(-20.0),
+                open: true,
+            }),
+            ..Default::default()
+        };
         c.save(&dirs).unwrap();
         assert_eq!(AppConfig::load(&dirs), c);
     }
@@ -475,11 +543,25 @@ mod tests {
         // An old file has none of them: everything stays as it was.
         std::fs::write(AppConfig::file(&dirs), r#"{"ui_zoom": 1.25}"#).unwrap();
         let c = AppConfig::load(&dirs);
-        assert!(c.status_counts && c.status_position && c.status_badge && c.status_notes && c.status_workspace);
+        assert!(
+            c.status_counts
+                && c.status_position
+                && c.status_badge
+                && c.status_notes
+                && c.status_workspace
+        );
         assert!(c.toolbar_view_buttons && c.toolbar_sync_button && c.toolbar_new_tab);
-        assert!(c.editor_font.is_empty() && c.editor_font_file.is_empty() && c.colors_dark.is_empty());
+        assert!(
+            c.editor_font.is_empty() && c.editor_font_file.is_empty() && c.colors_dark.is_empty()
+        );
         assert_eq!(c.ui_font_size, 13.0);
-        let mut c = AppConfig { status_counts: false, toolbar_new_tab: false, editor_font: "hack".into(), ui_font_size: 15.0, ..Default::default() };
+        let mut c = AppConfig {
+            status_counts: false,
+            toolbar_new_tab: false,
+            editor_font: "hack".into(),
+            ui_font_size: 15.0,
+            ..Default::default()
+        };
         c.colors_light.insert("accent".into(), "#336699".into());
         c.save(&dirs).unwrap();
         assert_eq!(AppConfig::load(&dirs), c);
@@ -492,7 +574,10 @@ mod tests {
         std::fs::create_dir_all(&dirs.config).unwrap();
         std::fs::write(AppConfig::file(&dirs), r#"{"ui_zoom": 1.25}"#).unwrap();
         assert!(AppConfig::load(&dirs).sidebar_views.is_empty());
-        let c = AppConfig { sidebar_views: vec!["search".into(), "-outline".into()], ..Default::default() };
+        let c = AppConfig {
+            sidebar_views: vec!["search".into(), "-outline".into()],
+            ..Default::default()
+        };
         c.save(&dirs).unwrap();
         assert_eq!(AppConfig::load(&dirs), c);
     }
@@ -511,7 +596,10 @@ mod tests {
         // an unknown value falls back to the defaults for the whole file
         std::fs::write(AppConfig::file(&dirs), r#"{"math_syntax": "Tex2"}"#).unwrap();
         let _ = AppConfig::load(&dirs);
-        let c = AppConfig { math_syntax: MathSyntax::Latex, ..Default::default() };
+        let c = AppConfig {
+            math_syntax: MathSyntax::Latex,
+            ..Default::default()
+        };
         c.save(&dirs).unwrap();
         assert_eq!(AppConfig::load(&dirs).math_syntax, MathSyntax::Latex);
     }
@@ -521,7 +609,11 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dirs = AppDirs::at(t.path());
         std::fs::create_dir_all(&dirs.config).unwrap();
-        std::fs::write(AppConfig::file(&dirs), r#"{"ui_zoom": 1.5, "future": [1,2], "autosave": false}"#).unwrap();
+        std::fs::write(
+            AppConfig::file(&dirs),
+            r#"{"ui_zoom": 1.5, "future": [1,2], "autosave": false}"#,
+        )
+        .unwrap();
         let c = AppConfig::load(&dirs);
         assert_eq!(c.ui_zoom, 1.5);
         assert!(!c.autosave);
@@ -535,7 +627,10 @@ mod tests {
 
     #[test]
     fn wrong_typed_value_drops_only_that_key() {
-        let (c, msg) = AppConfig::from_json(br#"{"autosave": "yes", "ui_zoom": 2.0, "keybindings": {"file.save": ["Ctrl+Q"]}}"#, "x");
+        let (c, msg) = AppConfig::from_json(
+            br#"{"autosave": "yes", "ui_zoom": 2.0, "keybindings": {"file.save": ["Ctrl+Q"]}}"#,
+            "x",
+        );
         assert_eq!(c.ui_zoom, 2.0);
         assert!(c.autosave);
         assert_eq!(c.keybindings["file.save"], vec!["Ctrl+Q".to_string()]);
@@ -548,7 +643,11 @@ mod tests {
         let (c, _) = AppConfig::from_json(br#"{"reduce_motion": true}"#, "x");
         assert!(!c.animations);
         assert!(!serde_json::to_string(&c).unwrap().contains("reduce_motion"));
-        assert!(AppConfig::from_json(br#"{"reduce_motion": false}"#, "x").0.animations);
+        assert!(
+            AppConfig::from_json(br#"{"reduce_motion": false}"#, "x")
+                .0
+                .animations
+        );
     }
 
     #[test]
@@ -564,9 +663,15 @@ mod tests {
         assert_eq!(AppConfig::default().exclude_globs, want);
         assert_eq!(load(r#"{"ui_zoom": 1.0}"#), want); // never touched
         assert_eq!(load(r#"{"exclude_globs": []}"#), want); // written by an old version for everyone
-        assert_eq!(load(r#"{"exclude_globs": ["drafts"]}"#), vec!["drafts".to_string()]); // own list kept
+        assert_eq!(
+            load(r#"{"exclude_globs": ["drafts"]}"#),
+            vec!["drafts".to_string()]
+        ); // own list kept
         // a user who removes the defaults in settings keeps an empty list through save/load
-        let c = AppConfig { exclude_globs: Vec::new(), ..Default::default() };
+        let c = AppConfig {
+            exclude_globs: Vec::new(),
+            ..Default::default()
+        };
         c.save(&dirs).unwrap();
         assert!(AppConfig::load(&dirs).exclude_globs.is_empty());
         // and a saved default list stays the default
@@ -586,7 +691,10 @@ mod tests {
     fn bench_parse() {
         let mut c = AppConfig::default();
         for i in 0..80 {
-            c.keybindings.insert(format!("cmd.number_{i}"), vec![format!("Ctrl+Shift+F{}", i % 12 + 1), "Alt+X".into()]);
+            c.keybindings.insert(
+                format!("cmd.number_{i}"),
+                vec![format!("Ctrl+Shift+F{}", i % 12 + 1), "Alt+X".into()],
+            );
         }
         let json = serde_json::to_vec_pretty(&c).unwrap();
         let n = 2000;
@@ -594,6 +702,10 @@ mod tests {
         for _ in 0..n {
             std::hint::black_box(serde_json::from_slice::<AppConfig>(&json).unwrap());
         }
-        println!("json {} bytes: {:.1} us/parse", json.len(), t.elapsed().as_secs_f64() * 1e6 / n as f64);
+        println!(
+            "json {} bytes: {:.1} us/parse",
+            json.len(),
+            t.elapsed().as_secs_f64() * 1e6 / n as f64
+        );
     }
 }

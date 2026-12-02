@@ -4,7 +4,10 @@ use crate::palette::Palette;
 #[cfg(feature = "excalidraw")]
 use crate::preview::ExcalidrawPreview;
 use crate::preview::{ImagePreview, markdown::MarkdownPreview, typst::TypstPreview};
-use crate::sidebar::{files::FilesPanel, links::LinksPanel, outline::OutlinePanel, search::SearchPanel, symbols::SymbolsPanel};
+use crate::sidebar::{
+    files::FilesPanel, links::LinksPanel, outline::OutlinePanel, search::SearchPanel,
+    symbols::SymbolsPanel,
+};
 use crate::theme::Theme;
 pub use iron_sheets_app_core::state::*;
 
@@ -42,6 +45,9 @@ pub struct EguiUi {
 pub type AppState = iron_sheets_app_core::state::AppState<EguiUi>;
 
 /// Builds the state and applies the egui-side settings (nothing beyond what the core applies at the moment).
-pub fn new_state(waker: std::sync::Arc<dyn iron_sheets_app_core::platform::Waker>, opts: AppOptions) -> AppState {
+pub fn new_state(
+    waker: std::sync::Arc<dyn iron_sheets_app_core::platform::Waker>,
+    opts: AppOptions,
+) -> AppState {
     AppState::new(waker, opts, EguiUi::default())
 }

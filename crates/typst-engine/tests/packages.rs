@@ -10,9 +10,18 @@ use iron_sheets_typst::{Engine, EngineConfig, PageState};
 fn preview_package_from_cache_dir_resolves() {
     let base = std::env::temp_dir().join(format!("iron-sheets-typst-pkg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let pkg = base.join("typst").join("packages").join("preview").join("tinylib").join("0.1.0");
+    let pkg = base
+        .join("typst")
+        .join("packages")
+        .join("preview")
+        .join("tinylib")
+        .join("0.1.0");
     std::fs::create_dir_all(&pkg).unwrap();
-    std::fs::write(pkg.join("typst.toml"), "[package]\nname = \"tinylib\"\nversion = \"0.1.0\"\nentrypoint = \"lib.typ\"\n").unwrap();
+    std::fs::write(
+        pkg.join("typst.toml"),
+        "[package]\nname = \"tinylib\"\nversion = \"0.1.0\"\nentrypoint = \"lib.typ\"\n",
+    )
+    .unwrap();
     std::fs::write(pkg.join("lib.typ"), "#let shout(body) = upper(body)\n").unwrap();
     // `dirs` reads these on Linux; on other platforms this test is skipped.
     if !cfg!(target_os = "linux") {
@@ -30,7 +39,13 @@ fn preview_package_from_cache_dir_resolves() {
             p.1.notify_all();
         }),
     });
-    engine.set_document(1, None, None, "#import \"@preview/tinylib:0.1.0\": shout\n#shout[hello]".to_string(), 1);
+    engine.set_document(
+        1,
+        None,
+        None,
+        "#import \"@preview/tinylib:0.1.0\": shout\n#shout[hello]".to_string(),
+        1,
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
     let snap = loop {
         if let Some(s) = engine.document(1) {

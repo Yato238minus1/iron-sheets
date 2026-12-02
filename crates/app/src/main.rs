@@ -41,10 +41,28 @@ fn main() -> iron_sheets::RunResult {
     let dirs = iron_sheets_core::paths::AppDirs::discover();
     let (config, config_error) = iron_sheets_core::config::AppConfig::load_checked(&dirs);
     if bench {
-        println!("MILESTONE config loaded {:.1}", t0.elapsed().as_secs_f32() * 1000.0);
+        println!(
+            "MILESTONE config loaded {:.1}",
+            t0.elapsed().as_secs_f32() * 1000.0
+        );
     }
-    let opts = AppOptions { dirs, config, start: t0, paths, workspace, print_milestones: bench, index_start_delay: std::time::Duration::from_millis(30), config_error };
-    iron_sheets::run(RunArgs { opts, bench, bench_full, screenshot, open_settings })
+    let opts = AppOptions {
+        dirs,
+        config,
+        start: t0,
+        paths,
+        workspace,
+        print_milestones: bench,
+        index_start_delay: std::time::Duration::from_millis(30),
+        config_error,
+    };
+    iron_sheets::run(RunArgs {
+        opts,
+        bench,
+        bench_full,
+        screenshot,
+        open_settings,
+    })
 }
 
 // Without a frontend the library reports the error; this keeps the binary from adding noise.

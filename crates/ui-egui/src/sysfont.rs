@@ -14,7 +14,10 @@ mod lazy {
     use super::Missing;
     use egui::{FallbackRequest, FontFamily, FontInsert, FontProvider};
     use parking_lot::Mutex;
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    };
     use unicode_script::{Script, UnicodeScript};
 
     /// Colour emoji took 396 ms on the UI thread (egui-0.37-text.md), so emoji and symbol blocks stay tofu.
@@ -42,12 +45,21 @@ mod lazy {
             }
             let (make, ctx, missing) = (self.make, self.ctx.clone(), self.missing.clone());
             // A failed spawn leaves tofu, same as no font.
-            let _ = std::thread::Builder::new().name("system-fonts".into()).spawn(move || {
-                let inner = make();
-                // The first request waits for the provider's own font enumeration: do it here, not in layout.
-                inner.font_for(&FallbackRequest { cluster: "a", family: &FontFamily::Proportional });
-                ctx.add_font_provider(Arc::new(Ready { inner, seen: Mutex::default(), missing }));
-            });
+            let _ = std::thread::Builder::new()
+                .name("system-fonts".into())
+                .spawn(move || {
+                    let inner = make();
+                    // The first request waits for the provider's own font enumeration: do it here, not in layout.
+                    inner.font_for(&FallbackRequest {
+                        cluster: "a",
+                        family: &FontFamily::Proportional,
+                    });
+                    ctx.add_font_provider(Arc::new(Ready {
+                        inner,
+                        seen: Mutex::default(),
+                        missing,
+                    }));
+                });
             None
         }
     }
@@ -67,7 +79,9 @@ mod lazy {
             }
             let found = self.inner.font_for(request);
             let script = c.script();
-            if found.is_none() && !matches!(script, Script::Common | Script::Inherited | Script::Unknown) {
+            if found.is_none()
+                && !matches!(script, Script::Common | Script::Inherited | Script::Unknown)
+            {
                 let mut seen = self.seen.lock();
                 if !seen.contains(&script) {
                     seen.push(script);
@@ -150,17 +164,31 @@ mod tests {
         let (ctx, starter) = starter_ctx();
         let hits = &HITS;
         let t = Instant::now();
-        layout(&ctx, "日本語 \u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064A}\u{0629}");
-        assert!(t.elapsed() < Duration::from_millis(150), "layout waited for the provider: {:?}", t.elapsed());
+        layout(
+            &ctx,
+            "日本語 \u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064A}\u{0629}",
+        );
+        assert!(
+            t.elapsed() < Duration::from_millis(150),
+            "layout waited for the provider: {:?}",
+            t.elapsed()
+        );
         assert!(starter.started.load(Relaxed));
         assert_eq!(hits.load(Relaxed), 0);
         // Ready: the repaint request is what wakes the app; here poll by laying out again.
         let t = Instant::now();
         while hits.load(Relaxed) == 0 && t.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(20));
-            layout(&ctx, "日本語 \u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064A}\u{0629}");
+            layout(
+                &ctx,
+                "日本語 \u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064A}\u{0629}",
+            );
         }
-        assert_eq!(hits.load(Relaxed), 1, "egui did not ask the ready provider (stale 'no font' cache)");
+        assert_eq!(
+            hits.load(Relaxed),
+            1,
+            "egui did not ask the ready provider (stale 'no font' cache)"
+        );
         layout(&ctx, "日本語");
         assert_eq!(hits.load(Relaxed), 1, "negative answer asked again");
         assert_eq!(*starter.missing.lock(), ["Han", "Arabic"]);
@@ -177,7 +205,9 @@ mod tests {
         let t = Instant::now();
         let has = |c: char| {
             let mut has = false;
-            let mut out = ctx.run_ui(Default::default(), |ui| ui.fonts_mut(|f| has = f.has_glyph(&font_id, c)));
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.fonts_mut(|f| has = f.has_glyph(&font_id, c))
+            });
             out.textures_delta.clear();
             has
         };
@@ -204,12 +234,19 @@ mod tests {
         for text in ["warm up", "日", &text] {
             let t = Instant::now();
             layout(&ctx, text);
-            eprintln!("{} bytes, first layout: {:.1} ms", text.len(), t.elapsed().as_secs_f32() * 1e3);
+            eprintln!(
+                "{} bytes, first layout: {:.1} ms",
+                text.len(),
+                t.elapsed().as_secs_f32() * 1e3
+            );
         }
         std::thread::sleep(Duration::from_secs(1));
         let t = Instant::now();
         layout(&ctx, &text);
-        eprintln!("relayout after ready: {:.1} ms", t.elapsed().as_secs_f32() * 1e3);
+        eprintln!(
+            "relayout after ready: {:.1} ms",
+            t.elapsed().as_secs_f32() * 1e3
+        );
         let t = Instant::now();
         layout(&ctx, &text);
         eprintln!("again (cached): {:.1} ms", t.elapsed().as_secs_f32() * 1e3);

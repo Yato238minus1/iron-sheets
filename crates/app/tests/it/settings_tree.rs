@@ -17,7 +17,12 @@ fn open_keyboard(h: &mut H) {
 
 fn middle_click(h: &mut H, pos: egui::Pos2) {
     for pressed in [true, false] {
-        h.event(Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE });
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Middle,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
         h.step();
     }
     settle(h);
@@ -34,11 +39,20 @@ fn keyboard_table_columns_line_up() {
         st.settings.recording = Some(0); // a visible row
     }
     settle(&mut h);
-    let xs: Vec<f32> = h.get_all_by_label("Record").map(|n| n.rect().min.x).collect();
+    let xs: Vec<f32> = h
+        .get_all_by_label("Record")
+        .map(|n| n.rect().min.x)
+        .collect();
     assert!(xs.len() > 3, "several rows visible");
-    assert!(xs.iter().all(|x| (x - xs[0]).abs() < 0.5), "Record buttons share one column: {xs:?}");
+    assert!(
+        xs.iter().all(|x| (x - xs[0]).abs() < 0.5),
+        "Record buttons share one column: {xs:?}"
+    );
     let rec = h.get_by_label_contains("Press keys").rect();
-    assert!((rec.min.x - xs[0]).abs() < 0.5, "recording row keeps the column");
+    assert!(
+        (rec.min.x - xs[0]).abs() < 0.5,
+        "recording row keeps the column"
+    );
     shot(&mut h, "settings_tree_keyboard_table");
 }
 
@@ -53,7 +67,10 @@ fn find_by_shortcut_lists_bound_commands_and_swallows_the_press() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::B);
     settle(&mut h);
     let st = &mut h.state_mut().app().state;
-    assert_eq!(st.config.sidebar_visible, sidebar_before, "the press is search text, not a command");
+    assert_eq!(
+        st.config.sidebar_visible, sidebar_before,
+        "the press is search text, not a command"
+    );
     let sc = parse_shortcut("Ctrl+B").expect("shortcut");
     let want = st.keymap.others_with(&sc, usize::MAX);
     assert!(!want.is_empty());
@@ -79,7 +96,10 @@ fn tree_sort_is_per_workspace_and_folder_view_has_breadcrumb() {
     settle(&mut h);
     {
         let st = &mut h.state_mut().app().state;
-        let s = TreeSort { key: SortKey::Name, desc: true };
+        let s = TreeSort {
+            key: SortKey::Name,
+            desc: true,
+        };
         st.workspace.tree_sort = s;
         st.tree.set_sort(s);
     }
@@ -98,6 +118,8 @@ fn tree_sort_is_per_workspace_and_folder_view_has_breadcrumb() {
     assert_eq!(h.state_mut().app().state.tree.focus(), None);
     // Persisted with the workspace.
     h.state_mut().app().state.flush_session();
-    let ws = iron_sheets_core::workspace::WorkspaceStore::new(&fx.dirs()).load("test").expect("saved workspace");
+    let ws = iron_sheets_core::workspace::WorkspaceStore::new(&fx.dirs())
+        .load("test")
+        .expect("saved workspace");
     assert!(ws.tree_sort.desc);
 }

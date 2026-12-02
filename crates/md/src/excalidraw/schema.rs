@@ -2,8 +2,8 @@
 
 use super::{ExcalidrawError, MAX_ELEMENTS, MAX_POINTS_PER_ELEMENT, MAX_TOTAL_POINTS};
 use rustc_hash::FxHashMap;
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use std::fmt;
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -70,7 +70,11 @@ impl<'de> Deserialize<'de> for FontFamily {
                 Ok(FontFamily::Numeric(v.max(0) as u64))
             }
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                Ok(FontFamily::Numeric(if v.is_finite() && v >= 0.0 { v as u64 } else { 1 }))
+                Ok(FontFamily::Numeric(if v.is_finite() && v >= 0.0 {
+                    v as u64
+                } else {
+                    1
+                }))
             }
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
                 Ok(FontFamily::Named(v.to_string()))
@@ -206,7 +210,9 @@ pub fn parse_scene_json(json: &str) -> Result<ExcalidrawScene, ExcalidrawError> 
     })
 }
 
-fn deserialize_elements<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ExcalidrawElement>, D::Error> {
+fn deserialize_elements<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ExcalidrawElement>, D::Error> {
     struct ElemSeq;
     impl<'de> Visitor<'de> for ElemSeq {
         type Value = Vec<ExcalidrawElement>;
@@ -240,7 +246,9 @@ fn deserialize_elements<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Ve
     deserializer.deserialize_any(ElemSeq)
 }
 
-fn deserialize_points<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<[f64; 2]>, D::Error> {
+fn deserialize_points<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<[f64; 2]>, D::Error> {
     struct PtsVisitor;
     impl<'de> Visitor<'de> for PtsVisitor {
         type Value = Vec<[f64; 2]>;
@@ -272,7 +280,10 @@ fn deserialize_points<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<
     deserializer.deserialize_any(PtsVisitor)
 }
 
-fn de_string_or_default<'de, D: Deserializer<'de>>(deserializer: D, default: &str) -> Result<String, D::Error> {
+fn de_string_or_default<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    default: &str,
+) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_else(|| default.to_string()))
 }
 fn de_string_default<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -368,7 +379,10 @@ mod tests {
         let scene = parse_scene_json(json).unwrap();
         assert_eq!(scene.elements.len(), 2);
         assert_eq!(scene.elements[1].seed, 42);
-        assert_eq!(scene.elements[1].font_family, FontFamily::Named("Virgil".into()));
+        assert_eq!(
+            scene.elements[1].font_family,
+            FontFamily::Named("Virgil".into())
+        );
 
         // Too many elements
         let mut many = String::from(r#"{"elements":["#);
@@ -379,7 +393,10 @@ mod tests {
             many.push_str(r#"{"type":"rectangle"}"#);
         }
         many.push_str("]}");
-        assert_eq!(parse_scene_json(&many).unwrap_err(), ExcalidrawError::TooManyElements);
+        assert_eq!(
+            parse_scene_json(&many).unwrap_err(),
+            ExcalidrawError::TooManyElements
+        );
 
         // Too many points in one freedraw
         let mut pts = String::from(r#"{"elements":[{"type":"freedraw","points":["#);
@@ -390,6 +407,9 @@ mod tests {
             pts.push_str("[0,0]");
         }
         pts.push_str("]}]}");
-        assert_eq!(parse_scene_json(&pts).unwrap_err(), ExcalidrawError::TooManyPoints);
+        assert_eq!(
+            parse_scene_json(&pts).unwrap_err(),
+            ExcalidrawError::TooManyPoints
+        );
     }
 }

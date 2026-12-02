@@ -39,7 +39,11 @@ impl Rng {
 
 fn ends_dir(s: &[[f32; 2]], at_end: bool) -> [f32; 2] {
     let n = s.len();
-    let (a, b) = if at_end { (s[n - 1], s[(n - 1).saturating_sub(3)]) } else { (s[0], s[3.min(n - 1)]) };
+    let (a, b) = if at_end {
+        (s[n - 1], s[(n - 1).saturating_sub(3)])
+    } else {
+        (s[0], s[3.min(n - 1)])
+    };
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l = (dx * dx + dy * dy).sqrt().max(1e-6);
     [dx / l, dy / l]
@@ -61,8 +65,16 @@ fn join_edges(mut edges: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
                 }
                 for ei in [false, true] {
                     for ej in [false, true] {
-                        let pi = if ei { edges[i][edges[i].len() - 1] } else { edges[i][0] };
-                        let pj = if ej { edges[j][edges[j].len() - 1] } else { edges[j][0] };
+                        let pi = if ei {
+                            edges[i][edges[i].len() - 1]
+                        } else {
+                            edges[i][0]
+                        };
+                        let pj = if ej {
+                            edges[j][edges[j].len() - 1]
+                        } else {
+                            edges[j][0]
+                        };
                         if pi != pj {
                             continue;
                         }
@@ -102,8 +114,18 @@ pub fn bitmap(face: &ttf_parser::Face, ch: char, n: usize) -> Option<Vec<bool>> 
     let (lo, hi) = raster::bounds(&polys);
     let ext = [hi[0] - lo[0], hi[1] - lo[1]];
     let sc = n as f32 / ext[0].max(ext[1]).max(1.0);
-    let off = [(n as f32 - ext[0] * sc) / 2.0, (n as f32 - ext[1] * sc) / 2.0];
-    let moved: Vec<raster::Poly> = polys.iter().map(|p| p.iter().map(|q| [(q[0] - lo[0]) * sc + off[0], (q[1] - lo[1]) * sc + off[1]]).collect()).collect();
+    let off = [
+        (n as f32 - ext[0] * sc) / 2.0,
+        (n as f32 - ext[1] * sc) / 2.0,
+    ];
+    let moved: Vec<raster::Poly> = polys
+        .iter()
+        .map(|p| {
+            p.iter()
+                .map(|q| [(q[0] - lo[0]) * sc + off[0], (q[1] - lo[1]) * sc + off[1]])
+                .collect()
+        })
+        .collect();
     Some(raster::fill(&moved, n, n))
 }
 
@@ -119,7 +141,13 @@ pub struct Distortion {
 
 impl Default for Distortion {
     fn default() -> Self {
-        Distortion { scale: 0.25, shear: 0.25, rot_deg: 8.0, jitter: 0.008, wobble: 0.015 }
+        Distortion {
+            scale: 0.25,
+            shear: 0.25,
+            rot_deg: 8.0,
+            jitter: 0.008,
+            wobble: 0.015,
+        }
     }
 }
 
@@ -171,18 +199,27 @@ pub fn distort(strokes: &[Stroke], rng: &mut Rng, d: &Distortion) -> Vec<Stroke>
     let fr: [f32; 2] = [2.0 + 3.0 * rng.f32(), 2.0 + 3.0 * rng.f32()];
     let mut out: Vec<Stroke> = Vec::new();
     for s in strokes {
-        let s = if s.len() >= 2 { resample_random(s, rng, size) } else { s.clone() };
+        let s = if s.len() >= 2 {
+            resample_random(s, rng, size)
+        } else {
+            s.clone()
+        };
         let mut v: Stroke = s
             .iter()
             .map(|p| {
                 let (x, y) = ((p[0] - c[0]) / size, (p[1] - c[1]) / size);
                 let wob = [
-                    d.wobble * (fr[0] * std::f32::consts::TAU * y + ph[0]).sin() + d.wobble * (fr[1] * std::f32::consts::TAU * x + ph[1]).sin(),
-                    d.wobble * (fr[1] * std::f32::consts::TAU * y + ph[2]).sin() + d.wobble * (fr[0] * std::f32::consts::TAU * x + ph[3]).sin(),
+                    d.wobble * (fr[0] * std::f32::consts::TAU * y + ph[0]).sin()
+                        + d.wobble * (fr[1] * std::f32::consts::TAU * x + ph[1]).sin(),
+                    d.wobble * (fr[1] * std::f32::consts::TAU * y + ph[2]).sin()
+                        + d.wobble * (fr[0] * std::f32::consts::TAU * x + ph[3]).sin(),
                 ];
                 let (x, y) = (x * sx + sh * y * sy, y * sy);
                 let (x, y) = (x * ct - y * st, x * st + y * ct);
-                [off[0] + canvas * (x + wob[0] + d.jitter * rng.gauss()), off[1] + canvas * (y + wob[1] + d.jitter * rng.gauss())]
+                [
+                    off[0] + canvas * (x + wob[0] + d.jitter * rng.gauss()),
+                    off[1] + canvas * (y + wob[1] + d.jitter * rng.gauss()),
+                ]
             })
             .collect();
         if rng.f32() < 0.5 {
@@ -200,5 +237,12 @@ pub fn distort(strokes: &[Stroke], rng: &mut Rng, d: &Distortion) -> Vec<Stroke>
 
 /// Undistorted strokes scaled to canvas-like coordinates.
 pub fn plain(strokes: &[Stroke]) -> Vec<Stroke> {
-    strokes.iter().map(|s| s.iter().map(|p| [p[0] * 3.0 + 50.0, p[1] * 3.0 + 50.0]).collect()).collect()
+    strokes
+        .iter()
+        .map(|s| {
+            s.iter()
+                .map(|p| [p[0] * 3.0 + 50.0, p[1] * 3.0 + 50.0])
+                .collect()
+        })
+        .collect()
 }

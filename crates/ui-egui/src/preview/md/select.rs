@@ -23,7 +23,11 @@ pub struct Sel {
 
 impl Sel {
     pub fn ordered(&self) -> (Pos, Pos) {
-        if self.anchor <= self.cursor { (self.anchor, self.cursor) } else { (self.cursor, self.anchor) }
+        if self.anchor <= self.cursor {
+            (self.anchor, self.cursor)
+        } else {
+            (self.cursor, self.anchor)
+        }
     }
 }
 
@@ -40,8 +44,18 @@ pub struct Seg<'a> {
 /// shortcut: tables and code blocks in a horizontal scroll area are hit-tested as if not scrolled.
 pub fn segs(l: &BlockLayout, bx: f32, by: f32) -> Vec<Seg<'_>> {
     match &l.body {
-        Body::Text { tb, .. } => vec![Seg { galley: &tb.galley, slots: &tb.slots, pos: pos2(bx, by), sep: "\n" }],
-        Body::Code { galley, .. } => vec![Seg { galley, slots: &[], pos: pos2(bx + CODE_PAD, by + CODE_PAD), sep: "\n" }],
+        Body::Text { tb, .. } => vec![Seg {
+            galley: &tb.galley,
+            slots: &tb.slots,
+            pos: pos2(bx, by),
+            sep: "\n",
+        }],
+        Body::Code { galley, .. } => vec![Seg {
+            galley,
+            slots: &[],
+            pos: pos2(bx + CODE_PAD, by + CODE_PAD),
+            sep: "\n",
+        }],
         Body::Table(t) => {
             let n = t.cols.len();
             let mut v = Vec::with_capacity(t.cells.len());
@@ -51,20 +65,37 @@ pub fn segs(l: &BlockLayout, bx: f32, by: f32) -> Vec<Seg<'_>> {
                 for c in 0..n {
                     let tb = &t.cells[r * n + c];
                     let pos = pos2(x + TABLE_PAD_X + cell_dx(t, c, tb), y + TABLE_PAD_Y);
-                    v.push(Seg { galley: &tb.galley, slots: &tb.slots, pos, sep: if c + 1 == n { "\n" } else { "\t" } });
+                    v.push(Seg {
+                        galley: &tb.galley,
+                        slots: &tb.slots,
+                        pos,
+                        sep: if c + 1 == n { "\n" } else { "\t" },
+                    });
                     x += t.cols[c];
                 }
                 y += rh;
             }
             v
         }
-        Body::Diagram(d) => d.texts.iter().map(|(p, tb)| Seg { galley: &tb.galley, slots: &tb.slots, pos: pos2(bx + p.x, by + p.y), sep: "\n" }).collect(),
+        Body::Diagram(d) => d
+            .texts
+            .iter()
+            .map(|(p, tb)| Seg {
+                galley: &tb.galley,
+                slots: &tb.slots,
+                pos: pos2(bx + p.x, by + p.y),
+                sep: "\n",
+            })
+            .collect(),
         // The text of the embed's blocks (nested embeds included); its title and "show more" row are chrome.
         // Mirrors `paint_embed`.
         Body::Embed(e) => {
             let x = bx + EMBED_PAD;
             let y0 = by + EMBED_PAD + e.title.size().y + 4.0;
-            e.items.iter().flat_map(|(_, y, il)| segs(il, x + il.indent, y0 + y + il.head_h)).collect()
+            e.items
+                .iter()
+                .flat_map(|(_, y, il)| segs(il, x + il.indent, y0 + y + il.head_h))
+                .collect()
         }
         _ => vec![],
     }
@@ -88,7 +119,11 @@ pub fn seg_range(lo: Pos, hi: Pos, blk: usize, seg: usize) -> Option<Range<usize
         return None;
     }
     let a = if k == (lo.blk, lo.seg) { lo.ch } else { 0 };
-    let b = if k == (hi.blk, hi.seg) { hi.ch } else { usize::MAX };
+    let b = if k == (hi.blk, hi.seg) {
+        hi.ch
+    } else {
+        usize::MAX
+    };
     (a < b).then_some(a..b)
 }
 
@@ -104,7 +139,10 @@ pub fn sel_rects<'a>(g: &'a Galley, r: &'a Range<usize>) -> impl Iterator<Item =
             return None;
         }
         let x = |c: usize| row.pos.x + row.glyphs.get(c - start).map_or(row.size.x, |gl| gl.pos.x);
-        Some(Rect::from_min_max(pos2(x(a), row.pos.y), pos2(x(b), row.pos.y + row.size.y)))
+        Some(Rect::from_min_max(
+            pos2(x(a), row.pos.y),
+            pos2(x(b), row.pos.y + row.size.y),
+        ))
     })
 }
 
@@ -145,7 +183,12 @@ pub fn word_range(text: &str, ch: usize) -> Range<usize> {
 /// Chars `r` of a galley text; a slot (math, image) gives its source text.
 pub fn slice_text(text: &str, slots: &[Slot], r: &Range<usize>) -> String {
     let mut out = String::new();
-    for (i, c) in text.chars().enumerate().skip(r.start).take(r.end.saturating_sub(r.start)) {
+    for (i, c) in text
+        .chars()
+        .enumerate()
+        .skip(r.start)
+        .take(r.end.saturating_sub(r.start))
+    {
         match slots.iter().find(|s| s.ch == i) {
             Some(s) => out.push_str(&s.text),
             None => out.push(c),
@@ -170,12 +213,18 @@ fn inl_text(inl: &Inlines) -> String {
 pub fn block_text(b: &Block) -> String {
     match &b.kind {
         BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => inl_text(i),
-        BlockKind::Code { text, .. } | BlockKind::Html { text } | BlockKind::FrontMatter { text } => text.trim_end_matches('\n').to_string(),
+        BlockKind::Code { text, .. }
+        | BlockKind::Html { text }
+        | BlockKind::FrontMatter { text } => text.trim_end_matches('\n').to_string(),
         BlockKind::Typst { source } => source.clone(),
         BlockKind::Math { source } => format!("$${source}$$"),
         BlockKind::Table { header, rows, .. } => {
             let row = |r: &Vec<Inlines>| r.iter().map(inl_text).collect::<Vec<_>>().join("\t");
-            std::iter::once(header).chain(rows.iter()).map(row).collect::<Vec<_>>().join("\n")
+            std::iter::once(header)
+                .chain(rows.iter())
+                .map(row)
+                .collect::<Vec<_>>()
+                .join("\n")
         }
         BlockKind::Rule => "---".into(),
         BlockKind::Image { alt, src, .. } => (if alt.is_empty() { src } else { alt }).clone(),
@@ -185,19 +234,29 @@ pub fn block_text(b: &Block) -> String {
 
 /// The selected text: blocks joined with a blank line. The two end blocks use their layout (partial ranges);
 /// without one (evicted from the cache) they contribute whole.
-pub fn selected_text(doc: &Document, sel: &Sel, mut layout: impl FnMut(usize) -> Option<Arc<BlockLayout>>) -> String {
+pub fn selected_text(
+    doc: &Document,
+    sel: &Sel,
+    mut layout: impl FnMut(usize) -> Option<Arc<BlockLayout>>,
+) -> String {
     let (lo, hi) = sel.ordered();
     let mut parts: Vec<String> = Vec::new();
     for i in lo.blk..=hi.blk.min(doc.blocks.len().saturating_sub(1)) {
         let Some(b) = doc.blocks.get(i) else { break };
-        let l = if i == lo.blk || i == hi.blk || matches!(b.kind, BlockKind::Embed { .. }) { layout(i) } else { None };
+        let l = if i == lo.blk || i == hi.blk || matches!(b.kind, BlockKind::Embed { .. }) {
+            layout(i)
+        } else {
+            None
+        };
         let segs = l.as_ref().map(|l| segs(l, 0.0, 0.0)).unwrap_or_default();
         let t = if segs.is_empty() {
             block_text(b)
         } else {
             let (mut s, mut sep) = (String::new(), "");
             for (k, sg) in segs.iter().enumerate() {
-                let Some(r) = seg_range(lo, hi, i, k) else { continue };
+                let Some(r) = seg_range(lo, hi, i, k) else {
+                    continue;
+                };
                 s.push_str(sep);
                 s.push_str(&slice_text(sg.galley.text(), sg.slots, &r));
                 sep = sg.sep;
@@ -223,7 +282,10 @@ pub struct Geo<'a> {
 type Layouts<'a> = &'a mut dyn FnMut(usize) -> Option<Arc<BlockLayout>>;
 
 fn block_at(g: &Geo, y: f32) -> usize {
-    g.tops.partition_point(|t| g.origin.y + *t <= y).saturating_sub(1).min(g.doc.blocks.len().saturating_sub(1))
+    g.tops
+        .partition_point(|t| g.origin.y + *t <= y)
+        .saturating_sub(1)
+        .min(g.doc.blocks.len().saturating_sub(1))
 }
 
 fn hit(g: &Geo, layout: Layouts, p: Pos2) -> Option<Pos> {
@@ -236,14 +298,29 @@ fn hit(g: &Geo, layout: Layouts, p: Pos2) -> Option<Pos> {
     let segs = segs(&l, g.x0 + l.indent, top + l.head_h);
     let dist = |s: &Seg| {
         let r = Rect::from_min_size(s.pos, s.galley.size());
-        let (dx, dy) = ((r.min.x - p.x).max(p.x - r.max.x).max(0.0), (r.min.y - p.y).max(p.y - r.max.y).max(0.0));
+        let (dx, dy) = (
+            (r.min.x - p.x).max(p.x - r.max.x).max(0.0),
+            (r.min.y - p.y).max(p.y - r.max.y).max(0.0),
+        );
         dx * dx + dy * dy
     };
-    let Some((k, s)) = segs.iter().enumerate().min_by(|a, b| dist(a.1).total_cmp(&dist(b.1))) else {
+    let Some((k, s)) = segs
+        .iter()
+        .enumerate()
+        .min_by(|a, b| dist(a.1).total_cmp(&dist(b.1)))
+    else {
         // Math, image, rule: the upper half is "before", the lower half "after" the block.
-        return Some(Pos { blk: i, seg: 0, ch: (p.y > top + l.height / 2.0) as usize });
+        return Some(Pos {
+            blk: i,
+            seg: 0,
+            ch: (p.y > top + l.height / 2.0) as usize,
+        });
     };
-    Some(Pos { blk: i, seg: k, ch: s.galley.cursor_from_pos(p - s.pos).index.0 })
+    Some(Pos {
+        blk: i,
+        seg: k,
+        ch: s.galley.cursor_from_pos(p - s.pos).index.0,
+    })
 }
 
 /// What the interaction asks the preview to do.
@@ -258,9 +335,17 @@ pub struct Out {
 }
 
 /// Mouse handling on the response covering the viewport.
-pub fn handle(ui: &Ui, bg: &Response, sel: &mut Option<Sel>, g: &Geo, layout: Layouts, off: f32) -> Out {
+pub fn handle(
+    ui: &Ui,
+    bg: &Response,
+    sel: &mut Option<Sel>,
+    g: &Geo,
+    layout: Layouts,
+    off: f32,
+) -> Out {
     let mut out = Out::default();
-    let (shift, alt, origin) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt, i.pointer.press_origin()));
+    let (shift, alt, origin) =
+        ui.input(|i| (i.modifiers.shift, i.modifiers.alt, i.pointer.press_origin()));
     let ptr = bg.interact_pointer_pos();
     let line_at = |p: Pos2| g.doc.blocks.get(block_at(g, p.y)).map(|b| b.lines.start);
     if bg.secondary_clicked() {
@@ -270,30 +355,54 @@ pub fn handle(ui: &Ui, bg: &Response, sel: &mut Option<Sel>, g: &Geo, layout: La
         if let Some(p) = origin.and_then(|o| hit(g, layout, o)) {
             match sel {
                 Some(s) if shift => s.cursor = p,
-                _ => *sel = Some(Sel { anchor: p, cursor: p }),
+                _ => {
+                    *sel = Some(Sel {
+                        anchor: p,
+                        cursor: p,
+                    })
+                }
             }
         }
     } else if bg.dragged_by(PointerButton::Primary) {
-        let (Some(p), Some(s)) = (ptr, sel.as_mut()) else { return out };
+        let (Some(p), Some(s)) = (ptr, sel.as_mut()) else {
+            return out;
+        };
         let clip = ui.clip_rect();
-        if let Some(h) = hit(g, layout, pos2(p.x, p.y.clamp(clip.min.y + 1.0, clip.max.y - 1.0))) {
+        if let Some(h) = hit(
+            g,
+            layout,
+            pos2(p.x, p.y.clamp(clip.min.y + 1.0, clip.max.y - 1.0)),
+        ) {
             s.cursor = h;
         }
-        let over = if p.y < clip.min.y { p.y - clip.min.y } else { (p.y - clip.max.y).max(0.0) };
+        let over = if p.y < clip.min.y {
+            p.y - clip.min.y
+        } else {
+            (p.y - clip.max.y).max(0.0)
+        };
         if over != 0.0 {
             out.scroll = Some((off + over.signum() * (over.abs() * 0.5).clamp(4.0, 40.0)).max(0.0));
             ui.ctx().request_repaint();
         }
     } else if bg.triple_clicked() || bg.double_clicked() {
-        let Some(h) = ptr.and_then(|p| hit(g, layout, p)) else { return out };
+        let Some(h) = ptr.and_then(|p| hit(g, layout, p)) else {
+            return out;
+        };
         let n = |s: &Seg| s.galley.text().chars().count();
         let range = layout(h.blk).and_then(|l| {
             let segs = segs(&l, 0.0, 0.0);
             let s = segs.get(h.seg)?;
-            Some(if bg.triple_clicked() { 0..n(s) } else { word_range(s.galley.text(), h.ch) })
+            Some(if bg.triple_clicked() {
+                0..n(s)
+            } else {
+                word_range(s.galley.text(), h.ch)
+            })
         });
         let r = range.unwrap_or(0..1);
-        *sel = Some(Sel { anchor: Pos { ch: r.start, ..h }, cursor: Pos { ch: r.end, ..h } });
+        *sel = Some(Sel {
+            anchor: Pos { ch: r.start, ..h },
+            cursor: Pos { ch: r.end, ..h },
+        });
     } else if bg.clicked() {
         match (ptr, sel.as_mut()) {
             (Some(p), _) if alt => out.line = line_at(p),
@@ -318,7 +427,11 @@ mod tests {
 
     #[test]
     fn ranges_inside_selection() {
-        let (lo, hi) = Sel { anchor: p(3, 0, 5), cursor: p(1, 2, 4) }.ordered();
+        let (lo, hi) = Sel {
+            anchor: p(3, 0, 5),
+            cursor: p(1, 2, 4),
+        }
+        .ordered();
         assert_eq!((lo, hi), (p(1, 2, 4), p(3, 0, 5)));
         assert_eq!(seg_range(lo, hi, 1, 2), Some(4..usize::MAX));
         assert_eq!(seg_range(lo, hi, 1, 1), None);
@@ -338,19 +451,33 @@ mod tests {
 
     #[test]
     fn slots_give_their_source() {
-        let slot = Slot { ch: 2, w: 1.0, h: 1.0, baseline: 1.0, row_l: 1.0, row_a: 1.0, content: SlotContent::Image("a.png".into()), text: "$x^2$".into() };
+        let slot = Slot {
+            ch: 2,
+            w: 1.0,
+            h: 1.0,
+            baseline: 1.0,
+            row_l: 1.0,
+            row_a: 1.0,
+            content: SlotContent::Image("a.png".into()),
+            text: "$x^2$".into(),
+        };
         assert_eq!(slice_text("a \u{A0}b", &[slot], &(1..4)), " $x^2$b");
     }
 
     #[test]
     fn block_text_from_model() {
-        let d = iron_sheets_md::parse("# Title\n\nSome $x$ and **bold** ![pic](a.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n$$\ny\n$$\n");
+        let d = iron_sheets_md::parse(
+            "# Title\n\nSome $x$ and **bold** ![pic](a.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n$$\ny\n$$\n",
+        );
         let t: Vec<String> = d.blocks.iter().map(block_text).collect();
         assert_eq!(t[0], "Title");
         assert_eq!(t[1], "Some $x$ and bold pic");
         assert_eq!(t[2], "a\tb\n1\t2");
         assert_eq!(t[3], "$$y$$");
-        let all = Sel { anchor: p(0, 0, 0), cursor: p(3, 0, 1) };
+        let all = Sel {
+            anchor: p(0, 0, 0),
+            cursor: p(3, 0, 1),
+        };
         assert_eq!(selected_text(&d, &all, |_| None), t.join("\n\n"));
     }
 }

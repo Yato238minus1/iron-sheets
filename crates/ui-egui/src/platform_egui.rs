@@ -35,6 +35,7 @@ impl Platform for EguiPlatform<'_> {
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
     fn set_title(&mut self, title: &str) {
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.to_owned()));
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Title(title.to_owned()));
     }
 }

@@ -25,22 +25,41 @@ pub fn check_inlines(i: &Inlines) {
     }
     assert_eq!(at as usize, i.text.len(), "spans must cover text: {i:?}");
     for o in &i.objects {
-        assert_eq!(i.text[o.at as usize..].chars().next(), Some('\u{FFFC}'), "{i:?}");
+        assert_eq!(
+            i.text[o.at as usize..].chars().next(),
+            Some('\u{FFFC}'),
+            "{i:?}"
+        );
     }
-    assert!(i.text.matches('\u{FFFC}').count() >= i.objects.len(), "objects need placeholders");
+    assert!(
+        i.text.matches('\u{FFFC}').count() >= i.objects.len(),
+        "objects need placeholders"
+    );
 }
 
 /// Structural invariants every parse result must satisfy.
 pub fn check_doc(text: &str, doc: &Document) {
     let mut prev_end = 0;
     for b in &doc.blocks {
-        assert!(b.lines.start >= prev_end, "overlap/unsorted: {:?} after end {prev_end}", b.lines);
+        assert!(
+            b.lines.start >= prev_end,
+            "overlap/unsorted: {:?} after end {prev_end}",
+            b.lines
+        );
         assert!(b.lines.end >= b.lines.start);
-        assert!(b.lines.end <= doc.line_count, "{:?} > {}", b.lines, doc.line_count);
+        assert!(
+            b.lines.end <= doc.line_count,
+            "{:?} > {}",
+            b.lines,
+            doc.line_count
+        );
         prev_end = b.lines.end;
         match &b.kind {
             BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => check_inlines(i),
-            BlockKind::Table { header, rows, .. } => header.iter().chain(rows.iter().flatten()).for_each(check_inlines),
+            BlockKind::Table { header, rows, .. } => header
+                .iter()
+                .chain(rows.iter().flatten())
+                .for_each(check_inlines),
             _ => {}
         }
         for c in &b.containers {

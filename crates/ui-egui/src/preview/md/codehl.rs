@@ -76,7 +76,10 @@ impl SyntectHighlighter {
     /// The highlighter of the UI thread, shared by the preview and the editor so a block coloured in one is free in the other.
     pub fn shared(waker: &Arc<dyn Waker>) -> Arc<SyntectHighlighter> {
         thread_local!(static SHARED: std::cell::OnceCell<Arc<SyntectHighlighter>> = const { std::cell::OnceCell::new() });
-        SHARED.with(|c| c.get_or_init(|| Arc::new(SyntectHighlighter::new(waker.clone()))).clone())
+        SHARED.with(|c| {
+            c.get_or_init(|| Arc::new(SyntectHighlighter::new(waker.clone())))
+                .clone()
+        })
     }
 
     /// Counts finished results: a layout that used `Pending` blocks is stale when this changed.
@@ -90,19 +93,29 @@ impl SyntectHighlighter {
     }
 
     fn with_idle(waker: Arc<dyn Waker>, idle: Duration) -> Self {
-        SyntectHighlighter { inner: Default::default(), waker, idle }
+        SyntectHighlighter {
+            inner: Default::default(),
+            waker,
+            idle,
+        }
     }
 }
 
 /// First word of the info string (```rust,ignore / ```rust {.numberLines}), lowercase.
 fn lang_token(lang: &str) -> String {
-    lang.split(|c: char| c.is_whitespace() || c == ',' || c == '{').next().unwrap_or("").to_ascii_lowercase()
+    lang.split(|c: char| c.is_whitespace() || c == ',' || c == '{')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 impl CodeHighlighter for SyntectHighlighter {
     fn get(&self, lang: &str, text: &str) -> CodeHl {
         let lang = lang_token(lang);
-        if lang.is_empty() || text.len() > MAX_BYTES || text.bytes().filter(|&b| b == b'\n').count() > MAX_LINES {
+        if lang.is_empty()
+            || text.len() > MAX_BYTES
+            || text.bytes().filter(|&b| b == b'\n').count() > MAX_LINES
+        {
             return CodeHl::Plain;
         }
         let mut h = rustc_hash::FxHasher::default();
@@ -122,7 +135,11 @@ impl CodeHighlighter for SyntectHighlighter {
         g.cache.insert(key, Slot::Busy);
         g.weight += 1;
         let prev = g.base_runs(&lang, text);
-        let job = Job { key, lang, text: text.into() };
+        let job = Job {
+            key,
+            lang,
+            text: text.into(),
+        };
         // The worker clears `tx` under this lock when it exits, so a live `tx` always has a worker behind it.
         let job = match g.tx.take() {
             Some(tx) => match tx.send(job) {
@@ -138,7 +155,11 @@ impl CodeHighlighter for SyntectHighlighter {
         let _ = tx.send(job);
         g.tx = Some(tx);
         let (weak, waker, idle) = (Arc::downgrade(&self.inner), self.waker.clone(), self.idle);
-        if std::thread::Builder::new().name("codehl".into()).spawn(move || worker(rx, weak, waker, idle)).is_err() {
+        if std::thread::Builder::new()
+            .name("codehl".into())
+            .spawn(move || worker(rx, weak, waker, idle))
+            .is_err()
+        {
             g.tx = None;
             g.cache.insert(key, Slot::Plain);
             return CodeHl::Plain;
@@ -158,7 +179,13 @@ impl Inner {
             while !old.is_char_boundary(p) || !text.is_char_boundary(p) {
                 p -= 1;
             }
-            let mut s = a.iter().rev().zip(b.iter().rev()).take(a.len().min(b.len()) - p).take_while(|(x, y)| x == y).count();
+            let mut s = a
+                .iter()
+                .rev()
+                .zip(b.iter().rev())
+                .take(a.len().min(b.len()) - p)
+                .take_while(|(x, y)| x == y)
+                .count();
             while !old.is_char_boundary(old.len() - s) || !text.is_char_boundary(text.len() - s) {
                 s -= 1;
             }
@@ -182,7 +209,11 @@ impl Inner {
                 if r.end as usize <= p {
                     Some(*r)
                 } else if r.start as usize >= tail {
-                    Some(CodeRun { start: (r.start as i64 + delta) as u32, end: (r.end as i64 + delta) as u32, ..*r })
+                    Some(CodeRun {
+                        start: (r.start as i64 + delta) as u32,
+                        end: (r.end as i64 + delta) as u32,
+                        ..*r
+                    })
                 } else {
                     None
                 }
@@ -196,7 +227,12 @@ impl Inner {
 fn similar(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let suf = a[pre..]
+        .iter()
+        .rev()
+        .zip(b[pre..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
     (pre + suf) * 4 >= a.len().max(b.len()) * 3
 }
 
@@ -235,7 +271,10 @@ fn worker(rx: Receiver<Job>, inner: Weak<Mutex<Inner>>, waker: Arc<dyn Waker>, i
         // Typing in a fence queues one job per keystroke: a job with an edit of the same block queued behind it is stale
         // (nobody asks for its text any more), so it is dropped, and no result is announced for it.
         queue.extend(rx.try_iter());
-        if queue.iter().any(|n| n.lang == job.lang && similar(&n.text, &job.text)) {
+        if queue
+            .iter()
+            .any(|n| n.lang == job.lang && similar(&n.text, &job.text))
+        {
             let Some(a) = inner.upgrade() else { return };
             let mut g = a.lock();
             g.cache.remove(&job.key);
@@ -248,7 +287,10 @@ fn worker(rx: Receiver<Job>, inner: Weak<Mutex<Inner>>, waker: Arc<dyn Waker>, i
             waker.wake();
         }
         // A panic in syntect or a grammar must not strand the queued blocks as busy: that block stays plain.
-        let runs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sets.highlight(&job.lang, &job.text, BUDGET))).unwrap_or_else(|_| {
+        let runs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sets.highlight(&job.lang, &job.text, BUDGET)
+        }))
+        .unwrap_or_else(|_| {
             sets = Sets::default();
             None
         });
@@ -260,9 +302,11 @@ fn worker(rx: Receiver<Job>, inner: Weak<Mutex<Inner>>, waker: Arc<dyn Waker>, i
                 if g.recent.len() >= RECENT {
                     g.recent.remove(0);
                 }
-                g.recent.push((job.lang.clone(), job.text.clone(), r.clone()));
+                g.recent
+                    .push((job.lang.clone(), job.text.clone(), r.clone()));
             }
-            g.cache.insert(job.key, runs.map_or(Slot::Plain, Slot::Runs));
+            g.cache
+                .insert(job.key, runs.map_or(Slot::Plain, Slot::Runs));
             g.done += 1;
             g.loading = false;
         }
@@ -300,13 +344,19 @@ impl Sets {
         #[cfg(bundled_syntaxes)]
         {
             if let Some(i) = BUNDLED_SYNTAXES.iter().position(|(t, _)| *t == lang) {
-                let slots = self.bundled.get_or_insert_with(|| vec![None; BUNDLED_SYNTAXES.len()]);
+                let slots = self
+                    .bundled
+                    .get_or_insert_with(|| vec![None; BUNDLED_SYNTAXES.len()]);
                 let dump = BUNDLED_SYNTAXES[i].1;
                 // Inner `None` = dump failed to load: remember it, stay plain, never retry.
-                return slots[i].get_or_insert_with(|| syntect::dumps::from_uncompressed_data(dump).ok()).as_ref();
+                return slots[i]
+                    .get_or_insert_with(|| syntect::dumps::from_uncompressed_data(dump).ok())
+                    .as_ref();
             }
         }
-        let core = self.core.get_or_insert_with(two_face::syntax::extra_no_newlines);
+        let core = self
+            .core
+            .get_or_insert_with(two_face::syntax::extra_no_newlines);
         find_syntax(core, lang)?;
         Some(core)
     }
@@ -329,7 +379,11 @@ fn find_syntax<'a>(ss: &'a SyntaxSet, lang: &str) -> Option<&'a SyntaxReference>
         }
     }
     // Name fallback: bundled grammars need not declare their token as a file extension.
-    ss.find_syntax_by_token(lang).or_else(|| ss.syntaxes().iter().find(|s| s.name.eq_ignore_ascii_case(lang)))
+    ss.find_syntax_by_token(lang).or_else(|| {
+        ss.syntaxes()
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(lang))
+    })
 }
 
 /// Scope prefix -> class, tried innermost scope first; `None` = plain and stop. Punctuation is not listed, so
@@ -353,21 +407,41 @@ fn classes() -> Vec<(Scope, Option<CodeClass>)> {
 }
 
 fn class_of(table: &[(Scope, Option<CodeClass>)], st: &ScopeStack) -> Option<CodeClass> {
-    st.as_slice().iter().rev().find_map(|sc| table.iter().find(|(p, _)| p.is_prefix_of(*sc)).map(|(_, c)| *c)).flatten()
+    st.as_slice()
+        .iter()
+        .rev()
+        .find_map(|sc| {
+            table
+                .iter()
+                .find(|(p, _)| p.is_prefix_of(*sc))
+                .map(|(_, c)| *c)
+        })
+        .flatten()
 }
 
 /// Styled byte ranges of `text` (sorted, disjoint, none crosses a newline, equal neighbours merged). Stops after
 /// `budget`, at a line longer than `MAX_LINE` or at a parse error; the rest stays plain. The flag is true when the
 /// budget stopped it.
-fn run(ss: &SyntaxSet, syn: &SyntaxReference, text: &str, budget: Duration) -> (Vec<CodeRun>, bool) {
+fn run(
+    ss: &SyntaxSet,
+    syn: &SyntaxReference,
+    text: &str,
+    budget: Duration,
+) -> (Vec<CodeRun>, bool) {
     let table = classes();
     let (mut ps, mut stack) = (ParseState::new(syn), ScopeStack::new());
     let (start, mut out, mut base) = (Instant::now(), Vec::<CodeRun>::new(), 0usize);
     let push = |out: &mut Vec<CodeRun>, a: usize, b: usize, class: Option<CodeClass>| {
-        let Some(class) = class.filter(|_| b > a) else { return };
+        let Some(class) = class.filter(|_| b > a) else {
+            return;
+        };
         match out.last_mut() {
             Some(l) if l.end as usize == a && l.class == class => l.end = b as u32,
-            _ => out.push(CodeRun { start: a as u32, end: b as u32, class }),
+            _ => out.push(CodeRun {
+                start: a as u32,
+                end: b as u32,
+                class,
+            }),
         }
     };
     for raw in text.split('\n') {
@@ -378,7 +452,9 @@ fn run(ss: &SyntaxSet, syn: &SyntaxReference, text: &str, budget: Duration) -> (
             break;
         }
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let Ok(ops) = ps.parse_line(line, ss) else { break };
+        let Ok(ops) = ps.parse_line(line, ss) else {
+            break;
+        };
         let (mut last, mut cls) = (0usize, class_of(&table, &stack));
         for (i, op) in ops {
             let i = i.min(line.len());
@@ -421,12 +497,16 @@ mod tests {
 
     fn runs(lang: &str, text: &str) -> Vec<CodeRun> {
         let mut s = Sets::default();
-        s.highlight(lang, text, Duration::from_secs(5)).map(|r| r.to_vec()).unwrap_or_default()
+        s.highlight(lang, text, Duration::from_secs(5))
+            .map(|r| r.to_vec())
+            .unwrap_or_default()
     }
 
     /// (class, text) pairs.
     fn spans<'a>(text: &'a str, r: &[CodeRun]) -> Vec<(CodeClass, &'a str)> {
-        r.iter().map(|r| (r.class, &text[r.start as usize..r.end as usize])).collect()
+        r.iter()
+            .map(|r| (r.class, &text[r.start as usize..r.end as usize]))
+            .collect()
     }
 
     #[test]
@@ -435,7 +515,10 @@ mod tests {
         let sp = spans(t, &runs("rust", t));
         assert!(sp.contains(&(CodeClass::Kw, "fn")), "{sp:?}");
         assert!(sp.contains(&(CodeClass::Func, "main")), "{sp:?}");
-        assert!(sp.contains(&(CodeClass::Str, "\"hi\"")), "quotes belong to the string: {sp:?}");
+        assert!(
+            sp.contains(&(CodeClass::Str, "\"hi\"")),
+            "quotes belong to the string: {sp:?}"
+        );
         assert!(sp.contains(&(CodeClass::Comment, "// c")), "{sp:?}");
         assert!(sp.contains(&(CodeClass::Num, "42")), "{sp:?}");
     }
@@ -446,10 +529,16 @@ mod tests {
     fn bundled_syntaxes_work_and_have_their_own_sets() {
         let b = "if [ -n \"$X\" ]; then echo hi # c\nfi";
         let sp = spans(b, &runs("bash", b));
-        assert!(sp.contains(&(CodeClass::Kw, "if")) && sp.iter().any(|(c, _)| *c == CodeClass::Comment), "{sp:?}");
+        assert!(
+            sp.contains(&(CodeClass::Kw, "if")) && sp.iter().any(|(c, _)| *c == CodeClass::Comment),
+            "{sp:?}"
+        );
         for (t, dump) in BUNDLED_SYNTAXES {
             let set = syntect::dumps::from_uncompressed_data(dump).expect("dump loads");
-            assert!(find_syntax(&set, t).is_some(), "{t}: grammar not found by its own token");
+            assert!(
+                find_syntax(&set, t).is_some(),
+                "{t}: grammar not found by its own token"
+            );
             // Any real grammar marks at least one of these as string or comment.
             let sample = "x = \"s\"; // c\n# c\ny = 't';\n";
             assert!(!runs(t, sample).is_empty(), "{t}: no runs");
@@ -459,7 +548,10 @@ mod tests {
     #[test]
     fn aliases_resolve() {
         let core = two_face::syntax::extra_no_newlines();
-        for l in ["rust", "rs", "bash", "sh", "shell", "zsh", "py", "python", "js", "json", "toml", "yaml", "sql", "c", "cpp", "html", "css"] {
+        for l in [
+            "rust", "rs", "bash", "sh", "shell", "zsh", "py", "python", "js", "json", "toml",
+            "yaml", "sql", "c", "cpp", "html", "css",
+        ] {
             assert!(find_syntax(&core, l).is_some(), "{l}");
         }
         assert!(find_syntax(&core, "nonsense").is_none());
@@ -467,14 +559,21 @@ mod tests {
 
     #[test]
     fn runs_tile_the_text_and_never_cross_a_newline() {
-        let t = "fn a() {\n    let s = \"multi\nline\";\n    /* block\n comment */\n}\r\nlet é = 'x';";
+        let t =
+            "fn a() {\n    let s = \"multi\nline\";\n    /* block\n comment */\n}\r\nlet é = 'x';";
         let r = runs("rust", t);
         assert!(!r.is_empty());
         let mut end = 0;
         for x in &r {
-            assert!(x.start < x.end && x.start as usize >= end, "sorted and disjoint: {r:?}");
+            assert!(
+                x.start < x.end && x.start as usize >= end,
+                "sorted and disjoint: {r:?}"
+            );
             assert!(t.is_char_boundary(x.start as usize) && t.is_char_boundary(x.end as usize));
-            assert!(!t[x.start as usize..x.end as usize].contains(['\n', '\r']), "{x:?}");
+            assert!(
+                !t[x.start as usize..x.end as usize].contains(['\n', '\r']),
+                "{x:?}"
+            );
             end = x.end as usize;
         }
         // A string spanning two lines is two runs.
@@ -487,7 +586,12 @@ mod tests {
         let mut s = Sets::default();
         assert!(s.highlight("rust", &t, Duration::ZERO).is_none());
         let ss = two_face::syntax::extra_no_newlines();
-        let (full, cut) = run(&ss, find_syntax(&ss, "rust").unwrap(), &t, Duration::from_secs(5));
+        let (full, cut) = run(
+            &ss,
+            find_syntax(&ss, "rust").unwrap(),
+            &t,
+            Duration::from_secs(5),
+        );
         assert!(!cut);
         assert!(full.len() >= 50);
     }
@@ -495,7 +599,10 @@ mod tests {
     #[test]
     fn unknown_language_is_plain_and_asked_once() {
         let h = hl(IDLE);
-        assert!(matches!(h.get("", "x"), CodeHl::Plain), "no language: no job");
+        assert!(
+            matches!(h.get("", "x"), CodeHl::Plain),
+            "no language: no job"
+        );
         assert!(matches!(wait(&h, "no-such-lang", "x = 1"), CodeHl::Plain));
         assert!(matches!(h.get("no-such-lang", "x = 1"), CodeHl::Plain));
         assert_eq!(h.inner.lock().cache.len(), 1);
@@ -504,8 +611,14 @@ mod tests {
     #[test]
     fn too_big_blocks_stay_plain_without_a_job() {
         let h = hl(IDLE);
-        assert!(matches!(h.get("rust", &"a\n".repeat(MAX_LINES + 1)), CodeHl::Plain));
-        assert!(matches!(h.get("rust", &"a".repeat(MAX_BYTES + 1)), CodeHl::Plain));
+        assert!(matches!(
+            h.get("rust", &"a\n".repeat(MAX_LINES + 1)),
+            CodeHl::Plain
+        ));
+        assert!(matches!(
+            h.get("rust", &"a".repeat(MAX_BYTES + 1)),
+            CodeHl::Plain
+        ));
         assert!(h.inner.lock().tx.is_none() && h.inner.lock().cache.is_empty());
     }
 
@@ -528,16 +641,34 @@ mod tests {
     #[test]
     fn a_panic_leaves_the_block_plain_and_nothing_busy() {
         let h = hl(IDLE);
-        assert!(matches!(wait(&h, "rust", "fn a() {} // PANIC_NOW"), CodeHl::Plain));
-        assert!(matches!(wait(&h, "rust", "fn b() {}"), CodeHl::Runs(_)), "worker still serves");
-        assert!(!h.inner.lock().cache.values().any(|s| matches!(s, Slot::Busy)));
+        assert!(matches!(
+            wait(&h, "rust", "fn a() {} // PANIC_NOW"),
+            CodeHl::Plain
+        ));
+        assert!(
+            matches!(wait(&h, "rust", "fn b() {}"), CodeHl::Runs(_)),
+            "worker still serves"
+        );
+        assert!(
+            !h.inner
+                .lock()
+                .cache
+                .values()
+                .any(|s| matches!(s, Slot::Busy))
+        );
     }
 
     #[test]
     fn long_lines_end_the_coloured_part() {
-        let t = format!("let a = 1;\nlet s = \"{}\";\nlet b = 2;", "x".repeat(MAX_LINE + 1));
+        let t = format!(
+            "let a = 1;\nlet s = \"{}\";\nlet b = 2;",
+            "x".repeat(MAX_LINE + 1)
+        );
         let r = runs("rust", &t);
-        assert!(!r.is_empty() && r.iter().all(|x| (x.end as usize) <= "let a = 1;\n".len()), "{r:?}");
+        assert!(
+            !r.is_empty() && r.iter().all(|x| (x.end as usize) <= "let a = 1;\n".len()),
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -549,7 +680,11 @@ mod tests {
         // Possibly already done on a fast machine; if still pending the base must be there and fit the new text.
         if let CodeHl::Pending(Some(r)) = h.get("rust", new) {
             for x in r.iter() {
-                assert!(new.is_char_boundary(x.start as usize) && new.is_char_boundary(x.end as usize) && (x.end as usize) <= new.len());
+                assert!(
+                    new.is_char_boundary(x.start as usize)
+                        && new.is_char_boundary(x.end as usize)
+                        && (x.end as usize) <= new.len()
+                );
             }
             assert!(spans(new, &r).contains(&(CodeClass::Kw, "fn")));
         }
@@ -562,7 +697,11 @@ mod tests {
         // Typing at the top shifts everything after it.
         let top = format!("// x\n{old}");
         let base = h.inner.lock().base_runs("rust", &top).expect("base");
-        assert!(spans(&top, &base).contains(&(CodeClass::Str, "\"hi\"")), "{:?}", spans(&top, &base));
+        assert!(
+            spans(&top, &base).contains(&(CodeClass::Str, "\"hi\"")),
+            "{:?}",
+            spans(&top, &base)
+        );
     }
 
     #[test]
@@ -576,7 +715,11 @@ mod tests {
 
     fn rss_mb() -> f64 {
         let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        s.lines().find(|l| l.starts_with("VmRSS")).and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0
+        s.lines()
+            .find(|l| l.starts_with("VmRSS"))
+            .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
+            .unwrap_or(0.0)
+            / 1024.0
     }
 
     /// `cargo test -p iron-sheets-ui-egui --release codehl::tests::measure -- --ignored --nocapture` (Linux only),
@@ -587,7 +730,12 @@ mod tests {
         let rss0 = rss_mb();
         let t = Instant::now();
         let _ = two_face::syntax::extra_no_newlines();
-        println!("set load {:?}, rss {:.1} -> {:.1} MB", t.elapsed(), rss0, rss_mb());
+        println!(
+            "set load {:?}, rss {:.1} -> {:.1} MB",
+            t.elapsed(),
+            rss0,
+            rss_mb()
+        );
         #[cfg_attr(not(bundled_syntaxes), allow(unused_mut))]
         let mut samples: Vec<(&str, String)> = [("rust", "sample.rs"), ("bash", "sample.sh")]
             .iter()
@@ -599,7 +747,10 @@ mod tests {
         }
         let mut sets = Sets::default();
         for (lang, f) in samples {
-            let full = std::fs::read_to_string(std::path::Path::new(&std::env::var("SAMPLES").expect("SAMPLES dir")).join(f)).expect("sample");
+            let full = std::fs::read_to_string(
+                std::path::Path::new(&std::env::var("SAMPLES").expect("SAMPLES dir")).join(f),
+            )
+            .expect("sample");
             let small: String = full.lines().take(25).collect::<Vec<_>>().join("\n");
             let t = Instant::now();
             sets.highlight(lang, &small, BUDGET);
@@ -610,7 +761,11 @@ mod tests {
             let big: String = full.lines().take(1000).collect::<Vec<_>>().join("\n");
             let t = Instant::now();
             sets.highlight(lang, &big, BUDGET);
-            println!("{lang}: first 25 lines {first:?}, warm {warm:?}, 1000 lines {:?}, rss {:.1} MB", t.elapsed(), rss_mb());
+            println!(
+                "{lang}: first 25 lines {first:?}, warm {warm:?}, 1000 lines {:?}, rss {:.1} MB",
+                t.elapsed(),
+                rss_mb()
+            );
         }
         drop(sets);
         println!("after drop rss {:.1} MB", rss_mb());
@@ -627,7 +782,11 @@ mod tests {
     fn edits_queued_behind_a_running_job_are_skipped() {
         let h = hl(Duration::from_secs(5));
         // The first job keeps the worker busy (it loads the syntax set) while the others queue up.
-        let texts: Vec<String> = (0..8).map(|i| format!("fn main() {{\n    let a = 1;\n    let b = 2;\n    let c{i} = 3;\n}}\n")).collect();
+        let texts: Vec<String> = (0..8)
+            .map(|i| {
+                format!("fn main() {{\n    let a = 1;\n    let b = 2;\n    let c{i} = 3;\n}}\n")
+            })
+            .collect();
         for t in &texts {
             h.get("rust", t);
         }

@@ -95,17 +95,31 @@ fn split_rel(rel: &str) -> (String, String) {
 fn row_for_path(ix: Option<&Index>, path: &Path, hint: &str, untitled: bool) -> Row {
     // An untitled note lives in the app data folder, which is not shown.
     let (name, dir) = if untitled {
-        (crate::command::untitled_title(path), "not saved to a folder".to_string())
+        (
+            crate::command::untitled_title(path),
+            "not saved to a folder".to_string(),
+        )
     } else {
         match ix.and_then(|ix| ix.by_path(path).and_then(|id| ix.get(id))) {
             Some(m) => split_rel(&m.rel),
             None => (
-                path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path.parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
             ),
         }
     };
-    Row { kind: RowKind::File(path.to_path_buf()), name, dir, name_pos: Vec::new(), dir_pos: Vec::new(), hint: hint.to_string() }
+    Row {
+        kind: RowKind::File(path.to_path_buf()),
+        name,
+        dir,
+        name_pos: Vec::new(),
+        dir_pos: Vec::new(),
+        hint: hint.to_string(),
+    }
 }
 
 /// Cache key of the ranked rows: (effective mode, query, index generation, tabs signature for the empty query).
@@ -243,7 +257,12 @@ impl PaletteModel {
     /// Never blocks the UI thread if the index write lock is briefly held.
     pub fn refresh<U>(&mut self, state: &AppState<U>) {
         let st = state.indexer.status();
-        self.refresh_with_parts(&state.indexer, &state.tabs, &state.keymap, st.scanning.then_some(st.notes));
+        self.refresh_with_parts(
+            &state.indexer,
+            &state.tabs,
+            &state.keymap,
+            st.scanning.then_some(st.notes),
+        );
     }
 
     #[cfg(test)]
@@ -251,7 +270,13 @@ impl PaletteModel {
         self.refresh_with_parts(&state.indexer, &state.tabs, &state.keymap, scanning);
     }
 
-    fn refresh_with_parts(&mut self, indexer: &Indexer, tabs: &Tabs, keymap: &Keymap, scanning: Option<u32>) {
+    fn refresh_with_parts(
+        &mut self,
+        indexer: &Indexer,
+        tabs: &Tabs,
+        keymap: &Keymap,
+        scanning: Option<u32>,
+    ) {
         let (eff, q) = self.eff();
         let q = q.to_string();
         let ix_arc = indexer.index();
@@ -273,8 +298,17 @@ impl PaletteModel {
                     self.pool_q.clear();
                     let mut cands = Vec::with_capacity(ix.len());
                     cands.extend(ix.notes().map(|n| {
-                        let name_off = n.rel.rfind('/').map_or(0, |i| n.rel[..=i].chars().count() as u32);
-                        Cand { path: n.path.clone(), rel: n.rel.clone(), name_off, stem_lc: n.stem.to_lowercase(), rel_lc: n.rel.chars().map(fold).collect() }
+                        let name_off = n
+                            .rel
+                            .rfind('/')
+                            .map_or(0, |i| n.rel[..=i].chars().count() as u32);
+                        Cand {
+                            path: n.path.clone(),
+                            rel: n.rel.clone(),
+                            name_off,
+                            stem_lc: n.stem.to_lowercase(),
+                            rel_lc: n.rel.chars().map(fold).collect(),
+                        }
                     }));
                     self.cands = cands;
                 }
@@ -305,7 +339,9 @@ impl PaletteModel {
         } else {
             0
         };
-        if self.last.as_ref().is_some_and(|l| l.0 == eff && l.1 == q && l.2 == gen_ && l.3 == sig && l.4 == self.indexing.is_some()) {
+        if self.last.as_ref().is_some_and(|l| {
+            l.0 == eff && l.1 == q && l.2 == gen_ && l.3 == sig && l.4 == self.indexing.is_some()
+        }) {
             return;
         }
         self.last = Some((eff, q.clone(), gen_, sig, self.indexing.is_some()));
@@ -326,7 +362,14 @@ impl PaletteModel {
                     dir_pos: Vec::new(),
                     hint: keymap.hint(i).to_string(),
                 };
-                fuzzy_rank(&q, cmds.iter().enumerate().map(|(i, c)| (i, c.title)), LIMIT).into_iter().map(|(i, m)| mk(i, m.positions.to_vec())).collect()
+                fuzzy_rank(
+                    &q,
+                    cmds.iter().enumerate().map(|(i, c)| (i, c.title)),
+                    LIMIT,
+                )
+                .into_iter()
+                .map(|(i, m)| mk(i, m.positions.to_vec()))
+                .collect()
             }
             Effective::Tags => ix
                 .as_deref()
@@ -360,9 +403,12 @@ impl PaletteModel {
     fn update_pool(&mut self, q: &str) {
         let ql: Vec<char> = q.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
         if !self.pool_q.is_empty() && ql.starts_with(&self.pool_q) {
-            self.pool.retain(|&i| subseq(&ql, &self.cands[i as usize].rel_lc));
+            self.pool
+                .retain(|&i| subseq(&ql, &self.cands[i as usize].rel_lc));
         } else {
-            self.pool = (0..self.cands.len() as u32).filter(|&i| subseq(&ql, &self.cands[i as usize].rel_lc)).collect();
+            self.pool = (0..self.cands.len() as u32)
+                .filter(|&i| subseq(&ql, &self.cands[i as usize].rel_lc))
+                .collect();
         }
         self.pool_q = ql;
     }
@@ -395,12 +441,36 @@ impl PaletteModel {
             }
             return rows;
         }
-        for (c, m) in fuzzy_rank(qt, self.pool.iter().map(|&i| &self.cands[i as usize]).map(|c| (c, c.rel.as_str())), LIMIT) {
+        for (c, m) in fuzzy_rank(
+            qt,
+            self.pool
+                .iter()
+                .map(|&i| &self.cands[i as usize])
+                .map(|c| (c, c.rel.as_str())),
+            LIMIT,
+        ) {
             let (name, dir) = split_rel(&c.rel);
             // Positions below `name_off` belong to the directory part, the rest to the name (shifted).
-            let name_pos = m.positions.iter().filter(|&&p| p >= c.name_off).map(|p| p - c.name_off).collect();
-            let dir_pos = m.positions.iter().filter(|&&p| p < c.name_off).copied().collect();
-            rows.push(Row { kind: RowKind::File(c.path.clone()), name, dir, name_pos, dir_pos, hint: String::new() });
+            let name_pos = m
+                .positions
+                .iter()
+                .filter(|&&p| p >= c.name_off)
+                .map(|p| p - c.name_off)
+                .collect();
+            let dir_pos = m
+                .positions
+                .iter()
+                .filter(|&&p| p < c.name_off)
+                .copied()
+                .collect();
+            rows.push(Row {
+                kind: RowKind::File(c.path.clone()),
+                name,
+                dir,
+                name_pos,
+                dir_pos,
+                hint: String::new(),
+            });
         }
         let lc = qt.to_lowercase();
         // While indexing, a note of that name may just not be known yet.
@@ -422,19 +492,35 @@ impl PaletteModel {
         self.activate_parts(i, new_tab, &state.tabs, &mut state.commands);
     }
 
-    fn activate_parts(&mut self, i: usize, new_tab: bool, tabs: &Tabs, commands: &mut Vec<Command>) {
+    fn activate_parts(
+        &mut self,
+        i: usize,
+        new_tab: bool,
+        tabs: &Tabs,
+        commands: &mut Vec<Command>,
+    ) {
         let Some(row) = self.rows.get(i) else { return };
         match &row.kind {
-            RowKind::File(p) => commands.push(Command::OpenPath { path: p.clone(), new_tab, line: None }),
+            RowKind::File(p) => commands.push(Command::OpenPath {
+                path: p.clone(),
+                new_tab,
+                line: None,
+            }),
             RowKind::Create(name) => {
-                commands.push(Command::CreateLinkedNote { note: name.clone(), from: tabs.active_path().map(Path::to_path_buf), new_tab });
+                commands.push(Command::CreateLinkedNote {
+                    note: name.clone(),
+                    from: tabs.active_path().map(Path::to_path_buf),
+                    new_tab,
+                });
             }
             RowKind::Cmd(c) => {
                 if let Some(cmd) = (all_commands()[*c].make)(tabs) {
                     commands.push(cmd);
                 }
             }
-            RowKind::Tag(t) => commands.push(Command::GlobalSearch { query: Some(format!("#{t}")) }),
+            RowKind::Tag(t) => commands.push(Command::GlobalSearch {
+                query: Some(format!("#{t}")),
+            }),
         }
         self.open = false;
     }
@@ -485,7 +571,9 @@ mod tests {
         let rows = m.rows();
         assert_eq!(rows[0].name, "Tasks.md");
         assert_eq!(rows[0].dir, "Projects");
-        assert!(matches!(&rows[0].kind, RowKind::File(p) if *p == state.vault_path("Projects/Tasks.md")));
+        assert!(
+            matches!(&rows[0].kind, RowKind::File(p) if *p == state.vault_path("Projects/Tasks.md"))
+        );
         // Matched chars inside the name: "tasks" -> 0..5 of "Tasks.md"; none in the directory.
         assert_eq!(rows[0].name_pos, vec![0, 1, 2, 3, 4]);
         assert!(rows[0].dir_pos.is_empty());
@@ -498,12 +586,19 @@ mod tests {
 
     #[test]
     fn exact_stem_and_offsets_with_case_and_non_ascii() {
-        let (_d, state) = state_with(&[("Über/Café.md", "# Café\n"), ("Projects/Tasks.md", "# Tasks\n")]);
+        let (_d, state) = state_with(&[
+            ("Über/Café.md", "# Café\n"),
+            ("Projects/Tasks.md", "# Tasks\n"),
+        ]);
         let mut m = PaletteModel::default();
         m.begin(PaletteMode::Files);
         m.query = "TASKS".into(); // ASCII fast path, other case: still an exact stem
         m.refresh(&state);
-        assert!(!m.rows().iter().any(|r| matches!(r.kind, RowKind::Create(_))));
+        assert!(
+            !m.rows()
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::Create(_)))
+        );
         m.query = "überCAFÉ".into(); // non-ASCII: char offsets, folded case
         m.refresh(&state);
         let r = &m.rows()[0];
@@ -512,7 +607,11 @@ mod tests {
         assert_eq!(r.name_pos, vec![0, 1, 2, 3]);
         m.query = "café".into();
         m.refresh(&state);
-        assert!(!m.rows().iter().any(|r| matches!(r.kind, RowKind::Create(_))));
+        assert!(
+            !m.rows()
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::Create(_)))
+        );
     }
 
     #[test]
@@ -537,8 +636,14 @@ mod tests {
         m.begin(PaletteMode::Files);
         m.refresh(&state);
         let rows = m.rows();
-        assert_eq!((rows[0].name.as_str(), rows[0].hint.as_str()), ("Ideas.md", "open"));
-        assert_eq!((rows[1].name.as_str(), rows[1].hint.as_str()), ("Welcome.md", "closed"));
+        assert_eq!(
+            (rows[0].name.as_str(), rows[0].hint.as_str()),
+            ("Ideas.md", "open")
+        );
+        assert_eq!(
+            (rows[1].name.as_str(), rows[1].hint.as_str()),
+            ("Welcome.md", "closed")
+        );
         assert_eq!(rows.len(), 5, "all notes once");
         // The tab set is part of the cache key for the empty query.
         activate_tab(&mut state, "Projects/Tasks.md");
@@ -558,7 +663,10 @@ mod tests {
         assert_eq!(p, m.rows().as_ptr(), "same inputs: rows untouched");
         m.query = "plans".into();
         m.refresh(&state);
-        assert_ne!(names(&m), vec!["Plan.md".to_string(), "Plan.md".to_string()]);
+        assert_ne!(
+            names(&m),
+            vec!["Plan.md".to_string(), "Plan.md".to_string()]
+        );
     }
 
     #[test]
@@ -570,14 +678,22 @@ mod tests {
         m.refresh(&state);
         assert_eq!(m.effective(), Effective::Commands);
         assert_eq!(m.placeholder(), "Run a command...");
-        assert!(m.rows().iter().any(|r| r.name == "Save" && matches!(r.kind, RowKind::Cmd(_))));
+        assert!(
+            m.rows()
+                .iter()
+                .any(|r| r.name == "Save" && matches!(r.kind, RowKind::Cmd(_)))
+        );
         m.query = "#sha".into();
         m.refresh(&state);
         assert_eq!(m.effective(), Effective::Tags);
         assert_eq!(m.rows().len(), 1);
         let r = &m.rows()[0];
         assert_eq!((r.name.as_str(), r.dir.as_str()), ("#shared", "2 notes"));
-        assert_eq!(r.name_pos, vec![1, 2, 3], "positions are shifted past the #");
+        assert_eq!(
+            r.name_pos,
+            vec![1, 2, 3],
+            "positions are shifted past the #"
+        );
         // Command mode without a prefix.
         m.begin(PaletteMode::Commands);
         m.query = "save".into();
@@ -623,18 +739,29 @@ mod tests {
         m.refresh(&state);
         m.activate(0, true, &mut state);
         assert!(!m.open);
-        assert!(matches!(state.commands.pop(), Some(Command::OpenPath { new_tab: true, line: None, .. })));
+        assert!(matches!(
+            state.commands.pop(),
+            Some(Command::OpenPath {
+                new_tab: true,
+                line: None,
+                ..
+            })
+        ));
         m.begin(PaletteMode::Files);
         m.query = "brand new".into();
         m.refresh(&state);
         let last = m.rows().len() - 1;
         m.activate(last, false, &mut state);
-        assert!(matches!(state.commands.pop(), Some(Command::CreateLinkedNote { note, .. }) if note == "brand new"));
+        assert!(
+            matches!(state.commands.pop(), Some(Command::CreateLinkedNote { note, .. }) if note == "brand new")
+        );
         m.begin(PaletteMode::Files);
         m.query = "#intro".into();
         m.refresh(&state);
         m.activate(0, false, &mut state);
-        assert!(matches!(state.commands.pop(), Some(Command::GlobalSearch { query: Some(q) }) if q == "#intro"));
+        assert!(
+            matches!(state.commands.pop(), Some(Command::GlobalSearch { query: Some(q) }) if q == "#intro")
+        );
         // Out of range: nothing happens and the palette stays open.
         m.begin(PaletteMode::Files);
         m.activate(99, false, &mut state);
@@ -691,7 +818,11 @@ mod tests {
         m.begin(PaletteMode::Files);
         m.refresh_with(&state, Some(7));
         assert_eq!(m.status().as_deref(), Some("Indexing... 7 notes"));
-        assert_eq!(names(&m), vec!["Ideas.md"], "the open tabs are listed without the index");
+        assert_eq!(
+            names(&m),
+            vec!["Ideas.md"],
+            "the open tabs are listed without the index"
+        );
         // A note of that name may just not be indexed yet: no "Create" row while indexing.
         m.query = "zzq".into();
         m.refresh_with(&state, Some(7));

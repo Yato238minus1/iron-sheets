@@ -1,8 +1,8 @@
 //! Arrow ligatures (Lilex): display only. The text, the caret steps and the file stay as typed; inline code and code
 //! blocks stay literal unless asked; "Ligatures" off draws no ligature anywhere. Screenshots: `lig_on`, `lig_code`, `lig_off`.
 use crate::common::*;
-use egui::accesskit::Role;
 use egui::Key;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::settings;
@@ -21,8 +21,15 @@ fn setup() -> (Fx, H, std::path::PathBuf) {
     o.config.editor_font = "lilex".into();
     o.config.editor_font_size = 28.0;
     let mut h = harness(o);
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    h.get_all_by_label("Lig.md").next().expect("file in tree").click();
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.get_all_by_label("Lig.md")
+        .next()
+        .expect("file in tree")
+        .click();
     settle(&mut h);
     if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
         t.view = ViewMode::Source;
@@ -32,11 +39,25 @@ fn setup() -> (Fx, H, std::path::PathBuf) {
 }
 
 fn text(h: &mut H, p: &std::path::Path) -> String {
-    h.state_mut().app().state.docs.get(p).expect("doc").text.clone()
+    h.state_mut()
+        .app()
+        .state
+        .docs
+        .get(p)
+        .expect("doc")
+        .text
+        .clone()
 }
 
 fn cursor(h: &mut H) -> usize {
-    h.state_mut().app().state.tabs.active_tab().and_then(|t| t.cursor.clone()).expect("cursor").start
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab()
+        .and_then(|t| t.cursor.clone())
+        .expect("cursor")
+        .start
 }
 
 fn set_cursor(h: &mut H, at: usize) {
@@ -73,12 +94,20 @@ fn ligatures_keep_text_and_caret_steps_and_toggle() {
         settle(&mut h);
     }
     seen.push(cursor(&mut h));
-    assert_eq!(seen, [2, 3, 4, 5, 6], "a, space, -, > each one step: {seen:?}");
+    assert_eq!(
+        seen,
+        [2, 3, 4, 5, 6],
+        "a, space, -, > each one step: {seen:?}"
+    );
     shot(&mut h, "lig_on");
     flip(&mut h, true, true);
     shot(&mut h, "lig_code");
     flip(&mut h, false, false);
     shot(&mut h, "lig_off");
-    assert_eq!(text(&mut h, &p), format!("{NOTE}z -> y"), "toggling never edits the text");
+    assert_eq!(
+        text(&mut h, &p),
+        format!("{NOTE}z -> y"),
+        "toggling never edits the text"
+    );
     flip(&mut h, true, false);
 }

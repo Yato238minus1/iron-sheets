@@ -33,18 +33,36 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
                 }
                 slot.app().frame(ui);
             },
-            Slot { opts: Some(opts), app: None },
+            Slot {
+                opts: Some(opts),
+                app: None,
+            },
         );
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     settle(&mut h);
 
     // 1. Main shell + Welcome.md in Split view.
-    st(&mut h).commands.push(Command::OpenPath { path: fx.notes().join("Welcome.md"), new_tab: true, line: None });
-    st(&mut h).commands.push(Command::SetViewMode(ViewMode::Split));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Welcome.md"),
+        new_tab: true,
+        line: None,
+    });
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Split));
     settle(&mut h);
 
     // 2. Search / Outline / Links sidebars.
-    for v in [SidebarView::Search, SidebarView::Outline, SidebarView::Links, SidebarView::Files] {
+    for v in [
+        SidebarView::Search,
+        SidebarView::Outline,
+        SidebarView::Links,
+        SidebarView::Files,
+    ] {
         st(&mut h).commands.push(Command::SetSidebarView(v));
         settle(&mut h);
     }
@@ -79,7 +97,10 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
         action: PromptAction::NewNote { dir: fx.notes() },
         error: None,
         focus: true,
-        dirs: vec![("notes".into(), fx.notes()), ("journal".into(), fx.journal())],
+        dirs: vec![
+            ("notes".into(), fx.notes()),
+            ("journal".into(), fx.journal()),
+        ],
         dir_sel: 0,
     });
     settle(&mut h);
@@ -115,7 +136,11 @@ fn statusbar_dots_conflict_outlines_and_error_tooltip() {
     let fx = Fx::new();
     let p = fx.notes().join("Ideas.md");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    st(&mut h).commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
     settle(&mut h);
     assert!(h.query_by_label("Saved").is_some());
 
@@ -152,13 +177,17 @@ fn palette_long_dir_elides_without_overlapping_hint() {
     let t0 = Instant::now();
     while st(&mut h).indexer.index().read().by_path(&deep).is_none() {
         h.step();
-        assert!(t0.elapsed() < Duration::from_secs(10), "timeout indexing deep note");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "timeout indexing deep note"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 
     st(&mut h).commands.push(Command::QuickOpen);
     settle(&mut h);
-    h.get_by_label("Quick switcher").type_text("TargetElideNote");
+    h.get_by_label("Quick switcher")
+        .type_text("TargetElideNote");
     settle(&mut h);
     assert!(!st(&mut h).palette.rows().is_empty());
     shot(&mut h, "m2-palette-elide");
@@ -189,10 +218,17 @@ fn tabstrip_overflow_fade_open_tabs_menu_and_compact_view_mode() {
                 }
                 slot.app().frame(ui);
             },
-            Slot { opts: Some(opts), app: None },
+            Slot {
+                opts: Some(opts),
+                app: None,
+            },
         );
     for p in &paths {
-        st(&mut h).commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+        st(&mut h).commands.push(Command::OpenPath {
+            path: p.clone(),
+            new_tab: true,
+            line: None,
+        });
     }
     settle(&mut h);
     settle(&mut h);

@@ -28,18 +28,29 @@ pub struct MathJob {
 
 impl MathJob {
     fn size(&self) -> f32 {
-        if self.font_size_pt.is_finite() && self.font_size_pt > 0.0 { self.font_size_pt.clamp(1.0, 2000.0) } else { 11.0 }
+        if self.font_size_pt.is_finite() && self.font_size_pt > 0.0 {
+            self.font_size_pt.clamp(1.0, 2000.0)
+        } else {
+            11.0
+        }
     }
 
     fn ppp(&self) -> f64 {
-        if self.pixels_per_pt.is_finite() && self.pixels_per_pt > 0.0 { f64::from(self.pixels_per_pt.clamp(0.05, 16.0)) } else { 2.0 }
+        if self.pixels_per_pt.is_finite() && self.pixels_per_pt > 0.0 {
+            f64::from(self.pixels_per_pt.clamp(0.05, 16.0))
+        } else {
+            2.0
+        }
     }
 
     fn set_text(&self) -> String {
         let [r, g, b, a] = self.color;
         // `bounds` edges make the (inline) equation's layout box the real ink
         // box instead of clamping it to the cap height / baseline.
-        format!("#set text(size: {}pt, fill: rgb({r}, {g}, {b}, {a}), top-edge: \"bounds\", bottom-edge: \"bounds\")", self.size())
+        format!(
+            "#set text(size: {}pt, fill: rgb({r}, {g}, {b}, {a}), top-edge: \"bounds\", bottom-edge: \"bounds\")",
+            self.size()
+        )
     }
 
     /// Safety margin (pt) around the content, so that anti-aliasing and
@@ -52,7 +63,8 @@ impl MathJob {
     /// the line's baseline) followed by the equation.
     fn paragraph(&self) -> String {
         let body = self.source.trim();
-        let marker = format!("#box(width: 0pt, text(size: {MARKER_PT}pt, fill: rgb(0, 0, 0, 0))[{MARKER}])");
+        let marker =
+            format!("#box(width: 0pt, text(size: {MARKER_PT}pt, fill: rgb(0, 0, 0, 0))[{MARKER}])");
         if self.display {
             // An inline equation in display style: same layout as a block
             // equation, but sized and aligned like inline content.
@@ -63,7 +75,12 @@ impl MathJob {
     }
 
     fn single_source(&self) -> String {
-        format!("#set page(width: auto, height: auto, margin: {}pt, fill: none)\n{}\n{}", self.pad(), self.set_text(), self.paragraph())
+        format!(
+            "#set page(width: auto, height: auto, margin: {}pt, fill: none)\n{}\n{}",
+            self.pad(),
+            self.set_text(),
+            self.paragraph()
+        )
     }
 }
 
@@ -74,7 +91,11 @@ const MARKER_PT: f64 = 0.25;
 
 /// Formats the first error (plus its hints) of a failed compilation.
 fn describe(errors: &[SourceDiagnostic]) -> String {
-    let Some(first) = errors.iter().find(|d| d.severity == Severity::Error).or(errors.first()) else {
+    let Some(first) = errors
+        .iter()
+        .find(|d| d.severity == Severity::Error)
+        .or(errors.first())
+    else {
         return "unknown error".into();
     };
     let mut out = first.message.to_string();
@@ -138,7 +159,10 @@ fn ink_bounds(data: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, u
 fn render_page(doc: &PagedDocument, index: usize, job: &MathJob, key: u64) -> Option<MathImage> {
     let page = doc.pages().get(index)?;
     let ppp = job.ppp();
-    let opts = RenderOptions { pixel_per_pt: Scalar::new(ppp), render_bleed: false };
+    let opts = RenderOptions {
+        pixel_per_pt: Scalar::new(ppp),
+        render_bleed: false,
+    };
     let pixmap = typst_render::render(page, &opts);
     let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
     let pad = f64::from(job.pad());
@@ -148,7 +172,12 @@ fn render_page(doc: &PagedDocument, index: usize, job: &MathJob, key: u64) -> Op
     let lx1 = (((size.x.to_pt() - pad) * ppp).ceil().max(0.0) as usize).min(w);
     let ly0 = (pad * ppp).floor().max(0.0) as usize;
     let ly1 = (((size.y.to_pt() - pad) * ppp).ceil().max(0.0) as usize).min(h);
-    let (mut x0, mut y0, mut x1, mut y1) = (lx0.min(w), ly0.min(h), lx1.max(lx0.min(w)), ly1.max(ly0.min(h)));
+    let (mut x0, mut y0, mut x1, mut y1) = (
+        lx0.min(w),
+        ly0.min(h),
+        lx1.max(lx0.min(w)),
+        ly1.max(ly0.min(h)),
+    );
     if let Some((ix0, iy0, ix1, iy1)) = ink_bounds(pixmap.data(), w, h) {
         if x1 == x0 {
             (x0, x1) = (ix0, ix1);
@@ -185,7 +214,11 @@ impl MathJob {
             return Ok(self.clone());
         }
         let source = crate::latex::latex_to_typst(&self.source)?;
-        Ok(MathJob { source, latex: false, ..self.clone() })
+        Ok(MathJob {
+            source,
+            latex: false,
+            ..self.clone()
+        })
     }
 }
 
@@ -209,7 +242,10 @@ fn render_one_typst(shared: &Arc<Shared>, job: &MathJob, key: u64) -> Result<Mat
 /// Several formulas as pages of one document. Errors are isolated per
 /// formula: failing formulas are located by span, dropped, and the rest is
 /// compiled again.
-pub fn render_batch(shared: &Arc<Shared>, jobs: &[(MathJob, u64)]) -> Vec<Result<MathImage, String>> {
+pub fn render_batch(
+    shared: &Arc<Shared>,
+    jobs: &[(MathJob, u64)],
+) -> Vec<Result<MathImage, String>> {
     if !jobs.iter().any(|(j, _)| j.latex) {
         return render_batch_typst(shared, jobs);
     }
@@ -229,10 +265,15 @@ pub fn render_batch(shared: &Arc<Shared>, jobs: &[(MathJob, u64)]) -> Vec<Result
     for (i, r) in idx.into_iter().zip(render_batch_typst(shared, &ok)) {
         out[i] = Some(r);
     }
-    out.into_iter().map(|r| r.unwrap_or_else(|| Err("not rendered".to_string()))).collect()
+    out.into_iter()
+        .map(|r| r.unwrap_or_else(|| Err("not rendered".to_string())))
+        .collect()
 }
 
-fn render_batch_typst(shared: &Arc<Shared>, jobs: &[(MathJob, u64)]) -> Vec<Result<MathImage, String>> {
+fn render_batch_typst(
+    shared: &Arc<Shared>,
+    jobs: &[(MathJob, u64)],
+) -> Vec<Result<MathImage, String>> {
     let mut results: Vec<Option<Result<MathImage, String>>> = vec![None; jobs.len()];
     let mut todo: Vec<usize> = (0..jobs.len()).collect();
     for _attempt in 0..3 {
@@ -251,7 +292,12 @@ fn render_batch_typst(shared: &Arc<Shared>, jobs: &[(MathJob, u64)]) -> Vec<Resu
         for &i in &todo {
             let job = &jobs[i].0;
             let start = text.len();
-            text.push_str(&format!("#page(width: auto, height: auto, margin: {}pt, fill: none)[{}\n{}]\n", job.pad(), job.set_text(), job.paragraph()));
+            text.push_str(&format!(
+                "#page(width: auto, height: auto, margin: {}pt, fill: none)[{}\n{}]\n",
+                job.pad(),
+                job.set_text(),
+                job.paragraph()
+            ));
             ranges.push(start..text.len());
         }
         let world = MathWorld::new(shared.clone(), text);
@@ -259,7 +305,10 @@ fn render_batch_typst(shared: &Arc<Shared>, jobs: &[(MathJob, u64)]) -> Vec<Resu
         match outcome {
             Ok(Ok(doc)) if doc.pages().len() == todo.len() => {
                 for (page, &i) in todo.iter().enumerate() {
-                    results[i] = Some(render_page(&doc, page, &jobs[i].0, jobs[i].1).ok_or_else(|| "empty document".to_string()));
+                    results[i] = Some(
+                        render_page(&doc, page, &jobs[i].0, jobs[i].1)
+                            .ok_or_else(|| "empty document".to_string()),
+                    );
                 }
                 todo.clear();
             }
@@ -267,8 +316,12 @@ fn render_batch_typst(shared: &Arc<Shared>, jobs: &[(MathJob, u64)]) -> Vec<Resu
                 // Attribute every error to a formula.
                 let mut failed: Vec<(usize, String)> = Vec::new();
                 for err in errors.iter().filter(|d| d.severity == Severity::Error) {
-                    let Some(range) = world.range(err.span) else { continue };
-                    if let Some(pos) = ranges.iter().position(|r| r.start <= range.start && range.start < r.end)
+                    let Some(range) = world.range(err.span) else {
+                        continue;
+                    };
+                    if let Some(pos) = ranges
+                        .iter()
+                        .position(|r| r.start <= range.start && range.start < r.end)
                         && !failed.iter().any(|(p, _)| *p == pos)
                     {
                         failed.push((pos, describe(std::slice::from_ref(err))));
@@ -299,5 +352,8 @@ fn render_batch_typst(shared: &Arc<Shared>, jobs: &[(MathJob, u64)]) -> Vec<Resu
     for &i in &todo {
         results[i] = Some(render_one_typst(shared, &jobs[i].0, jobs[i].1));
     }
-    results.into_iter().map(|r| r.unwrap_or_else(|| Err("not rendered".to_string()))).collect()
+    results
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| Err("not rendered".to_string())))
+        .collect()
 }

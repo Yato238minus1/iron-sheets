@@ -22,7 +22,11 @@ fn kinds(doc: &Document) -> Vec<&'static str> {
 }
 
 fn styles_of(i: &Inlines, s: Style) -> Vec<&str> {
-    i.spans.iter().filter(|sp| sp.style.contains(s)).map(|sp| &i.text[sp.range.start as usize..sp.range.end as usize]).collect()
+    i.spans
+        .iter()
+        .filter(|sp| sp.style.contains(s))
+        .map(|sp| &i.text[sp.range.start as usize..sp.range.end as usize])
+        .collect()
 }
 
 #[test]
@@ -46,7 +50,15 @@ fn headings_and_outline() {
     let t = "# One\n\ntext\n\nTwo\n---\n\n### Three `code` and *em*\n\n# One\n";
     let d = parse_checked(t);
     let o: Vec<_> = d.outline().collect();
-    assert_eq!(o, vec![(1, "One", 0), (2, "Two", 4), (3, "Three code and em", 7), (1, "One", 9)]);
+    assert_eq!(
+        o,
+        vec![
+            (1, "One", 0),
+            (2, "Two", 4),
+            (3, "Three code and em", 7),
+            (1, "One", 9)
+        ]
+    );
     // slugs: GitHub style, duplicates numbered
     let slugs: Vec<_> = d
         .blocks
@@ -120,8 +132,14 @@ fn inline_styles() {
 fn nested_styles_combine() {
     let d = parse_checked("***both*** and **bold *and italic* more**\n");
     let i = para(&d, 0);
-    assert_eq!(styles_of(i, Style::BOLD | Style::ITALIC), ["both", "and italic"]);
-    assert_eq!(styles_of(i, Style::BOLD), ["both", "bold ", "and italic", " more"]);
+    assert_eq!(
+        styles_of(i, Style::BOLD | Style::ITALIC),
+        ["both", "and italic"]
+    );
+    assert_eq!(
+        styles_of(i, Style::BOLD),
+        ["both", "bold ", "and italic", " more"]
+    );
 }
 
 #[test]
@@ -132,22 +150,41 @@ fn breaks() {
 
 #[test]
 fn html_inline_rules() {
-    let d =
-        parse_checked("a <span class=x>keep</span> <!-- gone --> <unknown>inner</unknown> <a href=\"http://q\">lnk</a> <img src=\"p.png\" alt=\"A\"> end\n");
+    let d = parse_checked(
+        "a <span class=x>keep</span> <!-- gone --> <unknown>inner</unknown> <a href=\"http://q\">lnk</a> <img src=\"p.png\" alt=\"A\"> end\n",
+    );
     let i = para(&d, 0);
     assert!(i.text.starts_with("a keep  inner lnk "), "{:?}", i.text);
     assert_eq!(i.links.len(), 1);
     assert_eq!(i.links[0].target, LinkTarget::Url("http://q".into()));
     assert_eq!(i.objects.len(), 1);
-    assert!(matches!(&i.objects[0].kind, ObjectKind::Image { src, alt, wiki: false, .. } if src == "p.png" && alt == "A"));
+    assert!(
+        matches!(&i.objects[0].kind, ObjectKind::Image { src, alt, wiki: false, .. } if src == "p.png" && alt == "A")
+    );
 }
 
 #[test]
 fn links_images_autolinks() {
-    let d = parse_checked("[t](http://a \"T\") ![alt *x*](i.png \"it\") https://b.c/d me@x.org <http://z.y> [ref][r]\n\n[r]: http://ref \"RT\"\n");
+    let d = parse_checked(
+        "[t](http://a \"T\") ![alt *x*](i.png \"it\") https://b.c/d me@x.org <http://z.y> [ref][r]\n\n[r]: http://ref \"RT\"\n",
+    );
     let i = para(&d, 0);
-    assert_eq!(i.links[0], Link { target: LinkTarget::Url("http://a".into()), title: Some("T".into()) });
-    assert_eq!(i.objects[0].kind, ObjectKind::Image { src: "i.png".into(), alt: "alt x".into(), title: Some("it".into()), wiki: false });
+    assert_eq!(
+        i.links[0],
+        Link {
+            target: LinkTarget::Url("http://a".into()),
+            title: Some("T".into())
+        }
+    );
+    assert_eq!(
+        i.objects[0].kind,
+        ObjectKind::Image {
+            src: "i.png".into(),
+            alt: "alt x".into(),
+            title: Some("it".into()),
+            wiki: false
+        }
+    );
     let urls: Vec<_> = i
         .links
         .iter()
@@ -156,7 +193,16 @@ fn links_images_autolinks() {
             _ => None,
         })
         .collect();
-    assert_eq!(urls, ["http://a", "https://b.c/d", "mailto:me@x.org", "http://z.y", "http://ref"]);
+    assert_eq!(
+        urls,
+        [
+            "http://a",
+            "https://b.c/d",
+            "mailto:me@x.org",
+            "http://z.y",
+            "http://ref"
+        ]
+    );
     assert_eq!(i.links.last().unwrap().title.as_deref(), Some("RT"));
 }
 
@@ -171,25 +217,63 @@ fn image_in_link_stays_inline() {
 
 #[test]
 fn image_blocks() {
-    let d = parse_checked("![alt](a.png \"T\")\n\n![[b.PNG]]\n\n![[c.png|300]]\n\n![[Note]]\n\n![[Note#Head]]\n\nx ![[d.png]] y\n");
+    let d = parse_checked(
+        "![alt](a.png \"T\")\n\n![[b.PNG]]\n\n![[c.png|300]]\n\n![[Note]]\n\n![[Note#Head]]\n\nx ![[d.png]] y\n",
+    );
     assert_eq!(kinds(&d), ["img", "img", "img", "embed", "embed", "p"]);
-    assert_eq!(d.blocks[0].kind, BlockKind::Image { src: "a.png".into(), alt: "alt".into(), title: Some("T".into()), wiki: false });
-    assert_eq!(d.blocks[1].kind, BlockKind::Image { src: "b.PNG".into(), alt: "".into(), title: None, wiki: true });
-    assert!(matches!(&d.blocks[2].kind, BlockKind::Image { src, alt, wiki: true, .. } if src == "c.png" && alt == "300"));
-    assert_eq!(d.blocks[3].kind, BlockKind::Embed { target: "Note".into() });
-    assert_eq!(d.blocks[4].kind, BlockKind::Embed { target: "Note#Head".into() });
-    assert!(matches!(&para(&d, 5).objects[0].kind, ObjectKind::Image { src, wiki: true, .. } if src == "d.png"));
+    assert_eq!(
+        d.blocks[0].kind,
+        BlockKind::Image {
+            src: "a.png".into(),
+            alt: "alt".into(),
+            title: Some("T".into()),
+            wiki: false
+        }
+    );
+    assert_eq!(
+        d.blocks[1].kind,
+        BlockKind::Image {
+            src: "b.PNG".into(),
+            alt: "".into(),
+            title: None,
+            wiki: true
+        }
+    );
+    assert!(
+        matches!(&d.blocks[2].kind, BlockKind::Image { src, alt, wiki: true, .. } if src == "c.png" && alt == "300")
+    );
+    assert_eq!(
+        d.blocks[3].kind,
+        BlockKind::Embed {
+            target: "Note".into()
+        }
+    );
+    assert_eq!(
+        d.blocks[4].kind,
+        BlockKind::Embed {
+            target: "Note#Head".into()
+        }
+    );
+    assert!(
+        matches!(&para(&d, 5).objects[0].kind, ObjectKind::Image { src, wiki: true, .. } if src == "d.png")
+    );
 }
 
 #[test]
 fn wikilinks() {
-    let d = parse_checked("[[Note]] [[Note|Alias]] [[Note#Head]] [[#Only]] [[Note#^blk]] [[A#B|shown]]\n");
+    let d = parse_checked(
+        "[[Note]] [[Note|Alias]] [[Note#Head]] [[#Only]] [[Note#^blk]] [[A#B|shown]]\n",
+    );
     let i = para(&d, 0);
     let w: Vec<_> = i
         .links
         .iter()
         .map(|l| match &l.target {
-            LinkTarget::Wiki { note, heading, block } => (note.as_str(), heading.as_deref(), block.as_deref()),
+            LinkTarget::Wiki {
+                note,
+                heading,
+                block,
+            } => (note.as_str(), heading.as_deref(), block.as_deref()),
             t => panic!("{t:?}"),
         })
         .collect();
@@ -217,9 +301,14 @@ fn obsidian_comments_removed() {
 
 #[test]
 fn tags() {
-    let d = parse_checked("#one and #two/sub and a#not and #2024 and `#code` and [x](#frag) #é日 end #tag-x_y.\n");
+    let d = parse_checked(
+        "#one and #two/sub and a#not and #2024 and `#code` and [x](#frag) #é日 end #tag-x_y.\n",
+    );
     let i = para(&d, 0);
-    assert_eq!(styles_of(i, Style::TAG), ["#one", "#two/sub", "#é日", "#tag-x_y"]);
+    assert_eq!(
+        styles_of(i, Style::TAG),
+        ["#one", "#two/sub", "#é日", "#tag-x_y"]
+    );
     let tags: Vec<_> = i
         .links
         .iter()
@@ -248,15 +337,27 @@ fn block_id_is_dim() {
 
 #[test]
 fn footnotes() {
-    let d = parse_checked("Text[^a] and[^b].\n\n[^a]: First\n    continued\n\n[^b]: Second\n\n    Para two\n");
+    let d = parse_checked(
+        "Text[^a] and[^b].\n\n[^a]: First\n    continued\n\n[^b]: Second\n\n    Para two\n",
+    );
     let i = para(&d, 0);
     assert_eq!(i.text, "Text[1] and[2].");
     assert_eq!(styles_of(i, Style::SUP), ["[1]", "[2]"]);
     assert_eq!(i.links[0].target, LinkTarget::Footnote("a".into()));
     assert_eq!(i.links[1].target, LinkTarget::Footnote("b".into()));
-    let fn_blocks: Vec<_> = d.blocks.iter().filter(|b| b.containers.iter().any(|c| matches!(&c.kind, ContainerKind::Footnote { .. }))).collect();
+    let fn_blocks: Vec<_> = d
+        .blocks
+        .iter()
+        .filter(|b| {
+            b.containers
+                .iter()
+                .any(|c| matches!(&c.kind, ContainerKind::Footnote { .. }))
+        })
+        .collect();
     assert_eq!(fn_blocks.len(), 3);
-    assert!(matches!(&fn_blocks[0].containers[0].kind, ContainerKind::Footnote { label } if label == "a"));
+    assert!(
+        matches!(&fn_blocks[0].containers[0].kind, ContainerKind::Footnote { label } if label == "a")
+    );
     assert!(fn_blocks[1].containers[0].first);
     assert!(!fn_blocks[2].containers[0].first);
     assert_eq!(fn_blocks[1].containers[0].id, fn_blocks[2].containers[0].id);
@@ -273,44 +374,100 @@ fn emoji_shortcodes() {
 
 #[test]
 fn math() {
-    let d = parse_checked("inline $a+b$ and $$c$$ here\n\n$$\nx^2\n$$\n\n$$y$$\n\n```math\ne=mc^2\n```\n\ncost $5 and $6\n");
+    let d = parse_checked(
+        "inline $a+b$ and $$c$$ here\n\n$$\nx^2\n$$\n\n$$y$$\n\n```math\ne=mc^2\n```\n\ncost $5 and $6\n",
+    );
     assert_eq!(kinds(&d), ["p", "math", "math", "math", "p"]);
     let i = para(&d, 0);
     assert_eq!(i.objects.len(), 2);
-    assert_eq!(i.objects[0].kind, ObjectKind::Math { source: "a+b".into() });
+    assert_eq!(
+        i.objects[0].kind,
+        ObjectKind::Math {
+            source: "a+b".into()
+        }
+    );
     assert_eq!(i.objects[1].kind, ObjectKind::Math { source: "c".into() });
     assert_eq!(i.text, "inline \u{FFFC} and \u{FFFC} here");
-    assert_eq!(d.blocks[1].kind, BlockKind::Math { source: "x^2".into() });
+    assert_eq!(
+        d.blocks[1].kind,
+        BlockKind::Math {
+            source: "x^2".into()
+        }
+    );
     assert_eq!(d.blocks[1].lines, 2..5);
     assert_eq!(d.blocks[2].kind, BlockKind::Math { source: "y".into() });
-    assert_eq!(d.blocks[3].kind, BlockKind::Math { source: "e=mc^2".into() });
+    assert_eq!(
+        d.blocks[3].kind,
+        BlockKind::Math {
+            source: "e=mc^2".into()
+        }
+    );
     assert!(para(&d, 4).objects.is_empty());
 }
 
 #[test]
 fn code_blocks() {
-    let d = parse_checked("```Rust ignore\nfn x() {}\n```\n\n```typst\n#x\n```\n\n```typ\n#y\n```\n\n    indented\n    two\n\n~~~\nunclosed\n");
+    let d = parse_checked(
+        "```Rust ignore\nfn x() {}\n```\n\n```typst\n#x\n```\n\n```typ\n#y\n```\n\n    indented\n    two\n\n~~~\nunclosed\n",
+    );
     assert_eq!(kinds(&d), ["code", "typst", "code", "code", "code"]);
-    assert_eq!(d.blocks[0].kind, BlockKind::Code { lang: "rust".into(), text: "fn x() {}".into() });
-    assert_eq!(d.blocks[1].kind, BlockKind::Typst { source: "#x".into() });
-    assert_eq!(d.blocks[2].kind, BlockKind::Code { lang: "typ".into(), text: "#y".into() });
-    assert_eq!(d.blocks[3].kind, BlockKind::Code { lang: "".into(), text: "indented\ntwo".into() });
-    assert_eq!(d.blocks[4].kind, BlockKind::Code { lang: "".into(), text: "unclosed".into() });
+    assert_eq!(
+        d.blocks[0].kind,
+        BlockKind::Code {
+            lang: "rust".into(),
+            text: "fn x() {}".into()
+        }
+    );
+    assert_eq!(
+        d.blocks[1].kind,
+        BlockKind::Typst {
+            source: "#x".into()
+        }
+    );
+    assert_eq!(
+        d.blocks[2].kind,
+        BlockKind::Code {
+            lang: "typ".into(),
+            text: "#y".into()
+        }
+    );
+    assert_eq!(
+        d.blocks[3].kind,
+        BlockKind::Code {
+            lang: "".into(),
+            text: "indented\ntwo".into()
+        }
+    );
+    assert_eq!(
+        d.blocks[4].kind,
+        BlockKind::Code {
+            lang: "".into(),
+            text: "unclosed".into()
+        }
+    );
     assert_eq!(d.blocks[0].lines, 0..3);
     assert_eq!(d.blocks[4].lines, 15..17);
 }
 
 #[test]
 fn tables() {
-    let d = parse_checked("| a | `b` |  c |\n|:--|:-:|--:|\n| 1 | **2** | [[N]] |\n| x |\n\nafter\n");
+    let d =
+        parse_checked("| a | `b` |  c |\n|:--|:-:|--:|\n| 1 | **2** | [[N]] |\n| x |\n\nafter\n");
     match &d.blocks[0].kind {
-        BlockKind::Table { aligns, header, rows } => {
+        BlockKind::Table {
+            aligns,
+            header,
+            rows,
+        } => {
             assert_eq!(aligns, &[Align::Left, Align::Center, Align::Right]);
             assert_eq!(header.len(), 3);
             assert_eq!(header[1].spans[0].style, Style::CODE);
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[0][1].spans[0].style, Style::BOLD);
-            assert!(matches!(rows[0][2].links[0].target, LinkTarget::Wiki { .. }));
+            assert!(matches!(
+                rows[0][2].links[0].target,
+                LinkTarget::Wiki { .. }
+            ));
         }
         k => panic!("{k:?}"),
     }
@@ -380,12 +537,29 @@ fn task_items() {
         })
         .collect();
     assert_eq!(tasks.len(), 4);
-    assert_eq!(tasks[0], Task { checked: false, offset: 3 });
-    assert_eq!(tasks[1], Task { checked: true, offset: 14 });
+    assert_eq!(
+        tasks[0],
+        Task {
+            checked: false,
+            offset: 3
+        }
+    );
+    assert_eq!(
+        tasks[1],
+        Task {
+            checked: true,
+            offset: 14
+        }
+    );
     assert!(tasks[2].checked);
     for t2 in &tasks {
         let c = t.as_bytes()[t2.offset as usize];
-        assert!(matches!(c, b' ' | b'x' | b'X'), "offset {} -> {:?}", t2.offset, c as char);
+        assert!(
+            matches!(c, b' ' | b'x' | b'X'),
+            "offset {} -> {:?}",
+            t2.offset,
+            c as char
+        );
     }
     assert_eq!(t.as_bytes()[tasks[2].offset as usize], b'X');
     // toggling through the edit helper round-trips
@@ -395,16 +569,42 @@ fn task_items() {
 
 #[test]
 fn quotes_and_alerts() {
-    let d = parse_checked("> a\n> > b\nlazy\n\n> [!NOTE]\n> n\n\n> [!warning] Careful!\n> w\n\n> [!faq]- Q?\n> a\n\n> [!TIP]\n");
+    let d = parse_checked(
+        "> a\n> > b\nlazy\n\n> [!NOTE]\n> n\n\n> [!warning] Careful!\n> w\n\n> [!faq]- Q?\n> a\n\n> [!TIP]\n",
+    );
     assert_eq!(d.blocks[0].containers.len(), 1);
     assert_eq!(d.blocks[0].containers[0].kind, ContainerKind::Quote);
     assert_eq!(d.blocks[1].containers.len(), 2);
     assert_eq!(para(&d, 1).text, "b lazy");
-    assert_eq!(d.blocks[2].containers[0].kind, ContainerKind::Alert { kind: AlertKind::Note, title: None });
-    assert_eq!(d.blocks[3].containers[0].kind, ContainerKind::Alert { kind: AlertKind::Warning, title: Some("Careful!".into()) });
-    assert_eq!(d.blocks[4].containers[0].kind, ContainerKind::Alert { kind: AlertKind::Other("faq".into()), title: Some("Q?".into()) });
+    assert_eq!(
+        d.blocks[2].containers[0].kind,
+        ContainerKind::Alert {
+            kind: AlertKind::Note,
+            title: None
+        }
+    );
+    assert_eq!(
+        d.blocks[3].containers[0].kind,
+        ContainerKind::Alert {
+            kind: AlertKind::Warning,
+            title: Some("Careful!".into())
+        }
+    );
+    assert_eq!(
+        d.blocks[4].containers[0].kind,
+        ContainerKind::Alert {
+            kind: AlertKind::Other("faq".into()),
+            title: Some("Q?".into())
+        }
+    );
     // alert without a body still yields a (empty) block so it is drawn
-    assert_eq!(d.blocks[5].containers[0].kind, ContainerKind::Alert { kind: AlertKind::Tip, title: None });
+    assert_eq!(
+        d.blocks[5].containers[0].kind,
+        ContainerKind::Alert {
+            kind: AlertKind::Tip,
+            title: None
+        }
+    );
     assert!(para(&d, 5).text.is_empty());
 }
 
@@ -419,18 +619,31 @@ fn empty_list_items_are_kept() {
 fn html_blocks() {
     let t = "<details>\n<summary>Click</summary>\n\nhidden\n\n</details>\n\n<div align=\"center\">\n<img src=\"logo.png\" alt=\"Logo\">\n</div>\n\n<!-- c -->\n\n<p align=\"center\">\n  <a href=\"http://x\"><img src=\"b.svg\"></a>\n  <b>bold</b> text\n</p>\n\n<table><tr><td>x</td></tr></table>\n\n<h2 align=center>Title</h2>\n\n<hr>\n\n<br>\n";
     let d = parse_checked(t);
-    assert_eq!(kinds(&d), ["p", "p", "img", "p", "html", "h", "rule"], "{d:#?}");
+    assert_eq!(
+        kinds(&d),
+        ["p", "p", "img", "p", "html", "h", "rule"],
+        "{d:#?}"
+    );
     assert_eq!(para(&d, 0).text, "Click");
     assert_eq!(styles_of(para(&d, 0), Style::BOLD), ["Click"]);
     assert_eq!(para(&d, 1).text, "hidden");
-    assert!(matches!(&d.blocks[2].kind, BlockKind::Image { src, alt, .. } if src == "logo.png" && alt == "Logo"));
+    assert!(
+        matches!(&d.blocks[2].kind, BlockKind::Image { src, alt, .. } if src == "logo.png" && alt == "Logo")
+    );
     let i = para(&d, 3);
     assert_eq!(i.objects.len(), 1);
     assert!(i.text.ends_with("bold text"), "{:?}", i.text);
     assert!(matches!(&d.blocks[4].kind, BlockKind::Html { text } if text.starts_with("<table>")));
     match &d.blocks[5].kind {
-        BlockKind::Heading { level, content, slug } => {
-            assert_eq!((*level, content.text.as_str(), slug.as_str()), (2, "Title", "title"));
+        BlockKind::Heading {
+            level,
+            content,
+            slug,
+        } => {
+            assert_eq!(
+                (*level, content.text.as_str(), slug.as_str()),
+                (2, "Title", "title")
+            );
         }
         k => panic!("{k:?}"),
     }
@@ -448,8 +661,16 @@ fn line_ranges_tricky() {
     let t = "- a\n  - b\n    > q\n    > r\n\n    ```\n    c\n    ```\n  lazy\n- d\n\ntext\nlazy\n> q1\nlazy q\n\nSetext\n---\n\n|a|b|\n|-|-|\n|1|2|\n\n<div>\n<span>x</span>\n</div>\npara\n";
     let d = parse_checked(t);
     let lines: Vec<&str> = t.split('\n').collect();
-    let rng: Vec<(String, String)> =
-        d.blocks.iter().map(|b| (lines[b.lines.start as usize].trim().to_string(), lines[b.lines.end as usize - 1].trim().to_string())).collect();
+    let rng: Vec<(String, String)> = d
+        .blocks
+        .iter()
+        .map(|b| {
+            (
+                lines[b.lines.start as usize].trim().to_string(),
+                lines[b.lines.end as usize - 1].trim().to_string(),
+            )
+        })
+        .collect();
     let expect = [
         ("- a", "- a"),
         ("- b", "- b"),
@@ -472,10 +693,16 @@ fn line_ranges_tricky() {
 #[test]
 fn hashes_are_positional_free() {
     let a = parse_checked("para one\n\n- item *x*\n- [ ] task\n\n| a |\n|---|\n| b |\n");
-    let b = parse_checked("INSERTED\n\nlines\n\n\npara one\n\n- item *x*\n- [ ] task\n\n| a |\n|---|\n| b |\n");
+    let b = parse_checked(
+        "INSERTED\n\nlines\n\n\npara one\n\n- item *x*\n- [ ] task\n\n| a |\n|---|\n| b |\n",
+    );
     let ha: Vec<u64> = a.blocks.iter().map(|b| b.hash).collect();
     let hb: Vec<u64> = b.blocks.iter().map(|b| b.hash).collect();
-    assert_eq!(&hb[hb.len() - ha.len()..], &ha[..], "hashes must survive edits elsewhere");
+    assert_eq!(
+        &hb[hb.len() - ha.len()..],
+        &ha[..],
+        "hashes must survive edits elsewhere"
+    );
     // different content => different hash
     let c = parse_checked("para two\n");
     assert_ne!(c.blocks[0].hash, ha[0]);
@@ -497,7 +724,11 @@ fn hashes_are_positional_free() {
 #[test]
 fn container_ids_unique() {
     let d = parse_checked("- a\n- b\n\n> q\n\n> r\n");
-    let mut ids: Vec<u32> = d.blocks.iter().flat_map(|b| b.containers.iter().map(|c| c.id)).collect();
+    let mut ids: Vec<u32> = d
+        .blocks
+        .iter()
+        .flat_map(|b| b.containers.iter().map(|c| c.id))
+        .collect();
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), 4);
@@ -507,7 +738,16 @@ fn container_ids_unique() {
 fn spacing_rules() {
     let d = parse_checked("# H\n\npara\n\npara2\n\n## H2\n\nafter\n");
     let s: Vec<_> = d.blocks.iter().map(|b| b.spacing).collect();
-    assert_eq!(s, [Spacing::None, Spacing::Loose, Spacing::Normal, Spacing::Loose, Spacing::Loose]);
+    assert_eq!(
+        s,
+        [
+            Spacing::None,
+            Spacing::Loose,
+            Spacing::Normal,
+            Spacing::Loose,
+            Spacing::Loose
+        ]
+    );
 }
 
 #[test]
@@ -535,7 +775,10 @@ fn rich_prefixes_never_panic() {
 #[test]
 fn byte_soup_never_panics() {
     let mut rng = Rng(0x9e3779b97f4a7c15);
-    let iters: usize = std::env::var("MD_FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+    let iters: usize = std::env::var("MD_FUZZ_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500);
     for n in 0..iters {
         let len = 1 + (rng.next() % 400) as usize;
         let s = soup(&mut rng, len);

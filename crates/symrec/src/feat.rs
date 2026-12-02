@@ -110,7 +110,9 @@ fn clean(strokes: &[Stroke]) -> Vec<Vec<[f64; 2]>> {
 }
 
 fn path_len(v: &[[f64; 2]]) -> f64 {
-    v.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).sum()
+    v.windows(2)
+        .map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt())
+        .sum()
 }
 
 /// Normalises strokes into the unit square (centre 0.5,0.5). Dots become
@@ -129,25 +131,53 @@ pub fn normalise(cfg: &Config, strokes: &[Stroke]) -> Option<Vec<Vec<[f32; 2]>>>
     }
     let ext = [hi[0] - lo[0], hi[1] - lo[1]];
     let long = ext[0].max(ext[1]);
-    if !(long.is_finite()) || long <= 1e-9 * (lo[0].abs().max(lo[1].abs()).max(hi[0].abs()).max(hi[1].abs())).max(1e-30) {
+    if !(long.is_finite())
+        || long
+            <= 1e-9
+                * (lo[0]
+                    .abs()
+                    .max(lo[1].abs())
+                    .max(hi[0].abs())
+                    .max(hi[1].abs()))
+                .max(1e-30)
+    {
         return Some(vec![vec![[0.5, 0.5]]]);
     }
     // Dots.
     for s in st.iter_mut() {
         if path_len(s) < cfg.dot_len as f64 * long {
             let n = s.len() as f64;
-            let c = [s.iter().map(|p| p[0]).sum::<f64>() / n, s.iter().map(|p| p[1]).sum::<f64>() / n];
+            let c = [
+                s.iter().map(|p| p[0]).sum::<f64>() / n,
+                s.iter().map(|p| p[1]).sum::<f64>() / n,
+            ];
             *s = vec![c];
         }
     }
     let r = (ext[0].min(ext[1]) / long) as f32;
-    let rp = if r <= cfg.rho { r } else { cfg.rho + (1.0 - cfg.rho) * ((r - cfg.rho) / (1.0 - cfg.rho)).powf(cfg.gamma) };
+    let rp = if r <= cfg.rho {
+        r
+    } else {
+        cfg.rho + (1.0 - cfg.rho) * ((r - cfg.rho) / (1.0 - cfg.rho)).powf(cfg.gamma)
+    };
     let k = if r > 1e-6 { (rp / r) as f64 } else { 1.0 };
     let (kx, ky) = if ext[0] >= ext[1] { (1.0, k) } else { (k, 1.0) };
     let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
     // long side maps to 1 (with a 6% margin on each side kept for the blur).
     let s = 1.0 / long;
-    let out = st.iter().map(|v| v.iter().map(|p| [(0.5 + (p[0] - c[0]) * s * kx) as f32, (0.5 + (p[1] - c[1]) * s * ky) as f32]).collect()).collect();
+    let out = st
+        .iter()
+        .map(|v| {
+            v.iter()
+                .map(|p| {
+                    [
+                        (0.5 + (p[0] - c[0]) * s * kx) as f32,
+                        (0.5 + (p[1] - c[1]) * s * ky) as f32,
+                    ]
+                })
+                .collect()
+        })
+        .collect();
     Some(out)
 }
 
@@ -202,7 +232,10 @@ pub fn samples(cfg: &Config, strokes: &[Vec<[f32; 2]>], step: f32) -> Vec<Sample
     let mut out = Vec::new();
     for s in strokes {
         if s.len() < 2 {
-            out.push(Sample { p: s[0], theta: None });
+            out.push(Sample {
+                p: s[0],
+                theta: None,
+            });
             continue;
         }
         let mut pts = resample(s, step);
@@ -222,7 +255,10 @@ pub fn samples(cfg: &Config, strokes: &[Vec<[f32; 2]>], step: f32) -> Vec<Sample
                 last_theta
             };
             last_theta = theta;
-            out.push(Sample { p: pts[i], theta: Some(theta) });
+            out.push(Sample {
+                p: pts[i],
+                theta: Some(theta),
+            });
         }
     }
     out
@@ -252,7 +288,12 @@ pub fn features(cfg: &Config, strokes: &[Vec<[f32; 2]>]) -> Vec<f32> {
                 ob[1] = ((b0 + 1) % k, f);
                 nb = 2;
             }
-            let cells = [(i0, j0, (1.0 - fu) * (1.0 - fv)), (i1, j0, fu * (1.0 - fv)), (i0, j1, (1.0 - fu) * fv), (i1, j1, fu * fv)];
+            let cells = [
+                (i0, j0, (1.0 - fu) * (1.0 - fv)),
+                (i1, j0, fu * (1.0 - fv)),
+                (i0, j1, (1.0 - fu) * fv),
+                (i1, j1, fu * fv),
+            ];
             for (ci, cj, cw) in cells {
                 let base = (cj * g + ci) * k;
                 if nb == 0 {

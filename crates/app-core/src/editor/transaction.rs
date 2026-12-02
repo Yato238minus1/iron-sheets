@@ -61,7 +61,14 @@ pub struct Transaction {
 
 impl Transaction {
     pub fn one(range: Range<usize>, insert: impl Into<String>, origin: Origin) -> Transaction {
-        Transaction { edits: vec![Edit { range, insert: insert.into() }], select: None, origin }
+        Transaction {
+            edits: vec![Edit {
+                range,
+                insert: insert.into(),
+            }],
+            select: None,
+            origin,
+        }
     }
 
     /// Err unless every edit is in bounds on char boundaries of `text`, sorted and disjoint.
@@ -84,7 +91,10 @@ impl Transaction {
 
     /// Change of the text length in bytes.
     pub fn delta(&self) -> isize {
-        self.edits.iter().map(|e| e.insert.len() as isize - e.range.len() as isize).sum()
+        self.edits
+            .iter()
+            .map(|e| e.insert.len() as isize - e.range.len() as isize)
+            .sum()
     }
 
     /// Where `pos` (a byte offset in the old text) is in the new text. A position inside a replaced range goes by `assoc`;
@@ -124,9 +134,16 @@ impl Transaction {
             .map(|e| {
                 let start = (e.range.start as isize + shift) as usize;
                 shift += e.insert.len() as isize - e.range.len() as isize;
-                Edit { range: start..start + e.insert.len(), insert: text[e.range.clone()].to_string() }
+                Edit {
+                    range: start..start + e.insert.len(),
+                    insert: text[e.range.clone()].to_string(),
+                }
             })
             .collect();
-        Transaction { edits, select: None, origin: Origin::Undo }
+        Transaction {
+            edits,
+            select: None,
+            origin: Origin::Undo,
+        }
     }
 }

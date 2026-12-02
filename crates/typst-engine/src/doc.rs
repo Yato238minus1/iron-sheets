@@ -35,7 +35,12 @@ pub struct Good {
 }
 
 /// Document, world, page sizes and anchors of a successful compile.
-pub type GoodParts = (Arc<PagedDocument>, Arc<DocWorld>, Vec<[f32; 2]>, Vec<Anchor>);
+pub type GoodParts = (
+    Arc<PagedDocument>,
+    Arc<DocWorld>,
+    Vec<[f32; 2]>,
+    Vec<Anchor>,
+);
 
 pub struct Outcome {
     pub ok: bool,
@@ -56,24 +61,41 @@ fn main_id(path: &Option<PathBuf>, root: &Option<PathBuf>) -> (FileId, Option<Pa
     let Some(path) = path else {
         return (*UNTITLED, root.clone());
     };
-    let effective = root.clone().or_else(|| path.parent().map(Path::to_path_buf));
+    let effective = root
+        .clone()
+        .or_else(|| path.parent().map(Path::to_path_buf));
     if let Some(root) = &effective
         && let Ok(vpath) = VirtualPath::virtualize(root, path)
     {
-        return (RootedPath::new(VirtualRoot::Project, vpath).intern(), effective);
+        return (
+            RootedPath::new(VirtualRoot::Project, vpath).intern(),
+            effective,
+        );
     }
     // The file lies outside the given root: use its own folder.
     let parent = path.parent().map(Path::to_path_buf);
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("untitled.typ");
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("untitled.typ");
     match VirtualPath::new(name) {
-        Ok(vpath) => (RootedPath::new(VirtualRoot::Project, vpath).intern(), parent),
+        Ok(vpath) => (
+            RootedPath::new(VirtualRoot::Project, vpath).intern(),
+            parent,
+        ),
         Err(_) => (*UNTITLED, parent),
     }
 }
 
 /// Compiles `input`. `main_source` is the engine-owned persistent main source,
 /// edited in place for incremental parsing.
-pub fn compile(shared: &Arc<Shared>, input: &Input, files: Arc<DocFiles>, main_source: &mut Option<Source>, epoch: u64) -> Outcome {
+pub fn compile(
+    shared: &Arc<Shared>,
+    input: &Input,
+    files: Arc<DocFiles>,
+    main_source: &mut Option<Source>,
+    epoch: u64,
+) -> Outcome {
     let (id, root) = main_id(&input.path, &input.root);
     let source = match main_source {
         Some(source) if source.id() == id => {
@@ -87,7 +109,14 @@ pub fn compile(shared: &Arc<Shared>, input: &Input, files: Arc<DocFiles>, main_s
         }
     };
     let fonts = shared.fonts();
-    let world = Arc::new(DocWorld::new(shared.clone(), fonts, source, root, files, epoch));
+    let world = Arc::new(DocWorld::new(
+        shared.clone(),
+        fonts,
+        source,
+        root,
+        files,
+        epoch,
+    ));
 
     let Warned { output, warnings } = typst::compile::<PagedDocument>(&*world);
     let mut diagnostics = Vec::new();
@@ -120,7 +149,11 @@ pub fn compile(shared: &Arc<Shared>, input: &Input, files: Arc<DocFiles>, main_s
         }
         diagnostics.push(convert(&world, d));
     }
-    Outcome { ok, diagnostics, good }
+    Outcome {
+        ok,
+        diagnostics,
+        good,
+    }
 }
 
 fn convert(world: &DocWorld, d: &SourceDiagnostic) -> Diagnostic {
@@ -164,11 +197,13 @@ impl Collector<'_> {
         for (pos, item) in frame.items() {
             match item {
                 FrameItem::Group(group) => {
-                    let inner = ts.pre_concat(Transform::translate(pos.x, pos.y).pre_concat(group.transform));
+                    let inner = ts
+                        .pre_concat(Transform::translate(pos.x, pos.y).pre_concat(group.transform));
                     self.walk(&group.frame, inner);
                 }
                 FrameItem::Text(text) => {
-                    let origin = Point::zero().transform(ts.pre_concat(Transform::translate(pos.x, pos.y)));
+                    let origin =
+                        Point::zero().transform(ts.pre_concat(Transform::translate(pos.x, pos.y)));
                     let ascent = text.font.metrics().ascender.at(text.size);
                     let y = (origin.y - ascent).to_pt().max(0.0) as f32;
                     let mut last = None;
@@ -178,13 +213,17 @@ impl Collector<'_> {
                             continue;
                         }
                         last = Some(span);
-                        let DiagSpanKind::Number { id, num, .. } = DiagSpan::from_span(span, None).get() else {
+                        let DiagSpanKind::Number { id, num, .. } =
+                            DiagSpan::from_span(span, None).get()
+                        else {
                             continue;
                         };
                         if id != self.main.id() {
                             continue;
                         }
-                        let Some(range) = self.main.range(num, None) else { continue };
+                        let Some(range) = self.main.range(num, None) else {
+                            continue;
+                        };
                         let Some(line) = self.main.lines().byte_to_line(range.start) else {
                             continue;
                         };
@@ -205,12 +244,20 @@ impl Collector<'_> {
 /// the longest subsequence (by line) that is non-decreasing in (page, y) so
 /// that floating content cannot break monotonic scroll mapping.
 pub fn build_anchors(doc: &PagedDocument, main: &Source) -> Vec<Anchor> {
-    let mut collector = Collector { main, page: 0, best: FxHashMap::default() };
+    let mut collector = Collector {
+        main,
+        page: 0,
+        best: FxHashMap::default(),
+    };
     for (index, page) in doc.pages().iter().enumerate() {
         collector.page = index as u32;
         collector.walk(&page.frame, Transform::identity());
     }
-    let mut all: Vec<Anchor> = collector.best.into_iter().map(|(line, (page, y_pt))| Anchor { line, page, y_pt }).collect();
+    let mut all: Vec<Anchor> = collector
+        .best
+        .into_iter()
+        .map(|(line, (page, y_pt))| Anchor { line, page, y_pt })
+        .collect();
     all.sort_by_key(|a| a.line);
     longest_non_decreasing(all)
 }

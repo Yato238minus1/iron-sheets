@@ -6,8 +6,8 @@ pub mod calendar;
 pub mod command;
 pub mod dialogs;
 pub mod docs;
-pub mod effective;
 pub mod editor;
+pub mod effective;
 #[cfg(feature = "git")]
 pub mod git;
 #[cfg(feature = "git")]

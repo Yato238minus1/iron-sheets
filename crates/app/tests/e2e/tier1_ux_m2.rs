@@ -16,19 +16,30 @@ fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
 
     // Ctrl+Shift+E (Command::FocusSidebar) moves focus out of editor into Files tree.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
-    assert!(!editor_focused(&h), "Ctrl+Shift+E moved focus out of editor");
+    assert!(
+        !editor_focused(&h),
+        "Ctrl+Shift+E moved focus out of editor"
+    );
     press_key(&mut h, Key::ArrowDown);
     press_key(&mut h, Key::Escape);
-    assert!(editor_focused(&h), "Esc from Files returns focus to Note editor");
+    assert!(
+        editor_focused(&h),
+        "Esc from Files returns focus to Note editor"
+    );
 
     // Switching to Search auto-focuses "Search in workspace".
     switch_sidebar(&mut h, "Search");
     assert!(
-        h.get_by_label("Search in workspace").accesskit_node().is_focused(),
+        h.get_by_label("Search in workspace")
+            .accesskit_node()
+            .is_focused(),
         "Search view switch autofocuses Search input"
     );
     press_key(&mut h, Key::Escape);
-    assert!(editor_focused(&h), "Esc on empty Search returns focus to Note editor");
+    assert!(
+        editor_focused(&h),
+        "Esc on empty Search returns focus to Note editor"
+    );
 
     // Switching to Outline auto-focuses outline_keys and responds immediately to End/Enter/Esc.
     switch_sidebar(&mut h, "Outline");
@@ -38,21 +49,33 @@ fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
         has_label_contains(&h, "Ln 7") || has_label_contains(&h, "Ln 8"),
         "End + Enter in Outline jumped to ## Papers"
     );
-    assert!(editor_focused(&h), "Enter in Outline jumps and focuses Note editor");
+    assert!(
+        editor_focused(&h),
+        "Enter in Outline jumps and focuses Note editor"
+    );
     // Re-focus Outline, navigate Home, and verify Esc returns focus to Note editor.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
     press_key(&mut h, Key::Home);
     press_key(&mut h, Key::Escape);
-    assert!(editor_focused(&h), "Esc from Outline returns focus to Note editor");
+    assert!(
+        editor_focused(&h),
+        "Esc from Outline returns focus to Note editor"
+    );
 
     // Switching to Links auto-focuses links_keys and responds to ArrowDown/Esc.
     switch_sidebar(&mut h, "Links");
-    wait_until(&mut h, Duration::from_secs(10), "Links panel populated", |h| {
-        has_label_contains(h, "Backlinks")
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "Links panel populated",
+        |h| has_label_contains(h, "Backlinks"),
+    );
     press_key(&mut h, Key::ArrowDown);
     press_key(&mut h, Key::Escape);
-    assert!(editor_focused(&h), "Esc from Links returns focus to Note editor");
+    assert!(
+        editor_focused(&h),
+        "Esc from Links returns focus to Note editor"
+    );
 }
 
 #[test]
@@ -72,9 +95,12 @@ fn t1_f9_search_outline_links_row_keyboard_nav() {
     press_key(&mut h, Key::End);
     press_key(&mut h, Key::Home);
     press_key(&mut h, Key::Enter);
-    wait_until(&mut h, Duration::from_secs(5), "note opened from search", |h| {
-        h.query_by_role(Role::MultilineTextInput).is_some()
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(5),
+        "note opened from search",
+        |h| h.query_by_role(Role::MultilineTextInput).is_some(),
+    );
 
     // Clear search with Esc, then Esc back to editor.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
@@ -111,9 +137,12 @@ fn t1_f9_search_outline_links_row_keyboard_nav() {
     press_key(&mut h, Key::End);
     press_key(&mut h, Key::ArrowUp);
     press_key(&mut h, Key::Enter);
-    wait_until(&mut h, Duration::from_secs(5), "navigated to linked note", |h| {
-        h.query_by_role(Role::MultilineTextInput).is_some()
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(5),
+        "navigated to linked note",
+        |h| h.query_by_role(Role::MultilineTextInput).is_some(),
+    );
 }
 
 #[test]
@@ -127,7 +156,11 @@ fn t1_f9_statusbar_dots_and_conflict_accent() {
 
     let p = fx.notes().join("Ideas.md");
     click_tree_item(&mut h, "Ideas.md");
-    let saved_rect = h.get_all_by_label("Saved").next().expect("Saved label").rect();
+    let saved_rect = h
+        .get_all_by_label("Saved")
+        .next()
+        .expect("Saved label")
+        .rect();
     let saved_img = render_pixels(&mut h);
     let ppp = h.ctx.pixels_per_point();
     let saved_dot_rect = egui::Rect::from_min_max(
@@ -143,7 +176,11 @@ fn t1_f9_statusbar_dots_and_conflict_accent() {
     h.get_by_role(Role::MultilineTextInput).click();
     settle(&mut h);
     type_text(&mut h, "unsaved ");
-    let unsaved_rect = h.get_all_by_label("Unsaved").next().expect("Unsaved label").rect();
+    let unsaved_rect = h
+        .get_all_by_label("Unsaved")
+        .next()
+        .expect("Unsaved label")
+        .rect();
     let unsaved_img = render_pixels(&mut h);
     let unsaved_dot_rect = egui::Rect::from_min_max(
         egui::pos2(unsaved_rect.left() - 14.0, unsaved_rect.top()),
@@ -161,12 +198,16 @@ fn t1_f9_statusbar_dots_and_conflict_accent() {
     // Modify file externally on disk -> conflict controls appear without hiding counts.
     std::thread::sleep(Duration::from_millis(30));
     std::fs::write(&p, "# Ideas\n\nExternal disk edit.\n").expect("write external");
-    wait_until(&mut h, Duration::from_secs(10), "external conflict controls", |h| {
-        has_label(h, "Changed on disk")
-            && has_label(h, "Reload")
-            && has_label(h, "Keep mine")
-    });
-    assert!(has_label_contains(&h, "words"), "counts remain visible alongside conflict controls");
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "external conflict controls",
+        |h| has_label(h, "Changed on disk") && has_label(h, "Reload") && has_label(h, "Keep mine"),
+    );
+    assert!(
+        has_label_contains(&h, "words"),
+        "counts remain visible alongside conflict controls"
+    );
 
     let conflict_img = render_pixels(&mut h);
     let has_accent_border = |rect: egui::Rect| {
@@ -181,15 +222,26 @@ fn t1_f9_statusbar_dots_and_conflict_accent() {
             })
         })
     };
-    let reload_rect = h.get_all_by_label("Reload").next().expect("Reload button").rect();
-    let keep_rect = h.get_all_by_label("Keep mine").next().expect("Keep mine button").rect();
+    let reload_rect = h
+        .get_all_by_label("Reload")
+        .next()
+        .expect("Reload button")
+        .rect();
+    let keep_rect = h
+        .get_all_by_label("Keep mine")
+        .next()
+        .expect("Keep mine button")
+        .rect();
     assert!(
         has_accent_border(reload_rect) && has_accent_border(keep_rect),
         "Reload and Keep mine conflict buttons must paint accent on_stroke borders"
     );
 
     click_label(&mut h, "Keep mine");
-    assert!(!has_label(&h, "Changed on disk"), "Keep mine dismisses conflict state");
+    assert!(
+        !has_label(&h, "Changed on disk"),
+        "Keep mine dismisses conflict state"
+    );
     assert!(editor_text(&h).contains("unsaved "), "local edit preserved");
 }
 
@@ -207,16 +259,25 @@ fn t1_f9_tabstrip_overflow_affordance_and_view_hint() {
     launch_paths.extend(paths);
     let mut h = launch_size(fx.opts(launch_paths), egui::vec2(520.0, 560.0), 0.25);
 
-    wait_until(&mut h, Duration::from_secs(5), "Open tabs overflow button", |h| {
-        has_label(h, "Open tabs")
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(5),
+        "Open tabs overflow button",
+        |h| has_label(h, "Open tabs"),
+    );
     click_label(&mut h, "Open tabs");
     // Choose the first tab from the overflow menu.
-    h.get_all_by_label("Overflow00.md").last().expect("menu item").click();
+    h.get_all_by_label("Overflow00.md")
+        .last()
+        .expect("menu item")
+        .click();
     settle(&mut h);
-    wait_until(&mut h, Duration::from_secs(5), "Overflow00.md loaded", |h| {
-        editor_text(h).contains("# Overflow 00")
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(5),
+        "Overflow00.md loaded",
+        |h| editor_text(h).contains("# Overflow 00"),
+    );
 
     // At 520px width, compact view-mode button is "Mode" with hover tooltip "View mode (Ctrl+E)".
     let mode_btn = h.get_all_by_label("Mode").next().expect("Mode button");
@@ -238,7 +299,10 @@ fn t1_f9_accessibility_tree_check_enabled() {
     wait_indexed(&mut h);
 
     click_tree_item(&mut h, "Welcome.md");
-    assert!(h.query_by_label("Note editor").is_some(), "editor TextEdit labeled 'Note editor'");
+    assert!(
+        h.query_by_label("Note editor").is_some(),
+        "editor TextEdit labeled 'Note editor'"
+    );
     assert_a11y_ok(&mut h);
 
     for view in ["Search", "Outline", "Links", "Files"] {

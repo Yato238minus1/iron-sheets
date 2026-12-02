@@ -37,16 +37,27 @@ fn run(h: &mut H, n: usize) {
 }
 
 fn wants_immediate_repaint(h: &H) -> bool {
-    h.output().viewport_output.values().any(|v| v.repaint_delay == Duration::ZERO)
+    h.output()
+        .viewport_output
+        .values()
+        .any(|v| v.repaint_delay == Duration::ZERO)
 }
 
 /// Top of the first tree row with this label (the tree is the left pane).
 fn row_y(h: &H, label: &str) -> f32 {
-    h.query_all_by_label(label).find(|n| n.rect().min.x < 300.0).unwrap_or_else(|| panic!("row {label}")).rect().min.y
+    h.query_all_by_label(label)
+        .find(|n| n.rect().min.x < 300.0)
+        .unwrap_or_else(|| panic!("row {label}"))
+        .rect()
+        .min
+        .y
 }
 
 fn click_row(h: &mut H, label: &str) {
-    h.query_all_by_label(label).find(|n| n.rect().min.x < 300.0).unwrap_or_else(|| panic!("row {label}")).click();
+    h.query_all_by_label(label)
+        .find(|n| n.rect().min.x < 300.0)
+        .unwrap_or_else(|| panic!("row {label}"))
+        .click();
 }
 
 /// Frames until nothing asks for another one; panics when it never settles.
@@ -75,12 +86,22 @@ fn folder_opens_and_closes_as_a_sliding_block_then_goes_quiet() {
         ys.push(below(&h));
     }
     eprintln!("ANIM2 open, y of the row below per frame: {ys:?}");
-    assert_eq!(st(&mut h).tree.rows().len(), rows0 + 3, "children are in the tree at once");
+    assert_eq!(
+        st(&mut h).tree.rows().len(),
+        rows0 + 3,
+        "children are in the tree at once"
+    );
     // Mid-flight sample: frame 2 of the 0.08 s default transition (at 0.12 s frame 5 still moved).
-    assert!(ys[0] < ys[2] && ys[2] < *ys.last().unwrap(), "slides down: {ys:?}");
+    assert!(
+        ys[0] < ys[2] && ys[2] < *ys.last().unwrap(),
+        "slides down: {ys:?}"
+    );
     assert!(ys[0] < y0 + 20.0, "starts near the old place: {ys:?}");
     let final_y = *ys.last().unwrap();
-    assert!(final_y > y0 + 40.0, "three rows further down: {y0} -> {final_y}");
+    assert!(
+        final_y > y0 + 40.0,
+        "three rows further down: {y0} -> {final_y}"
+    );
     let _ = frames_until_quiet(&mut h);
     for _ in 0..3 {
         h.step();
@@ -90,7 +111,11 @@ fn folder_opens_and_closes_as_a_sliding_block_then_goes_quiet() {
     click_row(&mut h, "Projects");
     h.step();
     h.step();
-    assert_eq!(st(&mut h).tree.rows().len(), rows0 + 3, "rows still there mid-animation");
+    assert_eq!(
+        st(&mut h).tree.rows().len(),
+        rows0 + 3,
+        "rows still there mid-animation"
+    );
     let mid = below(&h);
     assert!(mid < final_y && mid > y0, "half way: {mid}");
     let _ = shot(&mut h, "anim2_folder_closing_midway");
@@ -114,7 +139,11 @@ fn animations_off_switches_open_the_folder_in_one_frame() {
         run(&mut h, 2);
         let y1 = row_y(&h, "Welcome.md");
         run(&mut h, 2);
-        assert_eq!(y1, row_y(&h, "Welcome.md"), "{off}: already at its final place");
+        assert_eq!(
+            y1,
+            row_y(&h, "Welcome.md"),
+            "{off}: already at its final place"
+        );
         assert!(y1 > y0 + 40.0, "{off}");
         assert!(!wants_immediate_repaint(&h), "{off}: quiet");
     }
@@ -125,18 +154,32 @@ fn sidebar_slides_out_and_in_without_touching_the_stored_width() {
     let fx = Fx::new();
     let mut h = ready(&fx, |_| {});
     let w0 = st(&mut h).config.sidebar_width;
-    let edge = |h: &H| h.query_all_by_label_contains("Back").map(|n| n.rect().min.x).fold(f32::INFINITY, f32::min);
+    let edge = |h: &H| {
+        h.query_all_by_label_contains("Back")
+            .map(|n| n.rect().min.x)
+            .fold(f32::INFINITY, f32::min)
+    };
     let e0 = edge(&h);
     st(&mut h).commands.push(Command::ToggleSidebar);
     let mut xs = vec![];
     for _ in 0..12 {
         h.step();
         xs.push(edge(&h));
-        assert_eq!(st(&mut h).config.sidebar_width, w0, "stored width untouched");
+        assert_eq!(
+            st(&mut h).config.sidebar_width,
+            w0,
+            "stored width untouched"
+        );
     }
     eprintln!("ANIM2 sidebar closing, edge x per frame: {xs:?}");
-    assert!(xs.windows(2).all(|w| w[1] <= w[0] + 0.01), "monotone: {xs:?}");
-    assert!(xs.iter().any(|x| *x < e0 - 5.0 && *x > 20.0), "seen in between: {xs:?}");
+    assert!(
+        xs.windows(2).all(|w| w[1] <= w[0] + 0.01),
+        "monotone: {xs:?}"
+    );
+    assert!(
+        xs.iter().any(|x| *x < e0 - 5.0 && *x > 20.0),
+        "seen in between: {xs:?}"
+    );
     assert!(*xs.last().unwrap() < 20.0, "closed");
     assert!(!wants_immediate_repaint(&h), "quiet");
     st(&mut h).commands.push(Command::ToggleSidebar);
@@ -156,7 +199,10 @@ fn sidebar_toggle_is_instant_with_the_slide_switch_off() {
     let mut h = ready(&fx, |c| c.anim_slide = false);
     st(&mut h).commands.push(Command::ToggleSidebar);
     run(&mut h, 2);
-    let edge = h.query_all_by_label_contains("Back").map(|n| n.rect().min.x).fold(f32::INFINITY, f32::min);
+    let edge = h
+        .query_all_by_label_contains("Back")
+        .map(|n| n.rect().min.x)
+        .fold(f32::INFINITY, f32::min);
     assert!(edge < 20.0, "closed at once: {edge}");
 }
 
@@ -199,11 +245,18 @@ fn big_folder_opens_without_laying_out_its_children() {
         h.step();
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(st(&mut h).tree.rows().len() > 2000, "all children in the tree");
+    assert!(
+        st(&mut h).tree.rows().len() > 2000,
+        "all children in the tree"
+    );
     let steady2: Vec<_> = (0..30).map(|_| frame(&mut h)).collect();
     click_row(&mut h, "Zbig");
     let close: Vec<_> = (0..14).map(|_| frame(&mut h)).collect();
-    let ms = |v: &[Duration]| v.iter().map(|d| d.as_secs_f64() * 1000.0).fold(0.0, f64::max);
+    let ms = |v: &[Duration]| {
+        v.iter()
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .fold(0.0, f64::max)
+    };
     let med = |v: &[Duration]| {
         let mut s: Vec<f64> = v.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
         s.sort_by(f64::total_cmp);
@@ -230,9 +283,15 @@ fn a_folder_closed_mid_animation_ends_closed_even_when_the_files_view_goes_away(
     frames_until_quiet(&mut h);
     click_row(&mut h, "Projects");
     h.step();
-    st(&mut h).commands.push(Command::SetSidebarView(iron_sheets::state::SidebarView::Search));
+    st(&mut h).commands.push(Command::SetSidebarView(
+        iron_sheets::state::SidebarView::Search,
+    ));
     run(&mut h, 3);
-    assert_eq!(st(&mut h).tree.rows().len(), rows0, "the close is applied although the Files view is not drawn");
+    assert_eq!(
+        st(&mut h).tree.rows().len(),
+        rows0,
+        "the close is applied although the Files view is not drawn"
+    );
 }
 
 #[test]
@@ -254,7 +313,10 @@ fn a_second_click_mid_animation_reverses_from_where_it_is() {
     eprintln!("ANIM2 reverse, y per frame: {ys:?}");
     let top = ys.iter().cloned().fold(f32::MIN, f32::max);
     let k = ys.iter().position(|&y| y == top).unwrap_or(0);
-    assert!(ys[k..].windows(2).all(|w| w[1] <= w[0] + 0.01), "moves back without restarting: {ys:?}");
+    assert!(
+        ys[k..].windows(2).all(|w| w[1] <= w[0] + 0.01),
+        "moves back without restarting: {ys:?}"
+    );
     assert!(top < y0 + 66.0, "never fully opened: {ys:?}");
     frames_until_quiet(&mut h);
     run(&mut h, 3);
@@ -278,8 +340,14 @@ fn slide_cost_on_a_big_note() {
         let p = fx.notes().join("Big.md");
         std::fs::write(&p, &note).expect("write");
         let mut h = ready(&fx, |c| c.anim_slide = slide);
-        st(&mut h).commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
-        st(&mut h).commands.push(Command::SetViewMode(iron_sheets_core::config::ViewMode::Split));
+        st(&mut h).commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        st(&mut h).commands.push(Command::SetViewMode(
+            iron_sheets_core::config::ViewMode::Split,
+        ));
         run(&mut h, 120);
         let mut steady = vec![];
         for _ in 0..20 {

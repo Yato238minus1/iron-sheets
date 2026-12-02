@@ -22,7 +22,10 @@ fn wait(h: &mut H, what: &str, f: impl Fn(&mut AppState) -> bool) {
         if f(st(h)) {
             return;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "timeout waiting for {what}");
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "timeout waiting for {what}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -39,7 +42,11 @@ fn view(h: &mut H, v: SidebarView) {
 }
 
 fn open(h: &mut H, p: std::path::PathBuf) {
-    st(h).commands.push(Command::OpenPath { path: p, new_tab: false, line: None });
+    st(h).commands.push(Command::OpenPath {
+        path: p,
+        new_tab: false,
+        line: None,
+    });
     settle(h);
 }
 
@@ -50,9 +57,21 @@ fn typ(h: &mut H, text: &str) {
 
 fn cursor_line(h: &mut H) -> usize {
     let s = st(h);
-    let path = s.tabs.active_path().map(|p| p.to_path_buf()).unwrap_or_default();
-    let text = s.docs.get(&path).map(|d| d.text.clone()).unwrap_or_default();
-    let start = s.tabs.active_tab().and_then(|t| t.cursor.clone()).map_or(0, |c| c.start);
+    let path = s
+        .tabs
+        .active_path()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    let text = s
+        .docs
+        .get(&path)
+        .map(|d| d.text.clone())
+        .unwrap_or_default();
+    let start = s
+        .tabs
+        .active_tab()
+        .and_then(|t| t.cursor.clone())
+        .map_or(0, |c| c.start);
     text[..start].matches('\n').count()
 }
 
@@ -79,7 +98,13 @@ fn search_preselects_first_hit_and_keyboard_opens_second() {
     settle(&mut h);
     let (first, second) = {
         let m = &st(&mut h).ui.search;
-        let hits: Vec<usize> = m.rows().iter().enumerate().filter(|(_, r)| matches!(r, SearchRow::Hit(..))).map(|(i, _)| i).collect();
+        let hits: Vec<usize> = m
+            .rows()
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, SearchRow::Hit(..)))
+            .map(|(i, _)| i)
+            .collect();
         assert!(hits.len() >= 3, "hits {hits:?}");
         assert_eq!(m.selected(), Some(hits[0]), "first hit preselected");
         let path = |row: usize| match m.rows()[row] {
@@ -92,7 +117,10 @@ fn search_preselects_first_hit_and_keyboard_opens_second() {
     h.key_press(Key::Enter);
     settle(&mut h);
     shot(&mut h, "ux-w3-02-search-keyboard");
-    assert_eq!(st(&mut h).tabs.active_path().map(|p| p.to_path_buf()), Some(second.clone()));
+    assert_eq!(
+        st(&mut h).tabs.active_path().map(|p| p.to_path_buf()),
+        Some(second.clone())
+    );
     let _ = first;
 }
 
@@ -103,15 +131,26 @@ fn outline_keyboard_moves_cursor_to_heading() {
     open(&mut h, fx.notes().join("Reading.md"));
     view(&mut h, SidebarView::Outline);
     // Focus the list (what Tab does), then Down + Enter jumps to "Books" (line 2) and leaves the text alone.
-    h.ctx.memory_mut(|m| m.request_focus(egui::Id::NULL.with("outline_keys")));
+    h.ctx
+        .memory_mut(|m| m.request_focus(egui::Id::NULL.with("outline_keys")));
     h.step();
-    let before = st(&mut h).docs.get(&fx.notes().join("Reading.md")).map(|d| d.text.clone());
+    let before = st(&mut h)
+        .docs
+        .get(&fx.notes().join("Reading.md"))
+        .map(|d| d.text.clone());
     h.key_press(Key::ArrowDown);
     settle(&mut h);
     shot(&mut h, "ux-w3-03-outline-keyboard");
     h.key_press(Key::Enter);
     settle(&mut h);
-    assert_eq!(st(&mut h).docs.get(&fx.notes().join("Reading.md")).map(|d| d.text.clone()), before, "Enter did not edit the note");
+    assert_eq!(
+        st(&mut h)
+            .docs
+            .get(&fx.notes().join("Reading.md"))
+            .map(|d| d.text.clone()),
+        before,
+        "Enter did not edit the note"
+    );
     assert_eq!(cursor_line(&mut h), 2, "cursor on the Books heading");
 }
 
@@ -121,31 +160,53 @@ fn links_keyboard_opens_target() {
     let mut h = ready(&fx);
     open(&mut h, fx.notes().join("Welcome.md"));
     view(&mut h, SidebarView::Links);
-    wait(&mut h, "links rows", |s| s.ui.links.model.rows().iter().any(|r| matches!(r, LinkRow::Back { .. })));
+    wait(&mut h, "links rows", |s| {
+        s.ui.links
+            .model
+            .rows()
+            .iter()
+            .any(|r| matches!(r, LinkRow::Back { .. }))
+    });
     settle(&mut h);
     // Open Ideas through its backlink row; Down + Enter then opens the first selectable row of Ideas' links.
     h.get_by_label("Ideas \u{2014} line 3").click();
     settle(&mut h);
     wait(&mut h, "links of Ideas", |s| {
-        s.tabs.active_path().is_some_and(|p| p.ends_with("Ideas.md")) && !s.ui.links.model.is_pending() && s.ui.links.model.rows().iter().any(|r| matches!(r, LinkRow::Back { .. }))
+        s.tabs
+            .active_path()
+            .is_some_and(|p| p.ends_with("Ideas.md"))
+            && !s.ui.links.model.is_pending()
+            && s.ui
+                .links
+                .model
+                .rows()
+                .iter()
+                .any(|r| matches!(r, LinkRow::Back { .. }))
     });
     settle(&mut h);
     let expected = {
         let m = &st(&mut h).ui.links.model;
-        match m.step_sel(None, 1).and_then(|i| m.rows()[i].command(None, false)) {
+        match m
+            .step_sel(None, 1)
+            .and_then(|i| m.rows()[i].command(None, false))
+        {
             Some(Command::OpenPath { path, .. }) => path,
             other => panic!("first selectable row: {other:?}"),
         }
     };
     // Opening a note hands focus to its editor; give the list focus again (what Tab does).
-    h.ctx.memory_mut(|m| m.request_focus(egui::Id::NULL.with("links_keys")));
+    h.ctx
+        .memory_mut(|m| m.request_focus(egui::Id::NULL.with("links_keys")));
     h.step();
     shot(&mut h, "ux-w3-04-links");
     h.key_press(Key::ArrowDown);
     settle(&mut h);
     h.key_press(Key::Enter);
     settle(&mut h);
-    assert_eq!(st(&mut h).tabs.active_path().map(|p| p.to_path_buf()), Some(expected));
+    assert_eq!(
+        st(&mut h).tabs.active_path().map(|p| p.to_path_buf()),
+        Some(expected)
+    );
 }
 
 #[cfg(feature = "typst")]
@@ -158,8 +219,14 @@ fn display_math_error_shows_message_inline() {
     let mut o = fx.opts(vec![fx.notes()]);
     o.config.math_syntax = MathSyntax::Typst;
     let mut h = harness(o);
-    st(&mut h).commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
-    st(&mut h).commands.push(Command::SetViewMode(ViewMode::Preview));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
     settle(&mut h);
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(8) {

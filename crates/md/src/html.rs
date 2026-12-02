@@ -9,7 +9,10 @@ pub(crate) struct Tag {
 
 impl Tag {
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -88,7 +91,14 @@ pub(crate) fn parse_tag(s: &str) -> Option<(Tag, usize)> {
         }
         attrs.push((key, decode_entities(val)));
     }
-    Some((Tag { name, closing, attrs }, i))
+    Some((
+        Tag {
+            name,
+            closing,
+            attrs,
+        },
+        i,
+    ))
 }
 
 /// Decodes the handful of entities that matter in READMEs.
@@ -109,7 +119,11 @@ pub(crate) fn decode_entities(s: &str) -> String {
             "quot" => Some('"'),
             "apos" => Some('\''),
             "nbsp" => Some('\u{a0}'),
-            ent if ent.starts_with("#x") || ent.starts_with("#X") => u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32),
+            ent if ent.starts_with("#x") || ent.starts_with("#X") => {
+                u32::from_str_radix(&ent[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
             ent if ent.starts_with('#') => ent[1..].parse().ok().and_then(char::from_u32),
             _ => None,
         });

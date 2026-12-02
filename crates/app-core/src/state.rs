@@ -79,13 +79,27 @@ pub struct Status {
     pub msgs: Vec<StatusMsg>,
 }
 
-fn notify_inner(notice: &mut Option<Notice>, text: String, action: Option<(&'static str, Command)>, secs: u64) {
-    *notice = Some(Notice { text, action, until: Instant::now() + Duration::from_secs(secs) });
+fn notify_inner(
+    notice: &mut Option<Notice>,
+    text: String,
+    action: Option<(&'static str, Command)>,
+    secs: u64,
+) {
+    *notice = Some(Notice {
+        text,
+        action,
+        until: Instant::now() + Duration::from_secs(secs),
+    });
 }
 
 impl<U> AppState<U> {
     /// Show a toast for `secs` seconds, with an optional button that runs `action`.
-    pub fn notify(&mut self, text: impl Into<String>, action: Option<(&'static str, Command)>, secs: u64) {
+    pub fn notify(
+        &mut self,
+        text: impl Into<String>,
+        action: Option<(&'static str, Command)>,
+        secs: u64,
+    ) {
         notify_inner(&mut self.notice, text.into(), action, secs);
     }
 }
@@ -100,7 +114,11 @@ impl Status {
     }
 
     fn push(&mut self, text: String, error: bool, secs: u64) {
-        self.msgs.push(StatusMsg { text, error, until: Instant::now() + Duration::from_secs(secs) });
+        self.msgs.push(StatusMsg {
+            text,
+            error,
+            until: Instant::now() + Duration::from_secs(secs),
+        });
         if self.msgs.len() > 20 {
             self.msgs.remove(0);
         }
@@ -113,7 +131,11 @@ impl Status {
 
     pub fn next_expiry(&self) -> Option<Duration> {
         let now = Instant::now();
-        self.msgs.iter().filter(|m| m.until > now).map(|m| m.until - now).max()
+        self.msgs
+            .iter()
+            .filter(|m| m.until > now)
+            .map(|m| m.until - now)
+            .max()
     }
 }
 
@@ -149,7 +171,16 @@ pub struct AppOptions {
 impl AppOptions {
     pub fn new(dirs: AppDirs) -> Self {
         let (config, config_error) = AppConfig::load_checked(&dirs);
-        AppOptions { dirs, config, start: Instant::now(), paths: Vec::new(), workspace: None, print_milestones: false, index_start_delay: Duration::ZERO, config_error }
+        AppOptions {
+            dirs,
+            config,
+            start: Instant::now(),
+            paths: Vec::new(),
+            workspace: None,
+            print_milestones: false,
+            index_start_delay: Duration::ZERO,
+            config_error,
+        }
     }
 }
 
@@ -261,7 +292,14 @@ impl Default for PersistWorker {
     fn default() -> Self {
         PersistWorker {
             shared: Arc::new(PersistShared {
-                mu: Mutex::new(PersistInner { workspace: None, config: None, tree_cache: None, in_flight: false, closed: false, errors: Vec::new() }),
+                mu: Mutex::new(PersistInner {
+                    workspace: None,
+                    config: None,
+                    tree_cache: None,
+                    in_flight: false,
+                    closed: false,
+                    errors: Vec::new(),
+                }),
                 wake_worker: Condvar::new(),
                 wake_done: Condvar::new(),
                 workspace_saved: AtomicBool::new(false),
@@ -339,7 +377,10 @@ impl PersistWorker {
         }
         let sh = self.shared.clone();
         let w = waker.clone();
-        match std::thread::Builder::new().name("iron-sheets-persist".into()).spawn(move || persist_loop(sh, w)) {
+        match std::thread::Builder::new()
+            .name("iron-sheets-persist".into())
+            .spawn(move || persist_loop(sh, w))
+        {
             Ok(h) => {
                 self.thread = Some(h);
                 true
@@ -353,7 +394,12 @@ impl PersistWorker {
             match save_workspace_if_needed(&store, &ws) {
                 Ok(true) => self.shared.workspace_saved.store(true, Ordering::Release),
                 Ok(false) => {}
-                Err(e) => self.shared.mu.lock().errors.push(format!("Cannot save workspace: {e}")),
+                Err(e) => self
+                    .shared
+                    .mu
+                    .lock()
+                    .errors
+                    .push(format!("Cannot save workspace: {e}")),
             }
             return;
         }
@@ -364,7 +410,11 @@ impl PersistWorker {
     fn enqueue_config(&mut self, dirs: AppDirs, config: AppConfig, waker: &Arc<dyn Waker>) {
         if !self.ensure_started(waker) {
             if let Err(e) = config.save(&dirs) {
-                self.shared.mu.lock().errors.push(format!("Cannot save settings: {e}"));
+                self.shared
+                    .mu
+                    .lock()
+                    .errors
+                    .push(format!("Cannot save settings: {e}"));
             }
             return;
         }
@@ -372,7 +422,13 @@ impl PersistWorker {
         self.shared.wake_worker.notify_one();
     }
 
-    fn enqueue_tree_cache(&mut self, name: String, path: PathBuf, snap: TreeCacheSnapshot, waker: &Arc<dyn Waker>) {
+    fn enqueue_tree_cache(
+        &mut self,
+        name: String,
+        path: PathBuf,
+        snap: TreeCacheSnapshot,
+        waker: &Arc<dyn Waker>,
+    ) {
         if !self.ensure_started(waker) {
             let _ = TreeModel::save_cache_snapshot(&path, &snap);
             return;
@@ -391,9 +447,16 @@ impl PersistWorker {
         }
     }
 
-    fn take_and_drain_tree_cache(&self, name: &str) -> Option<(String, PathBuf, TreeCacheSnapshot)> {
+    fn take_and_drain_tree_cache(
+        &self,
+        name: &str,
+    ) -> Option<(String, PathBuf, TreeCacheSnapshot)> {
         let mut g = self.shared.mu.lock();
-        let taken = if g.tree_cache.as_ref().is_some_and(|(n, _, _)| n == name) { g.tree_cache.take() } else { None };
+        let taken = if g.tree_cache.as_ref().is_some_and(|(n, _, _)| n == name) {
+            g.tree_cache.take()
+        } else {
+            None
+        };
         while g.in_flight || g.tree_cache.is_some() {
             self.shared.wake_done.wait(&mut g);
         }
@@ -478,7 +541,13 @@ fn start_runtime(
     tree.restore_expanded(&ws.session.expanded);
     let _ = tree.seed_from_cache(&dirs_store.tree_cache_file(&ws.name));
     tree.prefetch_startup();
-    let indexer = Indexer::spawn_after(ws.roots.clone(), Some(dirs_store.index_cache_file(&ws.name)), notify, excludes.clone(), index_delay);
+    let indexer = Indexer::spawn_after(
+        ws.roots.clone(),
+        Some(dirs_store.index_cache_file(&ws.name)),
+        notify,
+        excludes.clone(),
+        index_delay,
+    );
     let (tx, rx) = unbounded();
     let w = waker.clone();
     let watcher = Watcher::new_with_excludes(&ws.roots, excludes, move |evs| {
@@ -539,17 +608,36 @@ pub(crate) struct CoreMut<'a> {
 }
 
 fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
-    let AppOptions { dirs, config, start, paths, workspace, print_milestones, index_start_delay, config_error } = opts;
+    let AppOptions {
+        dirs,
+        config,
+        start,
+        paths,
+        workspace,
+        print_milestones,
+        index_start_delay,
+        config_error,
+    } = opts;
     let store = WorkspaceStore::new(&dirs);
     let (mut dirs_arg, mut files_arg) = (Vec::new(), Vec::new());
     for p in paths {
         let abs = std::path::absolute(&p).unwrap_or(p);
-        if abs.is_dir() { dirs_arg.push(abs) } else { files_arg.push(abs) }
+        if abs.is_dir() {
+            dirs_arg.push(abs)
+        } else {
+            files_arg.push(abs)
+        }
     }
     let ws = if !dirs_arg.is_empty() {
-        let name =
-            workspace.clone().unwrap_or_else(|| dirs_arg[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Default".into()));
-        let mut ws = store.load(&name).unwrap_or_else(|| Workspace::new(name.clone()));
+        let name = workspace.clone().unwrap_or_else(|| {
+            dirs_arg[0]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Default".into())
+        });
+        let mut ws = store
+            .load(&name)
+            .unwrap_or_else(|| Workspace::new(name.clone()));
         let mut fresh = Workspace::new(name);
         for d in &dirs_arg {
             fresh.add_root(d);
@@ -563,11 +651,14 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
     } else if let Some(ws) = config.last_workspace.as_deref().and_then(|n| store.load(n)) {
         ws
     } else {
-        store.load("Default").unwrap_or_else(|| Workspace::new("Default"))
+        store
+            .load("Default")
+            .unwrap_or_else(|| Workspace::new("Default"))
     };
     let mut config = config;
     config.last_workspace = Some(ws.name.clone());
-    let (tree, indexer, watcher, fs_rx) = start_runtime(&waker, &store, &ws, &config, index_start_delay);
+    let (tree, indexer, watcher, fs_rx) =
+        start_runtime(&waker, &store, &ws, &config, index_start_delay);
     let mut perf = Perf::new(start);
     perf.print = print_milestones;
     // `start_runtime` seeded the tree from its cache.
@@ -575,7 +666,12 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
     #[cfg(feature = "typst")]
     let typst = {
         let w = waker.clone();
-        Arc::new(iron_sheets_typst::Engine::new(iron_sheets_typst::EngineConfig { system_fonts: config.typst_system_fonts, notify: Arc::new(move || w.wake()) }))
+        Arc::new(iron_sheets_typst::Engine::new(
+            iron_sheets_typst::EngineConfig {
+                system_fonts: config.typst_system_fonts,
+                notify: Arc::new(move || w.wake()),
+            },
+        ))
     };
     let untitled_dir = dirs.untitled_dir();
     let (relink_tx, relink_rx) = unbounded();
@@ -658,7 +754,11 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         st.status.error(format!("Ignored keybindings: {w}"));
     }
     for f in files_arg {
-        st.commands.push(Command::OpenPath { path: f, new_tab: true, line: None });
+        st.commands.push(Command::OpenPath {
+            path: f,
+            new_tab: true,
+            line: None,
+        });
     }
     st.session_sig = st.compute_session_sig();
     st.perf.milestone("state built");
@@ -727,7 +827,8 @@ impl AppState<()> {
 }
 
 fn is_active_tab_loading_parts(tabs: &Tabs, docs: &DocStore) -> bool {
-    tabs.active_tab().is_some_and(|t| !t.is_empty() && t.load_error.is_none() && docs.get(&t.path).is_none())
+    tabs.active_tab()
+        .is_some_and(|t| !t.is_empty() && t.load_error.is_none() && docs.get(&t.path).is_none())
 }
 
 fn is_blank_untitled_parts(tabs: &Tabs, docs: &DocStore, path: &Path) -> bool {
@@ -739,7 +840,12 @@ fn stored_parts(tabs: &Tabs, docs: &DocStore, t: &crate::tabs::Tab) -> bool {
 }
 
 fn session_parts(tabs: &Tabs, docs: &DocStore, tree: &TreeModel) -> Session {
-    let active = tabs.active.map(|a| tabs.tabs[..a.min(tabs.tabs.len())].iter().filter(|t| stored_parts(tabs, docs, t)).count());
+    let active = tabs.active.map(|a| {
+        tabs.tabs[..a.min(tabs.tabs.len())]
+            .iter()
+            .filter(|t| stored_parts(tabs, docs, t))
+            .count()
+    });
     Session {
         tabs: tabs
             .tabs
@@ -748,8 +854,16 @@ fn session_parts(tabs: &Tabs, docs: &DocStore, tree: &TreeModel) -> Session {
             .map(|t| TabState {
                 path: t.path.clone(),
                 view: t.view,
-                cursor: t.cursor.as_ref().or(t.pending_cursor.as_ref()).map_or(0, |c| c.start as u32),
-                scroll: t.editor_scroll.force.filter(|_| t.editor_scroll.offset == 0.0).unwrap_or(t.editor_scroll.offset),
+                cursor: t
+                    .cursor
+                    .as_ref()
+                    .or(t.pending_cursor.as_ref())
+                    .map_or(0, |c| c.start as u32),
+                scroll: t
+                    .editor_scroll
+                    .force
+                    .filter(|_| t.editor_scroll.offset == 0.0)
+                    .unwrap_or(t.editor_scroll.offset),
             })
             .collect(),
         active,
@@ -764,7 +878,14 @@ fn compute_session_sig_parts(tabs: &Tabs, docs: &DocStore, tree: &TreeModel) -> 
         t.path.hash(&mut h);
         (t.view as u8).hash(&mut h);
     }
-    tabs.active.map(|a| tabs.tabs[..a.min(tabs.tabs.len())].iter().filter(|t| stored_parts(tabs, docs, t)).count()).hash(&mut h);
+    tabs.active
+        .map(|a| {
+            tabs.tabs[..a.min(tabs.tabs.len())]
+                .iter()
+                .filter(|t| stored_parts(tabs, docs, t))
+                .count()
+        })
+        .hash(&mut h);
     // O(1) order-independent hash avoids cloning & sorting expanded paths on every frame.
     tree.expanded_hash().hash(&mut h);
     h.finish()
@@ -791,7 +912,12 @@ fn default_note_dir_parts(tabs: &Tabs, workspace: &Workspace) -> Option<PathBuf>
 }
 
 impl CoreMut<'_> {
-    pub(crate) fn notify(&mut self, text: impl Into<String>, action: Option<(&'static str, Command)>, secs: u64) {
+    pub(crate) fn notify(
+        &mut self,
+        text: impl Into<String>,
+        action: Option<(&'static str, Command)>,
+        secs: u64,
+    ) {
         notify_inner(self.notice, text.into(), action, secs);
     }
 
@@ -818,7 +944,13 @@ impl CoreMut<'_> {
     }
 
     pub(crate) fn start_runtime(&mut self) {
-        let (tree, indexer, watcher, rx) = start_runtime(self.waker, self.store, self.workspace, self.config, Duration::ZERO);
+        let (tree, indexer, watcher, rx) = start_runtime(
+            self.waker,
+            self.store,
+            self.workspace,
+            self.config,
+            Duration::ZERO,
+        );
         *self.tree = tree;
         *self.indexer = indexer;
         *self.watcher = watcher;
@@ -831,7 +963,12 @@ impl CoreMut<'_> {
     pub(crate) fn restart_indexer(&mut self, excludes: ExcludeSet) {
         let w = self.waker.clone();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w.wake());
-        *self.indexer = Indexer::spawn_with(self.workspace.roots.clone(), Some(self.store.index_cache_file(&self.workspace.name)), notify, excludes);
+        *self.indexer = Indexer::spawn_with(
+            self.workspace.roots.clone(),
+            Some(self.store.index_cache_file(&self.workspace.name)),
+            notify,
+            excludes,
+        );
     }
 
     pub(crate) fn refresh_workspace_list(&mut self) {
@@ -842,7 +979,10 @@ impl CoreMut<'_> {
         for e in errs {
             self.status.error(e);
         }
-        if self.workspace_list_at.is_none_or(|t| t.elapsed() >= WORKSPACE_LIST_TTL) {
+        if self
+            .workspace_list_at
+            .is_none_or(|t| t.elapsed() >= WORKSPACE_LIST_TTL)
+        {
             *self.workspace_list = self.store.list();
             *self.workspace_list_at = Some(Instant::now());
         }
@@ -881,7 +1021,9 @@ impl CoreMut<'_> {
     pub(crate) fn start_untitled(&mut self, text: &str) -> bool {
         let dir = self.tabs.untitled_dir.clone();
         let tabs = &*self.tabs;
-        let n = iron_sheets_core::untitled::next_number(&dir, |n| tabs.is_open(&iron_sheets_core::untitled::path_for(&dir, n)));
+        let n = iron_sheets_core::untitled::next_number(&dir, |n| {
+            tabs.is_open(&iron_sheets_core::untitled::path_for(&dir, n))
+        });
         let path = iron_sheets_core::untitled::path_for(&dir, n);
         match self.docs.open(&path) {
             Ok(d) => {
@@ -895,7 +1037,11 @@ impl CoreMut<'_> {
             }
         }
         let view = self.default_view_for(&path);
-        let i = if self.tabs.active_is_empty() { self.tabs.open_ex(&path, false, false, view, false).index } else { self.tabs.new_untitled(path, view) };
+        let i = if self.tabs.active_is_empty() {
+            self.tabs.open_ex(&path, false, false, view, false).index
+        } else {
+            self.tabs.new_untitled(path, view)
+        };
         if !text.is_empty() {
             self.tabs.tabs[i].pending_cursor = Some(text.len()..text.len());
         }
@@ -905,7 +1051,9 @@ impl CoreMut<'_> {
     pub(crate) fn new_untitled(&mut self) -> bool {
         let dir = self.tabs.untitled_dir.clone();
         let tabs = &*self.tabs;
-        let n = iron_sheets_core::untitled::next_number(&dir, |n| tabs.is_open(&iron_sheets_core::untitled::path_for(&dir, n)));
+        let n = iron_sheets_core::untitled::next_number(&dir, |n| {
+            tabs.is_open(&iron_sheets_core::untitled::path_for(&dir, n))
+        });
         let path = iron_sheets_core::untitled::path_for(&dir, n);
         if let Err(e) = self.docs.open(&path) {
             self.status.error(format!("Cannot open a new note: {e}"));
@@ -940,7 +1088,8 @@ impl CoreMut<'_> {
         self.workspace.session = self.session();
         *self.session_sig = self.compute_session_sig();
         *self.session_dirty_at = None;
-        self.persist.enqueue_workspace(self.store.clone(), self.workspace.clone(), self.waker);
+        self.persist
+            .enqueue_workspace(self.store.clone(), self.workspace.clone(), self.waker);
     }
 
     pub(crate) fn flush_tree_cache(&mut self) {
@@ -948,7 +1097,8 @@ impl CoreMut<'_> {
             return;
         }
         let pending = self.persist.take_and_drain_tree_cache(&self.workspace.name);
-        self.tree.set_filter_sig(globs_sig(&self.config.exclude_globs));
+        self.tree
+            .set_filter_sig(globs_sig(&self.config.exclude_globs));
         if let Some((hash, snap)) = self.tree.cache_snapshot() {
             let path = self.store.tree_cache_file(&self.workspace.name);
             if TreeModel::save_cache_snapshot(&path, &snap).is_ok() {
@@ -963,11 +1113,13 @@ impl CoreMut<'_> {
         if self.workspace.name.is_empty() {
             return;
         }
-        self.tree.set_filter_sig(globs_sig(&self.config.exclude_globs));
+        self.tree
+            .set_filter_sig(globs_sig(&self.config.exclude_globs));
         if let Some((hash, snap)) = self.tree.cache_snapshot() {
             self.tree.mark_cache_persisted(hash);
             let path = self.store.tree_cache_file(&self.workspace.name);
-            self.persist.enqueue_tree_cache(self.workspace.name.clone(), path, snap, self.waker);
+            self.persist
+                .enqueue_tree_cache(self.workspace.name.clone(), path, snap, self.waker);
         }
     }
 
@@ -989,7 +1141,8 @@ impl CoreMut<'_> {
 
     pub(crate) fn save_config_async(&mut self) {
         *self.config_dirty_at = None;
-        self.persist.enqueue_config(self.dirs.clone(), self.config.clone(), self.waker);
+        self.persist
+            .enqueue_config(self.dirs.clone(), self.config.clone(), self.waker);
     }
 
     pub(crate) fn poll_persist(&mut self) {
@@ -1259,7 +1412,10 @@ mod tests {
         // Within TTL, cached value stays without hitting disk.
         assert_eq!(st.workspace_list(), &["Default".to_string()]);
         st.invalidate_workspace_list();
-        assert_eq!(st.workspace_list(), &["Alpha".to_string(), "Default".to_string()]);
+        assert_eq!(
+            st.workspace_list(),
+            &["Alpha".to_string(), "Default".to_string()]
+        );
     }
 
     #[test]
@@ -1283,16 +1439,28 @@ mod tests {
 
         // Second flush when unchanged is a no-op (does not rewrite mtime).
         let past = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        std::fs::OpenOptions::new().write(true).open(&cache_file).unwrap().set_modified(past).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache_file)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         st.flush_tree_cache();
-        assert_eq!(std::fs::metadata(&cache_file).unwrap().modified().unwrap(), past);
+        assert_eq!(
+            std::fs::metadata(&cache_file).unwrap().modified().unwrap(),
+            past
+        );
 
         // Switching to a fresh workspace flushes pending changes and seeds cleanly on reload.
         std::fs::write(root.join("extra.md"), "# Extra").unwrap();
         st.tree.invalidate(&root);
         st.tree.wait_idle();
         st.load_workspace(Workspace::new("Other"));
-        assert_ne!(std::fs::metadata(&cache_file).unwrap().modified().unwrap(), past, "load_workspace flushed old workspace tree cache");
+        assert_ne!(
+            std::fs::metadata(&cache_file).unwrap().modified().unwrap(),
+            past,
+            "load_workspace flushed old workspace tree cache"
+        );
 
         // DeleteWorkspaceForce cancellation prevents stale async writes from recreating deleted tree cache.
         st.workspace.add_root(&root);

@@ -10,7 +10,10 @@ fn base64_val(b: u8) -> Result<u32, ExcalidrawError> {
         b'0'..=b'9' => Ok((b - b'0' + 52) as u32),
         b'+' => Ok(62),
         b'/' => Ok(63),
-        _ => Err(ExcalidrawError::DecompressionFailed(format!("invalid base64 character '{}'", b as char))),
+        _ => Err(ExcalidrawError::DecompressionFailed(format!(
+            "invalid base64 character '{}'",
+            b as char
+        ))),
     }
 }
 
@@ -25,10 +28,14 @@ struct BitReader<'a> {
 impl<'a> BitReader<'a> {
     fn new(bytes: &'a [u8]) -> Result<Self, ExcalidrawError> {
         if bytes.is_empty() {
-            return Err(ExcalidrawError::DecompressionFailed("empty lz-string payload".into()));
+            return Err(ExcalidrawError::DecompressionFailed(
+                "empty lz-string payload".into(),
+            ));
         }
         if bytes[0] == b'=' {
-            return Err(ExcalidrawError::DecompressionFailed("unexpected '=' padding at start".into()));
+            return Err(ExcalidrawError::DecompressionFailed(
+                "unexpected '=' padding at start".into(),
+            ));
         }
         Ok(Self {
             bytes,
@@ -46,7 +53,9 @@ impl<'a> BitReader<'a> {
         let mut power = 1u32;
         while power != maxpower {
             if self.eof {
-                return Err(ExcalidrawError::DecompressionFailed("truncated lz-string stream".into()));
+                return Err(ExcalidrawError::DecompressionFailed(
+                    "truncated lz-string stream".into(),
+                ));
             }
             let resb = self.val & self.position;
             self.position >>= 1;
@@ -84,7 +93,13 @@ struct DictEntry {
 }
 
 #[inline]
-fn emit_entry(dict: &[DictEntry], idx: u32, extra_last: Option<u16>, out: &mut Vec<u16>, max_units: usize) -> Result<(), ExcalidrawError> {
+fn emit_entry(
+    dict: &[DictEntry],
+    idx: u32,
+    extra_last: Option<u16>,
+    out: &mut Vec<u16>,
+    max_units: usize,
+) -> Result<(), ExcalidrawError> {
     let base_len = dict[idx as usize].len as usize;
     let total_len = base_len + usize::from(extra_last.is_some());
     if out.len().saturating_add(total_len) > max_units {
@@ -106,7 +121,10 @@ fn emit_entry(dict: &[DictEntry], idx: u32, extra_last: Option<u16>, out: &mut V
 
 /// Decompresses a Pieroxy `lz-string` Base64 string (with optional ASCII whitespace/line-wrapping).
 /// Stops immediately if output UTF-16 code units exceed `max_utf16_units`.
-pub fn decompress_from_base64(input: &str, max_utf16_units: usize) -> Result<String, ExcalidrawError> {
+pub fn decompress_from_base64(
+    input: &str,
+    max_utf16_units: usize,
+) -> Result<String, ExcalidrawError> {
     let mut cleaned = Vec::with_capacity(input.len());
     let mut seen_pad = false;
     for &b in input.as_bytes() {
@@ -117,7 +135,9 @@ pub fn decompress_from_base64(input: &str, max_utf16_units: usize) -> Result<Str
             seen_pad = true;
             cleaned.push(b);
         } else if seen_pad {
-            return Err(ExcalidrawError::DecompressionFailed("non-padding character after '='".into()));
+            return Err(ExcalidrawError::DecompressionFailed(
+                "non-padding character after '='".into(),
+            ));
         } else {
             cleaned.push(b);
         }
@@ -126,7 +146,12 @@ pub fn decompress_from_base64(input: &str, max_utf16_units: usize) -> Result<Str
     let mut reader = BitReader::new(&cleaned)?;
     let mut dict: Vec<DictEntry> = Vec::with_capacity(256);
     for i in 0..3 {
-        dict.push(DictEntry { prefix: u32::MAX, ch: i, first: i, len: 1 });
+        dict.push(DictEntry {
+            prefix: u32::MAX,
+            ch: i,
+            first: i,
+            len: 1,
+        });
     }
 
     let mut enlarge_in: u32 = 4;
@@ -137,13 +162,22 @@ pub fn decompress_from_base64(input: &str, max_utf16_units: usize) -> Result<Str
         0 => reader.read_bits(8)? as u16,
         1 => reader.read_bits(16)? as u16,
         2 => return Ok(String::new()),
-        _ => return Err(ExcalidrawError::DecompressionFailed("invalid initial token".into())),
+        _ => {
+            return Err(ExcalidrawError::DecompressionFailed(
+                "invalid initial token".into(),
+            ));
+        }
     };
 
     if max_utf16_units == 0 {
         return Err(ExcalidrawError::DecompressionLimit);
     }
-    dict.push(DictEntry { prefix: u32::MAX, ch: first_ch, first: first_ch, len: 1 });
+    dict.push(DictEntry {
+        prefix: u32::MAX,
+        ch: first_ch,
+        first: first_ch,
+        len: 1,
+    });
     result.push(first_ch);
     let mut w_idx: u32 = 3;
 
@@ -156,13 +190,23 @@ pub fn decompress_from_base64(input: &str, max_utf16_units: usize) -> Result<Str
             0 => {
                 let ch = reader.read_bits(8)? as u16;
                 c = dict.len() as u32;
-                dict.push(DictEntry { prefix: u32::MAX, ch, first: ch, len: 1 });
+                dict.push(DictEntry {
+                    prefix: u32::MAX,
+                    ch,
+                    first: ch,
+                    len: 1,
+                });
                 enlarge_in -= 1;
             }
             1 => {
                 let ch = reader.read_bits(16)? as u16;
                 c = dict.len() as u32;
-                dict.push(DictEntry { prefix: u32::MAX, ch, first: ch, len: 1 });
+                dict.push(DictEntry {
+                    prefix: u32::MAX,
+                    ch,
+                    first: ch,
+                    len: 1,
+                });
                 enlarge_in -= 1;
             }
             2 => break,
@@ -186,7 +230,9 @@ pub fn decompress_from_base64(input: &str, max_utf16_units: usize) -> Result<Str
             emit_entry(&dict, w_idx, Some(w_first), &mut result, max_utf16_units)?;
             w_first
         } else {
-            return Err(ExcalidrawError::DecompressionFailed("invalid dictionary index".into()));
+            return Err(ExcalidrawError::DecompressionFailed(
+                "invalid dictionary index".into(),
+            ));
         };
 
         if dict.len() >= max_utf16_units.saturating_add(4) {
@@ -212,7 +258,8 @@ pub fn decompress_from_base64(input: &str, max_utf16_units: usize) -> Result<Str
         }
     }
 
-    String::from_utf16(&result).map_err(|_| ExcalidrawError::DecompressionFailed("output is not valid UTF-16".into()))
+    String::from_utf16(&result)
+        .map_err(|_| ExcalidrawError::DecompressionFailed("output is not valid UTF-16".into()))
 }
 
 #[cfg(test)]
@@ -254,7 +301,11 @@ pub fn compress_to_base64(input: &str) -> String {
     let mut enlarge_in: u32 = 2;
     let mut dict_size: u32 = 3;
     let mut num_bits: u32 = 2;
-    let mut bw = BitWriter { out: String::new(), val: 0, pos: 0 };
+    let mut bw = BitWriter {
+        out: String::new(),
+        val: 0,
+        pos: 0,
+    };
 
     for unit in input.encode_utf16() {
         let single = vec![unit];
@@ -346,7 +397,10 @@ mod tests {
     fn known_vectors_and_roundtrips() {
         // Exact Pieroxy LZString.compressToBase64("hello") vector
         assert_eq!(compress_to_base64("hello"), "BYUwNmD2Q===");
-        assert_eq!(decompress_from_base64("BYUwNmD2Q===", 1024).unwrap(), "hello");
+        assert_eq!(
+            decompress_from_base64("BYUwNmD2Q===", 1024).unwrap(),
+            "hello"
+        );
         // Without padding
         assert_eq!(decompress_from_base64("BYUwNmD2Q", 1024).unwrap(), "hello");
 
@@ -359,7 +413,12 @@ mod tests {
         for s in samples {
             let c = compress_to_base64(s);
             // Line-wrap at 256 chars with blank lines like Obsidian Excalidraw
-            let wrapped = c.as_bytes().chunks(256).map(|x| std::str::from_utf8(x).unwrap()).collect::<Vec<_>>().join("\n\n");
+            let wrapped = c
+                .as_bytes()
+                .chunks(256)
+                .map(|x| std::str::from_utf8(x).unwrap())
+                .collect::<Vec<_>>()
+                .join("\n\n");
             let d = decompress_from_base64(&wrapped, 1024 * 1024).unwrap();
             assert_eq!(d, s);
         }
@@ -369,11 +428,26 @@ mod tests {
     fn rejects_bomb_truncated_and_invalid() {
         let big = "A".repeat(10_000);
         let compressed = compress_to_base64(&big);
-        assert_eq!(decompress_from_base64(&compressed, 512), Err(ExcalidrawError::DecompressionLimit));
+        assert_eq!(
+            decompress_from_base64(&compressed, 512),
+            Err(ExcalidrawError::DecompressionLimit)
+        );
 
-        assert!(matches!(decompress_from_base64("", 1024), Err(ExcalidrawError::DecompressionFailed(_))));
-        assert!(matches!(decompress_from_base64("!!!", 1024), Err(ExcalidrawError::DecompressionFailed(_))));
-        assert!(matches!(decompress_from_base64("BYUw", 1024), Err(ExcalidrawError::DecompressionFailed(_))));
-        assert!(matches!(decompress_from_base64("BYUw=A==", 1024), Err(ExcalidrawError::DecompressionFailed(_))));
+        assert!(matches!(
+            decompress_from_base64("", 1024),
+            Err(ExcalidrawError::DecompressionFailed(_))
+        ));
+        assert!(matches!(
+            decompress_from_base64("!!!", 1024),
+            Err(ExcalidrawError::DecompressionFailed(_))
+        ));
+        assert!(matches!(
+            decompress_from_base64("BYUw", 1024),
+            Err(ExcalidrawError::DecompressionFailed(_))
+        ));
+        assert!(matches!(
+            decompress_from_base64("BYUw=A==", 1024),
+            Err(ExcalidrawError::DecompressionFailed(_))
+        ));
     }
 }

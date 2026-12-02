@@ -13,7 +13,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use iron_sheets_typst::internals::{MathJob, Shared, render_batch, render_one};
-use iron_sheets_typst::{Engine, EngineConfig, MathRequest, MathState, PageState, TypTok, highlight};
+use iron_sheets_typst::{
+    Engine, EngineConfig, MathRequest, MathState, PageState, TypTok, highlight,
+};
 
 struct Waker {
     count: Mutex<u64>,
@@ -21,7 +23,10 @@ struct Waker {
 }
 
 fn make_engine(system_fonts: bool) -> (Engine, Arc<Waker>) {
-    let waker = Arc::new(Waker { count: Mutex::new(0), cv: Condvar::new() });
+    let waker = Arc::new(Waker {
+        count: Mutex::new(0),
+        cv: Condvar::new(),
+    });
     let w = waker.clone();
     let engine = Engine::new(EngineConfig {
         system_fonts,
@@ -50,14 +55,23 @@ fn wait_for<T>(waker: &Waker, timeout: Duration, mut f: impl FnMut() -> Option<T
         let seen = *guard;
         let (g, _) = waker
             .cv
-            .wait_timeout_while(guard, (deadline - now).min(Duration::from_millis(2)), |c| *c == seen) // capped: a notify between `f()` and reading `seen` is lost
+            .wait_timeout_while(guard, (deadline - now).min(Duration::from_millis(2)), |c| {
+                *c == seen
+            }) // capped: a notify between `f()` and reading `seen` is lost
             .unwrap();
         guard = g;
     }
 }
 
 fn req(source: &str, display: bool) -> MathRequest<'_> {
-    MathRequest { source, display, font_size_pt: 14.0, color: [0, 0, 0, 255], pixels_per_pt: 2.0, latex: false }
+    MathRequest {
+        source,
+        display,
+        font_size_pt: 14.0,
+        color: [0, 0, 0, 255],
+        pixels_per_pt: 2.0,
+        latex: false,
+    }
 }
 
 fn math_blocking(engine: &Engine, waker: &Waker, r: &MathRequest) -> MathState {
@@ -78,17 +92,37 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 fn out_dir() -> PathBuf {
-    let dir = std::env::var_os("BENCH_OUT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("target/agents/typst/out"));
+    let dir = std::env::var_os("BENCH_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/agents/typst/out"));
     std::fs::create_dir_all(&dir).ok();
     dir
 }
 
 /// Composites premultiplied RGBA over a background and writes a PNG.
-fn save_png(path: &Path, rgba: &[u8], w: u32, h: u32, bg: tiny_skia::Color, baseline_px: Option<u32>) {
-    let Some(pm) = tiny_skia::PixmapRef::from_bytes(rgba, w, h) else { return };
-    let Some(mut canvas) = tiny_skia::Pixmap::new(w, h) else { return };
+fn save_png(
+    path: &Path,
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    bg: tiny_skia::Color,
+    baseline_px: Option<u32>,
+) {
+    let Some(pm) = tiny_skia::PixmapRef::from_bytes(rgba, w, h) else {
+        return;
+    };
+    let Some(mut canvas) = tiny_skia::Pixmap::new(w, h) else {
+        return;
+    };
     canvas.fill(bg);
-    canvas.draw_pixmap(0, 0, pm, &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    canvas.draw_pixmap(
+        0,
+        0,
+        pm,
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
     if let Some(by) = baseline_px {
         let y = by.min(h - 1);
         for x in (0..w).step_by(2) {
@@ -99,8 +133,15 @@ fn save_png(path: &Path, rgba: &[u8], w: u32, h: u32, bg: tiny_skia::Color, base
     canvas.save_png(path).unwrap();
 }
 
-const FORMULAS: [(&str, &str, bool); 3] =
-    [("xi2", "x_i^2", false), ("sum", "sum_(k=0)^n k", false), ("integral", "integral_0^oo e^(-x^2) dif x = sqrt(pi) / 2", true)];
+const FORMULAS: [(&str, &str, bool); 3] = [
+    ("xi2", "x_i^2", false),
+    ("sum", "sum_(k=0)^n k", false),
+    (
+        "integral",
+        "integral_0^oo e^(-x^2) dif x = sqrt(pi) / 2",
+        true,
+    ),
+];
 
 fn sample_doc(lines_per_section: usize) -> String {
     let mut s = String::from(
@@ -122,11 +163,26 @@ fn cold(sys: bool, latex: bool) {
     let t0 = Instant::now();
     let (engine, waker) = make_engine(sys);
     let t_new = t0.elapsed();
-    let src = if latex { "\\frac{x_i^2}{2}" } else { "frac(x_i^2, 2)" };
-    let state = math_blocking(&engine, &waker, &MathRequest { latex, ..req(src, false) });
+    let src = if latex {
+        "\\frac{x_i^2}{2}"
+    } else {
+        "frac(x_i^2, 2)"
+    };
+    let state = math_blocking(
+        &engine,
+        &waker,
+        &MathRequest {
+            latex,
+            ..req(src, false)
+        },
+    );
     let total = t0.elapsed();
     let ok = matches!(state, MathState::Ready(_));
-    println!("COLD system_fonts={sys} new={:.3}ms first_math={:.1}ms ok={ok}", ms(t_new), ms(total));
+    println!(
+        "COLD system_fonts={sys} new={:.3}ms first_math={:.1}ms ok={ok}",
+        ms(t_new),
+        ms(total)
+    );
 }
 
 fn run_cold() {
@@ -134,13 +190,25 @@ fn run_cold() {
     for sys in [false, true] {
         let mut samples = Vec::new();
         for _ in 0..5 {
-            let out = Command::new(&exe).arg("cold").arg(if sys { "sys" } else { "nosys" }).output().unwrap();
+            let out = Command::new(&exe)
+                .arg("cold")
+                .arg(if sys { "sys" } else { "nosys" })
+                .output()
+                .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(v) = text.split("first_math=").nth(1).and_then(|s| s.split("ms").next()) {
+            if let Some(v) = text
+                .split("first_math=")
+                .nth(1)
+                .and_then(|s| s.split("ms").next())
+            {
                 samples.push(v.parse::<f64>().unwrap_or(f64::NAN));
             }
         }
-        println!("cold first math image (Engine::new -> Ready), system_fonts={sys}: median {:.1} ms (samples {:?})", median(&mut samples.clone()), samples);
+        println!(
+            "cold first math image (Engine::new -> Ready), system_fonts={sys}: median {:.1} ms (samples {:?})",
+            median(&mut samples.clone()),
+            samples
+        );
     }
 }
 
@@ -176,9 +244,18 @@ fn latex_bench() {
     for latex in [false, true] {
         let mut samples = Vec::new();
         for _ in 0..8 {
-            let out = Command::new(&exe).arg("cold").arg("nosys").arg(if latex { "latex" } else { "typst" }).output().unwrap();
+            let out = Command::new(&exe)
+                .arg("cold")
+                .arg("nosys")
+                .arg(if latex { "latex" } else { "typst" })
+                .output()
+                .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(v) = text.split("first_math=").nth(1).and_then(|s| s.split("ms").next()) {
+            if let Some(v) = text
+                .split("first_math=")
+                .nth(1)
+                .and_then(|s| s.split("ms").next())
+            {
                 samples.push(v.parse::<f64>().unwrap_or(f64::NAN));
             }
         }
@@ -194,15 +271,30 @@ fn latex_bench() {
     for latex in [false, true] {
         let mut v = Vec::new();
         for f in formulas.iter().take(60) {
-            let src = if latex { f.clone() } else { latex_to_typst(f).unwrap_or_default() };
+            let src = if latex {
+                f.clone()
+            } else {
+                latex_to_typst(f).unwrap_or_default()
+            };
             let t = Instant::now();
-            math_blocking(&engine, &waker, &MathRequest { latex, ..req(&src, false) });
+            math_blocking(
+                &engine,
+                &waker,
+                &MathRequest {
+                    latex,
+                    ..req(&src, false)
+                },
+            );
             v.push(ms(t.elapsed()));
         }
         println!(
             "warm single formula, {} mode (source given as {}): median {:.2} ms",
             if latex { "LaTeX" } else { "Typst" },
-            if latex { "LaTeX" } else { "pre-converted Typst" },
+            if latex {
+                "LaTeX"
+            } else {
+                "pre-converted Typst"
+            },
             median(&mut v)
         );
     }
@@ -211,7 +303,10 @@ fn latex_bench() {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("cold") {
-        cold(args.get(2).map(String::as_str) == Some("sys"), args.get(3).map(String::as_str) == Some("latex"));
+        cold(
+            args.get(2).map(String::as_str) == Some("sys"),
+            args.get(3).map(String::as_str) == Some("latex"),
+        );
         return;
     }
     if args.get(1).map(String::as_str) == Some("latex") {
@@ -226,7 +321,9 @@ fn main() {
     // Warm everything up.
     math_blocking(&engine, &waker, &req("a+b", false));
 
-    println!("\n== warm single formula (Engine::math request -> Ready), distinct formulas, median of 30");
+    println!(
+        "\n== warm single formula (Engine::math request -> Ready), distinct formulas, median of 30"
+    );
     let mut v = Vec::new();
     for i in 0..30 {
         let src = format!("x_{i}^2 + sqrt({i}) = frac(a_{i}, b)");
@@ -242,7 +339,10 @@ fn main() {
     );
     let t = Instant::now();
     let _ = engine.math(&req("x_1^2 + sqrt(1) = frac(a_1, b)", false));
-    println!("cache hit lookup: {:.1} us", t.elapsed().as_secs_f64() * 1e6);
+    println!(
+        "cache hit lookup: {:.1} us",
+        t.elapsed().as_secs_f64() * 1e6
+    );
 
     {
         let shared = Shared::new();
@@ -272,13 +372,19 @@ fn main() {
     for (j, k) in &jobs {
         let _ = render_one(&shared, j, *k);
     }
-    println!("one compile per formula, 1 thread:   {:.0} ms", ms(t.elapsed()));
+    println!(
+        "one compile per formula, 1 thread:   {:.0} ms",
+        ms(t.elapsed())
+    );
     for batch in [5usize, 10, 25, 50, 200] {
         let t = Instant::now();
         for chunk in jobs.chunks(batch) {
             let _ = render_batch(&shared, chunk);
         }
-        println!("batched {batch:>3} per doc, 1 thread:      {:.0} ms", ms(t.elapsed()));
+        println!(
+            "batched {batch:>3} per doc, 1 thread:      {:.0} ms",
+            ms(t.elapsed())
+        );
     }
     for threads in [2usize, 3, 4, 6] {
         let jobs = Arc::new(jobs.clone());
@@ -301,10 +407,14 @@ fn main() {
         for h in hs {
             h.join().unwrap();
         }
-        println!("one compile per formula, {threads} threads: {:.0} ms", ms(t.elapsed()));
+        println!(
+            "one compile per formula, {threads} threads: {:.0} ms",
+            ms(t.elapsed())
+        );
     }
     for (threads, batch) in [(3usize, 10usize), (3, 25), (4, 10), (4, 25)] {
-        let chunks: Arc<Vec<Vec<(MathJob, u64)>>> = Arc::new(jobs.chunks(batch).map(|c| c.to_vec()).collect());
+        let chunks: Arc<Vec<Vec<(MathJob, u64)>>> =
+            Arc::new(jobs.chunks(batch).map(|c| c.to_vec()).collect());
         let next = Arc::new(AtomicU64::new(0));
         let t = Instant::now();
         let hs: Vec<_> = (0..threads)
@@ -324,7 +434,10 @@ fn main() {
         for h in hs {
             h.join().unwrap();
         }
-        println!("batched {batch:>2}, {threads} threads:            {:.0} ms", ms(t.elapsed()));
+        println!(
+            "batched {batch:>2}, {threads} threads:            {:.0} ms",
+            ms(t.elapsed())
+        );
     }
 
     // End to end through the engine (whatever strategy it uses).
@@ -334,29 +447,66 @@ fn main() {
         let t = Instant::now();
         let srcs: Vec<String> = (0..200).map(|i| mk(1000 + i).source).collect();
         (0..200usize).for_each(|i| {
-            engine.math(&MathRequest { display: i.is_multiple_of(5), ..req(&srcs[i], false) });
+            engine.math(&MathRequest {
+                display: i.is_multiple_of(5),
+                ..req(&srcs[i], false)
+            });
         });
         let done = wait_for(&waker, Duration::from_secs(120), || {
-            let all = (0..200usize).all(|i| !matches!(engine.math(&MathRequest { display: i.is_multiple_of(5), ..req(&srcs[i], false) }), MathState::Pending));
+            let all = (0..200usize).all(|i| {
+                !matches!(
+                    engine.math(&MathRequest {
+                        display: i.is_multiple_of(5),
+                        ..req(&srcs[i], false)
+                    }),
+                    MathState::Pending
+                )
+            });
             all.then_some(())
         });
-        println!("Engine::math, 200 distinct formulas end-to-end: {:.0} ms (done={})", ms(t.elapsed()), done.is_some());
+        println!(
+            "Engine::math, 200 distinct formulas end-to-end: {:.0} ms (done={})",
+            ms(t.elapsed()),
+            done.is_some()
+        );
         // error isolation
         match math_blocking(&engine, &waker, &req("x_^ )(", false)) {
-            MathState::Error(e) => println!("invalid formula -> Error({:?})", e.lines().next().unwrap_or("")),
+            MathState::Error(e) => println!(
+                "invalid formula -> Error({:?})",
+                e.lines().next().unwrap_or("")
+            ),
             other => println!("invalid formula -> {other:?}"),
         }
     }
 
     println!("\n== formula PNGs -> {}", out.display());
-    for (dark, color, bg) in
-        [("light", [235u8, 235, 235, 255], tiny_skia::Color::from_rgba8(30, 30, 34, 255)), ("dark", [20u8, 20, 20, 255], tiny_skia::Color::WHITE)]
-    {
+    for (dark, color, bg) in [
+        (
+            "light",
+            [235u8, 235, 235, 255],
+            tiny_skia::Color::from_rgba8(30, 30, 34, 255),
+        ),
+        ("dark", [20u8, 20, 20, 255], tiny_skia::Color::WHITE),
+    ] {
         for (name, src, display) in FORMULAS {
-            let r = MathRequest { color, pixels_per_pt: 4.0, ..req(src, display) };
+            let r = MathRequest {
+                color,
+                pixels_per_pt: 4.0,
+                ..req(src, display)
+            };
             if let MathState::Ready(img) = math_blocking(&engine, &waker, &r) {
-                save_png(&out.join(format!("math_{name}_{dark}text.png")), &img.rgba, img.width, img.height, bg, Some((img.baseline_pt * 4.0).round() as u32));
-                println!("{name} ({dark} text): {}x{} px, size_pt {:?}, baseline_pt {:.2}", img.width, img.height, img.size_pt, img.baseline_pt);
+                save_png(
+                    &out.join(format!("math_{name}_{dark}text.png")),
+                    &img.rgba,
+                    img.width,
+                    img.height,
+                    bg,
+                    Some((img.baseline_pt * 4.0).round() as u32),
+                );
+                println!(
+                    "{name} ({dark} text): {}x{} px, size_pt {:?}, baseline_pt {:.2}",
+                    img.width, img.height, img.size_pt, img.baseline_pt
+                );
             }
         }
     }
@@ -366,7 +516,10 @@ fn main() {
     let text = sample_doc(3);
     let t = Instant::now();
     engine.set_document(1, None, None, text.clone(), 1);
-    let snap = wait_for(&waker, Duration::from_secs(60), || engine.document(1).filter(|s| s.version == 1)).unwrap();
+    let snap = wait_for(&waker, Duration::from_secs(60), || {
+        engine.document(1).filter(|s| s.version == 1)
+    })
+    .unwrap();
     println!(
         "cold compile (includes lazy init): {:.0} ms wall, compile {:.0} ms, ok={} pages={} anchors={} diags={}",
         ms(t.elapsed()),
@@ -379,7 +532,11 @@ fn main() {
     let t = Instant::now();
     engine.set_document(2, None, None, text.clone(), 1);
     let snap = wait_for(&waker, Duration::from_secs(60), || engine.document(2)).unwrap();
-    println!("second document, same text (warm lib, comemo cached): {:.0} ms wall, compile {:.0} ms", ms(t.elapsed()), snap.compile_ms);
+    println!(
+        "second document, same text (warm lib, comemo cached): {:.0} ms wall, compile {:.0} ms",
+        ms(t.elapsed()),
+        snap.compile_ms
+    );
     let mut v = Vec::new();
     let mut walls = Vec::new();
     for ver in 2..22u64 {
@@ -389,7 +546,10 @@ fn main() {
         edited.insert(at, if ver % 2 == 0 { 'X' } else { 'Y' });
         let t = Instant::now();
         engine.set_document(1, None, None, edited, ver);
-        let snap = wait_for(&waker, Duration::from_secs(60), || engine.document(1).filter(|s| s.version == ver)).unwrap();
+        let snap = wait_for(&waker, Duration::from_secs(60), || {
+            engine.document(1).filter(|s| s.version == ver)
+        })
+        .unwrap();
         walls.push(ms(t.elapsed()));
         v.push(snap.compile_ms as f64);
     }
@@ -405,30 +565,52 @@ fn main() {
     let mut v = Vec::new();
     for page in 0..3 {
         let t = Instant::now();
-        let img = wait_for(&waker, Duration::from_secs(60), || match engine.page(1, page, 2.0) {
-            PageState::Ready(i) if i.version == 21 => Some(i),
-            _ => None,
+        let img = wait_for(&waker, Duration::from_secs(60), || {
+            match engine.page(1, page, 2.0) {
+                PageState::Ready(i) if i.version == 21 => Some(i),
+                _ => None,
+            }
         });
         if let Some(img) = img {
             v.push(ms(t.elapsed()));
             if page == 0 {
-                save_png(&out.join("doc_page1.png"), &img.rgba, img.width, img.height, tiny_skia::Color::WHITE, None);
+                save_png(
+                    &out.join("doc_page1.png"),
+                    &img.rgba,
+                    img.width,
+                    img.height,
+                    tiny_skia::Color::WHITE,
+                    None,
+                );
                 println!("page 1 PNG: {}x{} px", img.width, img.height);
             }
         }
     }
-    println!("page render at 2.0 px/pt (request -> Ready, pages 1..3): {:?} ms", v.iter().map(|x| x.round()).collect::<Vec<_>>());
+    println!(
+        "page render at 2.0 px/pt (request -> Ready, pages 1..3): {:?} ms",
+        v.iter().map(|x| x.round()).collect::<Vec<_>>()
+    );
     // anchors check
     let snap = engine.document(1).unwrap();
-    let sorted = snap.anchors.windows(2).all(|w| w[0].line < w[1].line && (w[0].page, w[0].y_pt) <= (w[1].page, w[1].y_pt));
-    println!("anchors: {} entries, sorted & monotonic = {sorted}; first {:?}, last {:?}", snap.anchors.len(), snap.anchors.first(), snap.anchors.last());
+    let sorted = snap
+        .anchors
+        .windows(2)
+        .all(|w| w[0].line < w[1].line && (w[0].page, w[0].y_pt) <= (w[1].page, w[1].y_pt));
+    println!(
+        "anchors: {} entries, sorted & monotonic = {sorted}; first {:?}, last {:?}",
+        snap.anchors.len(),
+        snap.anchors.first(),
+        snap.anchors.last()
+    );
     // pdf
     #[cfg(feature = "pdf")]
     {
         let path = out.join("doc.pdf");
         let t = Instant::now();
         engine.export_pdf(1, path.clone());
-        let r = wait_for(&waker, Duration::from_secs(60), || engine.take_export_result(1));
+        let r = wait_for(&waker, Duration::from_secs(60), || {
+            engine.take_export_result(1)
+        });
         println!("PDF export: {:?} in {:.0} ms", r, ms(t.elapsed()));
     }
 
@@ -449,12 +631,26 @@ fn main() {
         highlight(&big, &mut toks);
     }
     let per = ms(t.elapsed()) / n as f64;
-    let kinds: std::collections::BTreeSet<String> = toks.iter().map(|(_, k)| format!("{k:?}")).collect();
-    println!("{} bytes: {:.2} ms per run = {:.0} MB/s, {} tokens, kinds {:?}", big.len(), per, big.len() as f64 / 1e6 / (per / 1000.0), toks.len(), kinds);
+    let kinds: std::collections::BTreeSet<String> =
+        toks.iter().map(|(_, k)| format!("{k:?}")).collect();
+    println!(
+        "{} bytes: {:.2} ms per run = {:.0} MB/s, {} tokens, kinds {:?}",
+        big.len(),
+        per,
+        big.len() as f64 / 1e6 / (per / 1000.0),
+        toks.len(),
+        kinds
+    );
     let _ = TypTok::Text;
     println!("\nsymbols: {}", iron_sheets_typst::symbols().len());
     println!("\n== typst_assets::fonts() (index: family, style, weight)");
     for (i, info) in Shared::new().embedded_font_infos().iter().enumerate() {
-        println!("{i:>2}: {} | {:?} | weight {} | stretch {:?}", info.family, info.variant.style, info.variant.weight.to_number(), info.variant.stretch);
+        println!(
+            "{i:>2}: {} | {:?} | weight {} | stretch {:?}",
+            info.family,
+            info.variant.style,
+            info.variant.weight.to_number(),
+            info.variant.stretch
+        );
     }
 }

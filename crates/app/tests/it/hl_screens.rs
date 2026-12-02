@@ -13,15 +13,32 @@ fn setup(name: &str, text: &str) -> (Fx, H, PathBuf) {
     let path = fx.notes().join(name);
     std::fs::write(&path, text).expect("write note");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: path.clone(), new_tab: true, line: None });
-    h.state_mut().app().state.commands.push(Command::SetViewMode(ViewMode::Source));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: path.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
     settle(&mut h);
     (fx, h, path)
 }
 
 fn edit(h: &mut H, p: &std::path::Path, at: usize, remove: usize, insert: &str) {
-    h.state_mut().app().state.commands.push(Command::ApplyEdit { path: p.to_path_buf(), range: at..at + remove, insert: insert.to_string(), select: None });
+    h.state_mut().app().state.commands.push(Command::ApplyEdit {
+        path: p.to_path_buf(),
+        range: at..at + remove,
+        insert: insert.to_string(),
+        select: None,
+    });
     settle(h);
 }
 
@@ -39,7 +56,15 @@ fn markdown_fence_open_close_screens() {
     let opened = shot(&mut h, "hl_md_1_fence_opened");
     edit(&mut h, &p, at, 4, "");
     let closed = shot(&mut h, "hl_md_2_fence_closed");
-    let text = h.state_mut().app().state.docs.get(&p).expect("doc").text.clone();
+    let text = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(&p)
+        .expect("doc")
+        .text
+        .clone();
     assert_eq!(text, MD, "edits undone");
     for s in [before, opened, closed] {
         assert!(s.exists());
@@ -55,6 +80,14 @@ fn typst_raw_open_close_screens() {
     shot(&mut h, "hl_typ_1_raw_opened");
     edit(&mut h, &p, at, 4, "");
     shot(&mut h, "hl_typ_2_raw_closed");
-    let text = h.state_mut().app().state.docs.get(&p).expect("doc").text.clone();
+    let text = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(&p)
+        .expect("doc")
+        .text
+        .clone();
     assert_eq!(text, TYP);
 }

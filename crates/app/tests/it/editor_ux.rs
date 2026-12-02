@@ -13,18 +13,37 @@ fn setup(name: &str, text: &str) -> (Fx, H, PathBuf) {
     let path = fx.notes().join(name);
     std::fs::write(&path, text).expect("write note");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    h.get_all_by_label(name).next().expect("file in tree").click();
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.get_all_by_label(name)
+        .next()
+        .expect("file in tree")
+        .click();
     settle(&mut h);
     (fx, h, path)
 }
 
 fn text(h: &mut H, p: &std::path::Path) -> String {
-    h.state_mut().app().state.docs.get(p).expect("doc").text.clone()
+    h.state_mut()
+        .app()
+        .state
+        .docs
+        .get(p)
+        .expect("doc")
+        .text
+        .clone()
 }
 
 fn caret(h: &mut H) -> Option<std::ops::Range<usize>> {
-    h.state_mut().app().state.tabs.active_tab().and_then(|t| t.cursor.clone())
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab()
+        .and_then(|t| t.cursor.clone())
 }
 
 fn select(h: &mut H, range: std::ops::Range<usize>) {
@@ -35,7 +54,9 @@ fn select(h: &mut H, range: std::ops::Range<usize>) {
 }
 
 fn long_note() -> String {
-    (0..400).map(|i| format!("line {i} of a long note\n")).collect()
+    (0..400)
+        .map(|i| format!("line {i} of a long note\n"))
+        .collect()
 }
 
 #[test]
@@ -44,7 +65,15 @@ fn first_open_puts_the_caret_at_the_top_and_typing_does_not_jump() {
     h.get_by_role(Role::MultilineTextInput).type_text("X");
     settle(&mut h);
     assert!(text(&mut h, &p).starts_with("Xline 0"), "typed at the top");
-    let off = h.state_mut().app().state.tabs.active_tab().expect("tab").editor_scroll.offset;
+    let off = h
+        .state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .editor_scroll
+        .offset;
     assert!(off < 5.0, "view stayed at the top, offset {off}");
 }
 
@@ -60,11 +89,19 @@ fn undo_and_redo_leave_the_caret_where_the_change_was() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     settle(&mut h);
     assert_eq!(text(&mut h, &p), "alpha beta gamma delta\n");
-    assert_eq!(caret(&mut h), Some(6..6), "undo of an insertion: caret at the start of the removed text");
+    assert_eq!(
+        caret(&mut h),
+        Some(6..6),
+        "undo of an insertion: caret at the start of the removed text"
+    );
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
     settle(&mut h);
     assert_eq!(text(&mut h, &p), "alpha XYbeta gamma delta\n");
-    assert_eq!(caret(&mut h), Some(8..8), "redo: caret after the re-inserted text");
+    assert_eq!(
+        caret(&mut h),
+        Some(8..8),
+        "redo: caret after the re-inserted text"
+    );
 }
 
 #[test]
@@ -92,12 +129,20 @@ fn animation_speed_setting_reaches_the_style() {
     let (_fx, mut h, _p) = setup("S.md", "x\n");
     let default = iron_sheets_ui_egui::anim::DURATION;
     settle(&mut h);
-    assert_eq!(h.ctx.global_style().animation_time, default, "speed 1 is the default pace");
+    assert_eq!(
+        h.ctx.global_style().animation_time,
+        default,
+        "speed 1 is the default pace"
+    );
     h.state_mut().app().state.config.anim_speed = 2.0;
     // The settings dialog runs this after every change; the theme rebuilds its styles on the bump.
     iron_sheets_app_core::settings_model::apply(&mut h.state_mut().app().state, false);
     settle(&mut h);
-    assert_eq!(h.ctx.global_style().animation_time, default / 2.0, "2 makes every transition twice as fast");
+    assert_eq!(
+        h.ctx.global_style().animation_time,
+        default / 2.0,
+        "2 makes every transition twice as fast"
+    );
 }
 
 #[test]
@@ -115,10 +160,19 @@ fn context_menu_in_text_and_below_it() {
     let pos = r.min + egui::vec2(40.0, 8.0);
     h.hover_at(pos);
     for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
     }
     settle(&mut h);
-    assert_eq!(caret(&mut h), Some(0..31), "selection kept by a right-click inside it");
+    assert_eq!(
+        caret(&mut h),
+        Some(0..31),
+        "selection kept by a right-click inside it"
+    );
     h.key_press(egui::Key::Escape);
     settle(&mut h);
     // Empty space below the text: the menu opens, the caret goes to the text end without selecting.
@@ -127,6 +181,10 @@ fn context_menu_in_text_and_below_it() {
     h.get_by_role(Role::MultilineTextInput).click_secondary();
     settle(&mut h);
     shot(&mut h, "editor_ux_menu_empty");
-    assert_eq!(caret(&mut h), Some(31..31), "caret at the text end, nothing selected");
+    assert_eq!(
+        caret(&mut h),
+        Some(31..31),
+        "caret at the text end, nothing selected"
+    );
     let _ = p;
 }

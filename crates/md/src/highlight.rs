@@ -49,7 +49,15 @@ pub struct HlSpan {
 /// Highlights `text` into `out` (cleared first). O(n), never panics.
 pub fn highlight(text: &str, out: &mut Vec<HlSpan>) {
     out.clear();
-    let mut h = Hl { s: text, b: text.as_bytes(), out, pos: 0, state: State::Normal, in_table: false, line_end: 0 };
+    let mut h = Hl {
+        s: text,
+        b: text.as_bytes(),
+        out,
+        pos: 0,
+        state: State::Normal,
+        in_table: false,
+        line_end: 0,
+    };
     h.run();
 }
 
@@ -96,7 +104,9 @@ fn is_alnum_or_high(c: u8) -> bool {
 
 fn combine(base: Tok, add: Tok) -> Tok {
     match (base, add) {
-        (Tok::Bold, Tok::Italic) | (Tok::Italic, Tok::Bold) | (Tok::BoldItalic, Tok::Bold | Tok::Italic) => Tok::BoldItalic,
+        (Tok::Bold, Tok::Italic)
+        | (Tok::Italic, Tok::Bold)
+        | (Tok::BoldItalic, Tok::Bold | Tok::Italic) => Tok::BoldItalic,
         (_, x) => x,
     }
 }
@@ -109,7 +119,10 @@ impl<'a, 'o> Hl<'a, 'o> {
         }
         match self.out.last_mut() {
             Some(l) if l.tok == tok && l.range.end == self.pos => l.range.end = end,
-            _ => self.out.push(HlSpan { range: self.pos..end, tok }),
+            _ => self.out.push(HlSpan {
+                range: self.pos..end,
+                tok,
+            }),
         }
         self.pos = end;
     }
@@ -198,7 +211,11 @@ impl<'a, 'o> Hl<'a, 'o> {
                 }
             }
             State::HtmlComment | State::PercentComment => {
-                let pat: &[u8] = if self.state == State::HtmlComment { b"-->" } else { b"%%" };
+                let pat: &[u8] = if self.state == State::HtmlComment {
+                    b"-->"
+                } else {
+                    b"%%"
+                };
                 match memchr::memmem::find(&self.b[ls..le], pat) {
                     Some(p) => {
                         self.emit(ls + p + pat.len(), Tok::Comment);
@@ -216,7 +233,10 @@ impl<'a, 'o> Hl<'a, 'o> {
 
     fn is_delim_row(&self, s: usize, e: usize) -> bool {
         let l = &self.b[s..e];
-        l.contains(&b'-') && l.contains(&b'|') && l.iter().all(|&c| matches!(c, b'|' | b'-' | b':' | b' ' | b'\t' | b'\r'))
+        l.contains(&b'-')
+            && l.contains(&b'|')
+            && l.iter()
+                .all(|&c| matches!(c, b'|' | b'-' | b':' | b' ' | b'\t' | b'\r'))
     }
 
     fn block_line(&mut self, ls: usize, le: usize, end: usize) {
@@ -245,7 +265,12 @@ impl<'a, 'o> Hl<'a, 'o> {
                 self.emit(end, Tok::Rule);
                 return;
             }
-        } else if first == b'=' && b[j..le].iter().all(|&c| c == b'=' || c == b' ' || c == b'\t') && le - j >= 3 {
+        } else if first == b'='
+            && b[j..le]
+                .iter()
+                .all(|&c| c == b'=' || c == b' ' || c == b'\t')
+            && le - j >= 3
+        {
             self.emit(end, Tok::HeadingMark);
             return;
         }
@@ -305,7 +330,10 @@ impl<'a, 'o> Hl<'a, 'o> {
                     while k < le && k - q < 9 && b[k].is_ascii_digit() {
                         k += 1;
                     }
-                    if k < le && matches!(b[k], b'.' | b')') && (k + 1 == le || matches!(b[k + 1], b' ' | b'\t')) {
+                    if k < le
+                        && matches!(b[k], b'.' | b')')
+                        && (k + 1 == le || matches!(b[k + 1], b' ' | b'\t'))
+                    {
                         self.emit(q, Tok::Text);
                         self.emit(k + 1, Tok::ListMark);
                         p = k + 1;
@@ -328,7 +356,11 @@ impl<'a, 'o> Hl<'a, 'o> {
             if run >= 3 && (c == b'~' || memchr::memchr(b'`', &b[q + run..le]).is_none()) {
                 self.emit(q, Tok::Text);
                 self.emit(end, Tok::CodeFence);
-                self.state = State::Fence { ch: c, len: run, quote: quoted };
+                self.state = State::Fence {
+                    ch: c,
+                    len: run,
+                    quote: quoted,
+                };
                 return;
             }
         }
@@ -358,7 +390,12 @@ impl<'a, 'o> Hl<'a, 'o> {
             }
         }
         // display math block start
-        if c == b'$' && !quoted && b[q..le].starts_with(b"$$") && p == ls && memchr::memmem::find(&b[q + 2..le], b"$$").is_none() {
+        if c == b'$'
+            && !quoted
+            && b[q..le].starts_with(b"$$")
+            && p == ls
+            && memchr::memmem::find(&b[q + 2..le], b"$$").is_none()
+        {
             self.emit(end, Tok::Math);
             self.state = State::Math;
             return;
@@ -369,7 +406,11 @@ impl<'a, 'o> Hl<'a, 'o> {
 
     /// Newline after a plain line; part of a comment that is still open.
     fn emit_eol(&mut self, end: usize) {
-        let tok = if matches!(self.state, State::HtmlComment | State::PercentComment) { Tok::Comment } else { Tok::Text };
+        let tok = if matches!(self.state, State::HtmlComment | State::PercentComment) {
+            Tok::Comment
+        } else {
+            Tok::Text
+        };
         self.emit(end, tok);
     }
 
@@ -432,7 +473,14 @@ impl<'a, 'o> Hl<'a, 'o> {
     /// Finds a closer run of `c` of exactly `n` bytes at or after `from`. Code spans are skipped
     /// and inline math (both bind tighter than emphasis).
     // shortcut: unmatched backtick runs rescan the line, fine for note-sized lines; memo like `inline`'s code_fail if needed.
-    fn find_closer(&self, c: u8, n: usize, from: usize, e: usize, underscore: bool) -> Option<usize> {
+    fn find_closer(
+        &self,
+        c: u8,
+        n: usize,
+        from: usize,
+        e: usize,
+        underscore: bool,
+    ) -> Option<usize> {
         let b = self.b;
         let mut k = from;
         while let Some(p) = memchr::memchr3(c, b'`', b'$', &b[k..e]) {
@@ -464,7 +512,10 @@ impl<'a, 'o> Hl<'a, 'o> {
                 continue;
             }
             let prev = b[q - 1];
-            let ok = m == n && !is_ws(prev) && prev != b'\\' && (!underscore || q + m >= e || !is_alnum_or_high(b[q + m]));
+            let ok = m == n
+                && !is_ws(prev)
+                && prev != b'\\'
+                && (!underscore || q + m >= e || !is_alnum_or_high(b[q + m]));
             if ok {
                 return Some(q);
             }
@@ -583,8 +634,13 @@ impl<'a, 'o> Hl<'a, 'o> {
                         let end = if i + 2 < e && b[i + 2] == b'[' {
                             self.wiki_end(i + 1, e)
                         } else {
-                            self.match_bracket(i + 1, e)
-                                .and_then(|cj| if cj + 1 < e && b[cj + 1] == b'(' { self.match_paren(cj + 1, e).map(|p| p + 1) } else { None })
+                            self.match_bracket(i + 1, e).and_then(|cj| {
+                                if cj + 1 < e && b[cj + 1] == b'(' {
+                                    self.match_paren(cj + 1, e).map(|p| p + 1)
+                                } else {
+                                    None
+                                }
+                            })
                         };
                         if let Some(end) = end {
                             self.emit(i, base);
@@ -622,7 +678,8 @@ impl<'a, 'o> Hl<'a, 'o> {
                         Some(p) => {
                             let q = i + p + 1;
                             let tag = &b[i..q];
-                            let url = (tag.starts_with(b"<http") || tag.starts_with(b"<mailto:")) && !tag.iter().any(|&c| is_ws(c));
+                            let url = (tag.starts_with(b"<http") || tag.starts_with(b"<mailto:"))
+                                && !tag.iter().any(|&c| is_ws(c));
                             let tok = if url { Tok::LinkUrl } else { Tok::Html };
                             self.emit(i, base);
                             self.emit(q, tok);
@@ -708,14 +765,28 @@ impl<'a, 'o> Hl<'a, 'o> {
                     } else {
                         0
                     };
-                    if scheme > 0 && (i == s || !b[i - 1].is_ascii_alphanumeric()) && rest.len() > scheme {
+                    if scheme > 0
+                        && (i == s || !b[i - 1].is_ascii_alphanumeric())
+                        && rest.len() > scheme
+                    {
                         let mut j = i + scheme;
                         while j < e && !is_ws(b[j]) && !matches!(b[j], b'<' | b'>' | b'`') {
                             j += 1;
                         }
                         while j > i + scheme
-                            && (matches!(b[j - 1], b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b'*' | b'_' | b'~')
-                                || (b[j - 1] == b')' && !b[i..j].contains(&b'(')))
+                            && (matches!(
+                                b[j - 1],
+                                b'.' | b','
+                                    | b';'
+                                    | b':'
+                                    | b'!'
+                                    | b'?'
+                                    | b'\''
+                                    | b'"'
+                                    | b'*'
+                                    | b'_'
+                                    | b'~'
+                            ) || (b[j - 1] == b')' && !b[i..j].contains(&b'(')))
                         {
                             j -= 1;
                         }
@@ -772,7 +843,11 @@ impl<'a, 'o> Hl<'a, 'o> {
             if let Some(p) = memchr::memchr(b']', &b[i..limit]) {
                 let q = i + p;
                 if q > i + 2 && !b[i + 2..q].iter().any(|&c| is_ws(c)) {
-                    let end = if q + 1 < e && b[q + 1] == b':' { q + 2 } else { q + 1 };
+                    let end = if q + 1 < e && b[q + 1] == b':' {
+                        q + 2
+                    } else {
+                        q + 1
+                    };
                     self.emit(i, base);
                     self.emit(end, Tok::Footnote);
                     return end;
@@ -780,7 +855,9 @@ impl<'a, 'o> Hl<'a, 'o> {
             }
             return i + 1;
         }
-        let Some(cj) = self.match_bracket(i, e) else { return i + 1 };
+        let Some(cj) = self.match_bracket(i, e) else {
+            return i + 1;
+        };
         if cj + 1 >= e {
             return i + 1;
         }
@@ -791,7 +868,10 @@ impl<'a, 'o> Hl<'a, 'o> {
                     self.emit(i + 1, Tok::MarkupPunct);
                     self.emit(cj, Tok::LinkText);
                     self.emit(cj + 2, Tok::MarkupPunct);
-                    let url_end = b[cj + 2..pj].iter().position(|&c| is_ws(c)).map_or(pj, |p| cj + 2 + p);
+                    let url_end = b[cj + 2..pj]
+                        .iter()
+                        .position(|&c| is_ws(c))
+                        .map_or(pj, |p| cj + 2 + p);
                     self.emit(url_end, Tok::LinkUrl);
                     self.emit(pj, base); // optional "title"
                     self.emit(pj + 1, Tok::MarkupPunct);
@@ -829,7 +909,10 @@ struct LineState {
     in_table: bool,
 }
 
-const LINE_START: LineState = LineState { state: State::Normal, in_table: false };
+const LINE_START: LineState = LineState {
+    state: State::Normal,
+    in_table: false,
+};
 
 #[derive(Clone, Copy, Debug)]
 struct Line {
@@ -940,12 +1023,24 @@ impl IncrementalHighlighter {
         let nb = new.as_bytes();
         let n = nb.len();
         let mut scratch = Vec::new();
-        let mut h = Hl { s: new, b: nb, out: &mut scratch, pos: 0, state: State::Normal, in_table: false, line_end: 0 };
+        let mut h = Hl {
+            s: new,
+            b: nb,
+            out: &mut scratch,
+            pos: 0,
+            state: State::Normal,
+            in_table: false,
+            line_end: 0,
+        };
         let recompute = match self.fm_end {
             Some(e) => p <= e,
             None => nb.starts_with(b"---"),
         };
-        let fm_new = if recompute { h.front_matter_end() } else { self.fm_end };
+        let fm_new = if recompute {
+            h.front_matter_end()
+        } else {
+            self.fm_end
+        };
         let fm_end = fm_new.unwrap_or(0);
 
         // First line to redo: the one before the line holding the first changed byte.
@@ -992,14 +1087,24 @@ impl IncrementalHighlighter {
                     old_sidx += self.lines[oi].nspans as usize;
                     oi += 1;
                 }
-                if oi < self.lines.len() && old_start == target && !self.lines[oi].fm && self.lines[oi].st == state && ns >= fm_end {
+                if oi < self.lines.len()
+                    && old_start == target
+                    && !self.lines[oi].fm
+                    && self.lines[oi].st == state
+                    && ns >= fm_end
+                {
                     break;
                 }
             }
             let nl = memchr::memchr(b'\n', &nb[ns..]).map(|q| ns + q);
             let end = nl.map_or(n, |q| q + 1);
             if ns < fm_end {
-                mid_lines.push(Line { len: (end - ns) as u32, nspans: 1, st: state, fm: true });
+                mid_lines.push(Line {
+                    len: (end - ns) as u32,
+                    nspans: 1,
+                    st: state,
+                    fm: true,
+                });
                 mid_spans.push(((end - ns) as u32, Tok::FrontMatter));
                 state = LINE_START;
             } else {
@@ -1017,8 +1122,16 @@ impl IncrementalHighlighter {
                 for sp in h.out.iter() {
                     mid_spans.push(((sp.range.end - sp.range.start) as u32, sp.tok));
                 }
-                mid_lines.push(Line { len: (end - ns) as u32, nspans: h.out.len() as u32, st: state, fm: false });
-                state = LineState { state: h.state, in_table: h.in_table };
+                mid_lines.push(Line {
+                    len: (end - ns) as u32,
+                    nspans: h.out.len() as u32,
+                    st: state,
+                    fm: false,
+                });
+                state = LineState {
+                    state: h.state,
+                    in_table: h.in_table,
+                };
             }
             ns = end;
         }
@@ -1059,7 +1172,10 @@ impl IncrementalHighlighter {
                 let end = at + len as usize;
                 match out.last_mut() {
                     Some(l) if l.tok == tok && l.range.end == at => l.range.end = end,
-                    _ => out.push(HlSpan { range: at..end, tok }),
+                    _ => out.push(HlSpan {
+                        range: at..end,
+                        tok,
+                    }),
                 }
                 at = end;
             }

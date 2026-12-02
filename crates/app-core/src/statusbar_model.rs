@@ -65,17 +65,24 @@ impl DocBadge {
 
 /// Text of the transient status message; errors carry a text cue as well as the colour.
 pub fn message_text(m: &StatusMsg) -> Cow<'_, str> {
-    if m.error { Cow::Owned(format!("Error: {}", m.text)) } else { Cow::Borrowed(m.text.as_str()) }
+    if m.error {
+        Cow::Owned(format!("Error: {}", m.text))
+    } else {
+        Cow::Borrowed(m.text.as_str())
+    }
 }
 
 /// Persistent status segment while the OS watch limit is hit: label, and the tooltip with the next step.
 pub const WATCH_LIMIT_LABEL: &str = "File watching limit reached";
-pub const WATCH_LIMIT_TIP: &str =
-    "Changes in some folders are not detected. Raise fs.inotify.max_user_watches (sysctl), then press Rescan.";
+pub const WATCH_LIMIT_TIP: &str = "Changes in some folders are not detected. Raise fs.inotify.max_user_watches (sysctl), then press Rescan.";
 
 /// What the app is doing in the background that the user waits for, shown while no transient message is up. Most
 /// important first: a clicked link, then lazy initialisation (`typst` is `Engine::warming`).
-pub fn activity_text(link_pending: bool, typst: Option<&'static str>, syntax_loading: bool) -> Option<&'static str> {
+pub fn activity_text(
+    link_pending: bool,
+    typst: Option<&'static str>,
+    syntax_loading: bool,
+) -> Option<&'static str> {
     if link_pending {
         Some("Opening link…")
     } else if typst.is_some() {
@@ -91,7 +98,12 @@ pub fn activity_text(link_pending: bool, typst: Option<&'static str>, syntax_loa
 pub fn line_col(text: &str, cursor: usize) -> (usize, usize) {
     let upto = &text[..crate::editor::floor_boundary(text, cursor)];
     // Chunks of 255 bytes summed in u8 vectorize: about 8x faster than a plain filter on multi-MB notes.
-    let ln = upto.as_bytes().chunks(255).map(|c| c.iter().map(|&b| u8::from(b == b'\n')).sum::<u8>() as usize).sum::<usize>() + 1;
+    let ln = upto
+        .as_bytes()
+        .chunks(255)
+        .map(|c| c.iter().map(|&b| u8::from(b == b'\n')).sum::<u8>() as usize)
+        .sum::<usize>()
+        + 1;
     let col = upto.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
     (ln, col)
 }
@@ -157,7 +169,11 @@ impl StatusBarModel {
     pub fn index_text(&mut self, st: IndexStatus) -> &str {
         if self.index_key != Some(st) {
             self.index_key = Some(st);
-            self.index_text = if st.scanning { format!("indexing... ({} files)", st.files) } else { format!("{} notes", st.notes) };
+            self.index_text = if st.scanning {
+                format!("indexing... ({} files)", st.files)
+            } else {
+                format!("{} notes", st.notes)
+            };
         }
         &self.index_text
     }
@@ -204,7 +220,11 @@ mod tests {
         m.update(&p, s.get(&p).expect("doc"), Some(0));
         let ptr = m.counts_text().as_ptr();
         m.update(&p, s.get(&p).expect("doc"), Some(0));
-        assert_eq!(ptr, m.counts_text().as_ptr(), "no rebuild when nothing changed");
+        assert_eq!(
+            ptr,
+            m.counts_text().as_ptr(),
+            "no rebuild when nothing changed"
+        );
     }
 
     #[test]
@@ -214,15 +234,27 @@ mod tests {
         s.get_mut(&p).expect("doc").apply_edit(0..0, "y");
         assert_eq!(DocBadge::of(s.get(&p).expect("doc")), DocBadge::Unsaved);
         // An untitled note reads "Draft" whether autosave wrote it or not; errors still show.
-        assert_eq!(DocBadge::of_note(s.get(&p).expect("doc"), true), DocBadge::Draft);
-        assert_eq!(DocBadge::of_note(s.get(&p).expect("doc"), false), DocBadge::Unsaved);
+        assert_eq!(
+            DocBadge::of_note(s.get(&p).expect("doc"), true),
+            DocBadge::Draft
+        );
+        assert_eq!(
+            DocBadge::of_note(s.get(&p).expect("doc"), false),
+            DocBadge::Unsaved
+        );
         let b = DocBadge::of(s.get(&p).expect("doc"));
         assert_eq!(b.saving(true).text(), "Saving…");
         assert_eq!(b.saving(false), b);
         s.get_mut(&p).expect("doc").save_error = Some("nope".into());
-        assert_eq!(DocBadge::of(s.get(&p).expect("doc")).saving(true), DocBadge::SaveFailed);
+        assert_eq!(
+            DocBadge::of(s.get(&p).expect("doc")).saving(true),
+            DocBadge::SaveFailed
+        );
         let b = DocBadge::of(s.get(&p).expect("doc"));
-        assert_eq!((b, b.text(), b.is_error()), (DocBadge::SaveFailed, "Save failed", true));
+        assert_eq!(
+            (b, b.text(), b.is_error()),
+            (DocBadge::SaveFailed, "Save failed", true)
+        );
         s.get_mut(&p).expect("doc").read_only = true;
         assert_eq!(DocBadge::of(s.get(&p).expect("doc")).text(), "Read-only");
     }
@@ -230,19 +262,52 @@ mod tests {
     #[test]
     fn activity_priority() {
         assert_eq!(activity_text(false, None, false), None);
-        assert_eq!(activity_text(false, None, true), Some("Loading syntax highlighting…"));
-        assert_eq!(activity_text(false, Some("Loading Typst fonts…"), true), Some("Loading Typst fonts…"));
-        assert_eq!(activity_text(true, Some("Loading Typst fonts…"), true), Some("Opening link…"));
+        assert_eq!(
+            activity_text(false, None, true),
+            Some("Loading syntax highlighting…")
+        );
+        assert_eq!(
+            activity_text(false, Some("Loading Typst fonts…"), true),
+            Some("Loading Typst fonts…")
+        );
+        assert_eq!(
+            activity_text(true, Some("Loading Typst fonts…"), true),
+            Some("Opening link…")
+        );
     }
 
     #[test]
     fn index_and_message_text() {
         let mut m = StatusBarModel::default();
-        assert_eq!(m.index_text(IndexStatus { scanning: true, files: 12, notes: 3, last_scan_ms: 0.0 }), "indexing... (12 files)");
-        assert_eq!(m.index_text(IndexStatus { scanning: false, files: 12, notes: 3, last_scan_ms: 1.0 }), "3 notes");
+        assert_eq!(
+            m.index_text(IndexStatus {
+                scanning: true,
+                files: 12,
+                notes: 3,
+                last_scan_ms: 0.0
+            }),
+            "indexing... (12 files)"
+        );
+        assert_eq!(
+            m.index_text(IndexStatus {
+                scanning: false,
+                files: 12,
+                notes: 3,
+                last_scan_ms: 1.0
+            }),
+            "3 notes"
+        );
         let now = std::time::Instant::now();
-        let ok = StatusMsg { text: "saved".into(), error: false, until: now };
-        let bad = StatusMsg { text: "boom".into(), error: true, until: now };
+        let ok = StatusMsg {
+            text: "saved".into(),
+            error: false,
+            until: now,
+        };
+        let bad = StatusMsg {
+            text: "boom".into(),
+            error: true,
+            until: now,
+        };
         assert_eq!(message_text(&ok), "saved");
         assert!(matches!(message_text(&ok), Cow::Borrowed(_)));
         assert_eq!(message_text(&bad), "Error: boom");

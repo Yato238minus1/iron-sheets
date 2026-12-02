@@ -19,7 +19,8 @@ fn ready(fx: &Fx, size: egui::Vec2, f: impl FnOnce(&mut iron_sheets_core::config
     o.config.theme = iron_sheets_core::config::ThemePref::Dark;
     f(&mut o.config);
     let mut h = harness(o);
-    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     h.set_size(size);
     let t = Instant::now();
     while st(&mut h).indexer.index().read().len() < 8 {
@@ -32,14 +33,21 @@ fn ready(fx: &Fx, size: egui::Vec2, f: impl FnOnce(&mut iron_sheets_core::config
 }
 
 fn open_welcome(h: &mut H, fx: &Fx) {
-    st(h).commands.push(Command::OpenPath { path: fx.notes().join("Welcome.md"), new_tab: true, line: None });
+    st(h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Welcome.md"),
+        new_tab: true,
+        line: None,
+    });
     settle(h);
 }
 
 /// Pixels of a screenshot inside a node's rect (at scale 1).
 fn crop(img: &image::RgbaImage, r: egui::Rect) -> Vec<u8> {
     let (x0, y0) = (r.min.x.max(0.0) as u32, r.min.y.max(0.0) as u32);
-    let (x1, y1) = ((r.max.x as u32).min(img.width()), (r.max.y as u32).min(img.height()));
+    let (x1, y1) = (
+        (r.max.x as u32).min(img.width()),
+        (r.max.y as u32).min(img.height()),
+    );
     let mut v = Vec::new();
     for y in y0..y1 {
         for x in x0..x1 {
@@ -54,27 +62,51 @@ fn sync_is_a_check_toggle_and_not_a_segment_of_the_view_mode() {
     let fx = Fx::new();
     let mut h = ready(&fx, vec2(1100.0, 720.0), |_| {});
     open_welcome(&mut h, &fx);
-    st(&mut h).commands.push(Command::SetViewMode(iron_sheets_core::config::ViewMode::Split));
+    st(&mut h).commands.push(Command::SetViewMode(
+        iron_sheets_core::config::ViewMode::Split,
+    ));
     settle(&mut h);
     st(&mut h).config.sync_scroll = true;
     settle(&mut h);
     // Sync is a check box with a state; the modes are buttons.
     let sync = h.get_by_role_and_label(Role::CheckBox, "Sync");
-    assert_eq!(sync.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert_eq!(
+        sync.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
     let sync_rect = sync.rect();
     let split_rect = h.get_by_role_and_label(Role::Button, "Split").rect();
     let on = shot(&mut h, "uxfix_sync_on_split");
     let on_img = image::open(&on).expect("png").to_rgba8();
-    assert_ne!(crop(&on_img, sync_rect), crop(&on_img, split_rect), "chip and segment draw differently");
+    assert_ne!(
+        crop(&on_img, sync_rect),
+        crop(&on_img, split_rect),
+        "chip and segment draw differently"
+    );
     // Turning Sync off changes the chip but leaves the Split segment (the selected mode) as it was.
     st(&mut h).config.sync_scroll = false;
     settle(&mut h);
-    let off_img = image::open(shot(&mut h, "uxfix_sync_off_split")).expect("png").to_rgba8();
-    assert_ne!(crop(&on_img, sync_rect), crop(&off_img, sync_rect), "the chip shows its state");
+    let off_img = image::open(shot(&mut h, "uxfix_sync_off_split"))
+        .expect("png")
+        .to_rgba8();
+    assert_ne!(
+        crop(&on_img, sync_rect),
+        crop(&off_img, sync_rect),
+        "the chip shows its state"
+    );
     // The Split segment keeps its filled look: its centre pixel is the selection fill in both states.
     let c = split_rect.left_top() + vec2(3.0, split_rect.height() / 2.0);
-    assert_eq!(on_img.get_pixel(c.x as u32, c.y as u32), off_img.get_pixel(c.x as u32, c.y as u32), "the mode segment does not follow Sync");
-    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Sync").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+    assert_eq!(
+        on_img.get_pixel(c.x as u32, c.y as u32),
+        off_img.get_pixel(c.x as u32, c.y as u32),
+        "the mode segment does not follow Sync"
+    );
+    assert_eq!(
+        h.get_by_role_and_label(Role::CheckBox, "Sync")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
 }
 
 #[test]
@@ -97,8 +129,14 @@ fn sidebar_tabs_fit_in_one_row_and_overflow_into_a_menu_when_narrow() {
         c.sidebar_width = 400.0;
         c.module_calendar = false;
     });
-    let ys: Vec<f32> = ["Files", "Search", "Outline", "Links", "Symbols"].iter().map(|l| h.get_by_label(l).rect().center().y).collect();
-    assert!(ys.iter().all(|y| (y - ys[0]).abs() < 1.0), "one row: {ys:?}");
+    let ys: Vec<f32> = ["Files", "Search", "Outline", "Links", "Symbols"]
+        .iter()
+        .map(|l| h.get_by_label(l).rect().center().y)
+        .collect();
+    assert!(
+        ys.iter().all(|y| (y - ys[0]).abs() < 1.0),
+        "one row: {ys:?}"
+    );
     let _ = shot(&mut h, "uxfix_sidebar_260");
     // 140 px: the views that fit, the others behind the "…" button; picking one makes it the visible tab.
     let mut h = ready(&fx, vec2(1100.0, 720.0), |c| {
@@ -107,14 +145,24 @@ fn sidebar_tabs_fit_in_one_row_and_overflow_into_a_menu_when_narrow() {
     });
     assert!(h.query_by_label("Symbols").is_none(), "left out of the row");
     let button = h.get_by_label("Files");
-    assert!(button.rect().right() < 140.0, "inside the pane: {:?}", button.rect());
+    assert!(
+        button.rect().right() < 140.0,
+        "inside the pane: {:?}",
+        button.rect()
+    );
     h.get_by_label("…").click();
     settle(&mut h);
     let _ = shot(&mut h, "uxfix_sidebar_200_menu");
     h.get_by_label("Symbols").click();
     settle(&mut h);
-    assert_eq!(st(&mut h).sidebar_view, iron_sheets::state::SidebarView::Symbols);
-    assert!(h.query_by_label("Symbols").is_some(), "the current view keeps its tab");
+    assert_eq!(
+        st(&mut h).sidebar_view,
+        iron_sheets::state::SidebarView::Symbols
+    );
+    assert!(
+        h.query_by_label("Symbols").is_some(),
+        "the current view keeps its tab"
+    );
     let _ = shot(&mut h, "uxfix_sidebar_200");
 }
 
@@ -133,8 +181,21 @@ fn tree_with_nested_folders_shows_guides_and_images_are_not_dimmed() {
         settle(&mut h);
     }
     let rows = iron_sheets::theme::recorded_rows(&h.ctx, "files");
-    let colour = |name: &str| rows.iter().find(|(n, _)| n.ends_with(name)).unwrap_or_else(|| panic!("row {name} in {rows:?}")).1;
-    assert_eq!(colour("pic.png"), colour("deep.md"), "an openable image is drawn like a note");
-    assert_ne!(colour("blob.bin"), colour("deep.md"), "a file without a view stays dim");
+    let colour = |name: &str| {
+        rows.iter()
+            .find(|(n, _)| n.ends_with(name))
+            .unwrap_or_else(|| panic!("row {name} in {rows:?}"))
+            .1
+    };
+    assert_eq!(
+        colour("pic.png"),
+        colour("deep.md"),
+        "an openable image is drawn like a note"
+    );
+    assert_ne!(
+        colour("blob.bin"),
+        colour("deep.md"),
+        "a file without a view stays dim"
+    );
     let _ = shot(&mut h, "uxfix_tree_guides");
 }

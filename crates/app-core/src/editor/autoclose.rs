@@ -33,7 +33,10 @@ fn in_code(text: &str, at: usize) -> bool {
     if ls > SCAN || at - ls > SCAN {
         return true;
     }
-    let fences = text[..ls].lines().filter(|l| l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~")).count();
+    let fences = text[..ls]
+        .lines()
+        .filter(|l| l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~"))
+        .count();
     fences % 2 == 1 || text[ls..at].matches('`').count() % 2 == 1
 }
 
@@ -60,7 +63,11 @@ impl Closers {
         }
         self.at.retain_mut(|p| {
             *p = p.saturating_add_signed(delta);
-            *p >= cursor && text.get(*p..).and_then(|t| t.chars().next()).is_some_and(|c| is_closer(c, markdown))
+            *p >= cursor
+                && text
+                    .get(*p..)
+                    .and_then(|t| t.chars().next())
+                    .is_some_and(|c| is_closer(c, markdown))
         });
     }
 
@@ -77,7 +84,13 @@ impl Closers {
     }
 
     /// The edit for typing `ch` with `sel` selected; `None` leaves the keystroke to the text field.
-    pub fn on_text(&mut self, text: &str, sel: Range<usize>, ch: char, markdown: bool) -> Option<EditOp> {
+    pub fn on_text(
+        &mut self,
+        text: &str,
+        sel: Range<usize>,
+        ch: char,
+        markdown: bool,
+    ) -> Option<EditOp> {
         let (s, e) = (sel.start, sel.end);
         if !text.is_char_boundary(s) || !text.is_char_boundary(e) {
             return None;
@@ -91,7 +104,11 @@ impl Closers {
         if s == e && next == Some(ch) && self.at.contains(&s) {
             // Typing over the closer auto-close put there (before the code check: the closer of `code` is typed in code).
             let at = s + ch.len_utf8();
-            let op = EditOp { range: s..s, insert: String::new(), select: at..at };
+            let op = EditOp {
+                range: s..s,
+                insert: String::new(),
+                select: at..at,
+            };
             self.at.retain(|&p| p != s);
             return Some(op);
         }
@@ -101,7 +118,11 @@ impl Closers {
         let close = closer(ch, markdown)?;
         if s != e {
             let inner = &text[s..e];
-            let op = EditOp { range: s..e, insert: format!("{ch}{inner}{close}"), select: s + ch.len_utf8()..e + ch.len_utf8() };
+            let op = EditOp {
+                range: s..e,
+                insert: format!("{ch}{inner}{close}"),
+                select: s + ch.len_utf8()..e + ch.len_utf8(),
+            };
             self.applied(&op);
             return Some(op);
         }
@@ -112,18 +133,33 @@ impl Closers {
         if next.is_some_and(|n| !n.is_whitespace() && !is_closer(n, markdown)) {
             return None;
         }
-        if ch == '`' && text[text[..s].rfind('\n').map_or(0, |i| i + 1)..s].trim_start().chars().all(|c| c == '`') && prev == Some('`') {
+        if ch == '`'
+            && text[text[..s].rfind('\n').map_or(0, |i| i + 1)..s]
+                .trim_start()
+                .chars()
+                .all(|c| c == '`')
+            && prev == Some('`')
+        {
             return None; // third backtick of a fence
         }
         let at = s + ch.len_utf8();
-        let op = EditOp { range: s..s, insert: format!("{ch}{close}"), select: at..at };
+        let op = EditOp {
+            range: s..s,
+            insert: format!("{ch}{close}"),
+            select: at..at,
+        };
         self.applied(&op);
         self.at.push(at);
         Some(op)
     }
 
     /// Backspace between an empty pair that auto-close made removes both chars.
-    pub fn on_backspace(&mut self, text: &str, sel: Range<usize>, markdown: bool) -> Option<EditOp> {
+    pub fn on_backspace(
+        &mut self,
+        text: &str,
+        sel: Range<usize>,
+        markdown: bool,
+    ) -> Option<EditOp> {
         if sel.start != sel.end || !text.is_char_boundary(sel.start) {
             return None;
         }
@@ -131,12 +167,21 @@ impl Closers {
         if !self.at.contains(&sel.start) {
             return None;
         }
-        let (prev, next) = (text[..sel.start].chars().next_back()?, text[sel.start..].chars().next()?);
-        if closer(prev, markdown) != Some(next) || (markdown && in_code(text, sel.start - prev.len_utf8())) {
+        let (prev, next) = (
+            text[..sel.start].chars().next_back()?,
+            text[sel.start..].chars().next()?,
+        );
+        if closer(prev, markdown) != Some(next)
+            || (markdown && in_code(text, sel.start - prev.len_utf8()))
+        {
             return None;
         }
         let (a, b) = (sel.start - prev.len_utf8(), sel.start + next.len_utf8());
-        let op = EditOp { range: a..b, insert: String::new(), select: a..a };
+        let op = EditOp {
+            range: a..b,
+            insert: String::new(),
+            select: a..a,
+        };
         self.applied(&op);
         Some(op)
     }
@@ -147,7 +192,9 @@ mod tests {
     use super::*;
 
     fn typed(text: &str, at: usize, ch: char) -> Option<String> {
-        Closers::default().on_text(text, at..at, ch, true).map(|o| o.apply(text))
+        Closers::default()
+            .on_text(text, at..at, ch, true)
+            .map(|o| o.apply(text))
     }
 
     /// Types `s` char by char at `cur` like the editor does: the op when auto-close handles the char, else the plain char.
@@ -169,7 +216,12 @@ mod tests {
     #[test]
     fn pairs_brackets_and_quotes() {
         assert_eq!(typed("", 0, '('), Some("()".into()));
-        assert_eq!(Closers::default().on_text("", 0..0, '[', true).map(|o| o.select), Some(1..1));
+        assert_eq!(
+            Closers::default()
+                .on_text("", 0..0, '[', true)
+                .map(|o| o.select),
+            Some(1..1)
+        );
         assert_eq!(typed("a ", 2, '"'), Some("a \"\"".into()));
         assert_eq!(typed("x", 1, 'y'), None, "plain chars are left alone");
     }
@@ -199,7 +251,11 @@ mod tests {
         assert_eq!((o.insert.as_str(), o.select), ("", 3..3));
         // A closer that was already there is not ours: `)` is inserted (left to the text field).
         assert!(Closers::default().on_text("f()", 2..2, ')', true).is_none());
-        assert!(Closers::default().on_text("\"a\"", 2..2, '"', true).is_none());
+        assert!(
+            Closers::default()
+                .on_text("\"a\"", 2..2, '"', true)
+                .is_none()
+        );
     }
 
     #[test]
@@ -220,13 +276,17 @@ mod tests {
         let (mut t, mut cur) = (String::new(), 0);
         type_all(&mut c, &mut t, &mut cur, "`code");
         assert_eq!(t, "`code`");
-        let o = c.on_text(&t, 5..5, '`', true).expect("skip, not a stray backtick");
+        let o = c
+            .on_text(&t, 5..5, '`', true)
+            .expect("skip, not a stray backtick");
         assert_eq!((o.insert.as_str(), o.select), ("", 6..6));
     }
 
     #[test]
     fn selection_is_wrapped() {
-        let o = Closers::default().on_text("a word b", 2..6, '[', true).expect("wrap");
+        let o = Closers::default()
+            .on_text("a word b", 2..6, '[', true)
+            .expect("wrap");
         assert_eq!(o.apply("a word b"), "a [word] b");
         assert_eq!(o.select, 3..7);
     }
@@ -236,24 +296,41 @@ mod tests {
         assert_eq!(typed("x", 0, '('), None, "next char is a word char");
         assert_eq!(typed("a `b ", 5, '('), None, "inside an inline code span");
         assert_eq!(typed("```\ncode ", 9, '('), None, "inside a fence");
-        assert_eq!(typed("```\ncode\n```\n", 13, '('), Some("```\ncode\n```\n()".into()), "after the fence");
+        assert_eq!(
+            typed("```\ncode\n```\n", 13, '('),
+            Some("```\ncode\n```\n()".into()),
+            "after the fence"
+        );
         assert_eq!(typed("``", 2, '`'), None, "third backtick of a fence");
     }
 
     #[test]
     fn far_from_the_top_of_a_note_nothing_is_scanned() {
         let big = "word word\n".repeat(20_000);
-        assert_eq!(typed(&big, big.len(), '('), None, "bails out instead of scanning the whole note");
+        assert_eq!(
+            typed(&big, big.len(), '('),
+            None,
+            "bails out instead of scanning the whole note"
+        );
         let small = "word word\n".repeat(100);
         assert!(typed(&small, small.len(), '(').is_some());
         let long_line = "a ".repeat(40_000);
-        assert_eq!(typed(&long_line, long_line.len(), '('), None, "a huge single line is not scanned either");
+        assert_eq!(
+            typed(&long_line, long_line.len(), '('),
+            None,
+            "a huge single line is not scanned either"
+        );
     }
 
     #[test]
     fn typst_has_no_backtick_or_dollar_pairs() {
         assert_eq!(Closers::default().on_text("", 0..0, '$', false), None);
-        assert_eq!(Closers::default().on_text("", 0..0, '(', false).map(|o| o.insert), Some("()".into()));
+        assert_eq!(
+            Closers::default()
+                .on_text("", 0..0, '(', false)
+                .map(|o| o.insert),
+            Some("()".into())
+        );
     }
 
     #[test]
@@ -266,11 +343,18 @@ mod tests {
         assert_eq!(o.apply(&t), "a  b");
         assert_eq!(o.select, 2..2);
         // Typed by hand (not tracked): a normal Backspace.
-        assert!(Closers::default().on_backspace("a()b", 2..2, true).is_none());
+        assert!(
+            Closers::default()
+                .on_backspace("a()b", 2..2, true)
+                .is_none()
+        );
         let mut c = Closers::default();
         c.on_text("", 0..0, '(', true).expect("pair");
         assert!(c.on_backspace("(x)", 2..2, true).is_none());
-        assert!(c.on_backspace("()", 0..2, true).is_none(), "a selection is deleted normally");
+        assert!(
+            c.on_backspace("()", 0..2, true).is_none(),
+            "a selection is deleted normally"
+        );
     }
 
     #[test]
@@ -278,6 +362,9 @@ mod tests {
         let mut c = Closers::default();
         c.at.push(2);
         c.len = 3;
-        assert!(c.on_backspace("`()", 2..2, true).is_none(), "inside an inline code span");
+        assert!(
+            c.on_backspace("`()", 2..2, true).is_none(),
+            "inside an inline code span"
+        );
     }
 }

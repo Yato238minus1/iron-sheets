@@ -10,13 +10,21 @@ type H = Harness<'static, Slot>;
 fn ready() -> (Fx, H) {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(20));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(20));
     settle(&mut h);
     (fx, h)
 }
 
 fn open(h: &mut H, p: std::path::PathBuf) {
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
     settle(h);
 }
 
@@ -53,14 +61,35 @@ fn failed_save_is_a_retry_button_that_saves_again() {
         set(0o755);
         return;
     }
-    h.state_mut().app().state.docs.get_mut(&p).expect("doc").apply_edit(0..0, "edit ");
+    h.state_mut()
+        .app()
+        .state
+        .docs
+        .get_mut(&p)
+        .expect("doc")
+        .apply_edit(0..0, "edit ");
     h.state_mut().app().state.commands.push(Command::Save);
-    assert!(wait(&mut h, 10, |h| h.query_by_label_contains("Save failed").is_some()), "badge shows the failure");
+    assert!(
+        wait(&mut h, 10, |h| h
+            .query_by_label_contains("Save failed")
+            .is_some()),
+        "badge shows the failure"
+    );
     shot(&mut h, "ux-save-failed");
     set(0o755);
     h.get_by_label("Save failed – retry").click();
-    assert!(wait(&mut h, 10, |h| h.query_by_label_contains("Save failed").is_none()), "the retry saved");
-    assert!(std::fs::read_to_string(&p).expect("read").starts_with("edit "), "the edit reached the disk");
+    assert!(
+        wait(&mut h, 10, |h| h
+            .query_by_label_contains("Save failed")
+            .is_none()),
+        "the retry saved"
+    );
+    assert!(
+        std::fs::read_to_string(&p)
+            .expect("read")
+            .starts_with("edit "),
+        "the edit reached the disk"
+    );
     assert!(h.query_all_by_label("Saved").next().is_some());
     shot(&mut h, "ux-save-retried");
 }
@@ -108,7 +137,10 @@ fn idle_app_asks_for_no_repaint() {
         while t0.elapsed() < Duration::from_secs(20) {
             h.step();
             let st = &mut h.state_mut().app().state;
-            if st.typst.compiles_pending() == 0 && st.typst.warming().is_none() && !wants_immediate_repaint(&h) {
+            if st.typst.compiles_pending() == 0
+                && st.typst.warming().is_none()
+                && !wants_immediate_repaint(&h)
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -124,6 +156,8 @@ fn idle_app_asks_for_no_repaint() {
             min_delay = min_delay.min(v.repaint_delay);
         }
     }
-    eprintln!("IDLE 20 frames: immediate repaint requests {immediate}, smallest repaint_after {min_delay:?}");
+    eprintln!(
+        "IDLE 20 frames: immediate repaint requests {immediate}, smallest repaint_after {min_delay:?}"
+    );
     assert_eq!(immediate, 0, "no immediate repaint while idle");
 }

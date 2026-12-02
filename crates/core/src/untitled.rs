@@ -37,14 +37,20 @@ pub fn next_number(dir: &Path, taken: impl Fn(u32) -> bool) -> u32 {
 /// Move `from` to `to`; never overwrites. Falls back to copy + remove when a rename is not possible (other file system).
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "a file with that name already exists"));
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a file with that name already exists",
+        ));
     }
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
     // Copy to the final name without ever replacing something that appeared meanwhile.
     let mut src = std::fs::File::open(from)?;
-    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
     let res = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
     drop(dst);
     match res {

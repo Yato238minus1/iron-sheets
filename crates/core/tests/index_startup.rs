@@ -11,19 +11,35 @@ use std::time::{Duration, Instant};
 
 fn make_tree(root: &Path, dirs: usize, notes: usize) {
     for d in 0..dirs {
-        let dir = root.join(format!("a{:02}", d / 100)).join(format!("b{:02}", (d / 10) % 10)).join(format!("c{}", d % 10));
+        let dir = root
+            .join(format!("a{:02}", d / 100))
+            .join(format!("b{:02}", (d / 10) % 10))
+            .join(format!("c{}", d % 10));
         std::fs::create_dir_all(&dir).expect("mkdir");
         for n in 0..notes / dirs {
             let i = d * (notes / dirs) + n;
-            std::fs::write(dir.join(format!("note-{i:05}.md")), format!("# Note {i}\n\nSee [[note-{:05}]] #tag{}\n\n## Part\n", (i + 1) % notes, i % 7)).expect("write");
+            std::fs::write(
+                dir.join(format!("note-{i:05}.md")),
+                format!(
+                    "# Note {i}\n\nSee [[note-{:05}]] #tag{}\n\n## Part\n",
+                    (i + 1) % notes,
+                    i % 7
+                ),
+            )
+            .expect("write");
         }
     }
 }
 
 /// Spins on `try_read`; returns (time the index first held a note, longest stretch without read access).
-fn poll_reader(h: IndexHandle, stop: Arc<AtomicBool>, t0: Instant) -> std::thread::JoinHandle<(Option<Duration>, Duration)> {
+fn poll_reader(
+    h: IndexHandle,
+    stop: Arc<AtomicBool>,
+    t0: Instant,
+) -> std::thread::JoinHandle<(Option<Duration>, Duration)> {
     std::thread::spawn(move || {
-        let (mut queryable, mut max_hold, mut blocked_since) = (None, Duration::ZERO, None::<Instant>);
+        let (mut queryable, mut max_hold, mut blocked_since) =
+            (None, Duration::ZERO, None::<Instant>);
         while !stop.load(Ordering::Relaxed) {
             match h.index().try_read() {
                 Some(g) => {
@@ -77,10 +93,18 @@ fn cold_scan_is_queryable_while_it_still_runs() {
         {
             break (g.len(), h.status().scanning && h.partial());
         }
-        assert!(t0.elapsed() < Duration::from_secs(30), "index never became queryable");
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "index never became queryable"
+        );
         std::thread::sleep(Duration::from_micros(100));
     };
-    assert!(seen.1 && seen.0 < 6000, "first visible state: {} of 6000 notes, scanning and partial={}", seen.0, seen.1);
+    assert!(
+        seen.1 && seen.0 < 6000,
+        "first visible state: {} of 6000 notes, scanning and partial={}",
+        seen.0,
+        seen.1
+    );
     assert!(ix.wait_idle(Duration::from_secs(60)));
     assert_eq!(ix.index().read().len(), 6000);
     assert!(!ix.partial(), "complete: search may run");
@@ -94,7 +118,11 @@ struct Run {
 
 fn run(root: &Path, cache: &Path) -> Run {
     let t0 = Instant::now();
-    let ix = Indexer::spawn(vec![root.to_path_buf()], Some(cache.to_path_buf()), Arc::new(|| {}));
+    let ix = Indexer::spawn(
+        vec![root.to_path_buf()],
+        Some(cache.to_path_buf()),
+        Arc::new(|| {}),
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let reader = poll_reader(ix.handle(), stop.clone(), t0);
     while ix.status().scanning {
@@ -104,7 +132,11 @@ fn run(root: &Path, cache: &Path) -> Run {
     assert!(ix.wait_idle(Duration::from_secs(60)), "index cache written");
     stop.store(true, Ordering::Relaxed);
     let (q, hold) = reader.join().expect("reader");
-    Run { queryable_ms: q.unwrap_or(done).as_secs_f64() * 1e3, done_ms: done.as_secs_f64() * 1e3, max_hold_us: hold.as_secs_f64() * 1e6 }
+    Run {
+        queryable_ms: q.unwrap_or(done).as_secs_f64() * 1e3,
+        done_ms: done.as_secs_f64() * 1e3,
+        max_hold_us: hold.as_secs_f64() * 1e6,
+    }
 }
 
 #[test]
@@ -124,7 +156,10 @@ fn cold_and_warm_index_20k() {
     for (label, n) in [("cold", 1), ("warm", 3)] {
         let runs: Vec<Run> = (0..n).map(|_| run(&root, &cache)).collect();
         for r in &runs {
-            println!("PERF index {label}: queryable {:.1} ms, done {:.1} ms, max lock hold {:.0} us", r.queryable_ms, r.done_ms, r.max_hold_us);
+            println!(
+                "PERF index {label}: queryable {:.1} ms, done {:.1} ms, max lock hold {:.0} us",
+                r.queryable_ms, r.done_ms, r.max_hold_us
+            );
         }
     }
 }

@@ -18,7 +18,11 @@ pub fn create_note(dir: &Path, stem: &str, ext: &str, contents: &str) -> io::Res
     check_name(stem)?;
     for _ in 0..1000 {
         let p = crate::textio::unique_path(dir, stem, ext);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+        {
             Ok(mut f) => {
                 f.write_all(contents.as_bytes())?;
                 return Ok(p);
@@ -27,7 +31,10 @@ pub fn create_note(dir: &Path, stem: &str, ext: &str, contents: &str) -> io::Res
             Err(e) => return Err(e),
         }
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not find a free file name"))
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not find a free file name",
+    ))
 }
 
 pub fn create_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
@@ -64,7 +71,10 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
         let lc = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
         let case_only = from.parent() == to.parent() && lc(from) == lc(to) && same_entry(from, to);
         if !case_only {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination exists"));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination exists",
+            ));
         }
     }
     std::fs::rename(from, to)
@@ -103,7 +113,10 @@ mod tests {
     #[test]
     fn rename_never_replaces_another_file() {
         let t = tempfile::tempdir().unwrap();
-        let (a, b) = (create_dir(t.path(), "A").unwrap(), create_dir(t.path(), "a").unwrap());
+        let (a, b) = (
+            create_dir(t.path(), "A").unwrap(),
+            create_dir(t.path(), "a").unwrap(),
+        );
         std::fs::write(a.join("x.md"), "upper").unwrap();
         std::fs::write(b.join("x.md"), "lower").unwrap();
         assert!(rename(&a.join("x.md"), &b.join("x.md")).is_err());

@@ -27,7 +27,9 @@ fn corpus(size: usize) -> String {
 
 fn bench_md(c: &mut Criterion) {
     let text_a = corpus(96 * 1024);
-    let mid = text_a[..text_a.len() / 2].rfind("Lorem ipsum").map_or(text_a.len() / 2, |p| p + 5);
+    let mid = text_a[..text_a.len() / 2]
+        .rfind("Lorem ipsum")
+        .map_or(text_a.len() / 2, |p| p + 5);
     let mut text_b = text_a.clone();
     text_b.insert(mid, 'x');
 
@@ -36,7 +38,9 @@ fn bench_md(c: &mut Criterion) {
     parse_group.warm_up_time(Duration::from_millis(500));
     parse_group.measurement_time(Duration::from_secs(2));
     parse_group.throughput(Throughput::Bytes(text_a.len() as u64));
-    parse_group.bench_function("parse_96kb_gfm", |b| b.iter(|| black_box(parse(black_box(&text_a)))));
+    parse_group.bench_function("parse_96kb_gfm", |b| {
+        b.iter(|| black_box(parse(black_box(&text_a))))
+    });
     parse_group.finish();
 
     let mut hl_group = c.benchmark_group("md/highlight");
@@ -68,7 +72,11 @@ fn bench_md(c: &mut Criterion) {
     let mut wflip = true;
     hl_group.bench_function("window_keystroke_96kb", |b| {
         b.iter(|| {
-            let (old, new) = if wflip { (&text_a, &text_b) } else { (&text_b, &text_a) };
+            let (old, new) = if wflip {
+                (&text_a, &text_b)
+            } else {
+                (&text_b, &text_a)
+            };
             wflip = !wflip;
             black_box(win.update(Some(old.as_str()), black_box(new)))
         })

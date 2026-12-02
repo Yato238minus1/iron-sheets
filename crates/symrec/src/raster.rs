@@ -37,7 +37,10 @@ impl OutlineBuilder for Flatten {
         for i in 1..=N {
             let t = i as f32 / N as f32;
             let u = 1.0 - t;
-            self.cur.push([u * u * p0[0] + 2.0 * u * t * c[0] + t * t * p1[0], u * u * p0[1] + 2.0 * u * t * c[1] + t * t * p1[1]]);
+            self.cur.push([
+                u * u * p0[0] + 2.0 * u * t * c[0] + t * t * p1[0],
+                u * u * p0[1] + 2.0 * u * t * c[1] + t * t * p1[1],
+            ]);
         }
         self.last = p1;
     }
@@ -49,7 +52,10 @@ impl OutlineBuilder for Flatten {
             let t = i as f32 / N as f32;
             let u = 1.0 - t;
             let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-            self.cur.push([a * p0[0] + b * c1[0] + c * c2[0] + d * p1[0], a * p0[1] + b * c1[1] + c * c2[1] + d * p1[1]]);
+            self.cur.push([
+                a * p0[0] + b * c1[0] + c * c2[0] + d * p1[0],
+                a * p0[1] + b * c1[1] + c * c2[1] + d * p1[1],
+            ]);
         }
         self.last = p1;
     }
@@ -60,10 +66,18 @@ impl OutlineBuilder for Flatten {
 
 /// Flattened outline of a glyph, y pointing down, font units.
 pub fn glyph_polys(face: &Face, gid: GlyphId) -> Option<Vec<Poly>> {
-    let mut b = Flatten { polys: Vec::new(), cur: Vec::new(), last: [0.0; 2] };
+    let mut b = Flatten {
+        polys: Vec::new(),
+        cur: Vec::new(),
+        last: [0.0; 2],
+    };
     face.outline_glyph(gid, &mut b)?;
     b.flush();
-    if b.polys.is_empty() { None } else { Some(b.polys) }
+    if b.polys.is_empty() {
+        None
+    } else {
+        Some(b.polys)
+    }
 }
 
 /// Binary raster (`coverage >= 0.5`) of polygons already in pixel coordinates,
@@ -78,7 +92,11 @@ pub fn fill(polys: &[Poly], w: usize, h: usize) -> Vec<bool> {
             if a[1] == b[1] {
                 continue;
             }
-            let (dir, lo, hi) = if b[1] > a[1] { (1i8, a, b) } else { (-1i8, b, a) };
+            let (dir, lo, hi) = if b[1] > a[1] {
+                (1i8, a, b)
+            } else {
+                (-1i8, b, a)
+            };
             let k0 = ((lo[1] * SS as f32 - 0.5).ceil().max(0.0)) as usize;
             let k1f = (hi[1] * SS as f32 - 0.5).ceil();
             if k1f <= 0.0 {
@@ -117,7 +135,10 @@ fn add_span(row: &mut [f32], xa: f32, xb: f32) {
     if xb <= xa {
         return;
     }
-    let (ia, ib) = (xa.floor() as usize, (xb.floor() as usize).min(row.len() - 1));
+    let (ia, ib) = (
+        xa.floor() as usize,
+        (xb.floor() as usize).min(row.len() - 1),
+    );
     if ia == ib {
         row[ia] += xb - xa;
     } else {
@@ -151,7 +172,18 @@ pub fn rasterise(polys: &[Poly], size: f32, pad: usize) -> (Vec<bool>, usize, us
     let scale = size / long;
     let w = (ext[0] * scale).ceil() as usize + 2 * pad + 1;
     let h = (ext[1] * scale).ceil() as usize + 2 * pad + 1;
-    let moved: Vec<Poly> =
-        polys.iter().map(|p| p.iter().map(|q| [(q[0] - lo[0]) * scale + pad as f32, (q[1] - lo[1]) * scale + pad as f32]).collect()).collect();
+    let moved: Vec<Poly> = polys
+        .iter()
+        .map(|p| {
+            p.iter()
+                .map(|q| {
+                    [
+                        (q[0] - lo[0]) * scale + pad as f32,
+                        (q[1] - lo[1]) * scale + pad as f32,
+                    ]
+                })
+                .collect()
+        })
+        .collect();
     (fill(&moved, w, h), w, h, scale)
 }

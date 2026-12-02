@@ -112,10 +112,20 @@ impl EditorState {
         let c = self.cache.get(&tab_id)?;
         Some(LayoutStats {
             rows: c.galley.rows.len(),
-            chars: c.galley.rows.iter().map(|r| r.char_count_including_newline().0).sum(),
+            chars: c
+                .galley
+                .rows
+                .iter()
+                .map(|r| r.char_count_including_newline().0)
+                .sum(),
             placeholders: c.lines.placeholders(),
             patched: c.lines.patched(),
-            overlapping: c.galley.rows.windows(2).filter(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0).count(),
+            overlapping: c
+                .galley
+                .rows
+                .windows(2)
+                .filter(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0)
+                .count(),
         })
     }
 }
@@ -139,7 +149,13 @@ impl paragraphs::Sections for LazySections<'_> {
         }
     }
 
-    fn sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<egui::text::LayoutSection>) {
+    fn sections(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        out: &mut Vec<egui::text::LayoutSection>,
+    ) {
         match self {
             LazySections::Big(s) => s.sections(text, start, end, out),
             LazySections::Inc(s) => s.sections(text, start, end, out),
@@ -162,8 +178,12 @@ fn lazy_sections<'a>(
     code: Option<&'a dyn crate::services::CodeHighlighter>,
 ) -> Option<LazySections<'a>> {
     match path {
-        1 | 2 => Some(LazySections::Big(highlight::big_source(big, style).with_code(code))),
-        3 => Some(LazySections::Inc(highlight::incremental_source_lazy(kind, style, code))),
+        1 | 2 => Some(LazySections::Big(
+            highlight::big_source(big, style).with_code(code),
+        )),
+        3 => Some(LazySections::Inc(highlight::incremental_source_lazy(
+            kind, style, code,
+        ))),
         _ => None,
     }
 }
@@ -196,7 +216,11 @@ fn relayout(
     let path = if text.is_empty() {
         0
     } else if highlight::is_big(text.len()) {
-        if highlight::big_highlighted(kind) { 2 } else { 1 }
+        if highlight::big_highlighted(kind) {
+            2
+        } else {
+            1
+        }
     } else if highlight::is_incremental_exact(text, kind) {
         3
     } else {
@@ -206,7 +230,10 @@ fn relayout(
     // Big and exact-incremental notes re-section changed paragraphs via `LineCache::restyle`, not the whole key.
     let epoch = code.filter(|_| path == 0).map_or(0, |c| c.epoch());
     let key = (
-        hash_str(text) ^ (highlight::limit() as u64).rotate_left(40) ^ (path as u64).rotate_left(56) ^ epoch.rotate_left(24),
+        hash_str(text)
+            ^ (highlight::limit() as u64).rotate_left(40)
+            ^ (path as u64).rotate_left(56)
+            ^ epoch.rotate_left(24),
         wrap.round().to_bits(),
         generation,
         kind as u8,
@@ -231,7 +258,14 @@ fn relayout(
         let (src, dirty) = highlight::incremental_source(text, kind, style, code_hl);
         entry.lines.layout_big(ui, text, wrap, &src, dirty, view)
     } else {
-        let dirty = if path == 2 { entry.big.get_or_insert_with(Default::default).update(entry.lines.text(), text) } else { 0..0 };
+        let dirty = if path == 2 {
+            entry
+                .big
+                .get_or_insert_with(Default::default)
+                .update(entry.lines.text(), text)
+        } else {
+            0..0
+        };
         if path == 1 {
             entry.big = None;
         }
@@ -282,7 +316,10 @@ fn char_to_byte(text: &str, c: usize) -> usize {
     let (mut at, mut left) = (0, c);
     while at + BLOCK <= b.len() {
         // u8 partial sums (at most 255 per chunk) vectorize far better than `filter().count()`.
-        let n: usize = b[at..at + BLOCK].chunks(255).map(|c| c.iter().map(|x| u8::from(is_start(x))).sum::<u8>() as usize).sum();
+        let n: usize = b[at..at + BLOCK]
+            .chunks(255)
+            .map(|c| c.iter().map(|x| u8::from(is_start(x))).sum::<u8>() as usize)
+            .sum();
         if n > left {
             break;
         }
@@ -318,19 +355,29 @@ fn changed_range(old: &str, new: &str) -> Option<std::ops::Range<usize>> {
     }
     let max_s = min_len - p;
     let mut s = 0;
-    while s + CHUNK <= max_s && a[a.len() - s - CHUNK..a.len() - s] == b[b.len() - s - CHUNK..b.len() - s] {
+    while s + CHUNK <= max_s
+        && a[a.len() - s - CHUNK..a.len() - s] == b[b.len() - s - CHUNK..b.len() - s]
+    {
         s += CHUNK;
     }
     while s < max_s && a[a.len() - 1 - s] == b[b.len() - 1 - s] {
         s += 1;
     }
-    Some(floor_boundary(new, p)..(b.len() - s..=b.len()).find(|&i| new.is_char_boundary(i)).unwrap_or(b.len()))
+    Some(
+        floor_boundary(new, p)
+            ..(b.len() - s..=b.len())
+                .find(|&i| new.is_char_boundary(i))
+                .unwrap_or(b.len()),
+    )
 }
 
 /// Number of `\n` in `text`, 8 to 10 GB/s (a plain `filter().count()` runs at about 3 GB/s).
 fn count_newlines(text: &str) -> usize {
     // 255 is the most a u8 sum can hold.
-    text.as_bytes().chunks(255).map(|c| c.iter().map(|&b| u8::from(b == b'\n')).sum::<u8>() as usize).sum()
+    text.as_bytes()
+        .chunks(255)
+        .map(|c| c.iter().map(|&b| u8::from(b == b'\n')).sum::<u8>() as usize)
+        .sum()
 }
 
 /// A `String` as egui text buffer. egui converts char and byte indices by decoding every char before the index (about 4 ms
@@ -366,7 +413,11 @@ impl TextBuffer for FastBuf<'_> {
     fn char_index_from_byte_index(&self, b: ByteIndex) -> CharIndex {
         let t = self.0.as_str();
         // Same as egui: a byte index that is past the end or inside a char counts all chars.
-        CharIndex(if t.is_char_boundary(b.0) { t[..b.0].chars().count() } else { t.chars().count() })
+        CharIndex(if t.is_char_boundary(b.0) {
+            t[..b.0].chars().count()
+        } else {
+            t.chars().count()
+        })
     }
     fn char_range(&self, r: std::ops::Range<CharIndex>) -> &str {
         let a = char_to_byte(self.0, r.start.0);
@@ -421,7 +472,10 @@ fn limit_undo(ctx: &egui::Context, id: Id, entry: &mut Cached, nav_gen: u64, tex
     if entry.undo_capped != Some(nav_gen)
         && let Some(mut st) = TextEdit::load_state(ctx, id)
     {
-        let settings = egui::util::undoer::Settings { max_undos: undo_steps(text_len), ..Default::default() };
+        let settings = egui::util::undoer::Settings {
+            max_undos: undo_steps(text_len),
+            ..Default::default()
+        };
         st.set_undoer(egui::util::undoer::Undoer::with_settings(settings));
         st.store(ctx, id);
         entry.undo_capped = Some(nav_gen);
@@ -444,31 +498,74 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
 /// A file dragged out of the tree over a writable Markdown source pane: a caret marks the char under the pointer, and
 /// releasing inserts a link there (one undoable edit, caret behind it). Folders, `.typ` and read-only notes are no target.
 fn tree_drop(ui: &mut egui::Ui, state: &mut AppState, ti: usize, f: &EditorFrame) {
-    let Some(doc) = state.tabs.tabs.get(ti).and_then(|t| state.docs.get(&t.path)).filter(|d| d.kind == FileKind::Markdown && !d.read_only) else { return };
+    let Some(doc) = state
+        .tabs
+        .tabs
+        .get(ti)
+        .and_then(|t| state.docs.get(&t.path))
+        .filter(|d| d.kind == FileKind::Markdown && !d.read_only)
+    else {
+        return;
+    };
     let (path, area) = (doc.path.clone(), f.viewport);
     let ctx = ui.ctx().clone();
     let at = |p: egui::Pos2| f.galley.cursor_from_pos(p - f.galley_pos);
-    if let Some(p) = ctx.pointer_latest_pos().filter(|p| area.contains(*p) && state.ui.files.dragged_file(&ctx)) {
+    if let Some(p) = ctx
+        .pointer_latest_pos()
+        .filter(|p| area.contains(*p) && state.ui.files.dragged_file(&ctx))
+    {
         state.ui.files.accept_drop(&ctx);
-        let r = f.galley.pos_from_cursor(at(p)).translate(f.galley_pos.to_vec2());
-        ui.painter().line_segment([r.center_top(), r.center_bottom()], egui::Stroke::new(2.0, ui.visuals().selection.stroke.color));
+        let r = f
+            .galley
+            .pos_from_cursor(at(p))
+            .translate(f.galley_pos.to_vec2());
+        ui.painter().line_segment(
+            [r.center_top(), r.center_bottom()],
+            egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+        );
     }
-    let Some(p) = ctx.pointer_latest_pos() else { return };
-    let Some(dropped) = state.ui.files.take_drop(&ctx, area) else { return };
-    let link = state.indexer.index().try_read().map(|ix| wiki_model::dropped_link(&ix, &dropped));
-    let Some(link) = link else { return state.status.error("The index is busy: drop the file again") };
-    let Some(link) = link else {
-        let name = dropped.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return state.status.error(format!("Cannot link \"{name}\": rename it without # | ^ [ ]"));
+    let Some(p) = ctx.pointer_latest_pos() else {
+        return;
     };
-    let b = state.docs.get(&path).map_or(0, |d| char_to_byte(&d.text, at(p).index.0));
-    state.commands.push(Command::ApplyEdit { path, range: b..b, insert: link, select: None });
+    let Some(dropped) = state.ui.files.take_drop(&ctx, area) else {
+        return;
+    };
+    let link = state
+        .indexer
+        .index()
+        .try_read()
+        .map(|ix| wiki_model::dropped_link(&ix, &dropped));
+    let Some(link) = link else {
+        return state.status.error("The index is busy: drop the file again");
+    };
+    let Some(link) = link else {
+        let name = dropped
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return state.status.error(format!(
+            "Cannot link \"{name}\": rename it without # | ^ [ ]"
+        ));
+    };
+    let b = state
+        .docs
+        .get(&path)
+        .map_or(0, |d| char_to_byte(&d.text, at(p).index.0));
+    state.commands.push(Command::ApplyEdit {
+        path,
+        range: b..b,
+        insert: link,
+        select: None,
+    });
 }
 
 fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Option<EditorFrame> {
     let take_focus = std::mem::take(&mut state.focus_editor);
     #[cfg(feature = "codehl")]
-    let code = state.modules.enabled(iron_sheets_app_core::modules::CODEHL).then(|| crate::preview::markdown::codehl::SyntectHighlighter::shared(&state.waker));
+    let code = state
+        .modules
+        .enabled(iron_sheets_app_core::modules::CODEHL)
+        .then(|| crate::preview::markdown::codehl::SyntectHighlighter::shared(&state.waker));
     #[cfg(not(feature = "codehl"))]
     let code: Option<std::sync::Arc<crate::preview::markdown::codehl::SyntectHighlighter>> = None;
     let code = code.as_deref();
@@ -497,7 +594,12 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
     let read_only = doc.read_only;
 
     let pending_bytes = tab.pending_cursor.take();
-    let pending = pending_bytes.as_ref().map(|r| (byte_to_char(&doc.text, r.start), byte_to_char(&doc.text, r.end)));
+    let pending = pending_bytes.as_ref().map(|r| {
+        (
+            byte_to_char(&doc.text, r.start),
+            byte_to_char(&doc.text, r.end),
+        )
+    });
     if take_focus || editor.focused != Some((tab_id, tab.nav_gen)) {
         editor.focused = Some((tab_id, tab.nav_gen));
         if !read_only {
@@ -524,8 +626,16 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
     // Pre-pass: lay out what the viewport and the caret need before the `TextEdit` runs, so that heights changing
     // above the viewport can be compensated in the scroll offset of this very frame.
     let avail_w = ui.available_width();
-    let wrap_pred = if wrap_on { (avail_w - editor.wrap_delta).max(32.0) } else { f32::INFINITY };
-    let view_h = if scroll.viewport_h > 1.0 { scroll.viewport_h } else { ui.available_height() };
+    let wrap_pred = if wrap_on {
+        (avail_w - editor.wrap_delta).max(32.0)
+    } else {
+        f32::INFINITY
+    };
+    let view_h = if scroll.viewport_h > 1.0 {
+        scroll.viewport_h
+    } else {
+        ui.available_height()
+    };
     let view_y = scroll.force.unwrap_or(scroll.offset);
     let caret = |b: usize| Some(b.min(doc.text.len()));
     let carets = match &tab.cursor {
@@ -533,7 +643,12 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
         None => [None; 2],
     };
     let target = pending_bytes.as_ref().and_then(|r| caret(r.start));
-    let mut view = paragraphs::View { y: view_y, h: view_h, carets, target };
+    let mut view = paragraphs::View {
+        y: view_y,
+        h: view_h,
+        carets,
+        target,
+    };
     let nav_gen = tab.nav_gen;
     let ver_of = |doc: &iron_sheets_app_core::docs::Doc, wrap: f32| {
         (
@@ -543,18 +658,22 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
             wrap.round().to_bits(),
             generation,
             kind as u8,
-            (highlight::limit() | ((highlight::big_partial() as usize) << 62)) ^ (epoch as usize).rotate_left(20),
+            (highlight::limit() | ((highlight::big_partial() as usize) << 62))
+                ^ (epoch as usize).rotate_left(20),
         )
     };
     let mut pin_bottom = false;
     // The source line -> y map serves the scroll sync and keeping the top line on a font zoom; it costs O(rows) per layout
     // change, so big notes only build it with a preview beside the editor (shortcut: no top-line anchor on zoom there).
-    let want_map = tab.view == iron_sheets_core::config::ViewMode::Split || !highlight::is_big(doc.text.len());
+    let want_map =
+        tab.view == iron_sheets_core::config::ViewMode::Split || !highlight::is_big(doc.text.len());
     // In split view with scroll sync the preview and the editor negotiate the position; laying out paragraphs on the side
     // while they do changes the heights under that negotiation (the sync-to-bottom test), so idle layout waits.
     let follows_preview = sync_on && tab.view == iron_sheets_core::config::ViewMode::Split;
     // No input this frame: time for idle work (prefetching layouts).
-    let busy = ui.input(|i| !i.events.is_empty() || i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.is_moving());
+    let busy = ui.input(|i| {
+        !i.events.is_empty() || i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.is_moving()
+    });
     let code_hl = code.map(|c| c as &dyn crate::services::CodeHighlighter);
     if !doc.text.is_empty() {
         let ver = ver_of(doc, wrap_pred);
@@ -578,7 +697,10 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
                 entry.restore();
             }
         } else {
-            shift = relayout(entry, ui, &doc.text, wrap_pred, kind, &style, generation, &view, code, false).unwrap_or(0.0);
+            shift = relayout(
+                entry, ui, &doc.text, wrap_pred, kind, &style, generation, &view, code, false,
+            )
+            .unwrap_or(0.0);
             if entry.lines.needs_focus(&view) {
                 entry.release();
                 let src = lazy_sections(entry.path, entry.big.as_ref(), kind, &style, code_hl);
@@ -596,7 +718,9 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
             entry.release();
             let src = lazy_sections(entry.path, entry.big.as_ref(), kind, &style, code_hl);
             let src = src.as_ref().map(|s| s as &dyn paragraphs::Sections);
-            let (l, more) = entry.lines.prefetch(ui, &view, src, PREFETCH_SCREENS, PREFETCH_BUDGET);
+            let (l, more) = entry
+                .lines
+                .prefetch(ui, &view, src, PREFETCH_SCREENS, PREFETCH_BUDGET);
             if let Some(l) = l {
                 entry.galley = l.galley;
                 shift = l.shift;
@@ -613,14 +737,26 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
                 entry.map_for = entry.lines.serial();
                 scroll.map = build_map(&entry.galley);
             }
-            let follow = if sync_on && tab.view == iron_sheets_core::config::ViewMode::Split { scroll.follow } else { None };
+            let follow = if sync_on && tab.view == iron_sheets_core::config::ViewMode::Split {
+                scroll.follow
+            } else {
+                None
+            };
             // Scroll range of the new layout: the old one (it includes padding the galley does not) plus the height change.
             let new_max = (scroll.max_offset() + entry.galley.rect.height() - before_h).max(0.0);
-            pin_bottom = follow.is_none() && scroll.content_h > 0.0 && scroll.max_offset() > 0.0 && scroll.offset >= scroll.max_offset() - BOTTOM_SLACK;
+            pin_bottom = follow.is_none()
+                && scroll.content_h > 0.0
+                && scroll.max_offset() > 0.0
+                && scroll.offset >= scroll.max_offset() - BOTTOM_SLACK;
             let target = match follow {
                 Some(f) => Some(scroll.follow_offset(f, new_max)),
                 // At the old bottom: stay at the new one (the estimated range was too short or too long).
-                None if scroll.content_h > 0.0 && scroll.offset >= scroll.max_offset() - BOTTOM_SLACK && scroll.max_offset() > 0.0 => Some(new_max),
+                None if scroll.content_h > 0.0
+                    && scroll.offset >= scroll.max_offset() - BOTTOM_SLACK
+                    && scroll.max_offset() > 0.0 =>
+                {
+                    Some(new_max)
+                }
                 None if shift.abs() > 0.5 => Some((view_y + shift).max(0.0)),
                 None => None,
             };
@@ -648,9 +784,17 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
     #[cfg(not(feature = "git"))]
     let diff_marks: Arc<[gutter::DiffMark]> = Arc::from([]);
     #[cfg(feature = "git")]
-    let diff_marks: Arc<[gutter::DiffMark]> = if let Some(git) = modules.get::<iron_sheets_app_core::git::GitModule>(iron_sheets_app_core::modules::GIT) {
-        let (marks, repaint_after) =
-            git.diff_marks(&tab.path, doc.version, doc.text.len(), doc.is_dirty(), doc.last_edit, || doc.text.clone());
+    let diff_marks: Arc<[gutter::DiffMark]> = if let Some(git) =
+        modules.get::<iron_sheets_app_core::git::GitModule>(iron_sheets_app_core::modules::GIT)
+    {
+        let (marks, repaint_after) = git.diff_marks(
+            &tab.path,
+            doc.version,
+            doc.text.len(),
+            doc.is_dirty(),
+            doc.last_edit,
+            || doc.text.clone(),
+        );
         if let Some(d) = repaint_after {
             ui.ctx().request_repaint_after(d);
         }
@@ -658,7 +802,11 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
     } else {
         Arc::from([])
     };
-    let diff_w = if diff_marks.is_empty() { 0.0 } else { gutter::DIFF_W };
+    let diff_w = if diff_marks.is_empty() {
+        0.0
+    } else {
+        gutter::DIFF_W
+    };
     let gutter_w = numbers_w + diff_w;
     let version_before = doc.version;
     entry.delta = Some((0, 0));
@@ -666,7 +814,18 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
     let mut layouter = |ui: &egui::Ui, buf: &dyn TextBuffer, wrap: f32| -> Arc<Galley> {
         let wrap = if wrap_on { wrap } else { f32::INFINITY };
         entry.wrap_used = wrap;
-        relayout(entry, ui, buf.as_str(), wrap, kind, &style, generation, &view, code, !mutated.get());
+        relayout(
+            entry,
+            ui,
+            buf.as_str(),
+            wrap,
+            kind,
+            &style,
+            generation,
+            &view,
+            code,
+            !mutated.get(),
+        );
         entry.galley.clone()
     };
 
@@ -686,16 +845,30 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
         let sel = tab.cursor.clone();
         ui.data_mut(|d| d.insert_temp(features::ctxmenu::press_sel_id(), sel));
     }
-    let menu_caret = ui.data_mut(|d| d.remove_temp::<bool>(features::ctxmenu::no_scroll_id())).unwrap_or(false) && pending.is_some();
-    let undo_ev = if read_only { None } else { ui.input(|i| i.events.iter().find(|e| is_undo_redo(e)).cloned()) };
-    let before_undo = undo_ev.as_ref().map(|_| (doc.text.clone(), TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range())));
+    let menu_caret = ui
+        .data_mut(|d| d.remove_temp::<bool>(features::ctxmenu::no_scroll_id()))
+        .unwrap_or(false)
+        && pending.is_some();
+    let undo_ev = if read_only {
+        None
+    } else {
+        ui.input(|i| i.events.iter().find(|e| is_undo_redo(e)).cloned())
+    };
+    let before_undo = undo_ev.as_ref().map(|_| {
+        (
+            doc.text.clone(),
+            TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()),
+        )
+    });
     let mut chain = false;
     let mut viewport = ui.max_rect();
     let hunk_click = std::cell::Cell::new(None);
     let mut buf = FastBuf(&mut doc.text, &mutated);
     // Smooth caret: egui's own is hidden (transparent, no blink wakeups) and `crate::caret` paints one after the pane.
     // Not while an IME composes: egui draws the preedit caret with the same stroke, so egui's own caret stays.
-    let mut smooth = !read_only && crate::anim::enabled(crate::anim::Group::Caret) && ui.style().animation_time > 0.0;
+    let mut smooth = !read_only
+        && crate::anim::enabled(crate::anim::Group::Caret)
+        && ui.style().animation_time > 0.0;
     if smooth {
         ui.input(|i| editor.caret.track_ime(&i.events));
         smooth = !editor.caret.composing;
@@ -722,7 +895,11 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
             let out = if wrap_on {
                 edit.show(ui)
             } else {
-                egui::ScrollArea::horizontal().id_salt(("editor_hscroll", tab_id)).auto_shrink([false, true]).show(ui, |ui| edit.show(ui)).inner
+                egui::ScrollArea::horizontal()
+                    .id_salt(("editor_hscroll", tab_id))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| edit.show(ui))
+                    .inner
             };
             crate::theme::name_field(&out.response, "Note editor");
             out
@@ -736,7 +913,8 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
                 ui.allocate_space(egui::vec2(gutter_w, 0.0));
                 let out = show_edit(ui);
                 let nid = Id::NULL.with(("gutter_rows", tab_id));
-                let mut numbers: gutter::Numbers = ui.data_mut(|d| d.remove_temp(nid)).unwrap_or_default();
+                let mut numbers: gutter::Numbers =
+                    ui.data_mut(|d| d.remove_temp(nid)).unwrap_or_default();
                 hunk_click.set(gutter::paint(
                     ui,
                     &out.galley,
@@ -754,21 +932,43 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
             show_edit(ui)
         };
         // After an undo or redo: collapsed at the end of re-inserted text, else at the spot of the removed text; the view moves only when that is off-screen.
-        let undone = before_undo.as_ref().and_then(|(old, sel)| match changed_range(old, buf.0.as_str()) {
-            Some(r) => {
-                let c = byte_to_char(buf.0.as_str(), if r.is_empty() { r.start } else { r.end });
-                Some(((c, c), None))
-            }
-            None => {
-                chain = *sel != out.state.cursor.char_range();
-                None
-            }
-        });
-        if let Some(((a, b), align)) = pending.map(|p| (p, if menu_caret { None } else { Some(egui::Align::Center) })).or(undone) {
+        let undone =
+            before_undo
+                .as_ref()
+                .and_then(|(old, sel)| match changed_range(old, buf.0.as_str()) {
+                    Some(r) => {
+                        let c = byte_to_char(
+                            buf.0.as_str(),
+                            if r.is_empty() { r.start } else { r.end },
+                        );
+                        Some(((c, c), None))
+                    }
+                    None => {
+                        chain = *sel != out.state.cursor.char_range();
+                        None
+                    }
+                });
+        if let Some(((a, b), align)) = pending
+            .map(|p| {
+                (
+                    p,
+                    if menu_caret {
+                        None
+                    } else {
+                        Some(egui::Align::Center)
+                    },
+                )
+            })
+            .or(undone)
+        {
             let mut st = out.state.clone();
-            st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+            st.cursor
+                .set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
             st.store(ui.ctx(), out.response.id);
-            let rect = out.galley.pos_from_cursor(CCursor::new(b)).translate(out.galley_pos.to_vec2());
+            let rect = out
+                .galley
+                .pos_from_cursor(CCursor::new(b))
+                .translate(out.galley_pos.to_vec2());
             ui.scroll_to_rect(rect, align);
             ui.memory_mut(|m| m.request_focus(out.response.id));
         }
@@ -792,8 +992,10 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
             doc.add_count_delta(version_before, d);
         }
         #[cfg(feature = "git")]
-        if let Some(git) = modules.get::<iron_sheets_app_core::git::GitModule>(iron_sheets_app_core::modules::GIT)
-            && let Some(d) = git.diff_repaint_delay(&tab.path, doc.text.len(), doc.is_dirty(), doc.last_edit)
+        if let Some(git) =
+            modules.get::<iron_sheets_app_core::git::GitModule>(iron_sheets_app_core::modules::GIT)
+            && let Some(d) =
+                git.diff_repaint_delay(&tab.path, doc.text.len(), doc.is_dirty(), doc.last_edit)
         {
             ui.ctx().request_repaint_after(d);
         }
@@ -801,18 +1003,32 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
     if wrap_on && entry.wrap_used.is_finite() {
         editor.wrap_delta = avail_w - entry.wrap_used;
     }
-    entry.ver = if synced { Some(ver_of(doc, entry.wrap_used)) } else { None };
+    entry.ver = if synced {
+        Some(ver_of(doc, entry.wrap_used))
+    } else {
+        None
+    };
     if !synced {
         ui.ctx().request_repaint();
     }
     // Was at the bottom and the range changed: the pre-pass estimate of the new range can be off by padding; settle on the real one.
-    if pin_bottom && tab.editor_scroll.force.is_none() && tab.editor_scroll.offset < tab.editor_scroll.max_offset() {
+    if pin_bottom
+        && tab.editor_scroll.force.is_none()
+        && tab.editor_scroll.offset < tab.editor_scroll.max_offset()
+    {
         tab.editor_scroll.force = Some(tab.editor_scroll.max_offset());
         ui.ctx().request_repaint();
     }
     // The viewport may have moved during the frame (scroll_to, keys): paint what is exact now, finish next frame.
-    let now = paragraphs::View { y: tab.editor_scroll.offset, h: view_h, carets: view.carets, target: None };
-    if entry.lines.needs_focus(&now) || (busy && entry.lines.prefetch_pending(&now, PREFETCH_SCREENS) > 0) {
+    let now = paragraphs::View {
+        y: tab.editor_scroll.offset,
+        h: view_h,
+        carets: view.carets,
+        target: None,
+    };
+    if entry.lines.needs_focus(&now)
+        || (busy && entry.lines.prefetch_pending(&now, PREFETCH_SCREENS) > 0)
+    {
         ui.ctx().request_repaint();
     }
     if want_map && entry.lines.serial() != entry.map_for {
@@ -827,20 +1043,54 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> Opti
             editor.last_sel.insert(tab_id, key);
             let t = &doc.text;
             let a = char_to_byte(t, key.0);
-            tab.cursor = Some(a..if key.1 == key.0 { a } else { char_to_byte(t, key.1) });
+            tab.cursor = Some(
+                a..if key.1 == key.0 {
+                    a
+                } else {
+                    char_to_byte(t, key.1)
+                },
+            );
         }
     }
     if smooth {
         let focused = ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.focused);
         let mut clip = viewport;
         clip.min.x += gutter_w; // a horizontal glide (wrap off) must not draw over the gutter
-        let draw = crate::caret::Draw { range: pane.cursor_range.filter(|_| focused), key: (tab_id, tab.nav_gen), galley: &galley, galley_pos: pane.galley_pos, clip, changed, view_h, glide_ms: state.config.caret_glide_ms, trail_ms: if !state.config.professional && state.config.caret_trail { state.config.caret_trail_ms } else { 0 }, trail_opacity: state.config.caret_trail_opacity, trail_width: state.config.caret_trail_width };
+        let draw = crate::caret::Draw {
+            range: pane.cursor_range.filter(|_| focused),
+            key: (tab_id, tab.nav_gen),
+            galley: &galley,
+            galley_pos: pane.galley_pos,
+            clip,
+            changed,
+            view_h,
+            glide_ms: state.config.caret_glide_ms,
+            trail_ms: if !state.config.professional && state.config.caret_trail {
+                state.config.caret_trail_ms
+            } else {
+                0
+            },
+            trail_opacity: state.config.caret_trail_opacity,
+            trail_width: state.config.caret_trail_width,
+        };
         editor.caret.paint(ui, draw);
     } else {
         editor.caret.hide();
     }
-    let cursor_rect = pane.cursor_range.map(|r| galley.pos_from_cursor(r.primary).translate(pane.galley_pos.to_vec2()));
-    Some(EditorFrame { galley, galley_pos: pane.galley_pos, cursor_rect, response: pane.response.response.clone(), changed, viewport, hunk_click: hunk_click.get() })
+    let cursor_rect = pane.cursor_range.map(|r| {
+        galley
+            .pos_from_cursor(r.primary)
+            .translate(pane.galley_pos.to_vec2())
+    });
+    Some(EditorFrame {
+        galley,
+        galley_pos: pane.galley_pos,
+        cursor_rect,
+        response: pane.response.response.clone(),
+        changed,
+        viewport,
+        hunk_click: hunk_click.get(),
+    })
 }
 
 #[cfg(test)]
@@ -857,14 +1107,20 @@ mod boundary_tests {
                 CodeHl::Pending(None)
             }
         }
-        let style = EditorStyle::from_model(&iron_sheets_app_core::theme_model::editor_colors(false, 14.0));
+        let style = EditorStyle::from_model(&iron_sheets_app_core::theme_model::editor_colors(
+            false, 14.0,
+        ));
         let text = "```rs\nfn a() {}\n```\n";
         let line = text.find("fn").unwrap_or(0);
         let mut out = Vec::new();
         // Path 3 (incremental); path 1 needs a WindowHighlighter (big notes) and forwards the same way.
-        let src = lazy_sections(3, None, FileKind::Markdown, &style, Some(&Waiting)).expect("source");
+        let src =
+            lazy_sections(3, None, FileKind::Markdown, &style, Some(&Waiting)).expect("source");
         src.sections(text, line, line + "fn a() {}".len(), &mut out);
-        assert!(src.pending(), "pending code colours must reach the paragraph cache");
+        assert!(
+            src.pending(),
+            "pending code colours must reach the paragraph cache"
+        );
     }
 
     #[test]
@@ -881,7 +1137,10 @@ mod boundary_tests {
     #[test]
     fn count_newlines_matches_filter() {
         let t = "a\n\nbé\n".repeat(1000) + "tail";
-        assert_eq!(count_newlines(&t), t.bytes().filter(|&b| b == b'\n').count());
+        assert_eq!(
+            count_newlines(&t),
+            t.bytes().filter(|&b| b == b'\n').count()
+        );
         assert_eq!(count_newlines(""), 0);
         let big = "\n".repeat(1000);
         assert_eq!(count_newlines(&big), 1000);
@@ -892,21 +1151,42 @@ mod boundary_tests {
         // Several 4 KB blocks, so the block skip in `char_to_byte` runs more than once.
         let base = "aé字😀\nline two\n字字".repeat(1200);
         let n = base.chars().count();
-        for (at, len) in [(0, 0), (5, 3), (4095, 2), (4097, 700), (n - 3, 3), (n, 0), (n + 5, 0)] {
+        for (at, len) in [
+            (0, 0),
+            (5, 3),
+            (4095, 2),
+            (4097, 700),
+            (n - 3, 3),
+            (n, 0),
+            (n + 5, 0),
+        ] {
             let (mut a, mut b) = (base.clone(), base.clone());
             let mutated = std::cell::Cell::new(false);
             let mut fast = FastBuf(&mut a, &mutated);
             let r = CharIndex(at)..CharIndex(at + len);
-            assert_eq!(fast.char_range(CharIndex(at.min(n))..CharIndex((at + len).min(n))), b.char_range(CharIndex(at.min(n))..CharIndex((at + len).min(n))));
+            assert_eq!(
+                fast.char_range(CharIndex(at.min(n))..CharIndex((at + len).min(n))),
+                b.char_range(CharIndex(at.min(n))..CharIndex((at + len).min(n)))
+            );
             fast.delete_char_range(r.clone());
             b.delete_char_range(r);
             assert_eq!(*fast.0, b, "delete {at}+{len}");
-            assert_eq!(fast.insert_text("é😀x", CharIndex(at)), b.insert_text("é😀x", CharIndex(at)));
+            assert_eq!(
+                fast.insert_text("é😀x", CharIndex(at)),
+                b.insert_text("é😀x", CharIndex(at))
+            );
             assert_eq!(*fast.0, b, "insert {at}");
             for byte in [0, 1, 2, 7, b.len() / 2, b.len(), b.len() + 3] {
-                assert_eq!(fast.char_index_from_byte_index(ByteIndex(byte)), b.char_index_from_byte_index(ByteIndex(byte)), "byte {byte}");
+                assert_eq!(
+                    fast.char_index_from_byte_index(ByteIndex(byte)),
+                    b.char_index_from_byte_index(ByteIndex(byte)),
+                    "byte {byte}"
+                );
             }
-            assert_eq!(fast.byte_index_from_char_index(CharIndex(at)), b.byte_index_from_char_index(CharIndex(at)));
+            assert_eq!(
+                fast.byte_index_from_char_index(CharIndex(at)),
+                b.byte_index_from_char_index(CharIndex(at))
+            );
         }
     }
 
@@ -926,8 +1206,15 @@ mod boundary_tests {
         for i in 0..6000 {
             t.push_str(["a", "é", "字", "😀", "\n"][i * 7 % 5]);
         }
-        for c in (0..t.chars().count() + 3).step_by(7).chain([4095, 4096, 4097, 8191, 8192]) {
-            assert_eq!(char_to_byte(&t, c), t.char_indices().nth(c).map_or(t.len(), |(i, _)| i), "char {c}");
+        for c in (0..t.chars().count() + 3)
+            .step_by(7)
+            .chain([4095, 4096, 4097, 8191, 8192])
+        {
+            assert_eq!(
+                char_to_byte(&t, c),
+                t.char_indices().nth(c).map_or(t.len(), |(i, _)| i),
+                "char {c}"
+            );
         }
         assert_eq!(char_to_byte("", 0), 0);
     }
@@ -948,25 +1235,39 @@ mod boundary_tests {
         }
     }
 
-    fn setup_editor_test(name: &str, text: &str) -> (TestDir, egui::Context, AppState, std::path::PathBuf) {
+    fn setup_editor_test(
+        name: &str,
+        text: &str,
+    ) -> (TestDir, egui::Context, AppState, std::path::PathBuf) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(1);
         struct NoWake;
         impl iron_sheets_app_core::platform::Waker for NoWake {
             fn wake(&self) {}
         }
-        let dir = std::env::temp_dir().join(format!("iron-sheets-editor-test-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!(
+            "iron-sheets-editor-test-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         let root = dir.join("notes");
         std::fs::create_dir_all(&root).expect("mkdir");
         let path = root.join(name);
         std::fs::write(&path, text).expect("write");
-        let mut opts = iron_sheets_app_core::state::AppOptions::new(iron_sheets_core::paths::AppDirs::at(&dir.join("home")));
+        let mut opts = iron_sheets_app_core::state::AppOptions::new(
+            iron_sheets_core::paths::AppDirs::at(&dir.join("home")),
+        );
         opts.config.restore_session = false;
         opts.config.autosave = false;
         opts.paths = vec![root];
         let mut state = crate::state::new_state(Arc::new(NoWake), opts);
         state.docs.open(&path).expect("open");
-        state.tabs.open(&path, true, true, iron_sheets_core::config::ViewMode::Source);
+        state.tabs.open(
+            &path,
+            true,
+            true,
+            iron_sheets_core::config::ViewMode::Source,
+        );
         let ctx = egui::Context::default();
         ctx.disable_accesskit();
         (TestDir(dir), ctx, state, path)
@@ -974,7 +1275,10 @@ mod boundary_tests {
 
     fn run_editor_frame(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
             events,
             ..Default::default()
         };
@@ -995,7 +1299,10 @@ mod boundary_tests {
             i += 1;
         }
         let (_dir, ctx, mut state, path) = setup_editor_test("Note.md", &text);
-        let mid = (0..text.len() / 2).rev().find(|&k| text.is_char_boundary(k)).unwrap_or(0);
+        let mid = (0..text.len() / 2)
+            .rev()
+            .find(|&k| text.is_char_boundary(k))
+            .unwrap_or(0);
         state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(mid..mid);
         for _ in 0..4 {
             run_editor_frame(&ctx, &mut state, vec![]);
@@ -1004,7 +1311,10 @@ mod boundary_tests {
         assert_eq!(state.ui.editor.cache.get(&tab_id).map(|c| c.path), Some(3));
         assert!(state.ui.editor.stats(tab_id).expect("stats").placeholders > 500);
         let initial_counts = state.docs.get(&path).expect("doc").counts();
-        assert_eq!(initial_counts, iron_sheets_app_core::docs::count_text(&text));
+        assert_eq!(
+            initial_counts,
+            iron_sheets_app_core::docs::count_text(&text)
+        );
         let base_runs = state.docs.get(&path).expect("doc").full_count_runs();
 
         let edits = ["a", " ", "é", "\u{a0}", "  ", "→→", "x y"];
@@ -1015,8 +1325,20 @@ mod boundary_tests {
                     &ctx,
                     &mut state,
                     vec![
-                        egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
-                        egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            physical_key: None,
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
                     ],
                 );
             }
@@ -1025,17 +1347,41 @@ mod boundary_tests {
                     &ctx,
                     &mut state,
                     vec![
-                        egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
-                        egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+                        egui::Event::Key {
+                            key: egui::Key::Backspace,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::Key {
+                            key: egui::Key::Backspace,
+                            physical_key: None,
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
                     ],
                 );
             }
             let doc = state.docs.get(&path).expect("doc");
-            assert_eq!(doc.counts(), iron_sheets_app_core::docs::count_text(&doc.text), "step {step}");
-            assert_eq!(doc.full_count_runs(), base_runs, "step {step}: full recount triggered");
+            assert_eq!(
+                doc.counts(),
+                iron_sheets_app_core::docs::count_text(&doc.text),
+                "step {step}"
+            );
+            assert_eq!(
+                doc.full_count_runs(),
+                base_runs,
+                "step {step}: full recount triggered"
+            );
             let st = state.ui.editor.stats(tab_id).expect("stats");
             assert_eq!(st.overlapping, 0, "step {step}: overlapping rows");
-            assert_eq!(st.chars, doc.text.chars().count(), "step {step}: char count");
+            assert_eq!(
+                st.chars,
+                doc.text.chars().count(),
+                "step {step}: char count"
+            );
         }
         assert!(state.docs.get(&path).expect("doc").text.len() > text.len());
     }
@@ -1052,22 +1398,39 @@ mod boundary_tests {
 
         // < 4 KB -> 4 KB..300 KB (incremental exact path = 3)
         let med_chunk = "Paragraph line with **bold** text and `code`.\n\n".repeat(160); // ~7.5 KB
-        run_editor_frame(&ctx, &mut state, vec![egui::Event::Paste(med_chunk.clone())]);
+        run_editor_frame(
+            &ctx,
+            &mut state,
+            vec![egui::Event::Paste(med_chunk.clone())],
+        );
         run_editor_frame(&ctx, &mut state, vec![]);
         assert_eq!(state.ui.editor.cache.get(&tab_id).map(|c| c.path), Some(3));
         {
             let doc = state.docs.get(&path).expect("doc");
-            assert_eq!(doc.counts(), iron_sheets_app_core::docs::count_text(&doc.text));
+            assert_eq!(
+                doc.counts(),
+                iron_sheets_app_core::docs::count_text(&doc.text)
+            );
             let st = state.ui.editor.stats(tab_id).expect("stats");
             assert_eq!(st.overlapping, 0);
             assert_eq!(st.chars, doc.text.chars().count());
         }
 
         // Open and close a fence inside path == 3
-        let at = state.docs.get(&path).expect("doc").text.find("Paragraph line").expect("anchor");
+        let at = state
+            .docs
+            .get(&path)
+            .expect("doc")
+            .text
+            .find("Paragraph line")
+            .expect("anchor");
         state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(at..at);
         run_editor_frame(&ctx, &mut state, vec![]);
-        run_editor_frame(&ctx, &mut state, vec![egui::Event::Paste("```\n".to_string())]);
+        run_editor_frame(
+            &ctx,
+            &mut state,
+            vec![egui::Event::Paste("```\n".to_string())],
+        );
         run_editor_frame(&ctx, &mut state, vec![]);
         assert_eq!(state.ui.editor.stats(tab_id).expect("stats").overlapping, 0);
         for _ in 0..4 {
@@ -1075,8 +1438,20 @@ mod boundary_tests {
                 &ctx,
                 &mut state,
                 vec![
-                    egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
-                    egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+                    egui::Event::Key {
+                        key: egui::Key::Backspace,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::Key {
+                        key: egui::Key::Backspace,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
                 ],
             );
         }
@@ -1114,7 +1489,13 @@ mod boundary_tests {
         run_editor_frame(&ctx, &mut state, vec![]);
         assert_eq!(state.ui.editor.cache.get(&tab_id).map(|c| c.path), Some(3));
         let doc = state.docs.get(&path).expect("doc");
-        assert_eq!(doc.counts(), iron_sheets_app_core::docs::count_text(&doc.text));
-        assert_eq!(state.ui.editor.stats(tab_id).expect("stats").chars, doc.text.chars().count());
+        assert_eq!(
+            doc.counts(),
+            iron_sheets_app_core::docs::count_text(&doc.text)
+        );
+        assert_eq!(
+            state.ui.editor.stats(tab_id).expect("stats").chars,
+            doc.text.chars().count()
+        );
     }
 }

@@ -17,8 +17,19 @@ pub(crate) struct Builder {
     link_stack: Vec<Option<u16>>,
 }
 
-const ALL_STYLES: [Style; Style::COUNT] =
-    [Style::BOLD, Style::ITALIC, Style::STRIKE, Style::CODE, Style::SUP, Style::SUB, Style::UNDERLINE, Style::HIGHLIGHT, Style::KBD, Style::TAG, Style::DIM];
+const ALL_STYLES: [Style; Style::COUNT] = [
+    Style::BOLD,
+    Style::ITALIC,
+    Style::STRIKE,
+    Style::CODE,
+    Style::SUP,
+    Style::SUB,
+    Style::UNDERLINE,
+    Style::HIGHLIGHT,
+    Style::KBD,
+    Style::TAG,
+    Style::DIM,
+];
 
 impl Builder {
     pub fn new() -> Self {
@@ -110,7 +121,11 @@ impl Builder {
             last.range.end = end;
             return;
         }
-        self.spans.push(Span { range: start..end, style, link: self.link });
+        self.spans.push(Span {
+            range: start..end,
+            style,
+            link: self.link,
+        });
     }
 
     pub fn push_object(&mut self, kind: ObjectKind) {
@@ -143,9 +158,12 @@ impl Builder {
                     self.pop_link();
                 } else {
                     match tag.attr("href") {
-                        Some(h) if !h.is_empty() => {
-                            self.push_link(LinkTarget::Url(h.to_owned()), tag.attr("title").filter(|t| !t.is_empty()).map(str::to_owned))
-                        }
+                        Some(h) if !h.is_empty() => self.push_link(
+                            LinkTarget::Url(h.to_owned()),
+                            tag.attr("title")
+                                .filter(|t| !t.is_empty())
+                                .map(str::to_owned),
+                        ),
                         _ => self.link_stack.push(self.link),
                     }
                 }
@@ -158,7 +176,10 @@ impl Builder {
                     self.push_object(ObjectKind::Image {
                         src: src.to_owned(),
                         alt: tag.attr("alt").unwrap_or("").to_owned(),
-                        title: tag.attr("title").filter(|t| !t.is_empty()).map(str::to_owned),
+                        title: tag
+                            .attr("title")
+                            .filter(|t| !t.is_empty())
+                            .map(str::to_owned),
                         wiki: false,
                     });
                 }
@@ -175,7 +196,12 @@ impl Builder {
 
     pub fn finish(mut self, paragraph: bool) -> Inlines {
         self.post_process(paragraph);
-        Inlines { text: self.text, spans: self.spans, links: self.links, objects: self.objects }
+        Inlines {
+            text: self.text,
+            spans: self.spans,
+            links: self.links,
+            objects: self.objects,
+        }
     }
 
     /// `#tags` and trailing `^blockid`.
@@ -189,7 +215,12 @@ impl Builder {
             while let Some(p) = memchr::memchr(b'#', &bytes[from..]) {
                 let i = from + p;
                 from = i + 1;
-                if i > 0 && !text[..i].chars().next_back().is_some_and(char::is_whitespace) {
+                if i > 0
+                    && !text[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace)
+                {
                     continue;
                 }
                 let mut j = i + 1;
@@ -220,7 +251,12 @@ impl Builder {
                 }
                 None => (0, t),
             };
-            if tail.len() > 1 && tail.starts_with('^') && tail[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && self.plain_range(start, t.len())
+            if tail.len() > 1
+                && tail.starts_with('^')
+                && tail[1..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && self.plain_range(start, t.len())
             {
                 ranges.push((start as u32, t.len() as u32, Style::DIM, None));
             }
@@ -232,7 +268,10 @@ impl Builder {
             if self.links.len() >= u16::MAX as usize {
                 break;
             }
-            self.links.push(Link { target: LinkTarget::Tag(name), title: None });
+            self.links.push(Link {
+                target: LinkTarget::Tag(name),
+                title: None,
+            });
             ranges[ri].3 = Some((self.links.len() - 1) as u16);
         }
         let old = std::mem::take(&mut self.spans);
@@ -243,7 +282,10 @@ impl Builder {
     fn plain_range(&self, a: usize, b: usize) -> bool {
         let (a, b) = (a as u32, b as u32);
         let first = self.spans.partition_point(|s| s.range.end <= a);
-        self.spans[first..].iter().take_while(|s| s.range.start < b).all(|s| !s.style.contains(Style::CODE) && s.link.is_none())
+        self.spans[first..]
+            .iter()
+            .take_while(|s| s.range.start < b)
+            .all(|s| !s.style.contains(Style::CODE) && s.link.is_none())
     }
 }
 
@@ -259,16 +301,28 @@ fn apply_ranges(spans: Vec<Span>, ranges: &[(u32, u32, Style, Option<u16>)]) -> 
                 ri += 1;
             }
             if ri == ranges.len() || ranges[ri].0 >= end {
-                out.push(Span { range: start..end, style: sp.style, link: sp.link });
+                out.push(Span {
+                    range: start..end,
+                    style: sp.style,
+                    link: sp.link,
+                });
                 break;
             }
             let r = ranges[ri];
             if r.0 > start {
-                out.push(Span { range: start..r.0, style: sp.style, link: sp.link });
+                out.push(Span {
+                    range: start..r.0,
+                    style: sp.style,
+                    link: sp.link,
+                });
                 start = r.0;
             }
             let e = r.1.min(end);
-            out.push(Span { range: start..e, style: sp.style | r.2, link: r.3.or(sp.link) });
+            out.push(Span {
+                range: start..e,
+                style: sp.style | r.2,
+                link: r.3.or(sp.link),
+            });
             start = e;
         }
     }
@@ -292,13 +346,19 @@ pub(crate) fn plain_text<'a>(node: Node<'a>) -> String {
 
 pub(crate) fn is_image_target(target: &str) -> bool {
     let name = target.split(['#', '|']).next().unwrap_or(target).trim();
-    if cfg!(feature = "excalidraw") && name.len() > 14 && name.as_bytes()[name.len() - 14..].eq_ignore_ascii_case(b".excalidraw.md") {
+    if cfg!(feature = "excalidraw")
+        && name.len() > 14
+        && name.as_bytes()[name.len() - 14..].eq_ignore_ascii_case(b".excalidraw.md")
+    {
         return true;
     }
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => {
-            const EXTS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"];
-            EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) || (cfg!(feature = "excalidraw") && ext.eq_ignore_ascii_case("excalidraw"))
+            const EXTS: [&str; 9] = [
+                "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico",
+            ];
+            EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+                || (cfg!(feature = "excalidraw") && ext.eq_ignore_ascii_case("excalidraw"))
         }
         _ => false,
     }
@@ -329,7 +389,9 @@ pub(crate) fn build<'a>(root: Node<'a>, paragraph: bool) -> Inlines {
 }
 
 pub(crate) fn walk<'a>(b: &mut Builder, root: Node<'a>) {
-    let Some(mut node) = root.first_child() else { return };
+    let Some(mut node) = root.first_child() else {
+        return;
+    };
     let mut entering = true;
     loop {
         if entering {
@@ -378,14 +440,25 @@ fn enter<'a>(b: &mut Builder, node: Node<'a>) -> bool {
             }
         }
         NodeValue::ShortCode(sc) => b.push_str(&sc.emoji),
-        NodeValue::Math(m) => b.push_object(ObjectKind::Math { source: crate::math::unmask(&m.literal).trim().to_owned() }),
+        NodeValue::Math(m) => b.push_object(ObjectKind::Math {
+            source: crate::math::unmask(&m.literal).trim().to_owned(),
+        }),
         NodeValue::Image(l) => {
             let alt = plain_text(node);
-            b.push_object(ObjectKind::Image { src: l.url.clone(), alt, title: nonempty(&l.title), wiki: false });
+            b.push_object(ObjectKind::Image {
+                src: l.url.clone(),
+                alt,
+                title: nonempty(&l.title),
+                wiki: false,
+            });
         }
         NodeValue::FootnoteReference(f) => {
             b.push_link(LinkTarget::Footnote(f.name.clone()), None);
-            let label = if f.ix > 0 { format!("[{}]", f.ix) } else { format!("[{}]", f.name) };
+            let label = if f.ix > 0 {
+                format!("[{}]", f.ix)
+            } else {
+                format!("[{}]", f.name)
+            };
             b.push_str_with(&label, Style::SUP);
             b.pop_link();
         }
@@ -394,7 +467,12 @@ fn enter<'a>(b: &mut Builder, node: Node<'a>) -> bool {
             if w.embed && is_image_target(&w.url) {
                 let (src, _, _) = split_wiki(&w.url);
                 let src = src.split('|').next().unwrap_or("").to_owned();
-                b.push_object(ObjectKind::Image { src, alt: if alias == w.url { String::new() } else { alias }, title: None, wiki: true });
+                b.push_object(ObjectKind::Image {
+                    src,
+                    alt: if alias == w.url { String::new() } else { alias },
+                    title: None,
+                    wiki: true,
+                });
             } else {
                 let (note, heading, block) = split_wiki(&w.url);
                 let shown = if alias != w.url {
@@ -407,7 +485,14 @@ fn enter<'a>(b: &mut Builder, node: Node<'a>) -> bool {
                         (None, false) => note.clone(),
                     }
                 };
-                b.push_link(LinkTarget::Wiki { note, heading, block }, None);
+                b.push_link(
+                    LinkTarget::Wiki {
+                        note,
+                        heading,
+                        block,
+                    },
+                    None,
+                );
                 b.push_str(&shown);
                 b.pop_link();
             }

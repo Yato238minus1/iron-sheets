@@ -33,7 +33,10 @@ pub struct Shared {
 
 #[cfg(feature = "packages")]
 fn downloader() -> impl typst_kit::downloader::Downloader {
-    typst_kit::downloader::SystemDownloader::new(concat!("iron-sheets-typst/", env!("CARGO_PKG_VERSION")))
+    typst_kit::downloader::SystemDownloader::new(concat!(
+        "iron-sheets-typst/",
+        env!("CARGO_PKG_VERSION")
+    ))
 }
 
 /// Never reaches the network: a `@preview` package that is not on disk fails with this message in the diagnostics.
@@ -41,8 +44,14 @@ fn downloader() -> impl typst_kit::downloader::Downloader {
 fn downloader() -> impl typst_kit::downloader::Downloader {
     struct Offline;
     impl typst_kit::downloader::Downloader for Offline {
-        fn stream(&self, _: &dyn std::any::Any, _: &str) -> std::io::Result<(Option<usize>, Box<dyn std::io::Read>)> {
-            Err(std::io::Error::other("package downloads are not compiled in (enable the `typst-packages` feature)"))
+        fn stream(
+            &self,
+            _: &dyn std::any::Any,
+            _: &str,
+        ) -> std::io::Result<(Option<usize>, Box<dyn std::io::Read>)> {
+            Err(std::io::Error::other(
+                "package downloads are not compiled in (enable the `typst-packages` feature)",
+            ))
         }
     }
     Offline
@@ -68,7 +77,15 @@ impl Shared {
             store.push((font.clone(), info.clone()));
         }
         let packages = SystemPackages::new(downloader());
-        Shared { library, embedded, fonts: RwLock::new(Arc::new(Fonts { store, generation: 0 })), packages }
+        Shared {
+            library,
+            embedded,
+            fonts: RwLock::new(Arc::new(Fonts {
+                store,
+                generation: 0,
+            })),
+            packages,
+        }
     }
 
     pub fn fonts(&self) -> Arc<Fonts> {

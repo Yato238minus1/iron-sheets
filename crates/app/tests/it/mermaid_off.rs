@@ -11,12 +11,25 @@ fn block_heights(render_mermaid: bool) -> Vec<f32> {
     o.config.render_mermaid = render_mermaid;
     let mut h = harness_dt(o, 0.05);
     let st = &mut h.state_mut().app().state;
-    st.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
     for _ in 0..10 {
         h.step();
     }
-    let mut v: Vec<_> = h.state_mut().app().state.ui.md_preview.block_rects.iter().map(|(i, r)| (*i, r.height())).collect();
+    let mut v: Vec<_> = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .md_preview
+        .block_rects
+        .iter()
+        .map(|(i, r)| (*i, r.height()))
+        .collect();
     v.sort_by_key(|(i, _)| *i);
     v.into_iter().map(|(_, h)| h).collect()
 }

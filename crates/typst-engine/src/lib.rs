@@ -253,8 +253,16 @@ struct DocEntry {
 }
 
 enum Action {
-    Jump { id: DocId, page: u32, x: f32, y: f32 },
-    Export { id: DocId, out: PathBuf },
+    Jump {
+        id: DocId,
+        page: u32,
+        x: f32,
+        y: f32,
+    },
+    Export {
+        id: DocId,
+        out: PathBuf,
+    },
 }
 
 struct Docs {
@@ -331,15 +339,20 @@ impl Inner {
         }
         let inner = self.clone();
         self.fonts_once.call_once(move || {
-            let spawned = std::thread::Builder::new().name("typst-fonts".into()).spawn(move || {
-                let system = catch_unwind(AssertUnwindSafe(Shared::scan_system_fonts)).unwrap_or_default();
-                // Whatever happens here, the scan is over: compiles must not wait for it and the cue must go.
-                let _ = catch_unwind(AssertUnwindSafe(|| inner.shared().install_system_fonts(system)));
-                *inner.fonts_done.lock() = true;
-                inner.cv_fonts.notify_all();
-                inner.requeue_all_documents();
-                inner.notify();
-            });
+            let spawned = std::thread::Builder::new()
+                .name("typst-fonts".into())
+                .spawn(move || {
+                    let system = catch_unwind(AssertUnwindSafe(Shared::scan_system_fonts))
+                        .unwrap_or_default();
+                    // Whatever happens here, the scan is over: compiles must not wait for it and the cue must go.
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        inner.shared().install_system_fonts(system)
+                    }));
+                    *inner.fonts_done.lock() = true;
+                    inner.cv_fonts.notify_all();
+                    inner.requeue_all_documents();
+                    inner.notify();
+                });
             if spawned.is_err() {
                 *self.fonts_done.lock() = true;
             }
@@ -439,7 +452,11 @@ impl Engine {
                 }),
                 cv_compile: Condvar::new(),
                 cv_render: Condvar::new(),
-                math: Mutex::new(MathQ { cache: Lru::new(MATH_CACHE_BYTES), pending: FxHashSet::default(), queue: VecDeque::new() }),
+                math: Mutex::new(MathQ {
+                    cache: Lru::new(MATH_CACHE_BYTES),
+                    pending: FxHashSet::default(),
+                    queue: VecDeque::new(),
+                }),
                 cv_math: Condvar::new(),
                 evict_counter: AtomicUsize::new(0),
             }),
@@ -476,7 +493,13 @@ impl Engine {
 
     /// Documents with a compile queued or running (for the debug overlay; takes the docs lock briefly).
     pub fn compiles_pending(&self) -> usize {
-        self.inner.docs.lock().map.values().filter(|e| e.pending.is_some() || e.compiling).count()
+        self.inner
+            .docs
+            .lock()
+            .map
+            .values()
+            .filter(|e| e.pending.is_some() || e.compiling)
+            .count()
     }
 
     fn start_docs(&self) {
@@ -556,8 +579,20 @@ impl Engine {
 
     /// Schedules a compile of the (possibly unsaved) editor buffer. Only the
     /// newest queued version of a document is ever compiled.
-    pub fn set_document(&self, id: DocId, path: Option<PathBuf>, root: Option<PathBuf>, text: String, version: u64) {
-        let input = Arc::new(Input { path, root, text, version });
+    pub fn set_document(
+        &self,
+        id: DocId,
+        path: Option<PathBuf>,
+        root: Option<PathBuf>,
+        text: String,
+        version: u64,
+    ) {
+        let input = Arc::new(Input {
+            path,
+            root,
+            text,
+            version,
+        });
         {
             let mut docs = self.inner.docs.lock();
             let docs = &mut *docs;
@@ -606,7 +641,11 @@ impl Engine {
     /// A rendered page. While a newer version renders, the previous image of
     /// that page (if any) keeps being returned.
     pub fn page(&self, id: DocId, page: u32, pixels_per_pt: f32) -> PageState {
-        let mut ppp = if pixels_per_pt.is_finite() { pixels_per_pt.clamp(0.1, 8.0) } else { 1.0 };
+        let mut ppp = if pixels_per_pt.is_finite() {
+            pixels_per_pt.clamp(0.1, 8.0)
+        } else {
+            1.0
+        };
         let mut docs = self.inner.docs.lock();
         let docs = &mut *docs;
         let Some(good) = docs.map.get(&id).and_then(|e| e.good.clone()) else {
@@ -650,7 +689,12 @@ impl Engine {
     ///
     /// [`take_jump`]: Engine::take_jump
     pub fn jump_from_click(&self, id: DocId, page: u32, x_pt: f32, y_pt: f32) {
-        self.inner.docs.lock().actions.push_back(Action::Jump { id, page, x: x_pt, y: y_pt });
+        self.inner.docs.lock().actions.push_back(Action::Jump {
+            id,
+            page,
+            x: x_pt,
+            y: y_pt,
+        });
         self.start_render();
         self.inner.cv_render.notify_one();
     }
@@ -663,7 +707,11 @@ impl Engine {
     ///
     /// [`take_export_result`]: Engine::take_export_result
     pub fn export_pdf(&self, id: DocId, out: PathBuf) {
-        self.inner.docs.lock().actions.push_back(Action::Export { id, out });
+        self.inner
+            .docs
+            .lock()
+            .actions
+            .push_back(Action::Export { id, out });
         self.start_render();
         self.inner.cv_render.notify_one();
     }
@@ -773,7 +821,14 @@ fn compile_worker(inner: Arc<Inner>) {
                     entry.epoch += 1;
                     // Taken under the docs lock, like the requeue check, so a scan finishing meanwhile requeues this document.
                     entry.fonts_gen = inner.shared.get().map_or(0, |s| s.fonts().generation);
-                    break (id, entry.instance, input, entry.files.clone(), entry.main_source.take(), entry.epoch);
+                    break (
+                        id,
+                        entry.instance,
+                        input,
+                        entry.files.clone(),
+                        entry.main_source.take(),
+                        entry.epoch,
+                    );
                 }
                 inner.cv_compile.wait(&mut docs);
             }
@@ -781,7 +836,9 @@ fn compile_worker(inner: Arc<Inner>) {
 
         let shared = inner.shared();
         let started = Instant::now();
-        let result = catch_unwind(AssertUnwindSafe(|| doc::compile(&shared, &input, files, &mut main_source, epoch)));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            doc::compile(&shared, &input, files, &mut main_source, epoch)
+        }));
         let compile_ms = started.elapsed().as_secs_f32() * 1000.0;
         comemo::evict(10);
 
@@ -813,8 +870,14 @@ fn compile_worker(inner: Arc<Inner>) {
                         None => (Vec::new(), Vec::new()),
                     },
                 };
-                entry.snapshot =
-                    Some(Arc::new(DocSnapshot { version: input.version, ok: outcome.ok, pages, diagnostics: outcome.diagnostics, anchors, compile_ms }));
+                entry.snapshot = Some(Arc::new(DocSnapshot {
+                    version: input.version,
+                    ok: outcome.ok,
+                    pages,
+                    diagnostics: outcome.diagnostics,
+                    anchors,
+                    compile_ms,
+                }));
             }
             Err(payload) => {
                 let (pages, anchors) = match &entry.good {
@@ -869,7 +932,11 @@ fn render_worker(inner: Arc<Inner>) {
             Task::Page(key) => render_page_task(&inner, key),
             Task::Action(Action::Jump { id, page, x, y }) => {
                 let good = inner.docs.lock().map.get(&id).and_then(|e| e.good.clone());
-                let found = good.and_then(|good| catch_unwind(AssertUnwindSafe(|| jump(&good, page, x, y))).ok().flatten());
+                let found = good.and_then(|good| {
+                    catch_unwind(AssertUnwindSafe(|| jump(&good, page, x, y)))
+                        .ok()
+                        .flatten()
+                });
                 if let Some(pos) = found {
                     inner.docs.lock().jumps.insert(id, pos);
                     inner.notify();
@@ -879,9 +946,8 @@ fn render_worker(inner: Arc<Inner>) {
                 let good = inner.docs.lock().map.get(&id).and_then(|e| e.good.clone());
                 let result = match good {
                     None => Err("nothing to export: the document has not compiled yet".to_string()),
-                    Some(good) => {
-                        catch_unwind(AssertUnwindSafe(|| export(&good, &out))).unwrap_or_else(|p| Err(format!("internal error: {}", panic_message(&*p))))
-                    }
+                    Some(good) => catch_unwind(AssertUnwindSafe(|| export(&good, &out)))
+                        .unwrap_or_else(|p| Err(format!("internal error: {}", panic_message(&*p)))),
                 };
                 inner.docs.lock().exports.insert(id, result.map(|()| out));
                 inner.notify();
@@ -904,9 +970,19 @@ fn render_page_task(inner: &Arc<Inner>, key: PageKey) {
     let Some(good) = good else { return };
     let ppp = f32::from_bits(ppp_bits);
     let rendered = catch_unwind(AssertUnwindSafe(|| {
-        let opts = typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(f64::from(ppp)), render_bleed: false };
+        let opts = typst_render::RenderOptions {
+            pixel_per_pt: typst::utils::Scalar::new(f64::from(ppp)),
+            render_bleed: false,
+        };
         let pixmap = typst_render::render(&good.doc.pages()[page as usize], &opts);
-        PageImage { version: good.version, page, pixels_per_pt: ppp, width: pixmap.width(), height: pixmap.height(), rgba: pixmap.take() }
+        PageImage {
+            version: good.version,
+            page,
+            pixels_per_pt: ppp,
+            width: pixmap.width(),
+            height: pixmap.height(),
+            rgba: pixmap.take(),
+        }
     }));
     {
         let mut docs = inner.docs.lock();
@@ -914,7 +990,14 @@ fn render_page_task(inner: &Arc<Inner>, key: PageKey) {
         match rendered {
             Ok(image) => {
                 let size = image.rgba.len() + 128;
-                docs.pages.insert(key, CachedPage { image: Arc::new(image), generation: good.generation }, size);
+                docs.pages.insert(
+                    key,
+                    CachedPage {
+                        image: Arc::new(image),
+                        generation: good.generation,
+                    },
+                    size,
+                );
             }
             Err(_) => {
                 docs.page_failed.insert((key, good.generation));
@@ -928,10 +1011,17 @@ fn jump(good: &Good, page: u32, x: f32, y: f32) -> Option<(u32, u32)> {
     use typst::World;
     use typst::introspection::PagedPosition;
     use typst::layout::{Abs, Point};
-    let position = PagedPosition { page: std::num::NonZeroUsize::new(page as usize + 1)?, point: Point::new(Abs::pt(f64::from(x)), Abs::pt(f64::from(y))) };
+    let position = PagedPosition {
+        page: std::num::NonZeroUsize::new(page as usize + 1)?,
+        point: Point::new(Abs::pt(f64::from(x)), Abs::pt(f64::from(y))),
+    };
     match typst_ide::jump_from_click(&*good.world, &*good.doc, &position)? {
         typst_ide::Jump::File(id, offset) if id == good.world.main() => {
-            let (line, column) = good.world.main_source().lines().byte_to_line_column(offset)?;
+            let (line, column) = good
+                .world
+                .main_source()
+                .lines()
+                .byte_to_line_column(offset)?;
             Some((line as u32, column as u32))
         }
         _ => None,
@@ -941,8 +1031,12 @@ fn jump(good: &Good, page: u32, x: f32, y: f32) -> Option<(u32, u32)> {
 #[cfg(feature = "pdf")]
 fn export(good: &Good, out: &std::path::Path) -> Result<(), String> {
     let options = typst_pdf::PdfOptions::default();
-    let bytes = typst_pdf::pdf(&good.doc, &options)
-        .map_err(|errors| errors.first().map(|e| e.message.to_string()).unwrap_or_else(|| "PDF export failed".to_string()))?;
+    let bytes = typst_pdf::pdf(&good.doc, &options).map_err(|errors| {
+        errors
+            .first()
+            .map(|e| e.message.to_string())
+            .unwrap_or_else(|| "PDF export failed".to_string())
+    })?;
     std::fs::write(out, bytes).map_err(|e| format!("cannot write {}: {e}", out.display()))
 }
 
@@ -956,7 +1050,14 @@ mod tests {
     use super::*;
 
     fn job() -> MathJob {
-        MathJob { source: String::new(), display: false, font_size_pt: 10.0, color: [0; 4], pixels_per_pt: 1.0, latex: false }
+        MathJob {
+            source: String::new(),
+            display: false,
+            font_size_pt: 10.0,
+            color: [0; 4],
+            pixels_per_pt: 1.0,
+            latex: false,
+        }
     }
 
     #[test]

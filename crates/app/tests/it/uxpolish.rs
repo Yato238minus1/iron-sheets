@@ -30,7 +30,11 @@ fn ready(fx: &Fx, size: egui::Vec2) -> H {
 }
 
 fn open(h: &mut H, p: PathBuf) {
-    st(h).commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+    st(h).commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
     settle(h);
 }
 
@@ -50,13 +54,17 @@ fn wheel_with_ctrl(h: &mut H, notches: f32) {
 
 /// The compact "Mode" button of the tab strip (the menu bar has a "View" menu too, above it).
 fn tab_view_button(h: &H) -> egui_kittest::Node<'_> {
-    h.query_all_by_label("Mode").find(|n| n.rect().top() > 30.0).expect("compact Mode button")
+    h.query_all_by_label("Mode")
+        .find(|n| n.rect().top() > 30.0)
+        .expect("compact Mode button")
 }
 
 fn long_note(fx: &Fx) -> PathBuf {
     let mut text = String::new();
     for i in 0..400 {
-        text.push_str(&format!("Line {i} of a long note with a little text to fill the row.\n\n"));
+        text.push_str(&format!(
+            "Line {i} of a long note with a little text to fill the row.\n\n"
+        ));
     }
     let p = fx.notes().join("Long.md");
     std::fs::write(&p, text).unwrap();
@@ -68,18 +76,29 @@ fn ctrl_wheel_changes_both_fonts_in_whole_points_and_clamps() {
     let fx = Fx::new();
     let mut h = ready(&fx, vec2(1100.0, 720.0));
     open(&mut h, fx.notes().join("Welcome.md"));
-    let (e0, p0) = (st(&mut h).config.editor_font_size, st(&mut h).config.preview_font_size);
+    let (e0, p0) = (
+        st(&mut h).config.editor_font_size,
+        st(&mut h).config.preview_font_size,
+    );
     wheel_with_ctrl(&mut h, 1.0);
     assert_eq!(st(&mut h).config.editor_font_size, e0 + 1.0);
     assert_eq!(st(&mut h).config.preview_font_size, p0 + 1.0);
-    assert_eq!(st(&mut h).config.ui_zoom, 1.0, "the wheel does not touch the UI zoom");
+    assert_eq!(
+        st(&mut h).config.ui_zoom,
+        1.0,
+        "the wheel does not touch the UI zoom"
+    );
     wheel_with_ctrl(&mut h, -2.0);
     assert_eq!(st(&mut h).config.editor_font_size, e0 - 1.0);
     // Clamped at the range of the settings.
     st(&mut h).config.editor_font_size = 6.0;
     wheel_with_ctrl(&mut h, -1.0);
     assert_eq!(st(&mut h).config.editor_font_size, 6.0);
-    let msg = st(&mut h).status.current().map(|m| m.text.clone()).unwrap_or_default();
+    let msg = st(&mut h)
+        .status
+        .current()
+        .map(|m| m.text.clone())
+        .unwrap_or_default();
     assert!(msg.starts_with("Font "), "{msg}");
 }
 
@@ -104,7 +123,10 @@ fn ctrl_wheel_keeps_the_top_line_of_the_editor() {
         wheel_with_ctrl(&mut h, 1.0);
     }
     let (off1, l1) = line(&mut h);
-    assert!(off1 > off0, "taller lines move the same line further down: {off0} -> {off1}");
+    assert!(
+        off1 > off0,
+        "taller lines move the same line further down: {off0} -> {off1}"
+    );
     assert!((l1 - l0).abs() < 2.5, "top line stays: {l0} -> {l1}");
 }
 
@@ -115,7 +137,11 @@ fn ctrl_equals_and_plus_zoom_the_ui_and_the_message_names_it() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Equals);
     settle(&mut h);
     assert!((st(&mut h).config.ui_zoom - 1.1).abs() < 1e-4);
-    let msg = st(&mut h).status.current().map(|m| m.text.clone()).unwrap_or_default();
+    let msg = st(&mut h)
+        .status
+        .current()
+        .map(|m| m.text.clone())
+        .unwrap_or_default();
     assert_eq!(msg, "Zoom 110 %");
 }
 
@@ -123,16 +149,39 @@ fn ctrl_equals_and_plus_zoom_the_ui_and_the_message_names_it() {
 fn long_tab_names_are_elided_in_the_middle_and_keep_the_extension() {
     let fx = Fx::new();
     let mut h = ready(&fx, vec2(1100.0, 720.0));
-    let long = fx.notes().join("a-very-long-note-name-that-would-take-half-the-tab-strip-by-itself-2024.md");
+    let long = fx
+        .notes()
+        .join("a-very-long-note-name-that-would-take-half-the-tab-strip-by-itself-2024.md");
     std::fs::write(&long, "# x\n").unwrap();
     open(&mut h, long);
     open(&mut h, fx.notes().join("Welcome.md"));
-    let tabs: Vec<_> = h.query_all_by_role(Role::Tab).map(|n| (n.accesskit_node().label().unwrap_or_default().to_string(), n.rect())).collect();
-    let (name, r) = tabs.iter().find(|(n, _)| n.starts_with("a-very-long")).expect("long tab");
-    assert!(name.ends_with("2024.md"), "accessible name keeps the full title: {name}");
+    let tabs: Vec<_> = h
+        .query_all_by_role(Role::Tab)
+        .map(|n| {
+            (
+                n.accesskit_node().label().unwrap_or_default().to_string(),
+                n.rect(),
+            )
+        })
+        .collect();
+    let (name, r) = tabs
+        .iter()
+        .find(|(n, _)| n.starts_with("a-very-long"))
+        .expect("long tab");
+    assert!(
+        name.ends_with("2024.md"),
+        "accessible name keeps the full title: {name}"
+    );
     let font = 13.0;
-    assert!(r.width() <= font * 13.0 + 36.0 + 1.0, "tab width {}", r.width());
-    let short = tabs.iter().find(|(n, _)| n == "Welcome.md").expect("short tab");
+    assert!(
+        r.width() <= font * 13.0 + 36.0 + 1.0,
+        "tab width {}",
+        r.width()
+    );
+    let short = tabs
+        .iter()
+        .find(|(n, _)| n == "Welcome.md")
+        .expect("short tab");
     assert!(short.1.width() < r.width());
     let p = shot(&mut h, "uxpolish_long_tab_names");
     assert!(p.exists());
@@ -150,11 +199,17 @@ fn preview_font_is_applied_from_the_view_menu_and_changes_the_preview() {
     settle(&mut h);
     let a = shot(&mut h, "uxpolish_preview_font_default");
     let before = std::fs::read(&a).unwrap();
-    st(&mut h).commands.push(Command::SetPreviewFont("sans".into()));
+    st(&mut h)
+        .commands
+        .push(Command::SetPreviewFont("sans".into()));
     settle(&mut h);
     assert_eq!(st(&mut h).config.preview_font, "sans");
     let b = shot(&mut h, "uxpolish_preview_font_sans");
-    assert_ne!(before, std::fs::read(&b).unwrap(), "the preview is drawn with another font");
+    assert_ne!(
+        before,
+        std::fs::read(&b).unwrap(),
+        "the preview is drawn with another font"
+    );
     // The View menu offers the choice.
     h.get_by_label("View").click();
     settle(&mut h);
@@ -183,10 +238,16 @@ fn view_toolbar_collapse_and_chevron_animate_then_go_quiet() {
         }
     }
     eprintln!("UXPOLISH glide frames with an immediate repaint: {animating}");
-    assert!(animating <= 6, "the glide takes a few frames, not more: {animating}");
+    assert!(
+        animating <= 6,
+        "the glide takes a few frames, not more: {animating}"
+    );
     for _ in 0..3 {
         h.step();
-        assert!(!wants_immediate_repaint(&h), "no repaint left after the animation settled");
+        assert!(
+            !wants_immediate_repaint(&h),
+            "no repaint left after the animation settled"
+        );
     }
     tab_view_button(&h);
     assert!(h.query_by_label("Split").is_none(), "compact form");
@@ -198,7 +259,10 @@ fn view_toolbar_collapse_and_chevron_animate_then_go_quiet() {
     }
     for _ in 0..3 {
         h.step();
-        assert!(!wants_immediate_repaint(&h), "idle again with the menu open");
+        assert!(
+            !wants_immediate_repaint(&h),
+            "idle again with the menu open"
+        );
     }
     let node = tab_view_button(&h);
     assert_eq!(node.accesskit_node().data().is_expanded(), Some(true));
@@ -236,7 +300,12 @@ fn reduce_motion_makes_every_transition_instant() {
 #[test]
 fn file_tree_with_long_names_screenshot() {
     let fx = Fx::new();
-    std::fs::write(fx.notes().join("an-extremely-long-file-name-in-the-tree-for-testing-ellipsis-2024.md"), "# x\n").unwrap();
+    std::fs::write(
+        fx.notes()
+            .join("an-extremely-long-file-name-in-the-tree-for-testing-ellipsis-2024.md"),
+        "# x\n",
+    )
+    .unwrap();
     let mut o = fx.opts(vec![fx.notes(), fx.journal()]);
     o.config.theme = iron_sheets_core::config::ThemePref::Dark;
     o.config.sidebar_width = 200.0;

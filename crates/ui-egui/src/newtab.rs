@@ -19,10 +19,24 @@ pub struct NewTabUi {
 /// Paints under the page's widgets: call before them with the tab's id.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
     let (image, quotes, file) = {
-        let e = state.ui.eff.get(&state.config, state.settings.theme.as_ref(), (state.config_gen, state.settings_gen));
+        let e = state.ui.eff.get(
+            &state.config,
+            state.settings.theme.as_ref(),
+            (state.config_gen, state.settings_gen),
+        );
         // A relative path is relative to the config folder.
-        let abs = |p: &str| if p.trim().is_empty() { String::new() } else { state.dirs.config.join(p.trim()).display().to_string() };
-        (abs(&e.newtab_image), e.newtab_quotes, abs(&e.newtab_quotes_file))
+        let abs = |p: &str| {
+            if p.trim().is_empty() {
+                String::new()
+            } else {
+                state.dirs.config.join(p.trim()).display().to_string()
+            }
+        };
+        (
+            abs(&e.newtab_image),
+            e.newtab_quotes,
+            abs(&e.newtab_quotes_file),
+        )
     };
     let full = ui.max_rect();
     let n = &mut state.ui.newtab;
@@ -38,21 +52,35 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
         if let ImgInfo::Failed(e) = n.images.info(&path) {
             if n.image_failed != path {
                 n.image_failed = path.clone();
-                state.status.error(format!("New-tab background image {image}: {e}"));
+                state
+                    .status
+                    .error(format!("New-tab background image {image}: {e}"));
             }
         } else if let Some(tex) = state.ui.newtab.images.texture(&path) {
             let [w, h] = tex.size();
             let k = (full.width() / w as f32).max(full.height() / h as f32);
-            let (fu, fv) = (full.width() / (w as f32 * k), full.height() / (h as f32 * k));
-            let uv = Rect::from_min_max(pos2((1.0 - fu) / 2.0, (1.0 - fv) / 2.0), pos2((1.0 + fu) / 2.0, (1.0 + fv) / 2.0));
+            let (fu, fv) = (
+                full.width() / (w as f32 * k),
+                full.height() / (h as f32 * k),
+            );
+            let uv = Rect::from_min_max(
+                pos2((1.0 - fu) / 2.0, (1.0 - fv) / 2.0),
+                pos2((1.0 + fu) / 2.0, (1.0 + fv) / 2.0),
+            );
             // Faded into the page colour so the text on top stays readable.
-            ui.painter_at(full).image(tex.id(), full, uv, Color32::from_white_alpha(60));
+            ui.painter_at(full)
+                .image(tex.id(), full, uv, Color32::from_white_alpha(60));
         }
     }
     if !quotes {
         return;
     }
-    let stale = state.ui.newtab.quote.as_ref().is_none_or(|(id, f, _)| *id != tab_id || *f != file);
+    let stale = state
+        .ui
+        .newtab
+        .quote
+        .as_ref()
+        .is_none_or(|(id, f, _)| *id != tab_id || *f != file);
     if stale {
         // shortcut: the quotes file is read on the UI thread once per new tab; a huge or network file would stall it.
         let (q, err) = pick(&file, seed());
@@ -61,11 +89,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
         }
         state.ui.newtab.quote = q.map(|q| (tab_id, file, q));
     }
-    let Some((_, _, q)) = &state.ui.newtab.quote else { return };
+    let Some((_, _, q)) = &state.ui.newtab.quote else {
+        return;
+    };
     let w = (full.width() - 40.0).clamp(0.0, 640.0);
-    let area = Rect::from_min_max(pos2(full.center().x - w / 2.0, full.bottom() - 120.0), pos2(full.center().x + w / 2.0, full.bottom() - 14.0));
+    let area = Rect::from_min_max(
+        pos2(full.center().x - w / 2.0, full.bottom() - 120.0),
+        pos2(full.center().x + w / 2.0, full.bottom() - 14.0),
+    );
     // A child ui, so the page's own layout does not move.
-    let mut ui = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::bottom_up(Align::Center)));
+    let mut ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(area)
+            .layout(Layout::bottom_up(Align::Center)),
+    );
     if let Some(a) = &q.author {
         ui.label(egui::RichText::new(format!("— {a}")).weak());
     }

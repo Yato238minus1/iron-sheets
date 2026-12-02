@@ -34,7 +34,11 @@ fn open_split(h: &mut H, p: PathBuf) {
 }
 
 fn open_split_wait(h: &mut H, p: PathBuf, wait: usize) {
-    st(h).commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+    st(h).commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
     settle(h);
     st(h).commands.push(Command::SetViewMode(ViewMode::Split));
     settle(h);
@@ -58,7 +62,10 @@ fn diff_fraction(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
         for x in 270..w {
             total += 1;
             let (p, q) = (a.get_pixel(x, y).0, b.get_pixel(x, y).0);
-            if p.iter().zip(q.iter()).any(|(u, v)| (*u as i32 - *v as i32).abs() > 24) {
+            if p.iter()
+                .zip(q.iter())
+                .any(|(u, v)| (*u as i32 - *v as i32).abs() > 24)
+            {
                 n += 1;
             }
         }
@@ -83,7 +90,10 @@ fn render(h: &mut H, name: &str) -> image::RgbaImage {
 /// A theme switch must give the same picture as starting in that theme.
 #[test]
 fn theme_switch_matches_fresh_start() {
-    for (from, to, tag) in [(ThemePref::Dark, ThemePref::Light, "dark-to-light"), (ThemePref::Light, ThemePref::Dark, "light-to-dark")] {
+    for (from, to, tag) in [
+        (ThemePref::Dark, ThemePref::Light, "dark-to-light"),
+        (ThemePref::Light, ThemePref::Dark, "light-to-dark"),
+    ] {
         let fx = Fx::new();
         let p = note_path(&fx);
         // Reference: start directly in the target theme.
@@ -105,7 +115,11 @@ fn theme_switch_matches_fresh_start() {
         let switched = render(&mut h, &format!("render-theme-{tag}-switched"));
         let d = diff_fraction(&reference, &switched);
         eprintln!("{tag}: differing pixels vs fresh start: {:.4}%", d * 100.0);
-        assert!(d < 0.001, "{tag}: switched theme differs from a fresh start in {:.3}% of pixels", d * 100.0);
+        assert!(
+            d < 0.001,
+            "{tag}: switched theme differs from a fresh start in {:.3}% of pixels",
+            d * 100.0
+        );
         // And back again.
         st(&mut h).config.theme = from;
         for _ in 0..20 {
@@ -117,8 +131,15 @@ fn theme_switch_matches_fresh_start() {
         open_split(&mut fresh_from, p.clone());
         let reference_from = render(&mut fresh_from, &format!("render-theme-{tag}-fresh-from"));
         let d = diff_fraction(&reference_from, &back);
-        eprintln!("{tag} back: differing pixels vs fresh start: {:.4}%", d * 100.0);
-        assert!(d < 0.001, "{tag} back: differs from a fresh start in {:.3}% of pixels", d * 100.0);
+        eprintln!(
+            "{tag} back: differing pixels vs fresh start: {:.4}%",
+            d * 100.0
+        );
+        assert!(
+            d < 0.001,
+            "{tag} back: differs from a fresh start in {:.3}% of pixels",
+            d * 100.0
+        );
     }
 }
 
@@ -167,9 +188,17 @@ fn tall_note(sections: usize) -> String {
     s
 }
 
-fn scroll_trace_note(over_editor: bool, step: f32, frames: usize, from_top: bool, warm: bool, note: String) -> Trace {
+fn scroll_trace_note(
+    over_editor: bool,
+    step: f32,
+    frames: usize,
+    from_top: bool,
+    warm: bool,
+    note: String,
+) -> Trace {
     let fx = Fx::new();
-    std::fs::copy(fx.journal().join("picture.png"), fx.notes().join("pic.png")).expect("copy image");
+    std::fs::copy(fx.journal().join("picture.png"), fx.notes().join("pic.png"))
+        .expect("copy image");
     let mut tall = image::RgbaImage::new(120, 300);
     for (x, y, px) in tall.enumerate_pixels_mut() {
         *px = image::Rgba([(x * 2) as u8, (y % 256) as u8, 90, 255]);
@@ -184,13 +213,28 @@ fn scroll_trace_note(over_editor: bool, step: f32, frames: usize, from_top: bool
         h.step();
         std::thread::sleep(Duration::from_millis(5));
     }
-    let pos = if over_editor { egui::pos2(450.0, 300.0) } else { egui::pos2(900.0, 300.0) };
+    let pos = if over_editor {
+        egui::pos2(450.0, 300.0)
+    } else {
+        egui::pos2(900.0, 300.0)
+    };
     h.event(egui::Event::PointerMoved(pos));
     h.step();
     if !from_top {
         // Start in the middle of the note.
-        let mid = st(&mut h).tabs.active_tab().expect("tab").editor_scroll.max_offset() / 2.0;
-        st(&mut h).tabs.active_tab_mut().expect("tab").editor_scroll.force = Some(mid);
+        let mid = st(&mut h)
+            .tabs
+            .active_tab()
+            .expect("tab")
+            .editor_scroll
+            .max_offset()
+            / 2.0;
+        st(&mut h)
+            .tabs
+            .active_tab_mut()
+            .expect("tab")
+            .editor_scroll
+            .force = Some(mid);
         for _ in 0..30 {
             h.step();
         }
@@ -216,12 +260,23 @@ fn scroll_trace_note(over_editor: bool, step: f32, frames: usize, from_top: bool
         let t = st(&mut h).tabs.active_tab().expect("tab");
         (t.editor_scroll.map.clone(), t.preview_scroll.map.clone())
     };
-    Trace { frames: frames_v, driven: frames, editor_map: em, preview_map: pm }
+    Trace {
+        frames: frames_v,
+        driven: frames,
+        editor_map: em,
+        preview_map: pm,
+    }
 }
 
 /// (max step ratio, max step in px, max |second difference|) of the follower pane relative to the driver's step.
 fn analyse(t: &Trace, driver_is_editor: bool) -> (f32, f32, f32) {
-    let off = |f: &(f32, f32)| if driver_is_editor { (f.0, f.1) } else { (f.1, f.0) };
+    let off = |f: &(f32, f32)| {
+        if driver_is_editor {
+            (f.0, f.1)
+        } else {
+            (f.1, f.0)
+        }
+    };
     let mut max_ratio = 0.0f32;
     let mut max_step = 0.0f32;
     let mut max_d2 = 0.0f32;
@@ -240,19 +295,32 @@ fn analyse(t: &Trace, driver_is_editor: bool) -> (f32, f32, f32) {
         prev_follow_step = df;
     }
     d2s.sort_by(f32::total_cmp);
-    eprintln!("   step change p50 {:.2}, p90 {:.2}, p99 {:.2}", d2s[d2s.len() / 2], d2s[d2s.len() * 9 / 10], d2s[d2s.len() * 99 / 100]);
+    eprintln!(
+        "   step change p50 {:.2}, p90 {:.2}, p99 {:.2}",
+        d2s[d2s.len() / 2],
+        d2s[d2s.len() * 9 / 10],
+        d2s[d2s.len() * 99 / 100]
+    );
     (max_ratio, max_step, max_d2)
 }
 
 /// Position error of the follower in the driver's pixels: where the driver would have to be for the follower to be
 /// exactly in sync, minus where it is (final maps; positive = follower lags). Returns (max |err|, mean |err|).
 fn lag(t: &Trace, driver_is_editor: bool) -> (f32, f32) {
-    let (dm, fm) = if driver_is_editor { (&t.editor_map, &t.preview_map) } else { (&t.preview_map, &t.editor_map) };
+    let (dm, fm) = if driver_is_editor {
+        (&t.editor_map, &t.preview_map)
+    } else {
+        (&t.preview_map, &t.editor_map)
+    };
     let mut max = 0.0f32;
     let mut sum = 0.0f32;
     let mut n = 0;
     for f in &t.frames[3..t.driven] {
-        let (d, fo) = if driver_is_editor { (f.0, f.1) } else { (f.1, f.0) };
+        let (d, fo) = if driver_is_editor {
+            (f.0, f.1)
+        } else {
+            (f.1, f.0)
+        };
         let want = dm.y_for_line(fm.line_for_y(fo));
         let e = (d - want).abs();
         if e > 1.0 && std::env::var_os("TRACE").is_some() {
@@ -267,9 +335,17 @@ fn lag(t: &Trace, driver_is_editor: bool) -> (f32, f32) {
 
 /// Where the follower rests after the scrolling stopped, compared with where the final maps say it belongs.
 fn rest_error(t: &Trace, driver_is_editor: bool) -> f32 {
-    let (dm, fm) = if driver_is_editor { (&t.editor_map, &t.preview_map) } else { (&t.preview_map, &t.editor_map) };
+    let (dm, fm) = if driver_is_editor {
+        (&t.editor_map, &t.preview_map)
+    } else {
+        (&t.preview_map, &t.editor_map)
+    };
     let f = t.frames.last().expect("frames");
-    let (d, fo) = if driver_is_editor { (f.0, f.1) } else { (f.1, f.0) };
+    let (d, fo) = if driver_is_editor {
+        (f.0, f.1)
+    } else {
+        (f.1, f.0)
+    };
     (dm.y_for_line(fm.line_for_y(fo)) - d).abs()
 }
 
@@ -278,16 +354,35 @@ fn scroll_sync_smoothness_report() {
     // (name, editor drives, warm, tall-block note, sections)
     for (name, over_editor, warm, tall, sections) in [
         ("editor drives preview (warm)", true, true, false, 60),
-        ("editor drives preview (cold, 800 sections)", true, false, false, 800),
+        (
+            "editor drives preview (cold, 800 sections)",
+            true,
+            false,
+            false,
+            800,
+        ),
         ("preview drives editor (warm)", false, true, false, 60),
         ("tall blocks: editor drives preview", true, true, true, 40),
         ("tall blocks: preview drives editor", false, true, true, 40),
     ] {
-        let t = scroll_trace_note(over_editor, 6.0, 500, false, warm, if tall { tall_note(sections) } else { mixed_note(sections) });
+        let t = scroll_trace_note(
+            over_editor,
+            6.0,
+            500,
+            false,
+            warm,
+            if tall {
+                tall_note(sections)
+            } else {
+                mixed_note(sections)
+            },
+        );
         let (ratio, step, d2) = analyse(&t, over_editor);
         let (e, p) = *t.frames.last().expect("frames");
         let moved = (t.frames[0].0 - e).abs().max((t.frames[0].1 - p).abs());
-        eprintln!("{name}: max follower/driver step ratio {ratio:.2}, max follower step {step:.1} px, max step change {d2:.1} px (moved {moved:.0} px)");
+        eprintln!(
+            "{name}: max follower/driver step ratio {ratio:.2}, max follower step {step:.1} px, max step change {d2:.1} px (moved {moved:.0} px)"
+        );
         {
             // Where is the worst follower step (source line, in the editor's map)?
             let off = |f: &(f32, f32)| if over_editor { (f.0, f.1) } else { (f.1, f.0) };
@@ -299,11 +394,21 @@ fn scroll_sync_smoothness_report() {
                 }
             }
             let f = off(&t.frames[worst.1]);
-            let line = if over_editor { t.editor_map.line_for_y(f.0) } else { t.preview_map.line_for_y(f.0) };
-            eprintln!("{name}: worst follower step {:.1} px at frame {} (source line {line:.1})", worst.0, worst.1);
+            let line = if over_editor {
+                t.editor_map.line_for_y(f.0)
+            } else {
+                t.preview_map.line_for_y(f.0)
+            };
+            eprintln!(
+                "{name}: worst follower step {:.1} px at frame {} (source line {line:.1})",
+                worst.0, worst.1
+            );
         }
         let (lmax, lmean) = lag(&t, over_editor);
-        eprintln!("{name}: follower position error vs driver: max {lmax:.1} px, mean {lmean:.1} px, at rest {:.1} px", rest_error(&t, over_editor));
+        eprintln!(
+            "{name}: follower position error vs driver: max {lmax:.1} px, mean {lmean:.1} px, at rest {:.1} px",
+            rest_error(&t, over_editor)
+        );
         if std::env::var_os("SOFT").is_some() {
             continue; // report only (used to record numbers of an older build)
         }
@@ -311,13 +416,25 @@ fn scroll_sync_smoothness_report() {
             // Same-frame sync: the preview is where the map says it belongs, not one frame behind.
             let allowed = if warm { 1.0 } else { 100.0 };
             assert!(lmax <= allowed, "{name}: preview position error {lmax} px");
-            assert!(rest_error(&t, over_editor) < 1.0, "{name}: preview rests off its target");
-            assert!(ratio < 12.0, "{name}: preview jumped {ratio}x the editor step");
+            assert!(
+                rest_error(&t, over_editor) < 1.0,
+                "{name}: preview rests off its target"
+            );
+            assert!(
+                ratio < 12.0,
+                "{name}: preview jumped {ratio}x the editor step"
+            );
         } else {
-            assert!(ratio < 4.0, "{name}: editor jumped {ratio}x the preview step");
+            assert!(
+                ratio < 4.0,
+                "{name}: editor jumped {ratio}x the preview step"
+            );
             // Same-frame sync in this direction too (one frame of lag at 6 px per frame was a constant 6 px error; what is
             // left are a few frames where the preview corrects its own offset after block heights settled).
-            assert!(lmax <= 3.0 && lmean < 0.5, "{name}: editor position error max {lmax} px, mean {lmean} px");
+            assert!(
+                lmax <= 3.0 && lmean < 0.5,
+                "{name}: editor position error max {lmax} px, mean {lmean} px"
+            );
         }
         if std::env::var_os("TRACE").is_some() {
             for (i, f) in t.frames.iter().enumerate() {

@@ -26,7 +26,10 @@ fn coloured(img: &image::RgbaImage) -> f32 {
         for x in (320..w.min(1000)).step_by(2) {
             let p = img.get_pixel(x, y).0;
             n += 1;
-            if p[..3].iter().max().copied().unwrap_or(0) as i32 - p[..3].iter().min().copied().unwrap_or(0) as i32 > 60 {
+            if p[..3].iter().max().copied().unwrap_or(0) as i32
+                - p[..3].iter().min().copied().unwrap_or(0) as i32
+                > 60
+            {
                 c += 1;
             }
         }
@@ -46,30 +49,58 @@ fn five_mb_note_is_highlighted_where_it_is_visible() {
     let path = fx.notes().join("Big5.md");
     std::fs::write(&path, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     {
         let st = &mut h.state_mut().app().state;
-        st.commands.push(Command::OpenPath { path: path.clone(), new_tab: true, line: None });
+        st.commands.push(Command::OpenPath {
+            path: path.clone(),
+            new_tab: true,
+            line: None,
+        });
         st.commands.push(Command::SetViewMode(ViewMode::Source));
     }
     settle(&mut h);
     // Top.
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(0..0);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(0..0);
     for _ in 0..8 {
         h.step();
     }
     let top = render(&mut h);
     shot(&mut h, "bignote-1-top");
-    assert!(coloured(&top) > 0.002, "highlighted at the top: {}", coloured(&top));
+    assert!(
+        coloured(&top) > 0.002,
+        "highlighted at the top: {}",
+        coloured(&top)
+    );
     // Middle: inside a code block, a table, ...
     let mid = text[..text.len() / 2].rfind("```rust").expect("fence") + 8;
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(mid..mid);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
     for _ in 0..10 {
         h.step();
     }
     let middle = render(&mut h);
     shot(&mut h, "bignote-2-middle");
-    assert!(coloured(&middle) > 0.002, "highlighted in the middle: {}", coloured(&middle));
+    assert!(
+        coloured(&middle) > 0.002,
+        "highlighted in the middle: {}",
+        coloured(&middle)
+    );
     // End.
     h.key_press_modifiers(Modifiers::CTRL, Key::End);
     for _ in 0..10 {
@@ -77,12 +108,19 @@ fn five_mb_note_is_highlighted_where_it_is_visible() {
     }
     let end = render(&mut h);
     shot(&mut h, "bignote-3-end");
-    assert!(coloured(&end) > 0.002, "highlighted at the end: {}", coloured(&end));
+    assert!(
+        coloured(&end) > 0.002,
+        "highlighted at the end: {}",
+        coloured(&end)
+    );
     let st = &mut h.state_mut().app().state;
     let id = st.tabs.active_tab().expect("tab").id;
     let s = st.ui.editor.stats(id).expect("stats");
     assert_eq!(s.chars, text.chars().count());
-    assert!(s.placeholders > 1000, "the rest of the note is still estimated: {s:?}");
+    assert!(
+        s.placeholders > 1000,
+        "the rest of the note is still estimated: {s:?}"
+    );
 }
 
 #[test]
@@ -94,7 +132,11 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     {
         let st = &mut h.state_mut().app().state;
-        st.commands.push(Command::OpenPath { path: path.clone(), new_tab: true, line: None });
+        st.commands.push(Command::OpenPath {
+            path: path.clone(),
+            new_tab: true,
+            line: None,
+        });
         st.commands.push(Command::SetViewMode(ViewMode::Source));
     }
     let placeholders = |h: &mut egui_kittest::Harness<'static, Slot>| {
@@ -119,6 +161,9 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
         h.step();
     }
     let p2 = placeholders(&mut h);
-    assert_eq!(p1, p2, "no more idle work once the window around the viewport is exact");
+    assert_eq!(
+        p1, p2,
+        "no more idle work once the window around the viewport is exact"
+    );
     assert!(p2 > 1000, "far paragraphs stay estimated: {p2}");
 }

@@ -72,7 +72,10 @@ pub enum SlotContent {
     Math(Arc<MathBitmap>),
     Image(PathBuf),
     #[cfg(feature = "excalidraw")]
-    Excalidraw { tex_key: PathBuf, target: PathBuf },
+    Excalidraw {
+        tex_key: PathBuf,
+        target: PathBuf,
+    },
     /// Nothing to paint: a displayed glyph that stands for typed source (`→` for `->`), see [`arrows`].
     Text,
 }
@@ -96,7 +99,16 @@ pub struct Slot {
 impl Slot {
     /// The char `ch` of the galley shows `text` (the typed source) in another form.
     fn typed(ch: usize, text: &str) -> Slot {
-        Slot { ch, w: 0.0, h: 0.0, baseline: 0.0, row_l: 0.0, row_a: 0.0, content: SlotContent::Text, text: text.into() }
+        Slot {
+            ch,
+            w: 0.0,
+            h: 0.0,
+            baseline: 0.0,
+            row_l: 0.0,
+            row_a: 0.0,
+            content: SlotContent::Text,
+            text: text.into(),
+        }
     }
 }
 
@@ -139,14 +151,22 @@ fn kbd_boxes(g: &Galley, runs: &[(Range<usize>, Color32, Color32)]) -> Vec<Kbd> 
                     continue;
                 }
                 let top = row.pos.y + gl.pos.y - gl.font_ascent - 1.0;
-                let b = Rect::from_min_size(pos2(row.pos.x + gl.pos.x, top), vec2(gl.advance_width, gl.font_height + 2.0));
+                let b = Rect::from_min_size(
+                    pos2(row.pos.x + gl.pos.x, top),
+                    vec2(gl.advance_width, gl.font_height + 2.0),
+                );
                 rect = Some(rect.map_or(b, |u| u.union(b)));
             }
             if let Some(rect) = rect {
                 // The pad must not stick out of the text box where the keycap starts or ends a wrapped row.
                 let r = rect.expand2(vec2(KBD_PAD, 0.0));
-                let rect = Rect::from_x_y_ranges(r.min.x.max(0.0)..=r.max.x.min(g.size().x), r.y_range());
-                out.push(Kbd { rect, fill: *fill, border: *border });
+                let rect =
+                    Rect::from_x_y_ranges(r.min.x.max(0.0)..=r.max.x.min(g.size().x), r.y_range());
+                out.push(Kbd {
+                    rect,
+                    fill: *fill,
+                    border: *border,
+                });
             }
         }
         base += row.char_count_including_newline().0;
@@ -170,12 +190,26 @@ pub struct TableLayout {
 }
 
 pub enum Body {
-    Text { tb: TextBox, rule_below: bool },
-    Code { galley: Arc<Galley>, lang: String, text_w: f32 },
+    Text {
+        tb: TextBox,
+        rule_below: bool,
+    },
+    Code {
+        galley: Arc<Galley>,
+        lang: String,
+        text_w: f32,
+    },
     Table(TableLayout),
     Rule,
-    Math { bm: Arc<MathBitmap>, w: f32, h: f32 },
-    Image { path: PathBuf, size: Vec2 },
+    Math {
+        bm: Arc<MathBitmap>,
+        w: f32,
+        h: f32,
+    },
+    Image {
+        path: PathBuf,
+        size: Vec2,
+    },
     Diagram(Box<DiagramBody>),
     #[cfg(feature = "excalidraw")]
     Excalidraw(Box<ExcalidrawBody>),
@@ -211,7 +245,11 @@ pub struct DiagramBody {
 /// Position of block `i` among the Mermaid blocks of `doc`: the identity of a diagram while its source is edited.
 pub fn mermaid_ordinal(doc: &Document, i: usize) -> u32 {
     let is = |b: &Block| matches!(&b.kind, BlockKind::Code { lang, .. } if lang.eq_ignore_ascii_case("mermaid"));
-    if doc.blocks.get(i).is_some_and(is) { doc.blocks[..i].iter().filter(|b| is(b)).count() as u32 } else { 0 }
+    if doc.blocks.get(i).is_some_and(is) {
+        doc.blocks[..i].iter().filter(|b| is(b)).count() as u32
+    } else {
+        0
+    }
 }
 
 pub const EMBED_PAD: f32 = 8.0;
@@ -275,7 +313,9 @@ pub fn cell_dx(t: &TableLayout, c: usize, tb: &TextBox) -> f32 {
 pub fn container_indent(c: &Container) -> f32 {
     match &c.kind {
         ContainerKind::Quote | ContainerKind::Alert { .. } => 18.0,
-        ContainerKind::ListItem { ordered: Some(_), .. } => 28.0,
+        ContainerKind::ListItem {
+            ordered: Some(_), ..
+        } => 28.0,
         ContainerKind::ListItem { .. } => 24.0,
         ContainerKind::Footnote { .. } => 28.0,
     }
@@ -326,7 +366,11 @@ fn color_rgba(c: Color32) -> [u8; 4] {
 }
 
 fn dim(c: Color32, dark: bool) -> Color32 {
-    let t = if dark { Color32::from_gray(40) } else { Color32::from_gray(255) };
+    let t = if dark {
+        Color32::from_gray(40)
+    } else {
+        Color32::from_gray(255)
+    };
     c.lerp_to_gamma(t, 0.45)
 }
 
@@ -366,7 +410,16 @@ pub fn layout_job(ctx: &Context, job: LayoutJob) -> Arc<Galley> {
 }
 
 /// Longest first. `<=`/`>=` are in: in prose they are comparisons. `==` and `...` stay as typed.
-const ARROWS: [(&str, &str); 8] = [("<=>", "⇔"), ("<->", "↔"), ("->", "→"), ("<-", "←"), ("=>", "⇒"), ("<=", "≤"), (">=", "≥"), ("!=", "≠")];
+const ARROWS: [(&str, &str); 8] = [
+    ("<=>", "⇔"),
+    ("<->", "↔"),
+    ("->", "→"),
+    ("<-", "←"),
+    ("=>", "⇒"),
+    ("<=", "≤"),
+    (">=", "≥"),
+    ("!=", "≠"),
+];
 
 /// Arrow and operator sequences of `text` with the glyph that replaces each (byte range, glyph). A sequence touching
 /// another operator character (`-->`, `==>`, `!==`) stays as typed.
@@ -375,9 +428,16 @@ pub fn arrows(text: &str) -> Vec<(Range<usize>, &'static str)> {
     let b = text.as_bytes();
     let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {
-        let hit = if OPS.contains(&b[i]) { ARROWS.iter().find(|(p, _)| text[i..].starts_with(p)) } else { None };
+        let hit = if OPS.contains(&b[i]) {
+            ARROWS.iter().find(|(p, _)| text[i..].starts_with(p))
+        } else {
+            None
+        };
         match hit {
-            Some((p, g)) if (i == 0 || !OPS.contains(&b[i - 1])) && b.get(i + p.len()).is_none_or(|n| !OPS.contains(n)) => {
+            Some((p, g))
+                if (i == 0 || !OPS.contains(&b[i - 1]))
+                    && b.get(i + p.len()).is_none_or(|n| !OPS.contains(n)) =>
+            {
                 out.push((i..i + p.len(), *g));
                 i += p.len();
             }
@@ -418,7 +478,10 @@ fn push_seg(env: &Env, out: &mut Out, text: &str, fmt: &TextFormat, sp: &Span, s
             return out.text(text, fmt);
         }
         let mut at = 0;
-        for p in crate::editor::highlight::split_points(text, 0..text.len()).into_iter().chain([text.len()]) {
+        for p in crate::editor::highlight::split_points(text, 0..text.len())
+            .into_iter()
+            .chain([text.len()])
+        {
             let start = out.job.text.len();
             out.job.text.push_str(&text[at..p]);
             out.job.sections.push(egui::text::LayoutSection {
@@ -443,16 +506,30 @@ fn push_seg(env: &Env, out: &mut Out, text: &str, fmt: &TextFormat, sp: &Span, s
     }
 }
 
-fn span_format(env: &Env, style: Style, o: &TextOpts, link: Option<(&LinkTarget, bool)>) -> TextFormat {
+fn span_format(
+    env: &Env,
+    style: Style,
+    o: &TextOpts,
+    link: Option<(&LinkTarget, bool)>,
+) -> TextFormat {
     let st = env.style;
     let bold = o.bold || style.contains(Style::BOLD);
     let italic = o.italic || style.contains(Style::ITALIC);
     let mut size = o.size;
     let mut color = o.color;
-    let mut f = TextFormat { font_id: FontId::new(size, family(bold, italic)), color, valign: Align::Center, ..Default::default() };
+    let mut f = TextFormat {
+        font_id: FontId::new(size, family(bold, italic)),
+        color,
+        valign: Align::Center,
+        ..Default::default()
+    };
     if style.contains(Style::CODE) {
         size = o.size * 0.9;
-        color = if st.dark { Color32::from_rgb(235, 150, 165) } else { Color32::from_rgb(170, 40, 70) };
+        color = if st.dark {
+            Color32::from_rgb(235, 150, 165)
+        } else {
+            Color32::from_rgb(170, 40, 70)
+        };
         f.font_id = FontId::new(size, mono_family(st, bold, italic));
         f.background = st.code_bg;
         f.expand_bg = 1.0;
@@ -462,11 +539,19 @@ fn span_format(env: &Env, style: Style, o: &TextOpts, link: Option<(&LinkTarget,
         f.font_id = FontId::new(size, mono_family(st, bold, false));
     }
     if style.contains(Style::HIGHLIGHT) {
-        f.background = if st.dark { Color32::from_rgb(110, 95, 20) } else { Color32::from_rgb(255, 240, 130) };
+        f.background = if st.dark {
+            Color32::from_rgb(110, 95, 20)
+        } else {
+            Color32::from_rgb(255, 240, 130)
+        };
     }
     if style.contains(Style::TAG) {
         color = st.link;
-        f.background = if st.dark { Color32::from_rgb(40, 55, 80) } else { Color32::from_rgb(225, 235, 250) };
+        f.background = if st.dark {
+            Color32::from_rgb(40, 55, 80)
+        } else {
+            Color32::from_rgb(225, 235, 250)
+        };
     }
     if style.contains(Style::DIM) {
         color = dim(color, st.dark);
@@ -474,7 +559,11 @@ fn span_format(env: &Env, style: Style, o: &TextOpts, link: Option<(&LinkTarget,
     if style.contains(Style::SUP) || style.contains(Style::SUB) {
         size *= 0.75;
         f.font_id = FontId::new(size, f.font_id.family.clone());
-        f.valign = if style.contains(Style::SUP) { Align::Min } else { Align::Max };
+        f.valign = if style.contains(Style::SUP) {
+            Align::Min
+        } else {
+            Align::Max
+        };
     }
     if style.contains(Style::STRIKE) {
         f.strikethrough = Stroke::new(1.0, color);
@@ -496,16 +585,30 @@ fn span_format(env: &Env, style: Style, o: &TextOpts, link: Option<(&LinkTarget,
 
 /// (row height, baseline y inside the row) of plain text at `size`.
 fn probe(env: &Env, size: f32) -> (f32, f32) {
-    let job = LayoutJob::single_section("x".into(), TextFormat::simple(FontId::new(size, family(false, false)), Color32::WHITE));
+    let job = LayoutJob::single_section(
+        "x".into(),
+        TextFormat::simple(FontId::new(size, family(false, false)), Color32::WHITE),
+    );
     let g = layout_job(env.ctx, job);
     match g.rows.first() {
-        Some(r) => (r.size.y, r.glyphs.first().map_or(r.size.y * 0.8, |gl| gl.pos.y)),
+        Some(r) => (
+            r.size.y,
+            r.glyphs.first().map_or(r.size.y * 0.8, |gl| gl.pos.y),
+        ),
         None => (size * 1.2, size),
     }
 }
 
 /// Appends a gap of `w` x `h` whose baseline sits `b` below its top.
-fn push_gap(job: &mut LayoutJob, env: &Env, o: &TextOpts, w: f32, h: f32, b: f32, chars: &mut usize) -> (f32, f32) {
+fn push_gap(
+    job: &mut LayoutJob,
+    env: &Env,
+    o: &TextOpts,
+    w: f32,
+    h: f32,
+    b: f32,
+    chars: &mut usize,
+) -> (f32, f32) {
     let (l, a) = probe(env, o.size);
     // Row height such that the object (b above the baseline, h - b below) fits when text is centred.
     let rh = l.max(l + 2.0 * (b - a)).max(2.0 * (h - b) + 2.0 * a - l);
@@ -529,7 +632,10 @@ pub fn resolve_image(env: &Env, src: &str, wiki: bool) -> Option<PathBuf> {
         return None;
     }
     if wiki {
-        let r = env.index.try_read().and_then(|ix| ix.resolve_file(s, Some(env.note)));
+        let r = env
+            .index
+            .try_read()
+            .and_then(|ix| ix.resolve_file(s, Some(env.note)));
         if let Some(p) = r {
             return Some(p);
         }
@@ -546,7 +652,10 @@ pub fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16)) {
+            if let (Some(h), Some(l)) = (
+                (b[i + 1] as char).to_digit(16),
+                (b[i + 2] as char).to_digit(16),
+            ) {
                 out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
@@ -575,7 +684,13 @@ pub fn build_text(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut bool
 }
 
 /// `subs`: show arrows as glyphs (see [`push_seg`]).
-fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut bool, subs: bool) -> TextBox {
+fn build_text_with(
+    env: &mut Env,
+    inl: &Inlines,
+    o: &TextOpts,
+    pending: &mut bool,
+    subs: bool,
+) -> TextBox {
     let mut job = LayoutJob::default();
     job.wrap.max_width = o.width;
     let mut chars = 0usize;
@@ -588,7 +703,11 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
     let mut spans: &[Span] = &inl.spans;
     let whole;
     if spans.is_empty() && !text.is_empty() {
-        whole = [Span { range: 0..text.len() as u32, style: Style::EMPTY, link: None }];
+        whole = [Span {
+            range: 0..text.len() as u32,
+            style: Style::EMPTY,
+            link: None,
+        }];
         spans = &whole;
     }
     for sp in spans {
@@ -609,10 +728,24 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
             while oi < inl.objects.len() && (inl.objects[oi].at as usize) < pos {
                 oi += 1;
             }
-            let obj = inl.objects.get(oi).filter(|ob| (ob.at as usize) < e && o.objects);
+            let obj = inl
+                .objects
+                .get(oi)
+                .filter(|ob| (ob.at as usize) < e && o.objects);
             let seg_end = obj.map_or(e, |ob| ob.at as usize);
             if seg_end > pos {
-                push_seg(env, &mut Out { job: &mut job, chars: &mut chars, slots: &mut slots }, &text[pos..seg_end], &fmt, sp, subs);
+                push_seg(
+                    env,
+                    &mut Out {
+                        job: &mut job,
+                        chars: &mut chars,
+                        slots: &mut slots,
+                    },
+                    &text[pos..seg_end],
+                    &fmt,
+                    sp,
+                    subs,
+                );
             }
             let Some(ob) = obj else { break };
             pos = ob.at as usize + OBJ.len_utf8();
@@ -620,19 +753,42 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
             match &ob.kind {
                 ObjectKind::Math { source } => {
                     let pt = o.size * 0.75;
-                    match env.math.math(source, false, pt, color_rgba(fmt.color), env.ppp * 4.0 / 3.0) {
+                    match env.math.math(
+                        source,
+                        false,
+                        pt,
+                        color_rgba(fmt.color),
+                        env.ppp * 4.0 / 3.0,
+                    ) {
                         MathResult::Ready(bm) => {
-                            let (w, h, b) = (bm.size_pt[0] * 4.0 / 3.0, bm.size_pt[1] * 4.0 / 3.0, bm.baseline_pt * 4.0 / 3.0);
+                            let (w, h, b) = (
+                                bm.size_pt[0] * 4.0 / 3.0,
+                                bm.size_pt[1] * 4.0 / 3.0,
+                                bm.baseline_pt * 4.0 / 3.0,
+                            );
                             let at = chars;
                             let (l, a) = push_gap(&mut job, env, o, w, h, b, &mut chars);
-                            slots.push(Slot { ch: at, w, h, baseline: b, row_l: l, row_a: a, content: SlotContent::Math(bm), text: obj_text(&ob.kind) });
+                            slots.push(Slot {
+                                ch: at,
+                                w,
+                                h,
+                                baseline: b,
+                                row_l: l,
+                                row_a: a,
+                                content: SlotContent::Math(bm),
+                                text: obj_text(&ob.kind),
+                            });
                         }
                         MathResult::Error(e) => {
                             let mut f = fmt.clone();
                             f.color = Color32::from_rgb(220, 70, 70);
                             let a = chars;
                             push(&mut job, source, f, &mut chars);
-                            links.push(LinkSpan { chars: a..chars, action: LinkAction::Tip, tip: e.to_string() });
+                            links.push(LinkSpan {
+                                chars: a..chars,
+                                action: LinkAction::Tip,
+                                tip: e.to_string(),
+                            });
                         }
                         MathResult::Pending => {
                             // A gap of about the final size, drawn empty until the formula arrives.
@@ -640,7 +796,16 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
                             let (w, h) = math_pending_size(source, o.size);
                             let at = chars;
                             let (l, a) = push_gap(&mut job, env, o, w, h, h * 0.8, &mut chars);
-                            slots.push(Slot { ch: at, w, h, baseline: h * 0.8, row_l: l, row_a: a, content: SlotContent::Image(PathBuf::new()), text: obj_text(&ob.kind) });
+                            slots.push(Slot {
+                                ch: at,
+                                w,
+                                h,
+                                baseline: h * 0.8,
+                                row_l: l,
+                                row_a: a,
+                                content: SlotContent::Image(PathBuf::new()),
+                                text: obj_text(&ob.kind),
+                            });
                         }
                         _ => {
                             let mut f = span_format(env, Style::CODE, o, None);
@@ -653,9 +818,10 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
                     let local = resolve_image(env, src, *wiki);
                     // shortcut: `is_file` stats the disk on the UI thread (once per re-layout of this block, layouts are cached), upgrade to an index lookup if slow network shares show up in frame times.
                     #[cfg(feature = "excalidraw")]
-                    let is_exc = local
-                        .as_ref()
-                        .is_some_and(|p| FileKind::from_path(p) == FileKind::Excalidraw && (p.is_file() || env.open.get(p).is_some()));
+                    let is_exc = local.as_ref().is_some_and(|p| {
+                        FileKind::from_path(p) == FileKind::Excalidraw
+                            && (p.is_file() || env.open.get(p).is_some())
+                    });
                     #[cfg(feature = "excalidraw")]
                     if is_exc && let Some(target_path) = local {
                         use std::hash::{Hash, Hasher};
@@ -668,15 +834,17 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
                         (env.note, &target_path, chars, !env.stack.is_empty()).hash(&mut sh);
                         let slot = sh.finish();
                         let inline_source = env.open.get(&target_path).map(|d| d.text.clone());
-                        let m = env.images.excalidraw(&key, slot, false, || ExcalidrawEmbedJob {
-                            path: target_path.clone(),
-                            source: inline_source,
-                            dark,
-                            w_pts: bucket,
-                            ppp,
-                            px_w: None,
-                            index: env.index.clone(),
-                        });
+                        let m = env
+                            .images
+                            .excalidraw(&key, slot, false, || ExcalidrawEmbedJob {
+                                path: target_path.clone(),
+                                source: inline_source,
+                                dark,
+                                w_pts: bucket,
+                                ppp,
+                                px_w: None,
+                                index: env.index.clone(),
+                            });
                         *pending |= m.pending;
                         match m.info {
                             ImgInfo::Known([iw, ih]) => {
@@ -694,21 +862,38 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
                                     baseline: b,
                                     row_l: l,
                                     row_a: a,
-                                    content: SlotContent::Excalidraw { tex_key: m.path, target: target_path },
+                                    content: SlotContent::Excalidraw {
+                                        tex_key: m.path,
+                                        target: target_path,
+                                    },
                                     text: obj_text(&ob.kind),
                                 });
                             }
                             ImgInfo::Unknown => {
                                 *pending = true;
-                                push(&mut job, if alt.is_empty() { "drawing" } else { alt }, fmt.clone(), &mut chars);
+                                push(
+                                    &mut job,
+                                    if alt.is_empty() { "drawing" } else { alt },
+                                    fmt.clone(),
+                                    &mut chars,
+                                );
                             }
                             ImgInfo::Failed(_) => {
                                 let mut f = fmt.clone();
                                 f.color = env.style.link;
                                 f.underline = Stroke::new(1.0, f.color);
                                 let a = chars;
-                                push(&mut job, if alt.is_empty() { src } else { alt }, f, &mut chars);
-                                links.push(LinkSpan { chars: a..chars, action: LinkAction::Target(LinkTarget::Url(src.clone())), tip: src.clone() });
+                                push(
+                                    &mut job,
+                                    if alt.is_empty() { src } else { alt },
+                                    f,
+                                    &mut chars,
+                                );
+                                links.push(LinkSpan {
+                                    chars: a..chars,
+                                    action: LinkAction::Target(LinkTarget::Url(src.clone())),
+                                    tip: src.clone(),
+                                });
                             }
                         }
                         pos = seg_end;
@@ -727,12 +912,26 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
                             let (l, a) = probe(env, o.size);
                             let b = (h - l) / 2.0 + a;
                             push_gap(&mut job, env, o, w, h, b, &mut chars);
-                            slots.push(Slot { ch: at, w, h, baseline: b, row_l: l, row_a: a, content: SlotContent::Image(p), text: obj_text(&ob.kind) });
+                            slots.push(Slot {
+                                ch: at,
+                                w,
+                                h,
+                                baseline: b,
+                                row_l: l,
+                                row_a: a,
+                                content: SlotContent::Image(p),
+                                text: obj_text(&ob.kind),
+                            });
                         }
                         // Size not known yet: only a network path or special file (the decode worker reads it).
                         (Some(_), Some(ImgInfo::Unknown)) => {
                             *pending = true;
-                            push(&mut job, if alt.is_empty() { "image" } else { alt }, fmt.clone(), &mut chars);
+                            push(
+                                &mut job,
+                                if alt.is_empty() { "image" } else { alt },
+                                fmt.clone(),
+                                &mut chars,
+                            );
                         }
                         _ => {
                             // Remote or broken: the alt text as a link.
@@ -740,8 +939,17 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
                             f.color = env.style.link;
                             f.underline = Stroke::new(1.0, f.color);
                             let a = chars;
-                            push(&mut job, if alt.is_empty() { src } else { alt }, f, &mut chars);
-                            links.push(LinkSpan { chars: a..chars, action: LinkAction::Target(LinkTarget::Url(src.clone())), tip: src.clone() });
+                            push(
+                                &mut job,
+                                if alt.is_empty() { src } else { alt },
+                                f,
+                                &mut chars,
+                            );
+                            links.push(LinkSpan {
+                                chars: a..chars,
+                                action: LinkAction::Target(LinkTarget::Url(src.clone())),
+                                tip: src.clone(),
+                            });
                         }
                     }
                 }
@@ -760,41 +968,84 @@ fn build_text_with(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut boo
                             t.push('#');
                             t.push_str(h);
                         }
-                        if unresolved { format!("{t} (not found)") } else { t }
+                        if unresolved {
+                            format!("{t} (not found)")
+                        } else {
+                            t
+                        }
                     }
                     LinkTarget::Footnote(f) => format!("Footnote {f}"),
                     LinkTarget::Tag(t) => format!("#{t}"),
                 };
-                links.push(LinkSpan { chars: start_chars..chars, action: LinkAction::Target(l.target.clone()), tip });
+                links.push(LinkSpan {
+                    chars: start_chars..chars,
+                    action: LinkAction::Target(l.target.clone()),
+                    tip,
+                });
             }
         }
     }
     if job.text.is_empty() {
-        job.append(" ", 0.0, TextFormat::simple(FontId::new(o.size, family(o.bold, o.italic)), o.color));
+        job.append(
+            " ",
+            0.0,
+            TextFormat::simple(FontId::new(o.size, family(o.bold, o.italic)), o.color),
+        );
     }
     // Air around each keycap: its first section and the one after it.
     for (b, _) in &kbd_runs {
-        for sec in job.sections.iter_mut().filter(|sec| sec.byte_range.start.0 == b.start || sec.byte_range.start.0 == b.end) {
+        for sec in job
+            .sections
+            .iter_mut()
+            .filter(|sec| sec.byte_range.start.0 == b.start || sec.byte_range.start.0 == b.end)
+        {
             sec.leading_space = KBD_LEAD;
         }
     }
     let st = env.style;
-    let (fill, border) = (if st.dark { Color32::from_gray(60) } else { Color32::from_gray(240) }, st.rule);
-    let runs: Vec<_> = kbd_runs.into_iter().map(|(_, c)| (c, fill, border)).collect();
+    let (fill, border) = (
+        if st.dark {
+            Color32::from_gray(60)
+        } else {
+            Color32::from_gray(240)
+        },
+        st.rule,
+    );
+    let runs: Vec<_> = kbd_runs
+        .into_iter()
+        .map(|(_, c)| (c, fill, border))
+        .collect();
     let galley = layout_job(env.ctx, job);
     let kbds = kbd_boxes(&galley, &runs);
-    TextBox { galley, links, slots, kbds }
+    TextBox {
+        galley,
+        links,
+        slots,
+        kbds,
+    }
 }
 
 fn mono_galley(env: &Env, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
     let text = if text.is_empty() { " " } else { text };
-    let mut job = LayoutJob::single_section(text.to_string(), TextFormat { font_id: FontId::new(size, env.style.code_family.clone()), color, ..Default::default() });
+    let mut job = LayoutJob::single_section(
+        text.to_string(),
+        TextFormat {
+            font_id: FontId::new(size, env.style.code_family.clone()),
+            color,
+            ..Default::default()
+        },
+    );
     job.wrap.max_width = width;
     layout_job(env.ctx, job)
 }
 
 fn plain_text(env: &mut Env, s: &str, o: &TextOpts) -> TextBox {
-    let inl = Inlines { text: s.to_string(), spans: vec![], links: vec![], objects: vec![] };
+    let inl = Inlines {
+        text: s.to_string(),
+        spans: vec![],
+        links: vec![],
+        objects: vec![],
+    };
     let mut p = false;
     build_text(env, &inl, o, &mut p)
 }
@@ -810,35 +1061,79 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
     for (k, c) in b.containers.iter().enumerate() {
         if let (true, ContainerKind::Alert { kind, title }) = (c.first, &c.kind) {
             let col = alert_color(kind, st.dark);
-            let tb =
-                plain_text(env, &alert_title(kind, title), &TextOpts { size: st.body_size, bold: true, italic: false, color: col, width: w, objects: false });
+            let tb = plain_text(
+                env,
+                &alert_title(kind, title),
+                &TextOpts {
+                    size: st.body_size,
+                    bold: true,
+                    italic: false,
+                    color: col,
+                    width: w,
+                    objects: false,
+                },
+            );
             head_h += tb.galley.size().y + 4.0;
             titles.push((k, tb.galley.clone(), col));
         }
     }
     let size = st.body_size;
-    let base = TextOpts { size, bold: false, italic: false, color: st.text, width: w, objects: true };
+    let base = TextOpts {
+        size,
+        bold: false,
+        italic: false,
+        color: st.text,
+        width: w,
+        objects: true,
+    };
     let mut first_line_h = size * 1.3;
     let (body, body_h) = match &b.kind {
         BlockKind::Paragraph(inl) => {
             let tb = build_text(env, inl, &base, &mut pending);
             first_line_h = tb.galley.rows.first().map_or(first_line_h, |r| r.size.y);
             let h = tb.size().y;
-            (Body::Text { tb, rule_below: false }, h)
+            (
+                Body::Text {
+                    tb,
+                    rule_below: false,
+                },
+                h,
+            )
         }
         BlockKind::Heading { level, content, .. } => {
-            let o = TextOpts { size: size * heading_scale(*level), bold: true, color: st.heading, ..base };
+            let o = TextOpts {
+                size: size * heading_scale(*level),
+                bold: true,
+                color: st.heading,
+                ..base
+            };
             let tb = build_text(env, content, &o, &mut pending);
             first_line_h = tb.galley.rows.first().map_or(first_line_h, |r| r.size.y);
             let rule = *level <= 2;
             let h = tb.size().y + if rule { 8.0 } else { 0.0 };
-            (Body::Text { tb, rule_below: rule }, h)
+            (
+                Body::Text {
+                    tb,
+                    rule_below: rule,
+                },
+                h,
+            )
         }
         BlockKind::Code { lang, text } if env.mermaid && lang.eq_ignore_ascii_case("mermaid") => {
             let (body, h, err) = mermaid_body(env, text, w, &mut pending);
             if let Some(e) = err {
-                let note = format!("Mermaid diagram could not be rendered: {}", mermaid::short(&e));
-                let o = TextOpts { size: st.body_size * 0.9, bold: false, italic: false, color: Color32::from_rgb(220, 70, 70), width: w, objects: false };
+                let note = format!(
+                    "Mermaid diagram could not be rendered: {}",
+                    mermaid::short(&e)
+                );
+                let o = TextOpts {
+                    size: st.body_size * 0.9,
+                    bold: false,
+                    italic: false,
+                    color: Color32::from_rgb(220, 70, 70),
+                    width: w,
+                    objects: false,
+                };
                 let g = plain_text(env, &note, &o).galley;
                 head_h += g.size().y + 4.0;
                 titles.push((usize::MAX, g, o.color));
@@ -858,54 +1153,142 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
         }
         BlockKind::Typst { source } => code_body(env, source, "typst", st.text, w, None),
         BlockKind::Html { text } => code_body(env, text, "html", dim(st.text, st.dark), w, None),
-        BlockKind::FrontMatter { text } => code_body(env, text, "front matter", dim(st.text, st.dark), w, None),
+        BlockKind::FrontMatter { text } => {
+            code_body(env, text, "front matter", dim(st.text, st.dark), w, None)
+        }
         BlockKind::Math { source } => {
             let pt = size * 0.75 * 1.2;
-            match env.math.math(source, true, pt, color_rgba(st.text), env.ppp * 4.0 / 3.0) {
+            match env
+                .math
+                .math(source, true, pt, color_rgba(st.text), env.ppp * 4.0 / 3.0)
+            {
                 MathResult::Ready(bm) => {
                     let (mw, mh) = (bm.size_pt[0] * 4.0 / 3.0, bm.size_pt[1] * 4.0 / 3.0);
                     (Body::Math { bm, w: mw, h: mh }, mh + 8.0)
                 }
                 MathResult::Error(e) => {
-                    let o = TextOpts { color: Color32::from_rgb(220, 70, 70), ..base };
+                    let o = TextOpts {
+                        color: Color32::from_rgb(220, 70, 70),
+                        ..base
+                    };
                     // The first line of the message sits under the red source (inline math keeps the tooltip only: no reflow in a line).
                     let msg = mermaid::short(&e);
                     let text = format!("{source}\n{msg}");
                     let cut = source.len() as u32 + 1;
                     let spans = vec![
-                        Span { range: 0..cut, style: Style::EMPTY, link: None },
-                        Span { range: cut..text.len() as u32, style: Style::ITALIC, link: None },
+                        Span {
+                            range: 0..cut,
+                            style: Style::EMPTY,
+                            link: None,
+                        },
+                        Span {
+                            range: cut..text.len() as u32,
+                            style: Style::ITALIC,
+                            link: None,
+                        },
                     ];
                     let mut p = false;
-                    let mut tb = build_text_with(env, &Inlines { text, spans, links: vec![], objects: vec![] }, &o, &mut p, false);
-                    tb.links.push(LinkSpan { chars: 0..source.chars().count(), action: LinkAction::Tip, tip: e.to_string() });
+                    let mut tb = build_text_with(
+                        env,
+                        &Inlines {
+                            text,
+                            spans,
+                            links: vec![],
+                            objects: vec![],
+                        },
+                        &o,
+                        &mut p,
+                        false,
+                    );
+                    tb.links.push(LinkSpan {
+                        chars: 0..source.chars().count(),
+                        action: LinkAction::Tip,
+                        tip: e.to_string(),
+                    });
                     let h = tb.size().y;
-                    (Body::Text { tb, rule_below: false }, h)
+                    (
+                        Body::Text {
+                            tb,
+                            rule_below: false,
+                        },
+                        h,
+                    )
                 }
                 MathResult::Pending => {
                     // A box of about the final size (the formula is not drawn yet), not the source: the block must not jump.
                     pending = true;
                     let h = math_pending_height(source, size);
-                    (Body::Image { path: PathBuf::new(), size: Vec2::new(w.min(240.0), h) }, h + 8.0)
+                    (
+                        Body::Image {
+                            path: PathBuf::new(),
+                            size: Vec2::new(w.min(240.0), h),
+                        },
+                        h + 8.0,
+                    )
                 }
                 _ => code_body(env, source, "math", st.text, w, None),
             }
         }
-        BlockKind::Table { aligns, header, rows } => table_body(env, aligns, header, rows, &base, &mut pending),
+        BlockKind::Table {
+            aligns,
+            header,
+            rows,
+        } => table_body(env, aligns, header, rows, &base, &mut pending),
         BlockKind::Rule => (Body::Rule, 10.0),
-        BlockKind::Image { src, alt, wiki, .. } => image_block(env, b, ImageRef { src, alt, wiki: *wiki }, w, &base, &mut pending),
-        BlockKind::Embed { target } if is_image_name(target) => image_block(env, b, ImageRef { src: target, alt: target, wiki: true }, w, &base, &mut pending),
+        BlockKind::Image { src, alt, wiki, .. } => image_block(
+            env,
+            b,
+            ImageRef {
+                src,
+                alt,
+                wiki: *wiki,
+            },
+            w,
+            &base,
+            &mut pending,
+        ),
+        BlockKind::Embed { target } if is_image_name(target) => image_block(
+            env,
+            b,
+            ImageRef {
+                src: target,
+                alt: target,
+                wiki: true,
+            },
+            w,
+            &base,
+            &mut pending,
+        ),
         BlockKind::Embed { target } => embed_body(env, b, target, w, &base, &mut pending),
     };
-    BlockLayout { height: head_h + body_h, head_h, indent, body_h, first_line_h, titles, body, pending }
+    BlockLayout {
+        height: head_h + body_h,
+        head_h,
+        indent,
+        body_h,
+        first_line_h,
+        titles,
+        body,
+        pending,
+    }
 }
 
 /// Height of a display formula that is still rendering: taller for the usual tall constructs, per source line.
 /// Measured on rendered formulas: `a^2 + b^2` is about 1.8 em, a sum with limits and a fraction about 3.9 em (the box adds 8 px around it).
 fn math_pending_height(source: &str, size: f32) -> f32 {
-    const TALL: [&str; 10] = ["sum", "int", "frac", "/", "lim", "prod", "mat", "binom", "root", "cases"];
-    let lines = source.lines().filter(|l| !l.trim().is_empty()).count().max(1) as f32;
-    let em = if TALL.iter().any(|t| source.contains(t)) { 3.8 } else { 1.8 };
+    const TALL: [&str; 10] = [
+        "sum", "int", "frac", "/", "lim", "prod", "mat", "binom", "root", "cases",
+    ];
+    let lines = source
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count()
+        .max(1) as f32;
+    let em = if TALL.iter().any(|t| source.contains(t)) {
+        3.8
+    } else {
+        1.8
+    };
     lines * em * size
 }
 
@@ -916,7 +1299,12 @@ fn math_pending_size(source: &str, size: f32) -> (f32, f32) {
 }
 
 /// The diagram as an image block (an estimated-size box while it renders). On failure the source as code and the reason.
-fn mermaid_body(env: &mut Env, src: &str, w: f32, pending: &mut bool) -> (Body, f32, Option<String>) {
+fn mermaid_body(
+    env: &mut Env,
+    src: &str,
+    w: f32,
+    pending: &mut bool,
+) -> (Body, f32, Option<String>) {
     use std::hash::{Hash, Hasher};
     // Cache key: source, theme, column width bucket, pixel density.
     let (dark, ppp, bucket) = (env.style.dark, env.ppp, (w / 64.0).ceil() * 64.0);
@@ -929,7 +1317,15 @@ fn mermaid_body(env: &mut Env, src: &str, w: f32, pending: &mut bool) -> (Body, 
         (env.note, env.mermaid_ordinal, !env.stack.is_empty()).hash(&mut h);
         h.finish()
     };
-    let m = env.images.mermaid(&path, slot, env.mermaid_hold, || mermaid::Job { source: src.to_string(), dark, w_pts: bucket, ppp, px_w: None });
+    let m = env
+        .images
+        .mermaid(&path, slot, env.mermaid_hold, || mermaid::Job {
+            source: src.to_string(),
+            dark,
+            w_pts: bucket,
+            ppp,
+            px_w: None,
+        });
     *pending |= m.pending;
     match m.info {
         ImgInfo::Known([iw, ih]) => {
@@ -938,27 +1334,60 @@ fn mermaid_body(env: &mut Env, src: &str, w: f32, pending: &mut bool) -> (Body, 
             let (mut texts, mut shapes, mut h) = (Vec::new(), Vec::new(), size.y);
             if let Some(t) = env.images.texts(&m.path) {
                 let sc = size.x / t.size[0].max(1.0);
-                texts = diagram::label_boxes(env.ctx, &t, sc).into_iter().map(|(p, tb)| (p.to_vec2(), tb)).collect();
+                texts = diagram::label_boxes(env.ctx, &t, sc)
+                    .into_iter()
+                    .map(|(p, tb)| (p.to_vec2(), tb))
+                    .collect();
                 shapes = diagram::label_shapes(&t, sc);
             }
             let err = m.err.map(|e| {
                 let f = FontId::new(env.style.body_size * 0.9, families().preview);
                 let mut job = LayoutJob::single_section(
-                    format!("Mermaid diagram could not be rendered: {}", mermaid::short(&e)),
-                    TextFormat { font_id: f, color: Color32::from_rgb(220, 70, 70), ..Default::default() },
+                    format!(
+                        "Mermaid diagram could not be rendered: {}",
+                        mermaid::short(&e)
+                    ),
+                    TextFormat {
+                        font_id: f,
+                        color: Color32::from_rgb(220, 70, 70),
+                        ..Default::default()
+                    },
                 );
                 job.wrap.max_width = w;
                 let g = layout_job(env.ctx, job);
                 h += g.size().y + 4.0;
                 g
             });
-            let key = env.images.slot_key(slot).map(Path::to_path_buf).unwrap_or_default();
-            (Body::Diagram(Box::new(DiagramBody { path: m.path, slot, key, size, texts, shapes, err })), h, None)
+            let key = env
+                .images
+                .slot_key(slot)
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+            (
+                Body::Diagram(Box::new(DiagramBody {
+                    path: m.path,
+                    slot,
+                    key,
+                    size,
+                    texts,
+                    shapes,
+                    err,
+                })),
+                h,
+                None,
+            )
         }
         // A diagram that has not rendered before: an estimate until it does.
         ImgInfo::Unknown => {
             *pending = true;
-            (Body::Image { path, size: Vec2::new(w.min(200.0), 80.0) }, 80.0, None)
+            (
+                Body::Image {
+                    path,
+                    size: Vec2::new(w.min(200.0), 80.0),
+                },
+                80.0,
+                None,
+            )
         }
         ImgInfo::Failed(e) => {
             let (body, h) = code_body(env, src, "mermaid", env.style.text, w, None);
@@ -968,33 +1397,79 @@ fn mermaid_body(env: &mut Env, src: &str, w: f32, pending: &mut bool) -> (Body, 
 }
 
 /// `runs` colour parts of `text` (see `CodeRun`); the gaps and everything without runs use `color`.
-fn code_body(env: &Env, text: &str, lang: &str, color: Color32, _w: f32, runs: Option<&[CodeRun]>) -> (Body, f32) {
+fn code_body(
+    env: &Env,
+    text: &str,
+    lang: &str,
+    color: Color32,
+    _w: f32,
+    runs: Option<&[CodeRun]>,
+) -> (Body, f32) {
     let size = env.style.body_size * 0.9;
     let text = text.trim_end_matches('\n');
     let g = match runs.filter(|r| !r.is_empty() && !text.is_empty()) {
         None => mono_galley(env, text, size, color, f32::INFINITY),
         Some(runs) => {
             let font_id = FontId::new(size, env.style.code_family.clone());
-            let mut job = LayoutJob { wrap: egui::text::TextWrapping { max_width: f32::INFINITY, ..Default::default() }, ..Default::default() };
+            let mut job = LayoutJob {
+                wrap: egui::text::TextWrapping {
+                    max_width: f32::INFINITY,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
             let mut pos = 0;
             for r in runs {
                 let (a, b) = (r.start as usize, (r.end as usize).min(text.len()));
-                let Some(s) = text.get(a..b).filter(|_| a >= pos) else { continue };
+                let Some(s) = text.get(a..b).filter(|_| a >= pos) else {
+                    continue;
+                };
                 if let Some(gap) = text.get(pos..a).filter(|g| !g.is_empty()) {
-                    job.append(gap, 0.0, TextFormat { font_id: font_id.clone(), color, ..Default::default() });
+                    job.append(
+                        gap,
+                        0.0,
+                        TextFormat {
+                            font_id: font_id.clone(),
+                            color,
+                            ..Default::default()
+                        },
+                    );
                 }
-                job.append(s, 0.0, TextFormat { font_id: font_id.clone(), color: env.style.code_color(r.class), ..Default::default() });
+                job.append(
+                    s,
+                    0.0,
+                    TextFormat {
+                        font_id: font_id.clone(),
+                        color: env.style.code_color(r.class),
+                        ..Default::default()
+                    },
+                );
                 pos = b;
             }
             if let Some(rest) = text.get(pos..).filter(|g| !g.is_empty()) {
-                job.append(rest, 0.0, TextFormat { font_id, color, ..Default::default() });
+                job.append(
+                    rest,
+                    0.0,
+                    TextFormat {
+                        font_id,
+                        color,
+                        ..Default::default()
+                    },
+                );
             }
             layout_job(env.ctx, job)
         }
     };
     let h = g.size().y + 2.0 * CODE_PAD;
     let text_w = g.size().x;
-    (Body::Code { galley: g, lang: lang.to_string(), text_w }, h)
+    (
+        Body::Code {
+            galley: g,
+            lang: lang.to_string(),
+            text_w,
+        },
+        h,
+    )
 }
 
 fn table_body(
@@ -1005,15 +1480,32 @@ fn table_body(
     base: &TextOpts,
     pending: &mut bool,
 ) -> (Body, f32) {
-    let ncols = rows.iter().map(|r| r.len()).chain([header.len(), aligns.len()]).max().unwrap_or(0).max(1);
+    let ncols = rows
+        .iter()
+        .map(|r| r.len())
+        .chain([header.len(), aligns.len()])
+        .max()
+        .unwrap_or(0)
+        .max(1);
     let empty = Inlines::default();
     let all: Vec<(&Inlines, bool)> = (0..=rows.len())
         .flat_map(|r| (0..ncols).map(move |c| (r, c)))
-        .map(|(r, c)| if r == 0 { (header.get(c).unwrap_or(&empty), true) } else { (rows[r - 1].get(c).unwrap_or(&empty), false) })
+        .map(|(r, c)| {
+            if r == 0 {
+                (header.get(c).unwrap_or(&empty), true)
+            } else {
+                (rows[r - 1].get(c).unwrap_or(&empty), false)
+            }
+        })
         .collect();
     // Natural widths, no wrapping.
     let mut cols = vec![40.0f32; ncols];
-    let o_nowrap = |bold| TextOpts { width: f32::INFINITY, bold, size: base.size, ..*base };
+    let o_nowrap = |bold| TextOpts {
+        width: f32::INFINITY,
+        bold,
+        size: base.size,
+        ..*base
+    };
     let mut natural: Vec<f32> = Vec::with_capacity(all.len());
     for (i, (inl, bold)) in all.iter().enumerate() {
         let tb = build_text(env, inl, &o_nowrap(*bold), pending);
@@ -1028,21 +1520,40 @@ fn table_body(
     let mut rows_h = vec![0.0f32; rows.len() + 1];
     for (i, (inl, bold)) in all.iter().enumerate() {
         let (r, c) = (i / ncols, i % ncols);
-        let o = TextOpts { width: cols[c] - 2.0 * TABLE_PAD_X, bold: *bold, ..*base };
+        let o = TextOpts {
+            width: cols[c] - 2.0 * TABLE_PAD_X,
+            bold: *bold,
+            ..*base
+        };
         let tb = build_text(env, inl, &o, pending);
         rows_h[r] = rows_h[r].max(tb.size().y + 2.0 * TABLE_PAD_Y);
         cells.push(tb);
     }
     let al: Vec<Align> = (0..ncols)
-        .map(|c| match aligns.get(c).copied().unwrap_or(iron_sheets_md::model::Align::None) {
-            iron_sheets_md::model::Align::Center => Align::Center,
-            iron_sheets_md::model::Align::Right => Align::Max,
-            _ => Align::Min,
+        .map(|c| {
+            match aligns
+                .get(c)
+                .copied()
+                .unwrap_or(iron_sheets_md::model::Align::None)
+            {
+                iron_sheets_md::model::Align::Center => Align::Center,
+                iron_sheets_md::model::Align::Right => Align::Max,
+                _ => Align::Min,
+            }
         })
         .collect();
     let total_w: f32 = cols.iter().sum();
     let h: f32 = rows_h.iter().sum();
-    (Body::Table(TableLayout { cols, rows_h, cells, aligns: al, total_w }), h)
+    (
+        Body::Table(TableLayout {
+            cols,
+            rows_h,
+            cells,
+            aligns: al,
+            total_w,
+        }),
+        h,
+    )
 }
 
 /// Rough height before a block has been laid out.
@@ -1052,15 +1563,29 @@ pub fn estimate(b: &Block, width: f32, size: f32) -> f32 {
         let per_line = (w / (sz * 0.5)).max(8.0);
         ((chars as f32 / per_line).ceil().max(1.0)) * sz * 1.25
     };
-    let head: f32 = b.containers.iter().filter(|c| c.first && matches!(c.kind, ContainerKind::Alert { .. })).count() as f32 * (size * 1.25 + 4.0);
+    let head: f32 = b
+        .containers
+        .iter()
+        .filter(|c| c.first && matches!(c.kind, ContainerKind::Alert { .. }))
+        .count() as f32
+        * (size * 1.25 + 4.0);
     head + match &b.kind {
         BlockKind::Paragraph(i) => text_h(i.text.len(), size),
-        BlockKind::Heading { level, content, .. } => text_h(content.text.len(), size * heading_scale(*level)) + if *level <= 2 { 8.0 } else { 0.0 },
-        BlockKind::Code { text, .. } | BlockKind::Html { text } | BlockKind::FrontMatter { text } => {
+        BlockKind::Heading { level, content, .. } => {
+            text_h(content.text.len(), size * heading_scale(*level))
+                + if *level <= 2 { 8.0 } else { 0.0 }
+        }
+        BlockKind::Code { text, .. }
+        | BlockKind::Html { text }
+        | BlockKind::FrontMatter { text } => {
             (text.matches('\n').count() as f32 + 1.0) * size * 0.9 * 1.25 + 2.0 * CODE_PAD
         }
-        BlockKind::Typst { source } | BlockKind::Math { source } => (source.matches('\n').count() as f32 + 1.0) * size * 1.25 + 2.0 * CODE_PAD,
-        BlockKind::Table { rows, .. } => (rows.len() as f32 + 1.0) * (size * 1.25 + 2.0 * TABLE_PAD_Y),
+        BlockKind::Typst { source } | BlockKind::Math { source } => {
+            (source.matches('\n').count() as f32 + 1.0) * size * 1.25 + 2.0 * CODE_PAD
+        }
+        BlockKind::Table { rows, .. } => {
+            (rows.len() as f32 + 1.0) * (size * 1.25 + 2.0 * TABLE_PAD_Y)
+        }
         BlockKind::Rule => 10.0,
         BlockKind::Image { .. } => 120.0,
         BlockKind::Embed { .. } => size * 3.0,
@@ -1079,7 +1604,9 @@ pub fn gap(sp: Spacing, size: f32) -> f32 {
 
 fn is_image_name(s: &str) -> bool {
     let l = s.split('|').next().unwrap_or(s).to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].iter().any(|e| l.ends_with(e))
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]
+        .iter()
+        .any(|e| l.ends_with(e))
 }
 
 #[cfg(feature = "excalidraw")]
@@ -1106,22 +1633,35 @@ fn excalidraw_body(
         sh.finish()
     };
     let inline_source = env.open.get(&target_path).map(|d| d.text.clone());
-    let m = env.images.excalidraw(&key, slot, false, || ExcalidrawEmbedJob {
-        path: target_path.clone(),
-        source: inline_source,
-        dark,
-        w_pts: bucket,
-        ppp,
-        px_w: None,
-        index: env.index.clone(),
-    });
+    let m = env
+        .images
+        .excalidraw(&key, slot, false, || ExcalidrawEmbedJob {
+            path: target_path.clone(),
+            source: inline_source,
+            dark,
+            w_pts: bucket,
+            ppp,
+            px_w: None,
+            index: env.index.clone(),
+        });
     *pending |= m.pending;
-    let slot_key = env.images.slot_key(slot).map(Path::to_path_buf).unwrap_or_else(|| key.clone());
+    let slot_key = env
+        .images
+        .slot_key(slot)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| key.clone());
     let err_galley = |msg: &str| {
         let f = FontId::new(env.style.body_size * 0.9, families().preview);
         let mut job = LayoutJob::single_section(
-            format!("Excalidraw drawing could not be rendered: {}", mermaid::short(msg)),
-            TextFormat { font_id: f, color: Color32::from_rgb(220, 70, 70), ..Default::default() },
+            format!(
+                "Excalidraw drawing could not be rendered: {}",
+                mermaid::short(msg)
+            ),
+            TextFormat {
+                font_id: f,
+                color: Color32::from_rgb(220, 70, 70),
+                ..Default::default()
+            },
         );
         job.wrap.max_width = w;
         layout_job(env.ctx, job)
@@ -1148,7 +1688,14 @@ fn excalidraw_body(
                 g
             });
             (
-                Body::Excalidraw(Box::new(ExcalidrawBody { target: target_path, path: m.path, slot, key: slot_key, size, err })),
+                Body::Excalidraw(Box::new(ExcalidrawBody {
+                    target: target_path,
+                    path: m.path,
+                    slot,
+                    key: slot_key,
+                    size,
+                    err,
+                })),
                 h,
             )
         }
@@ -1156,7 +1703,14 @@ fn excalidraw_body(
             *pending = true;
             let size = Vec2::new(w.min(320.0), 140.0);
             (
-                Body::Excalidraw(Box::new(ExcalidrawBody { target: target_path, path: m.path, slot, key: slot_key, size, err: None })),
+                Body::Excalidraw(Box::new(ExcalidrawBody {
+                    target: target_path,
+                    path: m.path,
+                    slot,
+                    key: slot_key,
+                    size,
+                    err: None,
+                })),
                 size.y,
             )
         }
@@ -1185,7 +1739,14 @@ struct ImageRef<'a> {
 }
 
 #[cfg_attr(not(feature = "excalidraw"), allow(unused_variables))]
-fn image_block(env: &mut Env, b: &Block, img: ImageRef<'_>, w: f32, base: &TextOpts, pending: &mut bool) -> (Body, f32) {
+fn image_block(
+    env: &mut Env,
+    b: &Block,
+    img: ImageRef<'_>,
+    w: f32,
+    base: &TextOpts,
+    pending: &mut bool,
+) -> (Body, f32) {
     let (src, alt, wiki) = (img.src, img.alt, img.wiki);
     let st = env.style;
     let local = resolve_image(env, src, wiki);
@@ -1194,7 +1755,9 @@ fn image_block(env: &mut Env, b: &Block, img: ImageRef<'_>, w: f32, base: &TextO
     let alt = if want.is_some() { "" } else { alt };
     // shortcut: `is_file` stats the disk on the UI thread (once per re-layout of this block, layouts are cached), upgrade to an index lookup if slow network shares show up in frame times.
     #[cfg(feature = "excalidraw")]
-    if let Some(p) = local.as_ref().filter(|p| FileKind::from_path(p) == FileKind::Excalidraw && (p.is_file() || env.open.get(p).is_some())) {
+    if let Some(p) = local.as_ref().filter(|p| {
+        FileKind::from_path(p) == FileKind::Excalidraw && (p.is_file() || env.open.get(p).is_some())
+    }) {
         return excalidraw_body(env, b, p.clone(), want, w, pending);
     }
     match local.as_ref().map(|p| (p, env.images.info(p))) {
@@ -1211,20 +1774,49 @@ fn image_block(env: &mut Env, b: &Block, img: ImageRef<'_>, w: f32, base: &TextO
                 sh *= w / sw;
                 sw = w;
             }
-            (Body::Image { path: p.clone(), size: Vec2::new(sw, sh) }, sh)
+            (
+                Body::Image {
+                    path: p.clone(),
+                    size: Vec2::new(sw, sh),
+                },
+                sh,
+            )
         }
         // Size not known yet: only a network path or special file (the decode worker reads it).
         Some((p, ImgInfo::Unknown)) => {
             *pending = true;
-            (Body::Image { path: p.clone(), size: Vec2::new(w.min(200.0), 80.0) }, 80.0)
+            (
+                Body::Image {
+                    path: p.clone(),
+                    size: Vec2::new(w.min(200.0), 80.0),
+                },
+                80.0,
+            )
         }
         _ => {
             // Remote or unreadable: the alt text as a link.
             let label = if alt.is_empty() { src } else { alt };
-            let mut tb = plain_text(env, label, &TextOpts { color: st.link, ..*base });
-            tb.links.push(LinkSpan { chars: 0..label.chars().count(), action: LinkAction::Target(LinkTarget::Url(src.to_string())), tip: src.to_string() });
+            let mut tb = plain_text(
+                env,
+                label,
+                &TextOpts {
+                    color: st.link,
+                    ..*base
+                },
+            );
+            tb.links.push(LinkSpan {
+                chars: 0..label.chars().count(),
+                action: LinkAction::Target(LinkTarget::Url(src.to_string())),
+                tip: src.to_string(),
+            });
             let h = tb.size().y;
-            (Body::Text { tb, rule_below: false }, h)
+            (
+                Body::Text {
+                    tb,
+                    rule_below: false,
+                },
+                h,
+            )
         }
     }
 }
@@ -1245,34 +1837,71 @@ fn wiki_size(alt: &str) -> Option<(f32, Option<f32>)> {
 
 /// One text row ("↪ name") that opens `action`, or plain text without one.
 fn row_tb(env: &mut Env, label: &str, action: Option<LinkTarget>, base: &TextOpts) -> TextBox {
-    let color = if action.is_some() { env.style.link } else { dim(env.style.text, env.style.dark) };
+    let color = if action.is_some() {
+        env.style.link
+    } else {
+        dim(env.style.text, env.style.dark)
+    };
     let mut tb = plain_text(env, label, &TextOpts { color, ..*base });
     if let Some(a) = action {
-        tb.links.push(LinkSpan { chars: 2..label.chars().count(), tip: label.chars().skip(2).collect(), action: LinkAction::Target(a) });
+        tb.links.push(LinkSpan {
+            chars: 2..label.chars().count(),
+            tip: label.chars().skip(2).collect(),
+            action: LinkAction::Target(a),
+        });
     }
     tb
 }
 
-fn embed_row(env: &mut Env, label: &str, action: Option<LinkTarget>, base: &TextOpts) -> (Body, f32) {
+fn embed_row(
+    env: &mut Env,
+    label: &str,
+    action: Option<LinkTarget>,
+    base: &TextOpts,
+) -> (Body, f32) {
     let tb = row_tb(env, label, action, base);
     let h = tb.size().y;
-    (Body::Text { tb, rule_below: false }, h)
+    (
+        Body::Text {
+            tb,
+            rule_below: false,
+        },
+        h,
+    )
 }
 
-fn embed_body(env: &mut Env, b: &Block, target: &str, w: f32, base: &TextOpts, pending: &mut bool) -> (Body, f32) {
+fn embed_body(
+    env: &mut Env,
+    b: &Block,
+    target: &str,
+    w: f32,
+    base: &TextOpts,
+    pending: &mut bool,
+) -> (Body, f32) {
     let t = parse_target(target);
     let wiki = |t: &super::embed::Target| LinkTarget::Wiki {
         note: t.name.clone(),
-        heading: if let Part::Heading(h) = &t.part { Some(h.clone()) } else { None },
-        block: if let Part::Block(b) = &t.part { Some(b.clone()) } else { None },
+        heading: if let Part::Heading(h) = &t.part {
+            Some(h.clone())
+        } else {
+            None
+        },
+        block: if let Part::Block(b) = &t.part {
+            Some(b.clone())
+        } else {
+            None
+        },
     };
     let found = env.index.try_read().and_then(|ix| {
-        let m = ix.resolve(&t.name, Some(env.note)).and_then(|id| ix.get(id))?;
+        let m = ix
+            .resolve(&t.name, Some(env.note))
+            .and_then(|id| ix.get(id))?;
         let k = FileKind::from_path(&m.path);
         matches!(k, FileKind::Markdown | FileKind::Excalidraw).then(|| (m.path.clone(), k))
     });
     if env.stack.is_empty() {
-        env.embeds.register(b, found.as_ref().map(|(p, _)| p.as_path()), env.open);
+        env.embeds
+            .register(b, found.as_ref().map(|(p, _)| p.as_path()), env.open);
         *env.budget = EMBED_MAX_BLOCKS;
     }
     #[cfg(feature = "excalidraw")]
@@ -1282,8 +1911,14 @@ fn embed_body(env: &mut Env, b: &Block, target: &str, w: f32, base: &TextOpts, p
     }
     let Some((path, _)) = found else {
         // A PDF or other file: a link that opens it.
-        let file = env.index.try_read().and_then(|ix| ix.resolve_file(&t.name, Some(env.note)));
-        let action = file.map_or_else(|| wiki(&t), |p| LinkTarget::Url(p.to_string_lossy().into_owned()));
+        let file = env
+            .index
+            .try_read()
+            .and_then(|ix| ix.resolve_file(&t.name, Some(env.note)));
+        let action = file.map_or_else(
+            || wiki(&t),
+            |p| LinkTarget::Url(p.to_string_lossy().into_owned()),
+        );
         return embed_row(env, &format!("\u{BB} {}", t.name), Some(action), base);
     };
     if path == env.note || env.stack.contains(&path) {
@@ -1293,10 +1928,17 @@ fn embed_body(env: &mut Env, b: &Block, target: &str, w: f32, base: &TextOpts, p
     if env.embeds.mode == Mode::Link || env.stack.len() as u32 >= env.embeds.max_depth {
         return link(env);
     }
-    let Some(edoc) = env.embeds.doc(&path, env.open) else { return link(env) };
+    let Some(edoc) = env.embeds.doc(&path, env.open) else {
+        return link(env);
+    };
     let range = slice(&edoc, &t.part);
     if range.is_empty() {
-        return embed_row(env, &format!("\u{BB} {target} (not found)"), Some(wiki(&t)), base);
+        return embed_row(
+            env,
+            &format!("\u{BB} {target} (not found)"),
+            Some(wiki(&t)),
+            base,
+        );
     }
     let collapsible = env.embeds.mode == Mode::Collapsed;
     let expanded = !collapsible || env.embeds.expanded.contains(&b.hash);
@@ -1308,8 +1950,20 @@ fn embed_body(env: &mut Env, b: &Block, target: &str, w: f32, base: &TextOpts, p
         '+'
     };
     let inner_w = (w - 2.0 * EMBED_PAD).max(60.0);
-    let mut title = plain_text(env, &format!("{arrow} {target}"), &TextOpts { color: env.style.link, width: inner_w, ..*base });
-    title.links.push(LinkSpan { chars: 2..target.chars().count() + 2, action: LinkAction::Target(wiki(&t)), tip: target.to_string() });
+    let mut title = plain_text(
+        env,
+        &format!("{arrow} {target}"),
+        &TextOpts {
+            color: env.style.link,
+            width: inner_w,
+            ..*base
+        },
+    );
+    title.links.push(LinkSpan {
+        chars: 2..target.chars().count() + 2,
+        action: LinkAction::Target(wiki(&t)),
+        tip: target.to_string(),
+    });
     let mut items = Vec::new();
     let (mut y, mut more) = (0.0f32, None);
     let mut more_y = 0.0;
@@ -1361,7 +2015,18 @@ fn embed_body(env: &mut Env, b: &Block, target: &str, w: f32, base: &TextOpts, p
     let body = if expanded { 4.0 + y } else { 0.0 };
     let height = 2.0 * EMBED_PAD + title_h + body;
     let toggle = collapsible.then_some(b.hash);
-    (Body::Embed(Box::new(EmbedLayout { doc: edoc, path: Arc::new(path), title, items, more, more_y, toggle })), height)
+    (
+        Body::Embed(Box::new(EmbedLayout {
+            doc: edoc,
+            path: Arc::new(path),
+            title,
+            items,
+            more,
+            more_y,
+            toggle,
+        })),
+        height,
+    )
 }
 
 /// Gap above block `i`: a "tight" gap only applies between list items.
@@ -1370,7 +2035,12 @@ pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {
         return 0.0;
     }
     let sp = doc.blocks[i].spacing;
-    let sp = if sp == Spacing::Tight && !doc.blocks[i - 1].containers.iter().any(|c| matches!(c.kind, ContainerKind::ListItem { .. })) {
+    let sp = if sp == Spacing::Tight
+        && !doc.blocks[i - 1]
+            .containers
+            .iter()
+            .any(|c| matches!(c.kind, ContainerKind::ListItem { .. }))
+    {
         Spacing::Normal
     } else {
         sp
@@ -1394,7 +2064,10 @@ mod tests {
 
     #[test]
     fn arrows_take_the_longest_match_and_leave_the_rest() {
-        assert_eq!(conv("a -> b <- c => d <=> e <-> f"), "a → b ← c ⇒ d ⇔ e ↔ f");
+        assert_eq!(
+            conv("a -> b <- c => d <=> e <-> f"),
+            "a → b ← c ⇒ d ⇔ e ↔ f"
+        );
         assert_eq!(conv("a <= b >= c != d"), "a ≤ b ≥ c ≠ d");
         assert_eq!(conv("a == b ... c"), "a == b ... c");
         assert_eq!(conv("x->y"), "x→y");
@@ -1417,7 +2090,13 @@ mod tests {
         };
         let shown = conv(t);
         assert_eq!(shown, "a → b ≠ c");
-        assert_eq!(super::super::select::slice_text(&shown, &slots, &(0..shown.chars().count())), t);
-        assert_eq!(super::super::select::slice_text(&shown, &slots, &(2..5)), "-> b");
+        assert_eq!(
+            super::super::select::slice_text(&shown, &slots, &(0..shown.chars().count())),
+            t
+        );
+        assert_eq!(
+            super::super::select::slice_text(&shown, &slots, &(2..5)),
+            "-> b"
+        );
     }
 }

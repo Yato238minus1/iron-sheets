@@ -51,7 +51,12 @@ pub struct TreeRow {
 /// shortcut: the stem must match exactly (case-sensitive), the extension is any case; upgrade if users ask for `foo/Foo.md`.
 pub fn folder_note<'a>(dir_name: &str, children: &'a [TreeEntry]) -> Option<&'a Path> {
     let mut found = None;
-    for e in children.iter().filter(|e| !e.is_dir && Path::new(&e.name).file_stem().is_some_and(|s| s == dir_name)) {
+    for e in children.iter().filter(|e| {
+        !e.is_dir
+            && Path::new(&e.name)
+                .file_stem()
+                .is_some_and(|s| s == dir_name)
+    }) {
         match e.kind {
             FileKind::Markdown => return Some(&e.path),
             FileKind::Typst => found = Some(e.path.as_path()),
@@ -69,13 +74,21 @@ pub enum RowNote {
 }
 
 fn note_row(depth: u16, note: RowNote) -> TreeRow {
-    TreeRow { note: Some(note), ..skeleton_row(depth) }
+    TreeRow {
+        note: Some(note),
+        ..skeleton_row(depth)
+    }
 }
 
 fn skeleton_row(depth: u16) -> TreeRow {
     TreeRow {
         depth,
-        entry: TreeEntry { name: String::new(), path: PathBuf::new(), is_dir: false, kind: FileKind::Other },
+        entry: TreeEntry {
+            name: String::new(),
+            path: PathBuf::new(),
+            is_dir: false,
+            kind: FileKind::Other,
+        },
         expanded: false,
         is_root: false,
         skeleton: true,
@@ -247,7 +260,9 @@ fn exclude_sig(excludes: &ExcludeSet) -> u64 {
 }
 
 fn system_time_ms(t: SystemTime) -> Option<u64> {
-    t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+    t.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
 }
 
 fn now_ms() -> u64 {
@@ -312,7 +327,11 @@ impl TreeCacheSnapshot {
 
 /// Directories first, then by `sort` (names naturally, case-insensitive); dot entries skipped unless `show_hidden`.
 /// Created time falls back to modified where the file system has none.
-pub fn read_dir_sorted(dir: &Path, show_hidden: bool, sort: TreeSort) -> io::Result<Vec<TreeEntry>> {
+pub fn read_dir_sorted(
+    dir: &Path,
+    show_hidden: bool,
+    sort: TreeSort,
+) -> io::Result<Vec<TreeEntry>> {
     read_dir_sorted_filtered(dir, show_hidden, true, &ExcludeSet::default(), "", sort)
 }
 
@@ -336,8 +355,13 @@ fn read_dir_with_meta(
     rel_base: &str,
     sort: TreeSort,
 ) -> io::Result<(Vec<TreeEntry>, DirMeta)> {
-    let dir_mtime_ms = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok()).and_then(system_time_ms);
-    let mut has_symlinks = std::fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+    let dir_mtime_ms = std::fs::metadata(dir)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(system_time_ms);
+    let mut has_symlinks = std::fs::symlink_metadata(dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
     let mut v: Vec<(String, Option<SystemTime>, TreeEntry)> = Vec::new();
     let mut rel_buf = String::new();
     if !excludes.is_empty() && !rel_base.is_empty() {
@@ -374,7 +398,11 @@ fn read_dir_with_meta(
             }
             _ => (false, None),
         };
-        let kind = if is_dir { FileKind::Other } else { FileKind::from_path(Path::new(&name)) };
+        let kind = if is_dir {
+            FileKind::Other
+        } else {
+            FileKind::from_path(Path::new(&name))
+        };
         if !show_other && !is_dir && kind == FileKind::Other {
             continue;
         }
@@ -382,20 +410,45 @@ fn read_dir_with_meta(
         let time = match sort.key {
             SortKey::Name => None,
             SortKey::Modified => e.metadata().and_then(|m| m.modified()).ok(),
-            SortKey::Created => e.metadata().ok().and_then(|m| m.created().or_else(|_| m.modified()).ok()),
+            SortKey::Created => e
+                .metadata()
+                .ok()
+                .and_then(|m| m.created().or_else(|_| m.modified()).ok()),
         };
-        v.push((name.to_lowercase(), time, TreeEntry { name, path, is_dir, kind }));
+        v.push((
+            name.to_lowercase(),
+            time,
+            TreeEntry {
+                name,
+                path,
+                is_dir,
+                kind,
+            },
+        ));
     }
     v.sort_by(|(ka, ta, a), (kb, tb, b)| {
         b.is_dir.cmp(&a.is_dir).then_with(|| {
-            let o = if sort.key == SortKey::Name { natural_cmp(ka, kb) } else { ta.cmp(tb) };
+            let o = if sort.key == SortKey::Name {
+                natural_cmp(ka, kb)
+            } else {
+                ta.cmp(tb)
+            };
             let o = if sort.desc { o.reverse() } else { o };
-            o.then_with(|| natural_cmp(ka, kb)).then_with(|| a.name.cmp(&b.name))
+            o.then_with(|| natural_cmp(ka, kb))
+                .then_with(|| a.name.cmp(&b.name))
         })
     });
     let entries: Vec<TreeEntry> = v.into_iter().map(|(.., e)| e).collect();
     let content_hash = entries_content_hash(&entries);
-    Ok((entries, DirMeta { dir_mtime_ms, content_hash, has_symlinks, saved_at_ms: None }))
+    Ok((
+        entries,
+        DirMeta {
+            dir_mtime_ms,
+            content_hash,
+            has_symlinks,
+            saved_at_ms: None,
+        },
+    ))
 }
 
 fn rel_base(roots: &[PathBuf], dir: &Path) -> String {
@@ -525,7 +578,13 @@ impl TreeLoader {
             closed_atomic: AtomicBool::new(false),
             reads,
         });
-        TreeLoader { shared, tx, rx, waker, spawned: false }
+        TreeLoader {
+            shared,
+            tx,
+            rx,
+            waker,
+            spawned: false,
+        }
     }
 
     fn ensure_spawned(&mut self) {
@@ -536,8 +595,14 @@ impl TreeLoader {
         let shared = self.shared.clone();
         let tx = self.tx.clone();
         let waker = self.waker.clone();
-        if std::thread::Builder::new().name("iron-sheets-tree".into()).spawn(move || worker_loop(shared, tx, waker)).is_err() {
-            self.shared.closed_atomic.store(true, AtomicOrdering::Release);
+        if std::thread::Builder::new()
+            .name("iron-sheets-tree".into())
+            .spawn(move || worker_loop(shared, tx, waker))
+            .is_err()
+        {
+            self.shared
+                .closed_atomic
+                .store(true, AtomicOrdering::Release);
             let mut q = self.shared.lock.lock();
             q.closed = true;
             q.clear_queues();
@@ -545,7 +610,13 @@ impl TreeLoader {
         }
     }
 
-    fn enqueue(&mut self, dir: PathBuf, prio: LoadPriority, seq: u64, hint: Option<RevalidateHint>) -> Option<u64> {
+    fn enqueue(
+        &mut self,
+        dir: PathBuf,
+        prio: LoadPriority,
+        seq: u64,
+        hint: Option<RevalidateHint>,
+    ) -> Option<u64> {
         self.ensure_spawned();
         let mut q = self.shared.lock.lock();
         if q.closed {
@@ -553,12 +624,28 @@ impl TreeLoader {
         }
         let load_gen = q.load_gen;
         if let Some(&old) = q.queued.get(&dir) {
-            if old.load_gen == load_gen && old.prio <= prio && (old.hint.is_none() || hint.is_some()) {
+            if old.load_gen == load_gen
+                && old.prio <= prio
+                && (old.hint.is_none() || hint.is_some())
+            {
                 return Some(old.seq);
             }
         }
-        q.queued.insert(dir.clone(), QueuedEntry { load_gen, prio, seq, hint });
-        q.queues[prio as usize].push_back(LoadJob { dir, load_gen, seq, hint });
+        q.queued.insert(
+            dir.clone(),
+            QueuedEntry {
+                load_gen,
+                prio,
+                seq,
+                hint,
+            },
+        );
+        q.queues[prio as usize].push_back(LoadJob {
+            dir,
+            load_gen,
+            seq,
+            hint,
+        });
         self.shared.work_cv.notify_one();
         Some(seq)
     }
@@ -573,14 +660,37 @@ impl TreeLoader {
         if old.load_gen != load_gen || old.prio <= prio {
             return Some(old.seq);
         }
-        q.queued.insert(dir.to_path_buf(), QueuedEntry { load_gen, prio, seq, hint: old.hint });
-        q.queues[prio as usize].push_back(LoadJob { dir: dir.to_path_buf(), load_gen, seq, hint: old.hint });
+        q.queued.insert(
+            dir.to_path_buf(),
+            QueuedEntry {
+                load_gen,
+                prio,
+                seq,
+                hint: old.hint,
+            },
+        );
+        q.queues[prio as usize].push_back(LoadJob {
+            dir: dir.to_path_buf(),
+            load_gen,
+            seq,
+            hint: old.hint,
+        });
         self.shared.work_cv.notify_one();
         Some(seq)
     }
 
-    fn update_config(&mut self, load_gen: u64, roots: Vec<PathBuf>, show_hidden: bool, show_other: bool, excludes: ExcludeSet, sort: TreeSort) {
-        self.shared.gen_atomic.store(load_gen, AtomicOrdering::Release);
+    fn update_config(
+        &mut self,
+        load_gen: u64,
+        roots: Vec<PathBuf>,
+        show_hidden: bool,
+        show_other: bool,
+        excludes: ExcludeSet,
+        sort: TreeSort,
+    ) {
+        self.shared
+            .gen_atomic
+            .store(load_gen, AtomicOrdering::Release);
         let mut q = self.shared.lock.lock();
         q.load_gen = load_gen;
         q.clear_queues();
@@ -598,7 +708,9 @@ impl TreeLoader {
 
 impl Drop for TreeLoader {
     fn drop(&mut self) {
-        self.shared.closed_atomic.store(true, AtomicOrdering::Release);
+        self.shared
+            .closed_atomic
+            .store(true, AtomicOrdering::Release);
         let mut q = self.shared.lock.lock();
         q.closed = true;
         q.clear_queues();
@@ -610,7 +722,11 @@ impl Drop for TreeLoader {
 fn pop_next(q: &mut QueueState) -> Option<LoadJob> {
     for prio in 0..3 {
         while let Some(job) = q.queues[prio].pop_front() {
-            if job.load_gen == q.load_gen && q.queued.get(&job.dir).is_some_and(|e| e.load_gen == job.load_gen && e.seq == job.seq) {
+            if job.load_gen == q.load_gen
+                && q.queued
+                    .get(&job.dir)
+                    .is_some_and(|e| e.load_gen == job.load_gen && e.seq == job.seq)
+            {
                 q.queued.remove(&job.dir);
                 return Some(job);
             }
@@ -624,7 +740,11 @@ fn can_skip_readdir(dir: &Path, sort: TreeSort, hint: RevalidateHint) -> bool {
     if sort.key != SortKey::Name || hint.has_symlinks {
         return false;
     }
-    if hint.cached_mtime_ms.checked_add(REVALIDATE_MTIME_MARGIN_MS).is_none_or(|t| t >= hint.saved_at_ms) {
+    if hint
+        .cached_mtime_ms
+        .checked_add(REVALIDATE_MTIME_MARGIN_MS)
+        .is_none_or(|t| t >= hint.saved_at_ms)
+    {
         return false;
     }
     let Ok(md) = std::fs::metadata(dir) else {
@@ -633,7 +753,11 @@ fn can_skip_readdir(dir: &Path, sort: TreeSort, hint: RevalidateHint) -> bool {
     md.is_dir() && md.modified().ok().and_then(system_time_ms) == Some(hint.cached_mtime_ms)
 }
 
-fn worker_loop(shared: Arc<LoaderShared>, tx: Sender<LoadResult>, waker: Arc<dyn Fn() + Send + Sync>) {
+fn worker_loop(
+    shared: Arc<LoaderShared>,
+    tx: Sender<LoadResult>,
+    waker: Arc<dyn Fn() + Send + Sync>,
+) {
     loop {
         let (job, roots, show_hidden, show_other, excludes, sort) = {
             let mut q = shared.lock.lock();
@@ -644,7 +768,14 @@ fn worker_loop(shared: Arc<LoaderShared>, tx: Sender<LoadResult>, waker: Arc<dyn
                 if !q.paused {
                     if let Some(job) = pop_next(&mut q) {
                         q.active += 1;
-                        break (job, q.roots.clone(), q.show_hidden, q.show_other, q.excludes.clone(), q.sort);
+                        break (
+                            job,
+                            q.roots.clone(),
+                            q.show_hidden,
+                            q.show_other,
+                            q.excludes.clone(),
+                            q.sort,
+                        );
                     }
                 }
                 if q.active == 0 {
@@ -653,7 +784,12 @@ fn worker_loop(shared: Arc<LoaderShared>, tx: Sender<LoadResult>, waker: Arc<dyn
                 shared.work_cv.wait(&mut q);
             }
         };
-        let LoadJob { dir, load_gen: job_gen, seq: job_seq, hint } = job;
+        let LoadJob {
+            dir,
+            load_gen: job_gen,
+            seq: job_seq,
+            hint,
+        } = job;
         let skip = {
             #[cfg(unix)]
             {
@@ -671,18 +807,34 @@ fn worker_loop(shared: Arc<LoaderShared>, tx: Sender<LoadResult>, waker: Arc<dyn
             let rel = rel_base(&roots, &dir);
             shared.reads.fetch_add(1, AtomicOrdering::Relaxed);
             match read_dir_with_meta(&dir, show_hidden, show_other, &excludes, &rel, sort) {
-                Ok((entries, meta)) => LoadOutcome::Loaded { entries, meta, missing: false, error: None },
+                Ok((entries, meta)) => LoadOutcome::Loaded {
+                    entries,
+                    meta,
+                    missing: false,
+                    error: None,
+                },
                 Err(e) => LoadOutcome::Loaded {
                     entries: Vec::new(),
-                    meta: DirMeta { dir_mtime_ms: None, content_hash: entries_content_hash(&[]), has_symlinks: false, saved_at_ms: None },
+                    meta: DirMeta {
+                        dir_mtime_ms: None,
+                        content_hash: entries_content_hash(&[]),
+                        has_symlinks: false,
+                        saved_at_ms: None,
+                    },
                     missing: !dir.is_dir(),
                     error: Some(e.to_string()),
                 },
             }
         };
-        let still_valid = !shared.closed_atomic.load(AtomicOrdering::Acquire) && shared.gen_atomic.load(AtomicOrdering::Acquire) == job_gen;
+        let still_valid = !shared.closed_atomic.load(AtomicOrdering::Acquire)
+            && shared.gen_atomic.load(AtomicOrdering::Acquire) == job_gen;
         if still_valid {
-            let _ = tx.send(LoadResult { load_gen: job_gen, seq: job_seq, dir, outcome });
+            let _ = tx.send(LoadResult {
+                load_gen: job_gen,
+                seq: job_seq,
+                dir,
+                outcome,
+            });
         }
         {
             let mut q = shared.lock.lock();
@@ -811,12 +963,21 @@ impl TreeModel {
         self.load_gen += 1;
         self.loading.clear();
         if let Some(loader) = self.async_loader.as_mut() {
-            loader.update_config(self.load_gen, self.roots.clone(), self.show_hidden, self.show_other, self.excludes.clone(), self.sort);
+            loader.update_config(
+                self.load_gen,
+                self.roots.clone(),
+                self.show_hidden,
+                self.show_other,
+                self.excludes.clone(),
+                self.sort,
+            );
         }
     }
 
     fn enqueue(&mut self, dir: PathBuf, prio: LoadPriority, hint: Option<RevalidateHint>) {
-        let Some(loader) = self.async_loader.as_mut() else { return };
+        let Some(loader) = self.async_loader.as_mut() else {
+            return;
+        };
         let seq = self.next_seq;
         if let Some(effective) = loader.enqueue(dir.clone(), prio, seq, hint) {
             if effective == seq {
@@ -836,7 +997,11 @@ impl TreeModel {
 
     fn revalidate_hint(&self, dir: &Path) -> Option<RevalidateHint> {
         let m = self.dir_meta.get(dir)?;
-        Some(RevalidateHint { cached_mtime_ms: m.dir_mtime_ms?, saved_at_ms: m.saved_at_ms?, has_symlinks: m.has_symlinks })
+        Some(RevalidateHint {
+            cached_mtime_ms: m.dir_mtime_ms?,
+            saved_at_ms: m.saved_at_ms?,
+            has_symlinks: m.has_symlinks,
+        })
     }
 
     fn config_hash(&self) -> u64 {
@@ -881,7 +1046,12 @@ impl TreeModel {
             return 0;
         }
         let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_TREE_CACHE_BYTES));
-        if file.take(MAX_TREE_CACHE_BYTES as u64 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > MAX_TREE_CACHE_BYTES {
+        if file
+            .take(MAX_TREE_CACHE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() > MAX_TREE_CACHE_BYTES
+        {
             return 0;
         }
         let Some(rest) = bytes.strip_prefix(TREE_CACHE_MAGIC.as_slice()) else {
@@ -903,7 +1073,8 @@ impl TreeModel {
             return 0;
         }
         let mut total_entries = 0usize;
-        let mut validated: Vec<(PathBuf, Vec<TreeEntry>, DirMeta)> = Vec::with_capacity(snap.dirs.len());
+        let mut validated: Vec<(PathBuf, Vec<TreeEntry>, DirMeta)> =
+            Vec::with_capacity(snap.dirs.len());
         let mut any_young = false;
         for cd in snap.dirs {
             total_entries = total_entries.saturating_add(cd.entries.len());
@@ -915,20 +1086,33 @@ impl TreeModel {
                 let Some(kind) = kind_from_u8(ce.kind) else {
                     return 0;
                 };
-                entries.push(TreeEntry { name: ce.name, path: PathBuf::from(ce.path), is_dir: ce.is_dir, kind });
+                entries.push(TreeEntry {
+                    name: ce.name,
+                    path: PathBuf::from(ce.path),
+                    is_dir: ce.is_dir,
+                    kind,
+                });
             }
             if entries_content_hash(&entries) != cd.content_hash {
                 return 0;
             }
             let p = PathBuf::from(cd.path);
             if self.expanded.contains(&p) && self.roots.iter().any(|r| p.starts_with(r)) {
-                if cd.dir_mtime_ms.is_some_and(|m| m.checked_add(REVALIDATE_MTIME_MARGIN_MS).is_none_or(|t| t >= snap.saved_at_ms)) {
+                if cd.dir_mtime_ms.is_some_and(|m| {
+                    m.checked_add(REVALIDATE_MTIME_MARGIN_MS)
+                        .is_none_or(|t| t >= snap.saved_at_ms)
+                }) {
                     any_young = true;
                 }
                 validated.push((
                     p,
                     entries,
-                    DirMeta { dir_mtime_ms: cd.dir_mtime_ms, content_hash: cd.content_hash, has_symlinks: cd.has_symlinks, saved_at_ms: Some(snap.saved_at_ms) },
+                    DirMeta {
+                        dir_mtime_ms: cd.dir_mtime_ms,
+                        content_hash: cd.content_hash,
+                        has_symlinks: cd.has_symlinks,
+                        saved_at_ms: Some(snap.saved_at_ms),
+                    },
                 ));
             }
         }
@@ -956,7 +1140,10 @@ impl TreeModel {
         if self.async_loader.is_none() {
             return;
         }
-        let shown = self.focus.as_ref().map_or_else(|| self.roots.clone(), |f| vec![f.clone()]);
+        let shown = self
+            .focus
+            .as_ref()
+            .map_or_else(|| self.roots.clone(), |f| vec![f.clone()]);
         let mut stack: Vec<(PathBuf, bool)> = Vec::new();
         for r in shown.into_iter().rev() {
             if self.expanded.contains(&r) {
@@ -977,7 +1164,11 @@ impl TreeModel {
                     }
                 }
             } else if !self.loading.contains_key(&dir) {
-                let prio = if is_top || !self.restored_expanded.contains(&dir) { LoadPriority::High } else { LoadPriority::Normal };
+                let prio = if is_top || !self.restored_expanded.contains(&dir) {
+                    LoadPriority::High
+                } else {
+                    LoadPriority::Normal
+                };
                 self.enqueue(dir, prio, None);
             }
         }
@@ -1019,7 +1210,12 @@ impl TreeModel {
             .keys()
             .filter(|p| self.expanded.contains(*p) && self.roots.iter().any(|r| p.starts_with(r)))
             .collect();
-        paths.sort_by(|a, b| a.components().count().cmp(&b.components().count()).then_with(|| a.as_os_str().cmp(b.as_os_str())));
+        paths.sort_by(|a, b| {
+            a.components()
+                .count()
+                .cmp(&b.components().count())
+                .then_with(|| a.as_os_str().cmp(b.as_os_str()))
+        });
 
         let mut dirs = Vec::with_capacity(paths.len().min(MAX_CACHED_DIRS));
         let mut total_entries = 0usize;
@@ -1028,11 +1224,14 @@ impl TreeModel {
                 break;
             }
             let Some(path_str) = p.to_str() else { continue };
-            let Some(entries) = self.children.get(p) else { continue };
+            let Some(entries) = self.children.get(p) else {
+                continue;
+            };
             if total_entries + entries.len() > MAX_CACHED_ENTRIES {
                 continue;
             }
-            let mut cached_entries = Vec::with_capacity(if with_entries { entries.len() } else { 0 });
+            let mut cached_entries =
+                Vec::with_capacity(if with_entries { entries.len() } else { 0 });
             let mut all_utf8 = true;
             for e in entries {
                 let Some(ep) = e.path.to_str() else {
@@ -1040,7 +1239,12 @@ impl TreeModel {
                     break;
                 };
                 if with_entries {
-                    cached_entries.push(CachedEntry { name: e.name.clone(), path: ep.to_string(), is_dir: e.is_dir, kind: kind_to_u8(e.kind) });
+                    cached_entries.push(CachedEntry {
+                        name: e.name.clone(),
+                        path: ep.to_string(),
+                        is_dir: e.is_dir,
+                        kind: kind_to_u8(e.kind),
+                    });
                 }
             }
             if !all_utf8 {
@@ -1051,7 +1255,13 @@ impl TreeModel {
                 Some(m) => (m.dir_mtime_ms, m.content_hash, m.has_symlinks),
                 None => (None, entries_content_hash(entries), false),
             };
-            dirs.push(CachedDir { path: path_str.to_string(), dir_mtime_ms, content_hash, has_symlinks, entries: cached_entries });
+            dirs.push(CachedDir {
+                path: path_str.to_string(),
+                dir_mtime_ms,
+                content_hash,
+                has_symlinks,
+                entries: cached_entries,
+            });
         }
 
         let mut h = DetHasher::new();
@@ -1080,11 +1290,20 @@ impl TreeModel {
         if dirs.is_empty() && self.last_persisted_hash.is_none() {
             return None;
         }
-        let force_resave = self.cache_needs_resave && self.cache_revalidated && !self.has_pending_loads();
+        let force_resave =
+            self.cache_needs_resave && self.cache_revalidated && !self.has_pending_loads();
         if self.last_persisted_hash == Some(hash) && !force_resave {
             return None;
         }
-        Some((hash, TreeCacheSnapshot { saved_at_ms: now_ms(), config_hash: self.config_hash(), roots_hash: self.roots_hash(), dirs }))
+        Some((
+            hash,
+            TreeCacheSnapshot {
+                saved_at_ms: now_ms(),
+                config_hash: self.config_hash(),
+                roots_hash: self.roots_hash(),
+                dirs,
+            },
+        ))
     }
 
     /// Record that the snapshot matching `hash` has been persisted to disk.
@@ -1110,7 +1329,12 @@ impl TreeModel {
     }
 
     fn is_ancestry_expanded(&self, dir: &Path) -> bool {
-        let Some(root) = self.roots.iter().filter(|r| dir.starts_with(r)).max_by_key(|r| r.components().count()) else {
+        let Some(root) = self
+            .roots
+            .iter()
+            .filter(|r| dir.starts_with(r))
+            .max_by_key(|r| r.components().count())
+        else {
             return false;
         };
         let mut cur = root.clone();
@@ -1166,14 +1390,21 @@ impl TreeModel {
             self.restored_expanded.remove(&res.dir);
             match res.outcome {
                 LoadOutcome::Unchanged => {}
-                LoadOutcome::Loaded { entries, meta, missing, error } => {
+                LoadOutcome::Loaded {
+                    entries,
+                    meta,
+                    missing,
+                    error,
+                } => {
                     if missing && self.focus.as_deref() == Some(res.dir.as_path()) {
                         self.focus = None;
                         self.dirty = true;
                     }
                     let prev_hash = self.dir_meta.get(&res.dir).map(|m| m.content_hash);
                     let same_error = self.errors.get(&res.dir) == error.as_ref();
-                    let same_entries = same_error && prev_hash == Some(meta.content_hash) && self.children.get(&res.dir) == Some(&entries);
+                    let same_entries = same_error
+                        && prev_hash == Some(meta.content_hash)
+                        && self.children.get(&res.dir) == Some(&entries);
                     match error {
                         Some(e) => self.errors.insert(res.dir.clone(), e),
                         None => self.errors.remove(&res.dir),
@@ -1226,7 +1457,10 @@ impl TreeModel {
             if let Some(loader) = &self.async_loader {
                 let mut q = loader.shared.lock.lock();
                 if q.active > 0 || !q.queues_empty() {
-                    loader.shared.idle_cv.wait_for(&mut q, Duration::from_millis(50));
+                    loader
+                        .shared
+                        .idle_cv
+                        .wait_for(&mut q, Duration::from_millis(50));
                 }
             }
         }
@@ -1255,7 +1489,11 @@ impl TreeModel {
     pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
         if self.roots != roots {
             self.roots = roots;
-            if self.focus.as_ref().is_some_and(|f| !self.roots.iter().any(|r| f.starts_with(r))) {
+            if self
+                .focus
+                .as_ref()
+                .is_some_and(|f| !self.roots.iter().any(|r| f.starts_with(r)))
+            {
                 self.focus = None;
             }
             self.sync_loader_config();
@@ -1280,7 +1518,11 @@ impl TreeModel {
 
     /// Show only `dir` (opened) as the root; `None` shows the workspace roots again. Ignored outside the roots.
     pub fn set_focus(&mut self, dir: Option<PathBuf>) {
-        if dir.as_ref().is_some_and(|d| !self.roots.iter().any(|r| d.starts_with(r))) || self.focus == dir {
+        if dir
+            .as_ref()
+            .is_some_and(|d| !self.roots.iter().any(|r| d.starts_with(r)))
+            || self.focus == dir
+        {
             return;
         }
         if let Some(d) = &dir {
@@ -1324,17 +1566,25 @@ impl TreeModel {
 
     /// Start a low-priority background read of one collapsed folder, so its row can tell whether it has a folder note.
     pub fn prefetch_dir(&mut self, dir: &Path) {
-        if self.folder_notes && self.async_loader.is_some() && !self.children.contains_key(dir) && !self.loading.contains_key(dir) {
+        if self.folder_notes
+            && self.async_loader.is_some()
+            && !self.children.contains_key(dir)
+            && !self.loading.contains_key(dir)
+        {
             self.enqueue(dir.to_path_buf(), LoadPriority::Low, None);
         }
     }
 
     /// Folder note of a loaded folder that is not a shown root; `None` when off or not loaded.
     fn folder_note_of(&self, dir: &Path) -> Option<PathBuf> {
-        if !self.folder_notes || self.focus.as_deref() == Some(dir) || self.roots.iter().any(|r| r == dir) {
+        if !self.folder_notes
+            || self.focus.as_deref() == Some(dir)
+            || self.roots.iter().any(|r| r == dir)
+        {
             return None;
         }
-        folder_note(&dir.file_name()?.to_string_lossy(), self.children.get(dir)?).map(Path::to_path_buf)
+        folder_note(&dir.file_name()?.to_string_lossy(), self.children.get(dir)?)
+            .map(Path::to_path_buf)
     }
 
     /// Cloned children of `dir`, without the folder note when it is hidden.
@@ -1350,8 +1600,20 @@ impl TreeModel {
 
     fn entry_row(&self, depth: u16, entry: TreeEntry) -> TreeRow {
         let expanded = entry.is_dir && self.expanded.contains(&entry.path);
-        let folder_note = if entry.is_dir { self.folder_note_of(&entry.path) } else { None };
-        TreeRow { depth, entry, expanded, is_root: false, skeleton: false, note: None, folder_note }
+        let folder_note = if entry.is_dir {
+            self.folder_note_of(&entry.path)
+        } else {
+            None
+        };
+        TreeRow {
+            depth,
+            entry,
+            expanded,
+            is_root: false,
+            skeleton: false,
+            note: None,
+            folder_note,
+        }
     }
 
     /// Number of directory reads performed so far (for tests and diagnostics).
@@ -1360,22 +1622,45 @@ impl TreeModel {
     }
 
     fn root_entry(p: &Path) -> TreeEntry {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
-        TreeEntry { name, path: p.to_path_buf(), is_dir: true, kind: FileKind::Other }
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string());
+        TreeEntry {
+            name,
+            path: p.to_path_buf(),
+            is_dir: true,
+            kind: FileKind::Other,
+        }
     }
 
     fn load_children(&mut self, dir: &Path) {
         if !self.children.contains_key(dir) {
             self.reads.fetch_add(1, AtomicOrdering::Relaxed);
             let rel = rel_base(&self.roots, dir);
-            let (v, meta) = match read_dir_with_meta(dir, self.show_hidden, self.show_other, &self.excludes, &rel, self.sort) {
+            let (v, meta) = match read_dir_with_meta(
+                dir,
+                self.show_hidden,
+                self.show_other,
+                &self.excludes,
+                &rel,
+                self.sort,
+            ) {
                 Ok(pair) => {
                     self.errors.remove(dir);
                     pair
                 }
                 Err(e) => {
                     self.errors.insert(dir.to_path_buf(), e.to_string());
-                    (Vec::new(), DirMeta { dir_mtime_ms: None, content_hash: entries_content_hash(&[]), has_symlinks: false, saved_at_ms: None })
+                    (
+                        Vec::new(),
+                        DirMeta {
+                            dir_mtime_ms: None,
+                            content_hash: entries_content_hash(&[]),
+                            has_symlinks: false,
+                            saved_at_ms: None,
+                        },
+                    )
                 }
             };
             self.children.insert(dir.to_path_buf(), v);
@@ -1384,7 +1669,9 @@ impl TreeModel {
     }
 
     fn empty_note(&self, dir: &Path) -> RowNote {
-        self.errors.get(dir).map_or(RowNote::Empty, |e| RowNote::Unreadable(e.clone()))
+        self.errors
+            .get(dir)
+            .map_or(RowNote::Empty, |e| RowNote::Unreadable(e.clone()))
     }
 
     fn push_children(&mut self, dir: &Path, depth: u16, out: &mut Vec<TreeRow>) {
@@ -1407,10 +1694,18 @@ impl TreeModel {
         }
     }
 
-    fn push_children_async(&mut self, dir: &Path, depth: u16, default_prio: LoadPriority, out: &mut Vec<TreeRow>) {
+    fn push_children_async(
+        &mut self,
+        dir: &Path,
+        depth: u16,
+        default_prio: LoadPriority,
+        out: &mut Vec<TreeRow>,
+    ) {
         if !self.children.contains_key(dir) {
             if !self.loading.contains_key(dir) {
-                let prio = if depth <= 1 && (self.focus.as_deref() == Some(dir) || self.roots.iter().any(|r| r == dir)) {
+                let prio = if depth <= 1
+                    && (self.focus.as_deref() == Some(dir) || self.roots.iter().any(|r| r == dir))
+                {
                     LoadPriority::High
                 } else if self.restored_expanded.contains(dir) {
                     LoadPriority::Normal
@@ -1450,10 +1745,21 @@ impl TreeModel {
                 }
             }
             let mut out = Vec::new();
-            let shown = self.focus.as_ref().map_or_else(|| self.roots.clone(), |f| vec![f.clone()]);
+            let shown = self
+                .focus
+                .as_ref()
+                .map_or_else(|| self.roots.clone(), |f| vec![f.clone()]);
             for r in shown {
                 let expanded = self.expanded.contains(&r);
-                out.push(TreeRow { depth: 0, entry: Self::root_entry(&r), expanded, is_root: true, skeleton: false, note: None, folder_note: None });
+                out.push(TreeRow {
+                    depth: 0,
+                    entry: Self::root_entry(&r),
+                    expanded,
+                    is_root: true,
+                    skeleton: false,
+                    note: None,
+                    folder_note: None,
+                });
                 if expanded {
                     if is_async {
                         self.push_children_async(&r, 1, LoadPriority::High, &mut out);
@@ -1493,7 +1799,11 @@ impl TreeModel {
 
     pub fn set_expanded(&mut self, path: &Path, expanded: bool) {
         self.restored_expanded.remove(path);
-        let changed = if expanded { self.insert_expanded(path) } else { self.remove_expanded(path) };
+        let changed = if expanded {
+            self.insert_expanded(path)
+        } else {
+            self.remove_expanded(path)
+        };
         if changed {
             self.dirty = true;
         }
@@ -1582,7 +1892,12 @@ impl TreeModel {
 
     /// Expand all ancestors of `path` (within its root) and return its row index.
     pub fn reveal(&mut self, path: &Path) -> Option<usize> {
-        let root = self.roots.iter().filter(|r| path.starts_with(r)).max_by_key(|r| r.components().count())?.clone();
+        let root = self
+            .roots
+            .iter()
+            .filter(|r| path.starts_with(r))
+            .max_by_key(|r| r.components().count())?
+            .clone();
         let mut cur = root.clone();
         self.set_expanded(&cur, true);
         let mut ancestors = vec![cur.clone()];
@@ -1592,7 +1907,9 @@ impl TreeModel {
             // A hidden folder note is shown by its folder row: revealing it must not open the folder.
             // shortcut: only known when the folder's listing is loaded, else the folder opens as for any note.
             let parent = path.parent().filter(|_| n > 0);
-            if parent.is_some_and(|d| self.folder_note_hide && self.folder_note_of(d).is_some_and(|f| f == path)) {
+            if parent.is_some_and(|d| {
+                self.folder_note_hide && self.folder_note_of(d).is_some_and(|f| f == path)
+            }) {
                 n -= 1;
             }
             for c in comps.iter().take(n) {
@@ -1607,7 +1924,10 @@ impl TreeModel {
                     self.enqueue(anc.clone(), LoadPriority::High, None);
                 } else if self.loading.contains_key(anc) {
                     let seq = self.next_seq;
-                    let updated = self.async_loader.as_mut().and_then(|l| l.upgrade_if_queued(anc, LoadPriority::High, seq));
+                    let updated = self
+                        .async_loader
+                        .as_mut()
+                        .and_then(|l| l.upgrade_if_queued(anc, LoadPriority::High, seq));
                     if let Some(eff) = updated {
                         if eff == seq {
                             self.next_seq += 1;
@@ -1619,7 +1939,12 @@ impl TreeModel {
         }
         let rows = self.rows();
         // A hidden folder note is shown by its folder row.
-        rows.iter().position(|r| !r.skeleton && r.entry.path == path).or_else(|| rows.iter().position(|r| r.folder_note.as_deref() == Some(path)))
+        rows.iter()
+            .position(|r| !r.skeleton && r.entry.path == path)
+            .or_else(|| {
+                rows.iter()
+                    .position(|r| r.folder_note.as_deref() == Some(path))
+            })
     }
 }
 
@@ -1636,12 +1961,36 @@ mod tests {
         for d in 0..n_dirs {
             let dir = root.join(format!("dir{d:03}"));
             let entries: Vec<TreeEntry> = (0..per_dir)
-                .map(|i| TreeEntry { name: format!("note {i:03}.md"), path: dir.join(format!("note {i:03}.md")), is_dir: false, kind: FileKind::Markdown })
+                .map(|i| TreeEntry {
+                    name: format!("note {i:03}.md"),
+                    path: dir.join(format!("note {i:03}.md")),
+                    is_dir: false,
+                    kind: FileKind::Markdown,
+                })
                 .collect();
-            let entries_c = entries.iter().map(|e| CachedEntry { name: e.name.clone(), path: e.path.to_str().unwrap().to_string(), is_dir: false, kind: kind_to_u8(e.kind) }).collect();
-            dirs.push(CachedDir { path: dir.to_str().unwrap().to_string(), dir_mtime_ms: Some(1), content_hash: entries_content_hash(&entries), has_symlinks: false, entries: entries_c });
+            let entries_c = entries
+                .iter()
+                .map(|e| CachedEntry {
+                    name: e.name.clone(),
+                    path: e.path.to_str().unwrap().to_string(),
+                    is_dir: false,
+                    kind: kind_to_u8(e.kind),
+                })
+                .collect();
+            dirs.push(CachedDir {
+                path: dir.to_str().unwrap().to_string(),
+                dir_mtime_ms: Some(1),
+                content_hash: entries_content_hash(&entries),
+                has_symlinks: false,
+                entries: entries_c,
+            });
         }
-        let snap = TreeCacheSnapshot { saved_at_ms: now_ms(), config_hash: m.config_hash(), roots_hash: m.roots_hash(), dirs };
+        let snap = TreeCacheSnapshot {
+            saved_at_ms: now_ms(),
+            config_hash: m.config_hash(),
+            roots_hash: m.roots_hash(),
+            dirs,
+        };
         let cache = t.path().join("tree.bin");
         TreeModel::save_cache_snapshot(&cache, &snap).unwrap();
         (t, cache, root)
@@ -1662,7 +2011,10 @@ mod tests {
         let mut m = expanded_model(&root, 5);
         assert_eq!(m.seed_from_cache(&cache), 5);
         assert_eq!(m.last_persisted_hash, Some(m.collect_cache_dirs(true).0));
-        assert!(m.cache_snapshot().is_none(), "a freshly seeded cache needs no resave");
+        assert!(
+            m.cache_snapshot().is_none(),
+            "a freshly seeded cache needs no resave"
+        );
     }
 
     /// `cargo test -p iron-sheets-core --lib seed_time -- --ignored --nocapture`
@@ -1677,13 +2029,23 @@ mod tests {
             assert_eq!(m.seed_from_cache(&cache), MAX_CACHED_DIRS);
             best = best.min(t.elapsed().as_secs_f64() * 1000.0);
         }
-        println!("PERF tree seed_from_cache 256 dirs / {} entries: best of 7 {best:.1} ms", MAX_CACHED_DIRS * 97);
+        println!(
+            "PERF tree seed_from_cache 256 dirs / {} entries: best of 7 {best:.1} ms",
+            MAX_CACHED_DIRS * 97
+        );
     }
 
     #[test]
     fn sort_label_names_key_and_order() {
         assert_eq!(TreeSort::default().label(), "Name, asc.");
-        assert_eq!(TreeSort { key: SortKey::Modified, desc: true }.label(), "Modified, desc.");
+        assert_eq!(
+            TreeSort {
+                key: SortKey::Modified,
+                desc: true
+            }
+            .label(),
+            "Modified, desc."
+        );
     }
 
     #[test]
@@ -1702,23 +2064,70 @@ mod tests {
     }
 
     fn names(rows: &[TreeRow]) -> Vec<String> {
-        rows.iter().map(|r| format!("{}{}", " ".repeat(r.depth as usize), r.entry.name)).collect()
+        rows.iter()
+            .map(|r| format!("{}{}", " ".repeat(r.depth as usize), r.entry.name))
+            .collect()
     }
 
     fn entry(name: &str, is_dir: bool) -> TreeEntry {
-        TreeEntry { name: name.into(), path: PathBuf::from("/r/Foo").join(name), is_dir, kind: if is_dir { FileKind::Other } else { FileKind::from_path(Path::new(name)) } }
+        TreeEntry {
+            name: name.into(),
+            path: PathBuf::from("/r/Foo").join(name),
+            is_dir,
+            kind: if is_dir {
+                FileKind::Other
+            } else {
+                FileKind::from_path(Path::new(name))
+            },
+        }
     }
 
     #[test]
     fn folder_note_detection() {
-        let name = |n: Option<&Path>| n.map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        let name =
+            |n: Option<&Path>| n.map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
         let kids = |v: &[(&str, bool)]| v.iter().map(|(n, d)| entry(n, *d)).collect::<Vec<_>>();
-        assert_eq!(name(folder_note("Foo", &kids(&[("a.md", false), ("Foo.md", false)]))), Some("Foo.md".into()));
-        assert_eq!(name(folder_note("Foo", &kids(&[("Foo.typ", false)]))), Some("Foo.typ".into()));
-        assert_eq!(name(folder_note("Foo", &kids(&[("Foo.typ", false), ("Foo.md", false)]))), Some("Foo.md".into()), ".md wins");
-        assert_eq!(folder_note("Foo", &kids(&[("foo.md", false), ("Foo.png", false), ("Foo.txt", false), ("Foo.md.bak", false)])), None, "exact stem, note kinds only");
-        assert_eq!(folder_note("Foo", &kids(&[("Foo.md", true)])), None, "a folder is no note");
-        assert_eq!(name(folder_note("Foo", &kids(&[("Foo.MD", false)]))), Some("Foo.MD".into()));
+        assert_eq!(
+            name(folder_note(
+                "Foo",
+                &kids(&[("a.md", false), ("Foo.md", false)])
+            )),
+            Some("Foo.md".into())
+        );
+        assert_eq!(
+            name(folder_note("Foo", &kids(&[("Foo.typ", false)]))),
+            Some("Foo.typ".into())
+        );
+        assert_eq!(
+            name(folder_note(
+                "Foo",
+                &kids(&[("Foo.typ", false), ("Foo.md", false)])
+            )),
+            Some("Foo.md".into()),
+            ".md wins"
+        );
+        assert_eq!(
+            folder_note(
+                "Foo",
+                &kids(&[
+                    ("foo.md", false),
+                    ("Foo.png", false),
+                    ("Foo.txt", false),
+                    ("Foo.md.bak", false)
+                ])
+            ),
+            None,
+            "exact stem, note kinds only"
+        );
+        assert_eq!(
+            folder_note("Foo", &kids(&[("Foo.md", true)])),
+            None,
+            "a folder is no note"
+        );
+        assert_eq!(
+            name(folder_note("Foo", &kids(&[("Foo.MD", false)]))),
+            Some("Foo.MD".into())
+        );
         assert_eq!(folder_note("Foo", &[]), None);
     }
 
@@ -1757,9 +2166,20 @@ mod tests {
         let note = r.join("Foo/Foo.md");
         let foo = m.rows().iter().find(|x| x.entry.name == "Foo").unwrap();
         assert_eq!(foo.folder_note.as_deref(), Some(note.as_path()));
-        assert!(m.rows().iter().find(|x| x.entry.name == "Plain").unwrap().folder_note.is_none());
+        assert!(
+            m.rows()
+                .iter()
+                .find(|x| x.entry.name == "Plain")
+                .unwrap()
+                .folder_note
+                .is_none()
+        );
         assert!(m.rows()[0].folder_note.is_none(), "a root has none");
-        assert_eq!(names(m.rows()), vec!["root", " Foo", "  Other.md", " Plain", "  x.md", " root.md"], "note row hidden");
+        assert_eq!(
+            names(m.rows()),
+            vec!["root", " Foo", "  Other.md", " Plain", "  x.md", " root.md"],
+            "note row hidden"
+        );
         m.toggle(&r.join("Foo")); // loaded, now collapsed
         assert_eq!(m.reveal(&note), Some(1), "reveal selects the folder row");
         assert!(!m.is_expanded(&r.join("Foo")), "and does not open it");
@@ -1770,7 +2190,10 @@ mod tests {
         assert_eq!(m.rows()[i].entry.name, "Foo.md");
         m.set_folder_notes(false, true);
         assert!(m.rows().iter().all(|x| x.folder_note.is_none()));
-        assert!(names(m.rows()).contains(&"  Foo.md".to_string()), "switched off: nothing hidden");
+        assert!(
+            names(m.rows()).contains(&"  Foo.md".to_string()),
+            "switched off: nothing hidden"
+        );
     }
 
     #[test]
@@ -1790,9 +2213,17 @@ mod tests {
         }
         let v = read_dir_sorted(t.path(), false, TreeSort::default()).unwrap();
         let n: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(n, vec!["zdir", "A.md", "b.md", "note2.md", "note10.md", "p.png"]);
+        assert_eq!(
+            n,
+            vec!["zdir", "A.md", "b.md", "note2.md", "note10.md", "p.png"]
+        );
         assert_eq!(v[5].kind, FileKind::Image);
-        assert_eq!(read_dir_sorted(t.path(), true, TreeSort::default()).unwrap().len(), 8);
+        assert_eq!(
+            read_dir_sorted(t.path(), true, TreeSort::default())
+                .unwrap()
+                .len(),
+            8
+        );
         assert!(read_dir_sorted(&t.path().join("nope"), false, TreeSort::default()).is_err());
     }
 
@@ -1804,13 +2235,32 @@ mod tests {
         // Names sort one way and modification times the other way round.
         for (i, f) in ["f1.md", "f2.md", "f10.md"].iter().enumerate() {
             let file = std::fs::File::create(t.path().join(f)).unwrap();
-            file.set_modified(base + std::time::Duration::from_secs(100 - i as u64)).unwrap();
+            file.set_modified(base + std::time::Duration::from_secs(100 - i as u64))
+                .unwrap();
         }
-        let list = |key, desc| -> Vec<String> { read_dir_sorted(t.path(), false, TreeSort { key, desc }).unwrap().into_iter().map(|e| e.name).collect() };
-        assert_eq!(list(SortKey::Name, false), ["adir", "f1.md", "f2.md", "f10.md"]);
-        assert_eq!(list(SortKey::Name, true), ["adir", "f10.md", "f2.md", "f1.md"]);
-        assert_eq!(list(SortKey::Modified, false), ["adir", "f10.md", "f2.md", "f1.md"]);
-        assert_eq!(list(SortKey::Modified, true), ["adir", "f1.md", "f2.md", "f10.md"]);
+        let list = |key, desc| -> Vec<String> {
+            read_dir_sorted(t.path(), false, TreeSort { key, desc })
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect()
+        };
+        assert_eq!(
+            list(SortKey::Name, false),
+            ["adir", "f1.md", "f2.md", "f10.md"]
+        );
+        assert_eq!(
+            list(SortKey::Name, true),
+            ["adir", "f10.md", "f2.md", "f1.md"]
+        );
+        assert_eq!(
+            list(SortKey::Modified, false),
+            ["adir", "f10.md", "f2.md", "f1.md"]
+        );
+        assert_eq!(
+            list(SortKey::Modified, true),
+            ["adir", "f1.md", "f2.md", "f10.md"]
+        );
         // Created time is missing on some file systems: the listing must still come out whole.
         assert_eq!(list(SortKey::Created, false).len(), 4);
     }
@@ -1824,13 +2274,20 @@ mod tests {
         std::fs::write(r.join("z.md"), "").unwrap();
         let mut m = TreeModel::new(vec![r.clone()], false);
         m.toggle(&r);
-        m.set_sort(TreeSort { key: SortKey::Name, desc: true });
+        m.set_sort(TreeSort {
+            key: SortKey::Name,
+            desc: true,
+        });
         assert_eq!(names(m.rows()), vec!["root", " a", " z.md"]);
         m.set_focus(Some(r.join("a")));
         assert_eq!(names(m.rows()), vec!["a", " b", " x.md"]);
         assert!(m.rows()[0].is_root);
         m.set_focus(Some(t.path().join("elsewhere")));
-        assert_eq!(m.focus(), Some(r.join("a").as_path()), "outside the roots is ignored");
+        assert_eq!(
+            m.focus(),
+            Some(r.join("a").as_path()),
+            "outside the roots is ignored"
+        );
         m.set_roots(vec![t.path().join("other")]);
         assert_eq!(m.focus(), None);
         m.set_roots(vec![r.clone()]);
@@ -2025,12 +2482,28 @@ mod tests {
         std::fs::write(r.join(".dot.md"), "").unwrap();
 
         let ex = ExcludeSet::new(&["skip_dir", "*.bak", "sub/ignore.bak"]);
-        let v = read_dir_sorted_filtered(&r, false, false, &ex, "", TreeSort { key: SortKey::Modified, desc: false }).unwrap();
+        let v = read_dir_sorted_filtered(
+            &r,
+            false,
+            false,
+            &ex,
+            "",
+            TreeSort {
+                key: SortKey::Modified,
+                desc: false,
+            },
+        )
+        .unwrap();
         let n: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(n, vec!["sub", "note.md", "pic.png"]);
 
-        let sub = read_dir_sorted_filtered(&r.join("sub"), false, true, &ex, "sub", TreeSort::default()).unwrap();
-        assert_eq!(sub.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["keep.md"]);
+        let sub =
+            read_dir_sorted_filtered(&r.join("sub"), false, true, &ex, "sub", TreeSort::default())
+                .unwrap();
+        assert_eq!(
+            sub.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            vec!["keep.md"]
+        );
     }
 
     #[test]
@@ -2050,7 +2523,10 @@ mod tests {
             let rows = m.rows();
             let last = rows.last().unwrap();
             assert_eq!(last.note, Some(RowNote::Empty), "async={is_async}");
-            assert!(last.skeleton && last.depth == 2, "a note row is not an entry");
+            assert!(
+                last.skeleton && last.depth == 2,
+                "a note row is not an entry"
+            );
         }
     }
 
@@ -2082,7 +2558,10 @@ mod tests {
             m.poll_loads();
             let note = m.rows().last().unwrap().note.clone();
             if !readable {
-                assert!(matches!(note, Some(RowNote::Unreadable(ref e)) if !e.is_empty()), "async={is_async}: {note:?}");
+                assert!(
+                    matches!(note, Some(RowNote::Unreadable(ref e)) if !e.is_empty()),
+                    "async={is_async}: {note:?}"
+                );
             }
         }
     }
@@ -2146,9 +2625,15 @@ mod tests {
         loader.enqueue(PathBuf::from("high_1"), LoadPriority::High, 3, None);
         loader.enqueue(PathBuf::from("norm_2"), LoadPriority::Normal, 4, None);
         // Upgrade low_1 -> High!
-        assert_eq!(loader.upgrade_if_queued(Path::new("low_1"), LoadPriority::High, 5), Some(5));
+        assert_eq!(
+            loader.upgrade_if_queued(Path::new("low_1"), LoadPriority::High, 5),
+            Some(5)
+        );
         // Duplicate at same/lower priority is ignored.
-        assert_eq!(loader.enqueue(PathBuf::from("high_1"), LoadPriority::Normal, 6, None), Some(3));
+        assert_eq!(
+            loader.enqueue(PathBuf::from("high_1"), LoadPriority::Normal, 6, None),
+            Some(3)
+        );
 
         let mut popped = Vec::new();
         {
@@ -2195,8 +2680,14 @@ mod tests {
         {
             let loader = m.async_loader.as_ref().unwrap();
             let q = loader.shared.lock.lock();
-            let high: Vec<_> = q.queues[LoadPriority::High as usize].iter().map(|j| j.dir.clone()).collect();
-            let norm: Vec<_> = q.queues[LoadPriority::Normal as usize].iter().map(|j| j.dir.clone()).collect();
+            let high: Vec<_> = q.queues[LoadPriority::High as usize]
+                .iter()
+                .map(|j| j.dir.clone())
+                .collect();
+            let norm: Vec<_> = q.queues[LoadPriority::Normal as usize]
+                .iter()
+                .map(|j| j.dir.clone())
+                .collect();
             assert_eq!(high, vec![r1.clone(), r2.clone()]);
             assert_eq!(norm, vec![n1.clone()]);
             assert!(!q.queued.contains_key(&skipped_grand));
@@ -2204,8 +2695,16 @@ mod tests {
 
         m.set_async_paused(false);
         m.wait_idle();
-        assert_eq!(m.dir_reads(), 3, "r1, r2, and n1 read; collapsed subtree never read");
-        assert!(m.rows().iter().any(|row| row.entry.path == n1.join("in_nested.md")));
+        assert_eq!(
+            m.dir_reads(),
+            3,
+            "r1, r2, and n1 read; collapsed subtree never read"
+        );
+        assert!(
+            m.rows()
+                .iter()
+                .any(|row| row.entry.path == n1.join("in_nested.md"))
+        );
     }
 
     #[test]
@@ -2228,7 +2727,10 @@ mod tests {
         m.invalidate(&r);
         assert!(m.has_pending_loads());
         let during = m.rows();
-        assert!(!during.iter().any(|row| row.skeleton), "zero skeleton flicker during invalidate");
+        assert!(
+            !during.iter().any(|row| row.skeleton),
+            "zero skeleton flicker during invalidate"
+        );
         assert_eq!(names(during), vec!["root", " a", " z.md"]);
         m.set_async_paused(false);
         m.wait_idle();
@@ -2240,7 +2742,9 @@ mod tests {
         assert!(m.has_pending_loads());
         m.set_async_paused(false);
         m.wait_idle();
-        let idx = m.reveal(&r.join("a/b/deep.md")).expect("revealed after load");
+        let idx = m
+            .reveal(&r.join("a/b/deep.md"))
+            .expect("revealed after load");
         assert_eq!(m.rows()[idx].entry.name, "deep.md");
 
         // Generation cancellation: stale results sent under an older load_gen are discarded by poll_loads().
@@ -2253,14 +2757,27 @@ mod tests {
                 seq: 999,
                 dir: r.clone(),
                 outcome: LoadOutcome::Loaded {
-                    entries: vec![TreeEntry { name: "stale.md".into(), path: r.join("stale.md"), is_dir: false, kind: FileKind::Markdown }],
-                    meta: DirMeta { dir_mtime_ms: None, content_hash: 0, has_symlinks: false, saved_at_ms: None },
+                    entries: vec![TreeEntry {
+                        name: "stale.md".into(),
+                        path: r.join("stale.md"),
+                        is_dir: false,
+                        kind: FileKind::Markdown,
+                    }],
+                    meta: DirMeta {
+                        dir_mtime_ms: None,
+                        content_hash: 0,
+                        has_symlinks: false,
+                        saved_at_ms: None,
+                    },
                     missing: false,
                     error: None,
                 },
             })
             .unwrap();
-        m.set_sort(TreeSort { key: SortKey::Name, desc: true });
+        m.set_sort(TreeSort {
+            key: SortKey::Name,
+            desc: true,
+        });
         assert!(!m.poll_loads(), "stale load_gen must be discarded");
         m.wait_idle();
         assert!(!m.rows().iter().any(|row| row.entry.name == "stale.md"));
@@ -2285,9 +2802,15 @@ mod tests {
 
         m.set_expanded(&r, true);
         let rows = m.rows();
-        assert!(!rows.iter().any(|row| row.skeleton), "sync fallback must emit real rows immediately");
+        assert!(
+            !rows.iter().any(|row| row.skeleton),
+            "sync fallback must emit real rows immediately"
+        );
         assert_eq!(names(rows), vec!["root", " note.md"]);
-        assert!(!m.has_pending_loads(), "has_pending_loads must not stay stuck true");
+        assert!(
+            !m.has_pending_loads(),
+            "has_pending_loads must not stay stuck true"
+        );
         assert!(!m.is_loading(&r));
 
         // Subsequent invalidate also falls back synchronously without wedging loading state.
@@ -2323,7 +2846,10 @@ mod tests {
         let (hash1, snap) = m1.cache_snapshot().expect("initial snapshot");
         assert_eq!(snap.dirs.len(), 2, "only expanded dirs under root cached");
         m1.mark_cache_persisted(hash1);
-        assert!(m1.cache_snapshot().is_none(), "no redundant snapshot once persisted");
+        assert!(
+            m1.cache_snapshot().is_none(),
+            "no redundant snapshot once persisted"
+        );
         TreeModel::save_cache_snapshot(&cache, &snap).unwrap();
 
         // Seed fresh model with async worker paused: Frame 1 rows must appear immediately with 0 skeletons.
@@ -2334,16 +2860,36 @@ mod tests {
         m2.restore_expanded(&[r.clone(), sub.clone()]);
         m2.set_async_paused(true);
         assert_eq!(m2.seed_from_cache(&cache), 2);
-        assert!(m2.cache_snapshot().is_none(), "seeded state matches persisted snapshot");
+        assert!(
+            m2.cache_snapshot().is_none(),
+            "seeded state matches persisted snapshot"
+        );
         assert_eq!(m2.dir_reads(), 0);
         let rows = m2.rows();
-        assert!(!rows.iter().any(|row| row.skeleton), "zero skeleton rows from cache");
-        assert_eq!(names(rows), vec!["root", " collapsed", " sub", "  c.md", " a.md", " b.typ", " pic.png"]);
+        assert!(
+            !rows.iter().any(|row| row.skeleton),
+            "zero skeleton rows from cache"
+        );
+        assert_eq!(
+            names(rows),
+            vec![
+                "root",
+                " collapsed",
+                " sub",
+                "  c.md",
+                " a.md",
+                " b.typ",
+                " pic.png"
+            ]
+        );
 
         // Changing TreeSort, filter_sig, show_hidden, show_other, roots, or corrupting cache ignores stale cache cleanly.
         let mut m_sort = TreeModel::new(vec![r.clone()], false);
         m_sort.set_filter_sig(42);
-        m_sort.set_sort(TreeSort { key: SortKey::Name, desc: true });
+        m_sort.set_sort(TreeSort {
+            key: SortKey::Name,
+            desc: true,
+        });
         m_sort.set_expanded(&r, true);
         assert_eq!(m_sort.seed_from_cache(&cache), 0);
 
@@ -2369,7 +2915,12 @@ mod tests {
 
         let mut orig = std::fs::read(&cache).unwrap();
         let last = orig.len() - 1;
-        for junk in [b"".as_slice(), b"garbage", b"MDXTRE\0\x01\x02\0\0\0", &orig[..orig.len() - 2]] {
+        for junk in [
+            b"".as_slice(),
+            b"garbage",
+            b"MDXTRE\0\x01\x02\0\0\0",
+            &orig[..orig.len() - 2],
+        ] {
             std::fs::write(&cache, junk).unwrap();
             let mut mc = TreeModel::new(vec![r.clone()], false);
             mc.set_filter_sig(42);
@@ -2457,7 +3008,11 @@ mod tests {
         assert_eq!(m2.seed_from_cache(&cache), 1);
         m2.prefetch_startup();
         m2.wait_idle();
-        assert_eq!(m2.dir_reads(), 0, "aged unchanged dir on Unix Name-sort must skip read_dir");
+        assert_eq!(
+            m2.dir_reads(),
+            0,
+            "aged unchanged dir on Unix Name-sort must skip read_dir"
+        );
         assert_eq!(names(m2.rows()), vec!["root", " a.md", " b.md"]);
         assert!(m2.cache_snapshot().is_none());
 
@@ -2470,11 +3025,18 @@ mod tests {
         assert_eq!(m_recent.seed_from_cache(&cache), 1);
         m_recent.prefetch_startup();
         m_recent.wait_idle();
-        assert_eq!(m_recent.dir_reads(), 1, "recent cache within 2s margin must still read_dir");
+        assert_eq!(
+            m_recent.dir_reads(),
+            1,
+            "recent cache within 2s margin must still read_dir"
+        );
 
         // SortKey::Modified -> must run full read_dir even when aged.
         let mut m_mod_build = TreeModel::new(vec![r.clone()], false);
-        m_mod_build.set_sort(TreeSort { key: SortKey::Modified, desc: false });
+        m_mod_build.set_sort(TreeSort {
+            key: SortKey::Modified,
+            desc: false,
+        });
         m_mod_build.enable_async(Arc::new(|| {}));
         m_mod_build.set_expanded(&r, true);
         m_mod_build.wait_idle();
@@ -2483,7 +3045,10 @@ mod tests {
         TreeModel::save_cache_snapshot(&cache, &mod_snap).unwrap();
 
         let mut m_mod = TreeModel::new(vec![r.clone()], false);
-        m_mod.set_sort(TreeSort { key: SortKey::Modified, desc: false });
+        m_mod.set_sort(TreeSort {
+            key: SortKey::Modified,
+            desc: false,
+        });
         m_mod.enable_async(Arc::new(|| {}));
         m_mod.set_expanded(&r, true);
         assert_eq!(m_mod.seed_from_cache(&cache), 1);
@@ -2502,8 +3067,16 @@ mod tests {
         assert_eq!(m_touched.seed_from_cache(&cache), 1);
         m_touched.prefetch_startup();
         m_touched.wait_idle();
-        assert_eq!(m_touched.dir_reads(), 1, "modified dir mtime must trigger read_dir");
-        assert!(names(m_touched.rows()).iter().any(|n| n.contains("touched.md")));
+        assert_eq!(
+            m_touched.dir_reads(),
+            1,
+            "modified dir mtime must trigger read_dir"
+        );
+        assert!(
+            names(m_touched.rows())
+                .iter()
+                .any(|n| n.contains("touched.md"))
+        );
     }
 
     #[cfg(unix)]
@@ -2519,7 +3092,10 @@ mod tests {
         // Age the directory on disk 10s into the past, then save a cache snapshot whose `saved_at_ms`
         // was recorded only 500ms after the directory's mtime (failing the 2_000ms fast-stat margin).
         let old_dir_time = SystemTime::now() - Duration::from_secs(10);
-        std::fs::File::open(&r).unwrap().set_modified(old_dir_time).unwrap();
+        std::fs::File::open(&r)
+            .unwrap()
+            .set_modified(old_dir_time)
+            .unwrap();
 
         let mut m1 = TreeModel::new(vec![r.clone()], false);
         m1.enable_async(Arc::new(|| {}));
@@ -2537,20 +3113,35 @@ mod tests {
         m2.enable_async(Arc::new(|| {}));
         m2.set_expanded(&r, true);
         assert_eq!(m2.seed_from_cache(&cache), 1);
-        assert!(m2.cache_snapshot().is_none(), "must not resave before revalidation runs");
+        assert!(
+            m2.cache_snapshot().is_none(),
+            "must not resave before revalidation runs"
+        );
         m2.set_async_paused(true);
         m2.prefetch_startup();
         assert!(m2.has_pending_loads());
-        assert!(m2.cache_snapshot().is_none(), "must not resave while revalidation is pending");
+        assert!(
+            m2.cache_snapshot().is_none(),
+            "must not resave while revalidation is pending"
+        );
         m2.set_async_paused(false);
         m2.wait_idle();
-        assert_eq!(m2.dir_reads(), 1, "young-mtime cache must run full read_dir once");
+        assert_eq!(
+            m2.dir_reads(),
+            1,
+            "young-mtime cache must run full read_dir once"
+        );
 
-        let (hash2, snap2) = m2.cache_snapshot().expect("young-mtime cache must request a single resave after revalidation");
+        let (hash2, snap2) = m2
+            .cache_snapshot()
+            .expect("young-mtime cache must request a single resave after revalidation");
         assert!(snap2.saved_at_ms > dir_mtime + REVALIDATE_MTIME_MARGIN_MS);
         TreeModel::save_cache_snapshot(&cache, &snap2).unwrap();
         m2.mark_cache_persisted(hash2);
-        assert!(m2.cache_snapshot().is_none(), "no second resave after mark_cache_persisted");
+        assert!(
+            m2.cache_snapshot().is_none(),
+            "no second resave after mark_cache_persisted"
+        );
 
         // Startup 3: refreshed `saved_at_ms` now satisfies the 2s margin -> fast-stat skips read_dir!
         let mut m3 = TreeModel::new(vec![r.clone()], false);
@@ -2559,7 +3150,11 @@ mod tests {
         assert_eq!(m3.seed_from_cache(&cache), 1);
         m3.prefetch_startup();
         m3.wait_idle();
-        assert_eq!(m3.dir_reads(), 0, "following startup must hit fast-stat with zero dir reads");
+        assert_eq!(
+            m3.dir_reads(),
+            0,
+            "following startup must hit fast-stat with zero dir reads"
+        );
         assert!(m3.cache_snapshot().is_none());
     }
 }

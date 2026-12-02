@@ -170,11 +170,22 @@ key_pairs!(
 );
 
 pub fn mods_from_egui(m: &egui::Modifiers) -> Mods {
-    Mods { alt: m.alt, shift: m.shift, command: m.command || m.mac_cmd, ctrl: m.ctrl }
+    Mods {
+        alt: m.alt,
+        shift: m.shift,
+        command: m.command || m.mac_cmd,
+        ctrl: m.ctrl,
+    }
 }
 
 pub fn mods_to_egui(m: Mods) -> egui::Modifiers {
-    egui::Modifiers { alt: m.alt, shift: m.shift, command: m.command, ctrl: m.ctrl, mac_cmd: false }
+    egui::Modifiers {
+        alt: m.alt,
+        shift: m.shift,
+        command: m.command,
+        ctrl: m.ctrl,
+        mac_cmd: false,
+    }
 }
 
 pub fn shortcut_to_egui(s: &Shortcut) -> egui::KeyboardShortcut {
@@ -186,8 +197,17 @@ fn presses(i: &egui::InputState) -> Vec<Shortcut> {
     i.events
         .iter()
         .filter_map(|e| {
-            if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
-                Some(Shortcut::new(mods_from_egui(modifiers), key_from_egui(*key)))
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = e
+            {
+                Some(Shortcut::new(
+                    mods_from_egui(modifiers),
+                    key_from_egui(*key),
+                ))
             } else {
                 None
             }
@@ -198,7 +218,11 @@ fn presses(i: &egui::InputState) -> Vec<Shortcut> {
 /// Consumes pressed global shortcuts and returns the matching `all_commands()` indices.
 pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
     ctx.input_mut(|i| {
-        if !i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })) {
+        if !i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        {
             return Vec::new();
         }
         let hits = km.dispatch(&presses(i));
@@ -206,7 +230,10 @@ pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
             i.consume_shortcut(&shortcut_to_egui(&h.binding));
         }
         // egui-winit also sends the typed character for Alt+key (it only drops it for Ctrl/Cmd): Alt+[ must not type "[".
-        if hits.iter().any(|h| h.binding.mods.alt && !h.binding.mods.command && !h.binding.mods.ctrl) {
+        if hits
+            .iter()
+            .any(|h| h.binding.mods.alt && !h.binding.mods.command && !h.binding.mods.ctrl)
+        {
             i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
         }
         hits.into_iter().map(|h| h.command).collect()
@@ -215,14 +242,30 @@ pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
 
 /// Editor-scope shortcut check (consumes the key when pressed).
 pub fn editor_pressed(km: &Keymap, input: &mut egui::InputState, id: &str) -> bool {
-    km.editor_bindings(id).iter().any(|s| input.consume_shortcut(&shortcut_to_egui(s)))
+    km.editor_bindings(id)
+        .iter()
+        .any(|s| input.consume_shortcut(&shortcut_to_egui(s)))
 }
 
 /// While recording a binding: the next key press, consumed.
 pub fn capture(ctx: &egui::Context) -> Captured {
     ctx.input_mut(|i| {
-        let found = i.events.iter().find_map(|e| if let egui::Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None });
-        let Some((key, m)) = found else { return Captured::Nothing };
+        let found = i.events.iter().find_map(|e| {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = e
+            {
+                Some((*key, *modifiers))
+            } else {
+                None
+            }
+        });
+        let Some((key, m)) = found else {
+            return Captured::Nothing;
+        };
         let captured = Captured::from_press(Shortcut::new(mods_from_egui(&m), key_from_egui(key)));
         i.consume_key(m, key);
         captured
@@ -235,7 +278,11 @@ mod tests {
 
     #[test]
     fn every_key_roundtrips_through_egui() {
-        assert_eq!(Key::ALL.len(), egui::Key::ALL.len(), "key sets differ in size");
+        assert_eq!(
+            Key::ALL.len(),
+            egui::Key::ALL.len(),
+            "key sets differ in size"
+        );
         for &k in Key::ALL {
             assert_eq!(key_from_egui(key_to_egui(k)), k, "{k:?}");
         }
@@ -248,13 +295,32 @@ mod tests {
 
     #[test]
     fn names_match_egui_from_name() {
-        for s in ["Esc", "KeyA", "Digit3", "NumpadEnter", "⏴", "−", "Backquote", "OSLeft"] {
-            assert_eq!(egui::Key::from_name(s).map(key_from_egui), Key::from_name(s), "{s}");
+        for s in [
+            "Esc",
+            "KeyA",
+            "Digit3",
+            "NumpadEnter",
+            "⏴",
+            "−",
+            "Backquote",
+            "OSLeft",
+        ] {
+            assert_eq!(
+                egui::Key::from_name(s).map(key_from_egui),
+                Key::from_name(s),
+                "{s}"
+            );
         }
     }
 
     fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
-        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
     }
 
     /// Runs one frame with `events`, then asks `editor_pressed(id)`.
@@ -262,7 +328,13 @@ mod tests {
         let km = Keymap::defaults();
         let ctx = egui::Context::default();
         let mut hit = false;
-        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| hit = ui.input_mut(|i| editor_pressed(&km, i, id)));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| hit = ui.input_mut(|i| editor_pressed(&km, i, id)),
+        );
         out.textures_delta.clear();
         hit
     }
@@ -271,17 +343,34 @@ mod tests {
     fn alt_editor_keys_ignore_altgr_and_other_modifiers() {
         let alt = egui::Modifiers::ALT;
         // AltGr arrives as Ctrl+Alt (command and ctrl set): Alt-only bindings must not fire.
-        let altgr = egui::Modifiers { alt: true, ctrl: true, command: true, ..Default::default() };
+        let altgr = egui::Modifiers {
+            alt: true,
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
         assert!(pressed("editor.copy", vec![press(egui::Key::C, alt)]));
         assert!(pressed("editor.cut", vec![press(egui::Key::X, alt)]));
         assert!(!pressed("editor.copy", vec![press(egui::Key::C, altgr)]));
         assert!(!pressed("editor.cut", vec![press(egui::Key::X, altgr)]));
-        assert!(!pressed("editor.copy", vec![press(egui::Key::C, egui::Modifiers::NONE)]));
+        assert!(!pressed(
+            "editor.copy",
+            vec![press(egui::Key::C, egui::Modifiers::NONE)]
+        ));
         // Alt+Shift+Up is the copy key; egui ignores an extra Shift, so features.rs checks it before Alt+Up.
         let alt_shift = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
-        assert!(pressed("editor.dup_up", vec![press(egui::Key::ArrowUp, alt_shift)]));
-        assert!(!pressed("editor.dup_up", vec![press(egui::Key::ArrowUp, alt)]));
-        assert!(pressed("editor.line_up", vec![press(egui::Key::ArrowUp, alt)]));
+        assert!(pressed(
+            "editor.dup_up",
+            vec![press(egui::Key::ArrowUp, alt_shift)]
+        ));
+        assert!(!pressed(
+            "editor.dup_up",
+            vec![press(egui::Key::ArrowUp, alt)]
+        ));
+        assert!(pressed(
+            "editor.line_up",
+            vec![press(egui::Key::ArrowUp, alt)]
+        ));
     }
 
     #[test]
@@ -289,7 +378,10 @@ mod tests {
         for b in 0u8..16 {
             let m = Mods::from_bits(b);
             let e = mods_to_egui(m);
-            assert_eq!((e.alt, e.shift, e.command, e.ctrl), (m.alt, m.shift, m.command, m.ctrl));
+            assert_eq!(
+                (e.alt, e.shift, e.command, e.ctrl),
+                (m.alt, m.shift, m.command, m.ctrl)
+            );
             assert_eq!(mods_from_egui(&e), m);
         }
     }

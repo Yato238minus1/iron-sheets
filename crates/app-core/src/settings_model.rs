@@ -60,7 +60,10 @@ pub enum Kind {
     /// Order and visibility of the sidebar views (`sidebar_layout`).
     SidebarViews,
     /// One of a fixed list of (id, label) choices stored as a string; the first entry is the default (empty id).
-    Choice(fn(&mut AppConfig) -> &mut String, &'static [(&'static str, &'static str)]),
+    Choice(
+        fn(&mut AppConfig) -> &mut String,
+        &'static [(&'static str, &'static str)],
+    ),
     /// A free text (a font file path).
     Text(fn(&mut AppConfig) -> &mut String),
     /// A colour override per theme variant, by `theme_model::COLOR_KEYS` key.
@@ -68,16 +71,30 @@ pub enum Kind {
 }
 
 /// Editor font families that ship with the app: (id, label). The empty id is the default.
-pub const EDITOR_FONTS: &[(&str, &str)] = &[("", "DejaVu Sans Mono"), ("hack", "Hack"), ("lilex", "Lilex (ligatures)"), ("sans", "Ubuntu (sans-serif)")];
+pub const EDITOR_FONTS: &[(&str, &str)] = &[
+    ("", "DejaVu Sans Mono"),
+    ("hack", "Hack"),
+    ("lilex", "Lilex (ligatures)"),
+    ("sans", "Ubuntu (sans-serif)"),
+];
 /// Preview font families that ship with the app: (id, label). The empty id is the default.
-pub const PREVIEW_FONTS: &[(&str, &str)] =
-    &[("", "Libertinus Serif"), ("newcm", "New Computer Modern"), ("sans", "Ubuntu (sans-serif)"), ("mono", "DejaVu Sans Mono")];
+pub const PREVIEW_FONTS: &[(&str, &str)] = &[
+    ("", "Libertinus Serif"),
+    ("newcm", "New Computer Modern"),
+    ("sans", "Ubuntu (sans-serif)"),
+    ("mono", "DejaVu Sans Mono"),
+];
 
 /// Choices of "Embeds": (id, label); the empty id is inline.
-pub const EMBED_MODES: &[(&str, &str)] = &[("", "Inline"), ("collapsed", "Collapsed"), ("link", "Link only")];
+pub const EMBED_MODES: &[(&str, &str)] = &[
+    ("", "Inline"),
+    ("collapsed", "Collapsed"),
+    ("link", "Link only"),
+];
 
 /// Choices of "Page preview on hover"; the empty id is with Ctrl.
-pub const PAGE_PREVIEWS: &[(&str, &str)] = &[("", "With Ctrl"), ("always", "Always"), ("off", "Off")];
+pub const PAGE_PREVIEWS: &[(&str, &str)] =
+    &[("", "With Ctrl"), ("always", "Always"), ("off", "Off")];
 
 /// Choices of "Re-render Mermaid diagrams": (id, label); the empty id is while typing.
 #[cfg(feature = "mermaid")]
@@ -103,13 +120,31 @@ pub struct Item {
     pub kind: Kind,
 }
 
-const fn item(section: Section, label: &'static str, help: &'static str, restart: bool, kind: Kind) -> Item {
-    Item { section, label, help, restart, kind }
+const fn item(
+    section: Section,
+    label: &'static str,
+    help: &'static str,
+    restart: bool,
+    kind: Kind,
+) -> Item {
+    Item {
+        section,
+        label,
+        help,
+        restart,
+        kind,
+    }
 }
 
 use Section as S;
 pub static ITEMS: &[Item] = &[
-    item(S::General, "Theme", "Dark, light, or follow the system", false, Kind::Theme),
+    item(
+        S::General,
+        "Theme",
+        "Dark, light, or follow the system",
+        false,
+        Kind::Theme,
+    ),
     item(
         S::General,
         "Professional mode",
@@ -117,19 +152,97 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.professional),
     ),
-    item(S::General, "High contrast", "Stronger text and border colours", false, Kind::Bool(|c| &mut c.high_contrast)),
-    item(S::General, "Scroll speed", "Mouse-wheel scrolling in all panes (1 = default)", false, Kind::F32(|c| &mut c.scroll_speed, 0.1, 10.0)),
-    item(S::General, "UI zoom", "Scale factor of the whole interface", false, Kind::F32(|c| &mut c.ui_zoom, 0.5, 3.0)),
-    item(S::General, "Autosave", "Save changed notes automatically", false, Kind::Bool(|c| &mut c.autosave)),
-    item(S::General, "Autosave delay (ms)", "Idle time before a note is saved", false, Kind::U32(|c| &mut c.autosave_delay_ms, 100, 600_000)),
-    item(S::General, "Restore session", "Reopen the tabs of the last session when a workspace opens", true, Kind::Bool(|c| &mut c.restore_session)),
-    item(S::General, "Confirm before moving to trash", "Ask first; the dialog's checkbox turns this off", false, Kind::Bool(|c| &mut c.confirm_trash)),
-    item(S::General, "Default view mode", "View used when a note is opened", false, Kind::View),
-    item(S::General, "Synchronized scrolling", "Scroll source and preview together", false, Kind::Bool(|c| &mut c.sync_scroll)),
-    item(S::General, "Open links in a new tab", "Shift flips the choice for one click", false, Kind::Bool(|c| &mut c.links_new_tab)),
-    item(S::Interface, "New-tab quotes", "Show a random quote at the bottom of an empty tab", false, Kind::Bool(|c| &mut c.newtab_quotes)),
-    item(S::Interface, "Quotes file", "Text file for the new-tab quotes, one per line, optional ' — author'; empty = built-in quotes", false, Kind::Text(|c| &mut c.newtab_quotes_file)),
-    item(S::Interface, "New-tab background image", "Image path shown dimmed behind an empty tab; empty = none", false, Kind::Text(|c| &mut c.newtab_image)),
+    item(
+        S::General,
+        "High contrast",
+        "Stronger text and border colours",
+        false,
+        Kind::Bool(|c| &mut c.high_contrast),
+    ),
+    item(
+        S::General,
+        "Scroll speed",
+        "Mouse-wheel scrolling in all panes (1 = default)",
+        false,
+        Kind::F32(|c| &mut c.scroll_speed, 0.1, 10.0),
+    ),
+    item(
+        S::General,
+        "UI zoom",
+        "Scale factor of the whole interface",
+        false,
+        Kind::F32(|c| &mut c.ui_zoom, 0.5, 3.0),
+    ),
+    item(
+        S::General,
+        "Autosave",
+        "Save changed notes automatically",
+        false,
+        Kind::Bool(|c| &mut c.autosave),
+    ),
+    item(
+        S::General,
+        "Autosave delay (ms)",
+        "Idle time before a note is saved",
+        false,
+        Kind::U32(|c| &mut c.autosave_delay_ms, 100, 600_000),
+    ),
+    item(
+        S::General,
+        "Restore session",
+        "Reopen the tabs of the last session when a workspace opens",
+        true,
+        Kind::Bool(|c| &mut c.restore_session),
+    ),
+    item(
+        S::General,
+        "Confirm before moving to trash",
+        "Ask first; the dialog's checkbox turns this off",
+        false,
+        Kind::Bool(|c| &mut c.confirm_trash),
+    ),
+    item(
+        S::General,
+        "Default view mode",
+        "View used when a note is opened",
+        false,
+        Kind::View,
+    ),
+    item(
+        S::General,
+        "Synchronized scrolling",
+        "Scroll source and preview together",
+        false,
+        Kind::Bool(|c| &mut c.sync_scroll),
+    ),
+    item(
+        S::General,
+        "Open links in a new tab",
+        "Shift flips the choice for one click",
+        false,
+        Kind::Bool(|c| &mut c.links_new_tab),
+    ),
+    item(
+        S::Interface,
+        "New-tab quotes",
+        "Show a random quote at the bottom of an empty tab",
+        false,
+        Kind::Bool(|c| &mut c.newtab_quotes),
+    ),
+    item(
+        S::Interface,
+        "Quotes file",
+        "Text file for the new-tab quotes, one per line, optional ' — author'; empty = built-in quotes",
+        false,
+        Kind::Text(|c| &mut c.newtab_quotes_file),
+    ),
+    item(
+        S::Interface,
+        "New-tab background image",
+        "Image path shown dimmed behind an empty tab; empty = none",
+        false,
+        Kind::Text(|c| &mut c.newtab_image),
+    ),
     item(
         S::Interface,
         "UI font size",
@@ -151,7 +264,13 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::F32(|c| &mut c.anim_speed, 0.5, 3.0),
     ),
-    item(S::Interface, "Animations: menus", "Dropdown arrows and the fade-in of menus", false, Kind::Bool(|c| &mut c.anim_menus)),
+    item(
+        S::Interface,
+        "Animations: menus",
+        "Dropdown arrows and the fade-in of menus",
+        false,
+        Kind::Bool(|c| &mut c.anim_menus),
+    ),
     item(
         S::Interface,
         "Animations: toolbar buttons",
@@ -159,16 +278,76 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.anim_collapse),
     ),
-    item(S::Interface, "Animations: sidebar slide", "The sidebar sliding out and in with Ctrl+B", false, Kind::Bool(|c| &mut c.anim_slide)),
-    item(S::Interface, "Animations: file tree", "Folders opening and closing, with the arrow turning", false, Kind::Bool(|c| &mut c.anim_tree)),
-    item(S::Interface, "Animations: hover", "Fades of hovered tabs", false, Kind::Bool(|c| &mut c.anim_hover)),
-    item(S::Interface, "Animations: zoom", "The interface growing or shrinking to a new UI zoom", false, Kind::Bool(|c| &mut c.anim_zoom)),
-    item(S::Interface, "Animations: caret", "The text caret gliding to its new place and fading as it blinks", false, Kind::Bool(|c| &mut c.anim_caret)),
-    item(S::Interface, "Caret glide (ms)", "How long the caret takes to glide to its new place (lower is snappier, scaled by Animation speed)", false, Kind::U32(|c| &mut c.caret_glide_ms, 10, 200)),
-    item(S::Interface, "Caret trail", "A smear behind the moving caret, like Zed or Neovide", false, Kind::Bool(|c| &mut c.caret_trail)),
-    item(S::Interface, "Trail length (ms)", "How long the smear's tail lags behind the caret (0 = no trail, scaled by Animation speed)", false, Kind::U32(|c| &mut c.caret_trail_ms, 0, 300)),
-    item(S::Interface, "Trail opacity", "How solid the smear is next to the caret", false, Kind::F32(|c| &mut c.caret_trail_opacity, 0.1, 1.0)),
-    item(S::Interface, "Trail width (fraction of caret height)", "Thickness of the smear's tail relative to the caret height, 0 to 1", false, Kind::F32(|c| &mut c.caret_trail_width, 0.0, 1.0)),
+    item(
+        S::Interface,
+        "Animations: sidebar slide",
+        "The sidebar sliding out and in with Ctrl+B",
+        false,
+        Kind::Bool(|c| &mut c.anim_slide),
+    ),
+    item(
+        S::Interface,
+        "Animations: file tree",
+        "Folders opening and closing, with the arrow turning",
+        false,
+        Kind::Bool(|c| &mut c.anim_tree),
+    ),
+    item(
+        S::Interface,
+        "Animations: hover",
+        "Fades of hovered tabs",
+        false,
+        Kind::Bool(|c| &mut c.anim_hover),
+    ),
+    item(
+        S::Interface,
+        "Animations: zoom",
+        "The interface growing or shrinking to a new UI zoom",
+        false,
+        Kind::Bool(|c| &mut c.anim_zoom),
+    ),
+    item(
+        S::Interface,
+        "Animations: caret",
+        "The text caret gliding to its new place and fading as it blinks",
+        false,
+        Kind::Bool(|c| &mut c.anim_caret),
+    ),
+    item(
+        S::Interface,
+        "Caret glide (ms)",
+        "How long the caret takes to glide to its new place (lower is snappier, scaled by Animation speed)",
+        false,
+        Kind::U32(|c| &mut c.caret_glide_ms, 10, 200),
+    ),
+    item(
+        S::Interface,
+        "Caret trail",
+        "A smear behind the moving caret, like Zed or Neovide",
+        false,
+        Kind::Bool(|c| &mut c.caret_trail),
+    ),
+    item(
+        S::Interface,
+        "Trail length (ms)",
+        "How long the smear's tail lags behind the caret (0 = no trail, scaled by Animation speed)",
+        false,
+        Kind::U32(|c| &mut c.caret_trail_ms, 0, 300),
+    ),
+    item(
+        S::Interface,
+        "Trail opacity",
+        "How solid the smear is next to the caret",
+        false,
+        Kind::F32(|c| &mut c.caret_trail_opacity, 0.1, 1.0),
+    ),
+    item(
+        S::Interface,
+        "Trail width (fraction of caret height)",
+        "Thickness of the smear's tail relative to the caret height, 0 to 1",
+        false,
+        Kind::F32(|c| &mut c.caret_trail_width, 0.0, 1.0),
+    ),
     item(
         S::Interface,
         "Custom title bar",
@@ -176,11 +355,41 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.custom_title_bar),
     ),
-    item(S::Interface, "Status bar: word and character count", "Shown for the active note", false, Kind::Bool(|c| &mut c.status_counts)),
-    item(S::Interface, "Status bar: cursor position", "Line and column", false, Kind::Bool(|c| &mut c.status_position)),
-    item(S::Interface, "Status bar: save state", "Saved, Unsaved, Draft, Read-only", false, Kind::Bool(|c| &mut c.status_badge)),
-    item(S::Interface, "Status bar: note count", "Number of indexed notes (indexing progress always shows)", false, Kind::Bool(|c| &mut c.status_notes)),
-    item(S::Interface, "Status bar: workspace name", "The workspace button; the Workspace menu stays", false, Kind::Bool(|c| &mut c.status_workspace)),
+    item(
+        S::Interface,
+        "Status bar: word and character count",
+        "Shown for the active note",
+        false,
+        Kind::Bool(|c| &mut c.status_counts),
+    ),
+    item(
+        S::Interface,
+        "Status bar: cursor position",
+        "Line and column",
+        false,
+        Kind::Bool(|c| &mut c.status_position),
+    ),
+    item(
+        S::Interface,
+        "Status bar: save state",
+        "Saved, Unsaved, Draft, Read-only",
+        false,
+        Kind::Bool(|c| &mut c.status_badge),
+    ),
+    item(
+        S::Interface,
+        "Status bar: note count",
+        "Number of indexed notes (indexing progress always shows)",
+        false,
+        Kind::Bool(|c| &mut c.status_notes),
+    ),
+    item(
+        S::Interface,
+        "Status bar: workspace name",
+        "The workspace button; the Workspace menu stays",
+        false,
+        Kind::Bool(|c| &mut c.status_workspace),
+    ),
     item(
         S::Interface,
         "Toolbar: view mode buttons",
@@ -188,7 +397,13 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.toolbar_view_buttons),
     ),
-    item(S::Interface, "Toolbar: sync button", "Synchronized scrolling; the View menu and the palette stay", false, Kind::Bool(|c| &mut c.toolbar_sync_button)),
+    item(
+        S::Interface,
+        "Toolbar: sync button",
+        "Synchronized scrolling; the View menu and the palette stay",
+        false,
+        Kind::Bool(|c| &mut c.toolbar_sync_button),
+    ),
     item(
         S::Interface,
         "Sidebar views",
@@ -196,9 +411,27 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::SidebarViews,
     ),
-    item(S::Interface, "Toolbar: new tab button", "The + next to the tabs; Ctrl+T stays", false, Kind::Bool(|c| &mut c.toolbar_new_tab)),
-    item(S::Editor, "Editor font size", "Points", false, Kind::F32(|c| &mut c.editor_font_size, 6.0, 60.0)),
-    item(S::Editor, "Editor font", "Families that ship with the app", false, Kind::Choice(|c| &mut c.editor_font, EDITOR_FONTS)),
+    item(
+        S::Interface,
+        "Toolbar: new tab button",
+        "The + next to the tabs; Ctrl+T stays",
+        false,
+        Kind::Bool(|c| &mut c.toolbar_new_tab),
+    ),
+    item(
+        S::Editor,
+        "Editor font size",
+        "Points",
+        false,
+        Kind::F32(|c| &mut c.editor_font_size, 6.0, 60.0),
+    ),
+    item(
+        S::Editor,
+        "Editor font",
+        "Families that ship with the app",
+        false,
+        Kind::Choice(|c| &mut c.editor_font, EDITOR_FONTS),
+    ),
     item(
         S::Editor,
         "Editor font file",
@@ -206,9 +439,27 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Text(|c| &mut c.editor_font_file),
     ),
-    item(S::Editor, "Wrap long lines", "Off gives a horizontal scroll bar", false, Kind::Bool(|c| &mut c.editor_wrap)),
-    item(S::Editor, "Show line numbers", "A gutter left of the source editor", false, Kind::Bool(|c| &mut c.show_line_numbers)),
-    item(S::Editor, "Auto-close brackets and quotes", "Typing ( [ { \" ' ` or $ adds the closing one", false, Kind::Bool(|c| &mut c.auto_close_brackets)),
+    item(
+        S::Editor,
+        "Wrap long lines",
+        "Off gives a horizontal scroll bar",
+        false,
+        Kind::Bool(|c| &mut c.editor_wrap),
+    ),
+    item(
+        S::Editor,
+        "Show line numbers",
+        "A gutter left of the source editor",
+        false,
+        Kind::Bool(|c| &mut c.show_line_numbers),
+    ),
+    item(
+        S::Editor,
+        "Auto-close brackets and quotes",
+        "Typing ( [ { \" ' ` or $ adds the closing one",
+        false,
+        Kind::Bool(|c| &mut c.auto_close_brackets),
+    ),
     item(
         S::Editor,
         "Highlighting size limit (KiB)",
@@ -223,8 +474,20 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.highlight_big_partial),
     ),
-    item(S::Preview, "Preview font size", "Points", false, Kind::F32(|c| &mut c.preview_font_size, 6.0, 60.0)),
-    item(S::Preview, "Preview full width", "Markdown preview fills the pane instead of a 900 px column", false, Kind::Bool(|c| &mut c.preview_full_width)),
+    item(
+        S::Preview,
+        "Preview font size",
+        "Points",
+        false,
+        Kind::F32(|c| &mut c.preview_font_size, 6.0, 60.0),
+    ),
+    item(
+        S::Preview,
+        "Preview full width",
+        "Markdown preview fills the pane instead of a 900 px column",
+        false,
+        Kind::Bool(|c| &mut c.preview_full_width),
+    ),
     item(
         S::Preview,
         "Embeds",
@@ -239,8 +502,20 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Choice(|c| &mut c.page_preview, PAGE_PREVIEWS),
     ),
-    item(S::Preview, "Maximum embed depth", "Embeds inside embeds are drawn down to this depth", false, Kind::U32(|c| &mut c.embed_max_depth, 1, 8)),
-    item(S::Preview, "Preview font", "Families that ship with the app", false, Kind::Choice(|c| &mut c.preview_font, PREVIEW_FONTS)),
+    item(
+        S::Preview,
+        "Maximum embed depth",
+        "Embeds inside embeds are drawn down to this depth",
+        false,
+        Kind::U32(|c| &mut c.embed_max_depth, 1, 8),
+    ),
+    item(
+        S::Preview,
+        "Preview font",
+        "Families that ship with the app",
+        false,
+        Kind::Choice(|c| &mut c.preview_font, PREVIEW_FONTS),
+    ),
     item(
         S::Preview,
         "Preview font file",
@@ -248,9 +523,21 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Text(|c| &mut c.preview_font_file),
     ),
-    item(S::Preview, "Render math in Markdown", "Typst math in $...$ and $$...$$", false, Kind::Bool(|c| &mut c.math_in_markdown)),
+    item(
+        S::Preview,
+        "Render math in Markdown",
+        "Typst math in $...$ and $$...$$",
+        false,
+        Kind::Bool(|c| &mut c.math_in_markdown),
+    ),
     #[cfg(feature = "mermaid")]
-    item(S::Preview, "Render Mermaid diagrams", "```mermaid blocks as images; off shows the code", false, Kind::Bool(|c| &mut c.render_mermaid)),
+    item(
+        S::Preview,
+        "Render Mermaid diagrams",
+        "```mermaid blocks as images; off shows the code",
+        false,
+        Kind::Bool(|c| &mut c.render_mermaid),
+    ),
     #[cfg(feature = "mermaid")]
     item(
         S::Preview,
@@ -266,24 +553,132 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::MathSyntax,
     ),
-    item(S::Colors, "Accent", "Selected rows, selection and quote bar", false, Kind::Color("accent")),
-    item(S::Colors, "Editor background", "Background of the editor and of text fields", false, Kind::Color("editor_bg")),
-    item(S::Colors, "Editor text", "Plain text in the editor", false, Kind::Color("editor_text")),
-    item(S::Colors, "Link colour", "Links in the editor, the preview and the interface", false, Kind::Color("link")),
-    item(S::Colors, "Heading colour", "Headings in the editor and the preview", false, Kind::Color("heading")),
-    item(S::Colors, "Emphasis colour", "Italic text in the editor", false, Kind::Color("emphasis")),
-    item(S::Colors, "Strong colour", "Bold text in the editor", false, Kind::Color("strong")),
-    item(S::Colors, "Code colour", "Inline code and fences in the editor", false, Kind::Color("code")),
-    item(S::Colors, "Quote colour", "Block quotes in the editor", false, Kind::Color("quote")),
-    item(S::Colors, "Markup colour", "Markup punctuation in the editor", false, Kind::Color("marker")),
-    item(S::Colors, "Comment colour", "Comments in the editor", false, Kind::Color("comment")),
-    item(S::Colors, "Keyword colour", "Keywords in the editor", false, Kind::Color("keyword")),
-    item(S::Colors, "String colour", "Strings in the editor", false, Kind::Color("string")),
-    item(S::Colors, "Number colour", "Numbers in the editor", false, Kind::Color("number")),
-    item(S::Colors, "Tag colour", "Tags in the editor", false, Kind::Color("tag")),
-    item(S::Colors, "Math colour", "Math in the editor", false, Kind::Color("math")),
-    item(S::Typst, "Symbol panel insert mode", "What clicking a symbol inserts", false, Kind::SymbolMode),
-    item(S::Typst, "Use system fonts", "Also load installed fonts for Typst", true, Kind::Bool(|c| &mut c.typst_system_fonts)),
+    item(
+        S::Colors,
+        "Accent",
+        "Selected rows, selection and quote bar",
+        false,
+        Kind::Color("accent"),
+    ),
+    item(
+        S::Colors,
+        "Editor background",
+        "Background of the editor and of text fields",
+        false,
+        Kind::Color("editor_bg"),
+    ),
+    item(
+        S::Colors,
+        "Editor text",
+        "Plain text in the editor",
+        false,
+        Kind::Color("editor_text"),
+    ),
+    item(
+        S::Colors,
+        "Link colour",
+        "Links in the editor, the preview and the interface",
+        false,
+        Kind::Color("link"),
+    ),
+    item(
+        S::Colors,
+        "Heading colour",
+        "Headings in the editor and the preview",
+        false,
+        Kind::Color("heading"),
+    ),
+    item(
+        S::Colors,
+        "Emphasis colour",
+        "Italic text in the editor",
+        false,
+        Kind::Color("emphasis"),
+    ),
+    item(
+        S::Colors,
+        "Strong colour",
+        "Bold text in the editor",
+        false,
+        Kind::Color("strong"),
+    ),
+    item(
+        S::Colors,
+        "Code colour",
+        "Inline code and fences in the editor",
+        false,
+        Kind::Color("code"),
+    ),
+    item(
+        S::Colors,
+        "Quote colour",
+        "Block quotes in the editor",
+        false,
+        Kind::Color("quote"),
+    ),
+    item(
+        S::Colors,
+        "Markup colour",
+        "Markup punctuation in the editor",
+        false,
+        Kind::Color("marker"),
+    ),
+    item(
+        S::Colors,
+        "Comment colour",
+        "Comments in the editor",
+        false,
+        Kind::Color("comment"),
+    ),
+    item(
+        S::Colors,
+        "Keyword colour",
+        "Keywords in the editor",
+        false,
+        Kind::Color("keyword"),
+    ),
+    item(
+        S::Colors,
+        "String colour",
+        "Strings in the editor",
+        false,
+        Kind::Color("string"),
+    ),
+    item(
+        S::Colors,
+        "Number colour",
+        "Numbers in the editor",
+        false,
+        Kind::Color("number"),
+    ),
+    item(
+        S::Colors,
+        "Tag colour",
+        "Tags in the editor",
+        false,
+        Kind::Color("tag"),
+    ),
+    item(
+        S::Colors,
+        "Math colour",
+        "Math in the editor",
+        false,
+        Kind::Color("math"),
+    ),
+    item(
+        S::Typst,
+        "Symbol panel insert mode",
+        "What clicking a symbol inserts",
+        false,
+        Kind::SymbolMode,
+    ),
+    item(
+        S::Typst,
+        "Use system fonts",
+        "Also load installed fonts for Typst",
+        true,
+        Kind::Bool(|c| &mut c.typst_system_fonts),
+    ),
     item(
         S::Files,
         "Update links on rename",
@@ -291,7 +686,13 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Choice(|c| &mut c.update_links, UPDATE_LINKS),
     ),
-    item(S::Files, "Attachment location", "Where pasted images are saved", false, Kind::Choice(|c| &mut c.attachment_mode, ATTACHMENT_MODES)),
+    item(
+        S::Files,
+        "Attachment location",
+        "Where pasted images are saved",
+        false,
+        Kind::Choice(|c| &mut c.attachment_mode, ATTACHMENT_MODES),
+    ),
     item(
         S::Files,
         "Attachment subfolder name",
@@ -299,12 +700,48 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Text(|c| &mut c.attachment_subfolder),
     ),
-    item(S::Files, "Attachment specific folder", "Used by \"Specific folder\": a path on disk", false, Kind::Text(|c| &mut c.attachment_folder)),
-    item(S::Files, "Show hidden files", "Dot files and folders in the tree", false, Kind::Bool(|c| &mut c.show_hidden_files)),
-    item(S::Files, "Show non-note files", "Files that are not Markdown, Typst or images", false, Kind::Bool(|c| &mut c.show_other_files)),
-    item(S::Files, "Folder notes", "Clicking a folder with a note named like it (Foo/Foo.md) opens that note", false, Kind::Bool(|c| &mut c.folder_notes)),
-    item(S::Files, "Hide folder notes", "Leave the folder note out of its folder's rows", false, Kind::Bool(|c| &mut c.folder_note_hide)),
-    item(S::Files, "Exclude patterns", "One glob per line: node_modules, *.bak, drafts/**", false, Kind::Globs),
+    item(
+        S::Files,
+        "Attachment specific folder",
+        "Used by \"Specific folder\": a path on disk",
+        false,
+        Kind::Text(|c| &mut c.attachment_folder),
+    ),
+    item(
+        S::Files,
+        "Show hidden files",
+        "Dot files and folders in the tree",
+        false,
+        Kind::Bool(|c| &mut c.show_hidden_files),
+    ),
+    item(
+        S::Files,
+        "Show non-note files",
+        "Files that are not Markdown, Typst or images",
+        false,
+        Kind::Bool(|c| &mut c.show_other_files),
+    ),
+    item(
+        S::Files,
+        "Folder notes",
+        "Clicking a folder with a note named like it (Foo/Foo.md) opens that note",
+        false,
+        Kind::Bool(|c| &mut c.folder_notes),
+    ),
+    item(
+        S::Files,
+        "Hide folder notes",
+        "Leave the folder note out of its folder's rows",
+        false,
+        Kind::Bool(|c| &mut c.folder_note_hide),
+    ),
+    item(
+        S::Files,
+        "Exclude patterns",
+        "One glob per line: node_modules, *.bak, drafts/**",
+        false,
+        Kind::Globs,
+    ),
     #[cfg(feature = "kanban")]
     item(
         S::Modules,
@@ -328,8 +765,20 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.module_ligatures),
     ),
-    item(S::Modules, "    Ligatures in code", "Ligatures: also in code spans and code blocks (editor and preview; the preview needs the editor font to ligate)", false, Kind::Bool(|c| &mut c.ligatures_in_code)),
-    item(S::Modules, "    Ligatures in preview", "Ligatures: show -> => <= >= != <-> <=> in preview text as arrows and operators; copying gives the typed characters", false, Kind::Bool(|c| &mut c.ligatures_in_preview)),
+    item(
+        S::Modules,
+        "    Ligatures in code",
+        "Ligatures: also in code spans and code blocks (editor and preview; the preview needs the editor font to ligate)",
+        false,
+        Kind::Bool(|c| &mut c.ligatures_in_code),
+    ),
+    item(
+        S::Modules,
+        "    Ligatures in preview",
+        "Ligatures: show -> => <= >= != <-> <=> in preview text as arrows and operators; copying gives the typed characters",
+        false,
+        Kind::Bool(|c| &mut c.ligatures_in_preview),
+    ),
     #[cfg(feature = "git")]
     item(
         S::Modules,
@@ -347,11 +796,29 @@ pub static ITEMS: &[Item] = &[
         Kind::Bool(|c| &mut c.module_calendar),
     ),
     #[cfg(feature = "calendar")]
-    item(S::Modules, "    Daily notes folder", "Calendar: folder under the first workspace folder; empty = the folder itself", false, Kind::Text(|c| &mut c.daily_folder)),
+    item(
+        S::Modules,
+        "    Daily notes folder",
+        "Calendar: folder under the first workspace folder; empty = the folder itself",
+        false,
+        Kind::Text(|c| &mut c.daily_folder),
+    ),
     #[cfg(feature = "calendar")]
-    item(S::Modules, "    Daily note name", "Calendar: file name without .md; YYYY, MM and DD stand for year, month and day (all three needed; / makes subfolders)", false, Kind::Text(|c| &mut c.daily_format)),
+    item(
+        S::Modules,
+        "    Daily note name",
+        "Calendar: file name without .md; YYYY, MM and DD stand for year, month and day (all three needed; / makes subfolders)",
+        false,
+        Kind::Text(|c| &mut c.daily_format),
+    ),
     #[cfg(feature = "calendar")]
-    item(S::Modules, "    Daily note template", "Calendar: note whose text starts a new daily note (path under the first workspace folder); empty = a heading with the date", false, Kind::Text(|c| &mut c.daily_template)),
+    item(
+        S::Modules,
+        "    Daily note template",
+        "Calendar: note whose text starts a new daily note (path under the first workspace folder); empty = a heading with the date",
+        false,
+        Kind::Text(|c| &mut c.daily_template),
+    ),
 ];
 
 /// What clicking a symbol in the symbol panel inserts (setting `symbol_insert_mode`; the panel can change it too).
@@ -367,7 +834,8 @@ pub enum InsertMode {
 
 /// Default size above which the editor shows text without syntax highlighting.
 pub const DEFAULT_HIGHLIGHT_LIMIT: usize = 300 * 1024;
-static HIGHLIGHT_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DEFAULT_HIGHLIGHT_LIMIT);
+static HIGHLIGHT_LIMIT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DEFAULT_HIGHLIGHT_LIMIT);
 
 /// Size in bytes above which highlighting is skipped (setting `highlight_limit_kb`, applied by `apply`).
 pub fn highlight_limit() -> usize {
@@ -378,7 +846,12 @@ pub fn set_highlight_limit(bytes: usize) {
     HIGHLIGHT_LIMIT.store(bytes, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub const SYMBOL_MODES: [(&str, &str); 4] = [("auto", "Auto"), ("name", "Name"), ("sym", "#sym.name"), ("char", "Character")];
+pub const SYMBOL_MODES: [(&str, &str); 4] = [
+    ("auto", "Auto"),
+    ("name", "Name"),
+    ("sym", "#sym.name"),
+    ("char", "Character"),
+];
 
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Applied {
@@ -424,10 +897,28 @@ impl Applied {
             module_git: c.module_git,
             module_calendar: c.module_calendar,
             ui_font_size: c.ui_font_size.to_bits(),
-            anim: [c.animations, c.anim_menus, c.anim_collapse, c.anim_slide, c.anim_tree, c.anim_hover, c.anim_zoom, c.anim_caret],
+            anim: [
+                c.animations,
+                c.anim_menus,
+                c.anim_collapse,
+                c.anim_slide,
+                c.anim_tree,
+                c.anim_hover,
+                c.anim_zoom,
+                c.anim_caret,
+            ],
             anim_speed: c.anim_speed.to_bits(),
-            fonts: [c.editor_font.clone(), c.editor_font_file.clone(), c.preview_font.clone(), c.preview_font_file.clone()],
-            ligatures: [c.module_ligatures, c.ligatures_in_code, c.ligatures_in_preview],
+            fonts: [
+                c.editor_font.clone(),
+                c.editor_font_file.clone(),
+                c.preview_font.clone(),
+                c.preview_font_file.clone(),
+            ],
+            ligatures: [
+                c.module_ligatures,
+                c.ligatures_in_code,
+                c.ligatures_in_preview,
+            ],
             colors: [c.colors_dark.clone(), c.colors_light.clone()],
             theme_file: c.theme_file.clone(),
             professional: c.professional,
@@ -462,13 +953,19 @@ impl SettingsUi {
 
     /// `matches` with the lowered query already computed (loops lower it once, not per item).
     fn matches_q(&self, q: &str, it: &Item) -> bool {
-        q.is_empty() || it.label.to_lowercase().contains(q) || it.help.to_lowercase().contains(q) || it.section.title().to_lowercase().contains(q)
+        q.is_empty()
+            || it.label.to_lowercase().contains(q)
+            || it.help.to_lowercase().contains(q)
+            || it.section.title().to_lowercase().contains(q)
     }
 }
 
 /// Number of option rows that match a search (for tests and the search summary).
 pub fn matching_items(query: &str) -> usize {
-    let s = SettingsUi { search: query.to_string(), ..Default::default() };
+    let s = SettingsUi {
+        search: query.to_string(),
+        ..Default::default()
+    };
     let q = query.trim().to_lowercase();
     ITEMS.iter().filter(|i| s.matches_q(&q, i)).count()
 }
@@ -517,16 +1014,30 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
     if force || old.math_syntax != now.math_syntax {
         state.math.set_syntax(now.math_syntax);
     }
-    if force || old.module_kanban != now.module_kanban || old.module_codehl != now.module_codehl || old.module_git != now.module_git || old.module_calendar != now.module_calendar || old.ligatures[0] != now.ligatures[0] {
-        let cx = &mut crate::modules::ModuleCx { waker: state.waker, commands: state.commands };
+    if force
+        || old.module_kanban != now.module_kanban
+        || old.module_codehl != now.module_codehl
+        || old.module_git != now.module_git
+        || old.module_calendar != now.module_calendar
+        || old.ligatures[0] != now.ligatures[0]
+    {
+        let cx = &mut crate::modules::ModuleCx {
+            waker: state.waker,
+            commands: state.commands,
+        };
         state.modules.sync(crate::modules::DEFS, state.config, cx);
     }
     state.tree.set_show_hidden(now.show_hidden);
-    state.tree.set_folder_notes(now.folder_notes, now.folder_note_hide);
+    state
+        .tree
+        .set_folder_notes(now.folder_notes, now.folder_note_hide);
     // Also when the module was just switched on: it starts without the patterns.
     #[cfg(feature = "git")]
     if force || old.module_git != now.module_git || old.excludes != now.excludes {
-        if let Some(g) = state.modules.get_mut::<crate::git::GitModule>(crate::modules::GIT) {
+        if let Some(g) = state
+            .modules
+            .get_mut::<crate::git::GitModule>(crate::modules::GIT)
+        {
             g.set_excludes(&now.excludes);
         }
     }
@@ -534,7 +1045,9 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         let excludes = ExcludeSet::new(&now.excludes);
         state.tree.set_filter(now.show_other, excludes.clone());
         if force || old.excludes != now.excludes {
-            state.tree.set_filter_sig(crate::state::globs_sig(&now.excludes));
+            state
+                .tree
+                .set_filter_sig(crate::state::globs_sig(&now.excludes));
         }
         if !force && old.excludes != now.excludes {
             if let Some(w) = state.watcher.as_mut() {
@@ -545,7 +1058,12 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
             state.flush_tree_cache_async();
         }
     }
-    *state.symbol_mode = [InsertMode::Auto, InsertMode::Name, InsertMode::SymName, InsertMode::Character][symbol_mode_from(&now.symbol_mode)];
+    *state.symbol_mode = [
+        InsertMode::Auto,
+        InsertMode::Name,
+        InsertMode::SymName,
+        InsertMode::Character,
+    ][symbol_mode_from(&now.symbol_mode)];
 }
 
 /// Replace the bindings of one entry; stores only differences from the defaults.
@@ -558,7 +1076,10 @@ fn set_bindings_inner(state: &mut CoreMut<'_>, entry: usize, bindings: Vec<Short
     if bindings.as_slice() == state.keymap.entries[entry].default.as_slice() {
         state.config.keybindings.remove(id);
     } else {
-        state.config.keybindings.insert(id.to_string(), bindings.iter().map(format_shortcut).collect());
+        state.config.keybindings.insert(
+            id.to_string(),
+            bindings.iter().map(format_shortcut).collect(),
+        );
     }
     *state.keymap = Keymap::build(&state.config.keybindings);
     state.touch_config();
@@ -579,7 +1100,9 @@ fn reset_all_bindings_inner(state: &mut CoreMut<'_>) {
 pub fn sidebar_layout(list: &[String]) -> Vec<(SidebarView, bool)> {
     let mut out: Vec<(SidebarView, bool)> = Vec::with_capacity(SidebarView::ALL.len());
     for e in list {
-        let (id, shown) = e.strip_prefix('-').map_or((e.as_str(), true), |id| (id, false));
+        let (id, shown) = e
+            .strip_prefix('-')
+            .map_or((e.as_str(), true), |id| (id, false));
         if let Some(&v) = SidebarView::ALL.iter().find(|v| v.id() == id) {
             if !out.iter().any(|o| o.0 == v) {
                 out.push((v, shown || v == SidebarView::Files));
@@ -595,7 +1118,15 @@ pub fn sidebar_layout(list: &[String]) -> Vec<(SidebarView, bool)> {
 }
 
 fn store_layout(l: &[(SidebarView, bool)]) -> Vec<String> {
-    l.iter().map(|&(v, shown)| if shown { v.id().to_string() } else { format!("-{}", v.id()) }).collect()
+    l.iter()
+        .map(|&(v, shown)| {
+            if shown {
+                v.id().to_string()
+            } else {
+                format!("-{}", v.id())
+            }
+        })
+        .collect()
 }
 
 /// Move `v` one place up (`-1`) or down (`1`) in the header; the list is written out in full.
@@ -644,7 +1175,9 @@ pub fn handle_captured<U>(state: &mut AppState<U>, captured: Captured) -> bool {
 }
 
 fn handle_captured_inner(state: &mut CoreMut<'_>, captured: Captured) -> bool {
-    let Some(entry) = state.settings.recording else { return false };
+    let Some(entry) = state.settings.recording else {
+        return false;
+    };
     match captured {
         Captured::Nothing => {}
         Captured::Cancelled => {
@@ -666,7 +1199,10 @@ fn handle_captured_inner(state: &mut CoreMut<'_>, captured: Captured) -> bool {
                     state.settings.note = if others.is_empty() {
                         format!("{text} set for {}", state.keymap.entries[entry].title)
                     } else {
-                        let names: Vec<&str> = others.iter().map(|&i| state.keymap.entries[i].title).collect();
+                        let names: Vec<&str> = others
+                            .iter()
+                            .map(|&i| state.keymap.entries[i].title)
+                            .collect();
                         format!("Conflict: {text} is also used by {}", names.join(", "))
                     };
                 }
@@ -685,7 +1221,9 @@ pub fn keyboard_rows(keymap: &Keymap, filter: &str) -> Vec<usize> {
             q.is_empty()
                 || e.title.to_lowercase().contains(&q)
                 || e.id.contains(&q)
-                || keymap.bindings[i].iter().any(|b| format_shortcut(b).to_lowercase().contains(&q))
+                || keymap.bindings[i]
+                    .iter()
+                    .any(|b| format_shortcut(b).to_lowercase().contains(&q))
         })
         .collect()
 }
@@ -693,14 +1231,26 @@ pub fn keyboard_rows(keymap: &Keymap, filter: &str) -> Vec<usize> {
 /// Number of commands whose title contains the search text (the "matching shortcuts" hint).
 pub fn matching_commands(query: &str) -> usize {
     let q = query.trim().to_lowercase();
-    all_commands().iter().filter(|c| c.title.to_lowercase().contains(&q)).count()
+    all_commands()
+        .iter()
+        .filter(|c| c.title.to_lowercase().contains(&q))
+        .count()
 }
 
 /// Options shown for a search text, or for `section` when the search is empty.
 pub fn visible_items(search: &SettingsUi, section: Section) -> Vec<&'static Item> {
     let q = search.search.trim().to_lowercase();
     let searching = !q.is_empty();
-    ITEMS.iter().filter(|i| if searching { search.matches_q(&q, i) } else { i.section == section }).collect()
+    ITEMS
+        .iter()
+        .filter(|i| {
+            if searching {
+                search.matches_q(&q, i)
+            } else {
+                i.section == section
+            }
+        })
+        .collect()
 }
 
 /// Remove the `binding`-th shortcut of an entry.
@@ -728,7 +1278,11 @@ fn reset_binding_inner(state: &mut CoreMut<'_>, entry: usize) {
 
 /// Start or stop recording a binding for an entry.
 pub fn toggle_recording(ui: &mut SettingsUi, entry: usize) {
-    ui.recording = if ui.recording == Some(entry) { None } else { Some(entry) };
+    ui.recording = if ui.recording == Some(entry) {
+        None
+    } else {
+        Some(entry)
+    };
     ui.note.clear();
 }
 
@@ -749,8 +1303,18 @@ mod tests {
     fn sidebar_layout_defaults_ignores_unknown_and_appends_missing() {
         let all: Vec<_> = SidebarView::ALL.iter().map(|&v| (v, true)).collect();
         assert_eq!(sidebar_layout(&[]), all);
-        let l = sidebar_layout(&["outline".into(), "bogus".into(), "-search".into(), "outline".into(), "-files".into()]);
-        assert_eq!(l[0], (SidebarView::Outline, true), "first, a repeat is ignored");
+        let l = sidebar_layout(&[
+            "outline".into(),
+            "bogus".into(),
+            "-search".into(),
+            "outline".into(),
+            "-files".into(),
+        ]);
+        assert_eq!(
+            l[0],
+            (SidebarView::Outline, true),
+            "first, a repeat is ignored"
+        );
         assert_eq!(l[1], (SidebarView::Search, false));
         assert_eq!(l[2], (SidebarView::Files, true), "Files cannot be hidden");
         assert_eq!(l.len(), all.len(), "the missing views are appended");
@@ -763,7 +1327,11 @@ mod tests {
         move_sidebar_view(&mut l, SidebarView::Search, -1);
         assert_eq!(sidebar_layout(&l)[0].0, SidebarView::Search);
         move_sidebar_view(&mut l, SidebarView::Search, -1);
-        assert_eq!(sidebar_layout(&l)[0].0, SidebarView::Search, "stays at the front");
+        assert_eq!(
+            sidebar_layout(&l)[0].0,
+            SidebarView::Search,
+            "stays at the front"
+        );
         move_sidebar_view(&mut l, SidebarView::Search, 1);
         assert_eq!(sidebar_layout(&l)[1].0, SidebarView::Search);
         set_sidebar_view_shown(&mut l, SidebarView::Outline, false);
@@ -807,7 +1375,10 @@ mod tests {
     #[test]
     fn highlight_limit_alone_is_a_change() {
         let a = AppConfig::default();
-        let b = AppConfig { highlight_limit_kb: a.highlight_limit_kb + 1, ..AppConfig::default() };
+        let b = AppConfig {
+            highlight_limit_kb: a.highlight_limit_kb + 1,
+            ..AppConfig::default()
+        };
         assert!(Applied::of(&a) != Applied::of(&b));
     }
 
@@ -825,7 +1396,10 @@ mod tests {
                 break;
             }
         }
-        assert!(ok, "changing only highlight_limit_kb must reach the global limit");
+        assert!(
+            ok,
+            "changing only highlight_limit_kb must reach the global limit"
+        );
     }
 
     #[test]
@@ -833,12 +1407,22 @@ mod tests {
         use std::sync::{Arc, Mutex};
         assert!(ITEMS.iter().any(|i| matches!(i.kind, Kind::MathSyntax)));
         let a = AppConfig::default();
-        let b = AppConfig { math_syntax: MathSyntax::Latex, ..AppConfig::default() };
+        let b = AppConfig {
+            math_syntax: MathSyntax::Latex,
+            ..AppConfig::default()
+        };
         assert!(Applied::of(&a) != Applied::of(&b));
 
         struct Rec(Arc<Mutex<MathSyntax>>);
         impl crate::services::MathRenderer for Rec {
-            fn math(&self, _: &str, _: bool, _: f32, _: [u8; 4], _: f32) -> crate::services::MathResult {
+            fn math(
+                &self,
+                _: &str,
+                _: bool,
+                _: f32,
+                _: [u8; 4],
+                _: f32,
+            ) -> crate::services::MathResult {
                 crate::services::MathResult::Unavailable
             }
             fn set_syntax(&self, syntax: MathSyntax) {
@@ -852,7 +1436,11 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), MathSyntax::Auto);
         st.config.math_syntax = MathSyntax::Latex;
         apply(&mut st, false);
-        assert_eq!(*seen.lock().unwrap(), MathSyntax::Latex, "switching the syntax must reach the renderer without a restart");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            MathSyntax::Latex,
+            "switching the syntax must reach the renderer without a restart"
+        );
         st.config.math_syntax = MathSyntax::Typst;
         apply(&mut st, false);
         assert_eq!(*seen.lock().unwrap(), MathSyntax::Typst);
@@ -868,7 +1456,10 @@ mod tests {
         st.config.status_counts = false;
         st.config.toolbar_new_tab = false;
         apply(&mut st, false);
-        assert_eq!(st.settings_gen, g, "plain bools are read directly, no rebuild");
+        assert_eq!(
+            st.settings_gen, g,
+            "plain bools are read directly, no rebuild"
+        );
         for change in [
             |c: &mut AppConfig| c.editor_font = "hack".into(),
             |c: &mut AppConfig| c.preview_font_file = "x.ttf".into(),
@@ -888,13 +1479,30 @@ mod tests {
 
     #[test]
     fn colour_items_match_the_colour_table() {
-        let items: Vec<&str> = ITEMS.iter().filter_map(|i| if let Kind::Color(k) = i.kind { Some(k) } else { None }).collect();
+        let items: Vec<&str> = ITEMS
+            .iter()
+            .filter_map(|i| {
+                if let Kind::Color(k) = i.kind {
+                    Some(k)
+                } else {
+                    None
+                }
+            })
+            .collect();
         let keys: Vec<&str> = crate::theme_model::COLOR_KEYS.iter().map(|k| k.0).collect();
         assert_eq!(items, keys);
-        for (it, k) in ITEMS.iter().filter(|i| matches!(i.kind, Kind::Color(_))).zip(crate::theme_model::COLOR_KEYS) {
+        for (it, k) in ITEMS
+            .iter()
+            .filter(|i| matches!(i.kind, Kind::Color(_)))
+            .zip(crate::theme_model::COLOR_KEYS)
+        {
             assert_eq!(it.label, k.1);
         }
-        assert!(matching_items("status bar") >= 5 && matching_items("font") >= 5 && matching_items("colour") >= 10);
+        assert!(
+            matching_items("status bar") >= 5
+                && matching_items("font") >= 5
+                && matching_items("colour") >= 10
+        );
     }
 
     #[test]
@@ -915,7 +1523,10 @@ mod tests {
 
     #[test]
     fn recording_toggles_and_clears_note() {
-        let mut ui = SettingsUi { note: "x".into(), ..Default::default() };
+        let mut ui = SettingsUi {
+            note: "x".into(),
+            ..Default::default()
+        };
         toggle_recording(&mut ui, 3);
         assert_eq!(ui.recording, Some(3));
         assert!(ui.note.is_empty());
@@ -930,7 +1541,8 @@ mod tests {
 
     #[test]
     fn exclude_globs_updates_watcher_and_indexer_without_blocking() {
-        let (_dir, mut st) = crate::test_support::state_with(&[("keep.md", "ok"), ("drafts/skip.md", "no")]);
+        let (_dir, mut st) =
+            crate::test_support::state_with(&[("keep.md", "ok"), ("drafts/skip.md", "no")]);
         let gen0 = st.runtime_gen;
         apply(&mut st, true);
         st.config.exclude_globs = vec!["drafts".into()];
@@ -940,12 +1552,16 @@ mod tests {
         let idx = st.indexer.index();
         let g = idx.read();
         assert!(g.by_path(&st.vault_path("keep.md")).is_some());
-        assert!(g.by_path(&st.vault_path("drafts/skip.md")).is_none(), "excluded file dropped from index");
+        assert!(
+            g.by_path(&st.vault_path("drafts/skip.md")).is_none(),
+            "excluded file dropped from index"
+        );
     }
 
     #[test]
     fn exclude_globs_updates_tree_cache_config_hash_and_persists_cosmetic_edits() {
-        let (_dir, mut st) = crate::test_support::state_with(&[("keep.md", "ok"), ("drafts/skip.md", "no")]);
+        let (_dir, mut st) =
+            crate::test_support::state_with(&[("keep.md", "ok"), ("drafts/skip.md", "no")]);
         apply(&mut st, true);
         st.tree.wait_idle();
         st.flush_tree_cache();
@@ -955,7 +1571,10 @@ mod tests {
         // Real exclude change updates filter_sig & cache_snapshot().config_hash() immediately (test with workspace.name cleared so flush_tree_cache_async does not consume it).
         let ws_name = std::mem::take(&mut st.workspace.name);
         let (_, snap0) = {
-            let mut probe = iron_sheets_core::tree::TreeModel::new(st.workspace.roots.clone(), st.config.show_hidden_files);
+            let mut probe = iron_sheets_core::tree::TreeModel::new(
+                st.workspace.roots.clone(),
+                st.config.show_hidden_files,
+            );
             probe.set_expanded(&st.workspace.roots[0], true);
             probe.set_filter_sig(crate::state::globs_sig(&st.config.exclude_globs));
             probe.rows();
@@ -965,7 +1584,11 @@ mod tests {
         apply(&mut st, false);
         st.tree.wait_idle();
         let (_, snap1) = st.tree.cache_snapshot().expect("updated snap");
-        assert_ne!(snap1.config_hash(), snap0.config_hash(), "apply must update tree cache config_hash");
+        assert_ne!(
+            snap1.config_hash(),
+            snap0.config_hash(),
+            "apply must update tree cache config_hash"
+        );
 
         // Cosmetic exclude_globs edit (comment added) keeps ExcludeSet equal, updates filter_sig immediately, and flushes cache to disk.
         st.workspace.name = ws_name;
@@ -973,18 +1596,38 @@ mod tests {
         st.config.exclude_globs = vec!["drafts".into(), "# cosmetic".into()];
         apply(&mut st, false);
         st.wait_persist_idle();
-        assert!(st.tree.cache_snapshot().is_none(), "cosmetic edit flushed asynchronously");
+        assert!(
+            st.tree.cache_snapshot().is_none(),
+            "cosmetic edit flushed asynchronously"
+        );
 
-        let mut fresh_new = iron_sheets_core::tree::TreeModel::new(st.workspace.roots.clone(), st.config.show_hidden_files);
-        fresh_new.set_filter(st.config.show_other_files, ExcludeSet::new(&st.config.exclude_globs));
+        let mut fresh_new = iron_sheets_core::tree::TreeModel::new(
+            st.workspace.roots.clone(),
+            st.config.show_hidden_files,
+        );
+        fresh_new.set_filter(
+            st.config.show_other_files,
+            ExcludeSet::new(&st.config.exclude_globs),
+        );
         fresh_new.set_filter_sig(crate::state::globs_sig(&st.config.exclude_globs));
         fresh_new.set_expanded(&st.workspace.roots[0], true);
-        assert_eq!(fresh_new.seed_from_cache(&cache_file), 1, "persisted cache matches updated filter_sig");
+        assert_eq!(
+            fresh_new.seed_from_cache(&cache_file),
+            1,
+            "persisted cache matches updated filter_sig"
+        );
 
-        let mut fresh_old = iron_sheets_core::tree::TreeModel::new(st.workspace.roots.clone(), st.config.show_hidden_files);
+        let mut fresh_old = iron_sheets_core::tree::TreeModel::new(
+            st.workspace.roots.clone(),
+            st.config.show_hidden_files,
+        );
         fresh_old.set_filter(st.config.show_other_files, ExcludeSet::new(&["drafts"]));
         fresh_old.set_filter_sig(crate::state::globs_sig(&["drafts".into()]));
         fresh_old.set_expanded(&st.workspace.roots[0], true);
-        assert_eq!(fresh_old.seed_from_cache(&cache_file), 0, "old filter_sig no longer matches persisted cache");
+        assert_eq!(
+            fresh_old.seed_from_cache(&cache_file),
+            0,
+            "old filter_sig no longer matches persisted cache"
+        );
     }
 }

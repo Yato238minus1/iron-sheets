@@ -11,13 +11,18 @@ use std::time::{Duration, Instant};
 struct Lcg(u64);
 impl Lcg {
     fn next(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 33) as usize) % n
     }
 }
 
 fn piece(r: &mut Lcg) -> String {
-    const BITS: [&str; 12] = ["a", "word", " ", "\n", "\n\n", "é", "字", "😀", "\u{301}", "\t", "x y", "ab\ncd"];
+    const BITS: [&str; 12] = [
+        "a", "word", " ", "\n", "\n\n", "é", "字", "😀", "\u{301}", "\t", "x y", "ab\ncd",
+    ];
     (0..r.next(5)).map(|_| BITS[r.next(BITS.len())]).collect()
 }
 
@@ -32,14 +37,28 @@ fn offsets(chars: &[char]) -> Vec<usize> {
 
 /// A random transaction as char-coordinate edits (sorted, disjoint, adjacent allowed).
 fn random_edits(r: &mut Lcg, len: usize) -> Vec<(Range<usize>, String)> {
-    let k = if r.next(10) == 0 { 5 + r.next(8) } else { r.next(4) };
+    let k = if r.next(10) == 0 {
+        5 + r.next(8)
+    } else {
+        r.next(4)
+    };
     let mut cuts: Vec<usize> = (0..2 * k).map(|_| r.next(len + 1)).collect();
     cuts.sort_unstable();
     cuts.chunks(2).map(|c| (c[0]..c[1], piece(r))).collect()
 }
 
 fn to_tx(edits: &[(Range<usize>, String)], offs: &[usize], origin: Origin) -> Transaction {
-    Transaction { edits: edits.iter().map(|(r, s)| Edit { range: offs[r.start]..offs[r.end], insert: s.clone() }).collect(), select: None, origin }
+    Transaction {
+        edits: edits
+            .iter()
+            .map(|(r, s)| Edit {
+                range: offs[r.start]..offs[r.end],
+                insert: s.clone(),
+            })
+            .collect(),
+        select: None,
+        origin,
+    }
 }
 
 fn ref_apply(chars: &mut Vec<char>, edits: &[(Range<usize>, String)]) {
@@ -111,21 +130,31 @@ fn transactions_agree_with_the_reference_model() {
                 let mut last = 0;
                 for p in 0..=chars.len() {
                     let m = tx.map(offs[p], assoc);
-                    assert_eq!(m, new_offs[ref_map(&edits, p, assoc)], "{ctx}: map of char {p} {assoc:?}");
+                    assert_eq!(
+                        m,
+                        new_offs[ref_map(&edits, p, assoc)],
+                        "{ctx}: map of char {p} {assoc:?}"
+                    );
                     assert!(m >= last, "{ctx}: map not monotone");
                     last = m;
                 }
             }
 
             // Selections against a naive endpoint-by-endpoint mapping.
-            let sels: Vec<Sel> = (0..1 + r.next(4)).map(|_| Sel::new(offs[r.next(chars.len() + 1)], offs[r.next(chars.len() + 1)])).collect();
+            let sels: Vec<Sel> = (0..1 + r.next(4))
+                .map(|_| Sel::new(offs[r.next(chars.len() + 1)], offs[r.next(chars.len() + 1)]))
+                .collect();
             let mapped = Selections::new(sels.clone(), 0).map(&tx);
             let mut expect: Vec<(usize, usize)> = Selections::new(sels, 0)
                 .ranges()
                 .iter()
                 .map(|s| {
                     let rg = s.range();
-                    let (a, b) = if rg.is_empty() { (Assoc::After, Assoc::After) } else { (Assoc::Before, Assoc::After) };
+                    let (a, b) = if rg.is_empty() {
+                        (Assoc::After, Assoc::After)
+                    } else {
+                        (Assoc::Before, Assoc::After)
+                    };
                     (tx.map(rg.start, a), tx.map(rg.end, b))
                 })
                 .collect();
@@ -137,9 +166,16 @@ fn transactions_agree_with_the_reference_model() {
                     _ => merged.push((s, e)),
                 }
             }
-            let got: Vec<(usize, usize)> = mapped.ranges().iter().map(|s| (s.range().start, s.range().end)).collect();
+            let got: Vec<(usize, usize)> = mapped
+                .ranges()
+                .iter()
+                .map(|s| (s.range().start, s.range().end))
+                .collect();
             assert_eq!(got, merged, "{ctx}: selections");
-            assert!(got.contains(&(mapped.primary_range().start, mapped.primary_range().end)), "{ctx}: primary kept");
+            assert!(
+                got.contains(&(mapped.primary_range().start, mapped.primary_range().end)),
+                "{ctx}: primary kept"
+            );
 
             // Apply: text, line index, counts, invert round trip.
             doc.apply(tx.clone()).expect("valid transaction");
@@ -149,8 +185,16 @@ fn transactions_agree_with_the_reference_model() {
             assert_eq!(doc.text, naive_apply(&old, &tx), "{ctx}: text (naive)");
             check_index(&mut doc, &format!("{ctx}: line index"));
             assert_eq!(doc.counts(), count_text(&doc.text), "{ctx}: counts");
-            assert_eq!(naive_apply(&doc.text, &inverse), old, "{ctx}: invert round trip");
-            assert_eq!(inverse.invert(&doc.text).edits, tx.edits, "{ctx}: invert of invert");
+            assert_eq!(
+                naive_apply(&doc.text, &inverse),
+                old,
+                "{ctx}: invert round trip"
+            );
+            assert_eq!(
+                inverse.invert(&doc.text).edits,
+                tx.edits,
+                "{ctx}: invert of invert"
+            );
         }
     }
 }
@@ -160,14 +204,48 @@ fn invalid_transactions_change_nothing() {
     let mut doc = Doc::scratch("aé\nb");
     let v = doc.version;
     for edits in [
-        vec![Edit { range: 2..2, insert: "x".into() }],                                                 // inside é
-        vec![Edit { range: 0..9, insert: "x".into() }],                                                 // out of bounds
-        vec![Edit { range: 3..4, insert: String::new() }, Edit { range: 1..2, insert: String::new() }], // unsorted
-        vec![Edit { range: 0..2, insert: String::new() }, Edit { range: 1..3, insert: String::new() }], // overlap
+        vec![Edit {
+            range: 2..2,
+            insert: "x".into(),
+        }], // inside é
+        vec![Edit {
+            range: 0..9,
+            insert: "x".into(),
+        }], // out of bounds
+        vec![
+            Edit {
+                range: 3..4,
+                insert: String::new(),
+            },
+            Edit {
+                range: 1..2,
+                insert: String::new(),
+            },
+        ], // unsorted
+        vec![
+            Edit {
+                range: 0..2,
+                insert: String::new(),
+            },
+            Edit {
+                range: 1..3,
+                insert: String::new(),
+            },
+        ], // overlap
     ] {
-        assert!(doc.apply(Transaction { edits, select: None, origin: Origin::Command }).is_err());
+        assert!(
+            doc.apply(Transaction {
+                edits,
+                select: None,
+                origin: Origin::Command
+            })
+            .is_err()
+        );
     }
-    assert!(matches!(doc.apply(Transaction::one(2..2, "x", Origin::Command)), Err(EditError::NotCharBoundary)));
+    assert!(matches!(
+        doc.apply(Transaction::one(2..2, "x", Origin::Command)),
+        Err(EditError::NotCharBoundary)
+    ));
     assert_eq!((doc.text.as_str(), doc.version), ("aé\nb", v));
     assert_eq!(doc.undo().map(|_| ()), None);
 }
@@ -184,10 +262,18 @@ fn undo_then_redo_is_identity_and_the_bound_holds() {
         for _ in 0..n {
             let offs = offsets(&chars);
             let edits = random_edits(&mut r, chars.len());
-            let origin = if r.next(2) == 0 { Origin::Typing } else { Origin::Paste };
+            let origin = if r.next(2) == 0 {
+                Origin::Typing
+            } else {
+                Origin::Paste
+            };
             ref_apply(&mut chars, &edits);
             doc.apply(to_tx(&edits, &offs, origin)).expect("valid");
-            assert!(doc.history.undo_bytes() <= 3000 || doc.history.undo_groups() == 1, "seed {seed}: bytes {}", doc.history.undo_bytes());
+            assert!(
+                doc.history.undo_bytes() <= 3000 || doc.history.undo_groups() == 1,
+                "seed {seed}: bytes {}",
+                doc.history.undo_bytes()
+            );
             assert!(doc.history.undo_groups() <= 40);
         }
         let end = doc.text.clone();
@@ -210,7 +296,12 @@ fn undo_then_redo_is_identity_and_the_bound_holds() {
     }
     let mut doc = Doc::scratch("start");
     for i in 0..50 {
-        doc.apply(Transaction::one(i % 5..i % 5, format!("{i}"), Origin::Command)).expect("valid");
+        doc.apply(Transaction::one(
+            i % 5..i % 5,
+            format!("{i}"),
+            Origin::Command,
+        ))
+        .expect("valid");
     }
     while doc.undo().is_some() {}
     assert_eq!(doc.text, "start");
@@ -223,11 +314,17 @@ fn undo_then_redo_is_identity_and_the_bound_holds() {
 fn an_oversized_edit_clears_the_history_instead_of_keeping_it() {
     let mut doc = Doc::scratch("ab");
     doc.history = History::with_limits(4000, 10);
-    doc.apply(Transaction::one(0..0, "x", Origin::Command)).expect("valid");
-    doc.apply(Transaction::one(1..3, "y".repeat(100), Origin::Replace)).expect("valid");
+    doc.apply(Transaction::one(0..0, "x", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(1..3, "y".repeat(100), Origin::Replace))
+        .expect("valid");
     assert_eq!(doc.history.undo_groups(), 2);
-    doc.apply(Transaction::one(1..101, "z".repeat(5000), Origin::Replace)).expect("valid"); // above a quarter of the bound
-    assert_eq!((doc.history.undo_groups(), doc.history.undo_bytes()), (0, 0));
+    doc.apply(Transaction::one(1..101, "z".repeat(5000), Origin::Replace))
+        .expect("valid"); // above a quarter of the bound
+    assert_eq!(
+        (doc.history.undo_groups(), doc.history.undo_bytes()),
+        (0, 0)
+    );
     assert!(doc.undo().is_none());
     assert_eq!(doc.text.len(), 5001);
 }
@@ -235,10 +332,21 @@ fn an_oversized_edit_clears_the_history_instead_of_keeping_it() {
 #[test]
 fn no_op_transactions_leave_no_history_and_keep_it_valid() {
     let mut doc = Doc::scratch("ab");
-    doc.apply(Transaction::one(1..1, "x", Origin::Command)).expect("valid");
-    doc.apply(Transaction::one(0..0, "", Origin::Command)).expect("valid");
+    doc.apply(Transaction::one(1..1, "x", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(0..0, "", Origin::Command))
+        .expect("valid");
     doc.apply(Transaction {
-        edits: vec![Edit { range: 0..0, insert: String::new() }, Edit { range: 2..2, insert: String::new() }],
+        edits: vec![
+            Edit {
+                range: 0..0,
+                insert: String::new(),
+            },
+            Edit {
+                range: 2..2,
+                insert: String::new(),
+            },
+        ],
         select: None,
         origin: Origin::Command,
     })
@@ -251,9 +359,14 @@ fn no_op_transactions_leave_no_history_and_keep_it_valid() {
 #[test]
 fn read_only_documents_refuse_edits_and_undo() {
     let mut doc = Doc::scratch("ab");
-    doc.apply(Transaction::one(0..0, "x", Origin::Command)).expect("valid");
+    doc.apply(Transaction::one(0..0, "x", Origin::Command))
+        .expect("valid");
     doc.read_only = true;
-    assert_eq!(doc.apply(Transaction::one(0..0, "y", Origin::Command)).err(), Some(EditError::ReadOnly));
+    assert_eq!(
+        doc.apply(Transaction::one(0..0, "y", Origin::Command))
+            .err(),
+        Some(EditError::ReadOnly)
+    );
     assert!(!doc.apply_edit(0..0, "y") && doc.undo().is_none());
     assert_eq!(doc.text, "xab");
 }
@@ -262,8 +375,10 @@ fn read_only_documents_refuse_edits_and_undo() {
 fn undoing_back_to_the_saved_text_is_clean() {
     let mut doc = Doc::scratch("hello");
     assert!(!doc.is_dirty());
-    doc.apply(Transaction::one(5..5, "!", Origin::Command)).expect("valid");
-    doc.apply(Transaction::one(0..1, "J", Origin::Command)).expect("valid");
+    doc.apply(Transaction::one(5..5, "!", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(0..1, "J", Origin::Command))
+        .expect("valid");
     assert!(doc.is_dirty());
     doc.undo();
     assert!(doc.is_dirty());
@@ -276,8 +391,20 @@ fn undoing_back_to_the_saved_text_is_clean() {
 #[test]
 fn map_of_two_inserts_at_one_position_is_pinned() {
     // Two inserts at byte 1 ("ab"): the first edit takes the position, the second one only moves it.
-    let tx =
-        Transaction { edits: vec![Edit { range: 1..1, insert: "XX".into() }, Edit { range: 1..1, insert: "Y".into() }], select: None, origin: Origin::Command };
+    let tx = Transaction {
+        edits: vec![
+            Edit {
+                range: 1..1,
+                insert: "XX".into(),
+            },
+            Edit {
+                range: 1..1,
+                insert: "Y".into(),
+            },
+        ],
+        select: None,
+        origin: Origin::Command,
+    };
     assert_eq!(tx.map(1, Assoc::Before), 1);
     assert_eq!(tx.map(1, Assoc::After), 3);
     assert_eq!(tx.map(0, Assoc::After), 0);
@@ -287,13 +414,15 @@ fn map_of_two_inserts_at_one_position_is_pinned() {
 #[test]
 fn text_changed_behind_the_history_is_not_undone_into_garbage() {
     let mut doc = Doc::scratch("abc");
-    doc.apply(Transaction::one(0..0, "x", Origin::Command)).expect("valid");
+    doc.apply(Transaction::one(0..0, "x", Origin::Command))
+        .expect("valid");
     doc.text.push_str("zzz");
     doc.touch();
     assert!(doc.undo().is_none());
     assert_eq!(doc.text, "xabczzz");
     // The line index follows an edit made after the stale change.
-    doc.apply(Transaction::one(0..0, "\n", Origin::Command)).expect("valid");
+    doc.apply(Transaction::one(0..0, "\n", Origin::Command))
+        .expect("valid");
     check_index(&mut doc, "");
 }
 
@@ -311,19 +440,92 @@ fn grouping_rules() {
     // (name, ops with ms since the previous op, expected undo groups)
     type Row = (&'static str, Vec<(Op, u64)>, usize);
     let table: Vec<Row> = vec![
-        ("typing a word is one group", vec![(Type(0, "a"), 0), (Type(1, "b"), 100), (Type(2, "c"), 100)], 1),
-        ("a pause over 1 s splits", vec![(Type(0, "a"), 0), (Type(1, "b"), 100), (Type(2, "c"), 1500)], 2),
-        ("a space joins, then closes the group", vec![(Type(0, "a"), 0), (Type(1, " "), 10), (Type(2, "b"), 10), (Type(3, "c"), 10)], 2),
-        ("a newline closes it too", vec![(Type(0, "a"), 0), (Type(1, "\n"), 10), (Type(2, "b"), 10)], 2),
-        ("a caret jump splits", vec![(Type(0, "a"), 0), (Type(1, "b"), 10), (Type(0, "c"), 10)], 2),
-        ("explicit break splits", vec![(Type(0, "a"), 0), (Break, 0), (Type(1, "b"), 10)], 2),
-        ("pastes never join", vec![(Paste(0, "a"), 0), (Paste(1, "b"), 10)], 2),
-        ("commands never join", vec![(Cmd(0, "a"), 0), (Cmd(1, "b"), 10)], 2),
-        ("a paste ends a typing group", vec![(Type(0, "a"), 0), (Paste(1, "b"), 10), (Type(2, "c"), 10)], 3),
-        ("backspaces join", vec![(Type(0, "abcd"), 0), (Break, 0), (Del(3..4), 10), (Del(2..3), 10), (Del(1..2), 10)], 2),
-        ("delete key joins", vec![(Type(0, "abcd"), 0), (Break, 0), (Del(1..2), 10), (Del(1..2), 10)], 2),
-        ("typing then backspace are two groups", vec![(Type(0, "ab"), 0), (Del(1..2), 10)], 2),
-        ("deleting away from the last deletion splits", vec![(Type(0, "abcdef"), 0), (Break, 0), (Del(5..6), 10), (Del(1..2), 10)], 3),
+        (
+            "typing a word is one group",
+            vec![(Type(0, "a"), 0), (Type(1, "b"), 100), (Type(2, "c"), 100)],
+            1,
+        ),
+        (
+            "a pause over 1 s splits",
+            vec![(Type(0, "a"), 0), (Type(1, "b"), 100), (Type(2, "c"), 1500)],
+            2,
+        ),
+        (
+            "a space joins, then closes the group",
+            vec![
+                (Type(0, "a"), 0),
+                (Type(1, " "), 10),
+                (Type(2, "b"), 10),
+                (Type(3, "c"), 10),
+            ],
+            2,
+        ),
+        (
+            "a newline closes it too",
+            vec![(Type(0, "a"), 0), (Type(1, "\n"), 10), (Type(2, "b"), 10)],
+            2,
+        ),
+        (
+            "a caret jump splits",
+            vec![(Type(0, "a"), 0), (Type(1, "b"), 10), (Type(0, "c"), 10)],
+            2,
+        ),
+        (
+            "explicit break splits",
+            vec![(Type(0, "a"), 0), (Break, 0), (Type(1, "b"), 10)],
+            2,
+        ),
+        (
+            "pastes never join",
+            vec![(Paste(0, "a"), 0), (Paste(1, "b"), 10)],
+            2,
+        ),
+        (
+            "commands never join",
+            vec![(Cmd(0, "a"), 0), (Cmd(1, "b"), 10)],
+            2,
+        ),
+        (
+            "a paste ends a typing group",
+            vec![(Type(0, "a"), 0), (Paste(1, "b"), 10), (Type(2, "c"), 10)],
+            3,
+        ),
+        (
+            "backspaces join",
+            vec![
+                (Type(0, "abcd"), 0),
+                (Break, 0),
+                (Del(3..4), 10),
+                (Del(2..3), 10),
+                (Del(1..2), 10),
+            ],
+            2,
+        ),
+        (
+            "delete key joins",
+            vec![
+                (Type(0, "abcd"), 0),
+                (Break, 0),
+                (Del(1..2), 10),
+                (Del(1..2), 10),
+            ],
+            2,
+        ),
+        (
+            "typing then backspace are two groups",
+            vec![(Type(0, "ab"), 0), (Del(1..2), 10)],
+            2,
+        ),
+        (
+            "deleting away from the last deletion splits",
+            vec![
+                (Type(0, "abcdef"), 0),
+                (Break, 0),
+                (Del(5..6), 10),
+                (Del(1..2), 10),
+            ],
+            3,
+        ),
     ];
     for (name, ops, groups) in table {
         let mut doc = Doc::scratch("");
@@ -353,9 +555,16 @@ fn undo_restores_the_selection_stored_with_the_edit() {
     let mut doc = Doc::scratch("hello");
     let mut tx = Transaction::one(5..5, "!", Origin::Command);
     tx.select = Some(Selections::caret(6));
-    doc.apply_at(tx, Some(Selections::single(1..3)), Instant::now()).expect("valid");
-    assert_eq!(doc.undo().and_then(|a| a.select).map(|s| s.primary_range()), Some(1..3));
-    assert_eq!(doc.redo().and_then(|a| a.select).map(|s| s.primary_range()), Some(6..6));
+    doc.apply_at(tx, Some(Selections::single(1..3)), Instant::now())
+        .expect("valid");
+    assert_eq!(
+        doc.undo().and_then(|a| a.select).map(|s| s.primary_range()),
+        Some(1..3)
+    );
+    assert_eq!(
+        doc.redo().and_then(|a| a.select).map(|s| s.primary_range()),
+        Some(6..6)
+    );
 }
 
 #[test]
@@ -371,12 +580,23 @@ fn apply_at_20mb() {
         .map(|i| {
             let at = r.next(doc.text.len());
             let t = Instant::now();
-            doc.apply(Transaction::one(at..at, if i % 7 == 0 { "\n" } else { "a" }, Origin::Typing)).expect("valid");
+            doc.apply(Transaction::one(
+                at..at,
+                if i % 7 == 0 { "\n" } else { "a" },
+                Origin::Typing,
+            ))
+            .expect("valid");
             t.elapsed()
         })
         .collect();
     times.sort();
-    eprintln!("Doc::apply 1 char at {} bytes: median {:?}, p90 {:?}, max {:?}", doc.text.len(), times[200], times[360], times[399]);
+    eprintln!(
+        "Doc::apply 1 char at {} bytes: median {:?}, p90 {:?}, max {:?}",
+        doc.text.len(),
+        times[200],
+        times[360],
+        times[399]
+    );
     check_index(&mut doc, "");
     assert!(times[200] < Duration::from_micros(1500), "gate: 1.5 ms");
 }

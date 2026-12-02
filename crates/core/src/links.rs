@@ -13,7 +13,10 @@ pub struct WikiTarget<'a> {
 /// Parse the text between `[[` and `]]`: `Note#Heading|Alias`, `Note#^block`, `#Heading`.
 pub fn parse_wikilink(inner: &str) -> WikiTarget<'_> {
     let (left, alias) = match inner.find('|') {
-        Some(i) => (&inner[..i], Some(inner[i + 1..].trim()).filter(|s| !s.is_empty())),
+        Some(i) => (
+            &inner[..i],
+            Some(inner[i + 1..].trim()).filter(|s| !s.is_empty()),
+        ),
         None => (inner, None),
     };
     let left = left.strip_suffix('\\').unwrap_or(left);
@@ -30,7 +33,12 @@ pub fn parse_wikilink(inner: &str) -> WikiTarget<'_> {
             heading = Some(f).filter(|s| !s.is_empty());
         }
     }
-    WikiTarget { note: note.trim(), heading, block, alias }
+    WikiTarget {
+        note: note.trim(),
+        heading,
+        block,
+        alias,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +90,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16)) {
+            if let (Some(h), Some(l)) = (
+                (b[i + 1] as char).to_digit(16),
+                (b[i + 2] as char).to_digit(16),
+            ) {
                 out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
@@ -129,8 +140,14 @@ fn unquote(s: &str) -> &str {
 
 fn parse_inline_list(v: &str) -> Vec<String> {
     let v = v.trim();
-    let v = v.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(v);
-    v.split(',').map(|x| unquote(x).trim().to_string()).filter(|x| !x.is_empty()).collect()
+    let v = v
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .unwrap_or(v);
+    v.split(',')
+        .map(|x| unquote(x).trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
 }
 
 /// Returns number of lines consumed by front matter (0 if none).
@@ -138,7 +155,11 @@ fn parse_front_matter(lines: &[&str], scan: &mut NoteScan) -> usize {
     if lines.first().map(|l| l.trim_end()) != Some("---") {
         return 0;
     }
-    let Some(end) = lines.iter().skip(1).position(|l| matches!(l.trim_end(), "---" | "...")) else {
+    let Some(end) = lines
+        .iter()
+        .skip(1)
+        .position(|l| matches!(l.trim_end(), "---" | "..."))
+    else {
         return 0;
     };
     let end = end + 1;
@@ -247,7 +268,9 @@ fn atx_heading(line: &str) -> Option<(u8, &str, usize)> {
     }
     let mut text = rest.trim();
     let stripped = text.trim_end_matches('#');
-    if stripped.len() != text.len() && (stripped.is_empty() || stripped.ends_with(' ') || stripped.ends_with('\t')) {
+    if stripped.len() != text.len()
+        && (stripped.is_empty() || stripped.ends_with(' ') || stripped.ends_with('\t'))
+    {
         text = stripped.trim_end();
     }
     Some((n as u8, text, indent + n))
@@ -325,7 +348,9 @@ fn scan_inline(line: &str, ln: u32, out: &mut NoteScan) {
                 let prev = line[..i].chars().next_back();
                 let ok_prev = match prev {
                     None => true,
-                    Some(c) => c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | ',' | ';'),
+                    Some(c) => {
+                        c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | ',' | ';')
+                    }
                 };
                 let mut end = i + 1;
                 if ok_prev {
@@ -358,7 +383,11 @@ fn wikilink(line: &str, start: usize, ln: u32, embed: bool, out: &mut NoteScan) 
     }
     let t = parse_wikilink(inner);
     if !t.note.is_empty() {
-        out.links.push(OutLink { target: t.note.to_string(), line: ln, embed });
+        out.links.push(OutLink {
+            target: t.note.to_string(),
+            line: ln,
+            embed,
+        });
         if out.want_spans {
             let mut k = inner.find(['#', '|']).unwrap_or(inner.len());
             if inner[..k].ends_with('\\') && inner[k..].starts_with('|') {
@@ -366,7 +395,13 @@ fn wikilink(line: &str, start: usize, ln: u32, embed: bool, out: &mut NoteScan) 
             }
             let raw = &inner[..k];
             let lead = raw.len() - raw.trim_start().len();
-            out.spans.push(LinkSpan { line: ln, start: start + lead, end: start + raw.trim_end().len(), wiki: true, angle: false });
+            out.spans.push(LinkSpan {
+                line: ln,
+                start: start + lead,
+                end: start + raw.trim_end().len(),
+                wiki: true,
+                angle: false,
+            });
         }
     }
     Some(start + end + 2)
@@ -434,9 +469,19 @@ fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) ->
         d = &d[..p];
     }
     if !d.is_empty() && !has_scheme(d) && !d.starts_with("//") {
-        out.links.push(OutLink { target: percent_decode(d), line: ln, embed });
+        out.links.push(OutLink {
+            target: percent_decode(d),
+            line: ln,
+            embed,
+        });
         if out.want_spans {
-            out.spans.push(LinkSpan { line: ln, start: dest_start, end: dest_start + d.len(), wiki: false, angle: b.get(ds) == Some(&b'<') });
+            out.spans.push(LinkSpan {
+                line: ln,
+                start: dest_start,
+                end: dest_start + d.len(),
+                wiki: false,
+                angle: b.get(ds) == Some(&b'<'),
+            });
         }
     }
     Some(end)
@@ -452,8 +497,14 @@ pub fn scan_markdown_spans(text: &str) -> NoteScan {
 }
 
 fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
-    let mut scan = NoteScan { want_spans, ..Default::default() };
-    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let mut scan = NoteScan {
+        want_spans,
+        ..Default::default()
+    };
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
     let start = parse_front_matter(&lines, &mut scan);
     let fm_title = scan.title.take();
 
@@ -491,7 +542,11 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
             continue;
         }
         if let Some((level, text, skip)) = atx_heading(line) {
-            scan.headings.push(Heading { level, text: text.to_string(), line: ln });
+            scan.headings.push(Heading {
+                level,
+                text: text.to_string(),
+                line: ln,
+            });
             let from = scan.spans.len();
             scan_inline(&line[skip..], ln, &mut scan);
             for sp in &mut scan.spans[from..] {
@@ -516,12 +571,19 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
                     }
                     s
                 };
-                scan.headings.push(Heading { level, text, line: l });
+                scan.headings.push(Heading {
+                    level,
+                    text,
+                    line: l,
+                });
                 continue;
             }
         }
         let t = line.trim_start();
-        let eligible = !(is_list_marker(line) || t.starts_with('>') || t.starts_with('|') || t.starts_with("<"));
+        let eligible = !(is_list_marker(line)
+            || t.starts_with('>')
+            || t.starts_with('|')
+            || t.starts_with("<"));
         match (&mut para, eligible) {
             (Some((_, end, _)), true) => *end = idx,
             (None, true) => para = Some((idx, idx, ln)),
@@ -529,7 +591,12 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
         }
         scan_inline(line, ln, &mut scan);
     }
-    scan.title = fm_title.or_else(|| scan.headings.iter().find(|h| h.level == 1).map(|h| h.text.clone()));
+    scan.title = fm_title.or_else(|| {
+        scan.headings
+            .iter()
+            .find(|h| h.level == 1)
+            .map(|h| h.text.clone())
+    });
     scan
 }
 
@@ -555,7 +622,11 @@ pub fn scan_typst(text: &str) -> NoteScan {
         let rest = &t[n..];
         if rest.starts_with([' ', '\t']) {
             let text = rest.trim().trim_end_matches('\r').to_string();
-            scan.headings.push(Heading { level: n.min(255) as u8, text, line: idx as u32 });
+            scan.headings.push(Heading {
+                level: n.min(255) as u8,
+                text,
+                line: idx as u32,
+            });
         }
     }
     scan
@@ -568,7 +639,10 @@ mod tests {
     #[test]
     fn wikilink_parsing() {
         let t = parse_wikilink("Note#Head|Alias");
-        assert_eq!((t.note, t.heading, t.block, t.alias), ("Note", Some("Head"), None, Some("Alias")));
+        assert_eq!(
+            (t.note, t.heading, t.block, t.alias),
+            ("Note", Some("Head"), None, Some("Alias"))
+        );
         let t = parse_wikilink("Note#^abc");
         assert_eq!((t.note, t.heading, t.block), ("Note", None, Some("abc")));
         let t = parse_wikilink("#Heading");
@@ -581,14 +655,27 @@ mod tests {
     }
 
     fn targets(s: &NoteScan) -> Vec<(&str, u32, bool)> {
-        s.links.iter().map(|l| (l.target.as_str(), l.line, l.embed)).collect()
+        s.links
+            .iter()
+            .map(|l| (l.target.as_str(), l.line, l.embed))
+            .collect()
     }
 
     #[test]
     fn links_basic() {
-        let s =
-            scan_markdown("See [[A]] and [[b/B#h|x]].\n![[img.png]] [t](rel/My%20Note.md#x) [e](https://x.org/a.md) [m](mailto:a@b) ![i](p.png) [s](#same)");
-        assert_eq!(targets(&s), vec![("A", 0, false), ("b/B", 0, false), ("img.png", 1, true), ("rel/My Note.md", 1, false), ("p.png", 1, true)]);
+        let s = scan_markdown(
+            "See [[A]] and [[b/B#h|x]].\n![[img.png]] [t](rel/My%20Note.md#x) [e](https://x.org/a.md) [m](mailto:a@b) ![i](p.png) [s](#same)",
+        );
+        assert_eq!(
+            targets(&s),
+            vec![
+                ("A", 0, false),
+                ("b/B", 0, false),
+                ("img.png", 1, true),
+                ("rel/My Note.md", 1, false),
+                ("p.png", 1, true)
+            ]
+        );
     }
 
     #[test]
@@ -608,16 +695,33 @@ mod tests {
 
     #[test]
     fn headings_and_title() {
-        let s = scan_markdown("# One #\n\n## Two ##  \n#NoHeading\nSetext\n===\n\nMulti\nline\n---\n####### seven\n    # indented\n### ");
-        let h: Vec<_> = s.headings.iter().map(|h| (h.level, h.text.as_str(), h.line)).collect();
-        assert_eq!(h, vec![(1, "One", 0), (2, "Two", 2), (1, "#NoHeading Setext", 3), (2, "Multi line", 7), (3, "", 12)]);
+        let s = scan_markdown(
+            "# One #\n\n## Two ##  \n#NoHeading\nSetext\n===\n\nMulti\nline\n---\n####### seven\n    # indented\n### ",
+        );
+        let h: Vec<_> = s
+            .headings
+            .iter()
+            .map(|h| (h.level, h.text.as_str(), h.line))
+            .collect();
+        assert_eq!(
+            h,
+            vec![
+                (1, "One", 0),
+                (2, "Two", 2),
+                (1, "#NoHeading Setext", 3),
+                (2, "Multi line", 7),
+                (3, "", 12)
+            ]
+        );
         assert_eq!(s.title.as_deref(), Some("One"));
         assert_eq!(s.tags, vec!["NoHeading"]);
     }
 
     #[test]
     fn tags() {
-        let s = scan_markdown("# Heading\ntext #tag1 and #nested/tag, (#paren) not#this #123 #a-b_c.\nurl http://x.com/#frag [[N#Head]] `#code`");
+        let s = scan_markdown(
+            "# Heading\ntext #tag1 and #nested/tag, (#paren) not#this #123 #a-b_c.\nurl http://x.com/#frag [[N#Head]] `#code`",
+        );
         assert_eq!(s.tags, vec!["tag1", "nested/tag", "paren", "a-b_c"]);
         let s = scan_markdown("#日本語 x");
         assert_eq!(s.tags, vec!["日本語"]);
@@ -633,7 +737,10 @@ mod tests {
         assert_eq!(s.headings[0].line, 8);
         assert_eq!(s.links[0].line, 9);
         let s = scan_markdown("---\ntags: x, y\nalias: Z\n---\n");
-        assert_eq!((s.tags, s.aliases), (vec!["x".into(), "y".into()], vec!["Z".into()]));
+        assert_eq!(
+            (s.tags, s.aliases),
+            (vec!["x".into(), "y".into()], vec!["Z".into()])
+        );
         // unterminated front matter is ordinary text
         let s = scan_markdown("---\ntitle: nope\n# H");
         assert_eq!(s.title.as_deref(), Some("H"));
@@ -641,7 +748,23 @@ mod tests {
 
     #[test]
     fn malformed_inputs() {
-        for t in ["[[", "[[]]", "![[", "[a](", "[a](<b", "![", "[[a [b]]", "`", "``` ", "#", "\\", "[a]((((", "%", "[x](%zz%)", ""] {
+        for t in [
+            "[[",
+            "[[]]",
+            "![[",
+            "[a](",
+            "[a](<b",
+            "![",
+            "[[a [b]]",
+            "`",
+            "``` ",
+            "#",
+            "\\",
+            "[a]((((",
+            "%",
+            "[x](%zz%)",
+            "",
+        ] {
             let _ = scan_markdown(t);
         }
         let s = scan_markdown("[x](%e4%bd%a0.md) [y](a%2)");
@@ -654,8 +777,14 @@ mod tests {
 
     #[test]
     fn typst() {
-        let s = scan_typst("= Title\ntext\n== Sub *x*\n```\n= not\n```\n=nospace\n=== Deep\n#let x = 1");
-        let h: Vec<_> = s.headings.iter().map(|h| (h.level, h.text.as_str(), h.line)).collect();
+        let s = scan_typst(
+            "= Title\ntext\n== Sub *x*\n```\n= not\n```\n=nospace\n=== Deep\n#let x = 1",
+        );
+        let h: Vec<_> = s
+            .headings
+            .iter()
+            .map(|h| (h.level, h.text.as_str(), h.line))
+            .collect();
         assert_eq!(h, vec![(1, "Title", 0), (2, "Sub *x*", 2), (3, "Deep", 7)]);
         assert!(s.links.is_empty() && s.tags.is_empty());
     }

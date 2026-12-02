@@ -26,7 +26,10 @@ pub fn glide(from: Pos2, to: Pos2, t0: f64, now: f64, dur: f32) -> (Pos2, bool) 
     if dur <= 0.0 || from == to || now >= t0 + dur as f64 {
         return (to, false);
     }
-    (from.lerp(to, ease_out(((now - t0) / dur as f64) as f32)), true)
+    (
+        from.lerp(to, ease_out(((now - t0) / dur as f64) as f32)),
+        true,
+    )
 }
 
 /// Glide length in seconds: the `ms` setting, scaled like every other animation by the "Animation speed" setting
@@ -130,7 +133,9 @@ impl Caret {
     pub fn track_ime(&mut self, events: &[egui::Event]) {
         for e in events {
             match e {
-                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => self.composing = !text.is_empty(),
+                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                    self.composing = !text.is_empty()
+                }
                 egui::Event::Ime(egui::ImeEvent::Commit(_)) => self.composing = false,
                 _ => {}
             }
@@ -145,7 +150,15 @@ impl Caret {
     /// One frame. `(key, idx)`: `key` identifies the editor (tab and navigation), `idx` is the primary caret's char index; `changed`
     /// says the text was edited, `target` the caret's top in galley coordinates. Returns the position to paint and
     /// whether a glide is in progress. A moved caret restarts the blink solid.
-    pub fn update(&mut self, now: f64, dur: f32, (key, idx): ((u64, u64), usize), changed: bool, target: Pos2, view_h: f32) -> (Pos2, bool) {
+    pub fn update(
+        &mut self,
+        now: f64,
+        dur: f32,
+        (key, idx): ((u64, u64), usize),
+        changed: bool,
+        target: Pos2,
+        view_h: f32,
+    ) -> (Pos2, bool) {
         let same = self.key == Some(key);
         let jumping = self.jump > 0;
         self.jump = self.jump.saturating_sub(1);
@@ -158,7 +171,11 @@ impl Caret {
             let (cur, _) = glide(self.from, self.to, self.t0, now, dur);
             let moved = idx != self.idx || changed;
             // shortcut: a reflow that moves the caret without moving it in the text (resize, zoom) snaps; fine, no glide wanted.
-            self.from = if moved && !jumping && dur > 0.0 && !snap(target - cur, view_h) { cur } else { target };
+            self.from = if moved && !jumping && dur > 0.0 && !snap(target - cur, view_h) {
+                cur
+            } else {
+                target
+            };
             (self.to, self.t0) = (target, now);
         }
         (self.key, self.idx) = (Some(key), idx);
@@ -179,13 +196,26 @@ impl Caret {
         let dur = duration(d.glide_ms, ui.style().animation_time);
         // Like egui: the row's box, a little taller than the text.
         let r = d.galley.pos_from_cursor(range.primary).expand(1.5);
-        let (p, gliding) = self.update(now, dur, (d.key, range.primary.index.into()), d.changed, r.center_top(), d.view_h);
-        let (alpha, wake) = if style.blink { blink(self.since(now), style.on_duration, style.off_duration, FADE) } else { (1.0, f32::INFINITY) };
+        let (p, gliding) = self.update(
+            now,
+            dur,
+            (d.key, range.primary.index.into()),
+            d.changed,
+            r.center_top(),
+            d.view_h,
+        );
+        let (alpha, wake) = if style.blink {
+            blink(self.since(now), style.on_duration, style.off_duration, FADE)
+        } else {
+            (1.0, f32::INFINITY)
+        };
         self.alpha = alpha;
         let top = p + d.galley_pos.to_vec2();
         if alpha > 0.0 {
-            let stroke = egui::Stroke::new(style.stroke.width, style.stroke.color.gamma_multiply(alpha));
-            ui.painter_at(d.clip).line_segment([top, top + egui::vec2(0.0, r.height())], stroke);
+            let stroke =
+                egui::Stroke::new(style.stroke.width, style.stroke.color.gamma_multiply(alpha));
+            ui.painter_at(d.clip)
+                .line_segment([top, top + egui::vec2(0.0, r.height())], stroke);
         }
         self.trail_len = 0.0;
         // A smear from the full-height head to a thinner tail that keeps easing after the head has arrived.
@@ -201,7 +231,8 @@ impl Caret {
             let cy = t.y + h / 2.0;
             let col = |a: f32| style.stroke.color.gamma_multiply(a);
             // A same-row smear is a bit lighter so it does not read as a selection.
-            let head = col(d.trail_opacity.clamp(0.1, 1.0) * ((top.y - t.y) / h).abs().clamp(0.6, 1.0));
+            let head =
+                col(d.trail_opacity.clamp(0.1, 1.0) * ((top.y - t.y) / h).abs().clamp(0.6, 1.0));
             let mut m = egui::Mesh::default();
             m.colored_vertex(top, head);
             m.colored_vertex(top + egui::vec2(0.0, h), head);
@@ -234,15 +265,25 @@ mod tests {
         let (a, b) = (pos2(0.0, 0.0), pos2(10.0, 0.0));
         assert_eq!(glide(a, b, 1.0, 1.0, 0.08), (a, true));
         let (mid, on) = glide(a, b, 1.0, 1.04, 0.08);
-        assert!(on && mid.x > 5.0 && mid.x < 10.0, "ease-out is past half way at half time: {mid:?}");
+        assert!(
+            on && mid.x > 5.0 && mid.x < 10.0,
+            "ease-out is past half way at half time: {mid:?}"
+        );
         assert_eq!(glide(a, b, 1.0, 1.08, 0.08), (b, false));
-        assert_eq!(glide(a, b, 1.0, 1.0, 0.0), (b, false), "zero duration snaps");
+        assert_eq!(
+            glide(a, b, 1.0, 1.0, 0.0),
+            (b, false),
+            "zero duration snaps"
+        );
     }
 
     #[test]
     fn duration_follows_setting_and_speed() {
         assert!((duration(45, crate::anim::DURATION) - 0.045).abs() < 1e-6);
-        assert!((duration(45, crate::anim::DURATION / 2.0) - 0.0225).abs() < 1e-6, "speed 2 halves it");
+        assert!(
+            (duration(45, crate::anim::DURATION / 2.0) - 0.0225).abs() < 1e-6,
+            "speed 2 halves it"
+        );
         assert_eq!(duration(45, 0.0), 0.0, "animations off");
     }
 
@@ -251,11 +292,18 @@ mod tests {
         let (a, b) = (pos2(0.0, 0.0), pos2(100.0, 0.0));
         for now in [1.01, 1.02, 1.03, 1.04] {
             let (head, _) = glide(a, b, 1.0, now, 0.05);
-            assert!(tail(a, b, 1.0, now, 0.05).x < head.x, "tail behind at {now}");
+            assert!(
+                tail(a, b, 1.0, now, 0.05).x < head.x,
+                "tail behind at {now}"
+            );
         }
         assert_eq!(tail(a, b, 1.0, 1.0, 0.05), a);
         assert_eq!(tail(a, b, 1.0, 1.05, 0.05), b);
-        assert_eq!(tail(a, a, 1.0, 1.02, 0.05), a, "no move, no trail (snaps leave from == to)");
+        assert_eq!(
+            tail(a, a, 1.0, 1.02, 0.05),
+            a,
+            "no move, no trail (snaps leave from == to)"
+        );
     }
 
     #[test]
@@ -263,10 +311,18 @@ mod tests {
         let (a, b) = (pos2(0.0, 0.0), pos2(100.0, 0.0));
         let (glide_d, lag) = (0.045_f32, 0.11_f32);
         let now = 1.0 + glide_d as f64 + 0.005;
-        assert_eq!(glide(a, b, 1.0, now, glide_d), (b, false), "head has arrived");
+        assert_eq!(
+            glide(a, b, 1.0, now, glide_d),
+            (b, false),
+            "head has arrived"
+        );
         let t = tail(a, b, 1.0, now, glide_d + lag);
         assert!(t.x > 0.0 && t.x < 90.0, "tail still on its way: {t:?}");
-        assert_eq!(tail(a, b, 1.0, 1.0 + (glide_d + lag) as f64, glide_d + lag), b, "arrives after glide + lag");
+        assert_eq!(
+            tail(a, b, 1.0, 1.0 + (glide_d + lag) as f64, glide_d + lag),
+            b,
+            "arrives after glide + lag"
+        );
     }
 
     #[test]
@@ -276,7 +332,10 @@ mod tests {
         assert!((trail_lag(110, d) - 0.11).abs() < 1e-6);
         assert!((trail_lag(9999, d) - 0.3).abs() < 1e-6, "clamped to 300 ms");
         assert_eq!(trail_lag(110, 0.0), 0.0, "animations off");
-        assert!((trail_lag(110, d / 2.0) - 0.055).abs() < 1e-6, "speed 2 halves it");
+        assert!(
+            (trail_lag(110, d / 2.0) - 0.055).abs() < 1e-6,
+            "speed 2 halves it"
+        );
         assert!(trail_fits(0.0, 20.0) && trail_fits(-60.0, 20.0));
         assert!(!trail_fits(61.0, 20.0), "more than 3 rows: no trail");
     }
@@ -294,7 +353,10 @@ mod tests {
         assert_eq!(b(0.0).0, 1.0);
         let (a, wake) = b(0.3);
         assert_eq!(a, 1.0);
-        assert!((wake - 0.1).abs() < 1e-5, "next change is the fade-out start: {wake}");
+        assert!(
+            (wake - 0.1).abs() < 1e-5,
+            "next change is the fade-out start: {wake}"
+        );
         let (a, wake) = b(0.45);
         assert!(a > 0.0 && a < 1.0 && wake == 0.0, "fading out: {a}");
         assert_eq!(b(0.7).0, 0.0);
@@ -309,30 +371,67 @@ mod tests {
         let mut c = Caret::default();
         let k = (1, 0);
         // First sight: no glide.
-        assert_eq!(c.update(0.0, 0.08, (k, 0), false, pos2(0.0, 0.0), 600.0), (pos2(0.0, 0.0), false));
+        assert_eq!(
+            c.update(0.0, 0.08, (k, 0), false, pos2(0.0, 0.0), 600.0),
+            (pos2(0.0, 0.0), false)
+        );
         // One typed char: glides.
         let (p, on) = c.update(1.0, 0.08, (k, 1), true, pos2(8.0, 0.0), 600.0);
         assert!(on && p.x == 0.0);
         let (p, on) = c.update(1.04, 0.08, (k, 1), false, pos2(8.0, 0.0), 600.0);
         assert!(on && p.x > 0.0 && p.x < 8.0);
-        assert_eq!(c.update(1.1, 0.08, (k, 1), false, pos2(8.0, 0.0), 600.0), (pos2(8.0, 0.0), false));
+        assert_eq!(
+            c.update(1.1, 0.08, (k, 1), false, pos2(8.0, 0.0), 600.0),
+            (pos2(8.0, 0.0), false)
+        );
         // Far move snaps; other tab snaps; same index but moved caret (reflow) snaps.
-        assert!(!c.update(2.0, 0.08, (k, 9), false, pos2(8.0, 900.0), 600.0).1);
-        assert!(!c.update(3.0, 0.08, ((2, 0), 9), false, pos2(8.0, 20.0), 600.0).1);
-        assert!(!c.update(4.0, 0.08, ((2, 0), 9), false, pos2(40.0, 20.0), 600.0).1);
+        assert!(
+            !c.update(2.0, 0.08, (k, 9), false, pos2(8.0, 900.0), 600.0)
+                .1
+        );
+        assert!(
+            !c.update(3.0, 0.08, ((2, 0), 9), false, pos2(8.0, 20.0), 600.0)
+                .1
+        );
+        assert!(
+            !c.update(4.0, 0.08, ((2, 0), 9), false, pos2(40.0, 20.0), 600.0)
+                .1
+        );
         // A find/goto jump (flagged a frame before the caret moves) snaps.
         c.jump();
-        assert!(!c.update(5.0, 0.08, ((2, 0), 9), false, pos2(40.0, 20.0), 600.0).1);
-        assert!(!c.update(5.1, 0.08, ((2, 0), 30), false, pos2(80.0, 40.0), 600.0).1);
+        assert!(
+            !c.update(5.0, 0.08, ((2, 0), 9), false, pos2(40.0, 20.0), 600.0)
+                .1
+        );
+        assert!(
+            !c.update(5.1, 0.08, ((2, 0), 30), false, pos2(80.0, 40.0), 600.0)
+                .1
+        );
         // A jump that lands on the same index must not make a later arrow move snap.
         c.jump();
         for t in 0..4 {
-            c.update(5.2 + t as f64 * 0.1, 0.08, ((2, 0), 30), false, pos2(80.0, 40.0), 600.0);
+            c.update(
+                5.2 + t as f64 * 0.1,
+                0.08,
+                ((2, 0), 30),
+                false,
+                pos2(80.0, 40.0),
+                600.0,
+            );
         }
-        assert!(c.update(6.0, 0.08, ((2, 0), 31), false, pos2(88.0, 40.0), 600.0).1);
+        assert!(
+            c.update(6.0, 0.08, ((2, 0), 31), false, pos2(88.0, 40.0), 600.0)
+                .1
+        );
         // Hiding forgets everything; animations off (dur 0) never glide.
         c.hide();
-        assert!(!c.update(6.0, 0.0, ((2, 0), 31), true, pos2(90.0, 40.0), 600.0).1);
-        assert!(!c.update(7.0, 0.0, ((2, 0), 32), true, pos2(98.0, 40.0), 600.0).1);
+        assert!(
+            !c.update(6.0, 0.0, ((2, 0), 31), true, pos2(90.0, 40.0), 600.0)
+                .1
+        );
+        assert!(
+            !c.update(7.0, 0.0, ((2, 0), 32), true, pos2(98.0, 40.0), 600.0)
+                .1
+        );
     }
 }

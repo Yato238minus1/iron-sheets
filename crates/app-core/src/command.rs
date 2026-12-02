@@ -1,8 +1,8 @@
 //! Commands: the only way modules cause side effects. `execute` runs them at the start of a frame.
 use crate::dialogs::{AfterSave, Dialog, PromptAction};
+use crate::docs::DocStore;
 use crate::editor::selection::Selections;
 use crate::editor::transaction::{Edit, Origin, Transaction};
-use crate::docs::DocStore;
 use crate::keys::{Key, Mods, Shortcut};
 use crate::palette_model::PaletteMode;
 use crate::platform::{Platform, Waker};
@@ -210,7 +210,13 @@ const CS: Mods = Mods::COMMAND.plus(Mods::SHIFT);
 /// A Git module command for the repo of the active note (empty = the first root's repo).
 #[cfg(feature = "git")]
 fn git_cmd(id: &'static str, s: &Tabs) -> Command {
-    Command::Module { id, arg: s.active_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() }
+    Command::Module {
+        id,
+        arg: s
+            .active_path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    }
 }
 
 #[cfg(feature = "pdf")]
@@ -220,19 +226,37 @@ fn active(s: &Tabs) -> Option<PathBuf> {
 
 /// Active document that lives in the workspace or elsewhere on disk, not an untitled note in the app data folder.
 fn active_real(s: &Tabs) -> Option<PathBuf> {
-    s.active_path().filter(|p| !s.is_untitled(p)).map(Path::to_path_buf)
+    s.active_path()
+        .filter(|p| !s.is_untitled(p))
+        .map(Path::to_path_buf)
 }
 
 fn active_untitled(s: &Tabs) -> Option<PathBuf> {
-    s.active_path().filter(|p| s.is_untitled(p)).map(Path::to_path_buf)
+    s.active_path()
+        .filter(|p| s.is_untitled(p))
+        .map(Path::to_path_buf)
 }
 
 macro_rules! cmd {
     ($id:expr, $title:expr, $menu:expr, $sc:expr, $make:expr) => {
-        CommandInfo { id: $id, title: $title, menu: $menu, shortcut: $sc, extra_shortcut: None, make: $make }
+        CommandInfo {
+            id: $id,
+            title: $title,
+            menu: $menu,
+            shortcut: $sc,
+            extra_shortcut: None,
+            make: $make,
+        }
     };
     ($id:expr, $title:expr, $menu:expr, $sc:expr, $extra:expr, $make:expr) => {
-        CommandInfo { id: $id, title: $title, menu: $menu, shortcut: $sc, extra_shortcut: $extra, make: $make }
+        CommandInfo {
+            id: $id,
+            title: $title,
+            menu: $menu,
+            shortcut: $sc,
+            extra_shortcut: $extra,
+            make: $make,
+        }
     };
 }
 
@@ -241,100 +265,473 @@ pub const FONT_MIN: f32 = 6.0;
 pub const FONT_MAX: f32 = 60.0;
 
 static COMMANDS: &[CommandInfo] = &[
-    cmd!("file.new_note", "New note", Some("File"), sc(C, Key::N), |_| Some(Command::NewNote { dir: None })),
-    cmd!("file.new_folder", "New folder", Some("File"), None, |_| Some(Command::NewFolder { parent: None })),
-    cmd!("file.open", "Open file...", Some("File"), None, |_| Some(Command::OpenFileDialog)),
-    cmd!("app.settings", "Settings...", Some("File"), sc(C, Key::Comma), |_| Some(Command::OpenSettings)),
-    cmd!("file.quick_open", "Quick open", Some("File"), sc(C, Key::O), |_| Some(Command::QuickOpen)),
-    cmd!("file.save", "Save", Some("File"), sc(C, Key::S), |s| s.active.is_some().then_some(Command::Save)),
+    cmd!(
+        "file.new_note",
+        "New note",
+        Some("File"),
+        sc(C, Key::N),
+        |_| Some(Command::NewNote { dir: None })
+    ),
+    cmd!("file.new_folder", "New folder", Some("File"), None, |_| {
+        Some(Command::NewFolder { parent: None })
+    }),
+    cmd!("file.open", "Open file...", Some("File"), None, |_| Some(
+        Command::OpenFileDialog
+    )),
+    cmd!(
+        "app.settings",
+        "Settings...",
+        Some("File"),
+        sc(C, Key::Comma),
+        |_| Some(Command::OpenSettings)
+    ),
+    cmd!(
+        "file.quick_open",
+        "Quick open",
+        Some("File"),
+        sc(C, Key::O),
+        |_| Some(Command::QuickOpen)
+    ),
+    cmd!("file.save", "Save", Some("File"), sc(C, Key::S), |s| s
+        .active
+        .is_some()
+        .then_some(Command::Save)),
     #[cfg(feature = "pdf")]
-    cmd!("file.export_pdf", "Export PDF...", Some("File"), None, |s| active(s)
-        .filter(|p| matches!(iron_sheets_core::FileKind::from_path(p), iron_sheets_core::FileKind::Typst))
-        .map(|_| Command::ExportPdf)),
-    cmd!("file.save_as", "Save as...", Some("File"), sc(CS, Key::S), |s| active_untitled(s).map(|path| Command::SaveAs { path, after: AfterSave::Nothing })),
-    cmd!("file.save_all", "Save all", Some("File"), None, |_| Some(Command::SaveAll)),
-    cmd!("file.rename", "Rename file...", Some("File"), sc(Mods::NONE, Key::F2), |s| active_real(s).map(|path| Command::Rename { path })),
-    cmd!("file.trash", "Move file to trash", Some("File"), None, |s| active_real(s).map(|path| Command::Trash { path })),
-    cmd!("file.reveal", "Reveal in file manager", Some("File"), None, |s| active_real(s).map(Command::RevealInFileManager)),
-    cmd!("file.open_external", "Open in default app", Some("File"), None, |s| active_real(s).map(Command::OpenExternal)),
-    cmd!("file.copy_path", "Copy path", Some("File"), None, |s| active_real(s).map(Command::CopyPath)),
-    cmd!("tab.new", "New tab", Some("File"), sc(C, Key::T), |_| Some(Command::NewTab)),
-    cmd!("file.new_untitled", "New untitled note", Some("File"), None, |_| Some(Command::StartUntitled { text: String::new() })),
-    cmd!("tab.close", "Close tab", Some("File"), sc(C, Key::W), |s| s.active.map(|_| Command::CloseActiveTab)),
-    cmd!("tab.close_all", "Close all tabs", None, None, |s| (!s.tabs.is_empty()).then_some(Command::CloseAllTabs)),
-    cmd!("tab.close_right", "Close tabs to the right", None, None, |s| s.active.filter(|&i| i + 1 < s.tabs.len()).map(Command::CloseTabsToRight)),
-    cmd!("tab.reopen", "Reopen closed tab", Some("File"), sc(CS, Key::T), |s| (!s.closed.is_empty()).then_some(Command::ReopenClosedTab)),
-    cmd!("app.quit", "Quit", Some("File"), None, |_| Some(Command::Quit)),
-    cmd!("edit.find", "Find in note", Some("Edit"), sc(C, Key::F), |s| s.active.is_some().then_some(Command::FindInNote)),
-    cmd!("edit.search", "Search in workspace", Some("Edit"), sc(CS, Key::F), |_| Some(Command::GlobalSearch { query: None })),
-    cmd!("edit.palette", "Command palette", Some("Edit"), sc(C, Key::P), |_| Some(Command::CommandPalette)),
-    cmd!("nav.back", "Navigate back", Some("Edit"), sc(Mods::ALT, Key::ArrowLeft), |s| s.active_tab().filter(|t| t.can_back()).map(|_| Command::HistoryBack)),
-    cmd!("nav.forward", "Navigate forward", Some("Edit"), sc(Mods::ALT, Key::ArrowRight), |s| s
-        .active_tab()
-        .filter(|t| t.can_forward())
-        .map(|_| Command::HistoryForward)),
-    cmd!("tab.next", "Next tab", Some("Edit"), sc(Mods::CTRL, Key::Tab), |_| Some(Command::NextTab)),
-    cmd!("tab.prev", "Previous tab", Some("Edit"), sc(Mods::CTRL.plus(Mods::SHIFT), Key::Tab), |_| Some(Command::PrevTab)),
-    cmd!("view.sidebar", "Toggle sidebar", Some("View"), sc(C, Key::B), sc(C, Key::Backslash), |_| Some(Command::ToggleSidebar)),
-    cmd!("view.focus_sidebar", "Focus sidebar", Some("View"), sc(CS, Key::E), |_| Some(Command::FocusSidebar)),
-    cmd!("view.wrap", "Toggle line wrap", Some("View"), sc(Mods::ALT, Key::Z), |_| Some(Command::ToggleWrap)),
-    cmd!("view.files", "Show files", Some("View"), None, |_| Some(Command::SetSidebarView(SidebarView::Files))),
-    cmd!("view.search", "Show search", Some("View"), None, |_| Some(Command::SetSidebarView(SidebarView::Search))),
-    cmd!("view.outline", "Show outline", Some("View"), None, |_| Some(Command::SetSidebarView(SidebarView::Outline))),
-    cmd!("view.links", "Show links", Some("View"), None, |_| Some(Command::SetSidebarView(SidebarView::Links))),
-    cmd!("view.symbols", "Show symbols", Some("View"), None, |_| Some(Command::SetSidebarView(SidebarView::Symbols))),
+    cmd!(
+        "file.export_pdf",
+        "Export PDF...",
+        Some("File"),
+        None,
+        |s| active(s)
+            .filter(|p| matches!(
+                iron_sheets_core::FileKind::from_path(p),
+                iron_sheets_core::FileKind::Typst
+            ))
+            .map(|_| Command::ExportPdf)
+    ),
+    cmd!(
+        "file.save_as",
+        "Save as...",
+        Some("File"),
+        sc(CS, Key::S),
+        |s| active_untitled(s).map(|path| Command::SaveAs {
+            path,
+            after: AfterSave::Nothing
+        })
+    ),
+    cmd!("file.save_all", "Save all", Some("File"), None, |_| Some(
+        Command::SaveAll
+    )),
+    cmd!(
+        "file.rename",
+        "Rename file...",
+        Some("File"),
+        sc(Mods::NONE, Key::F2),
+        |s| active_real(s).map(|path| Command::Rename { path })
+    ),
+    cmd!(
+        "file.trash",
+        "Move file to trash",
+        Some("File"),
+        None,
+        |s| active_real(s).map(|path| Command::Trash { path })
+    ),
+    cmd!(
+        "file.reveal",
+        "Reveal in file manager",
+        Some("File"),
+        None,
+        |s| active_real(s).map(Command::RevealInFileManager)
+    ),
+    cmd!(
+        "file.open_external",
+        "Open in default app",
+        Some("File"),
+        None,
+        |s| active_real(s).map(Command::OpenExternal)
+    ),
+    cmd!("file.copy_path", "Copy path", Some("File"), None, |s| {
+        active_real(s).map(Command::CopyPath)
+    }),
+    cmd!("tab.new", "New tab", Some("File"), sc(C, Key::T), |_| Some(
+        Command::NewTab
+    )),
+    cmd!(
+        "file.new_untitled",
+        "New untitled note",
+        Some("File"),
+        None,
+        |_| Some(Command::StartUntitled {
+            text: String::new()
+        })
+    ),
+    cmd!("tab.close", "Close tab", Some("File"), sc(C, Key::W), |s| s
+        .active
+        .map(|_| Command::CloseActiveTab)),
+    cmd!("tab.close_all", "Close all tabs", None, None, |s| (!s
+        .tabs
+        .is_empty())
+    .then_some(Command::CloseAllTabs)),
+    cmd!(
+        "tab.close_right",
+        "Close tabs to the right",
+        None,
+        None,
+        |s| s
+            .active
+            .filter(|&i| i + 1 < s.tabs.len())
+            .map(Command::CloseTabsToRight)
+    ),
+    cmd!(
+        "tab.reopen",
+        "Reopen closed tab",
+        Some("File"),
+        sc(CS, Key::T),
+        |s| (!s.closed.is_empty()).then_some(Command::ReopenClosedTab)
+    ),
+    cmd!("app.quit", "Quit", Some("File"), None, |_| Some(
+        Command::Quit
+    )),
+    cmd!(
+        "edit.find",
+        "Find in note",
+        Some("Edit"),
+        sc(C, Key::F),
+        |s| s.active.is_some().then_some(Command::FindInNote)
+    ),
+    cmd!(
+        "edit.search",
+        "Search in workspace",
+        Some("Edit"),
+        sc(CS, Key::F),
+        |_| Some(Command::GlobalSearch { query: None })
+    ),
+    cmd!(
+        "edit.palette",
+        "Command palette",
+        Some("Edit"),
+        sc(C, Key::P),
+        |_| Some(Command::CommandPalette)
+    ),
+    cmd!(
+        "nav.back",
+        "Navigate back",
+        Some("Edit"),
+        sc(Mods::ALT, Key::ArrowLeft),
+        |s| s
+            .active_tab()
+            .filter(|t| t.can_back())
+            .map(|_| Command::HistoryBack)
+    ),
+    cmd!(
+        "nav.forward",
+        "Navigate forward",
+        Some("Edit"),
+        sc(Mods::ALT, Key::ArrowRight),
+        |s| s
+            .active_tab()
+            .filter(|t| t.can_forward())
+            .map(|_| Command::HistoryForward)
+    ),
+    cmd!(
+        "tab.next",
+        "Next tab",
+        Some("Edit"),
+        sc(Mods::CTRL, Key::Tab),
+        |_| Some(Command::NextTab)
+    ),
+    cmd!(
+        "tab.prev",
+        "Previous tab",
+        Some("Edit"),
+        sc(Mods::CTRL.plus(Mods::SHIFT), Key::Tab),
+        |_| Some(Command::PrevTab)
+    ),
+    cmd!(
+        "view.sidebar",
+        "Toggle sidebar",
+        Some("View"),
+        sc(C, Key::B),
+        sc(C, Key::Backslash),
+        |_| Some(Command::ToggleSidebar)
+    ),
+    cmd!(
+        "view.focus_sidebar",
+        "Focus sidebar",
+        Some("View"),
+        sc(CS, Key::E),
+        |_| Some(Command::FocusSidebar)
+    ),
+    cmd!(
+        "view.wrap",
+        "Toggle line wrap",
+        Some("View"),
+        sc(Mods::ALT, Key::Z),
+        |_| Some(Command::ToggleWrap)
+    ),
+    cmd!("view.files", "Show files", Some("View"), None, |_| Some(
+        Command::SetSidebarView(SidebarView::Files)
+    )),
+    cmd!("view.search", "Show search", Some("View"), None, |_| Some(
+        Command::SetSidebarView(SidebarView::Search)
+    )),
+    cmd!(
+        "view.outline",
+        "Show outline",
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Outline))
+    ),
+    cmd!("view.links", "Show links", Some("View"), None, |_| Some(
+        Command::SetSidebarView(SidebarView::Links)
+    )),
+    cmd!(
+        "view.symbols",
+        "Show symbols",
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Symbols))
+    ),
     #[cfg(feature = "calendar")]
-    cmd!("view.calendar", "Show calendar", Some("View"), None, |_| Some(Command::SetSidebarView(SidebarView::Calendar))),
+    cmd!("view.calendar", "Show calendar", Some("View"), None, |_| {
+        Some(Command::SetSidebarView(SidebarView::Calendar))
+    }),
     #[cfg(feature = "calendar")]
-    cmd!("calendar.today", "Open today's daily note", Some("File"), None, |_| Some(Command::OpenDaily(None))),
+    cmd!(
+        "calendar.today",
+        "Open today's daily note",
+        Some("File"),
+        None,
+        |_| Some(Command::OpenDaily(None))
+    ),
     #[cfg(feature = "git")]
-    cmd!("view.git", "Show Git changes", Some("View"), None, |_| Some(Command::SetSidebarView(SidebarView::Git))),
+    cmd!(
+        "view.git",
+        "Show Git changes",
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Git))
+    ),
     #[cfg(feature = "git")]
-    cmd!("git.push", "Git: push", None, None, |s| Some(git_cmd("git.push", s))),
+    cmd!("git.push", "Git: push", None, None, |s| Some(git_cmd(
+        "git.push", s
+    ))),
     #[cfg(feature = "git")]
-    cmd!("git.pull", "Git: pull (fast-forward only)", None, None, |s| Some(git_cmd("git.pull", s))),
+    cmd!(
+        "git.pull",
+        "Git: pull (fast-forward only)",
+        None,
+        None,
+        |s| Some(git_cmd("git.pull", s))
+    ),
     #[cfg(feature = "git")]
-    cmd!("git.fetch", "Git: fetch", None, None, |s| Some(git_cmd("git.fetch", s))),
+    cmd!("git.fetch", "Git: fetch", None, None, |s| Some(git_cmd(
+        "git.fetch",
+        s
+    ))),
     #[cfg(feature = "git")]
-    cmd!("git.branches", "Git: switch branch...", None, None, |s| Some(git_cmd("git.branches", s))),
+    cmd!("git.branches", "Git: switch branch...", None, None, |s| {
+        Some(git_cmd("git.branches", s))
+    }),
     #[cfg(feature = "git")]
-    cmd!("git.remotes", "Git: manage remotes...", None, None, |s| Some(git_cmd("git.remotes", s))),
+    cmd!("git.remotes", "Git: manage remotes...", None, None, |s| {
+        Some(git_cmd("git.remotes", s))
+    }),
     #[cfg(feature = "git")]
-    cmd!("git.init", "Git: initialize repository", None, None, |s| Some(git_cmd("git.init", s))),
+    cmd!("git.init", "Git: initialize repository", None, None, |s| {
+        Some(git_cmd("git.init", s))
+    }),
     #[cfg(feature = "git")]
-    cmd!("git.hunk", "Git: show the change at the caret", Some("Edit"), sc(Mods::ALT, Key::H), |s| Some(git_cmd("git.hunk", s))),
+    cmd!(
+        "git.hunk",
+        "Git: show the change at the caret",
+        Some("Edit"),
+        sc(Mods::ALT, Key::H),
+        |s| Some(git_cmd("git.hunk", s))
+    ),
     #[cfg(feature = "git")]
-    cmd!("git.hunk_next", "Git: next change", Some("Edit"), sc(Mods::ALT, Key::CloseBracket), |s| Some(git_cmd("git.hunk_next", s))),
+    cmd!(
+        "git.hunk_next",
+        "Git: next change",
+        Some("Edit"),
+        sc(Mods::ALT, Key::CloseBracket),
+        |s| Some(git_cmd("git.hunk_next", s))
+    ),
     #[cfg(feature = "git")]
-    cmd!("git.hunk_prev", "Git: previous change", Some("Edit"), sc(Mods::ALT, Key::OpenBracket), |s| Some(git_cmd("git.hunk_prev", s))),
+    cmd!(
+        "git.hunk_prev",
+        "Git: previous change",
+        Some("Edit"),
+        sc(Mods::ALT, Key::OpenBracket),
+        |s| Some(git_cmd("git.hunk_prev", s))
+    ),
     #[cfg(feature = "git")]
-    cmd!("git.undo_discard", "Git: undo last discard", None, None, |s| Some(git_cmd("git.undo_discard", s))),
-    cmd!("view.source", "Source mode", Some("View"), None, |_| Some(Command::SetViewMode(ViewMode::Source))),
-    cmd!("view.split", "Split mode", Some("View"), None, |_| Some(Command::SetViewMode(ViewMode::Split))),
-    cmd!("view.preview", "Preview mode", Some("View"), None, |_| Some(Command::SetViewMode(ViewMode::Preview))),
-    cmd!("view.cycle", "Cycle view mode", Some("View"), sc(C, Key::E), |_| Some(Command::CycleViewMode)),
-    cmd!("view.sync", "Toggle synchronized scrolling", Some("View"), None, |_| Some(Command::ToggleSyncScroll)),
-    cmd!("view.theme_system", "Theme: system", Some("View"), None, |_| Some(Command::SetTheme(ThemePref::System))),
-    cmd!("view.theme_light", "Theme: light", Some("View"), None, |_| Some(Command::SetTheme(ThemePref::Light))),
-    cmd!("view.theme_dark", "Theme: dark", Some("View"), None, |_| Some(Command::SetTheme(ThemePref::Dark))),
+    cmd!(
+        "git.undo_discard",
+        "Git: undo last discard",
+        None,
+        None,
+        |s| Some(git_cmd("git.undo_discard", s))
+    ),
+    cmd!("view.source", "Source mode", Some("View"), None, |_| Some(
+        Command::SetViewMode(ViewMode::Source)
+    )),
+    cmd!("view.split", "Split mode", Some("View"), None, |_| Some(
+        Command::SetViewMode(ViewMode::Split)
+    )),
+    cmd!(
+        "view.preview",
+        "Preview mode",
+        Some("View"),
+        None,
+        |_| Some(Command::SetViewMode(ViewMode::Preview))
+    ),
+    cmd!(
+        "view.cycle",
+        "Cycle view mode",
+        Some("View"),
+        sc(C, Key::E),
+        |_| Some(Command::CycleViewMode)
+    ),
+    cmd!(
+        "view.sync",
+        "Toggle synchronized scrolling",
+        Some("View"),
+        None,
+        |_| Some(Command::ToggleSyncScroll)
+    ),
+    cmd!(
+        "view.theme_system",
+        "Theme: system",
+        Some("View"),
+        None,
+        |_| Some(Command::SetTheme(ThemePref::System))
+    ),
+    cmd!(
+        "view.theme_light",
+        "Theme: light",
+        Some("View"),
+        None,
+        |_| Some(Command::SetTheme(ThemePref::Light))
+    ),
+    cmd!("view.theme_dark", "Theme: dark", Some("View"), None, |_| {
+        Some(Command::SetTheme(ThemePref::Dark))
+    }),
     // Ctrl+= is zoom in too: on a US layout "+" is Shift+=, and Ctrl+0 resets.
-    cmd!("view.zoom_in", "Zoom in", Some("View"), sc(C, Key::Plus), sc(C, Key::Equals), |_| Some(Command::ZoomIn)),
-    cmd!("view.zoom_out", "Zoom out", Some("View"), sc(C, Key::Minus), |_| Some(Command::ZoomOut)),
-    cmd!("view.zoom_reset", "Reset zoom and font sizes", Some("View"), sc(C, Key::Num0), |_| Some(Command::ZoomReset)),
-    cmd!("view.font_up", "Larger editor and preview font", None, None, |_| Some(Command::FontZoom(1))),
-    cmd!("view.font_down", "Smaller editor and preview font", None, None, |_| Some(Command::FontZoom(-1))),
-    cmd!("view.perf", "Toggle performance overlay", Some("View"), sc(Mods::NONE, Key::F12), |_| Some(Command::TogglePerfOverlay)),
-    cmd!("view.professional", "Toggle professional mode", Some("View"), None, |_| Some(Command::ToggleProfessional)),
-    cmd!("view.themes_folder", "Open themes folder", Some("View"), None, |_| Some(Command::OpenThemesFolder)),
-    cmd!("ws.add_folder", "Add folder to workspace...", Some("Workspace"), None, |_| Some(Command::AddRootDialog)),
-    cmd!("ws.add_folder_path", "Add folder by path...", Some("Workspace"), None, |_| Some(Command::AddRootByPath)),
+    cmd!(
+        "view.zoom_in",
+        "Zoom in",
+        Some("View"),
+        sc(C, Key::Plus),
+        sc(C, Key::Equals),
+        |_| Some(Command::ZoomIn)
+    ),
+    cmd!(
+        "view.zoom_out",
+        "Zoom out",
+        Some("View"),
+        sc(C, Key::Minus),
+        |_| Some(Command::ZoomOut)
+    ),
+    cmd!(
+        "view.zoom_reset",
+        "Reset zoom and font sizes",
+        Some("View"),
+        sc(C, Key::Num0),
+        |_| Some(Command::ZoomReset)
+    ),
+    cmd!(
+        "view.font_up",
+        "Larger editor and preview font",
+        None,
+        None,
+        |_| Some(Command::FontZoom(1))
+    ),
+    cmd!(
+        "view.font_down",
+        "Smaller editor and preview font",
+        None,
+        None,
+        |_| Some(Command::FontZoom(-1))
+    ),
+    cmd!(
+        "view.perf",
+        "Toggle performance overlay",
+        Some("View"),
+        sc(Mods::NONE, Key::F12),
+        |_| Some(Command::TogglePerfOverlay)
+    ),
+    cmd!(
+        "view.professional",
+        "Toggle professional mode",
+        Some("View"),
+        None,
+        |_| Some(Command::ToggleProfessional)
+    ),
+    cmd!(
+        "view.themes_folder",
+        "Open themes folder",
+        Some("View"),
+        None,
+        |_| Some(Command::OpenThemesFolder)
+    ),
+    cmd!(
+        "ws.add_folder",
+        "Add folder to workspace...",
+        Some("Workspace"),
+        None,
+        |_| Some(Command::AddRootDialog)
+    ),
+    cmd!(
+        "ws.add_folder_path",
+        "Add folder by path...",
+        Some("Workspace"),
+        None,
+        |_| Some(Command::AddRootByPath)
+    ),
     // Always listed: `make` sees only the tabs; with nothing to undo the command says so.
-    cmd!("ws.undo_remove", "Undo remove folder", Some("Workspace"), None, |_| Some(Command::UndoRemoveRoot)),
-    cmd!("ws.new", "New workspace...", Some("Workspace"), None, |_| Some(Command::NewWorkspace)),
-    cmd!("ws.rename", "Rename workspace...", Some("Workspace"), None, |_| Some(Command::RenameWorkspace)),
-    cmd!("ws.delete", "Delete workspace...", Some("Workspace"), None, |_| Some(Command::DeleteWorkspace)),
-    cmd!("ws.rescan", "Rescan workspace", Some("Workspace"), None, |_| Some(Command::Rescan)),
-    cmd!("help.about", "About iron sheets", Some("Help"), None, |_| Some(Command::About)),
+    cmd!(
+        "ws.undo_remove",
+        "Undo remove folder",
+        Some("Workspace"),
+        None,
+        |_| Some(Command::UndoRemoveRoot)
+    ),
+    cmd!(
+        "ws.new",
+        "New workspace...",
+        Some("Workspace"),
+        None,
+        |_| Some(Command::NewWorkspace)
+    ),
+    cmd!(
+        "ws.rename",
+        "Rename workspace...",
+        Some("Workspace"),
+        None,
+        |_| Some(Command::RenameWorkspace)
+    ),
+    cmd!(
+        "ws.delete",
+        "Delete workspace...",
+        Some("Workspace"),
+        None,
+        |_| Some(Command::DeleteWorkspace)
+    ),
+    cmd!(
+        "ws.rescan",
+        "Rescan workspace",
+        Some("Workspace"),
+        None,
+        |_| Some(Command::Rescan)
+    ),
+    cmd!(
+        "help.about",
+        "About iron sheets",
+        Some("Help"),
+        None,
+        |_| Some(Command::About)
+    ),
 ];
 
 pub fn all_commands() -> &'static [CommandInfo] {
@@ -344,7 +741,9 @@ pub fn all_commands() -> &'static [CommandInfo] {
 /// Apply `tx` to the document of `path` (nothing happens when it is read-only or the edits are invalid) and move the tab's caret to the transaction's primary selection, if it has one.
 fn apply_transaction(state: &mut CoreMut<'_>, path: &Path, tx: Transaction) {
     let caret = tx.select.as_ref().map(Selections::primary_range);
-    let Some(doc) = state.docs.get_mut(path) else { return };
+    let Some(doc) = state.docs.get_mut(path) else {
+        return;
+    };
     if doc.apply(tx).is_ok() {
         if let (Some(i), Some(sel)) = (state.tabs.find(path), caret) {
             state.tabs.tabs[i].pending_cursor = Some(sel);
@@ -374,10 +773,20 @@ fn parent_of(p: &Path) -> PathBuf {
 
 /// Called after a doc was written: tell the indexer to re-read the file.
 pub fn after_save<U>(state: &mut AppState<U>, path: &Path) {
-    after_save_parts(&mut state.docs, &mut state.indexer, &mut state.modules, path);
+    after_save_parts(
+        &mut state.docs,
+        &mut state.indexer,
+        &mut state.modules,
+        path,
+    );
 }
 
-fn after_save_parts(docs: &mut DocStore, indexer: &mut Indexer, modules: &mut crate::modules::Registry, path: &Path) {
+fn after_save_parts(
+    docs: &mut DocStore,
+    indexer: &mut Indexer,
+    modules: &mut crate::modules::Registry,
+    path: &Path,
+) {
     if let Some(d) = docs.get_mut(path) {
         d.indexed_version = d.version;
     }
@@ -400,7 +809,9 @@ fn save_path_inner(state: &mut CoreMut<'_>, path: &Path, announce: bool) -> bool
         }
         Ok(false) => true,
         Err(e) => {
-            state.status.error(format!("Cannot save {}: {e}", path.display()));
+            state
+                .status
+                .error(format!("Cannot save {}: {e}", path.display()));
             false
         }
     }
@@ -490,7 +901,9 @@ fn poll_saves_inner(state: &mut CoreMut<'_>) {
                     state.status.info("Saved");
                 }
             }
-            Some(e) => state.status.error(format!("Cannot save {}: {e}", f.path.display())),
+            Some(e) => state
+                .status
+                .error(format!("Cannot save {}: {e}", f.path.display())),
         }
     }
 }
@@ -531,7 +944,9 @@ fn drop_untitled(state: &mut CoreMut<'_>, path: &Path) {
     state.docs.remove(path);
     if let Err(e) = std::fs::remove_file(path) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            state.status.error(format!("Cannot delete {}: {e}", path.display()));
+            state
+                .status
+                .error(format!("Cannot delete {}: {e}", path.display()));
         }
     }
 }
@@ -543,7 +958,9 @@ fn close_tabs(state: &mut CoreMut<'_>, pick: impl Fn(usize) -> bool) {
         let p = state.tabs.tabs[j].path.clone();
         if state.tabs.is_untitled(&p) {
             // Blank ones just go; one with text (or still loading) needs the user's decision, so it stays.
-            if untitled_is_empty(state, &p) || (state.docs.get(&p).is_none() && state.tabs.tabs[j].load_error.is_some()) {
+            if untitled_is_empty(state, &p)
+                || (state.docs.get(&p).is_none() && state.tabs.tabs[j].load_error.is_some())
+            {
                 do_close(state, j, true);
             } else {
                 if state.docs.get(&p).is_none() {
@@ -563,7 +980,9 @@ fn close_tabs(state: &mut CoreMut<'_>, pick: impl Fn(usize) -> bool) {
         }
     }
     if skipped > 0 {
-        state.status.info(format!("{skipped} tab(s) with unsaved changes were kept"));
+        state
+            .status
+            .info(format!("{skipped} tab(s) with unsaved changes were kept"));
     }
 }
 
@@ -577,7 +996,12 @@ fn untitled_is_empty(state: &mut CoreMut<'_>, path: &Path) -> bool {
     {
         // Only the active tab gets this from `poll_open`; a background tab would otherwise never be closable.
         let msg = e.to_string();
-        state.tabs.tabs.iter_mut().filter(|t| t.path == path).for_each(|t| t.load_error = Some(msg.clone()));
+        state
+            .tabs
+            .tabs
+            .iter_mut()
+            .filter(|t| t.path == path)
+            .for_each(|t| t.load_error = Some(msg.clone()));
     }
     state.docs.get(path).is_some_and(|d| d.text.is_empty())
 }
@@ -593,10 +1017,18 @@ pub(crate) fn open_created(state: &mut CoreMut<'_>, path: PathBuf, new_tab: bool
     open_path_ex(state, path, new_tab, None, true);
 }
 
-fn open_path_ex(state: &mut CoreMut<'_>, path: PathBuf, new_tab: bool, line: Option<u32>, sync: bool) {
+fn open_path_ex(
+    state: &mut CoreMut<'_>,
+    path: PathBuf,
+    new_tab: bool,
+    line: Option<u32>,
+    sync: bool,
+) {
     let path = std::path::absolute(&path).unwrap_or(path);
     if sync && path.is_dir() {
-        state.status.error(format!("{} is a folder", path.display()));
+        state
+            .status
+            .error(format!("{} is a folder", path.display()));
         return;
     }
     // Autosave on tab switch.
@@ -609,12 +1041,17 @@ fn open_path_ex(state: &mut CoreMut<'_>, path: PathBuf, new_tab: bool, line: Opt
         state.docs.open(&path).map(|_| true)
     } else {
         // Already open, or prefetched (hover, quick-open dwell, tab hover): installs without a read.
-        state.docs.take_open(&path).map_or(Ok(false), |r| r.map(|_| true))
+        state
+            .docs
+            .take_open(&path)
+            .map_or(Ok(false), |r| r.map(|_| true))
     };
     let ready_ok = matches!(ready, Ok(true));
     match ready {
         Err(e) => {
-            state.status.error(format!("Cannot open {}: {e}", path.display()));
+            state
+                .status
+                .error(format!("Cannot open {}: {e}", path.display()));
             return;
         }
         Ok(false) => state.docs.prefetch.request_open(&path, state.waker.clone()),
@@ -622,15 +1059,23 @@ fn open_path_ex(state: &mut CoreMut<'_>, path: PathBuf, new_tab: bool, line: Opt
     }
     // An empty untitled note is replaced by the next file; one with text is never replaced.
     let active = state.tabs.active_path().map(Path::to_path_buf);
-    let take_over = active.as_deref().is_some_and(|a| untitled_is_empty(state, a));
+    let take_over = active
+        .as_deref()
+        .is_some_and(|a| untitled_is_empty(state, a));
     let can_replace = match active.as_deref().and_then(|p| state.docs.get(p)) {
-        Some(d) => !(d.is_dirty() && !state.config.autosave) && !(state.tabs.is_untitled(&d.path) && !d.text.is_empty()),
+        Some(d) => {
+            !(d.is_dirty() && !state.config.autosave)
+                && !(state.tabs.is_untitled(&d.path) && !d.text.is_empty())
+        }
         None => true,
     };
     let view = state.default_view_for(&path);
     let old_view = state.tabs.active_tab().map(|t| t.view);
-    let o = state.tabs.open_ex(&path, new_tab, can_replace, view, take_over);
-    if let (false, false, Some(old), Some(v)) = (ready_ok, take_over, o.released.clone(), old_view) {
+    let o = state
+        .tabs
+        .open_ex(&path, new_tab, can_replace, view, take_over);
+    if let (false, false, Some(old), Some(v)) = (ready_ok, take_over, o.released.clone(), old_view)
+    {
         // The load can still fail: the tab goes back to this note then (see `poll_open`).
         state.tabs.tabs[o.index].replaced = Some((old, v));
     }
@@ -660,9 +1105,18 @@ pub fn prefetch_restored_tabs<U>(state: &mut AppState<U>) -> bool {
 
 fn prefetch_restored_tabs_inner(state: &mut CoreMut<'_>) -> bool {
     if state.is_active_tab_loading() || !state.docs.prefetch.is_idle() {
-        return state.tabs.tabs.iter().any(|t| !t.is_empty() && state.docs.get(&t.path).is_none());
+        return state
+            .tabs
+            .tabs
+            .iter()
+            .any(|t| !t.is_empty() && state.docs.get(&t.path).is_none());
     }
-    state.tabs.tabs.iter().filter(|t| !t.is_empty() && state.docs.get(&t.path).is_none()).any(|t| state.docs.prefetch.request_once(&t.path))
+    state
+        .tabs
+        .tabs
+        .iter()
+        .filter(|t| !t.is_empty() && state.docs.get(&t.path).is_none())
+        .any(|t| state.docs.prefetch.request_once(&t.path))
 }
 
 /// Installs the active tab's document once its background load is done (requesting the load when needed) and applies
@@ -674,7 +1128,10 @@ pub fn poll_open<U>(state: &mut AppState<U>) -> bool {
 fn poll_open_inner(state: &mut CoreMut<'_>) -> bool {
     if let Some(l) = state.pending_link.take() {
         if l.since.elapsed() >= LINK_GIVE_UP {
-            state.status.error(format!("Index busy: link to \"{}\" not opened, click it again", l.note));
+            state.status.error(format!(
+                "Index busy: link to \"{}\" not opened, click it again",
+                l.note
+            ));
         } else {
             open_link(state, &l.note, l.heading.as_deref(), l.from, l.new_tab);
             if let Some(p) = state.pending_link.as_mut() {
@@ -682,7 +1139,13 @@ fn poll_open_inner(state: &mut CoreMut<'_>) -> bool {
             }
         }
     }
-    let Some(i) = state.tabs.active.filter(|&i| state.tabs.tabs.get(i).is_some_and(|t| !t.is_empty())) else { return false };
+    let Some(i) = state
+        .tabs
+        .active
+        .filter(|&i| state.tabs.tabs.get(i).is_some_and(|t| !t.is_empty()))
+    else {
+        return false;
+    };
     if state.tabs.tabs[i].load_error.is_some() {
         return false;
     }
@@ -691,7 +1154,9 @@ fn poll_open_inner(state: &mut CoreMut<'_>) -> bool {
         match state.docs.take_open(&path) {
             Some(Ok(_)) => {}
             Some(Err(e)) => {
-                state.status.error(format!("Cannot open {}: {e}", path.display()));
+                state
+                    .status
+                    .error(format!("Cannot open {}: {e}", path.display()));
                 // A history navigation that failed rolls back without dropping the target from `history`.
                 if let Some((old_pos, old, view)) = state.tabs.tabs[i].replaced_hist.take() {
                     state.tabs.tabs[i].restore_history_entry(old_pos, old, view);
@@ -718,7 +1183,10 @@ fn poll_open_inner(state: &mut CoreMut<'_>) -> bool {
     }
     state.tabs.tabs[i].replaced = None;
     state.tabs.tabs[i].replaced_hist = None;
-    if let (Some(l), Some(doc)) = (state.tabs.tabs[i].pending_line.take(), state.docs.get(&path)) {
+    if let (Some(l), Some(doc)) = (
+        state.tabs.tabs[i].pending_line.take(),
+        state.docs.get(&path),
+    ) {
         let at = line_start(&doc.text, l);
         state.tabs.tabs[i].pending_cursor = Some(at..at);
     } else if state.tabs.tabs[i].pending_cursor.is_some() {
@@ -742,7 +1210,13 @@ const LINK_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Resolves the link under one read lock of the index. While a scan holds the write lock the click is kept as
 /// `pending_link` and retried by `poll_open` (never blocking the UI); the status bar shows "Opening link…" meanwhile.
-fn open_link(state: &mut CoreMut<'_>, note: &str, heading: Option<&str>, from: Option<PathBuf>, new_tab: bool) {
+fn open_link(
+    state: &mut CoreMut<'_>,
+    note: &str,
+    heading: Option<&str>,
+    from: Option<PathBuf>,
+    new_tab: bool,
+) {
     let mut found: Option<(PathBuf, Option<u32>)> = None;
     if note.trim().is_empty() {
         found = from.clone().map(|f| (f, None));
@@ -776,7 +1250,11 @@ fn open_link(state: &mut CoreMut<'_>, note: &str, heading: Option<&str>, from: O
         if let (Some((path, line)), Some(h)) = (found.as_mut(), heading) {
             if let Some(meta) = g.by_path(path).and_then(|id| g.get(id)) {
                 let want = h.trim().to_lowercase();
-                *line = meta.headings.iter().find(|x| x.text.trim().to_lowercase() == want).map(|x| x.line);
+                *line = meta
+                    .headings
+                    .iter()
+                    .find(|x| x.text.trim().to_lowercase() == want)
+                    .map(|x| x.line);
             }
         }
     }
@@ -787,7 +1265,11 @@ fn open_link(state: &mut CoreMut<'_>, note: &str, heading: Option<&str>, from: O
             if name.is_empty() {
                 return;
             }
-            let dir = from.as_deref().map(parent_of).filter(|d| d.is_dir()).or_else(|| state.workspace.roots.first().cloned());
+            let dir = from
+                .as_deref()
+                .map(parent_of)
+                .filter(|d| d.is_dir())
+                .or_else(|| state.workspace.roots.first().cloned());
             if dir.is_none() {
                 state.status.error("Add a folder to the workspace first");
                 return;
@@ -796,7 +1278,11 @@ fn open_link(state: &mut CoreMut<'_>, note: &str, heading: Option<&str>, from: O
                 "Create note",
                 format!("Note '{name}' does not exist."),
                 "Create",
-                vec![Command::CreateLinkedNote { note: note.to_string(), from, new_tab }],
+                vec![Command::CreateLinkedNote {
+                    note: note.to_string(),
+                    from,
+                    new_tab,
+                }],
             );
         }
     }
@@ -807,7 +1293,11 @@ fn create_linked_note(state: &mut CoreMut<'_>, note: &str, from: Option<PathBuf>
     if name.is_empty() {
         return;
     }
-    let dir = from.as_deref().map(parent_of).filter(|d| d.is_dir()).or_else(|| state.workspace.roots.first().cloned());
+    let dir = from
+        .as_deref()
+        .map(parent_of)
+        .filter(|d| d.is_dir())
+        .or_else(|| state.workspace.roots.first().cloned());
     let Some(dir) = dir else {
         state.status.error("Add a folder to the workspace first");
         return;
@@ -825,7 +1315,9 @@ fn create_linked_note(state: &mut CoreMut<'_>, note: &str, from: Option<PathBuf>
 
 /// Close tab `i`, asking first when its document has unsaved changes that cannot be autosaved.
 fn request_close(state: &mut CoreMut<'_>, i: usize) {
-    let Some(path) = state.tabs.tabs.get(i).map(|t| t.path.clone()) else { return };
+    let Some(path) = state.tabs.tabs.get(i).map(|t| t.path.clone()) else {
+        return;
+    };
     if path.as_os_str().is_empty() {
         // The only empty tab stays (there is always a tab); one among others just goes.
         if state.tabs.tabs.len() > 1 {
@@ -847,8 +1339,14 @@ fn request_close(state: &mut CoreMut<'_>, i: usize) {
         } else {
             state.dialogs.current = Some(Dialog::Unsaved {
                 message: format!("Save \"{}\" before closing?", untitled_title(&path)),
-                save: vec![Command::SaveAs { path: path.clone(), after: AfterSave::CloseTab }],
-                discard: vec![Command::CloseTabByPath { path, discard: true }],
+                save: vec![Command::SaveAs {
+                    path: path.clone(),
+                    after: AfterSave::CloseTab,
+                }],
+                discard: vec![Command::CloseTabByPath {
+                    path,
+                    discard: true,
+                }],
             });
         }
         return;
@@ -857,11 +1355,20 @@ fn request_close(state: &mut CoreMut<'_>, i: usize) {
         autosave_path_inner(state, &path);
     }
     if state.docs.get(&path).is_some_and(|d| d.is_dirty()) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         state.dialogs.current = Some(Dialog::Unsaved {
             message: format!("Save changes to {name}?"),
-            save: vec![Command::CloseTabByPath { path: path.clone(), discard: false }],
-            discard: vec![Command::CloseTabByPath { path, discard: true }],
+            save: vec![Command::CloseTabByPath {
+                path: path.clone(),
+                discard: false,
+            }],
+            discard: vec![Command::CloseTabByPath {
+                path,
+                discard: true,
+            }],
         });
         return;
     }
@@ -870,7 +1377,9 @@ fn request_close(state: &mut CoreMut<'_>, i: usize) {
 
 /// "Untitled-3" for `.../Untitled-3.md`.
 pub fn untitled_title(path: &Path) -> String {
-    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn do_close(state: &mut CoreMut<'_>, i: usize, discard: bool) {
@@ -893,15 +1402,24 @@ pub fn suggested_name<U>(state: &AppState<U>, path: &Path) -> String {
 }
 
 fn suggested_name_parts(docs: &DocStore, path: &Path) -> String {
-    let first = docs.get(path).and_then(|d| d.text.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or("");
+    let first = docs
+        .get(path)
+        .and_then(|d| d.text.lines().map(str::trim).find(|l| !l.is_empty()))
+        .unwrap_or("");
     let cleaned: String = first
         .trim_start_matches(['#', '>', '-', '*', ' '])
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
         .take(40)
         .collect();
     let cleaned = cleaned.trim().trim_end_matches('.').trim().to_string();
-    if cleaned.is_empty() { "Untitled".into() } else { cleaned }
+    if cleaned.is_empty() {
+        "Untitled".into()
+    } else {
+        cleaned
+    }
 }
 
 /// Resolve the name typed in the save prompt (a file name, or a path below the chosen folder) to the target path.
@@ -912,15 +1430,29 @@ fn save_target(dir: &Path, value: &str) -> Result<PathBuf, String> {
     let parts: Vec<&str> = value.split('/').collect();
     for (k, part) in parts.iter().enumerate() {
         let part = part.trim();
-        if part.is_empty() || part == "." || part == ".." || part.contains('\0') || !matches!(Path::new(part).components().next(), Some(Component::Normal(_))) {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains('\0')
+            || !matches!(
+                Path::new(part).components().next(),
+                Some(Component::Normal(_))
+            )
+        {
             return Err("Invalid name".into());
         }
         if k + 1 < parts.len() {
             target.push(part);
         } else {
             let p = Path::new(part);
-            let ext_ok = p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ"));
-            target.push(if ext_ok { part.to_string() } else { format!("{part}.md") });
+            let ext_ok = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ")
+            });
+            target.push(if ext_ok {
+                part.to_string()
+            } else {
+                format!("{part}.md")
+            });
         }
     }
     if !target.parent().is_some_and(Path::is_dir) {
@@ -935,7 +1467,10 @@ fn save_untitled_as(state: &mut CoreMut<'_>, from: PathBuf, to: PathBuf, after: 
         return;
     }
     if std::fs::symlink_metadata(&to).is_ok() {
-        state.status.error(format!("{} already exists; pick another name", to.display()));
+        state.status.error(format!(
+            "{} already exists; pick another name",
+            to.display()
+        ));
         return;
     }
     let Ok(doc) = state.docs.open(&from) else {
@@ -944,9 +1479,14 @@ fn save_untitled_as(state: &mut CoreMut<'_>, from: PathBuf, to: PathBuf, after: 
     };
     if doc.text.is_empty() {
         // No file to move: make the empty target, never replacing anything.
-        let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&to);
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&to);
         if let Err(e) = made {
-            state.status.error(format!("Cannot save {}: {e}", to.display()));
+            state
+                .status
+                .error(format!("Cannot save {}: {e}", to.display()));
             return;
         }
         let _ = std::fs::remove_file(&from);
@@ -955,7 +1495,9 @@ fn save_untitled_as(state: &mut CoreMut<'_>, from: PathBuf, to: PathBuf, after: 
             return;
         }
         if let Err(e) = iron_sheets_core::untitled::move_file(&from, &to) {
-            state.status.error(format!("Cannot save {}: {e}", to.display()));
+            state
+                .status
+                .error(format!("Cannot save {}: {e}", to.display()));
             return;
         }
     }
@@ -991,7 +1533,10 @@ fn untitled_with_text(state: &CoreMut<'_>) -> Vec<PathBuf> {
         .tabs
         .tabs
         .iter()
-        .filter(|t| state.tabs.is_untitled(&t.path) && state.docs.get(&t.path).is_some_and(|d| !d.text.is_empty()))
+        .filter(|t| {
+            state.tabs.is_untitled(&t.path)
+                && state.docs.get(&t.path).is_some_and(|d| !d.text.is_empty())
+        })
         .map(|t| t.path.clone())
         .collect()
 }
@@ -1014,12 +1559,17 @@ fn switch_workspace(state: &mut CoreMut<'_>, name: &str, force: bool) {
         }
     }
     let ws = if name == "Default" {
-        state.store.load(name).unwrap_or_else(|| Workspace::new(name))
+        state
+            .store
+            .load(name)
+            .unwrap_or_else(|| Workspace::new(name))
     } else {
         match state.store.load(name) {
             Some(w) => w,
             None => {
-                state.status.error(format!("Workspace \"{name}\" not found"));
+                state
+                    .status
+                    .error(format!("Workspace \"{name}\" not found"));
                 return;
             }
         }
@@ -1042,8 +1592,12 @@ fn add_root(state: &mut CoreMut<'_>, path: &Path) {
             state.status.info(format!("Added {}", path.display()));
         }
         AddRoot::AlreadyPresent => state.status.info("Folder is already in the workspace"),
-        AddRoot::Nested => state.status.error("Folder overlaps with a folder already in the workspace"),
-        AddRoot::NotADirectory => state.status.error(format!("{} is not a folder", path.display())),
+        AddRoot::Nested => state
+            .status
+            .error("Folder overlaps with a folder already in the workspace"),
+        AddRoot::NotADirectory => state
+            .status
+            .error(format!("{} is not a folder", path.display())),
     }
 }
 
@@ -1067,7 +1621,12 @@ fn prompt_submit(state: &mut CoreMut<'_>, action: PromptAction, value: String) {
             let p = Path::new(&value);
             let (stem, ext) = match p.extension().and_then(|e| e.to_str()) {
                 Some(e) if matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ") => {
-                    (p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), e.to_string())
+                    (
+                        p.file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        e.to_string(),
+                    )
                 }
                 _ => (value.clone(), "md".to_string()),
             };
@@ -1093,11 +1652,14 @@ fn prompt_submit(state: &mut CoreMut<'_>, action: PromptAction, value: String) {
             Err(e) => state.status.error(format!("Cannot create folder: {e}")),
         },
         PromptAction::Rename { path } => {
-            let is_dir = state.docs.get(&path).is_none() && !state.tabs.is_open(&path) && path.is_dir();
+            let is_dir =
+                state.docs.get(&path).is_none() && !state.tabs.is_open(&path) && path.is_dir();
             let mut name = value;
             if !is_dir {
                 if FileKind::is_excalidraw_md(&path) {
-                    if !name.to_ascii_lowercase().ends_with(".excalidraw.md") && Path::new(&name).extension().is_none() {
+                    if !name.to_ascii_lowercase().ends_with(".excalidraw.md")
+                        && Path::new(&name).extension().is_none()
+                    {
                         name.push_str(".excalidraw.md");
                     }
                 } else if Path::new(&name).extension().is_none()
@@ -1148,15 +1710,30 @@ fn prompt_submit(state: &mut CoreMut<'_>, action: PromptAction, value: String) {
 /// Runs one command. Commands that need the frontend (native pickers, PDF export) are not run but handed back, so
 /// the frontend can handle them with its own state: `AddRootDialog`, `OpenFileDialog`, `ExportPdf`.
 #[must_use = "a returned command needs the frontend"]
-pub fn execute<U>(state: &mut AppState<U>, platform: &mut dyn Platform, cmd: Command) -> Option<Command> {
+pub fn execute<U>(
+    state: &mut AppState<U>,
+    platform: &mut dyn Platform,
+    cmd: Command,
+) -> Option<Command> {
     execute_inner(&mut state.core_mut(), platform, cmd)
 }
 
-fn execute_inner(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) -> Option<Command> {
+fn execute_inner(
+    state: &mut CoreMut<'_>,
+    platform: &mut dyn Platform,
+    cmd: Command,
+) -> Option<Command> {
     match cmd {
-        c @ (Command::AddRootDialog | Command::OpenFileDialog | Command::ExportPdf | Command::SaveAsDialog { .. }) => Some(c),
+        c @ (Command::AddRootDialog
+        | Command::OpenFileDialog
+        | Command::ExportPdf
+        | Command::SaveAsDialog { .. }) => Some(c),
         // Without a folder in the workspace the target is picked in the native dialog.
-        Command::SaveAs { path, after } if state.workspace.roots.is_empty() && state.dialogs.native_ok && state.tabs.is_untitled(&path) => {
+        Command::SaveAs { path, after }
+            if state.workspace.roots.is_empty()
+                && state.dialogs.native_ok
+                && state.tabs.is_untitled(&path) =>
+        {
             Some(Command::SaveAsDialog { path, after })
         }
         cmd => {
@@ -1171,26 +1748,63 @@ fn execute_inner(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comm
 fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) {
     use Command::*;
     // A link click that is still waiting for the index must not land on a tab the user has moved on from.
-    if matches!(cmd, OpenPath { .. } | OpenLink { .. } | ActivateTab(_) | NextTab | PrevTab | CloseTab(_) | CloseActiveTab | NewTab | HistoryBack | HistoryForward) {
+    if matches!(
+        cmd,
+        OpenPath { .. }
+            | OpenLink { .. }
+            | ActivateTab(_)
+            | NextTab
+            | PrevTab
+            | CloseTab(_)
+            | CloseActiveTab
+            | NewTab
+            | HistoryBack
+            | HistoryForward
+    ) {
         *state.pending_link = None;
     }
     match cmd {
-        Module { id, arg } => state.modules.on_command(id, &arg, &mut crate::modules::ModuleCx { waker: state.waker, commands: state.commands }),
+        Module { id, arg } => state.modules.on_command(
+            id,
+            &arg,
+            &mut crate::modules::ModuleCx {
+                waker: state.waker,
+                commands: state.commands,
+            },
+        ),
         #[cfg(feature = "git")]
         GitHunk { path, mark, stage } => {
             let text = state.docs.get(&path).map(|d| d.text.clone());
-            if let (Some(text), Some(g)) = (text, state.modules.get_mut::<crate::git::GitModule>(crate::modules::GIT)) {
+            if let (Some(text), Some(g)) = (
+                text,
+                state
+                    .modules
+                    .get_mut::<crate::git::GitModule>(crate::modules::GIT),
+            ) {
                 g.hunk_op(&path, mark, text, stage);
             }
         }
-        OpenPath { path, new_tab, line } => open_path(state, path, new_tab, line),
-        OpenLink { note, heading, from, new_tab } => {
+        OpenPath {
+            path,
+            new_tab,
+            line,
+        } => open_path(state, path, new_tab, line),
+        OpenLink {
+            note,
+            heading,
+            from,
+            new_tab,
+        } => {
             let new_tab = new_tab != state.config.links_new_tab;
             open_link(state, &note, heading.as_deref(), from, new_tab)
         }
         #[cfg(feature = "calendar")]
         OpenDaily(date) => crate::calendar::open_daily(state, date),
-        CreateLinkedNote { note, from, new_tab } => create_linked_note(state, &note, from, new_tab),
+        CreateLinkedNote {
+            note,
+            from,
+            new_tab,
+        } => create_linked_note(state, &note, from, new_tab),
         OpenUrl(url) => {
             let l = url.to_ascii_lowercase();
             if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") {
@@ -1198,7 +1812,9 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
                     state.status.error(format!("Cannot open URL: {e}"));
                 }
             } else {
-                state.status.error("Only http, https and mailto links can be opened");
+                state
+                    .status
+                    .error("Only http, https and mailto links can be opened");
             }
         }
         NewTab => {
@@ -1246,7 +1862,11 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             let n = state.tabs.tabs.len();
             if n > 1 {
                 let a = state.tabs.active.unwrap_or(0);
-                let next = if matches!(cmd, NextTab) { (a + 1) % n } else { (a + n - 1) % n };
+                let next = if matches!(cmd, NextTab) {
+                    (a + 1) % n
+                } else {
+                    (a + n - 1) % n
+                };
                 execute_core(state, platform, ActivateTab(next));
             }
         }
@@ -1265,7 +1885,11 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
         HistoryBack | HistoryForward => {
             let back = matches!(cmd, HistoryBack);
             let Some((old_pos, old_view, target)) = state.tabs.active_tab().and_then(|t| {
-                let target = if back { t.hist_pos.checked_sub(1).and_then(|i| t.history.get(i)) } else { t.history.get(t.hist_pos + 1) };
+                let target = if back {
+                    t.hist_pos.checked_sub(1).and_then(|i| t.history.get(i))
+                } else {
+                    t.history.get(t.hist_pos + 1)
+                };
                 target.cloned().map(|p| (t.hist_pos, t.view, p))
             }) else {
                 return;
@@ -1278,11 +1902,16 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             let ready_ok = match state.docs.take_open(&target) {
                 Some(Ok(_)) => true,
                 Some(Err(e)) => {
-                    state.status.error(format!("Cannot open {}: {e}", target.display()));
+                    state
+                        .status
+                        .error(format!("Cannot open {}: {e}", target.display()));
                     return;
                 }
                 None => {
-                    state.docs.prefetch.request_open(&target, state.waker.clone());
+                    state
+                        .docs
+                        .prefetch
+                        .request_open(&target, state.waker.clone());
                     false
                 }
             };
@@ -1299,9 +1928,14 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             if let Some(p) = state.active_path() {
                 if state.tabs.is_untitled(&p) {
                     // An untitled note is saved by giving it a name and a folder.
-                    state.commands.push(SaveAs { path: p, after: AfterSave::Nothing });
+                    state.commands.push(SaveAs {
+                        path: p,
+                        after: AfterSave::Nothing,
+                    });
                 } else if state.docs.get(&p).is_some_and(|d| d.read_only) {
-                    state.status.error("This file was opened read-only (invalid UTF-8)");
+                    state
+                        .status
+                        .error("This file was opened read-only (invalid UTF-8)");
                 } else {
                     if let Some(d) = state.docs.get_mut(&p) {
                         d.mark_unsaved_if_clean_when_deleted();
@@ -1320,12 +1954,28 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             let name = suggested_name_parts(state.docs, &path);
             let dirs: Vec<(String, PathBuf)> = if state.workspace.roots.is_empty() {
                 // No folder in the workspace and no native dialog: start from the working directory.
-                vec![("Current folder".into(), std::env::current_dir().unwrap_or_default())]
+                vec![(
+                    "Current folder".into(),
+                    std::env::current_dir().unwrap_or_default(),
+                )]
             } else {
-                (0..state.workspace.roots.len()).map(|i| (state.workspace.root_label(i), state.workspace.roots[i].clone())).collect()
+                (0..state.workspace.roots.len())
+                    .map(|i| {
+                        (
+                            state.workspace.root_label(i),
+                            state.workspace.roots[i].clone(),
+                        )
+                    })
+                    .collect()
             };
             let dir = dirs.first().map(|d| d.1.clone()).unwrap_or_default();
-            state.dialogs.prompt_in_folders("Save note as", "Name (add .typ for a Typst note)", &name, PromptAction::SaveUntitled { path, dir, after }, dirs);
+            state.dialogs.prompt_in_folders(
+                "Save note as",
+                "Name (add .typ for a Typst note)",
+                &name,
+                PromptAction::SaveUntitled { path, dir, after },
+                dirs,
+            );
         }
         SaveAsTo { from, to, after } => save_untitled_as(state, from, to, after),
         SaveAll => save_all_force_inner(state),
@@ -1333,31 +1983,58 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             save_path_inner(state, &p, false);
         }
         NewNote { dir } => match dir.or_else(|| state.default_note_dir()) {
-            Some(dir) => state.dialogs.prompt("New note", "Name (add .typ for a Typst note)", "Untitled", PromptAction::NewNote { dir }),
+            Some(dir) => state.dialogs.prompt(
+                "New note",
+                "Name (add .typ for a Typst note)",
+                "Untitled",
+                PromptAction::NewNote { dir },
+            ),
             None => state.status.error("Add a folder to the workspace first"),
         },
         NewFolder { parent } => match parent.or_else(|| state.default_note_dir()) {
-            Some(parent) => state.dialogs.prompt("New folder", "Folder name", "New folder", PromptAction::NewFolder { parent }),
+            Some(parent) => state.dialogs.prompt(
+                "New folder",
+                "Folder name",
+                "New folder",
+                PromptAction::NewFolder { parent },
+            ),
             None => state.status.error("Add a folder to the workspace first"),
         },
         // A dialog is already open (F2 again): keep what was typed.
         Rename { .. } if state.dialogs.current.is_some() => {}
         Rename { path } => {
-            let is_dir = state.docs.get(&path).is_none() && !state.tabs.is_open(&path) && path.is_dir();
+            let is_dir =
+                state.docs.get(&path).is_none() && !state.tabs.is_open(&path) && path.is_dir();
             let v = if is_dir {
                 path.file_name().map(|s| s.to_string_lossy().into_owned())
             } else {
                 FileKind::note_stem(&path).map(|s| s.into_owned())
             };
             let v = v.unwrap_or_default();
-            state.dialogs.prompt("Rename", "New name", &v, PromptAction::Rename { path });
+            state
+                .dialogs
+                .prompt("Rename", "New name", &v, PromptAction::Rename { path });
         }
-        Move { from, to, links, dnd } => crate::sidebar::moves::mv_inner(state, from, to, links, dnd),
+        Move {
+            from,
+            to,
+            links,
+            dnd,
+        } => crate::sidebar::moves::mv_inner(state, from, to, links, dnd),
         Trash { path } => {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             if state.config.confirm_trash {
                 let msg = format!("Move \"{name}\" to the trash?");
-                state.dialogs.confirm_dont_ask("Move to trash", msg, "Move to trash", vec![TrashConfirmed(path)], vec![SetConfirmTrash(false)]);
+                state.dialogs.confirm_dont_ask(
+                    "Move to trash",
+                    msg,
+                    "Move to trash",
+                    vec![TrashConfirmed(path)],
+                    vec![SetConfirmTrash(false)],
+                );
             } else {
                 state.commands.push(TrashConfirmed(path));
             }
@@ -1379,11 +2056,13 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             let tx = state.trash_tx.clone();
             let waker = state.waker.clone();
             let p = path.clone();
-            let spawned = std::thread::Builder::new().name("iron-sheets-trash".into()).spawn(move || {
-                let res = ops::trash(&p);
-                let _ = tx.send((p, res));
-                waker.wake();
-            });
+            let spawned = std::thread::Builder::new()
+                .name("iron-sheets-trash".into())
+                .spawn(move || {
+                    let res = ops::trash(&p);
+                    let _ = tx.send((p, res));
+                    waker.wake();
+                });
             if spawned.is_err() {
                 *state.pending_trash = state.pending_trash.saturating_sub(1);
                 let res = ops::trash(&path);
@@ -1403,7 +2082,9 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
         }
         OpenExternal(p) => {
             if let Err(e) = open::that_detached(&p) {
-                state.status.error(format!("Cannot open {}: {e}", p.display()));
+                state
+                    .status
+                    .error(format!("Cannot open {}: {e}", p.display()));
             }
         }
         CopyPath(p) => {
@@ -1459,38 +2140,68 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
         }
         FindInNote => *state.find_request = true,
         AddRootByPath => {
-            let start = state.default_note_dir().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let start = state
+                .default_note_dir()
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
             state.dialogs.folder_browser(&start);
         }
         AddRoot(p) => add_root(state, &p),
         RemoveRoot(i) => {
-            let Some(path) = state.workspace.roots.get(i).cloned() else { return };
-            let expanded = state.tree.expanded().into_iter().filter(|p| p.starts_with(&path)).collect();
+            let Some(path) = state.workspace.roots.get(i).cloned() else {
+                return;
+            };
+            let expanded = state
+                .tree
+                .expanded()
+                .into_iter()
+                .filter(|p| p.starts_with(&path))
+                .collect();
             let name = state.workspace.root_label(i);
             state.workspace.remove_root(i);
-            *state.removed_root = Some(RemovedRoot { workspace: state.workspace.name.clone(), idx: i, path, expanded });
+            *state.removed_root = Some(RemovedRoot {
+                workspace: state.workspace.name.clone(),
+                idx: i,
+                path,
+                expanded,
+            });
             sync_roots(state);
             state.flush_session_async();
-            state.notify(format!("Removed {name} from workspace"), Some(("Undo", UndoRemoveRoot)), 8);
+            state.notify(
+                format!("Removed {name} from workspace"),
+                Some(("Undo", UndoRemoveRoot)),
+                8,
+            );
         }
         UndoRemoveRoot => {
             *state.notice = None;
-            let Some(r) = state.removed_root.take().filter(|r| r.workspace == state.workspace.name) else {
+            let Some(r) = state
+                .removed_root
+                .take()
+                .filter(|r| r.workspace == state.workspace.name)
+            else {
                 return state.status.info("Nothing to undo");
             };
             match state.workspace.insert_root(r.idx, &r.path) {
                 iron_sheets_core::workspace::AddRoot::Added => {
                     sync_roots(state);
                     // The root's own entry is in `expanded` only if it was open.
-                    state.tree.set_expanded(&r.path, r.expanded.contains(&r.path));
+                    state
+                        .tree
+                        .set_expanded(&r.path, r.expanded.contains(&r.path));
                     for p in &r.expanded {
                         state.tree.set_expanded(p, true);
                     }
                     state.flush_session_async();
                 }
-                iron_sheets_core::workspace::AddRoot::AlreadyPresent => state.status.info("The folder is already in the workspace"),
-                iron_sheets_core::workspace::AddRoot::Nested => state.status.error("Folder overlaps with a folder already in the workspace"),
-                iron_sheets_core::workspace::AddRoot::NotADirectory => state.status.error(format!("{} is no longer a folder", r.path.display())),
+                iron_sheets_core::workspace::AddRoot::AlreadyPresent => {
+                    state.status.info("The folder is already in the workspace")
+                }
+                iron_sheets_core::workspace::AddRoot::Nested => state
+                    .status
+                    .error("Folder overlaps with a folder already in the workspace"),
+                iron_sheets_core::workspace::AddRoot::NotADirectory => state
+                    .status
+                    .error(format!("{} is no longer a folder", r.path.display())),
             }
         }
         SetTreeSort(sort) => {
@@ -1501,10 +2212,20 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
         CollapseTree => state.tree.collapse_all(),
         SwitchWorkspace(n) => switch_workspace(state, &n, false),
         SwitchWorkspaceForce(n) => switch_workspace(state, &n, true),
-        NewWorkspace => state.dialogs.prompt("New workspace", "Workspace name", "", PromptAction::NewWorkspace),
+        NewWorkspace => state.dialogs.prompt(
+            "New workspace",
+            "Workspace name",
+            "",
+            PromptAction::NewWorkspace,
+        ),
         RenameWorkspace => {
             let n = state.workspace.name.clone();
-            state.dialogs.prompt("Rename workspace", "New name", &n, PromptAction::RenameWorkspace);
+            state.dialogs.prompt(
+                "Rename workspace",
+                "New name",
+                &n,
+                PromptAction::RenameWorkspace,
+            );
         }
         DeleteWorkspace => {
             let n = state.workspace.name.clone();
@@ -1539,7 +2260,13 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             }
             state.invalidate_workspace_list();
             if n == state.workspace.name {
-                let next = state.store.list().into_iter().next().and_then(|x| state.store.load(&x)).unwrap_or_else(|| Workspace::new("Default"));
+                let next = state
+                    .store
+                    .list()
+                    .into_iter()
+                    .next()
+                    .and_then(|x| state.store.load(&x))
+                    .unwrap_or_else(|| Workspace::new("Default"));
                 state.workspace.name = String::new(); // force a real switch
                 state.load_workspace(next);
             }
@@ -1550,20 +2277,44 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
                 w.resync();
             }
             state.tree.invalidate_all();
-            state.modules.on_fs_event(&[iron_sheets_core::watch::FsEvent::Rescan]);
+            state
+                .modules
+                .on_fs_event(&[iron_sheets_core::watch::FsEvent::Rescan]);
             state.status.info("Rescanning...");
         }
         InsertText(text) => {
-            let Some(tab) = state.tabs.active_tab() else { return };
+            let Some(tab) = state.tabs.active_tab() else {
+                return;
+            };
             let (path, sel) = (tab.path.clone(), tab.cursor.clone());
-            let Some(doc) = state.docs.get(&path) else { return };
+            let Some(doc) = state.docs.get(&path) else {
+                return;
+            };
             let sel = sel.unwrap_or(doc.text.len()..doc.text.len());
             let end = sel.start + text.len();
-            state.commands.insert(0, ApplyEdit { path, range: sel, insert: text, select: Some(end..end) });
+            state.commands.insert(
+                0,
+                ApplyEdit {
+                    path,
+                    range: sel,
+                    insert: text,
+                    select: Some(end..end),
+                },
+            );
         }
-        ApplyEdit { path, range, insert, select } => {
-            let caret = select.unwrap_or_else(|| (range.start + insert.len())..(range.start + insert.len()));
-            let tx = Transaction { edits: vec![Edit { range, insert }], select: Some(Selections::single(caret)), origin: Origin::Command };
+        ApplyEdit {
+            path,
+            range,
+            insert,
+            select,
+        } => {
+            let caret = select
+                .unwrap_or_else(|| (range.start + insert.len())..(range.start + insert.len()));
+            let tx = Transaction {
+                edits: vec![Edit { range, insert }],
+                select: Some(Selections::single(caret)),
+                origin: Origin::Command,
+            };
             apply_transaction(state, &path, tx);
         }
         Apply(path, tx) => apply_transaction(state, &path, tx),
@@ -1583,7 +2334,9 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             crate::settings_model::apply_inner(state, false);
         }
         // Appearance changes would not show: these only touch values that professional mode renders as defaults.
-        ZoomReset | FontZoom(_) | SetPreviewFont(_) if state.config.professional => state.status.info("Professional mode is on"),
+        ZoomReset | FontZoom(_) | SetPreviewFont(_) if state.config.professional => {
+            state.status.info("Professional mode is on")
+        }
         ZoomIn | ZoomOut | ZoomReset => {
             let reset = matches!(cmd, ZoomReset);
             let z = match cmd {
@@ -1598,13 +2351,19 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
                 state.config.editor_font_size = d.editor_font_size;
                 state.config.preview_font_size = d.preview_font_size;
             }
-            state.status.info(format!("Zoom {:.0} %", state.config.ui_zoom * 100.0));
+            state
+                .status
+                .info(format!("Zoom {:.0} %", state.config.ui_zoom * 100.0));
             state.touch_config();
         }
         FontZoom(steps) => {
             let c = &mut state.config;
-            let ed = (c.editor_font_size + steps as f32).round().clamp(FONT_MIN, FONT_MAX);
-            let pv = (c.preview_font_size + steps as f32).round().clamp(FONT_MIN, FONT_MAX);
+            let ed = (c.editor_font_size + steps as f32)
+                .round()
+                .clamp(FONT_MIN, FONT_MAX);
+            let pv = (c.preview_font_size + steps as f32)
+                .round()
+                .clamp(FONT_MIN, FONT_MAX);
             // At the limit the wheel keeps sending steps: no config write, message or repaint for nothing.
             if ed != c.editor_font_size || pv != c.preview_font_size {
                 (c.editor_font_size, c.preview_font_size) = (ed, pv);
@@ -1627,14 +2386,21 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
         }
         OpenThemesFolder => {
             let dir = iron_sheets_core::themes::themes_dir(state.dirs);
-            if let Err(e) = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| open::that_detached(&dir).map_err(|e| e.to_string())) {
-                state.status.error(format!("Cannot open themes folder: {e}"));
+            if let Err(e) = std::fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|_| open::that_detached(&dir).map_err(|e| e.to_string()))
+            {
+                state
+                    .status
+                    .error(format!("Cannot open themes folder: {e}"));
             }
         }
         OpenSettings => {
             state.settings.open = true;
         }
-        About => state.status.info(format!("iron sheets {}", env!("CARGO_PKG_VERSION"))),
+        About => state
+            .status
+            .info(format!("iron sheets {}", env!("CARGO_PKG_VERSION"))),
         PromptSubmit(a, v) => prompt_submit(state, a, v),
         CloseTabByPath { path, discard } => {
             if !discard {
@@ -1655,7 +2421,9 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             }
         }
         SaveAgain(p) => match state.docs.get_mut(&p) {
-            Some(d) if d.read_only || d.kind == iron_sheets_core::FileKind::Image => state.status.error("This file cannot be written back"),
+            Some(d) if d.read_only || d.kind == iron_sheets_core::FileKind::Image => {
+                state.status.error("This file cannot be written back")
+            }
             Some(d) => {
                 // `deleted` stays until the write succeeds (see `DocStore::apply_done`).
                 d.mark_unsaved_if_clean();
@@ -1676,15 +2444,26 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
             }
             // With "Restore session" untitled notes are kept (hot exit); without it, those with text are the user's call.
             let keep_untitled = state.config.restore_session;
-            let at_risk = if keep_untitled { Vec::new() } else { untitled_with_text(state) };
-            let unsaved = state.docs.dirty_paths().iter().any(|p| !state.tabs.is_untitled(p));
+            let at_risk = if keep_untitled {
+                Vec::new()
+            } else {
+                untitled_with_text(state)
+            };
+            let unsaved = state
+                .docs
+                .dirty_paths()
+                .iter()
+                .any(|p| !state.tabs.is_untitled(p));
             if !unsaved && at_risk.is_empty() {
                 state.commands.push(QuitNow);
             } else {
                 let mut save = vec![SaveAll];
                 // Saving an untitled note needs a name: one at a time, then the quit continues.
                 save.push(match at_risk.first() {
-                    Some(p) => SaveAs { path: p.clone(), after: AfterSave::Quit },
+                    Some(p) => SaveAs {
+                        path: p.clone(),
+                        after: AfterSave::Quit,
+                    },
                     None => Quit,
                 });
                 let message = if at_risk.is_empty() {
@@ -1692,11 +2471,17 @@ fn execute2(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) 
                 } else {
                     "Untitled notes are not kept because \"Restore session\" is off. Save before quitting?"
                 };
-                state.dialogs.current = Some(Dialog::Unsaved { message: message.into(), save, discard: vec![QuitNow] });
+                state.dialogs.current = Some(Dialog::Unsaved {
+                    message: message.into(),
+                    save,
+                    discard: vec![QuitNow],
+                });
             }
         }
         QuitNow => {
-            let untitled: Vec<usize> = (0..state.tabs.tabs.len()).filter(|&i| state.tabs.is_untitled(&state.tabs.tabs[i].path)).collect();
+            let untitled: Vec<usize> = (0..state.tabs.tabs.len())
+                .filter(|&i| state.tabs.is_untitled(&state.tabs.tabs[i].path))
+                .collect();
             if state.config.restore_session {
                 // Hot exit: the session lists them, their files hold the text.
                 for i in untitled {
@@ -1719,7 +2504,10 @@ fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: std::io::Resu
     match res {
         Ok(()) => {
             state.tree.invalidate(&parent_of(&path));
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             state.indexer.file_changed(path.clone());
             state.modules.on_save(&path);
             // An Undo offer still on screen wins over this plain message.
@@ -1749,7 +2537,10 @@ mod tests {
 
     #[test]
     fn export_pdf_command_exists_only_with_the_pdf_feature() {
-        assert_eq!(all_commands().iter().any(|c| c.id == "file.export_pdf"), cfg!(feature = "pdf"));
+        assert_eq!(
+            all_commands().iter().any(|c| c.id == "file.export_pdf"),
+            cfg!(feature = "pdf")
+        );
     }
 
     #[test]
@@ -1760,8 +2551,14 @@ mod tests {
         assert_eq!(save_target(d, "idea").unwrap(), d.join("idea.md"));
         assert_eq!(save_target(d, "idea.typ").unwrap(), d.join("idea.typ"));
         assert_eq!(save_target(d, "v1.2").unwrap(), d.join("v1.2.md"));
-        assert_eq!(save_target(d, "sub/idea").unwrap(), d.join("sub").join("idea.md"));
-        assert_eq!(save_target(d, "sub\\idea").unwrap(), d.join("sub").join("idea.md"));
+        assert_eq!(
+            save_target(d, "sub/idea").unwrap(),
+            d.join("sub").join("idea.md")
+        );
+        assert_eq!(
+            save_target(d, "sub\\idea").unwrap(),
+            d.join("sub").join("idea.md")
+        );
         assert!(save_target(d, "../idea").is_err());
         assert!(save_target(d, "/idea").is_err());
         assert!(save_target(d, "missing/idea").is_err());
@@ -1774,18 +2571,31 @@ mod tests {
         let idx = state.indexer.index();
         let _busy = idx.write();
         open_link(&mut state.core_mut(), "a", None, None, true);
-        let p = state.pending_link.as_mut().expect("pending while the index is busy");
+        let p = state
+            .pending_link
+            .as_mut()
+            .expect("pending while the index is busy");
         p.since -= LINK_GIVE_UP;
         poll_open(&mut state);
         assert!(state.pending_link.is_none(), "no endless retry");
-        assert!(state.status.msgs.iter().any(|m| m.error && m.text.contains("Index busy")));
+        assert!(
+            state
+                .status
+                .msgs
+                .iter()
+                .any(|m| m.error && m.text.contains("Index busy"))
+        );
     }
 
     #[test]
     fn suggested_names_come_from_the_first_line() {
         let (_d, mut state) = crate::test_support::state_with(&[]);
         let p = iron_sheets_core::untitled::path_for(&state.tabs.untitled_dir, 1);
-        state.docs.open(&p).unwrap().apply_edit(0..0, "\n## My: plan / v2?\nbody");
+        state
+            .docs
+            .open(&p)
+            .unwrap()
+            .apply_edit(0..0, "\n## My: plan / v2?\nbody");
         assert_eq!(suggested_name(&state, &p), "My plan  v2");
         state.docs.get_mut(&p).unwrap().apply_edit(0..0, "");
         let q = iron_sheets_core::untitled::path_for(&state.tabs.untitled_dir, 2);
@@ -1794,7 +2604,12 @@ mod tests {
     }
 
     fn four_tabs() -> (tempfile::TempDir, crate::state::AppState) {
-        let (d, mut state) = crate::test_support::state_with(&[("a.md", "a"), ("b.md", "b"), ("c.md", "c"), ("d.md", "d")]);
+        let (d, mut state) = crate::test_support::state_with(&[
+            ("a.md", "a"),
+            ("b.md", "b"),
+            ("c.md", "c"),
+            ("d.md", "d"),
+        ]);
         state.config.autosave = false;
         for f in ["a.md", "b.md", "c.md", "d.md"] {
             crate::test_support::activate_tab(&mut state, f);
@@ -1803,7 +2618,12 @@ mod tests {
     }
 
     fn names(state: &crate::state::AppState) -> Vec<String> {
-        state.tabs.tabs.iter().map(|t| t.path.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        state
+            .tabs
+            .tabs
+            .iter()
+            .map(|t| t.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
     }
 
     #[test]
@@ -1813,9 +2633,19 @@ mod tests {
         state.docs.open(&c).unwrap().apply_edit(0..0, "x");
         state.tabs.active = Some(3);
         let _ = execute(&mut state, &mut TestPlatform, Command::CloseTabsToRight(1));
-        assert_eq!(names(&state), ["a.md", "b.md", "c.md"], "d closed, dirty c kept");
+        assert_eq!(
+            names(&state),
+            ["a.md", "b.md", "c.md"],
+            "d closed, dirty c kept"
+        );
         assert!(state.tabs.active.is_some_and(|i| i < 3));
-        assert!(state.status.msgs.iter().any(|m| m.text.contains("1 tab(s) with unsaved")));
+        assert!(
+            state
+                .status
+                .msgs
+                .iter()
+                .any(|m| m.text.contains("1 tab(s) with unsaved"))
+        );
         // Nothing to the right of the last tab.
         let _ = execute(&mut state, &mut TestPlatform, Command::CloseTabsToRight(2));
         assert_eq!(names(&state), ["a.md", "b.md", "c.md"]);
@@ -1826,13 +2656,28 @@ mod tests {
         let (_d, mut state) = four_tabs();
         let b = state.vault_path("b.md");
         state.docs.open(&b).unwrap().apply_edit(0..0, "x");
-        let _ = execute(&mut state, &mut TestPlatform, Command::StartUntitled { text: "keep me".into() });
-        let _ = execute(&mut state, &mut TestPlatform, Command::StartUntitled { text: String::new() });
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::StartUntitled {
+                text: "keep me".into(),
+            },
+        );
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::StartUntitled {
+                text: String::new(),
+            },
+        );
         assert_eq!(state.tabs.tabs.len(), 6);
         let _ = execute(&mut state, &mut TestPlatform, Command::CloseAllTabs);
         let n = names(&state);
         assert_eq!(n.len(), 2, "{n:?}");
-        assert!(n.contains(&"b.md".to_string()) && n.iter().any(|x| x.starts_with("Untitled")), "{n:?}");
+        assert!(
+            n.contains(&"b.md".to_string()) && n.iter().any(|x| x.starts_with("Untitled")),
+            "{n:?}"
+        );
         assert!(state.tabs.active.is_some_and(|i| i < 2));
     }
 
@@ -1847,7 +2692,11 @@ mod tests {
     }
 
     fn doc_text(state: &crate::state::AppState, p: &Path) -> String {
-        state.docs.get(p).map(|d| d.text.clone()).unwrap_or_default()
+        state
+            .docs
+            .get(p)
+            .map(|d| d.text.clone())
+            .unwrap_or_default()
     }
 
     #[test]
@@ -1856,7 +2705,12 @@ mod tests {
         crate::test_support::activate_tab(&mut state, "a.md");
         let p = state.vault_path("a.md");
         state.docs.open(&p).unwrap();
-        let edit = |range: Range<usize>, insert: &str| Command::ApplyEdit { path: p.clone(), range, insert: insert.into(), select: None };
+        let edit = |range: Range<usize>, insert: &str| Command::ApplyEdit {
+            path: p.clone(),
+            range,
+            insert: insert.into(),
+            select: None,
+        };
         let run = |state: &mut crate::state::AppState, c: Command| {
             let _ = execute(state, &mut TestPlatform, c);
         };
@@ -1874,7 +2728,13 @@ mod tests {
         tx.select = Some(Selections::single(1..3));
         state.tabs.tabs[0].pending_cursor = None;
         run(&mut state, Command::Apply(p.clone(), tx));
-        assert_eq!((doc_text(&state, &p).as_str(), state.tabs.tabs[0].pending_cursor.clone()), ("héllo", Some(1..3)));
+        assert_eq!(
+            (
+                doc_text(&state, &p).as_str(),
+                state.tabs.tabs[0].pending_cursor.clone()
+            ),
+            ("héllo", Some(1..3))
+        );
         // Read-only: no change, no caret change, undo refused too.
         state.tabs.tabs[0].pending_cursor = None;
         state.docs.get_mut(&p).unwrap().read_only = true;
@@ -1888,15 +2748,32 @@ mod tests {
     fn trash_asks_unless_disabled() {
         let (_d, mut state) = crate::test_support::state_with(&[("a.md", "hello")]);
         let p = state.vault_path("missing.md");
-        let _ = execute(&mut state, &mut TestPlatform, Command::Trash { path: p.clone() });
-        assert!(matches!(state.dialogs.current, Some(crate::dialogs::Dialog::Confirm { dont_ask: Some((false, _)), .. })));
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::Trash { path: p.clone() },
+        );
+        assert!(matches!(
+            state.dialogs.current,
+            Some(crate::dialogs::Dialog::Confirm {
+                dont_ask: Some((false, _)),
+                ..
+            })
+        ));
         assert!(!state.has_pending_trash());
         state.dialogs.current = None;
-        let _ = execute(&mut state, &mut TestPlatform, Command::SetConfirmTrash(false));
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::SetConfirmTrash(false),
+        );
         assert!(!state.config.confirm_trash && state.config_dirty_at.is_some());
         let _ = execute(&mut state, &mut TestPlatform, Command::Trash { path: p });
         assert!(state.dialogs.current.is_none());
-        let queued = state.commands.drain(..).any(|c| matches!(c, Command::TrashConfirmed(_)));
+        let queued = state
+            .commands
+            .drain(..)
+            .any(|c| matches!(c, Command::TrashConfirmed(_)));
         assert!(queued, "goes straight to the trash");
     }
 
@@ -1905,29 +2782,51 @@ mod tests {
         let (_d, mut state) = crate::test_support::state_with(&[("a.md", "hello")]);
         let missing = state.vault_path("missing.md");
         state.tabs.push_tab(missing.clone(), ViewMode::Source, true);
-        let _ = execute(&mut state, &mut TestPlatform, Command::TrashConfirmed(missing.clone()));
-        assert!(!state.tabs.is_open(&missing), "matching tab closes immediately");
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::TrashConfirmed(missing.clone()),
+        );
+        assert!(
+            !state.tabs.is_open(&missing),
+            "matching tab closes immediately"
+        );
         assert!(state.has_pending_trash(), "trash runs on background thread");
         let t0 = std::time::Instant::now();
         while state.has_pending_trash() {
-            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "trash worker timeout");
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(5),
+                "trash worker timeout"
+            );
             poll_trash(&mut state);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert!(state.status.current().is_some_and(|m| m.error && m.text.contains("Cannot move to trash")));
+        assert!(
+            state
+                .status
+                .current()
+                .is_some_and(|m| m.error && m.text.contains("Cannot move to trash"))
+        );
     }
 
     fn wait_saves(state: &mut crate::state::AppState, p: &Path) {
         let t0 = std::time::Instant::now();
         while state.docs.is_saving(p) {
-            assert!(t0.elapsed() < std::time::Duration::from_secs(5), "save worker timeout");
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(5),
+                "save worker timeout"
+            );
             poll_saves(state);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         poll_saves(state);
     }
 
-    fn dirty_doc(files: &[(&str, &str)], rel: &str, insert: &str) -> (tempfile::TempDir, crate::state::AppState, PathBuf) {
+    fn dirty_doc(
+        files: &[(&str, &str)],
+        rel: &str,
+        insert: &str,
+    ) -> (tempfile::TempDir, crate::state::AppState, PathBuf) {
         let (d, mut state) = crate::test_support::state_with(files);
         let p = state.vault_path(rel);
         state.docs.open(&p).unwrap().apply_edit(0..0, insert);
@@ -1944,7 +2843,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "Xhello");
         let d = state.docs.get(&p).unwrap();
         assert!(!d.is_dirty() && d.save_error.is_none());
-        assert!(!state.docs.changed_on_disk(&p), "our own write is not an external change");
+        assert!(
+            !state.docs.changed_on_disk(&p),
+            "our own write is not an external change"
+        );
     }
 
     #[test]
@@ -1952,7 +2854,12 @@ mod tests {
         let (_d, mut state, p) = dirty_doc(&[("a.md", "hello")], "a.md", "X");
         save_path_async(&mut state, &p, true);
         wait_saves(&mut state, &p);
-        assert!(state.status.current().is_some_and(|m| !m.error && m.text == "Saved"));
+        assert!(
+            state
+                .status
+                .current()
+                .is_some_and(|m| !m.error && m.text == "Saved")
+        );
     }
 
     #[test]
@@ -2007,7 +2914,12 @@ mod tests {
         wait_saves(&mut state, &p);
         let d = state.docs.get(&p).unwrap();
         assert!(d.save_error.is_some() && d.last_save_fail.is_some() && d.is_dirty());
-        assert!(state.status.current().is_some_and(|m| m.error && m.text.contains("Cannot save")));
+        assert!(
+            state
+                .status
+                .current()
+                .is_some_and(|m| m.error && m.text.contains("Cannot save"))
+        );
     }
 
     #[test]
@@ -2045,7 +2957,10 @@ mod tests {
         state.docs.get_mut(&p).unwrap().undo().expect("undo");
         assert_eq!(state.docs.get(&p).unwrap().text, "hello");
         wait_saves(&mut state, &p);
-        assert!(state.docs.get(&p).unwrap().is_dirty(), "disk has Xhello, the buffer hello");
+        assert!(
+            state.docs.get(&p).unwrap().is_dirty(),
+            "disk has Xhello, the buffer hello"
+        );
         assert!(save_path(&mut state, &p, false));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello");
         assert!(!state.docs.get(&p).unwrap().is_dirty());
@@ -2064,11 +2979,20 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         std::fs::write(&p, "external").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-        std::fs::File::options().write(true).open(&p).unwrap().set_modified(later).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
         state.docs.get_mut(&p).unwrap().apply_edit(0..0, "Y");
         wait_saves(&mut state, &p);
         assert!(state.docs.get(&p).unwrap().external_change);
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "external", "the follow-up save did not overwrite it");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "external",
+            "the follow-up save did not overwrite it"
+        );
     }
 
     #[test]
@@ -2090,10 +3014,25 @@ mod tests {
         let _ = execute(
             &mut state,
             &mut TestPlatform,
-            Command::OpenLink { note: "Missing".into(), heading: None, from: Some(a), new_tab: false },
+            Command::OpenLink {
+                note: "Missing".into(),
+                heading: None,
+                from: Some(a),
+                new_tab: false,
+            },
         );
-        assert!(!missing.exists(), "clicking dead link must not create file immediately");
-        let Some(Dialog::Confirm { message, ok_label, on_ok, focus, .. }) = state.dialogs.current.take() else {
+        assert!(
+            !missing.exists(),
+            "clicking dead link must not create file immediately"
+        );
+        let Some(Dialog::Confirm {
+            message,
+            ok_label,
+            on_ok,
+            focus,
+            ..
+        }) = state.dialogs.current.take()
+        else {
             panic!("expected Confirm dialog");
         };
         assert_eq!(message, "Note 'Missing' does not exist.");
@@ -2113,18 +3052,37 @@ mod tests {
         let _ = execute(
             &mut state,
             &mut TestPlatform,
-            Command::OpenLink { note: "Missing".into(), heading: None, from: None, new_tab: false },
+            Command::OpenLink {
+                note: "Missing".into(),
+                heading: None,
+                from: None,
+                new_tab: false,
+            },
         );
         assert!(state.dialogs.current.is_none());
-        assert!(state.status.current().is_some_and(|m| m.error && m.text.contains("Add a folder")));
+        assert!(
+            state
+                .status
+                .current()
+                .is_some_and(|m| m.error && m.text.contains("Add a folder"))
+        );
     }
 
     #[test]
     fn history_back_evicted_note_is_non_blocking_and_restores_cursor_and_scroll() {
-        let (_d, mut state) = crate::test_support::state_with(&[("a.md", "alpha\nbeta\ngamma"), ("b.md", "second")]);
+        let (_d, mut state) =
+            crate::test_support::state_with(&[("a.md", "alpha\nbeta\ngamma"), ("b.md", "second")]);
         let a = state.vault_path("a.md");
         let b = state.vault_path("b.md");
-        let _ = execute(&mut state, &mut TestPlatform, Command::OpenPath { path: a.clone(), new_tab: false, line: None });
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::OpenPath {
+                path: a.clone(),
+                new_tab: false,
+                line: None,
+            },
+        );
         let t0 = std::time::Instant::now();
         while state.is_active_tab_loading() {
             assert!(t0.elapsed() < std::time::Duration::from_secs(5));
@@ -2134,7 +3092,15 @@ mod tests {
         state.tabs.tabs[0].cursor = Some(6..6);
         state.tabs.tabs[0].editor_scroll.offset = 123.5;
 
-        let _ = execute(&mut state, &mut TestPlatform, Command::OpenPath { path: b.clone(), new_tab: false, line: None });
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::OpenPath {
+                path: b.clone(),
+                new_tab: false,
+                line: None,
+            },
+        );
         let t0 = std::time::Instant::now();
         while state.is_active_tab_loading() {
             assert!(t0.elapsed() < std::time::Duration::from_secs(5));
@@ -2147,7 +3113,10 @@ mod tests {
 
         state.docs.prefetch.set_open_paused(true);
         let _ = execute(&mut state, &mut TestPlatform, Command::HistoryBack);
-        assert_eq!(state.docs.sync_loads, sync_before, "HistoryBack must not sync-load");
+        assert_eq!(
+            state.docs.sync_loads, sync_before,
+            "HistoryBack must not sync-load"
+        );
         assert_eq!(state.tabs.active_path(), Some(a.as_path()));
         assert!(state.is_active_tab_loading());
 
@@ -2158,22 +3127,42 @@ mod tests {
             poll_open(&mut state);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert_eq!(state.docs.sync_loads, sync_before, "async poll_open must not sync-load");
+        assert_eq!(
+            state.docs.sync_loads, sync_before,
+            "async poll_open must not sync-load"
+        );
         assert_eq!(state.tabs.tabs[0].pending_cursor, Some(6..6));
         assert_eq!(state.tabs.tabs[0].editor_scroll.force, Some(123.5));
     }
 
     #[test]
     fn history_back_failed_load_rolls_back_without_corrupting_history() {
-        let (_d, mut state) = crate::test_support::state_with(&[("a.md", "alpha"), ("b.md", "beta")]);
+        let (_d, mut state) =
+            crate::test_support::state_with(&[("a.md", "alpha"), ("b.md", "beta")]);
         let a = state.vault_path("a.md");
         let b = state.vault_path("b.md");
-        let _ = execute(&mut state, &mut TestPlatform, Command::OpenPath { path: a.clone(), new_tab: false, line: None });
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::OpenPath {
+                path: a.clone(),
+                new_tab: false,
+                line: None,
+            },
+        );
         while state.is_active_tab_loading() {
             poll_open(&mut state);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let _ = execute(&mut state, &mut TestPlatform, Command::OpenPath { path: b.clone(), new_tab: false, line: None });
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::OpenPath {
+                path: b.clone(),
+                new_tab: false,
+                line: None,
+            },
+        );
         while state.is_active_tab_loading() {
             poll_open(&mut state);
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -2188,7 +3177,12 @@ mod tests {
         assert_eq!(state.tabs.tabs[0].path, b);
         assert_eq!(state.tabs.tabs[0].hist_pos, 1);
         assert_eq!(state.tabs.tabs[0].history, vec![a, b]);
-        assert!(state.status.current().is_some_and(|m| m.error && m.text.contains("Cannot open")));
+        assert!(
+            state
+                .status
+                .current()
+                .is_some_and(|m| m.error && m.text.contains("Cannot open"))
+        );
     }
 
     #[test]
@@ -2210,7 +3204,10 @@ mod tests {
         let idx = state.tabs.new_untitled(u.clone(), ViewMode::Source);
         assert!(state.docs.get(&u).is_none());
         let _ = execute(&mut state, &mut TestPlatform, Command::CloseTab(idx));
-        assert_eq!(state.docs.sync_loads, sync_before, "CloseTab on unloaded untitled must not sync-open");
+        assert_eq!(
+            state.docs.sync_loads, sync_before,
+            "CloseTab on unloaded untitled must not sync-open"
+        );
         assert!(u.exists(), "unloaded untitled file must not be deleted");
         assert!(state.tabs.is_open(&u), "tab stays open until loaded");
     }

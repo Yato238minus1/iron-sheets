@@ -14,11 +14,29 @@ pub fn show_overlay(perf: &Perf, ctx: &egui::Context) {
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.monospace(format!("fps: {} (last second)", perf.fps()));
-                ui.monospace(format!("frame cpu: last {:.2} ms, avg {:.2} ms", perf.last_frame_ms, perf.avg_frame_ms));
-                let busy: Vec<String> = perf.inflight.iter().filter(|(_, n)| *n > 0).map(|(w, n)| format!("{w} {n}")).collect();
-                ui.monospace(format!("in flight: {}", if busy.is_empty() { "none".to_string() } else { busy.join(", ") }));
+                ui.monospace(format!(
+                    "frame cpu: last {:.2} ms, avg {:.2} ms",
+                    perf.last_frame_ms, perf.avg_frame_ms
+                ));
+                let busy: Vec<String> = perf
+                    .inflight
+                    .iter()
+                    .filter(|(_, n)| *n > 0)
+                    .map(|(w, n)| format!("{w} {n}"))
+                    .collect();
+                ui.monospace(format!(
+                    "in flight: {}",
+                    if busy.is_empty() {
+                        "none".to_string()
+                    } else {
+                        busy.join(", ")
+                    }
+                ));
                 for (name, t) in &perf.timers {
-                    ui.monospace(format!("{name}: last {:.2} avg {:.2} max {:.2} ms (n={})", t.last_ms, t.avg_ms, t.max_ms, t.count));
+                    ui.monospace(format!(
+                        "{name}: last {:.2} avg {:.2} max {:.2} ms (n={})",
+                        t.last_ms, t.avg_ms, t.max_ms, t.count
+                    ));
                 }
             });
         });
@@ -26,7 +44,12 @@ pub fn show_overlay(perf: &Perf, ctx: &egui::Context) {
 
 /// Refreshes `perf.inflight` from what the state can tell cheaply; called while the overlay is on only.
 pub fn collect_inflight(st: &mut crate::state::AppState) {
-    let saves = st.tabs.tabs.iter().filter(|t| st.docs.is_saving(&t.path)).count();
+    let saves = st
+        .tabs
+        .tabs
+        .iter()
+        .filter(|t| st.docs.is_saving(&t.path))
+        .count();
     let search = usize::from(!st.ui.search.query.is_empty() && !st.ui.search.status_finished());
     let loads = usize::from(st.is_active_tab_loading()) + usize::from(!st.docs.prefetch.is_idle());
     #[cfg(feature = "typst")]
@@ -35,7 +58,9 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
     let compiles = st.typst.compiles_pending();
     #[cfg(not(feature = "typst"))]
     let (typst, compiles) = (0, 0);
-    let syntax = usize::from(crate::preview::markdown::codehl::SyntectHighlighter::shared(&st.waker).is_loading());
+    let syntax = usize::from(
+        crate::preview::markdown::codehl::SyntectHighlighter::shared(&st.waker).is_loading(),
+    );
     #[cfg(feature = "excalidraw")]
     let drawings = st.ui.excalidraw_preview.in_flight();
     #[cfg(not(feature = "excalidraw"))]

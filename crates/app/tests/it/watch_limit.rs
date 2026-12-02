@@ -7,7 +7,10 @@ fn watch_limit_notice_is_persistent_and_offers_rescan() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
     settle(&mut h);
-    assert!(h.query_by_label("File watching limit reached").is_none(), "no notice while watching works");
+    assert!(
+        h.query_by_label("File watching limit reached").is_none(),
+        "no notice while watching works"
+    );
 
     h.state_mut().app().state.watch_limit_forced = true;
     settle(&mut h);
@@ -22,5 +25,10 @@ fn watch_limit_notice_is_persistent_and_offers_rescan() {
     h.step();
     h.step();
     let st = &h.state_mut().app().state;
-    assert!(st.status.current().is_some_and(|m| m.text.contains("Rescanning")), "Rescan command ran");
+    assert!(
+        st.status
+            .current()
+            .is_some_and(|m| m.text.contains("Rescanning")),
+        "Rescan command ran"
+    );
 }

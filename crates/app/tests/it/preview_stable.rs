@@ -25,7 +25,8 @@ fn note(fx: &Fx) -> String {
             r ^= r << 5;
             image::Rgba([r as u8, (r >> 8) as u8, (r >> 16) as u8, 255])
         });
-        img.save(fx.notes().join(format!("img{i}.png"))).expect("png");
+        img.save(fx.notes().join(format!("img{i}.png")))
+            .expect("png");
         s.push_str(&format!("Section {i} has inline $a_{i}^2 + b$ math and some text to fill the line.\n\n![[img{i}.png]]\n\n"));
         if i % 3 == 0 {
             s.push_str(&format!("$$ sum_(k=1)^n k^{i} = (n(n+1))/2 $$\n\n"));
@@ -45,7 +46,11 @@ fn images_and_math_load_without_jumping() {
     let mut h = harness_dt(o, 0.016);
     {
         let st = &mut h.state_mut().app().state;
-        st.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+        st.commands.push(Command::OpenPath {
+            path: p.clone(),
+            new_tab: true,
+            line: None,
+        });
         st.commands.push(Command::SetViewMode(ViewMode::Preview));
     }
     h.event(egui::Event::PointerMoved(egui::pos2(700.0, 400.0)));
@@ -72,9 +77,15 @@ fn images_and_math_load_without_jumping() {
         let tops = m.tops_of(&p).map(<[f32]>::to_vec).unwrap_or_default();
         if !last.is_empty() {
             for &b in &seen {
-                if b + 1 < last.len().min(tops.len()) && ((last[b + 1] - last[b]) - (tops[b + 1] - tops[b])).abs() > 0.01 {
+                if b + 1 < last.len().min(tops.len())
+                    && ((last[b + 1] - last[b]) - (tops[b + 1] - tops[b])).abs() > 0.01
+                {
                     seen_changes += 1;
-                    println!("frame {f}: block {b} {:.1} -> {:.1}", last[b + 1] - last[b], tops[b + 1] - tops[b]);
+                    println!(
+                        "frame {f}: block {b} {:.1} -> {:.1}",
+                        last[b + 1] - last[b],
+                        tops[b + 1] - tops[b]
+                    );
                 }
             }
         }
@@ -86,10 +97,15 @@ fn images_and_math_load_without_jumping() {
         std::thread::sleep(Duration::from_millis(3));
     }
     shot(&mut h, "preview-stable-end");
-    println!("first image after {frames_to_image:?} frames; height changes of blocks already seen on screen: {seen_changes}");
+    println!(
+        "first image after {frames_to_image:?} frames; height changes of blocks already seen on screen: {seen_changes}"
+    );
     assert!(frames_to_image.is_some(), "an image is painted");
     // Measured 2-3 (math landing on different frames under load); before: 10.
-    assert!(seen_changes <= 5, "{seen_changes} blocks changed height after they were on screen");
+    assert!(
+        seen_changes <= 5,
+        "{seen_changes} blocks changed height after they were on screen"
+    );
 }
 
 #[test]
@@ -101,7 +117,11 @@ fn images_just_below_the_viewport_decode_before_they_are_scrolled_to() {
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.016);
     {
         let st = &mut h.state_mut().app().state;
-        st.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+        st.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
         st.commands.push(Command::SetViewMode(ViewMode::Preview));
     }
     for _ in 0..600 {
@@ -118,6 +138,14 @@ fn images_just_below_the_viewport_decode_before_they_are_scrolled_to() {
     let m = prev(&mut h);
     let visible = m.hits.iter().filter(|(_, l)| l == "image").count();
     // Each image is about 460 px; the 720 px window shows one or two, the margin adds one viewport below (and none above).
-    assert!(m.images_started() > visible, "started {} images, {visible} on screen", m.images_started());
-    assert!(m.images_started() < 15, "far images are not decoded ahead: {}", m.images_started());
+    assert!(
+        m.images_started() > visible,
+        "started {} images, {visible} on screen",
+        m.images_started()
+    );
+    assert!(
+        m.images_started() < 15,
+        "far images are not decoded ahead: {}",
+        m.images_started()
+    );
 }

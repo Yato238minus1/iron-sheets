@@ -19,11 +19,18 @@ fn main() {
     let mut spans = Vec::new();
     let t = Instant::now();
     iron_sheets_md::highlight(&text, &mut spans);
-    println!("first full highlight ({} bytes): {:.3} ms", text.len(), t.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "first full highlight ({} bytes): {:.3} ms",
+        text.len(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
     let mut inc = iron_sheets_md::IncrementalHighlighter::new();
     let t = Instant::now();
     inc.update(&text);
-    println!("first incremental update (cold): {:.3} ms", t.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "first incremental update (cold): {:.3} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
 
     let (mut full, mut incr, mut redone) = (Vec::new(), Vec::new(), Vec::new());
     let mut seed = 0x9E3779B97F4A7C15u64;

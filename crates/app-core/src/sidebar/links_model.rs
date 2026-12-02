@@ -17,8 +17,16 @@ type BackRows = Vec<(PathBuf, String, u32)>;
 pub enum LinkRow {
     Header(String),
     Note(String),
-    Back { path: PathBuf, text: String, line: u32 },
-    Out { target: String, text: String, resolved: bool },
+    Back {
+        path: PathBuf,
+        text: String,
+        line: u32,
+    },
+    Out {
+        target: String,
+        text: String,
+        resolved: bool,
+    },
     Tag(String),
 }
 
@@ -27,9 +35,20 @@ impl LinkRow {
     pub fn command(&self, from: Option<&Path>, new_tab: bool) -> Option<Command> {
         match self {
             LinkRow::Header(_) | LinkRow::Note(_) => None,
-            LinkRow::Back { path, line, .. } => Some(Command::OpenPath { path: path.clone(), new_tab, line: Some(*line) }),
-            LinkRow::Out { target, .. } => Some(Command::OpenLink { note: target.clone(), heading: None, from: from.map(Path::to_path_buf), new_tab }),
-            LinkRow::Tag(t) => Some(Command::GlobalSearch { query: Some(format!("#{t}")) }),
+            LinkRow::Back { path, line, .. } => Some(Command::OpenPath {
+                path: path.clone(),
+                new_tab,
+                line: Some(*line),
+            }),
+            LinkRow::Out { target, .. } => Some(Command::OpenLink {
+                note: target.clone(),
+                heading: None,
+                from: from.map(Path::to_path_buf),
+                new_tab,
+            }),
+            LinkRow::Tag(t) => Some(Command::GlobalSearch {
+                query: Some(format!("#{t}")),
+            }),
         }
     }
 }
@@ -75,7 +94,9 @@ impl LinksModel {
     pub fn step_sel(&self, from: Option<usize>, dir: isize) -> Option<usize> {
         let ok = |i: &usize| self.rows[*i].command(None, false).is_some();
         if dir > 0 {
-            (from.map_or(0, |f| f + 1)..self.rows.len()).find(ok).or(from)
+            (from.map_or(0, |f| f + 1)..self.rows.len())
+                .find(ok)
+                .or(from)
         } else {
             match from {
                 None => (0..self.rows.len()).rev().find(ok),
@@ -104,7 +125,11 @@ impl LinksModel {
         let ix_arc = indexer.index();
         let Some(ix) = ix_arc.try_read() else {
             self.waiting_for_index = true;
-            if self.rows_key.as_ref().is_none_or(|k| k.0.as_deref() != path) {
+            if self
+                .rows_key
+                .as_ref()
+                .is_none_or(|k| k.0.as_deref() != path)
+            {
                 self.rows_key = None;
                 self.rows = match path {
                     Some(_) if scanning => vec![LinkRow::Note("Indexing workspace...".into())],
@@ -121,35 +146,58 @@ impl LinksModel {
         if let Some(id) = id {
             let want = (gen_, id);
             // While the index is filled section by section every bump would start an O(N) backlink build over unfinished data.
-            if self.back.as_ref().map(|b| b.0) != Some(want) && self.pending.is_none() && !indexer.partial() {
+            if self.back.as_ref().map(|b| b.0) != Some(want)
+                && self.pending.is_none()
+                && !indexer.partial()
+            {
                 let (tx, rx) = bounded(1);
                 let ix = ix_arc.clone();
                 let waker: Arc<dyn Waker> = waker.clone();
-                let spawned = std::thread::Builder::new().name("iron-sheets-backlinks".into()).spawn(move || {
-                    let ix = ix.read();
-                    let rows: BackRows =
-                        ix.backlinks(id).into_iter().filter_map(|b| ix.get(b.from).map(|m| (m.path.clone(), m.stem.clone(), b.line))).collect();
-                    let _ = tx.send(rows);
-                    waker.wake();
-                });
+                let spawned = std::thread::Builder::new()
+                    .name("iron-sheets-backlinks".into())
+                    .spawn(move || {
+                        let ix = ix.read();
+                        let rows: BackRows = ix
+                            .backlinks(id)
+                            .into_iter()
+                            .filter_map(|b| {
+                                ix.get(b.from)
+                                    .map(|m| (m.path.clone(), m.stem.clone(), b.line))
+                            })
+                            .collect();
+                        let _ = tx.send(rows);
+                        waker.wake();
+                    });
                 if spawned.is_ok() {
                     self.pending = Some((want, rx));
                 }
             }
         }
 
-        let same = self.rows_key.as_ref().is_some_and(|k| k.0.as_deref() == path && k.1 == gen_ && k.2 == self.epoch && k.3 == scanning);
+        let same = self.rows_key.as_ref().is_some_and(|k| {
+            k.0.as_deref() == path && k.1 == gen_ && k.2 == self.epoch && k.3 == scanning
+        });
         if !same {
             self.rows_key = Some((path.map(Path::to_path_buf), gen_, self.epoch, scanning));
             self.rows = self.build(&ix, id, path, scanning);
         }
     }
 
-    fn build(&self, ix: &Index, id: Option<u32>, path: Option<&Path>, scanning: bool) -> Vec<LinkRow> {
+    fn build(
+        &self,
+        ix: &Index,
+        id: Option<u32>,
+        path: Option<&Path>,
+        scanning: bool,
+    ) -> Vec<LinkRow> {
         let mut rows = Vec::new();
         let (Some(id), Some(path)) = (id, path) else {
             if path.is_some() {
-                let msg = if scanning { "Indexing workspace..." } else { "Not indexed yet (or not a note)." };
+                let msg = if scanning {
+                    "Indexing workspace..."
+                } else {
+                    "Not indexed yet (or not a note)."
+                };
                 rows.push(LinkRow::Note(msg.into()));
             }
             return rows;
@@ -162,7 +210,11 @@ impl LinksModel {
                     rows.push(LinkRow::Note("None.".into()));
                 }
                 for (p, stem, line) in b {
-                    rows.push(LinkRow::Back { path: p.clone(), text: format!("{stem} \u{2014} line {}", line + 1), line: *line });
+                    rows.push(LinkRow::Back {
+                        path: p.clone(),
+                        text: format!("{stem} \u{2014} line {}", line + 1),
+                        line: *line,
+                    });
                 }
             }
             _ => {
@@ -176,8 +228,18 @@ impl LinksModel {
         }
         for l in &meta.links {
             let resolved = ix.resolve(&l.target, Some(path)).is_some();
-            let text = format!("-> {}{} \u{2014} line {}{}", if l.embed { "!" } else { "" }, l.target, l.line + 1, if resolved { "" } else { " (unresolved)" });
-            rows.push(LinkRow::Out { target: l.target.clone(), text, resolved });
+            let text = format!(
+                "-> {}{} \u{2014} line {}{}",
+                if l.embed { "!" } else { "" },
+                l.target,
+                l.line + 1,
+                if resolved { "" } else { " (unresolved)" }
+            );
+            rows.push(LinkRow::Out {
+                target: l.target.clone(),
+                text,
+                resolved,
+            });
         }
         rows.push(LinkRow::Header(format!("Tags ({})", meta.tags.len())));
         if meta.tags.is_empty() {
@@ -197,9 +259,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const VAULT: &[(&str, &str)] = &[
-        ("Welcome.md", "# Welcome\n\nSee [[Plan]] and [[Missing]] and ![[Ideas]].\n\n#intro #shared\n"),
+        (
+            "Welcome.md",
+            "# Welcome\n\nSee [[Plan]] and [[Missing]] and ![[Ideas]].\n\n#intro #shared\n",
+        ),
         ("Plan.md", "# Plan\n\nBack to [[Welcome]].\n"),
-        ("Ideas.md", "# Ideas\n\nSee [[Welcome]].\n\nAnd again [[Welcome]].\n"),
+        (
+            "Ideas.md",
+            "# Ideas\n\nSee [[Welcome]].\n\nAnd again [[Welcome]].\n",
+        ),
     ];
 
     fn settle<U>(m: &mut LinksModel, state: &AppState<U>, path: &Path) {
@@ -229,18 +297,30 @@ mod tests {
         let welcome = state.vault_path("Welcome.md");
         // Immediately after the first update the backlinks are still being computed.
         m.update(&state, Some(&welcome));
-        assert!(matches!(&m.rows()[..2], [LinkRow::Header(h), LinkRow::Note(n)] if h == "Backlinks" && n == "Finding backlinks\u{2026}"));
+        assert!(
+            matches!(&m.rows()[..2], [LinkRow::Header(h), LinkRow::Note(n)] if h == "Backlinks" && n == "Finding backlinks\u{2026}")
+        );
         settle(&mut m, &state, &welcome);
         let t = texts(&m);
         assert_eq!(t[0], "Backlinks (3)");
         let backs: Vec<&str> = t[1..4].iter().map(String::as_str).collect();
         assert!(backs.contains(&"Plan \u{2014} line 3"), "{backs:?}");
-        assert_eq!(backs.iter().filter(|s| s.starts_with("Ideas")).count(), 2, "one row per link");
+        assert_eq!(
+            backs.iter().filter(|s| s.starts_with("Ideas")).count(),
+            2,
+            "one row per link"
+        );
         assert_eq!(t[4], "Outgoing (3)");
         assert_eq!(t[5], "-> Plan \u{2014} line 3");
         assert_eq!(t[6], "-> Missing \u{2014} line 3 (unresolved)");
         assert_eq!(t[7], "-> !Ideas \u{2014} line 3");
-        assert!(matches!(&m.rows()[6], LinkRow::Out { resolved: false, .. }));
+        assert!(matches!(
+            &m.rows()[6],
+            LinkRow::Out {
+                resolved: false,
+                ..
+            }
+        ));
         assert_eq!(t[8], "Tags (2)");
         assert_eq!(&t[9..], ["intro", "shared"]);
     }
@@ -271,7 +351,17 @@ mod tests {
         let mut m = LinksModel::default();
         let p = state.vault_path("Alone.md");
         settle(&mut m, &state, &p);
-        assert_eq!(texts(&m), ["Backlinks (0)", "None.", "Outgoing (0)", "None.", "Tags (0)", "None."]);
+        assert_eq!(
+            texts(&m),
+            [
+                "Backlinks (0)",
+                "None.",
+                "Outgoing (0)",
+                "None.",
+                "Tags (0)",
+                "None."
+            ]
+        );
     }
 
     #[test]
@@ -299,11 +389,30 @@ mod tests {
     #[test]
     fn click_commands() {
         let from = PathBuf::from("/v/a.md");
-        let back = LinkRow::Back { path: PathBuf::from("/v/b.md"), text: "b".into(), line: 4 };
-        assert!(matches!(back.command(Some(&from), true), Some(Command::OpenPath { new_tab: true, line: Some(4), .. })));
-        let out = LinkRow::Out { target: "T".into(), text: "t".into(), resolved: true };
-        assert!(matches!(out.command(Some(&from), false), Some(Command::OpenLink { note, from: Some(f), new_tab: false, .. }) if note == "T" && f == from));
-        assert!(matches!(LinkRow::Tag("x".into()).command(None, false), Some(Command::GlobalSearch { query: Some(q) }) if q == "#x"));
+        let back = LinkRow::Back {
+            path: PathBuf::from("/v/b.md"),
+            text: "b".into(),
+            line: 4,
+        };
+        assert!(matches!(
+            back.command(Some(&from), true),
+            Some(Command::OpenPath {
+                new_tab: true,
+                line: Some(4),
+                ..
+            })
+        ));
+        let out = LinkRow::Out {
+            target: "T".into(),
+            text: "t".into(),
+            resolved: true,
+        };
+        assert!(
+            matches!(out.command(Some(&from), false), Some(Command::OpenLink { note, from: Some(f), new_tab: false, .. }) if note == "T" && f == from)
+        );
+        assert!(
+            matches!(LinkRow::Tag("x".into()).command(None, false), Some(Command::GlobalSearch { query: Some(q) }) if q == "#x")
+        );
         assert!(LinkRow::Header("h".into()).command(None, false).is_none());
         assert!(LinkRow::Note("n".into()).command(None, false).is_none());
     }
@@ -336,12 +445,22 @@ mod tests {
             std::fs::write(dir.path().join(format!("big{i}.md")), &chunk).expect("write");
         }
         let unindexed = dir.path().join("later.md");
-        let scanning_ix = iron_sheets_core::index::Indexer::spawn(vec![dir.path().to_path_buf()], None, Arc::new(|| {}));
+        let scanning_ix = iron_sheets_core::index::Indexer::spawn(
+            vec![dir.path().to_path_buf()],
+            None,
+            Arc::new(|| {}),
+        );
         state.indexer = scanning_ix;
         if state.indexer.status().scanning {
             let mut m2 = LinksModel::default();
             m2.update(&state, Some(&unindexed));
-            if state.indexer.status().scanning && state.indexer.index().try_read().is_none_or(|g| g.by_path(&unindexed).is_none()) {
+            if state.indexer.status().scanning
+                && state
+                    .indexer
+                    .index()
+                    .try_read()
+                    .is_none_or(|g| g.by_path(&unindexed).is_none())
+            {
                 assert_eq!(texts(&m2), ["Indexing workspace..."]);
                 assert!(m2.is_pending());
             }

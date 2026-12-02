@@ -23,14 +23,35 @@ impl Slot {
 }
 
 const NOTES: &[(&str, &str)] = &[
-    ("Welcome.md", "# Welcome\n\nStart with [[Projects/Plan]] and [[Ideas]].\n\n- [ ] task one\n- [x] task two\n"),
-    ("Ideas.md", "# Ideas\n\nSee [[Welcome]] and [[Reading#Books]].\n\n> a quote\n"),
-    ("Reading.md", "# Reading\n\n## Books\n\nA list with a [link](https://example.org).\n\n## Papers\n\nNone yet.\n"),
-    ("Projects/Plan.md", "# Plan\n\nBack to [[Welcome]].\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"),
-    ("Projects/Tasks.md", "# Tasks\n\n1. first\n2. second\n\nSee [[Plan]].\n"),
-    ("Projects/Archive/Old.md", "# Old\n\nOld stuff, see [[Plan]].\n"),
+    (
+        "Welcome.md",
+        "# Welcome\n\nStart with [[Projects/Plan]] and [[Ideas]].\n\n- [ ] task one\n- [x] task two\n",
+    ),
+    (
+        "Ideas.md",
+        "# Ideas\n\nSee [[Welcome]] and [[Reading#Books]].\n\n> a quote\n",
+    ),
+    (
+        "Reading.md",
+        "# Reading\n\n## Books\n\nA list with a [link](https://example.org).\n\n## Papers\n\nNone yet.\n",
+    ),
+    (
+        "Projects/Plan.md",
+        "# Plan\n\nBack to [[Welcome]].\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+    ),
+    (
+        "Projects/Tasks.md",
+        "# Tasks\n\n1. first\n2. second\n\nSee [[Plan]].\n",
+    ),
+    (
+        "Projects/Archive/Old.md",
+        "# Old\n\nOld stuff, see [[Plan]].\n",
+    ),
     ("Projects/Archive/Older.md", "# Older\n\nEven older.\n"),
-    ("Math.md", "# Math\n\nInline $a^2 + b^2 = c^2$ and\n\n$$\\int_0^1 x dx$$\n"),
+    (
+        "Math.md",
+        "# Math\n\nInline $a^2 + b^2 = c^2$ and\n\n$$\\int_0^1 x dx$$\n",
+    ),
 ];
 
 const JOURNAL: &[(&str, &str)] = &[
@@ -77,10 +98,19 @@ impl Fx {
     }
     pub fn opts(&self, paths: Vec<PathBuf>) -> AppOptions {
         let mut o = AppOptions::new(self.dirs());
-        o.config = AppConfig { autosave_delay_ms: 50, ..AppConfig::default() };
+        o.config = AppConfig {
+            autosave_delay_ms: 50,
+            ..AppConfig::default()
+        };
         // Perf A/B: IRON_MODULES_OFF=1 starts with every module disabled.
         if std::env::var_os("IRON_MODULES_OFF").is_some() {
-            (o.config.module_kanban, o.config.module_codehl, o.config.module_ligatures, o.config.module_git, o.config.module_calendar) = (false, false, false, false, false);
+            (
+                o.config.module_kanban,
+                o.config.module_codehl,
+                o.config.module_ligatures,
+                o.config.module_git,
+                o.config.module_calendar,
+            ) = (false, false, false, false, false);
         }
         o.paths = paths;
         o.workspace = Some("test".into());
@@ -96,19 +126,26 @@ pub fn harness(opts: AppOptions) -> Harness<'static, Slot> {
 pub fn harness_dt(opts: AppOptions, step_dt: f32) -> Harness<'static, Slot> {
     // The app records the colour of tab and tree rows only when asked (it allocates per row per frame).
     iron_sheets::theme::set_row_recording(true);
-    let mut h = Harness::builder().with_size(egui::vec2(1100.0, 720.0)).with_step_dt(step_dt).with_accessibility_check(false).build_ui_state(
-        |ui, slot: &mut Slot| {
-            if slot.app.is_none() {
-                if let Some(o) = slot.opts.take() {
-                    slot.app = Some(App::new(ui.ctx(), o));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1100.0, 720.0))
+        .with_step_dt(step_dt)
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, slot: &mut Slot| {
+                if slot.app.is_none() {
+                    if let Some(o) = slot.opts.take() {
+                        slot.app = Some(App::new(ui.ctx(), o));
+                    }
                 }
-            }
-            if let Some(a) = slot.app.as_mut() {
-                a.frame(ui);
-            }
-        },
-        Slot { opts: Some(opts), app: None },
-    );
+                if let Some(a) = slot.app.as_mut() {
+                    a.frame(ui);
+                }
+            },
+            Slot {
+                opts: Some(opts),
+                app: None,
+            },
+        );
     settle(&mut h);
     h
 }
@@ -140,8 +177,9 @@ pub fn settle(h: &mut Harness<'static, Slot>) {
 pub static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn shot(h: &mut Harness<'static, Slot>, name: &str) -> PathBuf {
-    let dir =
-        std::env::var_os("IRON_SHEETS_SHOTS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots"));
+    let dir = std::env::var_os("IRON_SHEETS_SHOTS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots"));
     std::fs::create_dir_all(&dir).expect("shots dir");
     let img = {
         let _g = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -154,5 +192,8 @@ pub fn shot(h: &mut Harness<'static, Slot>, name: &str) -> PathBuf {
 
 /// True when the last frame asked for another frame at once (an animation, a pending command, a spinner, ...).
 pub fn wants_immediate_repaint<S>(h: &Harness<'_, S>) -> bool {
-    h.output().viewport_output.values().any(|v| v.repaint_delay == std::time::Duration::ZERO)
+    h.output()
+        .viewport_output
+        .values()
+        .any(|v| v.repaint_delay == std::time::Duration::ZERO)
 }

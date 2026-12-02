@@ -3,7 +3,6 @@
 use egui::ColorImage;
 use std::sync::Arc;
 
-
 /// One diagram to render. `w_pts` is the column width the picture is shrunk to, `ppp` the pixels per point.
 #[derive(Clone, Debug)]
 pub struct Job {
@@ -59,9 +58,11 @@ pub struct Fail {
 }
 
 pub(super) fn fail(msg: impl ToString) -> Fail {
-    Fail { msg: msg.to_string(), transient: false }
+    Fail {
+        msg: msg.to_string(),
+        transient: false,
+    }
 }
-
 
 /// Renders one diagram. Without the `mermaid` feature every job fails with a message (the layout never queues one:
 /// `render_mermaid` is forced off, so a ```mermaid block stays a code block).
@@ -75,5 +76,9 @@ pub fn render(_: &Job) -> Result<Rendered, Fail> {
 /// First line of an error, short enough for a one-line note.
 pub fn short(e: &str) -> String {
     let l = e.lines().find(|l| !l.trim().is_empty()).unwrap_or(e).trim();
-    if l.chars().count() > 70 { l.chars().take(70).collect::<String>() + "..." } else { l.to_string() }
+    if l.chars().count() > 70 {
+        l.chars().take(70).collect::<String>() + "..."
+    } else {
+        l.to_string()
+    }
 }

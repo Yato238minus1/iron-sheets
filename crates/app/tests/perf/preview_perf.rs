@@ -30,7 +30,10 @@ fn frame(h: &mut H, events: Vec<Event>, width: f32) -> Duration {
     let ctx = h.ctx.clone();
     ctx.disable_accesskit();
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 720.0),
+        )),
         events,
         predicted_dt: 1.0 / 60.0,
         ..Default::default()
@@ -47,7 +50,12 @@ fn frame(h: &mut H, events: Vec<Event>, width: f32) -> Duration {
 
 fn med(mut v: Vec<Duration>) -> String {
     v.sort();
-    format!("med {:.2} p90 {:.2} max {:.2}", ms(v[v.len() / 2]), ms(v[v.len() * 9 / 10]), ms(v[v.len() - 1]))
+    format!(
+        "med {:.2} p90 {:.2} max {:.2}",
+        ms(v[v.len() / 2]),
+        ms(v[v.len() * 9 / 10]),
+        ms(v[v.len() - 1])
+    )
 }
 
 fn settle_laid(h: &mut H) -> (usize, Duration) {
@@ -70,13 +78,29 @@ fn measure(mb: usize, mode: ViewMode) {
     let p = fx.notes().join("Big.md");
     std::fs::write(&p, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    h.state_mut().app().state.commands.push(Command::SetViewMode(mode));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(mode));
     for _ in 0..10 {
         frame(&mut h, vec![], 1100.0);
     }
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
-    h.state_mut().app().state.commands.push(Command::SetViewMode(mode));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(mode));
     let t = Instant::now();
     let mut first = Duration::ZERO;
     for k in 0..400 {
@@ -84,7 +108,10 @@ fn measure(mb: usize, mode: ViewMode) {
         if k < 3 {
             first += d;
         }
-        if k >= 3 && h.state_mut().app().state.ui.md_preview.frames_shown > 0 && h.state_mut().app().state.ui.md_preview.parse_count > 0 {
+        if k >= 3
+            && h.state_mut().app().state.ui.md_preview.frames_shown > 0
+            && h.state_mut().app().state.ui.md_preview.parse_count > 0
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -95,7 +122,11 @@ fn measure(mb: usize, mode: ViewMode) {
     for _ in 0..30 {
         steady.push(frame(&mut h, vec![], 1100.0));
     }
-    frame(&mut h, vec![Event::PointerMoved(egui::pos2(900.0, 400.0))], 1100.0);
+    frame(
+        &mut h,
+        vec![Event::PointerMoved(egui::pos2(900.0, 400.0))],
+        1100.0,
+    );
     let mut wheel = Vec::new();
     for _ in 0..60 {
         wheel.push(frame(
@@ -113,7 +144,13 @@ fn measure(mb: usize, mode: ViewMode) {
     // Jump to middle / end via the scroll contract.
     let mut jumps = Vec::new();
     for frac in [0.5f32, 0.999] {
-        let tab = h.state_mut().app().state.tabs.active_tab_mut().expect("tab");
+        let tab = h
+            .state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab_mut()
+            .expect("tab");
         let total = tab.preview_scroll.content_h;
         tab.preview_scroll.force = Some(total * frac);
         let mut v = Vec::new();
@@ -121,15 +158,29 @@ fn measure(mb: usize, mode: ViewMode) {
             v.push(frame(&mut h, vec![], 1100.0));
             std::thread::sleep(Duration::from_millis(5));
         }
-        jumps.push(format!("{frac}: {}", v.iter().map(|d| format!("{:.1}", ms(*d))).collect::<Vec<_>>().join("/")));
+        jumps.push(format!(
+            "{frac}: {}",
+            v.iter()
+                .map(|d| format!("{:.1}", ms(*d)))
+                .collect::<Vec<_>>()
+                .join("/")
+        ));
     }
     // Edit in the middle.
     let mid = text.len() / 2;
-    let mid = (0..=mid).rev().find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' ')).unwrap_or(0);
+    let mid = (0..=mid)
+        .rev()
+        .find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' '))
+        .unwrap_or(0);
     let mut edit = Vec::new();
     let mut after = Vec::new();
     for k in 0..10 {
-        h.state_mut().app().state.commands.push(Command::ApplyEdit { path: p.clone(), range: mid + k..mid + k, insert: "a".into(), select: None });
+        h.state_mut().app().state.commands.push(Command::ApplyEdit {
+            path: p.clone(),
+            range: mid + k..mid + k,
+            insert: "a".into(),
+            select: None,
+        });
         edit.push(frame(&mut h, vec![], 1100.0));
         std::thread::sleep(Duration::from_millis(250));
         after.push(frame(&mut h, vec![], 1100.0));
@@ -147,7 +198,11 @@ fn measure(mb: usize, mode: ViewMode) {
     eprintln!("[{mb} MB {mode:?}] steady {}", med(steady));
     eprintln!("[{mb} MB {mode:?}] wheel {}", med(wheel));
     eprintln!("[{mb} MB {mode:?}] jumps {}", jumps.join(" | "));
-    eprintln!("[{mb} MB {mode:?}] edit frame {}; after-edit frames {}", med(edit), med(after));
+    eprintln!(
+        "[{mb} MB {mode:?}] edit frame {}; after-edit frames {}",
+        med(edit),
+        med(after)
+    );
 }
 
 #[test]
@@ -180,7 +235,12 @@ fn para_note() -> String {
 fn quiet(h: &mut H) -> bool {
     for _ in 0..80 {
         h.step();
-        if !h.output().viewport_output.values().any(|v| v.repaint_delay == Duration::ZERO) {
+        if !h
+            .output()
+            .viewport_output
+            .values()
+            .any(|v| v.repaint_delay == Duration::ZERO)
+        {
             return true;
         }
     }
@@ -213,8 +273,16 @@ fn preview_full_width_option() {
     std::fs::write(&p, para_note()).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
     h.set_size(egui::vec2(1600.0, 720.0));
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
-    h.state_mut().app().state.commands.push(Command::SetViewMode(ViewMode::Preview));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
     h.state_mut().app().state.config.sidebar_visible = false;
     assert!(quiet(&mut h), "quiet after open");
     let narrow = shot(&mut h, "preview_capped_1600");
@@ -225,9 +293,18 @@ fn preview_full_width_option() {
     let laid1 = h.state_mut().app().state.ui.md_preview.laid_total;
     let wide = shot(&mut h, "preview_full_width_1600");
     let b = ink_span(&image::open(&wide).expect("png").to_rgba8(), 0);
-    eprintln!("ink span capped {a:?}, full width {b:?}; blocks laid by the switch: {}", laid1 - laid0);
-    assert!(b.1 - b.0 > a.1 - a.0 + 300, "full width must be much wider: {a:?} vs {b:?}");
-    assert!(laid1 - laid0 < 20, "switching re-lays out once, not per frame");
+    eprintln!(
+        "ink span capped {a:?}, full width {b:?}; blocks laid by the switch: {}",
+        laid1 - laid0
+    );
+    assert!(
+        b.1 - b.0 > a.1 - a.0 + 300,
+        "full width must be much wider: {a:?} vs {b:?}"
+    );
+    assert!(
+        laid1 - laid0 < 20,
+        "switching re-lays out once, not per frame"
+    );
     // Settled: no frame lays anything out and nothing asks for an immediate repaint.
     let l = h.state_mut().app().state.ui.md_preview.laid_total;
     for _ in 0..10 {
@@ -245,8 +322,16 @@ fn preview_goes_quiet_after_big_note_and_edit() {
     let p = fx.notes().join("Big.md");
     std::fs::write(&p, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
-    h.state_mut().app().state.commands.push(Command::SetViewMode(ViewMode::Preview));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(60) {
         h.step();
@@ -257,15 +342,28 @@ fn preview_goes_quiet_after_big_note_and_edit() {
     }
     assert!(quiet(&mut h), "quiet after the idle layout");
     let mid = text.len() / 2;
-    let mid = (0..=mid).rev().find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' ')).unwrap_or(0);
-    h.state_mut().app().state.commands.push(Command::ApplyEdit { path: p, range: mid..mid, insert: "zz".into(), select: None });
+    let mid = (0..=mid)
+        .rev()
+        .find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' '))
+        .unwrap_or(0);
+    h.state_mut().app().state.commands.push(Command::ApplyEdit {
+        path: p,
+        range: mid..mid,
+        insert: "zz".into(),
+        select: None,
+    });
     let before = h.state_mut().app().state.ui.md_preview.parse_count;
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(10) && h.state_mut().app().state.ui.md_preview.parse_count == before {
+    while t.elapsed() < Duration::from_secs(10)
+        && h.state_mut().app().state.ui.md_preview.parse_count == before
+    {
         h.step();
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(quiet(&mut h), "quiet after the edit");
     let m = &h.state_mut().app().state.ui.md_preview;
-    assert_eq!(m.unlaid, 0, "edit left nothing unlaid except what the idle pass finished");
+    assert_eq!(
+        m.unlaid, 0,
+        "edit left nothing unlaid except what the idle pass finished"
+    );
 }

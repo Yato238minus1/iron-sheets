@@ -25,10 +25,18 @@ fn open(kb: usize, wrap: bool, ppp: f32) -> (Fx, H, String) {
     std::fs::write(&path, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
     h.ctx.set_pixels_per_point(ppp);
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     let st = &mut h.state_mut().app().state;
     st.config.editor_wrap = wrap;
-    st.commands.push(Command::OpenPath { path, new_tab: true, line: None });
+    st.commands.push(Command::OpenPath {
+        path,
+        new_tab: true,
+        line: None,
+    });
     st.commands.push(Command::SetViewMode(ViewMode::Source));
     settle(&mut h);
     (fx, h, text)
@@ -41,12 +49,24 @@ fn overlapping(h: &mut H) -> usize {
 }
 
 fn select(h: &mut H, r: std::ops::Range<usize>) {
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(r);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(r);
     settle(h);
 }
 
 fn text_len(h: &mut H) -> usize {
-    h.state_mut().app().state.docs.iter().next().map_or(0, |d| d.text.len())
+    h.state_mut()
+        .app()
+        .state
+        .docs
+        .iter()
+        .next()
+        .map_or(0, |d| d.text.len())
 }
 
 /// The key is handled in the next frame; returns how many bytes it removed.
@@ -61,38 +81,92 @@ fn check(kb: usize, wrap: bool, ppp: f32) {
     let (_fx, mut h, _) = open(kb, wrap, ppp);
     // A big selection (a third of the note) deleted from the middle, then from the top.
     for from in [0.4, 0.0] {
-        let t = h.state_mut().app().state.docs.iter().next().map(|d| d.text.clone()).expect("doc");
-        let a = (0..=(t.len() as f64 * from) as usize).rev().find(|&i| t.is_char_boundary(i)).unwrap_or(0);
-        let b = (0..=a + t.len() / 3).rev().find(|&i| t.is_char_boundary(i)).unwrap_or(a);
+        let t = h
+            .state_mut()
+            .app()
+            .state
+            .docs
+            .iter()
+            .next()
+            .map(|d| d.text.clone())
+            .expect("doc");
+        let a = (0..=(t.len() as f64 * from) as usize)
+            .rev()
+            .find(|&i| t.is_char_boundary(i))
+            .unwrap_or(0);
+        let b = (0..=a + t.len() / 3)
+            .rev()
+            .find(|&i| t.is_char_boundary(i))
+            .unwrap_or(a);
         select(&mut h, a..b);
-        assert_eq!(press(&mut h, Key::Backspace), b - a, "the selection was deleted");
+        assert_eq!(
+            press(&mut h, Key::Backspace),
+            b - a,
+            "the selection was deleted"
+        );
         for _ in 0..4 {
-            assert_eq!(overlapping(&mut h), 0, "{kb} kB wrap={wrap}: after deleting a third at {from}");
+            assert_eq!(
+                overlapping(&mut h),
+                0,
+                "{kb} kB wrap={wrap}: after deleting a third at {from}"
+            );
             h.step();
         }
     }
     for part in [1usize, 3, 5, 7, 9] {
-        let text_now = h.state_mut().app().state.docs.iter().next().map(|d| d.text.clone()).expect("doc");
+        let text_now = h
+            .state_mut()
+            .app()
+            .state
+            .docs
+            .iter()
+            .next()
+            .map(|d| d.text.clone())
+            .expect("doc");
         let mid = text_now.len() * part / 10;
         let at = text_now[..mid].rfind("\n\n").expect("blank line") + 2;
         // Several lines selected, then deleted.
         let end = at + text_now[at..].match_indices('\n').nth(6).expect("lines").0;
         select(&mut h, at..end);
         assert!(press(&mut h, Key::Delete) > 0, "the selection was deleted");
-        assert_eq!(overlapping(&mut h), 0, "{kb} kB wrap={wrap} at {part}/10: after deleting a selection");
+        assert_eq!(
+            overlapping(&mut h),
+            0,
+            "{kb} kB wrap={wrap} at {part}/10: after deleting a selection"
+        );
         for _ in 0..3 {
             h.step();
-            assert_eq!(overlapping(&mut h), 0, "{kb} kB wrap={wrap} at {part}/10: a frame after deleting a selection");
+            assert_eq!(
+                overlapping(&mut h),
+                0,
+                "{kb} kB wrap={wrap} at {part}/10: a frame after deleting a selection"
+            );
         }
         // Backspace across line joins.
-        let t = h.state_mut().app().state.docs.iter().next().map(|d| d.text.clone()).expect("doc");
+        let t = h
+            .state_mut()
+            .app()
+            .state
+            .docs
+            .iter()
+            .next()
+            .map(|d| d.text.clone())
+            .expect("doc");
         let nl = at + t[at..].find('\n').expect("newline") + 1;
         select(&mut h, nl..nl);
         for _ in 0..30 {
             assert_eq!(press(&mut h, Key::Backspace), 1, "a line break was deleted");
-            assert_eq!(overlapping(&mut h), 0, "{kb} kB wrap={wrap} at {part}/10: after backspace");
+            assert_eq!(
+                overlapping(&mut h),
+                0,
+                "{kb} kB wrap={wrap} at {part}/10: after backspace"
+            );
             h.step();
-            assert_eq!(overlapping(&mut h), 0, "{kb} kB wrap={wrap} at {part}/10: a frame after backspace");
+            assert_eq!(
+                overlapping(&mut h),
+                0,
+                "{kb} kB wrap={wrap} at {part}/10: a frame after backspace"
+            );
         }
     }
 }
@@ -133,14 +207,30 @@ fn fuzz(kb: usize, wrap: bool) {
     let (_fx, mut h, _) = open(kb, wrap, 1.0);
     let mut seed = 7u64;
     let mut rnd = |n: usize| {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((seed >> 33) as usize) % n.max(1)
     };
     h.event(egui::Event::PointerMoved(egui::pos2(700.0, 400.0)));
     for step in 0..120 {
-        let t = h.state_mut().app().state.docs.iter().next().map(|d| d.text.clone()).expect("doc");
-        let a = (0..=rnd(t.len())).rev().find(|&i| t.is_char_boundary(i)).unwrap_or(0);
-        let b = (0..=(a + [0, 1, 40, 300, 3000][rnd(5)]).min(t.len())).rev().find(|&i| t.is_char_boundary(i)).unwrap_or(a);
+        let t = h
+            .state_mut()
+            .app()
+            .state
+            .docs
+            .iter()
+            .next()
+            .map(|d| d.text.clone())
+            .expect("doc");
+        let a = (0..=rnd(t.len()))
+            .rev()
+            .find(|&i| t.is_char_boundary(i))
+            .unwrap_or(0);
+        let b = (0..=(a + [0, 1, 40, 300, 3000][rnd(5)]).min(t.len()))
+            .rev()
+            .find(|&i| t.is_char_boundary(i))
+            .unwrap_or(a);
         select(&mut h, a..b);
         if rnd(2) == 0 {
             for _ in 0..rnd(4) {
@@ -150,7 +240,11 @@ fn fuzz(kb: usize, wrap: bool) {
         }
         press(&mut h, Key::Backspace);
         for k in 0..3 {
-            assert_eq!(overlapping(&mut h), 0, "{kb} kB wrap={wrap} step {step}: frame {k} after deleting {a}..{b}");
+            assert_eq!(
+                overlapping(&mut h),
+                0,
+                "{kb} kB wrap={wrap} step {step}: frame {k} after deleting {a}..{b}"
+            );
             h.step();
         }
     }

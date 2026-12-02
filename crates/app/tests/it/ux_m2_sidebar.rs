@@ -20,7 +20,10 @@ fn wait(h: &mut H, what: &str, f: impl Fn(&mut AppState) -> bool) {
         if f(st(h)) {
             return;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "timeout waiting for {what}");
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "timeout waiting for {what}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -39,19 +42,31 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
     wait(&mut h, "index", |s| s.indexer.index().read().len() >= 8);
-    st(&mut h).commands.push(Command::OpenPath { path: fx.notes().join("Reading.md"), new_tab: true, line: None });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Reading.md"),
+        new_tab: true,
+        line: None,
+    });
     settle(&mut h);
     assert!(editor_focused(&mut h), "editor focused after opening note");
 
     // Ctrl+Shift+E moves focus to active sidebar (Files).
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
     settle(&mut h);
-    assert!(!editor_focused(&mut h), "Ctrl+Shift+E moved focus out of editor");
+    assert!(
+        !editor_focused(&mut h),
+        "Ctrl+Shift+E moved focus out of editor"
+    );
 
     // Switching to Outline auto-focuses outline_keys and shows focus ring.
-    st(&mut h).commands.push(Command::SetSidebarView(SidebarView::Outline));
+    st(&mut h)
+        .commands
+        .push(Command::SetSidebarView(SidebarView::Outline));
     settle(&mut h);
-    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::NULL.with("outline_keys"))));
+    assert!(
+        h.ctx
+            .memory(|m| m.has_focus(egui::Id::NULL.with("outline_keys")))
+    );
     shot(&mut h, "m2-outline-focus-ring");
 
     // End / Home / PageUp / PageDown work and Esc returns focus to editor.
@@ -65,7 +80,10 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
 
     h.key_press(Key::Escape);
     settle(&mut h);
-    assert!(editor_focused(&mut h), "Esc from Outline returns focus to editor");
+    assert!(
+        editor_focused(&mut h),
+        "Esc from Outline returns focus to editor"
+    );
 
     // Selection is preserved across focus loss; FocusSidebar restores focus to Outline.
     st(&mut h).commands.push(Command::FocusSidebar);
@@ -73,11 +91,18 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
     assert_eq!(st(&mut h).ui.outline.selected(), Some(0));
 
     // Switching to Links auto-focuses links_keys while keeping sel = None initially.
-    st(&mut h).commands.push(Command::SetSidebarView(SidebarView::Links));
+    st(&mut h)
+        .commands
+        .push(Command::SetSidebarView(SidebarView::Links));
     settle(&mut h);
-    wait(&mut h, "links for Reading", |s| !s.ui.links.model.is_pending());
+    wait(&mut h, "links for Reading", |s| {
+        !s.ui.links.model.is_pending()
+    });
     settle(&mut h);
-    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::NULL.with("links_keys"))));
+    assert!(
+        h.ctx
+            .memory(|m| m.has_focus(egui::Id::NULL.with("links_keys")))
+    );
     assert_eq!(st(&mut h).ui.links.selected(), None);
     shot(&mut h, "m2-links-focus-ring");
 
@@ -87,14 +112,27 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
     let preserved = st(&mut h).ui.links.selected();
     h.key_press(Key::Escape);
     settle(&mut h);
-    assert!(editor_focused(&mut h), "Esc from Links returns focus to editor");
-    assert_eq!(st(&mut h).ui.links.selected(), preserved, "selection kept across focus loss");
+    assert!(
+        editor_focused(&mut h),
+        "Esc from Links returns focus to editor"
+    );
+    assert_eq!(
+        st(&mut h).ui.links.selected(),
+        preserved,
+        "selection kept across focus loss"
+    );
 
     // Opening a different note clears outline/links selection.
-    st(&mut h).commands.push(Command::OpenPath { path: fx.notes().join("Ideas.md"), new_tab: true, line: None });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Ideas.md"),
+        new_tab: true,
+        line: None,
+    });
     settle(&mut h);
     assert_eq!(st(&mut h).ui.links.selected(), None);
-    st(&mut h).commands.push(Command::SetSidebarView(SidebarView::Outline));
+    st(&mut h)
+        .commands
+        .push(Command::SetSidebarView(SidebarView::Outline));
     settle(&mut h);
     assert_eq!(st(&mut h).ui.outline.selected(), None);
 }
@@ -104,10 +142,16 @@ fn search_panel_clear_button_and_full_keyboard_nav() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
     wait(&mut h, "index", |s| s.indexer.index().read().len() >= 8);
-    st(&mut h).commands.push(Command::OpenPath { path: fx.notes().join("Welcome.md"), new_tab: true, line: None });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Welcome.md"),
+        new_tab: true,
+        line: None,
+    });
     settle(&mut h);
 
-    st(&mut h).commands.push(Command::SetSidebarView(SidebarView::Search));
+    st(&mut h)
+        .commands
+        .push(Command::SetSidebarView(SidebarView::Search));
     settle(&mut h);
     h.event(Event::Text("plan".into()));
     wait(&mut h, "search finished", |s| s.ui.search.status_finished());
@@ -123,7 +167,9 @@ fn search_panel_clear_button_and_full_keyboard_nav() {
 
     // Type again, ArrowDown into rows, End/Home/PageDown/PageUp, Enter opens.
     h.event(Event::Text("plan".into()));
-    wait(&mut h, "search finished 2", |s| s.ui.search.status_finished());
+    wait(&mut h, "search finished 2", |s| {
+        s.ui.search.status_finished()
+    });
     settle(&mut h);
     h.key_press(Key::ArrowDown);
     settle(&mut h);
@@ -141,7 +187,10 @@ fn search_panel_clear_button_and_full_keyboard_nav() {
     settle(&mut h);
     h.key_press(Key::Escape);
     settle(&mut h);
-    assert!(st(&mut h).ui.search.query.is_empty(), "first Esc clears search query");
+    assert!(
+        st(&mut h).ui.search.query.is_empty(),
+        "first Esc clears search query"
+    );
     h.key_press(Key::Escape);
     settle(&mut h);
     assert!(editor_focused(&mut h), "second Esc returns focus to editor");
@@ -153,14 +202,19 @@ fn search_enter_during_debounce_runs_now() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
     wait(&mut h, "index", |s| s.indexer.index().read().len() >= 8);
-    st(&mut h).commands.push(Command::SetSidebarView(SidebarView::Search));
+    st(&mut h)
+        .commands
+        .push(Command::SetSidebarView(SidebarView::Search));
     settle(&mut h);
     h.event(Event::Text("plan".into()));
     h.step();
     assert!(st(&mut h).ui.search.is_pending());
     h.key_press(Key::Enter);
     h.step();
-    assert!(!st(&mut h).ui.search.is_pending(), "Enter must start the pending search");
+    assert!(
+        !st(&mut h).ui.search.is_pending(),
+        "Enter must start the pending search"
+    );
 }
 
 #[test]
@@ -168,7 +222,11 @@ fn files_panel_initial_focus_and_escape_returns_to_editor() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
     wait(&mut h, "index", |s| s.indexer.index().read().len() >= 8);
-    st(&mut h).commands.push(Command::OpenPath { path: fx.notes().join("Welcome.md"), new_tab: true, line: None });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Welcome.md"),
+        new_tab: true,
+        line: None,
+    });
     settle(&mut h);
     assert!(editor_focused(&mut h));
 
@@ -180,5 +238,8 @@ fn files_panel_initial_focus_and_escape_returns_to_editor() {
     settle(&mut h);
     h.key_press(Key::Escape);
     settle(&mut h);
-    assert!(editor_focused(&mut h), "Esc in FilesPanel returns focus to editor");
+    assert!(
+        editor_focused(&mut h),
+        "Esc in FilesPanel returns focus to editor"
+    );
 }

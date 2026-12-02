@@ -24,7 +24,10 @@ fn settings_window(h: &H) -> Option<Rect> {
             return None;
         }
         let b = ak.bounding_box()?;
-        Some(Rect::from_min_max(Pos2::new(b.x0 as f32 / ppp, b.y0 as f32 / ppp), Pos2::new(b.x1 as f32 / ppp, b.y1 as f32 / ppp)))
+        Some(Rect::from_min_max(
+            Pos2::new(b.x0 as f32 / ppp, b.y0 as f32 / ppp),
+            Pos2::new(b.x1 as f32 / ppp, b.y1 as f32 / ppp),
+        ))
     })
 }
 
@@ -92,11 +95,18 @@ fn stays_inside_the_app_window_after_resize() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     st(&mut h).settings.open = true;
     settle(&mut h);
-    for size in [egui::vec2(1100.0, 720.0), egui::vec2(600.0, 400.0), egui::vec2(420.0, 300.0)] {
+    for size in [
+        egui::vec2(1100.0, 720.0),
+        egui::vec2(600.0, 400.0),
+        egui::vec2(420.0, 300.0),
+    ] {
         h.set_size(size);
         settle(&mut h);
         let r = settings_window(&h).expect("settings window");
-        assert!(h.ctx.content_rect().expand(1.0).contains_rect(r), "{size:?}: {r:?}");
+        assert!(
+            h.ctx.content_rect().expand(1.0).contains_rect(r),
+            "{size:?}: {r:?}"
+        );
     }
 }
 
@@ -114,7 +124,11 @@ fn open_state_is_written_to_the_config_and_read_back() {
         assert!(on_disk.settings_window.is_some_and(|g| g.open));
         // Quitting with the window open keeps the flag.
         h.state_mut().app().on_quit();
-        assert!(AppConfig::load(&fx.dirs()).settings_window.is_some_and(|g| g.open));
+        assert!(
+            AppConfig::load(&fx.dirs())
+                .settings_window
+                .is_some_and(|g| g.open)
+        );
     }
     // Restart: the window is open again, then closed by the user and stays closed.
     let mut o = fx.opts(vec![fx.notes()]);
@@ -131,7 +145,13 @@ fn open_state_is_written_to_the_config_and_read_back() {
 fn stored_geometry_survives_reset_all() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    let g = AuxWindowGeom { width: 800.0, height: 500.0, x: Some(40.0), y: Some(60.0), open: false };
+    let g = AuxWindowGeom {
+        width: 800.0,
+        height: 500.0,
+        x: Some(40.0),
+        y: Some(60.0),
+        open: false,
+    };
     st(&mut h).config.settings_window = Some(g);
     iron_sheets::settings::reset_all(st(&mut h));
     assert_eq!(st(&mut h).config.settings_window, Some(g));

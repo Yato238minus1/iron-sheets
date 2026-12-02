@@ -36,8 +36,12 @@ pub fn points(samples: &[Sample]) -> Vec<Pt> {
 pub fn build_maps(pts: &[Pt], pen: f32) -> Vec<u8> {
     let mut maps = vec![f32::INFINITY; (K + 1) * G * G];
     for q in pts {
-        let x = (((q.p[0] - LO) / SPAN * G as f32).floor().clamp(0.0, (G - 1) as f32)) as usize;
-        let y = (((q.p[1] - LO) / SPAN * G as f32).floor().clamp(0.0, (G - 1) as f32)) as usize;
+        let x = (((q.p[0] - LO) / SPAN * G as f32)
+            .floor()
+            .clamp(0.0, (G - 1) as f32)) as usize;
+        let y = (((q.p[1] - LO) / SPAN * G as f32)
+            .floor()
+            .clamp(0.0, (G - 1) as f32)) as usize;
         let cell = y * G + x;
         for m in 0..=K {
             let v = if m == K || q.c as usize == K {
@@ -137,12 +141,21 @@ struct Aff {
 
 impl Aff {
     fn id() -> Self {
-        Aff { sx: 1.0, sy: 1.0, ..Default::default() }
+        Aff {
+            sx: 1.0,
+            sy: 1.0,
+            ..Default::default()
+        }
     }
     fn matrix(&self) -> [f32; 4] {
         let (s, c) = self.rot.sin_cos();
         // R * [[sx, sh*sy],[0, sy]]
-        [c * self.sx, c * self.sh * self.sy - s * self.sy, s * self.sx, s * self.sh * self.sy + c * self.sy]
+        [
+            c * self.sx,
+            c * self.sh * self.sy - s * self.sy,
+            s * self.sx,
+            s * self.sh * self.sy + c * self.sy,
+        ]
     }
     fn reg(&self, cfg: &Config) -> f32 {
         cfg.c_reg_scale * ((self.sx - 1.0).abs() + (self.sy - 1.0).abs())
@@ -163,7 +176,10 @@ fn cost(cfg: &Config, a: &Aff, q: &[Pt], qmaps: &[u8], t: &[Pt], tmaps: &[u8]) -
     let mut s1 = 0.0;
     for p in q {
         let (x, y) = (p.p[0] - 0.5, p.p[1] - 0.5);
-        let r = [0.5 + m[0] * x + m[1] * y + a.tx, 0.5 + m[2] * x + m[3] * y + a.ty];
+        let r = [
+            0.5 + m[0] * x + m[1] * y + a.tx,
+            0.5 + m[2] * x + m[3] * y + a.ty,
+        ];
         s1 += lookup(tmaps, p.c, r, cap);
     }
     let mut s2 = 0.0;
@@ -186,11 +202,23 @@ pub struct Align {
 impl Align {
     pub fn start(cfg: &Config, q: &[Pt], qmaps: &[u8], t: &[Pt], tmaps: &[u8]) -> Self {
         let a = Aff::id();
-        Align { a, cost: cost(cfg, &a, q, qmaps, t, tmaps), step: [0.04, 0.04, 0.12, 0.12, 0.12, 0.12] }
+        Align {
+            a,
+            cost: cost(cfg, &a, q, qmaps, t, tmaps),
+            step: [0.04, 0.04, 0.12, 0.12, 0.12, 0.12],
+        }
     }
 
     /// Runs `rounds` coordinate-descent rounds with halving step sizes.
-    pub fn run(&mut self, cfg: &Config, rounds: usize, q: &[Pt], qmaps: &[u8], t: &[Pt], tmaps: &[u8]) {
+    pub fn run(
+        &mut self,
+        cfg: &Config,
+        rounds: usize,
+        q: &[Pt],
+        qmaps: &[u8],
+        t: &[Pt],
+        tmaps: &[u8],
+    ) {
         for _ in 0..rounds {
             for k in 0..6 {
                 for dir in [-1.0f32, 1.0] {

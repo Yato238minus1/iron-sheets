@@ -28,7 +28,18 @@ pub struct Perf {
 
 impl Perf {
     pub fn new(start: Instant) -> Self {
-        Perf { start, milestones: Vec::new(), overlay: false, frames: 0, last_frame_ms: 0.0, avg_frame_ms: 0.0, timers: BTreeMap::new(), inflight: Vec::new(), recent: Default::default(), print: false }
+        Perf {
+            start,
+            milestones: Vec::new(),
+            overlay: false,
+            frames: 0,
+            last_frame_ms: 0.0,
+            avg_frame_ms: 0.0,
+            timers: BTreeMap::new(),
+            inflight: Vec::new(),
+            recent: Default::default(),
+            print: false,
+        }
     }
 
     pub fn milestone(&mut self, name: &'static str) {
@@ -60,12 +71,19 @@ impl Perf {
     /// Frames painted during the last second (0 when idle: the app only repaints on demand).
     pub fn fps(&self) -> usize {
         let now = Instant::now();
-        self.recent.iter().filter(|t| now.duration_since(**t) <= Duration::from_secs(1)).count()
+        self.recent
+            .iter()
+            .filter(|t| now.duration_since(**t) <= Duration::from_secs(1))
+            .count()
     }
 
     pub fn frame_done(&mut self, d: Duration) {
         let now = Instant::now();
-        while self.recent.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(1)) {
+        while self
+            .recent
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(1))
+        {
             self.recent.pop_front();
         }
         self.recent.push_back(now);

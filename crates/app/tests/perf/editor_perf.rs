@@ -30,7 +30,10 @@ fn frame(h: &mut H, events: Vec<Event>) -> Duration {
     let ctx = h.ctx.clone();
     ctx.disable_accesskit();
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 720.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1100.0, 720.0),
+        )),
         events,
         predicted_dt: 1.0 / 60.0,
         ..Default::default()
@@ -47,7 +50,12 @@ fn frame(h: &mut H, events: Vec<Event>) -> Duration {
 
 fn med(mut v: Vec<Duration>) -> String {
     v.sort();
-    format!("med {:.2} p90 {:.2} max {:.2}", ms(v[v.len() / 2]), ms(v[v.len() * 9 / 10]), ms(v[v.len() - 1]))
+    format!(
+        "med {:.2} p90 {:.2} max {:.2}",
+        ms(v[v.len() / 2]),
+        ms(v[v.len() * 9 / 10]),
+        ms(v[v.len() - 1])
+    )
 }
 
 fn wheel() -> Event {
@@ -66,12 +74,24 @@ fn open(mb: usize, mode: ViewMode) -> (Fx, H, std::path::PathBuf, String) {
     let p = fx.notes().join("Big.md");
     std::fs::write(&p, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     for _ in 0..10 {
         frame(&mut h, vec![]);
     }
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
-    h.state_mut().app().state.commands.push(Command::SetViewMode(mode));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(mode));
     for _ in 0..60 {
         frame(&mut h, vec![]);
         std::thread::sleep(Duration::from_millis(5));
@@ -91,7 +111,13 @@ fn measure(mb: usize, mode: ViewMode) {
     let wh: Vec<_> = (0..60).map(|_| frame(&mut h, vec![wheel()])).collect();
     let mut jumps = Vec::new();
     for frac in [0.5f32, 0.999] {
-        let tab = h.state_mut().app().state.tabs.active_tab_mut().expect("tab");
+        let tab = h
+            .state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab_mut()
+            .expect("tab");
         let total = tab.editor_scroll.content_h;
         tab.editor_scroll.force = Some(total * frac);
         let v: Vec<_> = (0..4)
@@ -101,12 +127,27 @@ fn measure(mb: usize, mode: ViewMode) {
                 d
             })
             .collect();
-        jumps.push(format!("{frac}: {}", v.iter().map(|d| format!("{:.1}", ms(*d))).collect::<Vec<_>>().join("/")));
+        jumps.push(format!(
+            "{frac}: {}",
+            v.iter()
+                .map(|d| format!("{:.1}", ms(*d)))
+                .collect::<Vec<_>>()
+                .join("/")
+        ));
     }
     // Typing in the middle: put the caret there, then type.
     let mid = text.len() / 2;
-    let mid = (0..=mid).rev().find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' ')).unwrap_or(0);
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(mid..mid);
+    let mid = (0..=mid)
+        .rev()
+        .find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' '))
+        .unwrap_or(0);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
     for _ in 0..10 {
         frame(&mut h, vec![]);
         std::thread::sleep(Duration::from_millis(5));
@@ -129,7 +170,11 @@ fn measure(mb: usize, mode: ViewMode) {
     eprintln!("{tag} wheel {}", med(wh));
     eprintln!("{tag} jumps {}", jumps.join(" | "));
     eprintln!("{tag} key frame {}; next frame {}", med(typed), med(after));
-    eprintln!("{tag} paste10k frame {}; next frame {}", med(pasted), med(pafter));
+    eprintln!(
+        "{tag} paste10k frame {}; next frame {}",
+        med(pasted),
+        med(pafter)
+    );
 }
 
 #[test]
@@ -152,10 +197,21 @@ fn editor_5mb_split() {
 /// Long typing loop to attach a sampler to (`EDITOR_PERF_LOOP=secs`).
 #[test]
 fn typing_loop() {
-    let Some(secs) = std::env::var("EDITOR_PERF_LOOP").ok().and_then(|s| s.parse::<u64>().ok()) else { return };
+    let Some(secs) = std::env::var("EDITOR_PERF_LOOP")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    else {
+        return;
+    };
     let (_fx, mut h, _p, text) = open(5, ViewMode::Source);
     let mid = text.len() / 2;
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(mid..mid);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
     let t = Instant::now();
     while t.elapsed().as_secs() < secs {
         frame(&mut h, vec![Event::Text("a".into())]);

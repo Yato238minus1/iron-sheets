@@ -26,13 +26,22 @@ fn make_note(bytes: usize) -> String {
 
 fn cpu_frame(ctx: &Context, app: &mut App, events: Vec<Event>) {
     ctx.disable_accesskit();
-    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 720.0))), events, predicted_dt: 1.0 / 60.0, ..Default::default() };
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 720.0))),
+        events,
+        predicted_dt: 1.0 / 60.0,
+        ..Default::default()
+    };
     let mut out = ctx.run_ui(input, |ui| app.frame(ui));
     let _ = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
     out.textures_delta.clear();
 }
 
-fn setup_app(note_text: &str, mode: ViewMode, tree_dirs: usize) -> (TempDir, Context, App, std::path::PathBuf) {
+fn setup_app(
+    note_text: &str,
+    mode: ViewMode,
+    tree_dirs: usize,
+) -> (TempDir, Context, App, std::path::PathBuf) {
     let dir = TempDir::new().unwrap();
     let root = dir.path().join("notes");
     std::fs::create_dir_all(&root).unwrap();
@@ -45,7 +54,12 @@ fn setup_app(note_text: &str, mode: ViewMode, tree_dirs: usize) -> (TempDir, Con
     std::fs::write(&note_path, note_text).unwrap();
 
     let mut opts = AppOptions::new(AppDirs::at(&dir.path().join("home")));
-    opts.config = AppConfig { autosave: false, restore_session: false, default_view: mode, ..AppConfig::default() };
+    opts.config = AppConfig {
+        autosave: false,
+        restore_session: false,
+        default_view: mode,
+        ..AppConfig::default()
+    };
     opts.paths = vec![root.clone()];
     opts.workspace = Some("bench".into());
 
@@ -53,9 +67,15 @@ fn setup_app(note_text: &str, mode: ViewMode, tree_dirs: usize) -> (TempDir, Con
     let mut app = App::new(&ctx, opts);
     assert!(app.state.indexer.wait_idle(Duration::from_secs(30)));
     for d in 0..tree_dirs {
-        app.state.tree.set_expanded(&root.join(format!("folder-{d:03}")), true);
+        app.state
+            .tree
+            .set_expanded(&root.join(format!("folder-{d:03}")), true);
     }
-    app.state.commands.push(Command::OpenPath { path: note_path.clone(), new_tab: true, line: None });
+    app.state.commands.push(Command::OpenPath {
+        path: note_path.clone(),
+        new_tab: true,
+        line: None,
+    });
     app.state.commands.push(Command::SetViewMode(mode));
     for _ in 0..16 {
         cpu_frame(&ctx, &mut app, vec![]);
@@ -79,7 +99,9 @@ fn setup_app(note_text: &str, mode: ViewMode, tree_dirs: usize) -> (TempDir, Con
         }
     }
     // Place caret in prose in the middle of the note and settle focus.
-    let mid = note_text[..note_text.len() / 2].rfind("Lorem ipsum ").map_or(note_text.len() / 2, |p| p + "Lorem ipsum ".len());
+    let mid = note_text[..note_text.len() / 2]
+        .rfind("Lorem ipsum ")
+        .map_or(note_text.len() / 2, |p| p + "Lorem ipsum ".len());
     if let Some(t) = app.state.tabs.active_tab_mut() {
         t.pending_cursor = Some(mid..mid);
     }
@@ -91,14 +113,28 @@ fn setup_app(note_text: &str, mode: ViewMode, tree_dirs: usize) -> (TempDir, Con
 
 fn backspace_events() -> Vec<Event> {
     vec![
-        Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-        Event::Key { key: Key::Backspace, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        Event::Key {
+            key: Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        },
+        Event::Key {
+            key: Key::Backspace,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        },
     ]
 }
 
 fn bench_editor_highlight_layout(c: &mut Criterion) {
     let text_a = make_note(100 * 1024);
-    let mid = text_a[..text_a.len() / 2].rfind("Lorem ipsum ").map_or(text_a.len() / 2, |p| p + "Lorem ipsum ".len());
+    let mid = text_a[..text_a.len() / 2]
+        .rfind("Lorem ipsum ")
+        .map_or(text_a.len() / 2, |p| p + "Lorem ipsum ".len());
     let mut text_b = text_a.clone();
     text_b.insert(mid, 'x');
     let style = EditorStyle::from_model(&editor_colors(false, 14.0));
@@ -116,7 +152,12 @@ fn bench_editor_highlight_layout(c: &mut Criterion) {
         b.iter(|| {
             flip = !flip;
             let t = if flip { &text_a } else { &alt };
-            black_box(highlight::layout(black_box(t), FileKind::Markdown, &style, 800.0))
+            black_box(highlight::layout(
+                black_box(t),
+                FileKind::Markdown,
+                &style,
+                800.0,
+            ))
         })
     });
     let _ = highlight::layout(&text_a, FileKind::Markdown, &style, 800.0);
@@ -125,7 +166,12 @@ fn bench_editor_highlight_layout(c: &mut Criterion) {
         b.iter(|| {
             let t = if kflip { &text_b } else { &text_a };
             kflip = !kflip;
-            black_box(highlight::layout(black_box(t), FileKind::Markdown, &style, 800.0))
+            black_box(highlight::layout(
+                black_box(t),
+                FileKind::Markdown,
+                &style,
+                800.0,
+            ))
         })
     });
     group.finish();
@@ -143,7 +189,9 @@ fn bench_app_frames(c: &mut Criterion) {
     // 1. Steady idle frame in Source mode (~100 KB, sidebar with 200 expanded dirs).
     {
         let (_dir, ctx, mut app, _) = setup_app(&note_100k, ViewMode::Source, 200);
-        group.bench_function("idle_100kb_source_200_dirs", |b| b.iter(|| cpu_frame(&ctx, &mut app, vec![])));
+        group.bench_function("idle_100kb_source_200_dirs", |b| {
+            b.iter(|| cpu_frame(&ctx, &mut app, vec![]))
+        });
     }
 
     // 2. Keystroke edit frame in Source mode (~100 KB).
@@ -161,7 +209,11 @@ fn bench_app_frames(c: &mut Criterion) {
         let mut insert_next = true;
         group.bench_function("keystroke_100kb_source", |b| {
             b.iter(|| {
-                let evs = if insert_next { vec![Event::Text("a".into())] } else { backspace_events() };
+                let evs = if insert_next {
+                    vec![Event::Text("a".into())]
+                } else {
+                    backspace_events()
+                };
                 insert_next = !insert_next;
                 cpu_frame(&ctx, &mut app, evs);
             })
@@ -173,7 +225,10 @@ fn bench_app_frames(c: &mut Criterion) {
         let (_dir, ctx, mut app, path) = setup_app(&note_350k, ViewMode::Source, 50);
         let tab_id = app.state.tabs.active_tab().unwrap().id;
         let st0 = app.state.ui.editor.stats(tab_id).unwrap();
-        assert!(st0.placeholders > 0, "expected big-note placeholder layout path");
+        assert!(
+            st0.placeholders > 0,
+            "expected big-note placeholder layout path"
+        );
 
         let v0 = app.state.docs.get(&path).unwrap().version;
         cpu_frame(&ctx, &mut app, vec![Event::Text("a".into())]);
@@ -183,7 +238,11 @@ fn bench_app_frames(c: &mut Criterion) {
         let mut insert_next = true;
         group.bench_function("keystroke_360kb_big_source", |b| {
             b.iter(|| {
-                let evs = if insert_next { vec![Event::Text("a".into())] } else { backspace_events() };
+                let evs = if insert_next {
+                    vec![Event::Text("a".into())]
+                } else {
+                    backspace_events()
+                };
                 insert_next = !insert_next;
                 cpu_frame(&ctx, &mut app, evs);
             })
@@ -193,7 +252,9 @@ fn bench_app_frames(c: &mut Criterion) {
     // 4. Steady idle frame in Split mode (~100 KB, editor + markdown preview + scrollsync + statusbar + sidebar).
     {
         let (_dir, ctx, mut app, _) = setup_app(&note_100k, ViewMode::Split, 50);
-        group.bench_function("idle_100kb_split", |b| b.iter(|| cpu_frame(&ctx, &mut app, vec![])));
+        group.bench_function("idle_100kb_split", |b| {
+            b.iter(|| cpu_frame(&ctx, &mut app, vec![]))
+        });
     }
 
     // 5. Keystroke edit frame in Split mode (~100 KB).
@@ -207,7 +268,11 @@ fn bench_app_frames(c: &mut Criterion) {
         let mut insert_next = true;
         group.bench_function("keystroke_100kb_split", |b| {
             b.iter(|| {
-                let evs = if insert_next { vec![Event::Text("a".into())] } else { backspace_events() };
+                let evs = if insert_next {
+                    vec![Event::Text("a".into())]
+                } else {
+                    backspace_events()
+                };
                 insert_next = !insert_next;
                 cpu_frame(&ctx, &mut app, evs);
             })

@@ -19,7 +19,9 @@ pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
 
 /// Runs a command: the core runs everything framework-free, the commands it hands back are finished here.
 pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) {
-    let Some(cmd) = iron_sheets_app_core::command::execute(state, platform, cmd) else { return };
+    let Some(cmd) = iron_sheets_app_core::command::execute(state, platform, cmd) else {
+        return;
+    };
     let w = platform.waker();
     match cmd {
         Command::AddRootDialog => dialogs::pick_folder(&mut state.dialogs, &w),

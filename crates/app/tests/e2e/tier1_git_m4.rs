@@ -2,10 +2,10 @@ use super::driver::*;
 #[cfg(feature = "git")]
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
-#[cfg(feature = "git")]
-use egui_kittest::kittest::{NodeT, Queryable};
 #[cfg(not(feature = "git"))]
 use egui_kittest::kittest::Queryable;
+#[cfg(feature = "git")]
+use egui_kittest::kittest::{NodeT, Queryable};
 #[cfg(feature = "git")]
 use std::time::Duration;
 
@@ -26,7 +26,17 @@ fn t1_f11_git_repo_branch_and_tree_badges() {
     let notes = fx.notes();
     init_git_repo(&notes);
     std::fs::write(notes.join(".gitignore"), "*.tmp\n").expect("write .gitignore");
-    run_git(&notes, &["add", ".gitignore", "Welcome.md", "Ideas.md", "Reading.md", "Projects"]);
+    run_git(
+        &notes,
+        &[
+            "add",
+            ".gitignore",
+            "Welcome.md",
+            "Ideas.md",
+            "Reading.md",
+            "Projects",
+        ],
+    );
     run_git(&notes, &["commit", "-m", "initial commit"]);
 
     // Create M, A, and ? states.
@@ -36,13 +46,19 @@ fn t1_f11_git_repo_branch_and_tree_badges() {
     std::fs::write(notes.join("Untracked.md"), "# Untracked\n").expect("write Untracked");
 
     let mut h = launch(fx.opts(vec![notes.clone()]));
-    wait_until(&mut h, Duration::from_secs(10), "statusbar branch and dirty count", |h| {
-        h.query_by_label("main").is_some() && h.query_by_label_contains("*").is_some()
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "statusbar branch and dirty count",
+        |h| h.query_by_label("main").is_some() && h.query_by_label_contains("*").is_some(),
+    );
 
     assert_eq!(tree_item_desc(&h, "Ideas.md").as_deref(), Some("modified"));
     assert_eq!(tree_item_desc(&h, "Added.md").as_deref(), Some("added"));
-    assert_eq!(tree_item_desc(&h, "Untracked.md").as_deref(), Some("untracked"));
+    assert_eq!(
+        tree_item_desc(&h, "Untracked.md").as_deref(),
+        Some("untracked")
+    );
     assert_eq!(tree_item_desc(&h, "Welcome.md"), None);
 }
 
@@ -71,9 +87,12 @@ fn t1_f11_git_ignored_files_dimmed() {
     });
 
     click_tree_item(&mut h, "secret");
-    wait_until(&mut h, Duration::from_secs(5), "KeyNote.md visible and ignored", |h| {
-        tree_item_desc(h, "KeyNote.md").as_deref() == Some("ignored")
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(5),
+        "KeyNote.md visible and ignored",
+        |h| tree_item_desc(h, "KeyNote.md").as_deref() == Some("ignored"),
+    );
 
     let rows = iron_sheets::theme::recorded_rows(&h.ctx, "files");
     let normal_col = rows
@@ -86,8 +105,14 @@ fn t1_f11_git_ignored_files_dimmed() {
         .find(|(p, _)| p.ends_with("KeyNote.md"))
         .map(|(_, c)| *c)
         .expect("KeyNote.md recorded row");
-    assert_ne!(normal_col, ignored_col, "ignored note must render dimmed vs normal note");
-    assert!(h.query_by_label("*1").is_some(), "ignored files do not inflate dirty count");
+    assert_ne!(
+        normal_col, ignored_col,
+        "ignored note must render dimmed vs normal note"
+    );
+    assert!(
+        h.query_by_label("*1").is_some(),
+        "ignored files do not inflate dirty count"
+    );
 }
 
 #[cfg(feature = "git")]
@@ -111,7 +136,10 @@ fn t1_f11_git_live_edit_save_updates_status_and_gutter() {
     });
     click_tree_item(&mut h, "GutterNote.md");
     let clean_left = editor_rect(&h).left();
-    assert!(h.query_by_label_contains("*").is_none(), "repo initially clean");
+    assert!(
+        h.query_by_label_contains("*").is_none(),
+        "repo initially clean"
+    );
 
     // Edit in editor and save; wait for 8 px diff gutter shift + statusbar *1 + modified badge.
     h.get_by_role(Role::MultilineTextInput).click();
@@ -119,11 +147,16 @@ fn t1_f11_git_live_edit_save_updates_status_and_gutter() {
     type_text(&mut h, "Edited ");
     press_shortcut(&mut h, Modifiers::COMMAND, Key::S);
 
-    wait_until(&mut h, Duration::from_secs(10), "diff gutter shift, *1, and modified badge", |h| {
-        editor_rect(h).left() >= clean_left + 7.5
-            && h.query_by_label("*1").is_some()
-            && tree_item_desc(h, "GutterNote.md").as_deref() == Some("modified")
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "diff gutter shift, *1, and modified badge",
+        |h| {
+            editor_rect(h).left() >= clean_left + 7.5
+                && h.query_by_label("*1").is_some()
+                && tree_item_desc(h, "GutterNote.md").as_deref() == Some("modified")
+        },
+    );
 
     let ed_r = editor_rect(&h);
     let top_y = ed_r.top().max(74.0);
@@ -154,16 +187,25 @@ fn t1_f11_git_external_commit_refreshes_snapshot() {
     std::fs::write(notes.join("Welcome.md"), "# Welcome\n\nExternal change.\n").expect("write");
 
     let mut h = launch(fx.opts(vec![notes.clone()]));
-    wait_until(&mut h, Duration::from_secs(10), "dirty *1 and modified badge", |h| {
-        h.query_by_label("*1").is_some() && tree_item_desc(h, "Welcome.md").as_deref() == Some("modified")
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "dirty *1 and modified badge",
+        |h| {
+            h.query_by_label("*1").is_some()
+                && tree_item_desc(h, "Welcome.md").as_deref() == Some("modified")
+        },
+    );
 
     run_git(&notes, &["add", "-A"]);
     run_git(&notes, &["commit", "-m", "external commit"]);
 
-    wait_until(&mut h, Duration::from_secs(10), "dirty count and badge cleared after external commit", |h| {
-        h.query_by_label("*1").is_none() && tree_item_desc(h, "Welcome.md").is_none()
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "dirty count and badge cleared after external commit",
+        |h| h.query_by_label("*1").is_none() && tree_item_desc(h, "Welcome.md").is_none(),
+    );
 }
 
 #[cfg(feature = "git")]
@@ -181,11 +223,16 @@ fn t1_f11_git_settings_toggle_disables_cleanly() {
     std::fs::write(notes.join("Welcome.md"), "# Welcome\n\nEdited.\n").expect("write");
 
     let mut h = launch(fx.opts(vec![notes.clone()]));
-    wait_until(&mut h, Duration::from_secs(10), "git status and tab active", |h| {
-        h.query_by_label("main").is_some()
-            && h.query_by_label("*1").is_some()
-            && h.query_by_label("Git").is_some()
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "git status and tab active",
+        |h| {
+            h.query_by_label("main").is_some()
+                && h.query_by_label("*1").is_some()
+                && h.query_by_label("Git").is_some()
+        },
+    );
 
     // Open Settings -> Modules -> toggle "Git integration" off.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::Comma);
@@ -193,8 +240,14 @@ fn t1_f11_git_settings_toggle_disables_cleanly() {
     click_label(&mut h, "Git integration");
     press_key(&mut h, Key::Escape);
 
-    assert!(h.query_by_label("main").is_none(), "branch removed from statusbar");
-    assert!(h.query_by_label("*1").is_none(), "dirty count removed from statusbar");
+    assert!(
+        h.query_by_label("main").is_none(),
+        "branch removed from statusbar"
+    );
+    assert!(
+        h.query_by_label("*1").is_none(),
+        "dirty count removed from statusbar"
+    );
     assert!(h.query_by_label("Git").is_none(), "Git sidebar tab removed");
 
     // Re-enable in Settings -> Modules.
@@ -203,11 +256,16 @@ fn t1_f11_git_settings_toggle_disables_cleanly() {
     click_label(&mut h, "Git integration");
     press_key(&mut h, Key::Escape);
 
-    wait_until(&mut h, Duration::from_secs(10), "git status and tab restored", |h| {
-        h.query_by_label("main").is_some()
-            && h.query_by_label("*1").is_some()
-            && h.query_by_label("Git").is_some()
-    });
+    wait_until(
+        &mut h,
+        Duration::from_secs(10),
+        "git status and tab restored",
+        |h| {
+            h.query_by_label("main").is_some()
+                && h.query_by_label("*1").is_some()
+                && h.query_by_label("Git").is_some()
+        },
+    );
 }
 
 #[cfg(not(feature = "git"))]

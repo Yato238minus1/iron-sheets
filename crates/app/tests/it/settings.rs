@@ -14,19 +14,32 @@ type H = Harness<'static, Slot>;
 
 fn open_note(h: &mut H, name: &str) -> std::path::PathBuf {
     let p = h.state_mut().app().state.workspace.roots[0].join(name);
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
     settle(h);
     p
 }
 
 fn view(h: &mut H) -> ViewMode {
-    h.state_mut().app().state.tabs.active_tab().expect("tab").view
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .view
 }
 
 fn bind(h: &mut H, id: &str, keys: &[&str]) {
     let st = &mut h.state_mut().app().state;
     let i = st.keymap.index_of(id).expect("command id");
-    let v: Vec<Shortcut> = keys.iter().map(|k| parse_shortcut(k).expect("shortcut")).collect();
+    let v: Vec<Shortcut> = keys
+        .iter()
+        .map(|k| parse_shortcut(k).expect("shortcut"))
+        .collect();
     settings::set_bindings(st, i, v);
 }
 
@@ -83,8 +96,16 @@ fn recording_captures_next_key_and_reports_conflicts() {
     let st = &h.state_mut().app().state;
     assert!(st.settings.recording.is_none());
     assert_eq!(st.keymap.conflicts.len(), 1, "{:?}", st.keymap.conflicts);
-    assert!(st.settings.note.starts_with("Conflict"), "{}", st.settings.note);
-    assert!(h.get_all_by_label_contains("Conflict: Ctrl+E").next().is_some());
+    assert!(
+        st.settings.note.starts_with("Conflict"),
+        "{}",
+        st.settings.note
+    );
+    assert!(
+        h.get_all_by_label_contains("Conflict: Ctrl+E")
+            .next()
+            .is_some()
+    );
     shot(&mut h, "settings_keyboard_conflict");
     // A bare letter is refused.
     {
@@ -94,8 +115,15 @@ fn recording_captures_next_key_and_reports_conflicts() {
     h.key_press(Key::A);
     settle(&mut h);
     let st = &h.state_mut().app().state;
-    assert!(st.settings.note.contains("needs Ctrl or Alt"), "{}", st.settings.note);
-    assert_eq!(st.keymap.bindings[st.keymap.index_of("view.sync").expect("id")].len(), 1);
+    assert!(
+        st.settings.note.contains("needs Ctrl or Alt"),
+        "{}",
+        st.settings.note
+    );
+    assert_eq!(
+        st.keymap.bindings[st.keymap.index_of("view.sync").expect("id")].len(),
+        1
+    );
 }
 
 #[test]
@@ -115,7 +143,15 @@ fn settings_persist_across_restart() {
     assert_eq!(st.config.exclude_globs, vec!["*.bak".to_string()]);
     let i = st.keymap.index_of("file.save").expect("id");
     assert_eq!(st.keymap.bindings[i].len(), 2);
-    assert_eq!(st.keymap.hint(all_commands().iter().position(|c| c.id == "file.save").expect("cmd")), "Ctrl+Alt+S");
+    assert_eq!(
+        st.keymap.hint(
+            all_commands()
+                .iter()
+                .position(|c| c.id == "file.save")
+                .expect("cmd")
+        ),
+        "Ctrl+Alt+S"
+    );
 }
 
 #[test]
@@ -125,9 +161,16 @@ fn broken_config_falls_back_to_defaults_with_a_message() {
     std::fs::write(AppConfig::file(&fx.dirs()), b"{ this is not json").expect("write");
     let mut h = harness(restart_opts(&fx));
     let st = &h.state_mut().app().state;
-    assert_eq!(st.config.autosave_delay_ms, AppConfig::default().autosave_delay_ms);
+    assert_eq!(
+        st.config.autosave_delay_ms,
+        AppConfig::default().autosave_delay_ms
+    );
     assert!(st.keymap.conflicts.is_empty());
-    let msg = st.status.current().map(|m| m.text.clone()).unwrap_or_default();
+    let msg = st
+        .status
+        .current()
+        .map(|m| m.text.clone())
+        .unwrap_or_default();
     assert!(msg.contains("not valid JSON"), "{msg:?}");
     // One bad value keeps the rest.
     std::fs::write(AppConfig::file(&fx.dirs()), br#"{"autosave": "maybe", "editor_font_size": 17.0, "keybindings": {"file.save": ["Bogus+"]}}"#)
@@ -145,16 +188,37 @@ fn autosave_off_keeps_the_document_dirty() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     let p = open_note(&mut h, "Ideas.md");
     h.state_mut().app().state.config.autosave = false;
-    h.state_mut().app().state.commands.push(Command::ApplyEdit { path: p.clone(), range: 0..0, insert: "EDIT ".into(), select: None });
+    h.state_mut().app().state.commands.push(Command::ApplyEdit {
+        path: p.clone(),
+        range: 0..0,
+        insert: "EDIT ".into(),
+        select: None,
+    });
     settle(&mut h);
     std::thread::sleep(Duration::from_millis(300));
     h.run_steps(3);
-    assert!(h.state_mut().app().state.docs.get(&p).expect("doc").is_dirty());
-    assert!(!std::fs::read_to_string(&p).expect("read").starts_with("EDIT"));
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .docs
+            .get(&p)
+            .expect("doc")
+            .is_dirty()
+    );
+    assert!(
+        !std::fs::read_to_string(&p)
+            .expect("read")
+            .starts_with("EDIT")
+    );
     h.state_mut().app().state.config.autosave = true;
     std::thread::sleep(Duration::from_millis(300));
     h.run_steps(3);
-    assert!(std::fs::read_to_string(&p).expect("read").starts_with("EDIT"));
+    assert!(
+        std::fs::read_to_string(&p)
+            .expect("read")
+            .starts_with("EDIT")
+    );
 }
 
 #[test]
@@ -164,12 +228,34 @@ fn wrap_off_makes_long_lines_one_row() {
     std::fs::write(fx.notes().join("Long.md"), &long).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
     open_note(&mut h, "Long.md");
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").view = ViewMode::Source;
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .view = ViewMode::Source;
     settle(&mut h);
-    let wrapped = h.state_mut().app().state.tabs.active_tab().expect("tab").editor_scroll.content_h;
+    let wrapped = h
+        .state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .editor_scroll
+        .content_h;
     h.state_mut().app().state.config.editor_wrap = false;
     settle(&mut h);
-    let flat = h.state_mut().app().state.tabs.active_tab().expect("tab").editor_scroll.content_h;
+    let flat = h
+        .state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab()
+        .expect("tab")
+        .editor_scroll
+        .content_h;
     assert!(wrapped > flat * 2.0, "wrapped {wrapped} flat {flat}");
 }
 
@@ -199,10 +285,19 @@ fn settings_window_sections_and_search() {
     open_note(&mut h, "Welcome.md");
     h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
     settle(&mut h);
-    assert!(h.state_mut().app().state.settings.open, "Ctrl+, opens settings");
+    assert!(
+        h.state_mut().app().state.settings.open,
+        "Ctrl+, opens settings"
+    );
     h.get_by_label("Autosave");
     shot(&mut h, "settings_general");
-    for s in [Section::Editor, Section::Preview, Section::Typst, Section::Files, Section::Keyboard] {
+    for s in [
+        Section::Editor,
+        Section::Preview,
+        Section::Typst,
+        Section::Files,
+        Section::Keyboard,
+    ] {
         h.state_mut().app().state.settings.section = s;
         settle(&mut h);
         shot(&mut h, &format!("settings_{}", s.title().to_lowercase()));
@@ -235,18 +330,33 @@ fn keymap_dispatch_cost_old_vs_new() {
     let km = Keymap::defaults();
     let legacy_order: Vec<Shortcut> = {
         let mut v: Vec<Shortcut> = all_commands().iter().filter_map(|c| c.shortcut).collect();
-        v.sort_by_key(|s| std::cmp::Reverse(s.mods.alt as u32 + s.mods.ctrl as u32 + s.mods.shift as u32 + s.mods.command as u32));
+        v.sort_by_key(|s| {
+            std::cmp::Reverse(
+                s.mods.alt as u32
+                    + s.mods.ctrl as u32
+                    + s.mods.shift as u32
+                    + s.mods.command as u32,
+            )
+        });
         v
     };
     let legacy = |ctx: &egui::Context| -> usize {
         // The previous implementation: allocate, sort, probe every command.
-        let mut order: Vec<&iron_sheets::command::CommandInfo> = all_commands().iter().filter(|c| c.shortcut.is_some()).collect();
-        order
-            .sort_by_key(|c| std::cmp::Reverse(c.shortcut.map_or(0, |s| s.mods.alt as u32 + s.mods.ctrl as u32 + s.mods.shift as u32 + s.mods.command as u32)));
+        let mut order: Vec<&iron_sheets::command::CommandInfo> = all_commands()
+            .iter()
+            .filter(|c| c.shortcut.is_some())
+            .collect();
+        order.sort_by_key(|c| {
+            std::cmp::Reverse(c.shortcut.map_or(0, |s| {
+                s.mods.alt as u32 + s.mods.ctrl as u32 + s.mods.shift as u32 + s.mods.command as u32
+            }))
+        });
         let mut n = 0;
         for info in order {
             if let Some(s) = info.shortcut {
-                if ctx.input_mut(|i| i.consume_shortcut(&iron_sheets::keys_egui::shortcut_to_egui(&s))) {
+                if ctx.input_mut(|i| {
+                    i.consume_shortcut(&iron_sheets::keys_egui::shortcut_to_egui(&s))
+                }) {
                     n += 1;
                 }
             }
@@ -255,12 +365,21 @@ fn keymap_dispatch_cost_old_vs_new() {
     };
     let _ = legacy_order;
     let press = |k: Key, m: Modifiers| egui::RawInput {
-        events: vec![Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers: m }],
+        events: vec![Event::Key {
+            key: k,
+            physical_key: Some(k),
+            pressed: true,
+            repeat: false,
+            modifiers: m,
+        }],
         ..Default::default()
     };
     let n = 2000;
     let mut results = Vec::new();
-    for (name, input) in [("no key", None), ("Ctrl+S", Some(press(Key::S, Modifiers::COMMAND)))] {
+    for (name, input) in [
+        ("no key", None),
+        ("Ctrl+S", Some(press(Key::S, Modifiers::COMMAND))),
+    ] {
         let (mut t_old, mut t_new) = (Duration::ZERO, Duration::ZERO);
         let (mut hit_old, mut hit_new) = (0, 0);
         for _ in 0..n {
@@ -280,7 +399,11 @@ fn keymap_dispatch_cost_old_vs_new() {
             .drop_without_applying_deltas();
         }
         assert_eq!(hit_old, hit_new, "{name}: same commands fire");
-        results.push(format!("{name}: old {:.2} us, new {:.2} us per frame", t_old.as_secs_f64() * 1e6 / n as f64, t_new.as_secs_f64() * 1e6 / n as f64));
+        results.push(format!(
+            "{name}: old {:.2} us, new {:.2} us per frame",
+            t_old.as_secs_f64() * 1e6 / n as f64,
+            t_new.as_secs_f64() * 1e6 / n as f64
+        ));
     }
     println!("DISPATCH {}", results.join(" | "));
 }

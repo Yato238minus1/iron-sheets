@@ -17,7 +17,12 @@ use std::fmt::Write as _;
 
 /// Converts the body of a LaTeX math formula (no surrounding `$`) to Typst math source.
 pub fn latex_to_typst(src: &str) -> Result<String, String> {
-    let mut p = Parser { s: src.as_bytes(), src, i: 0, depth: 0 };
+    let mut p = Parser {
+        s: src.as_bytes(),
+        src,
+        i: 0,
+        depth: 0,
+    };
     let toks = p.seq(&End::Eof)?;
     Ok(toks.join(" "))
 }
@@ -78,7 +83,9 @@ impl<'a> Parser<'a> {
 
     fn peek(&mut self) -> Tok {
         self.skip_ws();
-        let Some(&c) = self.s.get(self.i) else { return Tok::Eof };
+        let Some(&c) = self.s.get(self.i) else {
+            return Tok::Eof;
+        };
         if c == b'\\' {
             let st = self.i + 1;
             let mut e = st;
@@ -197,7 +204,9 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         let mut atom = self.atom()?;
-        let Some(atom_ready) = atom.take() else { return Ok(()) };
+        let Some(atom_ready) = atom.take() else {
+            return Ok(());
+        };
         let mut a = atom_ready;
         self.scripts(&mut a, out)
     }
@@ -228,7 +237,11 @@ impl<'a> Parser<'a> {
         }
         // `\underbrace{x}_{y}` / `\overbrace{x}^{y}`: the label belongs to the brace.
         if let Some((f, body)) = a.brace.take() {
-            let label = if f == "underbrace" { sub.take() } else { sup.take() };
+            let label = if f == "underbrace" {
+                sub.take()
+            } else {
+                sup.take()
+            };
             a.text = match label {
                 Some(l) => format!("{f}({body}, {l})"),
                 None => format!("{f}({body})"),
@@ -310,7 +323,11 @@ impl<'a> Parser<'a> {
     /// `None` for items that produce nothing (e.g. `\displaystyle`).
     fn atom(&mut self) -> Result<Option<Atom>, String> {
         self.depth += 1;
-        let r = if self.depth > MAX_DEPTH { Err("LaTeX formula is nested too deeply".to_string()) } else { self.atom_inner() };
+        let r = if self.depth > MAX_DEPTH {
+            Err("LaTeX formula is nested too deeply".to_string())
+        } else {
+            self.atom_inner()
+        };
         self.depth -= 1;
         r
     }
@@ -385,9 +402,24 @@ impl<'a> Parser<'a> {
         }
         match name {
             // ----- ignored declarations
-            "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" | "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr"
-            | "big" | "Big" | "bigg" | "Bigg" | "relax" | "protect" => {
-                if matches!(name, "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" | "big" | "Big" | "bigg" | "Bigg") {
+            "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" | "bigl"
+            | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" | "big" | "Big"
+            | "bigg" | "Bigg" | "relax" | "protect" => {
+                if matches!(
+                    name,
+                    "bigl"
+                        | "bigr"
+                        | "Bigl"
+                        | "Bigr"
+                        | "biggl"
+                        | "biggr"
+                        | "Biggl"
+                        | "Biggr"
+                        | "big"
+                        | "Big"
+                        | "bigg"
+                        | "Bigg"
+                ) {
                     // sized delimiter: keep the delimiter itself
                     return self.delim_atom();
                 }
@@ -456,7 +488,11 @@ impl<'a> Parser<'a> {
                 let g = self.arg_text_or_math()?;
                 if name == "operatorname" || name == "mathop" {
                     let q = quote_if_word(&g);
-                    return Ok(Some(Atom::new(if star { format!("op({q}, limits: #true)") } else { format!("op({q})") })));
+                    return Ok(Some(Atom::new(if star {
+                        format!("op({q}, limits: #true)")
+                    } else {
+                        format!("op({q})")
+                    })));
                 }
                 Ok(Some(Atom::new(format!("upright({})", quote_if_word(&g)))))
             }
@@ -474,8 +510,15 @@ impl<'a> Parser<'a> {
             }
             "underbrace" | "overbrace" => {
                 let body = self.arg()?;
-                let f = if name == "underbrace" { "underbrace" } else { "overbrace" };
-                Ok(Some(Atom { text: String::new(), brace: Some((f, body)) }))
+                let f = if name == "underbrace" {
+                    "underbrace"
+                } else {
+                    "overbrace"
+                };
+                Ok(Some(Atom {
+                    text: String::new(),
+                    brace: Some((f, body)),
+                }))
             }
             "left" => {
                 let open = self.delim()?;
@@ -508,7 +551,9 @@ impl<'a> Parser<'a> {
             }
             "boxed" => {
                 let a = self.arg()?;
-                Ok(Some(Atom::new(format!("#box(stroke: 0.5pt, inset: 3pt, $ {a} $)"))))
+                Ok(Some(Atom::new(format!(
+                    "#box(stroke: 0.5pt, inset: 3pt, $ {a} $)"
+                ))))
             }
             "stackrel" | "overset" => {
                 let (a, b) = (self.arg()?, self.arg()?);
@@ -520,7 +565,9 @@ impl<'a> Parser<'a> {
             }
             "pmod" => {
                 let a = self.arg()?;
-                Ok(Some(Atom::new(format!("quad paren.l \"mod\" med {a} paren.r"))))
+                Ok(Some(Atom::new(format!(
+                    "quad paren.l \"mod\" med {a} paren.r"
+                ))))
             }
             "bmod" => simple("\"mod\""),
             "mod" => simple("quad \"mod\""),
@@ -620,7 +667,19 @@ impl<'a> Parser<'a> {
             _ => None,
         };
         let is_cases = matches!(base, "cases" | "dcases" | "rcases");
-        let is_aligned = matches!(base, "aligned" | "align" | "alignat" | "split" | "gathered" | "gather" | "eqnarray" | "equation" | "multline" | "flalign");
+        let is_aligned = matches!(
+            base,
+            "aligned"
+                | "align"
+                | "alignat"
+                | "split"
+                | "gathered"
+                | "gather"
+                | "eqnarray"
+                | "equation"
+                | "multline"
+                | "flalign"
+        );
         if matrix_delim.is_none() && !is_cases && !is_aligned {
             return Err(format!("unsupported LaTeX environment `{env}`"));
         }
@@ -656,7 +715,12 @@ impl<'a> Parser<'a> {
                         r.push(Vec::new());
                     }
                 }
-                Tok::Cmd(st, e) if matches!(self.cmd_name(st, e), "hline" | "toprule" | "midrule" | "bottomrule") => {
+                Tok::Cmd(st, e)
+                    if matches!(
+                        self.cmd_name(st, e),
+                        "hline" | "toprule" | "midrule" | "bottomrule"
+                    ) =>
+                {
                     self.i = e;
                 }
                 _ => {
@@ -680,13 +744,30 @@ impl<'a> Parser<'a> {
         }
         let cell = |c: &Vec<String>| c.join(" ");
         let text = if let Some(delim) = matrix_delim {
-            let body: Vec<String> = rows.iter().map(|r| r.iter().map(cell).collect::<Vec<_>>().join(", ")).collect();
-            if delim == "#none" { format!("mat(delim: #none, {})", body.join("; ")) } else { format!("mat(delim: {delim}, {})", body.join("; ")) }
+            let body: Vec<String> = rows
+                .iter()
+                .map(|r| r.iter().map(cell).collect::<Vec<_>>().join(", "))
+                .collect();
+            if delim == "#none" {
+                format!("mat(delim: #none, {})", body.join("; "))
+            } else {
+                format!("mat(delim: {delim}, {})", body.join("; "))
+            }
         } else if is_cases {
-            let body: Vec<String> = rows.iter().map(|r| r.iter().map(cell).collect::<Vec<_>>().join(" quad ")).collect();
-            if base == "rcases" { format!("cases(reverse: #true, {})", body.join(", ")) } else { format!("cases({})", body.join(", ")) }
+            let body: Vec<String> = rows
+                .iter()
+                .map(|r| r.iter().map(cell).collect::<Vec<_>>().join(" quad "))
+                .collect();
+            if base == "rcases" {
+                format!("cases(reverse: #true, {})", body.join(", "))
+            } else {
+                format!("cases({})", body.join(", "))
+            }
         } else {
-            let body: Vec<String> = rows.iter().map(|r| r.iter().map(cell).collect::<Vec<_>>().join(" & ")).collect();
+            let body: Vec<String> = rows
+                .iter()
+                .map(|r| r.iter().map(cell).collect::<Vec<_>>().join(" & "))
+                .collect();
             body.join(" \\ ")
         };
         Ok(Some(Atom::new(text)))
@@ -695,7 +776,11 @@ impl<'a> Parser<'a> {
 
 /// `abc` -> `"abc"`; anything else is left as converted math.
 fn quote_if_word(s: &str) -> String {
-    if !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphabetic()) && s.len() > 1 { format!("\"{s}\"") } else { s.to_string() }
+    if !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphabetic()) && s.len() > 1 {
+        format!("\"{s}\"")
+    } else {
+        s.to_string()
+    }
 }
 
 /// Typst string literal.
@@ -978,7 +1063,10 @@ mod tests {
     fn symbols() {
         assert_eq!(c("\\alpha\\leq\\beta"), "alpha <= beta");
         assert_eq!(c("a\\cdot b\\times c"), "a dot.op b times c");
-        assert_eq!(c("\\int_0^\\infty e^{-x}\\,dx"), "integral_(0)^(oo) e^(minus x) thin d x");
+        assert_eq!(
+            c("\\int_0^\\infty e^{-x}\\,dx"),
+            "integral_(0)^(oo) e^(minus x) thin d x"
+        );
         assert_eq!(c("A\\to B"), "A -> B");
     }
 
@@ -987,17 +1075,32 @@ mod tests {
         assert_eq!(c("\\left( a \\right)"), "lr(paren.l a paren.r)");
         assert_eq!(c("\\left\\{ a, b \\right."), "lr(brace.l a comma b)");
         assert_eq!(c("\\left[0,1\\right)"), "lr(bracket.l 0 comma 1 paren.r)");
-        assert_eq!(c("\\left\\langle x \\right\\rangle"), "lr(chevron.l x chevron.r)");
+        assert_eq!(
+            c("\\left\\langle x \\right\\rangle"),
+            "lr(chevron.l x chevron.r)"
+        );
         assert!(c("\\left( a").starts_with("ERR"));
         assert!(c("a \\right)").starts_with("ERR"));
     }
 
     #[test]
     fn environments() {
-        assert_eq!(c("\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}"), "mat(delim: \"(\", a, b; c, d)");
-        assert_eq!(c("\\begin{matrix}1&2\\\\3&4\\\\\\end{matrix}"), "mat(delim: #none, 1, 2; 3, 4)");
-        assert_eq!(c("\\begin{cases} x & x>0 \\\\ 0 & \\text{else} \\end{cases}"), "cases(x quad x > 0, 0 quad \"else\")");
-        assert_eq!(c("\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}"), "a & = b \\ c & = d");
+        assert_eq!(
+            c("\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}"),
+            "mat(delim: \"(\", a, b; c, d)"
+        );
+        assert_eq!(
+            c("\\begin{matrix}1&2\\\\3&4\\\\\\end{matrix}"),
+            "mat(delim: #none, 1, 2; 3, 4)"
+        );
+        assert_eq!(
+            c("\\begin{cases} x & x>0 \\\\ 0 & \\text{else} \\end{cases}"),
+            "cases(x quad x > 0, 0 quad \"else\")"
+        );
+        assert_eq!(
+            c("\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}"),
+            "a & = b \\ c & = d"
+        );
         assert!(c("\\begin{pmatrix} a").starts_with("ERR"));
         assert!(c("\\begin{foo} a \\end{foo}").starts_with("ERR"));
         assert!(c("\\begin{pmatrix} a \\end{bmatrix}").starts_with("ERR"));
@@ -1053,7 +1156,9 @@ mod tests {
         for _ in 0..3000 {
             let mut s = String::new();
             for _ in 0..12 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 s.push_str(alphabet[(seed >> 33) as usize % alphabet.len()]);
             }
             let _ = latex_to_typst(&s);

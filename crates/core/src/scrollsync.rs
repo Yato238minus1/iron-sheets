@@ -63,12 +63,25 @@ mod tests {
         assert!(m.is_empty());
         assert_eq!((m.y_for_line(5.0), m.line_for_y(5.0)), (0.0, 0.0));
         let m = ScrollMap::from_points(vec![(3.0, 40.0)]);
-        assert_eq!((m.y_for_line(0.0), m.y_for_line(9.0), m.line_for_y(0.0), m.line_for_y(99.0)), (40.0, 40.0, 3.0, 3.0));
+        assert_eq!(
+            (
+                m.y_for_line(0.0),
+                m.y_for_line(9.0),
+                m.line_for_y(0.0),
+                m.line_for_y(99.0)
+            ),
+            (40.0, 40.0, 3.0, 3.0)
+        );
     }
 
     #[test]
     fn interpolation_and_clamp() {
-        let m = ScrollMap::from_points(vec![(10.0, 100.0), (0.0, 0.0), (20.0, 400.0), (f32::NAN, 1.0)]);
+        let m = ScrollMap::from_points(vec![
+            (10.0, 100.0),
+            (0.0, 0.0),
+            (20.0, 400.0),
+            (f32::NAN, 1.0),
+        ]);
         assert_eq!(m.y_for_line(5.0), 50.0);
         assert_eq!(m.y_for_line(15.0), 250.0);
         assert_eq!(m.y_for_line(-3.0), 0.0);
@@ -79,7 +92,14 @@ mod tests {
 
     #[test]
     fn non_decreasing_forced_and_inverse() {
-        let m = ScrollMap::from_points(vec![(0.0, 0.0), (1.0, 50.0), (2.0, 30.0), (3.0, 30.0), (4.0, 80.0), (4.0, 90.0)]);
+        let m = ScrollMap::from_points(vec![
+            (0.0, 0.0),
+            (1.0, 50.0),
+            (2.0, 30.0),
+            (3.0, 30.0),
+            (4.0, 80.0),
+            (4.0, 90.0),
+        ]);
         let mut prev = -1.0;
         for i in 0..=400 {
             let l = i as f32 * 0.01;

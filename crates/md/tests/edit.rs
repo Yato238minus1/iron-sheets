@@ -16,9 +16,16 @@ fn fx(s: &str) -> (String, std::ops::Range<usize>) {
 /// Renders the result of an op with the selection markers, for readable asserts.
 fn show(text: &str, op: &EditOp) -> String {
     let t = op.apply(text);
-    assert!(t.is_char_boundary(op.select.start) && t.is_char_boundary(op.select.end), "{op:?}");
+    assert!(
+        t.is_char_boundary(op.select.start) && t.is_char_boundary(op.select.end),
+        "{op:?}"
+    );
     let (s, e) = (op.select.start, op.select.end);
-    if s == e { format!("{}|{}", &t[..s], &t[s..]) } else { format!("{}«{}»{}", &t[..s], &t[s..e], &t[e..]) }
+    if s == e {
+        format!("{}|{}", &t[..s], &t[s..])
+    } else {
+        format!("{}«{}»{}", &t[..s], &t[s..e], &t[e..])
+    }
 }
 
 fn enter(s: &str) -> Option<String> {
@@ -52,7 +59,10 @@ fn enter_continues_bullets() {
 fn enter_splits_the_line() {
     assert_eq!(enter("- ab|cd").unwrap(), "- ab\n- |cd");
     assert_eq!(enter("- |cd").unwrap(), "- \n- |cd");
-    assert_eq!(enter("line one\n- ab|cd\nafter").unwrap(), "line one\n- ab\n- |cd\nafter");
+    assert_eq!(
+        enter("line one\n- ab|cd\nafter").unwrap(),
+        "line one\n- ab\n- |cd\nafter"
+    );
 }
 
 #[test]
@@ -312,11 +322,29 @@ fn link_insertion() {
 #[test]
 fn wikilink_ctx() {
     let t = "see [[Not";
-    assert_eq!(wikilink_context(t, t.len()), Some(WikiCtx { start: 6, query: "Not" }));
+    assert_eq!(
+        wikilink_context(t, t.len()),
+        Some(WikiCtx {
+            start: 6,
+            query: "Not"
+        })
+    );
     let t = "[[";
-    assert_eq!(wikilink_context(t, 2), Some(WikiCtx { start: 2, query: "" }));
+    assert_eq!(
+        wikilink_context(t, 2),
+        Some(WikiCtx {
+            start: 2,
+            query: ""
+        })
+    );
     let t = "![[im";
-    assert_eq!(wikilink_context(t, 5), Some(WikiCtx { start: 3, query: "im" }));
+    assert_eq!(
+        wikilink_context(t, 5),
+        Some(WikiCtx {
+            start: 3,
+            query: "im"
+        })
+    );
     // closed link before the cursor
     assert_eq!(wikilink_context("[[a]] b", 7), None);
     // after | or #
@@ -325,17 +353,41 @@ fn wikilink_ctx() {
     // previous line does not count
     assert_eq!(wikilink_context("[[a\nb", 5), None);
     // cursor in the middle of an existing link body
-    assert_eq!(wikilink_context("[[Note]] x", 4), Some(WikiCtx { start: 2, query: "No" }));
+    assert_eq!(
+        wikilink_context("[[Note]] x", 4),
+        Some(WikiCtx {
+            start: 2,
+            query: "No"
+        })
+    );
     // second link on the line
     let t = "[[a]] and [[b";
-    assert_eq!(wikilink_context(t, t.len()), Some(WikiCtx { start: 12, query: "b" }));
+    assert_eq!(
+        wikilink_context(t, t.len()),
+        Some(WikiCtx {
+            start: 12,
+            query: "b"
+        })
+    );
     // multibyte query
     let t = "x [[é日";
-    assert_eq!(wikilink_context(t, t.len()), Some(WikiCtx { start: 4, query: "é日" }));
+    assert_eq!(
+        wikilink_context(t, t.len()),
+        Some(WikiCtx {
+            start: 4,
+            query: "é日"
+        })
+    );
     // single bracket, empty text, bad offsets
     assert_eq!(wikilink_context("[a", 2), None);
     assert_eq!(wikilink_context("", 0), None);
-    assert_eq!(wikilink_context("[[é", 3), Some(WikiCtx { start: 2, query: "" })); // mid-char clamps
+    assert_eq!(
+        wikilink_context("[[é", 3),
+        Some(WikiCtx {
+            start: 2,
+            query: ""
+        })
+    ); // mid-char clamps
     assert!(wikilink_context("[[é", 99).is_some());
 }
 

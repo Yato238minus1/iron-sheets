@@ -3,7 +3,9 @@
 use crate::command::Command;
 use crate::state::AppState;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontId, Id, Key, Modifiers, Rect, Sense, Stroke, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{
+    Color32, FontId, Id, Key, Modifiers, Rect, Sense, Stroke, UiBuilder, WidgetInfo, pos2, vec2,
+};
 use iron_sheets_core::FileKind;
 use iron_sheets_md::kanban::{Board, is_board, merge, parse, valid};
 use std::ops::Range;
@@ -50,31 +52,59 @@ struct KState {
 }
 
 fn estimate(text: &str) -> f32 {
-    2.0 * PAD + 17.0 * text.lines().map(|l| l.chars().count() / 30 + 1).sum::<usize>() as f32 + GAP
+    2.0 * PAD
+        + 17.0
+            * text
+                .lines()
+                .map(|l| l.chars().count() / 30 + 1)
+                .sum::<usize>() as f32
+        + GAP
 }
 
 fn state_of(ctx: &egui::Context, tab_id: u64) -> Arc<Mutex<KState>> {
-    ctx.data_mut(|d| d.get_temp_mut_or_insert_with(Id::NULL.with(("kanban", tab_id)), || Arc::new(Mutex::new(KState::default()))).clone())
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(Id::NULL.with(("kanban", tab_id)), || {
+            Arc::new(Mutex::new(KState::default()))
+        })
+        .clone()
+    })
 }
 
 /// True when the tab's note is a board (checked once per document version).
 pub fn is_board_tab(ui: &egui::Ui, state: &AppState, tab_index: usize) -> bool {
-    let Some(tab) = state.tabs.tabs.get(tab_index) else { return false };
+    let Some(tab) = state.tabs.tabs.get(tab_index) else {
+        return false;
+    };
     if !state.modules.enabled(iron_sheets_app_core::modules::KANBAN) {
         // Module off: keep no board state (an open board tab's state is dropped here).
-        ui.ctx().data_mut(|d| d.remove_temp::<Arc<Mutex<KState>>>(Id::NULL.with(("kanban", tab.id))));
+        ui.ctx()
+            .data_mut(|d| d.remove_temp::<Arc<Mutex<KState>>>(Id::NULL.with(("kanban", tab.id))));
         return false;
     }
-    let Some(doc) = state.docs.get(&tab.path).filter(|d| d.kind == FileKind::Markdown) else { return false };
+    let Some(doc) = state
+        .docs
+        .get(&tab.path)
+        .filter(|d| d.kind == FileKind::Markdown)
+    else {
+        return false;
+    };
     let ks = state_of(ui.ctx(), tab.id);
     let mut ks = ks.lock().unwrap_or_else(|e| e.into_inner());
     if ks.path != tab.path || ks.version != doc.version {
         let board = is_board(&doc.text).then(|| parse(&doc.text));
         (ks.drag, ks.lane_drag, ks.confirm) = (None, None, None);
-        if ks.editing.as_ref().is_some_and(|e| e.version != doc.version) {
+        if ks
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.version != doc.version)
+        {
             ks.editing = None;
         }
-        ks.heights = board.iter().flat_map(|b| &b.lanes).map(|l| l.cards.iter().map(|c| estimate(&c.text)).collect()).collect();
+        ks.heights = board
+            .iter()
+            .flat_map(|b| &b.lanes)
+            .map(|l| l.cards.iter().map(|c| estimate(&c.text)).collect())
+            .collect();
         ks.board = board.map(Arc::new);
         ks.path = tab.path.clone();
         ks.version = doc.version;
@@ -89,14 +119,27 @@ enum Link {
 
 /// Cheap inline Markdown: `**bold**`, `*italic*`, `` `code` ``, `[[wiki|alias]]`, `[text](url)`. Returns the job and the
 /// char ranges of the links.
-fn inline_job(text: &str, done: bool, ui: &egui::Ui, width: f32) -> (LayoutJob, Vec<(Range<usize>, Link)>) {
+fn inline_job(
+    text: &str,
+    done: bool,
+    ui: &egui::Ui,
+    width: f32,
+) -> (LayoutJob, Vec<(Range<usize>, Link)>) {
     let v = ui.visuals();
-    let base = if done { v.weak_text_color() } else { v.text_color() };
+    let base = if done {
+        v.weak_text_color()
+    } else {
+        v.text_color()
+    };
     let font = FontId::proportional(14.0);
     let fmt = |color: Color32| TextFormat {
         font_id: font.clone(),
         color,
-        strikethrough: if done { Stroke::new(1.0, color) } else { Stroke::NONE },
+        strikethrough: if done {
+            Stroke::new(1.0, color)
+        } else {
+            Stroke::NONE
+        },
         ..Default::default()
     };
     let mut job = LayoutJob::default();
@@ -105,28 +148,61 @@ fn inline_job(text: &str, done: bool, ui: &egui::Ui, width: f32) -> (LayoutJob, 
     let (mut plain, mut i) = (0, 0);
     while i < text.len() {
         let rest = &text[i..];
-        let close = |open: usize, pat: &str| rest[open..].find(pat).filter(|&e| e > 0).map(|e| (open, e));
+        let close =
+            |open: usize, pat: &str| rest[open..].find(pat).filter(|&e| e > 0).map(|e| (open, e));
         // (display, consumed bytes, format, link)
         let tok: Option<(&str, usize, TextFormat, Option<Link>)> = if rest.starts_with("**") {
-            close(2, "**").map(|(o, e)| (&rest[o..o + e], o + e + 2, fmt(v.strong_text_color()), None))
+            close(2, "**")
+                .map(|(o, e)| (&rest[o..o + e], o + e + 2, fmt(v.strong_text_color()), None))
         } else if rest.starts_with('`') {
-            close(1, "`")
-                .map(|(o, e)| (&rest[o..o + e], o + e + 1, TextFormat { font_id: FontId::monospace(13.0), background: v.code_bg_color, ..fmt(base) }, None))
+            close(1, "`").map(|(o, e)| {
+                (
+                    &rest[o..o + e],
+                    o + e + 1,
+                    TextFormat {
+                        font_id: FontId::monospace(13.0),
+                        background: v.code_bg_color,
+                        ..fmt(base)
+                    },
+                    None,
+                )
+            })
         } else if rest.starts_with("[[") {
             close(2, "]]").map(|(o, e)| {
                 let inner = &rest[o..o + e];
                 let (target, shown) = inner.split_once('|').unwrap_or((inner, inner));
-                let f = TextFormat { underline: Stroke::new(1.0, v.hyperlink_color), ..fmt(v.hyperlink_color) };
+                let f = TextFormat {
+                    underline: Stroke::new(1.0, v.hyperlink_color),
+                    ..fmt(v.hyperlink_color)
+                };
                 (shown, o + e + 2, f, Some(Link::Wiki(target.to_string())))
             })
         } else if rest.starts_with('[') {
             close(1, "](").and_then(|(o, e)| {
                 let url_len = rest[o + e + 2..].find(')')?;
-                let f = TextFormat { underline: Stroke::new(1.0, v.hyperlink_color), ..fmt(v.hyperlink_color) };
-                Some((&rest[o..o + e], o + e + 2 + url_len + 1, f, Some(Link::Url(rest[o + e + 2..o + e + 2 + url_len].to_string()))))
+                let f = TextFormat {
+                    underline: Stroke::new(1.0, v.hyperlink_color),
+                    ..fmt(v.hyperlink_color)
+                };
+                Some((
+                    &rest[o..o + e],
+                    o + e + 2 + url_len + 1,
+                    f,
+                    Some(Link::Url(rest[o + e + 2..o + e + 2 + url_len].to_string())),
+                ))
             })
         } else if rest.starts_with('*') && !rest[1..].starts_with([' ', '*']) {
-            close(1, "*").map(|(o, e)| (&rest[o..o + e], o + e + 1, TextFormat { italics: true, ..fmt(base) }, None))
+            close(1, "*").map(|(o, e)| {
+                (
+                    &rest[o..o + e],
+                    o + e + 1,
+                    TextFormat {
+                        italics: true,
+                        ..fmt(base)
+                    },
+                    None,
+                )
+            })
         } else {
             None
         };
@@ -149,7 +225,13 @@ fn inline_job(text: &str, done: bool, ui: &egui::Ui, width: f32) -> (LayoutJob, 
 
 fn open_link(cmds: &mut Vec<Command>, from: &std::path::Path, link: &Link, new_tab: bool) {
     match link {
-        Link::Url(u) if u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:") => cmds.push(Command::OpenUrl(u.clone())),
+        Link::Url(u)
+            if u.starts_with("http://")
+                || u.starts_with("https://")
+                || u.starts_with("mailto:") =>
+        {
+            cmds.push(Command::OpenUrl(u.clone()))
+        }
         Link::Url(t) | Link::Wiki(t) => {
             let (note, heading) = match t.split_once('#') {
                 Some((n, h)) => (n, Some(h.to_string())),
@@ -157,7 +239,12 @@ fn open_link(cmds: &mut Vec<Command>, from: &std::path::Path, link: &Link, new_t
             };
             let note = note.strip_suffix(".md").unwrap_or(note).to_string();
             if !note.is_empty() {
-                cmds.push(Command::OpenLink { note, heading, from: Some(from.to_path_buf()), new_tab });
+                cmds.push(Command::OpenLink {
+                    note,
+                    heading,
+                    from: Some(from.to_path_buf()),
+                    new_tab,
+                });
             }
         }
     }
@@ -167,7 +254,11 @@ fn open_link(cmds: &mut Vec<Command>, from: &std::path::Path, link: &Link, new_t
 fn edit_field(ui: &mut egui::Ui, e: &mut Editing, width: f32, rows: usize) -> Option<bool> {
     let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    let out = ui.add(egui::TextEdit::multiline(&mut e.buf).desired_width(width).desired_rows(rows));
+    let out = ui.add(
+        egui::TextEdit::multiline(&mut e.buf)
+            .desired_width(width)
+            .desired_rows(rows),
+    );
     crate::theme::name_field(&out, "Card text");
     if e.fresh {
         out.request_focus();
@@ -208,18 +299,27 @@ struct Out {
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
-    let Some(tab) = state.tabs.tabs.get(tab_index) else { return };
+    let Some(tab) = state.tabs.tabs.get(tab_index) else {
+        return;
+    };
     let (path, tab_id) = (tab.path.clone(), tab.id);
     let ks = state_of(ui.ctx(), tab_id);
     let mut ks = ks.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(board) = ks.board.clone() else { return };
+    let Some(board) = ks.board.clone() else {
+        return;
+    };
     let doc = state.docs.get(&path);
     let read_only = doc.is_none_or(|d| d.read_only);
     let text = doc.map_or("", |d| d.text.as_str());
-    let mut out = Out { view: Some(ui.available_rect_before_wrap()), ..Default::default() };
+    let mut out = Out {
+        view: Some(ui.available_rect_before_wrap()),
+        ..Default::default()
+    };
     let h = (ui.available_height() - 12.0).max(120.0);
     ks.v_off.resize(board.lanes.len(), 0.0);
-    let mut area = egui::ScrollArea::horizontal().id_salt(("kanban_h", tab_id)).auto_shrink(false);
+    let mut area = egui::ScrollArea::horizontal()
+        .id_salt(("kanban_h", tab_id))
+        .auto_shrink(false);
     if let Some(x) = ks.h_req.take() {
         area = area.horizontal_scroll_offset(x);
     }
@@ -227,7 +327,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         ui.horizontal_top(|ui| {
             ui.add_space(PAD);
             for lane in 0..board.lanes.len() {
-                show_lane(ui, &mut ks, &board, text, lane, h, &path, read_only, &mut out);
+                show_lane(
+                    ui, &mut ks, &board, text, lane, h, &path, read_only, &mut out,
+                );
             }
             if board.lanes.is_empty() && !read_only && ui.button("+ Add lane").clicked() {
                 out.actions.push(Action::AddLane(None));
@@ -264,7 +366,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
             out.actions.extend(to.map(|to| Action::MoveLane(from, to)));
         }
     }
-    if let Some(p) = ui.ctx().pointer_latest_pos().filter(|_| (ks.drag.is_some() || ks.lane_drag.is_some()) && ui.input(|i| i.pointer.any_down())) {
+    if let Some(p) = ui.ctx().pointer_latest_pos().filter(|_| {
+        (ks.drag.is_some() || ks.lane_drag.is_some()) && ui.input(|i| i.pointer.any_down())
+    }) {
         autoscroll(ui, &mut ks, &out, p);
     }
     apply_actions(state, &path, &board, &mut ks, out.actions, read_only);
@@ -274,8 +378,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
 
 /// Turns the frame's actions into edits against the current text, drops those that clash with an earlier one, and applies the
 /// rest only when all ranges are valid.
-fn apply_actions(state: &mut AppState, path: &std::path::Path, board: &Board, ks: &mut KState, actions: Vec<Action>, read_only: bool) {
-    let Some(doc) = state.docs.get_mut(path).filter(|d| !read_only && !d.read_only && d.version == ks.version) else { return };
+fn apply_actions(
+    state: &mut AppState,
+    path: &std::path::Path,
+    board: &Board,
+    ks: &mut KState,
+    actions: Vec<Action>,
+    read_only: bool,
+) {
+    let Some(doc) = state
+        .docs
+        .get_mut(path)
+        .filter(|d| !read_only && !d.read_only && d.version == ks.version)
+    else {
+        return;
+    };
     let mut all = Vec::new();
     let mut new_lane = None;
     for a in actions {
@@ -303,29 +420,51 @@ fn apply_actions(state: &mut AppState, path: &std::path::Path, board: &Board, ks
     }
     // The new lane is renamed right away; it exists from the next frame on.
     if let (Some(lane), false) = (new_lane, all.is_empty()) {
-        ks.editing = Some(Editing { lane, target: Target::Title, buf: "New lane".into(), fresh: true, version: doc.version });
+        ks.editing = Some(Editing {
+            lane,
+            target: Target::Title,
+            buf: "New lane".into(),
+            fresh: true,
+            version: doc.version,
+        });
     }
 }
 
 /// (lane, slot) a dragged card would land in: the lane under `p.x`, before the first visible card whose middle is below `p.y`.
 fn drop_target(out: &Out, p: egui::Pos2) -> Option<(usize, usize)> {
-    let lane = out.lanes.iter().position(|r| p.x >= r.left() && p.x < r.right() + GAP + PAD)?;
+    let lane = out
+        .lanes
+        .iter()
+        .position(|r| p.x >= r.left() && p.x < r.right() + GAP + PAD)?;
     let mine = || out.rects.iter().filter(|r| r.0 == lane);
-    let slot = mine().find(|r| r.2.center().y > p.y).map(|r| r.1).or_else(|| mine().next_back().map(|r| r.1 + 1)).unwrap_or(0);
+    let slot = mine()
+        .find(|r| r.2.center().y > p.y)
+        .map(|r| r.1)
+        .or_else(|| mine().next_back().map(|r| r.1 + 1))
+        .unwrap_or(0);
     Some((lane, slot))
 }
 
 /// Slot (0..=len) a dragged lane would land in: before the first lane whose middle is right of `p.x`.
 fn lane_slot(out: &Out, p: egui::Pos2) -> usize {
-    out.lanes.iter().position(|r| r.center().x > p.x).unwrap_or(out.lanes.len())
+    out.lanes
+        .iter()
+        .position(|r| r.center().x > p.x)
+        .unwrap_or(out.lanes.len())
 }
 
 /// While a lane is dragged: an insertion marker between lanes and a ghost with its title.
 fn lane_feedback(ui: &egui::Ui, board: &Board, out: &Out, from: usize, to: usize, p: egui::Pos2) {
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::NULL.with("kanban_ghost")));
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        Id::NULL.with("kanban_ghost"),
+    ));
     let accent = ui.visuals().selection.stroke.color;
-    let x = match (out.lanes.get(to), to.checked_sub(1).and_then(|i| out.lanes.get(i))) {
+    let x = match (
+        out.lanes.get(to),
+        to.checked_sub(1).and_then(|i| out.lanes.get(i)),
+    ) {
         (Some(r), _) => Some(r.left() - GAP / 2.0),
         (None, Some(r)) => Some(r.right() + GAP / 2.0),
         _ => None,
@@ -333,11 +472,18 @@ fn lane_feedback(ui: &egui::Ui, board: &Board, out: &Out, from: usize, to: usize
     if let Some(x) = x {
         let v = out.view.unwrap_or(Rect::EVERYTHING);
         let x = x.clamp(v.left() + 1.5, v.right() - 1.5); // a lane scrolled out of view: the marker stays at the edge
-        painter.line_segment([pos2(x, v.top() + 4.0), pos2(x, v.bottom() - 4.0)], Stroke::new(2.5, accent));
+        painter.line_segment(
+            [pos2(x, v.top() + 4.0), pos2(x, v.bottom() - 4.0)],
+            Stroke::new(2.5, accent),
+        );
     }
     if let Some(l) = board.lanes.get(from) {
         let r = Rect::from_min_size(p + vec2(8.0, 4.0), vec2(LANE_W / 2.0, 30.0));
-        painter.rect_filled(r.translate(vec2(1.5, 2.5)), 4.0, Color32::from_black_alpha(60));
+        painter.rect_filled(
+            r.translate(vec2(1.5, 2.5)),
+            4.0,
+            Color32::from_black_alpha(60),
+        );
         painter.rect_filled(r, 4.0, ui.visuals().window_fill());
         painter.rect_stroke(r, 4.0, Stroke::new(1.0, accent), egui::StrokeKind::Inside);
         let color = ui.visuals().strong_text_color();
@@ -368,7 +514,10 @@ fn autoscroll(ui: &egui::Ui, ks: &mut KState, out: &Out, p: egui::Pos2) {
         ks.h_req = Some((ks.h_off + dx).max(0.0));
     }
     if ks.drag.is_some() {
-        let lane = out.lanes.iter().position(|r| p.x >= r.left() && p.x < r.right() + GAP + PAD);
+        let lane = out
+            .lanes
+            .iter()
+            .position(|r| p.x >= r.left() && p.x < r.right() + GAP + PAD);
         if let Some((lane, l)) = lane.and_then(|i| out.lists.get(i).map(|l| (i, l))) {
             let dy = if p.y < l.top() + EDGE {
                 -push(p.y - l.top())
@@ -378,7 +527,10 @@ fn autoscroll(ui: &egui::Ui, ks: &mut KState, out: &Out, p: egui::Pos2) {
                 0.0
             };
             if dy != 0.0 {
-                ks.v_req = Some((lane, (ks.v_off.get(lane).copied().unwrap_or(0.0) + dy).max(0.0)));
+                ks.v_req = Some((
+                    lane,
+                    (ks.v_off.get(lane).copied().unwrap_or(0.0) + dy).max(0.0),
+                ));
             }
         }
     }
@@ -388,9 +540,19 @@ fn autoscroll(ui: &egui::Ui, ks: &mut KState, out: &Out, p: egui::Pos2) {
 }
 
 /// While a card is dragged: an insertion marker where it would land and a ghost that follows the pointer.
-fn drag_feedback(ui: &egui::Ui, board: &Board, out: &Out, from: (usize, usize), to: Option<(usize, usize)>, p: egui::Pos2) {
+fn drag_feedback(
+    ui: &egui::Ui,
+    board: &Board,
+    out: &Out,
+    from: (usize, usize),
+    to: Option<(usize, usize)>,
+    p: egui::Pos2,
+) {
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::NULL.with("kanban_ghost")));
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        Id::NULL.with("kanban_ghost"),
+    ));
     let accent = ui.visuals().selection.stroke.color;
     if let Some((l, slot)) = to {
         let at = |i: usize| out.rects.iter().find(|r| r.0 == l && r.1 == i).map(|r| r.2);
@@ -400,44 +562,85 @@ fn drag_feedback(ui: &egui::Ui, board: &Board, out: &Out, from: (usize, usize), 
             _ => out.lanes[l].top() + 40.0,
         };
         let lr = out.lanes[l];
-        painter.line_segment([pos2(lr.left() + PAD, y), pos2(lr.right() - PAD, y)], Stroke::new(2.5, accent));
+        painter.line_segment(
+            [pos2(lr.left() + PAD, y), pos2(lr.right() - PAD, y)],
+            Stroke::new(2.5, accent),
+        );
     }
     if let Some(c) = board.lanes.get(from.0).and_then(|l| l.cards.get(from.1)) {
         let r = Rect::from_min_size(p + vec2(8.0, 4.0), vec2(LANE_W - 2.0 * PAD, 30.0));
-        painter.rect_filled(r.translate(vec2(1.5, 2.5)), 4.0, Color32::from_black_alpha(60));
+        painter.rect_filled(
+            r.translate(vec2(1.5, 2.5)),
+            4.0,
+            Color32::from_black_alpha(60),
+        );
         painter.rect_filled(r, 4.0, ui.visuals().window_fill());
         painter.rect_stroke(r, 4.0, Stroke::new(1.0, accent), egui::StrokeKind::Inside);
         let color = ui.visuals().text_color();
-        let g = painter.layout_no_wrap(c.text.lines().next().unwrap_or("").to_string(), FontId::proportional(14.0), color);
+        let g = painter.layout_no_wrap(
+            c.text.lines().next().unwrap_or("").to_string(),
+            FontId::proportional(14.0),
+            color,
+        );
         painter.galley(r.min + vec2(6.0, 6.0), g, color);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn show_lane(ui: &mut egui::Ui, ks: &mut KState, board: &Board, text: &str, lane: usize, h: f32, path: &std::path::Path, read_only: bool, out: &mut Out) {
+fn show_lane(
+    ui: &mut egui::Ui,
+    ks: &mut KState,
+    board: &Board,
+    text: &str,
+    lane: usize,
+    h: f32,
+    path: &std::path::Path,
+    read_only: bool,
+    out: &mut Out,
+) {
     let l = &board.lanes[lane];
     let (rect, _) = ui.allocate_exact_size(vec2(LANE_W, h), Sense::hover());
     ui.add_space(GAP);
     out.lanes.push(rect);
-    ui.painter().rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink(PAD)).layout(egui::Layout::top_down(egui::Align::Min)));
+    ui.painter()
+        .rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink(PAD))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
     let ui = &mut child;
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     let w = rect.width() - 2.0 * PAD;
     // Header: title (or its editor), card count, menu.
     let (mut rename, mut add, mut del) = (false, false, false);
-    let renaming = ks.editing.as_ref().is_some_and(|e| e.lane == lane && matches!(e.target, Target::Title));
+    let renaming = ks
+        .editing
+        .as_ref()
+        .is_some_and(|e| e.lane == lane && matches!(e.target, Target::Title));
     if !read_only && !renaming {
         // Registered before the header widgets, so the menu button on top still gets its clicks.
         let grip = Rect::from_min_size(rect.min + vec2(PAD, PAD), vec2(w, 24.0));
-        let r = ui.interact(grip, Id::NULL.with(("kanban_lane_grip", path, lane)), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
-        r.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Move lane {}", l.title)));
+        let r = ui
+            .interact(
+                grip,
+                Id::NULL.with(("kanban_lane_grip", path, lane)),
+                Sense::drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        r.widget_info(|| {
+            WidgetInfo::labeled(egui::Role::Button, true, format!("Move lane {}", l.title))
+        });
         if r.drag_started() {
             (ks.lane_drag, ks.drag) = (Some(lane), None);
         }
     }
     ui.horizontal(|ui| {
-        if let Some(e) = ks.editing.as_mut().filter(|e| e.lane == lane && matches!(e.target, Target::Title)) {
+        if let Some(e) = ks
+            .editing
+            .as_mut()
+            .filter(|e| e.lane == lane && matches!(e.target, Target::Title))
+        {
             match edit_field(ui, e, w - 8.0, 1) {
                 Some(true) => {
                     if e.buf.trim() != l.title {
@@ -461,13 +664,20 @@ fn show_lane(ui: &mut egui::Ui, ks: &mut KState, board: &Board, text: &str, lane
                             ui.close();
                         }
                     });
-                    r.response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "Lane menu"));
+                    r.response
+                        .widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "Lane menu"));
                 });
             }
         }
     });
     if rename {
-        ks.editing = Some(Editing { lane, target: Target::Title, buf: l.title.clone(), fresh: true, version: ks.version });
+        ks.editing = Some(Editing {
+            lane,
+            target: Target::Title,
+            buf: l.title.clone(),
+            fresh: true,
+            version: ks.version,
+        });
     }
     if add {
         out.actions.push(Action::AddLane(Some(lane)));
@@ -489,11 +699,17 @@ fn show_lane(ui: &mut egui::Ui, ks: &mut KState, board: &Board, text: &str, lane
             }
         });
     }
-    let adding = ks.editing.as_ref().is_some_and(|e| e.lane == lane && matches!(e.target, Target::NewCard));
+    let adding = ks
+        .editing
+        .as_ref()
+        .is_some_and(|e| e.lane == lane && matches!(e.target, Target::NewCard));
     let footer = if adding { 64.0 } else { 34.0 };
     let list_h = (ui.available_height() - footer).max(40.0);
     // Cards are virtualised: only those in the viewport are laid out; the rest are spacers of their (estimated) height.
-    let mut area = egui::ScrollArea::vertical().id_salt(("kanban_v", lane)).max_height(list_h).auto_shrink([false, false]);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(("kanban_v", lane))
+        .max_height(list_h)
+        .auto_shrink([false, false]);
     if let Some((_, y)) = ks.v_req.filter(|r| r.0 == lane) {
         area = area.vertical_scroll_offset(y);
         ks.v_req = None;
@@ -517,21 +733,37 @@ fn show_lane(ui: &mut egui::Ui, ks: &mut KState, board: &Board, text: &str, lane
     ks.v_off[lane] = shown.state.unclamped_offset().y;
     out.lists.push(shown.inner_rect);
     if ks.lane_drag == Some(lane) {
-        ui.painter().rect_filled(rect, 6.0, ui.visuals().window_fill().gamma_multiply(0.5));
+        ui.painter()
+            .rect_filled(rect, 6.0, ui.visuals().window_fill().gamma_multiply(0.5));
     }
-    if let Some(e) = ks.editing.as_mut().filter(|e| e.lane == lane && matches!(e.target, Target::NewCard)) {
+    if let Some(e) = ks
+        .editing
+        .as_mut()
+        .filter(|e| e.lane == lane && matches!(e.target, Target::NewCard))
+    {
         match edit_field(ui, e, w, 2) {
             Some(true) => {
                 if !e.buf.trim().is_empty() {
-                    out.actions.push(Action::AddCard(lane, e.buf.trim().to_string()));
+                    out.actions
+                        .push(Action::AddCard(lane, e.buf.trim().to_string()));
                 }
                 ks.editing = None;
             }
             Some(false) => ks.editing = None,
             None => {}
         }
-    } else if !read_only && ui.add(egui::Button::new("+ Add card").frame(false)).clicked() {
-        ks.editing = Some(Editing { lane, target: Target::NewCard, buf: String::new(), fresh: true, version: ks.version });
+    } else if !read_only
+        && ui
+            .add(egui::Button::new("+ Add card").frame(false))
+            .clicked()
+    {
+        ks.editing = Some(Editing {
+            lane,
+            target: Target::NewCard,
+            buf: String::new(),
+            fresh: true,
+            version: ks.version,
+        });
     }
 }
 
@@ -549,12 +781,17 @@ fn show_card(
     out: &mut Out,
 ) -> f32 {
     let c = &board.lanes[lane].cards[idx];
-    if let Some(e) = ks.editing.as_mut().filter(|e| e.lane == lane && matches!(e.target, Target::Card(i) if i == idx)) {
+    if let Some(e) = ks
+        .editing
+        .as_mut()
+        .filter(|e| e.lane == lane && matches!(e.target, Target::Card(i) if i == idx))
+    {
         let r = ui.scope(|ui| edit_field(ui, e, w, 2));
         match r.inner {
             Some(true) => {
                 if !e.buf.trim().is_empty() && e.buf.trim() != c.text {
-                    out.actions.push(Action::EditCard(lane, idx, e.buf.trim().to_string()));
+                    out.actions
+                        .push(Action::EditCard(lane, idx, e.buf.trim().to_string()));
                 }
                 ks.editing = None;
             }
@@ -567,14 +804,25 @@ fn show_card(
     let tw = w - 2.0 * PAD - BOX - 6.0;
     let (job, links) = inline_job(&c.text, c.done, ui, tw);
     let galley = ui.painter().layout_job(job);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, galley.size().y.max(BOX) + 2.0 * PAD), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(w, galley.size().y.max(BOX) + 2.0 * PAD),
+        Sense::click_and_drag(),
+    );
     ui.add_space(GAP);
     ks.heights[lane][idx] = rect.height() + GAP;
     out.rects.push((lane, idx, rect));
     let v = ui.visuals();
     let faded = ks.drag == Some((lane, idx));
-    let bg = if faded { v.window_fill().gamma_multiply(0.4) } else { v.window_fill() };
-    let stroke = if resp.hovered() { v.widgets.hovered.bg_stroke } else { v.widgets.noninteractive.bg_stroke };
+    let bg = if faded {
+        v.window_fill().gamma_multiply(0.4)
+    } else {
+        v.window_fill()
+    };
+    let stroke = if resp.hovered() {
+        v.widgets.hovered.bg_stroke
+    } else {
+        v.widgets.noninteractive.bg_stroke
+    };
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, bg);
     painter.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
@@ -583,11 +831,19 @@ fn show_card(
     let cb_resp = ui.interact(cb, resp.id.with("done"), Sense::click());
     cb_resp.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, !read_only, c.done, &c.text));
     let painter = ui.painter();
-    painter.rect_stroke(cb, 3.0, Stroke::new(1.5, v.widgets.inactive.fg_stroke.color), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        cb,
+        3.0,
+        Stroke::new(1.5, v.widgets.inactive.fg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
     if c.done {
         painter.rect_filled(cb.shrink(2.0), 2.0, v.selection.bg_fill);
         let m = |x: f32, y: f32| cb.min + vec2(x, y);
-        painter.add(egui::Shape::line(vec![m(4.0, 8.5), m(7.0, 11.5), m(12.0, 5.0)], Stroke::new(2.0, v.selection.stroke.color)));
+        painter.add(egui::Shape::line(
+            vec![m(4.0, 8.5), m(7.0, 11.5), m(12.0, 5.0)],
+            Stroke::new(2.0, v.selection.stroke.color),
+        ));
     }
     let text_pos = rect.min + vec2(PAD + BOX + 6.0, PAD);
     painter.galley(text_pos, galley.clone(), v.text_color());
@@ -602,14 +858,25 @@ fn show_card(
         ks.drag = Some((lane, idx));
     }
     if !read_only && resp.double_clicked() {
-        ks.editing = Some(Editing { lane, target: Target::Card(idx), buf: c.text.clone(), fresh: true, version: ks.version });
+        ks.editing = Some(Editing {
+            lane,
+            target: Target::Card(idx),
+            buf: c.text.clone(),
+            fresh: true,
+            version: ks.version,
+        });
     } else if let Some(p) = resp.hover_pos().or(resp.interact_pointer_pos()) {
         if let Some(l) = link_at(p).filter(|_| ks.drag.is_none()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // Ctrl+click and middle-click open in a new tab.
             let mid = resp.middle_clicked();
             if resp.clicked() || mid {
-                open_link(&mut out.cmds, path, l, mid || ui.input(|i| i.modifiers.command));
+                open_link(
+                    &mut out.cmds,
+                    path,
+                    l,
+                    mid || ui.input(|i| i.modifiers.command),
+                );
             }
         }
     }

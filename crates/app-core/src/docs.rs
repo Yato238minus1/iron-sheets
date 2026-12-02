@@ -5,9 +5,9 @@ use crate::editor::selection::Selections;
 use crate::editor::transaction::{EditError, Origin, Transaction};
 use crate::platform::Waker;
 use crate::saver::{self, SaveDone, SaveJob, Saver, hash_text};
+use crossbeam_channel::TryRecvError;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::textio::{self, LineEnding};
-use crossbeam_channel::TryRecvError;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::io;
 use std::ops::Range;
@@ -23,7 +23,8 @@ pub struct Applied {
     pub select: Option<Selections>,
 }
 
-static HIGHLIGHT_BIG_PARTIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static HIGHLIGHT_BIG_PARTIAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
 
 /// Setting `highlight_big_partial`: notes above the highlight limit get the part around the viewport highlighted
 /// (otherwise plain text). Read by the editor.
@@ -58,7 +59,10 @@ pub(crate) fn count_text_raw(text: &str) -> (usize, usize) {
 /// `a..b` around bytes `start..end`: from the line start before `start` to the line break at or after `end`. A line
 /// break separates words, so counts of the text outside this window do not depend on what is inside it.
 fn line_window(text: &str, start: usize, end: usize) -> (usize, usize) {
-    (text[..start].rfind('\n').map_or(0, |i| i + 1), text[end..].find('\n').map_or(text.len(), |i| end + i))
+    (
+        text[..start].rfind('\n').map_or(0, |i| i + 1),
+        text[end..].find('\n').map_or(text.len(), |i| end + i),
+    )
 }
 
 /// Exact change of (words, chars) when `old` became `new`, given that they share the first `p` bytes and the last `s`
@@ -125,7 +129,12 @@ impl Doc {
             return (c.words, c.chars);
         }
         let (words, chars) = count_text(&self.text);
-        self.counts.set(Counts { version: self.version, words, chars, full_runs: c.full_runs + 1 });
+        self.counts.set(Counts {
+            version: self.version,
+            words,
+            chars,
+            full_runs: c.full_runs + 1,
+        });
         (words, chars)
     }
 
@@ -134,8 +143,16 @@ impl Doc {
     pub fn add_count_delta(&self, from: u64, delta: (isize, isize)) {
         let c = self.counts.get();
         if c.version == from {
-            let (words, chars) = (c.words.saturating_add_signed(delta.0), c.chars.saturating_add_signed(delta.1));
-            self.counts.set(Counts { version: self.version, words, chars, ..c });
+            let (words, chars) = (
+                c.words.saturating_add_signed(delta.0),
+                c.chars.saturating_add_signed(delta.1),
+            );
+            self.counts.set(Counts {
+                version: self.version,
+                words,
+                chars,
+                ..c
+            });
         }
     }
 
@@ -146,7 +163,12 @@ impl Doc {
 
     pub(crate) fn seed_counts(&self, counts: (usize, usize)) {
         let c = self.counts.get();
-        self.counts.set(Counts { version: self.version, words: counts.0, chars: counts.1, full_runs: c.full_runs });
+        self.counts.set(Counts {
+            version: self.version,
+            words: counts.0,
+            chars: counts.1,
+            full_runs: c.full_runs,
+        });
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -181,7 +203,8 @@ impl Doc {
 
     /// Replace `range` (bytes, on char boundaries) with `insert`. Returns false when the range is invalid.
     pub fn apply_edit(&mut self, range: Range<usize>, insert: &str) -> bool {
-        self.apply(Transaction::one(range, insert, Origin::Command)).is_ok()
+        self.apply(Transaction::one(range, insert, Origin::Command))
+            .is_ok()
     }
 
     /// The one door for text changes: validates, applies all edits in one pass, keeps line index, counts, dirty state and
@@ -191,25 +214,39 @@ impl Doc {
     }
 
     /// `apply` with the selections from before the edit (restored by undo) and an explicit clock.
-    pub fn apply_at(&mut self, tx: Transaction, before: Option<Selections>, now: Instant) -> Result<Applied, EditError> {
+    pub fn apply_at(
+        &mut self,
+        tx: Transaction,
+        before: Option<Selections>,
+        now: Instant,
+    ) -> Result<Applied, EditError> {
         if self.read_only {
             return Err(EditError::ReadOnly);
         }
         let from = self.version;
         let inverse = self.apply_raw(&tx)?;
-        let noop = tx.edits.iter().all(|e| e.range.is_empty() && e.insert.is_empty());
+        let noop = tx
+            .edits
+            .iter()
+            .all(|e| e.range.is_empty() && e.insert.is_empty());
         if noop {
             if self.history_at == from {
                 self.history_at = self.version;
             }
-            return Ok(Applied { version: self.version, select: None });
+            return Ok(Applied {
+                version: self.version,
+                select: None,
+            });
         }
         if self.history_at != from {
             self.history.clear(); // the text changed behind the history's back
         }
         self.history.record(&tx, inverse, before, now);
         self.history_at = self.version;
-        Ok(Applied { version: self.version, select: None })
+        Ok(Applied {
+            version: self.version,
+            select: None,
+        })
     }
 
     /// The next typing edit starts a new undo group.
@@ -237,7 +274,10 @@ impl Doc {
         let select = history.step(redo, Instant::now(), |tx| self.apply_raw(tx).ok());
         self.history = history;
         self.history_at = self.version;
-        Some(Applied { version: self.version, select: select? })
+        Some(Applied {
+            version: self.version,
+            select: select?,
+        })
     }
 
     /// Apply the edits to the text, counts and (when current) the line index; returns the inverse. No history.
@@ -322,7 +362,13 @@ impl Doc {
         Doc::from_loaded(
             Path::new("n.md"),
             FileKind::Markdown,
-            textio::LoadedText { text: text.into(), line_ending: LineEnding::Lf, bom: false, lossy: false, mtime: None },
+            textio::LoadedText {
+                text: text.into(),
+                line_ending: LineEnding::Lf,
+                bom: false,
+                lossy: false,
+                mtime: None,
+            },
         )
     }
 
@@ -330,7 +376,13 @@ impl Doc {
         let d = Doc::from_loaded(
             path,
             kind,
-            textio::LoadedText { text: String::new(), line_ending: LineEnding::Lf, bom: false, lossy: false, mtime },
+            textio::LoadedText {
+                text: String::new(),
+                line_ending: LineEnding::Lf,
+                bom: false,
+                lossy: false,
+                mtime,
+            },
         );
         d.seed_counts((0, 0));
         d
@@ -414,7 +466,10 @@ pub struct SaveFinished {
 
 impl DocStore {
     pub fn new(untitled_dir: PathBuf) -> DocStore {
-        DocStore { untitled_dir, ..Default::default() }
+        DocStore {
+            untitled_dir,
+            ..Default::default()
+        }
     }
 
     pub fn is_untitled(&self, path: &Path) -> bool {
@@ -446,7 +501,11 @@ impl DocStore {
     }
 
     pub fn dirty_paths(&self) -> Vec<PathBuf> {
-        self.docs.values().filter(|d| d.is_dirty()).map(|d| d.path.clone()).collect()
+        self.docs
+            .values()
+            .filter(|d| d.is_dirty())
+            .map(|d| d.path.clone())
+            .collect()
     }
 
     /// The document for `path`, read synchronously from disk when not yet open.
@@ -471,7 +530,9 @@ impl DocStore {
                         Doc::from_loaded(path, kind, loaded)
                     }
                     // An untitled note that was never written (it was empty) is an empty document.
-                    Err(textio::BoundedLoadError::Io(e)) if e.kind() == io::ErrorKind::NotFound && self.is_untitled(path) => {
+                    Err(textio::BoundedLoadError::Io(e))
+                        if e.kind() == io::ErrorKind::NotFound && self.is_untitled(path) =>
+                    {
                         Doc::empty_with_mtime(path, kind, None)
                     }
                     Err(e) => return Err(e.into()),
@@ -489,7 +550,11 @@ impl DocStore {
     /// Returns `None` if no completed result is ready yet, performing zero UI-thread file reads.
     pub fn take_open(&mut self, path: &Path) -> Option<io::Result<&mut Doc>> {
         if self.docs.contains_key(path) {
-            return Some(self.docs.get_mut(path).ok_or_else(|| io::Error::other("document vanished")));
+            return Some(
+                self.docs
+                    .get_mut(path)
+                    .ok_or_else(|| io::Error::other("document vanished")),
+            );
         }
         let res = self.prefetch.take_open_with_counts(path)?;
         let kind = FileKind::from_path(path);
@@ -502,13 +567,21 @@ impl DocStore {
                 d.seed_counts(counts);
                 d
             }
-            Err(e) if kind != FileKind::Image && e.kind() == io::ErrorKind::NotFound && self.is_untitled(path) => {
+            Err(e)
+                if kind != FileKind::Image
+                    && e.kind() == io::ErrorKind::NotFound
+                    && self.is_untitled(path) =>
+            {
                 Doc::empty_with_mtime(path, kind, None)
             }
             Err(e) => return Some(Err(e)),
         };
         self.docs.insert(path.to_path_buf(), doc);
-        Some(self.docs.get_mut(path).ok_or_else(|| io::Error::other("document vanished")))
+        Some(
+            self.docs
+                .get_mut(path)
+                .ok_or_else(|| io::Error::other("document vanished")),
+        )
     }
 
     /// What `save` would write now; `None` for clean, read-only and image documents.
@@ -531,7 +604,9 @@ impl DocStore {
 
     /// Records the outcome of a write in the document.
     fn apply_done(&mut self, d: SaveDone) -> io::Result<()> {
-        let Some(doc) = self.docs.get_mut(&d.path) else { return d.result.map(|_| ()) };
+        let Some(doc) = self.docs.get_mut(&d.path) else {
+            return d.result.map(|_| ());
+        };
         match d.result {
             Ok(mtime) => {
                 doc.disk_mtime = mtime;
@@ -566,7 +641,12 @@ impl DocStore {
                 reloaded = self.reload(&path).is_ok();
             }
         }
-        self.finished.push(SaveFinished { path: path.clone(), announce: flight.announce, error: error.clone(), reloaded });
+        self.finished.push(SaveFinished {
+            path: path.clone(),
+            announce: flight.announce,
+            error: error.clone(),
+            reloaded,
+        });
         if let (None, Some(next), Some(w)) = (error, flight.next, self.waker.clone()) {
             // A file that changed on disk meanwhile is only overwritten by an explicit save.
             if next.force || !self.docs.get(&path).is_some_and(Doc::autosave_blocked) {
@@ -585,16 +665,33 @@ impl DocStore {
             next.announce |= announce;
             return;
         }
-        let Some(job) = self.snapshot(path) else { return };
+        let Some(job) = self.snapshot(path) else {
+            return;
+        };
         self.waker = Some(waker.clone());
         match self.saver.send(job, waker) {
             Ok(()) => {
-                self.saving.insert(path.to_path_buf(), InFlight { announce, next: None, started: Some(Instant::now()) });
+                self.saving.insert(
+                    path.to_path_buf(),
+                    InFlight {
+                        announce,
+                        next: None,
+                        started: Some(Instant::now()),
+                    },
+                );
             }
             // shortcut: no thread available (resource exhaustion) means a write on the UI thread.
             Err(job) => {
-                let error = self.apply_done(saver::run(job)).err().map(|e| e.to_string());
-                self.finished.push(SaveFinished { path: path.to_path_buf(), announce, error, reloaded: false });
+                let error = self
+                    .apply_done(saver::run(job))
+                    .err()
+                    .map(|e| e.to_string());
+                self.finished.push(SaveFinished {
+                    path: path.to_path_buf(),
+                    announce,
+                    error,
+                    reloaded: false,
+                });
             }
         }
     }
@@ -621,7 +718,9 @@ impl DocStore {
 
     /// How long the write of `path` has been on the worker, if one is.
     pub fn saving_for(&self, path: &Path) -> Option<std::time::Duration> {
-        self.saving.get(path).map(|f| f.started.map_or(std::time::Duration::ZERO, |t| t.elapsed()))
+        self.saving
+            .get(path)
+            .map(|f| f.started.map_or(std::time::Duration::ZERO, |t| t.elapsed()))
     }
 
     /// The worker is gone (panic): forget its writes; the next save starts a new one.
@@ -649,13 +748,17 @@ impl DocStore {
     /// Write the buffer and wait for it. No-op for clean, read-only and image documents.
     pub fn save(&mut self, path: &Path) -> io::Result<bool> {
         self.wait_saved_under(path);
-        let Some(job) = self.snapshot(path) else { return Ok(false) };
+        let Some(job) = self.snapshot(path) else {
+            return Ok(false);
+        };
         self.apply_done(saver::run(job)).map(|()| true)
     }
 
     /// Replace the buffer with the disk contents (discarding edits).
     pub fn reload(&mut self, path: &Path) -> io::Result<()> {
-        let Some(doc) = self.docs.get_mut(path) else { return Ok(()) };
+        let Some(doc) = self.docs.get_mut(path) else {
+            return Ok(());
+        };
         self.prefetch.invalidate(path);
         if doc.kind == FileKind::Image {
             doc.disk_mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -686,7 +789,9 @@ impl DocStore {
             self.recheck.lock().insert(path.to_path_buf());
             return false;
         }
-        let Some(doc) = self.docs.get(path) else { return false };
+        let Some(doc) = self.docs.get(path) else {
+            return false;
+        };
         match std::fs::metadata(path).and_then(|m| m.modified()) {
             Ok(m) => doc.disk_mtime != Some(m),
             Err(_) => false,
@@ -711,10 +816,19 @@ impl DocStore {
 
     /// Re-key a document after a rename on disk.
     pub fn rename(&mut self, from: &Path, to: &Path) {
-        let keys: Vec<PathBuf> = self.docs.keys().filter(|k| k.starts_with(from)).cloned().collect();
+        let keys: Vec<PathBuf> = self
+            .docs
+            .keys()
+            .filter(|k| k.starts_with(from))
+            .cloned()
+            .collect();
         for k in keys {
             if let Some(mut d) = self.docs.remove(&k) {
-                let new = if k == from { to.to_path_buf() } else { to.join(k.strip_prefix(from).unwrap_or(Path::new(""))) };
+                let new = if k == from {
+                    to.to_path_buf()
+                } else {
+                    to.join(k.strip_prefix(from).unwrap_or(Path::new("")))
+                };
                 d.path = new.clone();
                 d.kind = FileKind::from_path(&new);
                 self.docs.insert(new, d);
@@ -740,7 +854,10 @@ mod tests {
         s.get_mut(&a).unwrap().touch();
         s.remove(&a);
         let again = s.open(&a).unwrap();
-        assert!(again.version != va && again.version != va + 1, "a reopened note must not look like the earlier state");
+        assert!(
+            again.version != va && again.version != va + 1,
+            "a reopened note must not look like the earlier state"
+        );
         assert!(!again.is_dirty());
     }
 
@@ -752,7 +869,10 @@ mod tests {
         let mut s = DocStore::default();
         let d = s.open(&p).unwrap();
         assert!(d.apply_edit(5..5, "!") && d.is_dirty());
-        assert!(d.apply_edit(5..6, "") && !d.is_dirty(), "typed and deleted: back to the saved text");
+        assert!(
+            d.apply_edit(5..6, "") && !d.is_dirty(),
+            "typed and deleted: back to the saved text"
+        );
         // Same length, different text: still dirty; restored: clean.
         assert!(d.apply_edit(0..1, "J") && d.is_dirty());
         assert!(d.apply_edit(0..1, "h") && !d.is_dirty());
@@ -770,7 +890,11 @@ mod tests {
         let text = "lorem ipsum dolor sit amet\n".repeat(190_000);
         let t = std::time::Instant::now();
         let h = (0..20).map(|_| hash_text(&text)).fold(0, |a, b| a ^ b);
-        eprintln!("{} bytes: {:?} per hash ({h})", text.len(), t.elapsed() / 20);
+        eprintln!(
+            "{} bytes: {:?} per hash ({h})",
+            text.len(),
+            t.elapsed() / 20
+        );
     }
 
     #[test]
@@ -846,13 +970,19 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self, n: usize) -> usize {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((self.0 >> 33) as usize) % n
         }
     }
 
     fn piece(r: &mut Lcg) -> String {
-        const BITS: [&str; 14] = ["a", "word", " ", "  ", "\n", "\n\n", "é", "字", "\u{a0}", "\u{2003}", "\t", "x y", "\r", "ab\ncd"];
+        const BITS: [&str; 14] = [
+            "a", "word", " ", "  ", "\n", "\n\n", "é", "字", "\u{a0}", "\u{2003}", "\t", "x y",
+            "\r", "ab\ncd",
+        ];
         (0..r.next(6)).map(|_| BITS[r.next(BITS.len())]).collect()
     }
 
@@ -893,16 +1023,31 @@ mod tests {
                     doc.add_count_delta(from, count_delta(&old, &doc.text, p, s));
                 } else if step % 7 == 1 {
                     // A change that reports nothing (e.g. drag-and-drop in the editor), same length or not: a full recount, never a drift.
-                    let ins = if r.next(2) == 0 { doc.text[a..b].chars().rev().collect() } else { ins };
+                    let ins = if r.next(2) == 0 {
+                        doc.text[a..b].chars().rev().collect()
+                    } else {
+                        ins
+                    };
                     doc.text.replace_range(a..b, &ins);
                     doc.touch();
-                    assert_eq!(doc.counts(), count_text(&doc.text), "seed {seed} step {step}: unreported change");
+                    assert_eq!(
+                        doc.counts(),
+                        count_text(&doc.text),
+                        "seed {seed} step {step}: unreported change"
+                    );
                 } else {
                     assert!(doc.apply_edit(a..b, &ins));
                 }
                 let c = doc.counts.get();
-                assert_eq!(c.version, doc.version, "seed {seed} step {step}: counts were kept current");
-                assert_eq!((c.words, c.chars), count_text(&doc.text), "seed {seed} step {step}");
+                assert_eq!(
+                    c.version, doc.version,
+                    "seed {seed} step {step}: counts were kept current"
+                );
+                assert_eq!(
+                    (c.words, c.chars),
+                    count_text(&doc.text),
+                    "seed {seed} step {step}"
+                );
             }
         }
     }
@@ -912,7 +1057,13 @@ mod tests {
         let mut doc = Doc::from_loaded(
             Path::new("n.md"),
             FileKind::Markdown,
-            textio::LoadedText { text: "a b".into(), line_ending: LineEnding::Lf, bom: false, lossy: false, mtime: None },
+            textio::LoadedText {
+                text: "a b".into(),
+                line_ending: LineEnding::Lf,
+                bom: false,
+                lossy: false,
+                mtime: None,
+            },
         );
         assert_eq!(doc.counts(), (2, 3));
         doc.text.push_str(" c");
@@ -943,14 +1094,20 @@ mod tests {
 
         std::fs::write(&p, "v2").unwrap();
         assert_eq!(s.open(&p).unwrap().text, "v2");
-        assert!(s.prefetch.take_open(&p).is_none(), "synchronous open clears stale open_results");
+        assert!(
+            s.prefetch.take_open(&p).is_none(),
+            "synchronous open clears stale open_results"
+        );
 
         s.prefetch.request_open(&p, waker);
         s.prefetch.wait_idle(std::time::Duration::from_secs(5));
         std::fs::write(&p, "v3").unwrap();
         s.reload(&p).unwrap();
         assert_eq!(s.get(&p).unwrap().text, "v3");
-        assert!(s.prefetch.take_open(&p).is_none(), "reload clears stale open_results");
+        assert!(
+            s.prefetch.take_open(&p).is_none(),
+            "reload clears stale open_results"
+        );
     }
 
     #[test]
@@ -972,7 +1129,11 @@ mod tests {
         assert_eq!(doc.full_count_runs(), 0);
         let expected = count_text(&doc.text);
         assert_eq!(doc.counts(), expected);
-        assert_eq!(doc.full_count_runs(), 0, "Frame 1 doc.counts() must not run a full recount");
+        assert_eq!(
+            doc.full_count_runs(),
+            0,
+            "Frame 1 doc.counts() must not run a full recount"
+        );
         assert!(doc.apply_edit(0..0, "extra "));
         assert_eq!(doc.counts(), count_text(&doc.text));
         assert_eq!(doc.full_count_runs(), 0);
@@ -983,7 +1144,11 @@ mod tests {
         s.prefetch.wait_idle(std::time::Duration::from_secs(5));
         let doc = s.open(&p_hover).expect("ok");
         assert_eq!(doc.counts(), count_text(&doc.text));
-        assert_eq!(doc.full_count_runs(), 0, "hover-prefetched open must also seed counts");
+        assert_eq!(
+            doc.full_count_runs(),
+            0,
+            "hover-prefetched open must also seed counts"
+        );
     }
 
     #[test]
@@ -1000,18 +1165,41 @@ mod tests {
         // Binary
         let bin = t.path().join("bin.md");
         std::fs::write(&bin, b"abc\0def").unwrap();
-        assert_eq!(s.open(&bin).err().expect("binary err").to_string(), "binary file, not opened");
+        assert_eq!(
+            s.open(&bin).err().expect("binary err").to_string(),
+            "binary file, not opened"
+        );
         s.prefetch.request_open(&bin, waker.clone());
         s.prefetch.wait_idle(std::time::Duration::from_secs(5));
-        assert_eq!(s.take_open(&bin).expect("ready").err().expect("binary err").to_string(), "binary file, not opened");
+        assert_eq!(
+            s.take_open(&bin)
+                .expect("ready")
+                .err()
+                .expect("binary err")
+                .to_string(),
+            "binary file, not opened"
+        );
 
         // Oversized (> MAX_TEXT_BYTES)
         let big = t.path().join("big.md");
-        std::fs::File::create(&big).unwrap().set_len(MAX_TEXT_BYTES + 1).unwrap();
-        assert_eq!(s.open(&big).err().expect("big err").to_string(), "file is too large to open");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_TEXT_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            s.open(&big).err().expect("big err").to_string(),
+            "file is too large to open"
+        );
         s.prefetch.request_open(&big, waker.clone());
         s.prefetch.wait_idle(std::time::Duration::from_secs(5));
-        assert_eq!(s.take_open(&big).expect("ready").err().expect("big err").to_string(), "file is too large to open");
+        assert_eq!(
+            s.take_open(&big)
+                .expect("ready")
+                .err()
+                .expect("big err")
+                .to_string(),
+            "file is too large to open"
+        );
 
         // Invalid UTF-8 (without NUL in first 8 KiB) opens read-only lossily
         let bad_utf8 = t.path().join("bad_utf8.md");
@@ -1024,7 +1212,10 @@ mod tests {
         std::fs::write(&bad_utf8_async, b"hello \xFF async").unwrap();
         s.prefetch.request_open(&bad_utf8_async, waker.clone());
         s.prefetch.wait_idle(std::time::Duration::from_secs(5));
-        let async_doc = s.take_open(&bad_utf8_async).expect("ready").expect("lossy opens read-only");
+        let async_doc = s
+            .take_open(&bad_utf8_async)
+            .expect("ready")
+            .expect("lossy opens read-only");
         assert!(async_doc.read_only);
         assert_eq!(async_doc.text, "hello \u{FFFD} async");
         assert_eq!(async_doc.counts(), count_text(&async_doc.text));
@@ -1032,20 +1223,39 @@ mod tests {
 
         // Missing
         let missing = t.path().join("missing.md");
-        assert_eq!(s.open(&missing).err().expect("missing err").kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            s.open(&missing).err().expect("missing err").kind(),
+            io::ErrorKind::NotFound
+        );
         s.prefetch.request_open(&missing, waker);
         s.prefetch.wait_idle(std::time::Duration::from_secs(5));
-        assert_eq!(s.take_open(&missing).expect("ready").err().expect("missing err").kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            s.take_open(&missing)
+                .expect("ready")
+                .err()
+                .expect("missing err")
+                .kind(),
+            io::ErrorKind::NotFound
+        );
 
         // Reload preserves errors too
         let rel = t.path().join("reload.md");
         std::fs::write(&rel, "ok").unwrap();
         s.open(&rel).unwrap();
         std::fs::write(&rel, b"bad\0bin").unwrap();
-        assert_eq!(s.reload(&rel).unwrap_err().to_string(), "binary file, not opened");
+        assert_eq!(
+            s.reload(&rel).unwrap_err().to_string(),
+            "binary file, not opened"
+        );
         assert_eq!(s.get(&rel).unwrap().text, "ok");
-        std::fs::File::create(&rel).unwrap().set_len(MAX_TEXT_BYTES + 1).unwrap();
-        assert_eq!(s.reload(&rel).unwrap_err().to_string(), "file is too large to open");
+        std::fs::File::create(&rel)
+            .unwrap()
+            .set_len(MAX_TEXT_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            s.reload(&rel).unwrap_err().to_string(),
+            "file is too large to open"
+        );
         std::fs::write(&rel, b"lossy \xFF text").unwrap();
         s.reload(&rel).unwrap();
         assert!(s.get(&rel).unwrap().read_only);

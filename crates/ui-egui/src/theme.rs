@@ -142,14 +142,19 @@ pub struct PreviewStyle {
 
 /// The editor font can ligate: Lilex (when built in) or a font file.
 pub fn font_ligates(c: &AppConfig) -> bool {
-    (cfg!(feature = "font-lilex") && c.editor_font == "lilex") || !c.editor_font_file.trim().is_empty()
+    (cfg!(feature = "font-lilex") && c.editor_font == "lilex")
+        || !c.editor_font_file.trim().is_empty()
 }
 
 impl PreviewStyle {
     pub fn set_ligatures(&mut self, c: &AppConfig, font_ligates: bool, editor: &FontFamily) {
         self.subs = c.module_ligatures && c.ligatures_in_preview;
         let code = font_ligates && c.module_ligatures && c.ligatures_in_code;
-        self.code_family = if code { editor.clone() } else { FontFamily::Monospace };
+        self.code_family = if code {
+            editor.clone()
+        } else {
+            FontFamily::Monospace
+        };
         self.split_code = font_ligates && !code;
     }
 
@@ -256,13 +261,25 @@ impl Theme {
             self.zoom_to = target;
             self.zoom_jump = self.zoom_instant;
         }
-        let time = if crate::anim::enabled(crate::anim::Group::Zoom) && !self.zoom_jump { ctx.global_style().animation_time } else { 0.0 };
-        let zoom = ctx.animate_value_with_time(egui::Id::NULL.with("iron_sheets_ui_zoom"), target, time);
+        let time = if crate::anim::enabled(crate::anim::Group::Zoom) && !self.zoom_jump {
+            ctx.global_style().animation_time
+        } else {
+            0.0
+        };
+        let zoom =
+            ctx.animate_value_with_time(egui::Id::NULL.with("iron_sheets_ui_zoom"), target, time);
         if (ctx.zoom_factor() - zoom).abs() > 1e-4 {
             ctx.set_zoom_factor(zoom);
         }
         let dark = ctx.global_style().visuals.dark_mode;
-        let key = (dark, zoom.to_bits(), config.editor_font_size.to_bits(), config.preview_font_size.to_bits(), self.high_contrast, settings_gen);
+        let key = (
+            dark,
+            zoom.to_bits(),
+            config.editor_font_size.to_bits(),
+            config.preview_font_size.to_bits(),
+            self.high_contrast,
+            settings_gen,
+        );
         if self.key != Some(key) {
             let gen_changed = self.key.is_none_or(|k| k.5 != settings_gen);
             if self.key.is_none_or(|k| k.4 != self.high_contrast) || gen_changed {
@@ -282,16 +299,24 @@ impl Theme {
             self.controls = ControlStyle::from_model(&self.model.ui);
             self.editor = EditorStyle::from_model(&self.model.editor);
             self.editor.font_id.family = self.editor_family.clone();
-            (self.editor.ligatures, self.editor.ligatures_in_code) = (config.module_ligatures, config.ligatures_in_code);
+            (self.editor.ligatures, self.editor.ligatures_in_code) =
+                (config.module_ligatures, config.ligatures_in_code);
             self.editor.font_ligates = font_ligates(config);
             self.preview = PreviewStyle::from_model(&self.model.preview, &self.model.editor);
-            self.preview.set_ligatures(config, self.editor.font_ligates, &self.editor_family);
+            self.preview
+                .set_ligatures(config, self.editor.font_ligates, &self.editor_family);
             self.generation += 1;
         }
         // egui resets the atlas in the pass after a theme change, so this must run every frame. Proportional: the first frame needs that
         // face anyway; the monospace one (editor) is loaded only when a note is shown.
-        let probe = ctx.fonts_mut(|f| f.layout_no_wrap("m".into(), egui::FontId::proportional(12.0), Color32::WHITE));
-        if self.probe.as_ref().is_some_and(|old| !std::sync::Arc::ptr_eq(old, &probe)) {
+        let probe = ctx.fonts_mut(|f| {
+            f.layout_no_wrap("m".into(), egui::FontId::proportional(12.0), Color32::WHITE)
+        });
+        if self
+            .probe
+            .as_ref()
+            .is_some_and(|old| !std::sync::Arc::ptr_eq(old, &probe))
+        {
             self.generation += 1;
         }
         self.probe = Some(probe);
@@ -307,8 +332,18 @@ impl Theme {
     /// The model for one variant with the user's overrides on top (stock, then accessibility adjustments, then
     /// high contrast, then the overrides).
     pub fn model_for(config: &AppConfig, dark: bool, high_contrast: bool) -> ThemeModel {
-        let mut m = ThemeModel::build(dark, high_contrast, config.editor_font_size.clamp(6.0, 60.0), config.preview_font_size.clamp(6.0, 60.0), true);
-        m.apply_overrides(if dark { &config.colors_dark } else { &config.colors_light });
+        let mut m = ThemeModel::build(
+            dark,
+            high_contrast,
+            config.editor_font_size.clamp(6.0, 60.0),
+            config.preview_font_size.clamp(6.0, 60.0),
+            true,
+        );
+        m.apply_overrides(if dark {
+            &config.colors_dark
+        } else {
+            &config.colors_light
+        });
         m
     }
 
@@ -319,7 +354,11 @@ impl Theme {
         ctx.all_styles_mut(|st| {
             let dark = st.visuals.dark_mode;
             let m = Self::model_for(config, dark, hc);
-            st.visuals = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+            st.visuals = if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
             apply_ui_colors(&mut st.visuals, &m.ui);
             st.text_styles = egui::style::default_text_styles();
             // Small text (help lines, hints) is 9 pt in egui: too small to read; 11 pt is the floor the review asks for.
@@ -391,14 +430,25 @@ const MAX_FONT_FILE: u64 = 64 * 1024 * 1024;
 /// Read a user's font file. Only called when a path is configured. Errors are texts for the status bar.
 pub fn load_font_file(path: &str) -> Result<Arc<egui::FontData>, String> {
     let p = std::path::Path::new(path.trim());
-    let meta = std::fs::metadata(p).map_err(|e| format!("Cannot use font file {}: {e}", p.display()))?;
+    let meta =
+        std::fs::metadata(p).map_err(|e| format!("Cannot use font file {}: {e}", p.display()))?;
     if !meta.is_file() || meta.len() > MAX_FONT_FILE {
-        return Err(format!("Cannot use font file {}: not a file, or larger than 64 MB", p.display()));
+        return Err(format!(
+            "Cannot use font file {}: not a file, or larger than 64 MB",
+            p.display()
+        ));
     }
-    let bytes = std::fs::read(p).map_err(|e| format!("Cannot use font file {}: {e}", p.display()))?;
+    let bytes =
+        std::fs::read(p).map_err(|e| format!("Cannot use font file {}: {e}", p.display()))?;
     // TrueType, OpenType (CFF), TrueType collection: anything else is not a font egui can draw.
-    if !matches!(bytes.get(..4), Some([0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")) {
-        return Err(format!("Cannot use font file {}: not a TTF or OTF font", p.display()));
+    if !matches!(
+        bytes.get(..4),
+        Some([0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")
+    ) {
+        return Err(format!(
+            "Cannot use font file {}: not a TTF or OTF font",
+            p.display()
+        ));
     }
     Ok(Arc::new(egui::FontData::from_owned(bytes)))
 }
@@ -413,14 +463,25 @@ pub fn load_font_file(path: &str) -> Result<Arc<egui::FontData>, String> {
 pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
     let mut errors = Vec::new();
     let mut defs = egui::FontDefinitions::default();
-    let defaults_prop = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let defaults_mono = defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    let defaults_prop = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let defaults_mono = defs
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
     #[cfg(feature = "typst")]
     {
         let fonts = crate::sidebar::symbols::iron_sheets_assets_fonts();
         let mut add = |name: &'static str, idx: usize| {
             if let Some(&bytes) = fonts.get(idx) {
-                defs.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_static(bytes)));
+                defs.font_data.insert(
+                    name.to_string(),
+                    Arc::new(egui::FontData::from_static(bytes)),
+                );
             }
         };
         add("dejavu-mono", 16);
@@ -443,20 +504,42 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
     if choice.editor == "lilex" && choice.editor_file.trim().is_empty() {
         #[cfg(feature = "font-lilex")]
         for (name, bytes) in [
-            ("lilex", &include_bytes!("../assets/fonts/Lilex-Regular.otf")[..]),
-            ("lilex-bold", &include_bytes!("../assets/fonts/Lilex-Bold.otf")[..]),
-            ("lilex-italic", &include_bytes!("../assets/fonts/Lilex-Italic.otf")[..]),
-            ("lilex-bold-italic", &include_bytes!("../assets/fonts/Lilex-BoldItalic.otf")[..]),
+            (
+                "lilex",
+                &include_bytes!("../assets/fonts/Lilex-Regular.otf")[..],
+            ),
+            (
+                "lilex-bold",
+                &include_bytes!("../assets/fonts/Lilex-Bold.otf")[..],
+            ),
+            (
+                "lilex-italic",
+                &include_bytes!("../assets/fonts/Lilex-Italic.otf")[..],
+            ),
+            (
+                "lilex-bold-italic",
+                &include_bytes!("../assets/fonts/Lilex-BoldItalic.otf")[..],
+            ),
         ] {
-            defs.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_static(bytes)));
+            defs.font_data.insert(
+                name.to_string(),
+                Arc::new(egui::FontData::from_static(bytes)),
+            );
         }
         #[cfg(not(feature = "font-lilex"))]
-        errors.push("Lilex is not built into this binary (feature font-lilex); using DejaVu Sans Mono".into());
+        errors.push(
+            "Lilex is not built into this binary (feature font-lilex); using DejaVu Sans Mono"
+                .into(),
+        );
     }
     let has = |defs: &egui::FontDefinitions, n: &str| defs.font_data.contains_key(n);
     // Fallbacks behind every family so symbols and emoji still draw.
     let with = |first: &[&str], rest: &[String], defs: &egui::FontDefinitions| -> Vec<String> {
-        let mut v: Vec<String> = first.iter().filter(|n| defs.font_data.contains_key(**n)).map(|n| n.to_string()).collect();
+        let mut v: Vec<String> = first
+            .iter()
+            .filter(|n| defs.font_data.contains_key(**n))
+            .map(|n| n.to_string())
+            .collect();
         for n in rest {
             if !v.contains(n) {
                 v.push(n.clone());
@@ -465,7 +548,10 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
         v
     };
     if has(&defs, "dejavu-mono") {
-        defs.families.entry(FontFamily::Monospace).or_default().insert(0, "dejavu-mono".into());
+        defs.families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "dejavu-mono".into());
     }
     let mut custom = |defs: &mut egui::FontDefinitions, name: &str, path: &str| -> bool {
         if path.trim().is_empty() {
@@ -496,7 +582,12 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
     };
     let ed_lilex = !ed_custom && choice.editor == "lilex" && has(&defs, "lilex");
     let ed_faces = !ed_custom && !matches!(choice.editor.as_str(), "hack" | "sans");
-    let faces = |plain: &[&str], bold: &str, italic: &str, bold_italic: &str, defs: &egui::FontDefinitions, rest: &[String]| {
+    let faces = |plain: &[&str],
+                 bold: &str,
+                 italic: &str,
+                 bold_italic: &str,
+                 defs: &egui::FontDefinitions,
+                 rest: &[String]| {
         [
             with(plain, rest, defs),
             with(&[bold], &with(plain, rest, defs), defs),
@@ -505,13 +596,30 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
         ]
     };
     let ed = if ed_lilex {
-        faces(ed_first, "lilex-bold", "lilex-italic", "lilex-bold-italic", &defs, &defaults_mono)
+        faces(
+            ed_first,
+            "lilex-bold",
+            "lilex-italic",
+            "lilex-bold-italic",
+            &defs,
+            &defaults_mono,
+        )
     } else if ed_faces {
-        faces(ed_first, "dejavu-mono-bold", "dejavu-mono-italic", "dejavu-mono-bold-italic", &defs, &defaults_mono)
+        faces(
+            ed_first,
+            "dejavu-mono-bold",
+            "dejavu-mono-italic",
+            "dejavu-mono-bold-italic",
+            &defs,
+            &defaults_mono,
+        )
     } else {
         faces(ed_first, "-", "-", "-", &defs, &defaults_mono)
     };
-    for (name, list) in ["editor", "mono-bold", "mono-italic", "mono-bold-italic"].into_iter().zip(ed) {
+    for (name, list) in ["editor", "mono-bold", "mono-italic", "mono-bold-italic"]
+        .into_iter()
+        .zip(ed)
+    {
         defs.families.insert(FontFamily::Name(name.into()), list);
     }
     // Preview: id "" = Libertinus Serif, "newcm" = New Computer Modern, "sans" = Ubuntu Light, "mono" = DejaVu Sans Mono.
@@ -520,13 +628,42 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
         faces(&["preview-custom"], "-", "-", "-", &defs, &defaults_prop)
     } else {
         match choice.preview.as_str() {
-            "newcm" if has(&defs, "newcm") => faces(&["newcm"], "newcm-bold", "newcm-italic", "newcm-bold-italic", &defs, &defaults_prop),
+            "newcm" if has(&defs, "newcm") => faces(
+                &["newcm"],
+                "newcm-bold",
+                "newcm-italic",
+                "newcm-bold-italic",
+                &defs,
+                &defaults_prop,
+            ),
             "sans" => faces(&["Ubuntu-Light"], "-", "-", "-", &defs, &defaults_prop),
-            "mono" => faces(&["dejavu-mono"], "dejavu-mono-bold", "dejavu-mono-italic", "dejavu-mono-bold-italic", &defs, &defaults_mono),
-            _ => faces(&["preview"], "preview-bold", "preview-italic", "preview-bold-italic", &defs, &defaults_prop),
+            "mono" => faces(
+                &["dejavu-mono"],
+                "dejavu-mono-bold",
+                "dejavu-mono-italic",
+                "dejavu-mono-bold-italic",
+                &defs,
+                &defaults_mono,
+            ),
+            _ => faces(
+                &["preview"],
+                "preview-bold",
+                "preview-italic",
+                "preview-bold-italic",
+                &defs,
+                &defaults_prop,
+            ),
         }
     };
-    for (name, list) in ["preview", "preview-bold", "preview-italic", "preview-bold-italic"].into_iter().zip(pv) {
+    for (name, list) in [
+        "preview",
+        "preview-bold",
+        "preview-italic",
+        "preview-bold-italic",
+    ]
+    .into_iter()
+    .zip(pv)
+    {
         defs.families.insert(FontFamily::Name(name.into()), list);
     }
     let math = with(&["math"], &defaults_prop, &defs);
@@ -584,7 +721,8 @@ pub fn selected_bg(v: &egui::Visuals) -> Color32 {
 
 /// Give a text field an accessible name (hint text alone is only a placeholder).
 pub fn name_field(resp: &egui::Response, name: &str) {
-    resp.ctx.accesskit_node_builder(resp.id, |b| b.set_label(name));
+    resp.ctx
+        .accesskit_node_builder(resp.id, |b| b.set_label(name));
 }
 
 /// Paint a keyboard focus ring around a custom-drawn widget: one more point than the built-in ring (2 px normally,
@@ -592,7 +730,12 @@ pub fn name_field(resp: &egui::Response, name: &str) {
 pub fn focus_ring(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response) {
     if resp.has_focus() {
         let sel = ui.visuals().selection.stroke;
-        ui.painter().rect_stroke(rect.shrink(1.0), tokens::RADIUS, egui::Stroke::new((sel.width + 1.0).max(2.0), sel.color), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            tokens::RADIUS,
+            egui::Stroke::new((sel.width + 1.0).max(2.0), sel.color),
+            egui::StrokeKind::Inside,
+        );
     }
 }
 
@@ -614,11 +757,19 @@ pub fn record_row(ctx: &egui::Context, key: &'static str, name: String, color: C
         return;
     }
     let id = egui::Id::NULL.with(("ux_rows", key));
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<(String, Color32)>>(id).push((name, color)));
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<(String, Color32)>>(id)
+            .push((name, color))
+    });
 }
 
 /// Like [`record_row`], but the name is built only when rows are recorded (no allocation in the app).
-pub fn record_row_with(ctx: &egui::Context, key: &'static str, name: impl FnOnce() -> String, color: Color32) {
+pub fn record_row_with(
+    ctx: &egui::Context,
+    key: &'static str,
+    name: impl FnOnce() -> String,
+    color: Color32,
+) {
     if row_recording() {
         record_row(ctx, key, name(), color);
     }
@@ -635,7 +786,8 @@ pub fn clear_rows(ctx: &egui::Context, key: &'static str) {
 
 /// Rows recorded by the last frame for `key` ("tabs", "files").
 pub fn recorded_rows(ctx: &egui::Context, key: &'static str) -> Vec<(String, Color32)> {
-    ctx.data(|d| d.get_temp(egui::Id::NULL.with(("ux_rows", key)))).unwrap_or_default()
+    ctx.data(|d| d.get_temp(egui::Id::NULL.with(("ux_rows", key))))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -646,19 +798,34 @@ mod tests {
     #[test]
     fn preview_ligature_style_follows_the_module_and_options() {
         let editor = FontFamily::Name("editor".into());
-        let mut p = PreviewStyle::from_model(&ThemeModel::build(false, false, 14.0, 15.0, true).preview, &ThemeModel::build(false, false, 14.0, 15.0, true).editor);
+        let mut p = PreviewStyle::from_model(
+            &ThemeModel::build(false, false, 14.0, 15.0, true).preview,
+            &ThemeModel::build(false, false, 14.0, 15.0, true).editor,
+        );
         let mut c = AppConfig::default();
         p.set_ligatures(&c, true, &editor);
-        assert!(p.subs && p.code_family == FontFamily::Monospace && p.split_code, "default: glyphs in prose, literal code");
+        assert!(
+            p.subs && p.code_family == FontFamily::Monospace && p.split_code,
+            "default: glyphs in prose, literal code"
+        );
         c.ligatures_in_code = true;
         p.set_ligatures(&c, true, &editor);
         assert!(p.code_family == editor && !p.split_code);
         p.set_ligatures(&c, false, &editor);
-        assert!(p.code_family == FontFamily::Monospace && !p.split_code, "a font that cannot ligate needs nothing");
+        assert!(
+            p.code_family == FontFamily::Monospace && !p.split_code,
+            "a font that cannot ligate needs nothing"
+        );
         c.module_ligatures = false;
         p.set_ligatures(&c, true, &editor);
-        assert!(!p.subs && p.code_family == FontFamily::Monospace && p.split_code, "module off: nothing");
-        c = AppConfig { ligatures_in_preview: false, ..Default::default() };
+        assert!(
+            !p.subs && p.code_family == FontFamily::Monospace && p.split_code,
+            "module off: nothing"
+        );
+        c = AppConfig {
+            ligatures_in_preview: false,
+            ..Default::default()
+        };
         p.set_ligatures(&c, true, &editor);
         assert!(!p.subs);
     }
@@ -671,7 +838,11 @@ mod tests {
     #[test]
     fn stock_model_matches_egui_visuals() {
         for dark in [false, true] {
-            let v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+            let v = if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
             let u = UiColors::stock(dark);
             assert_eq!(rgba(v.text_color()), u.text);
             assert_eq!(rgba(v.weak_text_color()), u.weak_text);
@@ -696,7 +867,11 @@ mod tests {
     fn adjusted_visuals_match_model() {
         for dark in [false, true] {
             for hc in [false, true] {
-                let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+                let mut v = if dark {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                };
                 adjust_visuals(&mut v, hc);
                 let u = UiColors::adjusted(dark, hc);
                 assert_eq!(rgba(v.text_color()), u.text);
@@ -721,14 +896,32 @@ mod tests {
     #[test]
     fn active_row_is_strong_and_hover_brightens() {
         for dark in [false, true] {
-            let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+            let mut v = if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
             adjust_visuals(&mut v, false);
-            assert_eq!(row_text_color(&v, RowKind::Active, false), v.strong_text_color());
-            assert_ne!(row_text_color(&v, RowKind::Normal, false), v.strong_text_color());
-            assert_eq!(row_text_color(&v, RowKind::Normal, true), v.strong_text_color());
+            assert_eq!(
+                row_text_color(&v, RowKind::Active, false),
+                v.strong_text_color()
+            );
+            assert_ne!(
+                row_text_color(&v, RowKind::Normal, false),
+                v.strong_text_color()
+            );
+            assert_eq!(
+                row_text_color(&v, RowKind::Normal, true),
+                v.strong_text_color()
+            );
             assert!(
-                contrast_ratio(rgba(row_text_color(&v, RowKind::Dim, true)), rgba(v.panel_fill))
-                    > contrast_ratio(rgba(row_text_color(&v, RowKind::Dim, false)), rgba(v.panel_fill)) - 0.01
+                contrast_ratio(
+                    rgba(row_text_color(&v, RowKind::Dim, true)),
+                    rgba(v.panel_fill)
+                ) > contrast_ratio(
+                    rgba(row_text_color(&v, RowKind::Dim, false)),
+                    rgba(v.panel_fill)
+                ) - 0.01
                     || !dark
             );
         }

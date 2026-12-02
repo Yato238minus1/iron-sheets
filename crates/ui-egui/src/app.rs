@@ -66,7 +66,10 @@ fn wheel_font_steps(ctx: &egui::Context, acc: &mut f32, last: &mut f64) -> i32 {
     if now - *last > 0.4 {
         *acc = 0.0;
     }
-    if let (Some(p), Some((r, frame))) = (ptr, ctx.data(|d| d.get_temp::<(egui::Rect, u64)>(wheel_owner_id()))) {
+    if let (Some(p), Some((r, frame))) = (
+        ptr,
+        ctx.data(|d| d.get_temp::<(egui::Rect, u64)>(wheel_owner_id())),
+    ) {
         if frame + 1 >= ctx.cumulative_frame_nr() && r.contains(p) {
             return 0;
         }
@@ -80,8 +83,14 @@ fn wheel_font_steps(ctx: &egui::Context, acc: &mut f32, last: &mut f64) -> i32 {
 
 fn capture_anchor(st: &AppState) -> Option<ScrollAnchor> {
     let t = st.tabs.active_tab().filter(|t| !t.is_empty())?;
-    let line = |p: &iron_sheets_app_core::scrollsync::PaneScroll| (!p.map.is_empty() && p.offset > 0.5).then(|| p.map.line_for_y(p.offset));
-    Some(ScrollAnchor { tab: t.id, editor: line(&t.editor_scroll), preview: line(&t.preview_scroll) })
+    let line = |p: &iron_sheets_app_core::scrollsync::PaneScroll| {
+        (!p.map.is_empty() && p.offset > 0.5).then(|| p.map.line_for_y(p.offset))
+    };
+    Some(ScrollAnchor {
+        tab: t.id,
+        editor: line(&t.editor_scroll),
+        preview: line(&t.preview_scroll),
+    })
 }
 
 /// Width the central area keeps free next to the sidebar.
@@ -119,9 +128,13 @@ impl App {
     pub fn new(ctx: &egui::Context, opts: AppOptions) -> App {
         ctx.add_plugin(AtlasSide);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let mut state = crate::state::new_state(Arc::new(crate::platform_egui::EguiWaker(ctx.clone())), opts);
+        let mut state =
+            crate::state::new_state(Arc::new(crate::platform_egui::EguiWaker(ctx.clone())), opts);
         // Fonts are built once before the first frame; a font file is read only when one is configured.
-        let choice = theme::FontChoice::of(&iron_sheets_app_core::effective::effective(&state.config, state.settings.theme.as_ref()));
+        let choice = theme::FontChoice::of(&iron_sheets_app_core::effective::effective(
+            &state.config,
+            state.settings.theme.as_ref(),
+        ));
         let font_errors = theme::install_fonts(ctx, &choice);
         state.ui.theme.fonts_installed(choice, font_errors);
         let font_missing = crate::sysfont::install(ctx);
@@ -181,7 +194,9 @@ impl App {
                             }
                             dirty = true;
                         } else if let Err(e) = state.docs.reload(&p) {
-                            state.status.error(format!("Cannot reload {}: {e}", p.display()));
+                            state
+                                .status
+                                .error(format!("Cannot reload {}: {e}", p.display()));
                         } else {
                             command::fix_cursors(state, &p);
                         }
@@ -224,10 +239,16 @@ impl App {
             if d.indexed_version != d.version
                 && matches!(
                     d.kind,
-                    iron_sheets_core::FileKind::Markdown | iron_sheets_core::FileKind::Typst | iron_sheets_core::FileKind::Excalidraw
+                    iron_sheets_core::FileKind::Markdown
+                        | iron_sheets_core::FileKind::Typst
+                        | iron_sheets_core::FileKind::Excalidraw
                 )
             {
-                if el >= idx_delay { to_index.push(d.path.clone()) } else { soonest(idx_delay - el) }
+                if el >= idx_delay {
+                    to_index.push(d.path.clone())
+                } else {
+                    soonest(idx_delay - el)
+                }
             }
         }
         for p in to_index {
@@ -254,7 +275,11 @@ impl App {
             }
         }
         if let Some(t) = st.config_dirty_at {
-            if now.saturating_duration_since(t) >= Duration::from_millis(500) { st.save_config_async() } else { soonest(Duration::from_millis(500)) }
+            if now.saturating_duration_since(t) >= Duration::from_millis(500) {
+                st.save_config_async()
+            } else {
+                soonest(Duration::from_millis(500))
+            }
         }
         if let Some(w) = wait {
             ctx.request_repaint_after(w + Duration::from_millis(5));
@@ -271,8 +296,16 @@ impl App {
             let preview_shown = st.ui.md_preview.frames_shown != self.md_shown;
             self.md_shown = st.ui.md_preview.frames_shown;
             st.ui.theme.zoom_instant = (preview_shown && st.ui.md_preview.textures_painted > 0)
-                || st.tabs.active_tab().and_then(|t| st.docs.get(&t.path)).is_some_and(|d| d.text.len() > crate::theme::ZOOM_ANIM_MAX_BYTES);
-            let eff = st.ui.eff.get(&st.config, st.settings.theme.as_ref(), (st.config_gen, st.settings_gen));
+                || st
+                    .tabs
+                    .active_tab()
+                    .and_then(|t| st.docs.get(&t.path))
+                    .is_some_and(|d| d.text.len() > crate::theme::ZOOM_ANIM_MAX_BYTES);
+            let eff = st.ui.eff.get(
+                &st.config,
+                st.settings.theme.as_ref(),
+                (st.config_gen, st.settings_gen),
+            );
             st.ui.theme.refresh(&ctx, eff, st.settings_gen);
             // egui's wheel line speed is 40 points per notch; one global place for every scroll area.
             let speed = 40.0 * st.config.scroll_speed;
@@ -301,15 +334,25 @@ impl App {
                 st.dialogs.picking = false;
                 match p {
                     Pick::Folder(f) => st.commands.push(Command::AddRoot(f)),
-                    Pick::Files(v) => st.commands.extend(v.into_iter().map(|path| Command::OpenPath { path, new_tab: true, line: None })),
+                    Pick::Files(v) => {
+                        st.commands
+                            .extend(v.into_iter().map(|path| Command::OpenPath {
+                                path,
+                                new_tab: true,
+                                line: None,
+                            }))
+                    }
                     Pick::Unavailable => {
-                        st.status.info("No native file dialog available; using the built-in folder browser");
+                        st.status.info(
+                            "No native file dialog available; using the built-in folder browser",
+                        );
                         st.commands.push(Command::AddRootByPath);
                     }
                     Pick::FilesUnavailable => {
                         st.dialogs.native_ok = false;
                         if !st.workspace.roots.is_empty() {
-                            st.status.info("No native file dialog available; using Quick Open");
+                            st.status
+                                .info("No native file dialog available; using Quick Open");
                             st.commands.push(Command::QuickOpen);
                         } else {
                             st.status.info("No native file dialog available; using the built-in folder browser");
@@ -323,12 +366,23 @@ impl App {
             let (close_req, focused, dropped, geom) = ctx.input(|i| {
                 let v = i.viewport();
                 // `inner_rect` is `None` on Wayland (no window positions): fall back to the viewport rect (the window size).
-                let g = Some(v.inner_rect.unwrap_or_else(|| i.viewport_rect())).filter(|r| r.width() > 0.0).map(|r| WindowGeom {
-                    width: r.width(),
-                    height: r.height(),
-                    maximized: v.maximized.unwrap_or(false),
-                });
-                (v.close_requested(), v.focused.unwrap_or(true), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>(), g)
+                let g = Some(v.inner_rect.unwrap_or_else(|| i.viewport_rect()))
+                    .filter(|r| r.width() > 0.0)
+                    .map(|r| WindowGeom {
+                        width: r.width(),
+                        height: r.height(),
+                        maximized: v.maximized.unwrap_or(false),
+                    });
+                (
+                    v.close_requested(),
+                    v.focused.unwrap_or(true),
+                    i.raw
+                        .dropped_files
+                        .iter()
+                        .map(|f| f.path().to_path_buf())
+                        .collect::<Vec<_>>(),
+                    g,
+                )
             });
             if geom.is_some() && !geom.is_some_and(|g| g.maximized) {
                 self.geom = geom;
@@ -348,12 +402,21 @@ impl App {
                 if p.is_dir() {
                     st.commands.push(Command::AddRoot(p));
                 } else {
-                    st.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+                    st.commands.push(Command::OpenPath {
+                        path: p,
+                        new_tab: true,
+                        line: None,
+                    });
                 }
             }
             command::collect_shortcuts(&ctx, st);
             // Mouse side buttons: back / forward through the tab's history (a no-op when there is none).
-            let (back, fwd) = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)));
+            let (back, fwd) = ctx.input(|i| {
+                (
+                    i.pointer.button_pressed(egui::PointerButton::Extra1),
+                    i.pointer.button_pressed(egui::PointerButton::Extra2),
+                )
+            });
             let modal = st.settings.open || st.palette.open || st.dialogs.current.is_some();
             if let Some(t) = st.tabs.active_tab().filter(|_| !modal) {
                 if back && t.can_back() {
@@ -364,7 +427,11 @@ impl App {
             }
             crate::preview::typst::poll(st, &ctx);
             if st.modules.any() {
-                let doc = st.tabs.active_path().and_then(|p| st.docs.get(p)).map(|d| (d.path.as_path(), d.version));
+                let doc = st
+                    .tabs
+                    .active_path()
+                    .and_then(|p| st.docs.get(p))
+                    .map(|d| (d.path.as_path(), d.version));
                 if st.modules.frame(doc) {
                     ctx.request_repaint();
                 }
@@ -377,7 +444,11 @@ impl App {
             }
             // Anything that may change a font size (Ctrl+wheel, reset, a command from the palette) keeps the top line of each pane in place.
             let sizes0 = (st.config.editor_font_size, st.config.preview_font_size);
-            let anchor = if st.commands.is_empty() { None } else { capture_anchor(st) };
+            let anchor = if st.commands.is_empty() {
+                None
+            } else {
+                capture_anchor(st)
+            };
             for _ in 0..8 {
                 if st.commands.is_empty() {
                     break;
@@ -391,7 +462,9 @@ impl App {
                     command::execute(st, &mut platform, c);
                 }
             }
-            if let Some(a) = anchor.filter(|_| sizes0 != (st.config.editor_font_size, st.config.preview_font_size)) {
+            if let Some(a) = anchor
+                .filter(|_| sizes0 != (st.config.editor_font_size, st.config.preview_font_size))
+            {
                 self.pending_anchor = Some((a, 4));
             }
             if st.ui.editor.cached_tabs() > st.tabs.tabs.len() {
@@ -412,16 +485,27 @@ impl App {
             }
             let title = match st.tabs.active_path() {
                 Some(p) if st.tabs.is_untitled(p) => {
-                    format!("{} - {} - iron sheets", iron_sheets_app_core::command::untitled_title(p), st.workspace.name)
+                    format!(
+                        "{} - {} - iron sheets",
+                        iron_sheets_app_core::command::untitled_title(p),
+                        st.workspace.name
+                    )
                 }
                 Some(p) => match p.file_name() {
-                    Some(n) => format!("{} - {} - iron sheets", n.to_string_lossy(), st.workspace.name),
+                    Some(n) => format!(
+                        "{} - {} - iron sheets",
+                        n.to_string_lossy(),
+                        st.workspace.name
+                    ),
                     None => format!("{} - iron sheets", st.workspace.name),
                 },
                 None => format!("{} - iron sheets", st.workspace.name),
             };
             if title != self.last_title {
-                crate::platform::Platform::set_title(&mut crate::platform_egui::EguiPlatform::new(&ctx, st.waker.clone()), &title);
+                crate::platform::Platform::set_title(
+                    &mut crate::platform_egui::EguiPlatform::new(&ctx, st.waker.clone()),
+                    &title,
+                );
                 self.last_title = title;
             }
         }
@@ -435,7 +519,12 @@ impl App {
         egui::Panel::bottom("status_bar").show(ui, |ui| statusbar::show(ui, st));
         // 0..=1: how far the sidebar has slid in. The stored width is never touched by it; the panel is pinned to a
         // fraction of that width and the views keep their full-width layout, shifted left by what is still outside.
-        let slide = crate::anim::bool_t(ui, egui::Id::NULL.with("sidebar_slide_t"), st.config.sidebar_visible, crate::anim::Group::Slide);
+        let slide = crate::anim::bool_t(
+            ui,
+            egui::Id::NULL.with("sidebar_slide_t"),
+            st.config.sidebar_visible,
+            crate::anim::Group::Slide,
+        );
         if slide > 0.0 {
             let w0 = st.config.sidebar_width;
             // The central area keeps a usable minimum however wide the sidebar was dragged or the window shrinks.
@@ -443,11 +532,17 @@ impl App {
             // egui remembers the panel's own (clamped) size, so outside a drag of its edge the width is pinned to the
             // stored one; the range is open only while the edge is dragged. The id is egui's resize-handle id.
             let handle = ui.scope_id().with("sidebar").with("__resize");
-            let dragging = ui.read_response(handle).is_some_and(|r| r.dragged() || r.drag_stopped());
+            let dragging = ui
+                .read_response(handle)
+                .is_some_and(|r| r.dragged() || r.drag_stopped());
             let full = w0.clamp(min_w, max_w);
             let shift = full * (1.0 - slide);
             let panel = egui::Panel::left("sidebar").resizable(shift == 0.0);
-            let panel = if dragging { panel.default_size(full).size_range(min_w..=max_w) } else { panel.exact_size(full - shift) };
+            let panel = if dragging {
+                panel.default_size(full).size_range(min_w..=max_w)
+            } else {
+                panel.exact_size(full - shift)
+            };
             let r = panel.show(ui, |ui| sidebar::show(ui, st, shift));
             let w = r.response.rect.width();
             if dragging && (w - w0).abs() > 0.5 {
@@ -495,7 +590,9 @@ impl App {
         let st = &mut self.state;
         if let Some(t) = st.tabs.active_tab_mut().filter(|t| !t.is_empty()) {
             if let Some(d) = st.docs.get(&t.path) {
-                let narrow = ctx.data(|d| d.get_temp::<bool>(crate::tabstrip::split_narrow_id())).unwrap_or(false);
+                let narrow = ctx
+                    .data(|d| d.get_temp::<bool>(crate::tabstrip::split_narrow_id()))
+                    .unwrap_or(false);
                 if t.view == iron_sheets_core::config::ViewMode::Split
                     && !narrow
                     && d.kind != iron_sheets_core::FileKind::Excalidraw
@@ -509,8 +606,13 @@ impl App {
         }
         // After a font size change: put the line that was at the top of each pane back at the top (new heights are known now).
         if let Some((a, left)) = self.pending_anchor.take() {
-            if let Some(t) = st.tabs.active_tab_mut().filter(|t| t.id == a.tab && !t.editor_scroll.user_scrolled && !t.preview_scroll.user_scrolled) {
-                for (line, p) in [(a.editor, &mut t.editor_scroll), (a.preview, &mut t.preview_scroll)] {
+            if let Some(t) = st.tabs.active_tab_mut().filter(|t| {
+                t.id == a.tab && !t.editor_scroll.user_scrolled && !t.preview_scroll.user_scrolled
+            }) {
+                for (line, p) in [
+                    (a.editor, &mut t.editor_scroll),
+                    (a.preview, &mut t.preview_scroll),
+                ] {
                     if let Some(l) = line.filter(|_| !p.map.is_empty()) {
                         p.force = Some(p.map.y_for_line(l).min(p.max_offset()));
                     }
@@ -524,13 +626,17 @@ impl App {
         // Layout met a script no system font covers (see `sysfont`): say so once, then keep the tofu.
         let missing = std::mem::take(&mut *self.font_missing.lock());
         for script in &missing {
-            st.status.info(format!("No system font for {script} installed"));
+            st.status
+                .info(format!("No system font for {script} installed"));
         }
         // Commands queued during the UI pass (clicks) run in the next frame.
         if !st.commands.is_empty() || !missing.is_empty() {
             ctx.request_repaint();
         }
-        if st.tree.has_pending_loads() && crate::anim::enabled(crate::anim::Group::Tree) && ctx.global_style().animation_time > 0.0 {
+        if st.tree.has_pending_loads()
+            && crate::anim::enabled(crate::anim::Group::Tree)
+            && ctx.global_style().animation_time > 0.0
+        {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
         self.finish_frame(&ctx, t0);
@@ -540,7 +646,11 @@ impl App {
         let n = self.frames;
         if n == 1 {
             let st = &mut self.state;
-            st.modules.go_live(&mut iron_sheets_app_core::modules::ModuleCx { waker: &st.waker, commands: &mut st.commands });
+            st.modules
+                .go_live(&mut iron_sheets_app_core::modules::ModuleCx {
+                    waker: &st.waker,
+                    commands: &mut st.commands,
+                });
         }
         if n <= 3 {
             self.state.perf.milestone(match n {
@@ -554,7 +664,11 @@ impl App {
         }
         if self.bench_full && n >= 3 && !self.bench_closed {
             self.bench_usable(ctx);
-        } else if self.bench && n >= 3 && !self.bench_closed && (!self.state.settings.open || self.settings_milestone) {
+        } else if self.bench
+            && n >= 3
+            && !self.bench_closed
+            && (!self.state.settings.open || self.settings_milestone)
+        {
             self.bench_closed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             self.state.quit_ok = true;
@@ -600,13 +714,23 @@ impl App {
             st.watcher.as_ref().is_none_or(|w| w.registered()),
             !scanning && st.indexer.wait_idle(Duration::from_millis(1)),
         ];
-        for (i, name) in ["index queryable", "index done", "tree loaded", "watch registered", "index cache written"].into_iter().enumerate() {
+        for (i, name) in [
+            "index queryable",
+            "index done",
+            "tree loaded",
+            "watch registered",
+            "index cache written",
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if conds[i] && !self.bench_marks[i] {
                 self.bench_marks[i] = true;
                 st.perf.milestone(name);
             }
         }
-        if self.bench_marks.iter().all(|m| *m) || st.perf.start.elapsed() > Duration::from_secs(120) {
+        if self.bench_marks.iter().all(|m| *m) || st.perf.start.elapsed() > Duration::from_secs(120)
+        {
             self.bench_closed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             st.quit_ok = true;
@@ -665,10 +789,18 @@ pub type RunResult = eframe::Result;
 #[cfg(target_os = "linux")]
 fn prefer_nvidia_egl() {
     use std::{env, fs, path::Path};
-    if env::var_os("IRON_NO_NVIDIA_EGL").is_some() || env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_some() || env::var_os("__EGL_VENDOR_LIBRARY_DIRS").is_some() || !Path::new("/proc/driver/nvidia/version").exists() {
+    if env::var_os("IRON_NO_NVIDIA_EGL").is_some()
+        || env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_some()
+        || env::var_os("__EGL_VENDOR_LIBRARY_DIRS").is_some()
+        || !Path::new("/proc/driver/nvidia/version").exists()
+    {
         return;
     }
-    let render_nodes = fs::read_dir("/dev/dri").map_or(0, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("renderD")).count());
+    let render_nodes = fs::read_dir("/dev/dri").map_or(0, |d| {
+        d.flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+            .count()
+    });
     if render_nodes != 1 {
         return;
     }
@@ -688,18 +820,30 @@ fn prefer_nvidia_egl() {
 pub fn run(args: RunArgs) -> RunResult {
     #[cfg(target_os = "linux")]
     prefer_nvidia_egl();
-    let RunArgs { opts, bench, bench_full, screenshot, open_settings } = args;
+    let RunArgs {
+        opts,
+        bench,
+        bench_full,
+        screenshot,
+        open_settings,
+    } = args;
     let geom = opts.config.window.unwrap_or_default();
-    let viewport =
-        egui::ViewportBuilder::default()
-            .with_title("iron sheets")
-            .with_app_id("iron-sheets")
-            .with_inner_size([geom.width, geom.height])
-            .with_maximized(geom.maximized)
-            .with_decorations(!opts.config.custom_title_bar);
-    let options = eframe::NativeOptions { viewport, system_font_fallback: false, ..Default::default() };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("iron sheets")
+        .with_app_id("iron-sheets")
+        .with_inner_size([geom.width, geom.height])
+        .with_maximized(geom.maximized)
+        .with_decorations(!opts.config.custom_title_bar);
+    let options = eframe::NativeOptions {
+        viewport,
+        system_font_fallback: false,
+        ..Default::default()
+    };
     if bench {
-        println!("MILESTONE before run_native {:.1}", opts.start.elapsed().as_secs_f32() * 1000.0);
+        println!(
+            "MILESTONE before run_native {:.1}",
+            opts.start.elapsed().as_secs_f32() * 1000.0
+        );
     }
     eframe::run_native(
         "iron-sheets",
@@ -721,7 +865,10 @@ mod atlas_tests {
     fn glyph_atlas_is_capped() {
         let ctx = egui::Context::default();
         ctx.add_plugin(super::AtlasSide);
-        let input = egui::RawInput { max_texture_side: Some(16384), ..Default::default() };
+        let input = egui::RawInput {
+            max_texture_side: Some(16384),
+            ..Default::default()
+        };
         let mut out = ctx.run_ui(input, |ui| {
             ui.label("x");
         });

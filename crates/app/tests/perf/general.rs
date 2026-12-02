@@ -16,7 +16,11 @@ fn note_100k() -> String {
     let mut s = String::new();
     let mut i = 0;
     while s.len() < 100 * 1024 {
-        let math = if nomath { "no math".to_string() } else { format!("with inline math $x^{i} + y$") };
+        let math = if nomath {
+            "no math".to_string()
+        } else {
+            format!("with inline math $x^{i} + y$")
+        };
         s.push_str(&format!(
             "## Section {i}\n\nParagraph {i}: Lorem ipsum dolor sit amet, **consectetur** adipiscing elit, sed do eiusmod tempor [[Ideas]] and `code`, {math} and a [link](https://example.org).\n\n- item one {i}\n- [ ] task {i}\n\n> quote {i} with a little more text in it\n\n"
         ));
@@ -28,7 +32,12 @@ fn note_100k() -> String {
 fn stats(mut v: Vec<Duration>) -> String {
     v.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
-    format!("median {:.2} ms, p90 {:.2} ms, max {:.2} ms", ms(v[v.len() / 2]), ms(v[v.len() * 9 / 10]), ms(v[v.len() - 1]))
+    format!(
+        "median {:.2} ms, p90 {:.2} ms, max {:.2} ms",
+        ms(v[v.len() / 2]),
+        ms(v[v.len() * 9 / 10]),
+        ms(v[v.len() - 1])
+    )
 }
 
 fn quiet(h: &mut H) {
@@ -48,7 +57,10 @@ fn frame_w(h: &mut H, events: Vec<Event>, width: f32) -> Duration {
     let ctx = h.ctx.clone();
     ctx.disable_accesskit();
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 720.0),
+        )),
         events,
         predicted_dt: 1.0 / 60.0,
         ..Default::default()
@@ -64,7 +76,11 @@ fn frame_w(h: &mut H, events: Vec<Event>, width: f32) -> Duration {
 }
 
 fn open(h: &mut H, p: &Path) -> Duration {
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p.to_path_buf(), new_tab: true, line: None });
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.to_path_buf(),
+        new_tab: true,
+        line: None,
+    });
     // Frame 1 runs the command, frame 2 shows the note.
     let t = Instant::now();
     h.step();
@@ -95,7 +111,11 @@ fn perf_typing_100k_words_split_view() {
     while text.split_whitespace().count() < 100_000 {
         text.push_str(&base);
     }
-    eprintln!("100k-words note: {} words, {} KB", text.split_whitespace().count(), text.len() / 1024);
+    eprintln!(
+        "100k-words note: {} words, {} KB",
+        text.split_whitespace().count(),
+        text.len() / 1024
+    );
     run_with(ViewMode::Split, text, "100k-words");
 }
 
@@ -119,7 +139,10 @@ fn perf_typing_100k_20_fences_source_only() {
     for i in 0..20 {
         let at = s.len() / 21 * (i + 1);
         let at = s[at..].find("\n\n").map_or(s.len(), |k| at + k + 2);
-        s.insert_str(at, "```rust\nfn main() {\n    let s = \"hi\"; // c\n    println!(\"{}\", 42);\n}\n```\n\n");
+        s.insert_str(
+            at,
+            "```rust\nfn main() {\n    let s = \"hi\"; // c\n    println!(\"{}\", 42);\n}\n```\n\n",
+        );
     }
     run_with(ViewMode::Source, s, "100 KB 20 fences");
 }
@@ -135,29 +158,56 @@ fn run_with(mode: ViewMode, text: String, label: &str) {
     let small = fx.notes().join("Small.md");
     std::fs::write(&small, "# Small\n\nA short note with [[Ideas]].\n").expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     let t_small = open(&mut h, &small);
     quiet(&mut h);
     let t_big = open(&mut h, &p);
-    h.state_mut().app().state.commands.push(Command::SetViewMode(mode));
-    eprintln!("open note (2 frames): small {:.2} ms, {label} {:.2} ms", t_small.as_secs_f64() * 1e3, t_big.as_secs_f64() * 1e3);
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(mode));
+    eprintln!(
+        "open note (2 frames): small {:.2} ms, {label} {:.2} ms",
+        t_small.as_secs_f64() * 1e3,
+        t_big.as_secs_f64() * 1e3
+    );
     quiet(&mut h);
 
     // Put the cursor in the middle of the note and type.
     let mid = text.len() / 2;
-    let mid = (0..=mid).rev().find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' ')).unwrap_or(0);
+    let mid = (0..=mid)
+        .rev()
+        .find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' '))
+        .unwrap_or(0);
     if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
         t.pending_cursor = Some(mid..mid);
     }
     quiet(&mut h);
-    let v0 = h.state_mut().app().state.docs.get(&p).map(|d| d.version).unwrap_or(0);
+    let v0 = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(&p)
+        .map(|d| d.version)
+        .unwrap_or(0);
     let mut key_frames = Vec::new();
     let mut next_frames = Vec::new();
     for k in 0..40 {
         let c = if k % 6 == 5 { " " } else { "a" };
         if mode == ViewMode::Preview {
             let at = mid + k;
-            h.state_mut().app().state.commands.push(Command::ApplyEdit { path: p.clone(), range: at..at, insert: c.to_string(), select: None });
+            h.state_mut().app().state.commands.push(Command::ApplyEdit {
+                path: p.clone(),
+                range: at..at,
+                insert: c.to_string(),
+                select: None,
+            });
             key_frames.push(frame(&mut h, vec![]));
         } else {
             key_frames.push(frame(&mut h, vec![Event::Text(c.to_string())]));
@@ -165,10 +215,23 @@ fn run_with(mode: ViewMode, text: String, label: &str) {
         next_frames.push(frame(&mut h, vec![]));
         std::thread::sleep(Duration::from_millis(30));
     }
-    let v1 = h.state_mut().app().state.docs.get(&p).map(|d| d.version).unwrap_or(0);
+    let v1 = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(&p)
+        .map(|d| d.version)
+        .unwrap_or(0);
     assert!(v1 > v0, "typing reached the document");
-    eprintln!("typing in {label} note, {mode:?}: keystroke frame {}", stats(key_frames.clone()));
-    eprintln!("typing in {label} note, {mode:?}: following frame {}", stats(next_frames));
+    eprintln!(
+        "typing in {label} note, {mode:?}: keystroke frame {}",
+        stats(key_frames.clone())
+    );
+    eprintln!(
+        "typing in {label} note, {mode:?}: following frame {}",
+        stats(next_frames)
+    );
     let mut idle = Vec::new();
     quiet(&mut h);
     for _ in 0..40 {
@@ -176,7 +239,10 @@ fn run_with(mode: ViewMode, text: String, label: &str) {
     }
     eprintln!("idle frame, {label} note, {mode:?}: {}", stats(idle));
     key_frames.sort();
-    assert!(key_frames[key_frames.len() / 2] < Duration::from_millis(500), "typing far too slow");
+    assert!(
+        key_frames[key_frames.len() / 2] < Duration::from_millis(500),
+        "typing far too slow"
+    );
 }
 
 fn note_of(kb: usize) -> String {
@@ -202,11 +268,23 @@ fn open_breakdown(mode: ViewMode, kb: usize, resize: bool) {
     let small = fx.notes().join("Small.md");
     std::fs::write(&small, "# Small\n\nA short note with [[Ideas]].\n").expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     open(&mut h, &small);
-    h.state_mut().app().state.commands.push(Command::SetViewMode(mode));
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(mode));
     quiet(&mut h);
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
     let f1 = frame(&mut h, vec![]);
     let f2 = frame(&mut h, vec![]);
     let f3 = frame(&mut h, vec![]);
@@ -224,7 +302,12 @@ fn open_breakdown(mode: ViewMode, kb: usize, resize: bool) {
         let r1 = frame_w(&mut h, vec![], 1060.0);
         let r2 = frame_w(&mut h, vec![], 1060.0);
         let r3 = frame_w(&mut h, vec![], 1060.0);
-        eprintln!("resize (-40 px) with {kb} KB open, {mode:?}: resize frame {:.2} ms, next {:.2} ms, then {:.2} ms", ms(r1), ms(r2), ms(r3));
+        eprintln!(
+            "resize (-40 px) with {kb} KB open, {mode:?}: resize frame {:.2} ms, next {:.2} ms, then {:.2} ms",
+            ms(r1),
+            ms(r2),
+            ms(r3)
+        );
     }
 }
 

@@ -81,19 +81,62 @@ struct PreparedNote {
 }
 
 impl Prepared {
-    pub(crate) fn new(path: PathBuf, root: u16, rel: String, kind: FileKind, note: Option<NoteData>) -> Prepared {
+    pub(crate) fn new(
+        path: PathBuf,
+        root: u16,
+        rel: String,
+        kind: FileKind,
+        note: Option<NoteData>,
+    ) -> Prepared {
         let rel_lc = rel.to_lowercase();
         let fname = rel_lc.rsplit('/').next().unwrap_or("").to_string();
         let note = note.map(|nd| {
             let stem = FileKind::note_stem(&path).unwrap_or_default().into_owned();
             let stem_lc = stem.to_lowercase();
             let rel_lc_noext = strip_note_ext(&rel_lc).0.to_string();
-            let NoteScan { title, headings, links, tags, aliases, .. } = nd.scan;
+            let NoteScan {
+                title,
+                headings,
+                links,
+                tags,
+                aliases,
+                ..
+            } = nd.scan;
             let aliases_lc = aliases.iter().map(|a| a.to_lowercase()).collect();
-            let meta = NoteMeta { id: 0, path: path.clone(), root, rel: rel.clone(), stem, kind, mtime_ms: nd.mtime_ms, size: nd.size, title, headings, links, tags, aliases };
-            PreparedNote { path: path.clone(), slot: Slot { meta, rel_lc: rel_lc.clone(), rel_lc_noext }, stem_lc, stem_bucket: Vec::with_capacity(1), aliases_lc }
+            let meta = NoteMeta {
+                id: 0,
+                path: path.clone(),
+                root,
+                rel: rel.clone(),
+                stem,
+                kind,
+                mtime_ms: nd.mtime_ms,
+                size: nd.size,
+                title,
+                headings,
+                links,
+                tags,
+                aliases,
+            };
+            PreparedNote {
+                path: path.clone(),
+                slot: Slot {
+                    meta,
+                    rel_lc: rel_lc.clone(),
+                    rel_lc_noext,
+                },
+                stem_lc,
+                stem_bucket: Vec::with_capacity(1),
+                aliases_lc,
+            }
         });
-        Prepared { fname_bucket: vec![path.clone()], path, fname, file: FileSlot { root, rel, rel_lc }, note }
+        Prepared {
+            fname_bucket: vec![path.clone()],
+            path,
+            fname,
+            file: FileSlot { root, rel, rel_lc },
+            note,
+        }
     }
 }
 
@@ -157,7 +200,11 @@ fn with_norm_target<R>(target: &str, f: impl FnOnce(&str) -> R) -> R {
     } else if is_ascii && s.len() <= 256 {
         buf = [0u8; 256];
         for (dst, &b) in buf.iter_mut().zip(s.as_bytes()) {
-            *dst = if b == b'\\' { b'/' } else { b.to_ascii_lowercase() };
+            *dst = if b == b'\\' {
+                b'/'
+            } else {
+                b.to_ascii_lowercase()
+            };
         }
         // All bytes are verified ASCII (< 0x80), so UTF-8 validation always succeeds; fallback avoids unwrap.
         if let Ok(norm) = std::str::from_utf8(&buf[..s.len()]) {
@@ -167,21 +214,27 @@ fn with_norm_target<R>(target: &str, f: impl FnOnce(&str) -> R) -> R {
             &owned
         }
     } else {
-        owned = if s.as_bytes().contains(&b'\\') { s.replace('\\', "/").to_lowercase() } else { s.to_lowercase() };
+        owned = if s.as_bytes().contains(&b'\\') {
+            s.replace('\\', "/").to_lowercase()
+        } else {
+            s.to_lowercase()
+        };
         &owned
     };
     f(norm)
 }
 
 fn ends_with_component(hay: &str, needle: &str) -> bool {
-    hay.ends_with(needle) && (hay.len() == needle.len() || hay.as_bytes()[hay.len() - needle.len() - 1] == b'/')
+    hay.ends_with(needle)
+        && (hay.len() == needle.len() || hay.as_bytes()[hay.len() - needle.len() - 1] == b'/')
 }
 
 fn strip_note_ext(name: &str) -> (&str, bool) {
     const EXCALIDRAW_MD: &str = ".excalidraw.md";
     if cfg!(feature = "excalidraw")
         && name.len() > EXCALIDRAW_MD.len()
-        && name.as_bytes()[name.len() - EXCALIDRAW_MD.len()..].eq_ignore_ascii_case(EXCALIDRAW_MD.as_bytes())
+        && name.as_bytes()[name.len() - EXCALIDRAW_MD.len()..]
+            .eq_ignore_ascii_case(EXCALIDRAW_MD.as_bytes())
     {
         let stem = &name[..name.len() - EXCALIDRAW_MD.len()];
         if !stem.ends_with('/') && !stem.ends_with('\\') {
@@ -189,7 +242,11 @@ fn strip_note_ext(name: &str) -> (&str, bool) {
         }
     }
     if let Some((stem, ext)) = name.rsplit_once('.') {
-        if !stem.is_empty() && !stem.ends_with('/') && !stem.ends_with('\\') && FileKind::from_ext(ext).is_note() {
+        if !stem.is_empty()
+            && !stem.ends_with('/')
+            && !stem.ends_with('\\')
+            && FileKind::from_ext(ext).is_note()
+        {
             return (stem, true);
         }
     }
@@ -236,7 +293,9 @@ impl Index {
     }
 
     pub fn notes(&self) -> impl Iterator<Item = &NoteMeta> {
-        self.slots.iter().filter_map(|s| s.as_ref().map(|s| &s.meta))
+        self.slots
+            .iter()
+            .filter_map(|s| s.as_ref().map(|s| &s.meta))
     }
 
     pub fn get(&self, id: NoteId) -> Option<&NoteMeta> {
@@ -249,11 +308,18 @@ impl Index {
 
     /// Every indexed file (notes, images, PDFs, ...).
     pub fn files(&self) -> impl Iterator<Item = FileRef<'_>> {
-        self.files.iter().map(|(p, f)| FileRef { path: p, root: f.root, rel: &f.rel })
+        self.files.iter().map(|(p, f)| FileRef {
+            path: p,
+            root: f.root,
+            rel: &f.rel,
+        })
     }
 
     pub(crate) fn with_capacity(roots: Vec<PathBuf>, cap: usize) -> Index {
-        let mut ix = Index { roots, ..Index::default() };
+        let mut ix = Index {
+            roots,
+            ..Index::default()
+        };
         ix.reserve(cap);
         ix
     }
@@ -277,14 +343,27 @@ impl Index {
     }
 
     /// Insert or replace a file; notes carry parsed data.
-    pub(crate) fn insert(&mut self, path: PathBuf, root: u16, rel: String, kind: FileKind, note: Option<NoteData>) {
+    pub(crate) fn insert(
+        &mut self,
+        path: PathBuf,
+        root: u16,
+        rel: String,
+        kind: FileKind,
+        note: Option<NoteData>,
+    ) {
         self.insert_prepared(Prepared::new(path, root, rel, kind, note));
     }
 
     /// The map work of `insert`; everything that allocates or lowercases was done in `Prepared::new`, off any lock.
     pub(crate) fn insert_prepared(&mut self, p: Prepared) {
         use std::collections::hash_map::Entry;
-        let Prepared { path, fname, fname_bucket, file, note } = p;
+        let Prepared {
+            path,
+            fname,
+            fname_bucket,
+            file,
+            note,
+        } = p;
         let replaced = match self.files.entry(path) {
             Entry::Vacant(v) => {
                 match self.by_fname.entry(fname) {
@@ -340,7 +419,9 @@ impl Index {
     }
 
     fn unlink_names(&mut self, id: NoteId) {
-        let Some(slot) = self.slots[id as usize].as_ref() else { return };
+        let Some(slot) = self.slots[id as usize].as_ref() else {
+            return;
+        };
         let stem = slot.meta.stem.to_lowercase();
         let aliases: Vec<String> = slot.meta.aliases.iter().map(|a| a.to_lowercase()).collect();
         if let Some(v) = self.by_stem.get_mut(&stem) {
@@ -393,7 +474,8 @@ impl Index {
             .keys()
             .filter(|p| {
                 let b = p.as_os_str().as_encoded_bytes();
-                b.starts_with(d) && (b.len() == d.len() || sep(b[d.len()]) || d.last().is_some_and(|&c| sep(c)))
+                b.starts_with(d)
+                    && (b.len() == d.len() || sep(b[d.len()]) || d.last().is_some_and(|&c| sep(c)))
             })
             .cloned()
             .collect()
@@ -403,18 +485,31 @@ impl Index {
         if let Some(f) = self.files.get(path) {
             return Some(f.root);
         }
-        self.roots.iter().enumerate().filter(|(_, r)| path.starts_with(r)).max_by_key(|(_, r)| r.components().count()).map(|(i, _)| i as u16)
+        self.roots
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| path.starts_with(r))
+            .max_by_key(|(_, r)| r.components().count())
+            .map(|(i, _)| i as u16)
     }
 
     /// Dir-relative targets (`../x`) resolved against `from`'s directory.
     fn resolve_relative(&self, target: &str, from: Option<&Path>) -> Option<NoteId> {
         let trimmed = target.trim();
         // Check relative prefixes before normalizing backslashes so standard targets allocate nothing.
-        if !(trimmed.starts_with("../") || trimmed.starts_with("./") || trimmed.starts_with("..\\") || trimmed.starts_with(".\\")) {
+        if !(trimmed.starts_with("../")
+            || trimmed.starts_with("./")
+            || trimmed.starts_with("..\\")
+            || trimmed.starts_with(".\\"))
+        {
             return None;
         }
         let base = from?.parent()?;
-        let t: Cow<'_, str> = if trimmed.contains('\\') { Cow::Owned(trimmed.replace('\\', "/")) } else { Cow::Borrowed(trimmed) };
+        let t: Cow<'_, str> = if trimmed.contains('\\') {
+            Cow::Owned(trimmed.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(trimmed)
+        };
         let p = lexical_join(base, &t);
         if let Some(&id) = self.by_path.get(&p) {
             return Some(id);
@@ -429,7 +524,12 @@ impl Index {
         None
     }
 
-    fn pick_best_note<'a>(&'a self, ids: &[NoteId], from: Option<&Path>, mut pred: impl FnMut(&Slot) -> bool) -> Option<NoteId> {
+    fn pick_best_note<'a>(
+        &'a self,
+        ids: &[NoteId],
+        from: Option<&Path>,
+        mut pred: impl FnMut(&Slot) -> bool,
+    ) -> Option<NoteId> {
         if ids.len() == 1 {
             let id = ids[0];
             let slot = self.slots[id as usize].as_ref()?;
@@ -439,7 +539,9 @@ impl Index {
         let mut first: Option<(NoteId, &'a Slot)> = None;
         let mut best: Option<(TieCtx<'_>, TieKey<'a>, NoteId)> = None;
         for &id in ids {
-            let Some(slot) = self.slots[id as usize].as_ref() else { continue };
+            let Some(slot) = self.slots[id as usize].as_ref() else {
+                continue;
+            };
             if !pred(slot) {
                 continue;
             }
@@ -453,12 +555,17 @@ impl Index {
                 let ctx = TieCtx::new(self, from);
                 let k0 = ctx.key(&slot0.meta.path, slot0.meta.root, &slot0.rel_lc);
                 let k1 = ctx.key(&slot.meta.path, slot.meta.root, &slot.rel_lc);
-                best = Some(if k1 < k0 { (ctx, k1, id) } else { (ctx, k0, id0) });
+                best = Some(if k1 < k0 {
+                    (ctx, k1, id)
+                } else {
+                    (ctx, k0, id0)
+                });
             } else {
                 first = Some((id, slot));
             }
         }
-        best.map(|(_, _, id)| id).or_else(|| first.map(|(id, _)| id))
+        best.map(|(_, _, id)| id)
+            .or_else(|| first.map(|(id, _)| id))
     }
 
     fn resolve_norm(&self, mut t: &str, from: Option<&Path>) -> Option<NoteId> {
@@ -471,13 +578,22 @@ impl Index {
         let last = t.rsplit_once('/').map_or(t, |(_, r)| r);
         let (stem_key, has_ext) = strip_note_ext(last);
         if let Some(ids) = self.by_stem.get(stem_key) {
-            if let Some(id) = self.pick_best_note(ids, from, |slot| if has_ext { ends_with_component(&slot.rel_lc, t) } else { ends_with_component(&slot.rel_lc_noext, t) }) {
+            if let Some(id) = self.pick_best_note(ids, from, |slot| {
+                if has_ext {
+                    ends_with_component(&slot.rel_lc, t)
+                } else {
+                    ends_with_component(&slot.rel_lc_noext, t)
+                }
+            }) {
                 return Some(id);
             }
             if has_ext && t.ends_with(".excalidraw") {
                 if let Some(id) = self.pick_best_note(ids, from, |slot| {
                     slot.meta.kind == FileKind::Excalidraw
-                        && ends_with_component(slot.rel_lc.strip_suffix(".md").unwrap_or(&slot.rel_lc), t)
+                        && ends_with_component(
+                            slot.rel_lc.strip_suffix(".md").unwrap_or(&slot.rel_lc),
+                            t,
+                        )
                 }) {
                     return Some(id);
                 }
@@ -532,15 +648,25 @@ impl Index {
                 first = Some((p, f));
             }
         }
-        best.map(|(_, _, p)| p.clone()).or_else(|| first.map(|(p, _)| p.clone()))
+        best.map(|(_, _, p)| p.clone())
+            .or_else(|| first.map(|(p, _)| p.clone()))
     }
 
     /// Any indexed file (images, PDFs, ...) by name or relative path.
     pub fn resolve_file(&self, target: &str, from: Option<&Path>) -> Option<PathBuf> {
         let trimmed = target.trim();
-        if (trimmed.starts_with("../") || trimmed.starts_with("./") || trimmed.starts_with("..\\") || trimmed.starts_with(".\\")) && from.is_some() {
+        if (trimmed.starts_with("../")
+            || trimmed.starts_with("./")
+            || trimmed.starts_with("..\\")
+            || trimmed.starts_with(".\\"))
+            && from.is_some()
+        {
             if let Some(base) = from.and_then(|f| f.parent()) {
-                let tt: Cow<'_, str> = if trimmed.contains('\\') { Cow::Owned(trimmed.replace('\\', "/")) } else { Cow::Borrowed(trimmed) };
+                let tt: Cow<'_, str> = if trimmed.contains('\\') {
+                    Cow::Owned(trimmed.replace('\\', "/"))
+                } else {
+                    Cow::Borrowed(trimmed)
+                };
                 let p = lexical_join(base, &tt);
                 if self.files.contains_key(&p) {
                     return Some(p);
@@ -550,18 +676,31 @@ impl Index {
         if let Some(p) = with_norm_target(target, |t| self.resolve_file_norm(t, from)) {
             return Some(p);
         }
-        self.resolve(target, from).and_then(|id| self.get(id)).map(|m| m.path.clone())
+        self.resolve(target, from)
+            .and_then(|id| self.get(id))
+            .map(|m| m.path.clone())
     }
 
     /// Another file than those in `except` already has the name of `path`: its stem for a note (what `[[name]]` matches), its file name otherwise.
     pub fn name_taken(&self, path: &Path, except: &rustc_hash::FxHashSet<PathBuf>) -> bool {
-        let lc = |o: Option<&std::ffi::OsStr>| o.map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let lc = |o: Option<&std::ffi::OsStr>| {
+            o.map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default()
+        };
         if FileKind::from_path(path).is_note() {
-            let stem = FileKind::note_stem(path).map(|s| s.to_lowercase()).unwrap_or_default();
+            let stem = FileKind::note_stem(path)
+                .map(|s| s.to_lowercase())
+                .unwrap_or_default();
             let ids = self.by_stem.get(&stem);
-            ids.is_some_and(|v| v.iter().filter_map(|&i| self.slots[i as usize].as_ref()).any(|s| !except.contains(&s.meta.path)))
+            ids.is_some_and(|v| {
+                v.iter()
+                    .filter_map(|&i| self.slots[i as usize].as_ref())
+                    .any(|s| !except.contains(&s.meta.path))
+            })
         } else {
-            self.by_fname.get(&lc(path.file_name())).is_some_and(|v| v.iter().any(|p| !except.contains(p)))
+            self.by_fname
+                .get(&lc(path.file_name()))
+                .is_some_and(|v| v.iter().any(|p| !except.contains(p)))
         }
     }
 
@@ -577,7 +716,10 @@ impl Index {
             for l in &n.links {
                 if let Some(to) = self.resolve(&l.target, Some(&n.path)) {
                     if to != n.id {
-                        map.entry(to).or_default().push(Backlink { from: n.id, line: l.line });
+                        map.entry(to).or_default().push(Backlink {
+                            from: n.id,
+                            line: l.line,
+                        });
                     }
                 }
             }
@@ -618,7 +760,10 @@ struct TieCtx<'a> {
 
 impl<'a> TieCtx<'a> {
     fn new(ix: &Index, from: Option<&'a Path>) -> Self {
-        TieCtx { from_dir: from.and_then(|f| f.parent()), from_root: from.and_then(|f| ix.root_of(f)) }
+        TieCtx {
+            from_dir: from.and_then(|f| f.parent()),
+            from_root: from.and_then(|f| ix.root_of(f)),
+        }
     }
 
     fn key<'b>(&self, path: &Path, root: u16, rel_lc: &'b str) -> TieKey<'b> {
@@ -693,22 +838,40 @@ pub struct Indexer {
 
 impl Indexer {
     /// Returns immediately; the initial scan runs on a background thread.
-    pub fn spawn(roots: Vec<PathBuf>, cache_file: Option<PathBuf>, notify: Arc<dyn Fn() + Send + Sync>) -> Indexer {
+    pub fn spawn(
+        roots: Vec<PathBuf>,
+        cache_file: Option<PathBuf>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Indexer {
         Self::spawn_with(roots, cache_file, notify, ExcludeSet::default())
     }
 
     /// Like `spawn`; entries matching `excludes` (see `glob::ExcludeSet`) are neither walked nor indexed.
-    pub fn spawn_with(roots: Vec<PathBuf>, cache_file: Option<PathBuf>, notify: Arc<dyn Fn() + Send + Sync>, excludes: ExcludeSet) -> Indexer {
+    pub fn spawn_with(
+        roots: Vec<PathBuf>,
+        cache_file: Option<PathBuf>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        excludes: ExcludeSet,
+    ) -> Indexer {
         Self::spawn_after(roots, cache_file, notify, excludes, Duration::ZERO)
     }
 
     /// Like `spawn_with`; the worker waits `start_delay` before it starts. At app start the CPU and allocator burst of
     /// hydrating a big index slows the first frames (measured: frame 3 +10 ms on 52k files), a short delay avoids that.
     /// shortcut: a fixed delay instead of a "first frames are out" signal from the frontend; replace it with that signal when there is one.
-    pub fn spawn_after(roots: Vec<PathBuf>, cache_file: Option<PathBuf>, notify: Arc<dyn Fn() + Send + Sync>, excludes: ExcludeSet, start_delay: Duration) -> Indexer {
+    pub fn spawn_after(
+        roots: Vec<PathBuf>,
+        cache_file: Option<PathBuf>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        excludes: ExcludeSet,
+        start_delay: Duration,
+    ) -> Indexer {
         let shared = Arc::new(Shared {
             index: Arc::new(RwLock::new(Index::new())),
-            status: Mutex::new(IndexStatus { scanning: true, ..Default::default() }),
+            status: Mutex::new(IndexStatus {
+                scanning: true,
+                ..Default::default()
+            }),
             reads: AtomicUsize::new(0),
             pending: AtomicUsize::new(1),
             scans_pending: AtomicUsize::new(1),
@@ -716,29 +879,31 @@ impl Indexer {
         });
         let (tx, rx) = unbounded();
         let worker_shared = shared.clone();
-        let spawned = std::thread::Builder::new().name("iron-sheets-index".into()).spawn(move || {
-            let Some(pool) = build_pool() else {
-                worker_shared.pending.store(0, Ordering::SeqCst);
-                worker_shared.scans_pending.store(0, Ordering::SeqCst);
-                worker_shared.status.lock().scanning = false;
-                return;
-            };
-            let worker = Worker {
-                shared: worker_shared,
-                rx,
-                roots,
-                excludes,
-                pool: Arc::new(pool),
-                start_delay,
-                disk_cache: None,
-                cache_file,
-                overrides: FxHashSet::default(),
-                notify,
-                last_notify: Instant::now() - Duration::from_secs(1),
-                pending_notify: false,
-            };
-            worker.run();
-        });
+        let spawned = std::thread::Builder::new()
+            .name("iron-sheets-index".into())
+            .spawn(move || {
+                let Some(pool) = build_pool() else {
+                    worker_shared.pending.store(0, Ordering::SeqCst);
+                    worker_shared.scans_pending.store(0, Ordering::SeqCst);
+                    worker_shared.status.lock().scanning = false;
+                    return;
+                };
+                let worker = Worker {
+                    shared: worker_shared,
+                    rx,
+                    roots,
+                    excludes,
+                    pool: Arc::new(pool),
+                    start_delay,
+                    disk_cache: None,
+                    cache_file,
+                    overrides: FxHashSet::default(),
+                    notify,
+                    last_notify: Instant::now() - Duration::from_secs(1),
+                    pending_notify: false,
+                };
+                worker.run();
+            });
         if spawned.is_err() {
             shared.pending.store(0, Ordering::SeqCst);
             shared.scans_pending.store(0, Ordering::SeqCst);
@@ -764,7 +929,9 @@ impl Indexer {
     }
 
     pub fn handle(&self) -> IndexHandle {
-        IndexHandle { shared: self.shared.clone() }
+        IndexHandle {
+            shared: self.shared.clone(),
+        }
     }
 
     pub fn status(&self) -> IndexStatus {
@@ -818,8 +985,17 @@ impl Indexer {
 /// The indexer's own pool: all but two cores (UI thread and the rest), at least one thread; the global pool stays free.
 fn build_pool() -> Option<rayon::ThreadPool> {
     // At least 2: the walk occupies one pool thread while hydrate's chunks need another.
-    let n = std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(2).max(2);
-    let build = |n| rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("iron-sheets-index-{i}")).build().ok();
+    let n = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .saturating_sub(2)
+        .max(2);
+    let build = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(|i| format!("iron-sheets-index-{i}"))
+            .build()
+            .ok()
+    };
     // shortcut: with a single thread the walk and hydrate run one after the other (slower, still correct); if even that fails the worker gives up.
     build(n).or_else(|| build(2)).or_else(|| build(1))
 }
@@ -902,7 +1078,8 @@ fn load_raw_cache(file: &Path) -> Option<RawCache> {
         return None;
     }
     let roots_len = read_u32(&bytes, &mut pos)?;
-    let roots: Vec<String> = postcard::from_bytes(bytes.get(pos..pos.checked_add(roots_len)?)?).ok()?;
+    let roots: Vec<String> =
+        postcard::from_bytes(bytes.get(pos..pos.checked_add(roots_len)?)?).ok()?;
     pos += roots_len;
     let mut chunks = Vec::with_capacity(n.min(1 << 16));
     for _ in 0..n {
@@ -914,7 +1091,12 @@ fn load_raw_cache(file: &Path) -> Option<RawCache> {
         chunks.push(pos..end);
         pos = end;
     }
-    Some(RawCache { bytes, roots, chunks, items })
+    Some(RawCache {
+        bytes,
+        roots,
+        chunks,
+        items,
+    })
 }
 
 /// Chunk boundaries for `n` items: `FIRST_SECTION`, doubling up to `SECTION`.
@@ -931,30 +1113,65 @@ fn growing_ranges(n: usize) -> Vec<std::ops::Range<usize>> {
 
 fn split_growing<T>(items: Vec<T>) -> Vec<Vec<T>> {
     let mut it = items.into_iter();
-    growing_ranges(it.len()).into_iter().map(|r| it.by_ref().take(r.len()).collect()).collect()
+    growing_ranges(it.len())
+        .into_iter()
+        .map(|r| it.by_ref().take(r.len()).collect())
+        .collect()
 }
 
-fn persist_disk_cache(pool: &rayon::ThreadPool, file: &Path, index: &RwLock<Index>) -> std::io::Result<()> {
+fn persist_disk_cache(
+    pool: &rayon::ThreadPool,
+    file: &Path,
+    index: &RwLock<Index>,
+) -> std::io::Result<()> {
     let ix = index.read();
     let mut items: Vec<ItemRef<'_>> = Vec::with_capacity(ix.files.len());
     for n in ix.notes() {
-        let scan = ScanRef { title: &n.title, headings: &n.headings, links: &n.links, tags: &n.tags, aliases: &n.aliases };
-        items.push(ItemRef { root: n.root, rel: &n.rel, note: Some(NoteRef { mtime_ms: n.mtime_ms, size: n.size, scan }) });
+        let scan = ScanRef {
+            title: &n.title,
+            headings: &n.headings,
+            links: &n.links,
+            tags: &n.tags,
+            aliases: &n.aliases,
+        };
+        items.push(ItemRef {
+            root: n.root,
+            rel: &n.rel,
+            note: Some(NoteRef {
+                mtime_ms: n.mtime_ms,
+                size: n.size,
+                scan,
+            }),
+        });
     }
     for f in ix.files.values() {
         if !FileKind::from_path(Path::new(&f.rel)).is_note() {
-            items.push(ItemRef { root: f.root, rel: &f.rel, note: None });
+            items.push(ItemRef {
+                root: f.root,
+                rel: &f.rel,
+                note: None,
+            });
         }
     }
     let n_items = items.len();
     let chunks = pool
-        .install(|| growing_ranges(items.len()).into_par_iter().map(|r| postcard::to_stdvec(&items[r])).collect::<Result<Vec<_>, _>>())
+        .install(|| {
+            growing_ranges(items.len())
+                .into_par_iter()
+                .map(|r| postcard::to_stdvec(&items[r]))
+                .collect::<Result<Vec<_>, _>>()
+        })
         .map_err(std::io::Error::other)?;
-    let roots: Vec<String> = ix.roots().iter().map(|r| r.to_string_lossy().into_owned()).collect();
+    let roots: Vec<String> = ix
+        .roots()
+        .iter()
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect();
     drop(items);
     drop(ix);
     let roots = postcard::to_stdvec(&roots).map_err(std::io::Error::other)?;
-    let mut bytes = Vec::with_capacity(chunks.iter().map(|c| c.len() + 4).sum::<usize>() + roots.len() + 20);
+    let mut bytes =
+        Vec::with_capacity(chunks.iter().map(|c| c.len() + 4).sum::<usize>() + roots.len() + 20);
     bytes.extend_from_slice(CACHE_MAGIC);
     bytes.extend_from_slice(&CACHE_VERSION.to_le_bytes());
     bytes.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
@@ -979,7 +1196,10 @@ fn load_disk_cache(file: &Path) -> Option<FxHashMap<PathBuf, DiskItem>> {
     for r in &raw.chunks {
         let items: Vec<DiskItem> = postcard::from_bytes(&raw.bytes[r.clone()]).ok()?;
         for it in items.into_iter().filter(|i| i.note.is_some()) {
-            out.insert(join_rel(Path::new(raw.roots.get(it.root as usize)?), &it.rel), it);
+            out.insert(
+                join_rel(Path::new(raw.roots.get(it.root as usize)?), &it.rel),
+                it,
+            );
         }
     }
     Some(out)
@@ -991,7 +1211,10 @@ fn join_rel(root: &Path, rel: &str) -> PathBuf {
     let mut s = OsString::with_capacity(root.as_os_str().len() + rel.len() + 1);
     s.push(root);
     for c in rel.split('/') {
-        let ends_with_sep = s.as_encoded_bytes().last().is_some_and(|&b| b == b'/' || (cfg!(windows) && b == b'\\'));
+        let ends_with_sep = s
+            .as_encoded_bytes()
+            .last()
+            .is_some_and(|&b| b == b'/' || (cfg!(windows) && b == b'\\'));
         if !ends_with_sep {
             s.push(std::path::MAIN_SEPARATOR_STR);
         }
@@ -1004,7 +1227,11 @@ fn join_rel(root: &Path, rel: &str) -> PathBuf {
 fn plausible_rel(rel: &str) -> bool {
     // `\\` and `:` are legal in Unix file names; only on Windows can they escape the root (`C:x`, `a\\..`).
     let bad_char = |c: &str| cfg!(windows) && (c.contains('\\') || c.contains(':'));
-    !rel.is_empty() && !Path::new(rel).has_root() && rel.split('/').all(|c| !c.is_empty() && c != "." && c != ".." && !bad_char(c))
+    !rel.is_empty()
+        && !Path::new(rel).has_root()
+        && rel
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != ".." && !bad_char(c))
 }
 
 /// True when `rel` or any of its leading components matches `excludes` (what `walk` would have skipped).
@@ -1024,14 +1251,22 @@ fn rel_excluded(excludes: &ExcludeSet, rel: &str) -> bool {
 /// the next one is ready: parallel preparation overlapped with the serial (locked) insertion.
 /// The second argument of `sink` tells whether the following result is already waiting.
 /// The caller must not be a thread of `pool` (it blocks waiting for results).
-fn pipeline<I: Send, T: Send>(pool: &rayon::ThreadPool, inputs: Vec<I>, prep: impl Fn(I) -> T + Sync + Send, mut sink: impl FnMut(T, bool)) {
+fn pipeline<I: Send, T: Send>(
+    pool: &rayon::ThreadPool,
+    inputs: Vec<I>,
+    prep: impl Fn(I) -> T + Sync + Send,
+    mut sink: impl FnMut(T, bool),
+) {
     let n = inputs.len();
     let (tx, rx) = unbounded::<(usize, T)>();
     pool.in_place_scope(|s| {
         s.spawn(move |_| {
-            inputs.into_par_iter().enumerate().for_each_with(tx, |tx, (i, x)| {
-                let _ = tx.send((i, prep(x)));
-            });
+            inputs
+                .into_par_iter()
+                .enumerate()
+                .for_each_with(tx, |tx, (i, x)| {
+                    let _ = tx.send((i, prep(x)));
+                });
         });
         let (mut next, mut ready) = (0, std::collections::BTreeMap::new());
         while next < n {
@@ -1058,7 +1293,10 @@ struct Entry {
 }
 
 fn mtime_ms_of(md: &std::fs::Metadata) -> u64 {
-    md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
+    md.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 struct Progress<'a> {
@@ -1076,7 +1314,12 @@ impl<'a> Progress<'a> {
         Self::with_floor(shared, notify, start, 0)
     }
 
-    fn with_floor(shared: &'a Shared, notify: &'a (dyn Fn() + Send + Sync), start: Instant, floor: usize) -> Self {
+    fn with_floor(
+        shared: &'a Shared,
+        notify: &'a (dyn Fn() + Send + Sync),
+        start: Instant,
+        floor: usize,
+    ) -> Self {
         Self {
             shared,
             notify,
@@ -1104,10 +1347,18 @@ impl<'a> Progress<'a> {
         if elapsed_ms >= next
             && self
                 .next_notify_ms
-                .compare_exchange(next, elapsed_ms + NOTIFY_INTERVAL.as_millis() as u64, Ordering::Relaxed, Ordering::Relaxed)
+                .compare_exchange(
+                    next,
+                    elapsed_ms + NOTIFY_INTERVAL.as_millis() as u64,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
                 .is_ok()
         {
-            self.shared.status.lock().files = self.files_seen.load(Ordering::Relaxed).max(self.floor.load(Ordering::Relaxed)) as u32;
+            self.shared.status.lock().files =
+                self.files_seen
+                    .load(Ordering::Relaxed)
+                    .max(self.floor.load(Ordering::Relaxed)) as u32;
             (self.notify)();
         }
     }
@@ -1126,7 +1377,9 @@ fn walk(start: Vec<DirJob>, excludes: &ExcludeSet, progress: Option<&Progress<'_
                 let mut files = Vec::new();
                 let mut dirs = Vec::new();
                 let mut batch = 0usize;
-                let Ok(rd) = std::fs::read_dir(dir) else { return (files, dirs) };
+                let Ok(rd) = std::fs::read_dir(dir) else {
+                    return (files, dirs);
+                };
                 for e in rd.flatten() {
                     let name = e.file_name();
                     let name = name.to_string_lossy();
@@ -1135,15 +1388,26 @@ fn walk(start: Vec<DirJob>, excludes: &ExcludeSet, progress: Option<&Progress<'_
                     }
                     let Ok(ft) = e.file_type() else { continue };
                     let path = e.path();
-                    let child_rel = if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") };
+                    let child_rel = if rel.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{rel}/{name}")
+                    };
                     if !excludes.is_empty() && excludes.matches(&child_rel, &name) {
                         continue;
                     }
                     if ft.is_dir() {
                         dirs.push((path, *root, child_rel));
-                    } else if ft.is_file() || (ft.is_symlink() && std::fs::metadata(&path).is_ok_and(|m| m.is_file())) {
+                    } else if ft.is_file()
+                        || (ft.is_symlink() && std::fs::metadata(&path).is_ok_and(|m| m.is_file()))
+                    {
                         let kind = FileKind::from_path(&path);
-                        files.push(Item { path, root: *root, rel: child_rel, kind });
+                        files.push(Item {
+                            path,
+                            root: *root,
+                            rel: child_rel,
+                            kind,
+                        });
                         batch += 1;
                         if batch >= 64 {
                             if let Some(p) = progress {
@@ -1200,7 +1464,12 @@ struct ComputeStats {
 }
 
 fn roots_disjoint(roots: &[PathBuf]) -> bool {
-    !roots.iter().enumerate().any(|(i, a)| roots.iter().enumerate().any(|(j, b)| i != j && a.starts_with(b)))
+    !roots.iter().enumerate().any(|(i, a)| {
+        roots
+            .iter()
+            .enumerate()
+            .any(|(j, b)| i != j && a.starts_with(b))
+    })
 }
 
 struct HydrateInfo {
@@ -1234,8 +1503,15 @@ struct PubState {
 }
 
 /// The miss branch of `compute`: read and scan one note (empty scan above `MAX_NOTE_BYTES` or for raw `.excalidraw` JSON); `None` when unreadable.
-fn read_scan(shared: &Shared, kind: FileKind, path: &Path, size: u64, read_any: &AtomicBool) -> Option<NoteScan> {
-    if size > MAX_NOTE_BYTES || (kind == FileKind::Excalidraw && !FileKind::is_excalidraw_md(path)) {
+fn read_scan(
+    shared: &Shared,
+    kind: FileKind,
+    path: &Path,
+    size: u64,
+    read_any: &AtomicBool,
+) -> Option<NoteScan> {
+    if size > MAX_NOTE_BYTES || (kind == FileKind::Excalidraw && !FileKind::is_excalidraw_md(path))
+    {
         return Some(NoteScan::default());
     }
     shared.reads.fetch_add(1, Ordering::Relaxed);
@@ -1250,11 +1526,17 @@ fn load_item(shared: &Shared, item: Item, read_any: &AtomicBool) -> Option<Prepa
         let md = std::fs::metadata(&item.path).ok()?;
         let size = md.len();
         let scan = read_scan(shared, item.kind, &item.path, size, read_any)?;
-        Some(NoteData { mtime_ms: mtime_ms_of(&md), size, scan })
+        Some(NoteData {
+            mtime_ms: mtime_ms_of(&md),
+            size,
+            scan,
+        })
     } else {
         None
     };
-    Some(Prepared::new(item.path, item.root, item.rel, item.kind, note))
+    Some(Prepared::new(
+        item.path, item.root, item.rel, item.kind, note,
+    ))
 }
 
 struct Worker {
@@ -1332,8 +1614,13 @@ impl Worker {
 
     fn handle_batch(&mut self, batch: Vec<Cmd>) {
         let n = batch.len();
-        let last_full = batch.iter().rposition(|c| matches!(c, Cmd::Rescan | Cmd::SetRoots(_)));
-        let n_full = batch.iter().filter(|c| matches!(c, Cmd::Rescan | Cmd::SetRoots(_))).count();
+        let last_full = batch
+            .iter()
+            .rposition(|c| matches!(c, Cmd::Rescan | Cmd::SetRoots(_)));
+        let n_full = batch
+            .iter()
+            .filter(|c| matches!(c, Cmd::Rescan | Cmd::SetRoots(_)))
+            .count();
         let mut changed = false;
         let mut to_persist = None;
         for (i, c) in batch.into_iter().enumerate() {
@@ -1359,7 +1646,9 @@ impl Worker {
             self.update_counts(None);
         }
         if n_full > 0 {
-            self.shared.scans_pending.fetch_sub(n_full, Ordering::SeqCst);
+            self.shared
+                .scans_pending
+                .fetch_sub(n_full, Ordering::SeqCst);
         }
         if last_full.is_some() {
             self.fire();
@@ -1390,10 +1679,25 @@ impl Worker {
     fn hydrate_from_disk_cache(&mut self, progress: &Progress<'_>) -> Option<HydrateInfo> {
         let raw = self.disk_cache.take()?;
         let _partial = ClearPartial(self.shared.clone());
-        let root_map: Vec<Option<u16>> = raw.roots.iter().map(|r| self.roots.iter().position(|c| c.to_string_lossy() == r.as_str()).map(|i| i as u16)).collect();
-        let (roots, excludes, pool) = (self.roots.clone(), self.excludes.clone(), self.pool.clone());
+        let root_map: Vec<Option<u16>> = raw
+            .roots
+            .iter()
+            .map(|r| {
+                self.roots
+                    .iter()
+                    .position(|c| c.to_string_lossy() == r.as_str())
+                    .map(|i| i as u16)
+            })
+            .collect();
+        let (roots, excludes, pool) =
+            (self.roots.clone(), self.excludes.clone(), self.pool.clone());
         let decode = |range: std::ops::Range<usize>| -> Hydrated {
-            let mut h = Hydrated { prepared: Vec::new(), raw_notes: 0, raw_files: 0, corrupt: false };
+            let mut h = Hydrated {
+                prepared: Vec::new(),
+                raw_notes: 0,
+                raw_files: 0,
+                corrupt: false,
+            };
             let Ok(items) = postcard::from_bytes::<Vec<DiskItem>>(&raw.bytes[range]) else {
                 h.corrupt = true;
                 return h;
@@ -1408,7 +1712,11 @@ impl Worker {
                 let note = match (kind.is_note(), it.note) {
                     (true, Some(n)) => {
                         h.raw_notes += 1;
-                        Some(NoteData { mtime_ms: n.mtime_ms, size: n.size, scan: n.scan })
+                        Some(NoteData {
+                            mtime_ms: n.mtime_ms,
+                            size: n.size,
+                            scan: n.scan,
+                        })
                     }
                     (false, None) => {
                         h.raw_files += 1;
@@ -1419,15 +1727,27 @@ impl Worker {
                         continue;
                     }
                 };
-                let Some(Some(root)) = root_map.get(it.root as usize).copied() else { continue };
+                let Some(Some(root)) = root_map.get(it.root as usize).copied() else {
+                    continue;
+                };
                 if !excludes.is_empty() && rel_excluded(&excludes, &it.rel) {
                     continue;
                 }
-                h.prepared.push(Prepared::new(join_rel(&roots[root as usize], &it.rel), root, it.rel, kind, note));
+                h.prepared.push(Prepared::new(
+                    join_rel(&roots[root as usize], &it.rel),
+                    root,
+                    it.rel,
+                    kind,
+                    note,
+                ));
             }
             h
         };
-        let mut info = HydrateInfo { raw_notes: 0, raw_files: 0, corrupt: false };
+        let mut info = HydrateInfo {
+            raw_notes: 0,
+            raw_files: 0,
+            corrupt: false,
+        };
         let mut st = PubState::default();
         pipeline(&pool, raw.chunks.clone(), decode, |h, backlog| {
             info.raw_notes += h.raw_notes;
@@ -1444,7 +1764,14 @@ impl Worker {
     /// Inserts `items` into the shared index in one write section (a few ms at most) and reports progress.
     /// The generation is bumped for the first section and then at most every `NOTIFY_INTERVAL`, so consumers
     /// that rebuild per generation are not hammered; `finish_publish` closes the last gap.
-    fn publish_section(&mut self, items: Vec<Prepared>, expect: usize, backlog: bool, st: &mut PubState, progress: &Progress<'_>) {
+    fn publish_section(
+        &mut self,
+        items: Vec<Prepared>,
+        expect: usize,
+        backlog: bool,
+        st: &mut PubState,
+        progress: &Progress<'_>,
+    ) {
         // Before the first note is visible, so nobody takes the first section for the whole index.
         self.shared.partial.store(true, Ordering::SeqCst);
         let th = Instant::now();
@@ -1504,7 +1831,12 @@ impl Worker {
         pipeline(
             &pool,
             split_growing(items),
-            |chunk| chunk.into_iter().filter_map(|item| load_item(&shared, item, &read_any)).collect::<Vec<Prepared>>(),
+            |chunk| {
+                chunk
+                    .into_iter()
+                    .filter_map(|item| load_item(&shared, item, &read_any))
+                    .collect::<Vec<Prepared>>()
+            },
             |prepared, backlog| {
                 any_note |= prepared.iter().any(|p| p.note.is_some());
                 if !prepared.is_empty() {
@@ -1519,14 +1851,25 @@ impl Worker {
         } else {
             self.finish_publish(&st);
         }
-        ComputeStats { read_any: read_any.load(Ordering::Relaxed), missed_or_new: any_note, reused_notes: 0, all_notes_unchanged: false }
+        ComputeStats {
+            read_any: read_any.load(Ordering::Relaxed),
+            missed_or_new: any_note,
+            reused_notes: 0,
+            all_notes_unchanged: false,
+        }
     }
 
     /// Stat + (maybe) read + scan the notes among `items`, in parallel, without holding any index lock across I/O.
     ///
     /// When `materialize_reused` is `false` and every walked note hits the index (with matching roots and no
     /// deletions), `stats.all_notes_unchanged` is set and reused note scans are not cloned into `Entry.note`.
-    fn compute(&self, items: Vec<Item>, force_refresh: Option<&Path>, progress: Option<&Progress<'_>>, materialize_reused: bool) -> (Vec<Entry>, ComputeStats) {
+    fn compute(
+        &self,
+        items: Vec<Item>,
+        force_refresh: Option<&Path>,
+        progress: Option<&Progress<'_>>,
+        materialize_reused: bool,
+    ) -> (Vec<Entry>, ComputeStats) {
         let read_any = AtomicBool::new(false);
         let missed_or_new = AtomicBool::new(false);
         let reused_notes = AtomicUsize::new(0);
@@ -1534,7 +1877,11 @@ impl Worker {
             // Only this thread writes the index, so a read guard across the stats blocks nobody (readers share it).
             let guard = self.shared.index.read();
             let ix: &Index = &guard;
-            let known = |p: &Path| ix.by_path(p).and_then(|id| ix.get(id)).map(|m| (m.mtime_ms, m.size));
+            let known = |p: &Path| {
+                ix.by_path(p)
+                    .and_then(|id| ix.get(id))
+                    .map(|m| (m.mtime_ms, m.size))
+            };
             self.pool.install(|| {
                 items
                     .into_par_iter()
@@ -1543,7 +1890,10 @@ impl Worker {
                             return Some(Entry { item, note: None });
                         }
                         let forced = force_refresh == Some(item.path.as_path());
-                        if !forced && self.overrides.contains(&item.path) && known(&item.path).is_some() {
+                        if !forced
+                            && self.overrides.contains(&item.path)
+                            && known(&item.path).is_some()
+                        {
                             reused_notes.fetch_add(1, Ordering::Relaxed);
                             return Some(Entry { item, note: None });
                         }
@@ -1561,7 +1911,14 @@ impl Worker {
                         if let Some(p) = progress {
                             p.maybe_notify();
                         }
-                        Some(Entry { item, note: Some(NoteData { mtime_ms, size, scan }) })
+                        Some(Entry {
+                            item,
+                            note: Some(NoteData {
+                                mtime_ms,
+                                size,
+                                scan,
+                            }),
+                        })
                     })
                     .collect()
             })
@@ -1572,10 +1929,15 @@ impl Worker {
         let reused_notes = reused_notes.load(Ordering::Relaxed);
         let mut all_notes_unchanged = false;
 
-        let check_skip = !materialize_reused && !read_any && !missed_or_new && force_refresh.is_none();
+        let check_skip =
+            !materialize_reused && !read_any && !missed_or_new && force_refresh.is_none();
         if reused_notes > 0 || check_skip {
             let index = self.shared.index.read();
-            if check_skip && reused_notes == index.len() && index.roots() == self.roots.as_slice() && roots_disjoint(&self.roots) {
+            if check_skip
+                && reused_notes == index.len()
+                && index.roots() == self.roots.as_slice()
+                && roots_disjoint(&self.roots)
+            {
                 all_notes_unchanged = true;
             } else if reused_notes > 0 {
                 entries.retain_mut(|e| {
@@ -1613,10 +1975,21 @@ impl Worker {
                 entries
                     .par_iter()
                     .filter(|e| !e.item.kind.is_note())
-                    .map(|e| (1usize, ix_ref.files.get(&e.item.path).is_some_and(|f| f.root == e.item.root && f.rel == e.item.rel)))
+                    .map(|e| {
+                        (
+                            1usize,
+                            ix_ref
+                                .files
+                                .get(&e.item.path)
+                                .is_some_and(|f| f.root == e.item.root && f.rel == e.item.rel),
+                        )
+                    })
                     .reduce(|| (0, true), |a, b| (a.0 + b.0, a.1 && b.1))
             });
-            (!(all_match && walked_non_notes == existing_non_notes), ix.len())
+            (
+                !(all_match && walked_non_notes == existing_non_notes),
+                ix.len(),
+            )
         };
         if !need_sync {
             // Freeing 50k paths takes milliseconds: not on the scan's critical path.
@@ -1627,15 +2000,27 @@ impl Worker {
         let mut guard = self.shared.index.write();
         let existing_non_notes = guard.file_count().saturating_sub(guard.len());
         if existing_non_notes > 0 {
-            let keep: FxHashSet<PathBuf> = entries.iter().filter(|e| !e.item.kind.is_note()).map(|e| e.item.path.clone()).collect();
-            let stale: Vec<PathBuf> = guard.files.keys().filter(|p| !guard.by_path.contains_key(*p) && !keep.contains(*p)).cloned().collect();
+            let keep: FxHashSet<PathBuf> = entries
+                .iter()
+                .filter(|e| !e.item.kind.is_note())
+                .map(|e| e.item.path.clone())
+                .collect();
+            let stale: Vec<PathBuf> = guard
+                .files
+                .keys()
+                .filter(|p| !guard.by_path.contains_key(*p) && !keep.contains(*p))
+                .cloned()
+                .collect();
             for p in stale {
                 guard.remove(&p);
             }
         }
         for e in entries {
             if !e.item.kind.is_note() {
-                let same = guard.files.get(&e.item.path).is_some_and(|f| f.root == e.item.root && f.rel == e.item.rel);
+                let same = guard
+                    .files
+                    .get(&e.item.path)
+                    .is_some_and(|f| f.root == e.item.root && f.rel == e.item.rel);
                 if !same {
                     guard.insert(e.item.path, e.item.root, e.item.rel, e.item.kind, None);
                 }
@@ -1647,19 +2032,35 @@ impl Worker {
 
     fn full_scan(&mut self, force_persist: bool) -> Option<PathBuf> {
         let t0 = Instant::now();
-        let (pool, shared, notify, excludes) = (self.pool.clone(), self.shared.clone(), self.notify.clone(), self.excludes.clone());
-        let start: Vec<DirJob> = self.roots.iter().enumerate().map(|(i, r)| (r.clone(), i as u16, String::new())).collect();
+        let (pool, shared, notify, excludes) = (
+            self.pool.clone(),
+            self.shared.clone(),
+            self.notify.clone(),
+            self.excludes.clone(),
+        );
+        let start: Vec<DirJob> = self
+            .roots
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.clone(), i as u16, String::new()))
+            .collect();
         let files_before = shared.index.read().file_count();
         {
             let mut s = shared.status.lock();
             s.scanning = true;
-            s.files = if files_before == 0 { 0 } else { s.files.max(files_before as u32) };
+            s.files = if files_before == 0 {
+                0
+            } else {
+                s.files.max(files_before as u32)
+            };
         }
         let progress = Progress::with_floor(&shared, &*notify, t0, files_before);
         // The walk only needs the file system, the hydration only the cache: run them side by side.
         let (info, items) = std::thread::scope(|sc| {
             let walk_all = || pool.install(|| walk(start.clone(), &excludes, Some(&progress)));
-            let walker = std::thread::Builder::new().name("iron-sheets-walk".into()).spawn_scoped(sc, walk_all);
+            let walker = std::thread::Builder::new()
+                .name("iron-sheets-walk".into())
+                .spawn_scoped(sc, walk_all);
             let info = self.hydrate_from_disk_cache(&progress);
             let items = match walker {
                 Ok(h) => h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
@@ -1687,7 +2088,20 @@ impl Worker {
                 pipeline(
                     &pool,
                     split_growing(entries),
-                    |chunk| chunk.into_iter().map(|e| Prepared::new(e.item.path, e.item.root, e.item.rel, e.item.kind, e.note)).collect::<Vec<_>>(),
+                    |chunk| {
+                        chunk
+                            .into_iter()
+                            .map(|e| {
+                                Prepared::new(
+                                    e.item.path,
+                                    e.item.root,
+                                    e.item.rel,
+                                    e.item.kind,
+                                    e.note,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    },
                     |prepared, _| {
                         for p in prepared {
                             fresh.insert_prepared(p);
@@ -1700,7 +2114,10 @@ impl Worker {
                 let fresh_len = fresh.len();
                 let (notes_changed, old) = {
                     let mut guard = self.shared.index.write();
-                    let notes_changed = stats.read_any || stats.missed_or_new || guard.len() != fresh.len() || guard.roots() != fresh.roots();
+                    let notes_changed = stats.read_any
+                        || stats.missed_or_new
+                        || guard.len() != fresh.len()
+                        || guard.roots() != fresh.roots();
                     fresh.generation = guard.generation + 1;
                     (notes_changed, std::mem::replace(&mut *guard, fresh))
                 };
@@ -1737,7 +2154,11 @@ impl Worker {
             }
             (0, r)
         } else {
-            self.roots.iter().enumerate().filter(|(_, r)| path.starts_with(r)).max_by_key(|(_, r)| r.components().count())?
+            self.roots
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| path.starts_with(r))
+                .max_by_key(|(_, r)| r.components().count())?
         };
         let rel = path.strip_prefix(root).ok()?;
         let mut s = String::with_capacity(rel.as_os_str().len());
@@ -1780,7 +2201,9 @@ impl Worker {
         }
         let is_file = match &md {
             Ok(m) if m.is_file() => true,
-            Ok(m) if m.file_type().is_symlink() => std::fs::metadata(path).is_ok_and(|m| m.is_file()),
+            Ok(m) if m.file_type().is_symlink() => {
+                std::fs::metadata(path).is_ok_and(|m| m.is_file())
+            }
             _ => false,
         };
         if !is_file {
@@ -1805,10 +2228,22 @@ impl Worker {
         if is_root {
             return false;
         }
-        let Some((root, rel)) = located else { return false };
+        let Some((root, rel)) = located else {
+            return false;
+        };
         let kind = FileKind::from_path(path);
         let force_refresh = was_override.then_some(path);
-        let (mut entries, _) = self.compute(vec![Item { path: path.to_path_buf(), root, rel, kind }], force_refresh, None, true);
+        let (mut entries, _) = self.compute(
+            vec![Item {
+                path: path.to_path_buf(),
+                root,
+                rel,
+                kind,
+            }],
+            force_refresh,
+            None,
+            true,
+        );
         let Some(e) = entries.pop() else { return false };
         let mut ix = self.shared.index.write();
         ix.insert(e.item.path, e.item.root, e.item.rel, e.item.kind, e.note);
@@ -1816,10 +2251,18 @@ impl Worker {
     }
 
     fn rescan_subtree(&mut self, dir: &Path) -> bool {
-        let Some((root, rel)) = self.roots.iter().position(|r| r == dir).map(|i| (i as u16, String::new())).or_else(|| self.locate(dir)) else {
+        let Some((root, rel)) = self
+            .roots
+            .iter()
+            .position(|r| r == dir)
+            .map(|i| (i as u16, String::new()))
+            .or_else(|| self.locate(dir))
+        else {
             return false;
         };
-        let items = self.pool.install(|| walk(vec![(dir.to_path_buf(), root, rel)], &self.excludes, None));
+        let items = self
+            .pool
+            .install(|| walk(vec![(dir.to_path_buf(), root, rel)], &self.excludes, None));
         let (entries, _) = self.compute(items, None, None, true);
         // Scan under the read lock: readers (UI queries) keep going during the ~16 ms scan of 50k files.
         let existing = self.shared.index.read().paths_under(dir);
@@ -1842,11 +2285,26 @@ impl Worker {
         if !kind.is_note() {
             return false;
         }
-        let Some((root, rel)) = self.locate(path) else { return false };
+        let Some((root, rel)) = self.locate(path) else {
+            return false;
+        };
         let scan = scan_text(kind, path, text);
         let mut ix = self.shared.index.write();
-        let mtime_ms = ix.by_path(path).and_then(|id| ix.get(id)).map_or(0, |m| m.mtime_ms);
-        ix.insert(path.to_path_buf(), root, rel, kind, Some(NoteData { mtime_ms, size: text.len() as u64, scan }));
+        let mtime_ms = ix
+            .by_path(path)
+            .and_then(|id| ix.get(id))
+            .map_or(0, |m| m.mtime_ms);
+        ix.insert(
+            path.to_path_buf(),
+            root,
+            rel,
+            kind,
+            Some(NoteData {
+                mtime_ms,
+                size: text.len() as u64,
+                scan,
+            }),
+        );
         drop(ix);
         self.overrides.insert(path.to_path_buf());
         true
@@ -1858,14 +2316,24 @@ mod tests {
     use super::*;
 
     fn nd(scan: NoteScan) -> Option<NoteData> {
-        Some(NoteData { mtime_ms: 1, size: 1, scan })
+        Some(NoteData {
+            mtime_ms: 1,
+            size: 1,
+            scan,
+        })
     }
 
     fn add(ix: &mut Index, root: &str, rel: &str, scan: NoteScan) -> NoteId {
         let roots = ix.roots.clone();
         let ri = roots.iter().position(|r| r == Path::new(root)).unwrap() as u16;
         let path = Path::new(root).join(rel);
-        ix.insert(path.clone(), ri, rel.to_string(), FileKind::from_path(&path), nd(scan));
+        ix.insert(
+            path.clone(),
+            ri,
+            rel.to_string(),
+            FileKind::from_path(&path),
+            nd(scan),
+        );
         ix.by_path(&path).unwrap()
     }
 
@@ -1884,7 +2352,15 @@ mod tests {
         let mut ix = sample();
         let a = add(&mut ix, "/r1", "dir/Alpha.md", mk());
         let t = add(&mut ix, "/r1", "dir/Alpha.typ", mk());
-        let b = add(&mut ix, "/r1", "Beta Note.md", NoteScan { aliases: vec!["Bee".into()], ..mk() });
+        let b = add(
+            &mut ix,
+            "/r1",
+            "Beta Note.md",
+            NoteScan {
+                aliases: vec!["Bee".into()],
+                ..mk()
+            },
+        );
         let v2 = add(&mut ix, "/r1", "x/Note.v2.md", mk());
         assert_eq!(ix.resolve("alpha", None), Some(a));
         assert_eq!(ix.resolve("Alpha.md", None), Some(a));
@@ -1909,31 +2385,82 @@ mod tests {
         // no context: fewest components, then lexicographic across roots (equal rel -> first inserted wins by id order)
         assert_eq!(ix.resolve("note", None), Some(root_note));
         // same directory wins
-        assert_eq!(ix.resolve("note", Some(Path::new("/r1/x/other.md"))), Some(sib));
-        assert_eq!(ix.resolve("note", Some(Path::new("/r1/a/b/c/z.md"))), Some(far));
+        assert_eq!(
+            ix.resolve("note", Some(Path::new("/r1/x/other.md"))),
+            Some(sib)
+        );
+        assert_eq!(
+            ix.resolve("note", Some(Path::new("/r1/a/b/c/z.md"))),
+            Some(far)
+        );
         // same root next
-        assert_eq!(ix.resolve("note", Some(Path::new("/r2/q/other.md"))), Some(other_root));
-        assert_eq!(ix.resolve("note", Some(Path::new("/r1/q/other.md"))), Some(root_note));
+        assert_eq!(
+            ix.resolve("note", Some(Path::new("/r2/q/other.md"))),
+            Some(other_root)
+        );
+        assert_eq!(
+            ix.resolve("note", Some(Path::new("/r1/q/other.md"))),
+            Some(root_note)
+        );
         // path suffix disambiguates
         assert_eq!(ix.resolve("c/note", None), Some(far));
         // relative
-        assert_eq!(ix.resolve("../Note", Some(Path::new("/r1/x/other.md"))), Some(root_note));
-        assert_eq!(ix.resolve("./Note.md", Some(Path::new("/r1/x/other.md"))), Some(sib));
+        assert_eq!(
+            ix.resolve("../Note", Some(Path::new("/r1/x/other.md"))),
+            Some(root_note)
+        );
+        assert_eq!(
+            ix.resolve("./Note.md", Some(Path::new("/r1/x/other.md"))),
+            Some(sib)
+        );
     }
 
     #[test]
     fn resolve_file_and_remove() {
         let mut ix = sample();
         let n = add(&mut ix, "/r1", "n.md", mk());
-        ix.insert(PathBuf::from("/r1/img/Pic.PNG"), 0, "img/Pic.PNG".into(), FileKind::Image, None);
-        ix.insert(PathBuf::from("/r2/Pic.png"), 1, "Pic.png".into(), FileKind::Image, None);
-        ix.insert(PathBuf::from("/r1/doc.pdf"), 0, "doc.pdf".into(), FileKind::Other, None);
-        assert_eq!(ix.resolve_file("pic.png", Some(Path::new("/r1/n.md"))), Some(PathBuf::from("/r1/img/Pic.PNG")));
-        assert_eq!(ix.resolve_file("pic.png", Some(Path::new("/r2/n.md"))), Some(PathBuf::from("/r2/Pic.png")));
-        assert_eq!(ix.resolve_file("img/pic.png", None), Some(PathBuf::from("/r1/img/Pic.PNG")));
-        assert_eq!(ix.resolve_file("doc.pdf", None), Some(PathBuf::from("/r1/doc.pdf")));
+        ix.insert(
+            PathBuf::from("/r1/img/Pic.PNG"),
+            0,
+            "img/Pic.PNG".into(),
+            FileKind::Image,
+            None,
+        );
+        ix.insert(
+            PathBuf::from("/r2/Pic.png"),
+            1,
+            "Pic.png".into(),
+            FileKind::Image,
+            None,
+        );
+        ix.insert(
+            PathBuf::from("/r1/doc.pdf"),
+            0,
+            "doc.pdf".into(),
+            FileKind::Other,
+            None,
+        );
+        assert_eq!(
+            ix.resolve_file("pic.png", Some(Path::new("/r1/n.md"))),
+            Some(PathBuf::from("/r1/img/Pic.PNG"))
+        );
+        assert_eq!(
+            ix.resolve_file("pic.png", Some(Path::new("/r2/n.md"))),
+            Some(PathBuf::from("/r2/Pic.png"))
+        );
+        assert_eq!(
+            ix.resolve_file("img/pic.png", None),
+            Some(PathBuf::from("/r1/img/Pic.PNG"))
+        );
+        assert_eq!(
+            ix.resolve_file("doc.pdf", None),
+            Some(PathBuf::from("/r1/doc.pdf"))
+        );
         assert_eq!(ix.resolve_file("n", None), Some(PathBuf::from("/r1/n.md")));
-        assert_eq!(ix.resolve_file("../doc.pdf", Some(Path::new("/r1/sub/n.md"))), Some(PathBuf::from("/r1/doc.pdf")));
+        assert_eq!(
+            ix.resolve_file("../doc.pdf", Some(Path::new("/r1/sub/n.md"))),
+            Some(PathBuf::from("/r1/doc.pdf"))
+        );
         assert_eq!(ix.file_count(), 4);
         assert!(ix.remove(Path::new("/r1/n.md")));
         assert_eq!(ix.resolve("n", None), None);
@@ -1945,15 +2472,55 @@ mod tests {
     #[test]
     fn backlinks_and_tags() {
         let mut ix = sample();
-        let link = |t: &str, l: u32| OutLink { target: t.into(), line: l, embed: false };
-        let a = add(&mut ix, "/r1", "a.md", NoteScan { links: vec![link("b", 3), link("a", 4), link("zzz", 5)], tags: vec!["x".into(), "y".into()], ..mk() });
-        let b = add(&mut ix, "/r1", "b.md", NoteScan { links: vec![link("a.md", 1), link("b", 2)], tags: vec!["x".into()], ..mk() });
-        let c = add(&mut ix, "/r1", "sub/c.md", NoteScan { links: vec![link("b", 7), link("b", 9)], ..mk() });
+        let link = |t: &str, l: u32| OutLink {
+            target: t.into(),
+            line: l,
+            embed: false,
+        };
+        let a = add(
+            &mut ix,
+            "/r1",
+            "a.md",
+            NoteScan {
+                links: vec![link("b", 3), link("a", 4), link("zzz", 5)],
+                tags: vec!["x".into(), "y".into()],
+                ..mk()
+            },
+        );
+        let b = add(
+            &mut ix,
+            "/r1",
+            "b.md",
+            NoteScan {
+                links: vec![link("a.md", 1), link("b", 2)],
+                tags: vec!["x".into()],
+                ..mk()
+            },
+        );
+        let c = add(
+            &mut ix,
+            "/r1",
+            "sub/c.md",
+            NoteScan {
+                links: vec![link("b", 7), link("b", 9)],
+                ..mk()
+            },
+        );
         ix.bump();
-        assert_eq!(ix.backlinks(b), vec![Backlink { from: a, line: 3 }, Backlink { from: c, line: 7 }, Backlink { from: c, line: 9 }]);
+        assert_eq!(
+            ix.backlinks(b),
+            vec![
+                Backlink { from: a, line: 3 },
+                Backlink { from: c, line: 7 },
+                Backlink { from: c, line: 9 }
+            ]
+        );
         assert_eq!(ix.backlinks(a), vec![Backlink { from: b, line: 1 }]);
         assert!(ix.backlinks(c).is_empty());
-        assert_eq!(ix.all_tags(), vec![("x".to_string(), 2), ("y".to_string(), 1)]);
+        assert_eq!(
+            ix.all_tags(),
+            vec![("x".to_string(), 2), ("y".to_string(), 1)]
+        );
         // cache invalidated by generation bump
         ix.remove(Path::new("/r1/sub/c.md"));
         ix.bump();
@@ -1963,8 +2530,16 @@ mod tests {
     fn write_notes(dir: &Path, n: usize) {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         for i in 0..n {
-            let d = if i % 2 == 0 { dir.to_path_buf() } else { dir.join("sub") };
-            std::fs::write(d.join(format!("note{i}.md")), format!("# Note {i}\n[[note{}]] #tag{}\n", (i + 1) % n, i % 3)).unwrap();
+            let d = if i % 2 == 0 {
+                dir.to_path_buf()
+            } else {
+                dir.join("sub")
+            };
+            std::fs::write(
+                d.join(format!("note{i}.md")),
+                format!("# Note {i}\n[[note{}]] #tag{}\n", (i + 1) % n, i % 3),
+            )
+            .unwrap();
         }
         std::fs::write(dir.join("pic.png"), b"x").unwrap();
         std::fs::create_dir_all(dir.join(".hidden")).unwrap();
@@ -2045,21 +2620,30 @@ mod tests {
         {
             let idx2 = ix2.index();
             let g = idx2.read();
-            assert_eq!(g.get(g.by_path(&new).unwrap()).unwrap().title.as_deref(), Some("Typing"));
+            assert_eq!(
+                g.get(g.by_path(&new).unwrap()).unwrap().title.as_deref(),
+                Some("Typing")
+            );
         }
         ix2.rescan(); // unsaved content survives rescans
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         {
             let idx2 = ix2.index();
             let g = idx2.read();
-            assert_eq!(g.get(g.by_path(&new).unwrap()).unwrap().title.as_deref(), Some("Typing"));
+            assert_eq!(
+                g.get(g.by_path(&new).unwrap()).unwrap().title.as_deref(),
+                Some("Typing")
+            );
         }
         ix2.file_changed(new.clone()); // back to disk version
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         {
             let idx2 = ix2.index();
             let g = idx2.read();
-            assert_eq!(g.get(g.by_path(&new).unwrap()).unwrap().title.as_deref(), Some("Fresh"));
+            assert_eq!(
+                g.get(g.by_path(&new).unwrap()).unwrap().title.as_deref(),
+                Some("Fresh")
+            );
         }
         std::fs::remove_file(&new).unwrap();
         ix2.file_changed(new.clone());
@@ -2086,7 +2670,12 @@ mod tests {
         let root = t.path().join("ws");
         write_notes(&root, 4);
         let cache = t.path().join("idx.bin");
-        for junk in [b"".as_slice(), b"garbage", b"MDXIDX\0\x01\x07\0\0\0zzzz", b"MDXIDX\0\x01\x01\0\0\0\xff\xff\xff"] {
+        for junk in [
+            b"".as_slice(),
+            b"garbage",
+            b"MDXIDX\0\x01\x07\0\0\0zzzz",
+            b"MDXIDX\0\x01\x01\0\0\0\xff\xff\xff",
+        ] {
             std::fs::write(&cache, junk).unwrap();
             let ix = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
             assert!(ix.wait_idle(Duration::from_secs(10)));
@@ -2118,17 +2707,30 @@ mod tests {
 
         // Set a deterministic old timestamp on idx.bin; a 100% warm hit must not rewrite it.
         let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        std::fs::OpenOptions::new().write(true).open(&cache).unwrap().set_modified(past).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         assert_eq!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past);
 
         let ix2 = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix2.read_count(), 0);
         assert_eq!(ix2.index().read().len(), 5);
-        assert_eq!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past, "unchanged warm cache must not rewrite idx.bin");
+        assert_eq!(
+            std::fs::metadata(&cache).unwrap().modified().unwrap(),
+            past,
+            "unchanged warm cache must not rewrite idx.bin"
+        );
         ix2.rescan();
         assert!(ix2.wait_idle(Duration::from_secs(10)));
-        assert_eq!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past, "unchanged rescan must not rewrite idx.bin");
+        assert_eq!(
+            std::fs::metadata(&cache).unwrap().modified().unwrap(),
+            past,
+            "unchanged rescan must not rewrite idx.bin"
+        );
         drop(ix2);
 
         // Delete 1 note while offline -> new Indexer must detect deletion and update idx.bin to 4 notes.
@@ -2137,12 +2739,21 @@ mod tests {
         assert!(ix3.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix3.read_count(), 0);
         assert_eq!(ix3.index().read().len(), 4);
-        assert_ne!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past, "deletion must update idx.bin");
+        assert_ne!(
+            std::fs::metadata(&cache).unwrap().modified().unwrap(),
+            past,
+            "deletion must update idx.bin"
+        );
         assert_eq!(load_disk_cache(&cache).unwrap().len(), 4);
         drop(ix3);
 
         // Next warm start on 4 notes hits cache and again skips rewriting idx.bin.
-        std::fs::OpenOptions::new().write(true).open(&cache).unwrap().set_modified(past).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         let ix4 = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
         assert!(ix4.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix4.read_count(), 0);
@@ -2178,13 +2789,34 @@ mod tests {
         let umlaut = add(&mut ix, "/r1", "café/Äpfel.md", mk());
         let turkish = add(&mut ix, "/r1", "tr/İ.md", mk());
         let cjk = add(&mut ix, "/r1", "jp/ノート.md", mk());
-        ix.insert(PathBuf::from("/r1/img/Pic.PNG"), 0, "img/Pic.PNG".into(), FileKind::Image, None);
-        ix.insert(PathBuf::from("/r1/doc.pdf"), 0, "doc.pdf".into(), FileKind::Other, None);
-        ix.insert(PathBuf::from("/r1/café/Bild.PNG"), 0, "café/Bild.PNG".into(), FileKind::Image, None);
+        ix.insert(
+            PathBuf::from("/r1/img/Pic.PNG"),
+            0,
+            "img/Pic.PNG".into(),
+            FileKind::Image,
+            None,
+        );
+        ix.insert(
+            PathBuf::from("/r1/doc.pdf"),
+            0,
+            "doc.pdf".into(),
+            FileKind::Other,
+            None,
+        );
+        ix.insert(
+            PathBuf::from("/r1/café/Bild.PNG"),
+            0,
+            "café/Bild.PNG".into(),
+            FileKind::Image,
+            None,
+        );
 
         // Multi-stem single-match vs multi-match tie-break (lazy TieCtx).
         assert_eq!(ix.resolve("x/Note", None), Some(sub_note));
-        assert_eq!(ix.resolve("Note", Some(Path::new("/r1/x/other.md"))), Some(sub_note));
+        assert_eq!(
+            ix.resolve("Note", Some(Path::new("/r1/x/other.md"))),
+            Some(sub_note)
+        );
         assert_eq!(ix.resolve("Note", None), Some(root_note));
 
         // Mixed-case & backslash targets (<= 256 bytes stack path).
@@ -2203,13 +2835,23 @@ mod tests {
         assert_eq!(ix.resolve("./../dir/Alpha", Some(from_x)), Some(alpha));
         assert_eq!(ix.resolve("../dir\\Alpha", None), Some(alpha));
         assert_eq!(ix.resolve("./dir/Alpha", None), Some(alpha));
-        assert_eq!(ix.resolve_file("..\\doc.pdf", Some(from_x)), Some(PathBuf::from("/r1/doc.pdf")));
-        assert_eq!(ix.resolve_file(".\\Pic.PNG", Some(Path::new("/r1/img/a.md"))), Some(PathBuf::from("/r1/img/Pic.PNG")));
+        assert_eq!(
+            ix.resolve_file("..\\doc.pdf", Some(from_x)),
+            Some(PathBuf::from("/r1/doc.pdf"))
+        );
+        assert_eq!(
+            ix.resolve_file(".\\Pic.PNG", Some(Path::new("/r1/img/a.md"))),
+            Some(PathBuf::from("/r1/img/Pic.PNG"))
+        );
 
         // Empty / prefix-only targets resolve to None.
         for empty in ["", "   ", "/", "\\", "./", ".\\", "../", "..\\", "/./\\"] {
             assert_eq!(ix.resolve(empty, Some(from_x)), None, "target={empty:?}");
-            assert_eq!(ix.resolve_file(empty, Some(from_x)), None, "file target={empty:?}");
+            assert_eq!(
+                ix.resolve_file(empty, Some(from_x)),
+                None,
+                "file target={empty:?}"
+            );
         }
 
         // Long (> 256 byte) lowercase and mixed-case/backslash targets.
@@ -2227,7 +2869,10 @@ mod tests {
         assert_eq!(ix.resolve("İ", None), Some(turkish));
         assert_eq!(ix.resolve("tr\\İ.MD", None), Some(turkish));
         assert_eq!(ix.resolve("ノート", None), Some(cjk));
-        assert_eq!(ix.resolve_file("CAFÉ\\bild.png", None), Some(PathBuf::from("/r1/café/Bild.PNG")));
+        assert_eq!(
+            ix.resolve_file("CAFÉ\\bild.png", None),
+            Some(PathBuf::from("/r1/café/Bild.PNG"))
+        );
     }
 
     #[test]
@@ -2284,7 +2929,10 @@ mod tests {
     fn progress_updates_files_and_throttles_notifications() {
         let shared = Arc::new(Shared {
             index: Arc::new(RwLock::new(Index::new())),
-            status: Mutex::new(IndexStatus { scanning: true, ..Default::default() }),
+            status: Mutex::new(IndexStatus {
+                scanning: true,
+                ..Default::default()
+            }),
             reads: AtomicUsize::new(0),
             pending: AtomicUsize::new(0),
             scans_pending: AtomicUsize::new(1),
@@ -2306,18 +2954,36 @@ mod tests {
         // With a hydrated floor, status.files never resets backwards while files_seen < floor.
         let shared2 = Arc::new(Shared {
             index: Arc::new(RwLock::new(Index::new())),
-            status: Mutex::new(IndexStatus { scanning: true, files: 500, notes: 500, last_scan_ms: 0.0 }),
+            status: Mutex::new(IndexStatus {
+                scanning: true,
+                files: 500,
+                notes: 500,
+                last_scan_ms: 0.0,
+            }),
             reads: AtomicUsize::new(0),
             pending: AtomicUsize::new(0),
             scans_pending: AtomicUsize::new(1),
             partial: AtomicBool::new(false),
         });
-        let p2 = Progress::with_floor(&shared2, &notify, Instant::now() - Duration::from_millis(60), 500);
+        let p2 = Progress::with_floor(
+            &shared2,
+            &notify,
+            Instant::now() - Duration::from_millis(60),
+            500,
+        );
         p2.add_files(64);
-        assert_eq!(shared2.status().files, 500, "files count must not dip below hydrated floor");
+        assert_eq!(
+            shared2.status().files,
+            500,
+            "files count must not dip below hydrated floor"
+        );
         p2.next_notify_ms.store(0, Ordering::Relaxed);
         p2.add_files(500);
-        assert_eq!(shared2.status().files, 564, "files count advances once files_seen exceeds floor");
+        assert_eq!(
+            shared2.status().files,
+            564,
+            "files count advances once files_seen exceeds floor"
+        );
     }
 
     #[test]
@@ -2350,7 +3016,10 @@ mod tests {
         cache_file: Option<PathBuf>,
         excludes: ExcludeSet,
     ) -> (Indexer, Arc<std::sync::Mutex<Vec<Snap>>>) {
-        let gate = Arc::new((std::sync::Mutex::new(None::<IndexHandle>), std::sync::Condvar::new()));
+        let gate = Arc::new((
+            std::sync::Mutex::new(None::<IndexHandle>),
+            std::sync::Condvar::new(),
+        ));
         let snaps = Arc::new(std::sync::Mutex::new(Vec::new()));
         let g2 = gate.clone();
         let s2 = snaps.clone();
@@ -2365,7 +3034,10 @@ mod tests {
             let status = handle.status();
             let ix = handle.index().read();
             let paths = ix.notes().map(|n| n.path.clone()).collect();
-            let titles = ix.notes().map(|n| (n.path.clone(), n.title.clone())).collect();
+            let titles = ix
+                .notes()
+                .map(|n| (n.path.clone(), n.title.clone()))
+                .collect();
             let resolved_note1 = ix.resolve("note1", None);
             let backlinks_note1 = resolved_note1.map_or(0, |id| ix.backlinks(id).len());
             s2.lock().unwrap().push(Snap {
@@ -2409,16 +3081,29 @@ mod tests {
         drop(ix1);
 
         let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        std::fs::OpenOptions::new().write(true).open(&cache).unwrap().set_modified(past).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
 
         // Warm start with notes only: hydrates immediately before walk finishes, no extra generation bump, no cache rewrite.
-        let (ix2, snaps2) = spawn_recording(vec![root.clone()], Some(cache.clone()), ExcludeSet::default());
+        let (ix2, snaps2) = spawn_recording(
+            vec![root.clone()],
+            Some(cache.clone()),
+            ExcludeSet::default(),
+        );
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix2.read_count(), 0);
         assert_eq!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past);
         {
             let s = snaps2.lock().unwrap();
-            assert!(s.len() >= 2, "expected hydration notify + completion notify, got {}", s.len());
+            assert!(
+                s.len() >= 2,
+                "expected hydration notify + completion notify, got {}",
+                s.len()
+            );
             let first = &s[0];
             assert!(first.status.scanning);
             assert_eq!((first.status.files, first.status.notes), (5, 5));
@@ -2429,17 +3114,28 @@ mod tests {
             let last = s.last().unwrap();
             assert!(!last.status.scanning);
             assert_eq!((last.status.files, last.status.notes), (5, 5));
-            assert_eq!(last.generation, 1, "unchanged workspace must not bump generation again");
+            assert_eq!(
+                last.generation, 1,
+                "unchanged workspace must not bump generation again"
+            );
         }
         drop(ix2);
 
         // Warm start when a non-note file exists on disk: hydrates 5 notes while scanning, then adds pic.png cleanly.
         std::fs::write(root.join("pic.png"), b"png").unwrap();
-        let (ix3, snaps3) = spawn_recording(vec![root.clone()], Some(cache.clone()), ExcludeSet::default());
+        let (ix3, snaps3) = spawn_recording(
+            vec![root.clone()],
+            Some(cache.clone()),
+            ExcludeSet::default(),
+        );
         assert!(ix3.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix3.read_count(), 0);
         // The cache holds non-notes too, so a new image is a change to persist.
-        assert_ne!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past, "a new non-note must update idx.bin");
+        assert_ne!(
+            std::fs::metadata(&cache).unwrap().modified().unwrap(),
+            past,
+            "a new non-note must update idx.bin"
+        );
         {
             let s = snaps3.lock().unwrap();
             assert!(s[0].status.scanning);
@@ -2453,13 +3149,30 @@ mod tests {
         drop(ix3);
 
         // Warm start again: images come from the cache, nothing is re-inserted (generation stays) and idx.bin is left alone.
-        std::fs::OpenOptions::new().write(true).open(&cache).unwrap().set_modified(past).unwrap();
-        let (ix4, snaps4) = spawn_recording(vec![root.clone()], Some(cache.clone()), ExcludeSet::default());
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        let (ix4, snaps4) = spawn_recording(
+            vec![root.clone()],
+            Some(cache.clone()),
+            ExcludeSet::default(),
+        );
         assert!(ix4.wait_idle(Duration::from_secs(10)));
         assert_eq!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past);
         let s = snaps4.lock().unwrap();
-        assert_eq!((s[0].notes, s[0].files), (5, 6), "images are queryable right after hydration");
-        assert_eq!(s.last().unwrap().generation, 1, "an unchanged tree, images included, is not touched again");
+        assert_eq!(
+            (s[0].notes, s[0].files),
+            (5, 6),
+            "images are queryable right after hydration"
+        );
+        assert_eq!(
+            s.last().unwrap().generation,
+            1,
+            "an unchanged tree, images included, is not touched again"
+        );
     }
 
     #[test]
@@ -2467,16 +3180,30 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("ws");
         write_notes(&root, 3 * SECTION + 7);
-        std::fs::write(root.join("sub/aliased.md"), "---\naliases: [Other Name]\n---\n# A\n[[note3]] [[pic.png]]\n").unwrap();
+        std::fs::write(
+            root.join("sub/aliased.md"),
+            "---\naliases: [Other Name]\n---\n# A\n[[note3]] [[pic.png]]\n",
+        )
+        .unwrap();
         let cache = t.path().join("idx.bin");
         let snapshot = |ix: &Indexer| {
             let idx = ix.index();
             let g = idx.read();
             let notes: Vec<NoteMeta> = g.notes().cloned().collect();
-            let mut files: Vec<(PathBuf, u16, String)> = g.files().map(|f| (f.path.to_path_buf(), f.root, f.rel.to_string())).collect();
+            let mut files: Vec<(PathBuf, u16, String)> = g
+                .files()
+                .map(|f| (f.path.to_path_buf(), f.root, f.rel.to_string()))
+                .collect();
             files.sort();
             let backlinks: Vec<Vec<Backlink>> = notes.iter().map(|n| g.backlinks(n.id)).collect();
-            (notes, files, backlinks, g.all_tags(), g.resolve("other name", None), g.resolve_file("pic.png", None))
+            (
+                notes,
+                files,
+                backlinks,
+                g.all_tags(),
+                g.resolve("other name", None),
+                g.resolve_file("pic.png", None),
+            )
         };
         let cold = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
         assert!(cold.wait_idle(Duration::from_secs(30)));
@@ -2487,7 +3214,10 @@ mod tests {
         assert_eq!(warm.read_count(), 0);
         let b = snapshot(&warm);
         assert!(a.0.len() > 3 * SECTION && a.4.is_some() && a.5.is_some());
-        assert!(a == b, "a warm start must rebuild exactly what the cold scan built");
+        assert!(
+            a == b,
+            "a warm start must rebuild exactly what the cold scan built"
+        );
     }
 
     #[test]
@@ -2504,9 +3234,16 @@ mod tests {
         std::fs::write(&cache, &bytes).unwrap();
         let ix2 = Indexer::spawn(vec![root], Some(cache.clone()), noop());
         assert!(ix2.wait_idle(Duration::from_secs(10)));
-        assert_eq!(ix2.read_count(), 6, "an old cache is ignored, every note is read");
+        assert_eq!(
+            ix2.read_count(),
+            6,
+            "an old cache is ignored, every note is read"
+        );
         assert_eq!(ix2.index().read().len(), 6);
-        assert!(load_raw_cache(&cache).is_some(), "rewritten in the current version");
+        assert!(
+            load_raw_cache(&cache).is_some(),
+            "rewritten in the current version"
+        );
     }
 
     #[test]
@@ -2524,11 +3261,23 @@ mod tests {
         huge[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         std::fs::write(&cache, &huge).unwrap();
         let ix2 = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
-        assert!(ix2.wait_idle(Duration::from_secs(10)), "worker must survive a garbage header");
-        assert_eq!((ix2.read_count(), ix2.index().read().len(), ix2.partial()), (6, 6, false));
+        assert!(
+            ix2.wait_idle(Duration::from_secs(10)),
+            "worker must survive a garbage header"
+        );
+        assert_eq!(
+            (ix2.read_count(), ix2.index().read().len(), ix2.partial()),
+            (6, 6, false)
+        );
         drop(ix2);
         // A path that climbs out of its root is corrupt: not hydrated, everything re-read.
-        assert!(plausible_rel("a/b.md") && !plausible_rel("../x.md") && !plausible_rel("a//b.md") && !plausible_rel("/etc/x.md") && !plausible_rel(""));
+        assert!(
+            plausible_rel("a/b.md")
+                && !plausible_rel("../x.md")
+                && !plausible_rel("a//b.md")
+                && !plausible_rel("/etc/x.md")
+                && !plausible_rel("")
+        );
         assert_eq!(plausible_rel("Meeting 10:30.md"), !cfg!(windows));
     }
 
@@ -2557,10 +3306,18 @@ mod tests {
         assert!(ix.wait_idle(Duration::from_secs(30)));
         let s = snaps.lock().unwrap();
         let first = &s[0];
-        assert!(first.status.scanning && first.notes > 0 && first.notes < 3 * SECTION, "first publish holds {} of {} notes", first.notes, 3 * SECTION);
+        assert!(
+            first.status.scanning && first.notes > 0 && first.notes < 3 * SECTION,
+            "first publish holds {} of {} notes",
+            first.notes,
+            3 * SECTION
+        );
         assert_eq!(s.last().unwrap().notes, 3 * SECTION);
         assert!(!s.last().unwrap().status.scanning);
-        assert!(s.last().unwrap().generation > first.generation, "the final state is announced under a newer generation");
+        assert!(
+            s.last().unwrap().generation > first.generation,
+            "the final state is announced under a newer generation"
+        );
     }
 
     #[test]
@@ -2581,7 +3338,11 @@ mod tests {
         std::fs::remove_file(root.join("n3.md")).unwrap();
         std::fs::write(root.join("n4.md"), "# Added 4\n").unwrap();
 
-        let (ix2, snaps) = spawn_recording(vec![root.clone()], Some(cache.clone()), ExcludeSet::default());
+        let (ix2, snaps) = spawn_recording(
+            vec![root.clone()],
+            Some(cache.clone()),
+            ExcludeSet::default(),
+        );
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix2.read_count(), 2);
 
@@ -2591,16 +3352,32 @@ mod tests {
             assert!(first.status.scanning);
             assert_eq!(first.notes, 4);
             assert_eq!(first.generation, 1);
-            assert_eq!(first.titles.get(&root.join("n0.md")).and_then(|t| t.as_deref()), Some("Note 0"));
+            assert_eq!(
+                first
+                    .titles
+                    .get(&root.join("n0.md"))
+                    .and_then(|t| t.as_deref()),
+                Some("Note 0")
+            );
             assert!(first.paths.contains(&root.join("n3.md")));
 
             let last = s.last().unwrap();
             assert!(!last.status.scanning);
             assert_eq!(last.notes, 4);
             assert_eq!(last.generation, 2);
-            assert_eq!(last.titles.get(&root.join("n0.md")).and_then(|t| t.as_deref()), Some("Updated 0"));
+            assert_eq!(
+                last.titles
+                    .get(&root.join("n0.md"))
+                    .and_then(|t| t.as_deref()),
+                Some("Updated 0")
+            );
             assert!(!last.paths.contains(&root.join("n3.md")));
-            assert_eq!(last.titles.get(&root.join("n4.md")).and_then(|t| t.as_deref()), Some("Added 4"));
+            assert_eq!(
+                last.titles
+                    .get(&root.join("n4.md"))
+                    .and_then(|t| t.as_deref()),
+                Some("Added 4")
+            );
         }
 
         let cached = load_disk_cache(&cache).unwrap();
@@ -2655,7 +3432,12 @@ mod tests {
 
         // Subsequent launch with the pruned cache does not rewrite idx.bin.
         let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        std::fs::OpenOptions::new().write(true).open(&cache).unwrap().set_modified(past).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
         let ix3 = Indexer::spawn_with(vec![r1.clone()], Some(cache.clone()), noop(), excludes);
         assert!(ix3.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix3.read_count(), 0);
@@ -2718,7 +3500,9 @@ mod tests {
 
         let idx = ix.index();
         let g = idx.read();
-        let raw_id = g.by_path(&raw_path).expect("raw excalidraw indexed as note");
+        let raw_id = g
+            .by_path(&raw_path)
+            .expect("raw excalidraw indexed as note");
         let md_id = g.by_path(&md_path).expect("excalidraw.md indexed as note");
         assert_eq!(g.get(raw_id).unwrap().stem, "Shape");
         assert_eq!(g.get(md_id).unwrap().stem, "Diagram");
@@ -2733,7 +3517,13 @@ mod tests {
         assert_eq!(g.resolve("Shape", None), Some(raw_id));
         assert_eq!(g.resolve("shape.excalidraw", None), Some(raw_id));
         assert_eq!(g.resolve("./sub/Shape", Some(&md_path)), Some(raw_id));
-        assert_eq!(g.resolve("./Diagram", Some(&root.join("note.md"))), Some(md_id));
-        assert!(g.name_taken(&root.join("other/Diagram.excalidraw.md"), &FxHashSet::default()));
+        assert_eq!(
+            g.resolve("./Diagram", Some(&root.join("note.md"))),
+            Some(md_id)
+        );
+        assert!(g.name_taken(
+            &root.join("other/Diagram.excalidraw.md"),
+            &FxHashSet::default()
+        ));
     }
 }

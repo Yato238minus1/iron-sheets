@@ -38,8 +38,22 @@ const WORDS: &[&str] = &[
     "latency",
 ];
 
-const UTF8_WORDS: &[&str] =
-    &["Äpfel", "über", "naïve", "résumé", "café", "Schloß", "markdown", "typst", "Notizbuch", "Übersicht", "Größe", "Entwurf", "Verknüpfung", "Satzbau"];
+const UTF8_WORDS: &[&str] = &[
+    "Äpfel",
+    "über",
+    "naïve",
+    "résumé",
+    "café",
+    "Schloß",
+    "markdown",
+    "typst",
+    "Notizbuch",
+    "Übersicht",
+    "Größe",
+    "Entwurf",
+    "Verknüpfung",
+    "Satzbau",
+];
 
 fn gen_notes(dir: &Path, n: usize, bytes_per_note: usize) {
     let mut seed = 12345u64;
@@ -53,7 +67,10 @@ fn gen_notes(dir: &Path, n: usize, bytes_per_note: usize) {
         std::fs::create_dir_all(dir.join(format!("folder{d:02}"))).unwrap();
     }
     for i in 0..n {
-        let mut s = format!("---\ntitle: Note number {i}\ntags: [bench, t{}]\naliases: [alias-{i}]\n---\n# Note {i}\n\n", i % 17);
+        let mut s = format!(
+            "---\ntitle: Note number {i}\ntags: [bench, t{}]\naliases: [alias-{i}]\n---\n# Note {i}\n\n",
+            i % 17
+        );
         let mut sec = 0;
         while s.len() < bytes_per_note {
             if s.len() % 7 == 0 {
@@ -68,7 +85,12 @@ fn gen_notes(dir: &Path, n: usize, bytes_per_note: usize) {
                 s.push_str(&format!("[[note{}]] ", rnd() % n as u64));
             }
             if rnd() % 5 == 0 {
-                s.push_str(&format!("[l](../folder{:02}/note{}.md) #tag{} ", rnd() % 40, rnd() % n as u64, rnd() % 30));
+                s.push_str(&format!(
+                    "[l](../folder{:02}/note{}.md) #tag{} ",
+                    rnd() % 40,
+                    rnd() % n as u64,
+                    rnd() % 30
+                ));
             }
             s.push('\n');
         }
@@ -101,19 +123,45 @@ fn bench_tree_expanded(c: &mut Criterion) {
     group.warm_up_time(Duration::from_millis(500));
     group.measurement_time(Duration::from_secs(2));
     group.throughput(Throughput::Elements(dirs.len() as u64));
-    group.bench_function("expanded_776_dirs", |b| b.iter(|| black_box(tree.expanded())));
+    group.bench_function("expanded_776_dirs", |b| {
+        b.iter(|| black_box(tree.expanded()))
+    });
     group.finish();
 }
 
 fn bench_fuzzy_rank(c: &mut Criterion) {
-    let items: Vec<String> = (0..2000).map(|i| format!("folder{:02}/sub{:02}/note{i}-design-notes.md", i % 40, (i / 40) % 5)).collect();
+    let items: Vec<String> = (0..2000)
+        .map(|i| {
+            format!(
+                "folder{:02}/sub{:02}/note{i}-design-notes.md",
+                i % 40,
+                (i / 40) % 5
+            )
+        })
+        .collect();
 
     let mut group = c.benchmark_group("core/fuzzy");
     group.warm_up_time(Duration::from_millis(500));
     group.measurement_time(Duration::from_secs(2));
     group.throughput(Throughput::Elements(items.len() as u64));
-    group.bench_function("fuzzy_rank_2000_sparse", |b| b.iter(|| black_box(fuzzy_rank(black_box("f12n19"), items.iter().map(|s| (s, s.as_str())), 50))));
-    group.bench_function("fuzzy_rank_2000_broad", |b| b.iter(|| black_box(fuzzy_rank(black_box("note"), items.iter().map(|s| (s, s.as_str())), 50))));
+    group.bench_function("fuzzy_rank_2000_sparse", |b| {
+        b.iter(|| {
+            black_box(fuzzy_rank(
+                black_box("f12n19"),
+                items.iter().map(|s| (s, s.as_str())),
+                50,
+            ))
+        })
+    });
+    group.bench_function("fuzzy_rank_2000_broad", |b| {
+        b.iter(|| {
+            black_box(fuzzy_rank(
+                black_box("note"),
+                items.iter().map(|s| (s, s.as_str())),
+                50,
+            ))
+        })
+    });
     group.finish();
 }
 
@@ -126,7 +174,11 @@ fn bench_index_and_resolve(c: &mut Criterion) {
 
     // Pre-populate disk cache for warm build benchmark.
     {
-        let ix = Indexer::spawn(vec![root_small.clone()], Some(cache_path.clone()), notify.clone());
+        let ix = Indexer::spawn(
+            vec![root_small.clone()],
+            Some(cache_path.clone()),
+            notify.clone(),
+        );
         assert!(ix.wait_idle(Duration::from_secs(30)));
     }
 
@@ -151,7 +203,11 @@ fn bench_index_and_resolve(c: &mut Criterion) {
         b.iter_batched(
             || {},
             |()| {
-                let ix = Indexer::spawn(vec![root_small.clone()], Some(cache_path.clone()), notify.clone());
+                let ix = Indexer::spawn(
+                    vec![root_small.clone()],
+                    Some(cache_path.clone()),
+                    notify.clone(),
+                );
                 assert!(ix.wait_idle(Duration::from_secs(30)));
                 let len = ix.index().read().len();
                 black_box(len)
@@ -189,7 +245,9 @@ fn bench_index_and_resolve(c: &mut Criterion) {
     let mut res_group = c.benchmark_group("core/index_resolve");
     res_group.warm_up_time(Duration::from_millis(500));
     res_group.measurement_time(Duration::from_secs(2));
-    res_group.bench_function("resolve_single_stem", |b| b.iter(|| black_box(guard.resolve(black_box("note42"), Some(&from)))));
+    res_group.bench_function("resolve_single_stem", |b| {
+        b.iter(|| black_box(guard.resolve(black_box("note42"), Some(&from))))
+    });
     res_group.throughput(Throughput::Elements(targets.len() as u64));
     res_group.bench_function("resolve_many_500", |b| {
         b.iter(|| {
@@ -254,9 +312,21 @@ fn bench_search(c: &mut Criterion) {
     }
 
     let cancel = AtomicBool::new(false);
-    let q_ascii_ci = SearchQuery { text: "markdown".into(), case_sensitive: false, whole_word: false };
-    let q_ascii_cs = SearchQuery { text: "markdown".into(), case_sensitive: true, whole_word: false };
-    let q_utf8_ci = SearchQuery { text: "äpfel".into(), case_sensitive: false, whole_word: false };
+    let q_ascii_ci = SearchQuery {
+        text: "markdown".into(),
+        case_sensitive: false,
+        whole_word: false,
+    };
+    let q_ascii_cs = SearchQuery {
+        text: "markdown".into(),
+        case_sensitive: true,
+        whole_word: false,
+    };
+    let q_utf8_ci = SearchQuery {
+        text: "äpfel".into(),
+        case_sensitive: false,
+        whole_word: false,
+    };
 
     // Warm page cache once.
     let _ = search_files(&ascii_paths, &q_ascii_ci, &cancel, 5000);
@@ -267,12 +337,45 @@ fn bench_search(c: &mut Criterion) {
     group.warm_up_time(Duration::from_millis(500));
     group.measurement_time(Duration::from_secs(2));
     group.throughput(Throughput::Bytes(ascii_bytes));
-    group.bench_function("search_ascii_ci_150_files", |b| b.iter(|| black_box(search_files(black_box(&ascii_paths), black_box(&q_ascii_ci), &cancel, 5000))));
-    group.bench_function("search_ascii_cs_150_files", |b| b.iter(|| black_box(search_files(black_box(&ascii_paths), black_box(&q_ascii_cs), &cancel, 5000))));
+    group.bench_function("search_ascii_ci_150_files", |b| {
+        b.iter(|| {
+            black_box(search_files(
+                black_box(&ascii_paths),
+                black_box(&q_ascii_ci),
+                &cancel,
+                5000,
+            ))
+        })
+    });
+    group.bench_function("search_ascii_cs_150_files", |b| {
+        b.iter(|| {
+            black_box(search_files(
+                black_box(&ascii_paths),
+                black_box(&q_ascii_cs),
+                &cancel,
+                5000,
+            ))
+        })
+    });
     group.throughput(Throughput::Bytes(utf8_bytes));
-    group.bench_function("search_utf8_ci_150_files", |b| b.iter(|| black_box(search_files(black_box(&utf8_paths), black_box(&q_utf8_ci), &cancel, 5000))));
+    group.bench_function("search_utf8_ci_150_files", |b| {
+        b.iter(|| {
+            black_box(search_files(
+                black_box(&utf8_paths),
+                black_box(&q_utf8_ci),
+                &cancel,
+                5000,
+            ))
+        })
+    });
     group.finish();
 }
 
-criterion_group!(benches, bench_tree_expanded, bench_fuzzy_rank, bench_index_and_resolve, bench_search);
+criterion_group!(
+    benches,
+    bench_tree_expanded,
+    bench_fuzzy_rank,
+    bench_index_and_resolve,
+    bench_search
+);
 criterion_main!(benches);

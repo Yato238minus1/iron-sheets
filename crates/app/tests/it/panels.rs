@@ -20,7 +20,10 @@ fn wait(h: &mut H, what: &str, f: impl Fn(&mut AppState) -> bool) {
         if f(st(h)) {
             return;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "timeout waiting for {what}");
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "timeout waiting for {what}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -37,7 +40,11 @@ fn typ(h: &mut H, text: &str) {
 }
 
 fn active_name(h: &mut H) -> Option<String> {
-    st(h).tabs.active_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
+    st(h)
+        .tabs
+        .active_path()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
 }
 
 fn view(h: &mut H, v: SidebarView) {
@@ -46,7 +53,11 @@ fn view(h: &mut H, v: SidebarView) {
 }
 
 fn open(h: &mut H, p: std::path::PathBuf) {
-    st(h).commands.push(Command::OpenPath { path: p, new_tab: false, line: None });
+    st(h).commands.push(Command::OpenPath {
+        path: p,
+        new_tab: false,
+        line: None,
+    });
     settle(h);
 }
 
@@ -79,7 +90,11 @@ fn quick_switcher_create_row_creates_note() {
     h.key_press(Key::ArrowUp); // wraps to the last row: the create row
     h.key_press(Key::Enter);
     settle(&mut h);
-    wait(&mut h, "created note", |s| s.tabs.active_path().is_some_and(|p| p.file_stem().is_some_and(|n| n == "Brand New Idea")));
+    wait(&mut h, "created note", |s| {
+        s.tabs
+            .active_path()
+            .is_some_and(|p| p.file_stem().is_some_and(|n| n == "Brand New Idea"))
+    });
 }
 
 #[test]
@@ -110,11 +125,21 @@ fn palette_prefix_switches_to_commands() {
 
 #[test]
 fn fuzzy_rank_10k_notes_is_fast() {
-    let items: Vec<String> = (0..10_000).map(|i| format!("folder{}/sub{}/Note number {i} about topic{}.md", i % 50, i % 7, i % 13)).collect();
+    let items: Vec<String> = (0..10_000)
+        .map(|i| {
+            format!(
+                "folder{}/sub{}/Note number {i} about topic{}.md",
+                i % 50,
+                i % 7,
+                i % 13
+            )
+        })
+        .collect();
     let mut worst = 0.0f64;
     for q in ["note", "nn7", "fld3 topic1", "zzz"] {
         let t = Instant::now();
-        let n = iron_sheets_core::fuzzy::fuzzy_rank(q, items.iter().map(|s| ((), s.as_str())), 100).len();
+        let n = iron_sheets_core::fuzzy::fuzzy_rank(q, items.iter().map(|s| ((), s.as_str())), 100)
+            .len();
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         eprintln!("fuzzy_rank 10k notes, query {q:?}: {ms:.2} ms ({n} results)");
         worst = worst.max(ms);
@@ -139,19 +164,39 @@ fn search_finds_word_in_several_files_and_click_opens_hit() {
     h.get_by_label("6: See [[Plan]].").click();
     settle(&mut h);
     assert_eq!(active_name(&mut h).as_deref(), Some("Tasks.md"));
-    wait(&mut h, "cursor", |s| s.tabs.active_tab().is_some_and(|t| t.cursor.is_some()));
+    wait(&mut h, "cursor", |s| {
+        s.tabs.active_tab().is_some_and(|t| t.cursor.is_some())
+    });
     let s = st(&mut h);
-    let path = s.tabs.active_path().map(|p| p.to_path_buf()).unwrap_or_default();
-    let text = s.docs.get(&path).map(|d| d.text.clone()).unwrap_or_default();
-    let start = s.tabs.active_tab().and_then(|t| t.cursor.clone()).map_or(0, |c| c.start);
-    assert_eq!(text[..start].matches('\n').count(), 5, "cursor on line index 5");
+    let path = s
+        .tabs
+        .active_path()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    let text = s
+        .docs
+        .get(&path)
+        .map(|d| d.text.clone())
+        .unwrap_or_default();
+    let start = s
+        .tabs
+        .active_tab()
+        .and_then(|t| t.cursor.clone())
+        .map_or(0, |c| c.start);
+    assert_eq!(
+        text[..start].matches('\n').count(),
+        5,
+        "cursor on line index 5"
+    );
 }
 
 #[test]
 fn search_empty_query_clears_and_toggle_works() {
     let fx = Fx::new();
     let mut h = ready(fx.opts(vec![fx.notes()]));
-    st(&mut h).commands.push(Command::GlobalSearch { query: Some("Older".into()) });
+    st(&mut h).commands.push(Command::GlobalSearch {
+        query: Some("Older".into()),
+    });
     settle(&mut h);
     wait(&mut h, "search finished", |s| s.ui.search.status_finished());
     assert_eq!(st(&mut h).ui.search.counts(), (2, 1));
@@ -173,11 +218,28 @@ fn outline_lists_headings_and_click_scrolls() {
     shot(&mut h, "panels-06-outline");
     h.get_by_label("Papers").click();
     settle(&mut h);
-    wait(&mut h, "cursor", |s| s.tabs.active_tab().and_then(|t| t.cursor.clone()).is_some_and(|c| c.start > 0));
+    wait(&mut h, "cursor", |s| {
+        s.tabs
+            .active_tab()
+            .and_then(|t| t.cursor.clone())
+            .is_some_and(|c| c.start > 0)
+    });
     let s = st(&mut h);
-    let path = s.tabs.active_path().map(|p| p.to_path_buf()).unwrap_or_default();
-    let text = s.docs.get(&path).map(|d| d.text.clone()).unwrap_or_default();
-    let start = s.tabs.active_tab().and_then(|t| t.cursor.clone()).map_or(0, |c| c.start);
+    let path = s
+        .tabs
+        .active_path()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    let text = s
+        .docs
+        .get(&path)
+        .map(|d| d.text.clone())
+        .unwrap_or_default();
+    let start = s
+        .tabs
+        .active_tab()
+        .and_then(|t| t.cursor.clone())
+        .map_or(0, |c| c.start);
     assert!(text[start..].starts_with("## Papers"));
     settle(&mut h);
     shot(&mut h, "panels-07-outline-cursor");
@@ -195,7 +257,10 @@ fn links_panel_lists_backlinks_outgoing_and_tags() {
         if h.query_by_label_contains("Tasks \u{2014} line").is_some() {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "backlinks never appeared");
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "backlinks never appeared"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     h.get_by_label("Welcome \u{2014} line 3");

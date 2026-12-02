@@ -50,16 +50,29 @@ fn folder_browser_virtualizes_2000_dirs_and_supports_keyboard_nav() {
         if done {
             break;
         }
-        assert!(t0.elapsed() < Duration::from_secs(10), "timeout listing 2000 dirs");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "timeout listing 2000 dirs"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     settle(&mut h);
 
-    let painted = h.ctx.data(|d| d.get_temp::<usize>(egui::Id::NULL.with("fb_painted_rows"))).expect("fb_painted_rows");
-    assert!(painted > 0 && painted <= 30, "expected virtualized rows <= 30, got {painted}");
+    let painted = h
+        .ctx
+        .data(|d| d.get_temp::<usize>(egui::Id::NULL.with("fb_painted_rows")))
+        .expect("fb_painted_rows");
+    assert!(
+        painted > 0 && painted <= 30,
+        "expected virtualized rows <= 30, got {painted}"
+    );
     shot(&mut h, "m2-folder-browser-2k");
 
-    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::NULL.with("fb_path_input"))), "initial focus in Folder path");
+    assert!(
+        h.ctx
+            .memory(|m| m.has_focus(egui::Id::NULL.with("fb_path_input"))),
+        "initial focus in Folder path"
+    );
     // ArrowDown from path_text moves to list row 0 (`..`), ArrowDown moves to d0000.
     h.key_press(Key::ArrowDown);
     settle(&mut h);
@@ -77,7 +90,11 @@ fn folder_browser_virtualizes_2000_dirs_and_supports_keyboard_nav() {
         Some(Dialog::FolderBrowser { dir, .. }) => dir.clone(),
         _ => panic!("expected FolderBrowser"),
     };
-    assert_eq!(cur_dir, big.join("d0000"), "Enter on selected subdir navigates into d0000");
+    assert_eq!(
+        cur_dir,
+        big.join("d0000"),
+        "Enter on selected subdir navigates into d0000"
+    );
 }
 
 #[test]
@@ -86,10 +103,19 @@ fn confirm_and_unsaved_modals_have_dialog_role_and_enter_esc() {
     let host = fx.notes().join("ModalHost.md");
     std::fs::write(&host, "[[ModalMissing]]\n").expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    st(&mut h).commands.push(Command::OpenPath { path: host.clone(), new_tab: true, line: None });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: host.clone(),
+        new_tab: true,
+        line: None,
+    });
     settle(&mut h);
 
-    st(&mut h).commands.push(Command::OpenLink { note: "ModalMissing".into(), heading: None, from: Some(host), new_tab: false });
+    st(&mut h).commands.push(Command::OpenLink {
+        note: "ModalMissing".into(),
+        heading: None,
+        from: Some(host),
+        new_tab: false,
+    });
     settle(&mut h);
     shot(&mut h, "m2-confirm-modal");
 
@@ -98,8 +124,14 @@ fn confirm_and_unsaved_modals_have_dialog_role_and_enter_esc() {
         .platform_output
         .accesskit_update
         .as_ref()
-        .is_some_and(|u| u.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Dialog))
-        || h.get_all_by_role(egui::accesskit::Role::Dialog).next().is_some();
+        .is_some_and(|u| {
+            u.nodes
+                .iter()
+                .any(|(_, n)| n.role() == egui::accesskit::Role::Dialog)
+        })
+        || h.get_all_by_role(egui::accesskit::Role::Dialog)
+            .next()
+            .is_some();
     assert!(has_dialog_role, "modal must expose Role::Dialog");
 
     h.key_press(Key::Escape);
@@ -110,9 +142,17 @@ fn confirm_and_unsaved_modals_have_dialog_role_and_enter_esc() {
     // Unsaved dialog: disable autosave so CloseTab prompts, Esc cancels.
     let idea = fx.notes().join("Ideas.md");
     st(&mut h).config.autosave = false;
-    st(&mut h).commands.push(Command::OpenPath { path: idea.clone(), new_tab: true, line: None });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: idea.clone(),
+        new_tab: true,
+        line: None,
+    });
     settle(&mut h);
-    st(&mut h).docs.get_mut(&idea).expect("doc").apply_edit(0..0, "dirty ");
+    st(&mut h)
+        .docs
+        .get_mut(&idea)
+        .expect("doc")
+        .apply_edit(0..0, "dirty ");
     let idx = st(&mut h).tabs.active.expect("active");
     st(&mut h).commands.push(Command::CloseTab(idx));
     settle(&mut h);
@@ -121,7 +161,10 @@ fn confirm_and_unsaved_modals_have_dialog_role_and_enter_esc() {
     h.key_press(Key::Escape);
     settle(&mut h);
     assert!(st(&mut h).dialogs.current.is_none());
-    assert!(st(&mut h).tabs.tabs.iter().any(|t| t.path == idea), "tab stays open on Esc");
+    assert!(
+        st(&mut h).tabs.tabs.iter().any(|t| t.path == idea),
+        "tab stays open on Esc"
+    );
 }
 
 /// A click on the backdrop must not throw away what was typed into a prompt.
@@ -130,18 +173,30 @@ fn backdrop_click_keeps_a_prompt_open() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
     settle(&mut h);
-    st(&mut h).dialogs.prompt("New note", "Name", "", iron_sheets::dialogs::PromptAction::NewNote { dir: fx.notes() });
+    st(&mut h).dialogs.prompt(
+        "New note",
+        "Name",
+        "",
+        iron_sheets::dialogs::PromptAction::NewNote { dir: fx.notes() },
+    );
     settle(&mut h);
     h.event(egui::Event::Text("draft".into()));
     settle(&mut h);
     let corner = egui::pos2(3.0, 3.0);
     h.event(egui::Event::PointerMoved(corner));
     for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.event(egui::Event::PointerButton {
+            pos: corner,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
         h.step();
     }
     settle(&mut h);
-    assert!(matches!(&st(&mut h).dialogs.current, Some(Dialog::Prompt { value, .. }) if value == "draft"));
+    assert!(
+        matches!(&st(&mut h).dialogs.current, Some(Dialog::Prompt { value, .. }) if value == "draft")
+    );
     h.key_press(Key::Escape);
     settle(&mut h);
     assert!(st(&mut h).dialogs.current.is_none(), "Esc still cancels");
@@ -161,7 +216,10 @@ fn settings_escape_clears_search_and_section_arrows_navigate() {
 
     h.key_press(Key::Escape);
     settle(&mut h);
-    assert!(st(&mut h).settings.open, "first Esc must clear non-empty Settings search without closing");
+    assert!(
+        st(&mut h).settings.open,
+        "first Esc must clear non-empty Settings search without closing"
+    );
     assert!(st(&mut h).settings.search.is_empty());
 
     // Section keyboard navigation: click General section button to focus section rail, then ArrowDown/End/Home.
@@ -170,7 +228,11 @@ fn settings_escape_clears_search_and_section_arrows_navigate() {
     let initial = st(&mut h).settings.section;
     h.key_press(Key::ArrowDown);
     settle(&mut h);
-    assert_ne!(st(&mut h).settings.section, initial, "ArrowDown moves to next section");
+    assert_ne!(
+        st(&mut h).settings.section,
+        initial,
+        "ArrowDown moves to next section"
+    );
     h.key_press(Key::End);
     settle(&mut h);
     let at_end = st(&mut h).settings.section;
@@ -181,15 +243,24 @@ fn settings_escape_clears_search_and_section_arrows_navigate() {
 
     h.key_press(Key::Escape);
     settle(&mut h);
-    assert!(!st(&mut h).settings.open, "Esc with empty search closes Settings");
+    assert!(
+        !st(&mut h).settings.open,
+        "Esc with empty search closes Settings"
+    );
 }
 
 #[test]
 fn find_bar_compact_vs_expanded_and_escape_from_controls() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    st(&mut h).commands.push(Command::OpenPath { path: fx.notes().join("Welcome.md"), new_tab: true, line: None });
-    st(&mut h).commands.push(Command::SetViewMode(ViewMode::Source));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Welcome.md"),
+        new_tab: true,
+        line: None,
+    });
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
     settle(&mut h);
 
     // Ctrl+F opens compact Find-only bar.
@@ -213,7 +284,10 @@ fn find_bar_compact_vs_expanded_and_escape_from_controls() {
     settle(&mut h);
     h.key_press(Key::Escape);
     settle(&mut h);
-    assert!(h.query_by_label("Find in note").is_none(), "Esc closes Find bar even when toggle is focused");
+    assert!(
+        h.query_by_label("Find in note").is_none(),
+        "Esc closes Find bar even when toggle is focused"
+    );
     assert!(editor_focused(&mut h), "Esc returns focus to Note editor");
 
     // Ctrl+H opens Find with Replace expanded immediately.

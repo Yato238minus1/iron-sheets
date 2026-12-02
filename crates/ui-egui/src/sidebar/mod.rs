@@ -19,7 +19,10 @@ use crate::state::{AppState, SidebarView};
 /// While the pane slides in or out, `shift` is the part still outside: the views keep their full width and are moved left.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, shift: f32) {
     let rect = ui.max_rect();
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(rect.min - egui::vec2(shift, 0.0), rect.max)));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(
+        rect.min - egui::vec2(shift, 0.0),
+        rect.max,
+    )));
     child.shrink_clip_rect(rect);
     show_views(&mut child, state);
     ui.allocate_rect(rect, egui::Sense::hover());
@@ -31,12 +34,20 @@ const ALL_VIEWS: &[View] = &[
     ("Files", "File tree", SidebarView::Files),
     ("Search", "Search the workspace", SidebarView::Search),
     ("Outline", "Headings of the open note", SidebarView::Outline),
-    ("Links", "Links and backlinks of the open note", SidebarView::Links),
+    (
+        "Links",
+        "Links and backlinks of the open note",
+        SidebarView::Links,
+    ),
     ("Symbols", "Find a Typst symbol", SidebarView::Symbols),
     #[cfg(feature = "git")]
     ("Git", "Changes, commit, push and pull", SidebarView::Git),
     #[cfg(feature = "calendar")]
-    ("Calendar", "Month grid and daily notes", SidebarView::Calendar),
+    (
+        "Calendar",
+        "Month grid and daily notes",
+        SidebarView::Calendar,
+    ),
 ];
 
 /// The view tabs in the configured order: the Git tab only while Git is on and a workspace is open, Calendar only
@@ -53,32 +64,38 @@ fn views(ui: &egui::Ui, state: &AppState) -> std::sync::Arc<[View]> {
     let cal = {
         #[cfg(feature = "calendar")]
         {
-            state.modules.enabled(iron_sheets_app_core::modules::CALENDAR)
+            state
+                .modules
+                .enabled(iron_sheets_app_core::modules::CALENDAR)
         }
         #[cfg(not(feature = "calendar"))]
         false
     };
     type Cached = ((u64, SidebarView, bool, bool), std::sync::Arc<[View]>);
-    let (id, key) = (egui::Id::NULL.with("sidebar_views"), (state.config_gen, state.sidebar_view, git, cal));
+    let (id, key) = (
+        egui::Id::NULL.with("sidebar_views"),
+        (state.config_gen, state.sidebar_view, git, cal),
+    );
     if let Some((k, v)) = ui.data(|d| d.get_temp::<Cached>(id)) {
         if k == key {
             return v;
         }
     }
-    let v: std::sync::Arc<[View]> = iron_sheets_app_core::settings_model::sidebar_layout(&state.config.sidebar_views)
-        .into_iter()
-        .filter(|&(v, shown)| {
-            (shown || v == state.sidebar_view)
-                && match v {
-                    #[cfg(feature = "git")]
-                    SidebarView::Git => git,
-                    #[cfg(feature = "calendar")]
-                    SidebarView::Calendar => cal,
-                    _ => true,
-                }
-        })
-        .filter_map(|(v, _)| ALL_VIEWS.iter().find(|a| a.2 == v).copied())
-        .collect();
+    let v: std::sync::Arc<[View]> =
+        iron_sheets_app_core::settings_model::sidebar_layout(&state.config.sidebar_views)
+            .into_iter()
+            .filter(|&(v, shown)| {
+                (shown || v == state.sidebar_view)
+                    && match v {
+                        #[cfg(feature = "git")]
+                        SidebarView::Git => git,
+                        #[cfg(feature = "calendar")]
+                        SidebarView::Calendar => cal,
+                        _ => true,
+                    }
+            })
+            .filter_map(|(v, _)| ALL_VIEWS.iter().find(|a| a.2 == v).copied())
+            .collect();
     ui.data_mut(|d| d.insert_temp(id, (key, v.clone())));
     v
 }
@@ -135,7 +152,13 @@ fn tab_widths(ui: &egui::Ui, font_gen: u64) -> ([f32; ALL_VIEWS.len()], f32) {
         }
     }
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let measure = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), egui::Color32::WHITE).size().x + 2.0 * TAB_PAD_X;
+    let measure = |t: &str| {
+        ui.painter()
+            .layout_no_wrap(t.to_string(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+            + 2.0 * TAB_PAD_X
+    };
     let mut w = [0.0; ALL_VIEWS.len()];
     for (w, (l, ..)) in w.iter_mut().zip(ALL_VIEWS) {
         *w = measure(l);
@@ -154,34 +177,78 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
     for (w, v) in widths.iter_mut().zip(views) {
         *w = all_w[ALL_VIEWS.iter().position(|a| a.2 == v.2).unwrap_or(0)];
     }
-    let cur = views.iter().position(|v| v.2 == state.sidebar_view).unwrap_or(0);
+    let cur = views
+        .iter()
+        .position(|v| v.2 == state.sidebar_view)
+        .unwrap_or(0);
     let (avail, gap) = (ui.available_width(), TAB_GAP);
     // Labels while they all fit; below that icon-only tabs (tooltip and accessible name carry the label), and only
     // when even the icons do not fit the rest goes into the "…" menu.
-    let labels = fit_views(avail, &widths[..views.len()], gap, more_w, cur) == (1u32 << views.len()) - 1;
+    let labels =
+        fit_views(avail, &widths[..views.len()], gap, more_w, cur) == (1u32 << views.len()) - 1;
     let icon_w = crate::icons::tab_width(ui);
-    let mask = if labels { (1u32 << views.len()) - 1 } else { fit_views(avail, &[icon_w; ALL_VIEWS.len()][..views.len()], gap, more_w, cur) };
+    let mask = if labels {
+        (1u32 << views.len()) - 1
+    } else {
+        fit_views(
+            avail,
+            &[icon_w; ALL_VIEWS.len()][..views.len()],
+            gap,
+            more_w,
+            cur,
+        )
+    };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(gap, 2.0);
         ui.spacing_mut().button_padding.x = TAB_PAD_X;
         let tip = |ui: &mut egui::Ui, tip: &str, v: SidebarView| {
-            ui.label(crate::tabstrip::tip_with_key(&state.keymap, tip, &format!("view.{}", v.id())));
+            ui.label(crate::tabstrip::tip_with_key(
+                &state.keymap,
+                tip,
+                &format!("view.{}", v.id()),
+            ));
         };
-        for &(label, hint, v) in views.iter().enumerate().filter(|&(i, _)| mask >> i & 1 == 1).map(|(_, v)| v) {
-            let r = if labels { ui.selectable_label(state.sidebar_view == v, label) } else { crate::icons::tab(ui, icon(v), label, state.sidebar_view == v) };
-            if r.on_hover_ui(|ui| tip(ui, if labels { hint } else { label }, v)).clicked() {
+        for &(label, hint, v) in views
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| mask >> i & 1 == 1)
+            .map(|(_, v)| v)
+        {
+            let r = if labels {
+                ui.selectable_label(state.sidebar_view == v, label)
+            } else {
+                crate::icons::tab(ui, icon(v), label, state.sidebar_view == v)
+            };
+            if r.on_hover_ui(|ui| tip(ui, if labels { hint } else { label }, v))
+                .clicked()
+            {
                 chosen = Some(v);
             }
         }
         if mask.count_ones() < views.len() as u32 {
-            crate::anim::menu_button(ui, egui::Id::NULL.with("sidebar_view_menu"), MORE, false, |ui| {
-                for &(label, hint, v) in views.iter().enumerate().filter(|&(i, _)| mask >> i & 1 == 0).map(|(_, v)| v) {
-                    if ui.selectable_label(state.sidebar_view == v, label).on_hover_ui(|ui| tip(ui, hint, v)).clicked() {
-                        chosen = Some(v);
-                        ui.close();
+            crate::anim::menu_button(
+                ui,
+                egui::Id::NULL.with("sidebar_view_menu"),
+                MORE,
+                false,
+                |ui| {
+                    for &(label, hint, v) in views
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| mask >> i & 1 == 0)
+                        .map(|(_, v)| v)
+                    {
+                        if ui
+                            .selectable_label(state.sidebar_view == v, label)
+                            .on_hover_ui(|ui| tip(ui, hint, v))
+                            .clicked()
+                        {
+                            chosen = Some(v);
+                            ui.close();
+                        }
                     }
-                }
-            })
+                },
+            )
             .0
             .on_hover_text("More views");
         }
@@ -243,6 +310,10 @@ mod tests {
         assert_eq!(fit_views(130.0, &w, 1.0, 20.0, 0), 0b0011);
         // The current view is kept even when it is last, and takes the room from the front.
         assert_eq!(fit_views(130.0, &w, 1.0, 20.0, 3), 0b1001);
-        assert_eq!(fit_views(40.0, &w, 1.0, 20.0, 2), 0b0100, "too narrow for anything else");
+        assert_eq!(
+            fit_views(40.0, &w, 1.0, 20.0, 2),
+            0b0100,
+            "too narrow for anything else"
+        );
     }
 }

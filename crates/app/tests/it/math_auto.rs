@@ -24,8 +24,14 @@ fn open(fx: &Fx, syntax: MathSyntax, text: &str) -> H {
     o.config.theme = ThemePref::Light;
     o.config.math_syntax = syntax;
     let mut h = harness(o);
-    st(&mut h).commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
-    st(&mut h).commands.push(Command::SetViewMode(ViewMode::Preview));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
     settle(&mut h);
     h
 }
@@ -49,7 +55,10 @@ fn steps_quiet(h: &mut H) {
 
 #[test]
 fn auto_is_the_default_syntax() {
-    assert_eq!(iron_sheets_core::config::AppConfig::default().math_syntax, MathSyntax::Auto);
+    assert_eq!(
+        iron_sheets_core::config::AppConfig::default().math_syntax,
+        MathSyntax::Auto
+    );
 }
 
 #[test]
@@ -71,7 +80,10 @@ fn explicit_typst_still_rejects_latex() {
     let fx = Fx::new();
     let mut h = open(&fx, MathSyntax::Typst, MIXED);
     wait_math(&mut h, 6);
-    assert!(prev(&mut h).textures_painted < 6, "LaTeX formulas are errors in Typst mode");
+    assert!(
+        prev(&mut h).textures_painted < 6,
+        "LaTeX formulas are errors in Typst mode"
+    );
 }
 
 /// Timing: `cargo test -p iron-sheets --release --test it -- math_auto:: --ignored --nocapture`.

@@ -79,12 +79,24 @@ fn check(inc: &mut IncrementalHighlighter, text: &str, ctx: &str) {
     inc.spans(&mut got);
     let want = merged(text);
     if got != want {
-        let at = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
-        panic!("{ctx}: spans differ at {at}\n got  {:?}\n want {:?}\ntext {text:?}", got.get(at), want.get(at));
+        let at = got
+            .iter()
+            .zip(&want)
+            .position(|(a, b)| a != b)
+            .unwrap_or(got.len().min(want.len()));
+        panic!(
+            "{ctx}: spans differ at {at}\n got  {:?}\n want {:?}\ntext {text:?}",
+            got.get(at),
+            want.get(at)
+        );
     }
     // per-line spans cover each line exactly
     inc.for_each_line(|r, spans| {
-        assert_eq!(spans.iter().map(|s| s.0 as usize).sum::<usize>(), r.len(), "{ctx}");
+        assert_eq!(
+            spans.iter().map(|s| s.0 as usize).sum::<usize>(),
+            r.len(),
+            "{ctx}"
+        );
         assert!(r.is_empty() || text[r.clone()].ends_with('\n') || r.end == text.len());
     });
 }
@@ -153,7 +165,10 @@ fn random_edits_big_note() {
 
 #[test]
 fn random_edits_front_matter() {
-    let t = format!("---\ntitle: x\ntags: [a]\n---\n{}", &RICH[..RICH.len().min(3000)]);
+    let t = format!(
+        "---\ntitle: x\ntags: [a]\n---\n{}",
+        &RICH[..RICH.len().min(3000)]
+    );
     run(t, 3000, 42, false);
     run("---\n".to_string(), 1000, 7, false);
     run(String::new(), 1000, 11, false);
@@ -199,6 +214,11 @@ fn fence_open_and_close_reach_the_end() {
 #[test]
 fn random_edits_many_seeds() {
     for seed in 1..=25u64 {
-        run(RICH.to_string(), 600, seed.wrapping_mul(0x2545F4914F6CDD1D) | 1, false);
+        run(
+            RICH.to_string(),
+            600,
+            seed.wrapping_mul(0x2545F4914F6CDD1D) | 1,
+            false,
+        );
     }
 }

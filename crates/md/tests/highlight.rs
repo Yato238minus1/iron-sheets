@@ -15,7 +15,10 @@ fn check_cov(text: &str, spans: &[HlSpan]) {
     for s in spans {
         assert_eq!(s.range.start, at, "gap/overlap in {text:?}: {spans:?}");
         assert!(s.range.end > s.range.start, "empty span in {text:?}");
-        assert!(text.is_char_boundary(s.range.start) && text.is_char_boundary(s.range.end), "{text:?}");
+        assert!(
+            text.is_char_boundary(s.range.start) && text.is_char_boundary(s.range.end),
+            "{text:?}"
+        );
         at = s.range.end;
     }
     assert_eq!(at, text.len(), "must cover {text:?}: {spans:?}");
@@ -23,11 +26,18 @@ fn check_cov(text: &str, spans: &[HlSpan]) {
 
 /// `(slice, tok)` pairs with `Text` filtered out.
 fn marked(text: &str) -> Vec<(&str, Tok)> {
-    hl(text).iter().filter(|s| s.tok != Tok::Text).map(|s| (&text[s.range.clone()], s.tok)).collect()
+    hl(text)
+        .iter()
+        .filter(|s| s.tok != Tok::Text)
+        .map(|s| (&text[s.range.clone()], s.tok))
+        .collect()
 }
 
 fn count_chars(m: &[(&str, Tok)], tok: Tok, c: char) -> usize {
-    m.iter().filter(|(_, t)| *t == tok).map(|(s, _)| s.matches(c).count()).sum()
+    m.iter()
+        .filter(|(_, t)| *t == tok)
+        .map(|(s, _)| s.matches(c).count())
+        .sum()
 }
 
 fn has(text: &str, slice: &str, tok: Tok) -> bool {
@@ -37,7 +47,10 @@ fn has(text: &str, slice: &str, tok: Tok) -> bool {
 #[test]
 fn empty_and_tiny() {
     assert!(hl("").is_empty());
-    for t in ["a", "\n", "\r\n", "#", "*", "`", "[", "![", "<", "$", "%", "|", "\\", "-", "1.", ">", "---", "```"] {
+    for t in [
+        "a", "\n", "\r\n", "#", "*", "`", "[", "![", "<", "$", "%", "|", "\\", "-", "1.", ">",
+        "---", "```",
+    ] {
         hl(t);
     }
 }
@@ -49,10 +62,20 @@ fn headings() {
     assert!(m.contains(&("##", Tok::HeadingMark)));
     assert!(m.contains(&("######", Tok::HeadingMark)));
     let spans = hl("# Title\n");
-    assert_eq!(spans[0], HlSpan { range: 0..1, tok: Tok::HeadingMark });
+    assert_eq!(
+        spans[0],
+        HlSpan {
+            range: 0..1,
+            tok: Tok::HeadingMark
+        }
+    );
     assert_eq!(spans[1].tok, Tok::Heading(1));
     // not headings
-    assert!(!marked("####### seven\n").iter().any(|(_, t)| *t == Tok::HeadingMark));
+    assert!(
+        !marked("####### seven\n")
+            .iter()
+            .any(|(_, t)| *t == Tok::HeadingMark)
+    );
     assert!(has("#hashtag\n", "#hashtag", Tok::Tag));
     // closing hashes
     let m = marked("## Two ##\n");
@@ -121,12 +144,18 @@ fn fences() {
     // indented fence in a list
     let t = "- item\n  ```py\n  x = 1\n  ```\n- next\n";
     let m = marked(t);
-    assert!(m.iter().any(|(s, t)| *t == Tok::CodeBlock && s.contains("x = 1")));
+    assert!(
+        m.iter()
+            .any(|(s, t)| *t == Tok::CodeBlock && s.contains("x = 1"))
+    );
     assert!(m.iter().filter(|(_, t)| *t == Tok::ListMark).count() == 2);
     // fence inside a quote
     let t = "> ```\n> code\n> ```\nplain\n";
     let m = marked(t);
-    assert!(m.iter().any(|(s, t)| *t == Tok::CodeBlock && s.contains("code")));
+    assert!(
+        m.iter()
+            .any(|(s, t)| *t == Tok::CodeBlock && s.contains("code"))
+    );
     assert_eq!(count_chars(&m, Tok::QuoteMark, '>'), 3);
 }
 
@@ -138,7 +167,11 @@ fn links_images_urls() {
     assert!(m.contains(&("![alt](img.png)", Tok::Image)));
     assert!(has("[a][ref]", "ref", Tok::LinkUrl));
     assert!(has("[a](b(c)d)", "b(c)d", Tok::LinkUrl));
-    assert!(has("see https://x.y/z. next", "https://x.y/z", Tok::LinkUrl));
+    assert!(has(
+        "see https://x.y/z. next",
+        "https://x.y/z",
+        Tok::LinkUrl
+    ));
     assert!(has("(https://x.y/z) next", "https://x.y/z", Tok::LinkUrl));
     assert!(has("<https://x.y>", "<https://x.y>", Tok::LinkUrl));
     assert!(has("[![b](i.svg)](http://x)", "http://x", Tok::LinkUrl));
@@ -185,9 +218,17 @@ fn front_matter() {
     let m = marked(t);
     assert_eq!(m[0], ("---\ntitle: x\n---\n", Tok::FrontMatter));
     // unclosed => rule, not front matter
-    assert!(!marked("---\nfoo\n").iter().any(|(_, t)| *t == Tok::FrontMatter));
+    assert!(
+        !marked("---\nfoo\n")
+            .iter()
+            .any(|(_, t)| *t == Tok::FrontMatter)
+    );
     // only at the very start
-    assert!(!marked("\n---\ntitle: x\n---\n").iter().any(|(_, t)| *t == Tok::FrontMatter));
+    assert!(
+        !marked("\n---\ntitle: x\n---\n")
+            .iter()
+            .any(|(_, t)| *t == Tok::FrontMatter)
+    );
     // also with `...` closer and CRLF
     assert_eq!(marked("---\r\na: 1\r\n...\r\n")[0].1, Tok::FrontMatter);
 }
@@ -214,14 +255,20 @@ fn html_and_comments() {
     // multi-line html comment
     let t = "a <!-- start\n**not bold**\nend --> *it*\n";
     let m = marked(t);
-    assert!(m.iter().any(|(s, t)| *t == Tok::Comment && s.contains("not bold")));
+    assert!(
+        m.iter()
+            .any(|(s, t)| *t == Tok::Comment && s.contains("not bold"))
+    );
     assert!(!m.iter().any(|(_, t)| *t == Tok::Bold));
     assert!(has(t, "it", Tok::Italic));
     // percent comments, inline and block
     assert!(has("a %%hidden%% b", "%%hidden%%", Tok::Comment));
     let t = "%%\nblock *x*\n%%\n*after*\n";
     let m = marked(t);
-    assert!(m.iter().any(|(s, t)| *t == Tok::Comment && s.contains("block *x*")));
+    assert!(
+        m.iter()
+            .any(|(s, t)| *t == Tok::Comment && s.contains("block *x*"))
+    );
     assert!(has(t, "after", Tok::Italic));
     // unclosed comment swallows the rest, never panics
     hl("<!-- never closed\nmore\n");
@@ -238,7 +285,10 @@ fn escapes() {
 fn tables() {
     let t = "| a | b |\n|---|:-:|\n| 1 | `x|y` |\n\nplain | text\n";
     let m = marked(t);
-    assert!(m.iter().any(|(s, t)| *t == Tok::TableSep && s.contains("---")));
+    assert!(
+        m.iter()
+            .any(|(s, t)| *t == Tok::TableSep && s.contains("---"))
+    );
     assert!(count_chars(&m, Tok::TableSep, '|') >= 8);
     // pipe in plain text after the table is untouched
     let spans = hl(t);
@@ -255,7 +305,10 @@ fn tables() {
 fn crlf_input() {
     let t = "# H\r\n- [ ] a\r\n```\r\ncode\r\n```\r\n";
     let m = marked(t);
-    assert!(m.iter().any(|(s, t)| *t == Tok::CodeBlock && s.contains("code")));
+    assert!(
+        m.iter()
+            .any(|(s, t)| *t == Tok::CodeBlock && s.contains("code"))
+    );
     assert!(m.iter().any(|(_, t)| *t == Tok::TaskMark));
 }
 
@@ -265,9 +318,21 @@ fn rich_sample_is_stable_and_covering() {
     let b = hl(RICH);
     assert_eq!(a, b);
     // reuses the buffer: clears first
-    let mut out = vec![HlSpan { range: 0..1, tok: Tok::Bold }; 3];
+    let mut out = vec![
+        HlSpan {
+            range: 0..1,
+            tok: Tok::Bold
+        };
+        3
+    ];
     highlight("x", &mut out);
-    assert_eq!(out, vec![HlSpan { range: 0..1, tok: Tok::Text }]);
+    assert_eq!(
+        out,
+        vec![HlSpan {
+            range: 0..1,
+            tok: Tok::Text
+        }]
+    );
 }
 
 #[test]
@@ -281,7 +346,10 @@ fn rich_prefixes() {
 #[test]
 fn byte_soup() {
     let mut rng = Rng(0xdeadbeefcafef00d);
-    let iters: usize = std::env::var("MD_FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
+    let iters: usize = std::env::var("MD_FUZZ_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3000);
     for _ in 0..iters {
         let len = (rng.next() % 500) as usize;
         let s = soup(&mut rng, len);
@@ -297,7 +365,9 @@ fn byte_soup() {
 #[test]
 fn pathological_lines_are_not_quadratic() {
     let n = 200_000;
-    for unit in ["*a ", "` ", "[", "<", "$a ", "[a](", "_a ", "~", "==", "%", "![", "\\", "| "] {
+    for unit in [
+        "*a ", "` ", "[", "<", "$a ", "[a](", "_a ", "~", "==", "%", "![", "\\", "| ",
+    ] {
         let s = unit.repeat(n);
         let t = std::time::Instant::now();
         hl(&s);
@@ -313,16 +383,35 @@ fn pathological_lines_are_not_quadratic() {
 #[test]
 fn closers_inside_code_spans_are_ignored() {
     let line = "up to ~700 KB with it (`builder.rs:556`). Selection `text_selection/visuals.rs:~30`). Typical notes";
-    assert!(marked(line).iter().all(|(_, t)| *t != Tok::Strike), "{:?}", marked(line));
-    for (src, tok) in
-        [("*a `b*` c", Tok::Italic), ("**a `b**` c", Tok::Bold), ("_a `b_` c", Tok::Italic), ("==a `b==` c", Tok::Highlight), ("~~a `b~~` c", Tok::Strike)]
-    {
-        assert!(marked(src).iter().all(|(_, t)| *t != tok), "{src}: {:?}", marked(src));
+    assert!(
+        marked(line).iter().all(|(_, t)| *t != Tok::Strike),
+        "{:?}",
+        marked(line)
+    );
+    for (src, tok) in [
+        ("*a `b*` c", Tok::Italic),
+        ("**a `b**` c", Tok::Bold),
+        ("_a `b_` c", Tok::Italic),
+        ("==a `b==` c", Tok::Highlight),
+        ("~~a `b~~` c", Tok::Strike),
+    ] {
+        assert!(
+            marked(src).iter().all(|(_, t)| *t != tok),
+            "{src}: {:?}",
+            marked(src)
+        );
     }
     // A real closer after the code span still works, and the span keeps its Code token.
     let m = marked("~~a `b~~` c~~ d");
-    assert!(m.contains(&("~~a `b~~` c~~", Tok::Strike)) || m.iter().any(|(s, t)| *t == Tok::Strike && s.ends_with("c")), "{m:?}");
-    assert!(m.iter().any(|(s, t)| *s == "`b~~`" && *t == Tok::Code), "{m:?}");
+    assert!(
+        m.contains(&("~~a `b~~` c~~", Tok::Strike))
+            || m.iter().any(|(s, t)| *t == Tok::Strike && s.ends_with("c")),
+        "{m:?}"
+    );
+    assert!(
+        m.iter().any(|(s, t)| *s == "`b~~`" && *t == Tok::Code),
+        "{m:?}"
+    );
     // Unmatched backtick is literal: the closer after it still counts.
     assert!(marked("*a ` b*").iter().any(|(_, t)| *t == Tok::Italic));
 }

@@ -110,14 +110,34 @@ impl Module for Calendar {
 
 pub static DEFS: &[Def] = &[
     #[cfg(feature = "kanban")]
-    Def { id: KANBAN, on: |c| c.module_kanban, make: || Box::new(Kanban) },
+    Def {
+        id: KANBAN,
+        on: |c| c.module_kanban,
+        make: || Box::new(Kanban),
+    },
     #[cfg(feature = "codehl")]
-    Def { id: CODEHL, on: |c| c.module_codehl, make: || Box::new(CodeHl) },
-    Def { id: LIGATURES, on: |c| c.module_ligatures, make: || Box::new(Ligatures) },
+    Def {
+        id: CODEHL,
+        on: |c| c.module_codehl,
+        make: || Box::new(CodeHl),
+    },
+    Def {
+        id: LIGATURES,
+        on: |c| c.module_ligatures,
+        make: || Box::new(Ligatures),
+    },
     #[cfg(feature = "git")]
-    Def { id: GIT, on: |c| c.module_git, make: || Box::new(crate::git::GitModule::new()) },
+    Def {
+        id: GIT,
+        on: |c| c.module_git,
+        make: || Box::new(crate::git::GitModule::new()),
+    },
     #[cfg(feature = "calendar")]
-    Def { id: CALENDAR, on: |c| c.module_calendar, make: || Box::new(Calendar) },
+    Def {
+        id: CALENDAR,
+        on: |c| c.module_calendar,
+        make: || Box::new(Calendar),
+    },
 ];
 
 #[derive(Default)]
@@ -191,7 +211,11 @@ impl Registry {
             return false;
         }
         if let Some((p, v)) = active_doc {
-            if self.last_doc.as_ref().is_none_or(|(lp, lv)| lp != p || *lv != v) {
+            if self
+                .last_doc
+                .as_ref()
+                .is_none_or(|(lp, lv)| lp != p || *lv != v)
+            {
                 self.last_doc = Some((p.to_path_buf(), v));
                 self.mods.iter_mut().for_each(|m| m.on_doc_changed(p, v));
             }
@@ -220,11 +244,17 @@ impl Registry {
     }
 
     pub fn get<M: Module + 'static>(&self, id: &str) -> Option<&M> {
-        self.mods.iter().find(|m| m.id() == id).and_then(|m| m.as_any()?.downcast_ref::<M>())
+        self.mods
+            .iter()
+            .find(|m| m.id() == id)
+            .and_then(|m| m.as_any()?.downcast_ref::<M>())
     }
 
     pub fn get_mut<M: Module + 'static>(&mut self, id: &str) -> Option<&mut M> {
-        self.mods.iter_mut().find(|m| m.id() == id).and_then(|m| m.as_any_mut()?.downcast_mut::<M>())
+        self.mods
+            .iter_mut()
+            .find(|m| m.id() == id)
+            .and_then(|m| m.as_any_mut()?.downcast_mut::<M>())
     }
 }
 
@@ -282,7 +312,10 @@ mod tests {
     fn empty_registry_calls_nothing() {
         let waker: Arc<dyn Waker> = Arc::new(NoWake);
         let mut cmds = Vec::new();
-        let mut cx = ModuleCx { waker: &waker, commands: &mut cmds };
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
         let mut r = Registry::default();
         assert!(!r.any() && !r.frame(doc(1)));
         r.on_fs_event(&[FsEvent::Rescan]);
@@ -299,7 +332,10 @@ mod tests {
     fn hooks_reach_enabled_modules_and_start_after_go_live() {
         let waker: Arc<dyn Waker> = Arc::new(NoWake);
         let mut cmds = Vec::new();
-        let mut cx = ModuleCx { waker: &waker, commands: &mut cmds };
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
         let mut r = Registry::default();
         // Enabled before the first frame: built, not started.
         let (m, c) = fake("fake");
@@ -333,7 +369,10 @@ mod tests {
         }
         let waker: Arc<dyn Waker> = Arc::new(NoWake);
         let mut cmds = Vec::new();
-        let mut cx = ModuleCx { waker: &waker, commands: &mut cmds };
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
         let mut r = Registry::default();
         let n = Arc::new(AtomicUsize::new(0));
         r.set_roots(&[PathBuf::from("/r")]);
@@ -346,7 +385,10 @@ mod tests {
     fn a_module_enabled_later_sees_the_current_document() {
         let waker: Arc<dyn Waker> = Arc::new(NoWake);
         let mut cmds = Vec::new();
-        let mut cx = ModuleCx { waker: &waker, commands: &mut cmds };
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
         let mut r = Registry::default();
         let (m1, c1) = fake("one");
         let (m2, c2) = fake("two");
@@ -357,16 +399,34 @@ mod tests {
         assert_eq!((c1.get()[1], c2.get()[1]), (2, 1));
     }
 
-    #[cfg(all(feature = "kanban", feature = "codehl", feature = "git", feature = "calendar"))]
+    #[cfg(all(
+        feature = "kanban",
+        feature = "codehl",
+        feature = "git",
+        feature = "calendar"
+    ))]
     #[test]
     fn sync_follows_the_config_and_kanban_defaults_on() {
         let waker: Arc<dyn Waker> = Arc::new(NoWake);
         let mut cmds = Vec::new();
-        let mut cx = ModuleCx { waker: &waker, commands: &mut cmds };
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
         let mut r = Registry::default();
         let (old, note) = AppConfig::from_json(b"{}", "test");
-        assert!(note.is_none() && old.module_kanban, "old config files get the default");
-        let mut cfg = AppConfig { module_kanban: false, module_codehl: false, module_ligatures: false, module_git: false, module_calendar: false, ..Default::default() };
+        assert!(
+            note.is_none() && old.module_kanban,
+            "old config files get the default"
+        );
+        let mut cfg = AppConfig {
+            module_kanban: false,
+            module_codehl: false,
+            module_ligatures: false,
+            module_git: false,
+            module_calendar: false,
+            ..Default::default()
+        };
         assert!(!r.sync(DEFS, &cfg, &mut cx) && !r.any());
         cfg.module_kanban = true;
         assert!(r.sync(DEFS, &cfg, &mut cx) && r.enabled(KANBAN) && !r.enabled(CODEHL));

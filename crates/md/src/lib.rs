@@ -19,6 +19,8 @@ pub mod model;
 pub mod parse;
 
 pub use edit::*;
-pub use highlight::{HlSpan, IncrementalHighlighter, Tok, WindowHighlighter, diff_texts, highlight};
+pub use highlight::{
+    HlSpan, IncrementalHighlighter, Tok, WindowHighlighter, diff_texts, highlight,
+};
 pub use model::*;
 pub use parse::parse;

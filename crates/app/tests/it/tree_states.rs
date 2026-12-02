@@ -4,11 +4,21 @@ use egui_kittest::kittest::Queryable;
 use iron_sheets_core::tree::RowNote;
 
 fn notes_of(h: &mut egui_kittest::Harness<'static, Slot>) -> Vec<RowNote> {
-    h.state_mut().app().state.tree.rows().iter().filter_map(|r| r.note.clone()).collect()
+    h.state_mut()
+        .app()
+        .state
+        .tree
+        .rows()
+        .iter()
+        .filter_map(|r| r.note.clone())
+        .collect()
 }
 
 fn click_label(h: &mut egui_kittest::Harness<'static, Slot>, label: &str) {
-    h.get_all_by_label(label).next().expect("label present").click();
+    h.get_all_by_label(label)
+        .next()
+        .expect("label present")
+        .click();
     settle(h);
 }
 
@@ -47,8 +57,14 @@ fn unreadable_folder_says_why() {
     click_label(&mut h, "Locked");
     h.step();
     let notes = notes_of(&mut h);
-    assert!(matches!(notes.as_slice(), [RowNote::Unreadable(e)] if !e.is_empty()), "{notes:?}");
-    eprintln!("screenshot {}", shot(&mut h, "tree_unreadable_folder").display());
+    assert!(
+        matches!(notes.as_slice(), [RowNote::Unreadable(e)] if !e.is_empty()),
+        "{notes:?}"
+    );
+    eprintln!(
+        "screenshot {}",
+        shot(&mut h, "tree_unreadable_folder").display()
+    );
 }
 
 #[test]

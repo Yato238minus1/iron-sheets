@@ -43,7 +43,12 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             line(v(-1.2, 0.8), v(1.2, 0.8));
         }
         Icon::Maximize => {
-            p.rect_stroke(Rect::from_center_size(c, v(2.4, 2.4) * h), 0.0, s, egui::StrokeKind::Middle);
+            p.rect_stroke(
+                Rect::from_center_size(c, v(2.4, 2.4) * h),
+                0.0,
+                s,
+                egui::StrokeKind::Middle,
+            );
         }
         Icon::Up | Icon::Down => {
             let d = if icon == Icon::Up { 1.0 } else { -1.0 };
@@ -57,8 +62,17 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Folder => {
-            p.rect_stroke(Rect::from_min_max(c + v(-1.4, -0.5) * h, c + v(1.4, 1.0) * h), 1.0, s, egui::StrokeKind::Middle);
-            for (a, b) in [(v(-1.4, -0.5), v(-1.4, -1.0)), (v(-1.4, -1.0), v(-0.4, -1.0)), (v(-0.4, -1.0), v(-0.1, -0.5))] {
+            p.rect_stroke(
+                Rect::from_min_max(c + v(-1.4, -0.5) * h, c + v(1.4, 1.0) * h),
+                1.0,
+                s,
+                egui::StrokeKind::Middle,
+            );
+            for (a, b) in [
+                (v(-1.4, -0.5), v(-1.4, -1.0)),
+                (v(-1.4, -1.0), v(-0.4, -1.0)),
+                (v(-0.4, -1.0), v(-0.1, -0.5)),
+            ] {
                 line(a, b);
             }
         }
@@ -74,7 +88,12 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
         }
         Icon::Link => {
             for x in [-0.6, 0.6] {
-                p.rect_stroke(Rect::from_center_size(c + v(x, 0.0) * h, v(1.9, 1.1) * h), 0.55 * h, s, egui::StrokeKind::Middle);
+                p.rect_stroke(
+                    Rect::from_center_size(c + v(x, 0.0) * h, v(1.9, 1.1) * h),
+                    0.55 * h,
+                    s,
+                    egui::StrokeKind::Middle,
+                );
             }
         }
         Icon::Sigma => {
@@ -84,7 +103,12 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             line(v(-1.1, 1.2), v(1.1, 1.2));
         }
         Icon::Calendar => {
-            p.rect_stroke(Rect::from_min_max(c + v(-1.3, -1.0) * h, c + v(1.3, 1.3) * h), 1.0, s, egui::StrokeKind::Middle);
+            p.rect_stroke(
+                Rect::from_min_max(c + v(-1.3, -1.0) * h, c + v(1.3, 1.3) * h),
+                1.0,
+                s,
+                egui::StrokeKind::Middle,
+            );
             line(v(-1.3, -0.2), v(1.3, -0.2));
             line(v(-0.6, -1.5), v(-0.6, -0.6));
             line(v(0.6, -1.5), v(0.6, -0.6));
@@ -95,7 +119,10 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
         }
         Icon::Copy => {
             // Two overlapping pages: the back one shows only its top and left edges.
-            let (a, b) = (Rect::from_min_size(c + v(-0.4, -0.4) * h, v(1.5, 1.7) * h), c + v(-1.3, -1.3) * h);
+            let (a, b) = (
+                Rect::from_min_size(c + v(-0.4, -0.4) * h, v(1.5, 1.7) * h),
+                c + v(-1.3, -1.3) * h,
+            );
             p.rect_stroke(a, 1.0, s, egui::StrokeKind::Middle);
             p.line_segment([b + v(0.0, 1.7) * h, b], s);
             p.line_segment([b, b + v(1.7, 0.0) * h], s);
@@ -103,7 +130,13 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
         Icon::Window => {
             let w = Rect::from_center_size(c, v(2.6, 2.2) * h);
             p.rect_stroke(w, 1.0, s, egui::StrokeKind::Middle);
-            p.line_segment([w.left_top() + v(0.0, 0.7) * h, w.right_top() + v(0.0, 0.7) * h], s);
+            p.line_segment(
+                [
+                    w.left_top() + v(0.0, 0.7) * h,
+                    w.right_top() + v(0.0, 0.7) * h,
+                ],
+                s,
+            );
         }
         Icon::Fullscreen => {
             // Four corner brackets.
@@ -151,7 +184,13 @@ pub fn button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     name(&r, tip);
     if ui.is_rect_visible(rect) {
         let v = ui.style().interact(&r);
-        ui.painter().rect(rect, v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+        ui.painter().rect(
+            rect,
+            v.corner_radius,
+            v.weak_bg_fill,
+            v.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
         paint(ui.painter(), rect, icon, v.fg_stroke.color);
         crate::theme::focus_ring(ui, rect, &r);
     }
@@ -165,7 +204,8 @@ pub fn tab(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
     r.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, label));
     if ui.is_rect_visible(rect) {
         let v = ui.style().interact_selectable(&r, selected);
-        ui.painter().rect_filled(rect, v.corner_radius, v.weak_bg_fill);
+        ui.painter()
+            .rect_filled(rect, v.corner_radius, v.weak_bg_fill);
         paint(ui.painter(), rect, icon, v.fg_stroke.color);
         crate::theme::focus_ring(ui, rect, &r);
     }

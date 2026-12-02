@@ -25,8 +25,14 @@ fn open(fx: &Fx, theme: ThemePref, syntax: MathSyntax, name: &str, text: &str) -
     o.config.theme = theme;
     o.config.math_syntax = syntax;
     let mut h = harness(o);
-    st(&mut h).commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
-    st(&mut h).commands.push(Command::SetViewMode(ViewMode::Preview));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
     settle(&mut h);
     h
 }
@@ -71,7 +77,13 @@ fn latex_syntax_renders_and_reports_errors() {
 #[test]
 fn latex_source_is_an_error_in_typst_mode() {
     let fx = Fx::new();
-    let mut h = open(&fx, ThemePref::Light, MathSyntax::Typst, "L.md", "Text $\\alpha + \\beta$ end.\n");
+    let mut h = open(
+        &fx,
+        ThemePref::Light,
+        MathSyntax::Typst,
+        "L.md",
+        "Text $\\alpha + \\beta$ end.\n",
+    );
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(20) {
         h.step();
@@ -84,7 +96,13 @@ fn latex_source_is_an_error_in_typst_mode() {
 #[test]
 fn toggling_the_syntax_changes_results_live() {
     let fx = Fx::new();
-    let mut h = open(&fx, ThemePref::Light, MathSyntax::Typst, "L.md", "Text $\\alpha + \\beta$ end.\n");
+    let mut h = open(
+        &fx,
+        ThemePref::Light,
+        MathSyntax::Typst,
+        "L.md",
+        "Text $\\alpha + \\beta$ end.\n",
+    );
     for _ in 0..40 {
         h.step();
         std::thread::sleep(Duration::from_millis(10));
@@ -94,7 +112,11 @@ fn toggling_the_syntax_changes_results_live() {
     st(&mut h).config.math_syntax = MathSyntax::Latex;
     iron_sheets::core::settings_model::apply(st(&mut h), false);
     wait_math(&mut h, 1);
-    assert_eq!(prev(&mut h).textures_painted, 1, "after switching to LaTeX the same note renders");
+    assert_eq!(
+        prev(&mut h).textures_painted,
+        1,
+        "after switching to LaTeX the same note renders"
+    );
     shot(&mut h, "math-toggled-to-latex");
     st(&mut h).config.math_syntax = MathSyntax::Typst;
     iron_sheets::core::settings_model::apply(st(&mut h), false);
@@ -102,7 +124,11 @@ fn toggling_the_syntax_changes_results_live() {
         h.step();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(prev(&mut h).textures_painted, 0, "back to Typst: stale LaTeX image must not stay");
+    assert_eq!(
+        prev(&mut h).textures_painted,
+        0,
+        "back to Typst: stale LaTeX image must not stay"
+    );
 }
 
 /// Math uses the text colour of the theme: its most saturated ink pixel equals the body text
@@ -111,7 +137,13 @@ fn toggling_the_syntax_changes_results_live() {
 fn math_ink_has_the_theme_text_colour() {
     for (theme, tag) in [(ThemePref::Light, "light"), (ThemePref::Dark, "dark")] {
         let fx = Fx::new();
-        let mut h = open(&fx, theme, MathSyntax::Typst, "C.md", "$$ integral_0^1 x dif x $$\n\n$a^2 + b^2$\n");
+        let mut h = open(
+            &fx,
+            theme,
+            MathSyntax::Typst,
+            "C.md",
+            "$$ integral_0^1 x dif x $$\n\n$a^2 + b^2$\n",
+        );
         wait_math(&mut h, 2);
         let want = st(&mut h).ui.theme.preview.text;
         shot(&mut h, &format!("math-colour-{tag}"));
@@ -121,13 +153,18 @@ fn math_ink_has_the_theme_text_colour() {
         for y in 80..(hh.min(300)) {
             for x in 290..w.min(1080) {
                 let p = img.get_pixel(x, y).0;
-                let d = (p[0] as i32 - want.r() as i32).abs() + (p[1] as i32 - want.g() as i32).abs() + (p[2] as i32 - want.b() as i32).abs();
+                let d = (p[0] as i32 - want.r() as i32).abs()
+                    + (p[1] as i32 - want.g() as i32).abs()
+                    + (p[2] as i32 - want.b() as i32).abs();
                 if d < best_d {
                     (best, best_d) = ([p[0], p[1], p[2]], d);
                 }
             }
         }
         eprintln!("{tag}: text colour {want:?}, closest ink pixel {best:?} (distance {best_d})");
-        assert!(best_d <= 12, "{tag}: no pixel with the text colour (closest {best:?}, want {want:?})");
+        assert!(
+            best_d <= 12,
+            "{tag}: no pixel with the text colour (closest {best:?}, want {want:?})"
+        );
     }
 }

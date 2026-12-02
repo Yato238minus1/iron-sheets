@@ -34,7 +34,10 @@ pub fn dropped_link(ix: &Index, path: &Path) -> Option<String> {
     .unwrap_or_default();
     // Same (case-insensitive) rule the resolver uses, so a link never lands on another file.
     let dup = ix.name_taken(path, &std::iter::once(path.to_path_buf()).collect());
-    let rel = ix.files().find(|f| dup && f.path == path).map(|f| f.rel.replace('\\', "/"));
+    let rel = ix
+        .files()
+        .find(|f| dup && f.path == path)
+        .map(|f| f.rel.replace('\\', "/"));
     let target = match rel {
         Some(r) if note => strip_rel_note_ext(&r),
         Some(r) => r,
@@ -43,7 +46,14 @@ pub fn dropped_link(ix: &Index, path: &Path) -> Option<String> {
     if target.contains(['#', '|', '^', '[', ']']) {
         return None;
     }
-    Some(format!("{}[[{target}]]", if matches!(kind, FileKind::Image | FileKind::Excalidraw) { "!" } else { "" }))
+    Some(format!(
+        "{}[[{target}]]",
+        if matches!(kind, FileKind::Image | FileKind::Excalidraw) {
+            "!"
+        } else {
+            ""
+        }
+    ))
 }
 
 fn strip_rel_note_ext(rel: &str) -> String {
@@ -141,7 +151,12 @@ impl WikiModel {
             return;
         }
         // Startup fills the index in 50 ms bumps: keep the candidates we have and rebuild at most every 500 ms (the final bump rebuilds at once).
-        if self.index_partial && !self.cands.is_empty() && self.cands_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+        if self.index_partial
+            && !self.cands.is_empty()
+            && self
+                .cands_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
             return;
         }
         self.cands_at = Some(Instant::now());
@@ -155,9 +170,17 @@ impl WikiModel {
             .notes()
             .map(|n| {
                 let p = Path::new(&n.rel);
-                let dir = p.parent().map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                let dir = p
+                    .parent()
+                    .map(|d| d.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
                 let rel_noext = strip_rel_note_ext(&n.rel);
-                Cand { stem: n.stem.clone(), dir, rel_noext, dup: counts.get(n.stem.as_str()).copied().unwrap_or(0) > 1 }
+                Cand {
+                    stem: n.stem.clone(),
+                    dir,
+                    rel_noext,
+                    dup: counts.get(n.stem.as_str()).copied().unwrap_or(0) > 1,
+                }
             })
             .collect();
         v.sort_by_cached_key(|c| (c.stem.to_lowercase(), c.rel_noext.clone()));
@@ -172,7 +195,9 @@ impl WikiModel {
     }
 
     fn update_parts(&mut self, indexer: &Indexer, text: &str, cursor: usize, from: &Path) {
-        let Some((note, query)) = self.enter(text, cursor) else { return };
+        let Some((note, query)) = self.enter(text, cursor) else {
+            return;
+        };
         let idx = indexer.index();
         self.index_partial = indexer.partial();
         if let Some(g) = idx.try_read() {
@@ -198,15 +223,23 @@ impl WikiModel {
             return None;
         }
         self.close_follows = text[cursor..].starts_with("]]");
-        let (ctx, note, query): (Ctx, Option<&str>, &str) = if let Some((start, note, q)) = heading_ctx(text, cursor) {
-            (Ctx { start, end: cursor }, Some(note.trim()), q)
-        } else if let Some(c) = wikilink_context(text, cursor) {
-            (Ctx { start: c.start, end: cursor }, None, c.query)
-        } else {
-            self.ctx = None;
-            self.dismissed = None;
-            return None;
-        };
+        let (ctx, note, query): (Ctx, Option<&str>, &str) =
+            if let Some((start, note, q)) = heading_ctx(text, cursor) {
+                (Ctx { start, end: cursor }, Some(note.trim()), q)
+            } else if let Some(c) = wikilink_context(text, cursor) {
+                (
+                    Ctx {
+                        start: c.start,
+                        end: cursor,
+                    },
+                    None,
+                    c.query,
+                )
+            } else {
+                self.ctx = None;
+                self.dismissed = None;
+                return None;
+            };
         if self.dismissed == Some(ctx.start) {
             self.ctx = None;
             return None;
@@ -220,7 +253,10 @@ impl WikiModel {
             self.refresh_cands(ix);
         }
         let key = (ix.generation(), self.cands.len());
-        if self.ranked_for == Some(key) && self.ranked_query == query && self.ranked_note.as_deref() == note {
+        if self.ranked_for == Some(key)
+            && self.ranked_query == query
+            && self.ranked_note.as_deref() == note
+        {
             return;
         }
         self.ranked_for = Some(key);
@@ -231,18 +267,42 @@ impl WikiModel {
         self.items.clear();
         match note {
             None => {
-                let ranked = fuzzy_rank(query, self.cands.iter().map(|c| (c, c.stem.as_str())), LIMIT);
+                let ranked = fuzzy_rank(
+                    query,
+                    self.cands.iter().map(|c| (c, c.stem.as_str())),
+                    LIMIT,
+                );
                 for (c, _) in ranked {
-                    self.items.push(Item { label: c.stem.clone(), dim: c.dir.clone(), insert: if c.dup { c.rel_noext.clone() } else { c.stem.clone() } });
+                    self.items.push(Item {
+                        label: c.stem.clone(),
+                        dim: c.dir.clone(),
+                        insert: if c.dup {
+                            c.rel_noext.clone()
+                        } else {
+                            c.stem.clone()
+                        },
+                    });
                 }
             }
             Some(n) => {
-                let target = if n.is_empty() { None } else { ix.resolve(n, Some(from)) };
+                let target = if n.is_empty() {
+                    None
+                } else {
+                    ix.resolve(n, Some(from))
+                };
                 let id = target.or_else(|| ix.by_path(from));
                 if let Some(meta) = id.and_then(|i| ix.get(i)) {
-                    let ranked = fuzzy_rank(query, meta.headings.iter().map(|h| (h, h.text.as_str())), LIMIT);
+                    let ranked = fuzzy_rank(
+                        query,
+                        meta.headings.iter().map(|h| (h, h.text.as_str())),
+                        LIMIT,
+                    );
                     for (h, _) in ranked {
-                        self.items.push(Item { label: h.text.clone(), dim: format!("H{}", h.level), insert: h.text.clone() });
+                        self.items.push(Item {
+                            label: h.text.clone(),
+                            dim: format!("H{}", h.level),
+                            insert: h.text.clone(),
+                        });
                     }
                 }
             }
@@ -253,12 +313,20 @@ impl WikiModel {
     pub fn accept(&mut self, i: usize) -> Option<EditOp> {
         let ctx = self.ctx?;
         let item = self.items.get(i)?;
-        let end = if self.close_follows { ctx.end + 2 } else { ctx.end };
+        let end = if self.close_follows {
+            ctx.end + 2
+        } else {
+            ctx.end
+        };
         let insert = format!("{}]]", item.insert);
         let at = ctx.start + insert.len();
         self.ctx = None;
         self.dismissed = None;
-        Some(EditOp { range: ctx.start..end, insert, select: at..at })
+        Some(EditOp {
+            range: ctx.start..end,
+            insert,
+            select: at..at,
+        })
     }
 }
 
@@ -279,25 +347,38 @@ mod tests {
         m.refresh_cands(&ix);
         let new_ms = t.elapsed().as_secs_f64() * 1000.0;
         // Sort alone, old comparator vs cached key, on the same shuffled input.
-        let mut v: Vec<(String, String)> = m.cands.iter().map(|c| (c.stem.clone(), c.rel_noext.clone())).collect();
+        let mut v: Vec<(String, String)> = m
+            .cands
+            .iter()
+            .map(|c| (c.stem.clone(), c.rel_noext.clone()))
+            .collect();
         v.sort_by_key(|(a, _)| {
             use std::hash::BuildHasher;
             rustc_hash::FxBuildHasher.hash_one(a)
         });
         let mut w = v.clone();
         let t = std::time::Instant::now();
-        v.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+        v.sort_by(|a, b| {
+            a.0.to_lowercase()
+                .cmp(&b.0.to_lowercase())
+                .then_with(|| a.1.cmp(&b.1))
+        });
         let old_ms = t.elapsed().as_secs_f64() * 1000.0;
         let t = std::time::Instant::now();
         w.sort_by_cached_key(|c| (c.0.to_lowercase(), c.1.clone()));
         let key_ms = t.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(v, w);
-        println!("PERF wiki refresh_cands 50k total {new_ms:.1} ms; shuffled sort alone: old comparator {old_ms:.1} ms, cached key {key_ms:.1} ms");
+        println!(
+            "PERF wiki refresh_cands 50k total {new_ms:.1} ms; shuffled sort alone: old comparator {old_ms:.1} ms, cached key {key_ms:.1} ms"
+        );
     }
 
     const VAULT: &[(&str, &str)] = &[
         ("Welcome.md", "# Welcome\n"),
-        ("Reading.md", "# Reading\n\n## Books\n\n## Papers\n\n## Podcasts\n"),
+        (
+            "Reading.md",
+            "# Reading\n\n## Books\n\n## Papers\n\n## Podcasts\n",
+        ),
         ("Projects/Plan.md", "# Plan\n"),
         ("Archive/Plan.md", "# Old\n"),
         ("Projects/Tasks.md", "# Tasks\n"),
@@ -326,14 +407,26 @@ mod tests {
         let text = "[[";
         update(&mut m, &state, text, 2);
         assert_eq!(labels(&m), ["Plan", "Plan", "Reading", "Tasks", "Welcome"]);
-        let plans: Vec<&str> = m.items().iter().filter(|i| i.label == "Plan").map(|i| i.insert.as_str()).collect();
+        let plans: Vec<&str> = m
+            .items()
+            .iter()
+            .filter(|i| i.label == "Plan")
+            .map(|i| i.insert.as_str())
+            .collect();
         assert_eq!(plans, ["Archive/Plan", "Projects/Plan"]);
         assert_eq!(m.selected(), 0);
     }
 
     #[test]
     fn dropped_files_get_the_shortest_unambiguous_link() {
-        let extra = [("img/pic.png", ""), ("a/doc.pdf", ""), ("b/doc.pdf", ""), ("a/Mix.md", ""), ("b/mix.md", ""), ("C# basics.md", "")];
+        let extra = [
+            ("img/pic.png", ""),
+            ("a/doc.pdf", ""),
+            ("b/doc.pdf", ""),
+            ("a/Mix.md", ""),
+            ("b/mix.md", ""),
+            ("C# basics.md", ""),
+        ];
         let files: Vec<(&str, &str)> = VAULT.iter().copied().chain(extra).collect();
         let (_d, state) = state_with(&files);
         let idx = state.indexer.index();

@@ -17,7 +17,10 @@ pub struct RenderOptions {
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { dark: false, roughness: true }
+        Self {
+            dark: false,
+            roughness: true,
+        }
     }
 }
 
@@ -65,7 +68,16 @@ fn clamp_coord(v: f64) -> Option<f64> {
 fn is_renderable_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "rectangle" | "ellipse" | "diamond" | "line" | "arrow" | "freedraw" | "text" | "frame" | "magicframe" | "image"
+        "rectangle"
+            | "ellipse"
+            | "diamond"
+            | "line"
+            | "arrow"
+            | "freedraw"
+            | "text"
+            | "frame"
+            | "magicframe"
+            | "image"
     )
 }
 
@@ -156,7 +168,12 @@ fn point_bounds(el: &ExcalidrawElement, x: f64, y: f64, w: f64, h: f64) -> (f64,
         }
     }
     if min_x.is_finite() {
-        (min_x, min_y, (max_x - min_x).max(1.0), (max_y - min_y).max(1.0))
+        (
+            min_x,
+            min_y,
+            (max_x - min_x).max(1.0),
+            (max_y - min_y).max(1.0),
+        )
     } else {
         (x, y, w, h)
     }
@@ -179,7 +196,11 @@ pub fn scene_to_svg(
             continue;
         };
         let angle = if el.angle.is_finite() { el.angle } else { 0.0 };
-        let sw = if el.stroke_width.is_finite() { el.stroke_width.clamp(0.0, 64.0) } else { 1.0 };
+        let sw = if el.stroke_width.is_finite() {
+            el.stroke_width.clamp(0.0, 64.0)
+        } else {
+            1.0
+        };
         let pad = sw + 12.0;
         match el.kind.as_str() {
             "line" | "arrow" | "freedraw" => {
@@ -245,7 +266,10 @@ pub fn scene_to_svg(
                     r#"<rect x="{fx:.2}" y="{fy:.2}" width="{fw:.2}" height="{fh:.2}" rx="8" transform="rotate({deg:.3} {cx:.2} {cy:.2})"/>"#,
                 );
             } else {
-                let _ = write!(svg, r#"<rect x="{fx:.2}" y="{fy:.2}" width="{fw:.2}" height="{fh:.2}" rx="8"/>"#);
+                let _ = write!(
+                    svg,
+                    r#"<rect x="{fx:.2}" y="{fy:.2}" width="{fw:.2}" height="{fh:.2}" rx="8"/>"#
+                );
             }
             svg.push_str("</clipPath>");
         }
@@ -313,16 +337,35 @@ fn emit_element(
     embed_map: &FxHashMap<&str, &str>,
     opts: &RenderOptions,
 ) {
-    let opacity = (if el.opacity.is_finite() { el.opacity } else { 100.0 } / 100.0).clamp(0.0, 1.0);
+    let opacity = (if el.opacity.is_finite() {
+        el.opacity
+    } else {
+        100.0
+    } / 100.0)
+        .clamp(0.0, 1.0);
     if opacity <= 0.0 {
         return;
     }
-    let sw = if el.stroke_width.is_finite() { el.stroke_width.clamp(0.1, 64.0) } else { 1.0 };
-    let stroke = adapt_color(&el.stroke_color, opts.dark).unwrap_or_else(|| if opts.dark { "#ededed".into() } else { "#1e1e1e".into() });
+    let sw = if el.stroke_width.is_finite() {
+        el.stroke_width.clamp(0.1, 64.0)
+    } else {
+        1.0
+    };
+    let stroke = adapt_color(&el.stroke_color, opts.dark).unwrap_or_else(|| {
+        if opts.dark {
+            "#ededed".into()
+        } else {
+            "#1e1e1e".into()
+        }
+    });
     let fill = adapt_color(&el.background_color, opts.dark);
     let angle = if el.angle.is_finite() { el.angle } else { 0.0 };
     let use_rough = opts.roughness && el.roughness.is_finite() && el.roughness > 0.0;
-    let rough_amp = if use_rough { el.roughness.clamp(0.0, 2.5) * 1.15 } else { 0.0 };
+    let rough_amp = if use_rough {
+        el.roughness.clamp(0.0, 2.5) * 1.15
+    } else {
+        0.0
+    };
     let dash = stroke_dasharray(&el.stroke_style, sw);
 
     let (cx, cy) = match el.kind.as_str() {
@@ -338,7 +381,11 @@ fn emit_element(
     if has_transform || has_opacity {
         svg.push_str("<g");
         if has_transform {
-            let _ = write!(svg, r#" transform="rotate({:.3} {cx:.2} {cy:.2})""#, angle.to_degrees());
+            let _ = write!(
+                svg,
+                r#" transform="rotate({:.3} {cx:.2} {cy:.2})""#,
+                angle.to_degrees()
+            );
         }
         if has_opacity {
             let _ = write!(svg, r#" opacity="{opacity:.3}""#);
@@ -354,11 +401,34 @@ fn emit_element(
                 0.0
             };
             let shape_path = rect_path(x, y, w, h, r);
-            emit_fill(svg, idx, &shape_path, x, y, w, h, fill.as_deref(), &el.fill_style, sw, el.seed, rough_amp);
+            emit_fill(
+                svg,
+                idx,
+                &shape_path,
+                x,
+                y,
+                w,
+                h,
+                fill.as_deref(),
+                &el.fill_style,
+                sw,
+                el.seed,
+                rough_amp,
+            );
             if use_rough && r <= 0.5 {
                 let mut rng = Rng::new(el.seed);
-                let p1 = rough_poly_path(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], true, rough_amp, &mut rng);
-                let p2 = rough_poly_path(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], true, rough_amp * 0.85, &mut rng);
+                let p1 = rough_poly_path(
+                    &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+                    true,
+                    rough_amp,
+                    &mut rng,
+                );
+                let p2 = rough_poly_path(
+                    &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+                    true,
+                    rough_amp * 0.85,
+                    &mut rng,
+                );
                 emit_stroke_path(svg, &p1, &stroke, sw, dash, 1.0);
                 emit_stroke_path(svg, &p2, &stroke, sw * 0.85, dash, 0.72);
             } else if use_rough {
@@ -373,13 +443,31 @@ fn emit_element(
             }
         }
         "diamond" => {
-            let pts = [(x + w * 0.5, y), (x + w, y + h * 0.5), (x + w * 0.5, y + h), (x, y + h * 0.5)];
+            let pts = [
+                (x + w * 0.5, y),
+                (x + w, y + h * 0.5),
+                (x + w * 0.5, y + h),
+                (x, y + h * 0.5),
+            ];
             let shape_path = if el.roundness.is_some() {
                 rounded_polygon_path(&pts, (w.min(h) * 0.1).min(16.0))
             } else {
                 poly_path(&pts, true)
             };
-            emit_fill(svg, idx, &shape_path, x, y, w, h, fill.as_deref(), &el.fill_style, sw, el.seed, rough_amp);
+            emit_fill(
+                svg,
+                idx,
+                &shape_path,
+                x,
+                y,
+                w,
+                h,
+                fill.as_deref(),
+                &el.fill_style,
+                sw,
+                el.seed,
+                rough_amp,
+            );
             if use_rough {
                 let mut rng = Rng::new(el.seed);
                 let p1 = rough_poly_path(&pts, true, rough_amp, &mut rng);
@@ -391,12 +479,40 @@ fn emit_element(
             }
         }
         "ellipse" => {
-            let shape_path = ellipse_path(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0.0, &mut None);
-            emit_fill(svg, idx, &shape_path, x, y, w, h, fill.as_deref(), &el.fill_style, sw, el.seed, rough_amp);
+            let shape_path =
+                ellipse_path(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0.0, &mut None);
+            emit_fill(
+                svg,
+                idx,
+                &shape_path,
+                x,
+                y,
+                w,
+                h,
+                fill.as_deref(),
+                &el.fill_style,
+                sw,
+                el.seed,
+                rough_amp,
+            );
             if use_rough {
                 let mut rng = Rng::new(el.seed);
-                let p1 = ellipse_path(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, rough_amp, &mut Some(&mut rng));
-                let p2 = ellipse_path(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, rough_amp * 0.9, &mut Some(&mut rng));
+                let p1 = ellipse_path(
+                    x + w * 0.5,
+                    y + h * 0.5,
+                    w * 0.5,
+                    h * 0.5,
+                    rough_amp,
+                    &mut Some(&mut rng),
+                );
+                let p2 = ellipse_path(
+                    x + w * 0.5,
+                    y + h * 0.5,
+                    w * 0.5,
+                    h * 0.5,
+                    rough_amp * 0.9,
+                    &mut Some(&mut rng),
+                );
                 emit_stroke_path(svg, &p1, &stroke, sw, dash, 1.0);
                 emit_stroke_path(svg, &p2, &stroke, sw * 0.85, dash, 0.72);
             } else {
@@ -425,7 +541,20 @@ fn emit_element(
                 };
                 if is_closed {
                     let (bx, by, bw, bh) = point_bounds(el, x, y, w, h);
-                    emit_fill(svg, idx, &path, bx, by, bw, bh, fill.as_deref(), &el.fill_style, sw, el.seed, rough_amp);
+                    emit_fill(
+                        svg,
+                        idx,
+                        &path,
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        fill.as_deref(),
+                        &el.fill_style,
+                        sw,
+                        el.seed,
+                        rough_amp,
+                    );
                 }
                 if use_rough && !curved {
                     let mut rng = Rng::new(el.seed);
@@ -594,8 +723,16 @@ fn emit_fill(
             } else {
                 let mut t = -h;
                 while t <= span {
-                    let j0 = if rough_amp > 0.0 { rng.signed() * rough_amp * 0.6 } else { 0.0 };
-                    let j1 = if rough_amp > 0.0 { rng.signed() * rough_amp * 0.6 } else { 0.0 };
+                    let j0 = if rough_amp > 0.0 {
+                        rng.signed() * rough_amp * 0.6
+                    } else {
+                        0.0
+                    };
+                    let j1 = if rough_amp > 0.0 {
+                        rng.signed() * rough_amp * 0.6
+                    } else {
+                        0.0
+                    };
                     let _ = write!(
                         hatch,
                         "M {:.1} {:.1} L {:.1} {:.1} ",
@@ -609,8 +746,16 @@ fn emit_fill(
                 if fill_style == "cross-hatch" {
                     let mut t2 = -h;
                     while t2 <= span {
-                        let j0 = if rough_amp > 0.0 { rng.signed() * rough_amp * 0.6 } else { 0.0 };
-                        let j1 = if rough_amp > 0.0 { rng.signed() * rough_amp * 0.6 } else { 0.0 };
+                        let j0 = if rough_amp > 0.0 {
+                            rng.signed() * rough_amp * 0.6
+                        } else {
+                            0.0
+                        };
+                        let j1 = if rough_amp > 0.0 {
+                            rng.signed() * rough_amp * 0.6
+                        } else {
+                            0.0
+                        };
                         let _ = write!(
                             hatch,
                             "M {:.1} {:.1} L {:.1} {:.1} ",
@@ -630,12 +775,23 @@ fn emit_fill(
             );
         }
         _ => {
-            let _ = write!(svg, r#"<path d="{shape_path}" fill="{color}" stroke="none"/>"#);
+            let _ = write!(
+                svg,
+                r#"<path d="{shape_path}" fill="{color}" stroke="none"/>"#
+            );
         }
     }
 }
 
-fn emit_arrowhead(svg: &mut String, kind: &str, from: (f64, f64), tip: (f64, f64), stroke: &str, bg: &str, sw: f64) {
+fn emit_arrowhead(
+    svg: &mut String,
+    kind: &str,
+    from: (f64, f64),
+    tip: (f64, f64),
+    stroke: &str,
+    bg: &str,
+    sw: f64,
+) {
     let dx = tip.0 - from.0;
     let dy = tip.1 - from.1;
     let len = (dx * dx + dy * dy).sqrt();
@@ -650,8 +806,14 @@ fn emit_arrowhead(svg: &mut String, kind: &str, from: (f64, f64), tip: (f64, f64
     match kind {
         "arrow" => {
             let spread = size * 0.45;
-            let p1 = (tip.0 - ux * size + nx * spread, tip.1 - uy * size + ny * spread);
-            let p2 = (tip.0 - ux * size - nx * spread, tip.1 - uy * size - ny * spread);
+            let p1 = (
+                tip.0 - ux * size + nx * spread,
+                tip.1 - uy * size + ny * spread,
+            );
+            let p2 = (
+                tip.0 - ux * size - nx * spread,
+                tip.1 - uy * size - ny * spread,
+            );
             let _ = write!(
                 svg,
                 r#"<path d="M {:.2} {:.2} L {:.2} {:.2} L {:.2} {:.2}" fill="none" stroke="{stroke}" stroke-width="{sw:.2}" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -660,8 +822,14 @@ fn emit_arrowhead(svg: &mut String, kind: &str, from: (f64, f64), tip: (f64, f64
         }
         "triangle" | "triangle_outline" => {
             let spread = size * 0.45;
-            let p1 = (tip.0 - ux * size + nx * spread, tip.1 - uy * size + ny * spread);
-            let p2 = (tip.0 - ux * size - nx * spread, tip.1 - uy * size - ny * spread);
+            let p1 = (
+                tip.0 - ux * size + nx * spread,
+                tip.1 - uy * size + ny * spread,
+            );
+            let p2 = (
+                tip.0 - ux * size - nx * spread,
+                tip.1 - uy * size - ny * spread,
+            );
             let fill = if kind == "triangle" { stroke } else { bg };
             let _ = write!(
                 svg,
@@ -695,7 +863,11 @@ fn emit_arrowhead(svg: &mut String, kind: &str, from: (f64, f64), tip: (f64, f64
             let back = (tip.0 - ux * size * 1.2, tip.1 - uy * size * 1.2);
             let left = (mid.0 + nx * half, mid.1 + ny * half);
             let right = (mid.0 - nx * half, mid.1 - ny * half);
-            let fill = if kind == "diamond_outline" { bg } else { stroke };
+            let fill = if kind == "diamond_outline" {
+                bg
+            } else {
+                stroke
+            };
             let _ = write!(
                 svg,
                 r#"<path d="M {:.2} {:.2} L {:.2} {:.2} L {:.2} {:.2} L {:.2} {:.2} Z" fill="{fill}" stroke="{stroke}" stroke-width="{sw:.2}" stroke-linejoin="round"/>"#,
@@ -706,22 +878,47 @@ fn emit_arrowhead(svg: &mut String, kind: &str, from: (f64, f64), tip: (f64, f64
     }
 }
 
-fn emit_text(svg: &mut String, el: &ExcalidrawElement, x: f64, y: f64, w: f64, h: f64, color: &str) {
+fn emit_text(
+    svg: &mut String,
+    el: &ExcalidrawElement,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    color: &str,
+) {
     if el.text.is_empty() {
         return;
     }
-    let font_size = if el.font_size.is_finite() { el.font_size.clamp(4.0, 400.0) } else { 20.0 };
-    let line_height = if el.line_height.is_finite() { el.line_height.clamp(0.8, 3.0) } else { 1.25 };
+    let font_size = if el.font_size.is_finite() {
+        el.font_size.clamp(4.0, 400.0)
+    } else {
+        20.0
+    };
+    let line_height = if el.line_height.is_finite() {
+        el.line_height.clamp(0.8, 3.0)
+    } else {
+        1.25
+    };
     let line_h = font_size * line_height;
     let font_family = match &el.font_family {
-        FontFamily::Numeric(1 | 5 | 8) => "Virgil, Comic Sans MS, Liberation Sans, DejaVu Sans, Noto Sans, cursive, sans-serif",
-        FontFamily::Numeric(3) => "Cascadia Code, JetBrains Mono, Fira Code, Liberation Mono, DejaVu Sans Mono, Noto Sans Mono, monospace",
-        FontFamily::Numeric(_) => "Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif",
+        FontFamily::Numeric(1 | 5 | 8) => {
+            "Virgil, Comic Sans MS, Liberation Sans, DejaVu Sans, Noto Sans, cursive, sans-serif"
+        }
+        FontFamily::Numeric(3) => {
+            "Cascadia Code, JetBrains Mono, Fira Code, Liberation Mono, DejaVu Sans Mono, Noto Sans Mono, monospace"
+        }
+        FontFamily::Numeric(_) => {
+            "Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif"
+        }
         FontFamily::Named(n) => {
             let lower = n.to_ascii_lowercase();
             if lower.contains("mono") || lower.contains("code") || lower.contains("cascadia") {
                 "Cascadia Code, JetBrains Mono, Liberation Mono, DejaVu Sans Mono, monospace"
-            } else if lower.contains("virgil") || lower.contains("excalifont") || lower.contains("comic") {
+            } else if lower.contains("virgil")
+                || lower.contains("excalifont")
+                || lower.contains("comic")
+            {
                 "Virgil, Comic Sans MS, Liberation Sans, DejaVu Sans, cursive, sans-serif"
             } else {
                 "Helvetica, Arial, Liberation Sans, DejaVu Sans, sans-serif"
@@ -841,7 +1038,11 @@ fn smooth_curve_path(pts: &[(f64, f64)], closed: bool) -> String {
     for i in 1..pts.len() - 1 {
         let mid_x = (pts[i].0 + pts[i + 1].0) * 0.5;
         let mid_y = (pts[i].1 + pts[i + 1].1) * 0.5;
-        let _ = write!(s, " Q {:.2} {:.2} {mid_x:.2} {mid_y:.2}", pts[i].0, pts[i].1);
+        let _ = write!(
+            s,
+            " Q {:.2} {:.2} {mid_x:.2} {mid_y:.2}",
+            pts[i].0, pts[i].1
+        );
     }
     let last = pts[pts.len() - 1];
     let _ = write!(s, " L {:.2} {:.2}", last.0, last.1);
@@ -872,7 +1073,14 @@ fn rough_poly_path(pts: &[(f64, f64)], closed: bool, amp: f64, rng: &mut Rng) ->
     s
 }
 
-fn ellipse_path(cx: f64, cy: f64, rx: f64, ry: f64, amp: f64, rng: &mut Option<&mut Rng>) -> String {
+fn ellipse_path(
+    cx: f64,
+    cy: f64,
+    rx: f64,
+    ry: f64,
+    amp: f64,
+    rng: &mut Option<&mut Rng>,
+) -> String {
     const K: f64 = 0.5522847498;
     let mut j = |scale: f64| -> f64 {
         match rng.as_mut() {
@@ -948,20 +1156,39 @@ fn is_safe_raster_data_url(url: &str) -> bool {
     if !lower_prefix_ok {
         return false;
     }
-    !u.bytes().any(|b| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'&' | 0..=0x1f))
+    !u.bytes()
+        .any(|b| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'&' | 0..=0x1f))
 }
 
 fn resolve_background(raw: Option<&str>, dark: bool) -> String {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return if dark { "#121212".into() } else { "#ffffff".into() };
+        return if dark {
+            "#121212".into()
+        } else {
+            "#ffffff".into()
+        };
     };
     if raw.eq_ignore_ascii_case("transparent") || raw.eq_ignore_ascii_case("none") {
-        return if dark { "#121212".into() } else { "#ffffff".into() };
+        return if dark {
+            "#121212".into()
+        } else {
+            "#ffffff".into()
+        };
     }
-    if dark && (raw.eq_ignore_ascii_case("#ffffff") || raw.eq_ignore_ascii_case("#fff") || raw.eq_ignore_ascii_case("white")) {
+    if dark
+        && (raw.eq_ignore_ascii_case("#ffffff")
+            || raw.eq_ignore_ascii_case("#fff")
+            || raw.eq_ignore_ascii_case("white"))
+    {
         return "#121212".into();
     }
-    adapt_color(raw, dark).unwrap_or_else(|| if dark { "#121212".into() } else { "#ffffff".into() })
+    adapt_color(raw, dark).unwrap_or_else(|| {
+        if dark {
+            "#121212".into()
+        } else {
+            "#ffffff".into()
+        }
+    })
 }
 
 fn sanitize_color(raw: &str) -> Option<String> {
@@ -976,9 +1203,14 @@ fn sanitize_color(raw: &str) -> Option<String> {
         return None;
     }
     let lower = s.to_ascii_lowercase();
-    if (lower.starts_with("rgb(") || lower.starts_with("rgba(") || lower.starts_with("hsl(") || lower.starts_with("hsla("))
+    if (lower.starts_with("rgb(")
+        || lower.starts_with("rgba(")
+        || lower.starts_with("hsl(")
+        || lower.starts_with("hsla("))
         && lower.ends_with(')')
-        && lower.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'(' | b')' | b',' | b'.' | b'%' | b' '))
+        && lower.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'(' | b')' | b',' | b'.' | b'%' | b' ')
+        })
     {
         return Some(lower);
     }
@@ -1000,9 +1232,15 @@ fn adapt_color(raw: &str, dark: bool) -> Option<String> {
     let inv = |c: f64| c * (1.0 - 0.93) + (255.0 - c) * 0.93;
     let (ir, ig, ib) = (inv(r as f64), inv(g as f64), inv(b as f64));
     // Standard CSS hue-rotate(180deg) matrix:
-    let nr = (-0.574 * ir + 1.430 * ig + 0.144 * ib).clamp(0.0, 255.0).round() as u8;
-    let ng = (0.426 * ir + 0.430 * ig + 0.144 * ib).clamp(0.0, 255.0).round() as u8;
-    let nb = (0.426 * ir + 1.430 * ig - 0.856 * ib).clamp(0.0, 255.0).round() as u8;
+    let nr = (-0.574 * ir + 1.430 * ig + 0.144 * ib)
+        .clamp(0.0, 255.0)
+        .round() as u8;
+    let ng = (0.426 * ir + 0.430 * ig + 0.144 * ib)
+        .clamp(0.0, 255.0)
+        .round() as u8;
+    let nb = (0.426 * ir + 1.430 * ig - 0.856 * ib)
+        .clamp(0.0, 255.0)
+        .round() as u8;
     if (a - 1.0).abs() < 1e-3 {
         Some(format!("#{nr:02x}{ng:02x}{nb:02x}"))
     } else {
@@ -1022,14 +1260,24 @@ fn parse_rgb(s: &str) -> Option<(u8, u8, u8, f64)> {
         };
         let byte = |a: u8, b: u8| -> Option<u8> { Some((nibble(a)? << 4) | nibble(b)?) };
         return match bytes.len() {
-            3 => Some((nibble(bytes[0])? * 17, nibble(bytes[1])? * 17, nibble(bytes[2])? * 17, 1.0)),
+            3 => Some((
+                nibble(bytes[0])? * 17,
+                nibble(bytes[1])? * 17,
+                nibble(bytes[2])? * 17,
+                1.0,
+            )),
             4 => Some((
                 nibble(bytes[0])? * 17,
                 nibble(bytes[1])? * 17,
                 nibble(bytes[2])? * 17,
                 (nibble(bytes[3])? * 17) as f64 / 255.0,
             )),
-            6 => Some((byte(bytes[0], bytes[1])?, byte(bytes[2], bytes[3])?, byte(bytes[4], bytes[5])?, 1.0)),
+            6 => Some((
+                byte(bytes[0], bytes[1])?,
+                byte(bytes[2], bytes[3])?,
+                byte(bytes[4], bytes[5])?,
+                1.0,
+            )),
             8 => Some((
                 byte(bytes[0], bytes[1])?,
                 byte(bytes[2], bytes[3])?,
@@ -1100,8 +1348,22 @@ mod tests {
             "appState": {"viewBackgroundColor": "#ffffff"}
         }"##;
 
-        let light1 = render_to_svg(json, &RenderOptions { dark: false, roughness: true }).unwrap();
-        let light2 = render_to_svg(json, &RenderOptions { dark: false, roughness: true }).unwrap();
+        let light1 = render_to_svg(
+            json,
+            &RenderOptions {
+                dark: false,
+                roughness: true,
+            },
+        )
+        .unwrap();
+        let light2 = render_to_svg(
+            json,
+            &RenderOptions {
+                dark: false,
+                roughness: true,
+            },
+        )
+        .unwrap();
         assert_eq!(light1.svg, light2.svg);
         assert_eq!(light1.element_count, 10);
         assert_eq!(light1.background_color, "#ffffff");
@@ -1111,7 +1373,14 @@ mod tests {
         assert!(light1.svg.contains("data:image/png;base64,iVBORw0KGgo="));
         assert!(light1.svg.contains("clip-path=\"url(#frame-0)\""));
 
-        let dark = render_to_svg(json, &RenderOptions { dark: true, roughness: true }).unwrap();
+        let dark = render_to_svg(
+            json,
+            &RenderOptions {
+                dark: true,
+                roughness: true,
+            },
+        )
+        .unwrap();
         assert_eq!(dark.background_color, "#121212");
         assert_ne!(light1.svg, dark.svg);
     }
@@ -1119,7 +1388,10 @@ mod tests {
     #[test]
     fn empty_and_extreme_coords_and_xss_color() {
         let empty = r#"{"elements": [{"type": "rectangle", "isDeleted": true}]}"#;
-        assert_eq!(render_to_svg(empty, &RenderOptions::default()).unwrap_err(), ExcalidrawError::EmptyScene);
+        assert_eq!(
+            render_to_svg(empty, &RenderOptions::default()).unwrap_err(),
+            ExcalidrawError::EmptyScene
+        );
 
         let extreme = r##"{"elements": [
             {"type": "rectangle", "x": -10, "y": -20, "width": -50, "height": -30, "strokeColor": "\"><script>", "backgroundColor": "url(http://evil)"}

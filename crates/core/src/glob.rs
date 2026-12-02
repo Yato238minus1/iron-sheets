@@ -15,7 +15,11 @@ impl ExcludeSet {
     pub fn new<S: AsRef<str>>(patterns: &[S]) -> Self {
         let mut s = ExcludeSet::default();
         for p in patterns {
-            let p = p.as_ref().trim().trim_end_matches('/').trim_start_matches("./");
+            let p = p
+                .as_ref()
+                .trim()
+                .trim_end_matches('/')
+                .trim_start_matches("./");
             if p.is_empty() || p.starts_with('#') {
                 continue;
             }
@@ -34,7 +38,8 @@ impl ExcludeSet {
 
     /// `rel` uses `/` separators and is relative to the root; `name` is its last segment.
     pub fn matches(&self, rel: &str, name: &str) -> bool {
-        self.name_pats.iter().any(|p| glob_match(p, name)) || self.path_pats.iter().any(|p| glob_match(p, rel))
+        self.name_pats.iter().any(|p| glob_match(p, name))
+            || self.path_pats.iter().any(|p| glob_match(p, rel))
     }
 }
 
@@ -215,7 +220,11 @@ mod tests {
         ];
         for p in pats {
             for t in texts {
-                assert_eq!(glob_match(p, t), ref_glob_match(p, t), "pat={p:?} text={t:?}");
+                assert_eq!(
+                    glob_match(p, t),
+                    ref_glob_match(p, t),
+                    "pat={p:?} text={t:?}"
+                );
             }
         }
         // Long (> 256 byte) text exercises heap fallback cleanly.
@@ -228,10 +237,19 @@ mod tests {
     #[test]
     fn adversarial_patterns_do_not_backtrack() {
         let t0 = std::time::Instant::now();
-        assert!(!glob_match("**/*/*/*/*/*/*/*/*/*/*/*/*.md", "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x.txt"));
+        assert!(!glob_match(
+            "**/*/*/*/*/*/*/*/*/*/*/*/*.md",
+            "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x.txt"
+        ));
         assert!(!glob_match("a*a*a*a*a*a*a*a*a*a*a*a*a*b", &"a".repeat(120)));
-        assert!(!glob_match("**/a/**/b/**/c/**/d/**/e/**/z", "a/b/c/d/e/a/b/c/d/e/a/b/c/d/e/x"));
-        assert!(glob_match("**/a/**/b/**/c/**/d/**/e/**/z", "x/a/y/b/c/d/w/e/z"));
+        assert!(!glob_match(
+            "**/a/**/b/**/c/**/d/**/e/**/z",
+            "a/b/c/d/e/a/b/c/d/e/a/b/c/d/e/x"
+        ));
+        assert!(glob_match(
+            "**/a/**/b/**/c/**/d/**/e/**/z",
+            "x/a/y/b/c/d/w/e/z"
+        ));
         assert!(t0.elapsed() < std::time::Duration::from_millis(50));
     }
 
@@ -243,7 +261,14 @@ mod tests {
             s.hash(&mut h);
             h.finish()
         };
-        let s = ExcludeSet::new(&["node_modules", "*.tmp", "drafts/", "# c", "", "build/out/**"]);
+        let s = ExcludeSet::new(&[
+            "node_modules",
+            "*.tmp",
+            "drafts/",
+            "# c",
+            "",
+            "build/out/**",
+        ]);
         let s_same = ExcludeSet::new(&["node_modules", "*.tmp", "drafts", "build/out/**"]);
         let s_diff = ExcludeSet::new(&["node_modules", "*.bak"]);
         assert_eq!(s, s_same);

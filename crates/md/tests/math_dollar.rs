@@ -23,7 +23,10 @@ fn inline_math(text: &str) -> Vec<String> {
 fn hl_math(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     highlight(text, &mut out);
-    out.iter().filter(|s| s.tok == Tok::Math).map(|s| text[s.range.clone()].to_owned()).collect()
+    out.iter()
+        .filter(|s| s.tok == Tok::Math)
+        .map(|s| text[s.range.clone()].to_owned())
+        .collect()
 }
 
 const CASES: &[(&str, &[&str])] = &[
@@ -77,13 +80,24 @@ fn soft_line_break_inside_formula() {
 #[test]
 fn fenced_code_keeps_dollars() {
     let d = parse_checked("```\n$x + y $ and $ z $\n```\n");
-    assert_eq!(d.blocks[0].kind, BlockKind::Code { lang: "".into(), text: "$x + y $ and $ z $".into() });
+    assert_eq!(
+        d.blocks[0].kind,
+        BlockKind::Code {
+            lang: "".into(),
+            text: "$x + y $ and $ z $".into()
+        }
+    );
 }
 
 #[test]
 fn text_without_mask_leaks() {
     // Masked bytes never reach the model, also when the formula is not accepted by comrak.
-    for t in ["> $ x + y $\n", "- $x + y $\n", "| a | $ x + y $ |\n|---|---|\n| 1 | 2 |\n", "# H $ x + y $\n"] {
+    for t in [
+        "> $ x + y $\n",
+        "- $x + y $\n",
+        "| a | $ x + y $ |\n|---|---|\n| 1 | 2 |\n",
+        "# H $ x + y $\n",
+    ] {
         let d = parse_checked(t);
         let s = format!("{d:?}");
         assert!(!s.contains("\\u{1}"), "{t:?}: {s}");
@@ -93,7 +107,12 @@ fn text_without_mask_leaks() {
 #[test]
 fn display_block_unchanged() {
     let d = parse_checked("$$ x + y $$\n\n$$\na\n$$\n");
-    assert_eq!(d.blocks[0].kind, BlockKind::Math { source: "x + y".into() });
+    assert_eq!(
+        d.blocks[0].kind,
+        BlockKind::Math {
+            source: "x + y".into()
+        }
+    );
 }
 
 /// Masking replaces single bytes: block line ranges must equal those of the strict twin.
@@ -118,7 +137,11 @@ fn line_mapping_is_unchanged() {
     let ls: Vec<_> = s.blocks.iter().map(|b| b.lines.clone()).collect();
     assert_eq!(la, ls);
     // and the formulas are found
-    assert!(inline_math(relaxed).len() >= 7, "{:?}", inline_math(relaxed));
+    assert!(
+        inline_math(relaxed).len() >= 7,
+        "{:?}",
+        inline_math(relaxed)
+    );
 }
 
 #[test]

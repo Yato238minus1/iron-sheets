@@ -45,7 +45,10 @@ pub fn hit_text(hit: &SearchHit) -> HitText<'_> {
     let e = (hit.match_range.end as usize).saturating_sub(lead);
     let t = text.trim_start();
     let (s, e) = (s.min(t.len()), e.min(t.len()));
-    HitText { text: t, matched: (t.is_char_boundary(s) && t.is_char_boundary(e)).then_some((s, e)) }
+    HitText {
+        text: t,
+        matched: (t.is_char_boundary(s) && t.is_char_boundary(e)).then_some((s, e)),
+    }
 }
 
 #[derive(Default)]
@@ -111,7 +114,10 @@ impl SearchModel {
 
     fn searchable_note_paths(ix: &iron_sheets_core::index::Index) -> Vec<PathBuf> {
         ix.notes()
-            .filter(|n| n.kind != iron_sheets_core::FileKind::Excalidraw || iron_sheets_core::FileKind::is_excalidraw_md(&n.path))
+            .filter(|n| {
+                n.kind != iron_sheets_core::FileKind::Excalidraw
+                    || iron_sheets_core::FileKind::is_excalidraw_md(&n.path)
+            })
             .map(|n| n.path.clone())
             .collect()
     }
@@ -129,7 +135,11 @@ impl SearchModel {
         let ix_arc = indexer.index();
         let scanning = indexer.status().scanning;
         // shortcut: clones the text of every unsaved open note on the UI thread, fine for a few notes; upgrade to Arc<str> docs if that gets large.
-        let open: OpenTexts = docs.iter().filter(|d| d.is_dirty()).map(|d| (d.path.clone(), d.text.clone())).collect();
+        let open: OpenTexts = docs
+            .iter()
+            .filter(|d| d.is_dirty())
+            .map(|d| (d.path.clone(), d.text.clone()))
+            .collect();
         if let Some(ix) = ix_arc.try_read() {
             let paths = Self::searchable_note_paths(&ix);
             drop(ix);
@@ -144,7 +154,12 @@ impl SearchModel {
         }
     }
 
-    fn defer_after_scan(&mut self, handle: IndexHandle, notify: Arc<dyn Fn() + Send + Sync>, open: OpenTexts) {
+    fn defer_after_scan(
+        &mut self,
+        handle: IndexHandle,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        open: OpenTexts,
+    ) {
         self.clear();
         self.pending_since = None;
         if self.query.is_empty() {
@@ -158,7 +173,12 @@ impl SearchModel {
     }
 
     /// Starts a search now over `paths`, using `open` (unsaved texts) instead of the files on disk; `notify` is called from the search thread when results arrive.
-    pub fn start_with(&mut self, paths: Vec<PathBuf>, open: OpenTexts, notify: Arc<dyn Fn() + Send + Sync>) {
+    pub fn start_with(
+        &mut self,
+        paths: Vec<PathBuf>,
+        open: OpenTexts,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) {
         self.clear();
         self.pending_since = None;
         self.pending_after_scan = false;
@@ -166,7 +186,11 @@ impl SearchModel {
         if self.query.is_empty() {
             return;
         }
-        let q = SearchQuery { text: self.query.clone(), case_sensitive: self.case_sensitive, whole_word: self.whole_word };
+        let q = SearchQuery {
+            text: self.query.clone(),
+            case_sensitive: self.case_sensitive,
+            whole_word: self.whole_word,
+        };
         self.job = Some(SearchJob::start(paths, open, q, MAX_HITS, notify));
     }
 
@@ -185,11 +209,23 @@ impl SearchModel {
 
     /// Starts the search when `run_now` or the debounce elapsed. Returns the time to wait before the next call
     /// while a debounce is running.
-    pub fn schedule<U>(&mut self, state: &AppState<U>, run_now: bool, now: Instant) -> Option<Duration> {
+    pub fn schedule<U>(
+        &mut self,
+        state: &AppState<U>,
+        run_now: bool,
+        now: Instant,
+    ) -> Option<Duration> {
         self.schedule_parts(&state.waker, &state.indexer, &state.docs, run_now, now)
     }
 
-    fn schedule_parts(&mut self, waker: &Arc<dyn Waker>, indexer: &Indexer, docs: &DocStore, run_now: bool, now: Instant) -> Option<Duration> {
+    fn schedule_parts(
+        &mut self,
+        waker: &Arc<dyn Waker>,
+        indexer: &Indexer,
+        docs: &DocStore,
+        run_now: bool,
+        now: Instant,
+    ) -> Option<Duration> {
         if run_now {
             self.start_parts(waker, indexer, docs);
         } else if let Some(t) = self.pending_since {
@@ -234,10 +270,13 @@ impl SearchModel {
         let new = job.poll();
         let changed = !new.is_empty();
         let first_rows = changed && self.rows.is_empty();
-        let sel = self.sel.and_then(|i| self.rows.get(i).copied()).map(|r| match r {
-            SearchRow::File(g) => (self.groups[g].path.clone(), None),
-            SearchRow::Hit(g, h) => (self.groups[g].path.clone(), Some(h)),
-        });
+        let sel = self
+            .sel
+            .and_then(|i| self.rows.get(i).copied())
+            .map(|r| match r {
+                SearchRow::File(g) => (self.groups[g].path.clone(), None),
+                SearchRow::Hit(g, h) => (self.groups[g].path.clone(), Some(h)),
+            });
         for h in new {
             self.add_hit(h, roots);
         }
@@ -251,7 +290,10 @@ impl SearchModel {
                 self.sel = self.rows.iter().position(|r| *r == want);
             }
             if first_rows && self.sel.is_none() {
-                self.sel = self.rows.iter().position(|r| matches!(r, SearchRow::Hit(..)));
+                self.sel = self
+                    .rows
+                    .iter()
+                    .position(|r| matches!(r, SearchRow::Hit(..)));
             }
         }
     }
@@ -262,14 +304,33 @@ impl SearchModel {
         let gi = match self.index.get(&h.path) {
             Some(&g) => g,
             None => {
-                let rel = roots.iter().find_map(|r| h.path.strip_prefix(r).ok()).unwrap_or(&h.path);
-                let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let dir = rel.parent().map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-                let at = self.groups.partition_point(|g| (&g.dir, &g.name) <= (&dir, &name));
+                let rel = roots
+                    .iter()
+                    .find_map(|r| h.path.strip_prefix(r).ok())
+                    .unwrap_or(&h.path);
+                let name = rel
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let dir = rel
+                    .parent()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let at = self
+                    .groups
+                    .partition_point(|g| (&g.dir, &g.name) <= (&dir, &name));
                 for v in self.index.values_mut().filter(|v| **v >= at) {
                     *v += 1;
                 }
-                self.groups.insert(at, Group { path: h.path.clone(), name, dir, hits: Vec::new() });
+                self.groups.insert(
+                    at,
+                    Group {
+                        path: h.path.clone(),
+                        name,
+                        dir,
+                        hits: Vec::new(),
+                    },
+                );
                 self.index.insert(h.path.clone(), at);
                 at
             }
@@ -309,14 +370,24 @@ impl SearchModel {
             (Some(p), d) if d > 0 => (p + 1).min(n - 1),
             (Some(p), _) => p.saturating_sub(1),
         };
-        let row = self.rows.iter().enumerate().filter(|(_, r)| matches!(r, SearchRow::Hit(..))).nth(np).map(|(i, _)| i)?;
+        let row = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, SearchRow::Hit(..)))
+            .nth(np)
+            .map(|(i, _)| i)?;
         self.sel = Some(row);
         Some(row)
     }
 
     /// The selected row, else the first hit row (what Enter opens).
     pub fn enter_row(&self) -> Option<usize> {
-        self.sel.or_else(|| self.rows.iter().position(|r| matches!(r, SearchRow::Hit(..))))
+        self.sel.or_else(|| {
+            self.rows
+                .iter()
+                .position(|r| matches!(r, SearchRow::Hit(..)))
+        })
     }
 
     /// The command that opens `row` (a file header opens the file, a hit opens it at its line).
@@ -325,7 +396,11 @@ impl SearchModel {
             SearchRow::File(g) => (&self.groups[*g].path, None),
             SearchRow::Hit(g, h) => (&self.groups[*g].path, Some(self.groups[*g].hits[*h].line)),
         };
-        Some(Command::OpenPath { path: path.clone(), new_tab, line })
+        Some(Command::OpenPath {
+            path: path.clone(),
+            new_tab,
+            line,
+        })
     }
 
     /// Status line under the query field.
@@ -366,7 +441,11 @@ mod tests {
     }
 
     fn run(m: &mut SearchModel, d: &tempfile::TempDir) {
-        let paths = vec![d.path().join("b.md"), d.path().join("sub").join("a.md"), d.path().join("none.md")];
+        let paths = vec![
+            d.path().join("b.md"),
+            d.path().join("sub").join("a.md"),
+            d.path().join("none.md"),
+        ];
         m.start_with(paths, Default::default(), Arc::new(|| {}));
         let roots = vec![d.path().to_path_buf()];
         let t0 = Instant::now();
@@ -380,19 +459,43 @@ mod tests {
     #[test]
     fn groups_rows_and_open_commands() {
         let d = vault();
-        let mut m = SearchModel { query: "alpha".into(), case_sensitive: true, ..Default::default() };
+        let mut m = SearchModel {
+            query: "alpha".into(),
+            case_sensitive: true,
+            ..Default::default()
+        };
         run(&mut m, &d);
-        assert_eq!(m.counts(), (2, 1), "case sensitive: only b.md matches lowercase");
-        let mut m = SearchModel { query: "alpha".into(), ..Default::default() };
+        assert_eq!(
+            m.counts(),
+            (2, 1),
+            "case sensitive: only b.md matches lowercase"
+        );
+        let mut m = SearchModel {
+            query: "alpha".into(),
+            ..Default::default()
+        };
         run(&mut m, &d);
         assert_eq!(m.counts(), (3, 2));
         // Groups are sorted by (dir, name): root file first, then sub/a.md.
-        assert_eq!(m.rows(), &[SearchRow::File(0), SearchRow::Hit(0, 0), SearchRow::Hit(0, 1), SearchRow::File(1), SearchRow::Hit(1, 0)]);
+        assert_eq!(
+            m.rows(),
+            &[
+                SearchRow::File(0),
+                SearchRow::Hit(0, 0),
+                SearchRow::Hit(0, 1),
+                SearchRow::File(1),
+                SearchRow::Hit(1, 0)
+            ]
+        );
         assert_eq!(m.group(0).name, "b.md");
         assert_eq!(m.group(1).dir, "sub");
         assert_eq!(m.status_text(), "3 hits in 2 files");
         match m.open_row(2, true) {
-            Some(Command::OpenPath { path, new_tab, line }) => {
+            Some(Command::OpenPath {
+                path,
+                new_tab,
+                line,
+            }) => {
                 assert_eq!(path, d.path().join("b.md"));
                 assert!(new_tab);
                 assert_eq!(line, Some(1));
@@ -409,7 +512,10 @@ mod tests {
     #[test]
     fn selection_skips_headers() {
         let d = vault();
-        let mut m = SearchModel { query: "alpha".into(), ..Default::default() };
+        let mut m = SearchModel {
+            query: "alpha".into(),
+            ..Default::default()
+        };
         run(&mut m, &d);
         assert_eq!(m.enter_row(), Some(1));
         assert_eq!(m.selected(), Some(1), "first hit preselected");
@@ -427,7 +533,10 @@ mod tests {
     #[test]
     fn no_results_status() {
         let d = vault();
-        let mut m = SearchModel { query: "zzz".into(), ..Default::default() };
+        let mut m = SearchModel {
+            query: "zzz".into(),
+            ..Default::default()
+        };
         run(&mut m, &d);
         assert_eq!(m.status_text(), "No results for 'zzz'");
         assert_eq!(m.selected(), None);
@@ -452,7 +561,13 @@ mod tests {
 
     #[test]
     fn hit_text_trims_and_checks_boundaries() {
-        let mk = |t: &str, r: std::ops::Range<u32>| SearchHit { path: PathBuf::new(), line: 0, col: 0, line_text: t.into(), match_range: r };
+        let mk = |t: &str, r: std::ops::Range<u32>| SearchHit {
+            path: PathBuf::new(),
+            line: 0,
+            col: 0,
+            line_text: t.into(),
+            match_range: r,
+        };
         let h = mk("   foo bar", 7..10);
         let t = hit_text(&h);
         assert_eq!(t.text, "foo bar");
@@ -463,13 +578,19 @@ mod tests {
 
     #[test]
     fn start_is_non_blocking_and_waits_for_initial_scan() {
-        let (d, mut state) = crate::test_support::state_with(&[("a.md", "alpha needle\n"), ("b.md", "needle two\n")]);
+        let (d, mut state) = crate::test_support::state_with(&[
+            ("a.md", "alpha needle\n"),
+            ("b.md", "needle two\n"),
+        ]);
         let roots = state.workspace.roots.clone();
 
         // Write-locked index: start() does not block, defers, and poll() starts search once unlocked.
         let ix_arc = state.indexer.index();
         let write_guard = ix_arc.write();
-        let mut m = SearchModel { query: "needle".into(), ..Default::default() };
+        let mut m = SearchModel {
+            query: "needle".into(),
+            ..Default::default()
+        };
         m.start(&state);
         assert_eq!(m.status_text(), "indexing workspace...");
         assert!(!m.status_finished());
@@ -488,12 +609,19 @@ mod tests {
         // Scanning workspace with empty index defers until scan completes, then kicks off search in poll().
         let big_dir = d.path().join("big_ws");
         std::fs::create_dir_all(&big_dir).expect("mkdir");
-        let chunk = format!("# Note\ntarget_token\n{}", "alpha [[other]] #tag\n".repeat(40_000));
+        let chunk = format!(
+            "# Note\ntarget_token\n{}",
+            "alpha [[other]] #tag\n".repeat(40_000)
+        );
         for i in 0..4 {
             std::fs::write(big_dir.join(format!("big{i}.md")), &chunk).expect("write");
         }
-        state.indexer = iron_sheets_core::index::Indexer::spawn(vec![big_dir.clone()], None, Arc::new(|| {}));
-        let mut m2 = SearchModel { query: "target_token".into(), ..Default::default() };
+        state.indexer =
+            iron_sheets_core::index::Indexer::spawn(vec![big_dir.clone()], None, Arc::new(|| {}));
+        let mut m2 = SearchModel {
+            query: "target_token".into(),
+            ..Default::default()
+        };
         m2.start(&state);
         if m2.pending_after_scan {
             assert_eq!(m2.status_text(), "indexing workspace...");
@@ -522,7 +650,10 @@ mod tests {
             paths.push(p);
         }
         paths.reverse();
-        let mut m = SearchModel { query: "needle".into(), ..Default::default() };
+        let mut m = SearchModel {
+            query: "needle".into(),
+            ..Default::default()
+        };
         let t0 = Instant::now();
         m.start_with(paths, Default::default(), Arc::new(|| {}));
         let roots = vec![d.path().to_path_buf()];
@@ -533,7 +664,9 @@ mod tests {
             if first_hit.is_none() && m.counts().0 > 0 {
                 first_hit = Some(t0.elapsed());
             }
-            let now: Vec<PathBuf> = (0..m.groups.len()).map(|g| m.group(g).path.clone()).collect();
+            let now: Vec<PathBuf> = (0..m.groups.len())
+                .map(|g| m.group(g).path.clone())
+                .collect();
             let kept: Vec<&PathBuf> = now.iter().filter(|p| shown.contains(p)).collect();
             if !kept.iter().copied().eq(shown.iter()) {
                 reorders += 1;
@@ -545,26 +678,51 @@ mod tests {
         eprintln!("time to first hit {first_hit:?}, polls with reordered rows: {reorders}");
         assert_eq!(m.counts(), (2000, 2000));
         assert_eq!(reorders, 0);
-        let keys: Vec<_> = (0..m.groups.len()).map(|g| (m.group(g).dir.clone(), m.group(g).name.clone())).collect();
-        assert!(keys.windows(2).all(|w| w[0] <= w[1]), "final order is sorted");
+        let keys: Vec<_> = (0..m.groups.len())
+            .map(|g| (m.group(g).dir.clone(), m.group(g).name.clone()))
+            .collect();
+        assert!(
+            keys.windows(2).all(|w| w[0] <= w[1]),
+            "final order is sorted"
+        );
     }
 
     #[test]
     fn unsaved_edit_is_found_and_stale_disk_text_is_not() {
-        let (_d, mut state) = crate::test_support::state_with(&[("a.md", "old text\nneedle on disk\n"), ("b.md", "needle b\n")]);
+        let (_d, mut state) = crate::test_support::state_with(&[
+            ("a.md", "old text\nneedle on disk\n"),
+            ("b.md", "needle b\n"),
+        ]);
         let roots = state.workspace.roots.clone();
         let a = state.vault_path("a.md");
         state.docs.open(&a).expect("open");
-        assert!(state.docs.get_mut(&a).expect("doc").apply_edit(0..0, "intro\nneedle fresh\n"));
-        let mut m = SearchModel { query: "needle".into(), ..Default::default() };
+        assert!(
+            state
+                .docs
+                .get_mut(&a)
+                .expect("doc")
+                .apply_edit(0..0, "intro\nneedle fresh\n")
+        );
+        let mut m = SearchModel {
+            query: "needle".into(),
+            ..Default::default()
+        };
         m.start(&state);
         let t0 = Instant::now();
         while !m.status_finished() && t0.elapsed() < Duration::from_secs(10) {
             m.poll(&roots);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(m.counts(), (3, 2), "two hits in the buffer of a.md, one in b.md");
+        assert_eq!(
+            m.counts(),
+            (3, 2),
+            "two hits in the buffer of a.md, one in b.md"
+        );
         let lines: Vec<u32> = m.group(0).hits.iter().map(|h| h.line).collect();
-        assert_eq!(lines, vec![1, 3], "line numbers of the buffer, not of the file");
+        assert_eq!(
+            lines,
+            vec![1, 3],
+            "line numbers of the buffer, not of the file"
+        );
     }
 }

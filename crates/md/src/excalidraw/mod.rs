@@ -6,7 +6,9 @@ pub mod schema;
 pub mod svg;
 
 pub use extract::{DrawingFormat, EmbeddedFileRef, ExtractedDrawing, extract_drawing};
-pub use schema::{ExcalidrawAppState, ExcalidrawElement, ExcalidrawFile, ExcalidrawScene, FontFamily, Roundness};
+pub use schema::{
+    ExcalidrawAppState, ExcalidrawElement, ExcalidrawFile, ExcalidrawScene, FontFamily, Roundness,
+};
 pub use svg::{RenderOptions, RenderedSvg, scene_to_svg};
 
 /// Maximum accepted raw `.excalidraw` or `.excalidraw.md` file size (16 MiB).
@@ -38,12 +40,22 @@ pub enum ExcalidrawError {
 impl std::fmt::Display for ExcalidrawError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TooLarge => write!(f, "Excalidraw file exceeds {} MB limit", MAX_INPUT_BYTES / (1024 * 1024)),
+            Self::TooLarge => write!(
+                f,
+                "Excalidraw file exceeds {} MB limit",
+                MAX_INPUT_BYTES / (1024 * 1024)
+            ),
             Self::InvalidFormat(msg) => write!(f, "Invalid Excalidraw format: {msg}"),
-            Self::DecompressionFailed(msg) => write!(f, "Failed to decompress Excalidraw data: {msg}"),
-            Self::DecompressionLimit => write!(f, "Decompressed Excalidraw data exceeds safety limit"),
+            Self::DecompressionFailed(msg) => {
+                write!(f, "Failed to decompress Excalidraw data: {msg}")
+            }
+            Self::DecompressionLimit => {
+                write!(f, "Decompressed Excalidraw data exceeds safety limit")
+            }
             Self::InvalidJson(msg) => write!(f, "Invalid Excalidraw JSON: {msg}"),
-            Self::TooManyElements => write!(f, "Excalidraw scene exceeds {MAX_ELEMENTS} element limit"),
+            Self::TooManyElements => {
+                write!(f, "Excalidraw scene exceeds {MAX_ELEMENTS} element limit")
+            }
             Self::TooManyPoints => write!(f, "Excalidraw scene exceeds point count limit"),
             Self::EmptyScene => write!(f, "Empty Excalidraw drawing"),
             Self::SvgTooLarge => write!(f, "Generated SVG exceeds size limit"),
@@ -124,7 +136,13 @@ mod tests {
         );
         let md_svg = render_to_svg(&md, &RenderOptions::default()).unwrap();
         assert_eq!(raw_svg.svg, md_svg.svg);
-        assert_eq!(md_svg.embedded_files, vec![EmbeddedFileRef { file_id: "abc123".into(), target: "assets/photo.png".into() }]);
+        assert_eq!(
+            md_svg.embedded_files,
+            vec![EmbeddedFileRef {
+                file_id: "abc123".into(),
+                target: "assets/photo.png".into()
+            }]
+        );
     }
 
     #[test]
@@ -149,6 +167,10 @@ mod tests {
         let out = render_to_svg(&json, &RenderOptions::default()).unwrap();
         let elapsed = start.elapsed();
         assert_eq!(out.element_count, 5000);
-        assert!(elapsed.as_millis() < 500, "5000-element render took {:?}", elapsed);
+        assert!(
+            elapsed.as_millis() < 500,
+            "5000-element render took {:?}",
+            elapsed
+        );
     }
 }

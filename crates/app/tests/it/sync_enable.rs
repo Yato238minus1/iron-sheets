@@ -25,7 +25,9 @@ fn enabling_sync_moves_the_preview_to_the_editor() {
     let fx = Fx::new();
     let mut text = String::new();
     for i in 0..400 {
-        text.push_str(&format!("## Heading {i}\n\nParagraph {i} with a little text to fill the row.\n\n"));
+        text.push_str(&format!(
+            "## Heading {i}\n\nParagraph {i} with a little text to fill the row.\n\n"
+        ));
     }
     let note = fx.notes().join("Long.md");
     std::fs::write(&note, text).unwrap();
@@ -33,17 +35,33 @@ fn enabling_sync_moves_the_preview_to_the_editor() {
     o.config.sync_scroll = false;
     let mut h = harness(o);
     h.set_size(vec2(1100.0, 700.0));
-    st(&mut h).commands.push(Command::OpenPath { path: note, new_tab: true, line: None });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: note,
+        new_tab: true,
+        line: None,
+    });
     steps(&mut h, 800);
     let tab = st(&mut h).tabs.active.unwrap();
     // Sync off: scroll only the editor far down.
     st(&mut h).tabs.tabs[tab].editor_scroll.force = Some(6000.0);
     steps(&mut h, 300);
-    let (eo, po) = (st(&mut h).tabs.tabs[tab].editor_scroll.offset, st(&mut h).tabs.tabs[tab].preview_scroll.offset);
-    assert!(eo > 5000.0 && po < 100.0, "precondition: editor {eo}, preview {po}");
+    let (eo, po) = (
+        st(&mut h).tabs.tabs[tab].editor_scroll.offset,
+        st(&mut h).tabs.tabs[tab].preview_scroll.offset,
+    );
+    assert!(
+        eo > 5000.0 && po < 100.0,
+        "precondition: editor {eo}, preview {po}"
+    );
     st(&mut h).commands.push(Command::ToggleSyncScroll);
     steps(&mut h, 600);
     let t = &st(&mut h).tabs.tabs[tab];
-    let (el, pl) = (t.editor_scroll.map.line_for_y(t.editor_scroll.offset), t.preview_scroll.map.line_for_y(t.preview_scroll.offset));
-    assert!((el - pl).abs() < 8.0, "preview at source line {pl}, editor at {el}");
+    let (el, pl) = (
+        t.editor_scroll.map.line_for_y(t.editor_scroll.offset),
+        t.preview_scroll.map.line_for_y(t.preview_scroll.offset),
+    );
+    assert!(
+        (el - pl).abs() < 8.0,
+        "preview at source line {pl}, editor at {el}"
+    );
 }

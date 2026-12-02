@@ -1,7 +1,9 @@
 //! Quick switcher (files) and command palette: egui widgets. Ranking and selection live in `palette_model`.
 use crate::palette_model::{Nav, RowKind};
 use crate::state::AppState;
-use egui::{Align2, Color32, Key, Modifiers, Sense, TextFormat, WidgetInfo, pos2, text::LayoutJob, vec2};
+use egui::{
+    Align2, Color32, Key, Modifiers, Sense, TextFormat, WidgetInfo, pos2, text::LayoutJob, vec2,
+};
 
 pub use crate::palette_model::PaletteMode;
 
@@ -52,8 +54,17 @@ fn job(text: &str, pos: &[u32], base: Color32, hi: Color32, font: egui::FontId) 
     let mut j = LayoutJob::default();
     j.wrap.max_rows = 1;
     j.wrap.max_width = f32::INFINITY;
-    let normal = TextFormat { font_id: font.clone(), color: base, ..Default::default() };
-    let strong = TextFormat { font_id: font, color: hi, underline: egui::Stroke::new(1.0, hi), ..Default::default() };
+    let normal = TextFormat {
+        font_id: font.clone(),
+        color: base,
+        ..Default::default()
+    };
+    let strong = TextFormat {
+        font_id: font,
+        color: hi,
+        underline: egui::Stroke::new(1.0, hi),
+        ..Default::default()
+    };
     let mut buf = String::new();
     let mut cur_hi = false;
     let mut p = pos.iter().peekable();
@@ -63,7 +74,15 @@ fn job(text: &str, pos: &[u32], base: Color32, hi: Color32, font: egui::FontId) 
         }
         let is_hi = p.peek().is_some_and(|&&x| x as usize == i);
         if is_hi != cur_hi && !buf.is_empty() {
-            j.append(&buf, 0.0, if cur_hi { strong.clone() } else { normal.clone() });
+            j.append(
+                &buf,
+                0.0,
+                if cur_hi {
+                    strong.clone()
+                } else {
+                    normal.clone()
+                },
+            );
             buf.clear();
         }
         cur_hi = is_hi;
@@ -86,7 +105,12 @@ impl Palette {
         state.palette = model;
     }
 
-    fn show_model(&mut self, ctx: &egui::Context, state: &mut AppState, model: &mut crate::palette_model::PaletteModel) {
+    fn show_model(
+        &mut self,
+        ctx: &egui::Context,
+        state: &mut AppState,
+        model: &mut crate::palette_model::PaletteModel,
+    ) {
         if self.seen != model.open_seq {
             self.seen = model.open_seq;
             self.focus = true;
@@ -152,102 +176,166 @@ impl Palette {
             return;
         }
 
-        let area = egui::Modal::default_area(egui::Id::NULL.with("iron_sheets_palette")).anchor(Align2::CENTER_TOP, vec2(0.0, top_gap));
+        let area = egui::Modal::default_area(egui::Id::NULL.with("iron_sheets_palette"))
+            .anchor(Align2::CENTER_TOP, vec2(0.0, top_gap));
         let mut clicked: Option<(usize, bool)> = None;
-        let resp = egui::Modal::new(egui::Id::NULL.with("iron_sheets_palette")).area(area).show(ctx, |ui| {
-            ui.set_width(580.0_f32.min((ctx.content_rect().width() - 40.0).max(120.0)));
-            let hint = model.placeholder();
-            let te = egui::TextEdit::singleline(&mut model.query).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(6, 6));
-            let r = ui.add(te);
-            crate::theme::name_field(&r, "Quick switcher");
-            if self.focus {
-                r.request_focus();
-                self.focus = false;
-            }
-            if r.changed() {
-                model.query_changed();
-                self.scroll_to = Some(0.0);
-            }
-            ui.add_space(4.0);
-            let n = model.rows().len();
-            if let Some(status) = model.status() {
-                ui.weak(status);
-            }
-            if n == 0 {
-                if model.status().is_none() {
-                    ui.weak("No matches");
+        let resp = egui::Modal::new(egui::Id::NULL.with("iron_sheets_palette"))
+            .area(area)
+            .show(ctx, |ui| {
+                ui.set_width(580.0_f32.min((ctx.content_rect().width() - 40.0).max(120.0)));
+                let hint = model.placeholder();
+                let te = egui::TextEdit::singleline(&mut model.query)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(6, 6));
+                let r = ui.add(te);
+                crate::theme::name_field(&r, "Quick switcher");
+                if self.focus {
+                    r.request_focus();
+                    self.focus = false;
                 }
-                return;
-            }
-            let mut area = egui::ScrollArea::vertical().id_salt("palette_list").max_height(list_h).auto_shrink([false, true]);
-            if let Some(y) = self.scroll_to.take() {
-                area = area.vertical_scroll_offset(y);
-            }
-            let out = area.show_rows(ui, ROW_H, n, |ui, range| {
-                for i in range {
-                    let row = &model.rows()[i];
-                    let sel = model.selected();
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-                    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, i == sel, &row.name));
-                    crate::theme::focus_ring(ui, rect, &resp);
-                    if i == sel {
-                        ui.painter().rect_filled(rect, 3.0, crate::theme::selected_bg(ui.visuals()));
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                if r.changed() {
+                    model.query_changed();
+                    self.scroll_to = Some(0.0);
+                }
+                ui.add_space(4.0);
+                let n = model.rows().len();
+                if let Some(status) = model.status() {
+                    ui.weak(status);
+                }
+                if n == 0 {
+                    if model.status().is_none() {
+                        ui.weak("No matches");
                     }
-                    let font = egui::TextStyle::Body.resolve(ui.style());
-                    let is_sel = i == sel;
-                    let base = crate::theme::row_text_color(
-                        ui.visuals(),
-                        if is_sel { crate::theme::RowKind::Active } else { crate::theme::RowKind::Normal },
-                        resp.hovered(),
-                    );
-                    let hi = ui.visuals().warn_fg_color;
-                    let weak = if is_sel { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
-                    let painter = ui.painter().with_clip_rect(rect);
-                    let small = egui::TextStyle::Small.resolve(ui.style());
-                    let hint_galley = if row.hint.is_empty() {
-                        None
-                    } else {
-                        Some(painter.layout_no_wrap(row.hint.clone(), small.clone(), weak))
-                    };
-                    let hint_w = hint_galley.as_ref().map_or(0.0, |g| g.size().x);
-                    let right_limit = if hint_galley.is_some() { rect.right() - 8.0 - hint_w - 10.0 } else { rect.right() - 8.0 };
-                    let text_clip = egui::Rect::from_min_max(rect.min, pos2(right_limit.max(rect.left()), rect.bottom()));
-                    let text_painter = ui.painter().with_clip_rect(text_clip.intersect(rect));
-                    let g = text_painter.layout_job(job(&row.name, &row.name_pos, base, hi, font.clone()));
-                    let mut x = rect.left() + 8.0;
-                    let w = g.size().x;
-                    text_painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, base);
-                    x += w + 10.0;
-                    if !row.dir.is_empty() && x < right_limit {
-                        let max_dir_w = (right_limit - x).max(0.0);
-                        let fitted = fit_dir_text(&row.dir, max_dir_w, |s| {
-                            text_painter.layout_no_wrap(s.to_string(), small.clone(), weak).size().x
+                    return;
+                }
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt("palette_list")
+                    .max_height(list_h)
+                    .auto_shrink([false, true]);
+                if let Some(y) = self.scroll_to.take() {
+                    area = area.vertical_scroll_offset(y);
+                }
+                let out = area.show_rows(ui, ROW_H, n, |ui, range| {
+                    for i in range {
+                        let row = &model.rows()[i];
+                        let sel = model.selected();
+                        let (rect, resp) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                        resp.widget_info(|| {
+                            WidgetInfo::selected(egui::Role::Button, true, i == sel, &row.name)
                         });
-                        if !fitted.is_empty() {
-                            let kept_chars = fitted.chars().count().saturating_sub(usize::from(fitted.ends_with('…')));
-                            let pos: Vec<u32> = if fitted == row.dir {
-                                row.dir_pos.clone()
+                        crate::theme::focus_ring(ui, rect, &resp);
+                        if i == sel {
+                            ui.painter().rect_filled(
+                                rect,
+                                3.0,
+                                crate::theme::selected_bg(ui.visuals()),
+                            );
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                3.0,
+                                ui.visuals().widgets.hovered.weak_bg_fill,
+                            );
+                        }
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let is_sel = i == sel;
+                        let base = crate::theme::row_text_color(
+                            ui.visuals(),
+                            if is_sel {
+                                crate::theme::RowKind::Active
                             } else {
-                                row.dir_pos.iter().copied().filter(|&p| (p as usize) < kept_chars).collect()
-                            };
-                            let g = text_painter.layout_job(job(&fitted, &pos, weak, hi, small));
-                            text_painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, weak);
+                                crate::theme::RowKind::Normal
+                            },
+                            resp.hovered(),
+                        );
+                        let hi = ui.visuals().warn_fg_color;
+                        let weak = if is_sel {
+                            ui.visuals().text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        let painter = ui.painter().with_clip_rect(rect);
+                        let small = egui::TextStyle::Small.resolve(ui.style());
+                        let hint_galley = if row.hint.is_empty() {
+                            None
+                        } else {
+                            Some(painter.layout_no_wrap(row.hint.clone(), small.clone(), weak))
+                        };
+                        let hint_w = hint_galley.as_ref().map_or(0.0, |g| g.size().x);
+                        let right_limit = if hint_galley.is_some() {
+                            rect.right() - 8.0 - hint_w - 10.0
+                        } else {
+                            rect.right() - 8.0
+                        };
+                        let text_clip = egui::Rect::from_min_max(
+                            rect.min,
+                            pos2(right_limit.max(rect.left()), rect.bottom()),
+                        );
+                        let text_painter = ui.painter().with_clip_rect(text_clip.intersect(rect));
+                        let g = text_painter.layout_job(job(
+                            &row.name,
+                            &row.name_pos,
+                            base,
+                            hi,
+                            font.clone(),
+                        ));
+                        let mut x = rect.left() + 8.0;
+                        let w = g.size().x;
+                        text_painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, base);
+                        x += w + 10.0;
+                        if !row.dir.is_empty() && x < right_limit {
+                            let max_dir_w = (right_limit - x).max(0.0);
+                            let fitted = fit_dir_text(&row.dir, max_dir_w, |s| {
+                                text_painter
+                                    .layout_no_wrap(s.to_string(), small.clone(), weak)
+                                    .size()
+                                    .x
+                            });
+                            if !fitted.is_empty() {
+                                let kept_chars = fitted
+                                    .chars()
+                                    .count()
+                                    .saturating_sub(usize::from(fitted.ends_with('…')));
+                                let pos: Vec<u32> = if fitted == row.dir {
+                                    row.dir_pos.clone()
+                                } else {
+                                    row.dir_pos
+                                        .iter()
+                                        .copied()
+                                        .filter(|&p| (p as usize) < kept_chars)
+                                        .collect()
+                                };
+                                let g =
+                                    text_painter.layout_job(job(&fitted, &pos, weak, hi, small));
+                                text_painter.galley(
+                                    pos2(x, rect.center().y - g.size().y / 2.0),
+                                    g,
+                                    weak,
+                                );
+                            }
+                        }
+                        if let Some(hg) = hint_galley {
+                            painter.galley(
+                                pos2(
+                                    rect.right() - 8.0 - hg.size().x,
+                                    rect.center().y - hg.size().y / 2.0,
+                                ),
+                                hg,
+                                weak,
+                            );
+                        }
+                        // Middle-click opens a note in a new tab; it never runs a command (a stray wheel-click on "Quit").
+                        let mid = resp.middle_clicked()
+                            && matches!(row.kind, RowKind::File(_) | RowKind::Create(_));
+                        if resp.clicked() || mid {
+                            clicked = Some((i, mid || ui.input(|i| i.modifiers.command)));
                         }
                     }
-                    if let Some(hg) = hint_galley {
-                        painter.galley(pos2(rect.right() - 8.0 - hg.size().x, rect.center().y - hg.size().y / 2.0), hg, weak);
-                    }
-                    // Middle-click opens a note in a new tab; it never runs a command (a stray wheel-click on "Quit").
-                    let mid = resp.middle_clicked() && matches!(row.kind, RowKind::File(_) | RowKind::Create(_));
-                    if resp.clicked() || mid {
-                        clicked = Some((i, mid || ui.input(|i| i.modifiers.command)));
-                    }
-                }
+                });
+                self.scroll_y = out.state.clamped_offset().y;
             });
-            self.scroll_y = out.state.clamped_offset().y;
-        });
         if let Some((i, nt)) = clicked {
             model.activate(i, nt, state);
         } else if resp.should_close() {

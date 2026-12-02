@@ -8,12 +8,20 @@ fn restored_tabs_are_prefetched_in_the_background() {
     let fx = Fx::new();
     let names = ["T0.md", "T1.md", "T2.md", "T3.md"];
     for n in names {
-        std::fs::write(fx.notes().join(n), format!("# {n}\n\n{}", "lorem ipsum dolor sit amet\n".repeat(60_000))).expect("write");
+        std::fs::write(
+            fx.notes().join(n),
+            format!("# {n}\n\n{}", "lorem ipsum dolor sit amet\n".repeat(60_000)),
+        )
+        .expect("write");
     }
     {
         let mut h = harness(fx.opts(vec![fx.notes()]));
         for n in names {
-            h.state_mut().app().state.commands.push(Command::OpenPath { path: fx.notes().join(n), new_tab: true, line: None });
+            h.state_mut().app().state.commands.push(Command::OpenPath {
+                path: fx.notes().join(n),
+                new_tab: true,
+                line: None,
+            });
             settle(&mut h);
         }
         h.state_mut().app().on_quit();
@@ -28,7 +36,13 @@ fn restored_tabs_are_prefetched_in_the_background() {
         h.step();
         std::thread::sleep(Duration::from_millis(10));
         let st = &h.state().app.as_ref().expect("app").state;
-        if st.tabs.tabs.iter().filter(|t| st.docs.get(&t.path).is_none()).all(|t| st.docs.prefetch.has(&t.path)) {
+        if st
+            .tabs
+            .tabs
+            .iter()
+            .filter(|t| st.docs.get(&t.path).is_none())
+            .all(|t| st.docs.prefetch.has(&t.path))
+        {
             break;
         }
     }
@@ -36,7 +50,11 @@ fn restored_tabs_are_prefetched_in_the_background() {
     assert_eq!(n, 4);
     let mut skeleton_frames = 0;
     for i in 0..n {
-        h.state_mut().app().state.commands.push(Command::ActivateTab(i));
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(Command::ActivateTab(i));
         h.step();
         let st = &h.state().app.as_ref().expect("app").state;
         if st.is_active_tab_loading() {

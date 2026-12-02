@@ -47,13 +47,32 @@ fn repeated_blocks_get_their_exact_height() {
     let p = fx.notes().join("Same.md");
     std::fs::write(&p, "# T\n\n".to_string() + &"- same item\n".repeat(60)).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
-    h.state_mut().app().state.commands.push(Command::SetViewMode(ViewMode::Split));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Split));
     settle_unlaid(&mut h);
-    let t = h.state_mut().app().state.ui.md_preview.tops_of(&p).map(<[f32]>::to_vec).unwrap_or_default();
+    let t = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .md_preview
+        .tops_of(&p)
+        .map(<[f32]>::to_vec)
+        .unwrap_or_default();
     assert_eq!(t.len(), 61);
     let d: Vec<f32> = t[1..].windows(2).map(|w| w[1] - w[0]).collect();
-    assert!(d.iter().all(|x| (x - d[0]).abs() < 0.01), "item pitch differs: {d:?}");
+    assert!(
+        d.iter().all(|x| (x - d[0]).abs() < 0.01),
+        "item pitch differs: {d:?}"
+    );
 }
 
 /// Wheel-scroll through a long note in split view: the preview's top line stays near the editor's.
@@ -63,8 +82,16 @@ fn preview_follows_editor_while_scrolling_a_long_note() {
     let p = fx.notes().join("Long.md");
     std::fs::write(&p, mixed_note(300)).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
-    h.state_mut().app().state.commands.push(Command::SetViewMode(ViewMode::Split));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Split));
     settle_unlaid(&mut h);
     h.event(egui::Event::PointerMoved(egui::pos2(450.0, 400.0)));
     let mut worst = 0.0f32;
@@ -79,12 +106,24 @@ fn preview_follows_editor_while_scrolling_a_long_note() {
         h.step();
         if k % 10 == 9 {
             run(&mut h, 3);
-            let tab = h.state_mut().app().state.tabs.active_tab_mut().expect("tab");
+            let tab = h
+                .state_mut()
+                .app()
+                .state
+                .tabs
+                .active_tab_mut()
+                .expect("tab");
             let (e, p) = (&tab.editor_scroll, &tab.preview_scroll);
             let (le, lp) = (e.map.line_for_y(e.offset), p.map.line_for_y(p.offset));
-            eprintln!("step {k}: editor line {le:.1} preview line {lp:.1} offsets {:.0}/{:.0}", e.offset, p.offset);
+            eprintln!(
+                "step {k}: editor line {le:.1} preview line {lp:.1} offsets {:.0}/{:.0}",
+                e.offset, p.offset
+            );
             worst = worst.max((le - lp).abs());
         }
     }
-    assert!(worst < 12.0, "preview top line drifted {worst} lines from the editor's");
+    assert!(
+        worst < 12.0,
+        "preview top line drifted {worst} lines from the editor's"
+    );
 }

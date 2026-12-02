@@ -3,7 +3,11 @@ use iron_sheets::command::Command;
 use std::time::Duration;
 
 fn open(h: &mut egui_kittest::Harness<'static, Slot>, p: std::path::PathBuf) {
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
     settle(h);
 }
 
@@ -45,7 +49,15 @@ fn autosave_does_not_overwrite_external_change() {
     std::thread::sleep(Duration::from_millis(300));
     settle(&mut h);
     assert_eq!(std::fs::read_to_string(&f).expect("read"), "THEIRS");
-    assert!(h.state_mut().app().state.docs.get(&f).expect("doc").is_dirty());
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .docs
+            .get(&f)
+            .expect("doc")
+            .is_dirty()
+    );
 }
 
 #[test]
@@ -61,7 +73,10 @@ fn folder_rename_keeps_unsaved_edits() {
         let st = &mut h.state_mut().app().state;
         st.config.autosave = false;
         assert!(st.docs.get_mut(&f).expect("doc").apply_edit(0..0, "EDIT"));
-        st.commands.push(Command::PromptSubmit(iron_sheets::dialogs::PromptAction::Rename { path: dir.clone() }, "sub2".into()));
+        st.commands.push(Command::PromptSubmit(
+            iron_sheets::dialogs::PromptAction::Rename { path: dir.clone() },
+            "sub2".into(),
+        ));
     }
     settle(&mut h);
     let to = fx.notes().join("sub2").join("a.md");
@@ -82,7 +97,8 @@ fn discard_switches_workspace() {
         let st = &mut h.state_mut().app().state;
         st.config.autosave = false;
         assert!(st.docs.get_mut(&f).expect("doc").apply_edit(0..0, "X"));
-        st.commands.push(Command::SwitchWorkspaceForce("Default".into()));
+        st.commands
+            .push(Command::SwitchWorkspaceForce("Default".into()));
     }
     settle(&mut h);
     assert!(h.state_mut().app().state.docs.dirty_paths().is_empty());

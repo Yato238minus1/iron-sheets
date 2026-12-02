@@ -73,13 +73,28 @@ struct PreparedQuery {
 
 impl PreparedQuery {
     fn new(query: &str) -> Self {
-        let chars: SmallVec<[char; 32]> = query.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
-        let ascii: Option<SmallVec<[u8; 32]>> = if chars.iter().all(|c| c.is_ascii()) { Some(chars.iter().map(|&c| c as u8).collect()) } else { None };
+        let chars: SmallVec<[char; 32]> = query
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(fold)
+            .collect();
+        let ascii: Option<SmallVec<[u8; 32]>> = if chars.iter().all(|c| c.is_ascii()) {
+            Some(chars.iter().map(|&c| c as u8).collect())
+        } else {
+            None
+        };
         let masks: SmallVec<[u8; 32]> = match &ascii {
-            Some(qb) => qb.iter().map(|&b| if b.is_ascii_lowercase() { 0x20 } else { 0 }).collect(),
+            Some(qb) => qb
+                .iter()
+                .map(|&b| if b.is_ascii_lowercase() { 0x20 } else { 0 })
+                .collect(),
             None => SmallVec::new(),
         };
-        Self { chars, ascii, masks }
+        Self {
+            chars,
+            ascii,
+            masks,
+        }
     }
 }
 
@@ -119,7 +134,10 @@ impl Scratch {
     fn unicode_bonus_at(&mut self, j: usize) -> i32 {
         if self.bonus_tag[j] != self.tag {
             self.bonus_tag[j] = self.tag;
-            self.bonus[j] = boundary_bonus(if j == 0 { None } else { Some(self.orig[j - 1]) }, self.orig[j]);
+            self.bonus[j] = boundary_bonus(
+                if j == 0 { None } else { Some(self.orig[j - 1]) },
+                self.orig[j],
+            );
         }
         self.bonus[j]
     }
@@ -183,7 +201,10 @@ impl CandidateView for UnicodeView<'_> {
     fn bonus_at(&mut self, j: usize) -> i32 {
         if self.bonus_tag[j] != self.tag {
             self.bonus_tag[j] = self.tag;
-            self.bonus[j] = boundary_bonus(if j == 0 { None } else { Some(self.orig[j - 1]) }, self.orig[j]);
+            self.bonus[j] = boundary_bonus(
+                if j == 0 { None } else { Some(self.orig[j - 1]) },
+                self.orig[j],
+            );
         }
         self.bonus[j]
     }
@@ -191,7 +212,12 @@ impl CandidateView for UnicodeView<'_> {
 
 enum MatchPath {
     Single(usize),
-    Matrix { bj: usize, base: usize, w: usize, is_ascii: bool },
+    Matrix {
+        bj: usize,
+        base: usize,
+        w: usize,
+        is_ascii: bool,
+    },
 }
 
 #[inline]
@@ -210,7 +236,11 @@ fn dp_score_single_ascii(target: u8, mask: u8, bytes: &[u8]) -> Option<(i32, Mat
             }
         }
     }
-    if bj == usize::MAX { None } else { Some((bs - (n as i32) / 4, MatchPath::Single(bj))) }
+    if bj == usize::MAX {
+        None
+    } else {
+        Some((bs - (n as i32) / 4, MatchPath::Single(bj)))
+    }
 }
 
 #[inline]
@@ -232,7 +262,11 @@ fn dp_score_single_unicode(target: char, candidate: &str) -> Option<(i32, MatchP
         prev = Some(c);
         n += 1;
     }
-    if bj == usize::MAX { None } else { Some((bs - (n as i32) / 4, MatchPath::Single(bj))) }
+    if bj == usize::MAX {
+        None
+    } else {
+        Some((bs - (n as i32) / 4, MatchPath::Single(bj)))
+    }
 }
 
 fn dp_solve<V: CandidateView>(
@@ -272,7 +306,11 @@ fn dp_solve<V: CandidateView>(
                 }
             }
             mm_row[k] = best;
-            let mut g = if prev_gap > NEG { prev_gap - GAP_EXT } else { NEG };
+            let mut g = if prev_gap > NEG {
+                prev_gap - GAP_EXT
+            } else {
+                NEG
+            };
             if best > NEG {
                 g = g.max(best - GAP_START);
             }
@@ -313,7 +351,11 @@ fn dp_solve<V: CandidateView>(
                 }
             }
             mm_cur[k] = best;
-            let mut g = if prev_gap > NEG { prev_gap - GAP_EXT } else { NEG };
+            let mut g = if prev_gap > NEG {
+                prev_gap - GAP_EXT
+            } else {
+                NEG
+            };
             if best > NEG {
                 g = g.max(best - GAP_START);
             }
@@ -397,7 +439,15 @@ fn dp_score(pq: &PreparedQuery, candidate: &str, sc: &mut Scratch) -> Option<(i3
 
         let mut view = AsciiView { qb, masks, bytes };
         let (score, bj, base, w) = dp_solve(&mut view, m, n, first, last, &mut sc.mm, &mut sc.pp)?;
-        Some((score, MatchPath::Matrix { bj, base, w, is_ascii: true }))
+        Some((
+            score,
+            MatchPath::Matrix {
+                bj,
+                base,
+                w,
+                is_ascii: true,
+            },
+        ))
     } else {
         if m == 1 {
             return dp_score_single_unicode(pq.chars[0], candidate);
@@ -455,9 +505,24 @@ fn dp_score(pq: &PreparedQuery, candidate: &str, sc: &mut Scratch) -> Option<(i3
             }
         }
 
-        let mut view = UnicodeView { q: &pq.chars, orig: &sc.orig, lc: &sc.lc, bonus: &mut sc.bonus, bonus_tag: &mut sc.bonus_tag, tag };
+        let mut view = UnicodeView {
+            q: &pq.chars,
+            orig: &sc.orig,
+            lc: &sc.lc,
+            bonus: &mut sc.bonus,
+            bonus_tag: &mut sc.bonus_tag,
+            tag,
+        };
         let (score, bj, base, w) = dp_solve(&mut view, m, n, first, last, &mut sc.mm, &mut sc.pp)?;
-        Some((score, MatchPath::Matrix { bj, base, w, is_ascii: false }))
+        Some((
+            score,
+            MatchPath::Matrix {
+                bj,
+                base,
+                w,
+                is_ascii: false,
+            },
+        ))
     }
 }
 
@@ -468,7 +533,12 @@ fn backtrack(path: MatchPath, m: usize, candidate: &str, sc: &mut Scratch) -> Sm
             pos.push(bj as u32);
             return pos;
         }
-        MatchPath::Matrix { bj, base, w, is_ascii } => (bj, base, w, is_ascii),
+        MatchPath::Matrix {
+            bj,
+            base,
+            w,
+            is_ascii,
+        } => (bj, base, w, is_ascii),
     };
     let ascii_bytes = if is_ascii {
         let raw = candidate.as_bytes();
@@ -486,7 +556,11 @@ fn backtrack(path: MatchPath, m: usize, candidate: &str, sc: &mut Scratch) -> Sm
         let cur = sc.mm[i * w + (j - base)];
         let prev_row = (i - 1) * w;
         let diag = sc.mm[prev_row + (j - 1 - base)];
-        let b = if is_ascii { boundary_bonus_ascii(ascii_bytes, j) } else { sc.unicode_bonus_at(j) };
+        let b = if is_ascii {
+            boundary_bonus_ascii(ascii_bytes, j)
+        } else {
+            sc.unicode_bonus_at(j)
+        };
         if diag > NEG && diag + MATCH + b.max(CONSEC) == cur {
             j -= 1;
         } else {
@@ -515,7 +589,10 @@ pub fn fuzzy_match(query: &str, candidate: &str) -> Option<FuzzyMatch> {
     let pq = PreparedQuery::new(query);
     let m = pq.chars.len();
     if m == 0 {
-        return Some(FuzzyMatch { score: 0, positions: SmallVec::new() });
+        return Some(FuzzyMatch {
+            score: 0,
+            positions: SmallVec::new(),
+        });
     }
     if m > MAX_CHARS {
         return None;
@@ -551,19 +628,38 @@ impl<T> Ord for HeapItem<T> {
     /// Inverted relative to output rank order so `BinaryHeap::peek()` holds the worst of the top-`limit`
     /// items (lowest score, or largest input index on tie) and `into_sorted_vec()` emits best-first.
     fn cmp(&self, other: &Self) -> Ordering {
-        other.score.cmp(&self.score).then_with(|| self.idx.cmp(&other.idx))
+        other
+            .score
+            .cmp(&self.score)
+            .then_with(|| self.idx.cmp(&other.idx))
     }
 }
 
 /// Best first; ties keep input order. An empty query keeps the input order.
-pub fn fuzzy_rank<'a, T>(query: &str, items: impl IntoIterator<Item = (T, &'a str)>, limit: usize) -> Vec<(T, FuzzyMatch)> {
+pub fn fuzzy_rank<'a, T>(
+    query: &str,
+    items: impl IntoIterator<Item = (T, &'a str)>,
+    limit: usize,
+) -> Vec<(T, FuzzyMatch)> {
     if limit == 0 {
         return Vec::new();
     }
     let pq = PreparedQuery::new(query);
     let m = pq.chars.len();
     if m == 0 {
-        return items.into_iter().take(limit).map(|(t, _)| (t, FuzzyMatch { score: 0, positions: SmallVec::new() })).collect();
+        return items
+            .into_iter()
+            .take(limit)
+            .map(|(t, _)| {
+                (
+                    t,
+                    FuzzyMatch {
+                        score: 0,
+                        positions: SmallVec::new(),
+                    },
+                )
+            })
+            .collect();
     }
     if m > MAX_CHARS {
         return Vec::new();
@@ -583,14 +679,35 @@ pub fn fuzzy_rank<'a, T>(query: &str, items: impl IntoIterator<Item = (T, &'a st
             }
             let positions = backtrack(path, m, s, &mut sc);
             if let Some(mut top) = heap.peek_mut() {
-                *top = HeapItem { score, idx, item: t, positions };
+                *top = HeapItem {
+                    score,
+                    idx,
+                    item: t,
+                    positions,
+                };
             }
         } else {
             let positions = backtrack(path, m, s, &mut sc);
-            heap.push(HeapItem { score, idx, item: t, positions });
+            heap.push(HeapItem {
+                score,
+                idx,
+                item: t,
+                positions,
+            });
         }
     }
-    heap.into_sorted_vec().into_iter().map(|h| (h.item, FuzzyMatch { score: h.score, positions: h.positions })).collect()
+    heap.into_sorted_vec()
+        .into_iter()
+        .map(|h| {
+            (
+                h.item,
+                FuzzyMatch {
+                    score: h.score,
+                    positions: h.positions,
+                },
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -640,7 +757,12 @@ mod tests {
 
     #[test]
     fn rank() {
-        let items = vec![(0, "src/main.rs"), (1, "README.md"), (2, "docs/maintenance.md"), (3, "zzz")];
+        let items = vec![
+            (0, "src/main.rs"),
+            (1, "README.md"),
+            (2, "docs/maintenance.md"),
+            (3, "zzz"),
+        ];
         let r = fuzzy_rank("main", items.clone(), 10);
         assert_eq!(r.iter().map(|x| x.0).collect::<Vec<_>>(), vec![0, 2]);
         let all = fuzzy_rank("", items.clone(), 3);
@@ -652,7 +774,10 @@ mod tests {
     fn naive_fuzzy_match_q(q: &[char], candidate: &str) -> Option<FuzzyMatch> {
         let m = q.len();
         if m == 0 {
-            return Some(FuzzyMatch { score: 0, positions: SmallVec::new() });
+            return Some(FuzzyMatch {
+                score: 0,
+                positions: SmallVec::new(),
+            });
         }
         let orig: Vec<char> = candidate.chars().take(MAX_CHARS).collect();
         let n = orig.len();
@@ -672,7 +797,9 @@ mod tests {
         if qi < m {
             return None;
         }
-        let bonus: Vec<i32> = (0..n).map(|j| boundary_bonus(if j == 0 { None } else { Some(orig[j - 1]) }, orig[j])).collect();
+        let bonus: Vec<i32> = (0..n)
+            .map(|j| boundary_bonus(if j == 0 { None } else { Some(orig[j - 1]) }, orig[j]))
+            .collect();
         let mut mm = vec![NEG; m * n];
         let mut pp = vec![NEG; m * n];
         for i in 0..m {
@@ -697,7 +824,11 @@ mod tests {
                 }
                 mm[i * n + j] = best;
                 let prev_gap = if j > 0 { pp[i * n + j - 1] } else { NEG };
-                let mut g = if prev_gap > NEG { prev_gap - GAP_EXT } else { NEG };
+                let mut g = if prev_gap > NEG {
+                    prev_gap - GAP_EXT
+                } else {
+                    NEG
+                };
                 if best > NEG {
                     g = g.max(best - GAP_START);
                 }
@@ -744,21 +875,51 @@ mod tests {
             i -= 1;
         }
         pos.reverse();
-        Some(FuzzyMatch { score: bs - (n as i32) / 4, positions: pos })
+        Some(FuzzyMatch {
+            score: bs - (n as i32) / 4,
+            positions: pos,
+        })
     }
 
     fn naive_fuzzy_match(query: &str, candidate: &str) -> Option<FuzzyMatch> {
-        let q: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
+        let q: Vec<char> = query
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(fold)
+            .collect();
         naive_fuzzy_match_q(&q, candidate)
     }
 
-    fn naive_fuzzy_rank<'a, T>(query: &str, items: impl IntoIterator<Item = (T, &'a str)>, limit: usize) -> Vec<(T, FuzzyMatch)> {
+    fn naive_fuzzy_rank<'a, T>(
+        query: &str,
+        items: impl IntoIterator<Item = (T, &'a str)>,
+        limit: usize,
+    ) -> Vec<(T, FuzzyMatch)> {
         if query.chars().all(char::is_whitespace) {
-            return items.into_iter().take(limit).map(|(t, _)| (t, FuzzyMatch { score: 0, positions: SmallVec::new() })).collect();
+            return items
+                .into_iter()
+                .take(limit)
+                .map(|(t, _)| {
+                    (
+                        t,
+                        FuzzyMatch {
+                            score: 0,
+                            positions: SmallVec::new(),
+                        },
+                    )
+                })
+                .collect();
         }
-        let q: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
-        let mut v: Vec<(usize, T, FuzzyMatch)> =
-            items.into_iter().enumerate().filter_map(|(i, (t, s))| naive_fuzzy_match_q(&q, s).map(|m| (i, t, m))).collect();
+        let q: Vec<char> = query
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(fold)
+            .collect();
+        let mut v: Vec<(usize, T, FuzzyMatch)> = items
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, (t, s))| naive_fuzzy_match_q(&q, s).map(|m| (i, t, m)))
+            .collect();
         v.sort_by(|a, b| b.2.score.cmp(&a.2.score).then(a.0.cmp(&b.0)));
         v.truncate(limit);
         v.into_iter().map(|(_, t, m)| (t, m)).collect()
@@ -767,14 +928,25 @@ mod tests {
     #[test]
     fn ascii_fast_helpers_exact() {
         for c in 0u8..128 {
-            assert_eq!(boundary_bonus_ascii(&[c], 0), boundary_bonus(None, c as char));
+            assert_eq!(
+                boundary_bonus_ascii(&[c], 0),
+                boundary_bonus(None, c as char)
+            );
             for p in 0u8..128 {
-                assert_eq!(boundary_bonus_ascii(&[p, c], 1), boundary_bonus(Some(p as char), c as char), "mismatch at prev={p:?} cur={c:?}");
+                assert_eq!(
+                    boundary_bonus_ascii(&[p, c], 1),
+                    boundary_bonus(Some(p as char), c as char),
+                    "mismatch at prev={p:?} cur={c:?}"
+                );
             }
             let target = (c as char).to_ascii_lowercase() as u8;
             let mask = if target.is_ascii_lowercase() { 0x20 } else { 0 };
             for b in 0u8..=255 {
-                assert_eq!((b | mask) == target, b.to_ascii_lowercase() == target, "mask mismatch target={target} b={b}");
+                assert_eq!(
+                    (b | mask) == target,
+                    b.to_ascii_lowercase() == target,
+                    "mask mismatch target={target} b={b}"
+                );
             }
         }
     }
@@ -862,12 +1034,26 @@ mod tests {
             for &c in &candidates {
                 let got = fuzzy_match(q, c);
                 let exp = naive_fuzzy_match(q, c);
-                assert_eq!(got, exp, "fuzzy_match mismatch for query={q:?}, candidate={c:?}");
+                assert_eq!(
+                    got, exp,
+                    "fuzzy_match mismatch for query={q:?}, candidate={c:?}"
+                );
             }
             for limit in [0, 1, 2, 5, 20, 100] {
-                let got = fuzzy_rank(q, candidates.iter().enumerate().map(|(i, &s)| (i, s)), limit);
-                let exp = naive_fuzzy_rank(q, candidates.iter().enumerate().map(|(i, &s)| (i, s)), limit);
-                assert_eq!(got, exp, "fuzzy_rank mismatch for query={q:?}, limit={limit}");
+                let got = fuzzy_rank(
+                    q,
+                    candidates.iter().enumerate().map(|(i, &s)| (i, s)),
+                    limit,
+                );
+                let exp = naive_fuzzy_rank(
+                    q,
+                    candidates.iter().enumerate().map(|(i, &s)| (i, s)),
+                    limit,
+                );
+                assert_eq!(
+                    got, exp,
+                    "fuzzy_rank mismatch for query={q:?}, limit={limit}"
+                );
             }
         }
     }

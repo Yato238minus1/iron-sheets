@@ -19,6 +19,9 @@ mod bignote_screens;
 mod bignote_stale;
 #[path = "it/bugs3.rs"]
 mod bugs3;
+#[cfg(feature = "calendar")]
+#[path = "it/calendar.rs"]
+mod calendar;
 #[path = "it/caret_anim.rs"]
 mod caret_anim;
 #[cfg(feature = "codehl")]
@@ -41,9 +44,6 @@ mod editor_zoom;
 #[cfg(feature = "excalidraw")]
 #[path = "it/excalidraw.rs"]
 mod excalidraw;
-#[cfg(feature = "calendar")]
-#[path = "it/calendar.rs"]
-mod calendar;
 #[path = "it/find_regex.rs"]
 mod find_regex;
 #[path = "it/fixes.rs"]
@@ -92,25 +92,25 @@ mod menus_ctx;
 #[cfg(feature = "mermaid")]
 #[path = "it/merfix.rs"]
 mod merfix;
-#[cfg(not(feature = "mermaid"))]
-#[path = "it/mermaid_off.rs"]
-mod mermaid_off;
 #[cfg(feature = "mermaid")]
 #[path = "it/mermaid.rs"]
 mod mermaid;
+#[cfg(not(feature = "mermaid"))]
+#[path = "it/mermaid_off.rs"]
+mod mermaid_off;
 #[cfg(feature = "mermaid")]
 #[path = "it/mermaid_ux.rs"]
 mod mermaid_ux;
 #[path = "it/middle_click.rs"]
 mod middle_click;
+#[path = "it/newtab.rs"]
+mod newtab;
 #[path = "it/open_big.rs"]
 mod open_big;
 #[path = "it/open_failed.rs"]
 mod open_failed;
 #[path = "it/open_lazy.rs"]
 mod open_lazy;
-#[path = "it/newtab.rs"]
-mod newtab;
 #[path = "it/panels.rs"]
 mod panels;
 #[path = "it/preview_bugs.rs"]

@@ -19,28 +19,104 @@ pub struct EditorKey {
 
 const C: Mods = Mods::COMMAND;
 pub static EDITOR_KEYS: &[EditorKey] = &[
-    EditorKey { id: "editor.bold", title: "Editor: bold", default: Shortcut::new(C.plus(Mods::SHIFT), Key::B), extra: None },
-    EditorKey { id: "editor.italic", title: "Editor: italic", default: Shortcut::new(C, Key::I), extra: None },
-    EditorKey { id: "editor.link", title: "Editor: insert link", default: Shortcut::new(C, Key::K), extra: None },
-    EditorKey { id: "editor.code", title: "Editor: inline code", default: Shortcut::new(C, Key::Backtick), extra: None },
-    EditorKey { id: "editor.line_up", title: "Editor: move line up", default: Shortcut::new(C.plus(Mods::SHIFT), Key::ArrowUp), extra: Some(Shortcut::new(Mods::ALT, Key::ArrowUp)) },
-    EditorKey { id: "editor.line_down", title: "Editor: move line down", default: Shortcut::new(C.plus(Mods::SHIFT), Key::ArrowDown), extra: Some(Shortcut::new(Mods::ALT, Key::ArrowDown)) },
-    EditorKey { id: "editor.dup_up", title: "Editor: copy line up", default: Shortcut::new(Mods::ALT.plus(Mods::SHIFT), Key::ArrowUp), extra: None },
-    EditorKey { id: "editor.dup_down", title: "Editor: copy line down", default: Shortcut::new(Mods::ALT.plus(Mods::SHIFT), Key::ArrowDown), extra: None },
-    EditorKey { id: "editor.cut", title: "Editor: cut selection (Alt)", default: Shortcut::new(Mods::ALT, Key::X), extra: None },
-    EditorKey { id: "editor.copy", title: "Editor: copy selection (Alt)", default: Shortcut::new(Mods::ALT, Key::C), extra: None },
-    EditorKey { id: "editor.find_next", title: "Editor: find next", default: Shortcut::new(Mods::NONE, Key::F3), extra: None },
-    EditorKey { id: "editor.replace", title: "Editor: find and replace", default: Shortcut::new(C, Key::H), extra: None },
-    EditorKey { id: "editor.replace_all", title: "Find bar: replace all", default: Shortcut::new(C.plus(Mods::ALT), Key::Enter), extra: None },
-    EditorKey { id: "editor.find_prev", title: "Editor: find previous", default: Shortcut::new(Mods::SHIFT, Key::F3), extra: None },
+    EditorKey {
+        id: "editor.bold",
+        title: "Editor: bold",
+        default: Shortcut::new(C.plus(Mods::SHIFT), Key::B),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.italic",
+        title: "Editor: italic",
+        default: Shortcut::new(C, Key::I),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.link",
+        title: "Editor: insert link",
+        default: Shortcut::new(C, Key::K),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.code",
+        title: "Editor: inline code",
+        default: Shortcut::new(C, Key::Backtick),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.line_up",
+        title: "Editor: move line up",
+        default: Shortcut::new(C.plus(Mods::SHIFT), Key::ArrowUp),
+        extra: Some(Shortcut::new(Mods::ALT, Key::ArrowUp)),
+    },
+    EditorKey {
+        id: "editor.line_down",
+        title: "Editor: move line down",
+        default: Shortcut::new(C.plus(Mods::SHIFT), Key::ArrowDown),
+        extra: Some(Shortcut::new(Mods::ALT, Key::ArrowDown)),
+    },
+    EditorKey {
+        id: "editor.dup_up",
+        title: "Editor: copy line up",
+        default: Shortcut::new(Mods::ALT.plus(Mods::SHIFT), Key::ArrowUp),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.dup_down",
+        title: "Editor: copy line down",
+        default: Shortcut::new(Mods::ALT.plus(Mods::SHIFT), Key::ArrowDown),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.cut",
+        title: "Editor: cut selection (Alt)",
+        default: Shortcut::new(Mods::ALT, Key::X),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.copy",
+        title: "Editor: copy selection (Alt)",
+        default: Shortcut::new(Mods::ALT, Key::C),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.find_next",
+        title: "Editor: find next",
+        default: Shortcut::new(Mods::NONE, Key::F3),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.replace",
+        title: "Editor: find and replace",
+        default: Shortcut::new(C, Key::H),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.replace_all",
+        title: "Find bar: replace all",
+        default: Shortcut::new(C.plus(Mods::ALT), Key::Enter),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.find_prev",
+        title: "Editor: find previous",
+        default: Shortcut::new(Mods::SHIFT, Key::F3),
+        extra: None,
+    },
 ];
 
 /// Keys that stay fixed (documented in the settings UI).
 pub const FIXED_KEYS: &[(&str, &str)] = &[
     ("Enter", "Continue list / quote, or accept autocomplete"),
-    ("Enter / Shift+Enter in the replace field", "Replace and go to the next match / go to the previous match"),
+    (
+        "Enter / Shift+Enter in the replace field",
+        "Replace and go to the next match / go to the previous match",
+    ),
     ("Tab / Shift+Tab", "Indent / outdent list item"),
-    ("Ctrl+click", "Follow link under the pointer (Shift flips the new-tab choice)"),
+    (
+        "Ctrl+click",
+        "Follow link under the pointer (Shift flips the new-tab choice)",
+    ),
 ];
 
 pub fn editor_index(id: &str) -> Option<usize> {
@@ -68,9 +144,18 @@ impl Defaults {
     pub fn new(first: Option<Shortcut>, second: Option<Shortcut>) -> Defaults {
         let filler = Shortcut::new(Mods::NONE, Key::Escape);
         match (first, second) {
-            (Some(a), Some(b)) => Defaults { items: [a, b], len: 2 },
-            (Some(a), None) | (None, Some(a)) => Defaults { items: [a, filler], len: 1 },
-            (None, None) => Defaults { items: [filler, filler], len: 0 },
+            (Some(a), Some(b)) => Defaults {
+                items: [a, b],
+                len: 2,
+            },
+            (Some(a), None) | (None, Some(a)) => Defaults {
+                items: [a, filler],
+                len: 1,
+            },
+            (None, None) => Defaults {
+                items: [filler, filler],
+                len: 0,
+            },
         }
     }
 
@@ -136,7 +221,9 @@ impl Keymap {
                 Some(list) => {
                     let mut v = Vec::new();
                     for s in list {
-                        match parse_shortcut(s).and_then(|k| bindable(&k).map(|_| k).map_err(String::from)) {
+                        match parse_shortcut(s)
+                            .and_then(|k| bindable(&k).map(|_| k).map_err(String::from))
+                        {
                             Ok(k) if !v.contains(&k) => v.push(k),
                             Ok(_) => {}
                             Err(m) => warnings.push(format!("{}: {m}", e.id)),
@@ -165,9 +252,22 @@ impl Keymap {
                 lookup.entry((s.mods.bits(), s.key)).or_insert((i, *s));
             }
         }
-        let conflicts = by_shortcut.into_iter().filter(|(_, v)| v.len() > 1).collect();
-        let hints = bindings.iter().map(|b| b.first().map(format_shortcut).unwrap_or_default()).collect();
-        Keymap { entries, bindings, lookup, hints, conflicts, warnings }
+        let conflicts = by_shortcut
+            .into_iter()
+            .filter(|(_, v)| v.len() > 1)
+            .collect();
+        let hints = bindings
+            .iter()
+            .map(|b| b.first().map(format_shortcut).unwrap_or_default())
+            .collect();
+        Keymap {
+            entries,
+            bindings,
+            lookup,
+            hints,
+            conflicts,
+            warnings,
+        }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -190,7 +290,14 @@ impl Keymap {
     /// Other entries bound to the same shortcut as `s`.
     pub fn others_with(&self, s: &Shortcut, except: usize) -> Vec<usize> {
         let b = s.mods.bits();
-        (0..self.entries.len()).filter(|&i| i != except && self.bindings[i].iter().any(|x| x.mods.bits() == b && x.key == s.key)).collect()
+        (0..self.entries.len())
+            .filter(|&i| {
+                i != except
+                    && self.bindings[i]
+                        .iter()
+                        .any(|x| x.mods.bits() == b && x.key == s.key)
+            })
+            .collect()
     }
 
     /// Effective bindings of the editor-scope action `id` (empty when unknown).
@@ -215,7 +322,10 @@ impl Keymap {
             }
             if let Some((idx, sc)) = self.lookup.get(&(extra | cmd, key)).copied() {
                 if let Scope::Command(c) = self.entries[idx].scope {
-                    return Some(Hit { command: c, binding: sc });
+                    return Some(Hit {
+                        command: c,
+                        binding: sc,
+                    });
                 }
                 return None;
             }
@@ -225,7 +335,10 @@ impl Keymap {
 
     /// Global shortcuts matched by the pressed keys (`mods` raw). With nothing pressed this is a single empty-slice check.
     pub fn dispatch(&self, presses: &[Shortcut]) -> Vec<Hit> {
-        presses.iter().filter_map(|p| self.lookup(p.key, p.mods)).collect()
+        presses
+            .iter()
+            .filter_map(|p| self.lookup(p.key, p.mods))
+            .collect()
     }
 }
 
@@ -252,7 +365,11 @@ impl Captured {
     /// Interpret a key press (`mods` raw) while recording: plain Escape cancels.
     pub fn from_press(press: Shortcut) -> Captured {
         let sc = Shortcut::new(press.mods.normalized(), press.key);
-        if press.key == Key::Escape && sc.mods.is_empty() { Captured::Cancelled } else { Captured::Key(sc) }
+        if press.key == Key::Escape && sc.mods.is_empty() {
+            Captured::Cancelled
+        } else {
+            Captured::Key(sc)
+        }
     }
 }
 
@@ -274,7 +391,10 @@ mod tests {
     #[test]
     fn overrides_conflicts_and_bad_strings() {
         let mut o = BTreeMap::new();
-        o.insert("file.save".to_string(), vec!["Ctrl+Q".to_string(), "bogus+".to_string()]);
+        o.insert(
+            "file.save".to_string(),
+            vec!["Ctrl+Q".to_string(), "bogus+".to_string()],
+        );
         o.insert("file.save_all".to_string(), vec!["Ctrl+Q".to_string()]);
         o.insert("nope".to_string(), vec![]);
         o.insert("view.perf".to_string(), vec![]);
@@ -294,7 +414,12 @@ mod tests {
         for (i, e) in k.entries.iter().enumerate() {
             for b in &k.bindings[i] {
                 let text = format_shortcut(b);
-                assert_eq!(parse_shortcut(&text).as_ref(), Ok(&Shortcut::new(b.mods.normalized(), b.key)), "{} {text}", e.id);
+                assert_eq!(
+                    parse_shortcut(&text).as_ref(),
+                    Ok(&Shortcut::new(b.mods.normalized(), b.key)),
+                    "{} {text}",
+                    e.id
+                );
                 assert!(bindable(b).is_ok(), "{} {text} not bindable", e.id);
                 n += 1;
             }
@@ -313,23 +438,56 @@ mod tests {
         let k = Keymap::defaults();
         let idx = |id: &str| all_commands().iter().position(|c| c.id == id).unwrap();
         // Ctrl+S saves, also when the platform reports both ctrl and command.
-        assert_eq!(k.lookup(Key::S, Mods::COMMAND).map(|h| h.command), Some(idx("file.save")));
-        assert_eq!(k.lookup(Key::S, Mods::COMMAND | Mods::CTRL).map(|h| h.command), Some(idx("file.save")));
+        assert_eq!(
+            k.lookup(Key::S, Mods::COMMAND).map(|h| h.command),
+            Some(idx("file.save"))
+        );
+        assert_eq!(
+            k.lookup(Key::S, Mods::COMMAND | Mods::CTRL)
+                .map(|h| h.command),
+            Some(idx("file.save"))
+        );
         // Ctrl+Shift+F is search, Ctrl+F is find; extra Alt does not break a match.
-        assert_eq!(k.lookup(Key::F, Mods::COMMAND | Mods::SHIFT).map(|h| h.command), Some(idx("edit.search")));
-        assert_eq!(k.lookup(Key::F, Mods::COMMAND).map(|h| h.command), Some(idx("edit.find")));
-        assert_eq!(k.lookup(Key::F, Mods::COMMAND | Mods::ALT).map(|h| h.command), Some(idx("edit.find")));
-        assert_eq!(k.lookup(Key::F12, Mods::NONE).map(|h| h.command), Some(idx("view.perf")));
+        assert_eq!(
+            k.lookup(Key::F, Mods::COMMAND | Mods::SHIFT)
+                .map(|h| h.command),
+            Some(idx("edit.search"))
+        );
+        assert_eq!(
+            k.lookup(Key::F, Mods::COMMAND).map(|h| h.command),
+            Some(idx("edit.find"))
+        );
+        assert_eq!(
+            k.lookup(Key::F, Mods::COMMAND | Mods::ALT)
+                .map(|h| h.command),
+            Some(idx("edit.find"))
+        );
+        assert_eq!(
+            k.lookup(Key::F12, Mods::NONE).map(|h| h.command),
+            Some(idx("view.perf"))
+        );
         // Unbound, plain letters and editor-scope keys do not dispatch globally.
         assert!(k.lookup(Key::S, Mods::NONE).is_none());
         assert!(k.lookup(Key::B, Mods::COMMAND | Mods::SHIFT).is_none());
         // Ctrl+B and Ctrl+\ toggle the sidebar (bold is Ctrl+Shift+B); F2 renames.
-        assert_eq!(k.lookup(Key::B, Mods::COMMAND).map(|h| h.command), Some(idx("view.sidebar")));
-        assert_eq!(k.lookup(Key::Backslash, Mods::COMMAND).map(|h| h.command), Some(idx("view.sidebar")));
-        assert_eq!(k.lookup(Key::F2, Mods::NONE).map(|h| h.command), Some(idx("file.rename")));
+        assert_eq!(
+            k.lookup(Key::B, Mods::COMMAND).map(|h| h.command),
+            Some(idx("view.sidebar"))
+        );
+        assert_eq!(
+            k.lookup(Key::Backslash, Mods::COMMAND).map(|h| h.command),
+            Some(idx("view.sidebar"))
+        );
+        assert_eq!(
+            k.lookup(Key::F2, Mods::NONE).map(|h| h.command),
+            Some(idx("file.rename"))
+        );
         assert!(k.dispatch(&[]).is_empty());
         let hits = k.dispatch(&[press(Key::S, Mods::COMMAND), press(Key::N, Mods::COMMAND)]);
-        assert_eq!(hits.iter().map(|h| h.command).collect::<Vec<_>>(), vec![idx("file.save"), idx("file.new_note")]);
+        assert_eq!(
+            hits.iter().map(|h| h.command).collect::<Vec<_>>(),
+            vec![idx("file.save"), idx("file.new_note")]
+        );
         assert_eq!(hits[0].binding, press(Key::S, Mods::COMMAND));
     }
 
@@ -337,25 +495,65 @@ mod tests {
     fn zoom_defaults_on_german_and_us_keyboards() {
         let k = Keymap::defaults();
         let idx = |id: &str| all_commands().iter().position(|c| c.id == id).unwrap();
-        let (zin, zout, zres) = (idx("view.zoom_in"), idx("view.zoom_out"), idx("view.zoom_reset"));
+        let (zin, zout, zres) = (
+            idx("view.zoom_in"),
+            idx("view.zoom_out"),
+            idx("view.zoom_reset"),
+        );
         // German layout: "+" is its own key, so Ctrl+Plus zooms in. US layout: "+" is Shift+=, so Ctrl+Shift+Plus
         // arrives as Plus with Shift, and a plain Ctrl+= (no shift) zooms in as well.
-        assert_eq!(k.lookup(Key::Plus, Mods::COMMAND).map(|h| h.command), Some(zin));
-        assert_eq!(k.lookup(Key::Plus, Mods::COMMAND | Mods::SHIFT).map(|h| h.command), Some(zin));
-        assert_eq!(k.lookup(Key::Equals, Mods::COMMAND).map(|h| h.command), Some(zin));
-        assert_eq!(k.lookup(Key::Equals, Mods::COMMAND | Mods::SHIFT).map(|h| h.command), Some(zin));
-        assert_eq!(k.lookup(Key::Equals, Mods::CTRL | Mods::SHIFT).map(|h| h.command), Some(zin));
-        assert_eq!(k.lookup(Key::Minus, Mods::COMMAND).map(|h| h.command), Some(zout));
+        assert_eq!(
+            k.lookup(Key::Plus, Mods::COMMAND).map(|h| h.command),
+            Some(zin)
+        );
+        assert_eq!(
+            k.lookup(Key::Plus, Mods::COMMAND | Mods::SHIFT)
+                .map(|h| h.command),
+            Some(zin)
+        );
+        assert_eq!(
+            k.lookup(Key::Equals, Mods::COMMAND).map(|h| h.command),
+            Some(zin)
+        );
+        assert_eq!(
+            k.lookup(Key::Equals, Mods::COMMAND | Mods::SHIFT)
+                .map(|h| h.command),
+            Some(zin)
+        );
+        assert_eq!(
+            k.lookup(Key::Equals, Mods::CTRL | Mods::SHIFT)
+                .map(|h| h.command),
+            Some(zin)
+        );
+        assert_eq!(
+            k.lookup(Key::Minus, Mods::COMMAND).map(|h| h.command),
+            Some(zout)
+        );
         // Ctrl+0 resets zoom and font sizes; Ctrl+= no longer does.
-        assert_eq!(k.lookup(Key::Num0, Mods::COMMAND).map(|h| h.command), Some(zres));
+        assert_eq!(
+            k.lookup(Key::Num0, Mods::COMMAND).map(|h| h.command),
+            Some(zres)
+        );
         // The matching binding is what gets consumed from the input.
-        assert_eq!(k.lookup(Key::Equals, Mods::COMMAND | Mods::SHIFT).map(|h| h.binding), Some(press(Key::Equals, Mods::COMMAND)));
-        assert_eq!(k.bindings[zin], vec![press(Key::Plus, Mods::COMMAND), press(Key::Equals, Mods::COMMAND)]);
+        assert_eq!(
+            k.lookup(Key::Equals, Mods::COMMAND | Mods::SHIFT)
+                .map(|h| h.binding),
+            Some(press(Key::Equals, Mods::COMMAND))
+        );
+        assert_eq!(
+            k.bindings[zin],
+            vec![
+                press(Key::Plus, Mods::COMMAND),
+                press(Key::Equals, Mods::COMMAND)
+            ]
+        );
         assert_eq!(k.bindings[zres], vec![press(Key::Num0, Mods::COMMAND)]);
         assert!(k.is_default(zin) && k.is_default(zres));
         assert_eq!(k.hint(zres), "Ctrl+0");
         // AltGr arrives as Ctrl+Alt on Windows: AltGr+0 types `}` and AltGr+Plus types `~`; neither may zoom there.
-        let altgr0 = k.lookup(Key::Num0, Mods::CTRL | Mods::ALT).map(|h| h.command);
+        let altgr0 = k
+            .lookup(Key::Num0, Mods::CTRL | Mods::ALT)
+            .map(|h| h.command);
         assert_eq!(altgr0, if cfg!(windows) { None } else { Some(zres) });
         assert_eq!(k.hint(zin), "Ctrl+Plus");
         assert!(k.conflicts.is_empty());
@@ -365,19 +563,35 @@ mod tests {
     fn ctrl_t_opens_a_new_tab_and_ctrl_shift_t_reopens() {
         let k = Keymap::defaults();
         let idx = |id: &str| all_commands().iter().position(|c| c.id == id).unwrap();
-        assert_eq!(k.lookup(Key::T, Mods::COMMAND).map(|h| h.command), Some(idx("tab.new")));
-        assert_eq!(k.lookup(Key::T, Mods::COMMAND | Mods::SHIFT).map(|h| h.command), Some(idx("tab.reopen")));
+        assert_eq!(
+            k.lookup(Key::T, Mods::COMMAND).map(|h| h.command),
+            Some(idx("tab.new"))
+        );
+        assert_eq!(
+            k.lookup(Key::T, Mods::COMMAND | Mods::SHIFT)
+                .map(|h| h.command),
+            Some(idx("tab.reopen"))
+        );
     }
 
     #[test]
     fn editor_bindings_and_others_with() {
         let k = Keymap::defaults();
-        assert_eq!(k.editor_bindings("editor.bold"), &[press(Key::B, Mods::COMMAND | Mods::SHIFT)]);
+        assert_eq!(
+            k.editor_bindings("editor.bold"),
+            &[press(Key::B, Mods::COMMAND | Mods::SHIFT)]
+        );
         assert!(k.editor_bindings("nope").is_empty());
         let save = k.index_of("file.save").unwrap();
         let bold = k.index_of("editor.bold").unwrap();
-        assert_eq!(k.others_with(&press(Key::B, Mods::COMMAND | Mods::SHIFT), save), vec![bold]);
-        assert!(k.others_with(&press(Key::B, Mods::COMMAND | Mods::SHIFT), bold).is_empty());
+        assert_eq!(
+            k.others_with(&press(Key::B, Mods::COMMAND | Mods::SHIFT), save),
+            vec![bold]
+        );
+        assert!(
+            k.others_with(&press(Key::B, Mods::COMMAND | Mods::SHIFT), bold)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -385,10 +599,28 @@ mod tests {
         let k = Keymap::defaults();
         assert!(k.conflicts.is_empty(), "{:?}", k.conflicts);
         let (a, as_) = (Mods::ALT, Mods::ALT | Mods::SHIFT);
-        assert_eq!(k.editor_bindings("editor.line_up"), &[press(Key::ArrowUp, Mods::COMMAND | Mods::SHIFT), press(Key::ArrowUp, a)]);
-        assert_eq!(k.editor_bindings("editor.line_down"), &[press(Key::ArrowDown, Mods::COMMAND | Mods::SHIFT), press(Key::ArrowDown, a)]);
-        assert_eq!(k.editor_bindings("editor.dup_up"), &[press(Key::ArrowUp, as_)]);
-        assert_eq!(k.editor_bindings("editor.dup_down"), &[press(Key::ArrowDown, as_)]);
+        assert_eq!(
+            k.editor_bindings("editor.line_up"),
+            &[
+                press(Key::ArrowUp, Mods::COMMAND | Mods::SHIFT),
+                press(Key::ArrowUp, a)
+            ]
+        );
+        assert_eq!(
+            k.editor_bindings("editor.line_down"),
+            &[
+                press(Key::ArrowDown, Mods::COMMAND | Mods::SHIFT),
+                press(Key::ArrowDown, a)
+            ]
+        );
+        assert_eq!(
+            k.editor_bindings("editor.dup_up"),
+            &[press(Key::ArrowUp, as_)]
+        );
+        assert_eq!(
+            k.editor_bindings("editor.dup_down"),
+            &[press(Key::ArrowDown, as_)]
+        );
         assert_eq!(k.editor_bindings("editor.cut"), &[press(Key::X, a)]);
         assert_eq!(k.editor_bindings("editor.copy"), &[press(Key::C, a)]);
         // The editor entries stop the extra-modifier fallback: no global command fires, also with an extra Shift/Alt.
@@ -399,14 +631,28 @@ mod tests {
         }
         // Alt+Left/Right and Alt+Z keep their global meaning.
         let idx = |id: &str| all_commands().iter().position(|c| c.id == id).unwrap();
-        assert_eq!(k.lookup(Key::ArrowLeft, a).map(|h| h.command), Some(idx("nav.back")));
-        assert_eq!(k.lookup(Key::Z, a).map(|h| h.command), Some(idx("view.wrap")));
+        assert_eq!(
+            k.lookup(Key::ArrowLeft, a).map(|h| h.command),
+            Some(idx("nav.back"))
+        );
+        assert_eq!(
+            k.lookup(Key::Z, a).map(|h| h.command),
+            Some(idx("view.wrap"))
+        );
     }
 
     #[test]
     fn capture_cancels_on_plain_escape_only() {
-        assert!(matches!(Captured::from_press(press(Key::Escape, Mods::NONE)), Captured::Cancelled));
-        assert!(matches!(Captured::from_press(press(Key::Escape, Mods::SHIFT)), Captured::Key(_)));
-        assert!(matches!(Captured::from_press(press(Key::K, Mods::COMMAND)), Captured::Key(s) if s == press(Key::K, Mods::COMMAND)));
+        assert!(matches!(
+            Captured::from_press(press(Key::Escape, Mods::NONE)),
+            Captured::Cancelled
+        ));
+        assert!(matches!(
+            Captured::from_press(press(Key::Escape, Mods::SHIFT)),
+            Captured::Key(_)
+        ));
+        assert!(
+            matches!(Captured::from_press(press(Key::K, Mods::COMMAND)), Captured::Key(s) if s == press(Key::K, Mods::COMMAND))
+        );
     }
 }

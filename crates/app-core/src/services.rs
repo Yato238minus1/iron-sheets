@@ -26,7 +26,14 @@ pub struct MathBitmap {
 }
 
 pub trait MathRenderer: Send + Sync {
-    fn math(&self, source: &str, display: bool, font_size_pt: f32, color: [u8; 4], pixels_per_pt: f32) -> MathResult;
+    fn math(
+        &self,
+        source: &str,
+        display: bool,
+        font_size_pt: f32,
+        color: [u8; 4],
+        pixels_per_pt: f32,
+    ) -> MathResult;
 
     /// Selects the syntax of `source` in later `math` calls: LaTeX (converted to Typst on the
     /// worker thread), Typst, or Auto (per formula). Results are cached per syntax. Default: ignored.
@@ -38,7 +45,14 @@ pub trait MathRenderer: Send + Sync {
 pub struct NoMath;
 
 impl MathRenderer for NoMath {
-    fn math(&self, _source: &str, _display: bool, _font_size_pt: f32, _color: [u8; 4], _pixels_per_pt: f32) -> MathResult {
+    fn math(
+        &self,
+        _source: &str,
+        _display: bool,
+        _font_size_pt: f32,
+        _color: [u8; 4],
+        _pixels_per_pt: f32,
+    ) -> MathResult {
         MathResult::Unavailable
     }
 }
@@ -99,15 +113,34 @@ pub struct TypstMath {
 #[cfg(feature = "typst")]
 impl TypstMath {
     pub fn new(engine: Arc<iron_sheets_typst::Engine>) -> Self {
-        TypstMath { engine, converted: Default::default(), syntax: Default::default() }
+        TypstMath {
+            engine,
+            converted: Default::default(),
+            syntax: Default::default(),
+        }
     }
 }
 
 #[cfg(feature = "typst")]
 impl TypstMath {
-    fn render(&self, source: &str, latex: bool, display: bool, font_size_pt: f32, color: [u8; 4], pixels_per_pt: f32) -> MathResult {
+    fn render(
+        &self,
+        source: &str,
+        latex: bool,
+        display: bool,
+        font_size_pt: f32,
+        color: [u8; 4],
+        pixels_per_pt: f32,
+    ) -> MathResult {
         use iron_sheets_typst::{MathRequest, MathState};
-        match self.engine.math(&MathRequest { source, display, font_size_pt, color, pixels_per_pt, latex }) {
+        match self.engine.math(&MathRequest {
+            source,
+            display,
+            font_size_pt,
+            color,
+            pixels_per_pt,
+            latex,
+        }) {
             MathState::Pending => MathResult::Pending,
             MathState::Error(e) => MathResult::Error(e),
             MathState::Ready(img) => {
@@ -136,7 +169,11 @@ impl TypstMath {
 /// Auto mode: a formula with a `\name` command is LaTeX for sure, so its error is shown instead of retrying it as
 /// Typst (where `\foo` would silently render as an escape plus "oo" = infinity).
 fn may_fall_back(source: &str, latex: bool) -> bool {
-    !latex || !source.as_bytes().windows(2).any(|w| w[0] == b'\\' && w[1].is_ascii_alphabetic())
+    !latex
+        || !source
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0] == b'\\' && w[1].is_ascii_alphabetic())
 }
 
 #[cfg(feature = "typst")]
@@ -145,7 +182,14 @@ impl MathRenderer for TypstMath {
         *self.syntax.lock() = syntax;
     }
 
-    fn math(&self, source: &str, display: bool, font_size_pt: f32, color: [u8; 4], pixels_per_pt: f32) -> MathResult {
+    fn math(
+        &self,
+        source: &str,
+        display: bool,
+        font_size_pt: f32,
+        color: [u8; 4],
+        pixels_per_pt: f32,
+    ) -> MathResult {
         let syntax = *self.syntax.lock();
         let latex = match syntax {
             MathSyntax::Auto => iron_sheets_md::looks_like_latex(source),
@@ -154,7 +198,10 @@ impl MathRenderer for TypstMath {
         let r = self.render(source, latex, display, font_size_pt, color, pixels_per_pt);
         // Auto: a formula that fails in the detected syntax gets one try in the other. Both outcomes are
         // cached by the engine (the syntax is part of its key), so a failing formula costs two lookups.
-        if syntax == MathSyntax::Auto && may_fall_back(source, latex) && matches!(r, MathResult::Error(_)) {
+        if syntax == MathSyntax::Auto
+            && may_fall_back(source, latex)
+            && matches!(r, MathResult::Error(_))
+        {
             let alt = self.render(source, !latex, display, font_size_pt, color, pixels_per_pt);
             if !matches!(alt, MathResult::Error(_)) {
                 return alt;
@@ -169,7 +216,13 @@ mod fallback_tests {
     #[test]
     fn a_latex_command_is_never_retried_as_typst() {
         assert!(!super::may_fall_back(r"\foo + 1", true));
-        assert!(super::may_fall_back("x_{i}", true), "LaTeX only by ^{{ / _{{: may still be Typst");
-        assert!(super::may_fall_back("x + 1", false), "Typst may fall back to LaTeX");
+        assert!(
+            super::may_fall_back("x_{i}", true),
+            "LaTeX only by ^{{ / _{{: may still be Typst"
+        );
+        assert!(
+            super::may_fall_back("x + 1", false),
+            "Typst may fall back to LaTeX"
+        );
     }
 }

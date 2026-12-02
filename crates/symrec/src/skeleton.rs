@@ -1,7 +1,16 @@
 //! Thinning (Zhang-Suen), spur pruning and tracing of a binary raster into
 //! centre-line polylines.
 
-const NB: [(i32, i32); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
+const NB: [(i32, i32); 8] = [
+    (0, -1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+];
 
 /// Up to eight neighbour coordinates without allocating.
 struct Nbrs {
@@ -32,16 +41,25 @@ struct Grid {
 impl Grid {
     #[inline]
     fn get(&self, x: i32, y: i32) -> u8 {
-        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 { 0 } else { self.d[y as usize * self.w + x as usize] }
+        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            0
+        } else {
+            self.d[y as usize * self.w + x as usize]
+        }
     }
     fn deg(&self, x: i32, y: i32) -> usize {
-        NB.iter().filter(|(dx, dy)| self.get(x + dx, y + dy) != 0).count()
+        NB.iter()
+            .filter(|(dx, dy)| self.get(x + dx, y + dy) != 0)
+            .count()
     }
     fn set(&mut self, x: i32, y: i32, v: u8) {
         self.d[y as usize * self.w + x as usize] = v;
     }
     fn neighbours(&self, x: i32, y: i32) -> Nbrs {
-        let mut r = Nbrs { v: [(0, 0); 8], n: 0 };
+        let mut r = Nbrs {
+            v: [(0, 0); 8],
+            n: 0,
+        };
         for (dx, dy) in NB {
             if self.get(x + dx, y + dy) != 0 {
                 r.v[r.n] = (x + dx, y + dy);
@@ -79,7 +97,11 @@ fn split_blobs(g: &mut Grid, r: &BlobRules) -> Vec<[f32; 2]> {
             continue;
         }
         seen[start] = true;
-        let mut c = Comp { px: vec![start], lo: [w, h], hi: [0, 0] };
+        let mut c = Comp {
+            px: vec![start],
+            lo: [w, h],
+            hi: [0, 0],
+        };
         let mut i = 0;
         while i < c.px.len() {
             let p = c.px[i];
@@ -121,7 +143,9 @@ fn split_blobs(g: &mut Grid, r: &BlobRules) -> Vec<[f32; 2]> {
         }
         let is_border = |g: &Grid, p: usize| {
             let (x, y) = ((p % w) as i32, (p / w) as i32);
-            [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().any(|(dx, dy)| g.get(x + dx, y + dy) == 0)
+            [(0, -1), (1, 0), (0, 1), (-1, 0)]
+                .iter()
+                .any(|(dx, dy)| g.get(x + dx, y + dy) == 0)
         };
         let border: Vec<usize> = c.px.iter().copied().filter(|&p| is_border(g, p)).collect();
         if border.is_empty() {
@@ -174,7 +198,11 @@ fn thin(g: &mut Grid) {
             if a != 1 {
                 continue;
             }
-            let ok = if step == 0 { p[0] * p[2] * p[4] == 0 && p[2] * p[4] * p[6] == 0 } else { p[0] * p[2] * p[6] == 0 && p[0] * p[4] * p[6] == 0 };
+            let ok = if step == 0 {
+                p[0] * p[2] * p[4] == 0 && p[2] * p[4] * p[6] == 0
+            } else {
+                p[0] * p[2] * p[6] == 0 && p[0] * p[4] * p[6] == 0
+            };
             if ok {
                 del.push(i);
             }
@@ -247,7 +275,11 @@ fn prune(g: &mut Grid, list: &[(i32, i32)], spur: usize) {
                 let mut cur = (x, y);
                 let mut junction = false;
                 for _ in 0..=spur {
-                    let nn: Vec<_> = g.neighbours(cur.0, cur.1).into_iter().filter(|&q| q != prev && !path.contains(&q)).collect();
+                    let nn: Vec<_> = g
+                        .neighbours(cur.0, cur.1)
+                        .into_iter()
+                        .filter(|&q| q != prev && !path.contains(&q))
+                        .collect();
                     if nn.len() != 1 {
                         junction = nn.len() > 1;
                         break;
@@ -287,7 +319,11 @@ fn dp(pts: &[[f32; 2]], eps: f32, out: &mut Vec<[f32; 2]>) {
     let len = (dx * dx + dy * dy).sqrt();
     let mut best = (0.0f32, 0usize);
     for (i, p) in pts.iter().enumerate().take(n - 1).skip(1) {
-        let d = if len < 1e-6 { ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2)).sqrt() } else { ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len };
+        let d = if len < 1e-6 {
+            ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2)).sqrt()
+        } else {
+            ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len
+        };
         if d > best.0 {
             best = (d, i);
         }
@@ -312,8 +348,19 @@ pub fn simplify(pts: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
 /// Thins a binary image and traces its skeleton into polylines (pixel
 /// coordinates, pixel centres at +0.5). Edges of a junction share the
 /// junction's exact coordinates.
-pub fn trace(img: &[bool], w: usize, h: usize, spur: usize, eps: f32, blobs: &BlobRules) -> Vec<Vec<[f32; 2]>> {
-    let mut g = Grid { w, h, d: img.iter().map(|&b| b as u8).collect() };
+pub fn trace(
+    img: &[bool],
+    w: usize,
+    h: usize,
+    spur: usize,
+    eps: f32,
+    blobs: &BlobRules,
+) -> Vec<Vec<[f32; 2]>> {
+    let mut g = Grid {
+        w,
+        h,
+        d: img.iter().map(|&b| b as u8).collect(),
+    };
     for x in 0..w {
         g.d[x] = 0;
         g.d[(h - 1) * w + x] = 0;
@@ -324,12 +371,18 @@ pub fn trace(img: &[bool], w: usize, h: usize, spur: usize, eps: f32, blobs: &Bl
     }
     let dots = split_blobs(&mut g, blobs);
     thin(&mut g);
-    let list: Vec<(i32, i32)> = (0..h as i32).flat_map(|y| (0..w as i32).map(move |x| (x, y))).filter(|&(x, y)| g.get(x, y) != 0).collect();
+    let list: Vec<(i32, i32)> = (0..h as i32)
+        .flat_map(|y| (0..w as i32).map(move |x| (x, y)))
+        .filter(|&(x, y)| g.get(x, y) != 0)
+        .collect();
     clean_corners(&mut g, &list);
     if spur > 0 {
         prune(&mut g, &list, spur);
     }
-    let list: Vec<(i32, i32)> = list.into_iter().filter(|&(x, y)| g.get(x, y) != 0).collect();
+    let list: Vec<(i32, i32)> = list
+        .into_iter()
+        .filter(|&(x, y)| g.get(x, y) != 0)
+        .collect();
 
     // Nodes: endpoints and clusters of junction pixels.
     let mut label = vec![-1i32; w * h];
@@ -433,7 +486,10 @@ pub fn trace(img: &[bool], w: usize, h: usize, spur: usize, eps: f32, blobs: &Bl
             loop {
                 visited[idx(cur.0, cur.1)] = true;
                 pts.push([cur.0 as f32 + 0.5, cur.1 as f32 + 0.5]);
-                let next = g.neighbours(cur.0, cur.1).into_iter().find(|&q| q != prev && !visited[idx(q.0, q.1)]);
+                let next = g
+                    .neighbours(cur.0, cur.1)
+                    .into_iter()
+                    .find(|&q| q != prev && !visited[idx(q.0, q.1)]);
                 let Some(nx) = next else { break };
                 prev = cur;
                 cur = nx;

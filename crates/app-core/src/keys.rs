@@ -197,25 +197,55 @@ const CMD: u8 = 4;
 const CTRL: u8 = 8;
 
 impl Mods {
-    pub const NONE: Mods = Mods { alt: false, shift: false, command: false, ctrl: false };
-    pub const ALT: Mods = Mods { alt: true, ..Mods::NONE };
-    pub const SHIFT: Mods = Mods { shift: true, ..Mods::NONE };
-    pub const COMMAND: Mods = Mods { command: true, ..Mods::NONE };
-    pub const CTRL: Mods = Mods { ctrl: true, ..Mods::NONE };
+    pub const NONE: Mods = Mods {
+        alt: false,
+        shift: false,
+        command: false,
+        ctrl: false,
+    };
+    pub const ALT: Mods = Mods {
+        alt: true,
+        ..Mods::NONE
+    };
+    pub const SHIFT: Mods = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    pub const COMMAND: Mods = Mods {
+        command: true,
+        ..Mods::NONE
+    };
+    pub const CTRL: Mods = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
 
     pub const fn plus(self, o: Mods) -> Mods {
-        Mods { alt: self.alt || o.alt, shift: self.shift || o.shift, command: self.command || o.command, ctrl: self.ctrl || o.ctrl }
+        Mods {
+            alt: self.alt || o.alt,
+            shift: self.shift || o.shift,
+            command: self.command || o.command,
+            ctrl: self.ctrl || o.ctrl,
+        }
     }
 
     /// Bit set with `command` and `ctrl` unified the way matching works: off macOS, Ctrl is the command key.
     pub fn bits(self) -> u8 {
         let mac = cfg!(target_os = "macos");
         let cmd = self.command || (!mac && self.ctrl);
-        (self.alt as u8 * ALT) | (self.shift as u8 * SHIFT) | (cmd as u8 * CMD) | ((mac && self.ctrl) as u8 * CTRL)
+        (self.alt as u8 * ALT)
+            | (self.shift as u8 * SHIFT)
+            | (cmd as u8 * CMD)
+            | ((mac && self.ctrl) as u8 * CTRL)
     }
 
     pub fn from_bits(b: u8) -> Mods {
-        Mods { alt: b & ALT != 0, shift: b & SHIFT != 0, command: b & CMD != 0, ctrl: b & CTRL != 0 }
+        Mods {
+            alt: b & ALT != 0,
+            shift: b & SHIFT != 0,
+            command: b & CMD != 0,
+            ctrl: b & CTRL != 0,
+        }
     }
 
     /// Canonical form (what shortcut strings can express).
@@ -258,7 +288,11 @@ pub fn parse_shortcut(s: &str) -> Result<Shortcut, String> {
     let mut b = 0u8;
     let mut key: Option<Key> = None;
     // A trailing "+" is the key itself ("Ctrl++").
-    let parts: Vec<&str> = if let Some(head) = s.strip_suffix("++") { head.split('+').chain(std::iter::once("+")).collect() } else { s.split('+').collect() };
+    let parts: Vec<&str> = if let Some(head) = s.strip_suffix("++") {
+        head.split('+').chain(std::iter::once("+")).collect()
+    } else {
+        s.split('+').collect()
+    };
     for part in parts {
         let p = part.trim();
         if p.is_empty() {
@@ -279,7 +313,14 @@ pub fn parse_shortcut(s: &str) -> Result<Shortcut, String> {
         }
         let found = Key::from_name(p).or_else(|| {
             let mut c = p.chars();
-            let up: String = c.next().map(|f| f.to_uppercase().chain(c.flat_map(|x| x.to_lowercase())).collect()).unwrap_or_default();
+            let up: String = c
+                .next()
+                .map(|f| {
+                    f.to_uppercase()
+                        .chain(c.flat_map(|x| x.to_lowercase()))
+                        .collect()
+                })
+                .unwrap_or_default();
             Key::from_name(&up)
         });
         key = Some(found.ok_or_else(|| format!("unknown key \"{p}\""))?);
@@ -365,16 +406,37 @@ mod tests {
                 }
             }
         }
-        assert!(bad.len() < 16, "{} keys do not round-trip, e.g. {:?}", bad.len(), &bad[..bad.len().min(8)]);
+        assert!(
+            bad.len() < 16,
+            "{} keys do not round-trip, e.g. {:?}",
+            bad.len(),
+            &bad[..bad.len().min(8)]
+        );
         // The keys users actually bind must round-trip.
-        for s in ["Ctrl+Shift+F", "Ctrl+Backslash", "Alt+Left", "F12", "Ctrl+Comma", "Ctrl+Equals", "Ctrl+Tab", "Ctrl+0", "Shift+F3"] {
-            assert_eq!(format_shortcut(&parse_shortcut(s).unwrap_or_else(|e| panic!("{s}: {e}"))), s);
+        for s in [
+            "Ctrl+Shift+F",
+            "Ctrl+Backslash",
+            "Alt+Left",
+            "F12",
+            "Ctrl+Comma",
+            "Ctrl+Equals",
+            "Ctrl+Tab",
+            "Ctrl+0",
+            "Shift+F3",
+        ] {
+            assert_eq!(
+                format_shortcut(&parse_shortcut(s).unwrap_or_else(|e| panic!("{s}: {e}"))),
+                s
+            );
         }
     }
 
     #[test]
     fn parse_variants_and_errors() {
-        assert_eq!(parse_shortcut("ctrl+shift+f").unwrap(), Shortcut::new(Mods::COMMAND | Mods::SHIFT, Key::F));
+        assert_eq!(
+            parse_shortcut("ctrl+shift+f").unwrap(),
+            Shortcut::new(Mods::COMMAND | Mods::SHIFT, Key::F)
+        );
         assert_eq!(parse_shortcut("Cmd+,").unwrap().key, Key::Comma);
         assert_eq!(parse_shortcut("Ctrl++").unwrap().key, Key::Plus);
         for bad in ["", "Ctrl+", "Ctrl+Shift", "Ctrl+A+B", "Ctrl+Nonsense", "++"] {

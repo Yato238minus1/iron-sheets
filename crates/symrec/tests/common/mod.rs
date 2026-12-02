@@ -52,8 +52,14 @@ pub struct QueryFont {
 
 pub fn query_fonts() -> Vec<QueryFont> {
     [
-        ("NotoSansMath", "/usr/share/fonts/noto/NotoSansMath-Regular.ttf"),
-        ("DejaVuMathTeXGyre", "/usr/share/fonts/TTF/DejaVuMathTeXGyre.ttf"),
+        (
+            "NotoSansMath",
+            "/usr/share/fonts/noto/NotoSansMath-Regular.ttf",
+        ),
+        (
+            "DejaVuMathTeXGyre",
+            "/usr/share/fonts/TTF/DejaVuMathTeXGyre.ttf",
+        ),
         ("DejaVuSans", "/usr/share/fonts/TTF/DejaVuSans.ttf"),
     ]
     .into_iter()
@@ -117,7 +123,11 @@ pub struct Score {
 impl Score {
     pub fn pct(&self) -> (f32, f32, f32) {
         let n = self.n.max(1) as f32;
-        (100.0 * self.top1 as f32 / n, 100.0 * self.top5 as f32 / n, 100.0 * self.top10 as f32 / n)
+        (
+            100.0 * self.top1 as f32 / n,
+            100.0 * self.top5 as f32 / n,
+            100.0 * self.top10 as f32 / n,
+        )
     }
 }
 
@@ -130,8 +140,17 @@ pub struct Opts {
     pub seed: u64,
 }
 
-pub fn evaluate(rec: &Recognizer, cfg: &Config, qdata: &[u8], syms: &[(u32, char)], accept: &HashMap<u32, Vec<u32>>, o: Opts) -> Score {
-    let Ok(qface) = ttf_parser::Face::parse(qdata, 0) else { return Score::default() };
+pub fn evaluate(
+    rec: &Recognizer,
+    cfg: &Config,
+    qdata: &[u8],
+    syms: &[(u32, char)],
+    accept: &HashMap<u32, Vec<u32>>,
+    o: Opts,
+) -> Score {
+    let Ok(qface) = ttf_parser::Face::parse(qdata, 0) else {
+        return Score::default();
+    };
     let have: HashSet<u32> = rec.ids().iter().copied().collect();
     let mut sc = Score::default();
     for &(id, c0) in syms {
@@ -149,7 +168,9 @@ pub fn evaluate(rec: &Recognizer, cfg: &Config, qdata: &[u8], syms: &[(u32, char
         if qface.glyph_index(c).is_none() {
             continue;
         }
-        let Some(strokes) = sim::glyph_strokes(&qface, c, cfg) else { continue };
+        let Some(strokes) = sim::glyph_strokes(&qface, c, cfg) else {
+            continue;
+        };
         let ok = accept.get(&id).cloned().unwrap_or_else(|| vec![id]);
         let trials = if o.distort { o.trials } else { 1 };
         for t in 0..trials {
@@ -180,7 +201,9 @@ pub fn evaluate(rec: &Recognizer, cfg: &Config, qdata: &[u8], syms: &[(u32, char
                     sc.top10 += 1;
                 }
                 Some(r) if r < 10 => sc.top10 += 1,
-                _ => sc.misses.push((id, c0, hits.iter().take(3).map(|m| m.id).collect())),
+                _ => sc
+                    .misses
+                    .push((id, c0, hits.iter().take(3).map(|m| m.id).collect())),
             }
         }
     }

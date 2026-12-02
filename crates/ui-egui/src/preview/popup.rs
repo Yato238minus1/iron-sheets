@@ -39,13 +39,21 @@ impl LinkHover {
 /// (note, heading) a link points at, `None` for web links, same-note anchors and footnotes.
 pub fn internal_target(t: &LinkTarget) -> Option<(String, Option<String>)> {
     match t {
-        LinkTarget::Wiki { note, heading, .. } if !note.is_empty() => Some((note.clone(), heading.clone())),
+        LinkTarget::Wiki { note, heading, .. } if !note.is_empty() => {
+            Some((note.clone(), heading.clone()))
+        }
         LinkTarget::Url(u) => {
             let l = u.to_ascii_lowercase();
-            if u.starts_with('#') || l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") {
+            if u.starts_with('#')
+                || l.starts_with("http://")
+                || l.starts_with("https://")
+                || l.starts_with("mailto:")
+            {
                 return None;
             }
-            let (p, frag) = u.split_once('#').map_or((u.as_str(), None), |(p, f)| (p, Some(percent_decode(f))));
+            let (p, frag) = u
+                .split_once('#')
+                .map_or((u.as_str(), None), |(p, f)| (p, Some(percent_decode(f))));
             let p = percent_decode(p);
             (!p.is_empty()).then(|| (p.strip_suffix(".md").unwrap_or(&p).to_string(), frag))
         }
@@ -95,7 +103,11 @@ impl PagePopup {
 
     /// The pointer is on this popup or a nested one.
     fn over(&self, p: egui::Pos2) -> bool {
-        self.cur.as_ref().and_then(|c| c.rect).is_some_and(|r| r.contains(p)) || self.child.as_ref().is_some_and(|c| c.over(p))
+        self.cur
+            .as_ref()
+            .and_then(|c| c.rect)
+            .is_some_and(|r| r.contains(p))
+            || self.child.as_ref().is_some_and(|c| c.over(p))
     }
 
     /// Esc goes to the topmost open popup.
@@ -120,7 +132,16 @@ impl PagePopup {
         if p.is_open()
             && ctx.input_mut(|i| {
                 let n = i.events.len();
-                i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::Escape,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                });
                 n != i.events.len()
             })
         {
@@ -133,7 +154,10 @@ impl PagePopup {
         self.cur = None;
         self.child = None;
         self.preview = MarkdownPreview::default();
-        self.scroll = PaneScroll { force: Some(0.0), ..Default::default() };
+        self.scroll = PaneScroll {
+            force: Some(0.0),
+            ..Default::default()
+        };
     }
 
     /// The popup's preview and its screen rect (tests).
@@ -165,23 +189,44 @@ impl PagePopup {
         if offered.is_none() {
             self.dismissed = None;
         }
-        let offer = offered.filter(|h| allowed && !self.dismissed.as_ref().is_some_and(|d| d.same(h)));
+        let offer =
+            offered.filter(|h| allowed && !self.dismissed.as_ref().is_some_and(|d| d.same(h)));
         let now = Instant::now();
         let over_popup = ctx.pointer_hover_pos().is_some_and(|p| self.over(p));
         match offer {
             Some(h) => match &mut self.cur {
                 Some(c) if c.hover.same(&h) => c.left_at = None,
                 _ => {
-                    self.scroll = PaneScroll { force: Some(0.0), ..Default::default() };
+                    self.scroll = PaneScroll {
+                        force: Some(0.0),
+                        ..Default::default()
+                    };
                     self.child = None;
-                    let delay = if mode == "always" { DELAY } else { Duration::ZERO };
-                    self.cur =
-                        Some(Cur { goto: h.heading.clone(), hover: h, since: now, delay, left_at: None, path: None, text: None, polled: None, rect: None });
+                    let delay = if mode == "always" {
+                        DELAY
+                    } else {
+                        Duration::ZERO
+                    };
+                    self.cur = Some(Cur {
+                        goto: h.heading.clone(),
+                        hover: h,
+                        since: now,
+                        delay,
+                        left_at: None,
+                        path: None,
+                        text: None,
+                        polled: None,
+                        rect: None,
+                    });
                 }
             },
             None => {
                 if let Some(c) = &mut self.cur {
-                    c.left_at = if over_popup || state.dialogs.current.is_some() { None } else { Some(c.left_at.unwrap_or(now)) };
+                    c.left_at = if over_popup || state.dialogs.current.is_some() {
+                        None
+                    } else {
+                        Some(c.left_at.unwrap_or(now))
+                    };
                 }
             }
         }
@@ -199,7 +244,9 @@ impl PagePopup {
             self.close();
             return false;
         }
-        let Some(mut c) = self.cur.take() else { return false };
+        let Some(mut c) = self.cur.take() else {
+            return false;
+        };
         if c.since.elapsed() < c.delay {
             ctx.request_repaint_after(c.delay - c.since.elapsed());
             self.cur = Some(c);
@@ -221,9 +268,10 @@ impl PagePopup {
     /// Finds the note and gets its text; leaves `text` empty while the background read runs.
     fn load(&mut self, c: &mut Cur, ctx: &Context, state: &mut AppState) {
         if c.path.is_none() {
-            let Some(idx) =
-                state.indexer.index().try_read().map(|g| g.resolve(&c.hover.note, Some(&c.hover.from)).and_then(|id| g.get(id).map(|m| m.path.clone())))
-            else {
+            let Some(idx) = state.indexer.index().try_read().map(|g| {
+                g.resolve(&c.hover.note, Some(&c.hover.from))
+                    .and_then(|id| g.get(id).map(|m| m.path.clone()))
+            }) else {
                 ctx.request_repaint_after(Duration::from_millis(30));
                 return;
             };
@@ -264,8 +312,14 @@ impl PagePopup {
             pos.y = a.min.y - SIZE.y - 14.0;
         }
         pos.x = pos.x.min(screen.max.x - SIZE.x - 12.0).max(screen.min.x);
-        let order = if state.dialogs.current.is_some() { egui::Order::Middle } else { egui::Order::Tooltip };
-        let area = egui::Area::new(egui::Id::NULL.with(("page_preview", self.depth))).order(order).fixed_pos(pos);
+        let order = if state.dialogs.current.is_some() {
+            egui::Order::Middle
+        } else {
+            egui::Order::Tooltip
+        };
+        let area = egui::Area::new(egui::Id::NULL.with(("page_preview", self.depth)))
+            .order(order)
+            .fixed_pos(pos);
         let (mut hover, mut followed) = (None, false);
         let out = area.show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -283,18 +337,40 @@ impl PagePopup {
                     }
                     (Some(Some(p)), Some((text, v))) => {
                         let n = state.commands.len();
-                        hover = self.preview.show_doc(ui, state, p, 0x9A6E + self.depth, Some((text, *v)), &mut self.scroll, false, Some(&mut c.goto));
-                        followed = state.commands[n..].iter().any(|c| matches!(c, Command::OpenLink { .. } | Command::OpenPath { .. }));
+                        hover = self.preview.show_doc(
+                            ui,
+                            state,
+                            p,
+                            0x9A6E + self.depth,
+                            Some((text, *v)),
+                            &mut self.scroll,
+                            false,
+                            Some(&mut c.goto),
+                        );
+                        followed = state.commands[n..].iter().any(|c| {
+                            matches!(c, Command::OpenLink { .. } | Command::OpenPath { .. })
+                        });
                     }
                     (Some(Some(_)), None) => {
-                        ui.label(if c.since.elapsed() > GIVE_UP { "Note too large to preview" } else { "Loading..." });
+                        ui.label(if c.since.elapsed() > GIVE_UP {
+                            "Note too large to preview"
+                        } else {
+                            "Loading..."
+                        });
                     }
                 }
             });
         });
         if let Some(h) = hover {
             let depth = self.depth + 1;
-            self.child.get_or_insert_with(|| Box::new(PagePopup { depth, ..Default::default() })).offer(h);
+            self.child
+                .get_or_insert_with(|| {
+                    Box::new(PagePopup {
+                        depth,
+                        ..Default::default()
+                    })
+                })
+                .offer(h);
         }
         (out.response.rect, followed)
     }
@@ -310,9 +386,26 @@ mod tests {
         let t = |u: &str| internal_target(&Url(u.into()));
         assert_eq!(t("https://x.org"), None);
         assert_eq!(t("#h"), None);
-        assert_eq!(t("Notes/My%20Note.md#Part"), Some(("Notes/My Note".into(), Some("Part".into()))));
-        assert_eq!(internal_target(&Wiki { note: "A".into(), heading: None, block: None }), Some(("A".into(), None)));
-        assert_eq!(internal_target(&Wiki { note: String::new(), heading: Some("H".into()), block: None }), None);
+        assert_eq!(
+            t("Notes/My%20Note.md#Part"),
+            Some(("Notes/My Note".into(), Some("Part".into())))
+        );
+        assert_eq!(
+            internal_target(&Wiki {
+                note: "A".into(),
+                heading: None,
+                block: None
+            }),
+            Some(("A".into(), None))
+        );
+        assert_eq!(
+            internal_target(&Wiki {
+                note: String::new(),
+                heading: Some("H".into()),
+                block: None
+            }),
+            None
+        );
         assert_eq!(internal_target(&Tag("t".into())), None);
     }
 }

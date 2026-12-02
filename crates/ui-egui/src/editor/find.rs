@@ -46,9 +46,13 @@ impl Find {
 
     /// The bar itself; call before the TextEdit so it sits above the scroll area.
     pub fn bar(&mut self, ui: &mut Ui, state: &mut AppState, ti: usize, editor_id: Id) {
-        let Some(tab) = state.tabs.tabs.get(ti) else { return };
+        let Some(tab) = state.tabs.tabs.get(ti) else {
+            return;
+        };
         let from = tab.cursor.as_ref().map_or(0, |r| r.start);
-        let Some(doc) = state.docs.get(&tab.path) else { return };
+        let Some(doc) = state.docs.get(&tab.path) else {
+            return;
+        };
         self.model.refresh(&doc.text, doc.version, from);
         let can_edit = !doc.read_only;
         let mut nav: isize = 0;
@@ -58,20 +62,32 @@ impl Find {
         let mut bar_had_focus = false;
         let shift = ui.input(|i| i.modifiers.shift);
         ui.horizontal_wrapped(|ui| {
-            let r = egui::TextEdit::singleline(&mut self.model.query).id(field_id()).hint_text("Find").desired_width(160.0).show(ui);
+            let r = egui::TextEdit::singleline(&mut self.model.query)
+                .id(field_id())
+                .hint_text("Find")
+                .desired_width(160.0)
+                .show(ui);
             crate::theme::name_field(&r.response, "Find in note");
             bar_had_focus |= r.response.has_focus() || r.response.lost_focus();
             if self.focus_field {
                 self.focus_field = false;
                 r.response.request_focus();
                 if let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), field_id()) {
-                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(CCursor::new(0), CCursor::new(self.model.query.chars().count()))));
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        CCursor::new(0),
+                        CCursor::new(self.model.query.chars().count()),
+                    )));
                     st.store(ui.ctx(), field_id());
                 }
             }
             if r.response.changed() {
                 self.model.invalidate();
-                let from = state.tabs.tabs.get(ti).and_then(|t| t.cursor.as_ref().map(|c| c.start)).unwrap_or(0);
+                let from = state
+                    .tabs
+                    .tabs
+                    .get(ti)
+                    .and_then(|t| t.cursor.as_ref().map(|c| c.start))
+                    .unwrap_or(0);
                 if let Some(d) = state.docs.get(&state.tabs.tabs[ti].path) {
                     self.model.refresh(&d.text, d.version, from);
                 }
@@ -81,14 +97,18 @@ impl Find {
                 lost_enter = true;
                 nav = if shift { -1 } else { 1 };
             }
-            let aa = ui.selectable_label(self.model.case, "Aa").on_hover_text("Match case");
+            let aa = ui
+                .selectable_label(self.model.case, "Aa")
+                .on_hover_text("Match case");
             bar_had_focus |= aa.has_focus() || aa.lost_focus();
             if aa.clicked() {
                 self.model.toggle_case();
                 aa.request_focus();
                 ui.ctx().request_repaint();
             }
-            let rx = ui.selectable_label(self.model.regex, ".*").on_hover_text("Regular expression");
+            let rx = ui
+                .selectable_label(self.model.regex, ".*")
+                .on_hover_text("Regular expression");
             crate::theme::name_field(&rx, "Regular expression");
             bar_had_focus |= rx.has_focus() || rx.lost_focus();
             if rx.clicked() {
@@ -98,8 +118,14 @@ impl Find {
             }
             if let Some(short) = self.model.error() {
                 let col = ui.visuals().error_fg_color;
-                ui.painter().rect_stroke(r.response.rect, 2.0, egui::Stroke::new(1.5, col), egui::StrokeKind::Inside);
-                ui.label(egui::RichText::new(self.model.label()).color(col)).on_hover_text(self.model.error_detail().unwrap_or(short));
+                ui.painter().rect_stroke(
+                    r.response.rect,
+                    2.0,
+                    egui::Stroke::new(1.5, col),
+                    egui::StrokeKind::Inside,
+                );
+                ui.label(egui::RichText::new(self.model.label()).color(col))
+                    .on_hover_text(self.model.error_detail().unwrap_or(short));
             } else {
                 ui.label(self.model.label());
             }
@@ -115,7 +141,9 @@ impl Find {
                 nav = 1;
                 next.request_focus();
             }
-            let rep_toggle = ui.selectable_label(self.model.show_replace, "Replace…").on_hover_text("Show/hide replace");
+            let rep_toggle = ui
+                .selectable_label(self.model.show_replace, "Replace…")
+                .on_hover_text("Show/hide replace");
             bar_had_focus |= rep_toggle.has_focus() || rep_toggle.lost_focus();
             if rep_toggle.clicked() {
                 self.model.show_replace = !self.model.show_replace;
@@ -126,8 +154,12 @@ impl Find {
                 }
             }
             if self.model.show_replace {
-                let rr =
-                    egui::TextEdit::singleline(&mut self.model.replace).id(replace_id()).hint_text("Replace").desired_width(140.0).interactive(can_edit).show(ui);
+                let rr = egui::TextEdit::singleline(&mut self.model.replace)
+                    .id(replace_id())
+                    .hint_text("Replace")
+                    .desired_width(140.0)
+                    .interactive(can_edit)
+                    .show(ui);
                 crate::theme::name_field(&rr.response, "Replace with");
                 bar_had_focus |= rr.response.has_focus() || rr.response.lost_focus();
                 if self.focus_replace {
@@ -161,7 +193,8 @@ impl Find {
                 close = true;
             }
         });
-        let esc_pressed = bar_had_focus && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        let esc_pressed =
+            bar_had_focus && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         ui.separator();
         // F3 / Shift+F3 work from anywhere in the editor.
         let km = &state.keymap;
@@ -233,11 +266,30 @@ impl Find {
             if m.c.start >= c1 {
                 break;
             }
-            let a = galley.pos_from_cursor(CCursor::new(m.c.start)).translate(galley_pos.to_vec2());
-            let b = galley.pos_from_cursor(CCursor::new(m.c.end)).translate(galley_pos.to_vec2());
-            let right = if (a.top() - b.top()).abs() < 1.0 { b.left() } else { clip.right() };
-            let col = if i == cur { Color32::from_rgba_unmultiplied(255, 140, 0, 110) } else { Color32::from_rgba_unmultiplied(255, 210, 0, 80) };
-            painter.rect_filled(Rect::from_min_max(egui::pos2(a.left(), a.top()), egui::pos2(right.max(a.left() + 2.0), a.bottom())), 2.0, col);
+            let a = galley
+                .pos_from_cursor(CCursor::new(m.c.start))
+                .translate(galley_pos.to_vec2());
+            let b = galley
+                .pos_from_cursor(CCursor::new(m.c.end))
+                .translate(galley_pos.to_vec2());
+            let right = if (a.top() - b.top()).abs() < 1.0 {
+                b.left()
+            } else {
+                clip.right()
+            };
+            let col = if i == cur {
+                Color32::from_rgba_unmultiplied(255, 140, 0, 110)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 210, 0, 80)
+            };
+            painter.rect_filled(
+                Rect::from_min_max(
+                    egui::pos2(a.left(), a.top()),
+                    egui::pos2(right.max(a.left() + 2.0), a.bottom()),
+                ),
+                2.0,
+                col,
+            );
         }
     }
 }

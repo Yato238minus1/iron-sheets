@@ -8,15 +8,36 @@ pub struct Quote {
 
 /// Public-domain quotes shown when no quotes file is set.
 pub const BUILTIN_QUOTES: [(&str, &str); 10] = [
-    ("The only thing we have to fear is fear itself.", "Franklin D. Roosevelt"),
-    ("It is not that we have a short time to live, but that we waste a lot of it.", "Seneca"),
-    ("He who has a why to live can bear almost any how.", "Friedrich Nietzsche"),
+    (
+        "The only thing we have to fear is fear itself.",
+        "Franklin D. Roosevelt",
+    ),
+    (
+        "It is not that we have a short time to live, but that we waste a lot of it.",
+        "Seneca",
+    ),
+    (
+        "He who has a why to live can bear almost any how.",
+        "Friedrich Nietzsche",
+    ),
     ("The unexamined life is not worth living.", "Socrates"),
-    ("We are what we repeatedly do. Excellence, then, is not an act, but a habit.", "Will Durant"),
-    ("Simplicity is the ultimate sophistication.", "Leonardo da Vinci"),
+    (
+        "We are what we repeatedly do. Excellence, then, is not an act, but a habit.",
+        "Will Durant",
+    ),
+    (
+        "Simplicity is the ultimate sophistication.",
+        "Leonardo da Vinci",
+    ),
     ("Well begun is half done.", "Aristotle"),
-    ("Knowing yourself is the beginning of all wisdom.", "Aristotle"),
-    ("A journey of a thousand miles begins with a single step.", "Lao Tzu"),
+    (
+        "Knowing yourself is the beginning of all wisdom.",
+        "Aristotle",
+    ),
+    (
+        "A journey of a thousand miles begins with a single step.",
+        "Lao Tzu",
+    ),
     ("What we think, we become.", "Buddha"),
 ];
 
@@ -26,10 +47,18 @@ pub fn parse_quotes(text: &str) -> Vec<Quote> {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| match l.rsplit_once(" — ").or_else(|| l.rsplit_once(" -- ")) {
-            Some((q, a)) if !q.trim().is_empty() && !a.trim().is_empty() => Quote { text: q.trim().into(), author: Some(a.trim().into()) },
-            _ => Quote { text: l.into(), author: None },
-        })
+        .map(
+            |l| match l.rsplit_once(" — ").or_else(|| l.rsplit_once(" -- ")) {
+                Some((q, a)) if !q.trim().is_empty() && !a.trim().is_empty() => Quote {
+                    text: q.trim().into(),
+                    author: Some(a.trim().into()),
+                },
+                _ => Quote {
+                    text: l.into(),
+                    author: None,
+                },
+            },
+        )
         .collect()
 }
 
@@ -48,7 +77,13 @@ pub fn pick(file: &str, seed: u64) -> (Option<Quote>, Option<String>) {
         }
     }
     if list.is_empty() {
-        list = BUILTIN_QUOTES.iter().map(|(q, a)| Quote { text: (*q).into(), author: Some((*a).into()) }).collect();
+        list = BUILTIN_QUOTES
+            .iter()
+            .map(|(q, a)| Quote {
+                text: (*q).into(),
+                author: Some((*a).into()),
+            })
+            .collect();
     }
     let i = (seed % list.len() as u64) as usize;
     (Some(list.swap_remove(i)), err)
@@ -56,7 +91,9 @@ pub fn pick(file: &str, seed: u64) -> (Option<Quote>, Option<String>) {
 
 /// Different on every call (nanosecond clock); no RNG crate for one pick per new tab.
 pub fn seed() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64 / 7)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64 / 7)
 }
 
 #[cfg(test)]
@@ -67,9 +104,25 @@ mod tests {
     fn parses_lines_authors_and_skips_junk() {
         let q = parse_quotes("# c\n\nPlain one\nWise words — Someone\n — \nA -- B\n");
         assert_eq!(q.len(), 4);
-        assert_eq!(parse_quotes("\u{feff}First — A")[0].text, "First", "a BOM is not part of the quote");
-        assert_eq!(q[0], Quote { text: "Plain one".into(), author: None });
-        assert_eq!(q[1], Quote { text: "Wise words".into(), author: Some("Someone".into()) });
+        assert_eq!(
+            parse_quotes("\u{feff}First — A")[0].text,
+            "First",
+            "a BOM is not part of the quote"
+        );
+        assert_eq!(
+            q[0],
+            Quote {
+                text: "Plain one".into(),
+                author: None
+            }
+        );
+        assert_eq!(
+            q[1],
+            Quote {
+                text: "Wise words".into(),
+                author: Some("Someone".into())
+            }
+        );
         assert_eq!(q[2].author, None, "a lone dash line stays a quote");
         assert_eq!(q[3].author.as_deref(), Some("B"));
     }

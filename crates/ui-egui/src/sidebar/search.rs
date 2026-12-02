@@ -67,17 +67,37 @@ impl SearchPanel {
         let input_had_focus_before = ui.memory(|m| m.has_focus(input_id));
         if input_had_focus_before {
             ui.memory_mut(|m| {
-                m.set_focus_lock_filter(input_id, egui::EventFilter { vertical_arrows: true, escape: true, ..Default::default() });
+                m.set_focus_lock_filter(
+                    input_id,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        escape: true,
+                        ..Default::default()
+                    },
+                );
             });
         }
         ui.horizontal(|ui| {
             // Leave exactly the room of the toggles and optional Clear button so the panel never widens.
             let sp = ui.spacing();
             let (pad, gap) = (2.0 * sp.button_padding.x, sp.item_spacing.x);
-            let text_w = |t: &str| egui::WidgetText::from(t).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button).size().x;
-            let clear_reserve = if self.model.query.is_empty() { 0.0 } else { ui.spacing().interact_size.y + gap };
-            let w = ui.available_width() - (text_w("Aa") + text_w("W") + 2.0 * (pad + gap) + clear_reserve);
-            let te = egui::TextEdit::singleline(&mut self.model.query).id(input_id).hint_text("Search in workspace").desired_width(w.max(40.0));
+            let text_w = |t: &str| {
+                egui::WidgetText::from(t)
+                    .into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button)
+                    .size()
+                    .x
+            };
+            let clear_reserve = if self.model.query.is_empty() {
+                0.0
+            } else {
+                ui.spacing().interact_size.y + gap
+            };
+            let w = ui.available_width()
+                - (text_w("Aa") + text_w("W") + 2.0 * (pad + gap) + clear_reserve);
+            let te = egui::TextEdit::singleline(&mut self.model.query)
+                .id(input_id)
+                .hint_text("Search in workspace")
+                .desired_width(w.max(40.0));
             let r = ui.add(te);
             crate::theme::name_field(&r, "Search in workspace");
             if focus {
@@ -95,8 +115,12 @@ impl SearchPanel {
             }
             qchanged |= r.changed();
             // A single-line TextEdit gives up focus on Enter before this code runs: that frame still counts.
-            if r.has_focus() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape))) {
-                let (mut down, mut up, mut pgdn, mut pgup, mut enter, mut esc) = (false, false, false, false, None, false);
+            if r.has_focus()
+                || (r.lost_focus()
+                    && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape)))
+            {
+                let (mut down, mut up, mut pgdn, mut pgup, mut enter, mut esc) =
+                    (false, false, false, false, None, false);
                 ui.input_mut(|i| {
                     down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
                     up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
@@ -135,7 +159,9 @@ impl SearchPanel {
                     }
                 }
             }
-            if !self.model.query.is_empty() && crate::icons::button(ui, crate::icons::Icon::Close, "Clear search").clicked() {
+            if !self.model.query.is_empty()
+                && crate::icons::button(ui, crate::icons::Icon::Close, "Clear search").clicked()
+            {
                 self.model.query.clear();
                 qchanged = true;
                 focus_input_after_clear = true;
@@ -143,14 +169,22 @@ impl SearchPanel {
             if focus_input_after_clear {
                 r.request_focus();
             }
-            qchanged |= ui.selectable_label(self.model.case_sensitive, "Aa").on_hover_text("Match case").clicked() && {
-                self.model.case_sensitive = !self.model.case_sensitive;
-                true
-            };
-            qchanged |= ui.selectable_label(self.model.whole_word, "W").on_hover_text("Whole word").clicked() && {
-                self.model.whole_word = !self.model.whole_word;
-                true
-            };
+            qchanged |= ui
+                .selectable_label(self.model.case_sensitive, "Aa")
+                .on_hover_text("Match case")
+                .clicked()
+                && {
+                    self.model.case_sensitive = !self.model.case_sensitive;
+                    true
+                };
+            qchanged |= ui
+                .selectable_label(self.model.whole_word, "W")
+                .on_hover_text("Whole word")
+                .clicked()
+                && {
+                    self.model.whole_word = !self.model.whole_word;
+                    true
+                };
         });
         if qchanged {
             self.model.query_edited(Instant::now());
@@ -184,7 +218,9 @@ impl SearchPanel {
             }
         }
 
-        let mut area = egui::ScrollArea::vertical().id_salt("search_results").auto_shrink(false);
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("search_results")
+            .auto_shrink(false);
         if let Some(y) = self.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
         }
@@ -210,43 +246,102 @@ impl SearchPanel {
                 if resp.has_focus() {
                     row_had_focus = true;
                     ui.memory_mut(|m| {
-                        m.set_focus_lock_filter(row_id, egui::EventFilter { vertical_arrows: true, escape: true, ..Default::default() });
+                        m.set_focus_lock_filter(
+                            row_id,
+                            egui::EventFilter {
+                                vertical_arrows: true,
+                                escape: true,
+                                ..Default::default()
+                            },
+                        );
                     });
                 }
                 let is_sel = sel == Some(i);
-                let weak = if is_sel { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+                let weak = if is_sel {
+                    ui.visuals().text_color()
+                } else {
+                    ui.visuals().weak_text_color()
+                };
                 let base = crate::theme::row_text_color(
                     ui.visuals(),
-                    if is_sel { crate::theme::RowKind::Active } else { crate::theme::RowKind::Normal },
+                    if is_sel {
+                        crate::theme::RowKind::Active
+                    } else {
+                        crate::theme::RowKind::Normal
+                    },
                     resp.hovered(),
                 );
                 crate::theme::focus_ring(ui, rect, &resp);
                 if is_sel {
-                    ui.painter().rect_filled(rect, 2.0, crate::theme::selected_bg(ui.visuals()));
+                    ui.painter()
+                        .rect_filled(rect, 2.0, crate::theme::selected_bg(ui.visuals()));
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                    ui.painter()
+                        .rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
                 }
                 let painter = ui.painter().with_clip_rect(rect);
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let cy = rect.center().y;
                 if let SearchRow::File(_) = row {
-                    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, is_sel, format!("{} ({})", grp.name, grp.hits.len())));
-                    let r = painter.text(pos2(rect.left() + 2.0, cy), Align2::LEFT_CENTER, &grp.name, font.clone(), base);
-                    let r2 = painter.text(pos2(r.right() + 6.0, cy), Align2::LEFT_CENTER, &grp.dir, egui::TextStyle::Small.resolve(ui.style()), weak);
-                    painter.text(pos2(rect.right() - 4.0, cy), Align2::RIGHT_CENTER, grp.hits.len().to_string(), font, weak);
+                    resp.widget_info(|| {
+                        WidgetInfo::selected(
+                            egui::Role::Button,
+                            true,
+                            is_sel,
+                            format!("{} ({})", grp.name, grp.hits.len()),
+                        )
+                    });
+                    let r = painter.text(
+                        pos2(rect.left() + 2.0, cy),
+                        Align2::LEFT_CENTER,
+                        &grp.name,
+                        font.clone(),
+                        base,
+                    );
+                    let r2 = painter.text(
+                        pos2(r.right() + 6.0, cy),
+                        Align2::LEFT_CENTER,
+                        &grp.dir,
+                        egui::TextStyle::Small.resolve(ui.style()),
+                        weak,
+                    );
+                    painter.text(
+                        pos2(rect.right() - 4.0, cy),
+                        Align2::RIGHT_CENTER,
+                        grp.hits.len().to_string(),
+                        font,
+                        weak,
+                    );
                     let _ = r2;
                 } else {
                     let SearchRow::Hit(_, h) = row else { continue };
                     let hit = &grp.hits[h];
-                    resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, is_sel, format!("{}: {}", hit.line + 1, hit.line_text.trim())));
+                    resp.widget_info(|| {
+                        WidgetInfo::selected(
+                            egui::Role::Button,
+                            true,
+                            is_sel,
+                            format!("{}: {}", hit.line + 1, hit.line_text.trim()),
+                        )
+                    });
                     let num = format!("{}", hit.line + 1);
-                    painter.text(pos2(rect.left() + 28.0, cy), Align2::RIGHT_CENTER, num, font.clone(), weak);
+                    painter.text(
+                        pos2(rect.left() + 28.0, cy),
+                        Align2::RIGHT_CENTER,
+                        num,
+                        font.clone(),
+                        weak,
+                    );
                     let ht = hit_text(hit);
                     let t = ht.text;
                     let mut j = LayoutJob::default();
                     j.wrap.max_rows = 1;
                     j.wrap.max_width = f32::INFINITY;
-                    let n = TextFormat { font_id: font.clone(), color: base, ..Default::default() };
+                    let n = TextFormat {
+                        font_id: font.clone(),
+                        color: base,
+                        ..Default::default()
+                    };
                     let m = TextFormat {
                         font_id: font,
                         color: ui.visuals().strong_text_color(),
@@ -265,7 +360,10 @@ impl SearchPanel {
                 }
                 // Middle-click acts like Ctrl+click: open in a new tab.
                 if resp.clicked() || resp.middle_clicked() {
-                    clicked = Some((i, resp.middle_clicked() || ui.input(|i| i.modifiers.command)));
+                    clicked = Some((
+                        i,
+                        resp.middle_clicked() || ui.input(|i| i.modifiers.command),
+                    ));
                 }
             }
         });

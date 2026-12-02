@@ -14,7 +14,14 @@ pub struct LineIndex {
 
 impl LineIndex {
     pub fn new(text: &str) -> LineIndex {
-        let starts = std::iter::once(0).chain(text.bytes().enumerate().filter(|&(_, b)| b == b'\n').map(|(i, _)| i as u32 + 1)).collect();
+        let starts = std::iter::once(0)
+            .chain(
+                text.bytes()
+                    .enumerate()
+                    .filter(|&(_, b)| b == b'\n')
+                    .map(|(i, _)| i as u32 + 1),
+            )
+            .collect();
         LineIndex { starts }
     }
 
@@ -24,7 +31,9 @@ impl LineIndex {
 
     /// Line containing byte `byte` (a position past the end belongs to the last line).
     pub fn line_of(&self, byte: usize) -> usize {
-        self.starts.partition_point(|&s| s as usize <= byte).saturating_sub(1)
+        self.starts
+            .partition_point(|&s| s as usize <= byte)
+            .saturating_sub(1)
     }
 
     /// First byte of `line` (the text length for a line past the end is the caller's business: this clamps to the last line).
@@ -40,11 +49,18 @@ impl LineIndex {
         }
         // Right to left: an edit does not move the coordinates of the ones before it.
         for e in edits.iter().rev() {
-            let lo = self.starts.partition_point(|&s| s as usize <= e.range.start);
+            let lo = self
+                .starts
+                .partition_point(|&s| s as usize <= e.range.start);
             let hi = self.starts.partition_point(|&s| s as usize <= e.range.end);
             let added = e.insert.matches('\n').count();
             let at = e.range.start;
-            self.starts.splice(lo..hi, e.insert.match_indices('\n').map(|(i, _)| (at + i + 1) as u32));
+            self.starts.splice(
+                lo..hi,
+                e.insert
+                    .match_indices('\n')
+                    .map(|(i, _)| (at + i + 1) as u32),
+            );
             let delta = e.insert.len() as isize - e.range.len() as isize;
             if delta != 0 {
                 for s in &mut self.starts[lo + added..] {

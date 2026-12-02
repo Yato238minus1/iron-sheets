@@ -42,7 +42,14 @@ struct Slot {
 
 impl Slot {
     fn new() -> Self {
-        Slot { epoch: 0, stamp: None, data: Err(FileError::Other(None)), source: None, source_fresh: false, immutable: false }
+        Slot {
+            epoch: 0,
+            stamp: None,
+            data: Err(FileError::Other(None)),
+            source: None,
+            source_fresh: false,
+            immutable: false,
+        }
     }
 }
 
@@ -58,8 +65,24 @@ pub struct DocWorld {
 }
 
 impl DocWorld {
-    pub fn new(shared: Arc<Shared>, fonts: Arc<Fonts>, main_source: Source, root: Option<PathBuf>, files: Arc<DocFiles>, epoch: u64) -> Self {
-        DocWorld { shared, fonts, main: main_source.id(), main_source, root: root.map(FsRoot::new), files, epoch, now: Time::system() }
+    pub fn new(
+        shared: Arc<Shared>,
+        fonts: Arc<Fonts>,
+        main_source: Source,
+        root: Option<PathBuf>,
+        files: Arc<DocFiles>,
+        epoch: u64,
+    ) -> Self {
+        DocWorld {
+            shared,
+            fonts,
+            main: main_source.id(),
+            main_source,
+            root: root.map(FsRoot::new),
+            files,
+            epoch,
+            now: Time::system(),
+        }
     }
 
     pub fn main_source(&self) -> &Source {
@@ -70,10 +93,15 @@ impl DocWorld {
     pub fn display_path(&self, id: FileId) -> PathBuf {
         match id.root() {
             VirtualRoot::Project => match &self.root {
-                Some(root) => id.vpath().realize(root.path()).unwrap_or_else(|_| PathBuf::from(id.vpath().get_without_slash())),
+                Some(root) => id
+                    .vpath()
+                    .realize(root.path())
+                    .unwrap_or_else(|_| PathBuf::from(id.vpath().get_without_slash())),
                 None => PathBuf::from(id.vpath().get_without_slash()),
             },
-            VirtualRoot::Package(spec) => PathBuf::from(format!("{spec}{}", id.vpath().get_with_slash())),
+            VirtualRoot::Package(spec) => {
+                PathBuf::from(format!("{spec}{}", id.vpath().get_with_slash()))
+            }
         }
     }
 
@@ -89,7 +117,9 @@ impl DocWorld {
             VirtualRoot::Project => match &self.root {
                 Some(root) => (root.clone(), false),
                 None => {
-                    slot.data = Err(FileError::Other(Some(eco_format!("this document has no project folder, so it cannot read other files"))));
+                    slot.data = Err(FileError::Other(Some(eco_format!(
+                        "this document has no project folder, so it cannot read other files"
+                    ))));
                     return;
                 }
             },
@@ -131,7 +161,9 @@ impl DocWorld {
         }
         slot.stamp = stamp;
         slot.source_fresh = false;
-        slot.data = fs::read(&path).map(Bytes::new).map_err(|err| FileError::from_io(err, &path));
+        slot.data = fs::read(&path)
+            .map(Bytes::new)
+            .map_err(|err| FileError::from_io(err, &path));
     }
 }
 
@@ -159,7 +191,8 @@ impl World for DocWorld {
         if !slot.source_fresh {
             const BOM: &[u8] = b"\xef\xbb\xbf";
             let raw: &[u8] = bytes.as_slice();
-            let text = std::str::from_utf8(raw.strip_prefix(BOM).unwrap_or(raw)).map_err(|_| FileError::InvalidUtf8)?;
+            let text = std::str::from_utf8(raw.strip_prefix(BOM).unwrap_or(raw))
+                .map_err(|_| FileError::InvalidUtf8)?;
             match &mut slot.source {
                 Some(source) => {
                     source.replace(text);
@@ -214,7 +247,11 @@ pub struct MathWorld {
 impl MathWorld {
     pub fn new(shared: Arc<Shared>, text: String) -> Self {
         let fonts = shared.fonts();
-        MathWorld { shared, fonts, source: Source::new(*MATH_ID, text) }
+        MathWorld {
+            shared,
+            fonts,
+            source: Source::new(*MATH_ID, text),
+        }
     }
 }
 
@@ -232,11 +269,19 @@ impl World for MathWorld {
     }
 
     fn source(&self, id: FileId) -> FileResult<Source> {
-        if id == self.source.id() { Ok(self.source.clone()) } else { Err(FileError::AccessDenied) }
+        if id == self.source.id() {
+            Ok(self.source.clone())
+        } else {
+            Err(FileError::AccessDenied)
+        }
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
-        if id == self.source.id() { Ok(Bytes::from_string(self.source.clone())) } else { Err(FileError::AccessDenied) }
+        if id == self.source.id() {
+            Ok(Bytes::from_string(self.source.clone()))
+        } else {
+            Err(FileError::AccessDenied)
+        }
     }
 
     fn font(&self, index: usize) -> Option<Font> {

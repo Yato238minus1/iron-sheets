@@ -96,7 +96,13 @@ fn corpus(size: usize) -> String {
     s
 }
 
-fn check(w: &mut WindowHighlighter, prev: &Option<(String, Vec<Tok>)>, text: &str, rng: &mut Rng, ctx: &str) -> Vec<Tok> {
+fn check(
+    w: &mut WindowHighlighter,
+    prev: &Option<(String, Vec<Tok>)>,
+    text: &str,
+    rng: &mut Rng,
+    ctx: &str,
+) -> Vec<Tok> {
     let dirty = w.update(prev.as_ref().map(|p| p.0.as_str()), text);
     let want = per_byte(text);
     if let Some((old, oldhl)) = prev {
@@ -105,9 +111,17 @@ fn check(w: &mut WindowHighlighter, prev: &Option<(String, Vec<Tok>)>, text: &st
         let ob = old.as_bytes();
         let nb = text.as_bytes();
         let p = ob.iter().zip(nb).take_while(|(a, b)| a == b).count();
-        let s = ob[p..].iter().rev().zip(nb[p..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let s = ob[p..]
+            .iter()
+            .rev()
+            .zip(nb[p..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
         for i in 0..dirty.start.min(n).min(p) {
-            assert_eq!(oldhl[i], want[i], "{ctx}: byte {i} before dirty {dirty:?} changed");
+            assert_eq!(
+                oldhl[i], want[i],
+                "{ctx}: byte {i} before dirty {dirty:?} changed"
+            );
         }
         for (i, &w) in want.iter().enumerate().skip(dirty.end.max(n - s)) {
             let o = (i as isize - delta) as usize;
@@ -125,7 +139,10 @@ fn check(w: &mut WindowHighlighter, prev: &Option<(String, Vec<Tok>)>, text: &st
     let b = text.as_bytes();
     for k in 0..6 {
         let at = rng.below(text.len() + 1);
-        let start = b[..at].iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1);
+        let start = b[..at]
+            .iter()
+            .rposition(|&c| c == b'\n')
+            .map_or(0, |i| i + 1);
         let mut end = start;
         for _ in 0..rng.below(if k == 0 { 4000 } else { 6 }) {
             match b[end..].iter().position(|&c| c == b'\n') {
@@ -134,14 +151,25 @@ fn check(w: &mut WindowHighlighter, prev: &Option<(String, Vec<Tok>)>, text: &st
             }
         }
         // `end` is a line start; a paragraph end is the line break before it (or the text end).
-        let pend = if end > start { end - 1 } else { b[end..].iter().position(|&c| c == b'\n').map_or(b.len(), |i| end + i) };
+        let pend = if end > start {
+            end - 1
+        } else {
+            b[end..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .map_or(b.len(), |i| end + i)
+        };
         let (s0, got) = window_bytes(w, text, start, pend);
         let upto = (s0 + got.len()).min(want.len());
         if got[..upto - s0] != want[s0..upto] {
-            let d = (0..upto - s0).find(|&i| got[i] != want[s0 + i]).unwrap_or(0);
+            let d = (0..upto - s0)
+                .find(|&i| got[i] != want[s0 + i])
+                .unwrap_or(0);
             let at = s0 + d;
             let lo = text[..at].rfind('\n').map_or(0, |i| i + 1);
-            let ctx_start = text[..lo.saturating_sub(1)].rfind('\n').map_or(0, |i| i + 1);
+            let ctx_start = text[..lo.saturating_sub(1)]
+                .rfind('\n')
+                .map_or(0, |i| i + 1);
             panic!(
                 "{ctx}: window {start}..{pend} differs at {at}: got {:?} want {:?}\ntext from previous line: {:?}",
                 got[d],
@@ -149,7 +177,10 @@ fn check(w: &mut WindowHighlighter, prev: &Option<(String, Vec<Tok>)>, text: &st
                 &text[ctx_start..(at + 40).min(text.len())]
             );
         }
-        assert!(upto > pend || pend >= b.len() || got.len() > pend - start, "{ctx}: window too short");
+        assert!(
+            upto > pend || pend >= b.len() || got.len() > pend - start,
+            "{ctx}: window too short"
+        );
     }
     want
 }
@@ -218,8 +249,19 @@ fn windows_many_seeds() {
 
 #[test]
 fn windows_front_matter_tables_fences() {
-    run(format!("---\ntitle: x\n---\n{}", corpus(2_000)), 800, 3, false);
-    run("| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode\n```\n$$\nx\n$$\n<!--\nc\n-->\n%%\nz\n%%\n".repeat(30), 800, 5, true);
+    run(
+        format!("---\ntitle: x\n---\n{}", corpus(2_000)),
+        800,
+        3,
+        false,
+    );
+    run(
+        "| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode\n```\n$$\nx\n$$\n<!--\nc\n-->\n%%\nz\n%%\n"
+            .repeat(30),
+        800,
+        5,
+        true,
+    );
 }
 
 #[test]
@@ -261,7 +303,11 @@ fn unterminated_front_matter_is_closed_and_reopened_by_edits() {
         let next = text.replacen(from, to, 1);
         let old = std::mem::replace(&mut text, next);
         w.update((i > 0).then_some(old.as_str()), &text);
-        assert_eq!(window_bytes(&w, &text, 0, text.len()).1, per_byte(&text), "step {i}");
+        assert_eq!(
+            window_bytes(&w, &text, 0, text.len()).1,
+            per_byte(&text),
+            "step {i}"
+        );
     }
 }
 
@@ -299,7 +345,9 @@ fn edit_in_a_big_note_rehighlights_only_its_block() {
             text.push_str("```rust\nlet a = 1;\nlet b = 2;\nlet c = 3;\n```\n");
             fence.1 = text.len();
         }
-        text.push_str(&format!("Line {i} with *emphasis*, `code` and [[Link {i}]] to read.\n"));
+        text.push_str(&format!(
+            "Line {i} with *emphasis*, `code` and [[Link {i}]] to read.\n"
+        ));
         i += 1;
     }
     let mut w = WindowHighlighter::new();
@@ -311,7 +359,10 @@ fn edit_in_a_big_note_rehighlights_only_its_block() {
     let mut edited = text.clone();
     edited.insert(at, 'X');
     let r = w.update(Some(&text), &edited);
-    eprintln!("paragraph edit: {} lines re-highlighted", lines(&edited, r.clone()));
+    eprintln!(
+        "paragraph edit: {} lines re-highlighted",
+        lines(&edited, r.clone())
+    );
     assert!(lines(&edited, r) <= 8);
     // Inside the fenced block: stays within it (plus the anchor line above).
     let text = edited;
@@ -321,6 +372,9 @@ fn edit_in_a_big_note_rehighlights_only_its_block() {
     let r = w.update(Some(&text), &edited);
     eprintln!("fence edit: {:?} within {:?}", r, fence);
     let (a, b) = (r.start, r.end);
-    assert!(a + 100 >= fence.0 && b <= fence.1 + 100, "range {a}..{b} stays near the block {fence:?}");
+    assert!(
+        a + 100 >= fence.0 && b <= fence.1 + 100,
+        "range {a}..{b} stays near the block {fence:?}"
+    );
     assert!(lines(&edited, r) <= 8);
 }

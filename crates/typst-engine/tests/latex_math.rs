@@ -51,7 +51,14 @@ pub const FORMULAS: &[&str] = &[
 ];
 
 fn job(src: &str, latex: bool, display: bool) -> MathJob {
-    MathJob { source: src.into(), display, font_size_pt: 14.0, color: [0, 0, 0, 255], pixels_per_pt: 2.0, latex }
+    MathJob {
+        source: src.into(),
+        display,
+        font_size_pt: 14.0,
+        color: [0, 0, 0, 255],
+        pixels_per_pt: 2.0,
+        latex,
+    }
 }
 
 #[test]
@@ -61,7 +68,10 @@ fn every_formula_compiles() {
     for (i, f) in FORMULAS.iter().enumerate() {
         for display in [false, true] {
             if let Err(e) = render_one(&shared, &job(f, true, display), i as u64) {
-                bad.push(format!("{f}  =>  {} : {e}", iron_sheets_typst::latex_to_typst(f).unwrap_or_default()));
+                bad.push(format!(
+                    "{f}  =>  {} : {e}",
+                    iron_sheets_typst::latex_to_typst(f).unwrap_or_default()
+                ));
             }
         }
     }
@@ -80,7 +90,11 @@ fn batch_isolates_conversion_and_compile_errors() {
     ];
     let r = render_batch(&shared, &jobs);
     assert!(r[0].is_ok());
-    assert!(r[1].as_ref().unwrap_err().contains("unsupported LaTeX command"));
+    assert!(
+        r[1].as_ref()
+            .unwrap_err()
+            .contains("unsupported LaTeX command")
+    );
     assert!(r[2].is_ok());
     assert!(r[3].is_err());
     assert!(r[4].is_ok());
@@ -103,7 +117,9 @@ fn every_table_symbol_compiles() {
     let mut names: Vec<String> = Vec::new();
     for (pos, _) in region.match_indices("=>") {
         let before = &region[..pos];
-        let start = before.rfind(|c: char| !(c.is_ascii_alphabetic() || c == '"' || c == '|' || c == ' ')).map_or(0, |p| p + 1);
+        let start = before
+            .rfind(|c: char| !(c.is_ascii_alphabetic() || c == '"' || c == '|' || c == ' '))
+            .map_or(0, |p| p + 1);
         for part in before[start..].split('|') {
             let n = part.trim().trim_matches('"');
             if !n.is_empty() && n.chars().all(|c| c.is_ascii_alphabetic()) {
@@ -115,8 +131,16 @@ fn every_table_symbol_compiles() {
     names.dedup();
     assert!(names.len() > 200, "{}", names.len());
     let shared = Arc::new(Shared::new());
-    let jobs: Vec<(MathJob, u64)> =
-        names.iter().enumerate().map(|(i, n)| (job(&format!("a \\{n}_i^2 b \\frac{{\\{n}}}{{c}}"), true, false), i as u64)).collect();
+    let jobs: Vec<(MathJob, u64)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            (
+                job(&format!("a \\{n}_i^2 b \\frac{{\\{n}}}{{c}}"), true, false),
+                i as u64,
+            )
+        })
+        .collect();
     let mut bad = Vec::new();
     for (chunk, names) in jobs.chunks(40).zip(names.chunks(40)) {
         for (r, n) in render_batch(&shared, chunk).iter().zip(names) {

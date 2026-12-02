@@ -3,7 +3,9 @@
 use crate::command::Command;
 use crate::state::AppState;
 use egui::{Align2, Key, Modifiers, Sense, WidgetInfo, pos2, vec2};
-use iron_sheets_app_core::git::{Branch, GitDialog, GitModule, RemoteInfo, remote_name_error, remote_url_error};
+use iron_sheets_app_core::git::{
+    Branch, GitDialog, GitModule, RemoteInfo, remote_name_error, remote_url_error,
+};
 use iron_sheets_core::fuzzy::fuzzy_rank;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +32,14 @@ pub(crate) fn picker_rows(list: &[Branch], query: &str) -> Vec<PRow> {
         v.sort_by_key(|&i| !list[i].current);
         v.into_iter().map(PRow::Branch).collect()
     } else {
-        fuzzy_rank(q, list.iter().enumerate().map(|(i, b)| (i, b.name.as_str())), 200).into_iter().map(|(i, _)| PRow::Branch(i)).collect()
+        fuzzy_rank(
+            q,
+            list.iter().enumerate().map(|(i, b)| (i, b.name.as_str())),
+            200,
+        )
+        .into_iter()
+        .map(|(i, _)| PRow::Branch(i))
+        .collect()
     };
     if !q.is_empty() && !list.iter().any(|b| b.name == q) {
         rows.push(PRow::Create(q.to_string()));
@@ -71,7 +80,10 @@ fn arg(root: &Path, payload: &str) -> String {
 }
 
 fn repo_name(root: &Path) -> String {
-    root.file_name().map_or_else(|| root.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
+    root.file_name().map_or_else(
+        || root.to_string_lossy().into_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// A button whose accessible name says which row it belongs to.
@@ -85,10 +97,30 @@ impl GitDialogs {
     pub fn show(&mut self, ctx: &egui::Context, state: &mut AppState) {
         if let Some(d) = GitModule::of_mut(state).and_then(GitModule::take_dialog) {
             match d {
-                GitDialog::Branches(root) => self.picker = Some(Picker { root, query: String::new(), sel: 0, focus: true, scroll_y: 0.0, scroll_to: None, error: None }),
+                GitDialog::Branches(root) => {
+                    self.picker = Some(Picker {
+                        root,
+                        query: String::new(),
+                        sel: 0,
+                        focus: true,
+                        scroll_y: 0.0,
+                        scroll_to: None,
+                        error: None,
+                    })
+                }
                 GitDialog::Remotes(root) => {
-                    let serial = GitModule::of(state).and_then(|g| g.last_outcome()).map_or(0, |o| o.serial);
-                    self.remotes = Some(Remotes { root, name: String::new(), url: String::new(), rename: None, base_serial: serial, seen_serial: serial, focus: true });
+                    let serial = GitModule::of(state)
+                        .and_then(|g| g.last_outcome())
+                        .map_or(0, |o| o.serial);
+                    self.remotes = Some(Remotes {
+                        root,
+                        name: String::new(),
+                        url: String::new(),
+                        rename: None,
+                        base_serial: serial,
+                        seen_serial: serial,
+                        focus: true,
+                    });
                 }
             }
         }
@@ -131,7 +163,14 @@ fn show_picker(p: &mut Picker, ctx: &egui::Context, state: &mut AppState) -> boo
             enter = i.consume_key(Modifiers::NONE, Key::Enter);
             delete = i.consume_key(Modifiers::ALT, Key::Delete);
             let last = rows.len().saturating_sub(1);
-            for (key, to) in [(Key::ArrowDown, (p.sel + 1).min(last)), (Key::ArrowUp, p.sel.saturating_sub(1)), (Key::PageDown, (p.sel + 8).min(last)), (Key::PageUp, p.sel.saturating_sub(8)), (Key::Home, 0), (Key::End, last)] {
+            for (key, to) in [
+                (Key::ArrowDown, (p.sel + 1).min(last)),
+                (Key::ArrowUp, p.sel.saturating_sub(1)),
+                (Key::PageDown, (p.sel + 8).min(last)),
+                (Key::PageUp, p.sel.saturating_sub(8)),
+                (Key::Home, 0),
+                (Key::End, last),
+            ] {
                 if i.consume_key(Modifiers::NONE, key) {
                     p.sel = to;
                 }
@@ -152,8 +191,16 @@ fn show_picker(p: &mut Picker, ctx: &egui::Context, state: &mut AppState) -> boo
     let mut clicked: Option<(usize, bool)> = None;
     let resp = egui::Modal::new(id).area(area).show(ctx, |ui| {
         ui.set_width(520.0_f32.min((ctx.content_rect().width() - 40.0).max(120.0)));
-        let hint = format!("Switch branch of {}, or type a new branch name", repo_name(&p.root));
-        let r = ui.add(egui::TextEdit::singleline(&mut p.query).hint_text(hint).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(6, 6)));
+        let hint = format!(
+            "Switch branch of {}, or type a new branch name",
+            repo_name(&p.root)
+        );
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut p.query)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(6, 6)),
+        );
         crate::theme::name_field(&r, "Branch");
         if std::mem::take(&mut p.focus) {
             r.request_focus();
@@ -182,49 +229,115 @@ fn show_picker(p: &mut Picker, ctx: &egui::Context, state: &mut AppState) -> boo
         if let Some(e) = &p.error {
             ui.colored_label(ui.visuals().error_fg_color, e.as_str());
         }
-        let mut area = egui::ScrollArea::vertical().id_salt("git_branch_list").max_height(list_h).auto_shrink([false, true]);
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("git_branch_list")
+            .max_height(list_h)
+            .auto_shrink([false, true]);
         if let Some(y) = p.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
         }
         let sel = p.sel;
         let out = area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
             for i in range {
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                 let label = match &rows[i] {
                     PRow::Create(n) => format!("Create branch {n}"),
                     PRow::Branch(b) => items[*b].name.clone(),
                 };
-                resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, i == sel, &label));
+                resp.widget_info(|| {
+                    WidgetInfo::selected(egui::Role::Button, true, i == sel, &label)
+                });
                 crate::theme::focus_ring(ui, rect, &resp);
                 if i == sel {
-                    ui.painter().rect_filled(rect, 3.0, crate::theme::selected_bg(ui.visuals()));
+                    ui.painter()
+                        .rect_filled(rect, 3.0, crate::theme::selected_bg(ui.visuals()));
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                    ui.painter()
+                        .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
                 }
                 let font = egui::TextStyle::Body.resolve(ui.style());
-                let kind = if i == sel { crate::theme::RowKind::Active } else { crate::theme::RowKind::Normal };
+                let kind = if i == sel {
+                    crate::theme::RowKind::Active
+                } else {
+                    crate::theme::RowKind::Normal
+                };
                 let col = crate::theme::row_text_color(ui.visuals(), kind, resp.hovered());
                 let weak = ui.visuals().weak_text_color();
                 let painter = ui.painter().with_clip_rect(rect);
                 match &rows[i] {
                     PRow::Create(n) => {
-                        let from = current.as_deref().map_or(String::new(), |c| format!(" from {c}"));
-                        painter.text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, format!("Create branch {n}{from}"), font, col);
+                        let from = current
+                            .as_deref()
+                            .map_or(String::new(), |c| format!(" from {c}"));
+                        painter.text(
+                            pos2(rect.left() + 8.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            format!("Create branch {n}{from}"),
+                            font,
+                            col,
+                        );
                     }
                     PRow::Branch(b) => {
                         let br = &items[*b];
-                        let name_w = painter.text(pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, &br.name, font.clone(), col).width();
+                        let name_w = painter
+                            .text(
+                                pos2(rect.left() + 8.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &br.name,
+                                font.clone(),
+                                col,
+                            )
+                            .width();
                         let mut x = rect.left() + 16.0 + name_w;
                         if br.current {
-                            x += painter.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, "current", font.clone(), ui.visuals().selection.stroke.color).width() + 8.0;
+                            x += painter
+                                .text(
+                                    pos2(x, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    "current",
+                                    font.clone(),
+                                    ui.visuals().selection.stroke.color,
+                                )
+                                .width()
+                                + 8.0;
                         }
-                        painter.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, &br.subject, egui::TextStyle::Small.resolve(ui.style()), weak);
+                        painter.text(
+                            pos2(x, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            &br.subject,
+                            egui::TextStyle::Small.resolve(ui.style()),
+                            weak,
+                        );
                         if !br.current && (resp.hovered() || i == sel) {
-                            let btn = egui::Rect::from_min_size(pos2(rect.right() - ROW_H, rect.top()), vec2(ROW_H, ROW_H));
+                            let btn = egui::Rect::from_min_size(
+                                pos2(rect.right() - ROW_H, rect.top()),
+                                vec2(ROW_H, ROW_H),
+                            );
                             let b_resp = ui.interact(btn, resp.id.with("del"), Sense::click());
-                            b_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Delete branch {}", br.name)));
-                            painter.rect_filled(btn.shrink(2.0), 3.0, if b_resp.hovered() { ui.visuals().widgets.hovered.bg_fill } else { ui.visuals().widgets.inactive.weak_bg_fill });
-                            painter.text(btn.center(), Align2::CENTER_CENTER, "x", egui::TextStyle::Body.resolve(ui.style()), ui.visuals().error_fg_color);
+                            b_resp.widget_info(|| {
+                                WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    true,
+                                    format!("Delete branch {}", br.name),
+                                )
+                            });
+                            painter.rect_filled(
+                                btn.shrink(2.0),
+                                3.0,
+                                if b_resp.hovered() {
+                                    ui.visuals().widgets.hovered.bg_fill
+                                } else {
+                                    ui.visuals().widgets.inactive.weak_bg_fill
+                                },
+                            );
+                            painter.text(
+                                btn.center(),
+                                Align2::CENTER_CENTER,
+                                "x",
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                ui.visuals().error_fg_color,
+                            );
                             if b_resp.clicked() {
                                 clicked = Some((i, true));
                                 continue;
@@ -242,20 +355,41 @@ fn show_picker(p: &mut Picker, ctx: &egui::Context, state: &mut AppState) -> boo
         ui.weak("Enter: switch or create   Alt+Delete: delete a merged branch   Esc: close");
     });
 
-    let act = clicked.or_else(|| (enter && !rows.is_empty()).then_some((p.sel, false))).or_else(|| (delete && !rows.is_empty()).then_some((p.sel, true)));
-    let Some((i, del)) = act else { return !resp.should_close() };
+    let act = clicked
+        .or_else(|| (enter && !rows.is_empty()).then_some((p.sel, false)))
+        .or_else(|| (delete && !rows.is_empty()).then_some((p.sel, true)));
+    let Some((i, del)) = act else {
+        return !resp.should_close();
+    };
     match (&rows[i], del) {
-        (PRow::Create(n), false) => state.commands.push(Command::Module { id: "git.branch_new", arg: arg(&p.root, n) }),
-        (PRow::Branch(b), false) if !items[*b].current => state.commands.push(Command::Module { id: "git.switch", arg: arg(&p.root, &items[*b].name) }),
+        (PRow::Create(n), false) => state.commands.push(Command::Module {
+            id: "git.branch_new",
+            arg: arg(&p.root, n),
+        }),
+        (PRow::Branch(b), false) if !items[*b].current => state.commands.push(Command::Module {
+            id: "git.switch",
+            arg: arg(&p.root, &items[*b].name),
+        }),
         (PRow::Branch(b), true) if items[*b].current => {
-            p.error = Some("The current branch cannot be deleted: switch to another one first".into());
+            p.error =
+                Some("The current branch cannot be deleted: switch to another one first".into());
             p.sel = i;
             return true;
         }
         (PRow::Branch(b), true) => {
             let name = items[*b].name.clone();
-            let msg = format!("Delete the branch {name}? Only a fully merged branch can be deleted (git branch -d); git says no otherwise.");
-            state.dialogs.confirm("Delete branch", msg, "Delete", vec![Command::Module { id: "git.branch_delete", arg: arg(&p.root, &name) }]);
+            let msg = format!(
+                "Delete the branch {name}? Only a fully merged branch can be deleted (git branch -d); git says no otherwise."
+            );
+            state.dialogs.confirm(
+                "Delete branch",
+                msg,
+                "Delete",
+                vec![Command::Module {
+                    id: "git.branch_delete",
+                    arg: arg(&p.root, &name),
+                }],
+            );
             p.sel = i;
             return true;
         }
@@ -266,8 +400,11 @@ fn show_picker(p: &mut Picker, ctx: &egui::Context, state: &mut AppState) -> boo
 
 /// Returns whether the dialog stays open.
 fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> bool {
-    let list: Option<Result<Arc<[RemoteInfo]>, String>> = GitModule::of(state).and_then(|g| g.remote_list(&r.root));
-    let (busy, last) = GitModule::of(state).map_or((None, None), |g| (g.busy(&r.root), g.last_outcome().cloned()));
+    let list: Option<Result<Arc<[RemoteInfo]>, String>> =
+        GitModule::of(state).and_then(|g| g.remote_list(&r.root));
+    let (busy, last) = GitModule::of(state).map_or((None, None), |g| {
+        (g.busy(&r.root), g.last_outcome().cloned())
+    });
     // Clear the add fields once an add worked; a rename ends with its result.
     if let Some(o) = last.as_ref().filter(|o| o.serial > r.seen_serial) {
         r.seen_serial = o.serial;
@@ -279,7 +416,13 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
             }
         }
     }
-    let note = last.filter(|o| o.serial > r.base_serial && matches!(o.op, "Add remote" | "Remove remote" | "Rename remote" | "Fetch"));
+    let note = last.filter(|o| {
+        o.serial > r.base_serial
+            && matches!(
+                o.op,
+                "Add remote" | "Remove remote" | "Rename remote" | "Fetch"
+            )
+    });
     let id = egui::Id::NULL.with("iron_sheets_git_remotes");
     let mut out: Vec<Command> = Vec::new();
     let mut close = false;
@@ -409,16 +552,30 @@ mod tests {
     use super::*;
 
     fn b(name: &str, current: bool) -> Branch {
-        Branch { name: name.into(), current, subject: String::new() }
+        Branch {
+            name: name.into(),
+            current,
+            subject: String::new(),
+        }
     }
 
     #[test]
     fn picker_rows_put_current_first_and_offer_create_only_for_new_names() {
         let list = [b("alpha", false), b("main", true), b("feature-x", false)];
-        assert_eq!(picker_rows(&list, ""), [PRow::Branch(1), PRow::Branch(0), PRow::Branch(2)]);
-        assert_eq!(picker_rows(&list, "  "), picker_rows(&list, ""), "blank is empty");
+        assert_eq!(
+            picker_rows(&list, ""),
+            [PRow::Branch(1), PRow::Branch(0), PRow::Branch(2)]
+        );
+        assert_eq!(
+            picker_rows(&list, "  "),
+            picker_rows(&list, ""),
+            "blank is empty"
+        );
         // A partial name switches to its match first; creating it is the last row.
-        assert_eq!(picker_rows(&list, "feat"), [PRow::Branch(2), PRow::Create("feat".into())]);
+        assert_eq!(
+            picker_rows(&list, "feat"),
+            [PRow::Branch(2), PRow::Create("feat".into())]
+        );
         // An exact name is no new branch; a name matching nothing leads with create.
         assert_eq!(picker_rows(&list, "main"), [PRow::Branch(1)]);
         assert_eq!(picker_rows(&list, "zzz"), [PRow::Create("zzz".into())]);

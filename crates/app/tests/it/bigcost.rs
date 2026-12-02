@@ -24,9 +24,17 @@ fn open() -> (Fx, H, std::path::PathBuf, String) {
     let path = fx.notes().join("Big.md");
     std::fs::write(&path, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     let st = &mut h.state_mut().app().state;
-    st.commands.push(Command::OpenPath { path: path.clone(), new_tab: true, line: None });
+    st.commands.push(Command::OpenPath {
+        path: path.clone(),
+        new_tab: true,
+        line: None,
+    });
     st.commands.push(Command::SetViewMode(ViewMode::Source));
     settle(&mut h);
     (fx, h, path, text)
@@ -41,11 +49,30 @@ fn frames(h: &mut H, n: usize) {
 #[test]
 fn counts_follow_typing_in_a_big_note_without_recounting() {
     let (_fx, mut h, path, text) = open();
-    let mid = (0..text.len() / 2).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(mid..mid);
+    let mid = (0..text.len() / 2)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
     frames(&mut h, 6);
-    let base = h.state_mut().app().state.docs.get(&path).expect("doc").full_count_runs();
-    for (i, ev) in ["a", " ", "é", "\u{a0}", "  ", "→→", "\n", "x y"].iter().enumerate() {
+    let base = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(&path)
+        .expect("doc")
+        .full_count_runs();
+    for (i, ev) in ["a", " ", "é", "\u{a0}", "  ", "→→", "\n", "x y"]
+        .iter()
+        .enumerate()
+    {
         h.event(Event::Text((*ev).into()));
         frames(&mut h, 2);
         if i % 3 == 2 {
@@ -59,8 +86,17 @@ fn counts_follow_typing_in_a_big_note_without_recounting() {
         assert_eq!(st.stats.counts(), want, "status bar after {ev:?}");
     }
     let st = &mut h.state_mut().app().state;
-    assert_eq!(st.docs.get(&path).expect("doc").full_count_runs(), base, "typing never counted the whole note again");
-    assert!(st.docs.get(&path).is_some_and(|d| d.text.len() > text.len()), "the edits went into the note");
+    assert_eq!(
+        st.docs.get(&path).expect("doc").full_count_runs(),
+        base,
+        "typing never counted the whole note again"
+    );
+    assert!(
+        st.docs
+            .get(&path)
+            .is_some_and(|d| d.text.len() > text.len()),
+        "the edits went into the note"
+    );
 }
 
 #[test]
@@ -84,14 +120,34 @@ fn far_paragraphs_are_let_go_of_after_scrolling_through_the_note() {
         // Idle frames lay out around the view and let go of the far part.
         std::thread::sleep(Duration::from_millis(5));
         frames(&mut h, 2);
-        let s = h.state_mut().app().state.ui.editor.stats(id).expect("stats");
+        let s = h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .editor
+            .stats(id)
+            .expect("stats");
         most_real = most_real.max(paras - s.placeholders);
     }
     frames(&mut h, 30);
-    let s = h.state_mut().app().state.ui.editor.stats(id).expect("stats");
+    let s = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .editor
+        .stats(id)
+        .expect("stats");
     let real = paras - s.placeholders;
-    assert!(most_real > real, "a lot was laid out on the way ({most_real}), little stays ({real} of {paras} paragraphs)");
-    assert!(real < paras / 4, "{real} of {paras} paragraphs are still laid out at the end of the note");
+    assert!(
+        most_real > real,
+        "a lot was laid out on the way ({most_real}), little stays ({real} of {paras} paragraphs)"
+    );
+    assert!(
+        real < paras / 4,
+        "{real} of {paras} paragraphs are still laid out at the end of the note"
+    );
 }
 
 /// Screenshot of a 20 MB note at its middle after typing there (look at it):
@@ -111,13 +167,27 @@ fn shot_of_a_20_mb_note_after_editing_in_the_middle() {
     let path = fx.notes().join("Big20.md");
     std::fs::write(&path, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     let st = &mut h.state_mut().app().state;
-    st.commands.push(Command::OpenPath { path: path.clone(), new_tab: true, line: None });
+    st.commands.push(Command::OpenPath {
+        path: path.clone(),
+        new_tab: true,
+        line: None,
+    });
     st.commands.push(Command::SetViewMode(ViewMode::Source));
     frames(&mut h, 8);
     let mid = text[..text.len() / 2].rfind("```rust").expect("fence") + 8;
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(mid..mid);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
     frames(&mut h, 10);
     for ev in ["EDITED ", "in the ", "middle "] {
         h.event(Event::Text(ev.into()));
@@ -125,10 +195,21 @@ fn shot_of_a_20_mb_note_after_editing_in_the_middle() {
     }
     frames(&mut h, 20);
     shot(&mut h, "bigcost-20m-middle");
-    let doc = h.state_mut().app().state.docs.get(&path).expect("doc").text.clone();
+    let doc = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(&path)
+        .expect("doc")
+        .text
+        .clone();
     assert!(doc.contains("EDITED in the middle "));
     let st = &mut h.state_mut().app().state;
-    assert_eq!(st.docs.get(&path).expect("doc").counts(), iron_sheets::docs::count_text(&doc));
+    assert_eq!(
+        st.docs.get(&path).expect("doc").counts(),
+        iron_sheets::docs::count_text(&doc)
+    );
 }
 
 #[test]
@@ -141,19 +222,49 @@ fn undo_survives_a_paste_that_crosses_a_size_class() {
     let path = fx.notes().join("Grow.md");
     std::fs::write(&path, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     let st = &mut h.state_mut().app().state;
-    st.commands.push(Command::OpenPath { path: path.clone(), new_tab: true, line: None });
+    st.commands.push(Command::OpenPath {
+        path: path.clone(),
+        new_tab: true,
+        line: None,
+    });
     st.commands.push(Command::SetViewMode(ViewMode::Source));
     settle(&mut h);
-    let mid = (0..text.len() / 2).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
-    h.state_mut().app().state.tabs.active_tab_mut().expect("tab").pending_cursor = Some(mid..mid);
+    let mid = (0..text.len() / 2)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
     frames(&mut h, 6);
     h.event(Event::Paste("pasted ".repeat(15_000)));
     frames(&mut h, 3);
-    let len = |h: &mut H| h.state_mut().app().state.docs.get(&path).expect("doc").text.len();
+    let len = |h: &mut H| {
+        h.state_mut()
+            .app()
+            .state
+            .docs
+            .get(&path)
+            .expect("doc")
+            .text
+            .len()
+    };
     assert!(len(&mut h) > 700 * 1024, "the paste crossed the size class");
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
     frames(&mut h, 3);
-    assert_eq!(h.state_mut().app().state.docs.get(&path).expect("doc").text, text, "undo reverted the paste");
+    assert_eq!(
+        h.state_mut().app().state.docs.get(&path).expect("doc").text,
+        text,
+        "undo reverted the paste"
+    );
 }

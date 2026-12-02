@@ -20,13 +20,28 @@ fn opening_uses_the_prefetched_text_and_never_a_stale_one() {
         assert!(st.docs.prefetch.has(&a) && st.docs.prefetch.has(&b));
         // B changes on disk after it was read in the background.
         std::fs::write(&b, "# B\n\nbeta changed\n").expect("write");
-        st.commands.push(Command::OpenPath { path: a.clone(), new_tab: true, line: None });
-        st.commands.push(Command::OpenPath { path: b.clone(), new_tab: true, line: None });
+        st.commands.push(Command::OpenPath {
+            path: a.clone(),
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::OpenPath {
+            path: b.clone(),
+            new_tab: true,
+            line: None,
+        });
     }
     settle(&mut h);
     let st = &mut h.state_mut().app().state;
-    assert_eq!(st.docs.get(&a).map(|d| d.text.as_str()), Some("# A\n\nalpha\n"));
-    assert_eq!(st.docs.get(&b).map(|d| d.text.as_str()), Some("# B\n\nbeta changed\n"), "the changed file is read again");
+    assert_eq!(
+        st.docs.get(&a).map(|d| d.text.as_str()),
+        Some("# A\n\nalpha\n")
+    );
+    assert_eq!(
+        st.docs.get(&b).map(|d| d.text.as_str()),
+        Some("# B\n\nbeta changed\n"),
+        "the changed file is read again"
+    );
     // A is taken from the hover cache; B's stale entry is dropped and the background open reads it again.
     let (reads, _) = st.docs.prefetch.counters();
     assert_eq!(reads, 3, "A and B prefetched, B read again");

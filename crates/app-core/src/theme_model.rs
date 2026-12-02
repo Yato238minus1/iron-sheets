@@ -146,7 +146,11 @@ impl UiColors {
         let mut u = UiColors::stock(dark);
         let width = if high_contrast { 2.0 } else { 1.0 };
         if dark {
-            let (text, weak) = if high_contrast { (g(235), g(205)) } else { (g(180), g(150)) };
+            let (text, weak) = if high_contrast {
+                (g(235), g(205))
+            } else {
+                (g(180), g(150))
+            };
             u.text = text;
             u.weak_text = weak;
             u.inactive_bg = g(36);
@@ -157,7 +161,11 @@ impl UiColors {
             u.hyperlink = rgb(110, 180, 255);
             u.error = rgb(255, 100, 100);
         } else {
-            let (text, weak) = if high_contrast { (g(10), g(55)) } else { (g(60), g(95)) };
+            let (text, weak) = if high_contrast {
+                (g(10), g(55))
+            } else {
+                (g(60), g(95))
+            };
             u.text = text;
             u.weak_text = weak;
             u.inactive_bg = g(240);
@@ -175,15 +183,35 @@ impl UiColors {
 /// Colours the user can override per theme variant: (key, label, what it colours). Keys are what the config stores.
 pub const COLOR_KEYS: &[(&str, &str, &str)] = &[
     ("accent", "Accent", "Selected rows, selection and quote bar"),
-    ("editor_bg", "Editor background", "Background of the editor and of text fields"),
+    (
+        "editor_bg",
+        "Editor background",
+        "Background of the editor and of text fields",
+    ),
     ("editor_text", "Editor text", "Plain text in the editor"),
-    ("link", "Link colour", "Links in the editor, the preview and the interface"),
-    ("heading", "Heading colour", "Headings in the editor and the preview"),
+    (
+        "link",
+        "Link colour",
+        "Links in the editor, the preview and the interface",
+    ),
+    (
+        "heading",
+        "Heading colour",
+        "Headings in the editor and the preview",
+    ),
     ("emphasis", "Emphasis colour", "Italic text in the editor"),
     ("strong", "Strong colour", "Bold text in the editor"),
-    ("code", "Code colour", "Inline code and fences in the editor"),
+    (
+        "code",
+        "Code colour",
+        "Inline code and fences in the editor",
+    ),
     ("quote", "Quote colour", "Block quotes in the editor"),
-    ("marker", "Markup colour", "Markup punctuation in the editor"),
+    (
+        "marker",
+        "Markup colour",
+        "Markup punctuation in the editor",
+    ),
     ("comment", "Comment colour", "Comments in the editor"),
     ("keyword", "Keyword colour", "Keywords in the editor"),
     ("string", "String colour", "Strings in the editor"),
@@ -219,11 +247,21 @@ pub struct ThemeModel {
 
 impl ThemeModel {
     /// `adjusted` applies the app's accessibility adjustments to the chrome colours.
-    pub fn build(dark: bool, high_contrast: bool, editor_size: f32, preview_size: f32, adjusted: bool) -> ThemeModel {
+    pub fn build(
+        dark: bool,
+        high_contrast: bool,
+        editor_size: f32,
+        preview_size: f32,
+        adjusted: bool,
+    ) -> ThemeModel {
         ThemeModel {
             dark,
             high_contrast,
-            ui: if adjusted { UiColors::adjusted(dark, high_contrast) } else { UiColors::stock(dark) },
+            ui: if adjusted {
+                UiColors::adjusted(dark, high_contrast)
+            } else {
+                UiColors::stock(dark)
+            },
             editor: editor_colors(dark, editor_size),
             preview: preview_colors(dark, preview_size),
         }
@@ -344,7 +382,11 @@ pub fn preview_colors(dark: bool, size: f32) -> PreviewColors {
 
 fn lin(c: u8) -> f64 {
     let c = c as f64 / 255.0;
-    if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.03928 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 fn luminance(c: Rgba) -> f64 {
@@ -368,7 +410,11 @@ pub fn contrast_ratio(fg: Rgba, bg: Rgba) -> f64 {
 
 /// Every foreground/background pair the UI draws, with the WCAG AA minimum for it
 /// (4.5 normal text, 3.0 UI components and large text). `adjusted` selects the app's colours over the stock ones.
-pub fn contrast_pairs(dark: bool, adjusted: bool, high_contrast: bool) -> Vec<(String, Rgba, Rgba, f64)> {
+pub fn contrast_pairs(
+    dark: bool,
+    adjusted: bool,
+    high_contrast: bool,
+) -> Vec<(String, Rgba, Rgba, f64)> {
     let m = ThemeModel::build(dark, high_contrast, 14.0, 15.0, adjusted);
     let (v, e, p) = (&m.ui, &m.editor, &m.preview);
     let panel = v.panel_fill;
@@ -388,7 +434,12 @@ pub fn contrast_pairs(dark: bool, adjusted: bool, high_contrast: bool) -> Vec<(S
         (s("ui strong text on selected row"), v.strong_text, sel, 4.5),
         (s("ui link on selected row"), v.hyperlink, sel, 4.5),
         (s("focus ring on panel"), v.focus_ring, panel, 3.0),
-        (s("button text on button"), v.inactive_text, v.inactive_bg, 4.5),
+        (
+            s("button text on button"),
+            v.inactive_text,
+            v.inactive_bg,
+            4.5,
+        ),
         (s("hovered button text"), v.hovered_text, v.hovered_bg, 4.5),
         (s("separator on panel"), v.separator, panel, 1.0),
         (s("editor text on selection"), e.text, e.selection_bg, 4.5),
@@ -424,7 +475,11 @@ pub fn contrast_report(adjusted: bool, high_contrast: bool) -> String {
     for dark in [false, true] {
         for (name, fg, bg, min) in contrast_pairs(dark, adjusted, high_contrast) {
             let r = contrast_ratio(fg, bg);
-            s += &format!("{} {name}: {r:.2} (min {min}){}\n", if dark { "dark " } else { "light" }, if r + 1e-9 < min { "  FAIL" } else { "" });
+            s += &format!(
+                "{} {name}: {r:.2} (min {min}){}\n",
+                if dark { "dark " } else { "light" },
+                if r + 1e-9 < min { "  FAIL" } else { "" }
+            );
         }
     }
     s
@@ -442,7 +497,10 @@ mod tests {
                 for (name, fg, bg, min) in contrast_pairs(dark, true, hc) {
                     let r = contrast_ratio(fg, bg);
                     if r < min {
-                        fails += &format!("{} {name}: {r:.2} < {min} (hc={hc})\n", if dark { "dark" } else { "light" });
+                        fails += &format!(
+                            "{} {name}: {r:.2} < {min} (hc={hc})\n",
+                            if dark { "dark" } else { "light" }
+                        );
                     }
                 }
             }
@@ -479,7 +537,10 @@ mod tests {
         assert_eq!(m.ui.focus_ring_width, base.ui.focus_ring_width);
         assert_eq!(m.ui.edit_bg, Rgba::rgb(2, 2, 3));
         assert_eq!(m.color_of("editor_text"), Some(Rgba::rgb(3, 2, 3)));
-        assert_eq!(m.ui.selection_bg, base.ui.selection_bg, "an invalid value is ignored");
+        assert_eq!(
+            m.ui.selection_bg, base.ui.selection_bg,
+            "an invalid value is ignored"
+        );
         for (k, _, _) in COLOR_KEYS {
             assert!(m.color_of(k).is_some(), "{k}");
         }

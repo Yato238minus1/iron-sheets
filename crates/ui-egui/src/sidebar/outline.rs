@@ -42,15 +42,32 @@ pub(super) struct PanelNav {
 
 /// One focus stop for a whole virtualized list (rows come and go): keys pressed while it has focus.
 pub(super) fn panel_keys(ui: &mut egui::Ui, id: egui::Id) -> PanelNav {
-    let r = ui.interact(ui.available_rect_before_wrap(), id, Sense::focusable_noninteractive());
+    let r = ui.interact(
+        ui.available_rect_before_wrap(),
+        id,
+        Sense::focusable_noninteractive(),
+    );
     if !r.has_focus() {
-        return PanelNav { step: 0, jump: None, enter: false, esc: false };
+        return PanelNav {
+            step: 0,
+            jump: None,
+            enter: false,
+            esc: false,
+        };
     }
     ui.memory_mut(|m| {
-        m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, escape: true, ..Default::default() });
+        m.set_focus_lock_filter(
+            id,
+            egui::EventFilter {
+                vertical_arrows: true,
+                escape: true,
+                ..Default::default()
+            },
+        );
     });
     ui.input_mut(|i| {
-        let step = i.consume_key(Modifiers::NONE, Key::ArrowDown) as isize - i.consume_key(Modifiers::NONE, Key::ArrowUp) as isize;
+        let step = i.consume_key(Modifiers::NONE, Key::ArrowDown) as isize
+            - i.consume_key(Modifiers::NONE, Key::ArrowUp) as isize;
         let jump = if i.consume_key(Modifiers::NONE, Key::Home) {
             Some(Jump::Home)
         } else if i.consume_key(Modifiers::NONE, Key::End) {
@@ -64,7 +81,12 @@ pub(super) fn panel_keys(ui: &mut egui::Ui, id: egui::Id) -> PanelNav {
         };
         let enter = i.consume_key(Modifiers::NONE, Key::Enter);
         let esc = i.consume_key(Modifiers::NONE, Key::Escape);
-        PanelNav { step, jump, enter, esc }
+        PanelNav {
+            step,
+            jump,
+            enter,
+            esc,
+        }
     })
 }
 
@@ -101,7 +123,10 @@ impl OutlinePanel {
             ui.weak("Document not loaded.");
             return;
         };
-        if let Refresh::Wait(d) = self.model.update(&path, doc.version, doc.kind, &doc.text, Instant::now()) {
+        if let Refresh::Wait(d) =
+            self.model
+                .update(&path, doc.version, doc.kind, &doc.text, Instant::now())
+        {
             ui.ctx().request_repaint_after(d);
         }
         let headings = self.model.headings();
@@ -111,7 +136,13 @@ impl OutlinePanel {
             ui.weak("No headings.");
             return;
         }
-        let cur_head = self.model.current(state.tabs.active_tab().and_then(|t| t.cursor.as_ref()).map(|c| c.start));
+        let cur_head = self.model.current(
+            state
+                .tabs
+                .active_tab()
+                .and_then(|t| t.cursor.as_ref())
+                .map(|c| c.start),
+        );
         let mut out = Vec::new();
         let pid = egui::Id::NULL.with("outline_keys");
         if take_focus {
@@ -127,12 +158,26 @@ impl OutlinePanel {
         let next_sel = match (nav.jump, nav.step) {
             (Some(Jump::Home), _) => Some(0),
             (Some(Jump::End), _) => Some(n - 1),
-            (Some(Jump::PageUp), _) => Some(self.sel.or(cur_head).unwrap_or(0).min(n - 1).saturating_sub(page)),
-            (Some(Jump::PageDown), _) => Some((self.sel.or(cur_head).unwrap_or(0).min(n - 1) + page).min(n - 1)),
+            (Some(Jump::PageUp), _) => Some(
+                self.sel
+                    .or(cur_head)
+                    .unwrap_or(0)
+                    .min(n - 1)
+                    .saturating_sub(page),
+            ),
+            (Some(Jump::PageDown), _) => {
+                Some((self.sel.or(cur_head).unwrap_or(0).min(n - 1) + page).min(n - 1))
+            }
             (None, step) if step != 0 => {
                 let at = self.sel.or(cur_head).map(|a| a.min(n.saturating_sub(1)));
                 Some(match at {
-                    None => if step > 0 { 0 } else { n - 1 },
+                    None => {
+                        if step > 0 {
+                            0
+                        } else {
+                            n - 1
+                        }
+                    }
                     Some(a) if step > 0 => (a + 1).min(n - 1),
                     Some(a) => a.saturating_sub(1),
                 })
@@ -152,7 +197,9 @@ impl OutlinePanel {
             state.focus_editor = true;
         }
         let shown = self.sel.or(cur_head);
-        let mut area = egui::ScrollArea::vertical().id_salt("outline").auto_shrink(false);
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("outline")
+            .auto_shrink(false);
         if let Some(y) = self.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
         }
@@ -162,23 +209,47 @@ impl OutlinePanel {
         let res = area.show_rows(ui, ROW_H, n, |ui, range| {
             for i in range {
                 let h = &headings[i];
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                 let current = shown == Some(i);
-                resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, current, &h.text));
+                resp.widget_info(|| {
+                    WidgetInfo::selected(egui::Role::Button, true, current, &h.text)
+                });
                 if current {
-                    ui.painter().rect_filled(rect, 2.0, selected_bg(ui.visuals()));
+                    ui.painter()
+                        .rect_filled(rect, 2.0, selected_bg(ui.visuals()));
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                    ui.painter()
+                        .rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
                 }
                 if pid_focused && current {
-                    ui.painter().rect_stroke(rect.shrink(1.0), crate::theme::tokens::RADIUS, ring_stroke, egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(
+                        rect.shrink(1.0),
+                        crate::theme::tokens::RADIUS,
+                        ring_stroke,
+                        egui::StrokeKind::Inside,
+                    );
                 } else {
                     focus_ring(ui, rect, &resp);
                 }
-                let color = row_text_color(ui.visuals(), if current { RowKind::Active } else { RowKind::Normal }, resp.hovered());
+                let color = row_text_color(
+                    ui.visuals(),
+                    if current {
+                        RowKind::Active
+                    } else {
+                        RowKind::Normal
+                    },
+                    resp.hovered(),
+                );
                 let x = rect.left() + 6.0 + (h.level.saturating_sub(1)) as f32 * 12.0;
                 let font = egui::TextStyle::Body.resolve(ui.style());
-                ui.painter().with_clip_rect(rect).text(pos2(x, rect.center().y), Align2::LEFT_CENTER, &h.text, font, color);
+                ui.painter().with_clip_rect(rect).text(
+                    pos2(x, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &h.text,
+                    font,
+                    color,
+                );
                 if resp.clicked() {
                     out.push(Command::ScrollToLine(h.line));
                     clicked = Some(i);
@@ -186,7 +257,12 @@ impl OutlinePanel {
             }
         });
         if pid_focused && shown.is_none() {
-            ui.painter().rect_stroke(res.inner_rect.shrink(1.0), crate::theme::tokens::RADIUS, ring_stroke, egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                res.inner_rect.shrink(1.0),
+                crate::theme::tokens::RADIUS,
+                ring_stroke,
+                egui::StrokeKind::Inside,
+            );
         }
         self.scroll_y = res.state.clamped_offset().y;
         self.view_h = res.inner_rect.height();

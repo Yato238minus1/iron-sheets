@@ -23,7 +23,11 @@ fn open(save_mode: bool) -> (Fx, H, PathBuf) {
     }
     let mut h = harness_dt(o, 0.05);
     let st = &mut h.state_mut().app().state;
-    st.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+    st.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
     wait(&mut h, "diagram painted", |h| hit(h, "diagram").is_some());
     (fx, h, p)
@@ -34,12 +38,22 @@ fn prev(h: &mut H) -> &mut iron_sheets::preview::markdown::MarkdownPreview {
 }
 
 fn hit(h: &mut H, label: &str) -> Option<Rect> {
-    prev(h).hits.iter().find(|(_, l)| l == label).map(|(r, _)| *r)
+    prev(h)
+        .hits
+        .iter()
+        .find(|(_, l)| l == label)
+        .map(|(r, _)| *r)
 }
 
 /// Rect of the k-th text of the diagram (reading order: Start, Docs, Ideas).
 fn text_rect(h: &mut H, k: usize) -> Rect {
-    prev(h).hits.iter().filter(|(_, l)| l == "diagram-text").nth(k).map(|(r, _)| *r).unwrap_or_else(|| panic!("no text {k}"))
+    prev(h)
+        .hits
+        .iter()
+        .filter(|(_, l)| l == "diagram-text")
+        .nth(k)
+        .map(|(r, _)| *r)
+        .unwrap_or_else(|| panic!("no text {k}"))
 }
 
 fn wait(h: &mut H, what: &str, cond: impl Fn(&mut H) -> bool) {
@@ -62,7 +76,12 @@ fn hover(h: &mut H, p: Pos2) {
 fn click(h: &mut H, p: Pos2) {
     hover(h, p);
     for pressed in [true, false] {
-        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.event(Event::PointerButton {
+            pos: p,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
         h.step();
     }
 }
@@ -89,13 +108,26 @@ fn syntax_error_keeps_the_last_render_and_shows_the_message_below() {
     run(&mut h, 1200);
     let after = hit(&mut h, "diagram").expect("still the picture, not the source");
     assert_eq!(before.size(), after.size());
-    let block = prev(&mut h).block_rects.iter().find(|(i, _)| *i == 1).map(|(_, r)| *r).expect("block");
-    assert!(block.height() > after.height() + 8.0, "error line below the picture: {block:?} {after:?}");
+    let block = prev(&mut h)
+        .block_rects
+        .iter()
+        .find(|(i, _)| *i == 1)
+        .map(|(_, r)| *r)
+        .expect("block");
+    assert!(
+        block.height() > after.height() + 8.0,
+        "error line below the picture: {block:?} {after:?}"
+    );
     shot(&mut h, "mermaid-error-keeps-render");
     // Fixed again: back to normal, no message.
     edit(&mut h, &p, "flowchrt LR", "flowchart LR");
     run(&mut h, 1200);
-    let block = prev(&mut h).block_rects.iter().find(|(i, _)| *i == 1).map(|(_, r)| *r).expect("block");
+    let block = prev(&mut h)
+        .block_rects
+        .iter()
+        .find(|(i, _)| *i == 1)
+        .map(|(_, r)| *r)
+        .expect("block");
     assert!((block.height() - hit(&mut h, "diagram").expect("rect").height()).abs() < 1.0);
 }
 
@@ -104,13 +136,32 @@ fn on_save_the_render_waits_for_the_save() {
     let (_fx, mut h, p) = open(true);
     let before = hit(&mut h, "diagram").expect("rect");
     assert_eq!(h.state_mut().app().state.config.mermaid_render, "save");
-    edit(&mut h, &p, "B --> C[Ideas]", "B --> C[Ideas]\n  C --> D[Four]\n  D --> E[Five]");
-    assert!(h.state_mut().app().state.docs.get(&p).is_some_and(|d| d.is_dirty()));
+    edit(
+        &mut h,
+        &p,
+        "B --> C[Ideas]",
+        "B --> C[Ideas]\n  C --> D[Four]\n  D --> E[Five]",
+    );
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .docs
+            .get(&p)
+            .is_some_and(|d| d.is_dirty())
+    );
     run(&mut h, 1200);
-    assert_eq!(hit(&mut h, "diagram").expect("rect").size(), before.size(), "unsaved: old picture");
+    assert_eq!(
+        hit(&mut h, "diagram").expect("rect").size(),
+        before.size(),
+        "unsaved: old picture"
+    );
     h.state_mut().app().state.commands.push(Command::Save);
     run(&mut h, 1500);
-    assert!(hit(&mut h, "diagram").expect("rect").width() > before.width() + 5.0, "saved: new picture");
+    assert!(
+        hit(&mut h, "diagram").expect("rect").width() > before.width() + 5.0,
+        "saved: new picture"
+    );
 }
 
 #[test]
@@ -161,36 +212,71 @@ fn text_is_selectable_and_links_work() {
     // Drag from the first label to the last: all three labels are selected and copied in reading order.
     h.event(Event::PointerMoved(a.left_center() + egui::vec2(1.0, 0.0)));
     h.step();
-    h.event(Event::PointerButton { pos: a.left_center() + egui::vec2(1.0, 0.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton {
+        pos: a.left_center() + egui::vec2(1.0, 0.0),
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
     h.step();
     for k in 1..=6 {
-        h.event(Event::PointerMoved(a.left_center().lerp(b.right_center() - egui::vec2(1.0, 0.0), k as f32 / 6.0)));
+        h.event(Event::PointerMoved(
+            a.left_center()
+                .lerp(b.right_center() - egui::vec2(1.0, 0.0), k as f32 / 6.0),
+        ));
         h.step();
     }
-    h.event(Event::PointerButton { pos: b.right_center(), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton {
+        pos: b.right_center(),
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
     h.step();
     shot(&mut h, "mermaid-text-selected");
     h.event(Event::Copy);
     h.step();
-    let t = h.output().platform_output.commands.iter().find_map(|c| match c {
-        egui::OutputCommand::CopyText(t) => Some(t.clone()),
-        _ => None,
-    });
+    let t = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        });
     let t = t.expect("copied");
-    assert!(t.contains("Start") && t.contains("Docs") && t.contains("Ideas"), "{t:?}");
+    assert!(
+        t.contains("Start") && t.contains("Docs") && t.contains("Ideas"),
+        "{t:?}"
+    );
     assert!(t.find("Start") < t.find("Docs") && t.find("Docs") < t.find("Ideas"));
     // Pointer: hand over a linked node, text cursor over a plain one.
     let (docs, start) = (text_rect(&mut h, 1), text_rect(&mut h, 0));
     hover(&mut h, docs.center());
-    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::PointingHand);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        CursorIcon::PointingHand
+    );
     hover(&mut h, start.center());
     assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::Text);
     // `class C internal-link` opens the note named by the label.
     let ideas = text_rect(&mut h, 2);
     click(&mut h, ideas.center());
     run(&mut h, 400);
-    let active = h.state_mut().app().state.tabs.active_path().map(|p| p.to_path_buf());
-    assert_eq!(active.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).as_deref(), Some("Ideas.md"));
+    let active = h
+        .state_mut()
+        .app()
+        .state
+        .tabs
+        .active_path()
+        .map(|p| p.to_path_buf());
+    assert_eq!(
+        active
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .as_deref(),
+        Some("Ideas.md")
+    );
 }
 
 #[test]
@@ -204,15 +290,33 @@ fn text_selection_works_in_the_fullscreen_viewer() {
     shot(&mut h, "mermaid-fullscreen");
     // The zoom buttons sit at the top-right beside the close button, never over the menu bar text at the left.
     let zin = h.get_by_label("Zoom in").rect();
-    assert!(zin.min.x > h.ctx.content_rect().center().x && zin.max.x < h.ctx.content_rect().right() - 48.0, "{zin:?}");
+    assert!(
+        zin.min.x > h.ctx.content_rect().center().x
+            && zin.max.x < h.ctx.content_rect().right() - 48.0,
+        "{zin:?}"
+    );
     let z0 = prev(&mut h).diagram_full.as_ref().expect("open").view.zoom;
     h.get_by_label("Zoom in").click();
     run(&mut h, 100);
-    assert!(prev(&mut h).diagram_full.as_ref().expect("open").view.zoom > z0, "zoom in button works");
+    assert!(
+        prev(&mut h).diagram_full.as_ref().expect("open").view.zoom > z0,
+        "zoom in button works"
+    );
     h.get_by_label("Reset").click();
     run(&mut h, 100);
-    assert!(prev(&mut h).diagram_full.as_ref().expect("open").selected().is_empty());
-    let first = prev(&mut h).diagram_full.as_ref().expect("open").text_rects()[0];
+    assert!(
+        prev(&mut h)
+            .diagram_full
+            .as_ref()
+            .expect("open")
+            .selected()
+            .is_empty()
+    );
+    let first = prev(&mut h)
+        .diagram_full
+        .as_ref()
+        .expect("open")
+        .text_rects()[0];
     click(&mut h, first.center());
     click(&mut h, first.center());
     let sel = prev(&mut h).diagram_full.as_ref().expect("open").selected();
@@ -220,10 +324,15 @@ fn text_selection_works_in_the_fullscreen_viewer() {
     shot(&mut h, "mermaid-fullscreen-selection");
     h.event(Event::Copy);
     h.step();
-    let t = h.output().platform_output.commands.iter().find_map(|c| match c {
-        egui::OutputCommand::CopyText(t) => Some(t.clone()),
-        _ => None,
-    });
+    let t = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        });
     assert_eq!(t.as_deref(), Some("Start"));
 }
 
@@ -232,9 +341,18 @@ fn on_save_holds_through_a_line_shift_above_the_diagram() {
     let (_fx, mut h, p) = open(true);
     let before = hit(&mut h, "diagram").expect("rect");
     edit(&mut h, &p, "# D\n", "# D\n\nnew paragraph\n\nanother one\n");
-    edit(&mut h, &p, "B --> C[Ideas]", "B --> C[Ideas]\n  C --> D[Four]\n  D --> E[Five]");
+    edit(
+        &mut h,
+        &p,
+        "B --> C[Ideas]",
+        "B --> C[Ideas]\n  C --> D[Four]\n  D --> E[Five]",
+    );
     run(&mut h, 1200);
-    assert_eq!(hit(&mut h, "diagram").expect("rect").size(), before.size(), "unsaved source is not rendered");
+    assert_eq!(
+        hit(&mut h, "diagram").expect("rect").size(),
+        before.size(),
+        "unsaved source is not rendered"
+    );
 }
 
 #[test]
@@ -245,7 +363,12 @@ fn an_open_viewer_follows_edits_of_its_diagram() {
     let win = hit(&mut h, "view-window").expect("button");
     click(&mut h, win.center());
     run(&mut h, 300);
-    edit(&mut h, &p, "B --> C[Ideas]", "B --> C[Ideas]\n  C --> D[Four]");
+    edit(
+        &mut h,
+        &p,
+        "B --> C[Ideas]",
+        "B --> C[Ideas]\n  C --> D[Four]",
+    );
     run(&mut h, 1500);
     assert!(prev(&mut h).diagram_win.is_some(), "still open");
     shot(&mut h, "mermaid-window-after-edit");
@@ -261,9 +384,15 @@ fn a_settled_preview_with_diagrams_requests_no_repaint() {
     std::fs::write(&p, format!("# D\n\n```mermaid\n{GOOD}```\n\n```mermaid\n{GOOD}```\n\n```mermaid\nnot a diagram\n```\n")).expect("write");
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
     let st = &mut h.state_mut().app().state;
-    st.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+    st.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
-    wait(&mut h, "diagrams painted", |h| prev(h).hits.iter().filter(|(_, l)| l == "diagram").count() == 2);
+    wait(&mut h, "diagrams painted", |h| {
+        prev(h).hits.iter().filter(|(_, l)| l == "diagram").count() == 2
+    });
     edit(&mut h, &p, "A[Start]", "A[Begin]");
     run(&mut h, 1500);
     // Quiet: no frame wants another one (a delayed request would show up after waiting for it).
@@ -271,14 +400,27 @@ fn a_settled_preview_with_diagrams_requests_no_repaint() {
         std::thread::sleep(Duration::from_millis(120));
         h.step();
     }
-    assert!(!h.ctx.has_requested_repaint(), "still repainting: {:?}", h.ctx.repaint_causes());
+    assert!(
+        !h.ctx.has_requested_repaint(),
+        "still repainting: {:?}",
+        h.ctx.repaint_causes()
+    );
 }
 
 #[test]
 fn the_whole_node_shape_is_a_link_not_only_its_text() {
     let (_fx, mut h, _) = open(false);
-    let nodes: Vec<Rect> = prev(&mut h).hits.iter().filter(|(_, l)| l == "diagram-node").map(|(r, _)| *r).collect();
-    assert_eq!(nodes.len(), 2, "the two linked nodes (Docs, Ideas) have a shape: {nodes:?}");
+    let nodes: Vec<Rect> = prev(&mut h)
+        .hits
+        .iter()
+        .filter(|(_, l)| l == "diagram-node")
+        .map(|(r, _)| *r)
+        .collect();
+    assert_eq!(
+        nodes.len(),
+        2,
+        "the two linked nodes (Docs, Ideas) have a shape: {nodes:?}"
+    );
     let (docs, ideas) = (nodes[0], nodes[1]);
     let (dt, it) = (text_rect(&mut h, 1), text_rect(&mut h, 2));
     assert!(docs.contains_rect(dt) && docs.width() > dt.width() + 4.0);
@@ -286,15 +428,29 @@ fn the_whole_node_shape_is_a_link_not_only_its_text() {
     let edge = |n: Rect| n.left_center() + egui::vec2(3.0, 0.0);
     assert!(!dt.contains(edge(docs)) && !it.contains(edge(ideas)));
     hover(&mut h, edge(docs));
-    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::PointingHand);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        CursorIcon::PointingHand
+    );
     shot(&mut h, "mermaid-node-hover");
     let start = hit(&mut h, "diagram-text").expect("text");
     assert!(!nodes.iter().any(|n| n.contains(start.center())));
     // Clicking the shape of the `internal-link` node opens its note.
     click(&mut h, edge(ideas));
     run(&mut h, 400);
-    let active = h.state_mut().app().state.tabs.active_path().map(|p| p.to_path_buf());
-    assert_eq!(active.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).as_deref(), Some("Ideas.md"));
+    let active = h
+        .state_mut()
+        .app()
+        .state
+        .tabs
+        .active_path()
+        .map(|p| p.to_path_buf());
+    assert_eq!(
+        active
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .as_deref(),
+        Some("Ideas.md")
+    );
 }
 
 #[test]
@@ -305,13 +461,23 @@ fn node_shape_is_a_link_in_the_fullscreen_viewer_too() {
     let full = hit(&mut h, "view-fullscreen").expect("button");
     click(&mut h, full.center());
     run(&mut h, 300);
-    let t = prev(&mut h).diagram_full.as_ref().expect("open").text_rects()[1];
+    let t = prev(&mut h)
+        .diagram_full
+        .as_ref()
+        .expect("open")
+        .text_rects()[1];
     // Left of the "Docs" text but inside its node (the text rects carry a 2 px margin).
     hover(&mut h, t.left_center() - egui::vec2(40.0, 0.0));
-    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::PointingHand);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        CursorIcon::PointingHand
+    );
     // Far from any node: not a link.
     hover(&mut h, egui::pos2(t.center().x, t.center().y + 90.0));
-    assert_ne!(h.output().platform_output.cursor_icon, CursorIcon::PointingHand);
+    assert_ne!(
+        h.output().platform_output.cursor_icon,
+        CursorIcon::PointingHand
+    );
     shot(&mut h, "mermaid-fullscreen-node-hover");
 }
 
@@ -325,7 +491,10 @@ fn a_diagram_edited_and_reverted_shows_its_picture_again() {
     // Back to the original text: its layout is still cached, its picture must come back too.
     edit(&mut h, &p, "C[Idea]", "C[Ideas]");
     run(&mut h, 1500);
-    assert!(hit(&mut h, "diagram").is_some() && hit(&mut h, "diagram-blank").is_none(), "empty box after revert");
+    assert!(
+        hit(&mut h, "diagram").is_some() && hit(&mut h, "diagram-blank").is_none(),
+        "empty box after revert"
+    );
     // Edited and reverted within the debounce: the original picture stays and the edit's render is not kept.
     edit(&mut h, &p, "C[Ideas]", "C[Idea]");
     h.step();
@@ -340,12 +509,22 @@ fn editing_one_of_two_identical_diagrams_never_blanks_the_other() {
     // A copy of the rendered diagram is pasted below it: its layout comes from the cache.
     edit(&mut h, &p, "after", &format!("```mermaid\n{GOOD}```"));
     run(&mut h, 600);
-    assert_eq!(prev(&mut h).hits.iter().filter(|(_, l)| l == "diagram").count(), 2);
+    assert_eq!(
+        prev(&mut h)
+            .hits
+            .iter()
+            .filter(|(_, l)| l == "diagram")
+            .count(),
+        2
+    );
     // The first one is edited: the copy keeps its picture throughout.
     edit(&mut h, &p, "A[Start]", "A[Begin]");
     for _ in 0..75 {
         h.step();
-        assert!(hit(&mut h, "diagram-blank").is_none(), "a diagram painted as an empty box");
+        assert!(
+            hit(&mut h, "diagram-blank").is_none(),
+            "a diagram painted as an empty box"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }

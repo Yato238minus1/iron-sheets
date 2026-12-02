@@ -9,7 +9,9 @@ pub fn scroll_pane<R>(
     scroll: &mut PaneScroll,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let mut area = egui::ScrollArea::vertical().id_salt(id_salt).auto_shrink(false);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink(false);
     let forced = scroll.force.take();
     if let Some(f) = forced {
         area = area.vertical_scroll_offset(f.max(0.0));

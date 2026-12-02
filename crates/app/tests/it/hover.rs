@@ -15,7 +15,11 @@ fn open(fx: &Fx, file: &str, text: &str) -> (H, PathBuf) {
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
     {
         let st = &mut h.state_mut().app().state;
-        st.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+        st.commands.push(Command::OpenPath {
+            path: p.clone(),
+            new_tab: true,
+            line: None,
+        });
         st.commands.push(Command::SetViewMode(ViewMode::Preview));
     }
     settle(&mut h);
@@ -28,11 +32,21 @@ fn prev(h: &mut H) -> &mut iron_sheets::preview::markdown::MarkdownPreview {
 }
 
 fn hit(h: &mut H, prefix: &str) -> egui::Rect {
-    prev(h).hits.iter().find(|(_, l)| l.starts_with(prefix)).map(|(r, _)| *r).unwrap_or_else(|| panic!("no hit {prefix}: {:?}", prev(h).hits))
+    prev(h)
+        .hits
+        .iter()
+        .find(|(_, l)| l.starts_with(prefix))
+        .map(|(r, _)| *r)
+        .unwrap_or_else(|| panic!("no hit {prefix}: {:?}", prev(h).hits))
 }
 
 fn block_rect(h: &mut H, i: usize) -> egui::Rect {
-    prev(h).block_rects.iter().find(|(k, _)| *k == i).map(|(_, r)| *r).unwrap_or_else(|| panic!("block {i} not painted"))
+    prev(h)
+        .block_rects
+        .iter()
+        .find(|(k, _)| *k == i)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("block {i} not painted"))
 }
 
 fn hover(h: &mut H, p: Pos2) {
@@ -48,7 +62,11 @@ fn cursor(h: &H) -> CursorIcon {
 #[test]
 fn pointer_shape_follows_content() {
     let fx = Fx::new();
-    let (mut h, _) = open(&fx, "Ptr.md", "# T\n\nplain words and a [[Ideas]] link\n\n- [ ] task\n\n```rust\nlet x = 1;\n```\n");
+    let (mut h, _) = open(
+        &fx,
+        "Ptr.md",
+        "# T\n\nplain words and a [[Ideas]] link\n\n- [ ] task\n\n```rust\nlet x = 1;\n```\n",
+    );
     let b = block_rect(&mut h, 1);
     hover(&mut h, egui::pos2(b.min.x + 3.0, b.center().y));
     assert_eq!(cursor(&h), CursorIcon::Text);
@@ -65,21 +83,40 @@ fn pointer_shape_follows_content() {
 #[test]
 fn code_block_copy_button() {
     let fx = Fx::new();
-    let (mut h, _) = open(&fx, "Code.md", "# T\n\n```rust\nlet x = 1;\nlet y = 2;\n```\n");
+    let (mut h, _) = open(
+        &fx,
+        "Code.md",
+        "# T\n\n```rust\nlet x = 1;\nlet y = 2;\n```\n",
+    );
     let c = block_rect(&mut h, 1);
     hover(&mut h, c.center());
     shot(&mut h, "hover-code-copy");
     let btn = hit(&mut h, "code-copy");
     hover(&mut h, btn.center());
     assert_eq!(cursor(&h), CursorIcon::PointingHand);
-    h.event(Event::PointerButton { pos: btn.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
-    h.step();
-    h.event(Event::PointerButton { pos: btn.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
-    h.step();
-    let text = h.output().platform_output.commands.iter().find_map(|c| match c {
-        egui::OutputCommand::CopyText(t) => Some(t.clone()),
-        _ => None,
+    h.event(Event::PointerButton {
+        pos: btn.center(),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
     });
+    h.step();
+    h.event(Event::PointerButton {
+        pos: btn.center(),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    let text = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        });
     assert_eq!(text.as_deref(), Some("let x = 1;\nlet y = 2;"));
     h.step();
     shot(&mut h, "hover-code-copied");
@@ -114,7 +151,11 @@ const TARGET: &str = "# Target\n\nIntro of the target note.\n\n```\nline\n\n```\
 fn ctrl_hover_shows_page_preview() {
     let fx = Fx::new();
     write(&fx, "Target.md", TARGET);
-    let (mut h, _) = open(&fx, "Host.md", "# Host\n\nGo to [[Target#Second]] or [[Nowhere]] now.\n");
+    let (mut h, _) = open(
+        &fx,
+        "Host.md",
+        "# Host\n\nGo to [[Target#Second]] or [[Nowhere]] now.\n",
+    );
     let l = hit(&mut h, "link:");
     // Without Ctrl nothing opens.
     hover(&mut h, l.center());
@@ -133,14 +174,21 @@ fn ctrl_hover_shows_page_preview() {
     // The pointer in the popup keeps it open (Ctrl released); leaving closes it.
     let sc = h.state_mut().app().state.ui.page_popup.scroll_offset();
     assert!(sc > 0.0, "scrolled to the heading: {sc}");
-    h.event(Event::PointerMoved(egui::pos2(l.min.x + 20.0, l.max.y + 120.0)));
+    h.event(Event::PointerMoved(egui::pos2(
+        l.min.x + 20.0,
+        l.max.y + 120.0,
+    )));
     for _ in 0..10 {
         h.step();
     }
     assert!(popup_open(&mut h));
     h.event(Event::PointerMoved(egui::pos2(900.0, 650.0)));
     step_until(&mut h, egui::Modifiers::NONE, "close", |h| !popup_open(h));
-    assert_eq!(h.state_mut().app().state.ui.page_popup.scroll_offset(), 0.0, "next note starts at the top");
+    assert_eq!(
+        h.state_mut().app().state.ui.page_popup.scroll_offset(),
+        0.0,
+        "next note starts at the top"
+    );
 }
 
 #[test]
@@ -156,7 +204,13 @@ fn missing_target_and_off_setting() {
     shot(&mut h, "hover-page-preview-missing");
     h.get_by_label_contains("Note not found");
     // Esc closes it.
-    h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+    h.event(Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
     h.step();
     assert!(!popup_open(&mut h));
     // Off: never.
@@ -175,7 +229,11 @@ fn editor_wiki_link_shows_page_preview() {
     let fx = Fx::new();
     write(&fx, "Target.md", TARGET);
     let (mut h, _) = open(&fx, "Src.md", "[[Target]] first line\n");
-    h.state_mut().app().state.commands.push(Command::SetViewMode(ViewMode::Source));
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
     settle(&mut h);
     // First character of the first line: the editor text starts at the top-left of the pane.
     let p = egui::pos2(300.0, 92.0);
@@ -189,11 +247,17 @@ fn heading_jump_lands_in_a_long_note() {
     let fx = Fx::new();
     let mut t = String::from("# Long\n\n");
     for i in 0..400 {
-        t.push_str(&format!("Paragraph {i} {}\n\n", "words ".repeat(1 + (i * 7) % 60)));
+        t.push_str(&format!(
+            "Paragraph {i} {}\n\n",
+            "words ".repeat(1 + (i * 7) % 60)
+        ));
     }
     t.push_str("# Deep\n\n");
     for i in 0..150 {
-        t.push_str(&format!("After {i} {}\n\n", "tail ".repeat(1 + (i * 5) % 40)));
+        t.push_str(&format!(
+            "After {i} {}\n\n",
+            "tail ".repeat(1 + (i * 5) % 40)
+        ));
     }
     write(&fx, "Long.md", &t);
     let (mut h, _) = open(&fx, "HostL.md", "# Host\n\nGo to [[Long#Deep]] now.\n");
@@ -208,8 +272,16 @@ fn heading_jump_lands_in_a_long_note() {
     let pop = &h.state_mut().app().state.ui.page_popup;
     let (pv, rect) = pop.preview_rect();
     let rect = rect.expect("open");
-    let deep = pv.block_rects.iter().find(|(i, _)| *i == 401).map(|(_, r)| *r).expect("heading painted");
-    assert!(deep.min.y - rect.min.y < 60.0 && deep.min.y >= rect.min.y, "heading at the top: {deep:?} in {rect:?}");
+    let deep = pv
+        .block_rects
+        .iter()
+        .find(|(i, _)| *i == 401)
+        .map(|(_, r)| *r)
+        .expect("heading painted");
+    assert!(
+        deep.min.y - rect.min.y < 60.0 && deep.min.y >= rect.min.y,
+        "heading at the top: {deep:?} in {rect:?}"
+    );
 }
 
 // ---- nested page previews and links inside the popup ----
@@ -230,13 +302,25 @@ fn nested_fixture(fx: &Fx) -> (H, egui::Rect) {
 }
 
 fn child_open(h: &mut H) -> bool {
-    h.state_mut().app().state.ui.page_popup.child().is_some_and(|c| c.is_open())
+    h.state_mut()
+        .app()
+        .state
+        .ui
+        .page_popup
+        .child()
+        .is_some_and(|c| c.is_open())
 }
 
 /// Screen rect of the first link inside the top popup.
 fn popup_link(h: &mut H) -> egui::Rect {
     let p = &h.state_mut().app().state.ui.page_popup;
-    p.preview_rect().0.hits.iter().find(|(_, l)| l.starts_with("link:B")).map(|(r, _)| *r).expect("link B in popup A")
+    p.preview_rect()
+        .0
+        .hits
+        .iter()
+        .find(|(_, l)| l.starts_with("link:B"))
+        .map(|(r, _)| *r)
+        .expect("link B in popup A")
 }
 
 #[test]
@@ -253,7 +337,15 @@ fn nested_popup_stacks_and_esc_closes_top_only() {
     assert!(popup_open(&mut h), "parent stays open");
     shot(&mut h, "hover-page-preview-nested");
     // Pointer into the child keeps both.
-    let r = h.state_mut().app().state.ui.page_popup.child().and_then(|c| c.preview_rect().1).expect("child rect");
+    let r = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .page_popup
+        .child()
+        .and_then(|c| c.preview_rect().1)
+        .expect("child rect");
     h.event(Event::PointerMoved(r.center()));
     for _ in 0..40 {
         h.step();
@@ -261,10 +353,24 @@ fn nested_popup_stacks_and_esc_closes_top_only() {
     }
     assert!(popup_open(&mut h) && child_open(&mut h));
     // Esc closes only the top one.
-    h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.event(Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
     h.step();
     // Back onto A (where the child was may be outside A).
-    let a = h.state_mut().app().state.ui.page_popup.preview_rect().1.expect("parent rect");
+    let a = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .page_popup
+        .preview_rect()
+        .1
+        .expect("parent rect");
     h.event(Event::PointerMoved(a.min + egui::vec2(20.0, 20.0)));
     h.step();
     assert!(!child_open(&mut h));
@@ -278,14 +384,24 @@ fn click(h: &mut H, p: Pos2, mods: egui::Modifiers) {
     h.event(Event::PointerMoved(p));
     h.step();
     for pressed in [true, false] {
-        h.event(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: mods });
+        h.event(Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: mods,
+        });
         h.step();
     }
     settle(h);
 }
 
 fn active_is(h: &mut H, name: &str) -> bool {
-    h.state_mut().app().state.tabs.active_path().is_some_and(|p| p.file_name().is_some_and(|n| n == name))
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_path()
+        .is_some_and(|p| p.file_name().is_some_and(|n| n == name))
 }
 
 #[test]
@@ -312,8 +428,21 @@ fn click_link_in_nested_popup_closes_the_stack() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let lc = {
-        let c = h.state_mut().app().state.ui.page_popup.child().expect("child");
-        c.preview_rect().0.hits.iter().find(|(_, l)| l.starts_with("link:C")).map(|(r, _)| *r).expect("link C in popup B")
+        let c = h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .page_popup
+            .child()
+            .expect("child");
+        c.preview_rect()
+            .0
+            .hits
+            .iter()
+            .find(|(_, l)| l.starts_with("link:C"))
+            .map(|(r, _)| *r)
+            .expect("link C in popup B")
     };
     click(&mut h, lc.center(), egui::Modifiers::NONE);
     assert!(active_is(&mut h, "C.md"), "link in the child followed");

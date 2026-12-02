@@ -89,7 +89,10 @@ pub struct Prefetch {
 
 impl Default for Prefetch {
     fn default() -> Self {
-        Prefetch { shared: Arc::new(Shared::default()), started: Default::default() }
+        Prefetch {
+            shared: Arc::new(Shared::default()),
+            started: Default::default(),
+        }
     }
 }
 
@@ -97,7 +100,9 @@ impl Drop for Prefetch {
     fn drop(&mut self) {
         // Under the lock the worker waits with: otherwise it can check `closed`, then miss this notify and sleep forever.
         let _guard = self.shared.queue.lock();
-        self.shared.closed.store(true, std::sync::atomic::Ordering::Release);
+        self.shared
+            .closed
+            .store(true, std::sync::atomic::Ordering::Release);
         self.shared.wake.notify_all();
     }
 }
@@ -152,7 +157,14 @@ impl Prefetch {
     /// Requests an immediate background open of `path` (up to `DocStore::MAX_TEXT_BYTES`, including images and error
     /// capture), waking `waker` once finished. No-op if already queued, in flight, or waiting in `open_results`.
     pub fn request_open(&self, path: &Path, waker: Arc<dyn Waker>) {
-        if self.shared.cache.lock().open_results.iter().any(|(p, _)| p == path) {
+        if self
+            .shared
+            .cache
+            .lock()
+            .open_results
+            .iter()
+            .any(|(p, _)| p == path)
+        {
             waker.wake();
             return;
         }
@@ -171,7 +183,10 @@ impl Prefetch {
         }
         if !self.start() {
             self.shared.queue.lock().pending_open = None;
-            self.shared.cache.lock().push_open_result(path.to_path_buf(), Err(io::Error::other("cannot start background reader")));
+            self.shared.cache.lock().push_open_result(
+                path.to_path_buf(),
+                Err(io::Error::other("cannot start background reader")),
+            );
             waker.wake();
             return;
         }
@@ -199,9 +214,12 @@ impl Prefetch {
             return true;
         }
         let sh = self.shared.clone();
-        let spawned = std::thread::Builder::new().name("iron-sheets-prefetch".into()).spawn(move || worker(sh));
+        let spawned = std::thread::Builder::new()
+            .name("iron-sheets-prefetch".into())
+            .spawn(move || worker(sh));
         if spawned.is_err() {
-            self.started.store(false, std::sync::atomic::Ordering::Release);
+            self.started
+                .store(false, std::sync::atomic::Ordering::Release);
             return false;
         }
         true
@@ -210,10 +228,14 @@ impl Prefetch {
     /// Takes the result of a finished `request_open` (or a valid hover-prefetch cache entry for `path`), moving any
     /// pre-parsed Markdown AST into the parse cache. Returns `None` when nothing is cached/ready (zero syscalls).
     pub fn take_open(&self, path: &Path) -> Option<io::Result<LoadedText>> {
-        self.take_open_with_counts(path).map(|res| res.map(|(loaded, _)| loaded))
+        self.take_open_with_counts(path)
+            .map(|res| res.map(|(loaded, _)| loaded))
     }
 
-    pub(crate) fn take_open_with_counts(&self, path: &Path) -> Option<io::Result<(LoadedText, (usize, usize))>> {
+    pub(crate) fn take_open_with_counts(
+        &self,
+        path: &Path,
+    ) -> Option<io::Result<(LoadedText, (usize, usize))>> {
         let has_hover_entry = {
             let mut c = self.shared.cache.lock();
             if let Some(i) = c.open_results.iter().position(|(p, _)| p == path) {
@@ -247,7 +269,9 @@ impl Prefetch {
         let meta = std::fs::metadata(path).ok()?;
         let mut c = self.shared.cache.lock();
         let i = c.entries.iter().position(|e| e.path == path)?;
-        let valid = c.entries[i].size == meta.len() && c.entries[i].mtime == meta.modified().ok() && c.entries[i].mtime.is_some();
+        let valid = c.entries[i].size == meta.len()
+            && c.entries[i].mtime == meta.modified().ok()
+            && c.entries[i].mtime.is_some();
         let e = c.entries.remove(i);
         // Taken: a later hover on the note (after it was closed) must be able to request it again.
         if c.last.as_deref() == Some(path) {
@@ -324,7 +348,13 @@ impl Prefetch {
 
     #[cfg(test)]
     fn cached_bytes(&self) -> usize {
-        self.shared.cache.lock().entries.iter().map(|e| e.bytes).sum()
+        self.shared
+            .cache
+            .lock()
+            .entries
+            .iter()
+            .map(|e| e.bytes)
+            .sum()
     }
 
     #[cfg(test)]
@@ -340,7 +370,12 @@ impl Prefetch {
 
     /// True when `path` is cached (tests).
     pub fn has(&self, path: &Path) -> bool {
-        self.shared.cache.lock().entries.iter().any(|e| e.path == path)
+        self.shared
+            .cache
+            .lock()
+            .entries
+            .iter()
+            .any(|e| e.path == path)
     }
 
     /// Waits until the worker has nothing pending (tests).
@@ -348,7 +383,8 @@ impl Prefetch {
         let t = std::time::Instant::now();
         while t.elapsed() < timeout {
             let q = self.shared.queue.lock();
-            let pending = q.pending_prefetch.is_some() || (!q.open_paused && q.pending_open.is_some());
+            let pending =
+                q.pending_prefetch.is_some() || (!q.open_paused && q.pending_open.is_some());
             drop(q);
             if !pending && self.idle() {
                 return;
@@ -383,7 +419,10 @@ impl Cache {
 
 /// Enforces the caps; parses count against the byte cap and go first.
 fn trim(c: &mut Cache) {
-    let bytes = |c: &Cache| c.entries.iter().map(|e| e.bytes).sum::<usize>() + c.parses.iter().map(|p| p.1 * 3).sum::<usize>();
+    let bytes = |c: &Cache| {
+        c.entries.iter().map(|e| e.bytes).sum::<usize>()
+            + c.parses.iter().map(|p| p.1 * 3).sum::<usize>()
+    };
     while c.parses.len() > MAX_PARSES || (!c.parses.is_empty() && bytes(c) > MAX_BYTES) {
         c.parses.remove(0);
     }
@@ -413,14 +452,28 @@ fn load_for_open(sh: &Shared, path: &Path) -> io::Result<OpenEntry> {
     let kind = FileKind::from_path(path);
     if kind == FileKind::Image {
         let meta = std::fs::metadata(path)?;
-        let loaded = LoadedText { text: String::new(), line_ending: LineEnding::Lf, bom: false, lossy: false, mtime: meta.modified().ok() };
-        return Ok(OpenEntry { loaded, counts: (0, 0), parse: None });
+        let loaded = LoadedText {
+            text: String::new(),
+            line_ending: LineEnding::Lf,
+            bom: false,
+            lossy: false,
+            mtime: meta.modified().ok(),
+        };
+        return Ok(OpenEntry {
+            loaded,
+            counts: (0, 0),
+            parse: None,
+        });
     }
     let loaded = textio::load_text_bounded(path, crate::docs::MAX_TEXT_BYTES)?;
     let counts = crate::docs::count_text_raw(&loaded.text);
     let newer_open = sh.queue.lock().pending_open.is_some();
     let parse = maybe_parse_markdown(path, &loaded.text, newer_open);
-    Ok(OpenEntry { loaded, counts, parse })
+    Ok(OpenEntry {
+        loaded,
+        counts,
+        parse,
+    })
 }
 
 fn worker(sh: Arc<Shared>) {
@@ -487,7 +540,10 @@ fn worker(sh: Arc<Shared>) {
                     // Already cached and unchanged: nothing to do.
                     {
                         let c = sh.cache.lock();
-                        if c.entries.iter().any(|e| e.path == path && e.size == size && e.mtime == mtime) {
+                        if c.entries
+                            .iter()
+                            .any(|e| e.path == path && e.size == size && e.mtime == mtime)
+                        {
                             return None;
                         }
                     }
@@ -495,7 +551,15 @@ fn worker(sh: Arc<Shared>) {
                     let counts = crate::docs::count_text_raw(&loaded.text);
                     let parse = maybe_parse_markdown(&path, &loaded.text, newer(sh.as_ref()));
                     let bytes = size_estimate(&loaded, parse.is_some());
-                    Some(Entry { path: path.clone(), loaded, counts, size, mtime, parse, bytes })
+                    Some(Entry {
+                        path: path.clone(),
+                        loaded,
+                        counts,
+                        size,
+                        mtime,
+                        parse,
+                        bytes,
+                    })
                 })();
                 {
                     let mut q = sh.queue.lock();
@@ -536,15 +600,23 @@ mod tests {
         let l = pf.take(&p).expect("cached");
         assert_eq!(l.text, "# A\n\nsome text\n");
         assert!(pf.take(&p).is_none(), "taken once");
-        let doc = pf.parsed(&p, "# A\n\nsome text\n").expect("parse kept for the preview");
+        let doc = pf
+            .parsed(&p, "# A\n\nsome text\n")
+            .expect("parse kept for the preview");
         assert!(!doc.blocks.is_empty());
         assert!(pf.parsed(&p, "# A\n\nsome text\n").is_none(), "used up");
         pf.request(&p);
         pf.wait_idle(std::time::Duration::from_secs(5));
         assert!(pf.has(&p), "requested again after it was taken");
         pf.take(&p);
-        assert!(pf.parsed(&p, "# B\n\nsome text\n").is_none(), "other text: no parse");
-        assert!(pf.parsed(&p, "# A\n\nsome text\n").is_none(), "mismatch used it up");
+        assert!(
+            pf.parsed(&p, "# B\n\nsome text\n").is_none(),
+            "other text: no parse"
+        );
+        assert!(
+            pf.parsed(&p, "# A\n\nsome text\n").is_none(),
+            "mismatch used it up"
+        );
         pf.request(&p);
         pf.wait_idle(std::time::Duration::from_secs(5));
         pf.take(&p);
@@ -618,7 +690,10 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
 
         let too_big = t.path().join("too_big.md");
-        std::fs::File::create(&too_big).unwrap().set_len(crate::docs::MAX_TEXT_BYTES + 1).unwrap();
+        std::fs::File::create(&too_big)
+            .unwrap()
+            .set_len(crate::docs::MAX_TEXT_BYTES + 1)
+            .unwrap();
         pf.request_open(&too_big, waker);
         pf.wait_idle(std::time::Duration::from_secs(5));
         let err = pf.take_open(&too_big).expect("ready").unwrap_err();
@@ -647,7 +722,10 @@ mod tests {
         std::fs::write(&p_open, "alpha beta\ngamma wörld").unwrap();
         pf.request_open(&p_open, waker);
         pf.wait_idle(std::time::Duration::from_secs(5));
-        let (loaded, counts) = pf.take_open_with_counts(&p_open).expect("ready").expect("ok");
+        let (loaded, counts) = pf
+            .take_open_with_counts(&p_open)
+            .expect("ready")
+            .expect("ok");
         assert_eq!(counts, crate::docs::count_text(&loaded.text));
     }
 
@@ -717,7 +795,10 @@ mod drop_tests {
             drop(pf);
             let t0 = std::time::Instant::now();
             while sh.strong_count() > 0 {
-                assert!(t0.elapsed() < std::time::Duration::from_secs(5), "worker leaked");
+                assert!(
+                    t0.elapsed() < std::time::Duration::from_secs(5),
+                    "worker leaked"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }

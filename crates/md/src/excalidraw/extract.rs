@@ -45,15 +45,23 @@ pub fn extract_drawing(input: &str) -> Result<ExtractedDrawing<'_>, ExcalidrawEr
     // Prefer a fence inside a `# Drawing` / `## Drawing` section; fall back to first drawing fence.
     let search_from = find_drawing_section(after_fm).unwrap_or(after_fm);
     if let Some(fmt) = find_fenced_block(search_from) {
-        return Ok(ExtractedDrawing { format: fmt, embedded_files });
+        return Ok(ExtractedDrawing {
+            format: fmt,
+            embedded_files,
+        });
     }
     if search_from.len() != after_fm.len()
         && let Some(fmt) = find_fenced_block(after_fm)
     {
-        return Ok(ExtractedDrawing { format: fmt, embedded_files });
+        return Ok(ExtractedDrawing {
+            format: fmt,
+            embedded_files,
+        });
     }
 
-    Err(ExcalidrawError::InvalidFormat("no JSON or compressed-json drawing block found".into()))
+    Err(ExcalidrawError::InvalidFormat(
+        "no JSON or compressed-json drawing block found".into(),
+    ))
 }
 
 fn skip_front_matter(s: &str) -> &str {
@@ -62,14 +70,26 @@ fn skip_front_matter(s: &str) -> &str {
     if first_line != "---" {
         return s;
     }
-    let mut pos = if first_line_end < s.len() { first_line_end + 1 } else { return s };
+    let mut pos = if first_line_end < s.len() {
+        first_line_end + 1
+    } else {
+        return s;
+    };
     while pos < s.len() {
         let next_nl = s[pos..].find('\n').map_or(s.len(), |i| pos + i);
         let line = s[pos..next_nl].trim_end_matches('\r').trim();
         if line == "---" || line == "..." {
-            return if next_nl < s.len() { &s[next_nl + 1..] } else { "" };
+            return if next_nl < s.len() {
+                &s[next_nl + 1..]
+            } else {
+                ""
+            };
         }
-        pos = if next_nl < s.len() { next_nl + 1 } else { s.len() };
+        pos = if next_nl < s.len() {
+            next_nl + 1
+        } else {
+            s.len()
+        };
     }
     s
 }
@@ -80,9 +100,17 @@ fn find_drawing_section(s: &str) -> Option<&str> {
         let next_nl = s[pos..].find('\n').map_or(s.len(), |i| pos + i);
         let line = s[pos..next_nl].trim_end_matches('\r').trim();
         if line == "## Drawing" || line == "# Drawing" {
-            return Some(if next_nl < s.len() { &s[next_nl + 1..] } else { "" });
+            return Some(if next_nl < s.len() {
+                &s[next_nl + 1..]
+            } else {
+                ""
+            });
         }
-        pos = if next_nl < s.len() { next_nl + 1 } else { s.len() };
+        pos = if next_nl < s.len() {
+            next_nl + 1
+        } else {
+            s.len()
+        };
     }
     None
 }
@@ -97,7 +125,11 @@ fn find_fenced_block(s: &str) -> Option<DrawingFormat<'_>> {
             let is_compressed = lang.eq_ignore_ascii_case("compressed-json");
             let is_json = lang.eq_ignore_ascii_case("json");
             if is_compressed || is_json {
-                let content_start = if next_nl < s.len() { next_nl + 1 } else { return None };
+                let content_start = if next_nl < s.len() {
+                    next_nl + 1
+                } else {
+                    return None;
+                };
                 let mut scan = content_start;
                 while scan < s.len() {
                     let end_nl = s[scan..].find('\n').map_or(s.len(), |i| scan + i);
@@ -110,12 +142,20 @@ fn find_fenced_block(s: &str) -> Option<DrawingFormat<'_>> {
                             DrawingFormat::JsonFence(payload)
                         });
                     }
-                    scan = if end_nl < s.len() { end_nl + 1 } else { s.len() };
+                    scan = if end_nl < s.len() {
+                        end_nl + 1
+                    } else {
+                        s.len()
+                    };
                 }
                 return None;
             }
         }
-        pos = if next_nl < s.len() { next_nl + 1 } else { s.len() };
+        pos = if next_nl < s.len() {
+            next_nl + 1
+        } else {
+            s.len()
+        };
     }
     None
 }
@@ -153,7 +193,11 @@ fn extract_embedded_files(s: &str) -> Vec<EmbeddedFileRef> {
                 }
             }
         }
-        pos = if next_nl < s.len() { next_nl + 1 } else { s.len() };
+        pos = if next_nl < s.len() {
+            next_nl + 1
+        } else {
+            s.len()
+        };
     }
     out
 }
@@ -166,9 +210,18 @@ mod tests {
     fn extracts_legacy_json_and_missing_fence_errors() {
         let md = "---\nexcalidraw-plugin: parsed\n---\n# Excalidraw Data\n## Drawing\n```json\n{\"type\":\"excalidraw\",\"elements\":[]}\n```\n";
         let ex = extract_drawing(md).unwrap();
-        assert_eq!(ex.format, DrawingFormat::JsonFence("{\"type\":\"excalidraw\",\"elements\":[]}"));
+        assert_eq!(
+            ex.format,
+            DrawingFormat::JsonFence("{\"type\":\"excalidraw\",\"elements\":[]}")
+        );
 
-        assert!(matches!(extract_drawing("not json"), Err(ExcalidrawError::InvalidFormat(_))));
-        assert!(matches!(extract_drawing(""), Err(ExcalidrawError::InvalidFormat(_))));
+        assert!(matches!(
+            extract_drawing("not json"),
+            Err(ExcalidrawError::InvalidFormat(_))
+        ));
+        assert!(matches!(
+            extract_drawing(""),
+            Err(ExcalidrawError::InvalidFormat(_))
+        ));
     }
 }

@@ -13,14 +13,22 @@ type H = Harness<'static, Slot>;
 fn stats(mut v: Vec<Duration>) -> String {
     v.sort();
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
-    format!("median {:.2} ms, p90 {:.2} ms, max {:.2} ms", ms(v[v.len() / 2]), ms(v[v.len() * 9 / 10]), ms(v[v.len() - 1]))
+    format!(
+        "median {:.2} ms, p90 {:.2} ms, max {:.2} ms",
+        ms(v[v.len() / 2]),
+        ms(v[v.len() * 9 / 10]),
+        ms(v[v.len() - 1])
+    )
 }
 
 fn frame(h: &mut H, events: Vec<Event>) -> Duration {
     let ctx = h.ctx.clone();
     ctx.disable_accesskit();
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 720.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1100.0, 720.0),
+        )),
         events,
         predicted_dt: 1.0 / 60.0,
         ..Default::default()
@@ -60,9 +68,21 @@ fn uxperf_font_zoom_on_100k_words() {
         let p = fx.notes().join("Words100k.md");
         std::fs::write(&p, words_note()).expect("write");
         let mut h = harness(fx.opts(vec![fx.notes()]));
-        h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-        h.state_mut().app().state.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
-        h.state_mut().app().state.commands.push(Command::SetViewMode(mode));
+        h.state_mut()
+            .app()
+            .state
+            .indexer
+            .wait_idle(Duration::from_secs(10));
+        h.state_mut().app().state.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(Command::SetViewMode(mode));
         h.step();
         h.step();
         quiet(&mut h, 40);
@@ -85,7 +105,10 @@ fn uxperf_font_zoom_on_100k_words() {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        eprintln!("UXPERF font zoom, {mode:?}: frame applying the size {}", stats(change));
+        eprintln!(
+            "UXPERF font zoom, {mode:?}: frame applying the size {}",
+            stats(change)
+        );
         eprintln!("UXPERF font zoom, {mode:?}: next 3 frames {}", stats(after));
     }
 }
@@ -96,13 +119,23 @@ fn uxperf_tab_strip_30_long_names() {
     let fx = Fx::new();
     let mut paths = Vec::new();
     for i in 0..30 {
-        let p = fx.notes().join(format!("a-rather-long-note-file-name-number-{i:02}-with-a-long-tail-2024.md"));
+        let p = fx.notes().join(format!(
+            "a-rather-long-note-file-name-number-{i:02}-with-a-long-tail-2024.md"
+        ));
         std::fs::write(&p, format!("# Note {i}\n\nText.\n")).expect("write");
         paths.push(p);
     }
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    h.state_mut().app().state.commands.push(Command::OpenPath { path: paths[0].clone(), new_tab: true, line: None });
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: paths[0].clone(),
+        new_tab: true,
+        line: None,
+    });
     h.step();
     h.step();
     quiet(&mut h, 40);
@@ -112,7 +145,11 @@ fn uxperf_tab_strip_30_long_names() {
     }
     eprintln!("UXPERF tab strip, 1 tab: idle frame {}", stats(one));
     for p in &paths[1..] {
-        h.state_mut().app().state.commands.push(Command::OpenPath { path: p.clone(), new_tab: true, line: None });
+        h.state_mut().app().state.commands.push(Command::OpenPath {
+            path: p.clone(),
+            new_tab: true,
+            line: None,
+        });
         h.step();
         h.step();
     }
@@ -132,7 +169,10 @@ fn uxperf_file_tree_nested_idle_frame() {
     let mut dirs = Vec::new();
     for a in 0..6 {
         for b in 0..4 {
-            let d = fx.notes().join(format!("group-{a}")).join(format!("sub-{b}"));
+            let d = fx
+                .notes()
+                .join(format!("group-{a}"))
+                .join(format!("sub-{b}"));
             std::fs::create_dir_all(&d).expect("dir");
             for f in 0..6 {
                 std::fs::write(d.join(format!("note-{f}.md")), "# n\n").expect("write");
@@ -141,11 +181,19 @@ fn uxperf_file_tree_nested_idle_frame() {
         }
     }
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
     h.step();
     h.step();
     for a in 0..6 {
-        h.state_mut().app().state.tree.toggle(&fx.notes().join(format!("group-{a}")));
+        h.state_mut()
+            .app()
+            .state
+            .tree
+            .toggle(&fx.notes().join(format!("group-{a}")));
     }
     h.step();
     for d in &dirs {
@@ -159,5 +207,8 @@ fn uxperf_file_tree_nested_idle_frame() {
     for _ in 0..100 {
         v.push(frame(&mut h, vec![]));
     }
-    eprintln!("UXPERF file tree, {rows} rows, depth 3: idle frame {}", stats(v));
+    eprintln!(
+        "UXPERF file tree, {rows} rows, depth 3: idle frame {}",
+        stats(v)
+    );
 }

@@ -49,7 +49,12 @@ enum RenderJob {
 
 enum Msg {
     Dims(PathBuf, [u32; 2]),
-    Done(PathBuf, ColorImage, Option<[u32; 2]>, Option<Arc<mermaid::DiagramText>>),
+    Done(
+        PathBuf,
+        ColorImage,
+        Option<[u32; 2]>,
+        Option<Arc<mermaid::DiagramText>>,
+    ),
     Failed(PathBuf, String),
     /// Failed for load reasons (not the content): try again later.
     Retry(PathBuf),
@@ -101,7 +106,12 @@ pub enum ImgInfo {
     Failed(String),
 }
 
-type UploadItem = (PathBuf, ColorImage, Option<[u32; 2]>, Option<Arc<mermaid::DiagramText>>);
+type UploadItem = (
+    PathBuf,
+    ColorImage,
+    Option<[u32; 2]>,
+    Option<Arc<mermaid::DiagramText>>,
+);
 
 pub struct ImageCache {
     entries: FxHashMap<PathBuf, Entry>,
@@ -187,7 +197,9 @@ impl ImageCache {
         }
         let mut uploaded = 0;
         while uploaded < UPLOAD_BYTES_PER_FRAME {
-            let Some((p, img, dims_pts, text)) = self.uploads.pop_front() else { break };
+            let Some((p, img, dims_pts, text)) = self.uploads.pop_front() else {
+                break;
+            };
             // The diagram was replaced while it rendered.
             if !self.entries.contains_key(&p) {
                 continue;
@@ -206,7 +218,11 @@ impl ImageCache {
             }
             let bytes = img.size[0] * img.size[1] * 4;
             uploaded += bytes;
-            let tex = ctx.load_texture(format!("md-img:{}", p.display()), img, TextureOptions::LINEAR);
+            let tex = ctx.load_texture(
+                format!("md-img:{}", p.display()),
+                img,
+                TextureOptions::LINEAR,
+            );
             self.bytes += bytes;
             if dims_pts.is_some() || text.is_some() {
                 if self.sizes.len() > 4096 {
@@ -214,36 +230,51 @@ impl ImageCache {
                 }
                 self.sizes.insert(p.clone(), dims);
             }
-            self.entries.insert(p, Entry::Ready { dims, tex, bytes, used: self.tick, text });
+            self.entries.insert(
+                p,
+                Entry::Ready {
+                    dims,
+                    tex,
+                    bytes,
+                    used: self.tick,
+                    text,
+                },
+            );
         }
         if !self.uploads.is_empty() {
             ctx.request_repaint();
         }
         let now = Instant::now();
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.delayed).into_iter().partition(|(t, _)| *t <= now);
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.delayed)
+            .into_iter()
+            .partition(|(t, _)| *t <= now);
         self.delayed = later;
         self.queue.extend(due.into_iter().map(|(_, p)| p));
         let shown = std::mem::replace(&mut self.mark, self.tick);
         self.evict(shown);
         // Finished decodes still waiting for their upload count too, so the backlog stays bounded.
         while self.running + self.uploads.len() < MAX_JOBS {
-            let Some(p) = self.queue.pop_front() else { break };
+            let Some(p) = self.queue.pop_front() else {
+                break;
+            };
             self.running += 1;
             let (tx, ctx2) = (self.tx.clone(), ctx.clone());
             let job = self.jobs.get(&p).cloned();
             let key = p.clone();
-            let spawned = std::thread::Builder::new().name("iron-sheets-md-img".into()).spawn(move || {
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &job {
-                    Some(RenderJob::Mermaid(job)) => render_mermaid(&p, job, &tx, &ctx2),
-                    #[cfg(feature = "excalidraw")]
-                    Some(RenderJob::Excalidraw(job)) => render_excalidraw(&p, job, &tx, &ctx2),
-                    None => decode(&p, &tx, &ctx2),
-                }));
-                if r.is_err() {
-                    let _ = tx.send(Msg::Failed(p, "the worker crashed".into()));
-                }
-                ctx2.request_repaint();
-            });
+            let spawned = std::thread::Builder::new()
+                .name("iron-sheets-md-img".into())
+                .spawn(move || {
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &job {
+                        Some(RenderJob::Mermaid(job)) => render_mermaid(&p, job, &tx, &ctx2),
+                        #[cfg(feature = "excalidraw")]
+                        Some(RenderJob::Excalidraw(job)) => render_excalidraw(&p, job, &tx, &ctx2),
+                        None => decode(&p, &tx, &ctx2),
+                    }));
+                    if r.is_err() {
+                        let _ = tx.send(Msg::Failed(p, "the worker crashed".into()));
+                    }
+                    ctx2.request_repaint();
+                });
             if spawned.is_err() {
                 self.running -= 1;
                 self.delayed.push((Instant::now() + RETRY, key));
@@ -267,7 +298,8 @@ impl ImageCache {
                 // shortcut: the read is on the UI thread, so a network path or a special file skips it (the decode
                 // worker reports the size then, 80 px placeholder meanwhile); a slow disk still stalls one layout.
                 if !header_read_is_cheap(path) {
-                    self.entries.insert(p.clone(), Entry::Loading { dims: None });
+                    self.entries
+                        .insert(p.clone(), Entry::Loading { dims: None });
                     self.queue.push_back(p);
                     return ImgInfo::Unknown;
                 }
@@ -297,7 +329,11 @@ impl ImageCache {
 
     /// `drop_entry` unless another slot still shows `k` (two identical diagrams share one key).
     fn release(&mut self, k: &Path) {
-        if !self.slots.values().any(|s| s.key == k || s.good.as_deref() == Some(k)) {
+        if !self
+            .slots
+            .values()
+            .any(|s| s.key == k || s.good.as_deref() == Some(k))
+        {
             self.drop_entry(k);
         }
     }
@@ -313,21 +349,44 @@ impl ImageCache {
     /// identifies the block. A new key for a known slot (the source was edited) waits for the typing to stop; the
     /// last good render stays shown meanwhile and when the new source fails. `hold` (setting "On save", note not
     /// saved): an edited block keeps its last render and nothing new starts.
-    pub fn mermaid(&mut self, key: &Path, slot: u64, hold: bool, job: impl FnOnce() -> mermaid::Job) -> Mer {
+    pub fn mermaid(
+        &mut self,
+        key: &Path,
+        slot: u64,
+        hold: bool,
+        job: impl FnOnce() -> mermaid::Job,
+    ) -> Mer {
         self.slot_render(key, slot, hold, || RenderJob::Mermaid(job()))
     }
 
     #[cfg(feature = "excalidraw")]
-    pub fn excalidraw(&mut self, key: &Path, slot: u64, hold: bool, job: impl FnOnce() -> ExcalidrawEmbedJob) -> Mer {
+    pub fn excalidraw(
+        &mut self,
+        key: &Path,
+        slot: u64,
+        hold: bool,
+        job: impl FnOnce() -> ExcalidrawEmbedJob,
+    ) -> Mer {
         self.slot_render(key, slot, hold, || RenderJob::Excalidraw(job()))
     }
 
-    fn slot_render(&mut self, key: &Path, slot: u64, hold: bool, job: impl FnOnce() -> RenderJob) -> Mer {
+    fn slot_render(
+        &mut self,
+        key: &Path,
+        slot: u64,
+        hold: bool,
+        job: impl FnOnce() -> RenderJob,
+    ) -> Mer {
         let prev = self.slots.remove(&slot);
-        let mut cur = Slot { key: key.to_path_buf(), good: None };
+        let mut cur = Slot {
+            key: key.to_path_buf(),
+            good: None,
+        };
         let mut edited = false;
         if let Some(p) = prev {
-            if p.key == key || (hold && !self.entries.contains_key(key) && self.ready(&p.key).is_some()) {
+            if p.key == key
+                || (hold && !self.entries.contains_key(key) && self.ready(&p.key).is_some())
+            {
                 cur = p;
             } else {
                 edited = true;
@@ -343,17 +402,26 @@ impl ImageCache {
             }
         }
         if !self.entries.contains_key(&cur.key) {
-            self.entries.insert(cur.key.clone(), Entry::Loading { dims: self.sizes.get(&cur.key).copied() });
+            self.entries.insert(
+                cur.key.clone(),
+                Entry::Loading {
+                    dims: self.sizes.get(&cur.key).copied(),
+                },
+            );
             self.jobs.insert(cur.key.clone(), job());
             if edited {
-                self.delayed.push((Instant::now() + DEBOUNCE, cur.key.clone()));
+                self.delayed
+                    .push((Instant::now() + DEBOUNCE, cur.key.clone()));
             } else {
                 self.queue.push_back(cur.key.clone());
             }
         }
         let k = cur.key.clone();
         let info = self.info(&k);
-        let good = cur.good.as_ref().and_then(|g| self.ready(g).map(|d| (g.clone(), d)));
+        let good = cur
+            .good
+            .as_ref()
+            .and_then(|g| self.ready(g).map(|d| (g.clone(), d)));
         let ready = self.ready(&k).is_some();
         let stale = if ready { cur.good.take() } else { None };
         self.slots.insert(slot, cur);
@@ -361,11 +429,26 @@ impl ImageCache {
             self.release(&g);
         }
         match (good, info) {
-            (Some((g, d)), ImgInfo::Failed(e)) => Mer { path: g, info: ImgInfo::Known(d), err: Some(e), pending: false },
-            (Some((g, d)), _) if !ready => Mer { path: g, info: ImgInfo::Known(d), err: None, pending: true },
+            (Some((g, d)), ImgInfo::Failed(e)) => Mer {
+                path: g,
+                info: ImgInfo::Known(d),
+                err: Some(e),
+                pending: false,
+            },
+            (Some((g, d)), _) if !ready => Mer {
+                path: g,
+                info: ImgInfo::Known(d),
+                err: None,
+                pending: true,
+            },
             (_, info) => {
                 let failed = matches!(self.entries.get(&k), Some(Entry::Failed(_)));
-                Mer { path: k, info, err: None, pending: !ready && !failed }
+                Mer {
+                    path: k,
+                    info,
+                    err: None,
+                    pending: !ready && !failed,
+                }
             }
         }
     }
@@ -384,7 +467,13 @@ impl ImageCache {
         if !self.entries.contains_key(&s.key) {
             return None;
         }
-        Some(s.good.as_ref().filter(|g| self.ready(&s.key).is_none() && self.ready(g).is_some()).unwrap_or(&s.key).clone())
+        Some(
+            s.good
+                .as_ref()
+                .filter(|g| self.ready(&s.key).is_none() && self.ready(g).is_some())
+                .unwrap_or(&s.key)
+                .clone(),
+        )
     }
 
     /// The key `slot` was last asked for (in "On save" hold, the held one).
@@ -395,7 +484,9 @@ impl ImageCache {
     /// Natural size of a diagram whose dimensions are known (never starts a job).
     pub fn dims(&self, path: &Path) -> Option<[u32; 2]> {
         match self.entries.get(path) {
-            Some(Entry::Ready { dims, .. }) | Some(Entry::Sized(dims)) | Some(Entry::Loading { dims: Some(dims) }) => Some(*dims),
+            Some(Entry::Ready { dims, .. })
+            | Some(Entry::Sized(dims))
+            | Some(Entry::Loading { dims: Some(dims) }) => Some(*dims),
             _ => None,
         }
     }
@@ -403,7 +494,12 @@ impl ImageCache {
     /// A raster of diagram `base` at least `need_px` wide for viewer `viewer` (0 fullscreen, 1 window), once rendered;
     /// `None` while it renders or when the base raster is sharp enough (the caller then scales the base texture).
     /// Each viewer keeps one; `release_zoom` frees it.
-    pub fn zoom_texture(&mut self, base: &Path, need_px: f32, viewer: usize) -> Option<TextureHandle> {
+    pub fn zoom_texture(
+        &mut self,
+        base: &Path,
+        need_px: f32,
+        viewer: usize,
+    ) -> Option<TextureHandle> {
         let base_w = match self.entries.get(base) {
             Some(Entry::Ready { tex, .. }) => tex.size()[0] as f32,
             _ => return None,
@@ -422,9 +518,11 @@ impl ImageCache {
                 RenderJob::Excalidraw(e) => e.px_w = Some(bucket as f32),
             }
             self.zoom[viewer] = Some(key.clone());
-            self.entries.insert(key.clone(), Entry::Loading { dims: None });
+            self.entries
+                .insert(key.clone(), Entry::Loading { dims: None });
             self.jobs.insert(key.clone(), j);
-            self.delayed.push((Instant::now() + ZOOM_DEBOUNCE, key.clone()));
+            self.delayed
+                .push((Instant::now() + ZOOM_DEBOUNCE, key.clone()));
         }
         self.tick += 1;
         match self.entries.get_mut(&key) {
@@ -464,14 +562,18 @@ impl ImageCache {
     pub fn want(&mut self, path: &Path) {
         if let Some(Entry::Sized(d)) = self.entries.get(path) {
             let d = *d;
-            self.entries.insert(path.to_path_buf(), Entry::Loading { dims: Some(d) });
+            self.entries
+                .insert(path.to_path_buf(), Entry::Loading { dims: Some(d) });
             self.queue.push_back(path.to_path_buf());
         }
     }
 
     /// Images decoded or being decoded (tests).
     pub fn started(&self) -> usize {
-        self.entries.values().filter(|e| matches!(e, Entry::Loading { .. } | Entry::Ready { .. })).count()
+        self.entries
+            .values()
+            .filter(|e| matches!(e, Entry::Loading { .. } | Entry::Ready { .. }))
+            .count()
     }
 
     /// Drop the least recently used textures while over the cap (they reload on demand).
@@ -481,14 +583,23 @@ impl ImageCache {
             let oldest = self
                 .entries
                 .iter()
-                .filter_map(|(p, e)| if let Entry::Ready { used, .. } = e { Some((*used, p.clone())).filter(|(u, _)| *u <= shown) } else { None })
+                .filter_map(|(p, e)| {
+                    if let Entry::Ready { used, .. } = e {
+                        Some((*used, p.clone())).filter(|(u, _)| *u <= shown)
+                    } else {
+                        None
+                    }
+                })
                 .min();
             let Some((_, p)) = oldest else { break };
             // A zoom raster is not worth a render of its own: the viewer asks again if it still wants it.
             if let Some(z) = self.zoom.iter_mut().find(|z| z.as_ref() == Some(&p)) {
                 *z = None;
                 self.drop_entry(&p);
-            } else if let Some(Entry::Ready { bytes, dims, .. }) = self.entries.insert(p.clone(), Entry::Loading { dims: None }) {
+            } else if let Some(Entry::Ready { bytes, dims, .. }) = self
+                .entries
+                .insert(p.clone(), Entry::Loading { dims: None })
+            {
                 // Decoded again only when it is painted again.
                 self.bytes = self.bytes.saturating_sub(bytes);
                 self.entries.insert(p, Entry::Sized(dims));
@@ -500,7 +611,8 @@ impl ImageCache {
 /// Reading the header on the UI thread is cheap: no UNC/network path, no FIFO or device (a missing file fails at once).
 fn header_read_is_cheap(p: &Path) -> bool {
     let s = p.to_string_lossy();
-    !(s.starts_with("\\\\") || s.starts_with("//")) && !std::fs::metadata(p).is_ok_and(|m| !m.is_file())
+    !(s.starts_with("\\\\") || s.starts_with("//"))
+        && !std::fs::metadata(p).is_ok_and(|m| !m.is_file())
 }
 
 fn decode(p: &Path, tx: &Sender<Msg>, ctx: &Context) {
@@ -512,10 +624,19 @@ fn decode(p: &Path, tx: &Sender<Msg>, ctx: &Context) {
         Ok(i) => i,
         Err(e) => return fail(e.to_string()),
     };
-    let img = if img.width().max(img.height()) > MAX_SIDE { img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle) } else { img };
+    let img = if img.width().max(img.height()) > MAX_SIDE {
+        img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
     let rgba = img.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
-    let _ = tx.send(Msg::Done(p.to_path_buf(), ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), None, None));
+    let _ = tx.send(Msg::Done(
+        p.to_path_buf(),
+        ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+        None,
+        None,
+    ));
 }
 
 fn render_mermaid(key: &Path, job: &mermaid::Job, tx: &Sender<Msg>, ctx: &Context) {
@@ -549,7 +670,9 @@ fn render_excalidraw(key: &Path, job: &ExcalidrawEmbedJob, tx: &Sender<Msg>, ctx
             tx.send(Msg::Done(k, r.image, Some(r.dims), None))
         }
         Err(RenderError::Empty) => tx.send(Msg::Failed(k, "Empty Excalidraw drawing".into())),
-        Err(RenderError::Failed { transient: true, .. }) => tx.send(Msg::Retry(k)),
+        Err(RenderError::Failed {
+            transient: true, ..
+        }) => tx.send(Msg::Retry(k)),
         Err(RenderError::Failed { message, .. }) => tx.send(Msg::Failed(k, message)),
     };
     ctx.request_repaint();
@@ -560,23 +683,45 @@ mod tests {
     use super::*;
 
     fn job(s: &str) -> mermaid::Job {
-        mermaid::Job { source: s.into(), dark: true, w_pts: 100.0, ppp: 1.0, px_w: None }
+        mermaid::Job {
+            source: s.into(),
+            dark: true,
+            w_pts: 100.0,
+            ppp: 1.0,
+            px_w: None,
+        }
     }
 
     fn ready(c: &mut ImageCache, k: &str) {
-        let tex = Context::default().load_texture("t", ColorImage::example(), TextureOptions::LINEAR);
-        c.entries.insert(PathBuf::from(k), Entry::Ready { dims: [40, 20], tex, bytes: 4, used: 0, text: None });
+        let tex =
+            Context::default().load_texture("t", ColorImage::example(), TextureOptions::LINEAR);
+        c.entries.insert(
+            PathBuf::from(k),
+            Entry::Ready {
+                dims: [40, 20],
+                tex,
+                bytes: 4,
+                used: 0,
+                text: None,
+            },
+        );
     }
 
     fn png(name: &str, w: u32, h: u32) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("iron-sheets-img-test-{}-{name}.png", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "iron-sheets-img-test-{}-{name}.png",
+            std::process::id()
+        ));
         image::RgbaImage::new(w, h).save(&p).expect("png");
         p
     }
 
     #[test]
     fn looking_reads_the_header_only_and_painting_queues_the_decode() {
-        let (a, missing) = (png("dims", 30, 20), std::env::temp_dir().join("iron-sheets-img-test-missing.png"));
+        let (a, missing) = (
+            png("dims", 30, 20),
+            std::env::temp_dir().join("iron-sheets-img-test-missing.png"),
+        );
         let mut c = ImageCache::default();
         assert_eq!(c.info(&a), ImgInfo::Known([30, 20]));
         assert!(c.queue.is_empty(), "layout alone never decodes");
@@ -595,12 +740,18 @@ mod tests {
         ready(&mut c, "x");
         c.bytes = TEXTURE_CAP_BYTES + 1;
         c.evict(u64::MAX);
-        assert!(c.queue.is_empty() && matches!(c.entries.get(Path::new("x")), Some(Entry::Sized([40, 20]))));
+        assert!(
+            c.queue.is_empty()
+                && matches!(c.entries.get(Path::new("x")), Some(Entry::Sized([40, 20])))
+        );
     }
 
     #[test]
     fn network_paths_and_special_files_skip_the_header_read() {
-        assert!(!header_read_is_cheap(Path::new("//server/share/a.png")) && !header_read_is_cheap(Path::new("\\\\server\\a.png")));
+        assert!(
+            !header_read_is_cheap(Path::new("//server/share/a.png"))
+                && !header_read_is_cheap(Path::new("\\\\server\\a.png"))
+        );
         assert!(!header_read_is_cheap(Path::new("/dev/null")));
         let mut c = ImageCache::default();
         assert_eq!(c.info(Path::new("//server/share/a.png")), ImgInfo::Unknown);
@@ -613,20 +764,49 @@ mod tests {
         let mut c = ImageCache::default();
         for i in 0..3 {
             let k = PathBuf::from(format!("img{i}"));
-            c.entries.insert(k.clone(), Entry::Loading { dims: Some([1600, 1600]) });
-            let _ = c.tx.send(Msg::Done(k, ColorImage::new([1600, 1600], vec![egui::Color32::WHITE; 1600 * 1600]), None, None));
+            c.entries.insert(
+                k.clone(),
+                Entry::Loading {
+                    dims: Some([1600, 1600]),
+                },
+            );
+            let _ = c.tx.send(Msg::Done(
+                k,
+                ColorImage::new([1600, 1600], vec![egui::Color32::WHITE; 1600 * 1600]),
+                None,
+                None,
+            ));
         }
-        let ready = |c: &ImageCache| c.entries.values().filter(|e| matches!(e, Entry::Ready { .. })).count();
+        let ready = |c: &ImageCache| {
+            c.entries
+                .values()
+                .filter(|e| matches!(e, Entry::Ready { .. }))
+                .count()
+        };
         c.poll(&ctx);
-        assert_eq!((ready(&c), c.uploads.len()), (1, 2), "10 MB each: one per frame");
+        assert_eq!(
+            (ready(&c), c.uploads.len()),
+            (1, 2),
+            "10 MB each: one per frame"
+        );
         c.poll(&ctx);
         c.poll(&ctx);
         assert_eq!((ready(&c), c.uploads.len()), (3, 0));
         // Small ones go together.
         for i in 3..8 {
             let k = PathBuf::from(format!("img{i}"));
-            c.entries.insert(k.clone(), Entry::Loading { dims: Some([100, 100]) });
-            let _ = c.tx.send(Msg::Done(k, ColorImage::new([100, 100], vec![egui::Color32::WHITE; 10_000]), None, None));
+            c.entries.insert(
+                k.clone(),
+                Entry::Loading {
+                    dims: Some([100, 100]),
+                },
+            );
+            let _ = c.tx.send(Msg::Done(
+                k,
+                ColorImage::new([100, 100], vec![egui::Color32::WHITE; 10_000]),
+                None,
+                None,
+            ));
         }
         c.poll(&ctx);
         assert_eq!(ready(&c), 8);
@@ -636,14 +816,30 @@ mod tests {
     fn a_diagram_that_comes_back_reserves_its_old_size() {
         let ctx = Context::default();
         let mut c = ImageCache::default();
-        assert_eq!(c.mermaid(Path::new("mermaid:a"), 1, false, || job("a")).info, ImgInfo::Unknown);
-        let text = Some(Arc::new(mermaid::DiagramText { size: [94.9, 163.2], labels: vec![] }));
-        let _ = c.tx.send(Msg::Done("mermaid:a".into(), ColorImage::example(), None, text));
+        assert_eq!(
+            c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"))
+                .info,
+            ImgInfo::Unknown
+        );
+        let text = Some(Arc::new(mermaid::DiagramText {
+            size: [94.9, 163.2],
+            labels: vec![],
+        }));
+        let _ = c.tx.send(Msg::Done(
+            "mermaid:a".into(),
+            ColorImage::example(),
+            None,
+            text,
+        ));
         c.poll(&ctx);
         c.drop_entry(Path::new("mermaid:a"));
         c.slots.clear();
         let m = c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
-        assert_eq!((m.info, m.pending), (ImgInfo::Known([95, 164]), true), "known size, still rendering");
+        assert_eq!(
+            (m.info, m.pending),
+            (ImgInfo::Known([95, 164]), true),
+            "known size, still rendering"
+        );
     }
 
     #[test]
@@ -666,27 +862,44 @@ mod tests {
         ready(&mut c, "mermaid:a");
         // Edited: the old picture is shown (pending), not a placeholder.
         let m = c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
-        assert_eq!((m.path.as_path(), m.pending, m.err.as_deref()), (Path::new("mermaid:a"), true, None));
+        assert_eq!(
+            (m.path.as_path(), m.pending, m.err.as_deref()),
+            (Path::new("mermaid:a"), true, None)
+        );
         assert!(matches!(m.info, ImgInfo::Known([40, 20])));
         // The new source has a syntax error: still the old picture, with the message.
-        c.entries.insert("mermaid:b".into(), Entry::Failed("bad".into()));
+        c.entries
+            .insert("mermaid:b".into(), Entry::Failed("bad".into()));
         let m = c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
-        assert_eq!((m.path.as_path(), m.pending, m.err.as_deref()), (Path::new("mermaid:a"), false, Some("bad")));
+        assert_eq!(
+            (m.path.as_path(), m.pending, m.err.as_deref()),
+            (Path::new("mermaid:a"), false, Some("bad"))
+        );
         // Edited again while failed: the old picture is kept through the next key too.
         let m = c.mermaid(Path::new("mermaid:c"), 1, false, || job("c"));
-        assert_eq!((m.path.as_path(), m.pending), (Path::new("mermaid:a"), true));
+        assert_eq!(
+            (m.path.as_path(), m.pending),
+            (Path::new("mermaid:a"), true)
+        );
         // The new source renders: the new picture, the old one is dropped.
         ready(&mut c, "mermaid:c");
         let m = c.mermaid(Path::new("mermaid:c"), 1, false, || job("c"));
-        assert_eq!((m.path.as_path(), m.pending, m.err), (Path::new("mermaid:c"), false, None));
-        assert!(!c.entries.contains_key(Path::new("mermaid:a")) && !c.entries.contains_key(Path::new("mermaid:b")));
+        assert_eq!(
+            (m.path.as_path(), m.pending, m.err),
+            (Path::new("mermaid:c"), false, None)
+        );
+        assert!(
+            !c.entries.contains_key(Path::new("mermaid:a"))
+                && !c.entries.contains_key(Path::new("mermaid:b"))
+        );
     }
 
     #[test]
     fn without_a_good_render_a_failure_is_reported_as_before() {
         let mut c = ImageCache::default();
         c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
-        c.entries.insert("mermaid:a".into(), Entry::Failed("bad".into()));
+        c.entries
+            .insert("mermaid:a".into(), Entry::Failed("bad".into()));
         let m = c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
         assert!(matches!(m.info, ImgInfo::Failed(_)) && m.err.is_none() && !m.pending);
     }
@@ -699,11 +912,21 @@ mod tests {
         c.queue.clear();
         // Unsaved edits: the old picture, nothing queued or delayed.
         let m = c.mermaid(Path::new("mermaid:b"), 1, true, || job("b"));
-        assert_eq!((m.path.as_path(), m.pending), (Path::new("mermaid:a"), false));
-        assert!(c.queue.is_empty() && c.delayed.is_empty() && !c.entries.contains_key(Path::new("mermaid:b")));
+        assert_eq!(
+            (m.path.as_path(), m.pending),
+            (Path::new("mermaid:a"), false)
+        );
+        assert!(
+            c.queue.is_empty()
+                && c.delayed.is_empty()
+                && !c.entries.contains_key(Path::new("mermaid:b"))
+        );
         // Saved: the render of the current source starts.
         let m = c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
-        assert_eq!((m.path.as_path(), m.pending), (Path::new("mermaid:a"), true));
+        assert_eq!(
+            (m.path.as_path(), m.pending),
+            (Path::new("mermaid:a"), true)
+        );
         assert_eq!(c.delayed.len(), 1);
     }
 
@@ -721,11 +944,13 @@ mod tests {
         c.zoom_texture(Path::new("mermaid:a"), 3000.0, 0);
         assert_eq!(c.delayed.len(), 1, "the old class is dropped");
         assert_eq!(
-            c.jobs.get(Path::new("mermaid:a@4096@0")).and_then(|j| match j {
-                RenderJob::Mermaid(m) => m.px_w,
-                #[cfg(feature = "excalidraw")]
-                RenderJob::Excalidraw(e) => e.px_w,
-            }),
+            c.jobs
+                .get(Path::new("mermaid:a@4096@0"))
+                .and_then(|j| match j {
+                    RenderJob::Mermaid(m) => m.px_w,
+                    #[cfg(feature = "excalidraw")]
+                    RenderJob::Excalidraw(e) => e.px_w,
+                }),
             Some(4096.0)
         );
     }
@@ -740,7 +965,10 @@ mod tests {
         assert_eq!(c.delayed.len(), 2, "neither job evicts the other's");
         c.release_zoom(0);
         assert_eq!((c.delayed.len(), c.jobs.len()), (1, 2));
-        assert!(!c.entries.contains_key(Path::new("mermaid:a@512@0")) && c.entries.contains_key(Path::new("mermaid:a@512@1")));
+        assert!(
+            !c.entries.contains_key(Path::new("mermaid:a@512@0"))
+                && c.entries.contains_key(Path::new("mermaid:a@512@1"))
+        );
     }
 
     #[test]
@@ -753,9 +981,14 @@ mod tests {
         ready(&mut c, "mermaid:a@512@0");
         c.delayed.clear();
         c.bytes = TEXTURE_CAP_BYTES + 1;
-        c.entries.insert("mermaid:a".into(), Entry::Failed(String::new()));
+        c.entries
+            .insert("mermaid:a".into(), Entry::Failed(String::new()));
         c.evict(u64::MAX);
-        assert!(c.queue.is_empty() && !c.entries.contains_key(Path::new("mermaid:a@512@0")) && c.zoom[0].is_none());
+        assert!(
+            c.queue.is_empty()
+                && !c.entries.contains_key(Path::new("mermaid:a@512@0"))
+                && c.zoom[0].is_none()
+        );
     }
 
     #[test]
@@ -765,10 +998,19 @@ mod tests {
         c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
         ready(&mut c, "mermaid:a");
         c.bytes = 4;
-        let _ = c.tx.send(Msg::Done("mermaid:a".into(), ColorImage::example(), None, None));
+        let _ = c.tx.send(Msg::Done(
+            "mermaid:a".into(),
+            ColorImage::example(),
+            None,
+            None,
+        ));
         c.poll(&ctx);
         let img = ColorImage::example();
-        assert_eq!(c.bytes, img.size[0] * img.size[1] * 4, "old 4 bytes subtracted");
+        assert_eq!(
+            c.bytes,
+            img.size[0] * img.size[1] * 4,
+            "old 4 bytes subtracted"
+        );
     }
 
     #[test]
@@ -778,7 +1020,11 @@ mod tests {
         c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
         ready(&mut c, "mermaid:a");
         c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
-        assert_eq!(c.slot_path(1).as_deref(), Some(Path::new("mermaid:a")), "last good while b renders");
+        assert_eq!(
+            c.slot_path(1).as_deref(),
+            Some(Path::new("mermaid:a")),
+            "last good while b renders"
+        );
         ready(&mut c, "mermaid:b");
         assert_eq!(c.slot_path(1).as_deref(), Some(Path::new("mermaid:b")));
         assert_eq!(c.dims(Path::new("mermaid:zzz")), None);
@@ -789,11 +1035,21 @@ mod tests {
         let ctx = Context::default();
         let mut c = ImageCache::default();
         c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
-        let text = || Some(Arc::new(mermaid::DiagramText { size: [94.9, 163.2], labels: vec![] }));
+        let text = || {
+            Some(Arc::new(mermaid::DiagramText {
+                size: [94.9, 163.2],
+                labels: vec![],
+            }))
+        };
         // Two renders of one key: the second one's Dims message finds the entry Ready and is ignored.
         for _ in 0..2 {
             let _ = c.tx.send(Msg::Dims("mermaid:a".into(), [95, 164]));
-            let _ = c.tx.send(Msg::Done("mermaid:a".into(), ColorImage::new([140, 240], vec![egui::Color32::WHITE; 140 * 240]), None, text()));
+            let _ = c.tx.send(Msg::Done(
+                "mermaid:a".into(),
+                ColorImage::new([140, 240], vec![egui::Color32::WHITE; 140 * 240]),
+                None,
+                text(),
+            ));
             c.poll(&ctx);
         }
         assert_eq!(c.dims(Path::new("mermaid:a")), Some([95, 164]));
@@ -808,7 +1064,10 @@ mod tests {
         c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
         ready(&mut c, "mermaid:b");
         c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
-        assert!(c.ready(Path::new("mermaid:a")).is_some(), "slot 2 still shows it");
+        assert!(
+            c.ready(Path::new("mermaid:a")).is_some(),
+            "slot 2 still shows it"
+        );
         // Slot 2 edited too: now nobody uses it.
         c.mermaid(Path::new("mermaid:c"), 2, false, || job("c"));
         ready(&mut c, "mermaid:c");

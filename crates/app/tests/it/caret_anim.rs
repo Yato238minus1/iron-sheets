@@ -13,8 +13,15 @@ fn setup(f: impl FnOnce(&mut iron_sheets_core::config::AppConfig)) -> (Fx, H) {
     let mut o = fx.opts(vec![fx.notes()]);
     f(&mut o.config);
     let mut h = harness_dt(o, 1.0 / 60.0);
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    h.get_all_by_label("Welcome.md").next().expect("file in tree").click();
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.get_all_by_label("Welcome.md")
+        .next()
+        .expect("file in tree")
+        .click();
     settle(&mut h);
     h.get_by_role(Role::MultilineTextInput).click();
     run(&mut h, 30);
@@ -33,7 +40,12 @@ fn caret(h: &mut H) -> (egui::Pos2, bool, f32) {
 }
 
 fn repaint_delay(h: &H) -> Duration {
-    h.output().viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(Duration::MAX)
+    h.output()
+        .viewport_output
+        .values()
+        .map(|v| v.repaint_delay)
+        .min()
+        .unwrap_or(Duration::MAX)
 }
 
 #[test]
@@ -45,17 +57,29 @@ fn caret_glides_after_a_move_then_repaints_stop_until_the_fade() {
     h.step();
     let (x1, glide1, _) = caret(&mut h);
     assert!(glide1, "mid-glide on the first frame after the move");
-    assert!(wants_immediate_repaint(&h), "a glide asks for a frame at once");
+    assert!(
+        wants_immediate_repaint(&h),
+        "a glide asks for a frame at once"
+    );
     h.step();
     let (x2, glide2, _) = caret(&mut h);
-    assert!(glide2 && x2.x > x1.x, "still moving, to the right: {x1:?} -> {x2:?}");
+    assert!(
+        glide2 && x2.x > x1.x,
+        "still moving, to the right: {x1:?} -> {x2:?}"
+    );
     run(&mut h, 11); // glide 45 ms plus the 110 ms tail lag, then the wakeup before the fade
     let (x3, glide3, alpha) = caret(&mut h);
     assert!(!glide3 && x3.x > x2.x && x3.x > x0.x, "arrived: {x3:?}");
     assert_eq!(alpha, 1.0, "solid right after a move");
-    assert!(!wants_immediate_repaint(&h), "nothing repaints between the fades");
+    assert!(
+        !wants_immediate_repaint(&h),
+        "nothing repaints between the fades"
+    );
     let d = repaint_delay(&h);
-    assert!(d > Duration::from_millis(50) && d < Duration::from_millis(400), "one wakeup before the fade starts: {d:?}");
+    assert!(
+        d > Duration::from_millis(50) && d < Duration::from_millis(400),
+        "one wakeup before the fade starts: {d:?}"
+    );
 }
 
 #[test]
@@ -117,9 +141,14 @@ fn idle_repaints_and_glide_frame_time() {
             n += 1;
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
-        eprintln!("CARET smooth={smooth}: idle 3 s: {now} of 180 frames repaint at once; typing+glide frame {ms:.2} ms");
+        eprintln!(
+            "CARET smooth={smooth}: idle 3 s: {now} of 180 frames repaint at once; typing+glide frame {ms:.2} ms"
+        );
         if smooth {
-            assert!(now < 60, "only the fade windows repaint at once: {now} of 180");
+            assert!(
+                now < 60,
+                "only the fade windows repaint at once: {now} of 180"
+            );
         } else {
             assert_eq!(now, 0, "egui's caret never repaints at once");
         }
@@ -130,12 +159,19 @@ fn idle_repaints_and_glide_frame_time() {
 fn switches_off_leave_only_egui_s_caret() {
     for off in [0, 1] {
         let (_fx, mut h) = setup(|c| {
-            if off == 0 { c.animations = false } else { c.anim_caret = false }
+            if off == 0 {
+                c.animations = false
+            } else {
+                c.anim_caret = false
+            }
         });
         h.get_by_role(Role::MultilineTextInput).type_text("X");
         h.step();
         let (p, glide, alpha) = caret(&mut h);
-        assert!(!glide && alpha == 0.0 && p == egui::Pos2::ZERO, "our caret never painted (off={off})");
+        assert!(
+            !glide && alpha == 0.0 && p == egui::Pos2::ZERO,
+            "our caret never painted (off={off})"
+        );
         run(&mut h, 20);
         assert!(!wants_immediate_repaint(&h), "no extra repaint (off={off})");
     }
@@ -147,9 +183,16 @@ fn ime_composition_leaves_the_caret_to_egui() {
     h.get_by_role(Role::MultilineTextInput).type_text("X");
     run(&mut h, 5);
     assert_eq!(caret(&mut h).2, 1.0, "ours is painted");
-    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "ka".into(), active_range_chars: None }));
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: "ka".into(),
+        active_range_chars: None,
+    }));
     run(&mut h, 3);
-    assert_eq!(caret(&mut h).2, 0.0, "composing: ours is hidden, egui paints the preedit caret");
+    assert_eq!(
+        caret(&mut h).2,
+        0.0,
+        "composing: ours is hidden, egui paints the preedit caret"
+    );
     h.event(egui::Event::Ime(egui::ImeEvent::Commit("ka".into())));
     run(&mut h, 3);
     assert_eq!(caret(&mut h).2, 1.0, "ours is back after the commit");
@@ -161,10 +204,12 @@ fn trail(h: &mut H) -> f32 {
 
 fn glide_frames(h: &mut H) -> usize {
     h.get_by_role(Role::MultilineTextInput).type_text("X");
-    (0..60).take_while(|_| {
-        h.step();
-        caret(h).1
-    }).count()
+    (0..60)
+        .take_while(|_| {
+            h.step();
+            caret(h).1
+        })
+        .count()
 }
 
 #[test]
@@ -232,7 +277,12 @@ fn smear_frames(h: &mut H, key: egui::Key) -> (usize, f32, bool, f64) {
         }
         n += 1;
     }
-    (n, max, after_head, t.elapsed().as_secs_f64() * 1000.0 / (n.max(1)) as f64)
+    (
+        n,
+        max,
+        after_head,
+        t.elapsed().as_secs_f64() * 1000.0 / (n.max(1)) as f64,
+    )
 }
 
 const LONG: &str = "0123456789 0123456789 0123456789 0123456789";
@@ -244,10 +294,19 @@ fn smear_outlives_the_head_then_repaints_stop() {
     h.key_press(egui::Key::Home);
     run(&mut h, 30);
     let (n, max, after_head, _) = smear_frames(&mut h, egui::Key::End);
-    assert!(max > 0.0 && after_head, "the tail still lags once the head has arrived");
-    assert!((6..=14).contains(&n), "glide 45 ms + lag 110 ms is about 10 frames at 60 fps: {n}");
+    assert!(
+        max > 0.0 && after_head,
+        "the tail still lags once the head has arrived"
+    );
+    assert!(
+        (6..=14).contains(&n),
+        "glide 45 ms + lag 110 ms is about 10 frames at 60 fps: {n}"
+    );
     assert_eq!(trail(&mut h), 0.0, "collapsed into the caret");
-    assert!(!wants_immediate_repaint(&h), "repaints stopped once the tail arrived");
+    assert!(
+        !wants_immediate_repaint(&h),
+        "repaints stopped once the tail arrived"
+    );
 }
 
 #[test]
@@ -263,12 +322,28 @@ fn trail_options_change_the_smear() {
     let long = frames(|c| c.caret_trail_ms = 300);
     let zero = frames(|c| c.caret_trail_ms = 0);
     let off = frames(|c| c.caret_trail = false);
-    assert!(long.0 > default.0 + 5, "300 ms lag repaints longer: {} vs {}", long.0, default.0);
-    assert!(zero.1 == 0.0 && off.1 == 0.0, "length 0 and the switch both mean no trail");
-    assert!(zero.0 <= 4 && off.0 <= 4, "without a trail only the glide repaints: {} {}", zero.0, off.0);
+    assert!(
+        long.0 > default.0 + 5,
+        "300 ms lag repaints longer: {} vs {}",
+        long.0,
+        default.0
+    );
+    assert!(
+        zero.1 == 0.0 && off.1 == 0.0,
+        "length 0 and the switch both mean no trail"
+    );
+    assert!(
+        zero.0 <= 4 && off.0 <= 4,
+        "without a trail only the glide repaints: {} {}",
+        zero.0,
+        off.0
+    );
     let wide = frames(|c| c.caret_trail_width = 1.0);
     assert!(wide.1 > 0.0, "a full-width tail still draws");
-    eprintln!("SMEAR frames repainted per move: old glide-only {} | default {} | 300 ms {} | trail off {}; frame ms default {:.2}, off {:.2}", off.0, default.0, long.0, off.0, default.3, off.3);
+    eprintln!(
+        "SMEAR frames repainted per move: old glide-only {} | default {} | 300 ms {} | trail off {}; frame ms default {:.2}, off {:.2}",
+        off.0, default.0, long.0, off.0, default.3, off.3
+    );
 }
 
 #[test]
@@ -299,7 +374,12 @@ fn moves_over_three_rows_have_no_smear_and_repaints_stop_after_the_glide() {
     let y0 = caret(&mut h).0.y;
     let pos = egui::pos2(400.0, 90.0); // the first row: a jump of 7 rows
     for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
     }
     let (mut max, mut n) = (0f32, 0);
     for _ in 0..30 {
@@ -312,7 +392,13 @@ fn moves_over_three_rows_have_no_smear_and_repaints_stop_after_the_glide() {
     }
     let dy = y0 - caret(&mut h).0.y;
     // Rows are ~16 points: the caret moved 4+ rows but inside a viewport, so this takes the "too many rows" branch, not a snap.
-    assert!(dy > 3.0 * 16.0 && dy < 600.0, "caret moved over more than 3 rows within the viewport: {dy}");
+    assert!(
+        dy > 3.0 * 16.0 && dy < 600.0,
+        "caret moved over more than 3 rows within the viewport: {dy}"
+    );
     assert_eq!(max, 0.0, "no trail over 3 rows");
-    assert!(n <= 5, "repaints stop right after the glide (about 3 frames), not after the tail lag: {n}");
+    assert!(
+        n <= 5,
+        "repaints stop right after the glide (about 3 frames), not after the tail lag: {n}"
+    );
 }

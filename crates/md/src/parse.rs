@@ -71,7 +71,11 @@ fn fallback(text: &str) -> Vec<Block> {
             let mut b = inline::Builder::new();
             b.push_str(buf.trim());
             let kind = BlockKind::Paragraph(b.finish(false));
-            let spacing = if blocks.is_empty() { Spacing::None } else { Spacing::Normal };
+            let spacing = if blocks.is_empty() {
+                Spacing::None
+            } else {
+                Spacing::Normal
+            };
             blocks.push(make_block(kind, s..end, SmallVec::new(), spacing));
             buf.clear();
         }
@@ -94,7 +98,12 @@ fn fallback(text: &str) -> Vec<Block> {
     blocks
 }
 
-fn make_block(kind: BlockKind, lines: std::ops::Range<u32>, containers: SmallVec<[Container; 2]>, spacing: Spacing) -> Block {
+fn make_block(
+    kind: BlockKind,
+    lines: std::ops::Range<u32>,
+    containers: SmallVec<[Container; 2]>,
+    spacing: Spacing,
+) -> Block {
     let mut h = FxHasher::default();
     match &kind {
         // the slug depends on earlier headings (duplicate suffixes): positional, not hashed
@@ -106,7 +115,13 @@ fn make_block(kind: BlockKind, lines: std::ops::Range<u32>, containers: SmallVec
         k => k.hash(&mut h),
     }
     containers.hash(&mut h);
-    Block { kind, lines, containers, spacing, hash: h.finish() }
+    Block {
+        kind,
+        lines,
+        containers,
+        spacing,
+        hash: h.finish(),
+    }
 }
 
 /// Sorted, non-overlapping, inside `[0, line_count)`.
@@ -189,13 +204,24 @@ impl<'t> Cx<'t> {
 
     fn push_frame(&mut self, kind: ContainerKind, tight: bool, sp: Sourcepos) {
         self.next_id += 1;
-        self.stack.push(Frame { kind, id: self.next_id, pending_first: true, emitted: false, tight, line: sp.start.line.saturating_sub(1) as u32 });
+        self.stack.push(Frame {
+            kind,
+            id: self.next_id,
+            pending_first: true,
+            emitted: false,
+            tight,
+            line: sp.start.line.saturating_sub(1) as u32,
+        });
     }
 
     fn emit(&mut self, kind: BlockKind, lines: std::ops::Range<u32>) {
         let mut containers: SmallVec<[Container; 2]> = SmallVec::new();
         for f in self.stack.iter_mut() {
-            containers.push(Container { id: f.id, kind: f.kind.clone(), first: f.pending_first });
+            containers.push(Container {
+                id: f.id,
+                kind: f.kind.clone(),
+                first: f.pending_first,
+            });
             f.pending_first = false;
             f.emitted = true;
         }
@@ -204,13 +230,18 @@ impl<'t> Cx<'t> {
             Spacing::None
         } else if is_heading || self.prev_heading {
             Spacing::Loose
-        } else if self.stack.last().is_some_and(|f| f.tight && matches!(f.kind, ContainerKind::ListItem { .. })) {
+        } else if self
+            .stack
+            .last()
+            .is_some_and(|f| f.tight && matches!(f.kind, ContainerKind::ListItem { .. }))
+        {
             Spacing::Tight
         } else {
             Spacing::Normal
         };
         self.prev_heading = is_heading;
-        self.blocks.push(make_block(kind, lines, containers, spacing));
+        self.blocks
+            .push(make_block(kind, lines, containers, spacing));
     }
 
     fn line_start(&mut self, line0: usize) -> Option<usize> {
@@ -235,7 +266,10 @@ impl<'t> Cx<'t> {
             off > 0
                 && t.is_char_boundary(off)
                 && t.as_bytes().get(off - 1) == Some(&b'[')
-                && t[off..].chars().next().is_some_and(|c| t.as_bytes().get(off + c.len_utf8()) == Some(&b']'))
+                && t[off..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| t.as_bytes().get(off + c.len_utf8()) == Some(&b']'))
         };
         if sp.start.line >= 1
             && let Some(ls) = self.line_start(sp.start.line - 1)
@@ -286,7 +320,14 @@ impl<'t> Cx<'t> {
                         AlertType::Warning => AlertKind::Warning,
                         AlertType::Caution => AlertKind::Caution,
                     };
-                    self.push_frame(ContainerKind::Alert { kind, title: a.title.clone() }, false, sp);
+                    self.push_frame(
+                        ContainerKind::Alert {
+                            kind,
+                            title: a.title.clone(),
+                        },
+                        false,
+                        sp,
+                    );
                     Act::Descend
                 }
                 NodeValue::Callout(c) => {
@@ -328,12 +369,21 @@ impl<'t> Cx<'t> {
                     } else {
                         None
                     };
-                    let task = task.map(|(checked, tsp)| Task { checked, offset: self.task_offset(tsp, sp) });
+                    let task = task.map(|(checked, tsp)| Task {
+                        checked,
+                        offset: self.task_offset(tsp, sp),
+                    });
                     self.push_frame(ContainerKind::ListItem { ordered, task }, tight, sp);
                     Act::Descend
                 }
                 NodeValue::FootnoteDefinition(d) => {
-                    self.push_frame(ContainerKind::Footnote { label: d.name.clone() }, false, sp);
+                    self.push_frame(
+                        ContainerKind::Footnote {
+                            label: d.name.clone(),
+                        },
+                        false,
+                        sp,
+                    );
                     Act::Descend
                 }
                 NodeValue::Paragraph => {
@@ -347,11 +397,23 @@ impl<'t> Cx<'t> {
                     let content = build(node, false);
                     let plain: String = content.text.replace('\u{FFFC}', "");
                     let slug = self.anchorizer.anchorize(&plain);
-                    self.emit(BlockKind::Heading { level, content, slug }, lines_of(sp));
+                    self.emit(
+                        BlockKind::Heading {
+                            level,
+                            content,
+                            slug,
+                        },
+                        lines_of(sp),
+                    );
                     Act::Leaf
                 }
                 NodeValue::CodeBlock(cb) => {
-                    let lang = cb.info.split_whitespace().next().unwrap_or("").to_lowercase();
+                    let lang = cb
+                        .info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_lowercase();
                     let mut body = crate::math::unmask(&cb.literal).into_owned();
                     if body.ends_with('\n') {
                         body.pop();
@@ -397,7 +459,14 @@ impl<'t> Cx<'t> {
                             rows.push(cells);
                         }
                     }
-                    self.emit(BlockKind::Table { aligns, header, rows }, lines_of(sp));
+                    self.emit(
+                        BlockKind::Table {
+                            aligns,
+                            header,
+                            rows,
+                        },
+                        lines_of(sp),
+                    );
                     Act::Leaf
                 }
                 NodeValue::MultilineComment(_) => Act::Leaf,
@@ -446,7 +515,10 @@ impl<'t> Cx<'t> {
         if self.title_depth > 0 {
             let inl = build(node, false);
             let title = inl.text.replace('\u{FFFC}', "").trim().to_owned();
-            if let Some(Frame { kind: ContainerKind::Alert { title: t, .. }, .. }) = self.stack.last_mut()
+            if let Some(Frame {
+                kind: ContainerKind::Alert { title: t, .. },
+                ..
+            }) = self.stack.last_mut()
                 && !title.is_empty()
             {
                 *t = Some(title);
@@ -458,19 +530,31 @@ impl<'t> Cx<'t> {
             && only.next_sibling().is_none()
         {
             let special = match &only.data().value {
-                NodeValue::Image(l) => {
-                    Some(BlockKind::Image { src: l.url.clone(), alt: plain_text(only), title: (!l.title.is_empty()).then(|| l.title.clone()), wiki: false })
-                }
+                NodeValue::Image(l) => Some(BlockKind::Image {
+                    src: l.url.clone(),
+                    alt: plain_text(only),
+                    title: (!l.title.is_empty()).then(|| l.title.clone()),
+                    wiki: false,
+                }),
                 NodeValue::WikiLink(w) if w.embed => {
                     if is_image_target(&w.url) {
                         let (src, _, _) = split_wiki(&w.url);
                         let alias = plain_text(only);
-                        Some(BlockKind::Image { src, alt: if alias == w.url { String::new() } else { alias }, title: None, wiki: true })
+                        Some(BlockKind::Image {
+                            src,
+                            alt: if alias == w.url { String::new() } else { alias },
+                            title: None,
+                            wiki: true,
+                        })
                     } else {
-                        Some(BlockKind::Embed { target: w.url.clone() })
+                        Some(BlockKind::Embed {
+                            target: w.url.clone(),
+                        })
                     }
                 }
-                NodeValue::Math(m) if m.dollar_math && m.display_math => Some(BlockKind::Math { source: crate::math::unmask(&m.literal).trim().to_owned() }),
+                NodeValue::Math(m) if m.dollar_math && m.display_math => Some(BlockKind::Math {
+                    source: crate::math::unmask(&m.literal).trim().to_owned(),
+                }),
                 _ => None,
             };
             if let Some(k) = special {
@@ -503,14 +587,35 @@ impl<'t> Cx<'t> {
                             if let Some(level) = heading {
                                 let plain = inlines.text.replace('\u{FFFC}', "");
                                 let slug = self.anchorizer.anchorize(&plain);
-                                self.emit(BlockKind::Heading { level, content: inlines, slug }, r);
+                                self.emit(
+                                    BlockKind::Heading {
+                                        level,
+                                        content: inlines,
+                                        slug,
+                                    },
+                                    r,
+                                );
                             } else if inlines.objects.len() == 1
                                 && inlines.text == "\u{FFFC}"
                                 && inlines.spans.iter().all(|s| s.link.is_none())
                                 && matches!(inlines.objects[0].kind, ObjectKind::Image { .. })
                             {
-                                if let ObjectKind::Image { src, alt, title, wiki } = inlines.objects[0].kind.clone() {
-                                    self.emit(BlockKind::Image { src, alt, title, wiki }, r);
+                                if let ObjectKind::Image {
+                                    src,
+                                    alt,
+                                    title,
+                                    wiki,
+                                } = inlines.objects[0].kind.clone()
+                                {
+                                    self.emit(
+                                        BlockKind::Image {
+                                            src,
+                                            alt,
+                                            title,
+                                            wiki,
+                                        },
+                                        r,
+                                    );
                                 }
                             } else {
                                 self.emit(BlockKind::Paragraph(inlines), r);

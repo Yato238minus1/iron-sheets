@@ -61,10 +61,19 @@ impl<'q> Matcher<'q> {
         if query.text.is_empty() {
             return None;
         }
-        let needle: String = if query.case_sensitive { query.text.clone() } else { query.text.chars().map(fold_char).collect() };
+        let needle: String = if query.case_sensitive {
+            query.text.clone()
+        } else {
+            query.text.chars().map(fold_char).collect()
+        };
         let finder = memmem::Finder::new(needle.as_bytes()).into_owned();
         let needle_ascii = needle.is_ascii();
-        Some(Matcher { query, needle, finder, needle_ascii })
+        Some(Matcher {
+            query,
+            needle,
+            finder,
+            needle_ascii,
+        })
     }
 
     fn word_ok(&self, text: &str, s: usize, e: usize) -> bool {
@@ -83,7 +92,12 @@ impl<'q> Matcher<'q> {
     }
 
     /// Find all matches in `text` as byte ranges (original offsets).
-    fn find_all(&self, text: &str, fold: &mut FoldScratch, mut f: impl FnMut(usize, usize) -> bool) {
+    fn find_all(
+        &self,
+        text: &str,
+        fold: &mut FoldScratch,
+        mut f: impl FnMut(usize, usize) -> bool,
+    ) {
         if self.query.case_sensitive {
             for s in self.finder.find_iter(text.as_bytes()) {
                 let e = s + self.needle.len();
@@ -120,7 +134,11 @@ impl<'q> Matcher<'q> {
         if same_len {
             for s in self.finder.find_iter(fold.folded.as_bytes()) {
                 let e = s + self.needle.len();
-                if text.is_char_boundary(s) && text.is_char_boundary(e) && self.word_ok(text, s, e) && !f(s, e) {
+                if text.is_char_boundary(s)
+                    && text.is_char_boundary(e)
+                    && self.word_ok(text, s, e)
+                    && !f(s, e)
+                {
                     return;
                 }
             }
@@ -143,7 +161,10 @@ impl<'q> Matcher<'q> {
             while from < fold.folded.len() && !fold.folded.is_char_boundary(from) {
                 from += 1;
             }
-            if fe >= fold.map.len() || !fold.folded.is_char_boundary(fs) || !fold.folded.is_char_boundary(fe) {
+            if fe >= fold.map.len()
+                || !fold.folded.is_char_boundary(fs)
+                || !fold.folded.is_char_boundary(fe)
+            {
                 continue;
             }
             let (s, e) = (fold.map[fs], fold.map[fe]);
@@ -167,8 +188,16 @@ struct SearchScratch {
     fold: FoldScratch,
 }
 
-fn make_hit(path: &std::path::Path, text: &str, line_no: u32, line_start: usize, s: usize, e: usize) -> SearchHit {
-    let line_end = memchr::memchr(b'\n', &text.as_bytes()[line_start..]).map_or(text.len(), |p| line_start + p);
+fn make_hit(
+    path: &std::path::Path,
+    text: &str,
+    line_no: u32,
+    line_start: usize,
+    s: usize,
+    e: usize,
+) -> SearchHit {
+    let line_end = memchr::memchr(b'\n', &text.as_bytes()[line_start..])
+        .map_or(text.len(), |p| line_start + p);
     let mut line = &text[line_start..line_end];
     let e = e.min(line_end);
     if let Some(l) = line.strip_suffix('\r') {
@@ -178,21 +207,42 @@ fn make_hit(path: &std::path::Path, text: &str, line_no: u32, line_start: usize,
     let col = line[..ms].chars().count() as u32;
     let (mut ws, mut we) = (0, line.len());
     if line.chars().count() > WINDOW_TOTAL {
-        let mut st = line[..ms].char_indices().rev().nth(WINDOW_BEFORE).map_or(0, |(i, _)| i);
+        let mut st = line[..ms]
+            .char_indices()
+            .rev()
+            .nth(WINDOW_BEFORE)
+            .map_or(0, |(i, _)| i);
         while st > 0 && !line.is_char_boundary(st) {
             st -= 1;
         }
-        let en = line[st..].char_indices().nth(WINDOW_TOTAL).map_or(line.len(), |(i, _)| st + i).max(me);
+        let en = line[st..]
+            .char_indices()
+            .nth(WINDOW_TOTAL)
+            .map_or(line.len(), |(i, _)| st + i)
+            .max(me);
         ws = st;
         we = en;
     }
-    SearchHit { path: path.to_path_buf(), line: line_no, col, line_text: line[ws..we].to_string(), match_range: (ms - ws) as u32..(me - ws) as u32 }
+    SearchHit {
+        path: path.to_path_buf(),
+        line: line_no,
+        col,
+        line_text: line[ws..we].to_string(),
+        match_range: (ms - ws) as u32..(me - ws) as u32,
+    }
 }
 
 /// Unsaved text of open documents, by path: searched instead of the file on disk.
 pub type OpenTexts = HashMap<PathBuf, String>;
 
-fn search_one(path: &Path, m: &Matcher, cancel: &AtomicBool, max_hits: usize, open: &OpenTexts, scratch: &mut SearchScratch) -> Vec<SearchHit> {
+fn search_one(
+    path: &Path,
+    m: &Matcher,
+    cancel: &AtomicBool,
+    max_hits: usize,
+    open: &OpenTexts,
+    scratch: &mut SearchScratch,
+) -> Vec<SearchHit> {
     let mut hits = Vec::new();
     if cancel.load(Ordering::Relaxed) {
         return hits;
@@ -200,7 +250,9 @@ fn search_one(path: &Path, m: &Matcher, cancel: &AtomicBool, max_hits: usize, op
     let text = if let Some(t) = open.get(path) {
         std::borrow::Cow::Borrowed(t.as_str())
     } else {
-        let Ok(mut file) = std::fs::File::open(path) else { return hits };
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return hits;
+        };
         match file.metadata() {
             Ok(md) if md.is_file() && md.len() <= MAX_FILE => {
                 scratch.bytes.clear();
@@ -231,7 +283,12 @@ fn search_one(path: &Path, m: &Matcher, cancel: &AtomicBool, max_hits: usize, op
 }
 
 /// Search `paths` in order; results are ordered by path position, then line.
-pub fn search_files(paths: &[PathBuf], query: &SearchQuery, cancel: &AtomicBool, max_hits: usize) -> Vec<SearchHit> {
+pub fn search_files(
+    paths: &[PathBuf],
+    query: &SearchQuery,
+    cancel: &AtomicBool,
+    max_hits: usize,
+) -> Vec<SearchHit> {
     let mut out = Vec::new();
     search_chunks(paths, &OpenTexts::new(), query, cancel, max_hits, |h| {
         out.extend(h);
@@ -240,7 +297,14 @@ pub fn search_files(paths: &[PathBuf], query: &SearchQuery, cancel: &AtomicBool,
     out
 }
 
-fn search_chunks(paths: &[PathBuf], open: &OpenTexts, query: &SearchQuery, cancel: &AtomicBool, max_hits: usize, mut sink: impl FnMut(Vec<SearchHit>)) {
+fn search_chunks(
+    paths: &[PathBuf],
+    open: &OpenTexts,
+    query: &SearchQuery,
+    cancel: &AtomicBool,
+    max_hits: usize,
+    mut sink: impl FnMut(Vec<SearchHit>),
+) {
     let Some(m) = Matcher::new(query) else { return };
     if max_hits == 0 {
         return;
@@ -256,8 +320,12 @@ fn search_chunks(paths: &[PathBuf], open: &OpenTexts, query: &SearchQuery, cance
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        let per: Vec<Vec<SearchHit>> =
-            c.par_iter().map_init(SearchScratch::default, |scratch, p| search_one(p, &m, cancel, max_hits - total.min(max_hits), open, scratch)).collect();
+        let per: Vec<Vec<SearchHit>> = c
+            .par_iter()
+            .map_init(SearchScratch::default, |scratch, p| {
+                search_one(p, &m, cancel, max_hits - total.min(max_hits), open, scratch)
+            })
+            .collect();
         if cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -289,19 +357,27 @@ pub struct SearchJob {
 
 impl SearchJob {
     /// `open` holds the text of unsaved open documents; it is searched instead of the file on disk.
-    pub fn start(paths: Vec<PathBuf>, open: OpenTexts, query: SearchQuery, max_hits: usize, notify: Arc<dyn Fn() + Send + Sync>) -> SearchJob {
+    pub fn start(
+        paths: Vec<PathBuf>,
+        open: OpenTexts,
+        query: SearchQuery,
+        max_hits: usize,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> SearchJob {
         let hits = Arc::new(Mutex::new(Vec::new()));
         let done = Arc::new(AtomicBool::new(false));
         let cancel = Arc::new(AtomicBool::new(false));
         let (h, d, c) = (hits.clone(), done.clone(), cancel.clone());
-        let spawned = std::thread::Builder::new().name("iron-sheets-search".into()).spawn(move || {
-            search_chunks(&paths, &open, &query, &c, max_hits, |batch| {
-                h.lock().extend(batch);
+        let spawned = std::thread::Builder::new()
+            .name("iron-sheets-search".into())
+            .spawn(move || {
+                search_chunks(&paths, &open, &query, &c, max_hits, |batch| {
+                    h.lock().extend(batch);
+                    notify();
+                });
+                d.store(true, Ordering::Release);
                 notify();
             });
-            d.store(true, Ordering::Release);
-            notify();
-        });
         if spawned.is_err() {
             done.store(true, Ordering::Release);
         }
@@ -329,7 +405,11 @@ mod tests {
     use super::*;
 
     fn q(t: &str, cs: bool, ww: bool) -> SearchQuery {
-        SearchQuery { text: t.into(), case_sensitive: cs, whole_word: ww }
+        SearchQuery {
+            text: t.into(),
+            case_sensitive: cs,
+            whole_word: ww,
+        }
     }
 
     fn setup() -> (tempfile::TempDir, Vec<PathBuf>) {
@@ -356,21 +436,39 @@ mod tests {
         let (_t, v) = setup();
         let no = AtomicBool::new(false);
         let h = search_files(&v, &q("hello", false, false), &no, 100);
-        let got: Vec<_> = h.iter().map(|x| (x.path.file_name().unwrap().to_str().unwrap(), x.line, x.col)).collect();
+        let got: Vec<_> = h
+            .iter()
+            .map(|x| (x.path.file_name().unwrap().to_str().unwrap(), x.line, x.col))
+            .collect();
         assert_eq!(
             got,
-            vec![("a.md", 0, 0), ("a.md", 1, 12), ("b.md", 2, 0), ("b.md", 2, 6), ("b.md", 2, 12), ("c.md", 0, 0), ("c.md", 0, 11), ("c.md", 0, 19)]
+            vec![
+                ("a.md", 0, 0),
+                ("a.md", 1, 12),
+                ("b.md", 2, 0),
+                ("b.md", 2, 6),
+                ("b.md", 2, 12),
+                ("c.md", 0, 0),
+                ("c.md", 0, 11),
+                ("c.md", 0, 19)
+            ]
         );
         let x = &h[1];
         assert_eq!(x.line_text, "second line hello");
-        assert_eq!(&x.line_text[x.match_range.start as usize..x.match_range.end as usize], "hello");
+        assert_eq!(
+            &x.line_text[x.match_range.start as usize..x.match_range.end as usize],
+            "hello"
+        );
     }
 
     #[test]
     fn case_sensitive_and_word() {
         let (_t, v) = setup();
         let no = AtomicBool::new(false);
-        assert_eq!(search_files(&v, &q("Hello", true, false), &no, 100).len(), 2);
+        assert_eq!(
+            search_files(&v, &q("Hello", true, false), &no, 100).len(),
+            2
+        );
         let w = search_files(&v, &q("hello", false, true), &no, 100);
         assert_eq!(w.len(), 6); // helloworld and hello_x excluded
         assert_eq!(search_files(&v, &q("", false, false), &no, 100).len(), 0);
@@ -384,9 +482,17 @@ mod tests {
         let h = search_files(&v, &q("ÄPFEL", false, false), &no, 100);
         assert_eq!(h.len(), 2);
         assert_eq!((h[0].col, h[1].col), (0, 10));
-        assert_eq!(&h[1].line_text[h[1].match_range.start as usize..h[1].match_range.end as usize], "äpfel");
-        assert_eq!(search_files(&v, &q("äpfel", true, false), &no, 100).len(), 1);
-        assert!(search_files(&v, &q("äpfel", false, false), &AtomicBool::new(true), 100).is_empty());
+        assert_eq!(
+            &h[1].line_text[h[1].match_range.start as usize..h[1].match_range.end as usize],
+            "äpfel"
+        );
+        assert_eq!(
+            search_files(&v, &q("äpfel", true, false), &no, 100).len(),
+            1
+        );
+        assert!(
+            search_files(&v, &q("äpfel", false, false), &AtomicBool::new(true), 100).is_empty()
+        );
     }
 
     #[test]
@@ -400,11 +506,17 @@ mod tests {
         let h = search_files(std::slice::from_ref(&p), &q("ⱥbc", false, false), &no, 10);
         assert_eq!(h.len(), 2);
         assert_eq!((h[0].line, h[0].col), (0, 2));
-        assert_eq!(&h[0].line_text[h[0].match_range.start as usize..h[0].match_range.end as usize], "Ⱥbc");
+        assert_eq!(
+            &h[0].line_text[h[0].match_range.start as usize..h[0].match_range.end as usize],
+            "Ⱥbc"
+        );
         let h = search_files(&[p], &q("target", false, false), &no, 10);
         assert_eq!(h[0].line, 1);
         assert!(h[0].line_text.chars().count() <= 241);
-        assert_eq!(&h[0].line_text[h[0].match_range.start as usize..h[0].match_range.end as usize], "target");
+        assert_eq!(
+            &h[0].line_text[h[0].match_range.start as usize..h[0].match_range.end as usize],
+            "target"
+        );
         assert_eq!(h[0].col, 505);
     }
 
@@ -439,11 +551,34 @@ mod tests {
     fn open_text_replaces_the_file_on_disk() {
         let (t, _) = setup();
         let p = t.path().join("a.md");
-        let open = OpenTexts::from([(p.clone(), "fresh\nunsaved hello here\n".to_string()), (t.path().join("new.md"), "hello unsaved only\n".to_string())]);
+        let open = OpenTexts::from([
+            (p.clone(), "fresh\nunsaved hello here\n".to_string()),
+            (t.path().join("new.md"), "hello unsaved only\n".to_string()),
+        ]);
         let mut hits = Vec::new();
-        search_chunks(&[p, t.path().join("new.md")], &open, &q("hello", false, false), &AtomicBool::new(false), 100, |h| hits.extend(h));
-        let got: Vec<_> = hits.iter().map(|h| (h.path.file_name().unwrap().to_str().unwrap().to_string(), h.line, h.col)).collect();
-        assert_eq!(got, vec![("a.md".to_string(), 1, 8), ("new.md".to_string(), 0, 0)], "disk text of a.md ignored, line numbers from the buffer");
+        search_chunks(
+            &[p, t.path().join("new.md")],
+            &open,
+            &q("hello", false, false),
+            &AtomicBool::new(false),
+            100,
+            |h| hits.extend(h),
+        );
+        let got: Vec<_> = hits
+            .iter()
+            .map(|h| {
+                (
+                    h.path.file_name().unwrap().to_str().unwrap().to_string(),
+                    h.line,
+                    h.col,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![("a.md".to_string(), 1, 8), ("new.md".to_string(), 0, 0)],
+            "disk text of a.md ignored, line numbers from the buffer"
+        );
     }
 
     #[test]
@@ -457,9 +592,21 @@ mod tests {
             })
             .collect();
         let mut sizes = Vec::new();
-        search_chunks(&paths, &OpenTexts::new(), &q("needle", false, false), &AtomicBool::new(false), 1000, |h| sizes.push(h.len()));
+        search_chunks(
+            &paths,
+            &OpenTexts::new(),
+            &q("needle", false, false),
+            &AtomicBool::new(false),
+            1000,
+            |h| sizes.push(h.len()),
+        );
         assert_eq!(sizes.iter().sum::<usize>(), 100);
         assert_eq!(sizes[0], FIRST_CHUNK);
-        assert!(sizes.windows(2).all(|w| w[1] >= w[0] || w[1] == *sizes.last().unwrap()), "chunks grow: {sizes:?}");
+        assert!(
+            sizes
+                .windows(2)
+                .all(|w| w[1] >= w[0] || w[1] == *sizes.last().unwrap()),
+            "chunks grow: {sizes:?}"
+        );
     }
 }

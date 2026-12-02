@@ -27,7 +27,12 @@ pub struct OutlineModel {
 
 fn line_starts(text: &str) -> Vec<usize> {
     let mut v = vec![0];
-    v.extend(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1));
+    v.extend(
+        text.bytes()
+            .enumerate()
+            .filter(|(_, b)| *b == b'\n')
+            .map(|(i, _)| i + 1),
+    );
     v
 }
 
@@ -38,8 +43,19 @@ impl OutlineModel {
     }
 
     /// Rescans when `(path, version)` changed, at most every `RESCAN_MIN` for the same path.
-    pub fn update(&mut self, path: &Path, version: u64, kind: FileKind, text: &str, now: Instant) -> Refresh {
-        if self.key.as_ref().is_some_and(|k| k.0 == path && k.1 == version) {
+    pub fn update(
+        &mut self,
+        path: &Path,
+        version: u64,
+        kind: FileKind,
+        text: &str,
+        now: Instant,
+    ) -> Refresh {
+        if self
+            .key
+            .as_ref()
+            .is_some_and(|k| k.0 == path && k.1 == version)
+        {
             return Refresh::Ready;
         }
         let same_path = self.key.as_ref().is_some_and(|k| k.0 == path);
@@ -69,7 +85,9 @@ impl OutlineModel {
 
     /// 0-based line containing byte offset `byte` of the scanned text.
     pub fn line_of(&self, byte: usize) -> u32 {
-        self.line_starts.partition_point(|&s| s <= byte).saturating_sub(1) as u32
+        self.line_starts
+            .partition_point(|&s| s <= byte)
+            .saturating_sub(1) as u32
     }
 
     /// Index of the last heading at or before the cursor.
@@ -89,8 +107,15 @@ mod tests {
     fn headings_and_cursor() {
         let mut m = OutlineModel::default();
         let t0 = Instant::now();
-        assert_eq!(m.update(Path::new("a.md"), 1, FileKind::Markdown, DOC, t0), Refresh::Ready);
-        let h: Vec<(u8, &str, u32)> = m.headings().iter().map(|h| (h.level, h.text.as_str(), h.line)).collect();
+        assert_eq!(
+            m.update(Path::new("a.md"), 1, FileKind::Markdown, DOC, t0),
+            Refresh::Ready
+        );
+        let h: Vec<(u8, &str, u32)> = m
+            .headings()
+            .iter()
+            .map(|h| (h.level, h.text.as_str(), h.line))
+            .collect();
         assert_eq!(h, vec![(1, "One", 0), (2, "Two", 4), (3, "Three", 8)]);
         assert_eq!(m.current(None), None);
         assert_eq!(m.current(Some(0)), Some(0));
@@ -101,7 +126,13 @@ mod tests {
     #[test]
     fn text_before_first_heading_has_no_current() {
         let mut m = OutlineModel::default();
-        m.update(Path::new("a.md"), 1, FileKind::Markdown, "intro\n\n# H\n", Instant::now());
+        m.update(
+            Path::new("a.md"),
+            1,
+            FileKind::Markdown,
+            "intro\n\n# H\n",
+            Instant::now(),
+        );
         assert_eq!(m.current(Some(2)), None);
         assert_eq!(m.current(Some(8)), Some(0));
     }
@@ -109,7 +140,13 @@ mod tests {
     #[test]
     fn typst_headings() {
         let mut m = OutlineModel::default();
-        m.update(Path::new("a.typ"), 1, FileKind::Typst, "= Title\n\n== Sub\n", Instant::now());
+        m.update(
+            Path::new("a.typ"),
+            1,
+            FileKind::Typst,
+            "= Title\n\n== Sub\n",
+            Instant::now(),
+        );
         assert_eq!(m.headings().len(), 2);
         assert_eq!(m.headings()[1].level, 2);
     }
@@ -120,15 +157,45 @@ mod tests {
         let t0 = Instant::now();
         m.update(Path::new("a.md"), 1, FileKind::Markdown, "# A\n", t0);
         // Same key: nothing to do.
-        assert_eq!(m.update(Path::new("a.md"), 1, FileKind::Markdown, "# A\n", t0), Refresh::Ready);
+        assert_eq!(
+            m.update(Path::new("a.md"), 1, FileKind::Markdown, "# A\n", t0),
+            Refresh::Ready
+        );
         // New version too soon: keeps the old headings.
-        assert_eq!(m.update(Path::new("a.md"), 2, FileKind::Markdown, "# B\n", t0 + Duration::from_millis(10)), Refresh::Wait(RESCAN_MIN));
+        assert_eq!(
+            m.update(
+                Path::new("a.md"),
+                2,
+                FileKind::Markdown,
+                "# B\n",
+                t0 + Duration::from_millis(10)
+            ),
+            Refresh::Wait(RESCAN_MIN)
+        );
         assert_eq!(m.headings()[0].text, "A");
         // After the minimum interval it rescans.
-        assert_eq!(m.update(Path::new("a.md"), 2, FileKind::Markdown, "# B\n", t0 + RESCAN_MIN), Refresh::Ready);
+        assert_eq!(
+            m.update(
+                Path::new("a.md"),
+                2,
+                FileKind::Markdown,
+                "# B\n",
+                t0 + RESCAN_MIN
+            ),
+            Refresh::Ready
+        );
         assert_eq!(m.headings()[0].text, "B");
         // Another path is never throttled.
-        assert_eq!(m.update(Path::new("b.md"), 1, FileKind::Markdown, "# C\n", t0 + RESCAN_MIN), Refresh::Ready);
+        assert_eq!(
+            m.update(
+                Path::new("b.md"),
+                1,
+                FileKind::Markdown,
+                "# C\n",
+                t0 + RESCAN_MIN
+            ),
+            Refresh::Ready
+        );
         assert_eq!(m.headings()[0].text, "C");
     }
 
@@ -138,7 +205,10 @@ mod tests {
         let t0 = Instant::now();
         m.update(Path::new("a.md"), 1, FileKind::Markdown, "# A\n", t0);
         m.clear();
-        assert_eq!(m.update(Path::new("a.md"), 2, FileKind::Markdown, "# B\n", t0), Refresh::Ready);
+        assert_eq!(
+            m.update(Path::new("a.md"), 2, FileKind::Markdown, "# B\n", t0),
+            Refresh::Ready
+        );
         assert_eq!(m.headings()[0].text, "B");
     }
 }

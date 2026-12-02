@@ -49,11 +49,19 @@ pub struct Recognizer {
 
 /// Centre-line strokes (raster pixel coordinates, y down) of a glyph, one
 /// polyline per skeleton edge.
-pub(crate) fn glyph_skeleton(face: &ttf_parser::Face, ch: char, cfg: &Config) -> Option<Vec<Stroke>> {
+pub(crate) fn glyph_skeleton(
+    face: &ttf_parser::Face,
+    ch: char,
+    cfg: &Config,
+) -> Option<Vec<Stroke>> {
     let gid = face.glyph_index(ch)?;
     let polys = raster::glyph_polys(face, gid)?;
     let (img, w, h, scale) = raster::rasterise(&polys, cfg.raster, 3);
-    let rules = skeleton::BlobRules { q: cfg.blob_q, dot_frac: cfg.dot_frac, dot_px: cfg.dot_em * face.units_per_em() as f32 * scale };
+    let rules = skeleton::BlobRules {
+        q: cfg.blob_q,
+        dot_frac: cfg.dot_frac,
+        dot_px: cfg.dot_em * face.units_per_em() as f32 * scale,
+    };
     let st = skeleton::trace(&img, w, h, cfg.spur, 1.2, &rules);
     if st.is_empty() { None } else { Some(st) }
 }
@@ -63,12 +71,18 @@ pub(crate) fn glyph_skeleton(face: &ttf_parser::Face, ch: char, cfg: &Config) ->
 pub fn find_math_font<'a>(fonts: &[&'a [u8]]) -> Option<&'a [u8]> {
     let mut best: Option<(i32, &'a [u8])> = None;
     for &data in fonts {
-        let Ok(face) = ttf_parser::Face::parse(data, 0) else { continue };
+        let Ok(face) = ttf_parser::Face::parse(data, 0) else {
+            continue;
+        };
         if face.tables().math.is_none() {
             continue;
         }
         let mut score = 0;
-        let names: Vec<String> = face.names().into_iter().filter_map(|n| n.to_string()).collect();
+        let names: Vec<String> = face
+            .names()
+            .into_iter()
+            .filter_map(|n| n.to_string())
+            .collect();
         if names.iter().any(|n| n.contains("Math")) {
             score += 4;
         }
@@ -116,8 +130,15 @@ impl Recognizer {
     }
 
     /// Like [`Recognizer::build`] with explicit parameters.
-    pub fn build_with(fonts: &[&[u8]], symbols: impl IntoIterator<Item = (u32, char)>, cfg: Config) -> Self {
-        let faces: Vec<ttf_parser::Face> = fonts.iter().filter_map(|d| ttf_parser::Face::parse(d, 0).ok()).collect();
+    pub fn build_with(
+        fonts: &[&[u8]],
+        symbols: impl IntoIterator<Item = (u32, char)>,
+        cfg: Config,
+    ) -> Self {
+        let faces: Vec<ttf_parser::Face> = fonts
+            .iter()
+            .filter_map(|d| ttf_parser::Face::parse(d, 0).ok())
+            .collect();
         let mut feats = Vec::new();
         let mut slot = Vec::new();
         let mut ids: Vec<u32> = Vec::new();
@@ -127,8 +148,12 @@ impl Recognizer {
         let mut pt_off = vec![0usize];
         let mut maps = Vec::new();
         for (id, ch) in symbols {
-            let Some(st) = faces.iter().find_map(|f| glyph_skeleton(f, ch, &cfg)) else { continue };
-            let Some(norm) = feat::normalise(&cfg, &st) else { continue };
+            let Some(st) = faces.iter().find_map(|f| glyph_skeleton(f, ch, &cfg)) else {
+                continue;
+            };
+            let Some(norm) = feat::normalise(&cfg, &st) else {
+                continue;
+            };
             let f = feat::features(&cfg, &norm);
             dim = f.len();
             feats.extend_from_slice(&f);
@@ -144,7 +169,16 @@ impl Recognizer {
             });
             slot.push(s);
         }
-        Recognizer { cfg, dim, feats, slot, ids, pts, pt_off, maps }
+        Recognizer {
+            cfg,
+            dim,
+            feats,
+            slot,
+            ids,
+            pts,
+            pt_off,
+            maps,
+        }
     }
 
     /// Number of symbol ids that got at least one template.
@@ -162,7 +196,9 @@ impl Recognizer {
         if k == 0 || self.is_empty() {
             return Vec::new();
         }
-        let Some(norm) = feat::normalise(&self.cfg, strokes) else { return Vec::new() };
+        let Some(norm) = feat::normalise(&self.cfg, strokes) else {
+            return Vec::new();
+        };
         let q = feat::features(&self.cfg, &norm);
         let nt = self.slot.len();
         let mut cos = vec![0f32; nt];
@@ -211,17 +247,35 @@ impl Recognizer {
                 st.sort_by(|a, b| sc(b.0, &b.1).total_cmp(&sc(a.0, &a.1)));
                 for (t, al) in st.iter_mut().take(cfg.c_refine) {
                     let tp = &self.pts[self.pt_off[*t]..self.pt_off[*t + 1]];
-                    al.run(cfg, cfg.c_rounds, &qp, &qmaps, tp, &self.maps[*t * msz..(*t + 1) * msz]);
+                    al.run(
+                        cfg,
+                        cfg.c_rounds,
+                        &qp,
+                        &qmaps,
+                        tp,
+                        &self.maps[*t * msz..(*t + 1) * msz],
+                    );
                 }
             } else {
                 for (t, al) in st.iter_mut() {
                     let tp = &self.pts[self.pt_off[*t]..self.pt_off[*t + 1]];
-                    al.run(cfg, cfg.c_rounds, &qp, &qmaps, tp, &self.maps[*t * msz..(*t + 1) * msz]);
+                    al.run(
+                        cfg,
+                        cfg.c_rounds,
+                        &qp,
+                        &qmaps,
+                        tp,
+                        &self.maps[*t * msz..(*t + 1) * msz],
+                    );
                 }
             }
             for (i, (t, al)) in st.iter().enumerate() {
                 // Candidates that were not refined keep a lower bonus so refined ones rank first.
-                let bonus = if cfg.c_refine < st.len() && i >= cfg.c_refine { -1.0 } else { 0.0 };
+                let bonus = if cfg.c_refine < st.len() && i >= cfg.c_refine {
+                    -1.0
+                } else {
+                    0.0
+                };
                 final_score[*t] = sc(*t, al) + bonus;
             }
         }
@@ -233,7 +287,11 @@ impl Recognizer {
             }
         }
         let mut order: Vec<usize> = (0..best.len()).collect();
-        order.sort_by(|&a, &b| best[b].total_cmp(&best[a]).then(self.ids[a].cmp(&self.ids[b])));
+        order.sort_by(|&a, &b| {
+            best[b]
+                .total_cmp(&best[a])
+                .then(self.ids[a].cmp(&self.ids[b]))
+        });
         let to_score = |b: f32| {
             let base = if self.cfg.shortlist > 0 { b * 0.5 } else { b };
             (base - excess_len_pen).clamp(0.0, 1.0)
@@ -246,7 +304,10 @@ impl Recognizer {
         order
             .into_iter()
             .take(k)
-            .map(|i| Match { id: self.ids[i], score: to_score(best[i]) })
+            .map(|i| Match {
+                id: self.ids[i],
+                score: to_score(best[i]),
+            })
             .collect()
     }
 }

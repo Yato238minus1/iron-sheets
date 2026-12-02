@@ -68,7 +68,11 @@ impl From<BoundedLoadError> for io::Error {
 }
 
 fn initial_capacity(len: u64) -> usize {
-    if len == 0 { 0 } else { usize::try_from(len.saturating_add(1)).unwrap_or(usize::MAX) }
+    if len == 0 {
+        0
+    } else {
+        usize::try_from(len.saturating_add(1)).unwrap_or(usize::MAX)
+    }
 }
 
 pub fn load_text(path: &Path) -> io::Result<LoadedText> {
@@ -95,17 +99,26 @@ pub fn load_text_from_file_bounded(
     max_bytes: u64,
 ) -> Result<LoadedText, BoundedLoadError> {
     if meta.is_dir() {
-        return Err(BoundedLoadError::Io(io::Error::from(io::ErrorKind::IsADirectory)));
+        return Err(BoundedLoadError::Io(io::Error::from(
+            io::ErrorKind::IsADirectory,
+        )));
     }
     let len = meta.len();
     if len > max_bytes {
-        return Err(BoundedLoadError::TooLarge { size: len, limit: max_bytes });
+        return Err(BoundedLoadError::TooLarge {
+            size: len,
+            limit: max_bytes,
+        });
     }
     let mtime = meta.modified().ok();
     let mut buf = Vec::with_capacity(initial_capacity(len));
-    file.take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
     if buf.len() as u64 > max_bytes {
-        return Err(BoundedLoadError::TooLarge { size: buf.len() as u64, limit: max_bytes });
+        return Err(BoundedLoadError::TooLarge {
+            size: buf.len() as u64,
+            limit: max_bytes,
+        });
     }
     if memchr::memchr(0, &buf[..buf.len().min(BINARY_SNIFF_BYTES)]).is_some() {
         return Err(BoundedLoadError::Binary);
@@ -127,7 +140,13 @@ pub(crate) fn decode(mut bytes: Vec<u8>, mtime: Option<SystemTime>) -> LoadedTex
         line_ending = LineEnding::Crlf;
         text = text.replace("\r\n", "\n");
     }
-    LoadedText { text, line_ending, bom, lossy, mtime }
+    LoadedText {
+        text,
+        line_ending,
+        bom,
+        lossy,
+        mtime,
+    }
 }
 
 /// Normalizes raw UTF-8/CRLF/BOM bytes to LF text; returns `None` if binary (NUL in first 8 KiB).
@@ -140,7 +159,11 @@ pub fn decode_text_lf(bytes: Vec<u8>) -> Option<String> {
 
 /// The line ending and BOM `load_text` would report for these raw bytes.
 pub fn detect_style(bytes: &[u8]) -> (LineEnding, bool) {
-    let ending = if memchr::memmem::find(bytes, b"\r\n").is_some() { LineEnding::Crlf } else { LineEnding::Lf };
+    let ending = if memchr::memmem::find(bytes, b"\r\n").is_some() {
+        LineEnding::Crlf
+    } else {
+        LineEnding::Lf
+    };
     (ending, bytes.starts_with(&[0xEF, 0xBB, 0xBF]))
 }
 
@@ -171,7 +194,12 @@ pub fn encode_text(text: &str, ending: LineEnding, bom: bool) -> Vec<u8> {
 
 /// Atomically write `text` (LF internally) using the given line ending and BOM flag.
 /// Returns the new modification time if available.
-pub fn save_text(path: &Path, text: &str, ending: LineEnding, bom: bool) -> io::Result<Option<SystemTime>> {
+pub fn save_text(
+    path: &Path,
+    text: &str,
+    ending: LineEnding,
+    bom: bool,
+) -> io::Result<Option<SystemTime>> {
     atomic_write(path, &encode_text(text, ending, bom))?;
     Ok(std::fs::metadata(path).and_then(|m| m.modified()).ok())
 }
@@ -180,12 +208,21 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Write to a temp file in the same directory, then rename over the target.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
     let res = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all().ok();
         drop(f);
@@ -241,7 +278,10 @@ mod tests {
         assert_eq!(l.line_ending, LineEnding::Crlf);
         assert!(l.bom && !l.lossy && l.mtime.is_some());
         save_text(&p, &l.text, l.line_ending, l.bom).unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), b"\xEF\xBB\xBFone\r\ntwo\r\n\r\nthree");
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            b"\xEF\xBB\xBFone\r\ntwo\r\n\r\nthree"
+        );
     }
 
     #[test]
@@ -264,18 +304,30 @@ mod tests {
         let m = save_text(&p, "new\ntext", LineEnding::Lf, false).unwrap();
         assert!(m.is_some());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new\ntext");
-        let names: Vec<_> = std::fs::read_dir(t.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = std::fs::read_dir(t.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names.len(), 1, "no temp files left: {names:?}");
     }
 
     #[test]
     fn unique_names() {
         let t = tempfile::tempdir().unwrap();
-        assert_eq!(unique_path(t.path(), "Untitled", "md"), t.path().join("Untitled.md"));
+        assert_eq!(
+            unique_path(t.path(), "Untitled", "md"),
+            t.path().join("Untitled.md")
+        );
         std::fs::write(t.path().join("Untitled.md"), "").unwrap();
-        assert_eq!(unique_path(t.path(), "Untitled", "md"), t.path().join("Untitled 1.md"));
+        assert_eq!(
+            unique_path(t.path(), "Untitled", "md"),
+            t.path().join("Untitled 1.md")
+        );
         std::fs::write(t.path().join("Untitled 1.md"), "").unwrap();
-        assert_eq!(unique_path(t.path(), "Untitled", ".md"), t.path().join("Untitled 2.md"));
+        assert_eq!(
+            unique_path(t.path(), "Untitled", ".md"),
+            t.path().join("Untitled 2.md")
+        );
     }
 
     #[test]
@@ -324,7 +376,10 @@ mod tests {
         let mut edge = vec![b'a'; BINARY_SNIFF_BYTES - 1];
         edge.push(0);
         std::fs::write(&p_bin_edge, &edge).unwrap();
-        assert!(matches!(load_text_bounded(&p_bin_edge, 64 * 1024), Err(BoundedLoadError::Binary)));
+        assert!(matches!(
+            load_text_bounded(&p_bin_edge, 64 * 1024),
+            Err(BoundedLoadError::Binary)
+        ));
 
         // NUL past 8 KiB with valid UTF-8 matches check_openable + load_text (opens non-lossy).
         let p_past_valid = t.path().join("past_valid.md");
@@ -353,13 +408,25 @@ mod tests {
 
         let p_exact = t.path().join("exact.md");
         std::fs::write(&p_exact, "0123456789abcdef").unwrap();
-        assert_eq!(load_text_bounded(&p_exact, 16).unwrap().text, "0123456789abcdef");
+        assert_eq!(
+            load_text_bounded(&p_exact, 16).unwrap().text,
+            "0123456789abcdef"
+        );
 
         let p_big = t.path().join("big.md");
         std::fs::write(&p_big, "0123456789abcdefg").unwrap();
         let err = load_text_bounded(&p_big, 16).unwrap_err();
-        assert!(matches!(err, BoundedLoadError::TooLarge { size: 17, limit: 16 }));
-        assert_eq!(io::Error::from(err).to_string(), "file is too large to open");
+        assert!(matches!(
+            err,
+            BoundedLoadError::TooLarge {
+                size: 17,
+                limit: 16
+            }
+        ));
+        assert_eq!(
+            io::Error::from(err).to_string(),
+            "file is too large to open"
+        );
 
         let err = load_text_bounded(&t.path().join("missing.md"), 1024).unwrap_err();
         assert!(matches!(err, BoundedLoadError::Io(ref e) if e.kind() == io::ErrorKind::NotFound));
@@ -370,6 +437,8 @@ mod tests {
         let err = load_text_bounded(&dir, 0).unwrap_err();
         assert!(matches!(err, BoundedLoadError::Io(_)));
         #[cfg(unix)]
-        assert!(matches!(err, BoundedLoadError::Io(ref e) if e.kind() == io::ErrorKind::IsADirectory));
+        assert!(
+            matches!(err, BoundedLoadError::Io(ref e) if e.kind() == io::ErrorKind::IsADirectory)
+        );
     }
 }

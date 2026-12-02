@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use iron_sheets_typst::{DocSnapshot, Engine, EngineConfig, MathRequest, MathState, PageState, TypTok, highlight, symbols};
+use iron_sheets_typst::{
+    DocSnapshot, Engine, EngineConfig, MathRequest, MathState, PageState, TypTok, highlight,
+    symbols,
+};
 
 struct Harness {
     engine: Engine,
@@ -23,7 +26,11 @@ fn harness(system_fonts: bool) -> Harness {
             c.1.notify_all();
         }),
     });
-    Harness { engine, count, notified }
+    Harness {
+        engine,
+        count,
+        notified,
+    }
 }
 
 impl Harness {
@@ -33,17 +40,33 @@ impl Harness {
             if let Some(v) = f() {
                 return v;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for the engine");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the engine"
+            );
             let guard = self.count.0.lock().unwrap();
             let seen = *guard;
-            let _ = self.count.1.wait_timeout_while(guard, Duration::from_millis(200), |c| *c == seen).unwrap();
+            let _ = self
+                .count
+                .1
+                .wait_timeout_while(guard, Duration::from_millis(200), |c| *c == seen)
+                .unwrap();
         }
     }
 
     fn math(&self, source: &str, display: bool) -> MathState {
-        self.wait(|| match self.engine.math(&MathRequest { source, display, font_size_pt: 14.0, color: [0, 0, 0, 255], pixels_per_pt: 2.0, latex: false }) {
-            MathState::Pending => None,
-            s => Some(s),
+        self.wait(|| {
+            match self.engine.math(&MathRequest {
+                source,
+                display,
+                font_size_pt: 14.0,
+                color: [0, 0, 0, 255],
+                pixels_per_pt: 2.0,
+                latex: false,
+            }) {
+                MathState::Pending => None,
+                s => Some(s),
+            }
         })
     }
 
@@ -53,7 +76,10 @@ impl Harness {
 }
 
 fn tmp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("iron-sheets-typst-test-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "iron-sheets-typst-test-{}-{name}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -76,11 +102,19 @@ fn engine_new_does_not_start_anything() {
 #[test]
 fn math_valid_is_ready() {
     let h = harness(false);
-    let MathState::Ready(img) = h.math("x_i^2", false) else { panic!("expected Ready") };
+    let MathState::Ready(img) = h.math("x_i^2", false) else {
+        panic!("expected Ready")
+    };
     assert!(img.width > 0 && img.height > 0);
     assert_eq!(img.rgba.len(), (img.width * img.height * 4) as usize);
-    assert!(img.rgba.chunks(4).any(|p| p[3] != 0), "image must contain ink");
-    assert!(img.rgba.chunks(4).any(|p| p[3] == 0), "background must be transparent");
+    assert!(
+        img.rgba.chunks(4).any(|p| p[3] != 0),
+        "image must contain ink"
+    );
+    assert!(
+        img.rgba.chunks(4).any(|p| p[3] == 0),
+        "background must be transparent"
+    );
     // 2 px per pt.
     assert!((img.size_pt[0] * 2.0 - img.width as f32).abs() <= 1.0);
     assert!((img.size_pt[1] * 2.0 - img.height as f32).abs() <= 1.0);
@@ -89,13 +123,27 @@ fn math_valid_is_ready() {
 #[test]
 fn math_baseline_is_inside_image_and_below_the_top() {
     let h = harness(false);
-    for (src, display) in [("x_i^2", false), ("sum_(k=0)^n k", false), ("sum_(k=0)^n k", true), ("a", false)] {
-        let MathState::Ready(img) = h.math(src, display) else { panic!("{src}: expected Ready") };
+    for (src, display) in [
+        ("x_i^2", false),
+        ("sum_(k=0)^n k", false),
+        ("sum_(k=0)^n k", true),
+        ("a", false),
+    ] {
+        let MathState::Ready(img) = h.math(src, display) else {
+            panic!("{src}: expected Ready")
+        };
         assert!(img.baseline_pt > 0.0, "{src}: baseline {}", img.baseline_pt);
-        assert!(img.baseline_pt <= img.size_pt[1] + 0.01, "{src}: baseline {} height {}", img.baseline_pt, img.size_pt[1]);
+        assert!(
+            img.baseline_pt <= img.size_pt[1] + 0.01,
+            "{src}: baseline {} height {}",
+            img.baseline_pt,
+            img.size_pt[1]
+        );
     }
     // A subscript hangs below the baseline, so the baseline is above the bottom.
-    let MathState::Ready(img) = h.math("x_i", false) else { panic!() };
+    let MathState::Ready(img) = h.math("x_i", false) else {
+        panic!()
+    };
     assert!(img.baseline_pt < img.size_pt[1] - 1.0);
 }
 
@@ -103,13 +151,26 @@ fn math_baseline_is_inside_image_and_below_the_top() {
 fn math_color_is_applied() {
     let h = harness(false);
     let state = h.wait(|| {
-        match h.engine.math(&MathRequest { source: "x", display: false, font_size_pt: 20.0, color: [255, 0, 0, 255], pixels_per_pt: 2.0, latex: false }) {
+        match h.engine.math(&MathRequest {
+            source: "x",
+            display: false,
+            font_size_pt: 20.0,
+            color: [255, 0, 0, 255],
+            pixels_per_pt: 2.0,
+            latex: false,
+        }) {
             MathState::Pending => None,
             s => Some(s),
         }
     });
-    let MathState::Ready(img) = state else { panic!() };
-    let opaque = img.rgba.chunks(4).filter(|p| p[3] == 255).collect::<Vec<_>>();
+    let MathState::Ready(img) = state else {
+        panic!()
+    };
+    let opaque = img
+        .rgba
+        .chunks(4)
+        .filter(|p| p[3] == 255)
+        .collect::<Vec<_>>();
     assert!(!opaque.is_empty());
     assert!(opaque.iter().all(|p| p[0] == 255 && p[1] == 0 && p[2] == 0));
 }
@@ -139,9 +200,13 @@ fn math_cannot_read_files() {
 #[test]
 fn math_is_cached() {
     let h = harness(false);
-    let MathState::Ready(a) = h.math("alpha + beta", true) else { panic!() };
+    let MathState::Ready(a) = h.math("alpha + beta", true) else {
+        panic!()
+    };
     let before = h.notified.load(Ordering::SeqCst);
-    let MathState::Ready(b) = h.math("alpha + beta", true) else { panic!() };
+    let MathState::Ready(b) = h.math("alpha + beta", true) else {
+        panic!()
+    };
     assert!(Arc::ptr_eq(&a, &b));
     assert_eq!(a.key, b.key);
     assert_eq!(before, h.notified.load(Ordering::SeqCst));
@@ -150,7 +215,15 @@ fn math_is_cached() {
 #[test]
 fn math_many_formulas_with_errors_isolated() {
     let h = harness(false);
-    let sources: Vec<String> = (0..60).map(|i| if i % 10 == 3 { format!("x_{i} + #undefined_{i}") } else { format!("x_{i}^2 + y") }).collect();
+    let sources: Vec<String> = (0..60)
+        .map(|i| {
+            if i % 10 == 3 {
+                format!("x_{i} + #undefined_{i}")
+            } else {
+                format!("x_{i}^2 + y")
+            }
+        })
+        .collect();
     for (i, s) in sources.iter().enumerate() {
         let state = h.math(s, i % 2 == 0);
         if i % 10 == 3 {
@@ -181,7 +254,8 @@ fn document_error_has_correct_line_and_keeps_last_good_pages() {
     let h = harness(false);
     h.engine.set_document(1, None, None, DOC.to_string(), 1);
     assert!(h.doc(1, 1).ok);
-    let bad = "#set page(width: 200pt, height: 150pt)\nfine\n\n#let x = 1 +\n= Heading\n#unknown-fn()\n";
+    let bad =
+        "#set page(width: 200pt, height: 150pt)\nfine\n\n#let x = 1 +\n= Heading\n#unknown-fn()\n";
     h.engine.set_document(1, None, None, bad.to_string(), 2);
     let snap = h.doc(1, 2);
     assert!(!snap.ok);
@@ -205,10 +279,20 @@ fn document_error_has_correct_line_and_keeps_last_good_pages() {
 #[test]
 fn document_warnings_are_reported() {
     let h = harness(false);
-    h.engine.set_document(1, None, None, "#set text(font: \"Definitely Not A Font\")\nhi".to_string(), 1);
+    h.engine.set_document(
+        1,
+        None,
+        None,
+        "#set text(font: \"Definitely Not A Font\")\nhi".to_string(),
+        1,
+    );
     let snap = h.doc(1, 1);
     assert!(snap.ok);
-    assert!(snap.diagnostics.iter().any(|d| !d.error), "{:?}", snap.diagnostics);
+    assert!(
+        snap.diagnostics.iter().any(|d| !d.error),
+        "{:?}",
+        snap.diagnostics
+    );
 }
 
 #[test]
@@ -229,7 +313,11 @@ fn anchors_are_sorted_and_monotonic() {
     }
     let last = snap.anchors.last().unwrap();
     assert!(last.page as usize == snap.pages.len() - 1);
-    assert!(snap.anchors.iter().all(|a| a.y_pt >= 0.0 && a.y_pt <= snap.pages[a.page as usize][1]));
+    assert!(
+        snap.anchors
+            .iter()
+            .all(|a| a.y_pt >= 0.0 && a.y_pt <= snap.pages[a.page as usize][1])
+    );
 }
 
 #[test]
@@ -256,7 +344,10 @@ fn latest_wins_under_rapid_set_document() {
         (s.version == total).then_some(s)
     });
     assert_eq!(last.version, total);
-    assert!(seen.len() < 20, "compiled too many stale versions: {seen:?}");
+    assert!(
+        seen.len() < 20,
+        "compiled too many stale versions: {seen:?}"
+    );
 }
 
 #[test]
@@ -264,7 +355,10 @@ fn page_rendering_and_stale_while_revalidate() {
     let h = harness(false);
     h.engine.set_document(1, None, None, DOC.to_string(), 1);
     h.doc(1, 1);
-    assert!(matches!(h.engine.page(1, 5, 2.0), PageState::Pending), "out of range page");
+    assert!(
+        matches!(h.engine.page(1, 5, 2.0), PageState::Pending),
+        "out of range page"
+    );
     let img = h.wait(|| match h.engine.page(1, 0, 2.0) {
         PageState::Ready(i) => Some(i),
         PageState::Pending => None,
@@ -277,7 +371,8 @@ fn page_rendering_and_stale_while_revalidate() {
     assert!(img.rgba.chunks(4).any(|p| p[0] < 128), "text ink present");
 
     // A new version: until it is rendered, the old image keeps being returned.
-    h.engine.set_document(1, None, None, DOC.replace("Hello", "Howdy"), 2);
+    h.engine
+        .set_document(1, None, None, DOC.replace("Hello", "Howdy"), 2);
     h.doc(1, 2);
     match h.engine.page(1, 0, 2.0) {
         PageState::Ready(i) => assert!(i.version == 1 || i.version == 2),
@@ -301,7 +396,11 @@ fn click_jumps_to_source_line() {
     h.doc(1, 1);
     // Find the second paragraph through the anchors.
     let snap = h.engine.document(1).unwrap();
-    let a = snap.anchors.iter().find(|a| a.line == 3).expect("anchor for line 3");
+    let a = snap
+        .anchors
+        .iter()
+        .find(|a| a.line == 3)
+        .expect("anchor for line 3");
     h.engine.jump_from_click(1, a.page, 20.0, a.y_pt + 5.0);
     let (line, _col) = h.wait(|| h.engine.take_jump(1));
     assert_eq!(line, 3);
@@ -330,10 +429,22 @@ fn pdf_export() {
 #[test]
 fn missing_preview_package_is_a_diagnostic_without_downloader() {
     let h = harness(false);
-    h.engine.set_document(1, None, None, "#import \"@preview/no-such-pkg:9.9.9\": x".to_string(), 1);
+    h.engine.set_document(
+        1,
+        None,
+        None,
+        "#import \"@preview/no-such-pkg:9.9.9\": x".to_string(),
+        1,
+    );
     let snap = h.doc(1, 1);
     assert!(!snap.ok);
-    assert!(snap.diagnostics.iter().any(|d| d.message.contains("not compiled in")), "{:?}", snap.diagnostics);
+    assert!(
+        snap.diagnostics
+            .iter()
+            .any(|d| d.message.contains("not compiled in")),
+        "{:?}",
+        snap.diagnostics
+    );
 }
 
 #[test]
@@ -343,7 +454,13 @@ fn project_files_are_read_and_reread_when_changed() {
     std::fs::write(dir.join("part.typ"), "Included text ONE").unwrap();
     let main = dir.join("main.typ");
     let text = "#set page(width: 200pt, height: 100pt)\n#include \"part.typ\"\n";
-    h.engine.set_document(1, Some(main.clone()), Some(dir.clone()), text.to_string(), 1);
+    h.engine.set_document(
+        1,
+        Some(main.clone()),
+        Some(dir.clone()),
+        text.to_string(),
+        1,
+    );
     let snap = h.doc(1, 1);
     assert!(snap.ok, "{:?}", snap.diagnostics);
     let first = h.wait(|| match h.engine.page(1, 0, 1.0) {
@@ -352,8 +469,18 @@ fn project_files_are_read_and_reread_when_changed() {
     });
     // Change the included file (different length so the stamp differs even
     // on coarse timestamps).
-    std::fs::write(dir.join("part.typ"), "Included text TWO, now much longer than before").unwrap();
-    h.engine.set_document(1, Some(main.clone()), Some(dir.clone()), text.to_string(), 2);
+    std::fs::write(
+        dir.join("part.typ"),
+        "Included text TWO, now much longer than before",
+    )
+    .unwrap();
+    h.engine.set_document(
+        1,
+        Some(main.clone()),
+        Some(dir.clone()),
+        text.to_string(),
+        2,
+    );
     h.doc(1, 2);
     let second = h.wait(|| match h.engine.page(1, 0, 1.0) {
         PageState::Ready(i) if i.version == 2 => Some(i),
@@ -363,12 +490,17 @@ fn project_files_are_read_and_reread_when_changed() {
 
     // A missing file is an error located at the include, naming the file.
     std::fs::remove_file(dir.join("part.typ")).unwrap();
-    h.engine.set_document(1, Some(main), Some(dir.clone()), text.to_string(), 3);
+    h.engine
+        .set_document(1, Some(main), Some(dir.clone()), text.to_string(), 3);
     let snap = h.doc(1, 3);
     assert!(!snap.ok);
     let err = snap.diagnostics.iter().find(|d| d.error).unwrap();
     assert_eq!(err.line, 1);
-    assert!(err.message.contains("file not found") || err.message.contains("part.typ"), "{}", err.message);
+    assert!(
+        err.message.contains("file not found") || err.message.contains("part.typ"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -377,7 +509,13 @@ fn errors_in_other_files_carry_the_file() {
     let dir = tmp_dir("otherfile");
     std::fs::write(dir.join("bad.typ"), "ok\n#nope()\n").unwrap();
     let main = dir.join("main.typ");
-    h.engine.set_document(1, Some(main), Some(dir.clone()), "#include \"bad.typ\"".to_string(), 1);
+    h.engine.set_document(
+        1,
+        Some(main),
+        Some(dir.clone()),
+        "#include \"bad.typ\"".to_string(),
+        1,
+    );
     let snap = h.doc(1, 1);
     let err = snap.diagnostics.iter().find(|d| d.error).unwrap();
     assert_eq!(err.file.as_deref(), Some(dir.join("bad.typ").as_path()));

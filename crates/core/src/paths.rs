@@ -16,7 +16,10 @@ impl AppDirs {
             }
         }
         match directories::ProjectDirs::from("", "", "iron-sheets") {
-            Some(d) => AppDirs { config: d.config_dir().to_path_buf(), cache: d.cache_dir().to_path_buf() },
+            Some(d) => AppDirs {
+                config: d.config_dir().to_path_buf(),
+                cache: d.cache_dir().to_path_buf(),
+            },
             None => AppDirs::at(&std::env::temp_dir().join("iron-sheets")),
         }
     }
@@ -27,7 +30,10 @@ impl AppDirs {
     }
 
     pub fn at(root: &Path) -> AppDirs {
-        AppDirs { config: root.join("config"), cache: root.join("cache") }
+        AppDirs {
+            config: root.join("config"),
+            cache: root.join("cache"),
+        }
     }
 }
 

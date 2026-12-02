@@ -14,14 +14,28 @@ fn setup(name: &str, text: &str) -> (Fx, H, PathBuf) {
     let path = fx.notes().join(name);
     std::fs::write(&path, text).expect("write note");
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    h.state_mut().app().state.indexer.wait_idle(Duration::from_secs(10));
-    h.get_all_by_label(name).next().expect("file in tree").click();
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.get_all_by_label(name)
+        .next()
+        .expect("file in tree")
+        .click();
     settle(&mut h);
     (fx, h, path)
 }
 
 fn text(h: &mut H, p: &std::path::Path) -> String {
-    h.state_mut().app().state.docs.get(p).expect("doc").text.clone()
+    h.state_mut()
+        .app()
+        .state
+        .docs
+        .get(p)
+        .expect("doc")
+        .text
+        .clone()
 }
 
 fn select(h: &mut H, range: std::ops::Range<usize>) {
@@ -51,7 +65,10 @@ fn enter_continues_list_and_empty_item_removes_marker() {
     assert_eq!(text(&mut h, &p), "- a\n- ");
     key(&mut h, Key::Enter);
     let t = text(&mut h, &p);
-    assert!(!t.contains("- \n") && !t.ends_with("- "), "marker removed: {t:?}");
+    assert!(
+        !t.contains("- \n") && !t.ends_with("- "),
+        "marker removed: {t:?}"
+    );
     assert!(t.starts_with("- a\n"), "{t:?}");
 }
 
@@ -68,13 +85,22 @@ fn tab_indents_and_ctrl_shift_b_wraps() {
 
     {
         let st = &mut h.state_mut().app().state;
-        st.commands.push(Command::ApplyEdit { path: p.clone(), range: 0..4, insert: "hello world".into(), select: Some(0..5) });
+        st.commands.push(Command::ApplyEdit {
+            path: p.clone(),
+            range: 0..4,
+            insert: "hello world".into(),
+            select: Some(0..5),
+        });
     }
     settle(&mut h);
     key_mod(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::B);
     assert_eq!(text(&mut h, &p), "**hello** world");
     key_mod(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::B);
-    assert_eq!(text(&mut h, &p), "hello world", "second Ctrl+Shift+B unwraps");
+    assert_eq!(
+        text(&mut h, &p),
+        "hello world",
+        "second Ctrl+Shift+B unwraps"
+    );
 }
 
 #[test]
@@ -82,7 +108,10 @@ fn wikilink_autocomplete_inserts_link() {
     let (_fx, mut h, p) = setup("T.md", "");
     h.get_by_role(Role::MultilineTextInput).type_text("[[Id");
     settle(&mut h);
-    assert!(h.get_all_by_label("Ideas").count() >= 1, "popup lists Ideas");
+    assert!(
+        h.get_all_by_label("Ideas").count() >= 1,
+        "popup lists Ideas"
+    );
     shot(&mut h, "editor-02-wiki-popup");
     key(&mut h, Key::Enter);
     assert_eq!(text(&mut h, &p), "[[Ideas]]");
@@ -97,7 +126,10 @@ fn find_navigates_and_replaces() {
     let (_fx, mut h, p) = setup("T.md", "foo bar foo baz foo\n");
     h.state_mut().app().state.find_request = true;
     settle(&mut h);
-    let q = h.get_all_by_role(Role::TextInput).next().expect("find field");
+    let q = h
+        .get_all_by_role(Role::TextInput)
+        .next()
+        .expect("find field");
     q.type_text("foo");
     settle(&mut h);
     h.get_by_label("1/3");
@@ -113,10 +145,16 @@ fn find_navigates_and_replaces() {
     h.get_by_label("Replace…").click();
     settle(&mut h);
     // Replace all in one edit.
-    let r = h.get_all_by_role(Role::TextInput).nth(1).expect("replace field");
+    let r = h
+        .get_all_by_role(Role::TextInput)
+        .nth(1)
+        .expect("replace field");
     r.click();
     settle(&mut h);
-    h.get_all_by_role(Role::TextInput).nth(1).expect("replace field").type_text("X");
+    h.get_all_by_role(Role::TextInput)
+        .nth(1)
+        .expect("replace field")
+        .type_text("X");
     settle(&mut h);
     h.get_by_label("Replace all").click();
     settle(&mut h);
@@ -144,7 +182,14 @@ fn layout_time_100kb() {
         s.push_str(block);
     }
     let style = iron_sheets::theme::Theme::default().editor;
-    let md = || iron_sheets::editor::highlight::layout(&s, iron_sheets_core::FileKind::Markdown, &style, 800.0);
+    let md = || {
+        iron_sheets::editor::highlight::layout(
+            &s,
+            iron_sheets_core::FileKind::Markdown,
+            &style,
+            800.0,
+        )
+    };
     drop(md());
     let t = std::time::Instant::now();
     let n = 10;

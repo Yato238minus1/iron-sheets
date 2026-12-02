@@ -257,7 +257,10 @@ impl IncrementalTypstHighlighter {
                 p -= 1;
             }
             let mut s = common_suffix(ob, nb, ob.len().min(nb.len()) - p);
-            while s > 0 && !(new.is_char_boundary(nb.len() - s) && source.text().is_char_boundary(ob.len() - s)) {
+            while s > 0
+                && !(new.is_char_boundary(nb.len() - s)
+                    && source.text().is_char_boundary(ob.len() - s))
+            {
                 s -= 1;
             }
             (p, s)
@@ -291,7 +294,10 @@ impl IncrementalTypstHighlighter {
         let old_n = self.children.len();
         let consistent = a <= old_n && tail <= old_n - a && {
             let head_bytes: usize = self.children[..a].iter().map(|c| c.0 as usize).sum();
-            let tail_bytes: usize = self.children[old_n - tail..].iter().map(|c| c.0 as usize).sum();
+            let tail_bytes: usize = self.children[old_n - tail..]
+                .iter()
+                .map(|c| c.0 as usize)
+                .sum();
             let new_head: usize = kids[..a].iter().map(|k| k.len()).sum();
             let new_tail: usize = kids[b..].iter().map(|k| k.len()).sum();
             head_bytes == new_head && tail_bytes == new_tail
@@ -305,7 +311,11 @@ impl IncrementalTypstHighlighter {
         Self::walk_children(root, source.text(), a..b, &mut mid_children, &mut mid_spans);
         let old_b = old_n - tail;
         let sa: usize = self.children[..a].iter().map(|c| c.1 as usize).sum();
-        let sb: usize = sa + self.children[a..old_b].iter().map(|c| c.1 as usize).sum::<usize>();
+        let sb: usize = sa
+            + self.children[a..old_b]
+                .iter()
+                .map(|c| c.1 as usize)
+                .sum::<usize>();
         self.redone = mid_children.len();
         self.incremental += 1;
         self.children.splice(a..old_b, mid_children);

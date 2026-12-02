@@ -52,7 +52,11 @@ impl Wiki {
             self.model.dismiss();
             *escaped = true;
         }
-        if enter || tab { self.model.accept(self.model.selected()) } else { None }
+        if enter || tab {
+            self.model.accept(self.model.selected())
+        } else {
+            None
+        }
     }
 
     /// Paints the popup below the caret; returns an accepted edit when an item was clicked.
@@ -63,30 +67,53 @@ impl Wiki {
         let mut clicked = None;
         let pos = Pos2::new(caret.left(), caret.bottom() + 2.0);
         let moved = std::mem::take(&mut self.moved);
-        egui::Area::new(Id::NULL.with("wiki_popup")).order(egui::Order::Foreground).fixed_pos(pos).constrain(true).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_min_width(260.0);
-                egui::ScrollArea::vertical().max_height(220.0).auto_shrink([true, true]).show(ui, |ui| {
-                    let sel = self.model.selected();
-                    let (f, txt, weak) = (egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color(), ui.visuals().weak_text_color());
-                    for (i, it) in self.model.items().iter().enumerate() {
-                        let mut job = egui::text::LayoutJob::default();
-                        job.append(&it.label, 0.0, egui::TextFormat::simple(f.clone(), txt));
-                        if !it.dim.is_empty() {
-                            job.append("   ", 0.0, egui::TextFormat::simple(f.clone(), weak));
-                            job.append(&it.dim, 0.0, egui::TextFormat::simple(f.clone(), weak));
-                        }
-                        let r = ui.selectable_label(i == sel, job);
-                        if i == sel && moved {
-                            r.scroll_to_me(None);
-                        }
-                        if r.clicked() {
-                            clicked = Some(i);
-                        }
-                    }
+        egui::Area::new(Id::NULL.with("wiki_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(260.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            let sel = self.model.selected();
+                            let (f, txt, weak) = (
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                ui.visuals().text_color(),
+                                ui.visuals().weak_text_color(),
+                            );
+                            for (i, it) in self.model.items().iter().enumerate() {
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(
+                                    &it.label,
+                                    0.0,
+                                    egui::TextFormat::simple(f.clone(), txt),
+                                );
+                                if !it.dim.is_empty() {
+                                    job.append(
+                                        "   ",
+                                        0.0,
+                                        egui::TextFormat::simple(f.clone(), weak),
+                                    );
+                                    job.append(
+                                        &it.dim,
+                                        0.0,
+                                        egui::TextFormat::simple(f.clone(), weak),
+                                    );
+                                }
+                                let r = ui.selectable_label(i == sel, job);
+                                if i == sel && moved {
+                                    r.scroll_to_me(None);
+                                }
+                                if r.clicked() {
+                                    clicked = Some(i);
+                                }
+                            }
+                        });
                 });
             });
-        });
         clicked.and_then(|i| self.model.accept(i))
     }
 }

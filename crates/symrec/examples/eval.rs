@@ -15,11 +15,17 @@ fn ascii(strokes: &[Vec<[f32; 2]>]) {
         }
     }
     let long = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
-    let (w, h) = (((hi[0] - lo[0]) / long * 38.0) as usize + 1, ((hi[1] - lo[1]) / long * 19.0) as usize + 1);
+    let (w, h) = (
+        ((hi[0] - lo[0]) / long * 38.0) as usize + 1,
+        ((hi[1] - lo[1]) / long * 19.0) as usize + 1,
+    );
     let mut g = vec![vec![' '; w + 1]; h + 1];
     for (si, s) in strokes.iter().enumerate() {
         let ch = (b'a' + (si % 26) as u8) as char;
-        for seg in s.windows(2).chain(if s.len() == 1 { Some(&s[..]) } else { None }) {
+        for seg in s
+            .windows(2)
+            .chain(if s.len() == 1 { Some(&s[..]) } else { None })
+        {
             let (a, b) = (seg[0], *seg.last().unwrap());
             for t in 0..=40 {
                 let t = t as f32 / 40.0;
@@ -68,7 +74,9 @@ fn main() {
             misses = true;
             continue;
         }
-        let Some((k, v)) = a.split_once('=') else { continue };
+        let Some((k, v)) = a.split_once('=') else {
+            continue;
+        };
         match k {
             "rho" => cfg.rho = v.parse().unwrap(),
             "gamma" => cfg.gamma = v.parse().unwrap(),
@@ -103,36 +111,114 @@ fn main() {
     }
     let math = math_font();
     let syms = symbols();
-    let build_syms = if aliases { with_aliases(&syms) } else { syms.clone() };
+    let build_syms = if aliases {
+        with_aliases(&syms)
+    } else {
+        syms.clone()
+    };
     let t = Instant::now();
     let rec = Recognizer::build_with(&[math], build_syms.iter().copied(), cfg.clone());
     let bt = t.elapsed();
     let acc = equivalence(math, &syms, 0.8);
     let avg: f32 = acc.values().map(|v| v.len() as f32).sum::<f32>() / acc.len() as f32;
-    println!("ids {} build {:?} equiv-set {avg:.2} aliases={aliases} {:?}", rec.len(), bt, cfg);
+    println!(
+        "ids {} build {:?} equiv-set {avg:.2} aliases={aliases} {:?}",
+        rec.len(),
+        bt,
+        cfg
+    );
     let mut tot = [0.0f32; 3];
     let mut cnt = 0.0;
     for qf in query_fonts() {
-        let plain = evaluate(&rec, &cfg, &qf.data, &syms, &acc, Opts { distort: false, trials: 1, italic_greek_only: false, seed: 1 });
+        let plain = evaluate(
+            &rec,
+            &cfg,
+            &qf.data,
+            &syms,
+            &acc,
+            Opts {
+                distort: false,
+                trials: 1,
+                italic_greek_only: false,
+                seed: 1,
+            },
+        );
         let seeds = if full { 4 } else { 2 };
-        let dist = evaluate(&rec, &cfg, &qf.data, &syms, &acc, Opts { distort: true, trials: seeds, italic_greek_only: false, seed: 7 });
-        let g = evaluate(&rec, &cfg, &qf.data, &syms, &acc, Opts { distort: true, trials: seeds, italic_greek_only: true, seed: 7 });
+        let dist = evaluate(
+            &rec,
+            &cfg,
+            &qf.data,
+            &syms,
+            &acc,
+            Opts {
+                distort: true,
+                trials: seeds,
+                italic_greek_only: false,
+                seed: 7,
+            },
+        );
+        let g = evaluate(
+            &rec,
+            &cfg,
+            &qf.data,
+            &syms,
+            &acc,
+            Opts {
+                distort: true,
+                trials: seeds,
+                italic_greek_only: true,
+                seed: 7,
+            },
+        );
         let f = |s: &Score| {
             let p = s.pct();
-            format!("n={:4} {:5.1} {:5.1} {:5.1} (t50 {:5.1})", s.n, p.0, p.1, p.2, 100.0 * s.top50 as f32 / s.n.max(1) as f32)
+            format!(
+                "n={:4} {:5.1} {:5.1} {:5.1} (t50 {:5.1})",
+                s.n,
+                p.0,
+                p.1,
+                p.2,
+                100.0 * s.top50 as f32 / s.n.max(1) as f32
+            )
         };
-        println!("{:18} plain {} | dist {} | greek-italic dist {}", qf.name, f(&plain), f(&dist), f(&g));
-        println!("  recognize avg {:?} max {:?}", dist.rec_time / dist.n.max(1) as u32, dist.rec_max);
+        println!(
+            "{:18} plain {} | dist {} | greek-italic dist {}",
+            qf.name,
+            f(&plain),
+            f(&dist),
+            f(&g)
+        );
+        println!(
+            "  recognize avg {:?} max {:?}",
+            dist.rec_time / dist.n.max(1) as u32,
+            dist.rec_max
+        );
         let p = dist.pct();
         tot[0] += p.0;
         tot[1] += p.1;
         tot[2] += p.2;
         cnt += 1.0;
         if misses {
-            let m: Vec<String> =
-                plain.misses.iter().map(|x| format!("{}->{}", x.1, x.2.iter().map(|i| syms[*i as usize].1.to_string()).collect::<String>())).collect();
+            let m: Vec<String> = plain
+                .misses
+                .iter()
+                .map(|x| {
+                    format!(
+                        "{}->{}",
+                        x.1,
+                        x.2.iter()
+                            .map(|i| syms[*i as usize].1.to_string())
+                            .collect::<String>()
+                    )
+                })
+                .collect();
             println!("  plain misses(top10): {}", m.join(" "));
         }
     }
-    println!("MEAN dist top1/5/10: {:.1} {:.1} {:.1}", tot[0] / cnt, tot[1] / cnt, tot[2] / cnt);
+    println!(
+        "MEAN dist top1/5/10: {:.1} {:.1} {:.1}",
+        tot[0] / cnt,
+        tot[1] / cnt,
+        tot[2] / cnt
+    );
 }

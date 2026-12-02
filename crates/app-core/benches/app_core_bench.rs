@@ -15,7 +15,11 @@ impl Waker for NoopWaker {
     fn wake(&self) {}
 }
 
-fn setup_vault(n_notes: usize, dirs_per_root: usize, subdirs_per_dir: usize) -> (TempDir, AppState, Vec<PathBuf>, Vec<PathBuf>) {
+fn setup_vault(
+    n_notes: usize,
+    dirs_per_root: usize,
+    subdirs_per_dir: usize,
+) -> (TempDir, AppState, Vec<PathBuf>, Vec<PathBuf>) {
     let dir = TempDir::new().unwrap();
     let root = dir.path().join("vault");
     std::fs::create_dir_all(&root).unwrap();
@@ -36,7 +40,15 @@ fn setup_vault(n_notes: usize, dirs_per_root: usize, subdirs_per_dir: usize) -> 
     for i in 0..n_notes {
         let target_dir = &all_dirs[1 + (i % (all_dirs.len() - 1))];
         let p = target_dir.join(format!("note-{i:04}-project.md"));
-        std::fs::write(&p, format!("# Note {i}\n\nBody text with #tag{} and [[note-{:04}-project]].\n", i % 10, (i + 1) % n_notes)).unwrap();
+        std::fs::write(
+            &p,
+            format!(
+                "# Note {i}\n\nBody text with #tag{} and [[note-{:04}-project]].\n",
+                i % 10,
+                (i + 1) % n_notes
+            ),
+        )
+        .unwrap();
         note_paths.push(p);
     }
 
@@ -67,7 +79,9 @@ fn bench_frame_state(c: &mut Criterion) {
     group.warm_up_time(Duration::from_millis(500));
     group.measurement_time(Duration::from_secs(2));
     group.throughput(Throughput::Elements(expanded_count));
-    group.bench_function("compute_session_sig_526_dirs_20_tabs", |b| b.iter(|| black_box(state.compute_session_sig())));
+    group.bench_function("compute_session_sig_526_dirs_20_tabs", |b| {
+        b.iter(|| black_box(state.compute_session_sig()))
+    });
     group.bench_function("tick_frame_bookkeeping_526_dirs_20_docs", |b| {
         b.iter(|| {
             let mut dirty_count = 0usize;

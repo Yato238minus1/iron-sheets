@@ -20,7 +20,10 @@ fn inl(i: &Inlines) -> String {
         .iter()
         .filter(|sp| !sp.style.is_empty() || sp.link.is_some())
         .map(|sp| {
-            let l = sp.link.map(|l| format!(" -> {:?}", i.links[l as usize].target)).unwrap_or_default();
+            let l = sp
+                .link
+                .map(|l| format!(" -> {:?}", i.links[l as usize].target))
+                .unwrap_or_default();
             format!("[{}..{} {:?}{}]", sp.range.start, sp.range.end, sp.style, l)
         })
         .collect();
@@ -40,28 +43,56 @@ fn main() {
     match std::env::args().skip(1).find(|a| !a.starts_with("--")) {
         Some(p) => text = std::fs::read_to_string(&p).expect("read file"),
         None => {
-            std::io::stdin().read_to_string(&mut text).expect("read stdin");
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .expect("read stdin");
         }
     }
     let text = text.replace("\r\n", "\n");
     let t = std::time::Instant::now();
     let doc = parse(&text);
     let el = t.elapsed();
-    println!("{} blocks, {} lines, parsed in {:?}", doc.blocks.len(), doc.line_count, el);
+    println!(
+        "{} blocks, {} lines, parsed in {:?}",
+        doc.blocks.len(),
+        doc.line_count,
+        el
+    );
     for (i, b) in doc.blocks.iter().enumerate() {
         let desc = match &b.kind {
             BlockKind::Paragraph(x) => format!("Paragraph {}", inl(x)),
-            BlockKind::Heading { level, content, slug } => {
+            BlockKind::Heading {
+                level,
+                content,
+                slug,
+            } => {
                 format!("Heading h{level} #{slug} {}", inl(content))
             }
             BlockKind::Code { lang, text } => format!("Code lang={lang:?} {:?}", short(text, 50)),
             BlockKind::Math { source } => format!("Math {:?}", short(source, 50)),
             BlockKind::Typst { source } => format!("Typst {:?}", short(source, 50)),
-            BlockKind::Table { aligns, header, rows } => {
-                format!("Table aligns={aligns:?} header=[{}] rows={}", header.iter().map(|h| short(&h.text, 20)).collect::<Vec<_>>().join(" | "), rows.len())
+            BlockKind::Table {
+                aligns,
+                header,
+                rows,
+            } => {
+                format!(
+                    "Table aligns={aligns:?} header=[{}] rows={}",
+                    header
+                        .iter()
+                        .map(|h| short(&h.text, 20))
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                    rows.len()
+                )
             }
             BlockKind::Rule => "Rule".into(),
-            BlockKind::Image { src, alt, title, wiki } => {
+            BlockKind::Image {
+                src,
+                alt,
+                title,
+                wiki,
+            } => {
                 format!("Image src={src:?} alt={alt:?} title={title:?} wiki={wiki}")
             }
             BlockKind::Embed { target } => format!("Embed {target:?}"),
@@ -78,19 +109,41 @@ fn main() {
                     ContainerKind::ListItem { ordered, task } => match (ordered, task) {
                         (Some(n), None) => format!("Item#{n}"),
                         (None, None) => "Item".to_string(),
-                        (o, Some(t)) => format!("Task{}@{}{}", if t.checked { "[x]" } else { "[ ]" }, t.offset, o.map(|n| format!("#{n}")).unwrap_or_default()),
+                        (o, Some(t)) => format!(
+                            "Task{}@{}{}",
+                            if t.checked { "[x]" } else { "[ ]" },
+                            t.offset,
+                            o.map(|n| format!("#{n}")).unwrap_or_default()
+                        ),
                     },
                     ContainerKind::Footnote { label } => format!("Footnote({label})"),
                 };
                 format!("{k}:{}{}", c.id, if c.first { "*" } else { "" })
             })
             .collect();
-        println!("{i:>4} L{}..{} {:?} {:016x} [{}] {desc}", b.lines.start, b.lines.end, b.spacing, b.hash, cont.join(" > "));
+        println!(
+            "{i:>4} L{}..{} {:?} {:016x} [{}] {desc}",
+            b.lines.start,
+            b.lines.end,
+            b.spacing,
+            b.hash,
+            cont.join(" > ")
+        );
         if show_src {
             let lines: Vec<&str> = text.split('\n').collect();
-            let first = lines.get(b.lines.start as usize).copied().unwrap_or("<out of range>");
-            let last = lines.get(b.lines.end.saturating_sub(1) as usize).copied().unwrap_or("<out of range>");
-            println!("       first: {:?}   last: {:?}", short(first, 60), short(last, 60));
+            let first = lines
+                .get(b.lines.start as usize)
+                .copied()
+                .unwrap_or("<out of range>");
+            let last = lines
+                .get(b.lines.end.saturating_sub(1) as usize)
+                .copied()
+                .unwrap_or("<out of range>");
+            println!(
+                "       first: {:?}   last: {:?}",
+                short(first, 60),
+                short(last, 60)
+            );
         }
     }
 }

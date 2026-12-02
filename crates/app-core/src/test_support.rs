@@ -30,7 +30,10 @@ pub fn state_with(files: &[(&str, &str)]) -> (tempfile::TempDir, AppState) {
     // Tests start without the empty tab a real start opens.
     state.tabs.tabs.clear();
     state.tabs.active = None;
-    assert!(state.indexer.wait_idle(Duration::from_secs(20)), "index settled");
+    assert!(
+        state.indexer.wait_idle(Duration::from_secs(20)),
+        "index settled"
+    );
     (dir, state)
 }
 
@@ -50,7 +53,17 @@ pub fn activate_tab(state: &mut AppState, rel: &str) {
 
 /// `state_with` over `n` tiny notes spread over 500 folders (ignored perf tests).
 pub fn state_with_many(n: usize) -> (tempfile::TempDir, AppState) {
-    let files: Vec<(String, String)> = (0..n).map(|i| (format!("f{:03}/Note Ünï {i:05}.md", i % 500), format!("# N{i}\n"))).collect();
-    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let files: Vec<(String, String)> = (0..n)
+        .map(|i| {
+            (
+                format!("f{:03}/Note Ünï {i:05}.md", i % 500),
+                format!("# N{i}\n"),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
     state_with(&refs)
 }

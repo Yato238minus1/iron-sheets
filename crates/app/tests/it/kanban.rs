@@ -14,7 +14,11 @@ fn open(fx: &Fx, text: &str, view: ViewMode) -> Harness<'static, Slot> {
     std::fs::write(&p, text).expect("write");
     {
         let st = &mut h.state_mut().app().state;
-        st.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+        st.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
         st.commands.push(Command::SetViewMode(view));
     }
     settle(&mut h);
@@ -28,11 +32,20 @@ fn text(h: &mut Harness<'static, Slot>) -> String {
 }
 
 fn center(h: &Harness<'static, Slot>, label: &str) -> Pos2 {
-    h.query_all_by_label_contains(label).next().unwrap_or_else(|| panic!("no {label}")).rect().center()
+    h.query_all_by_label_contains(label)
+        .next()
+        .unwrap_or_else(|| panic!("no {label}"))
+        .rect()
+        .center()
 }
 
 fn press(h: &mut Harness<'static, Slot>, pos: Pos2, pressed: bool) {
-    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
     h.step();
 }
 
@@ -52,7 +65,10 @@ fn board_renders_toggles_and_edits() {
     let cb = center(&h, "Write");
     click(&mut h, cb);
     settle(&mut h);
-    assert_eq!(text(&mut h), BOARD.replacen("- [ ] Write", "- [x] Write", 1));
+    assert_eq!(
+        text(&mut h),
+        BOARD.replacen("- [ ] Write", "- [x] Write", 1)
+    );
     // A double click edits, Enter saves.
     let p = center(&h, "Last one") + egui::vec2(80.0, 0.0);
     // Clicks of an earlier gesture within 0.3 s would make this a triple click.
@@ -65,9 +81,19 @@ fn board_renders_toggles_and_edits() {
     shot(&mut h, "kanban_editing");
     h.event(Event::Text(" edited".into()));
     h.step();
-    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.event(Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
     settle(&mut h);
-    assert!(text(&mut h).contains("- [ ] Last one edited\n"), "{}", text(&mut h));
+    assert!(
+        text(&mut h).contains("- [ ] Last one edited\n"),
+        "{}",
+        text(&mut h)
+    );
 }
 
 #[test]
@@ -80,14 +106,19 @@ fn drag_moves_a_card_between_lanes() {
     h.step();
     press(&mut h, from, true);
     for k in 1..=10 {
-        h.event(Event::PointerMoved(from + (to - from) * (k as f32 / 10.0) + egui::vec2(0.0, -8.0)));
+        h.event(Event::PointerMoved(
+            from + (to - from) * (k as f32 / 10.0) + egui::vec2(0.0, -8.0),
+        ));
         h.step();
     }
     shot(&mut h, "kanban_drag");
     press(&mut h, to + egui::vec2(0.0, -8.0), false);
     settle(&mut h);
     let t = text(&mut h);
-    assert!(t.contains("- [ ] Review `code` #urgent\n- [ ] Last one"), "{t}");
+    assert!(
+        t.contains("- [ ] Review `code` #urgent\n- [ ] Last one"),
+        "{t}"
+    );
     assert!(t.ends_with("%%\n") && t.contains("## Archive"));
 }
 
@@ -97,7 +128,9 @@ fn big_board_frames_stay_cheap() {
     for l in 0..5 {
         s += &format!("\n## Lane {l}\n\n");
         for c in 0..200 {
-            s += &format!("- [ ] card {l}-{c} with some **text** to wrap around the width of the lane\n");
+            s += &format!(
+                "- [ ] card {l}-{c} with some **text** to wrap around the width of the lane\n"
+            );
         }
     }
     let fx = Fx::new();
@@ -113,7 +146,9 @@ fn big_board_frames_stay_cheap() {
     press(&mut h, from, true);
     let t = Instant::now();
     for k in 0..50 {
-        h.event(Event::PointerMoved(from + egui::vec2(k as f32 * 4.0, k as f32)));
+        h.event(Event::PointerMoved(
+            from + egui::vec2(k as f32 * 4.0, k as f32),
+        ));
         h.step();
     }
     eprintln!("drag frame: {:?}", t.elapsed() / 50);
@@ -150,7 +185,13 @@ fn editing_is_dropped_when_the_text_changed_underneath() {
         d.text.clone()
     };
     h.event(Event::Text(" typed".into()));
-    h.event(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.event(Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
     settle(&mut h);
     assert_eq!(text(&mut h), changed);
 }
@@ -184,12 +225,22 @@ fn module_off_shows_a_board_note_as_plain_markdown_and_on_brings_the_board_back(
     std::fs::write(&p, "---\nkanban-plugin: basic\n---\n").expect("write");
     {
         let st = &mut h.state_mut().app().state;
-        assert!(!st.modules.enabled(iron_sheets_app_core::modules::KANBAN), "a disabled module is not built");
-        st.commands.push(Command::OpenPath { path: p, new_tab: true, line: None });
+        assert!(
+            !st.modules.enabled(iron_sheets_app_core::modules::KANBAN),
+            "a disabled module is not built"
+        );
+        st.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
         st.commands.push(Command::SetViewMode(ViewMode::Preview));
     }
     settle(&mut h);
-    assert!(h.query_by_label("+ Add lane").is_none(), "no board view while the module is off");
+    assert!(
+        h.query_by_label("+ Add lane").is_none(),
+        "no board view while the module is off"
+    );
     {
         let st = &mut h.state_mut().app().state;
         st.config.module_kanban = true;
@@ -216,7 +267,12 @@ fn turning_the_module_off_drops_an_open_board() {
 }
 
 fn menu_item(h: &mut Harness<'static, Slot>, lane: usize, item: &str) {
-    let m = h.get_all_by_label("Lane menu").nth(lane).expect("lane menu").rect().center();
+    let m = h
+        .get_all_by_label("Lane menu")
+        .nth(lane)
+        .expect("lane menu")
+        .rect()
+        .center();
     click(h, m);
     settle(h);
     let it = center(h, item);
@@ -250,7 +306,13 @@ fn lanes_are_deleted_from_their_menu_and_ask_first_when_they_have_cards() {
     click(&mut h, d);
     settle(&mut h);
     let t = text(&mut h);
-    assert!(!t.contains("## Doing") && !t.contains("Last one") && t.contains("## Todo") && t.contains("***\n\n## Archive"), "{t}");
+    assert!(
+        !t.contains("## Doing")
+            && !t.contains("Last one")
+            && t.contains("## Todo")
+            && t.contains("***\n\n## Archive"),
+        "{t}"
+    );
     assert!(t.ends_with("%%\n"));
 }
 
@@ -271,7 +333,12 @@ fn drag_to(h: &mut Harness<'static, Slot>, from: Pos2, to: Pos2) {
 fn lanes_are_reordered_by_dragging_their_header() {
     let fx = Fx::new();
     let mut h = open(&fx, BOARD, ViewMode::Preview);
-    let order = |t: &str| t.lines().filter(|l| l.starts_with("## ")).map(|l| l[3..].to_string()).collect::<Vec<_>>();
+    let order = |t: &str| {
+        t.lines()
+            .filter(|l| l.starts_with("## "))
+            .map(|l| l[3..].to_string())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(order(&text(&mut h)), ["Todo", "Doing", "Empty", "Archive"]);
     // Todo's title dragged right, past the middle of Doing and Empty: it lands before Archive's old place, after Empty.
     let from = center(&h, "Todo") + egui::vec2(60.0, 0.0);
@@ -323,7 +390,10 @@ fn dragging_near_an_edge_scrolls_the_board() {
     assert!(x1 < x0 - 100.0, "board scrolled left: {x0} -> {x1}");
     shot(&mut h, "polish2-kanban-autoscroll-x");
     // Back at the left edge it scrolls the other way.
-    h.event(Event::PointerMoved(egui::pos2(screen.left() + 10.0, from.y)));
+    h.event(Event::PointerMoved(egui::pos2(
+        screen.left() + 10.0,
+        from.y,
+    )));
     for _ in 0..40 {
         h.step();
     }
@@ -341,7 +411,11 @@ fn dragging_near_an_edge_scrolls_the_board() {
     for _ in 0..60 {
         h.step();
     }
-    assert!(h.query_by_label("card 0-3").is_none_or(|n| n.rect().center().y < first.y - 100.0), "list scrolled down");
+    assert!(
+        h.query_by_label("card 0-3")
+            .is_none_or(|n| n.rect().center().y < first.y - 100.0),
+        "list scrolled down"
+    );
     shot(&mut h, "polish2-kanban-autoscroll-y");
     h.event(Event::PointerGone);
     press(&mut h, low, false);

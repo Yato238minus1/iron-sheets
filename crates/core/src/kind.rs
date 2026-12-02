@@ -13,7 +13,10 @@ pub enum FileKind {
 
 fn strip_excalidraw_md(name: &str) -> Option<&str> {
     const SUFFIX: &str = ".excalidraw.md";
-    if cfg!(feature = "excalidraw") && name.len() > SUFFIX.len() && name.as_bytes()[name.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX.as_bytes()) {
+    if cfg!(feature = "excalidraw")
+        && name.len() > SUFFIX.len()
+        && name.as_bytes()[name.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX.as_bytes())
+    {
         Some(&name[..name.len() - SUFFIX.len()])
     } else {
         None
@@ -22,7 +25,9 @@ fn strip_excalidraw_md(name: &str) -> Option<&str> {
 
 impl FileKind {
     pub fn is_excalidraw_md(path: &Path) -> bool {
-        path.file_name().and_then(|n| n.to_str()).is_some_and(|n| strip_excalidraw_md(n).is_some())
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| strip_excalidraw_md(n).is_some())
     }
 
     pub fn note_stem(path: &Path) -> Option<Cow<'_, str>> {
@@ -63,7 +68,10 @@ impl FileKind {
     }
 
     pub fn is_note(self) -> bool {
-        matches!(self, FileKind::Markdown | FileKind::Typst | FileKind::Excalidraw)
+        matches!(
+            self,
+            FileKind::Markdown | FileKind::Typst | FileKind::Excalidraw
+        )
     }
 }
 
@@ -87,14 +95,39 @@ mod tests {
     #[cfg(feature = "excalidraw")]
     #[test]
     fn excalidraw_kinds() {
-        assert_eq!(FileKind::from_path(Path::new("arch.excalidraw")), FileKind::Excalidraw);
-        assert_eq!(FileKind::from_path(Path::new("arch.EXCALIDRAW")), FileKind::Excalidraw);
-        assert_eq!(FileKind::from_path(Path::new("dir/arch.excalidraw.md")), FileKind::Excalidraw);
-        assert_eq!(FileKind::from_path(Path::new("dir/arch.EXCALIDRAW.MD")), FileKind::Excalidraw);
-        assert_eq!(FileKind::from_path(Path::new(".excalidraw.md")), FileKind::Markdown);
-        assert_eq!(FileKind::note_stem(Path::new("dir/arch.excalidraw.md")).as_deref(), Some("arch"));
-        assert_eq!(FileKind::note_stem(Path::new("dir/arch.excalidraw")).as_deref(), Some("arch"));
-        assert!(FileKind::is_excalidraw_md(Path::new("dir/arch.excalidraw.md")));
-        assert!(!FileKind::is_excalidraw_md(Path::new("dir/arch.excalidraw")));
+        assert_eq!(
+            FileKind::from_path(Path::new("arch.excalidraw")),
+            FileKind::Excalidraw
+        );
+        assert_eq!(
+            FileKind::from_path(Path::new("arch.EXCALIDRAW")),
+            FileKind::Excalidraw
+        );
+        assert_eq!(
+            FileKind::from_path(Path::new("dir/arch.excalidraw.md")),
+            FileKind::Excalidraw
+        );
+        assert_eq!(
+            FileKind::from_path(Path::new("dir/arch.EXCALIDRAW.MD")),
+            FileKind::Excalidraw
+        );
+        assert_eq!(
+            FileKind::from_path(Path::new(".excalidraw.md")),
+            FileKind::Markdown
+        );
+        assert_eq!(
+            FileKind::note_stem(Path::new("dir/arch.excalidraw.md")).as_deref(),
+            Some("arch")
+        );
+        assert_eq!(
+            FileKind::note_stem(Path::new("dir/arch.excalidraw")).as_deref(),
+            Some("arch")
+        );
+        assert!(FileKind::is_excalidraw_md(Path::new(
+            "dir/arch.excalidraw.md"
+        )));
+        assert!(!FileKind::is_excalidraw_md(Path::new(
+            "dir/arch.excalidraw"
+        )));
     }
 }

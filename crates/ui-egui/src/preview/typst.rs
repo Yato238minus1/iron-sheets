@@ -5,10 +5,10 @@ use crate::state::AppState;
 #[cfg(feature = "typst")]
 #[path = "../typst_ui/preview.rs"]
 mod imp;
-#[cfg(feature = "typst")]
-pub use imp::{TypstPreview, poll};
 #[cfg(feature = "pdf")]
 pub use imp::export_pdf;
+#[cfg(feature = "typst")]
+pub use imp::{TypstPreview, poll};
 
 #[cfg(not(feature = "typst"))]
 #[derive(Default)]
@@ -28,5 +28,7 @@ pub fn poll(_state: &mut AppState, _ctx: &egui::Context) {}
 /// `Command::ExportPdf` (only reachable through a keymap entry: the palette entry needs the feature).
 #[cfg(not(feature = "pdf"))]
 pub fn export_pdf(state: &mut AppState, _waker: &std::sync::Arc<dyn crate::platform::Waker>) {
-    state.status.error("PDF export is not built in (cargo feature `pdf`)");
+    state
+        .status
+        .error("PDF export is not built in (cargo feature `pdf`)");
 }

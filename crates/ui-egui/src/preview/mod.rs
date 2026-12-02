@@ -33,15 +33,17 @@ impl ImagePreview {
         let (tx, rx) = crossbeam_channel::unbounded();
         self.rx = Some(rx);
         let (p, ctx) = (path.to_path_buf(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("iron-sheets-img".into()).spawn(move || {
-            let r = image::open(&p).map_err(|e| e.to_string()).map(|img| {
-                let rgba = img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())
+        let spawned = std::thread::Builder::new()
+            .name("iron-sheets-img".into())
+            .spawn(move || {
+                let r = image::open(&p).map_err(|e| e.to_string()).map(|img| {
+                    let rgba = img.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())
+                });
+                let _ = tx.send(r);
+                ctx.request_repaint();
             });
-            let _ = tx.send(r);
-            ctx.request_repaint();
-        });
         if let Err(e) = spawned {
             self.rx = None;
             self.error = Some(format!("Cannot start image decoder: {e}"));
@@ -69,9 +71,14 @@ impl ImagePreview {
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
-    let Some(tab) = state.tabs.tabs.get(tab_index) else { return };
+    let Some(tab) = state.tabs.tabs.get(tab_index) else {
+        return;
+    };
     let path = tab.path.clone();
-    let kind = state.docs.get(&path).map_or(FileKind::from_path(&path), |d| d.kind);
+    let kind = state
+        .docs
+        .get(&path)
+        .map_or(FileKind::from_path(&path), |d| d.kind);
     match kind {
         FileKind::Markdown => {
             let mut p = std::mem::take(&mut state.ui.md_preview);
@@ -124,7 +131,13 @@ fn show_image(ui: &mut egui::Ui, st: &mut ImagePreview, path: &std::path::Path, 
     } else {
         let pulse = ui.style().animation_time > 0.0 && animations;
         let fill = crate::skeleton::fill(ui, pulse);
-        crate::skeleton::image_box(ui, ui.available_rect_before_wrap(), fill, ui.visuals().widgets.noninteractive.bg_stroke, crate::theme::tokens::RADIUS);
+        crate::skeleton::image_box(
+            ui,
+            ui.available_rect_before_wrap(),
+            fill,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+            crate::theme::tokens::RADIUS,
+        );
     }
 }
 
@@ -136,27 +149,43 @@ mod tests {
     fn disconnected_channel_sets_error_and_clears_rx() {
         let ctx = egui::Context::default();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut st = ImagePreview { path: Some(PathBuf::from("x.png")), rx: Some(rx), ..Default::default() };
+        let mut st = ImagePreview {
+            path: Some(PathBuf::from("x.png")),
+            rx: Some(rx),
+            ..Default::default()
+        };
         assert_eq!(st.in_flight(), 1);
         drop(tx);
         st.poll(&ctx);
         assert!(st.rx.is_none());
         assert_eq!(st.in_flight(), 0);
-        assert!(st.error.as_deref().is_some_and(|e| e.contains("failed unexpectedly")));
+        assert!(
+            st.error
+                .as_deref()
+                .is_some_and(|e| e.contains("failed unexpectedly"))
+        );
     }
 
     #[test]
     fn ok_and_err_results_clear_rx() {
         let ctx = egui::Context::default();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut st = ImagePreview { path: Some(PathBuf::from("x.png")), rx: Some(rx), ..Default::default() };
+        let mut st = ImagePreview {
+            path: Some(PathBuf::from("x.png")),
+            rx: Some(rx),
+            ..Default::default()
+        };
         tx.send(Err("corrupt".into())).unwrap();
         st.poll(&ctx);
         assert!(st.rx.is_none() && st.in_flight() == 0);
         assert_eq!(st.error.as_deref(), Some("corrupt"));
 
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut st = ImagePreview { path: Some(PathBuf::from("x.png")), rx: Some(rx), ..Default::default() };
+        let mut st = ImagePreview {
+            path: Some(PathBuf::from("x.png")),
+            rx: Some(rx),
+            ..Default::default()
+        };
         tx.send(Ok(egui::ColorImage::example())).unwrap();
         st.poll(&ctx);
         assert!(st.rx.is_none() && st.in_flight() == 0);

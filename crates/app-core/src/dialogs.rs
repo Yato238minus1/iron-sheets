@@ -118,7 +118,16 @@ impl Default for Dialogs {
     fn default() -> Self {
         let (tx, rx) = unbounded();
         let (save_tx, save_rx) = unbounded();
-        Dialogs { current: None, tx, rx, picking: false, save_tx, save_rx, native_ok: true, dir_loader: DirLoader::default() }
+        Dialogs {
+            current: None,
+            tx,
+            rx,
+            picking: false,
+            save_tx,
+            save_rx,
+            native_ok: true,
+            dir_loader: DirLoader::default(),
+        }
     }
 }
 
@@ -210,7 +219,10 @@ fn dir_worker(sh: Arc<DirShared>) {
                 let mut v = Vec::new();
                 let mut cancelled = false;
                 for (idx, entry) in rd.enumerate() {
-                    if idx.is_multiple_of(64) && (sh.closed.load(Ordering::Acquire) || sh.active_seq.load(Ordering::Acquire) != req.seq) {
+                    if idx.is_multiple_of(64)
+                        && (sh.closed.load(Ordering::Acquire)
+                            || sh.active_seq.load(Ordering::Acquire) != req.seq)
+                    {
                         cancelled = true;
                         break;
                     }
@@ -231,7 +243,11 @@ fn dir_worker(sh: Arc<DirShared>) {
             Err(e) => Err(e.to_string()),
         };
         if sh.active_seq.load(Ordering::Acquire) == req.seq {
-            let _ = sh.res_tx.send(DirRes { seq: req.seq, dir: req.dir, subdirs });
+            let _ = sh.res_tx.send(DirRes {
+                seq: req.seq,
+                dir: req.dir,
+                subdirs,
+            });
             (req.wake)();
         }
     }
@@ -240,18 +256,29 @@ fn dir_worker(sh: Arc<DirShared>) {
 impl DirLoader {
     fn request(&mut self, dir: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) {
         let cur_seq = self.shared.active_seq.load(Ordering::Acquire);
-        if self.in_flight.as_ref().is_some_and(|(g, p)| *g == cur_seq && *p == dir) {
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|(g, p)| *g == cur_seq && *p == dir)
+        {
             return;
         }
         let seq = self.shared.active_seq.fetch_add(1, Ordering::AcqRel) + 1;
         self.in_flight = Some((seq, dir.clone()));
         if self.worker.is_none() {
             let sh = self.shared.clone();
-            if let Ok(h) = std::thread::Builder::new().name("iron-sheets-dir".into()).spawn(move || dir_worker(sh)) {
+            if let Ok(h) = std::thread::Builder::new()
+                .name("iron-sheets-dir".into())
+                .spawn(move || dir_worker(sh))
+            {
                 self.worker = Some(h);
             } else {
                 self.in_flight = None;
-                let _ = self.shared.res_tx.send(DirRes { seq, dir, subdirs: Err("cannot start directory reader".into()) });
+                let _ = self.shared.res_tx.send(DirRes {
+                    seq,
+                    dir,
+                    subdirs: Err("cannot start directory reader".into()),
+                });
                 wake();
                 return;
             }
@@ -294,17 +321,47 @@ impl Dialogs {
     }
 
     /// Prompt with a choice of target folders (the first one is selected).
-    pub fn prompt_in_folders(&mut self, title: &str, label: &str, value: &str, action: PromptAction, dirs: Vec<(String, PathBuf)>) {
-        self.current =
-            Some(Dialog::Prompt { title: title.into(), label: label.into(), value: value.into(), action, error: None, focus: true, dirs, dir_sel: 0 });
+    pub fn prompt_in_folders(
+        &mut self,
+        title: &str,
+        label: &str,
+        value: &str,
+        action: PromptAction,
+        dirs: Vec<(String, PathBuf)>,
+    ) {
+        self.current = Some(Dialog::Prompt {
+            title: title.into(),
+            label: label.into(),
+            value: value.into(),
+            action,
+            error: None,
+            focus: true,
+            dirs,
+            dir_sel: 0,
+        });
     }
 
     pub fn confirm(&mut self, title: &str, message: String, ok_label: &str, on_ok: Vec<Command>) {
-        self.current = Some(Dialog::Confirm { title: title.into(), message, ok_label: ok_label.into(), on_ok, alt: None, dont_ask: None, focus: true });
+        self.current = Some(Dialog::Confirm {
+            title: title.into(),
+            message,
+            ok_label: ok_label.into(),
+            on_ok,
+            alt: None,
+            dont_ask: None,
+            focus: true,
+        });
     }
 
     /// Confirm with a "Do not show again" checkbox; `if_checked` runs after `on_ok` when it is ticked.
-    pub fn confirm_dont_ask(&mut self, title: &str, message: String, ok_label: &str, on_ok: Vec<Command>, if_checked: Vec<Command>) {
+    pub fn confirm_dont_ask(
+        &mut self,
+        title: &str,
+        message: String,
+        ok_label: &str,
+        on_ok: Vec<Command>,
+        if_checked: Vec<Command>,
+    ) {
         self.current = Some(Dialog::Confirm {
             title: title.into(),
             message,
@@ -317,7 +374,15 @@ impl Dialogs {
     }
 
     /// Confirm with a second button `alt_label` that runs `alt`.
-    pub fn confirm_alt(&mut self, title: &str, message: String, ok_label: &str, on_ok: Vec<Command>, alt_label: &str, alt: Vec<Command>) {
+    pub fn confirm_alt(
+        &mut self,
+        title: &str,
+        message: String,
+        ok_label: &str,
+        on_ok: Vec<Command>,
+        alt_label: &str,
+        alt: Vec<Command>,
+    ) {
         self.current = Some(Dialog::Confirm {
             title: title.into(),
             message,
@@ -331,8 +396,20 @@ impl Dialogs {
 
     pub fn folder_browser(&mut self, start: &Path) {
         self.dir_loader.cancel();
-        let dir = if start.is_dir() { start.to_path_buf() } else { start.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
-        self.current = Some(Dialog::FolderBrowser { path_text: dir.display().to_string(), dir, error: None, listing: None });
+        let dir = if start.is_dir() {
+            start.to_path_buf()
+        } else {
+            start
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
+        self.current = Some(Dialog::FolderBrowser {
+            path_text: dir.display().to_string(),
+            dir,
+            error: None,
+            listing: None,
+        });
     }
 
     pub fn request_dir_listing(&mut self, dir: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -355,7 +432,10 @@ impl Dialogs {
     #[doc(hidden)]
     pub fn set_dir_listing_paused(&self, paused: bool) {
         let _guard = self.dir_loader.shared.pending.lock();
-        self.dir_loader.shared.paused.store(paused, Ordering::Release);
+        self.dir_loader
+            .shared
+            .paused
+            .store(paused, Ordering::Release);
         if !paused {
             self.dir_loader.shared.wake.notify_all();
         }
@@ -380,9 +460,19 @@ mod tests {
         let mut d = Dialogs::default();
         let wakes = Arc::new(AtomicU64::new(0));
         let w = wakes.clone();
-        d.request_dir_listing(a.clone(), Arc::new(move || { w.fetch_add(1, Ordering::Relaxed); }));
+        d.request_dir_listing(
+            a.clone(),
+            Arc::new(move || {
+                w.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
         let w2 = wakes.clone();
-        d.request_dir_listing(b.clone(), Arc::new(move || { w2.fetch_add(1, Ordering::Relaxed); }));
+        d.request_dir_listing(
+            b.clone(),
+            Arc::new(move || {
+                w2.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
         assert!(d.is_folder_browser_loading());
 
         let deadline = Instant::now() + Duration::from_secs(5);

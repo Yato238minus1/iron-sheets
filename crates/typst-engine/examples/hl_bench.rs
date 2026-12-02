@@ -27,7 +27,12 @@ fn main() {
         iron_sheets_typst::highlight(&text, &mut out);
         v.push(t.elapsed().as_secs_f64() * 1e3);
     }
-    println!("full highlight {} bytes: median {:.3} ms ({} spans)", text.len(), med(v), out.len());
+    println!(
+        "full highlight {} bytes: median {:.3} ms ({} spans)",
+        text.len(),
+        med(v),
+        out.len()
+    );
     let mut v = Vec::new();
     for _ in 0..30 {
         let t = Instant::now();
@@ -38,18 +43,27 @@ fn main() {
     let t = Instant::now();
     let mut inc = iron_sheets_typst::IncrementalTypstHighlighter::new();
     inc.update(&text);
-    println!("first incremental update (cold): {:.3} ms", t.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "first incremental update (cold): {:.3} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
     let mut text = text;
     let (mut full, mut incr, mut redone) = (Vec::new(), Vec::new(), Vec::new());
     let mut seed = 0x9E3779B97F4A7C15u64;
-    let anchors: Vec<usize> = text.match_indices("lorem ipsum dolor sit amet").map(|(k, m)| k + m.len()).collect();
+    let anchors: Vec<usize> = text
+        .match_indices("lorem ipsum dolor sit amet")
+        .map(|(k, m)| k + m.len())
+        .collect();
     let _ = anchors;
     for _ in 0..400 {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
         // type in prose: right after a random "lorem ipsum dolor sit amet" (keeps the text error-free)
-        let occ: Vec<usize> = text.match_indices("lorem ipsum dolor sit amet").map(|(k, m)| k + m.len()).collect();
+        let occ: Vec<usize> = text
+            .match_indices("lorem ipsum dolor sit amet")
+            .map(|(k, m)| k + m.len())
+            .collect();
         let at = occ[(seed >> 8) as usize % occ.len()];
         text.insert(at, 'x');
         let t = Instant::now();

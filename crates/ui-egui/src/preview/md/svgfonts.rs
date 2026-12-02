@@ -6,9 +6,11 @@ use std::sync::{Arc, OnceLock};
 pub fn warm_fonts() {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        let _ = std::thread::Builder::new().name("iron-sheets-svg-fonts".into()).spawn(|| {
-            fonts();
-        });
+        let _ = std::thread::Builder::new()
+            .name("iron-sheets-svg-fonts".into())
+            .spawn(|| {
+                fonts();
+            });
     }
 }
 
@@ -19,10 +21,16 @@ pub(crate) fn fonts() -> Arc<resvg::usvg::fontdb::Database> {
         db.load_system_fonts();
         let (sans, mono, serif) = {
             let has_family = |name: &str| {
-                db.faces()
-                    .any(|f| f.families.iter().any(|(fam, _)| fam.eq_ignore_ascii_case(name)))
+                db.faces().any(|f| {
+                    f.families
+                        .iter()
+                        .any(|(fam, _)| fam.eq_ignore_ascii_case(name))
+                })
             };
-            let first_loaded = db.faces().next().and_then(|f| f.families.first().map(|(n, _)| n.clone()));
+            let first_loaded = db
+                .faces()
+                .next()
+                .and_then(|f| f.families.first().map(|(n, _)| n.clone()));
             let pick = |candidates: &[&str]| -> Option<String> {
                 candidates
                     .iter()
@@ -31,9 +39,30 @@ pub(crate) fn fonts() -> Arc<resvg::usvg::fontdb::Database> {
                     .or_else(|| first_loaded.clone())
             };
             (
-                pick(&["Liberation Sans", "DejaVu Sans", "Noto Sans", "Segoe UI", "Arial", "Helvetica", "Cantarell", "Adwaita Sans"]),
-                pick(&["Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Consolas", "Adwaita Mono", "Courier New"]),
-                pick(&["Liberation Serif", "DejaVu Serif", "Noto Serif", "Times New Roman"]),
+                pick(&[
+                    "Liberation Sans",
+                    "DejaVu Sans",
+                    "Noto Sans",
+                    "Segoe UI",
+                    "Arial",
+                    "Helvetica",
+                    "Cantarell",
+                    "Adwaita Sans",
+                ]),
+                pick(&[
+                    "Liberation Mono",
+                    "DejaVu Sans Mono",
+                    "Noto Sans Mono",
+                    "Consolas",
+                    "Adwaita Mono",
+                    "Courier New",
+                ]),
+                pick(&[
+                    "Liberation Serif",
+                    "DejaVu Serif",
+                    "Noto Serif",
+                    "Times New Roman",
+                ]),
             )
         };
         if let Some(sans) = sans {
@@ -50,4 +79,3 @@ pub(crate) fn fonts() -> Arc<resvg::usvg::fontdb::Database> {
     })
     .clone()
 }
-

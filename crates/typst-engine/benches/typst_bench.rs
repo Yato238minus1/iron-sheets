@@ -16,7 +16,9 @@ fn corpus(size: usize) -> String {
 
 fn bench_typst_highlight(c: &mut Criterion) {
     let text_a = corpus(100_000);
-    let mid = text_a[..text_a.len() / 2].rfind("lorem ipsum dolor sit amet").map_or(text_a.len() / 2, |p| p + "lorem ipsum dolor sit amet".len());
+    let mid = text_a[..text_a.len() / 2]
+        .rfind("lorem ipsum dolor sit amet")
+        .map_or(text_a.len() / 2, |p| p + "lorem ipsum dolor sit amet".len());
     let mut text_b = text_a.clone();
     text_b.insert(mid, 'x');
 

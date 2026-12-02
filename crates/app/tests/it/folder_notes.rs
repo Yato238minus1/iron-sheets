@@ -16,7 +16,11 @@ fn setup(hide: bool) -> (Fx, H) {
     let mut opts = fx.opts(vec![fx.notes()]);
     opts.config.folder_note_hide = hide;
     let mut h = harness(opts);
-    h.state_mut().app().state.indexer.wait_idle(std::time::Duration::from_secs(10));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(std::time::Duration::from_secs(10));
     // Only a hovered or focused folder is read in the background; tests hover first.
     settle(&mut h);
     settle(&mut h);
@@ -33,11 +37,20 @@ fn expanded(h: &mut H, dir: PathBuf) -> bool {
 
 /// The tree has a row with this name (the tab strip may show the same title, so the model is asked).
 fn has_row(h: &mut H, name: &str) -> bool {
-    h.state_mut().app().state.tree.rows().iter().any(|r| r.entry.name == name)
+    h.state_mut()
+        .app()
+        .state
+        .tree
+        .rows()
+        .iter()
+        .any(|r| r.entry.name == name)
 }
 
 fn row_rect(h: &H, label: &str) -> egui::Rect {
-    h.get_all_by_label(label).next().unwrap_or_else(|| panic!("row {label}")).rect()
+    h.get_all_by_label(label)
+        .next()
+        .unwrap_or_else(|| panic!("row {label}"))
+        .rect()
 }
 
 fn click_at(h: &mut H, pos: Pos2, button: PointerButton) {
@@ -45,7 +58,12 @@ fn click_at(h: &mut H, pos: Pos2, button: PointerButton) {
     h.event(Event::PointerMoved(pos));
     settle(h);
     for pressed in [true, false] {
-        h.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+        h.event(Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
         h.step();
     }
     settle(h);
@@ -69,28 +87,43 @@ fn clicking_the_name_opens_the_note_and_the_chevron_expands() {
     h.event(Event::PointerMoved(p));
     settle(&mut h);
     let node = h.get_all_by_label("Foo").next().expect("Foo row");
-    assert_eq!(node.accesskit_node().description().as_deref(), Some("folder note"));
+    assert_eq!(
+        node.accesskit_node().description().as_deref(),
+        Some("folder note")
+    );
     let plain = h.get_all_by_label("Projects").next().expect("Projects row");
     assert_eq!(plain.accesskit_node().description(), None);
 
     let p = name(&h, "Foo");
     click_at(&mut h, p, PointerButton::Primary);
     assert_eq!(active(&mut h), Some(fx.notes().join("Foo/Foo.md")));
-    assert!(!expanded(&mut h, fx.notes().join("Foo")), "the name does not toggle");
+    assert!(
+        !expanded(&mut h, fx.notes().join("Foo")),
+        "the name does not toggle"
+    );
     shot(&mut h, "folder_notes_opened");
 
     let p = chevron(&h, "Foo");
     click_at(&mut h, p, PointerButton::Primary);
     assert!(expanded(&mut h, fx.notes().join("Foo")));
-    assert!(h.query_by_label("Other.md").is_some(), "other children show");
-    assert!(!has_row(&mut h, "Foo.md"), "the note row is hidden inside its folder");
+    assert!(
+        h.query_by_label("Other.md").is_some(),
+        "other children show"
+    );
+    assert!(
+        !has_row(&mut h, "Foo.md"),
+        "the note row is hidden inside its folder"
+    );
     shot(&mut h, "folder_notes_expanded_hidden");
 }
 
 #[test]
 fn middle_click_opens_the_note_in_a_new_tab() {
     let (fx, mut h) = setup(true);
-    h.get_all_by_label("Welcome.md").next().expect("row").click();
+    h.get_all_by_label("Welcome.md")
+        .next()
+        .expect("row")
+        .click();
     settle(&mut h);
     let p = name(&h, "Foo");
     click_at(&mut h, p, PointerButton::Middle);
@@ -117,7 +150,10 @@ fn keyboard_enter_opens_and_arrow_right_expands() {
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(active(&mut h), Some(fx.notes().join("Foo/Foo.md")));
-    assert!(!expanded(&mut h, fx.notes().join("Foo")), "Enter does not toggle");
+    assert!(
+        !expanded(&mut h, fx.notes().join("Foo")),
+        "Enter does not toggle"
+    );
     h.get_all_by_label("Foo").next().expect("row").focus();
     settle(&mut h); // focusing a folder reads its listing
     h.key_press(Key::ArrowRight);
@@ -143,11 +179,29 @@ fn revealing_a_hidden_note_selects_its_folder_row() {
     h.event(Event::PointerMoved(p));
     settle(&mut h); // Foo's listing is read: its note is known and hidden
     let note = fx.notes().join("Foo/Foo.md");
-    h.state_mut().app().state.commands.push(iron_sheets::command::Command::OpenPath { path: note.clone(), new_tab: false, line: None });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(iron_sheets::command::Command::OpenPath {
+            path: note.clone(),
+            new_tab: false,
+            line: None,
+        });
     settle(&mut h);
     shot(&mut h, "folder_notes_reveal");
     let st = &mut h.state_mut().app().state;
-    let i = st.tree.reveal(&fx.notes().join("Foo/Foo.md")).expect("reveal finds a row");
-    assert!(!st.tree.is_expanded(&fx.notes().join("Foo")), "Foo stays collapsed");
-    assert_eq!(st.tree.rows()[i].entry.name, "Foo", "the hidden note is shown by its folder row");
+    let i = st
+        .tree
+        .reveal(&fx.notes().join("Foo/Foo.md"))
+        .expect("reveal finds a row");
+    assert!(
+        !st.tree.is_expanded(&fx.notes().join("Foo")),
+        "Foo stays collapsed"
+    );
+    assert_eq!(
+        st.tree.rows()[i].entry.name,
+        "Foo",
+        "the hidden note is shown by its folder row"
+    );
 }

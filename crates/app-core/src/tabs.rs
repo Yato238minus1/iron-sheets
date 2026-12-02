@@ -38,8 +38,16 @@ impl Tab {
     pub fn new(id: u64, path: PathBuf) -> Tab {
         Tab {
             id,
-            history: if path.as_os_str().is_empty() { Vec::new() } else { vec![path.clone()] },
-            hist_state: if path.as_os_str().is_empty() { Vec::new() } else { vec![None] },
+            history: if path.as_os_str().is_empty() {
+                Vec::new()
+            } else {
+                vec![path.clone()]
+            },
+            hist_state: if path.as_os_str().is_empty() {
+                Vec::new()
+            } else {
+                vec![None]
+            },
             path,
             view: ViewMode::Split,
             hist_pos: 0,
@@ -82,8 +90,16 @@ impl Tab {
             self.hist_state.resize(self.history.len(), None);
         }
         if self.hist_pos < self.hist_state.len() {
-            let cursor = self.cursor.as_ref().or(self.pending_cursor.as_ref()).map_or(0, |c| c.start);
-            let scroll = self.editor_scroll.force.filter(|_| self.editor_scroll.offset == 0.0).unwrap_or(self.editor_scroll.offset);
+            let cursor = self
+                .cursor
+                .as_ref()
+                .or(self.pending_cursor.as_ref())
+                .map_or(0, |c| c.start);
+            let scroll = self
+                .editor_scroll
+                .force
+                .filter(|_| self.editor_scroll.offset == 0.0)
+                .unwrap_or(self.editor_scroll.offset);
             self.hist_state[self.hist_pos] = Some((cursor, scroll));
         }
     }
@@ -134,7 +150,10 @@ pub struct Opened {
 
 impl Tabs {
     pub fn new(untitled_dir: PathBuf) -> Tabs {
-        Tabs { untitled_dir, ..Default::default() }
+        Tabs {
+            untitled_dir,
+            ..Default::default()
+        }
     }
 
     /// True for `<untitled dir>/Untitled-<n>.md`.
@@ -156,7 +175,9 @@ impl Tabs {
 
     /// Path of the active document; `None` for no tab and for a tab without a document.
     pub fn active_path(&self) -> Option<&Path> {
-        self.active_tab().filter(|t| !t.is_empty()).map(|t| t.path.as_path())
+        self.active_tab()
+            .filter(|t| !t.is_empty())
+            .map(|t| t.path.as_path())
     }
 
     /// New empty tab (no document) right after the active one; becomes active.
@@ -212,16 +233,33 @@ impl Tabs {
 
     /// Obsidian-like open: focus an existing tab for `path`; else a new tab when `new_tab` or `!can_replace`
     /// or nothing is active; else replace the active tab's document (pushing history).
-    pub fn open(&mut self, path: &Path, new_tab: bool, can_replace: bool, view: ViewMode) -> Opened {
+    pub fn open(
+        &mut self,
+        path: &Path,
+        new_tab: bool,
+        can_replace: bool,
+        view: ViewMode,
+    ) -> Opened {
         self.open_ex(path, new_tab, can_replace, view, false)
     }
 
     /// Like `open`; with `take_over` the active tab is reused whatever `new_tab` and `can_replace` say (it shows an
     /// empty untitled note that the caller drops), its old path is returned as `released`.
-    pub fn open_ex(&mut self, path: &Path, new_tab: bool, can_replace: bool, view: ViewMode, take_over: bool) -> Opened {
+    pub fn open_ex(
+        &mut self,
+        path: &Path,
+        new_tab: bool,
+        can_replace: bool,
+        view: ViewMode,
+        take_over: bool,
+    ) -> Opened {
         if let Some(i) = self.find(path) {
             self.active = Some(i);
-            return Opened { index: i, released: None, created: false };
+            return Opened {
+                index: i,
+                released: None,
+                created: false,
+            };
         }
         match self.active {
             // An empty tab is always taken over, like Obsidian does.
@@ -233,7 +271,11 @@ impl Tabs {
                 t.hist_pos = 0;
                 t.view = view;
                 t.reset_panes();
-                Opened { index: a, released: None, created: false }
+                Opened {
+                    index: a,
+                    released: None,
+                    created: false,
+                }
             }
             Some(a) if take_over && a < self.tabs.len() => {
                 let t = &mut self.tabs[a];
@@ -243,7 +285,11 @@ impl Tabs {
                 t.hist_pos = 0;
                 t.view = view;
                 t.reset_panes();
-                Opened { index: a, released: Some(old), created: false }
+                Opened {
+                    index: a,
+                    released: Some(old),
+                    created: false,
+                }
             }
             Some(a) if !new_tab && can_replace && a < self.tabs.len() => {
                 let t = &mut self.tabs[a];
@@ -256,12 +302,20 @@ impl Tabs {
                 t.hist_pos = t.history.len() - 1;
                 t.view = view;
                 t.reset_panes();
-                Opened { index: a, released: Some(old), created: false }
+                Opened {
+                    index: a,
+                    released: Some(old),
+                    created: false,
+                }
             }
             _ => {
                 let i = self.push_tab(path.to_path_buf(), view, false);
                 self.active = Some(i);
-                Opened { index: i, released: None, created: true }
+                Opened {
+                    index: i,
+                    released: None,
+                    created: true,
+                }
             }
         }
     }
@@ -270,7 +324,11 @@ impl Tabs {
     pub fn go_history(&mut self, back: bool) -> Option<(usize, PathBuf, PathBuf)> {
         let a = self.active?;
         let t = self.tabs.get_mut(a)?;
-        let pos = if back { t.hist_pos.checked_sub(1)? } else { (t.hist_pos + 1 < t.history.len()).then_some(t.hist_pos + 1)? };
+        let pos = if back {
+            t.hist_pos.checked_sub(1)?
+        } else {
+            (t.hist_pos + 1 < t.history.len()).then_some(t.hist_pos + 1)?
+        };
         t.record_current_history_state();
         t.hist_pos = pos;
         let new = t.history[pos].clone();
@@ -368,7 +426,10 @@ mod tests {
         assert_eq!((i, t.tabs.len(), t.active), (1, 2, Some(1)));
         // `take_over` reuses the active tab whatever the other flags say.
         let o = t.open_ex(&p("b"), true, false, ViewMode::Source, true);
-        assert_eq!((o.index, o.created, o.released), (1, false, Some(u1.clone())));
+        assert_eq!(
+            (o.index, o.created, o.released),
+            (1, false, Some(u1.clone()))
+        );
         assert_eq!(t.tabs.len(), 2);
         assert_eq!(t.tabs[1].history, vec![p("b")]);
         // Without it an untitled tab is not replaced and a new tab is created.
