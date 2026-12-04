@@ -1,4 +1,3 @@
-//! Application directories.
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8,7 +7,6 @@ pub struct AppDirs {
 }
 
 impl AppDirs {
-    /// `IRON_SHEETS_HOME=<dir>` gives `<dir>/config` and `<dir>/cache`; otherwise the platform dirs.
     pub fn discover() -> AppDirs {
         if let Some(home) = std::env::var_os("IRON_SHEETS_HOME") {
             if !home.is_empty() {
@@ -24,7 +22,6 @@ impl AppDirs {
         }
     }
 
-    /// Folder of untitled notes (`<config>/untitled`). Not created until a note needs it.
     pub fn untitled_dir(&self) -> PathBuf {
         self.config.join("untitled")
     }

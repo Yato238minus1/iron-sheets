@@ -1,17 +1,13 @@
-//! Untitled notes: real files `Untitled-<n>.md` in the app data folder, created only once they have content.
-//! Pure path logic plus the move to a final place; nothing here runs at startup.
 use std::io;
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "Untitled-";
 const EXT: &str = "md";
 
-/// Path of untitled note number `n` in `dir`.
 pub fn path_for(dir: &Path, n: u32) -> PathBuf {
     dir.join(format!("{PREFIX}{n}.{EXT}"))
 }
 
-/// The number of `path` when it is an untitled note of `dir` (exactly `<dir>/Untitled-<n>.md`).
 pub fn number_of(dir: &Path, path: &Path) -> Option<u32> {
     if dir.as_os_str().is_empty() || path.parent()? != dir {
         return None;
@@ -24,8 +20,6 @@ pub fn number_of(dir: &Path, path: &Path) -> Option<u32> {
     n.parse().ok()
 }
 
-/// Smallest number that `taken` does not claim and whose file does not exist. Probes single paths (one `stat` each,
-/// normally one in total); the folder is never listed.
 pub fn next_number(dir: &Path, taken: impl Fn(u32) -> bool) -> u32 {
     let mut n = 1;
     while taken(n) || std::fs::symlink_metadata(path_for(dir, n)).is_ok() {
@@ -34,7 +28,6 @@ pub fn next_number(dir: &Path, taken: impl Fn(u32) -> bool) -> u32 {
     n
 }
 
-/// Move `from` to `to`; never overwrites. Falls back to copy + remove when a rename is not possible (other file system).
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
         return Err(io::Error::new(
@@ -45,7 +38,6 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    // Copy to the final name without ever replacing something that appeared meanwhile.
     let mut src = std::fs::File::open(from)?;
     let mut dst = std::fs::OpenOptions::new()
         .write(true)

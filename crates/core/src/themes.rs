@@ -1,17 +1,29 @@
-//! User themes: TOML files in `<config>/themes/*.toml` plus two built-in ones. A theme is a base variant and colour
-//! overrides keyed like `AppConfig::colors_dark` (`accent`, `editor_bg`, ...); unknown keys and bad values are ignored
-//! where the colours are applied. The id of a theme is its file name without `.toml`.
 use crate::paths::AppDirs;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ThemeFile {
     pub id: String,
     pub name: String,
     pub dark: bool,
+    pub both: bool,
     pub colors: BTreeMap<String, String>,
+    pub colors_dark: BTreeMap<String, String>,
+    pub colors_light: BTreeMap<String, String>,
+    pub problems: Vec<String>,
+}
+
+impl ThemeFile {
+    pub fn layers(&self, dark: bool) -> [&BTreeMap<String, String>; 2] {
+        let variant = if dark {
+            &self.colors_dark
+        } else {
+            &self.colors_light
+        };
+        [&self.colors, variant]
+    }
 }
 
 #[derive(Deserialize)]
@@ -19,18 +31,78 @@ struct Raw {
     name: Option<String>,
     base: Option<String>,
     #[serde(default)]
-    colors: BTreeMap<String, String>,
+    colors: toml::Table,
 }
 
-/// (id, file text) of the themes compiled into the binary; a file with the same id wins.
-pub const BUILTIN: [(&str, &str); 2] = [
+fn put(
+    map: &mut BTreeMap<String, String>,
+    problems: &mut Vec<String>,
+    key: String,
+    v: toml::Value,
+    at: &str,
+) {
+    match v {
+        toml::Value::String(s) => {
+            map.insert(key, s);
+        }
+        _ => problems.push(format!("{at}{key} is not a string")),
+    }
+}
+
+pub const BUILTIN: [(&str, &str); 3] = [
     (
         "high-contrast-dark",
-        "name = \"High contrast dark\"\nbase = \"dark\"\n\n[colors]\naccent = \"#1f4e8c\"\neditor_bg = \"#000000\"\neditor_text = \"#ffffff\"\nlink = \"#6cb6ff\"\nheading = \"#ffd866\"\nemphasis = \"#ff9de2\"\nstrong = \"#ffb86c\"\ncode = \"#ff8fa3\"\nquote = \"#b8e0b8\"\nmarker = \"#a0a0a0\"\ncomment = \"#a8d8a8\"\nkeyword = \"#e0a0ff\"\nstring = \"#9fe8a8\"\nnumber = \"#ffc070\"\ntag = \"#80e8e8\"\nmath = \"#ffd080\"\n",
+        "name = \"High contrast dark\"\nbase = \"dark\"\n\n[colors]\naccent = \"#173f72\"\neditor_bg = \"#000000\"\npanel_bg = \"#000000\"\neditor_text = \"#ffffff\"\nlink = \"#6cb6ff\"\nheading = \"#ffd866\"\nemphasis = \"#ff9de2\"\nstrong = \"#ffb86c\"\ncode = \"#ff8fa3\"\nquote = \"#b8e0b8\"\nmarker = \"#a0a0a0\"\ncomment = \"#a8d8a8\"\nkeyword = \"#e0a0ff\"\nstring = \"#9fe8a8\"\nnumber = \"#ffc070\"\ntag = \"#80e8e8\"\nmath = \"#ffd080\"\n",
     ),
     (
         "sepia",
-        "name = \"Sepia\"\nbase = \"light\"\n\n[colors]\naccent = \"#e0c890\"\neditor_bg = \"#f4ecd8\"\neditor_text = \"#3b2f20\"\nlink = \"#0b4a8f\"\nheading = \"#7a3e00\"\nemphasis = \"#7a3a6a\"\nstrong = \"#8a3b00\"\ncode = \"#9a2a44\"\nquote = \"#4f6a4f\"\nmarker = \"#7a6f60\"\ncomment = \"#4f6a4f\"\nkeyword = \"#8a2a8a\"\nstring = \"#1a6a2a\"\nnumber = \"#9a4a00\"\ntag = \"#006a6a\"\nmath = \"#7a4a00\"\n",
+        "name = \"Sepia\"\nbase = \"light\"\n\n[colors]\naccent = \"#e0c890\"\neditor_bg = \"#f4ecd8\"\npanel_bg = \"#f4ecd8\"\neditor_text = \"#3b2f20\"\nlink = \"#0b4a8f\"\nheading = \"#7a3e00\"\nemphasis = \"#7a3a6a\"\nstrong = \"#8a3b00\"\ncode = \"#9a2a44\"\nquote = \"#4f6a4f\"\nmarker = \"#7a6f60\"\ncomment = \"#4f6a4f\"\nkeyword = \"#8a2a8a\"\nstring = \"#1a6a2a\"\nnumber = \"#9a4a00\"\ntag = \"#006a6a\"\nmath = \"#7a4a00\"\n",
+    ),
+    (
+        "fjord",
+        r##"name = "Fjord"
+base = "dark"
+
+[colors]
+panel_bg = "#262b35"
+editor_bg = "#1f232b"
+ui_text = "#c9d1dc"
+ui_text_weak = "#b0bac8"
+ui_text_strong = "#eef2f7"
+ui_link = "#8ec5e8"
+ui_warn = "#e6b673"
+ui_error = "#f08c8c"
+ui_button_bg = "#343b48"
+ui_button_text = "#dde3ea"
+ui_hover_bg = "#3d4554"
+ui_hover_text = "#f4f7fa"
+ui_selection = "#2f4f6f"
+ui_focus_ring = "#a8d4f0"
+ui_separator = "#3a414e"
+editor_text = "#d8dee9"
+editor_heading = "#88c0d0"
+emphasis = "#c9a8d8"
+strong = "#e8b88a"
+code = "#e89aa8"
+editor_code_bg = "#2b313c"
+editor_link = "#8ec5e8"
+quote = "#a9c49a"
+marker = "#7d8796"
+comment = "#93a88a"
+keyword = "#c4a0e0"
+string = "#a9d49a"
+number = "#e8c07d"
+tag = "#7fd0c8"
+math = "#e8c890"
+editor_selection = "#3a5677"
+preview_text = "#d4dae4"
+preview_heading = "#eef2f7"
+preview_link = "#8ec5e8"
+preview_quote_bar = "#4f6a8a"
+preview_code_bg = "#2b313c"
+preview_rule = "#4a5262"
+preview_table_border = "#4a5262"
+"##,
     ),
 ];
 
@@ -38,7 +110,6 @@ pub fn themes_dir(dirs: &AppDirs) -> PathBuf {
     dirs.config.join("themes")
 }
 
-/// Parse one theme file. The error names the file and carries the parser's line information.
 pub fn parse(id: &str, text: &str) -> Result<ThemeFile, String> {
     let raw: Raw = toml::from_str(text).map_err(|e| {
         format!(
@@ -55,26 +126,59 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeFile, String> {
             ));
         }
     };
-    Ok(ThemeFile {
+    let mut t = ThemeFile {
         id: id.to_string(),
         name: raw.name.unwrap_or_else(|| id.to_string()),
         dark,
-        colors: raw.colors,
-    })
+        ..ThemeFile::default()
+    };
+    let mut seen = [false; 2];
+    for (k, v) in raw.colors {
+        match (k.as_str(), v) {
+            (variant @ ("dark" | "light"), toml::Value::Table(tab)) => {
+                let is_dark = variant == "dark";
+                seen[usize::from(is_dark)] = true;
+                let at = format!("{variant}.");
+                let map = if is_dark {
+                    &mut t.colors_dark
+                } else {
+                    &mut t.colors_light
+                };
+                for (k2, v2) in tab {
+                    put(map, &mut t.problems, k2, v2, &at);
+                }
+            }
+            (_, v) => put(&mut t.colors, &mut t.problems, k, v, ""),
+        }
+    }
+    t.both = seen == [true, true];
+    if !t.both && seen[usize::from(!t.dark)] {
+        let (other, base) = if t.dark {
+            ("light", "dark")
+        } else {
+            ("dark", "light")
+        };
+        t.problems
+            .push(format!("[colors.{other}] is ignored: base is {base}"));
+    }
+    Ok(t)
 }
 
-/// The theme `id`: its file in the themes folder (one file is read), else the built-in of that id.
-pub fn load(dirs: &AppDirs, id: &str) -> Result<ThemeFile, String> {
-    // An id is a file stem: never a path.
+fn read(dir: PathBuf, id: &str) -> Option<Result<ThemeFile, String>> {
     let plain = !id.is_empty() && !id.contains(['/', '\\']) && id != "." && id != "..";
-    if plain {
-        match std::fs::read_to_string(themes_dir(dirs).join(format!("{id}.toml"))) {
-            Ok(text) => return parse(id, &text),
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("{id}.toml: {e}"));
-            }
-            Err(_) => {}
-        }
+    if !plain {
+        return None;
+    }
+    match std::fs::read_to_string(dir.join(format!("{id}.toml"))) {
+        Ok(text) => Some(parse(id, &text)),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(Err(format!("{id}.toml: {e}"))),
+        Err(_) => None,
+    }
+}
+
+pub fn load(dirs: &AppDirs, id: &str) -> Result<ThemeFile, String> {
+    if let Some(r) = read(themes_dir(dirs), id) {
+        return r;
     }
     match BUILTIN.iter().find(|(b, _)| *b == id) {
         Some((b, text)) => parse(b, text),
@@ -82,35 +186,50 @@ pub fn load(dirs: &AppDirs, id: &str) -> Result<ThemeFile, String> {
     }
 }
 
-/// (id, display name) of every theme: built-ins, then the files of the themes folder (read now). A file that does not
-/// parse is listed under its id.
+pub fn snippets_dir(dirs: &AppDirs) -> PathBuf {
+    dirs.config.join("snippets")
+}
+
+pub fn load_snippet(dirs: &AppDirs, id: &str) -> Result<ThemeFile, String> {
+    read(snippets_dir(dirs), id).unwrap_or_else(|| Err(format!("snippet \"{id}\" not found")))
+}
+
+fn toml_files(dir: PathBuf) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let id = p.file_stem()?.to_str()?.to_string();
+            (p.extension()? == "toml").then_some((id, p))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+pub fn list_snippets(dirs: &AppDirs) -> Vec<String> {
+    toml_files(snippets_dir(dirs))
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
 pub fn list(dirs: &AppDirs) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = BUILTIN
         .iter()
         .filter_map(|(id, t)| parse(id, t).ok())
         .map(|t| (t.id, t.name))
         .collect();
-    if let Ok(rd) = std::fs::read_dir(themes_dir(dirs)) {
-        let mut files: Vec<(String, String)> = rd
-            .flatten()
-            .filter_map(|e| {
-                let p = e.path();
-                let id = p.file_stem()?.to_str()?.to_string();
-                (p.extension()? == "toml").then(|| {
-                    let name = std::fs::read_to_string(&p)
-                        .ok()
-                        .and_then(|t| parse(&id, &t).ok())
-                        .map_or_else(|| id.clone(), |t| t.name);
-                    (id, name)
-                })
-            })
-            .collect();
-        files.sort();
-        for f in files {
-            match out.iter_mut().find(|(id, _)| *id == f.0) {
-                Some(slot) => *slot = f,
-                None => out.push(f),
-            }
+    for (id, p) in toml_files(themes_dir(dirs)) {
+        let name = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|t| parse(&id, &t).ok())
+            .map_or_else(|| id.clone(), |t| t.name);
+        match out.iter_mut().find(|(i, _)| *i == id) {
+            Some(slot) => slot.1 = name,
+            None => out.push((id, name)),
         }
     }
     out
@@ -166,6 +285,53 @@ mod tests {
         std::fs::write(themes_dir(&dirs).join("readme.txt"), "x").unwrap();
         assert_eq!(load(&dirs, "sepia").unwrap().name, "My sepia");
         let ids: Vec<_> = list(&dirs).into_iter().map(|(i, _)| i).collect();
-        assert_eq!(ids, ["high-contrast-dark", "sepia", "broken", "mine"]);
+        assert_eq!(
+            ids,
+            ["high-contrast-dark", "sepia", "fjord", "broken", "mine"]
+        );
+    }
+
+    #[test]
+    fn variants_stack_on_common_colors_and_both_tables_follow_the_preference() {
+        let t = parse(
+            "p",
+            "[colors]\nlink = \"#111111\"\nheading = \"#222222\"\n[colors.dark]\nlink = \"#333333\"\n[colors.light]\nbad = 3\n",
+        )
+        .unwrap();
+        assert!(t.both);
+        let [common, dark] = t.layers(true);
+        assert_eq!(
+            (common["link"].as_str(), dark["link"].as_str()),
+            ("#111111", "#333333")
+        );
+        assert!(t.layers(false)[1].is_empty());
+        assert_eq!(t.problems, ["light.bad is not a string"]);
+        let one = parse("o", "[colors]\nx = 1\n[colors.dark]\nlink = \"#333333\"\n").unwrap();
+        assert!(!one.both && one.problems == ["x is not a string"]);
+        let off = parse("l", "base = \"light\"\n[colors.dark]\nlink = \"#333333\"\n").unwrap();
+        assert_eq!(off.problems, ["[colors.dark] is ignored: base is light"]);
+    }
+
+    #[test]
+    fn snippets_load_by_id_and_list_sorted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(tmp.path());
+        assert!(list_snippets(&dirs).is_empty(), "no folder: empty");
+        std::fs::create_dir_all(snippets_dir(&dirs)).unwrap();
+        std::fs::write(
+            snippets_dir(&dirs).join("b.toml"),
+            "[colors]\nlink = \"#010203\"",
+        )
+        .unwrap();
+        std::fs::write(snippets_dir(&dirs).join("a.toml"), "").unwrap();
+        std::fs::write(snippets_dir(&dirs).join("c.txt"), "").unwrap();
+        assert_eq!(list_snippets(&dirs), ["a", "b"]);
+        assert_eq!(load_snippet(&dirs, "b").unwrap().colors["link"], "#010203");
+        assert!(
+            load_snippet(&dirs, "sepia")
+                .unwrap_err()
+                .contains("not found")
+        );
+        assert!(load_snippet(&dirs, "../b").is_err());
     }
 }

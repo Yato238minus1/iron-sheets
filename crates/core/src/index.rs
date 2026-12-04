@@ -1,9 +1,7 @@
-//! In-memory note index (outlinks, headings, tags, name resolution, backlinks) and the
-//! background `Indexer` that builds and maintains it.
 use crate::glob::ExcludeSet;
 use crate::kind::FileKind;
 use crate::links::{Heading, NoteScan, OutLink, scan_markdown, scan_typst};
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -13,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
+use unicode_normalization::UnicodeNormalization;
 
 pub type NoteId = u32;
 
@@ -21,7 +20,6 @@ pub struct NoteMeta {
     pub id: NoteId,
     pub path: PathBuf,
     pub root: u16,
-    /// Path relative to the root, '/' separators.
     pub rel: String,
     pub stem: String,
     pub kind: FileKind,
@@ -40,7 +38,6 @@ pub struct Backlink {
     pub line: u32,
 }
 
-/// An indexed file of any kind.
 #[derive(Debug, Clone, Copy)]
 pub struct FileRef<'a> {
     pub path: &'a Path,
@@ -60,12 +57,9 @@ struct FileSlot {
     rel_lc: String,
 }
 
-/// An insert with its allocation-heavy part (lowercasing, copies, stem) done, so the part that runs under the
-/// index write lock is hash-map work only. Build these in parallel, insert them in short write sections.
 pub(crate) struct Prepared {
     path: PathBuf,
     fname: String,
-    /// `vec![path.clone()]`: becomes the `by_fname` bucket when the name is new.
     fname_bucket: Vec<PathBuf>,
     file: FileSlot,
     note: Option<PreparedNote>,
@@ -75,7 +69,6 @@ struct PreparedNote {
     path: PathBuf,
     slot: Slot,
     stem_lc: String,
-    /// Empty with room for one id: becomes the `by_stem` bucket when the stem is new.
     stem_bucket: Vec<NoteId>,
     aliases_lc: Vec<String>,
 }
@@ -88,12 +81,16 @@ impl Prepared {
         kind: FileKind,
         note: Option<NoteData>,
     ) -> Prepared {
-        let rel_lc = rel.to_lowercase();
+        let rel_lc = fold(&rel);
         let fname = rel_lc.rsplit('/').next().unwrap_or("").to_string();
         let note = note.map(|nd| {
             let stem = FileKind::note_stem(&path).unwrap_or_default().into_owned();
-            let stem_lc = stem.to_lowercase();
-            let rel_lc_noext = strip_note_ext(&rel_lc).0.to_string();
+            let stem_lc = fold(stem.trim());
+            let noext = strip_note_ext(&rel_lc).0;
+            let rel_lc_noext = match noext.rsplit_once('/') {
+                Some((dir, name)) => format!("{dir}/{}", name.trim()),
+                None => noext.trim().to_string(),
+            };
             let NoteScan {
                 title,
                 headings,
@@ -102,7 +99,7 @@ impl Prepared {
                 aliases,
                 ..
             } = nd.scan;
-            let aliases_lc = aliases.iter().map(|a| a.to_lowercase()).collect();
+            let aliases_lc = aliases.iter().map(|a| fold(a)).collect();
             let meta = NoteMeta {
                 id: 0,
                 path: path.clone(),
@@ -141,6 +138,15 @@ impl Prepared {
 }
 
 type BacklinkMap = FxHashMap<NoteId, Vec<Backlink>>;
+type TagList = Arc<[(String, u32)]>;
+
+fn same_scan(m: &NoteMeta, s: &NoteScan) -> bool {
+    m.title == s.title
+        && m.headings == s.headings
+        && m.links == s.links
+        && m.tags == s.tags
+        && m.aliases == s.aliases
+}
 
 #[derive(Default)]
 pub struct Index {
@@ -155,6 +161,7 @@ pub struct Index {
     n_notes: usize,
     generation: u64,
     backlink_cache: Mutex<Option<(u64, Arc<BacklinkMap>)>>,
+    tag_cache: Mutex<Option<(u64, TagList)>>,
 }
 
 pub(crate) struct NoteData {
@@ -177,10 +184,6 @@ fn strip_target_prefixes(t: &str) -> &str {
     s
 }
 
-/// Normalize a link target without heap allocations on the common ASCII path:
-/// borrows directly when already lowercase ASCII without `\`, uses a 256-byte
-/// stack buffer for mixed-case/backslash ASCII, and falls back to `String`
-/// only for non-ASCII or targets > 256 bytes.
 #[inline]
 fn with_norm_target<R>(target: &str, f: impl FnOnce(&str) -> R) -> R {
     let s = strip_target_prefixes(target);
@@ -206,7 +209,6 @@ fn with_norm_target<R>(target: &str, f: impl FnOnce(&str) -> R) -> R {
                 b.to_ascii_lowercase()
             };
         }
-        // All bytes are verified ASCII (< 0x80), so UTF-8 validation always succeeds; fallback avoids unwrap.
         if let Ok(norm) = std::str::from_utf8(&buf[..s.len()]) {
             norm
         } else {
@@ -215,13 +217,25 @@ fn with_norm_target<R>(target: &str, f: impl FnOnce(&str) -> R) -> R {
         }
     } else {
         owned = if s.as_bytes().contains(&b'\\') {
-            s.replace('\\', "/").to_lowercase()
+            fold(&s.replace('\\', "/"))
         } else {
-            s.to_lowercase()
+            fold(s)
         };
         &owned
     };
     f(norm)
+}
+
+pub fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        s.to_ascii_lowercase()
+    } else if unicode_normalization::is_nfc_quick(s.chars())
+        == unicode_normalization::IsNormalized::Yes
+    {
+        s.to_lowercase()
+    } else {
+        s.nfc().collect::<String>().to_lowercase()
+    }
 }
 
 fn ends_with_component(hay: &str, needle: &str) -> bool {
@@ -288,6 +302,16 @@ impl Index {
         self.generation
     }
 
+    #[doc(hidden)]
+    pub fn insert_plain_file(&mut self, path: PathBuf, root: u16, rel: String) {
+        let kind = FileKind::from_path(&path);
+        if kind.is_note() {
+            return;
+        }
+        self.insert(path, root, rel, kind, None);
+        self.bump();
+    }
+
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
     }
@@ -302,11 +326,29 @@ impl Index {
         self.slots.get(id as usize)?.as_ref().map(|s| &s.meta)
     }
 
+    pub fn folder_note(&self, dir: &Path) -> Option<&Path> {
+        let name = dir.file_name()?.to_string_lossy();
+        let mut found = None;
+        for m in self
+            .by_stem
+            .get(&fold(name.trim()))?
+            .iter()
+            .filter_map(|&id| self.get(id))
+            .filter(|m| m.stem == name && m.path.parent() == Some(dir))
+        {
+            match m.kind {
+                FileKind::Markdown => return Some(&m.path),
+                FileKind::Typst => found = Some(m.path.as_path()),
+                _ => {}
+            }
+        }
+        found
+    }
+
     pub fn by_path(&self, path: &Path) -> Option<NoteId> {
         self.by_path.get(path).copied()
     }
 
-    /// Every indexed file (notes, images, PDFs, ...).
     pub fn files(&self) -> impl Iterator<Item = FileRef<'_>> {
         self.files.iter().map(|(p, f)| FileRef {
             path: p,
@@ -324,7 +366,6 @@ impl Index {
         ix
     }
 
-    /// Room for `cap` more files: growing a 50k-entry map while readers wait would be a long lock hold.
     pub(crate) fn reserve(&mut self, cap: usize) {
         self.slots.reserve(cap);
         self.files.reserve(cap);
@@ -342,7 +383,15 @@ impl Index {
         self.generation += 1;
     }
 
-    /// Insert or replace a file; notes carry parsed data.
+    fn restamp(&mut self, path: &Path, mtime_ms: u64, size: u64) {
+        if let Some(id) = self.by_path.get(path) {
+            if let Some(Some(slot)) = self.slots.get_mut(*id as usize) {
+                slot.meta.mtime_ms = mtime_ms;
+                slot.meta.size = size;
+            }
+        }
+    }
+
     pub(crate) fn insert(
         &mut self,
         path: PathBuf,
@@ -354,7 +403,6 @@ impl Index {
         self.insert_prepared(Prepared::new(path, root, rel, kind, note));
     }
 
-    /// The map work of `insert`; everything that allocates or lowercases was done in `Prepared::new`, off any lock.
     pub(crate) fn insert_prepared(&mut self, p: Prepared) {
         use std::collections::hash_map::Entry;
         let Prepared {
@@ -383,7 +431,6 @@ impl Index {
         let Some(n) = note else {
             return;
         };
-        // A path new to `files` cannot be a note yet: skip the lookup.
         if replaced {
             if let Some(&id) = self.by_path.get(&n.path) {
                 self.unlink_names(id);
@@ -422,8 +469,8 @@ impl Index {
         let Some(slot) = self.slots[id as usize].as_ref() else {
             return;
         };
-        let stem = slot.meta.stem.to_lowercase();
-        let aliases: Vec<String> = slot.meta.aliases.iter().map(|a| a.to_lowercase()).collect();
+        let stem = fold(slot.meta.stem.trim());
+        let aliases: Vec<String> = slot.meta.aliases.iter().map(|a| fold(a)).collect();
         if let Some(v) = self.by_stem.get_mut(&stem) {
             v.retain(|&x| x != id);
             if v.is_empty() {
@@ -460,11 +507,8 @@ impl Index {
         true
     }
 
-    /// Paths of all indexed files under `dir`.
     pub(crate) fn paths_under(&self, dir: &Path) -> Vec<PathBuf> {
-        // Byte prefix plus separator check: about 10x cheaper than `Path::starts_with` over 50k keys.
         let d = dir.as_os_str().as_encoded_bytes();
-        // Windows accepts `/` as well as `\\`.
         let sep = |c: u8| c == std::path::MAIN_SEPARATOR as u8 || (cfg!(windows) && c == b'/');
         let d = match d.split_last() {
             Some((&c, rest)) if sep(c) && !rest.is_empty() => rest,
@@ -493,10 +537,8 @@ impl Index {
             .map(|(i, _)| i as u16)
     }
 
-    /// Dir-relative targets (`../x`) resolved against `from`'s directory.
     fn resolve_relative(&self, target: &str, from: Option<&Path>) -> Option<NoteId> {
         let trimmed = target.trim();
-        // Check relative prefixes before normalizing backslashes so standard targets allocate nothing.
         if !(trimmed.starts_with("../")
             || trimmed.starts_with("./")
             || trimmed.starts_with("..\\")
@@ -535,7 +577,6 @@ impl Index {
             let slot = self.slots[id as usize].as_ref()?;
             return pred(slot).then_some(id);
         }
-        // Defer TieCtx::new (which probes `self.files`) until at least two candidates actually match.
         let mut first: Option<(NoteId, &'a Slot)> = None;
         let mut best: Option<(TieCtx<'_>, TieKey<'a>, NoteId)> = None;
         for &id in ids {
@@ -577,12 +618,19 @@ impl Index {
         }
         let last = t.rsplit_once('/').map_or(t, |(_, r)| r);
         let (stem_key, has_ext) = strip_note_ext(last);
+        let stem_key = stem_key.trim();
+        let t_noext = match t.rsplit_once('/') {
+            Some((dir, _)) if stem_key.len() != last.len() && !has_ext => {
+                Cow::Owned(format!("{dir}/{stem_key}"))
+            }
+            _ => Cow::Borrowed(t),
+        };
         if let Some(ids) = self.by_stem.get(stem_key) {
             if let Some(id) = self.pick_best_note(ids, from, |slot| {
                 if has_ext {
                     ends_with_component(&slot.rel_lc, t)
                 } else {
-                    ends_with_component(&slot.rel_lc_noext, t)
+                    ends_with_component(&slot.rel_lc_noext, &t_noext)
                 }
             }) {
                 return Some(id);
@@ -652,7 +700,6 @@ impl Index {
             .or_else(|| first.map(|(p, _)| p.clone()))
     }
 
-    /// Any indexed file (images, PDFs, ...) by name or relative path.
     pub fn resolve_file(&self, target: &str, from: Option<&Path>) -> Option<PathBuf> {
         let trimmed = target.trim();
         if (trimmed.starts_with("../")
@@ -681,15 +728,12 @@ impl Index {
             .map(|m| m.path.clone())
     }
 
-    /// Another file than those in `except` already has the name of `path`: its stem for a note (what `[[name]]` matches), its file name otherwise.
     pub fn name_taken(&self, path: &Path, except: &rustc_hash::FxHashSet<PathBuf>) -> bool {
-        let lc = |o: Option<&std::ffi::OsStr>| {
-            o.map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default()
-        };
+        let lc =
+            |o: Option<&std::ffi::OsStr>| o.map(|s| fold(&s.to_string_lossy())).unwrap_or_default();
         if FileKind::from_path(path).is_note() {
             let stem = FileKind::note_stem(path)
-                .map(|s| s.to_lowercase())
+                .map(|s| fold(s.trim()))
                 .unwrap_or_default();
             let ids = self.by_stem.get(&stem);
             ids.is_some_and(|v| {
@@ -701,6 +745,32 @@ impl Index {
             self.by_fname
                 .get(&lc(path.file_name()))
                 .is_some_and(|v| v.iter().any(|p| !except.contains(p)))
+        }
+    }
+
+    pub fn wiki_target(&self, path: &Path) -> String {
+        let note = FileKind::from_path(path).is_note();
+        let short = if note {
+            FileKind::note_stem(path).map(|s| s.into_owned())
+        } else {
+            path.file_name().map(|n| n.to_string_lossy().into_owned())
+        }
+        .unwrap_or_default();
+        let except: rustc_hash::FxHashSet<PathBuf> = std::iter::once(path.to_path_buf()).collect();
+        if !self.name_taken(path, &except) {
+            return short;
+        }
+        let Some(rel) = self.files.get(path).map(|f| f.rel.replace('\\', "/")) else {
+            return short;
+        };
+        if note {
+            let p = Path::new(&rel);
+            if FileKind::is_excalidraw_md(p) && rel.len() > 14 {
+                return rel[..rel.len() - 14].replace('\\', "/");
+            }
+            p.with_extension("").to_string_lossy().replace('\\', "/")
+        } else {
+            rel
         }
     }
 
@@ -732,13 +802,17 @@ impl Index {
         m
     }
 
-    /// Notes linking to `id` (cached per generation).
     pub fn backlinks(&self, id: NoteId) -> Vec<Backlink> {
         self.backlink_map().get(&id).cloned().unwrap_or_default()
     }
 
-    /// `(tag, note count)` sorted by count descending then name.
-    pub fn all_tags(&self) -> Vec<(String, u32)> {
+    pub fn all_tags(&self) -> Arc<[(String, u32)]> {
+        let mut cache = self.tag_cache.lock();
+        if let Some((g, tags)) = cache.as_ref()
+            && *g == self.generation
+        {
+            return tags.clone();
+        }
         let mut m: FxHashMap<&str, u32> = FxHashMap::default();
         for n in self.notes() {
             for t in &n.tags {
@@ -747,7 +821,9 @@ impl Index {
         }
         let mut v: Vec<(String, u32)> = m.into_iter().map(|(k, c)| (k.to_string(), c)).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        v
+        let tags: Arc<[(String, u32)]> = Arc::from(v);
+        *cache = Some((self.generation, tags.clone()));
+        tags
     }
 }
 
@@ -773,16 +849,13 @@ impl<'a> TieCtx<'a> {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Indexer
-// ---------------------------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct IndexStatus {
     pub scanning: bool,
     pub files: u32,
     pub notes: u32,
     pub last_scan_ms: f32,
+    pub failed: bool,
 }
 
 enum Cmd {
@@ -798,7 +871,6 @@ struct Shared {
     reads: AtomicUsize,
     pending: AtomicUsize,
     scans_pending: AtomicUsize,
-    /// See `Indexer::partial`.
     partial: AtomicBool,
 }
 
@@ -808,9 +880,18 @@ impl Shared {
         s.scanning = self.scans_pending.load(Ordering::SeqCst) > 0;
         s
     }
+
+    fn fail_start(&self) {
+        {
+            let mut s = self.status.lock();
+            s.scanning = false;
+            s.failed = true;
+        }
+        self.pending.fetch_sub(1, Ordering::SeqCst);
+        self.scans_pending.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
-/// Read-only handle for observing index status and contents without keeping the worker thread alive.
 #[derive(Clone)]
 pub struct IndexHandle {
     shared: Arc<Shared>,
@@ -825,7 +906,6 @@ impl IndexHandle {
         self.shared.status()
     }
 
-    /// See `Indexer::partial`.
     pub fn partial(&self) -> bool {
         self.shared.partial.load(Ordering::SeqCst)
     }
@@ -834,10 +914,10 @@ impl IndexHandle {
 pub struct Indexer {
     shared: Arc<Shared>,
     tx: Sender<Cmd>,
+    start: Sender<()>,
 }
 
 impl Indexer {
-    /// Returns immediately; the initial scan runs on a background thread.
     pub fn spawn(
         roots: Vec<PathBuf>,
         cache_file: Option<PathBuf>,
@@ -846,7 +926,6 @@ impl Indexer {
         Self::spawn_with(roots, cache_file, notify, ExcludeSet::default())
     }
 
-    /// Like `spawn`; entries matching `excludes` (see `glob::ExcludeSet`) are neither walked nor indexed.
     pub fn spawn_with(
         roots: Vec<PathBuf>,
         cache_file: Option<PathBuf>,
@@ -856,15 +935,23 @@ impl Indexer {
         Self::spawn_after(roots, cache_file, notify, excludes, Duration::ZERO)
     }
 
-    /// Like `spawn_with`; the worker waits `start_delay` before it starts. At app start the CPU and allocator burst of
-    /// hydrating a big index slows the first frames (measured: frame 3 +10 ms on 52k files), a short delay avoids that.
-    /// shortcut: a fixed delay instead of a "first frames are out" signal from the frontend; replace it with that signal when there is one.
     pub fn spawn_after(
         roots: Vec<PathBuf>,
         cache_file: Option<PathBuf>,
         notify: Arc<dyn Fn() + Send + Sync>,
         excludes: ExcludeSet,
-        start_delay: Duration,
+        max_wait: Duration,
+    ) -> Indexer {
+        Self::spawn_inner(roots, cache_file, notify, excludes, max_wait, build_pool)
+    }
+
+    fn spawn_inner(
+        mut roots: Vec<PathBuf>,
+        cache_file: Option<PathBuf>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        excludes: ExcludeSet,
+        max_wait: Duration,
+        build: impl Fn() -> Option<rayon::ThreadPool> + Send + 'static,
     ) -> Indexer {
         let shared = Arc::new(Shared {
             index: Arc::new(RwLock::new(Index::new())),
@@ -878,23 +965,48 @@ impl Indexer {
             partial: AtomicBool::new(false),
         });
         let (tx, rx) = unbounded();
+        let (start, start_rx) = bounded(1);
         let worker_shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("iron-sheets-index".into())
             .spawn(move || {
-                let Some(pool) = build_pool() else {
-                    worker_shared.pending.store(0, Ordering::SeqCst);
-                    worker_shared.scans_pending.store(0, Ordering::SeqCst);
-                    worker_shared.status.lock().scanning = false;
+                if !max_wait.is_zero()
+                    && let Err(RecvTimeoutError::Disconnected) = start_rx.recv_timeout(max_wait)
+                {
                     return;
+                }
+                let mut held = Vec::new();
+                let pool = loop {
+                    if let Some(pool) = build() {
+                        break pool;
+                    }
+                    worker_shared.fail_start();
+                    notify();
+                    loop {
+                        match rx.recv() {
+                            Ok(Cmd::Rescan) => break,
+                            Ok(Cmd::SetRoots(r)) => {
+                                roots = r;
+                                break;
+                            }
+                            Ok(c @ (Cmd::UpdateText(..) | Cmd::FileChanged(_))) => {
+                                worker_shared.pending.fetch_sub(1, Ordering::SeqCst);
+                                held.push(c);
+                            }
+                            Err(_) => return,
+                        }
+                    }
+                    worker_shared.status.lock().failed = false;
                 };
+                worker_shared
+                    .pending
+                    .fetch_add(held.len(), Ordering::SeqCst);
                 let worker = Worker {
                     shared: worker_shared,
                     rx,
                     roots,
                     excludes,
                     pool: Arc::new(pool),
-                    start_delay,
                     disk_cache: None,
                     cache_file,
                     overrides: FxHashSet::default(),
@@ -902,13 +1014,17 @@ impl Indexer {
                     last_notify: Instant::now() - Duration::from_secs(1),
                     pending_notify: false,
                 };
-                worker.run();
+                worker.run(held);
             });
         if spawned.is_err() {
             shared.pending.store(0, Ordering::SeqCst);
             shared.scans_pending.store(0, Ordering::SeqCst);
         }
-        Indexer { shared, tx }
+        Indexer { shared, tx, start }
+    }
+
+    pub fn start_now(&self) {
+        let _ = self.start.try_send(());
     }
 
     fn send(&self, c: Cmd, full: bool) {
@@ -938,10 +1054,6 @@ impl Indexer {
         self.shared.status()
     }
 
-    /// True while the index is being filled section by section (cold scan, or hydrating from the cache) and may not
-    /// hold every note yet. Cleared when that filling ends, which for a warm start is before the reconcile with the disk
-    /// (a swap that can still add or drop notes); `status().scanning` covers that. What must see all notes (search) waits
-    /// for this to clear; browsing (quick-open) may show what is there.
     pub fn partial(&self) -> bool {
         self.shared.partial.load(Ordering::SeqCst)
     }
@@ -954,22 +1066,18 @@ impl Indexer {
         self.send(Cmd::Rescan, true);
     }
 
-    /// Re-index one file (or drop it when gone); a directory triggers a rescan of that subtree.
     pub fn file_changed(&self, path: PathBuf) {
         self.send(Cmd::FileChanged(path), false);
     }
 
-    /// Index unsaved editor content. Call `file_changed` with the path to go back to the disk version.
     pub fn update_from_text(&self, path: &Path, text: &str) {
         self.send(Cmd::UpdateText(path.to_path_buf(), text.to_string()), false);
     }
 
-    /// Number of note files read from disk so far (diagnostics and tests).
     pub fn read_count(&self) -> usize {
         self.shared.reads.load(Ordering::Relaxed)
     }
 
-    /// Block until all queued work is done. Returns false on timeout.
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
         while Instant::now() < end {
@@ -982,9 +1090,7 @@ impl Indexer {
     }
 }
 
-/// The indexer's own pool: all but two cores (UI thread and the rest), at least one thread; the global pool stays free.
 fn build_pool() -> Option<rayon::ThreadPool> {
-    // At least 2: the walk occupies one pool thread while hydrate's chunks need another.
     let n = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .saturating_sub(2)
@@ -996,18 +1102,14 @@ fn build_pool() -> Option<rayon::ThreadPool> {
             .build()
             .ok()
     };
-    // shortcut: with a single thread the walk and hydrate run one after the other (slower, still correct); if even that fails the worker gives up.
     build(n).or_else(|| build(2)).or_else(|| build(1))
 }
 
 const CACHE_MAGIC: &[u8; 8] = b"MDXIDX\0\x01";
-/// 3: `FileKind::Excalidraw` (`.excalidraw` & `.excalidraw.md`), stem & scan updates.
 const CACHE_VERSION: u32 = 3;
 const MAX_NOTE_BYTES: u64 = 16 * 1024 * 1024;
 const NOTIFY_INTERVAL: Duration = Duration::from_millis(50);
-/// Items per write section / cache chunk, at most (a section holds the index write lock for about a millisecond) ...
 const SECTION: usize = 1024;
-/// ... and the first one, small so the first results show up early; sections double up to `SECTION`.
 const FIRST_SECTION: usize = 256;
 
 #[derive(Serialize, Deserialize)]
@@ -1017,7 +1119,6 @@ struct DiskNote {
     scan: NoteScan,
 }
 
-/// A cached file: `note` is `Some` for notes, `None` for images and other files.
 #[derive(Serialize, Deserialize)]
 struct DiskItem {
     root: u16,
@@ -1025,7 +1126,6 @@ struct DiskItem {
     note: Option<DiskNote>,
 }
 
-// Borrowing twins of the types above (same field order, so postcard encodes the same bytes): persist without cloning scans.
 #[derive(Serialize)]
 struct ScanRef<'a> {
     title: &'a Option<String>,
@@ -1049,8 +1149,6 @@ struct ItemRef<'a> {
     note: Option<NoteRef<'a>>,
 }
 
-/// The cache file in memory: header parsed, chunk payloads still encoded (decoded in parallel while hydrating).
-/// Layout: magic, version u32, chunk count u32, item count u32, roots length u32 + postcard `Vec<String>`, then per chunk length u32 + postcard `Vec<DiskItem>`.
 struct RawCache {
     bytes: Vec<u8>,
     roots: Vec<String>,
@@ -1073,7 +1171,6 @@ fn load_raw_cache(file: &Path) -> Option<RawCache> {
     }
     let n = read_u32(&bytes, &mut pos)?;
     let items = read_u32(&bytes, &mut pos)?;
-    // Every item takes at least a few bytes: a count beyond the file size is a garbage header (and would blow up `reserve`).
     if items > bytes.len() {
         return None;
     }
@@ -1099,7 +1196,6 @@ fn load_raw_cache(file: &Path) -> Option<RawCache> {
     })
 }
 
-/// Chunk boundaries for `n` items: `FIRST_SECTION`, doubling up to `SECTION`.
 fn growing_ranges(n: usize) -> Vec<std::ops::Range<usize>> {
     let (mut out, mut start, mut size) = (Vec::new(), 0, FIRST_SECTION);
     while start < n {
@@ -1188,7 +1284,6 @@ fn persist_disk_cache(
     crate::textio::atomic_write(file, &bytes)
 }
 
-/// Test helper: the cached notes by path.
 #[cfg(test)]
 fn load_disk_cache(file: &Path) -> Option<FxHashMap<PathBuf, DiskItem>> {
     let raw = load_raw_cache(file)?;
@@ -1205,7 +1300,6 @@ fn load_disk_cache(file: &Path) -> Option<FxHashMap<PathBuf, DiskItem>> {
     Some(out)
 }
 
-/// `root` + the '/'-separated `rel` with native separators, one allocation.
 fn join_rel(root: &Path, rel: &str) -> PathBuf {
     use std::ffi::OsString;
     let mut s = OsString::with_capacity(root.as_os_str().len() + rel.len() + 1);
@@ -1223,9 +1317,7 @@ fn join_rel(root: &Path, rel: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// A cached relative path must stay inside its root: no empty, `.`, `..`, absolute or drive components.
 fn plausible_rel(rel: &str) -> bool {
-    // `\\` and `:` are legal in Unix file names; only on Windows can they escape the root (`C:x`, `a\\..`).
     let bad_char = |c: &str| cfg!(windows) && (c.contains('\\') || c.contains(':'));
     !rel.is_empty()
         && !Path::new(rel).has_root()
@@ -1234,7 +1326,6 @@ fn plausible_rel(rel: &str) -> bool {
             .all(|c| !c.is_empty() && c != "." && c != ".." && !bad_char(c))
 }
 
-/// True when `rel` or any of its leading components matches `excludes` (what `walk` would have skipped).
 fn rel_excluded(excludes: &ExcludeSet, rel: &str) -> bool {
     let mut end = 0;
     for name in rel.split('/') {
@@ -1247,10 +1338,6 @@ fn rel_excluded(excludes: &ExcludeSet, rel: &str) -> bool {
     false
 }
 
-/// Runs `prep` over `inputs` on `pool` and hands the results to `sink` on the calling thread, in input order, as soon as
-/// the next one is ready: parallel preparation overlapped with the serial (locked) insertion.
-/// The second argument of `sink` tells whether the following result is already waiting.
-/// The caller must not be a thread of `pool` (it blocks waiting for results).
 fn pipeline<I: Send, T: Send>(
     pool: &rayon::ThreadPool,
     inputs: Vec<I>,
@@ -1364,7 +1451,6 @@ impl<'a> Progress<'a> {
     }
 }
 
-/// Parallel breadth-first directory walk. Skips dot entries, does not follow symlinked directories.
 type DirJob = (PathBuf, u16, String);
 
 fn walk(start: Vec<DirJob>, excludes: &ExcludeSet, progress: Option<&Progress<'_>>) -> Vec<Item> {
@@ -1473,7 +1559,6 @@ fn roots_disjoint(roots: &[PathBuf]) -> bool {
 }
 
 struct HydrateInfo {
-    /// Note and non-note entries found in the cache file, before dropping those outside the roots or excluded.
     raw_notes: usize,
     raw_files: usize,
     corrupt: bool,
@@ -1486,7 +1571,6 @@ struct Hydrated {
     corrupt: bool,
 }
 
-/// Clears `Shared::partial` when the filling phase ends, however it ends (also on a panic).
 struct ClearPartial(Arc<Shared>);
 
 impl Drop for ClearPartial {
@@ -1502,7 +1586,6 @@ struct PubState {
     sections: usize,
 }
 
-/// The miss branch of `compute`: read and scan one note (empty scan above `MAX_NOTE_BYTES` or for raw `.excalidraw` JSON); `None` when unreadable.
 fn read_scan(
     shared: &Shared,
     kind: FileKind,
@@ -1520,7 +1603,6 @@ fn read_scan(
     Some(scan_text(kind, path, &String::from_utf8_lossy(&bytes)))
 }
 
-/// A walked file ready to insert, notes read and parsed; `None` when it vanished or is unreadable.
 fn load_item(shared: &Shared, item: Item, read_any: &AtomicBool) -> Option<Prepared> {
     let note = if item.kind.is_note() {
         let md = std::fs::metadata(&item.path).ok()?;
@@ -1545,7 +1627,6 @@ struct Worker {
     roots: Vec<PathBuf>,
     excludes: ExcludeSet,
     pool: Arc<rayon::ThreadPool>,
-    start_delay: Duration,
     disk_cache: Option<RawCache>,
     cache_file: Option<PathBuf>,
     overrides: FxHashSet<PathBuf>,
@@ -1555,10 +1636,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(mut self) {
-        if !self.start_delay.is_zero() {
-            std::thread::sleep(self.start_delay);
-        }
+    fn run(mut self, held: Vec<Cmd>) {
         let mut cache_loaded = false;
         if let Some(f) = &self.cache_file {
             if let Some(c) = load_raw_cache(f) {
@@ -1566,7 +1644,6 @@ impl Worker {
                 cache_loaded = true;
             }
         }
-        // initial scan (counted in pending/scans_pending at spawn)
         let to_persist = self.full_scan(!cache_loaded);
         self.shared.scans_pending.fetch_sub(1, Ordering::SeqCst);
         self.fire();
@@ -1575,6 +1652,9 @@ impl Worker {
         }
         self.shared.pending.fetch_sub(1, Ordering::SeqCst);
         self.disk_cache = None;
+        if !held.is_empty() {
+            self.handle_batch(held);
+        }
         loop {
             let first = if self.pending_notify {
                 let wait = NOTIFY_INTERVAL.saturating_sub(self.last_notify.elapsed());
@@ -1674,8 +1754,6 @@ impl Worker {
         }
     }
 
-    /// Cached entries into `self.shared.index`, in short write sections while the pool decodes the next chunks.
-    /// Entries outside `self.roots` or matching `self.excludes` are dropped. `Some` when a cache was loaded.
     fn hydrate_from_disk_cache(&mut self, progress: &Progress<'_>) -> Option<HydrateInfo> {
         let raw = self.disk_cache.take()?;
         let _partial = ClearPartial(self.shared.clone());
@@ -1761,9 +1839,6 @@ impl Worker {
         Some(info)
     }
 
-    /// Inserts `items` into the shared index in one write section (a few ms at most) and reports progress.
-    /// The generation is bumped for the first section and then at most every `NOTIFY_INTERVAL`, so consumers
-    /// that rebuild per generation are not hammered; `finish_publish` closes the last gap.
     fn publish_section(
         &mut self,
         items: Vec<Prepared>,
@@ -1772,7 +1847,6 @@ impl Worker {
         st: &mut PubState,
         progress: &Progress<'_>,
     ) {
-        // Before the first note is visible, so nobody takes the first section for the whole index.
         self.shared.partial.store(true, Ordering::SeqCst);
         let th = Instant::now();
         let (files, notes, bumped) = {
@@ -1806,8 +1880,6 @@ impl Worker {
         if bumped {
             self.fire();
         }
-        // Readers that poll with `try_read` (the UI) only get in between sections: when the next one is ready
-        // anyway, leave the lock free for half as long as it was held instead of re-taking it at once.
         if backlog {
             std::thread::sleep(hold / 2);
         }
@@ -1820,7 +1892,6 @@ impl Worker {
         }
     }
 
-    /// Cold scan into an empty index: results appear section by section while the pool reads and parses the rest.
     fn scan_progressive(&mut self, items: Vec<Item>, progress: &Progress<'_>) -> ComputeStats {
         let (shared, pool) = (self.shared.clone(), self.pool.clone());
         let _partial = ClearPartial(self.shared.clone());
@@ -1859,10 +1930,6 @@ impl Worker {
         }
     }
 
-    /// Stat + (maybe) read + scan the notes among `items`, in parallel, without holding any index lock across I/O.
-    ///
-    /// When `materialize_reused` is `false` and every walked note hits the index (with matching roots and no
-    /// deletions), `stats.all_notes_unchanged` is set and reused note scans are not cloned into `Entry.note`.
     fn compute(
         &self,
         items: Vec<Item>,
@@ -1874,7 +1941,6 @@ impl Worker {
         let missed_or_new = AtomicBool::new(false);
         let reused_notes = AtomicUsize::new(0);
         let mut entries: Vec<Entry> = {
-            // Only this thread writes the index, so a read guard across the stats blocks nobody (readers share it).
             let guard = self.shared.index.read();
             let ix: &Index = &guard;
             let known = |p: &Path| {
@@ -1964,8 +2030,6 @@ impl Worker {
         )
     }
 
-    /// Reconciles non-note files (`Image` / `Other`) when all notes in `self.shared.index` are unchanged.
-    /// Returns the note count and whether any file was added or removed.
     fn sync_non_notes(&self, entries: Vec<Entry>) -> (usize, bool) {
         let (need_sync, notes_len) = {
             let ix = self.shared.index.read();
@@ -1992,42 +2056,61 @@ impl Worker {
             )
         };
         if !need_sync {
-            // Freeing 50k paths takes milliseconds: not on the scan's critical path.
             self.pool.spawn(move || drop(entries));
             return (notes_len, false);
         }
-        // shortcut: one write section however many files changed; chunk it like `publish_section` if offline bulk adds of non-notes get large.
-        let mut guard = self.shared.index.write();
-        let existing_non_notes = guard.file_count().saturating_sub(guard.len());
-        if existing_non_notes > 0 {
-            let keep: FxHashSet<PathBuf> = entries
-                .iter()
-                .filter(|e| !e.item.kind.is_note())
-                .map(|e| e.item.path.clone())
-                .collect();
-            let stale: Vec<PathBuf> = guard
-                .files
-                .keys()
-                .filter(|p| !guard.by_path.contains_key(*p) && !keep.contains(*p))
-                .cloned()
-                .collect();
-            for p in stale {
-                guard.remove(&p);
-            }
-        }
-        for e in entries {
-            if !e.item.kind.is_note() {
-                let same = guard
+        let (stale, add) = {
+            let ix = self.shared.index.read();
+            let mut stale = Vec::new();
+            if ix.file_count() > ix.len() {
+                let keep: FxHashSet<&Path> = entries
+                    .iter()
+                    .filter(|e| !e.item.kind.is_note())
+                    .map(|e| e.item.path.as_path())
+                    .collect();
+                stale = ix
                     .files
-                    .get(&e.item.path)
-                    .is_some_and(|f| f.root == e.item.root && f.rel == e.item.rel);
-                if !same {
-                    guard.insert(e.item.path, e.item.root, e.item.rel, e.item.kind, None);
+                    .keys()
+                    .filter(|p| !ix.by_path.contains_key(*p) && !keep.contains(p.as_path()))
+                    .cloned()
+                    .collect();
+            }
+            let add: Vec<Prepared> = entries
+                .into_iter()
+                .filter(|e| {
+                    !e.item.kind.is_note()
+                        && !ix
+                            .files
+                            .get(&e.item.path)
+                            .is_some_and(|f| f.root == e.item.root && f.rel == e.item.rel)
+                })
+                .map(|e| Prepared::new(e.item.path, e.item.root, e.item.rel, e.item.kind, None))
+                .collect();
+            (stale, add)
+        };
+        let mut ops = stale
+            .into_iter()
+            .map(Err)
+            .chain(add.into_iter().map(Ok))
+            .peekable();
+        loop {
+            let th = Instant::now();
+            let mut g = self.shared.index.write();
+            for op in ops.by_ref().take(SECTION) {
+                match op {
+                    Err(p) => {
+                        g.remove(&p);
+                    }
+                    Ok(p) => g.insert_prepared(p),
                 }
             }
+            if ops.peek().is_none() {
+                g.bump();
+                return (g.len(), true);
+            }
+            drop(g);
+            std::thread::sleep(th.elapsed() / 2);
         }
-        guard.bump();
-        (guard.len(), true)
     }
 
     fn full_scan(&mut self, force_persist: bool) -> Option<PathBuf> {
@@ -2055,7 +2138,6 @@ impl Worker {
             };
         }
         let progress = Progress::with_floor(&shared, &*notify, t0, files_before);
-        // The walk only needs the file system, the hydration only the cache: run them side by side.
         let (info, items) = std::thread::scope(|sc| {
             let walk_all = || pool.install(|| walk(start.clone(), &excludes, Some(&progress)));
             let walker = std::thread::Builder::new()
@@ -2069,7 +2151,6 @@ impl Worker {
             (info, items)
         });
 
-        // An empty index (cold start, or nothing usable cached) is filled section by section; otherwise reconcile.
         let progressive = self.overrides.is_empty() && self.shared.index.read().file_count() == 0;
         let mut files_changed = false;
         let (stats, notes_changed, final_notes_len) = if progressive {
@@ -2083,7 +2164,6 @@ impl Worker {
                 files_changed = changed;
                 (stats, false, len)
             } else {
-                // Keep unsaved-text notes that vanished from the walk out of the index; build the new index off-lock.
                 let mut fresh = Index::with_capacity(self.roots.clone(), entries.len());
                 pipeline(
                     &pool,
@@ -2130,8 +2210,6 @@ impl Worker {
         self.shared.status.lock().scanning = false;
         let final_files = self.shared.index.read().file_count();
         self.cache_file.clone().filter(|_| match &info {
-            // On a warm initial scan the index was hydrated from the cache, so compare reused notes and file counts
-            // with what was loaded: an unchanged `idx.bin` is not rewritten, offline deletions and filter changes are detected.
             Some(d) => {
                 force_persist
                     || d.corrupt
@@ -2182,9 +2260,7 @@ impl Worker {
         Some((i as u16, s))
     }
 
-    /// Returns true when the index changed.
     fn file_changed(&mut self, path: &Path) -> bool {
-        // Check root containment and excludes first so watcher bursts in ignored/outside paths do zero syscalls and zero locks.
         let (is_root, located) = if self.roots.iter().any(|r| r == path) {
             (true, None)
         } else {
@@ -2244,9 +2320,30 @@ impl Worker {
             None,
             true,
         );
-        let Some(e) = entries.pop() else { return false };
+        let Some(Entry { item, note }) = entries.pop() else {
+            return false;
+        };
         let mut ix = self.shared.index.write();
-        ix.insert(e.item.path, e.item.root, e.item.rel, e.item.kind, e.note);
+        let Some(nd) = note else {
+            if ix
+                .files
+                .get(path)
+                .is_some_and(|f| f.root == item.root && f.rel == item.rel)
+            {
+                return false;
+            }
+            ix.insert(item.path, item.root, item.rel, item.kind, None);
+            return true;
+        };
+        if ix
+            .by_path(path)
+            .and_then(|id| ix.get(id))
+            .is_some_and(|m| same_scan(m, &nd.scan))
+        {
+            ix.restamp(path, nd.mtime_ms, nd.size);
+            return false;
+        }
+        ix.insert(item.path, item.root, item.rel, item.kind, Some(nd));
         true
     }
 
@@ -2264,7 +2361,6 @@ impl Worker {
             .pool
             .install(|| walk(vec![(dir.to_path_buf(), root, rel)], &self.excludes, None));
         let (entries, _) = self.compute(items, None, None, true);
-        // Scan under the read lock: readers (UI queries) keep going during the ~16 ms scan of 50k files.
         let existing = self.shared.index.read().paths_under(dir);
         let mut ix = self.shared.index.write();
         let keep: FxHashSet<&Path> = entries.iter().map(|e| e.item.path.as_path()).collect();
@@ -2289,6 +2385,15 @@ impl Worker {
             return false;
         };
         let scan = scan_text(kind, path, text);
+        let same = {
+            let ix = self.shared.index.read();
+            ix.by_path(path)
+                .and_then(|id| ix.get(id))
+                .is_some_and(|m| same_scan(m, &scan))
+        };
+        if same {
+            return false;
+        }
         let mut ix = self.shared.index.write();
         let mtime_ms = ix
             .by_path(path)
@@ -2366,13 +2471,99 @@ mod tests {
         assert_eq!(ix.resolve("Alpha.md", None), Some(a));
         assert_eq!(ix.resolve("Alpha.typ", None), Some(t));
         assert_eq!(ix.resolve("dir/alpha", None), Some(a));
-        assert_eq!(ix.resolve("other/dir/alpha", None), Some(a)); // falls back to stem
+        assert_eq!(ix.resolve("other/dir/alpha", None), Some(a));
         assert_eq!(ix.resolve("beta note", None), Some(b));
         assert_eq!(ix.resolve("BEE", None), Some(b));
         assert_eq!(ix.resolve("Note.v2", None), Some(v2));
         assert_eq!(ix.resolve("nothing", None), None);
         assert_eq!(ix.resolve("", None), None);
-        assert_eq!(ix.resolve("ir/alpha", None), Some(a)); // stem fallback, not component suffix
+        assert_eq!(ix.resolve("ir/alpha", None), Some(a));
+    }
+
+    #[test]
+    fn resolve_names_with_spaces_digits_and_symbols() {
+        let mut ix = sample();
+        let names = [
+            "My Note 2.md",
+            "v1.2 notes.md",
+            "2024-01-01.md",
+            "Q&A (1).md",
+            "it's + more, ok.md",
+            "100%20 done.md",
+            "My Folder/Sub Note 3.md",
+            "Upper.MD",
+        ];
+        let ids: Vec<NoteId> = names.iter().map(|n| add(&mut ix, "/r1", n, mk())).collect();
+        for (n, id) in names.iter().zip(&ids) {
+            let stem = strip_note_ext(n).0;
+            assert_eq!(ix.resolve(stem, None), Some(*id), "{stem}");
+            assert_eq!(ix.resolve(n, None), Some(*id), "{n}");
+            let last = stem.rsplit('/').next().unwrap_or(stem);
+            assert_eq!(ix.resolve(last, None), Some(*id), "{last}");
+        }
+        assert_eq!(ix.resolve("my folder/sub note 3", None), Some(ids[6]));
+        assert_eq!(
+            ix.resolve("../My Folder/Sub Note 3.md", Some(Path::new("/r1/x/a.md"))),
+            Some(ids[6])
+        );
+        ix.insert(
+            PathBuf::from("/r1/My Pics/img 1.png"),
+            0,
+            "My Pics/img 1.png".into(),
+            FileKind::Image,
+            None,
+        );
+        assert_eq!(
+            ix.resolve_file("My Pics/img 1.png", None),
+            Some(PathBuf::from("/r1/My Pics/img 1.png"))
+        );
+        assert_eq!(
+            ix.resolve_file("img 1.png", None),
+            Some(PathBuf::from("/r1/My Pics/img 1.png"))
+        );
+    }
+
+    #[test]
+    fn resolve_stems_with_outer_spaces() {
+        let mut ix = sample();
+        let trail = add(&mut ix, "/r1", "Trail .md", mk());
+        let lead = add(&mut ix, "/r1", "d/ Lead.md", mk());
+        assert_eq!(ix.resolve("Trail", None), Some(trail));
+        assert_eq!(ix.resolve("Trail .md", None), Some(trail));
+        assert_eq!(ix.resolve("Lead", None), Some(lead));
+        assert_eq!(ix.resolve("d/Lead", None), Some(lead));
+        let root_lead = add(&mut ix, "/r1", "Lead.md", mk());
+        assert_eq!(ix.resolve("d/ Lead", None), Some(lead));
+        assert_eq!(ix.resolve("Lead", None), Some(root_lead));
+        assert!(ix.remove(Path::new("/r1/Trail .md")));
+        assert_eq!(ix.resolve("Trail", None), None);
+        assert!(ix.by_stem.get("trail").is_none());
+    }
+
+    #[test]
+    fn resolve_ignores_unicode_normalization_form() {
+        let mut ix = sample();
+        let nfd = add(&mut ix, "/r1", "U\u{308}bung/Gru\u{308}n.md", mk());
+        let nfc = add(&mut ix, "/r1", "Sch\u{f6}n.md", mk());
+        ix.insert(
+            PathBuf::from("/r1/Ka\u{308}se.png"),
+            0,
+            "Ka\u{308}se.png".into(),
+            FileKind::Image,
+            None,
+        );
+        assert_eq!(ix.resolve("Gr\u{fc}n", None), Some(nfd));
+        assert_eq!(ix.resolve("\u{dc}bung/Gr\u{fc}n", None), Some(nfd));
+        assert_eq!(ix.resolve("Scho\u{308}n", None), Some(nfc));
+        assert_eq!(
+            ix.resolve_file("K\u{e4}se.png", None),
+            Some(PathBuf::from("/r1/Ka\u{308}se.png"))
+        );
+        let none = rustc_hash::FxHashSet::default();
+        assert!(ix.name_taken(Path::new("/r2/Gr\u{fc}n.md"), &none));
+        assert!(ix.name_taken(Path::new("/r2/K\u{e4}se.png"), &none));
+        assert!(ix.remove(Path::new("/r1/U\u{308}bung/Gru\u{308}n.md")));
+        assert_eq!(ix.resolve("Gr\u{fc}n", None), None);
     }
 
     #[test]
@@ -2382,9 +2573,7 @@ mod tests {
         let root_note = add(&mut ix, "/r1", "Note.md", mk());
         let other_root = add(&mut ix, "/r2", "Note.md", mk());
         let sib = add(&mut ix, "/r1", "x/Note.md", mk());
-        // no context: fewest components, then lexicographic across roots (equal rel -> first inserted wins by id order)
         assert_eq!(ix.resolve("note", None), Some(root_note));
-        // same directory wins
         assert_eq!(
             ix.resolve("note", Some(Path::new("/r1/x/other.md"))),
             Some(sib)
@@ -2393,7 +2582,6 @@ mod tests {
             ix.resolve("note", Some(Path::new("/r1/a/b/c/z.md"))),
             Some(far)
         );
-        // same root next
         assert_eq!(
             ix.resolve("note", Some(Path::new("/r2/q/other.md"))),
             Some(other_root)
@@ -2402,9 +2590,7 @@ mod tests {
             ix.resolve("note", Some(Path::new("/r1/q/other.md"))),
             Some(root_note)
         );
-        // path suffix disambiguates
         assert_eq!(ix.resolve("c/note", None), Some(far));
-        // relative
         assert_eq!(
             ix.resolve("../Note", Some(Path::new("/r1/x/other.md"))),
             Some(root_note)
@@ -2518,13 +2704,21 @@ mod tests {
         assert_eq!(ix.backlinks(a), vec![Backlink { from: b, line: 1 }]);
         assert!(ix.backlinks(c).is_empty());
         assert_eq!(
-            ix.all_tags(),
-            vec![("x".to_string(), 2), ("y".to_string(), 1)]
+            ix.all_tags().as_ref(),
+            [("x".to_string(), 2), ("y".to_string(), 1)].as_slice()
         );
-        // cache invalidated by generation bump
+        let tags = ix.all_tags();
+        assert!(
+            Arc::ptr_eq(&tags, &ix.all_tags()),
+            "built once per generation"
+        );
         ix.remove(Path::new("/r1/sub/c.md"));
         ix.bump();
         assert_eq!(ix.backlinks(b).len(), 1);
+        assert!(
+            !Arc::ptr_eq(&tags, &ix.all_tags()),
+            "a new generation builds them again"
+        );
     }
 
     fn write_notes(dir: &Path, n: usize) {
@@ -2548,6 +2742,86 @@ mod tests {
 
     fn noop() -> Arc<dyn Fn() + Send + Sync> {
         Arc::new(|| {})
+    }
+
+    #[test]
+    fn indexer_keeps_the_generation_when_nothing_linkable_changed() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("ws");
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("a.md");
+        let b = root.join("b.md");
+        std::fs::write(&a, "# Title\n\n[[b]] prose one\n").unwrap();
+        std::fs::write(&b, "# B\n").unwrap();
+        let ix = Indexer::spawn(vec![root.clone()], None, noop());
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        let index = ix.index();
+        let generation = || index.read().generation();
+        let stamp = |p: &Path| {
+            let g = index.read();
+            let m = g.get(g.by_path(p).unwrap()).unwrap();
+            (m.mtime_ms, m.size)
+        };
+        let g0 = generation();
+
+        ix.update_from_text(&a, "# Title\n\n[[b]] prose one and more words");
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert_eq!(
+            generation(),
+            g0,
+            "prose typing must not invalidate the index caches"
+        );
+
+        ix.update_from_text(&a, "# Title\n\n[[b]] [[c]]\n");
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert!(generation() > g0, "a new link does");
+        let g1 = generation();
+
+        std::fs::write(&a, "# Title\n\n[[b]] [[c]]\n").unwrap();
+        ix.file_changed(a.clone());
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert_eq!(
+            generation(),
+            g1,
+            "saving the indexed text must not invalidate the index caches"
+        );
+        let md = std::fs::metadata(&a).unwrap();
+        assert_eq!(stamp(&a), (mtime_ms_of(&md), md.len()));
+        let reads = ix.read_count();
+        ix.rescan();
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert_eq!(ix.read_count(), reads, "the saved note is not read again");
+
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&b, "# B\n").unwrap();
+        ix.file_changed(b.clone());
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert_eq!(
+            generation(),
+            g1,
+            "an identical rewrite must not invalidate the index caches"
+        );
+
+        let pic = root.join("pic.png");
+        std::fs::write(&pic, b"not really a png").unwrap();
+        ix.file_changed(pic.clone());
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert!(generation() > g1, "a new plain file does");
+        let g2 = generation();
+        ix.file_changed(pic);
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert_eq!(generation(), g2, "an unchanged plain file does not");
+
+        std::fs::write(&b, "# Other\n\n[[a]]\n").unwrap();
+        ix.file_changed(b.clone());
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert!(generation() > g2, "a changed link does");
+        {
+            let g = index.read();
+            let m = g.get(g.by_path(&b).unwrap()).unwrap();
+            assert_eq!(m.title.as_deref(), Some("Other"));
+            assert_eq!(m.links.len(), 1);
+        }
     }
 
     #[test]
@@ -2584,18 +2858,15 @@ mod tests {
         }
         assert!(cache.exists());
 
-        // rescan with unchanged files reads nothing
         ix.rescan();
         assert!(ix.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix.read_count(), 20);
 
-        // a new indexer with the cache reads nothing either
-        let ix2 = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
+        let ix2 = Indexer::spawn(vec![root.clone()], Some(cache), noop());
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix2.read_count(), 0);
         assert_eq!(ix2.index().read().len(), 20);
 
-        // modify one file (different size) -> exactly one read
         std::fs::write(root.join("note0.md"), "# Changed title\n[[note3]] extra\n").unwrap();
         ix2.rescan();
         assert!(ix2.wait_idle(Duration::from_secs(10)));
@@ -2607,7 +2878,6 @@ mod tests {
             assert_eq!(g.get(id).unwrap().title.as_deref(), Some("Changed title"));
         }
 
-        // single-file change, delete, unsaved text, dir change
         let new = root.join("sub/fresh.md");
         std::fs::write(&new, "# Fresh\n[[note0]]\n").unwrap();
         let gen0 = ix2.index().read().generation();
@@ -2625,7 +2895,7 @@ mod tests {
                 Some("Typing")
             );
         }
-        ix2.rescan(); // unsaved content survives rescans
+        ix2.rescan();
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         {
             let idx2 = ix2.index();
@@ -2635,7 +2905,7 @@ mod tests {
                 Some("Typing")
             );
         }
-        ix2.file_changed(new.clone()); // back to disk version
+        ix2.file_changed(new.clone());
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         {
             let idx2 = ix2.index();
@@ -2646,17 +2916,16 @@ mod tests {
             );
         }
         std::fs::remove_file(&new).unwrap();
-        ix2.file_changed(new.clone());
+        ix2.file_changed(new);
         std::fs::remove_dir_all(root.join("sub")).unwrap();
         ix2.file_changed(root.join("sub"));
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix2.index().read().len(), 10);
 
-        // roots change
         let other = t.path().join("other");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("o.typ"), "= Typst Title\n== Sec\n").unwrap();
-        ix2.set_roots(vec![other.clone()]);
+        ix2.set_roots(vec![other]);
         assert!(ix2.wait_idle(Duration::from_secs(10)));
         let idx2 = ix2.index();
         let g = idx2.read();
@@ -2697,7 +2966,6 @@ mod tests {
         }
         let cache = t.path().join("cache/idx.bin");
 
-        // Build initial cache for 5 notes.
         let ix1 = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
         assert!(ix1.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix1.read_count(), 5);
@@ -2705,7 +2973,6 @@ mod tests {
         assert_eq!(load_disk_cache(&cache).unwrap().len(), 5);
         drop(ix1);
 
-        // Set a deterministic old timestamp on idx.bin; a 100% warm hit must not rewrite it.
         let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         std::fs::OpenOptions::new()
             .write(true)
@@ -2733,7 +3000,6 @@ mod tests {
         );
         drop(ix2);
 
-        // Delete 1 note while offline -> new Indexer must detect deletion and update idx.bin to 4 notes.
         std::fs::remove_file(root.join("note4.md")).unwrap();
         let ix3 = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
         assert!(ix3.wait_idle(Duration::from_secs(10)));
@@ -2747,7 +3013,6 @@ mod tests {
         assert_eq!(load_disk_cache(&cache).unwrap().len(), 4);
         drop(ix3);
 
-        // Next warm start on 4 notes hits cache and again skips rewriting idx.bin.
         std::fs::OpenOptions::new()
             .write(true)
             .open(&cache)
@@ -2761,7 +3026,6 @@ mod tests {
         assert_eq!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past);
         drop(ix4);
 
-        // Delete 1 + add 1 (count stays 4) must still detect miss and rewrite idx.bin.
         std::fs::remove_file(root.join("note3.md")).unwrap();
         std::fs::write(root.join("note5.md"), "# Note 5\n").unwrap();
         let ix5 = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
@@ -2811,7 +3075,6 @@ mod tests {
             None,
         );
 
-        // Multi-stem single-match vs multi-match tie-break (lazy TieCtx).
         assert_eq!(ix.resolve("x/Note", None), Some(sub_note));
         assert_eq!(
             ix.resolve("Note", Some(Path::new("/r1/x/other.md"))),
@@ -2819,14 +3082,12 @@ mod tests {
         );
         assert_eq!(ix.resolve("Note", None), Some(root_note));
 
-        // Mixed-case & backslash targets (<= 256 bytes stack path).
         assert_eq!(ix.resolve("ALPHA", None), Some(alpha));
         assert_eq!(ix.resolve("Dir\\Alpha", None), Some(alpha));
         assert_eq!(ix.resolve("dIr\\AlPhA.MD", None), Some(alpha));
         assert_eq!(ix.resolve("\\dir\\Alpha", None), Some(alpha));
         assert_eq!(ix.resolve("Note.V2", None), Some(v2));
 
-        // Relative ./, ../, .\, ..\ paths with and without context.
         let from_x = Path::new("/r1/x/other.md");
         assert_eq!(ix.resolve("..\\Note", Some(from_x)), Some(root_note));
         assert_eq!(ix.resolve(".\\Note.md", Some(from_x)), Some(sub_note));
@@ -2844,7 +3105,6 @@ mod tests {
             Some(PathBuf::from("/r1/img/Pic.PNG"))
         );
 
-        // Empty / prefix-only targets resolve to None.
         for empty in ["", "   ", "/", "\\", "./", ".\\", "../", "..\\", "/./\\"] {
             assert_eq!(ix.resolve(empty, Some(from_x)), None, "target={empty:?}");
             assert_eq!(
@@ -2854,7 +3114,6 @@ mod tests {
             );
         }
 
-        // Long (> 256 byte) lowercase and mixed-case/backslash targets.
         let deep_lc_target = format!("{}/longtarget", "a".repeat(270));
         assert!(deep_lc_target.len() > 256);
         assert_eq!(ix.resolve(&deep_lc_target, None), Some(deep_lc));
@@ -2862,7 +3121,6 @@ mod tests {
         assert!(deep_mix_target.len() > 256);
         assert_eq!(ix.resolve(&deep_mix_target, None), Some(deep_mix));
 
-        // Non-ASCII Unicode targets (including backslash + length-changing case fold).
         assert_eq!(ix.resolve("äpfel", None), Some(umlaut));
         assert_eq!(ix.resolve("ÄPFEL", None), Some(umlaut));
         assert_eq!(ix.resolve("CAFÉ\\äpfel.md", None), Some(umlaut));
@@ -2895,7 +3153,6 @@ mod tests {
         let gen0 = ix.index().read().generation();
         let reads0 = ix.read_count();
 
-        // Excluded, hidden, outside-root, and missing excluded paths must not bump generation or read files.
         ix.file_changed(root.join("target/junk.md"));
         ix.file_changed(root.join("target/deleted.tmp"));
         ix.file_changed(root.join("missing.tmp"));
@@ -2906,7 +3163,6 @@ mod tests {
         assert_eq!(ix.index().read().generation(), gen0);
         assert_eq!(ix.read_count(), reads0);
 
-        // Same-length unsaved override must still revert to disk content when `file_changed` runs.
         ix.update_from_text(&note, "# Typin\n[[b]]\n");
         assert!(ix.wait_idle(Duration::from_secs(10)));
         {
@@ -2923,6 +3179,140 @@ mod tests {
             let id = g.by_path(&note).unwrap();
             assert_eq!(g.get(id).unwrap().title.as_deref(), Some("Fresh"));
         }
+    }
+
+    #[test]
+    fn start_waits_for_the_signal_or_the_timeout() {
+        let t = tempfile::tempdir().unwrap();
+        write_notes(t.path(), 2);
+        let spawn = |wait| {
+            Indexer::spawn_after(
+                vec![t.path().to_path_buf()],
+                None,
+                Arc::new(|| {}),
+                ExcludeSet::default(),
+                wait,
+            )
+        };
+        let gated = spawn(Duration::from_secs(60));
+        assert!(!gated.wait_idle(Duration::from_millis(100)));
+        assert_eq!(gated.index().read().file_count(), 0);
+        gated.start_now();
+        assert!(gated.wait_idle(Duration::from_secs(10)));
+        assert_eq!(gated.index().read().len(), 2);
+
+        let timed = spawn(Duration::from_millis(20));
+        assert!(timed.wait_idle(Duration::from_secs(10)));
+        assert_eq!(timed.index().read().len(), 2);
+    }
+
+    #[test]
+    fn a_failed_pool_reports_and_a_rescan_retries() {
+        let t = tempfile::tempdir().unwrap();
+        write_notes(t.path(), 2);
+        let tries = Arc::new(AtomicUsize::new(0));
+        let tr = tries.clone();
+        let ix = Indexer::spawn_inner(
+            vec![t.path().to_path_buf()],
+            None,
+            Arc::new(|| {}),
+            ExcludeSet::default(),
+            Duration::ZERO,
+            move || {
+                (tr.fetch_add(1, Ordering::SeqCst) > 1)
+                    .then(build_pool)
+                    .flatten()
+            },
+        );
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        let st = ix.status();
+        assert!(st.failed && !st.scanning, "{st:?}");
+        ix.file_changed(t.path().join("note0.md"));
+        ix.rescan();
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert!(ix.status().failed, "second try fails too");
+        ix.update_from_text(&t.path().join("note0.md"), "# Edited\n");
+        ix.rescan();
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        let st = ix.status();
+        assert!(!st.failed && !st.scanning, "{st:?}");
+        assert_eq!(
+            (ix.index().read().len(), tries.load(Ordering::SeqCst)),
+            (2, 3)
+        );
+        let index = ix.index();
+        let g = index.read();
+        let id = g.by_path(&t.path().join("note0.md")).unwrap();
+        assert_eq!(
+            g.get(id).unwrap().title.as_deref(),
+            Some("Edited"),
+            "held edit applied"
+        );
+    }
+
+    #[test]
+    fn a_held_edit_of_a_file_deleted_meanwhile_leaves_no_ghost() {
+        let t = tempfile::tempdir().unwrap();
+        write_notes(t.path(), 2);
+        let tries = AtomicUsize::new(0);
+        let ix = Indexer::spawn_inner(
+            vec![t.path().to_path_buf()],
+            None,
+            Arc::new(|| {}),
+            ExcludeSet::default(),
+            Duration::ZERO,
+            move || {
+                (tries.fetch_add(1, Ordering::SeqCst) > 0)
+                    .then(build_pool)
+                    .flatten()
+            },
+        );
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        assert!(ix.status().failed);
+        let p = t.path().join("note0.md");
+        ix.update_from_text(&p, "# Edited\n");
+        std::fs::remove_file(&p).unwrap();
+        ix.file_changed(p.clone());
+        ix.rescan();
+        assert!(ix.wait_idle(Duration::from_secs(10)));
+        let index = ix.index();
+        assert!(index.read().by_path(&p).is_none());
+        assert_eq!(index.read().len(), 1);
+    }
+
+    #[test]
+    fn folder_note_comes_from_the_index() {
+        let r = Path::new("/r");
+        let mut ix = Index::new();
+        for rel in [
+            "Foo/Foo.typ",
+            "Foo/Foo.md",
+            "Bar/Bar.typ",
+            "Baz/baz.md",
+            "Foo.md",
+        ] {
+            ix.insert(
+                r.join(rel),
+                0,
+                rel.into(),
+                FileKind::from_path(Path::new(rel)),
+                Some(NoteData {
+                    mtime_ms: 0,
+                    size: 0,
+                    scan: NoteScan::default(),
+                }),
+            );
+        }
+        assert_eq!(
+            ix.folder_note(&r.join("Foo")),
+            Some(r.join("Foo/Foo.md").as_path())
+        );
+        assert_eq!(
+            ix.folder_note(&r.join("Bar")),
+            Some(r.join("Bar/Bar.typ").as_path())
+        );
+        assert_eq!(ix.folder_note(&r.join("Baz")), None);
+        assert_eq!(ix.folder_note(&r.join("Qux")), None);
     }
 
     #[test]
@@ -2947,18 +3337,16 @@ mod tests {
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         assert_eq!(shared.status().files, 25);
 
-        // Immediate second batch within NOTIFY_INTERVAL is throttled (no duplicate notify).
         p.add_files(10);
         assert_eq!(hits.load(Ordering::Relaxed), 1);
 
-        // With a hydrated floor, status.files never resets backwards while files_seen < floor.
         let shared2 = Arc::new(Shared {
             index: Arc::new(RwLock::new(Index::new())),
             status: Mutex::new(IndexStatus {
                 scanning: true,
                 files: 500,
                 notes: 500,
-                last_scan_ms: 0.0,
+                ..Default::default()
             }),
             reads: AtomicUsize::new(0),
             pending: AtomicUsize::new(0),
@@ -2991,7 +3379,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("ws");
         write_notes(&root, 3);
-        let ix = Indexer::spawn(vec![root.clone()], None, noop());
+        let ix = Indexer::spawn(vec![root], None, noop());
         assert!(ix.wait_idle(Duration::from_secs(10)));
         let handle = ix.handle();
         assert!(!handle.status().scanning);
@@ -3088,7 +3476,6 @@ mod tests {
             .set_modified(past)
             .unwrap();
 
-        // Warm start with notes only: hydrates immediately before walk finishes, no extra generation bump, no cache rewrite.
         let (ix2, snaps2) = spawn_recording(
             vec![root.clone()],
             Some(cache.clone()),
@@ -3121,7 +3508,6 @@ mod tests {
         }
         drop(ix2);
 
-        // Warm start when a non-note file exists on disk: hydrates 5 notes while scanning, then adds pic.png cleanly.
         std::fs::write(root.join("pic.png"), b"png").unwrap();
         let (ix3, snaps3) = spawn_recording(
             vec![root.clone()],
@@ -3130,7 +3516,6 @@ mod tests {
         );
         assert!(ix3.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix3.read_count(), 0);
-        // The cache holds non-notes too, so a new image is a change to persist.
         assert_ne!(
             std::fs::metadata(&cache).unwrap().modified().unwrap(),
             past,
@@ -3148,18 +3533,13 @@ mod tests {
         assert!(ix3.index().read().resolve_file("pic.png", None).is_some());
         drop(ix3);
 
-        // Warm start again: images come from the cache, nothing is re-inserted (generation stays) and idx.bin is left alone.
         std::fs::OpenOptions::new()
             .write(true)
             .open(&cache)
             .unwrap()
             .set_modified(past)
             .unwrap();
-        let (ix4, snaps4) = spawn_recording(
-            vec![root.clone()],
-            Some(cache.clone()),
-            ExcludeSet::default(),
-        );
+        let (ix4, snaps4) = spawn_recording(vec![root], Some(cache.clone()), ExcludeSet::default());
         assert!(ix4.wait_idle(Duration::from_secs(10)));
         assert_eq!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past);
         let s = snaps4.lock().unwrap();
@@ -3256,11 +3636,10 @@ mod tests {
         assert!(ix1.wait_idle(Duration::from_secs(10)));
         drop(ix1);
         let good = std::fs::read(&cache).unwrap();
-        // Item count (bytes 16..20) far beyond the file: must not reach `reserve`.
-        let mut huge = good.clone();
+        let mut huge = good;
         huge[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         std::fs::write(&cache, &huge).unwrap();
-        let ix2 = Indexer::spawn(vec![root.clone()], Some(cache.clone()), noop());
+        let ix2 = Indexer::spawn(vec![root], Some(cache), noop());
         assert!(
             ix2.wait_idle(Duration::from_secs(10)),
             "worker must survive a garbage header"
@@ -3270,7 +3649,6 @@ mod tests {
             (6, 6, false)
         );
         drop(ix2);
-        // A path that climbs out of its root is corrupt: not hydrated, everything re-read.
         assert!(
             plausible_rel("a/b.md")
                 && !plausible_rel("../x.md")
@@ -3333,7 +3711,6 @@ mod tests {
         assert!(ix1.wait_idle(Duration::from_secs(10)));
         drop(ix1);
 
-        // Offline changes while closed: modify n0, delete n3, add n4.
         std::fs::write(root.join("n0.md"), "# Updated 0\nextra content\n").unwrap();
         std::fs::remove_file(root.join("n3.md")).unwrap();
         std::fs::write(root.join("n4.md"), "# Added 4\n").unwrap();
@@ -3403,12 +3780,11 @@ mod tests {
         std::fs::write(&other, "# Other\n").unwrap();
 
         let cache = t.path().join("cache/idx.bin");
-        let ix1 = Indexer::spawn(vec![r1.clone(), r2.clone()], Some(cache.clone()), noop());
+        let ix1 = Indexer::spawn(vec![r1.clone(), r2], Some(cache.clone()), noop());
         assert!(ix1.wait_idle(Duration::from_secs(10)));
         assert_eq!(ix1.index().read().len(), 4);
         drop(ix1);
 
-        // Respawn with r2 removed and excludes hiding drafts/ + *.bak.md: stale entries must never hydrate.
         let excludes = ExcludeSet::new(&["drafts", "*.bak.md"]);
         let (ix2, snaps) = spawn_recording(vec![r1.clone()], Some(cache.clone()), excludes.clone());
         assert!(ix2.wait_idle(Duration::from_secs(10)));
@@ -3430,7 +3806,6 @@ mod tests {
         assert_eq!(load_disk_cache(&cache).unwrap().len(), 1);
         drop(ix2);
 
-        // Subsequent launch with the pruned cache does not rewrite idx.bin.
         let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         std::fs::OpenOptions::new()
             .write(true)
@@ -3444,7 +3819,6 @@ mod tests {
         assert_eq!(std::fs::metadata(&cache).unwrap().modified().unwrap(), past);
         drop(ix3);
 
-        // If all cached entries are now excluded, nothing hydrates and cache updates to empty.
         let all_excluded = ExcludeSet::new(&["*.md"]);
         let (ix4, snaps4) = spawn_recording(vec![r1], Some(cache.clone()), all_excluded);
         assert!(ix4.wait_idle(Duration::from_secs(10)));
@@ -3489,13 +3863,11 @@ mod tests {
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let raw_path = root.join("sub/Shape.excalidraw");
         let md_path = root.join("Diagram.excalidraw.md");
-        // Raw JSON has hex colors (`#1e1e1e`) and `[[0,0]]` arrays — must not be scanned as markdown tags/links.
         std::fs::write(&raw_path, r##"{"type":"excalidraw","elements":[{"strokeColor":"#1e1e1e","points":[[0,0],[10,10]]}]}"##).unwrap();
         std::fs::write(&md_path, "---\nexcalidraw-plugin: parsed\n---\n# Excalidraw Data\n## Text Elements\nHello #arch [[Shape]]\n").unwrap();
 
         let ix = Indexer::spawn_with(vec![root.clone()], None, noop(), ExcludeSet::default());
         assert!(ix.wait_idle(Duration::from_secs(10)));
-        // Only `.excalidraw.md` should be read from disk; raw `.excalidraw` skips disk read.
         assert_eq!(ix.read_count(), 1);
 
         let idx = ix.index();
@@ -3510,7 +3882,6 @@ mod tests {
         assert!(g.get(raw_id).unwrap().links.is_empty());
         assert_eq!(g.get(md_id).unwrap().tags, vec!["arch"]);
 
-        // Stem, .excalidraw, .excalidraw.md, and relative resolution
         assert_eq!(g.resolve("Diagram", None), Some(md_id));
         assert_eq!(g.resolve("diagram.excalidraw", None), Some(md_id));
         assert_eq!(g.resolve("diagram.excalidraw.md", None), Some(md_id));

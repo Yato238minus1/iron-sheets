@@ -1,4 +1,3 @@
-//! Debounced recursive file watching with background filtered registration.
 use crate::glob::ExcludeSet;
 use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, unbounded};
 #[cfg(target_os = "linux")]
@@ -10,16 +9,22 @@ use rustc_hash::FxHashSet;
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::collections::VecDeque;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+mod ignore;
+#[cfg(test)]
+use ignore::hidden_under_roots;
+use ignore::should_ignore;
+#[cfg(target_os = "linux")]
+use ignore::{ignored_rel, is_allowed_dir, matching_root, rel_string};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsEvent {
     Changed(PathBuf),
     Removed(PathBuf),
-    /// Events were lost or the backend asked for a full rescan.
     Rescan,
 }
 
@@ -35,14 +40,13 @@ const DYNAMIC_SYNTHETIC_LIMIT: usize = 64;
 enum WatchCmd {
     SetRoots(Vec<PathBuf>),
     SetExcludes(ExcludeSet),
-    /// Walk the roots again (the user raised the OS limit or wants a fresh registration).
     Resync,
     Shutdown,
 }
 
 #[derive(Default)]
 struct Pending {
-    map: HashMap<PathBuf, bool>, // true = removed
+    map: HashMap<PathBuf, bool>,
     order: Vec<PathBuf>,
     rescan: bool,
 }
@@ -82,85 +86,8 @@ impl Pending {
     }
 }
 
-fn matching_root<'a>(path: &'a Path, roots: &'a [PathBuf]) -> Option<(&'a PathBuf, &'a Path)> {
-    let mut best: Option<(&PathBuf, &Path, usize)> = None;
-    for r in roots {
-        if let Ok(rel) = path.strip_prefix(r) {
-            let depth = r.components().count();
-            if best.is_none_or(|(_, _, d)| depth > d) {
-                best = Some((r, rel, depth));
-            }
-        }
-    }
-    best.map(|(r, rel, _)| (r, rel))
-}
-
-fn ignored_rel(rel: &Path, excludes: &ExcludeSet, rel_buf: &mut String) -> bool {
-    rel_buf.clear();
-    let has_excludes = !excludes.is_empty();
-    for comp in rel.components() {
-        if let Component::Normal(os) = comp {
-            let name = os.to_string_lossy();
-            if name.starts_with('.') {
-                return true;
-            }
-            if has_excludes {
-                if !rel_buf.is_empty() {
-                    rel_buf.push('/');
-                }
-                rel_buf.push_str(&name);
-                if excludes.matches(rel_buf, &name) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// True when `path` is outside `roots`, or any component below the matching root starts with '.' or matches `excludes`.
-fn should_ignore(
-    path: &Path,
-    roots: &[PathBuf],
-    excludes: &ExcludeSet,
-    rel_buf: &mut String,
-) -> bool {
-    matching_root(path, roots).is_none_or(|(_, rel)| ignored_rel(rel, excludes, rel_buf))
-}
-
-/// True when any component below the root starts with '.'.
-#[cfg(test)]
-fn hidden_under_roots(path: &Path, roots: &[PathBuf]) -> bool {
-    let mut scratch = String::new();
-    should_ignore(path, roots, &ExcludeSet::default(), &mut scratch)
-}
-
-#[cfg(target_os = "linux")]
-fn is_allowed_dir(
-    dir: &Path,
-    roots: &[PathBuf],
-    excludes: &ExcludeSet,
-    rel_buf: &mut String,
-) -> bool {
-    matching_root(dir, roots).is_some_and(|(_, rel)| !ignored_rel(rel, excludes, rel_buf))
-}
-
 fn is_max_watches(err: &notify::Error) -> bool {
     matches!(err.kind, ErrorKind::MaxFilesWatch)
-}
-
-#[cfg(target_os = "linux")]
-fn rel_string(rel: &Path) -> String {
-    let mut out = String::new();
-    for comp in rel.components() {
-        if let Component::Normal(os) = comp {
-            if !out.is_empty() {
-                out.push('/');
-            }
-            out.push_str(&os.to_string_lossy());
-        }
-    }
-    out
 }
 
 fn absorb_event(
@@ -194,7 +121,6 @@ fn absorb_event(
             }
         }
         EventKind::Modify(ModifyKind::Name(_)) => {
-            // Unknown rename side: decide by existence.
             for p in &ev.paths {
                 if !should_ignore(p, roots, excludes, rel_buf) {
                     let gone = std::fs::symlink_metadata(p).is_err();
@@ -356,7 +282,6 @@ impl Engine {
         if self.watched.remove(path) {
             self.watched.retain(|d| !d.starts_with(path));
             self.completed_roots.retain(|r| !r.starts_with(path));
-            // A slot was freed: re-walk so folders the limit skipped get their watch (and the flag is recomputed).
             if self.max_watches_hit {
                 self.needs_sync = true;
             }
@@ -416,17 +341,11 @@ impl Engine {
             if self.max_watches_hit {
                 break;
             }
-            if !self.watched.contains(&dir) {
-                match self.inner.watch(&dir, RecursiveMode::NonRecursive) {
-                    Ok(()) => {
-                        self.watched.insert(dir.clone());
-                    }
-                    Err(e) if is_max_watches(&e) => {
-                        self.max_watches_hit = true;
-                        break;
-                    }
-                    Err(_) => continue,
+            if !self.ensure_watched(&dir) {
+                if self.max_watches_hit {
+                    break;
                 }
+                continue;
             }
 
             let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -452,14 +371,9 @@ impl Engine {
                 let Ok(ft) = entry.file_type() else {
                     continue;
                 };
-                let child_rel = if rel.is_empty() {
-                    name.as_ref().to_owned()
-                } else {
-                    format!("{rel}/{name}")
-                };
-                if !self.excludes.is_empty() && self.excludes.matches(&child_rel, &name) {
+                let Some(child_rel) = self.child_rel(&rel, &name) else {
                     continue;
-                }
+                };
                 let path = entry.path();
                 if ft.is_dir() {
                     if synthetic_count < DYNAMIC_SYNTHETIC_LIMIT {
@@ -470,7 +384,6 @@ impl Engine {
                         queue.push_back((path, child_rel));
                     }
                 } else if synthetic_count < DYNAMIC_SYNTHETIC_LIMIT && ft.is_file() {
-                    // Emit files created in the microsecond race before the new dir's watch attached.
                     self.pending.set(path, false);
                     synthetic_count += 1;
                 }
@@ -480,136 +393,163 @@ impl Engine {
     }
 
     #[cfg(target_os = "linux")]
+    fn ensure_watched(&mut self, dir: &Path) -> bool {
+        if self.watched.contains(dir) {
+            return true;
+        }
+        match self.inner.watch(dir, RecursiveMode::NonRecursive) {
+            Ok(()) => {
+                self.watched.insert(dir.to_path_buf());
+                true
+            }
+            Err(e) => {
+                if is_max_watches(&e) {
+                    self.max_watches_hit = true;
+                }
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn child_rel(&self, rel: &str, name: &str) -> Option<String> {
+        let child_rel = if rel.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{rel}/{name}")
+        };
+        if !self.excludes.is_empty() && self.excludes.matches(&child_rel, name) {
+            return None;
+        }
+        Some(child_rel)
+    }
+
+    #[cfg(target_os = "linux")]
     fn sync_watches(
         &mut self,
         cmd_rx: &Receiver<WatchCmd>,
         ev_rx: &Receiver<notify::Result<notify::Event>>,
         on_events: &dyn Fn(Vec<FsEvent>),
     ) -> bool {
-        'sync: loop {
+        loop {
             self.needs_sync = false;
             match self.poll_cmds(cmd_rx) {
                 PollCmd::None | PollCmd::Updated => {}
                 PollCmd::Shutdown => return false,
             }
+            self.unwatch_disallowed();
 
-            let roots = &self.roots;
-            let excludes = &self.excludes;
-            let scratch = &mut self.rel_scratch;
-            let mut unwatched_any = false;
-            self.watched.retain(|dir| {
-                if is_allowed_dir(dir, roots, excludes, scratch) {
-                    true
-                } else {
-                    let _ = self.inner.unwatch(dir);
-                    unwatched_any = true;
-                    false
-                }
-            });
-            self.completed_roots.retain(|r| roots.contains(r));
-            if unwatched_any {
-                self.max_watches_hit = false;
-            }
-
-            let mut queue = VecDeque::new();
-            let mut walking_roots = Vec::new();
-            for r in &self.roots {
-                if self.completed_roots.contains(r) {
-                    continue;
-                }
-                if std::fs::metadata(r).is_ok_and(|m| m.is_dir()) {
-                    queue.push_back((r.clone(), String::new()));
-                    walking_roots.push(r.clone());
-                }
-            }
-            if queue.is_empty() {
+            let walking_roots: Vec<PathBuf> = self
+                .roots
+                .iter()
+                .filter(|r| {
+                    !self.completed_roots.contains(*r)
+                        && std::fs::metadata(r).is_ok_and(|m| m.is_dir())
+                })
+                .cloned()
+                .collect();
+            if walking_roots.is_empty() {
                 return true;
             }
 
             self.max_watches_hit = false;
-            let mut visited = 0usize;
-            let mut entries_seen = 0usize;
-
-            while let Some((dir, rel)) = queue.pop_front() {
-                if visited != 0 && visited.is_multiple_of(WALK_CMD_CHECK_INTERVAL) {
-                    match self.check_walk_interrupt(cmd_rx, on_events) {
-                        WalkInterrupt::None => {}
-                        WalkInterrupt::Restart => continue 'sync,
-                        WalkInterrupt::Shutdown => return false,
-                    }
-                    for _ in 0..64 {
-                        match ev_rx.try_recv() {
-                            Ok(res) => {
-                                if !self.handle_event(res, cmd_rx, on_events) {
-                                    return false;
-                                }
-                                if self.needs_sync {
-                                    continue 'sync;
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    self.flush_if_max_latency(on_events);
-                }
-                visited += 1;
-
-                if self.max_watches_hit {
-                    break;
-                }
-                if !self.watched.contains(&dir) {
-                    match self.inner.watch(&dir, RecursiveMode::NonRecursive) {
-                        Ok(()) => {
-                            self.watched.insert(dir.clone());
-                        }
-                        Err(e) if is_max_watches(&e) => {
-                            self.max_watches_hit = true;
-                            break;
-                        }
-                        Err(_) => continue,
-                    }
-                }
-
-                let Ok(rd) = std::fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in rd.flatten() {
-                    entries_seen += 1;
-                    if entries_seen.is_multiple_of(ENTRY_CMD_CHECK_INTERVAL) {
-                        match self.check_walk_interrupt(cmd_rx, on_events) {
-                            WalkInterrupt::None => {}
-                            WalkInterrupt::Restart => continue 'sync,
-                            WalkInterrupt::Shutdown => return false,
-                        }
-                    }
-                    let name_os = entry.file_name();
-                    let name = name_os.to_string_lossy();
-                    if name.starts_with('.') {
-                        continue;
-                    }
-                    let Ok(ft) = entry.file_type() else {
-                        continue;
-                    };
-                    if !ft.is_dir() {
-                        continue;
-                    }
-                    let child_rel = if rel.is_empty() {
-                        name.as_ref().to_owned()
-                    } else {
-                        format!("{rel}/{name}")
-                    };
-                    if !self.excludes.is_empty() && self.excludes.matches(&child_rel, &name) {
-                        continue;
-                    }
-                    queue.push_back((entry.path(), child_rel));
-                }
+            match self.walk_roots(&walking_roots, cmd_rx, ev_rx, on_events) {
+                WalkInterrupt::None => {}
+                WalkInterrupt::Restart => continue,
+                WalkInterrupt::Shutdown => return false,
             }
-
             if !self.max_watches_hit {
                 self.completed_roots.extend(walking_roots);
             }
             return true;
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unwatch_disallowed(&mut self) {
+        let roots = &self.roots;
+        let excludes = &self.excludes;
+        let scratch = &mut self.rel_scratch;
+        let mut unwatched_any = false;
+        self.watched.retain(|dir| {
+            if is_allowed_dir(dir, roots, excludes, scratch) {
+                true
+            } else {
+                let _ = self.inner.unwatch(dir);
+                unwatched_any = true;
+                false
+            }
+        });
+        self.completed_roots.retain(|r| roots.contains(r));
+        if unwatched_any {
+            self.max_watches_hit = false;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn walk_roots(
+        &mut self,
+        roots: &[PathBuf],
+        cmd_rx: &Receiver<WatchCmd>,
+        ev_rx: &Receiver<notify::Result<notify::Event>>,
+        on_events: &dyn Fn(Vec<FsEvent>),
+    ) -> WalkInterrupt {
+        let mut queue: VecDeque<(PathBuf, String)> =
+            roots.iter().map(|r| (r.clone(), String::new())).collect();
+        let mut visited = 0usize;
+        let mut entries_seen = 0usize;
+
+        while let Some((dir, rel)) = queue.pop_front() {
+            if visited != 0 && visited.is_multiple_of(WALK_CMD_CHECK_INTERVAL) {
+                match self.check_walk_interrupt(cmd_rx, on_events) {
+                    WalkInterrupt::None => {}
+                    stop => return stop,
+                }
+                for _ in 0..64 {
+                    let Ok(res) = ev_rx.try_recv() else { break };
+                    if !self.handle_event(res, cmd_rx, on_events) {
+                        return WalkInterrupt::Shutdown;
+                    }
+                    if self.needs_sync {
+                        return WalkInterrupt::Restart;
+                    }
+                }
+                self.flush_if_max_latency(on_events);
+            }
+            visited += 1;
+
+            if self.max_watches_hit {
+                break;
+            }
+            if !self.ensure_watched(&dir) {
+                if self.max_watches_hit {
+                    break;
+                }
+                continue;
+            }
+
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                entries_seen += 1;
+                if entries_seen.is_multiple_of(ENTRY_CMD_CHECK_INTERVAL) {
+                    match self.check_walk_interrupt(cmd_rx, on_events) {
+                        WalkInterrupt::None => {}
+                        stop => return stop,
+                    }
+                }
+                let name_os = entry.file_name();
+                let name = name_os.to_string_lossy();
+                if name.starts_with('.') || !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    continue;
+                }
+                if let Some(child_rel) = self.child_rel(&rel, &name) {
+                    queue.push_back((entry.path(), child_rel));
+                }
+            }
+        }
+        WalkInterrupt::None
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -784,7 +724,7 @@ fn run_loop(
     limit.store(engine.limit_hit(), Ordering::Release);
     registered.store(true, Ordering::Release);
     if engine.limit_hit() {
-        on_events(Vec::new()); // wakes the UI so the notice shows without waiting for a repaint
+        on_events(Vec::new());
     }
 
     'outer: loop {
@@ -869,8 +809,6 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// `None` when no backend is available. Events are debounced (~150 ms) and coalesced;
-    /// `on_events` runs on a background thread.
     pub fn new(
         roots: &[PathBuf],
         on_events: impl Fn(Vec<FsEvent>) + Send + 'static,
@@ -878,7 +816,6 @@ impl Watcher {
         Self::new_with_excludes(roots, ExcludeSet::default(), on_events)
     }
 
-    /// Like [`Watcher::new`], also skipping and filtering paths matching `excludes`.
     pub fn new_with_excludes(
         roots: &[PathBuf],
         excludes: ExcludeSet,
@@ -910,18 +847,14 @@ impl Watcher {
         })
     }
 
-    /// The initial registration of the root folders has finished (startup diagnostics).
     pub fn registered(&self) -> bool {
         self.registered.load(Ordering::Acquire)
     }
 
-    /// The OS ran out of watch slots (Linux `fs.inotify.max_user_watches`): changes in some folders are not detected.
-    /// Updated after each registration pass and event batch; always false elsewhere.
     pub fn limit_hit(&self) -> bool {
         self.limit.load(Ordering::Relaxed)
     }
 
-    /// Register the roots again; folders that did not fit before are tried once more.
     pub fn resync(&self) {
         let _ = self.cmd_tx.send(WatchCmd::Resync);
     }
@@ -1065,7 +998,6 @@ mod tests {
         std::fs::create_dir_all(&root_a).unwrap();
         std::fs::create_dir_all(&root_b).unwrap();
 
-        // Build ~360 subdirs in root_a (300 normal + .git + node_modules) and 100 in root_b.
         for parent_idx in 0..15 {
             let dir_a = root_a.join(format!("dir_{parent_idx:02}"));
             for sub_idx in 0..20 {
@@ -1125,11 +1057,9 @@ mod tests {
             set_roots_elapsed
         );
 
-        // Give the background thread a moment to finish initial registration over the ~300 dirs.
         std::thread::sleep(Duration::from_millis(250));
         drain_events(&rx);
 
-        // 1. Modifying a normal file delivers FsEvent::Changed.
         std::fs::write(&normal_file, "v2").unwrap();
         assert!(wait_for(
             &rx,
@@ -1137,7 +1067,6 @@ mod tests {
             5
         ));
 
-        // 2. Creating a new subdirectory and modifying a file inside it delivers events.
         let fresh_dir = root_b.join("fresh_sub/nested");
         std::fs::create_dir_all(&fresh_dir).unwrap();
         let fresh_file = fresh_dir.join("fresh.md");
@@ -1154,7 +1083,6 @@ mod tests {
             5
         ));
 
-        // 3. Modifying excluded/hidden paths produces NO events while sentinel normal file does.
         std::thread::sleep(Duration::from_millis(200));
         drain_events(&rx);
         std::fs::write(&excluded_file, "v2").unwrap();
@@ -1208,7 +1136,6 @@ mod tests {
             eprintln!("no watcher backend; skipping");
             return;
         };
-        // Immediately switch roots while r1 walk is still running or queued.
         w.set_roots(std::slice::from_ref(&r2));
         std::thread::sleep(Duration::from_millis(250));
         drain_events(&rx);
@@ -1338,20 +1265,17 @@ mod tests {
         assert!(engine.handle_event(Ok(ev_r2), &cmd_rx, &on_events));
         assert!(!engine.pending.is_empty());
 
-        // Remove r1 while keeping r2: stale.md from r1 is pruned, keep.md stays.
         assert!(engine.apply_single_cmd(WatchCmd::SetRoots(vec![r2.clone()])));
         assert_eq!(
             engine.pending.take(),
             vec![FsEvent::Changed(r2.join("keep.md"))]
         );
 
-        // Late event arriving from removed r1 is filtered out by should_ignore.
         let late_r1 =
             notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(r1.join("late.md"));
         assert!(engine.handle_event(Ok(late_r1), &cmd_rx, &on_events));
         assert!(engine.pending.is_empty());
 
-        // Pending only from r1, then set_roots(&[]) clears pending and timestamps and ignores late r1 events.
         assert!(engine.apply_single_cmd(WatchCmd::SetRoots(vec![r1.clone()])));
         assert!(
             engine.handle_event(
@@ -1406,7 +1330,6 @@ mod tests {
             );
         });
 
-        // Queue a pending event on r1, immediately switch roots to r2, then send a late r1 event and an r2 event.
         let r1_stale = t.path().join("r1/stale.md");
         let r1_late = t.path().join("r1/late.md");
         let r2_keep = r2.join("keep.md");
@@ -1415,7 +1338,7 @@ mod tests {
                 notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(r1_stale.clone())
             ))
             .unwrap();
-        cmd_tx.send(WatchCmd::SetRoots(vec![r2.clone()])).unwrap();
+        cmd_tx.send(WatchCmd::SetRoots(vec![r2])).unwrap();
         ev_tx
             .send(Ok(
                 notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(r1_late.clone())

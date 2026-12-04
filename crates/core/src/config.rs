@@ -1,4 +1,3 @@
-//! Application configuration (JSON). Loading never fails.
 use crate::paths::AppDirs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,17 +18,99 @@ pub enum ViewMode {
     #[default]
     Split,
     Preview,
+    Live,
 }
 
-/// Syntax of math inside Markdown notes (`$...$`, `$$...$$`, ```` ```math ````). `.typ` notes always use Typst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MathSyntax {
-    /// Detected per formula (`\name`, `\\`, `^{`, `_{` mean LaTeX), falling back to the other syntax on an error.
     #[default]
     Auto,
     Typst,
     Latex,
 }
+
+pub trait ChoiceId {
+    fn id(&self) -> &str;
+    fn set_id(&mut self, id: &str);
+}
+
+impl ChoiceId for String {
+    fn id(&self) -> &str {
+        self
+    }
+    fn set_id(&mut self, id: &str) {
+        id.clone_into(self);
+    }
+}
+
+macro_rules! choice {
+    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $v:ident = $s:literal),+ $(,)? }) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+        #[serde(from = "String", into = "&'static str")]
+        pub enum $name {
+            #[default]
+            $($(#[$vm])* $v),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self { $($name::$v => $s),+ }
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(s: String) -> Self {
+                match s.as_str() { $($s => $name::$v,)+ _ => $name::default() }
+            }
+        }
+
+        impl From<$name> for &'static str {
+            fn from(v: $name) -> Self {
+                v.as_str()
+            }
+        }
+
+        impl ChoiceId for $name {
+            fn id(&self) -> &str {
+                self.as_str()
+            }
+            fn set_id(&mut self, id: &str) {
+                *self = id.to_owned().into();
+            }
+        }
+    };
+}
+
+choice!(
+    EmbedMode { Inline = "", Collapsed = "collapsed", Link = "link" }
+);
+choice!(
+    PagePreview { WithCtrl = "", Always = "always", Off = "off" }
+);
+choice!(
+    UpdateLinks { Ask = "", Always = "always", Never = "never" }
+);
+choice!(
+    MermaidRender { WhileTyping = "", OnSave = "save" }
+);
+choice!(
+    SymbolInsertMode {
+        Auto = "auto",
+        Name = "name",
+        SymName = "sym",
+        Character = "char",
+    }
+);
+choice!(
+    VlinkWords { Whole = "", Start = "start", Any = "any" }
+);
+choice!(
+    AttachmentMode { Subfolder = "", Same = "same", Root = "root", Folder = "folder" }
+);
+choice!(
+    SyncAlign { Top = "top", Caret = "caret" }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -37,6 +118,7 @@ pub struct WindowGeom {
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
+    pub fullscreen: bool,
 }
 
 impl Default for WindowGeom {
@@ -45,12 +127,11 @@ impl Default for WindowGeom {
             width: 1200.0,
             height: 800.0,
             maximized: false,
+            fullscreen: false,
         }
     }
 }
 
-/// Geometry and open state of an auxiliary OS window (Settings). Plain numbers, no GUI types. `x`/`y` are the outer
-/// window position in points; they stay `None` where the platform does not report a position (Wayland).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AuxWindowGeom {
@@ -73,11 +154,28 @@ impl Default for AuxWindowGeom {
     }
 }
 
-/// Junk folders no note lives in; skipped by tree, index and watcher at any depth.
 pub const DEFAULT_EXCLUDES: [&str; 2] = ["node_modules", "__pycache__"];
+
+fn default_spell_dirs() -> Vec<String> {
+    if cfg!(unix) {
+        [
+            "~/.config/hunspell",
+            "/usr/share/hunspell",
+            "/usr/share/myspell",
+        ]
+        .map(String::from)
+        .to_vec()
+    } else {
+        Vec::new()
+    }
+}
 
 fn no_excludes_rev() -> u32 {
     0
+}
+
+fn default_typewriter_height() -> f32 {
+    0.5
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,120 +184,115 @@ pub struct AppConfig {
     pub last_workspace: Option<String>,
     pub theme: ThemePref,
     pub ui_zoom: f32,
-    /// Multiplier for mouse-wheel scrolling everywhere (1.0 = the toolkit default).
     pub scroll_speed: f32,
     pub editor_font_size: f32,
     pub preview_font_size: f32,
     pub autosave: bool,
     pub autosave_delay_ms: u32,
     pub sync_scroll: bool,
-    /// Markdown preview uses the whole pane width instead of a 900 px column.
+    #[serde(default)]
+    pub sync_align: SyncAlign,
     pub preview_full_width: bool,
-    /// How `![[note]]` embeds show in the preview: empty = inline, `collapsed` (title row, click to expand), `link`.
-    pub embed_mode: String,
-    /// Page preview popup on link hover: empty = with Ctrl, `always`, `off`.
-    pub page_preview: String,
-    /// Embeds inside embeds are drawn down to this depth.
+    pub preview_show_caret: bool,
+    pub preview_soft_breaks: bool,
+    pub embed_mode: EmbedMode,
+    pub page_preview: PagePreview,
     pub embed_max_depth: u32,
+    pub embed_edit_depth: u32,
+    pub embed_in_source: bool,
     pub default_view: ViewMode,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
-    /// Sidebar views in header order; an id with a leading `-` is hidden. Empty = the default order, all shown;
-    /// unknown ids are ignored and views missing here are appended (see `settings_model::sidebar_layout`).
     pub sidebar_views: Vec<String>,
     pub window: Option<WindowGeom>,
     pub show_hidden_files: bool,
     pub typst_system_fonts: bool,
-    /// Only differences from the default keymap: command id -> shortcut strings (empty list = unbound).
     pub keybindings: BTreeMap<String, Vec<String>>,
     pub restore_session: bool,
-    /// Rewrite links to a renamed or moved note: empty = ask, `always`, `never`.
-    pub update_links: String,
+    pub update_links: UpdateLinks,
     pub editor_wrap: bool,
-    /// Line numbers in the source editor gutter.
     pub show_line_numbers: bool,
-    /// Typing an opening bracket or quote also inserts the closing one.
+    pub end_space: f32,
+    pub typewriter: bool,
+    #[serde(default = "default_typewriter_height")]
+    pub typewriter_height: f32,
     pub auto_close_brackets: bool,
-    /// Markdown/Typst highlighting is skipped above this many KiB.
+    pub completion_on_type: bool,
+    pub completion_arrow_keys: bool,
+    pub middle_click_paste: bool,
     pub highlight_limit_kb: u32,
-    /// Notes above the size limit: highlight the part around the viewport (Markdown) instead of nothing.
     pub highlight_big_partial: bool,
     pub math_in_markdown: bool,
-    /// Fenced ```mermaid blocks render as diagrams in the Markdown preview.
     pub render_mermaid: bool,
-    /// When an edited diagram renders again: "" while typing (after a short pause), "save" when the note is saved.
-    pub mermaid_render: String,
-    /// Module "Kanban boards": `kanban-plugin` notes show as a board in Preview.
+    pub mermaid_render: MermaidRender,
     pub module_kanban: bool,
-    /// Module "Code highlighting": fenced code blocks in Preview are coloured by language.
     pub module_codehl: bool,
-    /// Module "Git integration": branch in status bar, status badges in tree, diff markers in editor gutter.
     pub module_git: bool,
-    /// Module "Calendar": month grid in the sidebar and daily notes.
     pub module_calendar: bool,
-    /// Daily notes: folder relative to the first workspace root, file name pattern (`YYYY`, `MM`, `DD`; no extension),
-    /// and an optional template note (path relative to the first root, or absolute); empty template = `# <name>`.
+    pub module_spell: bool,
+    pub spell_dirs: Vec<String>,
+    pub spell_langs_off: Vec<String>,
     pub daily_folder: String,
     pub daily_format: String,
     pub daily_template: String,
-    /// Syntax of math in Markdown notes; missing in old config files (then Typst).
+    pub daily_root: String,
+    pub tab_width: u8,
+    pub tab_spaces: bool,
     pub math_syntax: MathSyntax,
-    /// Show files that are neither notes nor images in the file tree.
+    pub math_lenient_inline: bool,
+    pub math_badge_block: bool,
+    pub math_badge_inline: bool,
+    pub math_badge_auto_only: bool,
+    pub math_badge_source: bool,
     pub show_other_files: bool,
-    /// A folder with a note named like it (`Foo/Foo.md`) opens that note when clicked in the tree.
     pub folder_notes: bool,
-    /// Leave the folder note itself out of its folder's rows.
     pub folder_note_hide: bool,
-    /// Glob patterns kept out of the tree and the index (see `glob::ExcludeSet`).
+    pub tree_highlight_link: bool,
     pub exclude_globs: Vec<String>,
-    /// 0 = file written before the default excludes existed (its empty `exclude_globs` meant "never set").
     #[serde(default = "no_excludes_rev")]
     pub excludes_rev: u32,
     pub links_new_tab: bool,
-    /// Ask before moving a file or folder to the trash.
+    pub mouse_nav_buttons: bool,
+    pub web_links_in_tab: bool,
+    pub web_recent: Vec<String>,
     pub confirm_trash: bool,
-    /// "auto", "name", "sym" or "char".
-    pub symbol_insert_mode: String,
+    pub symbol_insert_mode: SymbolInsertMode,
     pub high_contrast: bool,
-    /// Draw the menu bar as the window title bar (no OS decorations). Read at start only.
     pub custom_title_bar: bool,
-    /// Settings window: size, position and whether it was open when the app quit. Missing in old config files.
+    pub launcher_entry: bool,
     pub settings_window: Option<AuxWindowGeom>,
-    // Status bar segments (all shown by default).
     pub status_counts: bool,
     pub status_position: bool,
     pub status_badge: bool,
     pub status_notes: bool,
     pub status_workspace: bool,
-    // Tab strip toolbar buttons (all shown by default); their commands stay in the menu, the palette and the shortcuts.
     pub toolbar_view_buttons: bool,
+    pub unfocused_keep_mode: bool,
+    pub split_each_half: bool,
+    pub toolbar_mode_source: bool,
+    pub toolbar_mode_live: bool,
+    pub toolbar_mode_split: bool,
+    pub toolbar_mode_preview: bool,
     pub toolbar_sync_button: bool,
     pub toolbar_new_tab: bool,
-    /// Font family ids (see `settings_model::EDITOR_FONTS` / `PREVIEW_FONTS`); empty = the default family.
     pub editor_font: String,
     pub preview_font: String,
-    /// Optional TTF/OTF file that replaces the chosen family; empty = none. Read only when set.
+    pub preview_same_font: bool,
     pub editor_font_file: String,
     pub preview_font_file: String,
-    /// Module "Ligatures" (the old key `ligatures` loads into it): `->` as an arrow in the editor with a ligature font and
-    /// as a glyph in the preview. `ligatures_in_code` also in code spans and blocks, `ligatures_in_preview` in preview prose.
+    pub module_inline_html: bool,
+    pub module_live: bool,
+    pub palette_recent: Vec<String>,
     #[serde(alias = "ligatures")]
     pub module_ligatures: bool,
     pub ligatures_in_code: bool,
     pub ligatures_in_preview: bool,
-    /// Where pasted images go: empty = subfolder of the note's folder, `same`, `root` (workspace root of the note), `folder`.
-    pub attachment_mode: String,
-    /// Subfolder name for the empty `attachment_mode`.
+    pub attachment_mode: AttachmentMode,
     pub attachment_subfolder: String,
-    /// Folder for `attachment_mode` = `folder`.
     pub attachment_folder: String,
-    /// Size of the interface text in points (13 is the toolkit default; UI zoom scales everything on top).
     pub ui_font_size: f32,
-    /// Master switch for every animation (the app's own and egui's); off = every transition is instant.
     pub animations: bool,
-    /// Animation speed multiplier (higher = faster transitions); 1 is the default pace.
     pub anim_speed: f32,
-    /// Per-group switches, only read while `animations` is on (see `ui-egui/src/anim.rs` for what each one covers).
     pub anim_menus: bool,
     pub anim_collapse: bool,
     pub anim_slide: bool,
@@ -207,30 +300,49 @@ pub struct AppConfig {
     pub anim_hover: bool,
     pub anim_zoom: bool,
     pub anim_caret: bool,
-    /// Length of the caret glide in ms at speed 1 (also scaled by `anim_speed`).
     pub caret_glide_ms: u32,
-    /// A fading trail behind the gliding caret.
     pub caret_trail: bool,
-    /// How long the trail's tail lags the head in ms at speed 1 (0 = no trail; clamped to 0-300 where used).
     pub caret_trail_ms: u32,
-    /// Trail opacity at the head (0.1-1) and tail thickness as a fraction of the caret height (0-1).
     pub caret_trail_opacity: f32,
     pub caret_trail_width: f32,
-    /// Old name of the master switch (inverted): read from old files by `from_json`, never written.
     #[serde(skip_serializing)]
     pub reduce_motion: bool,
-    /// Colour overrides per theme variant: colour key -> `#rrggbb`. A missing key means the theme's own colour.
     pub colors_dark: BTreeMap<String, String>,
     pub colors_light: BTreeMap<String, String>,
-    /// Id of the chosen user/built-in theme (see `themes`); empty = none, `theme` decides.
     pub theme_file: String,
-    /// Professional mode: render with defaults, hiding cosmetic customisation; nothing else is changed.
+    pub snippets: Vec<String>,
     pub professional: bool,
-    /// New-tab page: a random quote at the bottom (from `newtab_quotes_file`, else the built-in ones) and an optional
-    /// background image (path; empty = none).
     pub newtab_quotes: bool,
     pub newtab_quotes_file: String,
     pub newtab_image: String,
+    pub editor_engine: String,
+    pub collab_name: String,
+    pub language: String,
+    pub module_plugins: bool,
+    pub plugins: BTreeMap<String, PluginGrant>,
+    pub module_vlinks: bool,
+    pub vlinks_case_sensitive: bool,
+    pub vlinks_words: VlinkWords,
+    pub vlinks_self_links: bool,
+    pub vlinks_headings: bool,
+    pub vlinks_min_len: u32,
+    pub vlinks_exclude: Vec<String>,
+    pub vlinks_folders: Vec<String>,
+    pub vlinks_exclude_folders: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginGrant {
+    pub enabled: bool,
+    pub read: bool,
+    pub write: bool,
+}
+
+impl AppConfig {
+    pub fn view_allowed(&self, kind: crate::FileKind, m: ViewMode) -> bool {
+        m != ViewMode::Live || (self.module_live && kind == crate::FileKind::Markdown)
+    }
 }
 
 impl Default for AppConfig {
@@ -245,10 +357,15 @@ impl Default for AppConfig {
             autosave: true,
             autosave_delay_ms: 1000,
             sync_scroll: true,
+            sync_align: SyncAlign::default(),
+            preview_show_caret: false,
             preview_full_width: false,
-            embed_mode: String::new(),
-            page_preview: String::new(),
+            preview_soft_breaks: true,
+            embed_mode: EmbedMode::default(),
+            page_preview: PagePreview::default(),
             embed_max_depth: 2,
+            embed_edit_depth: 2,
+            embed_in_source: true,
             default_view: ViewMode::Split,
             sidebar_visible: true,
             sidebar_width: 260.0,
@@ -258,33 +375,55 @@ impl Default for AppConfig {
             typst_system_fonts: true,
             keybindings: BTreeMap::new(),
             restore_session: true,
-            update_links: String::new(),
+            update_links: UpdateLinks::default(),
             editor_wrap: true,
             show_line_numbers: false,
+            end_space: 0.0,
+            typewriter: false,
+            typewriter_height: default_typewriter_height(),
             auto_close_brackets: true,
+            completion_on_type: true,
+            completion_arrow_keys: true,
+            middle_click_paste: false,
             highlight_limit_kb: 300,
             highlight_big_partial: true,
             math_in_markdown: true,
             render_mermaid: true,
-            mermaid_render: String::new(),
+            mermaid_render: MermaidRender::default(),
             module_kanban: true,
             module_codehl: true,
             module_git: true,
             module_calendar: true,
+            module_spell: false,
+            spell_dirs: default_spell_dirs(),
+            spell_langs_off: Vec::new(),
             daily_folder: "Daily".into(),
             daily_format: "YYYY-MM-DD".into(),
             daily_template: String::new(),
+            daily_root: String::new(),
+            tab_width: 2,
+            tab_spaces: true,
             math_syntax: MathSyntax::Auto,
+            math_lenient_inline: false,
+            math_badge_block: false,
+            math_badge_inline: false,
+            math_badge_auto_only: true,
+            math_badge_source: false,
             show_other_files: true,
             folder_notes: true,
             folder_note_hide: true,
+            tree_highlight_link: false,
             exclude_globs: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             excludes_rev: 1,
             links_new_tab: false,
+            mouse_nav_buttons: true,
+            web_links_in_tab: false,
+            web_recent: Vec::new(),
             confirm_trash: true,
-            symbol_insert_mode: "auto".into(),
+            symbol_insert_mode: SymbolInsertMode::default(),
             high_contrast: false,
             custom_title_bar: false,
+            launcher_entry: false,
             settings_window: None,
             status_counts: true,
             status_position: true,
@@ -292,16 +431,26 @@ impl Default for AppConfig {
             status_notes: true,
             status_workspace: true,
             toolbar_view_buttons: true,
+            unfocused_keep_mode: false,
+            split_each_half: false,
+            toolbar_mode_source: true,
+            toolbar_mode_live: true,
+            toolbar_mode_split: true,
+            toolbar_mode_preview: true,
             toolbar_sync_button: true,
             toolbar_new_tab: true,
             editor_font: String::new(),
             preview_font: String::new(),
+            preview_same_font: false,
             editor_font_file: String::new(),
             preview_font_file: String::new(),
+            module_inline_html: true,
+            module_live: true,
+            palette_recent: Vec::new(),
             module_ligatures: true,
             ligatures_in_code: false,
             ligatures_in_preview: true,
-            attachment_mode: String::new(),
+            attachment_mode: AttachmentMode::default(),
             attachment_subfolder: "assets".into(),
             attachment_folder: String::new(),
             ui_font_size: 13.0,
@@ -323,10 +472,25 @@ impl Default for AppConfig {
             colors_dark: BTreeMap::new(),
             colors_light: BTreeMap::new(),
             theme_file: String::new(),
+            snippets: Vec::new(),
             professional: false,
             newtab_quotes: true,
             newtab_quotes_file: String::new(),
             newtab_image: String::new(),
+            editor_engine: "auto".into(),
+            collab_name: String::new(),
+            language: String::new(),
+            module_plugins: true,
+            plugins: BTreeMap::new(),
+            module_vlinks: false,
+            vlinks_case_sensitive: false,
+            vlinks_words: VlinkWords::default(),
+            vlinks_self_links: false,
+            vlinks_headings: false,
+            vlinks_min_len: 3,
+            vlinks_exclude: Vec::new(),
+            vlinks_folders: Vec::new(),
+            vlinks_exclude_folders: Vec::new(),
         }
     }
 }
@@ -336,14 +500,10 @@ impl AppConfig {
         dirs.config.join("config.json")
     }
 
-    /// Missing, unreadable or corrupt files yield the defaults.
     pub fn load(dirs: &AppDirs) -> Self {
         Self::load_checked(dirs).0
     }
 
-    /// Like `load`, plus a message when the file existed but could not be used completely.
-    /// Unknown keys are ignored. A value of the wrong type only drops that key; a file that is not
-    /// JSON at all yields the defaults.
     pub fn load_checked(dirs: &AppDirs) -> (Self, Option<String>) {
         let file = Self::file(dirs);
         let bytes = match std::fs::read(&file) {
@@ -365,8 +525,10 @@ impl AppConfig {
     pub fn from_json(bytes: &[u8], what: &str) -> (Self, Option<String>) {
         let (mut c, note) = Self::parse_json(bytes, what);
         c.animations &= !std::mem::take(&mut c.reduce_motion);
+        if !matches!(c.editor_engine.as_str(), "own" | "legacy") {
+            c.editor_engine = "auto".into();
+        }
         if c.excludes_rev == 0 {
-            // Old files saved `[]` for everyone; a user's own list stays, an empty one gets the new defaults.
             if c.exclude_globs.is_empty() {
                 c.exclude_globs = Self::default().exclude_globs;
             }
@@ -419,6 +581,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn choice_settings_keep_their_strings_and_unknown_values_load_as_default() {
+        let old =
+            br#"{"embed_mode": "collapsed", "page_preview": "always", "update_links": "never",
+            "mermaid_render": "save", "symbol_insert_mode": "sym", "attachment_mode": "folder"}"#;
+        let (c, note) = AppConfig::from_json(old, "t");
+        assert!(note.is_none());
+        assert_eq!(
+            (
+                c.embed_mode,
+                c.page_preview,
+                c.update_links,
+                c.mermaid_render,
+                c.symbol_insert_mode,
+                c.attachment_mode
+            ),
+            (
+                EmbedMode::Collapsed,
+                PagePreview::Always,
+                UpdateLinks::Never,
+                MermaidRender::OnSave,
+                SymbolInsertMode::SymName,
+                AttachmentMode::Folder
+            )
+        );
+        let json: serde_json::Value = serde_json::to_value(&c).unwrap();
+        for (k, v) in [
+            ("embed_mode", "collapsed"),
+            ("page_preview", "always"),
+            ("update_links", "never"),
+            ("mermaid_render", "save"),
+            ("symbol_insert_mode", "sym"),
+            ("attachment_mode", "folder"),
+        ] {
+            assert_eq!(json[k], v, "{k}");
+        }
+        assert_eq!(AppConfig::from_json(json.to_string().as_bytes(), "t").0, c);
+        let d = AppConfig::default();
+        assert_eq!(
+            (
+                d.embed_mode.as_str(),
+                d.symbol_insert_mode.as_str(),
+                d.attachment_mode.as_str()
+            ),
+            ("", "auto", "")
+        );
+        let (c, note) = AppConfig::from_json(
+            br#"{"embed_mode": "bogus", "symbol_insert_mode": "", "update_links": "ask"}"#,
+            "t",
+        );
+        assert!(note.is_none());
+        assert_eq!(
+            (c.embed_mode, c.symbol_insert_mode, c.update_links),
+            (EmbedMode::Inline, SymbolInsertMode::Auto, UpdateLinks::Ask)
+        );
+        let mut m = UpdateLinks::Ask;
+        m.set_id("always");
+        assert_eq!(m.id(), "always");
+    }
+
+    #[test]
+    fn old_config_without_virtual_link_options_gets_their_defaults() {
+        let (c, note) = AppConfig::from_json(br#"{"module_spell": true}"#, "t");
+        assert!(note.is_none() && !c.module_vlinks && !c.vlinks_case_sensitive);
+        assert!(c.vlinks_words == VlinkWords::Whole && !c.vlinks_self_links && !c.vlinks_headings);
+        assert!(
+            c.vlinks_min_len == 3 && c.vlinks_exclude.is_empty() && c.vlinks_folders.is_empty()
+        );
+        let (c, _) =
+            AppConfig::from_json(br#"{"vlinks_words": "start", "module_vlinks": true}"#, "t");
+        assert!(c.module_vlinks && c.vlinks_words == VlinkWords::Start);
+    }
+
+    #[test]
     fn old_config_without_trail_options_gets_their_defaults() {
         let (c, note) =
             AppConfig::from_json(br#"{"caret_trail": false, "caret_glide_ms": 60}"#, "t");
@@ -430,15 +665,73 @@ mod tests {
     }
 
     #[test]
+    fn embed_editing_options_default_and_roundtrip() {
+        let (c, note) = AppConfig::from_json(br#"{"embed_max_depth": 3}"#, "t");
+        assert!(
+            note.is_none() && c.embed_edit_depth == 2 && c.embed_in_source,
+            "an old config gets the defaults"
+        );
+        let json = serde_json::to_vec(&AppConfig {
+            embed_edit_depth: 4,
+            embed_in_source: false,
+            ..c
+        })
+        .unwrap_or_default();
+        let (back, _) = AppConfig::from_json(&json, "t");
+        assert!(back.embed_edit_depth == 4 && !back.embed_in_source);
+    }
+
+    #[test]
+    fn live_view_mode_roundtrips_and_old_modes_load() {
+        let (c, note) = AppConfig::from_json(br#"{"default_view": "Live"}"#, "t");
+        assert!(note.is_none() && c.default_view == ViewMode::Live);
+        let (c, _) = AppConfig::from_json(br#"{"default_view": "Preview"}"#, "t");
+        assert_eq!(c.default_view, ViewMode::Preview);
+        let json = serde_json::to_string(&ViewMode::Live).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<ViewMode>(&json).ok(),
+            Some(ViewMode::Live)
+        );
+    }
+
+    #[test]
     fn old_config_without_theme_and_newtab_keys_loads() {
         let (c, note) = AppConfig::from_json(br#"{"theme": "Dark"}"#, "t");
         assert!(note.is_none() && c.theme == ThemePref::Dark);
         assert!(
             c.theme_file.is_empty()
+                && c.snippets.is_empty()
                 && !c.professional
                 && c.newtab_quotes
                 && c.newtab_image.is_empty()
+                && c.language.is_empty()
         );
+        let (c, _) = AppConfig::from_json(br#"{"language": "de"}"#, "t");
+        assert_eq!(c.language, "de");
+    }
+
+    #[test]
+    fn plugin_grants_default_roundtrip_and_tolerate_bad_entries() {
+        let (c, note) = AppConfig::from_json(br#"{"theme": "Dark"}"#, "t");
+        assert!(note.is_none() && c.module_plugins && c.plugins.is_empty());
+        let (c, note) = AppConfig::from_json(
+            br#"{"module_plugins": false, "plugins": {"a": {"enabled": true, "read": true}, "b": {}}}"#,
+            "t",
+        );
+        assert!(note.is_none() && !c.module_plugins);
+        assert_eq!(
+            c.plugins.get("a"),
+            Some(&PluginGrant {
+                enabled: true,
+                read: true,
+                write: false
+            })
+        );
+        assert_eq!(c.plugins.get("b"), Some(&PluginGrant::default()));
+        let json = serde_json::to_vec(&c).unwrap_or_default();
+        assert_eq!(AppConfig::from_json(&json, "t").0.plugins, c.plugins);
+        let (c, note) = AppConfig::from_json(br#"{"plugins": 3, "theme": "Dark"}"#, "t");
+        assert!(note.is_some() && c.plugins.is_empty() && c.theme == ThemePref::Dark);
     }
 
     #[test]
@@ -452,6 +745,7 @@ mod tests {
                 width: 10.0,
                 height: 20.0,
                 maximized: true,
+                fullscreen: true,
             }),
             last_workspace: Some("w".into()),
             ..Default::default()
@@ -474,6 +768,19 @@ mod tests {
     }
 
     #[test]
+    fn launcher_entry_defaults_off_and_roundtrips() {
+        assert!(!AppConfig::default().launcher_entry);
+        let t = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(t.path());
+        let c = AppConfig {
+            launcher_entry: true,
+            ..Default::default()
+        };
+        c.save(&dirs).unwrap();
+        assert!(AppConfig::load(&dirs).launcher_entry);
+    }
+
+    #[test]
     fn old_ligatures_key_loads_into_the_module() {
         let d = AppConfig::default();
         assert!(d.module_ligatures && d.ligatures_in_preview && !d.ligatures_in_code);
@@ -487,6 +794,38 @@ mod tests {
         );
         let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
         assert!(!back.module_ligatures);
+    }
+
+    #[test]
+    fn tree_highlight_link_defaults_false_and_roundtrips() {
+        assert!(!AppConfig::default().tree_highlight_link);
+        assert!(
+            !AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t")
+                .0
+                .tree_highlight_link
+        );
+        let c = AppConfig {
+            tree_highlight_link: true,
+            ..Default::default()
+        };
+        let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
+        assert!(back.tree_highlight_link);
+    }
+
+    #[test]
+    fn mouse_nav_buttons_defaults_true_and_roundtrips() {
+        assert!(AppConfig::default().mouse_nav_buttons);
+        assert!(
+            AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t")
+                .0
+                .mouse_nav_buttons
+        );
+        let c = AppConfig {
+            mouse_nav_buttons: false,
+            ..Default::default()
+        };
+        let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
+        assert!(!back.mouse_nav_buttons);
     }
 
     #[test]
@@ -510,10 +849,8 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dirs = AppDirs::at(t.path());
         std::fs::create_dir_all(&dirs.config).unwrap();
-        // an old file without the field
         std::fs::write(AppConfig::file(&dirs), r#"{"ui_zoom": 1.25}"#).unwrap();
         assert_eq!(AppConfig::load(&dirs).settings_window, None);
-        // a partial entry fills the rest from the defaults
         std::fs::write(
             AppConfig::file(&dirs),
             r#"{"settings_window": {"open": true, "width": 900.0}}"#,
@@ -540,7 +877,6 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dirs = AppDirs::at(t.path());
         std::fs::create_dir_all(&dirs.config).unwrap();
-        // An old file has none of them: everything stays as it was.
         std::fs::write(AppConfig::file(&dirs), r#"{"ui_zoom": 1.25}"#).unwrap();
         let c = AppConfig::load(&dirs);
         assert!(
@@ -593,7 +929,6 @@ mod tests {
         assert_eq!(AppConfig::load(&dirs).math_syntax, MathSyntax::Typst);
         std::fs::write(AppConfig::file(&dirs), r#"{"math_syntax": "Latex"}"#).unwrap();
         assert_eq!(AppConfig::load(&dirs).math_syntax, MathSyntax::Latex);
-        // an unknown value falls back to the defaults for the whole file
         std::fs::write(AppConfig::file(&dirs), r#"{"math_syntax": "Tex2"}"#).unwrap();
         let _ = AppConfig::load(&dirs);
         let c = AppConfig {
@@ -661,22 +996,46 @@ mod tests {
             AppConfig::load(&dirs).exclude_globs
         };
         assert_eq!(AppConfig::default().exclude_globs, want);
-        assert_eq!(load(r#"{"ui_zoom": 1.0}"#), want); // never touched
-        assert_eq!(load(r#"{"exclude_globs": []}"#), want); // written by an old version for everyone
+        assert_eq!(load(r#"{"ui_zoom": 1.0}"#), want);
+        assert_eq!(load(r#"{"exclude_globs": []}"#), want);
         assert_eq!(
             load(r#"{"exclude_globs": ["drafts"]}"#),
             vec!["drafts".to_string()]
-        ); // own list kept
-        // a user who removes the defaults in settings keeps an empty list through save/load
+        );
         let c = AppConfig {
             exclude_globs: Vec::new(),
             ..Default::default()
         };
         c.save(&dirs).unwrap();
         assert!(AppConfig::load(&dirs).exclude_globs.is_empty());
-        // and a saved default list stays the default
         AppConfig::default().save(&dirs).unwrap();
         assert_eq!(AppConfig::load(&dirs).exclude_globs, want);
+    }
+
+    #[test]
+    fn editor_engine_defaults_to_auto_and_roundtrips() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(t.path());
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(AppConfig::file(&dirs), r#"{"ui_zoom": 1.25}"#).unwrap();
+        assert_eq!(
+            AppConfig::load(&dirs).editor_engine,
+            "auto",
+            "an old file has no such key"
+        );
+        for v in [r#""future""#, "3", "null"] {
+            let (c, _) =
+                AppConfig::from_json(format!("{{\"editor_engine\": {v}}}").as_bytes(), "t");
+            assert_eq!(c.editor_engine, "auto", "{v}");
+        }
+        for v in ["own", "legacy", "auto"] {
+            let c = AppConfig {
+                editor_engine: v.into(),
+                ..Default::default()
+            };
+            c.save(&dirs).unwrap();
+            assert_eq!(AppConfig::load(&dirs), c, "{v}");
+        }
     }
 
     #[test]
@@ -685,7 +1044,85 @@ mod tests {
         assert!(AppConfig::load_checked(&AppDirs::at(t.path())).1.is_none());
     }
 
-    /// Storage comparison (run with `cargo test -p iron-sheets-core --release -- --ignored --nocapture`).
+    #[test]
+    fn preview_same_font_defaults_false_and_roundtrips() {
+        assert!(!AppConfig::default().preview_same_font);
+        assert!(
+            !AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t")
+                .0
+                .preview_same_font
+        );
+        let c = AppConfig {
+            preview_same_font: true,
+            ..Default::default()
+        };
+        let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
+        assert!(back.preview_same_font);
+    }
+
+    #[test]
+    fn completion_options_default_true_and_roundtrip() {
+        let d = AppConfig::default();
+        assert!(d.completion_on_type && d.completion_arrow_keys);
+        let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
+        assert!(note.is_none() && old.completion_on_type && old.completion_arrow_keys);
+        let c = AppConfig {
+            completion_on_type: false,
+            completion_arrow_keys: false,
+            ..Default::default()
+        };
+        let json = serde_json::to_vec(&c).unwrap();
+        let (back, note) = AppConfig::from_json(&json, "t");
+        assert!(note.is_none() && !back.completion_on_type && !back.completion_arrow_keys);
+    }
+
+    #[test]
+    fn end_space_and_typewriter_default_and_roundtrip() {
+        let d = AppConfig::default();
+        assert_eq!(d.end_space, 0.0);
+        assert!(!d.typewriter);
+        assert_eq!(d.typewriter_height, 0.5);
+        let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
+        assert!(note.is_none());
+        assert_eq!(old.end_space, 0.0);
+        assert!(!old.typewriter);
+        assert_eq!(old.typewriter_height, 0.5);
+        let c = AppConfig {
+            end_space: 0.5,
+            typewriter: true,
+            typewriter_height: 0.35,
+            ..Default::default()
+        };
+        let json = serde_json::to_vec(&c).unwrap();
+        let (back, note) = AppConfig::from_json(&json, "t");
+        assert!(note.is_none());
+        assert_eq!(back.end_space, 0.5);
+        assert!(back.typewriter);
+        assert_eq!(back.typewriter_height, 0.35);
+    }
+
+    #[test]
+    fn sync_align_defaults_to_top_and_roundtrips() {
+        let d = AppConfig::default();
+        assert_eq!(d.sync_align, SyncAlign::Top);
+        assert_eq!(d.sync_align.as_str(), "top");
+        let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
+        assert!(note.is_none() && old.sync_align == SyncAlign::Top);
+        let (bad, note) = AppConfig::from_json(br#"{"sync_align": "bogus"}"#, "t");
+        assert!(note.is_none() && bad.sync_align == SyncAlign::Top);
+        let c = AppConfig {
+            sync_align: SyncAlign::Caret,
+            ..Default::default()
+        };
+        let json = serde_json::to_vec(&c).unwrap();
+        let (back, note) = AppConfig::from_json(&json, "t");
+        assert!(note.is_none() && back.sync_align == SyncAlign::Caret);
+        let mut a = SyncAlign::Top;
+        a.set_id("caret");
+        assert_eq!(a, SyncAlign::Caret);
+        assert_eq!(a.id(), "caret");
+    }
+
     #[test]
     #[ignore]
     fn bench_parse() {

@@ -1,4 +1,3 @@
-//! Fuzzy subsequence matching.
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -6,7 +5,6 @@ use std::collections::BinaryHeap;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuzzyMatch {
     pub score: i32,
-    /// Matched character indices (not bytes) into the candidate.
     pub positions: SmallVec<[u32; 16]>,
 }
 
@@ -66,8 +64,6 @@ fn boundary_bonus_ascii(bytes: &[u8], j: usize) -> i32 {
 struct PreparedQuery {
     chars: SmallVec<[char; 32]>,
     ascii: Option<SmallVec<[u8; 32]>>,
-    /// Bitmask per folded ASCII query byte (`0x20` for `a..=z`, `0` otherwise) so
-    /// `(b | mask) == target` matches `b.to_ascii_lowercase() == target` in one OR.
     masks: SmallVec<[u8; 32]>,
 }
 
@@ -98,7 +94,6 @@ impl PreparedQuery {
     }
 }
 
-/// DP buffers reused across candidates of one `fuzzy_rank` call.
 #[derive(Default)]
 struct Scratch {
     first: SmallVec<[usize; 32]>,
@@ -210,6 +205,7 @@ impl CandidateView for UnicodeView<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum MatchPath {
     Single(usize),
     Matrix {
@@ -278,7 +274,6 @@ fn dp_solve<V: CandidateView>(
     mm: &mut Vec<i32>,
     pp: &mut Vec<i32>,
 ) -> Option<(i32, usize, usize, usize)> {
-    // Only columns in first[0]..=last[m - 1] can participate in any valid completion.
     let base = first[0];
     let w = last[m - 1] - base + 1;
     let need = m * w;
@@ -287,7 +282,6 @@ fn dp_solve<V: CandidateView>(
         pp.resize(need, NEG);
     }
 
-    // Row 0: columns first[0]..last[1] (m >= 2).
     {
         let rq = view.row_query(0);
         let col_start = first[0];
@@ -302,7 +296,7 @@ fn dp_solve<V: CandidateView>(
             if view.matches(rq, j) {
                 best = MATCH + view.bonus_at(j) * 2;
                 if j == 0 {
-                    best += 6; // prefix
+                    best += 6;
                 }
             }
             mm_row[k] = best;
@@ -319,9 +313,6 @@ fn dp_solve<V: CandidateView>(
         }
     }
 
-    // Rows 1..m: only columns first[i]..row_end need to be evaluated.
-    // For any j < row_end where lc[j] == q[i], j <= last[i], so j - 1 lies in
-    // first[i - 1]..row_end(i - 1) and was initialized by the previous row.
     for i in 1..m {
         let rq = view.row_query(i);
         let col_start = first[i];
@@ -334,7 +325,6 @@ fn dp_solve<V: CandidateView>(
         let pp_prev = &pp_head[(i - 1) * w..][..k_end];
         let pp_cur = &mut pp_tail[..k_end];
 
-        // pp[i, first[i] - 1] is always NEG because no match of q[0..=i] ends before first[i].
         let mut prev_gap = NEG;
         for j in col_start..col_end {
             let k = j - base;
@@ -380,150 +370,157 @@ fn dp_solve<V: CandidateView>(
 }
 
 fn dp_score(pq: &PreparedQuery, candidate: &str, sc: &mut Scratch) -> Option<(i32, MatchPath)> {
-    let m = pq.chars.len();
-    // Checking only the first MAX_CHARS bytes for ASCII is exact because any multi-byte
-    // UTF-8 sequence starting before char MAX_CHARS puts a byte >= 0x80 inside this prefix.
     let raw = candidate.as_bytes();
-    let prefix_ascii = raw[..raw.len().min(MAX_CHARS)].is_ascii();
+    if raw[..raw.len().min(MAX_CHARS)].is_ascii() {
+        dp_score_ascii(pq, raw, sc)
+    } else {
+        dp_score_unicode(pq, candidate, sc)
+    }
+}
 
-    if prefix_ascii {
-        let Some(qb) = pq.ascii.as_deref() else {
-            // Query has a non-ASCII folded char that cannot match any ASCII character.
-            return None;
-        };
-        let n = raw.len().min(MAX_CHARS);
-        if m > n {
-            return None;
-        }
-        let bytes = &raw[..n];
-        let masks = &pq.masks;
-        if m == 1 {
-            return dp_score_single_ascii(qb[0], masks[0], bytes);
-        }
+#[inline]
+fn dp_score_ascii(pq: &PreparedQuery, raw: &[u8], sc: &mut Scratch) -> Option<(i32, MatchPath)> {
+    let m = pq.chars.len();
+    let qb = pq.ascii.as_deref()?;
+    let n = raw.len().min(MAX_CHARS);
+    if m > n {
+        return None;
+    }
+    let bytes = &raw[..n];
+    let masks = &pq.masks;
+    if m == 1 {
+        return dp_score_single_ascii(qb[0], masks[0], bytes);
+    }
 
+    let first = &mut sc.first[..m];
+    let mut qi = 0usize;
+    let mut target = qb[0];
+    let mut mask = masks[0];
+    for (j, &b) in bytes.iter().enumerate() {
+        if (b | mask) == target {
+            first[qi] = j;
+            qi += 1;
+            if qi == m {
+                break;
+            }
+            target = qb[qi];
+            mask = masks[qi];
+        }
+    }
+    if qi < m {
+        return None;
+    }
+
+    let last = &mut sc.last[..m];
+    let mut qi = m - 1;
+    let mut target = qb[qi];
+    let mut mask = masks[qi];
+    let start = first[0];
+    for j in (start..n).rev() {
+        if (bytes[j] | mask) == target {
+            last[qi] = j;
+            if qi == 0 {
+                break;
+            }
+            qi -= 1;
+            target = qb[qi];
+            mask = masks[qi];
+        }
+    }
+
+    let mut view = AsciiView { qb, masks, bytes };
+    let (score, bj, base, w) = dp_solve(&mut view, m, n, first, last, &mut sc.mm, &mut sc.pp)?;
+    Some((
+        score,
+        MatchPath::Matrix {
+            bj,
+            base,
+            w,
+            is_ascii: true,
+        },
+    ))
+}
+
+#[inline]
+fn dp_score_unicode(
+    pq: &PreparedQuery,
+    candidate: &str,
+    sc: &mut Scratch,
+) -> Option<(i32, MatchPath)> {
+    let m = pq.chars.len();
+    if m == 1 {
+        return dp_score_single_unicode(pq.chars[0], candidate);
+    }
+
+    let mut chars = candidate.chars().take(MAX_CHARS);
+    let mut qi = 0usize;
+    let mut target = pq.chars[0];
+    let mut n = 0usize;
+    {
         let first = &mut sc.first[..m];
-        let mut qi = 0usize;
-        let mut target = qb[0];
-        let mut mask = masks[0];
-        for (j, &b) in bytes.iter().enumerate() {
-            if (b | mask) == target {
-                first[qi] = j;
+        while let Some(c) = chars.next() {
+            n += 1;
+            if fold(c) == target {
+                first[qi] = n - 1;
                 qi += 1;
                 if qi == m {
+                    n += chars.count();
                     break;
                 }
-                target = qb[qi];
-                mask = masks[qi];
-            }
-        }
-        if qi < m {
-            return None;
-        }
-
-        let last = &mut sc.last[..m];
-        let mut qi = m - 1;
-        let mut target = qb[qi];
-        let mut mask = masks[qi];
-        let start = first[0];
-        for j in (start..n).rev() {
-            if (bytes[j] | mask) == target {
-                last[qi] = j;
-                if qi == 0 {
-                    break;
-                }
-                qi -= 1;
-                target = qb[qi];
-                mask = masks[qi];
-            }
-        }
-
-        let mut view = AsciiView { qb, masks, bytes };
-        let (score, bj, base, w) = dp_solve(&mut view, m, n, first, last, &mut sc.mm, &mut sc.pp)?;
-        Some((
-            score,
-            MatchPath::Matrix {
-                bj,
-                base,
-                w,
-                is_ascii: true,
-            },
-        ))
-    } else {
-        if m == 1 {
-            return dp_score_single_unicode(pq.chars[0], candidate);
-        }
-
-        // Pre-filter on streaming chars before touching sc.orig/sc.lc.
-        let mut chars = candidate.chars().take(MAX_CHARS);
-        let mut qi = 0usize;
-        let mut target = pq.chars[0];
-        let mut n = 0usize;
-        {
-            let first = &mut sc.first[..m];
-            while let Some(c) = chars.next() {
-                n += 1;
-                if fold(c) == target {
-                    first[qi] = n - 1;
-                    qi += 1;
-                    if qi == m {
-                        n += chars.count();
-                        break;
-                    }
-                    target = pq.chars[qi];
-                }
-            }
-        }
-        if qi < m {
-            return None;
-        }
-
-        sc.orig.clear();
-        sc.lc.clear();
-        for c in candidate.chars().take(MAX_CHARS) {
-            sc.orig.push(c);
-            sc.lc.push(fold(c));
-        }
-        if sc.bonus.len() < n {
-            sc.bonus.resize(n, 0);
-            sc.bonus_tag.resize(n, 0);
-        }
-        let tag = sc.next_tag();
-
-        let first = &sc.first[..m];
-        let last = &mut sc.last[..m];
-        let mut qi = m - 1;
-        let mut target = pq.chars[qi];
-        let start = first[0];
-        for j in (start..n).rev() {
-            if sc.lc[j] == target {
-                last[qi] = j;
-                if qi == 0 {
-                    break;
-                }
-                qi -= 1;
                 target = pq.chars[qi];
             }
         }
-
-        let mut view = UnicodeView {
-            q: &pq.chars,
-            orig: &sc.orig,
-            lc: &sc.lc,
-            bonus: &mut sc.bonus,
-            bonus_tag: &mut sc.bonus_tag,
-            tag,
-        };
-        let (score, bj, base, w) = dp_solve(&mut view, m, n, first, last, &mut sc.mm, &mut sc.pp)?;
-        Some((
-            score,
-            MatchPath::Matrix {
-                bj,
-                base,
-                w,
-                is_ascii: false,
-            },
-        ))
     }
+    if qi < m {
+        return None;
+    }
+
+    sc.orig.clear();
+    sc.lc.clear();
+    for c in candidate.chars().take(MAX_CHARS) {
+        sc.orig.push(c);
+        sc.lc.push(fold(c));
+    }
+    if sc.bonus.len() < n {
+        sc.bonus.resize(n, 0);
+        sc.bonus_tag.resize(n, 0);
+    }
+    let tag = sc.next_tag();
+
+    let first = &sc.first[..m];
+    let last = &mut sc.last[..m];
+    let mut qi = m - 1;
+    let mut target = pq.chars[qi];
+    let start = first[0];
+    for j in (start..n).rev() {
+        if sc.lc[j] == target {
+            last[qi] = j;
+            if qi == 0 {
+                break;
+            }
+            qi -= 1;
+            target = pq.chars[qi];
+        }
+    }
+
+    let mut view = UnicodeView {
+        q: &pq.chars,
+        orig: &sc.orig,
+        lc: &sc.lc,
+        bonus: &mut sc.bonus,
+        bonus_tag: &mut sc.bonus_tag,
+        tag,
+    };
+    let (score, bj, base, w) = dp_solve(&mut view, m, n, first, last, &mut sc.mm, &mut sc.pp)?;
+    Some((
+        score,
+        MatchPath::Matrix {
+            bj,
+            base,
+            w,
+            is_ascii: false,
+        },
+    ))
 }
 
 fn backtrack(path: MatchPath, m: usize, candidate: &str, sc: &mut Scratch) -> SmallVec<[u32; 16]> {
@@ -603,30 +600,28 @@ pub fn fuzzy_match(query: &str, candidate: &str) -> Option<FuzzyMatch> {
     Some(FuzzyMatch { score, positions })
 }
 
-struct HeapItem<T> {
+struct ScoreHeapItem<T, E> {
     score: i32,
     idx: usize,
     item: T,
-    positions: SmallVec<[u32; 16]>,
+    extra: E,
 }
 
-impl<T> PartialEq for HeapItem<T> {
+impl<T, E> PartialEq for ScoreHeapItem<T, E> {
     fn eq(&self, other: &Self) -> bool {
         self.score == other.score && self.idx == other.idx
     }
 }
 
-impl<T> Eq for HeapItem<T> {}
+impl<T, E> Eq for ScoreHeapItem<T, E> {}
 
-impl<T> PartialOrd for HeapItem<T> {
+impl<T, E> PartialOrd for ScoreHeapItem<T, E> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<T> Ord for HeapItem<T> {
-    /// Inverted relative to output rank order so `BinaryHeap::peek()` holds the worst of the top-`limit`
-    /// items (lowest score, or largest input index on tie) and `into_sorted_vec()` emits best-first.
+impl<T, E> Ord for ScoreHeapItem<T, E> {
     fn cmp(&self, other: &Self) -> Ordering {
         other
             .score
@@ -635,7 +630,67 @@ impl<T> Ord for HeapItem<T> {
     }
 }
 
-/// Best first; ties keep input order. An empty query keeps the input order.
+fn rank_heap<'a, T, E>(
+    pq: &PreparedQuery,
+    items: impl IntoIterator<Item = (T, &'a str)>,
+    limit: usize,
+    sc: &mut Scratch,
+    mut make_extra: impl FnMut(&'a str) -> E,
+) -> Vec<ScoreHeapItem<T, E>> {
+    let mut heap: BinaryHeap<ScoreHeapItem<T, E>> = BinaryHeap::with_capacity(limit.min(1024));
+    for (idx, (t, s)) in items.into_iter().enumerate() {
+        let Some((score, _)) = dp_score(pq, s, sc) else {
+            continue;
+        };
+        if heap.len() == limit {
+            if let Some(top) = heap.peek()
+                && score <= top.score
+            {
+                continue;
+            }
+            if let Some(mut top) = heap.peek_mut() {
+                *top = ScoreHeapItem {
+                    score,
+                    idx,
+                    item: t,
+                    extra: make_extra(s),
+                };
+            }
+        } else {
+            heap.push(ScoreHeapItem {
+                score,
+                idx,
+                item: t,
+                extra: make_extra(s),
+            });
+        }
+    }
+    heap.into_sorted_vec()
+}
+
+pub fn fuzzy_rank_scores<'a, T>(
+    query: &str,
+    items: impl IntoIterator<Item = (T, &'a str)>,
+    limit: usize,
+) -> Vec<(T, i32)> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let pq = PreparedQuery::new(query);
+    let m = pq.chars.len();
+    if m == 0 {
+        return items.into_iter().take(limit).map(|(t, _)| (t, 0)).collect();
+    }
+    if m > MAX_CHARS {
+        return Vec::new();
+    }
+    let mut sc = Scratch::new(m);
+    rank_heap(&pq, items, limit, &mut sc, |_| ())
+        .into_iter()
+        .map(|h| (h.item, h.score))
+        .collect()
+}
+
 pub fn fuzzy_rank<'a, T>(
     query: &str,
     items: impl IntoIterator<Item = (T, &'a str)>,
@@ -665,45 +720,18 @@ pub fn fuzzy_rank<'a, T>(
         return Vec::new();
     }
     let mut sc = Scratch::new(m);
-    let mut heap: BinaryHeap<HeapItem<T>> = BinaryHeap::with_capacity(limit.min(1024));
-    for (idx, (t, s)) in items.into_iter().enumerate() {
-        let Some((score, path)) = dp_score(&pq, s, &mut sc) else {
-            continue;
-        };
-        if heap.len() == limit {
-            // Because `idx` increases monotonically, an equal score always loses tie-breaking.
-            if let Some(top) = heap.peek()
-                && score <= top.score
-            {
-                continue;
-            }
-            let positions = backtrack(path, m, s, &mut sc);
-            if let Some(mut top) = heap.peek_mut() {
-                *top = HeapItem {
-                    score,
-                    idx,
-                    item: t,
-                    positions,
-                };
-            }
-        } else {
-            let positions = backtrack(path, m, s, &mut sc);
-            heap.push(HeapItem {
-                score,
-                idx,
-                item: t,
-                positions,
-            });
-        }
-    }
-    heap.into_sorted_vec()
+    rank_heap(&pq, items, limit, &mut sc, |s| s)
         .into_iter()
         .map(|h| {
+            let positions = match dp_score(&pq, h.extra, &mut sc) {
+                Some((_, path)) => backtrack(path, m, h.extra, &mut sc),
+                None => SmallVec::new(),
+            };
             (
                 h.item,
                 FuzzyMatch {
                     score: h.score,
-                    positions: h.positions,
+                    positions,
                 },
             )
         })
@@ -741,17 +769,11 @@ mod tests {
 
     #[test]
     fn ordering_sanity() {
-        // consecutive beats scattered
         assert!(score("note", "notes.md") > score("note", "n_o_t_e.md"));
-        // word start beats mid-word
         assert!(score("fb", "foo-bar") > score("fb", "afoxbar"));
-        // prefix beats later
         assert!(score("not", "note") > score("not", "a-note-b-extra-long"));
-        // camelCase boundary
         assert!(score("fb", "fooBar") > score("fb", "foobar"));
-        // shorter wins at equal quality
         assert!(score("a", "a") > score("a", "a-very-long-name"));
-        // path separator bonus
         assert!(score("r", "docs/readme") > score("r", "docsareadme"));
     }
 
@@ -770,7 +792,6 @@ mod tests {
         assert_eq!(fuzzy_rank("m", items, 1).len(), 1);
     }
 
-    /// Reference implementation matching the original naive full-matrix DP.
     fn naive_fuzzy_match_q(q: &[char], candidate: &str) -> Option<FuzzyMatch> {
         let m = q.len();
         if m == 0 {
@@ -1053,6 +1074,17 @@ mod tests {
                 assert_eq!(
                     got, exp,
                     "fuzzy_rank mismatch for query={q:?}, limit={limit}"
+                );
+                let got_scores = fuzzy_rank_scores(
+                    q,
+                    candidates.iter().enumerate().map(|(i, &s)| (i, s)),
+                    limit,
+                );
+                let exp_scores: Vec<(usize, i32)> =
+                    got.iter().map(|(i, m)| (*i, m.score)).collect();
+                assert_eq!(
+                    got_scores, exp_scores,
+                    "fuzzy_rank_scores mismatch for query={q:?}, limit={limit}"
                 );
             }
         }

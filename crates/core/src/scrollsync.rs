@@ -1,9 +1,39 @@
-//! Piecewise-linear mapping between source lines and preview y positions.
+use std::sync::Arc;
 
-#[derive(Debug, Clone, Default)]
+pub trait LineSource: Send + Sync {
+    fn lines(&self) -> usize;
+    fn y_of_line(&self, line: usize) -> f32;
+    fn line_at_y(&self, y: f32) -> usize;
+}
+
+#[derive(Debug, Clone)]
+pub struct LineTops(pub Arc<Vec<f32>>);
+
+impl LineSource for LineTops {
+    fn lines(&self) -> usize {
+        self.0.len()
+    }
+    fn y_of_line(&self, line: usize) -> f32 {
+        self.0[line.min(self.0.len().saturating_sub(1))]
+    }
+    fn line_at_y(&self, y: f32) -> usize {
+        self.0.partition_point(|&top| top < y)
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct ScrollMap {
-    /// Sorted by line; y is non-decreasing.
     pts: Vec<(f32, f32)>,
+    lines: Option<Arc<dyn LineSource>>,
+}
+
+impl std::fmt::Debug for ScrollMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScrollMap")
+            .field("pts", &self.pts)
+            .field("lines", &self.lines.as_ref().map(|l| l.lines()))
+            .finish()
+    }
 }
 
 impl ScrollMap {
@@ -15,14 +45,27 @@ impl ScrollMap {
             max_y = max_y.max(p.1);
             p.1 = max_y;
         }
-        ScrollMap { pts: points }
+        ScrollMap {
+            pts: points,
+            lines: None,
+        }
+    }
+
+    pub fn from_lines(lines: Arc<dyn LineSource>) -> Self {
+        ScrollMap {
+            pts: Vec::new(),
+            lines: Some(lines),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pts.is_empty()
+        self.pts.is_empty() && self.lines.is_none()
     }
 
     pub fn y_for_line(&self, line: f32) -> f32 {
+        if let Some(src) = &self.lines {
+            return self.y_for_line_from(src.as_ref(), line);
+        }
         let (Some(first), Some(last)) = (self.pts.first(), self.pts.last()) else {
             return 0.0;
         };
@@ -37,7 +80,44 @@ impl ScrollMap {
         p0.1 + (line - p0.0) / (p1.0 - p0.0) * (p1.1 - p0.1)
     }
 
+    fn y_for_line_from(&self, src: &dyn LineSource, line: f32) -> f32 {
+        let n = src.lines();
+        if n == 0 {
+            return 0.0;
+        }
+        if line.is_nan() || line <= 0.0 {
+            return src.y_of_line(0);
+        }
+        if line >= (n - 1) as f32 {
+            return src.y_of_line(n - 1);
+        }
+        let a = line.floor();
+        let (y0, y1) = (src.y_of_line(a as usize), src.y_of_line(a as usize + 1));
+        y0 + (line - a) * (y1 - y0)
+    }
+
+    fn line_for_y_from(&self, src: &dyn LineSource, y: f32) -> f32 {
+        let n = src.lines();
+        let last = (n.saturating_sub(1)) as f32;
+        if n == 0 || y.is_nan() || y <= src.y_of_line(0) {
+            return 0.0;
+        }
+        if y >= src.y_of_line(n - 1) {
+            return last;
+        }
+        let i = src.line_at_y(y).clamp(1, n - 1);
+        let (y0, y1) = (src.y_of_line(i - 1), src.y_of_line(i));
+        if y1 <= y0 {
+            (i - 1) as f32
+        } else {
+            (i - 1) as f32 + (y - y0) / (y1 - y0)
+        }
+    }
+
     pub fn line_for_y(&self, y: f32) -> f32 {
+        if let Some(src) = &self.lines {
+            return self.line_for_y_from(src.as_ref(), y);
+        }
         let (Some(first), Some(last)) = (self.pts.first(), self.pts.last()) else {
             return 0.0;
         };
@@ -56,6 +136,52 @@ impl ScrollMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazy_source_answers_like_the_point_list() {
+        let tops: Vec<f32> = (0..=40)
+            .scan(0.0, |y, l| {
+                let top = *y;
+                *y += if l == 7 { 180.0 } else { 18.0 };
+                Some(top)
+            })
+            .collect();
+        let pts = ScrollMap::from_points(
+            tops.iter()
+                .enumerate()
+                .map(|(l, &y)| (l as f32, y))
+                .collect(),
+        );
+        let lazy = ScrollMap::from_lines(Arc::new(LineTops(Arc::new(tops))));
+        assert!(!lazy.is_empty());
+        assert_eq!(
+            format!("{lazy:?}"),
+            "ScrollMap { pts: [], lines: Some(41) }"
+        );
+        let mut y = -10.0;
+        while y <= 800.0 {
+            let (a, b) = (pts.line_for_y(y), lazy.line_for_y(y));
+            assert!((a - b).abs() < 1e-4, "y {y}: {a} vs {b}");
+            y += 7.0;
+        }
+        let mut l = -2.0f32;
+        while l <= 45.0 {
+            let (a, b) = (pts.y_for_line(l), lazy.y_for_line(l));
+            assert!((a - b).abs() < 1e-4, "line {l}: {a} vs {b}");
+            l += 0.37;
+        }
+        assert_eq!(
+            (lazy.y_for_line(f32::NAN), lazy.line_for_y(f32::NAN)),
+            (0.0, 0.0)
+        );
+        let none = ScrollMap::from_lines(Arc::new(LineTops(Arc::new(Vec::new()))));
+        assert!(!none.is_empty() && none.y_for_line(3.0) == 0.0 && none.line_for_y(30.0) == 0.0);
+        assert_eq!(
+            lazy.y_for_line(7.5),
+            216.0,
+            "half way down the tall line 7 (126 + 90)"
+        );
+    }
 
     #[test]
     fn empty_and_single() {
@@ -107,7 +233,6 @@ mod tests {
             assert!(y >= prev);
             prev = y;
         }
-        // inverse where strictly increasing
         for l in [0.2f32, 0.9, 3.5, 3.9] {
             let y = m.y_for_line(l);
             assert!((m.line_for_y(y) - l).abs() < 1e-3, "{l}");

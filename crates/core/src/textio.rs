@@ -1,4 +1,3 @@
-//! Text file loading/saving with CRLF and BOM preservation, atomic writes.
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,11 +15,9 @@ pub enum LineEnding {
 
 #[derive(Debug, Clone)]
 pub struct LoadedText {
-    /// LF line endings only, BOM stripped.
     pub text: String,
     pub line_ending: LineEnding,
     pub bom: bool,
-    /// Invalid UTF-8 was replaced with U+FFFD.
     pub lossy: bool,
     pub mtime: Option<SystemTime>,
 }
@@ -84,15 +81,12 @@ pub fn load_text(path: &Path) -> io::Result<LoadedText> {
     Ok(decode(bytes, mtime))
 }
 
-/// Opens `path` once, checks `max_bytes` and NUL bytes in the first 8 KiB, and decodes BOM/CRLF/UTF-8.
 pub fn load_text_bounded(path: &Path, max_bytes: u64) -> Result<LoadedText, BoundedLoadError> {
     let file = std::fs::File::open(path)?;
     let meta = file.metadata()?;
     load_text_from_file_bounded(file, &meta, max_bytes)
 }
 
-/// Reads an already-opened `file` (with its `meta`) up to `max_bytes`, rejecting directories, oversized files, and
-/// files with a NUL byte in the first 8 KiB, then decodes BOM/CRLF/UTF-8.
 pub fn load_text_from_file_bounded(
     file: std::fs::File,
     meta: &std::fs::Metadata,
@@ -149,7 +143,6 @@ pub(crate) fn decode(mut bytes: Vec<u8>, mtime: Option<SystemTime>) -> LoadedTex
     }
 }
 
-/// Normalizes raw UTF-8/CRLF/BOM bytes to LF text; returns `None` if binary (NUL in first 8 KiB).
 pub fn decode_text_lf(bytes: Vec<u8>) -> Option<String> {
     if memchr::memchr(0, &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)]).is_some() {
         return None;
@@ -157,7 +150,6 @@ pub fn decode_text_lf(bytes: Vec<u8>) -> Option<String> {
     Some(decode(bytes, None).text)
 }
 
-/// The line ending and BOM `load_text` would report for these raw bytes.
 pub fn detect_style(bytes: &[u8]) -> (LineEnding, bool) {
     let ending = if memchr::memmem::find(bytes, b"\r\n").is_some() {
         LineEnding::Crlf
@@ -167,7 +159,6 @@ pub fn detect_style(bytes: &[u8]) -> (LineEnding, bool) {
     (ending, bytes.starts_with(&[0xEF, 0xBB, 0xBF]))
 }
 
-/// The bytes `save_text` writes: `text` (LF internally) with the given line ending and BOM flag.
 pub fn encode_text(text: &str, ending: LineEnding, bom: bool) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(text.len() + text.len() / 32 + 3);
     if bom {
@@ -192,8 +183,6 @@ pub fn encode_text(text: &str, ending: LineEnding, bom: bool) -> Vec<u8> {
     out
 }
 
-/// Atomically write `text` (LF internally) using the given line ending and BOM flag.
-/// Returns the new modification time if available.
 pub fn save_text(
     path: &Path,
     text: &str,
@@ -206,7 +195,6 @@ pub fn save_text(
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Write to a temp file in the same directory, then rename over the target.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
@@ -226,11 +214,9 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all().ok();
         drop(f);
-        // Preserve permissions of an existing target.
         if let Ok(meta) = std::fs::metadata(path) {
             let _ = std::fs::set_permissions(&tmp, meta.permissions());
         }
-        // std::fs::rename replaces an existing file on Windows too (MOVEFILE_REPLACE_EXISTING).
         std::fs::rename(&tmp, path)
     })();
     if res.is_err() {
@@ -239,7 +225,6 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     res
 }
 
-/// `Untitled.md`, `Untitled 1.md`, ... first name that does not exist in `dir`.
 pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let ext = ext.trim_start_matches('.');
     let make = |n: u32| {
@@ -381,7 +366,6 @@ mod tests {
             Err(BoundedLoadError::Binary)
         ));
 
-        // NUL past 8 KiB with valid UTF-8 matches check_openable + load_text (opens non-lossy).
         let p_past_valid = t.path().join("past_valid.md");
         let mut valid = vec![b'a'; BINARY_SNIFF_BYTES];
         valid.extend_from_slice(b"\0tail");
@@ -391,7 +375,6 @@ mod tests {
         assert!(!bounded.lossy);
         assert_eq!(bounded.text, plain.text);
 
-        // NUL past 8 KiB with invalid UTF-8 matches check_openable + load_text (opens lossy).
         let p_past_lossy = t.path().join("past_lossy.md");
         let mut invalid = vec![b'a'; BINARY_SNIFF_BYTES];
         invalid.extend_from_slice(b"\0\xFFtail");
@@ -433,7 +416,6 @@ mod tests {
 
         let dir = t.path().join("sub");
         std::fs::create_dir(&dir).unwrap();
-        // Small max_bytes too: directory must still report Io error rather than TooLarge.
         let err = load_text_bounded(&dir, 0).unwrap_err();
         assert!(matches!(err, BoundedLoadError::Io(_)));
         #[cfg(unix)]

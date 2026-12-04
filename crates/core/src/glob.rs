@@ -1,10 +1,3 @@
-//! Minimal glob matching for the "exclude from indexing" setting.
-//!
-//! A pattern without `/` matches an entry name at any depth (`node_modules`, `*.bak`).
-//! A pattern with `/` matches the path relative to the workspace root (`drafts/*`, `**/old/**`).
-//! `*` matches within one path segment, `**` across segments, `?` one character. Matching is
-//! case-sensitive; a trailing `/` is ignored.
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ExcludeSet {
     name_pats: Vec<String>,
@@ -36,14 +29,12 @@ impl ExcludeSet {
         self.name_pats.is_empty() && self.path_pats.is_empty()
     }
 
-    /// `rel` uses `/` separators and is relative to the root; `name` is its last segment.
     pub fn matches(&self, rel: &str, name: &str) -> bool {
         self.name_pats.iter().any(|p| glob_match(p, name))
             || self.path_pats.iter().any(|p| glob_match(p, rel))
     }
 }
 
-/// `*` stops at `/`, `**` does not.
 pub fn glob_match(pat: &str, text: &str) -> bool {
     let p = pat.as_bytes();
     let t = text.as_bytes();
@@ -69,7 +60,6 @@ pub fn glob_match(pat: &str, text: &str) -> bool {
         if p[i] == b'*' {
             if p.get(i + 1) == Some(&b'*') {
                 if p.get(i + 2) == Some(&b'/') {
-                    // `**/` matches either zero segments or `**` followed by `/`.
                     saved.copy_from_slice(dp);
                     for j in 1..=n {
                         dp[j] |= dp[j - 1];
@@ -227,7 +217,6 @@ mod tests {
                 );
             }
         }
-        // Long (> 256 byte) text exercises heap fallback cleanly.
         let long = format!("{}/file.md", "seg/".repeat(80));
         assert!(long.len() > 256);
         assert!(glob_match("**/file.md", &long));

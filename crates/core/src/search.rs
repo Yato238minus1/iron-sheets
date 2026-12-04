@@ -1,4 +1,3 @@
-//! Parallel plain-text search over files.
 use memchr::memmem;
 use parking_lot::Mutex;
 use rayon::prelude::*;
@@ -17,14 +16,10 @@ pub struct SearchQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
-    pub path: PathBuf,
-    /// 0-based line.
+    pub path: Arc<Path>,
     pub line: u32,
-    /// 0-based column in characters.
     pub col: u32,
-    /// The line, or a window of about 240 chars around the match.
     pub line_text: String,
-    /// Byte range of the match within `line_text`.
     pub match_range: Range<u32>,
 }
 
@@ -32,12 +27,12 @@ const WINDOW_BEFORE: usize = 80;
 const WINDOW_TOTAL: usize = 240;
 const FIRST_CHUNK: usize = 8;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
+const READ_RESERVE: usize = 64 * 1024;
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Lowercase with one char -> one char; keeps `c` when lowercasing expands.
 fn fold_char(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_lowercase();
@@ -91,7 +86,6 @@ impl<'q> Matcher<'q> {
         true
     }
 
-    /// Find all matches in `text` as byte ranges (original offsets).
     fn find_all(
         &self,
         text: &str,
@@ -122,7 +116,6 @@ impl<'q> Matcher<'q> {
             }
             return;
         }
-        // Non-ASCII text: fold per char; if byte lengths are preserved offsets map 1:1.
         fold.folded.clear();
         fold.folded.reserve(text.len());
         let mut same_len = true;
@@ -144,7 +137,6 @@ impl<'q> Matcher<'q> {
             }
             return;
         }
-        // Slow path: map folded offsets back to original offsets.
         fold.map.clear();
         fold.map.reserve(fold.folded.len() + 1);
         for (i, c) in text.char_indices() {
@@ -157,10 +149,7 @@ impl<'q> Matcher<'q> {
         while let Some(p) = self.finder.find(&fold.folded.as_bytes()[from..]) {
             let fs = from + p;
             let fe = fs + self.needle.len();
-            from = fs + 1;
-            while from < fold.folded.len() && !fold.folded.is_char_boundary(from) {
-                from += 1;
-            }
+            from = fold.folded.ceil_char_boundary(fs + 1);
             if fe >= fold.map.len()
                 || !fold.folded.is_char_boundary(fs)
                 || !fold.folded.is_char_boundary(fe)
@@ -189,7 +178,7 @@ struct SearchScratch {
 }
 
 fn make_hit(
-    path: &std::path::Path,
+    path: &Arc<Path>,
     text: &str,
     line_no: u32,
     line_start: usize,
@@ -207,14 +196,11 @@ fn make_hit(
     let col = line[..ms].chars().count() as u32;
     let (mut ws, mut we) = (0, line.len());
     if line.chars().count() > WINDOW_TOTAL {
-        let mut st = line[..ms]
+        let st = line[..ms]
             .char_indices()
             .rev()
             .nth(WINDOW_BEFORE)
             .map_or(0, |(i, _)| i);
-        while st > 0 && !line.is_char_boundary(st) {
-            st -= 1;
-        }
         let en = line[st..]
             .char_indices()
             .nth(WINDOW_TOTAL)
@@ -224,7 +210,7 @@ fn make_hit(
         we = en;
     }
     SearchHit {
-        path: path.to_path_buf(),
+        path: path.clone(),
         line: line_no,
         col,
         line_text: line[ws..we].to_string(),
@@ -232,8 +218,7 @@ fn make_hit(
     }
 }
 
-/// Unsaved text of open documents, by path: searched instead of the file on disk.
-pub type OpenTexts = HashMap<PathBuf, String>;
+pub type OpenTexts = HashMap<PathBuf, Arc<str>>;
 
 fn search_one(
     path: &Path,
@@ -248,41 +233,47 @@ fn search_one(
         return hits;
     }
     let text = if let Some(t) = open.get(path) {
-        std::borrow::Cow::Borrowed(t.as_str())
+        std::borrow::Cow::Borrowed(&**t)
     } else {
+        use std::io::Read;
         let Ok(mut file) = std::fs::File::open(path) else {
             return hits;
         };
-        match file.metadata() {
-            Ok(md) if md.is_file() && md.len() <= MAX_FILE => {
-                scratch.bytes.clear();
-                scratch.bytes.reserve((md.len() as usize).saturating_add(1));
-            }
-            _ => return hits,
-        }
-        if std::io::Read::read_to_end(&mut file, &mut scratch.bytes).is_err() {
+        scratch.bytes.clear();
+        scratch.bytes.reserve(READ_RESERVE);
+        let head = (&mut file)
+            .take(READ_RESERVE as u64)
+            .read_to_end(&mut scratch.bytes);
+        let whole = head.is_ok()
+            && (scratch.bytes.len() < READ_RESERVE
+                || file
+                    .metadata()
+                    .is_ok_and(|md| md.is_file() && md.len() <= MAX_FILE)
+                    && file.read_to_end(&mut scratch.bytes).is_ok());
+        if !whole || scratch.bytes.len() as u64 > MAX_FILE {
             return hits;
         }
         if memchr::memchr(0, &scratch.bytes[..scratch.bytes.len().min(8192)]).is_some() {
-            return hits; // binary
+            return hits;
         }
         String::from_utf8_lossy(&scratch.bytes)
     };
     let t: &str = &text;
     let (mut line_no, mut line_start, mut pos) = (0u32, 0usize, 0usize);
+    let mut shared: Option<Arc<Path>> = None;
     m.find_all(t, &mut scratch.fold, |s, e| {
         for nl in memchr::memchr_iter(b'\n', &t.as_bytes()[pos..s]) {
             line_no += 1;
             line_start = pos + nl + 1;
         }
         pos = s;
+        let path = shared.get_or_insert_with(|| Arc::from(path));
         hits.push(make_hit(path, t, line_no, line_start, s, e));
         hits.len() < max_hits
     });
     hits
 }
 
-/// Search `paths` in order; results are ordered by path position, then line.
 pub fn search_files(
     paths: &[PathBuf],
     query: &SearchQuery,
@@ -309,7 +300,6 @@ fn search_chunks(
     if max_hits == 0 {
         return;
     }
-    // The first chunk is small so one slow file delays only a few others; chunks then double up to a size that keeps all threads busy.
     let max_chunk = (rayon::current_num_threads() * 8).max(16);
     let (mut chunk, mut rest) = (FIRST_CHUNK.min(max_chunk), paths);
     let mut total = 0usize;
@@ -348,7 +338,6 @@ fn search_chunks(
     }
 }
 
-/// Background search that delivers hits incrementally.
 pub struct SearchJob {
     hits: Arc<Mutex<Vec<SearchHit>>>,
     done: Arc<AtomicBool>,
@@ -356,7 +345,6 @@ pub struct SearchJob {
 }
 
 impl SearchJob {
-    /// `open` holds the text of unsaved open documents; it is searched instead of the file on disk.
     pub fn start(
         paths: Vec<PathBuf>,
         open: OpenTexts,
@@ -384,7 +372,6 @@ impl SearchJob {
         SearchJob { hits, done, cancel }
     }
 
-    /// New hits since the last poll.
     pub fn poll(&self) -> Vec<SearchHit> {
         std::mem::take(&mut *self.hits.lock())
     }
@@ -470,7 +457,7 @@ mod tests {
             2
         );
         let w = search_files(&v, &q("hello", false, true), &no, 100);
-        assert_eq!(w.len(), 6); // helloworld and hello_x excluded
+        assert_eq!(w.len(), 6);
         assert_eq!(search_files(&v, &q("", false, false), &no, 100).len(), 0);
         assert_eq!(search_files(&v, &q("hello", false, false), &no, 3).len(), 3);
     }
@@ -499,7 +486,6 @@ mod tests {
     fn length_changing_fold_and_long_lines() {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("x.md");
-        // U+023A lowercases to a 3-byte char, so offsets shift.
         let long = format!("{} Ⱥbc target {}", "x".repeat(500), "y".repeat(500));
         std::fs::write(&p, format!("Ⱥ Ⱥbc\n{long}")).unwrap();
         let no = AtomicBool::new(false);
@@ -518,6 +504,41 @@ mod tests {
             "target"
         );
         assert_eq!(h[0].col, 505);
+    }
+
+    #[test]
+    fn hits_of_one_file_share_its_path_and_oversized_files_are_skipped() {
+        let (_t, v) = setup();
+        let no = AtomicBool::new(false);
+        let h = search_files(&v, &q("hello", false, false), &no, 100);
+        assert!(Arc::ptr_eq(&h[0].path, &h[1].path));
+        assert!(!Arc::ptr_eq(&h[1].path, &h[2].path));
+        let t = tempfile::tempdir().unwrap();
+        let big = t.path().join("big.md");
+        let mut text = vec![b'x'; MAX_FILE as usize];
+        text[..6].copy_from_slice(b"hello ");
+        std::fs::write(&big, &text).unwrap();
+        assert_eq!(
+            search_files(
+                std::slice::from_ref(&big),
+                &q("hello", false, false),
+                &no,
+                10
+            )
+            .len(),
+            1
+        );
+        text.push(b'x');
+        std::fs::write(&big, &text).unwrap();
+        assert!(
+            search_files(
+                &[big, t.path().to_path_buf()],
+                &q("hello", false, false),
+                &no,
+                10
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -552,8 +573,8 @@ mod tests {
         let (t, _) = setup();
         let p = t.path().join("a.md");
         let open = OpenTexts::from([
-            (p.clone(), "fresh\nunsaved hello here\n".to_string()),
-            (t.path().join("new.md"), "hello unsaved only\n".to_string()),
+            (p.clone(), Arc::from("fresh\nunsaved hello here\n")),
+            (t.path().join("new.md"), Arc::from("hello unsaved only\n")),
         ]);
         let mut hits = Vec::new();
         search_chunks(

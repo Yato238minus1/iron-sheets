@@ -1,5 +1,3 @@
-//! Fast single-pass scanners for wiki-links, links, headings, tags and front matter.
-//! No Markdown parser; good enough for indexing. Line numbers are 0-based.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,7 +8,6 @@ pub struct WikiTarget<'a> {
     pub alias: Option<&'a str>,
 }
 
-/// Parse the text between `[[` and `]]`: `Note#Heading|Alias`, `Note#^block`, `#Heading`.
 pub fn parse_wikilink(inner: &str) -> WikiTarget<'_> {
     let (left, alias) = match inner.find('|') {
         Some(i) => (
@@ -41,6 +38,69 @@ pub fn parse_wikilink(inner: &str) -> WikiTarget<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PdfFragment {
+    pub page: Option<usize>,
+    pub selection: Option<(usize, usize)>,
+    pub height: Option<f32>,
+}
+
+pub fn parse_pdf_fragment(fragment: &str) -> PdfFragment {
+    let mut out = PdfFragment::default();
+    for part in fragment.split(['&', ';']) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = part.split_once('=') {
+            let v = v.trim();
+            match k.trim().to_ascii_lowercase().as_str() {
+                "page" | "p" => {
+                    if let Ok(n) = v.parse::<usize>() {
+                        out.page = Some(n.max(1));
+                    }
+                }
+                "selection" | "sel" => {
+                    if let Some((a, b)) = v.split_once(',')
+                        && let (Ok(s), Ok(e)) =
+                            (a.trim().parse::<usize>(), b.trim().parse::<usize>())
+                        && s != e
+                    {
+                        out.selection = Some((s.min(e), s.max(e)));
+                    }
+                }
+                "height" | "h" => {
+                    if let Ok(h) = v.parse::<f32>()
+                        && h.is_finite()
+                        && h > 0.0
+                    {
+                        out.height = Some(h);
+                    }
+                }
+                _ => {}
+            }
+        } else if out.page.is_none()
+            && let Ok(n) = part.parse::<usize>()
+            && n >= 1
+        {
+            out.page = Some(n);
+        }
+    }
+    out
+}
+
+pub fn format_pdf_fragment(page: usize, selection: Option<(usize, usize)>) -> String {
+    let page = page.max(1);
+    match selection.filter(|(a, b)| a != b) {
+        Some((a, b)) => format!("page={page}&selection={},{}", a.min(b), a.max(b)),
+        None => format!("page={page}"),
+    }
+}
+
+pub fn format_pdf_wikilink(target: &str, page: usize, selection: Option<(usize, usize)>) -> String {
+    format!("[[{target}#{}]]", format_pdf_fragment(page, selection))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Heading {
     pub level: u8,
@@ -50,7 +110,6 @@ pub struct Heading {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutLink {
-    /// Note or file name/path as written (no `#fragment`, URL-decoded for Markdown links).
     pub target: String,
     pub line: u32,
     pub embed: bool,
@@ -63,20 +122,17 @@ pub struct NoteScan {
     pub links: Vec<OutLink>,
     pub tags: Vec<String>,
     pub aliases: Vec<String>,
-    /// Where each link's target sits in the text; filled only by `scan_markdown_spans` (parallel to `links`).
     #[serde(skip)]
     pub spans: Vec<LinkSpan>,
     #[serde(skip)]
     pub want_spans: bool,
 }
 
-/// Byte range of a link target inside its line (0-based line, range without `#fragment`, `?query` and brackets).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkSpan {
     pub line: u32,
     pub start: usize,
     pub end: usize,
-    /// `[[wiki]]` or `![[embed]]`, else a Markdown link; `<angle>` destinations are written raw, others percent-encoded.
     pub wiki: bool,
     pub angle: bool,
 }
@@ -113,7 +169,7 @@ fn has_scheme(s: &str) -> bool {
     }
     for (i, c) in it {
         if c == ':' {
-            return i >= 2; // single letter = Windows drive
+            return i >= 2;
         }
         if !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')) {
             return false;
@@ -150,7 +206,6 @@ fn parse_inline_list(v: &str) -> Vec<String> {
         .collect()
 }
 
-/// Returns number of lines consumed by front matter (0 if none).
 fn parse_front_matter(lines: &[&str], scan: &mut NoteScan) -> usize {
     if lines.first().map(|l| l.trim_end()) != Some("---") {
         return 0;
@@ -304,7 +359,6 @@ fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
 }
 
-/// Scan one line of prose for links and tags.
 fn scan_inline(line: &str, ln: u32, out: &mut NoteScan) {
     let b = line.as_bytes();
     let mut i = 0;
@@ -313,7 +367,6 @@ fn scan_inline(line: &str, ln: u32, out: &mut NoteScan) {
             b'\\' => i += 2,
             b'`' => {
                 let n = b[i..].iter().take_while(|&&c| c == b'`').count();
-                // find closing run of exactly n backticks
                 let mut j = i + n;
                 let mut found = None;
                 while j < b.len() {
@@ -373,7 +426,6 @@ fn scan_inline(line: &str, ln: u32, out: &mut NoteScan) {
     }
 }
 
-/// `start` is just after `[[`. Returns the index after `]]`.
 fn wikilink(line: &str, start: usize, ln: u32, embed: bool, out: &mut NoteScan) -> Option<usize> {
     let rest = &line[start..];
     let end = rest.find("]]")?;
@@ -407,7 +459,6 @@ fn wikilink(line: &str, start: usize, ln: u32, embed: bool, out: &mut NoteScan) 
     Some(start + end + 2)
 }
 
-/// `open` points at `[`. Returns the index after the closing `)`.
 fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) -> Option<usize> {
     let b = line.as_bytes();
     let mut depth = 0;
@@ -458,7 +509,6 @@ fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) ->
         }
         dest = line.get(ds..k.min(b.len()))?;
     }
-    // skip optional title up to ')'
     let end = line[k.min(line.len())..].find(')').map(|p| k + p + 1)?;
     let dest_start = if b.get(ds) == Some(&b'<') { ds + 1 } else { ds };
     let mut d = dest;
@@ -491,7 +541,6 @@ pub fn scan_markdown(text: &str) -> NoteScan {
     scan_markdown_with(text, false)
 }
 
-/// Like `scan_markdown`, also recording the position of every link target (`NoteScan::spans`).
 pub fn scan_markdown_spans(text: &str) -> NoteScan {
     scan_markdown_with(text, true)
 }
@@ -509,7 +558,7 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
     let fm_title = scan.title.take();
 
     let mut fence: Option<(u8, usize)> = None;
-    let mut para: Option<(usize, usize, u32)> = None; // line range in `lines` so far (for setext)
+    let mut para: Option<(usize, usize, u32)> = None;
     let mut prev_blank = true;
     let mut in_indented = false;
 
@@ -525,7 +574,6 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
         if line.trim().is_empty() {
             para = None;
             prev_blank = true;
-            // blank lines do not end an indented code block
             continue;
         }
         let indented = line.starts_with("    ") || line.starts_with('\t');
@@ -606,7 +654,6 @@ pub fn scan_typst(text: &str) -> NoteScan {
     for (idx, line) in text.split('\n').enumerate() {
         let t = line.trim_start();
         if t.starts_with("```") {
-            // an odd number of fences on a line toggles raw mode
             if t.matches("```").count() % 2 == 1 {
                 in_raw = !in_raw;
             }
@@ -741,7 +788,6 @@ mod tests {
             (s.tags, s.aliases),
             (vec!["x".into(), "y".into()], vec!["Z".into()])
         );
-        // unterminated front matter is ordinary text
         let s = scan_markdown("---\ntitle: nope\n# H");
         assert_eq!(s.title.as_deref(), Some("H"));
     }
@@ -787,5 +833,74 @@ mod tests {
             .collect();
         assert_eq!(h, vec![(1, "Title", 0), (2, "Sub *x*", 2), (3, "Deep", 7)]);
         assert!(s.links.is_empty() && s.tags.is_empty());
+    }
+
+    #[test]
+    fn pdf_fragment_parses_and_roundtrips() {
+        assert_eq!(
+            parse_pdf_fragment("page=3"),
+            PdfFragment {
+                page: Some(3),
+                selection: None,
+                height: None,
+            }
+        );
+        assert_eq!(
+            parse_pdf_fragment("page=3&selection=12,25"),
+            PdfFragment {
+                page: Some(3),
+                selection: Some((12, 25)),
+                height: None,
+            }
+        );
+        assert_eq!(
+            parse_pdf_fragment("page=3;selection=25,12;height=400"),
+            PdfFragment {
+                page: Some(3),
+                selection: Some((12, 25)),
+                height: Some(400.0),
+            }
+        );
+        assert_eq!(
+            parse_pdf_fragment("height=300"),
+            PdfFragment {
+                page: None,
+                selection: None,
+                height: Some(300.0),
+            }
+        );
+        assert_eq!(
+            parse_pdf_fragment("page=0&height=-10&selection=5,5"),
+            PdfFragment {
+                page: Some(1),
+                selection: None,
+                height: None,
+            }
+        );
+        assert_eq!(parse_pdf_fragment("4").page, Some(4));
+
+        let frag = format_pdf_fragment(3, Some((12, 25)));
+        assert_eq!(frag, "page=3&selection=12,25");
+        assert_eq!(
+            parse_pdf_fragment(&frag),
+            PdfFragment {
+                page: Some(3),
+                selection: Some((12, 25)),
+                height: None,
+            }
+        );
+
+        let link = format_pdf_wikilink("papers/Guide.pdf", 7, None);
+        assert_eq!(link, "[[papers/Guide.pdf#page=7]]");
+        let parsed = parse_wikilink(&link[2..link.len() - 2]);
+        assert_eq!(parsed.note, "papers/Guide.pdf");
+        assert_eq!(
+            parse_pdf_fragment(parsed.heading.expect("heading")),
+            PdfFragment {
+                page: Some(7),
+                selection: None,
+                height: None,
+            }
+        );
     }
 }

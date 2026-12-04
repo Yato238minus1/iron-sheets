@@ -172,7 +172,6 @@ fn bench_index_and_resolve(c: &mut Criterion) {
     let cache_path = tmp_small.path().join("cache/idx.bin");
     let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
 
-    // Pre-populate disk cache for warm build benchmark.
     {
         let ix = Indexer::spawn(
             vec![root_small.clone()],
@@ -328,7 +327,6 @@ fn bench_search(c: &mut Criterion) {
         whole_word: false,
     };
 
-    // Warm page cache once.
     let _ = search_files(&ascii_paths, &q_ascii_ci, &cancel, 5000);
     let _ = search_files(&utf8_paths, &q_utf8_ci, &cancel, 5000);
 

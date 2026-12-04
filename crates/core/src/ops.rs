@@ -1,4 +1,3 @@
-//! File operations used by the sidebar.
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -13,7 +12,6 @@ fn check_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Create `<stem>[ N].<ext>` in `dir` with `contents`; never overwrites.
 pub fn create_note(dir: &Path, stem: &str, ext: &str, contents: &str) -> io::Result<PathBuf> {
     check_name(stem)?;
     for _ in 0..1000 {
@@ -44,8 +42,6 @@ pub fn create_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(p)
 }
 
-/// Whether `a` and `b` are one directory entry seen under two spellings. On Windows names that differ only in case
-/// (checked by the caller) are always one entry; elsewhere the inode decides.
 fn same_entry(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -62,7 +58,6 @@ fn same_entry(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Rename or move; fails if `to` exists, except for a case-only rename of the same entry in the same folder.
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     if from == to {
         return Ok(());
@@ -80,7 +75,6 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::rename(from, to)
 }
 
-/// Move to the system trash / recycle bin. Never deletes permanently.
 pub fn trash(path: &Path) -> io::Result<()> {
     trash::delete(path).map_err(io::Error::other)
 }
@@ -120,12 +114,10 @@ mod tests {
         std::fs::write(a.join("x.md"), "upper").unwrap();
         std::fs::write(b.join("x.md"), "lower").unwrap();
         assert!(rename(&a.join("x.md"), &b.join("x.md")).is_err());
-        // Same folder, names differing in case, two different files.
         std::fs::write(a.join("Y.md"), "1").unwrap();
         std::fs::write(a.join("y.md"), "2").unwrap();
         assert!(rename(&a.join("Y.md"), &a.join("y.md")).is_err());
         assert_eq!(std::fs::read_to_string(a.join("y.md")).unwrap(), "2");
-        // Renaming to itself is a no-op.
         rename(&a.join("y.md"), &a.join("y.md")).unwrap();
         assert!(a.join("y.md").exists());
     }

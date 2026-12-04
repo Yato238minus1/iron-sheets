@@ -1,20 +1,19 @@
-//! Lazy file tree model for the sidebar.
 use crate::glob::ExcludeSet;
+use crate::index::Index;
 use crate::kind::FileKind;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Number of skeleton placeholder rows emitted while an expanded directory is loading asynchronously.
 const SKELETON_ROWS: usize = 3;
 const TREE_CACHE_MAGIC: &[u8; 8] = b"MDXTRE\0\x01";
 const TREE_CACHE_VERSION: u32 = 2;
@@ -37,18 +36,11 @@ pub struct TreeRow {
     pub entry: TreeEntry,
     pub expanded: bool,
     pub is_root: bool,
-    /// Not a real entry (loading bars, or a note row): navigation and selection skip it.
     pub skeleton: bool,
-    /// Set on a note row under an expanded folder that is empty or could not be read.
     pub note: Option<RowNote>,
-    /// Folder row whose children are loaded and hold `<name>.md` / `<name>.typ`: that note ("folder note").
-    /// shortcut: unknown while the folder's children are not loaded (the UI asks for a background read of the
-    /// hovered or focused folder, see `prefetch_dir`), so a click before that just expands the folder.
     pub folder_note: Option<PathBuf>,
 }
 
-/// The note named like its folder among the folder's `children`: `<dir_name>.md`, else `<dir_name>.typ`.
-/// shortcut: the stem must match exactly (case-sensitive), the extension is any case; upgrade if users ask for `foo/Foo.md`.
 pub fn folder_note<'a>(dir_name: &str, children: &'a [TreeEntry]) -> Option<&'a Path> {
     let mut found = None;
     for e in children.iter().filter(|e| {
@@ -66,7 +58,6 @@ pub fn folder_note<'a>(dir_name: &str, children: &'a [TreeEntry]) -> Option<&'a 
     found
 }
 
-/// Text row under an expanded folder without entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowNote {
     Empty,
@@ -97,7 +88,6 @@ fn skeleton_row(depth: u16) -> TreeRow {
     }
 }
 
-/// Case-insensitive natural comparison ("a2" < "a10").
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     let (mut i, mut j) = (0, 0);
@@ -142,7 +132,6 @@ pub enum SortKey {
     Created,
 }
 
-/// How the tree orders the entries of a folder. Folders always come first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TreeSort {
@@ -151,7 +140,6 @@ pub struct TreeSort {
 }
 
 impl TreeSort {
-    /// State for the sort button: "Name, asc.", "Modified, desc.".
     pub fn label(self) -> &'static str {
         match (self.key, self.desc) {
             (SortKey::Name, false) => "Name, asc.",
@@ -164,7 +152,6 @@ impl TreeSort {
     }
 }
 
-/// Deterministic 64-bit FNV-1a hasher with a SplitMix64 finalizer (identical across restarts).
 struct DetHasher(u64);
 
 impl DetHasher {
@@ -227,6 +214,7 @@ fn kind_to_u8(k: FileKind) -> u8 {
         FileKind::Image => 2,
         FileKind::Other => 3,
         FileKind::Excalidraw => 4,
+        FileKind::Pdf => 5,
     }
 }
 
@@ -237,6 +225,7 @@ fn kind_from_u8(v: u8) -> Option<FileKind> {
         2 => Some(FileKind::Image),
         3 => Some(FileKind::Other),
         4 => Some(FileKind::Excalidraw),
+        5 => Some(FileKind::Pdf),
         _ => None,
     }
 }
@@ -302,7 +291,6 @@ struct CachedDir {
     entries: Vec<CachedEntry>,
 }
 
-/// Serializable snapshot of currently-loaded expanded directories for instant warm-start tree rendering.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TreeCacheSnapshot {
     saved_at_ms: u64,
@@ -325,8 +313,6 @@ impl TreeCacheSnapshot {
     }
 }
 
-/// Directories first, then by `sort` (names naturally, case-insensitive); dot entries skipped unless `show_hidden`.
-/// Created time falls back to modified where the file system has none.
 pub fn read_dir_sorted(
     dir: &Path,
     show_hidden: bool,
@@ -335,7 +321,6 @@ pub fn read_dir_sorted(
     read_dir_sorted_filtered(dir, show_hidden, true, &ExcludeSet::default(), "", sort)
 }
 
-/// Like [`read_dir_sorted`], applying `show_other` and `excludes` before per-entry `metadata()` calls and sorting.
 pub fn read_dir_sorted_filtered(
     dir: &Path,
     show_hidden: bool,
@@ -474,7 +459,6 @@ enum LoadOutcome {
         entries: Vec<TreeEntry>,
         meta: DirMeta,
         missing: bool,
-        /// Why the folder could not be read (its `entries` are empty then).
         error: Option<String>,
     },
 }
@@ -849,30 +833,22 @@ fn worker_loop(
     }
 }
 
-/// 64-bit SplitMix64 finalizer over `FxHasher` so sibling paths XOR cleanly without bit cancellation.
 fn path_hash(path: &Path) -> u64 {
-    let mut h = rustc_hash::FxHasher::default();
-    path.hash(&mut h);
-    let mut x = h.finish();
+    let mut x = rustc_hash::FxBuildHasher.hash_one(path);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
 }
 
-/// Flattened visible rows; directories are read from disk when first expanded.
-/// Roots start collapsed; call `set_expanded` to open them.
 pub struct TreeModel {
     roots: Vec<PathBuf>,
     show_hidden: bool,
     show_other: bool,
     excludes: ExcludeSet,
     expanded: HashSet<PathBuf>,
-    /// Order-independent XOR hash of `expanded` entries; maintained incrementally on every mutation.
     expanded_hash: u64,
-    /// Lazily populated sorted snapshot of `expanded`; cleared via `take()` whenever `expanded` changes.
     sorted_expanded: OnceLock<Vec<PathBuf>>,
     children: HashMap<PathBuf, Vec<TreeEntry>>,
-    /// Folders whose last read failed (their `children` are empty).
     errors: HashMap<PathBuf, String>,
     dir_meta: FxHashMap<PathBuf, DirMeta>,
     rows: Vec<TreeRow>,
@@ -883,16 +859,19 @@ pub struct TreeModel {
     last_persisted_hash: Option<u64>,
     cache_needs_resave: bool,
     cache_revalidated: bool,
-    /// Folder shown as the only root ("go into"); always inside one of `roots`.
     focus: Option<PathBuf>,
     folder_notes: bool,
     folder_note_hide: bool,
+    index: Option<Arc<RwLock<Index>>>,
+    index_notes: FxHashMap<PathBuf, Option<PathBuf>>,
+    index_gen: u64,
     async_loader: Option<TreeLoader>,
     loading: FxHashMap<PathBuf, u64>,
     restored_expanded: FxHashSet<PathBuf>,
     pending_restore: bool,
     load_gen: u64,
     next_seq: u64,
+    rows_gen: u64,
 }
 
 impl TreeModel {
@@ -919,16 +898,19 @@ impl TreeModel {
             focus: None,
             folder_notes: true,
             folder_note_hide: true,
+            index: None,
+            index_notes: FxHashMap::default(),
+            index_gen: 0,
             async_loader: None,
             loading: FxHashMap::default(),
             restored_expanded: FxHashSet::default(),
             pending_restore: false,
             load_gen: 0,
             next_seq: 1,
+            rows_gen: 0,
         }
     }
 
-    /// Enable asynchronous background directory loading with a lazy worker thread.
     pub fn enable_async(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         self.loading.clear();
         self.load_gen += 1;
@@ -944,7 +926,6 @@ impl TreeModel {
         ));
     }
 
-    /// Mark nested paths restored from session state so they load at Normal priority after top-level roots.
     pub fn restore_expanded(&mut self, paths: &[PathBuf]) {
         for p in paths {
             if self.insert_expanded(p) {
@@ -985,7 +966,6 @@ impl TreeModel {
             }
             self.loading.insert(dir, effective);
         } else {
-            // Worker failed to spawn or shut down: fall back synchronously so `has_pending_loads` never wedges.
             self.loading.remove(&dir);
             self.restored_expanded.remove(&dir);
             self.children.remove(&dir);
@@ -1028,13 +1008,10 @@ impl TreeModel {
         h.finish()
     }
 
-    /// Set a deterministic signature over the caller's exclude glob configuration (included in the tree cache key).
     pub fn set_filter_sig(&mut self, sig: u64) {
         self.filter_sig = sig;
     }
 
-    /// Seed expanded directories under current `roots` from `<cache>/tree-<slug>.bin` for zero-skeleton Frame 1.
-    /// Corrupt, oversized (>8 MiB), or mismatched-config/roots cache files are silently ignored.
     pub fn seed_from_cache(&mut self, cache_path: &Path) -> usize {
         let Ok(file) = std::fs::File::open(cache_path) else {
             return 0;
@@ -1135,7 +1112,6 @@ impl TreeModel {
         seeded
     }
 
-    /// Enqueue visible expanded directories immediately at startup without waiting for the first UI frame.
     pub fn prefetch_startup(&mut self) {
         if self.async_loader.is_none() {
             return;
@@ -1190,7 +1166,6 @@ impl TreeModel {
                 self.enqueue(p, LoadPriority::Normal, None);
             }
         }
-        // Also revalidate any cache-seeded visible expanded directories whose parent exceeded cache entry caps.
         let extra: Vec<PathBuf> = self
             .children
             .keys()
@@ -1203,7 +1178,6 @@ impl TreeModel {
         }
     }
 
-    /// The cache content and its hash. `with_entries: false` skips cloning the entries (they are not part of the hash).
     fn collect_cache_dirs(&self, with_entries: bool) -> (u64, Vec<CachedDir>) {
         let mut paths: Vec<&PathBuf> = self
             .children
@@ -1283,8 +1257,6 @@ impl TreeModel {
         (h.finish(), dirs)
     }
 
-    /// Build a cache snapshot when expanded loaded directories differ from the last persisted state
-    /// (or once a young-mtime seeded cache has finished revalidating and needs its `saved_at_ms` refreshed).
     pub fn cache_snapshot(&self) -> Option<(u64, TreeCacheSnapshot)> {
         let (hash, dirs) = self.collect_cache_dirs(true);
         if dirs.is_empty() && self.last_persisted_hash.is_none() {
@@ -1306,13 +1278,11 @@ impl TreeModel {
         ))
     }
 
-    /// Record that the snapshot matching `hash` has been persisted to disk.
     pub fn mark_cache_persisted(&mut self, hash: u64) {
         self.last_persisted_hash = Some(hash);
         self.cache_needs_resave = false;
     }
 
-    /// Atomically persist a tree cache snapshot to `path`.
     pub fn save_cache_snapshot(path: &Path, snap: &TreeCacheSnapshot) -> io::Result<()> {
         let mut bytes = Vec::with_capacity(snap.dirs.len() * 256 + 64);
         bytes.extend_from_slice(TREE_CACHE_MAGIC);
@@ -1375,7 +1345,6 @@ impl TreeModel {
         }
     }
 
-    /// Drain completed background directory reads. Returns true if any load result was applied.
     pub fn poll_loads(&mut self) -> bool {
         let mut any = false;
         while let Some(res) = self.async_loader.as_mut().and_then(|l| l.try_recv()) {
@@ -1413,6 +1382,7 @@ impl TreeModel {
                     if !same_entries {
                         self.children.insert(res.dir, entries);
                         self.dirty = true;
+                        self.rows_gen += 1;
                     }
                 }
             }
@@ -1428,7 +1398,6 @@ impl TreeModel {
         self.loading.contains_key(dir)
     }
 
-    /// Pause or resume background worker dequeuing (for deterministic UI/skeleton tests).
     #[doc(hidden)]
     pub fn set_async_paused(&self, paused: bool) {
         if let Some(loader) = &self.async_loader {
@@ -1440,7 +1409,6 @@ impl TreeModel {
         }
     }
 
-    /// Block until all reachable expanded directories have finished loading (for tests).
     pub fn wait_idle(&mut self) {
         if self.async_loader.is_none() {
             return;
@@ -1501,7 +1469,6 @@ impl TreeModel {
         }
     }
 
-    /// Reorders every folder; the listings are re-read and sorted once, not per frame.
     pub fn set_sort(&mut self, sort: TreeSort) {
         if self.sort != sort {
             self.sort = sort;
@@ -1516,7 +1483,6 @@ impl TreeModel {
         self.focus.as_deref()
     }
 
-    /// Show only `dir` (opened) as the root; `None` shows the workspace roots again. Ignored outside the roots.
     pub fn set_focus(&mut self, dir: Option<PathBuf>) {
         if dir
             .as_ref()
@@ -1543,7 +1509,6 @@ impl TreeModel {
         }
     }
 
-    /// Hide files that are neither notes nor images (`show_other == false`) and entries matching `excludes`.
     pub fn set_filter(&mut self, show_other: bool, excludes: ExcludeSet) {
         if self.show_other == show_other && self.excludes == excludes {
             return;
@@ -1556,7 +1521,6 @@ impl TreeModel {
         self.dirty = true;
     }
 
-    /// Folder notes on/off and whether the note row inside its folder is left out of the tree.
     pub fn set_folder_notes(&mut self, on: bool, hide: bool) {
         if (self.folder_notes, self.folder_note_hide) != (on, hide) {
             (self.folder_notes, self.folder_note_hide) = (on, hide);
@@ -1564,31 +1528,58 @@ impl TreeModel {
         }
     }
 
-    /// Start a low-priority background read of one collapsed folder, so its row can tell whether it has a folder note.
-    pub fn prefetch_dir(&mut self, dir: &Path) {
-        if self.folder_notes
-            && self.async_loader.is_some()
-            && !self.children.contains_key(dir)
-            && !self.loading.contains_key(dir)
-        {
-            self.enqueue(dir.to_path_buf(), LoadPriority::Low, None);
+    pub fn set_index(&mut self, index: Arc<RwLock<Index>>) {
+        self.index = Some(index);
+        self.index_notes.clear();
+        self.index_gen = u64::MAX;
+        self.dirty = true;
+    }
+
+    fn sync_index_notes(&mut self) {
+        if self.index_notes.is_empty() {
+            return;
+        }
+        let Some(ix) = self.index.as_ref().and_then(|i| i.try_read()) else {
+            return;
+        };
+        if ix.generation() == self.index_gen {
+            return;
+        }
+        self.index_gen = ix.generation();
+        for (dir, note) in &mut self.index_notes {
+            let now = ix.folder_note(dir);
+            if note.as_deref() != now {
+                *note = now.map(Path::to_path_buf);
+                self.dirty = true;
+            }
         }
     }
 
-    /// Folder note of a loaded folder that is not a shown root; `None` when off or not loaded.
-    fn folder_note_of(&self, dir: &Path) -> Option<PathBuf> {
+    fn folder_note_of(&mut self, dir: &Path) -> Option<PathBuf> {
         if !self.folder_notes
             || self.focus.as_deref() == Some(dir)
             || self.roots.iter().any(|r| r == dir)
         {
             return None;
         }
-        folder_note(&dir.file_name()?.to_string_lossy(), self.children.get(dir)?)
-            .map(Path::to_path_buf)
+        if let Some(kids) = self.children.get(dir) {
+            return folder_note(&dir.file_name()?.to_string_lossy(), kids).map(Path::to_path_buf);
+        }
+        if let Some(n) = self.index_notes.get(dir) {
+            return n.clone();
+        }
+        let n = match self.index.as_ref()?.try_read() {
+            Some(ix) => ix.folder_note(dir).map(Path::to_path_buf),
+            None => {
+                self.index_gen = u64::MAX;
+                None
+            }
+        };
+        self.index_notes.insert(dir.to_path_buf(), n.clone());
+        n
     }
 
-    /// Cloned children of `dir`, without the folder note when it is hidden.
-    fn shown_children(&self, dir: &Path) -> Vec<TreeEntry> {
+    fn shown_children(&mut self, dir: &Path) -> Vec<TreeEntry> {
         let mut kids = self.children.get(dir).cloned().unwrap_or_default();
         if self.folder_note_hide {
             if let Some(n) = self.folder_note_of(dir) {
@@ -1598,7 +1589,7 @@ impl TreeModel {
         kids
     }
 
-    fn entry_row(&self, depth: u16, entry: TreeEntry) -> TreeRow {
+    fn entry_row(&mut self, depth: u16, entry: TreeEntry) -> TreeRow {
         let expanded = entry.is_dir && self.expanded.contains(&entry.path);
         let folder_note = if entry.is_dir {
             self.folder_note_of(&entry.path)
@@ -1616,7 +1607,6 @@ impl TreeModel {
         }
     }
 
-    /// Number of directory reads performed so far (for tests and diagnostics).
     pub fn dir_reads(&self) -> usize {
         self.reads.load(AtomicOrdering::Relaxed)
     }
@@ -1676,14 +1666,13 @@ impl TreeModel {
 
     fn push_children(&mut self, dir: &Path, depth: u16, out: &mut Vec<TreeRow>) {
         self.load_children(dir);
-        // Owned copy: the recursion below needs &mut self, so the map cannot be borrowed across it.
         let kids = self.shown_children(dir);
         if kids.is_empty() {
             out.push(note_row(depth, self.empty_note(dir)));
         }
         for entry in kids {
             if entry.is_dir && self.expanded.contains(&entry.path) {
-                self.load_children(&entry.path.clone()); // the folder row needs to know its folder note
+                self.load_children(&entry.path);
             }
             let row = self.entry_row(depth, entry);
             let path = row.expanded.then(|| row.entry.path.clone());
@@ -1736,10 +1725,11 @@ impl TreeModel {
     }
 
     pub fn rows(&mut self) -> &[TreeRow] {
+        self.sync_index_notes();
         if self.dirty {
+            self.index_notes.clear();
             let is_async = self.async_loader.is_some();
             if !is_async {
-                // The entered folder was renamed or deleted: back to the roots (stat only when the tree changed).
                 if self.focus.as_ref().is_some_and(|f| !f.is_dir()) {
                     self.focus = None;
                 }
@@ -1787,9 +1777,18 @@ impl TreeModel {
                 }
             }
             self.rows = out;
+            self.rows_gen += 1;
             self.dirty = false;
         }
         &self.rows
+    }
+
+    pub fn rows_gen(&self) -> u64 {
+        self.rows_gen
+    }
+
+    pub fn loaded_files(&self) -> impl Iterator<Item = &TreeEntry> {
+        self.children.values().flatten().filter(|e| !e.is_dir)
     }
 
     pub fn toggle(&mut self, path: &Path) {
@@ -1809,7 +1808,6 @@ impl TreeModel {
         }
     }
 
-    /// Close every folder (the entered folder, if any, stays open).
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
         self.restored_expanded.clear();
@@ -1827,7 +1825,6 @@ impl TreeModel {
         self.expanded.contains(path)
     }
 
-    /// Order-independent 64-bit hash of the expanded directory set in O(1).
     pub fn expanded_hash(&self) -> u64 {
         self.expanded_hash
     }
@@ -1842,7 +1839,6 @@ impl TreeModel {
             .clone()
     }
 
-    /// Forget the cached listing of `dir` (re-read on next `rows`, or stale-while-revalidate in async mode).
     pub fn invalidate(&mut self, dir: &Path) {
         if self.async_loader.is_none() {
             self.dir_meta.remove(dir);
@@ -1853,12 +1849,11 @@ impl TreeModel {
         }
         if self.children.contains_key(dir) {
             if self.is_dir_visible_expanded(dir) {
-                // Stale-while-revalidate: keep existing rows visible without skeleton flicker while refreshing.
                 self.enqueue(dir.to_path_buf(), LoadPriority::Low, None);
             } else {
                 self.children.remove(dir);
                 self.dir_meta.remove(dir);
-                self.dirty = true; // the parent's row caches the folder note
+                self.dirty = true;
             }
         } else if self.loading.contains_key(dir) && self.is_dir_visible_expanded(dir) {
             self.enqueue(dir.to_path_buf(), LoadPriority::Low, None);
@@ -1890,7 +1885,6 @@ impl TreeModel {
         }
     }
 
-    /// Expand all ancestors of `path` (within its root) and return its row index.
     pub fn reveal(&mut self, path: &Path) -> Option<usize> {
         let root = self
             .roots
@@ -1904,8 +1898,6 @@ impl TreeModel {
         if let Ok(rel) = path.strip_prefix(&root) {
             let comps: Vec<_> = rel.components().collect();
             let mut n = comps.len().saturating_sub(1);
-            // A hidden folder note is shown by its folder row: revealing it must not open the folder.
-            // shortcut: only known when the folder's listing is loaded, else the folder opens as for any note.
             let parent = path.parent().filter(|_| n > 0);
             if parent.is_some_and(|d| {
                 self.folder_note_hide && self.folder_note_of(d).is_some_and(|f| f == path)
@@ -1938,7 +1930,6 @@ impl TreeModel {
             }
         }
         let rows = self.rows();
-        // A hidden folder note is shown by its folder row.
         rows.iter()
             .position(|r| !r.skeleton && r.entry.path == path)
             .or_else(|| {
@@ -1952,7 +1943,6 @@ impl TreeModel {
 mod tests {
     use super::*;
 
-    /// Cache of `n_dirs` expanded synthetic directories with `per_dir` files each, plus a model ready to seed from it.
     fn synthetic_cache(n_dirs: usize, per_dir: usize) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("root");
@@ -2017,7 +2007,6 @@ mod tests {
         );
     }
 
-    /// `cargo test -p iron-sheets-core --lib seed_time -- --ignored --nocapture`
     #[test]
     #[ignore = "perf measurement"]
     fn seed_time_at_the_cache_caps() {
@@ -2140,8 +2129,8 @@ mod tests {
         let mut m = TreeModel::new(vec![r.clone()], false);
         m.toggle(&r);
         m.toggle(&r.join("Foo"));
-        m.rows(); // loads Foo
-        m.toggle(&r.join("Foo")); // collapsed
+        m.rows();
+        m.toggle(&r.join("Foo"));
         assert!(m.rows()[1].folder_note.is_some());
         std::fs::remove_file(r.join("Foo/Foo.md")).unwrap();
         m.invalidate(&r.join("Foo"));
@@ -2159,7 +2148,6 @@ mod tests {
         }
         let mut m = TreeModel::new(vec![r.clone()], false);
         m.toggle(&r);
-        // Not loaded yet: unknown, so no folder note.
         assert!(m.rows().iter().all(|x| x.folder_note.is_none()));
         m.toggle(&r.join("Foo"));
         m.toggle(&r.join("Plain"));
@@ -2180,7 +2168,7 @@ mod tests {
             vec!["root", " Foo", "  Other.md", " Plain", "  x.md", " root.md"],
             "note row hidden"
         );
-        m.toggle(&r.join("Foo")); // loaded, now collapsed
+        m.toggle(&r.join("Foo"));
         assert_eq!(m.reveal(&note), Some(1), "reveal selects the folder row");
         assert!(!m.is_expanded(&r.join("Foo")), "and does not open it");
         m.toggle(&r.join("Foo"));
@@ -2194,6 +2182,54 @@ mod tests {
             names(m.rows()).contains(&"  Foo.md".to_string()),
             "switched off: nothing hidden"
         );
+    }
+
+    #[test]
+    fn an_unloaded_folder_takes_its_note_from_the_index() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path().join("root");
+        std::fs::create_dir_all(r.join("Foo")).unwrap();
+        let note = r.join("Foo/Foo.md");
+        std::fs::write(&note, "").unwrap();
+        let index = Arc::new(RwLock::new(Index::new()));
+        let mut m = TreeModel::new(vec![r.clone()], false);
+        m.set_index(index.clone());
+        m.toggle(&r);
+        assert!(m.rows()[1].folder_note.is_none(), "not indexed yet");
+        {
+            let mut ix = index.write();
+            ix.insert(
+                note.clone(),
+                0,
+                "Foo/Foo.md".into(),
+                FileKind::Markdown,
+                Some(crate::index::NoteData {
+                    mtime_ms: 0,
+                    size: 0,
+                    scan: Default::default(),
+                }),
+            );
+            ix.bump();
+        }
+        assert_eq!(m.rows()[1].folder_note.as_deref(), Some(note.as_path()));
+        assert_eq!(m.reveal(&note), Some(1), "reveal selects the folder row");
+        assert!(!m.is_expanded(&r.join("Foo")), "and does not open it");
+        assert_eq!(m.dir_reads(), 1, "Foo was never read");
+    }
+
+    #[test]
+    fn kind_u8_roundtrip() {
+        for kind in [
+            FileKind::Markdown,
+            FileKind::Typst,
+            FileKind::Image,
+            FileKind::Other,
+            FileKind::Excalidraw,
+            FileKind::Pdf,
+        ] {
+            assert_eq!(kind_from_u8(kind_to_u8(kind)), Some(kind));
+        }
+        assert_eq!(kind_from_u8(6), None);
     }
 
     #[test]
@@ -2232,7 +2268,6 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         std::fs::create_dir(t.path().join("adir")).unwrap();
         let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        // Names sort one way and modification times the other way round.
         for (i, f) in ["f1.md", "f2.md", "f10.md"].iter().enumerate() {
             let file = std::fs::File::create(t.path().join(f)).unwrap();
             file.set_modified(base + std::time::Duration::from_secs(100 - i as u64))
@@ -2261,7 +2296,6 @@ mod tests {
             list(SortKey::Modified, true),
             ["adir", "f1.md", "f2.md", "f10.md"]
         );
-        // Created time is missing on some file systems: the listing must still come out whole.
         assert_eq!(list(SortKey::Created, false).len(), 4);
     }
 
@@ -2309,16 +2343,20 @@ mod tests {
         m.toggle(&r);
         assert_eq!(names(m.rows()), vec!["root", " a", " other"]);
         assert_eq!(m.dir_reads(), 1);
+        assert_eq!(m.loaded_files().count(), 0, "folders only");
+        let g = m.rows_gen();
         let idx = m.reveal(&r.join("a/b/c/deep.md")).unwrap();
         assert_eq!(m.rows()[idx].entry.name, "deep.md");
         assert_eq!(m.rows()[idx].depth, 4);
         assert_eq!(m.dir_reads(), 4);
-        // collapsing does not re-read; re-expanding uses the cache
+        assert!(m.rows_gen() > g, "a load rebuilds the rows");
+        let mut files: Vec<_> = m.loaded_files().map(|e| e.name.as_str()).collect();
+        files.sort_unstable();
+        assert_eq!(files, vec!["deep.md", "x.md"]);
         m.toggle(&r.join("a"));
         assert_eq!(names(m.rows()), vec!["root", " a", " other"]);
         m.toggle(&r.join("a"));
         assert_eq!(m.dir_reads(), 4);
-        // external change needs invalidate
         std::fs::write(r.join("a/new.md"), "").unwrap();
         assert!(!names(m.rows()).iter().any(|n| n.contains("new.md")));
         m.invalidate(&r.join("a"));
@@ -2358,15 +2396,13 @@ mod tests {
         assert_eq!(m1.expanded(), m2.expanded());
         assert_ne!(m1.expanded_hash(), 0);
 
-        // Removing b matches a fresh tree with only a and c.
         m1.set_expanded(&b, false);
-        let mut m3 = TreeModel::new(vec![r.clone()], false);
+        let mut m3 = TreeModel::new(vec![r], false);
         m3.set_expanded(&c, true);
         m3.set_expanded(&a, true);
         assert_eq!(m1.expanded_hash(), m3.expanded_hash());
         assert_eq!(m1.expanded(), vec![a.clone(), c.clone()]);
 
-        // Similar sibling paths produce distinct hashes and clean XOR cancellation.
         m3.set_expanded(&d, true);
         assert_ne!(m3.expanded_hash(), m1.expanded_hash());
         m3.set_expanded(&d, false);
@@ -2390,15 +2426,12 @@ mod tests {
         std::fs::write(deep.join("note.md"), "").unwrap();
 
         let mut m = TreeModel::new(vec![r.clone()], false);
-        // Prime sorted_expanded cache while empty.
         assert!(m.expanded().is_empty());
 
-        // Insert out of sorted order and verify cache invalidates on each mutation.
         m.set_expanded(&c, true);
         assert_eq!(m.expanded(), vec![c.clone()]);
         let h_c = m.expanded_hash();
 
-        // Duplicate insert and absent remove keep hash and cached sorted vec invariant.
         m.set_expanded(&c, true);
         assert_eq!(m.expanded_hash(), h_c);
         assert_eq!(m.expanded(), vec![c.clone()]);
@@ -2406,7 +2439,6 @@ mod tests {
         assert_eq!(m.expanded_hash(), h_c);
         assert_eq!(m.expanded(), vec![c.clone()]);
 
-        // Toggle inserts `a`, then removes `a`.
         m.toggle(&a);
         assert_eq!(m.expanded(), vec![a.clone(), c.clone()]);
         assert_ne!(m.expanded_hash(), h_c);
@@ -2414,12 +2446,10 @@ mod tests {
         assert_eq!(m.expanded_hash(), h_c);
         assert_eq!(m.expanded(), vec![c.clone()]);
 
-        // set_focus outside roots is ignored.
         m.set_focus(Some(t.path().join("outside")));
         assert_eq!(m.expanded_hash(), h_c);
         assert_eq!(m.expanded(), vec![c.clone()]);
 
-        // set_focus on unexpanded dir adds it identically to set_expanded.
         m.set_focus(Some(b.clone()));
         assert_eq!(m.expanded(), vec![b.clone(), c.clone()]);
         let mut expected_bc = TreeModel::new(vec![r.clone()], false);
@@ -2427,7 +2457,6 @@ mod tests {
         expected_bc.set_expanded(&c, true);
         assert_eq!(m.expanded_hash(), expected_bc.expanded_hash());
 
-        // Focusing an already-expanded dir does not alter hash; clearing focus leaves expanded intact.
         let h_bc = m.expanded_hash();
         m.set_focus(Some(c.clone()));
         assert_eq!(m.expanded_hash(), h_bc);
@@ -2437,27 +2466,22 @@ mod tests {
         assert_eq!(m.expanded(), vec![b.clone(), c.clone()]);
         m.set_focus(Some(c.clone()));
 
-        // collapse_all keeps the focused folder `c`.
         m.collapse_all();
         assert_eq!(m.expanded(), vec![c.clone()]);
         assert_eq!(m.expanded_hash(), h_c);
-        // Repeated collapse_all is invariant.
         m.collapse_all();
         assert_eq!(m.expanded(), vec![c.clone()]);
         assert_eq!(m.expanded_hash(), h_c);
 
-        // set_roots preserves expanded set/hash even when it clears focus.
         m.set_roots(vec![t.path().join("other")]);
         assert_eq!(m.focus(), None);
         assert_eq!(m.expanded_hash(), h_c);
         assert_eq!(m.expanded(), vec![c.clone()]);
 
-        // collapse_all without focus clears everything back to 0.
         m.collapse_all();
         assert_eq!(m.expanded_hash(), 0);
         assert!(m.expanded().is_empty());
 
-        // reveal updates expanded_hash and sorted expanded() identically to manual ancestor expansion.
         m.set_roots(vec![r.clone()]);
         assert!(m.reveal(&deep.join("note.md")).is_some());
         let mut expected_reveal = TreeModel::new(vec![r.clone()], false);
@@ -2546,7 +2570,7 @@ mod tests {
             }
         }
         let _restore = Restore(locked.clone());
-        let readable = std::fs::read_dir(&locked).is_ok(); // running as root
+        let readable = std::fs::read_dir(&locked).is_ok();
         for is_async in [false, true] {
             let mut m = TreeModel::new(vec![r.clone()], false);
             if is_async {
@@ -2581,7 +2605,6 @@ mod tests {
             w.fetch_add(1, AtomicOrdering::Relaxed);
         }));
         m.set_expanded(&r, true);
-        // Zero reads before rows() / first load request.
         assert_eq!(m.dir_reads(), 0);
         assert!(!m.has_pending_loads());
 
@@ -2618,18 +2641,15 @@ mod tests {
             TreeSort::default(),
             Arc::new(AtomicUsize::new(0)),
         );
-        // Mark spawned so enqueue doesn't start a background worker thread during queue-order inspection.
         loader.spawned = true;
         loader.enqueue(PathBuf::from("low_1"), LoadPriority::Low, 1, None);
         loader.enqueue(PathBuf::from("norm_1"), LoadPriority::Normal, 2, None);
         loader.enqueue(PathBuf::from("high_1"), LoadPriority::High, 3, None);
         loader.enqueue(PathBuf::from("norm_2"), LoadPriority::Normal, 4, None);
-        // Upgrade low_1 -> High!
         assert_eq!(
             loader.upgrade_if_queued(Path::new("low_1"), LoadPriority::High, 5),
             Some(5)
         );
-        // Duplicate at same/lower priority is ignored.
         assert_eq!(
             loader.enqueue(PathBuf::from("high_1"), LoadPriority::Normal, 6, None),
             Some(3)
@@ -2671,12 +2691,10 @@ mod tests {
         m.enable_async(Arc::new(|| {}));
         m.set_expanded(&r1, true);
         m.set_expanded(&r2, true);
-        // `n1` has expanded parent `r1`; `skipped_grand` has collapsed parent `collapsed`.
         m.restore_expanded(&[r1.clone(), n1.clone(), skipped_grand.clone()]);
         m.set_async_paused(true);
         let _ = m.rows();
 
-        // Check exact queue priority assignment before worker runs: roots in High, n1 in Normal, skipped_grand absent!
         {
             let loader = m.async_loader.as_ref().unwrap();
             let q = loader.shared.lock.lock();
@@ -2721,7 +2739,6 @@ mod tests {
         m.wait_idle();
         assert_eq!(names(m.rows()), vec!["root", " a", " z.md"]);
 
-        // Stale-while-revalidate: invalidate keeps cached rows visible (zero skeleton rows) until reload finishes.
         std::fs::write(r.join("a_new.md"), "").unwrap();
         m.set_async_paused(true);
         m.invalidate(&r);
@@ -2736,7 +2753,6 @@ mod tests {
         m.wait_idle();
         assert_eq!(names(m.rows()), vec!["root", " a", " a_new.md", " z.md"]);
 
-        // Non-blocking reveal returns None while loading, then Some(idx) once settled.
         m.set_async_paused(true);
         assert_eq!(m.reveal(&r.join("a/b/deep.md")), None);
         assert!(m.has_pending_loads());
@@ -2747,7 +2763,6 @@ mod tests {
             .expect("revealed after load");
         assert_eq!(m.rows()[idx].entry.name, "deep.md");
 
-        // Generation cancellation: stale results sent under an older load_gen are discarded by poll_loads().
         let loader = m.async_loader.as_ref().unwrap();
         let old_gen = m.load_gen;
         loader
@@ -2792,7 +2807,6 @@ mod tests {
 
         let mut m = TreeModel::new(vec![r.clone()], false);
         m.enable_async(Arc::new(|| {}));
-        // Simulate ensure_spawned failing: `spawned = true` and `q.closed = true`.
         {
             let loader = m.async_loader.as_mut().unwrap();
             loader.spawned = true;
@@ -2813,7 +2827,6 @@ mod tests {
         );
         assert!(!m.is_loading(&r));
 
-        // Subsequent invalidate also falls back synchronously without wedging loading state.
         std::fs::write(r.join("added.md"), "").unwrap();
         m.invalidate(&r);
         assert!(!m.has_pending_loads());
@@ -2852,7 +2865,6 @@ mod tests {
         );
         TreeModel::save_cache_snapshot(&cache, &snap).unwrap();
 
-        // Seed fresh model with async worker paused: Frame 1 rows must appear immediately with 0 skeletons.
         let mut m2 = TreeModel::new(vec![r.clone()], false);
         m2.enable_async(Arc::new(|| {}));
         m2.set_filter_sig(42);
@@ -2883,7 +2895,6 @@ mod tests {
             ]
         );
 
-        // Changing TreeSort, filter_sig, show_hidden, show_other, roots, or corrupting cache ignores stale cache cleanly.
         let mut m_sort = TreeModel::new(vec![r.clone()], false);
         m_sort.set_filter_sig(42);
         m_sort.set_sort(TreeSort {
@@ -2957,7 +2968,6 @@ mod tests {
             TreeModel::save_cache_snapshot(&cache, &snap).unwrap();
         }
 
-        // Simulate external additions/deletions while app was closed.
         std::fs::remove_file(r.join("remove_me.md")).unwrap();
         std::fs::remove_file(sub.join("sub_gone.md")).unwrap();
         std::fs::write(r.join("added.md"), "").unwrap();
@@ -2966,9 +2976,8 @@ mod tests {
         let mut m2 = TreeModel::new(vec![r.clone()], false);
         m2.enable_async(Arc::new(|| {}));
         m2.set_expanded(&r, true);
-        m2.restore_expanded(&[r.clone(), sub.clone()]);
+        m2.restore_expanded(&[r.clone(), sub]);
         assert_eq!(m2.seed_from_cache(&cache), 2);
-        // Before revalidation completes, stale cached rows show with 0 skeletons.
         let seeded_names = names(m2.rows());
         assert!(seeded_names.iter().any(|n| n.contains("remove_me.md")));
         assert!(!m2.rows().iter().any(|row| row.skeleton));
@@ -2998,7 +3007,6 @@ mod tests {
         m1.wait_idle();
         let (_, mut snap) = m1.cache_snapshot().unwrap();
         let mtime = snap.dirs[0].dir_mtime_ms.expect("dir mtime");
-        // Aged strictly beyond 2_000 ms margin -> fast stat skip applies.
         snap.saved_at_ms = mtime + 10_000;
         TreeModel::save_cache_snapshot(&cache, &snap).unwrap();
 
@@ -3016,7 +3024,6 @@ mod tests {
         assert_eq!(names(m2.rows()), vec!["root", " a.md", " b.md"]);
         assert!(m2.cache_snapshot().is_none());
 
-        // Within 2-second margin -> must run full read_dir.
         snap.saved_at_ms = mtime + 500;
         TreeModel::save_cache_snapshot(&cache, &snap).unwrap();
         let mut m_recent = TreeModel::new(vec![r.clone()], false);
@@ -3031,7 +3038,6 @@ mod tests {
             "recent cache within 2s margin must still read_dir"
         );
 
-        // SortKey::Modified -> must run full read_dir even when aged.
         let mut m_mod_build = TreeModel::new(vec![r.clone()], false);
         m_mod_build.set_sort(TreeSort {
             key: SortKey::Modified,
@@ -3056,7 +3062,6 @@ mod tests {
         m_mod.wait_idle();
         assert_eq!(m_mod.dir_reads(), 1, "SortKey::Modified must run read_dir");
 
-        // Touching the directory (creating a file updates dir mtime) -> aged Name-sort cache invalidates and reads dir.
         snap.saved_at_ms = mtime + 10_000;
         TreeModel::save_cache_snapshot(&cache, &snap).unwrap();
         std::thread::sleep(Duration::from_millis(25));
@@ -3089,8 +3094,6 @@ mod tests {
         std::fs::write(r.join("b.md"), "b").unwrap();
         let cache = t.path().join("tree-young.bin");
 
-        // Age the directory on disk 10s into the past, then save a cache snapshot whose `saved_at_ms`
-        // was recorded only 500ms after the directory's mtime (failing the 2_000ms fast-stat margin).
         let old_dir_time = SystemTime::now() - Duration::from_secs(10);
         std::fs::File::open(&r)
             .unwrap()
@@ -3106,9 +3109,6 @@ mod tests {
         snap1.saved_at_ms = dir_mtime + 500;
         TreeModel::save_cache_snapshot(&cache, &snap1).unwrap();
 
-        // Startup 2: seeded with young-mtime cache -> must revalidate via read_dir (dir_reads() == 1),
-        // wait until revalidation completes before exposing a resave snapshot, then trigger one resave
-        // with refreshed `saved_at_ms`, and return None thereafter.
         let mut m2 = TreeModel::new(vec![r.clone()], false);
         m2.enable_async(Arc::new(|| {}));
         m2.set_expanded(&r, true);
@@ -3143,7 +3143,6 @@ mod tests {
             "no second resave after mark_cache_persisted"
         );
 
-        // Startup 3: refreshed `saved_at_ms` now satisfies the 2s margin -> fast-stat skips read_dir!
         let mut m3 = TreeModel::new(vec![r.clone()], false);
         m3.enable_async(Arc::new(|| {}));
         m3.set_expanded(&r, true);

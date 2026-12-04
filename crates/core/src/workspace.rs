@@ -1,7 +1,7 @@
-//! Workspaces: a named set of root folders plus the UI session.
 use crate::config::ViewMode;
 use crate::paths::AppDirs;
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -12,6 +12,20 @@ pub struct TabState {
     pub view: ViewMode,
     pub cursor: u32,
     pub scroll: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub hist_pos: usize,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Default for TabState {
@@ -21,6 +35,9 @@ impl Default for TabState {
             view: ViewMode::Split,
             cursor: 0,
             scroll: 0.0,
+            url: None,
+            history: Vec::new(),
+            hist_pos: 0,
         }
     }
 }
@@ -31,6 +48,144 @@ pub struct Session {
     pub tabs: Vec<TabState>,
     pub active: Option<usize>,
     pub expanded: Vec<PathBuf>,
+    #[serde(
+        deserialize_with = "lenient_dock",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub dock: Option<DockLayout>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<PathBuf>,
+}
+
+fn lenient_dock<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DockLayout>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockNode {
+    Leaf {
+        tabs: Vec<u64>,
+        active: usize,
+    },
+    Split {
+        vertical: bool,
+        fraction: f32,
+        a: Box<DockNode>,
+        b: Box<DockNode>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockLayout {
+    pub main: DockNode,
+    #[serde(default)]
+    pub windows: Vec<DockNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub geoms: Vec<crate::config::AuxWindowGeom>,
+}
+
+pub const DOCK_MAX_DEPTH: usize = 8;
+
+impl DockNode {
+    fn map(&self, f: &mut impl FnMut(u64) -> Option<u64>, depth: usize) -> Option<DockNode> {
+        match self {
+            DockNode::Leaf { tabs, active } => {
+                let shown = tabs.get(*active).and_then(|t| f(*t));
+                let tabs: Vec<u64> = tabs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| if i == *active { shown } else { f(*t) })
+                    .collect();
+                let active = shown
+                    .and_then(|s| tabs.iter().position(|t| *t == s))
+                    .unwrap_or(0);
+                (!tabs.is_empty()).then_some(DockNode::Leaf { tabs, active })
+            }
+            DockNode::Split {
+                vertical,
+                fraction,
+                a,
+                b,
+            } => {
+                if depth >= DOCK_MAX_DEPTH {
+                    return None;
+                }
+                match (a.map(f, depth + 1), b.map(f, depth + 1)) {
+                    (Some(a), Some(b)) => {
+                        let fraction = if fraction.is_finite() {
+                            fraction.clamp(0.0, 1.0)
+                        } else {
+                            0.5
+                        };
+                        Some(DockNode::Split {
+                            vertical: *vertical,
+                            fraction,
+                            a: Box::new(a),
+                            b: Box::new(b),
+                        })
+                    }
+                    (one, None) | (None, one) => one,
+                }
+            }
+        }
+    }
+
+    fn hash_into(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        match self {
+            DockNode::Leaf { tabs, active } => (tabs, active).hash(h),
+            DockNode::Split {
+                vertical,
+                fraction,
+                a,
+                b,
+            } => {
+                (vertical, fraction.to_bits()).hash(h);
+                a.hash_into(h);
+                b.hash_into(h);
+            }
+        }
+    }
+}
+
+impl DockLayout {
+    pub fn map(&self, mut f: impl FnMut(u64) -> Option<u64>) -> Option<DockLayout> {
+        let mut seen = std::collections::HashSet::new();
+        let mut f = |t| f(t).filter(|n| seen.insert(*n));
+        let main = self.main.map(&mut f, 0);
+        let (mut windows, mut geoms) = (Vec::new(), Vec::new());
+        for (i, w) in self.windows.iter().enumerate() {
+            if let Some(w) = w.map(&mut f, 0) {
+                windows.push(w);
+                geoms.extend(self.geoms.get(i).copied());
+            }
+        }
+        if main.is_none() && windows.is_empty() {
+            return None;
+        }
+        Some(DockLayout {
+            main: main.unwrap_or(DockNode::Leaf {
+                tabs: Vec::new(),
+                active: 0,
+            }),
+            windows,
+            geoms,
+        })
+    }
+
+    pub fn hash_into(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.main.hash_into(h);
+        for w in &self.windows {
+            w.hash_into(h);
+        }
+        let pt = |v: f32| v.round() as i64;
+        for g in &self.geoms {
+            (pt(g.width), pt(g.height), g.x.map(pt), g.y.map(pt)).hash(h);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -46,12 +201,10 @@ pub struct Workspace {
 pub enum AddRoot {
     Added,
     AlreadyPresent,
-    /// Inside or containing an existing root.
     Nested,
     NotADirectory,
 }
 
-/// Lexically normalise (drop `.`, resolve `..`) without touching the filesystem.
 fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
@@ -104,8 +257,6 @@ impl Workspace {
         }
     }
 
-    /// Put a removed root back at `idx` (clamped), with the same checks as [`Self::add_root`] (the folder may have
-    /// gone, or an overlapping one been added, since it was removed).
     pub fn insert_root(&mut self, idx: usize, path: &Path) -> AddRoot {
         let r = self.add_root(path);
         if r == AddRoot::Added {
@@ -116,7 +267,6 @@ impl Workspace {
         r
     }
 
-    /// Index of the (deepest) root containing `path`.
     pub fn root_of(&self, path: &Path) -> Option<usize> {
         self.roots
             .iter()
@@ -132,7 +282,6 @@ impl Workspace {
             .unwrap_or_else(|| p.display().to_string())
     }
 
-    /// Folder name, with the parent folder name prepended when two roots share it.
     pub fn root_label(&self, idx: usize) -> String {
         let Some(root) = self.roots.get(idx) else {
             return String::new();
@@ -151,7 +300,6 @@ impl Workspace {
         name
     }
 
-    /// `Label/rel/path.md` for files inside a root, the full path otherwise.
     pub fn display_path(&self, path: &Path) -> String {
         let Some(i) = self.root_of(path) else {
             return path.display().to_string();
@@ -167,14 +315,12 @@ impl Workspace {
     }
 }
 
-/// Reads and writes `<config>/workspaces/<slug>.json`.
 #[derive(Debug, Clone)]
 pub struct WorkspaceStore {
     dir: PathBuf,
     cache: PathBuf,
 }
 
-/// Lossless, filesystem-safe encoding of a workspace name.
 fn slug(name: &str) -> String {
     if name.is_empty() {
         return "_empty".into();
@@ -184,7 +330,7 @@ fn slug(name: &str) -> String {
         if b.is_ascii_alphanumeric() || b == b'-' {
             s.push(b as char);
         } else {
-            s.push_str(&format!("%{b:02X}"));
+            let _ = write!(s, "%{b:02X}");
         }
     }
     s
@@ -222,7 +368,6 @@ impl WorkspaceStore {
         self.dir.join(format!("{}.json", slug(name)))
     }
 
-    /// Workspace names, sorted case-insensitively.
     pub fn list(&self) -> Vec<String> {
         let mut v: Vec<String> = match std::fs::read_dir(&self.dir) {
             Ok(rd) => rd
@@ -237,11 +382,10 @@ impl WorkspaceStore {
                 .collect(),
             Err(_) => Vec::new(),
         };
-        v.sort_by_key(|s| s.to_lowercase());
+        v.sort_by_cached_key(|s| s.to_lowercase());
         v
     }
 
-    /// `None` when missing or corrupt.
     pub fn load(&self, name: &str) -> Option<Workspace> {
         let bytes = std::fs::read(self.file(name)).ok()?;
         let mut ws: Workspace = serde_json::from_slice(&bytes).ok()?;
@@ -266,7 +410,6 @@ impl WorkspaceStore {
         }
     }
 
-    /// Fails with `AlreadyExists` when `new` is taken, `NotFound`/`InvalidData` when `old` is unusable.
     pub fn rename(&self, old: &str, new: &str) -> io::Result<()> {
         if old == new {
             return Ok(());
@@ -299,6 +442,209 @@ impl WorkspaceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_state_without_url_loads_and_browser_tabs_round_trip() {
+        let old: TabState =
+            serde_json::from_str(r#"{"path":"a.md","view":"Preview","cursor":3,"scroll":1.0}"#)
+                .unwrap();
+        assert_eq!((old.path, old.url), (PathBuf::from("a.md"), None));
+        let web = TabState {
+            url: Some("https://x.org/".into()),
+            ..TabState::default()
+        };
+        let json = serde_json::to_string(&web).unwrap();
+        assert_eq!(serde_json::from_str::<TabState>(&json).unwrap(), web);
+        assert!(
+            !serde_json::to_string(&TabState::default())
+                .unwrap()
+                .contains("url"),
+            "a note's tab writes no url"
+        );
+    }
+
+    fn leaf(tabs: &[u64], active: usize) -> DockNode {
+        DockNode::Leaf {
+            tabs: tabs.to_vec(),
+            active,
+        }
+    }
+
+    fn split(fraction: f32, a: DockNode, b: DockNode) -> DockNode {
+        DockNode::Split {
+            vertical: false,
+            fraction,
+            a: Box::new(a),
+            b: Box::new(b),
+        }
+    }
+
+    #[test]
+    fn dock_layout_round_trips_and_old_or_broken_sessions_load() {
+        let mut ws = Workspace::new("w");
+        ws.session.tabs = vec![TabState::default(), TabState::default()];
+        ws.session.dock = Some(DockLayout {
+            main: split(0.3, leaf(&[0], 0), leaf(&[1], 0)),
+            windows: vec![leaf(&[2], 0)],
+            geoms: vec![],
+        });
+        let json = serde_json::to_string(&ws).unwrap();
+        assert_eq!(serde_json::from_str::<Workspace>(&json).unwrap(), ws);
+        let old = r#"{"name":"w","roots":[],"session":{"tabs":[{"path":"a.md"}],"active":0,"expanded":[]}}"#;
+        assert_eq!(
+            serde_json::from_str::<Workspace>(old).unwrap().session.dock,
+            None
+        );
+        let bad = r#"{"name":"w","session":{"tabs":[{"path":"a.md"}],"dock":{"main":{"tree":7}}}}"#;
+        let ws = serde_json::from_str::<Workspace>(bad).unwrap();
+        assert_eq!((ws.session.tabs.len(), ws.session.dock), (1, None));
+        assert!(
+            !serde_json::to_string(&Session::default())
+                .unwrap()
+                .contains("dock"),
+            "no layout, no key"
+        );
+    }
+
+    #[test]
+    fn dock_layout_map_drops_bad_tabs_and_prunes() {
+        let in_range = |n: u64| (n < 3).then_some(n + 10);
+        let l = DockLayout {
+            main: leaf(&[0, 7, 1, 0], 2),
+            windows: vec![],
+            geoms: vec![],
+        };
+        assert_eq!(
+            l.map(in_range),
+            Some(DockLayout {
+                main: leaf(&[10, 11], 1),
+                windows: vec![],
+                geoms: vec![]
+            })
+        );
+        let l = DockLayout {
+            main: split(0.5, leaf(&[9], 0), split(2.0, leaf(&[0], 0), leaf(&[1], 0))),
+            windows: vec![],
+            geoms: vec![],
+        };
+        assert_eq!(
+            l.map(in_range).unwrap().main,
+            split(1.0, leaf(&[10], 0), leaf(&[11], 0))
+        );
+        let l = DockLayout {
+            main: split(f32::NAN, leaf(&[0], 5), leaf(&[1], 0)),
+            windows: vec![],
+            geoms: vec![],
+        };
+        assert_eq!(
+            l.map(in_range).unwrap().main,
+            split(0.5, leaf(&[10], 0), leaf(&[11], 0)),
+            "bad active falls back to the first tab"
+        );
+        let l = DockLayout {
+            main: leaf(&[0], 0),
+            windows: vec![leaf(&[8], 0), leaf(&[0, 2], 0)],
+            geoms: vec![],
+        };
+        assert_eq!(
+            l.map(in_range).unwrap().windows,
+            vec![leaf(&[12], 0)],
+            "0 is in the main area already"
+        );
+        let l = DockLayout {
+            main: leaf(&[5], 0),
+            windows: vec![leaf(&[1], 0)],
+            geoms: vec![],
+        };
+        assert_eq!(
+            l.map(in_range),
+            Some(DockLayout {
+                main: leaf(&[], 0),
+                windows: vec![leaf(&[11], 0)],
+                geoms: vec![]
+            })
+        );
+        assert_eq!(
+            DockLayout {
+                main: leaf(&[5], 0),
+                windows: vec![],
+                geoms: vec![]
+            }
+            .map(in_range),
+            None
+        );
+        let mut deep = leaf(&[0], 0);
+        for i in 1..DOCK_MAX_DEPTH as u64 + 3 {
+            deep = split(0.5, deep, leaf(&[i], 0));
+        }
+        let mapped = DockLayout {
+            main: deep,
+            windows: vec![],
+            geoms: vec![],
+        }
+        .map(Some)
+        .unwrap();
+        fn depth(n: &DockNode) -> usize {
+            match n {
+                DockNode::Leaf { .. } => 0,
+                DockNode::Split { a, b, .. } => 1 + depth(a).max(depth(b)),
+            }
+        }
+        assert!(depth(&mapped.main) <= DOCK_MAX_DEPTH);
+    }
+
+    #[test]
+    fn dock_window_geometry_loads_from_old_sessions_stays_aligned_and_hashes_in_points() {
+        use crate::config::AuxWindowGeom;
+        let old = r#"{"main":{"leaf":{"tabs":[0],"active":0}},"windows":[{"leaf":{"tabs":[1],"active":0}}]}"#;
+        assert!(
+            serde_json::from_str::<DockLayout>(old)
+                .unwrap()
+                .geoms
+                .is_empty(),
+            "a session from before geoms loads"
+        );
+        let g = |w: f32| AuxWindowGeom {
+            width: w,
+            height: 300.0,
+            x: Some(10.0),
+            y: None,
+            open: false,
+        };
+        let l = DockLayout {
+            main: leaf(&[0], 0),
+            windows: vec![leaf(&[8], 0), leaf(&[1], 0), leaf(&[2], 0)],
+            geoms: vec![g(400.0), g(500.0), g(600.0)],
+        };
+        let json = serde_json::to_string(&l).unwrap();
+        assert_eq!(serde_json::from_str::<DockLayout>(&json).unwrap(), l);
+        let in_range = |n: u64| (n < 3).then_some(n);
+        assert_eq!(
+            l.map(in_range).unwrap().geoms,
+            vec![g(500.0), g(600.0)],
+            "the dropped window's geometry goes with it"
+        );
+        let short = DockLayout {
+            geoms: vec![g(400.0), g(500.0)],
+            ..l.clone()
+        };
+        assert_eq!(short.map(in_range).unwrap().geoms, vec![g(500.0)]);
+        let hash = |l: &DockLayout| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            l.hash_into(&mut h);
+            std::hash::Hasher::finish(&h)
+        };
+        let moved = |w: f32| DockLayout {
+            geoms: vec![g(w), g(500.0), g(600.0)],
+            ..l.clone()
+        };
+        assert_eq!(
+            hash(&l),
+            hash(&moved(400.2)),
+            "jitter does not mark the session dirty"
+        );
+        assert_ne!(hash(&l), hash(&moved(420.0)), "a resize does");
+    }
 
     #[test]
     fn insert_root_restores_position() {
@@ -369,6 +715,11 @@ mod tests {
             view: ViewMode::Preview,
             cursor: 5,
             scroll: 2.5,
+            ..Default::default()
+        });
+        ws.session.tabs.push(TabState {
+            url: Some("https://example.org/".into()),
+            ..TabState::default()
         });
         ws.session.active = Some(0);
         store.save(&ws).unwrap();
@@ -390,7 +741,6 @@ mod tests {
         assert!(store.index_cache_file("alpha").starts_with(&dirs.cache));
         assert!(store.tree_cache_file("alpha").starts_with(&dirs.cache));
 
-        // Tree cache files follow workspace rename and delete.
         store.save(&Workspace::new("Gamma")).unwrap();
         std::fs::create_dir_all(&dirs.cache).unwrap();
         std::fs::write(store.tree_cache_file("Gamma"), b"tree-bytes").unwrap();

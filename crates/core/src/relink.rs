@@ -1,8 +1,4 @@
-//! Rewrites the links in notes when a file or folder is renamed or moved.
-//!
-//! `Plan::build` runs on the index before the move: it records where every affected link pointed. `rewrite` then needs
-//! no index, so it can run later on any thread. Only Markdown notes are rewritten (Typst notes are not).
-use crate::index::Index;
+use crate::index::{Index, fold};
 use crate::kind::FileKind;
 use crate::links::{LinkSpan, scan_markdown_spans};
 use crate::textio;
@@ -12,20 +8,14 @@ use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Default)]
 pub struct Plan {
-    /// Every file that moves: old path -> new path.
     moves: FxHashMap<PathBuf, PathBuf>,
-    /// (note path before the move, link target as written) -> file the link pointed at before the move.
     resolved: FxHashMap<(PathBuf, String), PathBuf>,
-    /// New paths whose short name another file (that stays) already has: such a link must become a path.
     taken: FxHashSet<PathBuf>,
     roots: Vec<PathBuf>,
-    /// Notes (paths before the move) to rewrite, sorted.
     pub notes: Vec<PathBuf>,
-    /// How many of those link to something that moves (the number the user is asked about).
     pub linking: usize,
 }
 
-/// Lowercase `s`; short ASCII names (nearly all) need no allocation.
 fn lower<'a>(s: &str, buf: &'a mut [u8; 64]) -> std::borrow::Cow<'a, str> {
     if s.len() <= buf.len() && s.is_ascii() {
         buf[..s.len()].copy_from_slice(s.as_bytes());
@@ -34,16 +24,13 @@ fn lower<'a>(s: &str, buf: &'a mut [u8; 64]) -> std::borrow::Cow<'a, str> {
             std::str::from_utf8(&buf[..s.len()]).unwrap_or_default(),
         );
     }
-    std::borrow::Cow::Owned(s.to_lowercase())
+    std::borrow::Cow::Owned(fold(s))
 }
 
 fn lc(s: Option<&std::ffi::OsStr>) -> String {
-    s.map(|s| s.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
+    s.map(|s| fold(&s.to_string_lossy())).unwrap_or_default()
 }
 
-/// `to` relative to the directory `from_dir`, with `/` separators.
-/// `None` when they share no start (other drive on Windows).
 fn rel_path(from_dir: &Path, to: &Path) -> Option<String> {
     let (a, b): (Vec<Component>, Vec<Component>) =
         (from_dir.components().collect(), to.components().collect());
@@ -64,7 +51,6 @@ fn rel_path(from_dir: &Path, to: &Path) -> Option<String> {
 }
 
 impl Plan {
-    /// Plan the move of `from` (a file or a folder) to `to`.
     pub fn build(index: &Index, from: &Path, to: &Path) -> Plan {
         let moves: FxHashMap<PathBuf, PathBuf> = index
             .files()
@@ -86,7 +72,7 @@ impl Plan {
                     lc(p.file_name()),
                     lc(p.file_stem()),
                     FileKind::note_stem(p)
-                        .map(|s| s.to_lowercase())
+                        .map(|s| fold(s.trim()))
                         .unwrap_or_default(),
                 ]
             })
@@ -107,7 +93,6 @@ impl Plan {
             let moved_note = plan.moves.contains_key(&n.path);
             let (mut hit, mut any) = (false, false);
             for l in &n.links {
-                // A note that moves keeps all its resolved links: relative ones change with its own place.
                 if !moved_note
                     && !names.contains(&*lower(
                         l.target.rsplit(['/', '\\']).next().unwrap_or(""),
@@ -135,8 +120,6 @@ impl Plan {
         plan
     }
 
-    /// A cheap guess whether a link to `old` written as `target` has to change (a short wiki link to a file that keeps
-    /// its name does not); it only decides whether the user is asked, `rewrite` has the last word.
     fn may_change(&self, target: &str, old: &Path) -> bool {
         let new = self.new_of(old);
         new.file_name() != old.file_name()
@@ -145,7 +128,6 @@ impl Plan {
                 && (target.contains(['/', '\\']) || Path::new(target).extension().is_some()))
     }
 
-    /// Where `p` is after the move.
     pub fn new_of(&self, p: &Path) -> PathBuf {
         self.moves
             .get(p)
@@ -153,7 +135,6 @@ impl Plan {
             .unwrap_or_else(|| p.to_path_buf())
     }
 
-    /// Path relative to its workspace folder, `/` separated.
     fn root_rel(&self, p: &Path) -> Option<String> {
         let root = self
             .roots
@@ -170,7 +151,6 @@ impl Plan {
         )
     }
 
-    /// The new text of one link target: `Ok(None)` when it stays as it is, `Err` when the new name cannot be written.
     fn retarget(
         &self,
         sp: &LinkSpan,
@@ -180,12 +160,11 @@ impl Plan {
         note_new: &Path,
     ) -> Result<Option<String>, ()> {
         let new = self.new_of(old);
-        let wlc = w.to_lowercase();
+        let wlc = fold(w);
         let last = wlc.rsplit(['/', '\\']).next().unwrap_or("");
         let old_note_stem = FileKind::note_stem(old)
-            .map(|s| s.to_lowercase())
+            .map(|s| fold(s.trim()))
             .unwrap_or_default();
-        // A link that reached the file through an alias or a title keeps its text.
         if last != lc(old.file_name()) && last != lc(old.file_stem()) && last != old_note_stem {
             return Ok(None);
         }
@@ -252,7 +231,6 @@ impl Plan {
             };
             finish(name)
         };
-        // These would end or split the link when written inside `[[...]]` or `<...>`.
         let bad: &[char] = if sp.wiki {
             &['#', '|', ']', '[', '^']
         } else if sp.angle {
@@ -268,18 +246,13 @@ impl Plan {
     }
 }
 
-/// What `rewrite` did to a note.
 #[derive(Debug, Default)]
 pub struct Rewrite {
-    /// The new text; `None` when no link changed.
     pub text: Option<String>,
     pub links: usize,
-    /// Links left unchanged because the new name cannot be written in them (`# | [ ] ^` in a wiki link).
     pub skipped: usize,
 }
 
-/// The text with its links rewritten. `note_old` is the path the note had when the plan was built. Never panics: a span
-/// that does not fit the text is skipped.
 pub fn rewrite(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
     let scan = scan_markdown_spans(text);
     let note_new = plan.new_of(note_old);
@@ -343,9 +316,6 @@ pub fn rewrite(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
     }
 }
 
-/// Rewrite one closed note on disk (keeping its line endings and BOM). `note_old` as in `rewrite`; the file is read
-/// from its place after the move. Returns (changed links, skipped links). Refuses symlinks and read-only files, and
-/// gives up when the file changed between reading and writing (the user saved it meanwhile).
 pub fn rewrite_file(note_old: &Path, plan: &Plan) -> io::Result<(usize, usize)> {
     let path = plan.new_of(note_old);
     let stamp = |m: &std::fs::Metadata| (m.modified().ok(), m.len());
@@ -406,7 +376,6 @@ mod tests {
         Path::new(R).join(rel)
     }
 
-    /// Plan the move of `from` to `to` and rewrite the note `note` (a path relative to the root, before the move).
     fn run(files: &[(&str, &str)], from: &str, to: &str, note: &str) -> Option<(String, usize)> {
         let plan = Plan::build(&ix(files), &p(from), &p(to));
         let text = files.iter().find(|f| f.0 == note).unwrap().1;
@@ -443,6 +412,23 @@ mod tests {
     }
 
     #[test]
+    fn other_unicode_form_and_trailing_space_names() {
+        let f = [
+            ("Gru\u{308}n.md", ""),
+            ("Trail .md", ""),
+            ("n.md", "[[Gr\u{fc}n]] [[Trail]]"),
+        ];
+        assert_eq!(
+            out(&f, "Gru\u{308}n.md", "Blau.md", "n.md"),
+            "[[Blau]] [[Trail]]"
+        );
+        assert_eq!(
+            out(&f, "Trail .md", "Spur.md", "n.md"),
+            "[[Gr\u{fc}n]] [[Spur]]"
+        );
+    }
+
+    #[test]
     fn path_style_stays_a_path() {
         let f = [
             ("a/old.md", ""),
@@ -463,10 +449,8 @@ mod tests {
         let f = [("a/old.md", ""), ("n.md", "[[old]]")];
         assert_eq!(out(&f, "a/old.md", "b/old.md", "n.md"), "UNCHANGED");
         assert_eq!(out(&f, "a/old.md", "b/new.md", "n.md"), "[[new]]");
-        // Another note called "new" stays: the link must say which one.
         let g = [("a/old.md", ""), ("c/new.md", ""), ("n.md", "[[old]]")];
         assert_eq!(out(&g, "a/old.md", "b/new.md", "n.md"), "[[b/new]]");
-        // Moving into a folder next to a note of the same name makes the short name ambiguous.
         let h = [
             ("a/old.md", ""),
             ("c/old.md", ""),
@@ -565,13 +549,11 @@ mod tests {
             ("a/y.md", ""),
             ("b/z.md", ""),
         ];
-        // x.md moves to c/: relative ones change, the short wiki link stays.
         let plan = Plan::build(&ix(&f), &p("a/x.md"), &p("c/x.md"));
         assert_eq!(
             rewrite(f[0].1, &p("a/x.md"), &plan).text.unwrap(),
             "[t](../a/y.md) [[y]] [[../b/z]]"
         );
-        // A whole folder moves: links between its notes stay valid, links out of it change.
         let plan = Plan::build(&ix(&f), &p("a"), &p("c/a"));
         assert_eq!(
             rewrite(f[0].1, &p("a/x.md"), &plan).text.unwrap(),
@@ -659,7 +641,6 @@ mod tests {
 
     #[test]
     fn spans_that_do_not_fit_never_panic() {
-        // Plan for a note that is not the text's (line numbers beyond the text) and odd Unicode.
         let f = [("old.md", ""), ("n.md", "[[old]] äöü [[old]]")];
         let plan = Plan::build(&ix(&f), &p("old.md"), &p("new.md"));
         assert_eq!(rewrite("[[old]]", &p("n.md"), &plan).links, 1);
@@ -716,7 +697,6 @@ mod tests {
         }
     }
 
-    /// `cargo test -p iron-sheets-core --release plan_build_speed -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn plan_build_speed() {

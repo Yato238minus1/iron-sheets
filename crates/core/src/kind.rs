@@ -1,4 +1,3 @@
-//! File classification by extension.
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -8,6 +7,7 @@ pub enum FileKind {
     Typst,
     Excalidraw,
     Image,
+    Pdf,
     Other,
 }
 
@@ -63,6 +63,8 @@ impl FileKind {
             #[cfg(feature = "excalidraw")]
             b"excalidraw" => FileKind::Excalidraw,
             b"png" | b"jpg" | b"jpeg" | b"gif" | b"webp" | b"bmp" | b"svg" => FileKind::Image,
+            #[cfg(feature = "pdf-view")]
+            b"pdf" => FileKind::Pdf,
             _ => FileKind::Other,
         }
     }
@@ -85,11 +87,26 @@ mod tests {
         assert_eq!(FileKind::from_path(Path::new("b.mkd")), FileKind::Markdown);
         assert_eq!(FileKind::from_path(Path::new("b.typ")), FileKind::Typst);
         assert_eq!(FileKind::from_path(Path::new("b.JPeG")), FileKind::Image);
+        #[cfg(not(feature = "pdf-view"))]
         assert_eq!(FileKind::from_path(Path::new("b.pdf")), FileKind::Other);
+        #[cfg(feature = "pdf-view")]
+        assert_eq!(FileKind::from_path(Path::new("b.pdf")), FileKind::Pdf);
         assert_eq!(FileKind::from_path(Path::new("md")), FileKind::Other);
         assert!(FileKind::Typst.is_note());
         assert!(FileKind::Excalidraw.is_note());
         assert!(!FileKind::Image.is_note());
+        assert!(!FileKind::Pdf.is_note());
+    }
+
+    #[cfg(feature = "pdf-view")]
+    #[test]
+    fn pdf_kinds() {
+        assert_eq!(FileKind::from_path(Path::new("paper.pdf")), FileKind::Pdf);
+        assert_eq!(
+            FileKind::from_path(Path::new("dir/PAPER.PDF")),
+            FileKind::Pdf
+        );
+        assert!(!FileKind::Pdf.is_note());
     }
 
     #[cfg(feature = "excalidraw")]
