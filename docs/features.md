@@ -1,0 +1,473 @@
+# Features in detail
+
+The README lists each cargo feature in one line. This page has the detail: what each feature adds and what a build without it does, the binary size work and the measurements behind performance claims (newest numbers go here, with the command that reproduces them).
+
+## Cargo features
+
+All on by default except `quotes`, `webview`, `collab` and `plugins`; `--no-default-features --features ui-egui,...` picks a subset. `scripts/check-features.sh` type-checks every feature alone and left out.
+
+### `ui-egui`
+
+the egui frontend (default; required, the only frontend)
+
+### `typst`
+
+`.typ` notes, Typst math, symbol panel, embedded Typst math font (`crates/typst-engine/assets/fonts/NewCMMath-Book.otf`, 1.4 MB; text and monospace faces come from the installed system fonts with Settings > Typst > "Use system fonts")
+
+Symbols of a display formula in the preview select one by one: the math worker keeps each glyph's ink box and source range with the cached bitmap; a drag highlights the glyphs it covers (in source order) and copy gives their source (Typst: the typed text from the first to the last selected glyph; LaTeX: the characters shown, e.g. `α`); the whole formula still copies as `$$source$$`. Inline math and Live preview select the formula as a whole. Frame cost with 6 formulas on screen (perf `preview_perf::display_math_frames`, median of 3 runs): idle 0.14 -> 0.14 ms, drag-select 0.14 -> 0.17 ms, with a selection 0.14 -> 0.19 ms.
+
+Without it: math stays source text
+
+### `pdf`
+
+Typst PDF export (needs `typst`; drops the krilla PDF stack)
+
+Without it: no Export PDF command; the keymap entry says it is not built in
+
+### `typst-packages`
+
+`@preview/...` Typst packages downloaded over HTTPS (needs `typst`; drops ureq, native-tls and the libssl runtime dependency)
+
+Without it: only packages already on disk (`@local`, the Typst cache) resolve; a missing `@preview` package is a diagnostic in the preview
+
+### `mermaid`
+
+` ```mermaid ` blocks as diagrams in the preview and in Live preview (Settings toggles; mermaid-rs-renderer; resvg is shared with `excalidraw`). Diagrams are shown `font size / 15` times their SVG size (fitted to the column).
+
+Rendered diagrams are cached on disk (`<cache>/mermaid`, one file per diagram, theme, width and scale: labels + PNG, ~100 KB, the 400 newest kept), so a note opened again, also after a restart, skips the font load and the layout. Measured on an 8-node flowchart (perf profile): render 52 ms warm, 69 ms with the first font load (system fonts ~100 ms when not in the OS page cache), of which the layout is ~40 ms; a cache hit is 3.7 ms (read + PNG decode), the background write 4 ms.
+
+Without it: a mermaid block is a plain code block (also in Live preview), no Settings rows for it
+
+### `codehl`
+
+syntax colours in fenced code blocks (syntect, two-face; Settings toggle; free when `typst` is on, which links the same syntax dump)
+
+Without it: code blocks are plain text, no Settings row
+
+### `font-lilex`
+
+the embedded Lilex editor font
+
+Without it: Hack
+
+### `kanban`
+
+Kanban boards (Settings toggle)
+
+Without it: `kanban-plugin` notes are plain Markdown
+
+### `git`
+
+branch/dirty count in the status bar, tree badges, diff gutter, a Git panel (stage, unstage, discard, commit, push, pull, fetch, branches, remotes, init, stash, amend, file history; Settings toggle); a branch switch refused for local changes offers "Stash and switch"; repos inside other repos' untracked folders are listed too; unstaging a rename unstages both paths
+
+Without it: no Git code and no `git` processes
+
+### `calendar`
+
+Calendar sidebar tab and daily notes (Settings toggle)
+
+Without it: no calendar code
+
+### `quotes`
+
+a random quote at the bottom of the empty-tab page, picked on a worker thread once per tab (the quotes file is never read on the UI thread), Settings rows "New-tab quotes" and "Quotes file" (off by default: enable with `--features quotes`)
+
+Without it: no quote code, no Settings rows (the background image stays)
+
+### `spell`
+
+spell check in the Markdown source editor (Settings toggle, off by default): red underline under unknown words outside code, math, links, tags, front matter and HTML; right-click for suggestions or "Add to dictionary"; dictionaries in UTF-8, ISO8859-1 or ISO8859-15 (the `.aff` `SET` line; another encoding switches only that language off, with a notice); a hyphenated word is right as a whole or when each part is (only wrong parts are underlined; `teh-2` still checks `teh`). The paragraph cache (8192 paragraphs) drops the least recently used half when full; measured with `bench_paragraph_cache` (dev profile, 3 runs each, LRU vs the earlier FIFO): hit 5.0-5.3 vs 5.2-5.4 ns, hash + miss of a 60-byte paragraph 12-16 vs 14-16 ns, insert 31-37 vs 27-31 ns (the eviction pass, amortised)
+
+Without it: no spell code, no `spellbook`
+
+### `wayland`, `x11`
+
+Linux windowing backends (Windows ignores them); a Linux build needs at least one
+
+Without it: no window on Linux without one
+
+### `accesskit`
+
+the screen-reader tree (AccessKit, drops the zbus stack on Linux)
+
+Without it: widgets still carry names, but no assistive technology sees them
+
+### `image-extra`
+
+gif, webp and bmp images
+
+Without it: those images show the "could not load" state (Typst and resvg link the decoders anyway when on)
+
+### `excalidraw`
+
+`.excalidraw` / `.excalidraw.md` viewer and `![[drawing]]` embeds
+
+Without it: `.excalidraw` files are other files, `.excalidraw.md` plain Markdown
+
+### `pdf-view`
+
+`.pdf` viewer tab (`hayro` pure-Rust rasterizer, default on): virtualized page column sized from page metadata, background parsing and rendering, bounded LRU page and thumbnail texture caches, zoom controls (`Fit width`, `100%`, zoom in/out, wheel/pinch), page number input and prev/next navigation, toggleable virtualized thumbnail strip, dark-mode color invert toggle, and dedicated error/encrypted PDF states.
+
+Without it: `.pdf` files are plain other files and open externally
+
+### `webview`
+
+browser tabs (off by default: `--features webview`): "New browser tab" (File menu, palette, the empty tab's page) gives a tab with back / forward / reload, an address field (Enter opens; a bare host gets `https://`; only http and https) and "Open in system browser"; Ctrl+Shift+O opens one (rebindable in Settings); the page is drawn by a helper process per tab, which is the same binary started as `iron-sheets --webview-helper` (no setup: `cargo run -p iron-sheets --features webview` is all; wry 0.58; `IRON_SHEETS_WEBVIEW` may name another helper program). Linux: the page is in the tab: the helper paints WebKitGTK 4.1 into a `gtk::OffscreenWindow` (gtk 0.19, `WEBKIT_DISABLE_DMABUF_RENDERER=1`, no overlay scrollbars), compares it with a shared-memory file in `$XDG_RUNTIME_DIR` (memmap2) and sends the changed rectangles; the tab uploads only those into its texture, one texel per screen pixel, and the page is zoomed to the screen's scale. The tab's pointer (move, click, drag, wheel), keys, typed text, input-method compositions (IBus, fcitx; on after a click into a text field: the preedit is drawn underlined at the click, the commit goes to the page as text, a click ends it), paste, copy / cut (Ctrl+C / X) and focus go to the page; select menus are drawn in the tab (arrows, Enter, Escape), the pointer shows links and text fields; the right button opens the tab's own context menu instead of the page's (Back, Forward, Reload, Copy, Select all, Open page in system browser and, over a link, Open link in new browser tab / in system browser, Copy link address; Escape closes it). Measured on this box with a scrolling test page: 0 frames while it is still, a blinking caret or a typed letter sends three 16-pixel-high strips instead of the whole page. Limits: the input method's candidate window sits at the last click, not at the field's caret, and a field reached with Tab gets none; the context menu has no page-specific entries (images, spelling); a file chooser opens as its own dialog, more CPU than a native view (each changed frame is copied twice). When painting offscreen fails (no surface, or WebKit aborts before its window is up) the page falls back to a window of its own: the tab says so and why, with "Show window". Windows: the page is a WebView2 child window inside the tab (in-process wry, no helper; hidden while an egui menu or window covers it; type-checked only, not yet run on Windows). With the feature on the binary links WebKitGTK/GTK on Linux, so it needs `libwebkit2gtk-4.1` installed to start at all; cost measured in release on this Linux box: about +30 ms before `main` on every start (145 instead of 12 shared libraries; `--version` 3.7 -> 36.2 ms), the first frame after `main` is unchanged (`--bench-startup`, median of 5: 77.7 -> 73.5 ms), binary 69.3 -> 69.9 MB. The tab shows each state: address field with recent addresses, "Starting browser...", the page title with Loading / Loaded until the first frame, "Browser helper missing" (the path looked at, what it needs; Retry, system browser), "Browser window closed" / "crashed" (Reopen, system browser, Close tab). The helper starts on a thread when the tab is first shown, is told over stdin/stdout JSON lines and ends with its tab; no repaint while waiting or while the page is still. Settings: "Open web links in a browser tab" (default off: the system browser). Browser tabs come back with the session (address only), recent addresses are kept in the config. In a window of its own, on Wayland the compositor places and may refuse to raise it
+
+Without it: no browser code; a browser tab in a saved session shows "Browser tabs are not in this build" with "Open in system browser"
+
+### `collab`
+
+shared notes over the internet, peer to peer (off by default: `--features collab`; [plans/collaboration.md](plans/collaboration.md) C1-C3): "Share note" (File menu, palette) gives a ticket to copy, "Join shared note..." takes one and opens the note as a new file in `<config>/shared/`. Edits merge live through a yrs (Yjs CRDT) mirror (about 3 µs per keystroke on a 100 KB note, 6 µs on 5 MB; notes up to 5 MB), every tab's selection follows a peer's edits, undo takes own edits only; only the host takes in changes on disk. Transport: iroh QUIC (dial by key, relay + hole punching, encrypted) on a tokio runtime built on the first share or join, nothing before; frames are decoded on its threads; no wake-up while a session is idle (0 in 3 s, measured on loopback: listen 4 ms, join + sync 8 ms). The "Shared notes" panel shows each state (starting, waiting with the ticket, connected, host left, failed) with Copy ticket / Retry / Stop; a failure or a host that left also shows a toast with Retry. Presence: the peer's selection and caret show in its colour in the editor (name on hover, a bar in the gutter), "N people" in the status bar, the peer list in the panel; sent on connect and on selection change, at most every 50 ms, taken only from the connected peer; the positions are CRDT positions, resolved once per new presence or peer edit (5 MB note after 2500 scattered edits: 39 µs, making one 43 µs, release) and mapped through own edits; the name is a setting (empty = "Guest"). Joined notes are in the workspace root `<config>/shared` ("Shared with me", added on the first join). One guest per shared note for now (a newer join with the ticket takes over). A ticket is a password: whoever has it can edit the note while it is shared; Stop sharing is the only revoke (Retry keeps the ticket valid, sharing a closed note again makes a new one). The host checks the ticket's token in the first frame of every connection (5 s, nothing else is read before), answers a state vector once per connection and drops a peer that does not read. Privacy: the peer sees the name set in Settings ("Guest" when empty, never the OS user name) and where your caret is; the ticket carries the host's endpoint id and its LAN and public IP addresses; with the default (n0) setup the endpoint is published in n0's DNS and n0's relays carry traffic they cannot read; there is no network use except after Share, Join or Retry. Adds iroh + tokio + ring (about 110 crates to the lock; a release spike binary with iroh is 12 MB stripped); the Windows check needs the clang-cl environment below (ring)
+
+Without it: no CRDT or network code
+
+### `plugins`
+
+sandboxed WASM plugins (off by default: `--features plugins`; [plans/plugins.md](plans/plugins.md)). Slice P1 is in: plugin manifests (`<config>/plugins/<id>/plugin.toml`, parsed in `core::plugins`, not feature-gated) and the host core in `app-core/src/plugins/` (wasmi 1.1, the interpreter typst-library already links): a module is validated on load, may import only `iron.args`, `iron.reply` and `iron.host`, runs with a fuel budget per call (`FUEL_PER_CALL` = 190 M, about 250-270 ms), 64 MB of memory, 100 000 table entries, one memory / table / instance; events and replies are JSON (1 MB each), every guest number is checked (decoration ranges inside the text, on char boundaries, sorted, disjoint; caps of 10 000 decorations, 5 000 panel rows, 200-char toasts) and any trap or bad reply fails the plugin with its reason. `ADR: docs/adr/appcore-plugins-host.md`.
+
+Slices P2 + P3 are in (`app-core/src/plugins/{module,worker}.rs`): the module `plugins` (toggle Settings > Plugins > Plugins, on by default when the feature is built) owns one host thread, started after the first frame, that lists `<config>/plugins` and parses the manifests only; a plugin is compiled and instantiated on its first event (its `Start` first). Approval: a plugin runs only when `config.plugins[<id>]` (a `PluginGrant { enabled, read, write }`) is enabled and grants at least the permissions its manifest asks for, so a new plugin or one that asks for more waits; one toast per session says "N new plugins" with Review (opens Settings > Plugins). That page lists every plugin folder with name, version and state (not approved, enabled, disabled, failed: reason, slow: last call over 100 ms), Enable / Ignore for a new one, Enabled and permission checkboxes, Retry, Open folder, the last 20 log lines, and Reload / Open plugins folder ("No plugins in <path>" when empty). The manifest's commands become palette rows (the plugin's name as the hint) and run as `Command::Plugin { id: "<plugin>/<cmd>" }`; toasts show as "<plugin name>: text". Save, doc changed (300 ms debounce, newest version per path) and file changes (1 s debounce, `IndexChanged { generation }` = count of change batches) reach only enabled plugins that subscribe; nothing is queued to the thread when none does. A trap, out of fuel or bad reply drops the store, hides its commands and shows "Plugin X stopped: reason" with Retry; retry and reload are manual only. Host requests: `log` works for every plugin, read requests are denied without the read grant (answered since P4, below); without read, events carry no paths. Idle: the thread blocks on `recv()` and wakes 0 times in 3 s with an enabled plugin (unit test); no thread when the feature or the toggle is off. Palette commands "Plugins: reload" and "Plugins: open folder".
+
+Measured (release-speed `perf` profile, this Linux box, `cargo test -p iron-sheets-app-core --features plugins --profile perf --lib plugins::tests::measure -- --ignored --nocapture`, medians): instantiate a 194 B module 47 µs, a 214 KB module 2.0-2.3 ms; empty call (encode event, call, decode and check the reply) 0.37 µs; 1 KB event echoed back 1.2 µs; a 50-paragraph decorate batch with the WAT fixture (scans the event byte by byte in the guest) 0.16-0.19 ms; an endless loop uses up the 190 M fuel of one call in 269 ms (134-142 ms per 100 M over two runs). Binary size (release, fat LTO, stripped, Linux): the minimal build grows 16 397 888 -> 16 404 688 bytes with `plugins` (+6.8 KB: nothing calls the host yet, so LTO drops wasmi); a probe binary that loads and calls one plugin through app-core grows 287 800 -> 1 439 064 bytes (+1.15 MB), the cost to expect in the minimal build once P2 calls the host. The default build already links wasmi through typst-library; its delta was not measured (two more fat-LTO default builds).
+
+Slices P4 + P5 are in. Read requests (with the read grant): `read_note` answers the saved text of a note inside the workspace roots (CRLF and BOM normalised, at most 4 MB), `list_notes` the indexed notes (optionally under a folder) with their titles, `links` / `backlinks` the resolved, deduplicated paths; the index is read with `try_read`, so a busy indexer answers "unavailable" and is never waited for; a path outside the roots is denied. Writes (with the write grant): a reply's `edits` to one note become one transaction, one undo step, applied only when the version still matches and the note has no unsaved changes (else dropped with a log line); `insert` types at the caret; `create` makes a new note from a plain file name (never overwrites, picks `Name 1.md`) and opens it; `open` (read) opens a note at a line. A denied field is a log line in Settings > Plugins. Decorations (`decorate = true` + read): the editor asks only laid-out, non-empty Markdown paragraphs; the answer is cached by paragraph text, so an edit asks its paragraph again and nothing else (unit test and kittest); all queued paragraphs of a wake-up go to a plugin in one `Decorate` event (at most 64 paragraphs / 256 KB); squiggle (red), underline (link colour) and highlight (the `==mark==` background) are painted, also overlapping, and only the paragraphs whose answer arrived are styled again. Cost, perf profile, 100 KB note in Source, 40 keystrokes, four interleaved runs on a busy machine, plugins module off vs. the decorate fixture on (every paragraph decorated): keystroke frame median 0.83 / 0.79 / 0.81 / 0.75 -> 0.83 / 0.83 / 0.84 / 0.85 ms (+0.04 ms on average); the next frame, which styles the answered paragraph, 0.36 / 0.30 / 0.31 / 0.27 -> 0.58 / 0.57 / 0.58 / 0.57 ms; one paragraph asked per keystroke (40 of 40). Before decorated paragraphs stopped counting as pending, every answer restyled all decorated paragraphs on screen: next frame 0.23 -> 1.04 ms on a quiet machine (`cargo test -p iron-sheets --features plugins --profile perf --test perf -- plugins_perf --nocapture --test-threads 1`).
+
+Slices P6 + P7 are in. Panel: each reply's `panel` (title, up to 5 000 rows of plain text, each optionally opening a note or running one of the plugin's own commands) replaces that plugin's section in the sidebar view Plugins (palette "Show plugin panels"); a row with neither sends `panel_row` to a `panel` subscriber. Sections: every approved, enabled plugin that subscribes to `panel` or has sent one; designed states for loading ("Reading the plugins folder..."), none ("No plugin panels" with a link to Settings > Plugins), a section not filled yet ("No rows yet"), a failed plugin (its reason with Retry) and a dead host thread (Reload). Opening the view starts the `panel` plugins that have not run yet. Rows are checked on the host thread (paths resolved inside the roots, needs read; commands must be declared) and again on click; a click on a panel the plugin has since replaced is dropped. Arrow keys / Home / End / Page keys move over rows that do something, Enter runs, Esc returns to the editor. Lines are mapped from sections on the fly, nothing is copied per frame, so only visible rows are laid out: two plugins with 5 000 rows each (10 002 lines), test profile, harness frames: 1.00 / 1.08 ms per scrolled frame, 0.79 / 0.92 ms still, against 0.68 / 0.53 ms for the Files view of the same window scrolled (two runs; `cargo test -p iron-sheets --features plugins --test it plugins::plugin_panels -- --nocapture`). Sample plugin `plugins/sample-wordcount/` (own cargo workspace, no dependencies) and the author guide [plugins.md](plugins.md); its kittest is `#[ignore]` (needs the `wasm32-unknown-unknown` target). Security pass: on Windows the config-dir check now folds case, trailing dots and spaces, and refuses 8.3 short names and NTFS stream names below a root (`adr/appcore-plugins-host.md`).
+
+Without it: no WASM host in app-core; `core::plugins` still parses manifests (no new dependency)
+
+### `system-fonts`
+
+lazy system fallback fonts: CJK, Arabic, Hebrew, Indic, ... are found among the installed fonts when a note first shows such a character (not before; monochrome symbols too, never a colour emoji font: a font with a `COLR`/`CBDT`/`sbix`/`SVG ` table is refused; a missing font shows one status message and tofu; Linux needs e.g. Noto CJK installed; adds fontique)
+
+Without it: those characters show as boxes
+
+### `i18n`
+
+German interface text and Settings > Appearance > Language (Automatic, English, Deutsch; live, no restart).
+Automatic is the system language (`sys-locale`, read once, only when Automatic is in use): German for `de*`, else
+English. Project Fluent catalogues `crates/app-core/lang/en.ftl` (generated from the sources) and `de.ftl`; decision
+and backend comparison: [adr/appcore-i18n.md](adr/appcore-i18n.md); how to translate: [translating.md](translating.md).
+Translated: every user-visible text, 1 394 messages: app-core (command titles, settings rows, help and headings,
+keymap, status and notices, palette, Git, collab, spell, calendar, web view) and the egui frontend (menus, tabs,
+dialogs, sidebar panels, Git UI, status bar, find bar, previews' waiting and failed states, toasts). Left English on purpose:
+text written into notes (new Kanban lane, pasted image file names), Markdown alert titles, internal worker error
+reasons inside a translated sentence, `git` command lines in hints, the debug overlay.
+
+Cost, release unit test `i18n::tests::timing` with the shipped catalogue (`cargo test --release -p iron-sheets-app-core
+--lib i18n::tests::timing -- --ignored --nocapture`): English `tr` 5.0 ns per call including the benchmark loop (one
+thread-local and one atomic load, returns its argument; no catalogue is read, nothing allocated, so startup in English
+does no translation work); switching to German the first time builds the table (both catalogues parsed, every message
+formatted once) in 2.24 / 2.35 / 2.36 ms for 1 368 keys (three runs, 2026-12-03; it was 0.08 ms for 20 messages when L1
+landed), on the UI thread before the first German frame, once per process; later switches 0 ms; German `tr` 15-18 ns,
+so 150 labels in a frame cost 2.3-2.6 us; a plural (`trn`) formats per call, 0.35 us. The first switch is above the
+2 ms the backend decision allowed: [issue](issues/appcore-i18n-shortcuts.md). Harness startup (creation and settle, best of 5,
+`cargo test -p iron-sheets --test it i18n::startup -- --nocapture`): English 8.1 / 8.8 ms, German 8.3 / 8.7 ms (two runs), the same within noise (the German run builds its table only in the first of the five rounds). Binary: Fluent adds about
+315 KB (spike, fat LTO; the app's own release delta was not measured).
+
+Without it: English only; no catalogue, Fluent or `sys-locale` code; no Language row (the `language` config field
+stays and is ignored)
+
+## Binary size
+
+Release binary size (Linux, default features, stripped): 61.15 MB with the release profile (fat LTO). `.cargo/config.toml` links Linux builds with packed relative relocations (RELR, `.rela.dyn` 2.5 MB -> 50 KB) and identical code folding (lld, rustc's default linker there since 1.90), and the root `Cargo.toml` builds cold crates (PDF export, bibliographies, Typst plugins, package download, D-Bus / screen reader, dialogs, clipboard) with `opt-level = "s"`; measured with thin LTO: 78.51 -> 75.11 (RELR) -> 72.46 (ICF) -> 70.03 MB (cold crates). The Linux binary needs glibc 2.36 or newer at runtime (RELR).
+
+`[profile.release-min]` (root `Cargo.toml`, opt-in: `cargo build -p iron-sheets --profile release-min --no-default-features --features ui-egui,wayland,x11`) is the release profile with `opt-level = "s"`, meant for builds without Typst. Its size against `release` is not measured yet (the shared build disk had 20 GB free; two fat-LTO builds were not started).
+
+## Measurements
+
+### Wiki-link completion
+
+The `[[` popup lists notes (without extension, or with extension when a note stem collides with a non-note file) and every other indexed file (with extension, folder dimmed); a name that exists twice is inserted as its path from the root, the way link resolution finds it again. It opens only on typing edits (`completion_on_type`, default on) or explicitly via `Ctrl+Space` (`editor.complete`), never on pure caret movement; `Ctrl+N`/`Ctrl+P` always navigate the popup, and `completion_arrow_keys` controls whether `Up`/`Down` navigate the popup or move the caret and dismiss it. Candidates are stored in a compact `CandIndex` (`masks: Vec<u64>` character presence bitmasks + lazy `dir`/`insert` materialization in `to_item()`) and rebuilt once per index generation without a hash map; an empty query takes the first `LIMIT` (50) pre-sorted items in O(1) without scanning or ranking, and `Wiki::popup` virtualizes visible rows with `ScrollArea::show_rows`.
+
+Above `SYNC_MAX` (512) indexed files, candidate rebuilds and broad queries (`scan_len > SYNC_POOL_MAX`, 4096) run on a single persistent background worker (`wiki-complete`) fed by a latest-request mailbox that coalesces stale queries and frees replaced candidate indexes off the UI thread. Both client and worker keep a 16-entry prefix `pool_stack` so Backspace and narrowed follow-up keystrokes (`scan_len <= 4096`, when no rebuild is in flight) rank synchronously via `fuzzy_rank_scores` (skipping match-position backtracking) in 0 extra frames. When a broad query on a warm large index goes to the worker, the UI thread narrows the previous list (`keep_matching`) or falls back to O(log N) binary-searched `prefix_items` on frame 0 until the worker answers. After frame 1, when an editable Markdown note is open and the index scan is idle (`!indexer.partial()`) — or immediately when typing `[` or `#` — `WikiModel::prefetch` warms `cands`, cached `top_items` (50 items), and `#` `tags` silently on `wiki-complete` without calling `waker.wake()` (0 idle repaints). Once warm, `[[` or `Ctrl+Space` with an empty query clones `top_items` synchronously on the UI thread with `listing() == false`, and `#` tag completion reuses the prefetched `tags` without calling `Index::all_tags()`. Measured with `perf` profile (`cargo test -p iron-sheets-app-core --profile perf --lib wiki_ -- --ignored --nocapture --test-threads 1` and `cargo test -p iron-sheets --profile perf --test perf wiki_completion_cold_vs_prefetched_50k -- --nocapture --test-threads 1`):
+- 5 000 candidates (`wiki_rank_time_at_5k_candidates`): first open 17.99 -> **15.29 ms** (backgrounded above 512 in the app), rank per query 491.4 -> **405.6 µs**, unchanged query 637 ns; 50 000 notes `refresh_cands` 42.8 -> **35.3 ms**.
+- 50 000 candidates (`wiki_query_time_at_50k_candidates`): build 142.3 -> **41.7 ms**, O(1) empty query 49.9 µs, cold `"no"` 8.27 ms, pooled `"note_42"` 4.74 -> **2.70 ms**, 6-step `"pasted"` 2.45 -> **0.16 ms** total (15x faster).
+- 1 000 000 synthetic files + 5 000 notes (`wiki_frame_time_at_1m_files`, `wiki_prefetch_1m_files`): cold `[[` UI-thread worst frame 60.6 µs (ready 1.79 -> **1.21 s**; index read lock 192.6 ms, build after lock 1.66 -> **1.35 s**) vs prefetched warm first `[[` **10.62 µs** synchronously in 0 extra frames (`prefetch bg` 1.82 -> **1.27 s**); `"[[P"` worst frame 42.8 µs and ready in 24.74 -> **2.16 ms (24 -> 3 frames)**, each subsequent key `"[[Pa"`..`"[[Pasted"` worst frame 8.9–13.6 µs and ready synchronously in **9.1–13.9 µs (2 -> 1 frame, 0 extra frames)**.
+- 50 000 files on disk in the app harness (`wikilink_autocomplete_stays_fast_over_50k_files`, `wiki_completion_cold_vs_prefetched_50k`): worst harness step 226 -> 1.3 ms; cold first-`[[` ready after 54.84 ms (43 frames) -> **36.66 ms (27 frames)** vs prefetched first-`[[` ready on **frame 1 (0.87 ms, 0 extra frames)** without `"Listing files..."`.
+
+### Virtual links
+
+Module `vlinks` (off by default; [adr](adr/appcore-vlinks.md)). Dictionary build on the worker (perf profile, notes with
+a title, an alias and two headings each, `cargo test -p iron-sheets-app-core --profile perf --lib vlinks_build_time --
+--ignored --nocapture`): 2 000 notes 6.3 ms (6 000 names; 9.4 ms with headings, 10 000 names), 20 000 notes 78 ms
+(60 000 names; 119 ms with headings, 100 000 names); matching a whole 106 KB text against those dictionaries 0.64-0.87 ms.
+The UI thread only matches laid-out lines and blocks. Keystroke A/B on the 100 KB note with 2 005 more notes in the
+workspace, Source view, perf profile, ten off/on pairs on a loaded machine (run-to-run noise +-0.3 ms): keystroke frame
+median off 0.48 / 0.45 / 0.76 / 0.74 / 0.88 / 0.78 / 0.70 / 0.80 / 0.81 / 0.72 ms, on 0.48 / 0.79 / 0.78 / 0.86 / 0.81
+/ 0.76 / 0.93 / 0.81 / 0.87 / 0.75 ms; median of the pairwise differences +0.025 ms; next frame 0.23-0.37 ms both
+(per keystroke the module matches the edited line only). Preview of the same note scrolled through page by page from a
+cold layout cache (111 pages, four pairs): total 127 / 119 / 152 / 130 ms off vs 133 / 146 / 165 / 130 ms on, per page
+median 0.63-0.77 ms off vs 0.72-0.94 ms on, first frame 2.9-4.2 ms off vs 3.4-5.3 ms on (`cargo test -p iron-sheets
+--profile perf --test perf vlinks -- --nocapture --test-threads 1`; a fifth pair, 142 vs 210 ms, ran while other
+builds loaded the machine). A dictionary rebuilt with the same names (a save that changes no
+name) is not swapped in, so the views keep their layouts.
+
+Shorter-name fallback and names split by emphasis in the editor (2026-12-03): `decorate` of one uncached line, 2 005
+names, release, before -> after (three runs after): a 137-byte line without markup 1.30 -> 1.02-1.13 µs (unchanged:
+lines without `*`, `_`, `~`, `=` skip the highlighter), a 151-byte line with `**`, a code span and a link 1.36 ->
+1.46-1.57 µs (the md highlighter runs on it once per line text) (`cargo test -p iron-sheets-app-core --release
+vlinks_line_time -- --ignored --nocapture`); matching a whole 106 KB text 0.68-0.82 -> 0.72-0.80 ms. Keystroke A/B on
+the 100 KB note (its paragraph lines have `**`), perf profile, two off/on pairs per run, before (one run) -> after (two
+runs): keystroke frame median off 0.83 / 0.75 -> 0.71 / 0.71 / 0.72 / 0.73 ms, on 0.75 / 0.73 -> 0.73 / 0.74 / 0.76 /
+0.57 ms; next frame 0.29-0.34 -> 0.24-0.31 ms; preview scroll-through on 152 / 172 -> 138 / 148 / 160 / 139 ms total
+(off 129 / 123 -> 126 / 119 / 129 / 127 ms): within noise.
+
+### Memory of a note full of links
+
+A 4 MB note of 42 000 list lines with 169 480 links (wiki-links with alias and heading, Markdown links), perf profile, process RSS / peak RSS (`VmHWM`) after each step: harness up 34 / 34 MB, indexed 41 / 41 MB, open in Source 58 / 58 MB, Preview shown 141 / 206 MB, Preview scrolled to the end 141 / 206 MB (`cargo test -p iron-sheets --profile perf --test perf -- link_heavy_4m_memory --nocapture --test-threads 1`, Linux only). The 1.1 GB peak of an earlier test (`docs/notes/ux-pass-2026-11.md`) does not show any more; the preview parse is the peak (+148 MB over Source).
+
+### Quick open while the first scan runs
+
+While the index scans, a files query also ranks the notes the file tree has listed but the index does not hold yet (hint "not indexed"). The list of those notes is built once per index candidate generation and tree rows generation (one pass over the loaded tree, a hash set of the candidates' paths), so a keystroke ranks a cached list. Release build, 50 000 indexed notes with all 500 folders loaded in the tree (50 000 tree files), first query / keystrokes "no" ... "note 123": not scanning 30.6 / 11.2, 12.3, 13.0, 6.6, 2.2, 0.4 ms, scanning 26.0 / 10.9, 12.2, 12.7, 6.9, 2.6, 0.5 ms (one run, with the whole tree already indexed, so the "not indexed" list was empty; the list is capped at 5 000 notes, so early in a first scan a keystroke ranks at most 5 000 extra rows, about 1 ms by the 50 000-row figures above; `cargo test -p iron-sheets-app-core --release quick_open_while_scanning -- --ignored --nocapture`).
+
+### Ctrl+D (select next occurrence)
+
+The search is one `str::find` pass from the selection, jumping past a taken selection or a non-word match instead of restarting at the next character, so overlapping occurrences are found in O(text): 5 MB note, no other occurrence, best of 5: 0.55 ms (`cargo test -p iron-sheets-app-core --release select_next_time_on_a_5mb_note -- --ignored --nocapture`).
+
+### Section-cached Markdown parse, chunked Typst highlighting
+
+The preview's parse worker keeps the block list per top-level section and reparses only changed sections
+(`IncrementalParser`, `docs/adr/md-parse-block-model.md`). Release, criterion, 96 KB GFM note, one character typed in
+the middle, whole-note parse vs. cached refresh in the same run: without footnotes 2.30 -> 0.54 ms; with a footnote
+every few sections there is no gain, such a note always takes the whole-note parse (2.46 vs. 2.50 ms, noise)
+(`cargo bench -p iron-sheets-md --bench md_bench -- md/parse`; `parse_96kb_no_footnotes*`, `parse_96kb_gfm*`). Reusing
+one inline builder per parse was tried and dropped: 2.31 vs. 2.46 ms and 2.40 vs. 2.30 ms in two runs, no consistent
+gain. Typst keystroke highlighting edits a 2 KB chunk's own
+syntax tree instead of one tree whose UTF-16 line table was recomputed to the end of the file
+(`docs/adr/typst-incremental-highlighter.md`): 100 KB 133.5 -> 8.9 µs, 1 MB 1.77 ms -> 41.7 µs per keystroke
+(`cargo bench -p iron-sheets-typst --bench typst_bench -- typst/highlight`). These hold for notes without syntax
+errors; while the note has a diagnostic every keystroke parses the whole note again, as before. Two dock leaves on one note keep their own
+code-block scroll, copy target and drag auto-scroll (kittest `md_preview::two_leaves_on_one_note_keep_their_own_code_scroll`).
+
+### Tabs and split leaves
+
+Dock layout export only on change (`Dock::layout_sig`, a hash of the dock's nodes and window geometry, replaces the
+per-frame `Dock::export`): split of two leaves and a window, unit test `dock::tests::layout_sig_moves_with_every_exported_change` (test profile, mean of 20 000): export 106 ns -> sig 26 ns per frame, plus no `DockLayout` allocation; idle frame (perf profile, `general::perf_typing_100k_source_only` / `_split_view`, three interleaved runs, before -> after) Source 0.21 / 0.18 / 0.18 -> 0.17 / 0.21 / 0.21 ms, Split 0.24 / 0.24 / 0.21 -> 0.24 / 0.23 / 0.21 ms: below this machine's noise.
+
+Two leaves on one note (reachable through history) share its note data and keep their own view: a board is parsed once
+per edit for both leaves and its scroll, drag and editing stay per leaf (`kanban::Boards`), an image is decoded once
+(per path), an Excalidraw drawing is rendered once and each leaf keeps its zoom, pan and zoom render, and the Markdown
+preview's selection and context-menu line are per leaf (`TabView`). Board state per tab moved from egui's temp memory,
+where it outlived closed tabs, to `kanban::Boards`, which drops a view once its tab is closed and a parse once no open tab
+shows the note, so a hidden board tab keeps its card draft and is not parsed again on return. An image is decoded again
+when its file changes on disk (version and modification time). Lane drag handles take their id from the leaf, so two leaves on one
+board no longer clash. Kittests `kanban::two_leaves_on_one_board_share_its_parse_and_keep_their_own_scroll`,
+`images::two_leaves_on_one_image_share_one_decode`,
+`excalidraw::two_leaves_on_one_drawing_share_the_render_and_keep_their_own_zoom`,
+`md_preview::two_leaves_on_one_note_keep_their_own_selection_and_context_line`. Frame cost (kittest timing loop, test
+profile, 1000-card board, median of 5 x 100 frames, three runs, before -> after): one leaf 1.44 / 1.48 / 1.43 ->
+1.33 / 1.44 / 1.59 ms, two leaves on two boards 2.40 / 2.40 / 2.39 -> 2.22 / 2.33 / 2.45 ms: within this machine's noise.
+
+System fonts for monochrome symbols (colour fonts refused by their tables instead of skipping the emoji blocks by code point; `sysfont::tests::first_use_cost`, test profile, provider ready): a colour emoji no bundled font has 0.1-0.2 ms (tofu), `✔` `→` `♞` 0.0 ms with a glyph. Without the worker's emoji warm-up the first colour emoji took 132-478 ms in layout.
+
+Typst pages above the texture side are tiled (`tiles::grid`, shared with the textures below): pages more than twice as long as their area allows on one side (long side² > 4 x area, e.g. 300 x 4000 pt) are capped at the area of one full-side texture (4096² px), 1.0 -> 3.7 px/pt; ordinary pages (A4) keep the old cap of 4096 px on the longer side (4.86 px/pt), so their memory is unchanged; a page within the side is one texture without a copy, a tiled page is copied once per tile.
+
+Images, diagram zoom renders and browser pages above the texture side (`max_texture_side`, at most 4096 px) are drawn in tiles too (`crate::tiles`): the cap is now an area of one full-side texture (16 Mpx, 64 MB, the old worst case) instead of 4096 px per side, so an image file keeps its full resolution up to 16 Mpx (before: scaled to 4096 px on the longer side; a 5000 x 300 panorama is no longer shrunk), Mermaid and Excalidraw zoom renders go up to 16 384 px per side within 16 Mpx (before: 4096 px per side and 32 Mpx, which the side cap held to 16 Mpx anyway), and a browser page larger than the side is shown whole instead of cropped; each dirty patch of the page is cut at tile borders and uploads only the overlapping regions (`TextureHandle::set_partial` per tile). Tiles are cut on the worker thread that decoded or rendered the picture, one copy per tile, and an image within the side is one texture without a copy. Cutting an 8000 x 6000 `ColorImage` into 4 tiles: 31-35 ms on the worker (perf profile, five runs; the RGBA -> `ColorImage` conversion before it takes 133 ms; at most two full-size copies exist at a time; an image file that large is first scaled to 16 Mpx), uploads happen once when the tiles arrive, and an idle frame uploads nothing (kittest `images::an_image_wider_than_the_texture_side_is_drawn_whole_in_tiles`: 5000 x 300 PNG in 3 tiles of the harness's 2048 px side, 0 texture deltas and no repaint request when idle; `cargo test -p iron-sheets-ui-egui --no-default-features --features wayland --profile perf --lib tiles::tests::split_8000x6000 -- --ignored --nocapture`).
+
+Cost against the old single-row tab strip (100 KB note, test profile, medians of two runs): keystroke Source 1.00 -> 1.05 ms, Split 1.62 -> 1.63 ms; idle frame Source 0.31 -> 0.35 ms, Split 0.43 -> 0.42 ms; release first frame 82.0 -> 84.3 ms; idle with a window open: 1 CPU tick in 5 s.
+
+### Live preview
+
+Cost, 100 KB note, test profile, medians of two runs, Source -> Live: keystroke frame 0.61 / 0.66 -> 0.69 / 0.64 ms, caret down a line 0.41 / 0.47 -> 0.43 / 0.46 ms (p90 0.47 / 0.66 -> 0.72 / 0.61 ms), idle frame 0.35 / 0.34 -> 0.35 / 0.35 ms (`cargo test -p iron-sheets --test perf -- general::perf_typing_100k_source_only general::perf_typing_100k_live --nocapture --test-threads 1`). Blocks (release build, two runs, before -> after): 100 KB note of 700 sections each with a formula, a fence and a task (10 000 lines): keystroke frame 0.28 / 0.28 -> 0.66 / 0.43 ms (the blocks are found anew per edit, about 90 µs for these 10 000 lines), caret down through the blocks 0.23 / 0.23 -> 0.27 / 0.26 ms, idle frame 0.13 / 0.13 -> 0.14 / 0.14 ms; the usual 100 KB note in Live 0.33 / 0.33 -> 0.39 / 0.36 ms per keystroke; Source 0.32 / 0.32 -> 0.37 / 0.33 ms and Split 0.38 / 0.38 -> 0.41 / 0.43 ms per keystroke (run-to-run noise of this size), idle frames unchanged (`cargo test --profile perf -p iron-sheets --test perf -- general::perf_typing_100k_blocks_live general::perf_typing_100k_live general::perf_typing_100k_source_only general::perf_typing_100k_split_view --nocapture --test-threads 1`). Tables, task clicks and callouts (release build, the two test binaries run in turn three times on the same machine, medians of the three runs' medians, before -> after): 100 KB note of 569 sections each with a 4-row table (typing lands in a table, which then shows its source): keystroke frame 0.44 -> 0.54 ms (p90 0.52 -> 0.65 ms; `live::blocks` finds the tables per edit, 59 -> 92 µs for these 9 700 lines, and hashes each table's text as the key of its grid), caret down through the tables 0.32 -> 0.35 ms (p90 0.42 -> 0.53 ms; each table it leaves gets its grid back), idle frame 0.14 -> 0.16 ms (grid lines and cell galleys instead of text rows), no repaints while idle; the usual 100 KB note 0.45 -> 0.47 ms per keystroke, idle 0.16 -> 0.16 ms; the blocks note 0.52 -> 0.53 ms, idle 0.14 -> 0.14 ms (`cargo test --profile perf -p iron-sheets --test perf -- general::perf_typing_100k_tables_live general::perf_typing_100k_live general::perf_typing_100k_blocks_live --nocapture --test-threads 1`). Editing in cells (release build, one run each, before = the table turned to source on entry -> after = the grid stays, a grid made anew per keystroke for the edited table): caret in a cell of a table in the middle of that tables note: keystroke frame 0.75 -> 0.77 ms (p90 1.06 -> 0.90 ms), Tab between cells 0.75 -> 0.38 ms (p90 0.93 -> 0.93 ms; before, Tab typed spaces), caret down 0.50 -> 0.36 ms, idle frame 0.16 -> 0.16 ms, no repaints while idle; the tables note with the caret at its middle 0.78 -> 0.85 ms (p90 0.93 -> 0.94 ms) (`cargo test --profile perf -p iron-sheets --test perf -- general::perf_typing_100k_in_a_table_cell_live general::perf_typing_100k_tables_live --nocapture --test-threads 1`).
+
+Inline math and front matter in Live (Live v3 G4/G5, merged 2026-12-01). Perf profile, keystroke frame medians of three interleaved runs, before -> after: the usual 100 KB note 0.96 / 0.82 / 0.64 -> 1.03 / 0.83 / 0.89 ms, the 100 KB math note (2 700 inline formulas) 0.80 / 0.73 / 0.53 -> 0.92 / 0.83 / 0.63 ms; caret down and idle frames unchanged within noise (idle 0.14-0.20 ms both) (`general::perf_typing_100k_live`, `general::perf_typing_100k_math_live`, binaries run directly). About +0.1 ms per keystroke: finding and hashing the formulas per edit.
+
+Live keystroke path (blocks per edit, tables, 2026-12-02). Blocks are found again only around an edit (md `live::Scanner`; `docs/adr/md-live-marks-and-blocks.md`): release, median of 200 edits, a note dense with blocks (a formula, a fence, a table and a task per section): 100 KB (12 800 lines) 323 µs -> 7.8 µs, 1 MB (126 000 lines) 2.80 ms -> 51 µs (the rest is walking the highlighter's line list to the restart point) (`cargo test -p iron-sheets-md --release --lib bench_blocks_per_edit -- --ignored --nocapture`). Tables: a look is built from the previous one, rows are styled and measured only near the view, a changed column width re-wraps the near cells from their galleys. Perf profile, keystroke frame medians, before (three runs) -> after (three runs), binaries run in turn on a shared machine: typing in a cell of a 200-row table (`perf_typing_in_a_200_row_table_live`, new) 6.34 / 6.48 / 6.70 -> 1.12 / 1.36 / 1.55 ms (p90 6.71-7.31 -> 1.34-2.30 ms), Tab between its cells 0.86-0.98 -> 0.58-0.82 ms, caret into / out of it 0.62 / 0.62 / 0.64 -> 0.68 / 0.68 / 0.75 ms median but max 3.9-4.6 -> 1.4-1.5 ms (the first entry built the whole grid), idle 0.26-0.27 -> 0.27 ms; the 100 KB tables note typing 1.22-1.42 -> 1.07-1.13 ms, in a cell 1.16-1.30 -> 0.97-1.06 ms; the usual 100 KB note 0.50-0.95 -> 0.54-0.84 ms, the 100 KB blocks note 0.61-0.97 -> 0.50-0.82 ms, the 1 MB note (`perf_typing_1m_live`, new) 0.46-0.85 -> 0.59-0.91 ms, the 100 KB math note 0.76-0.95 -> 0.35-0.73 ms: for the notes without big tables the saving (0.3 ms at 100 KB, 2.7 ms at 1 MB of dense blocks; these notes have fewer blocks per line) is inside this machine's run-to-run noise. Idle frames unchanged (0.16-0.30 ms both). (`cargo test -p iron-sheets --profile perf --test perf -- general::perf_typing_100k_live general::perf_typing_100k_blocks_live general::perf_typing_1m_live general::perf_typing_in_a_200_row_table_live general::perf_typing_100k_tables_live general::perf_typing_100k_in_a_table_cell_live general::perf_typing_100k_math_live --nocapture --test-threads 1`.)
+
+Also in Live: a formula in a heading renders at the heading's size; `<kbd>` gets a keycap border; a long line cut into chunks shows its whole source when the caret is on it; dragging a table row or column grip near the pane's top or bottom edge scrolls the pane (drop anywhere in a long table); "Insert table" in the command palette inserts a 3-column table (header and one row) on its own lines with the caret in the first cell.
+
+### Themes and snippets
+
+Themes v2 (every colour token themeable, two-variant files, snippets, hot reload; [themes.md](themes.md)). Rebuild of the theme after a settings change (`Theme::refresh` with a new `settings_gen`, Sepia chosen: effective config, three `ThemeModel`s, egui styles), dev profile (deps optimised, own code opt-level 1), mean of 40, old and new test binaries run in turn three times: 0.009 / 0.009 / 0.012 -> 0.034 / 0.032 / 0.033 ms (group keys are expanded and every layer stacked per variant, a few small map allocations); it runs only when a setting or a theme file changes, never in an idle frame or on a keystroke. Startup without a theme or snippet (harness creation and first frame, best of 5): 8.8 / 8.8 / 8.3 -> 8.4 / 8.4 / 8.2 ms, unchanged within noise; no file or folder is read for themes then, and no watcher is started (`cargo test -p iron-sheets --test it themes::theme_rebuild_and_startup_timing -- --nocapture`).
+
+### Editable embeds
+
+Cost (release, 100 KB note, before -> after): keystroke frame Live 0.40 -> 0.40 / 0.38 ms (p90 0.50 -> 0.49 / 0.43), Source 0.35 -> 0.43 / 0.38 ms (p90 0.48 -> 0.61 / 0.55: Source now finds the embed lines per edit, as Live does), caret down and idle frames unchanged (0.21 -> 0.23 ms, 0.15 -> 0.16 ms); 100 KB note with 20 embeds, 5 on the first screen, Live: open 0.36 ms (2 frames, notes read in the background), typing in a box 0.32 ms (p90 0.41), caret out of / into a box 0.20 / 0.20 ms (p90 0.24 / 0.26), idle frame 0.19 ms, no repaints while idle (`cargo test --profile perf -p iron-sheets --test perf -- general::perf_typing_100k_live general::perf_typing_100k_source_only general::perf_typing_in_an_embed_100k_live --nocapture --test-threads 1`).
+
+### Preview media off the UI thread
+
+Image headers are read by one prober thread (layout waits for it at most 2 ms per frame, so a header in the page cache
+is still final at once), embedded notes are stat'ed, read and parsed by the `EmbedCache` worker (a "loading" row until the
+first parse, the last parse while a newer one runs), and Excalidraw existence comes from the same stat instead of
+`is_file`. The code highlighting cache evicts the least recently used blocks by weight instead of dropping all of them.
+Perf profile, a note with 20 images, 5 embeds of 100 KB notes that are not open and a 50 KB code block, 600 frames from
+opening it in Preview (3 runs each, before -> after): longest frame 13.9 / 11.5 / 13.5 -> 5.0 / 2.0 / 3.6 ms, frames
+over 8 ms 3 / 4 / 2 -> 0 / 0 / 0, UI thread over all 600 frames 363 / 363 / 355 -> 259 / 273 / 268 ms
+(`cargo test -p iron-sheets --profile perf --test perf -- preview_media_note --nocapture --test-threads 1`).
+
+### Editor engine
+
+Release build, median (p90), 60 keystrokes in the middle of the note (before S8 = `editor_engine = own` on the previous main, after = this tree; `BIGNOTE_QUICK=1`):
+
+|note|keystroke|scroll step|open to shown|
+|-|-|-|-|
+|1 MB|0.39 (0.89) -> 0.45 (0.92) ms|0.57 -> 0.56 ms|57.6 -> 58.5 ms|
+|5 MB|1.00 (1.08) -> 0.89 (0.99) ms|1.30 -> 1.06 ms|257 -> 259 ms|
+|100 KB (120 keystrokes)|0.28 -> 0.29 ms| | |
+
+One run each; the differences are within run-to-run noise (process RSS after opening 5 MB 216 -> 212 MB).
+
+Status bar line/column from the document's line index instead of a scan up to the caret (perf profile, 3 runs each, medians, before -> after): 5 MB keystroke 0.85 / 0.89 / 0.87 -> 0.52 / 0.56 / 0.52 ms, the frame after it 0.46 / 0.46 / 0.45 -> 0.22 / 0.23 / 0.23 ms, idle 0.23 -> 0.20 ms; 100 KB unchanged (keystroke 0.40 -> 0.38-0.42 ms) (`BIGNOTE_AB_KB=5120 cargo test --profile perf -p iron-sheets --test perf -- bignote_perf::keystroke_big bignote_perf::keystroke_100k --include-ignored --nocapture --test-threads 1`).
+
+Resize, memory, Split typing (release, `--test perf`, two runs each, before -> after): a 40 px window resize frame at 100 KB Split 3.04 / 3.13 -> 1.66 / 1.53 ms and at 1 MB Source 6.49 / 6.15 -> 2.22 / 2.25 ms (only the view is laid out again, the rest is re-estimated in idle passes); process RSS with a 5 MB note open 212 -> 80 MB and after typing 226 -> 99 MB (the background prefetch keeps a parse only for notes up to about 550 KB); keystroke at 100 KB Split 0.58 / 0.71 -> 0.37 / 0.40 ms (the preview parse is debounced 150 ms, the previous render stays visible).
+
+Before S8, the A/B against the removed `TextEdit` editor (median): keystroke 10 KB 0.62 -> 0.35 ms, 100 KB 0.60 -> 0.35 ms, 1 MB 2.84 -> 0.52 ms, 5 MB 16.6 -> 1.1 ms, 20 MB 54 -> 4.3 ms; scroll step 1 MB 3.2 -> 0.48 ms, 20 MB 69 -> 4.1 ms; process RSS after opening 20 MB 285 -> 165 MB; idle frames asking for an immediate repaint in 3 s 180 -> 0 of 180. Start-up to the first frame is unchanged (3.4 ms, nothing of the editor runs before it). Reproduce: `cargo test --profile perf -p iron-sheets --test perf -- bignote_perf:: --nocapture --test-threads 1` (`--ignored` adds 20 MB, `keystroke_big` and `own_with_accesskit`).
+
+Removing the second editor (S8): 2939 lines deleted and 562 added in 25 code and test files (`crates/ui-egui/src`: 1957 deleted, 251 added: the `TextEdit` path, its undo cap and char/byte conversions, the whole-note galley mode of the layout cache with its patching, the per-tab engine latch, the legacy-only editing keys in `features.rs`, the galley find painter and gutter row table; the tests that compared both editors); a clean dev build of `iron-sheets-ui-egui` took 8.9 s before and 8.7 s after (median of 3, `cargo build -p iron-sheets-ui-egui --features wayland` after `cargo clean -p iron-sheets-ui-egui`, dependencies built).
+
+Multiple carets (S9, release, `--test perf`, median, one run each): keystroke with one caret at 100 KB 0.43 -> 0.43 / 0.41 ms and at 1 MB 0.47 -> 0.45 ms (before -> after S9, two after runs at 100 KB); with 20 carets on screen 0.67 ms and with 200 carets spread through a 100 KB note 1.40 ms per keystroke (one transaction and one relayout of the changed lines per key, `bignote_perf::keystroke_carets_100k`).
+
+Editor view fixes (U17): the selection-highlighted copy of a unit galley is kept between frames (keyed by the unit galley, the selected byte ranges and the colours) instead of being made every frame; squiggles are a wave painted after the text; an IME preedit is laid out in the caret's unit with its syntax colours. 1 MB note, Source, perf profile, binaries run in turn (before / after, three pairs, medians): idle frame with a 6 KB selection on screen 0.17 / 0.16 / 0.17 -> 0.16 / 0.15 / 0.15 ms, idle frame without one 0.15 -> 0.15 ms, keystroke frame 0.39 / 0.45 / 0.37 -> 0.42 / 0.40 / 0.39 ms, the frame after it 0.27 / 0.23 / 0.24 -> 0.25 / 0.27 / 0.24 ms (keystroke changes within noise). `cargo test -p iron-sheets --profile perf --test perf -- editor_perf::editor_1mb_idle_with_selection editor_perf::editor_1mb_source --nocapture --test-threads 1`.
+
+Find in note off the UI thread (U13): the find bar no longer rescans the note on the UI thread; a worker scans per (version, query, options) and the bar shows the previous matches until it answers. 1 MB note, Source, find bar open on `ipsum` (3 379 matches), 30 keystrokes, perf profile, medians of three runs each, before -> after: the frame after a keystroke (where the rescan ran) 1.22 / 1.34 / 1.22 -> 0.62 / 0.61 / 0.58 ms, the keystroke frame 1.23 / 1.21 / 1.25 -> 1.13 / 1.14 / 1.11 ms (the same note with the bar closed: 0.89 and 0.37 ms; what remains is the copy of the text for the job and the match painting). `cargo test -p iron-sheets --profile perf --test perf -- editor_perf::editor_1mb_typing_with_find_open --nocapture --test-threads 1`.
+
+Highlighter on hostile lines: an emphasis closer search shares the line's memo of backtick runs without a closer (by length, valid from the run that found none) with the code span rule, and treats runs of 64 or more backticks as literal, as the code span rule does. One 80 KB line of nine unclosed emphasis openers followed by backtick runs of 1 to 399 backticks: 185 ms -> 7.3 ms; 20 KB of alternating backticks and `*`: 0.5 -> 0.5 ms (unchanged; dev profile, one run each, `cargo test -p iron-sheets-md --test it unmatched_backtick -- --nocapture`).
+
+### Opening big notes (performance pass R8)
+
+Perf profile, binaries run directly, 3 runs each, before -> after (`cargo test --profile perf -p iron-sheets --test perf -- general::perf_open_breakdown_large bignote_perf::bignote_5m --nocapture --test-threads 1`). The heaviest frame while a note opens is the one in which it arrives from the background loader; it used to build the note's line index (status bar line/column) on the UI thread, which the loader now does along with the word counts (memchr: 2.6 -> 1.2 ms for the 5 MB note's 175 501 lines).
+
+|note, view|heaviest frame while opening|
+|-|-|
+|5 MB Source|16.1 / 19.2 / 18.9 -> 14.5 / 13.2 / 13.2 ms|
+|5 MB Live|15.5 / 15.5 / 15.5 -> 11.3 / 11.1 / 11.5 ms|
+|5 MB Preview|4.5 / 4.5 / 4.5 -> 1.3 / 1.4 / 1.3 ms|
+|1 MB Source|6.9 / 7.3 / 5.7 -> 4.8 / 5.2 / 5.3 ms|
+|1 MB Preview|1.41 / 1.42 / 1.33 -> 0.72 / 0.61 / 0.64 ms|
+|5 MB Source (`bignote_5m`)|21.2 / 20.1 / 19.7 -> 18.2 / 17.9 / 17.8 ms|
+
+Unchanged (same runs): keystroke at 100 KB Source 0.41 / 0.43 / 0.39 -> 0.42 / 0.39 / 0.39 ms, Split 0.68 / 0.52 / 0.44 -> 0.44 / 0.43 / 0.44 ms, Live 0.48 / 0.39 / 0.42 -> 0.41 / 0.39 / 0.43 ms; at 5 MB 1.08 / 1.03 / 1.04 -> 1.06 / 1.00 / 1.04 ms; idle frames 0.16-0.20 ms; startup to the first frame (release, 3000-note workspace) 72-79 ms, of which about 3 ms after `App::new` (the rest is window and GL setup before eframe calls the app); fuzzy ranking of 2000 paths 0.05 ms, full-text search over 2000 notes 8.3-8.8 ms (`iron-sheets-core` `bench::`).
+
+What is left in the 5 MB Source open frame (about 13 ms): one placeholder per line for the whole note (`LineCache::build`, 6.5-8 ms for 175 500 units, about 35 ns each, spread over the line split, char count, placeholder lookup and three vectors: no single part dominates), their y positions (1.7 ms) and laying out the visible lines (1.2-1.4 ms). Tried and dropped: caching each placeholder's metrics next to it (no measurable change).
+
+Split view, the frame in which a re-parse lands after an edit in a 1 MB note (`preview_perf::preview_1mb_split`, "after-edit frames"), before -> after the preview code was split into phases (commit 6e975d4), 8 interleaved runs of the two builds: 1.74 / 1.80 / 1.81 / 1.72 / 1.74 / 1.81 / 1.79 / 1.72 -> 1.85 / 1.90 / 1.84 / 1.87 / 1.87 / 1.84 / 1.83 / 1.95 ms: about 0.1 ms (6 %) slower, with the same work done (block heights 0.45 ms, scroll map 0.40 ms, layout 0.16 ms, taking the parse 0.11 ms). Marking the phase functions `#[inline]` did not measurably change it (5 interleaved runs, within noise), so it is left as it is.
+
+Editor layout of a fresh 5 MB note (164 000 units), perf profile, `editor::paragraphs::tests::open_5mb_breakdown` (ignored test; run with `--ignored --nocapture`): about 9 ms in all, of which the line split 1.6 ms, the placeholder per unit 4.2 ms, the copy of the text into the layout job 1.1 ms, the unit tops 1.5 ms. A direct-indexed placeholder cache for short units (instead of the hash map, with the unit's `Info`) measured no gain and was dropped; building placeholders lazily would restructure `LineCache` for a few ms on a 5 MB note (the Doherty threshold is 400 ms), so it is not done.
+
+### Preview caret and long literal code
+
+"Show cursor in preview" takes the caret's line and the block's source range from the doc's line index instead of
+counting newlines in the text. Idle preview frame of a 1 MB note in Preview mode with the caret near its end (perf
+profile, `preview_perf::preview_caret_1mb`, two runs, medians of 60 frames, caret off / on): before 0.27 / 1.33 and
+0.18 / 1.38 ms, after 0.18 / 0.18 and 0.18 / 0.18 ms.
+
+Literal code (the editor font ligates, "Ligatures in code" off) above 8 KB used plain Monospace; it now stays in the
+editor font, laid out unsplit, and `paint_code` paints the lines in the clip rect as split per-line galleys. Layout of
+the block when the note opens, ASCII art with `->`/`=>`/`<==` (`preview_perf::preview_long_literal_code`, median of 5
+opens, two runs): 15 KB 0.09 / 0.10 -> 0.17 / 0.18 ms, 104 KB 0.45 / 0.44 -> 0.56 / 0.57 ms (the editor font shapes
+more slowly than DejaVu Sans Mono; splitting the whole block was about 30 ms at 104 KB); steady frame with the block on
+screen (the per-line galleys come from egui's galley cache) 0.14-0.16 -> 0.19 ms median.
+
+### Index start, non-note reconcile and folder notes
+
+The indexer no longer sleeps a fixed 30 ms before its first scan: it waits for `Indexer::start_now`, which the frontend calls when frame 3 is out, or at most `index_start_timeout` (1 s in the binary, 0 in tests). Headless harness with the binary's settings, 20 000 notes in 200 folders, from harness creation to `IndexStatus::scanning == false`, perf profile, old and new binaries run in turn three times: cold 90.9 / 104.5 / 89.6 -> 65.7 / 63.2 / 57.5 ms, warm (index cache) 69.3 / 86.8 / 70.6 -> 47.5 / 52.6 / 45.2 ms; frames while indexing unchanged (median 0.19-0.22 -> 0.20-0.25 ms, max 1.1-3.7 -> 1.4-3.8 ms); first frame unchanged (median 4.3-4.9 -> 4.1-4.5 ms) (`cargo test -p iron-sheets --profile perf --test perf -- general::startup_ --nocapture --test-threads 1`). The harness runs frames back to back, so frame 3 comes after a few ms; in a window with vsync it comes after about 33 ms, close to the old fixed delay, but never before the first frames are out.
+
+Reconciling non-notes when every note is unchanged (an offline bulk add of 20 000 images to a 200-note workspace, warm start) now writes in sections of 1024 instead of one write: longest stretch a reader could not get the index lock 7.9 / 8.8 / 8.0 -> 2.6 / 3.1 / 2.0 ms, which is the level of plain hydration of the same index (the next, unchanged start: 1.5-6.0 ms with this box's noise); the scan finishes later because of the gaps between sections, 14-16 -> 26-55 ms, off the UI thread (`cargo test -p iron-sheets-core --profile perf --test it -- offline_bulk --ignored --nocapture --test-threads 1`).
+
+Folder notes of folders that are not loaded come from the index (`Index::folder_note`, a `by_stem` lookup) instead of a background read of the hovered folder, so no folder is read just to find its note. The tree caches the answer per folder row and asks again only when the index generation changes.
+
+### Workspace search, daily notes, saves and presence off the UI thread
+
+Search start with unsaved notes takes `Doc::shared_text` snapshots (`Arc<str>`, cached per version) instead of cloning
+each dirty text: 10 open notes with 1 MB of unsaved text each, `SearchModel::start` on the UI thread, before ->
+after: every start 2.1-4.5 ms -> first start after an edit 4.1 ms (one copy, as before), later starts 0.02-0.05 ms
+(`cargo test -p iron-sheets-app-core --lib bench_start_with -- --ignored --nocapture`, test profile, one run each).
+The search itself shares one `Arc<Path>` per file among its hits and reads notes under 64 KiB without a `stat` into a
+buffer that reserves 64 KiB: 20 000 synthetic 4 KB notes on tmpfs, best of 5, old and new binaries run in turn three
+times: 390 000 hits 99.1 / 100.6 / 101.0 -> 73.2 / 77.5 / 76.5 ms, no hits 33.9 / 34.7 / 35.0 -> 28.0 / 28.1 / 28.7 ms,
+200 hits 0.2 -> 0.2 ms (`cargo test -p iron-sheets-core --test it bench_search_20k -- --ignored --nocapture`).
+Without the 64 KiB reserve the no-stat read was slower than before (37 -> 41 ms): `read_to_end` without a size hint
+starts an empty buffer with 32-byte probe reads.
+
+Opening a daily note (check, template read, folder and file creation) runs on a worker; the tab opens through the
+prefetch once it reports back. A save worker that cannot start is reported as a failed save (the note stays dirty and
+autosave retries) instead of writing on the UI thread. A peer's presence flood is coalesced in the transport: one event
+and one UI wake-up until the UI takes the newest presence (200 presence frames back to back: 1 event, 1 wake-up).
+
+### Changes on disk, followed links and typing in big notes
+
+Perf profile, test binary `perf`, 3 runs each, before -> after. "Before" is the same test with the code path the app
+used until now (the synchronous `DocStore::reload` and a fresh state without the link prefetch).
+
+A file event for an open note read the note on the UI thread and the next frame rebuilt its line index. Now the
+prefetch worker reads it and computes the line starts and counts (`DocStore::reload_async`,
+`docs/adr/appcore-docs-store.md`), and the frame that installs the text is the only cost left
+(`editor_perf::reload_1mb`, `editor_perf::reload_5mb`, Source view, medians of 3 runs of 6 samples each):
+
+|note|UI thread per reload, before|after|time until the new text is in the note|
+|-|-|-|-|
+|1 MB|0.3-0.4 ms read + 2.6-2.7 ms frame|0.5 ms + 0.2 ms frame|3-4 ms|
+|5 MB|1.7-2.0 ms read + 12.0-12.9 ms frame|2.1 ms + 0.4 ms frame|14-16 ms|
+
+The worst stall per change of a 5 MB note went from 12-14 ms to 2.1 ms; the change is on screen about one frame
+later than with the blocking read.
+
+The notes the active note links to are prefetched, one per frame while the reader is idle
+(`docs/adr/appcore-prefetch.md`). A link followed from the cache opens in the frame of the click
+(`editor_perf::link_open_20kb`, `editor_perf::link_open_1mb`, median of 7):
+
+|linked note|frames in the loading state, before -> after|wall time until open, before -> after|
+|-|-|-|
+|20 KB|2-3 -> 0|9.7 / 10.4 / 12.2 -> 6.7 / 7.8 / 8.2 ms|
+|1 MB|2 -> 0|11.4 / 11.7 / 13.8 -> 10.0 / 10.7 / 13.4 ms|
+
+Split view of a big note: the idle layout pass no longer runs in the 150 ms after a keystroke
+(`docs/adr/ui-preview-markdown-pipeline.md`). Keystroke at the end of the note, `editor_1mb_split`, `editor_5mb_split`,
+`editor_1mb_source`, `editor_5mb_source`:
+
+|note, view|key frame, before -> after|frame after the key, before -> after|
+|-|-|-|
+|5 MB Split|5.95 -> 2.12 / 2.16 / 2.30 ms|6.07 -> 0.71 / 0.80 / 0.81 ms|
+|1 MB Split|0.96 -> 0.87 / 0.91 / 0.92 ms|0.48 -> 0.41 / 0.44 / 0.45 ms|
+|1 MB Source (unchanged)|0.76 -> 0.72 / 0.72 / 0.76 ms|0.34 -> 0.31 / 0.33 / 0.37 ms|
+|5 MB Source (unchanged)|1.29 -> 1.39 / 1.46 / 1.59 ms|0.29 -> 0.38 / 0.45 / 0.46 ms|
+
+The before values are single runs; the idle pass resumes by itself once the user pauses. Also measured, unchanged:
+typing at the end of a 1 MB and a 5 MB Markdown note is 0.5 ms, at the end of a 100 000-line note 0.5 ms (1.5 ms at
+its start), and typing at the end of a 1 MB `.typ` note 0.48 ms against 0.47 ms in a tiny one.
+
+### Index generation, tag index and completion triggers
+
+Perf profile unless noted; "before" is the same test with the old behaviour forced.
+
+The indexer bumped its generation for every change batch, so one typing pause did it twice (the re-index of the buffer,
+then the save) and every cache keyed on the generation was rebuilt: quick-open's candidates on the UI thread, the
+backlink map, the wiki completion snapshot, the virtual-link dictionary. A note whose title, headings, links, tags
+and aliases are the same as before now only has its mtime and size refreshed
+(`docs/adr/core-index-sectioned-publishing.md`). What that means at 50 000 notes
+(`command::tests::typing_pause_at_50k_notes_keeps_the_index_generation_and_the_palette_cache`, 3 runs):
+
+|typing pause, then quick open|before|after|
+|-|-|-|
+|generation bumps after the re-index / after the save|1 / 1|0 / 0|
+|first quick-open keystroke after the pause|27.6 / 24.9 / 24.6 ms|0.6 / 0.3 / 0.4 ms|
+
+The cases are asserted in `iron-sheets-core` (`indexer_keeps_the_generation_when_nothing_linkable_changed`): prose
+typing, saving the indexed text, an identical rewrite and a repeated event for a known plain file do not bump; a new
+link, an outside change and a new file do, and a later rescan does not read the saved note again.
+
+The tag list is built once per generation and shared (`Index::all_tags`); quick-open's `#` mode used to rebuild it on
+every keystroke and the editor's tag completion after every edit pause (one hash-map pass over all notes plus a
+`String` per tag; not timed, the test vaults carry no tags). Quick-open tag rows are ranked by match like the other
+modes (`tag_rows_are_ranked_by_match_not_by_use_count`): an exact match used in one note, behind 120 weaker matches
+that are each used twice, is now the first row where it was not shown at all.
+
+The tag trigger counted every fence line from the start of the note on each update while its popup was open. It now
+asks the editor's incremental fence tracker (`wiki_model::tests::tag_trigger_cost_in_big_notes`, one update with the
+popup open):
+
+|note|before|after|
+|-|-|-|
+|1 MB|0.322 ms|0.012 ms|
+|5 MB|1.70 / 1.74 / 2.02 ms|0.057 / 0.059 ms|
+
+Links, headings and tags no longer complete inside a code fence, inline code or math
+(`links_and_tags_inside_code_get_no_popup`); before, only the tag trigger had that guard.
+
+### App icon
+
+Windows takes the icon from the `.exe` resource (`crates/app/build.rs`). On Linux, `assets/iron-sheets.desktop` and
+`assets/icon.{png,svg}` are installed via `scripts/install-linux.sh` (or a distro package) into
+`<prefix>/share/applications/` and `<prefix>/share/icons/hicolor/`; the window sets `app_id = "iron-sheets"` so
+Wayland task bars and launchers match that entry without the binary writing desktop files at runtime.

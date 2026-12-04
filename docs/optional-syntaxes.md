@@ -23,10 +23,9 @@ locally, and only for yourself.
    `<token>` is the language string you use in fenced blocks, so ```` ```token ```` — it becomes both the dump
    filename (`crates/ui-egui/assets/syntax/<token>.packdump`) and the lookup key. Pick the obvious one (`abap`,
    `plsql`, …).
-3. Force one rebuild — cargo does not notice files that appear later:
+3. Rebuild; cargo notices the new dump on its own:
 
    ```sh
-   touch crates/ui-egui/build.rs
    cargo run --release
    ```
 
@@ -60,6 +59,5 @@ loads.
 - Errors about a stale `bundled_syntaxes.rs` (usually an editor caching an older build-script run):
   `cargo clean -p iron-sheets-ui-egui`, then rebuild. If rust-analyzer keeps showing old errors, restart the
   server.
-- A new dump seems ignored: you skipped the `touch crates/ui-egui/build.rs` step.
 - A block stays plain although the dump is there: check the token — the fenced info string must match the dump
   filename exactly.

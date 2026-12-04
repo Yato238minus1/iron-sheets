@@ -3,3 +3,26 @@
 I am mostly going to work on this myself to optimize it for me and my workflow, since I don't think this will become a big Repo any time soon. 
 
 However: if you want to help me out feel free to submit issues and PRs and I will try my best to get things done. if you do submit, make sure the code quality is good beforehand and also make sure, that your changes support accessibility.
+
+## Commands
+
+Rules (performance, portability, features, code style) are in [AGENTS.md](AGENTS.md). Needs Rust 1.95+; on Linux the linker must be lld (rustc's default) or mold.
+
+```sh
+cargo run -p iron-sheets                      # dev build
+cargo test --workspace                        # all tests
+cargo test -p iron-sheets --test it           # UI tests only (screenshots in target/ui-shots/)
+cargo clippy --workspace --all-targets        # lint (workspace lints in the root Cargo.toml)
+cargo fmt --all
+scripts/check-features.sh [feature...]        # cargo check of each optional feature, alone and left out
+cargo check -p iron-sheets --target x86_64-pc-windows-msvc   # Windows type-check (Typst needs the clang-cl setup in AGENTS.md)
+```
+
+Perf tests run at release speed with the `perf` profile. Build once, then run the binary directly so each run skips cargo:
+
+```sh
+cargo test -p iron-sheets --profile perf --test perf --no-run   # prints "Executable tests/perf.rs (<path>)"
+cd crates/app && <path> general:: --nocapture --test-threads 1
+```
+
+Numbers from a performance change go in [docs/features.md](docs/features.md).
