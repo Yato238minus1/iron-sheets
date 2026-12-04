@@ -1,15 +1,13 @@
-//! Commands: the framework-free part is `iron_sheets_app_core::command`; this module adds what needs egui (keyboard
-//! shortcuts, native pickers, PDF export).
 use crate::dialogs;
 use crate::state::AppState;
 pub use iron_sheets_app_core::command::*;
 use iron_sheets_app_core::platform::Platform;
 
-/// Consume pressed global shortcuts and queue their commands. Uses the prebuilt keymap: no work unless a key was pressed.
 pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     if crate::settings::handle_recording(state, ctx) {
         return;
     }
+    state.ui.editor_features.consume_wiki_nav(ctx);
     for idx in crate::keys_egui::dispatch(&state.keymap, ctx) {
         if let Some(c) = (all_commands()[idx].make)(&state.tabs) {
             state.commands.push(c);
@@ -17,8 +15,17 @@ pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
-/// Runs a command: the core runs everything framework-free, the commands it hands back are finished here.
 pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) {
+    if let (Command::Save, Some(p)) = (
+        &cmd,
+        state
+            .ui
+            .editor
+            .focused_embed()
+            .map(std::path::Path::to_path_buf),
+    ) {
+        return iron_sheets_app_core::command::save_one(state, &p);
+    }
     let Some(cmd) = iron_sheets_app_core::command::execute(state, platform, cmd) else {
         return;
     };

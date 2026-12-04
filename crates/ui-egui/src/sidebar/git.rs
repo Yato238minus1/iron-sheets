@@ -1,14 +1,13 @@
-//! Git panel: changed files per repo (staged / not staged), stage, unstage and discard, commit message, commit, push, pull,
-//! fetch, the branch and remote dialogs; "Initialize repository" for workspace folders that are in no repository.
-//! Everything runs on the Git module's worker: the panel only reads the snapshot and pushes `git.*` commands.
 use super::outline::{Jump, panel_keys, reveal};
 use crate::command::Command;
+use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{RowKind, focus_ring, row_text_color, selected_bg};
-use egui::{Align2, Key, Modifiers, Sense, WidgetInfo, pos2, vec2};
+use egui::{Align2, Id, Key, Modifiers, Sense, WidgetInfo, pos2, vec2};
 use iron_sheets_app_core::git::{
-    GitAvailability, GitModule, GitSnapshot, OpOutcome, posix_rel_to_path,
+    GitAvailability, GitModule, GitSnapshot, OpOutcome, RepoSnapshot, posix_rel_to_path,
 };
+use iron_sheets_app_core::i18n::{fill, tr};
 use rustc_hash::FxHashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,15 +30,12 @@ pub(crate) enum Row {
     },
 }
 
-/// `(staged, not staged)` file counts of a repo, in one pass.
 pub(crate) fn counts(repo: &iron_sheets_app_core::git::RepoSnapshot) -> (usize, usize) {
     repo.changes.iter().fold((0, 0), |(s, u), c| {
         (s + usize::from(c.staged()), u + usize::from(c.unstaged()))
     })
 }
 
-/// `notes/projects/foo`: the repo's folder below its workspace folder, led by that folder's name (the repo's own name when
-/// it is outside every workspace folder).
 pub(crate) fn repo_label(repo_root: &std::path::Path, roots: &[PathBuf]) -> String {
     let root = roots
         .iter()
@@ -66,8 +62,6 @@ pub(crate) fn repo_label(repo_root: &std::path::Path, roots: &[PathBuf]) -> Stri
         .join("/")
 }
 
-/// Rows for all repos: a repo header (with several repos, or for one found below a workspace folder), "Staged Changes" and
-/// "Changes" sections with their files.
 pub(crate) fn build_rows(snap: &GitSnapshot) -> Vec<Row> {
     let mut rows = Vec::new();
     for (r, repo) in snap.repos.iter().enumerate() {
@@ -100,7 +94,6 @@ pub(crate) fn build_rows(snap: &GitSnapshot) -> Vec<Row> {
     rows
 }
 
-/// The file row `step` away from `from` (`None` = before the first / after the last), skipping headers.
 pub(crate) fn step_file(rows: &[Row], from: Option<usize>, step: isize) -> Option<usize> {
     let mut i = from
         .map(|f| f as isize)
@@ -116,8 +109,6 @@ pub(crate) fn step_file(rows: &[Row], from: Option<usize>, step: isize) -> Optio
     }
 }
 
-/// The state without a repository: one row per workspace folder with an "Initialize repository" button (git init on the
-/// worker; the next snapshot switches the panel to the changes view). A failure shows git's line, the button is the retry.
 fn no_repo(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -128,14 +119,16 @@ fn no_repo(
     ui.add_space(8.0);
     let roots = state.workspace.roots.clone();
     if roots.is_empty() {
-        ui.weak("Add a folder to the workspace to use Git.");
+        ui.weak(tr("Add a folder to the workspace to use Git."));
         return;
     }
     if scanning {
-        ui.weak("Scanning for repositories...");
+        ui.weak(tr("Scanning for repositories..."));
         return;
     }
-    ui.label("The folders of this workspace are not Git repositories.");
+    ui.label(tr(
+        "The folders of this workspace are not Git repositories.",
+    ));
     ui.add_space(4.0);
     let busy: Vec<bool> = roots
         .iter()
@@ -151,17 +144,20 @@ fn no_repo(
             ui.strong(&name).on_hover_text(root.to_string_lossy());
             if busy[i] {
                 ui.add(egui::Spinner::new().size(12.0));
-                ui.weak("Initializing...");
+                ui.weak(tr("Initializing..."));
                 return;
             }
             let b = ui
-                .button("Initialize repository")
-                .on_hover_text("git init in this folder");
+                .button(tr("Initialize repository"))
+                .on_hover_text(tr("git init in this folder"));
             b.widget_info(|| {
                 WidgetInfo::labeled(
                     egui::Role::Button,
                     true,
-                    format!("Initialize repository in {name}"),
+                    fill(
+                        tr("Initialize repository in {name}"),
+                        &[("name", &name.clone())],
+                    ),
                 )
             });
             if take_focus && i == 0 {
@@ -170,7 +166,8 @@ fn no_repo(
             if b.clicked() {
                 out.push(Command::Module {
                     id: "git.init",
-                    arg: root.to_string_lossy().into_owned(),
+                    path: root.clone(),
+                    arg: String::new(),
                 });
             }
         });
@@ -185,32 +182,44 @@ fn no_repo(
     state.commands.extend(out);
 }
 
-/// Opens the confirm dialog of a discard; the backup folder is named so the user knows where the copy goes.
 fn ask_discard(state: &mut AppState, path: PathBuf, untracked: bool) {
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let mut msg = if untracked {
-        format!("Delete the untracked file {name}?")
-    } else {
-        format!(
-            "Discard the changes in {name}? The file goes back to its last staged or committed version."
-        )
-    };
-    msg += &format!(
-        "\nA copy is kept first in {} (Undo is offered afterwards).",
-        iron_sheets_app_core::git::discard_backup_folder().display()
+    let mut msg = fill(
+        if untracked {
+            tr("Delete the untracked file {name}?")
+        } else {
+            tr(
+                "Discard the changes in {name}? The file goes back to its last staged or committed version.",
+            )
+        },
+        &[("name", &name)],
+    );
+    msg.push('\n');
+    msg += &fill(
+        tr("A copy is kept first in {folder} (Undo is offered afterwards)."),
+        &[(
+            "folder",
+            &iron_sheets_app_core::git::discard_backup_folder()
+                .display()
+                .to_string(),
+        )],
     );
     if state.docs.get(&path).is_some_and(|d| d.is_dirty()) {
-        msg += "\nThe note has unsaved edits in the editor; it will report that the file changed on disk.";
+        msg.push('\n');
+        msg += tr(
+            "The note has unsaved edits in the editor; it will report that the file changed on disk.",
+        );
     }
     state.dialogs.confirm(
-        "Discard changes",
+        tr("Discard changes"),
         msg,
-        "Discard",
+        tr("Discard"),
         vec![Command::Module {
             id: "git.discard",
-            arg: path.to_string_lossy().into_owned(),
+            path,
+            arg: String::new(),
         }],
     );
 }
@@ -219,13 +228,11 @@ fn ask_discard(state: &mut AppState, path: PathBuf, untracked: bool) {
 pub struct GitPanel {
     snap: Option<Arc<GitSnapshot>>,
     rows: Vec<Row>,
-    /// `counts` of each repo, refreshed with the rows.
     counts: Vec<(usize, usize)>,
-    /// Commit message per repo root.
     msgs: FxHashMap<PathBuf, String>,
-    /// Row index of the keyboard/click selection (a file row).
+    amend: FxHashMap<PathBuf, Option<String>>,
+    amend_err: Option<String>,
     sel: Option<usize>,
-    /// Repo the commit box belongs to: that of the selected file, else the active note's.
     cur: usize,
     seen_serial: u64,
     scroll_y: f32,
@@ -238,7 +245,7 @@ impl GitPanel {
         let take_focus = std::mem::take(&mut state.focus_sidebar);
         let Some(git) = GitModule::of(state) else {
             ui.add_space(8.0);
-            ui.weak("Git is off (Settings, Modules).");
+            ui.weak(tr("Git is off (Settings, Modules)."));
             return;
         };
         let snap = Arc::clone(git.snapshot());
@@ -246,7 +253,9 @@ impl GitPanel {
         match snap.availability {
             GitAvailability::Unavailable => {
                 ui.add_space(8.0);
-                ui.weak("The git program was not found. Install git to use this panel.");
+                ui.weak(tr(
+                    "The git program was not found. Install git to use this panel.",
+                ));
                 return;
             }
             GitAvailability::NotARepo => {
@@ -257,48 +266,144 @@ impl GitPanel {
             GitAvailability::Ready => {}
         }
         if self.snap.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &snap)) {
-            // New snapshot: rebuild rows and counts; the selection follows its (repo, path), also to the other
-            // section when a stage or unstage moved the file there.
-            let key = self
-                .sel
-                .and_then(|i| self.rows.get(i))
-                .and_then(|r| match (r, &self.snap) {
-                    (
-                        Row::File {
-                            repo,
-                            entry,
-                            staged,
-                        },
-                        Some(old),
-                    ) => Some((
-                        *repo,
-                        old.repos.get(*repo)?.changes.get(*entry)?.rel.clone(),
-                        *staged,
-                    )),
-                    _ => None,
-                });
-            self.rows = build_rows(&snap);
-            self.counts = snap.repos.iter().map(counts).collect();
-            self.sel = key.and_then(|(r, rel, staged)| {
-                let at = |side: bool| self.rows.iter().position(|row| matches!(row, Row::File { repo, entry, staged: st } if *repo == r && *st == side && snap.repos[r].changes[*entry].rel == rel));
-                at(staged).or_else(|| at(!staged))
-            });
-            self.snap = Some(Arc::clone(&snap));
-            for r in &snap.repos {
-                state.commands.push(Command::Module {
-                    id: "git.remote",
-                    arg: r.repo_root.to_string_lossy().into_owned(),
-                });
-            }
+            self.refresh(&snap, state);
         }
         if let Some(o) = &last {
             if o.serial != self.seen_serial {
                 self.seen_serial = o.serial;
-                if o.op == "Commit" && o.result.is_ok() {
+                if matches!(o.op, "Commit" | "Amend") && o.result.is_ok() {
                     self.msgs.remove(&o.repo_root);
+                    self.amend.remove(&o.repo_root);
                 }
             }
         }
+        self.pick_repo(&snap, state);
+        let Some(repo) = snap.repos.get(self.cur) else {
+            return;
+        };
+        let (busy, remote) = GitModule::of(state).map_or((None, None), |g| {
+            (
+                g.busy(&repo.repo_root),
+                g.remote_of(&repo.repo_root).map(str::to_string),
+            )
+        });
+        let mut out = Vec::new();
+        let root = repo.repo_root.clone();
+        let (staged_n, unstaged_n) = self.counts.get(self.cur).copied().unwrap_or_default();
+
+        ui.horizontal(|ui| {
+            ui.strong(repo_label(&repo.repo_root, &state.workspace.roots));
+            ui.weak(repo.branch_display());
+            let sync = repo.sync_text();
+            if !sync.is_empty() {
+                ui.weak(sync).on_hover_text(match repo.upstream.as_deref() {
+                    Some(u) => fill(tr("Ahead of / behind {upstream}"), &[("upstream", u)]),
+                    None => tr("Ahead of / behind its upstream").to_string(),
+                });
+            }
+        });
+        let (mut commit, amending, amend_ready) = self.commit_box(ui, state, repo, busy);
+        let msg = self.msgs.get(&root).map_or("", String::as_str);
+        let can_commit = busy.is_none()
+            && if amending {
+                amend_ready && !msg.trim().is_empty()
+            } else {
+                staged_n > 0
+            };
+        let (clicked, commit_clicked) = actions_row(
+            ui,
+            busy,
+            remote.as_deref(),
+            staged_n,
+            unstaged_n,
+            can_commit,
+            amending,
+        );
+        commit |= commit_clicked;
+        if let Some(id) = clicked {
+            out.push(Command::Module {
+                id,
+                path: root.clone(),
+                arg: String::new(),
+            });
+        }
+        if commit && busy.is_none() && (!amending || amend_ready) {
+            out.push(Command::Module {
+                id: if amending { "git.amend" } else { "git.commit" },
+                path: root,
+                arg: msg.to_string(),
+            });
+        }
+        status_line(ui, busy, last.as_ref());
+        ui.separator();
+
+        if self.rows.is_empty() {
+            ui.weak(tr("Working tree clean. Nothing to commit."));
+            state.commands.extend(out);
+            return;
+        }
+
+        let pid = egui::Id::NULL.with("git_keys");
+        if take_focus {
+            ui.memory_mut(|m| m.request_focus(pid));
+        }
+        let (pid_focused, ask) = self.keys(ui, state, &snap, pid, &mut out);
+        let ask = self
+            .list(
+                ui,
+                &state.workspace.roots,
+                &snap,
+                pid,
+                pid_focused,
+                &mut out,
+            )
+            .or(ask);
+        if let Some((path, untracked)) = ask {
+            ask_discard(state, path, untracked);
+        }
+        state.commands.extend(out);
+    }
+
+    fn refresh(&mut self, snap: &Arc<GitSnapshot>, state: &mut AppState) {
+        let key = self
+            .sel
+            .and_then(|i| self.rows.get(i))
+            .and_then(|r| match (r, &self.snap) {
+                (
+                    Row::File {
+                        repo,
+                        entry,
+                        staged,
+                    },
+                    Some(old),
+                ) => Some((
+                    *repo,
+                    old.repos.get(*repo)?.changes.get(*entry)?.rel.clone(),
+                    *staged,
+                )),
+                _ => None,
+            });
+        self.rows = build_rows(snap);
+        self.counts = snap.repos.iter().map(counts).collect();
+        self.sel = key.and_then(|(r, rel, staged)| {
+            let at = |side: bool| {
+                self.rows.iter().position(
+                    |row| matches!(row, Row::File { repo, entry, staged: st } if *repo == r && *st == side && snap.repos[r].changes[*entry].rel == rel),
+                )
+            };
+            at(staged).or_else(|| at(!staged))
+        });
+        self.snap = Some(Arc::clone(snap));
+        for r in &snap.repos {
+            state.commands.push(Command::Module {
+                id: "git.remote",
+                path: r.repo_root.clone(),
+                arg: String::new(),
+            });
+        }
+    }
+
+    fn pick_repo(&mut self, snap: &GitSnapshot, state: &AppState) {
         if let Some(Row::File { repo, .. }) = self.sel.and_then(|i| self.rows.get(i)) {
             self.cur = *repo;
         } else if self.sel.is_none() && self.cur == 0 {
@@ -312,167 +417,104 @@ impl GitPanel {
             }
         }
         self.cur = self.cur.min(snap.repos.len().saturating_sub(1));
-        let Some(repo) = snap.repos.get(self.cur) else {
-            return;
-        };
-        let (busy, remote) = GitModule::of(state).map_or((None, None), |g| {
-            (
-                g.busy(&repo.repo_root),
-                g.remote_of(&repo.repo_root).map(str::to_string),
-            )
-        });
-        let remote_tip = |verb: &str, cmd: &str| {
-            remote
-                .as_ref()
-                .map_or_else(|| cmd.to_string(), |u| format!("{verb} {u}\n({cmd})"))
-        };
-        let mut out = Vec::new();
-        let root = repo.repo_root.to_string_lossy().into_owned();
-        let (staged_n, unstaged_n) = self.counts.get(self.cur).copied().unwrap_or_default();
+    }
 
-        ui.horizontal(|ui| {
-            ui.strong(repo_label(&repo.repo_root, &state.workspace.roots));
-            ui.weak(repo.branch_display());
-            let sync = repo.sync_text();
-            if !sync.is_empty() {
-                ui.weak(sync).on_hover_text(format!(
-                    "Ahead of / behind {}",
-                    repo.upstream.as_deref().unwrap_or("its upstream")
-                ));
+    fn commit_box(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut AppState,
+        repo: &RepoSnapshot,
+        busy: Option<&str>,
+    ) -> (bool, bool, bool) {
+        if self.amend.get(&repo.repo_root) == Some(&None) {
+            match GitModule::of_mut(state).and_then(|g| g.take_head_message(&repo.repo_root)) {
+                Some(Ok(head)) => {
+                    let before = std::mem::replace(
+                        self.msgs.entry(repo.repo_root.clone()).or_default(),
+                        head,
+                    );
+                    self.amend.insert(repo.repo_root.clone(), Some(before));
+                }
+                Some(Err(e)) => {
+                    self.amend.remove(&repo.repo_root);
+                    self.amend_err = Some(e);
+                }
+                None => {}
             }
-        });
+        }
+        let amending = self.amend.contains_key(&repo.repo_root);
+        let amend_ready = matches!(self.amend.get(&repo.repo_root), Some(Some(_)));
         let msg_id = egui::Id::NULL.with("git_commit_msg");
         let msg = self.msgs.entry(repo.repo_root.clone()).or_default();
         let msg_focused = ui.memory(|m| m.has_focus(msg_id));
-        let mut commit =
-            msg_focused && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let commit = msg_focused && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         if msg_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             state.focus_editor = true;
         }
         let r = ui.add_enabled(
-            busy != Some("Commit"),
+            !matches!(busy, Some("Commit" | "Amend")) && (!amending || amend_ready),
             egui::TextEdit::multiline(msg)
                 .id(msg_id)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
-                .hint_text("Commit message (Ctrl+Enter to commit)"),
+                .hint_text(tr("Commit message (Ctrl+Enter to commit)")),
         );
-        crate::theme::name_field(&r, "Commit message");
-        ui.horizontal_wrapped(|ui| {
-            let can_commit = busy.is_none() && staged_n > 0;
-            let b = ui.add_enabled(
-                can_commit,
-                egui::Button::new(format!("Commit ({staged_n})")),
-            );
-            commit |= b
-                .on_hover_text("Commit the staged files (Ctrl+Enter in the message box)")
-                .on_disabled_hover_text(if busy.is_some() {
-                    "Another Git operation is running"
-                } else {
-                    "Nothing is staged"
-                })
-                .clicked();
-            if ui
-                .add_enabled(
-                    unstaged_n > 0 && busy.is_none(),
-                    egui::Button::new("Stage all"),
-                )
-                .clicked()
-            {
-                out.push(Command::Module {
-                    id: "git.stage_all",
-                    arg: root.clone(),
+        crate::theme::name_field(&r, tr("Commit message"));
+        let mut tick = amending;
+        let pushed = repo.upstream.is_some() && repo.ahead == 0;
+        ui.add_enabled(busy.is_none() && !repo.unborn, egui::Checkbox::new(&mut tick, tr("Amend last commit")))
+            .on_hover_text(tr("Replace the last commit: its message is loaded into the box, staged files join it (git commit --amend)"));
+        if tick != amending {
+            if tick {
+                self.amend.insert(repo.repo_root.clone(), None);
+                self.amend_err = None;
+                state.commands.push(Command::Module {
+                    id: "git.head_message",
+                    path: repo.repo_root.clone(),
+                    arg: String::new(),
                 });
+            } else if let Some(Some(before)) = self.amend.remove(&repo.repo_root) {
+                *msg = before;
+            } else {
+                self.amend.remove(&repo.repo_root);
             }
-            if ui
-                .add_enabled(busy.is_none(), egui::Button::new("Push"))
-                .on_hover_text(remote_tip("Push to", "git push; needs an upstream branch"))
-                .clicked()
-            {
-                out.push(Command::Module {
-                    id: "git.push",
-                    arg: root.clone(),
-                });
-            }
-            if ui
-                .add_enabled(busy.is_none(), egui::Button::new("Pull"))
-                .on_hover_text(remote_tip("Pull from", "git pull --ff-only"))
-                .clicked()
-            {
-                out.push(Command::Module {
-                    id: "git.pull",
-                    arg: root.clone(),
-                });
-            }
-            if ui
-                .add_enabled(busy.is_none(), egui::Button::new("Fetch"))
-                .on_hover_text("git fetch --all: update the remote branches, change no file")
-                .clicked()
-            {
-                out.push(Command::Module {
-                    id: "git.fetch",
-                    arg: root.clone(),
-                });
-            }
-            if ui
-                .button("Branches...")
-                .on_hover_text("Switch, create or delete a branch")
-                .clicked()
-            {
-                out.push(Command::Module {
-                    id: "git.branches",
-                    arg: root.clone(),
-                });
-            }
-            if ui
-                .button("Remotes...")
-                .on_hover_text("List, add, rename or remove remotes")
-                .clicked()
-            {
-                out.push(Command::Module {
-                    id: "git.remotes",
-                    arg: root.clone(),
-                });
-            }
-        });
-        if commit && busy.is_none() {
-            out.push(Command::Module {
-                id: "git.commit",
-                arg: format!("{root}\0{msg}"),
-            });
         }
-        // One status line: waiting while a long operation runs, else the last failure (success clears the box and shows in the status bar).
-        if let Some(op) = busy {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                ui.weak(format!("{op}..."));
-            });
-        } else if let Some(Err(e)) = last.as_ref().map(|o| &o.result) {
-            let o = last.as_ref();
+        if let Some(e) = &self.amend_err {
             ui.add(
                 egui::Label::new(egui::RichText::new(e).color(ui.visuals().error_fg_color)).wrap(),
             );
-            if let Some(op @ ("Push" | "Pull")) = o.map(|o| o.op) {
-                ui.weak(format!("Run `git {}` in a terminal.", op.to_lowercase()));
-            }
+        } else if amending && !amend_ready {
+            ui.weak(tr("Loading the last commit's message..."));
+        } else if amending && pushed {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(match repo.upstream.as_deref() {
+                        Some(u) => fill(
+                            tr("The last commit is already on {upstream}: amending it needs a force push."),
+                            &[("upstream", u)],
+                        ),
+                        None => tr("The last commit is already on the upstream: amending it needs a force push.").to_string(),
+                    })
+                    .color(ui.visuals().warn_fg_color),
+                )
+                .wrap(),
+            );
         }
-        ui.separator();
+        (commit, amending, amend_ready)
+    }
 
-        if self.rows.is_empty() {
-            ui.weak("Working tree clean. Nothing to commit.");
-            state.commands.extend(out);
-            return;
-        }
-
-        let pid = egui::Id::NULL.with("git_keys");
-        if take_focus {
-            ui.memory_mut(|m| m.request_focus(pid));
-        }
+    fn keys(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut AppState,
+        snap: &GitSnapshot,
+        pid: Id,
+        out: &mut Vec<Command>,
+    ) -> (bool, Option<(PathBuf, bool)>) {
         let nav = panel_keys(ui, pid);
         let pid_focused = ui.memory(|m| m.has_focus(pid));
         let space = pid_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space));
         let del = pid_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
-        let n = self.rows.len();
         let page = ((self.view_h / ROW_H).floor() as usize).max(1);
         let next = match (nav.jump, nav.step) {
             (Some(Jump::Home), _) => step_file(&self.rows, None, 1),
@@ -497,28 +539,7 @@ impl GitPanel {
             self.sel = Some(i);
             self.scroll_to = reveal(i, ROW_H, self.scroll_y, self.view_h);
         }
-        let file_path = |repo: usize, entry: usize| -> (PathBuf, bool) {
-            let r = &snap.repos[repo];
-            let rel = &r.changes[entry].rel;
-            (
-                posix_rel_to_path(&r.repo_root, rel.trim_end_matches('/')),
-                rel.ends_with('/'),
-            )
-        };
-        let toggle = |repo: usize, entry: usize, staged: bool| {
-            let id = if staged { "git.unstage" } else { "git.stage" };
-            Command::Module {
-                id,
-                arg: file_path(repo, entry).0.to_string_lossy().into_owned(),
-            }
-        };
-        // Discard works on the working tree: unstaged rows, not folders (collapsed untracked), not conflicts.
-        let can_discard = |repo: usize, entry: usize, staged: bool| {
-            !staged
-                && !snap.repos[repo].changes[entry].rel.ends_with('/')
-                && snap.repos[repo].changes[entry].y != b'U'
-        };
-        let mut ask: Option<(PathBuf, bool)> = None;
+        let mut ask = None;
         if let Some(Row::File {
             repo,
             entry,
@@ -526,16 +547,16 @@ impl GitPanel {
         }) = self.sel.and_then(|i| self.rows.get(i)).copied()
         {
             if space {
-                out.push(toggle(repo, entry, staged));
+                out.push(toggle_cmd(snap, repo, entry, staged));
             }
-            if del && can_discard(repo, entry, staged) {
+            if del && can_discard(snap, repo, entry, staged) {
                 ask = Some((
-                    file_path(repo, entry).0,
+                    file_path(snap, repo, entry).0,
                     snap.repos[repo].changes[entry].y == b'?',
                 ));
             }
             if nav.enter {
-                let (path, is_dir) = file_path(repo, entry);
+                let (path, is_dir) = file_path(snap, repo, entry);
                 if !is_dir {
                     out.push(Command::OpenPath {
                         path,
@@ -548,44 +569,47 @@ impl GitPanel {
         if nav.esc {
             state.focus_editor = true;
         }
+        (pid_focused, ask)
+    }
 
+    fn list(
+        &mut self,
+        ui: &mut egui::Ui,
+        roots: &[PathBuf],
+        snap: &GitSnapshot,
+        pid: Id,
+        pid_focused: bool,
+        out: &mut Vec<Command>,
+    ) -> Option<(PathBuf, bool)> {
         let mut area = egui::ScrollArea::vertical()
             .id_salt("git_rows")
             .auto_shrink(false);
         if let Some(y) = self.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
         }
+        let mut ask = None;
         let mut clicked = None;
         let mut pick_repo = None;
         let cur = self.cur;
         let sel_stroke = ui.visuals().selection.stroke;
         let ring = egui::Stroke::new((sel_stroke.width + 1.0).max(2.0), sel_stroke.color);
-        let green = if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(90, 185, 115)
-        } else {
-            egui::Color32::from_rgb(35, 138, 70)
-        };
         let sel = self.sel;
         let rows = &self.rows;
-        let res = area.show_rows(ui, ROW_H, n, |ui, range| {
+        let res = area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
             let font = egui::TextStyle::Body.resolve(ui.style());
             for i in range {
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-                let p = ui.painter().with_clip_rect(rect);
                 match rows[i] {
                     Row::Repo(r) => {
-                        // The commit box below the toolbar belongs to the repo whose header was clicked.
+                        let p = ui.painter().with_clip_rect(rect);
                         let rp = &snap.repos[r];
-                        let (label, sync) = (
-                            repo_label(&rp.repo_root, &state.workspace.roots),
-                            rp.sync_text(),
-                        );
+                        let (label, sync) = (repo_label(&rp.repo_root, roots), rp.sync_text());
                         resp.widget_info(|| {
                             WidgetInfo::labeled(
                                 egui::Role::Button,
                                 true,
-                                format!("Repository {label}"),
+                                fill(tr("Repository {name}"), &[("name", &label.clone())]),
                             )
                         });
                         if r == cur {
@@ -611,9 +635,13 @@ impl GitPanel {
                     Row::Section { staged, n, .. } => {
                         let t = format!(
                             "{} ({n})",
-                            if staged { "Staged Changes" } else { "Changes" }
+                            if staged {
+                                tr("Staged Changes")
+                            } else {
+                                tr("Changes")
+                            }
                         );
-                        p.text(
+                        ui.painter().with_clip_rect(rect).text(
                             pos2(rect.left() + 10.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             t,
@@ -626,173 +654,30 @@ impl GitPanel {
                         entry,
                         staged,
                     } => {
-                        let c = &snap.repos[repo].changes[entry];
-                        let (path, is_dir) = file_path(repo, entry);
-                        let name = path
-                            .file_name()
-                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-                            + if is_dir { "/" } else { "" };
-                        let dir = path
-                            .parent()
-                            .and_then(|d| d.strip_prefix(&snap.repos[repo].repo_root).ok())
-                            .map(|d| d.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let letter = c.letter(staged);
                         let current = sel == Some(i);
-                        let btn = egui::Rect::from_min_size(
-                            pos2(rect.right() - BTN_W, rect.top()),
-                            vec2(BTN_W, ROW_H),
-                        );
-                        let bresp = ui.interact(btn, resp.id.with("toggle"), Sense::click());
-                        let verb = if staged { "Unstage" } else { "Stage" };
-                        let discardable = can_discard(repo, entry, staged);
-                        let dbtn = egui::Rect::from_min_size(
-                            pos2(rect.right() - 2.0 * BTN_W, rect.top()),
-                            vec2(BTN_W, ROW_H),
-                        );
-                        let dresp = discardable
-                            .then(|| ui.interact(dbtn, resp.id.with("discard"), Sense::click()));
-                        if let Some(d) = &dresp {
-                            d.widget_info(|| {
-                                WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    format!("Discard {name}"),
-                                )
-                            });
-                        }
-                        resp.widget_info(|| {
-                            WidgetInfo::selected(
-                                egui::Role::Button,
-                                true,
-                                current,
-                                format!(
-                                    "{name} {letter} {}",
-                                    if staged { "staged" } else { "not staged" }
-                                ),
-                            )
-                        });
-                        bresp.widget_info(|| {
-                            WidgetInfo::labeled(egui::Role::Button, true, format!("{verb} {name}"))
-                        });
-                        if current {
-                            p.rect_filled(rect, 2.0, selected_bg(ui.visuals()));
-                        } else if resp.hovered() {
-                            p.rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
-                        }
-                        if pid_focused && current {
-                            p.rect_stroke(
-                                rect.shrink(1.0),
-                                crate::theme::tokens::RADIUS,
-                                ring,
-                                egui::StrokeKind::Inside,
-                            );
-                        } else {
-                            focus_ring(ui, rect, &resp);
-                        }
-                        let col = match letter {
-                            'A' | '?' => green,
-                            'D' | 'U' => ui.visuals().error_fg_color,
-                            _ => ui.visuals().warn_fg_color,
+                        let Some(click) = file_row(
+                            ui,
+                            snap,
+                            (repo, entry, staged),
+                            rect,
+                            &resp,
+                            current,
+                            (pid_focused && current).then_some(ring),
+                        ) else {
+                            continue;
                         };
-                        p.text(
-                            pos2(rect.left() + 14.0, rect.center().y),
-                            Align2::CENTER_CENTER,
-                            letter,
-                            font.clone(),
-                            col,
-                        );
-                        let kind = if current {
-                            RowKind::Active
-                        } else {
-                            RowKind::Normal
-                        };
-                        let name_w = p
-                            .text(
-                                pos2(rect.left() + 28.0, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                &name,
-                                font.clone(),
-                                row_text_color(ui.visuals(), kind, resp.hovered()),
-                            )
-                            .width();
-                        if !dir.is_empty() {
-                            p.text(
-                                pos2(rect.left() + 34.0 + name_w, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                dir,
-                                font.clone(),
-                                ui.visuals().weak_text_color(),
-                            );
-                        }
-                        if resp.hovered() || bresp.hovered() || current {
-                            p.rect_filled(
-                                btn.shrink2(vec2(2.0, 2.0)),
-                                3.0,
-                                if bresp.hovered() {
-                                    ui.visuals().widgets.hovered.bg_fill
-                                } else {
-                                    ui.visuals().widgets.inactive.weak_bg_fill
-                                },
-                            );
-                            p.text(
-                                btn.center(),
-                                Align2::CENTER_CENTER,
-                                if staged { "-" } else { "+" },
-                                font.clone(),
-                                ui.visuals().strong_text_color(),
-                            );
-                        }
-                        if let (Some(d), true) = (
-                            &dresp,
-                            resp.hovered()
-                                || bresp.hovered()
-                                || current
-                                || dresp.as_ref().is_some_and(|d| d.hovered()),
-                        ) {
-                            p.rect_filled(
-                                dbtn.shrink2(vec2(2.0, 2.0)),
-                                3.0,
-                                if d.hovered() {
-                                    ui.visuals().widgets.hovered.bg_fill
-                                } else {
-                                    ui.visuals().widgets.inactive.weak_bg_fill
-                                },
-                            );
-                            p.text(
-                                dbtn.center(),
-                                Align2::CENTER_CENTER,
-                                "x",
-                                font.clone(),
-                                ui.visuals().error_fg_color,
-                            );
-                        }
-                        if dresp.as_ref().is_some_and(|d| d.clicked()) {
-                            ask = Some((path, letter == '?'));
-                            clicked = Some(i);
-                        } else if bresp.clicked() {
-                            out.push(toggle(repo, entry, staged));
-                            clicked = Some(i);
-                        } else if resp.clicked() {
-                            if !is_dir {
-                                out.push(Command::OpenPath {
+                        match click {
+                            FileClick::Discard(path, untracked) => ask = Some((path, untracked)),
+                            FileClick::Toggle => out.push(toggle_cmd(snap, repo, entry, staged)),
+                            FileClick::Open(path) => {
+                                out.extend(path.map(|path| Command::OpenPath {
                                     path,
                                     new_tab: false,
                                     line: None,
-                                });
+                                }))
                             }
-                            clicked = Some(i);
                         }
-                        if bresp.hovered() {
-                            bresp.on_hover_text(verb);
-                        }
-                        if let Some(d) = dresp.filter(|d| d.hovered()) {
-                            d.on_hover_text(if letter == '?' {
-                                "Delete this untracked file (a copy is kept)"
-                            } else {
-                                "Discard the changes (a copy is kept)"
-                            });
-                        }
+                        clicked = Some(i);
                     }
                 }
             }
@@ -815,11 +700,386 @@ impl GitPanel {
             (self.cur, self.sel) = (r, None);
             ui.memory_mut(|m| m.request_focus(pid));
         }
-        if let Some((path, untracked)) = ask {
-            ask_discard(state, path, untracked);
-        }
-        state.commands.extend(out);
+        ask
     }
+}
+
+fn actions_row(
+    ui: &mut egui::Ui,
+    busy: Option<&str>,
+    remote: Option<&str>,
+    staged_n: usize,
+    unstaged_n: usize,
+    can_commit: bool,
+    amending: bool,
+) -> (Option<&'static str>, bool) {
+    let remote_tip = |template: &str, cmd: &str| {
+        remote.map_or_else(
+            || cmd.to_string(),
+            |u| format!("{}\n({cmd})", fill(template, &[("upstream", u)])),
+        )
+    };
+    let items: [(&str, Icon, &str, bool, &'static str); 6] = [
+        (
+            tr("Stage all"),
+            Icon::Stage,
+            tr("Stage every change"),
+            unstaged_n > 0 && busy.is_none(),
+            "git.stage_all",
+        ),
+        (
+            tr("Push"),
+            Icon::Push,
+            tr("git push; needs an upstream branch"),
+            busy.is_none(),
+            "git.push",
+        ),
+        (
+            tr("Pull"),
+            Icon::Pull,
+            "git pull --ff-only",
+            busy.is_none(),
+            "git.pull",
+        ),
+        (
+            tr("Branches..."),
+            Icon::GitBranch,
+            tr("Switch, create or delete a branch"),
+            true,
+            "git.branches",
+        ),
+        (
+            tr("Fetch"),
+            Icon::Fetch,
+            tr("git fetch --all: update the remote branches, change no file"),
+            busy.is_none(),
+            "git.fetch",
+        ),
+        (
+            tr("Remotes..."),
+            Icon::Remotes,
+            tr("List, add, rename or remove remotes"),
+            true,
+            "git.remotes",
+        ),
+    ];
+    let mut clicked: Option<&'static str> = None;
+    let mut commit = false;
+    ui.horizontal(|ui| {
+        let b = ui.add_enabled(
+            can_commit,
+            egui::Button::new(if amending {
+                tr("Amend").to_string()
+            } else {
+                fill(tr("Commit ({n})"), &[("n", &staged_n.to_string())])
+            }),
+        );
+        commit = b
+            .on_hover_text(tr(
+                "Commit the staged files (Ctrl+Enter in the message box)",
+            ))
+            .on_disabled_hover_text(if busy.is_some() {
+                tr("Another Git operation is running")
+            } else if amending {
+                tr("Enter a message")
+            } else {
+                tr("Nothing is staged")
+            })
+            .clicked();
+        let (gap, icon_w, more_w) = (
+            ui.spacing().item_spacing.x,
+            ui.spacing().interact_size.y,
+            crate::icons::tab_width(ui),
+        );
+        let (avail, widths) = (ui.available_width(), [icon_w; 6]);
+        let all = crate::icons::fit_row(avail, 0.0, &widths, gap, more_w);
+        let shown = if all == items.len() {
+            crate::icons::fit_row(avail - more_w - gap, 0.0, &widths, gap, more_w)
+        } else {
+            all
+        };
+        let tip = |id: &str, hint: &str| match id {
+            "git.push" => remote_tip(tr("Push to {upstream}"), hint),
+            "git.pull" => remote_tip(tr("Pull from {upstream}"), hint),
+            _ => hint.to_string(),
+        };
+        for (label, icon, hint, enabled, id) in items.iter().take(shown) {
+            let r = ui
+                .add_enabled_ui(*enabled, |ui| {
+                    crate::icons::icon_button(ui, *icon, label).on_hover_ui(|ui| {
+                        ui.label(tip(id, hint));
+                    })
+                })
+                .inner;
+            if !*enabled {
+                r.clone().on_disabled_hover_text(if busy.is_some() {
+                    tr("Another Git operation is running")
+                } else {
+                    tr("Nothing left to stage")
+                });
+            }
+            if r.clicked() {
+                clicked = Some(id);
+            }
+        }
+        crate::anim::icon_menu(
+            ui,
+            Id::NULL.with("git_panel_more"),
+            Icon::More,
+            tr("More Git actions"),
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                let r = ui
+                    .add_enabled(busy.is_none(), egui::Button::new(tr("Stash...")))
+                    .on_hover_text(tr("Save, apply, pop or drop stashes (git stash)"));
+                if r.on_disabled_hover_text(tr("Another Git operation is running"))
+                    .clicked()
+                {
+                    clicked = Some("git.stashes");
+                    ui.close();
+                }
+                for (label, _, hint, enabled, id) in items.iter().skip(shown) {
+                    let r = ui
+                        .add_enabled(*enabled, egui::Button::new(*label))
+                        .on_hover_ui(|ui| {
+                            ui.label(tip(id, hint));
+                        });
+                    if r.on_disabled_hover_text(if busy.is_some() {
+                        tr("Another Git operation is running")
+                    } else {
+                        tr("Nothing left to stage")
+                    })
+                    .clicked()
+                    {
+                        clicked = Some(id);
+                        ui.close();
+                    }
+                }
+            },
+        )
+        .0
+        .on_hover_text(tr("More Git actions"));
+    });
+    (clicked, commit)
+}
+
+fn status_line(ui: &mut egui::Ui, busy: Option<&'static str>, last: Option<&OpOutcome>) {
+    if let Some(op) = busy {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(12.0));
+            ui.weak(format!("{}...", tr(op)));
+        });
+    } else if let Some(Err(e)) = last.map(|o| &o.result) {
+        ui.add(egui::Label::new(egui::RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
+        if let Some(op @ ("Push" | "Pull")) = last.map(|o| o.op) {
+            ui.weak(fill(
+                tr("Run `git {command}` in a terminal."),
+                &[("command", &op.to_lowercase())],
+            ));
+        }
+    }
+}
+
+fn file_path(snap: &GitSnapshot, repo: usize, entry: usize) -> (PathBuf, bool) {
+    let r = &snap.repos[repo];
+    let rel = &r.changes[entry].rel;
+    (
+        posix_rel_to_path(&r.repo_root, rel.trim_end_matches('/')),
+        rel.ends_with('/'),
+    )
+}
+
+fn toggle_cmd(snap: &GitSnapshot, repo: usize, entry: usize, staged: bool) -> Command {
+    let id = if staged { "git.unstage" } else { "git.stage" };
+    Command::Module {
+        id,
+        path: file_path(snap, repo, entry).0,
+        arg: String::new(),
+    }
+}
+
+fn can_discard(snap: &GitSnapshot, repo: usize, entry: usize, staged: bool) -> bool {
+    let c = &snap.repos[repo].changes[entry];
+    !staged && !c.rel.ends_with('/') && c.y != b'U'
+}
+
+enum FileClick {
+    Discard(PathBuf, bool),
+    Toggle,
+    Open(Option<PathBuf>),
+}
+
+fn file_row(
+    ui: &egui::Ui,
+    snap: &GitSnapshot,
+    (repo, entry, staged): (usize, usize, bool),
+    rect: egui::Rect,
+    resp: &egui::Response,
+    current: bool,
+    ring: Option<egui::Stroke>,
+) -> Option<FileClick> {
+    let p = ui.painter().with_clip_rect(rect);
+    let c = &snap.repos[repo].changes[entry];
+    let (path, is_dir) = file_path(snap, repo, entry);
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        + if is_dir { "/" } else { "" };
+    let dir = path
+        .parent()
+        .and_then(|d| d.strip_prefix(&snap.repos[repo].repo_root).ok())
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let letter = c.letter(staged);
+    let btn = egui::Rect::from_min_size(pos2(rect.right() - BTN_W, rect.top()), vec2(BTN_W, ROW_H));
+    let bresp = ui.interact(btn, resp.id.with("toggle"), Sense::click());
+    let verb = if staged {
+        tr("Unstage {name}")
+    } else {
+        tr("Stage {name}")
+    };
+    let discardable = can_discard(snap, repo, entry, staged);
+    let dbtn = egui::Rect::from_min_size(
+        pos2(rect.right() - 2.0 * BTN_W, rect.top()),
+        vec2(BTN_W, ROW_H),
+    );
+    let dresp = discardable.then(|| ui.interact(dbtn, resp.id.with("discard"), Sense::click()));
+    if let Some(d) = &dresp {
+        d.widget_info(|| {
+            WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                fill(tr("Discard {name}"), &[("name", &name)]),
+            )
+        });
+    }
+    resp.widget_info(|| {
+        WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            current,
+            format!(
+                "{name} {letter} {}",
+                if staged {
+                    tr("staged")
+                } else {
+                    tr("not staged")
+                }
+            ),
+        )
+    });
+    bresp.widget_info(|| {
+        WidgetInfo::labeled(egui::Role::Button, true, fill(verb, &[("name", &name)]))
+    });
+    if current {
+        p.rect_filled(rect, 2.0, selected_bg(ui.visuals()));
+    } else if resp.hovered() {
+        p.rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    if let Some(ring) = ring {
+        p.rect_stroke(
+            rect.shrink(1.0),
+            crate::theme::tokens::RADIUS,
+            ring,
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        focus_ring(ui, rect, resp);
+    }
+    let green = crate::theme::git_green(ui.visuals());
+    let col = match letter {
+        'A' | '?' => green,
+        'D' | 'U' => ui.visuals().error_fg_color,
+        _ => ui.visuals().warn_fg_color,
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    p.text(
+        pos2(rect.left() + 14.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        letter,
+        font.clone(),
+        col,
+    );
+    let kind = if current {
+        RowKind::Active
+    } else {
+        RowKind::Normal
+    };
+    let name_w = p
+        .text(
+            pos2(rect.left() + 28.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            &name,
+            font.clone(),
+            row_text_color(ui.visuals(), kind, resp.hovered()),
+        )
+        .width();
+    if !dir.is_empty() {
+        p.text(
+            pos2(rect.left() + 34.0 + name_w, rect.center().y),
+            Align2::LEFT_CENTER,
+            dir,
+            font,
+            ui.visuals().weak_text_color(),
+        );
+    }
+    if resp.hovered() || bresp.hovered() || current {
+        p.rect_filled(
+            btn.shrink2(vec2(2.0, 2.0)),
+            3.0,
+            if bresp.hovered() {
+                ui.visuals().widgets.hovered.bg_fill
+            } else {
+                ui.visuals().widgets.inactive.weak_bg_fill
+            },
+        );
+        crate::icons::paint(
+            &p,
+            btn,
+            if staged { Icon::Minus } else { Icon::Plus },
+            ui.visuals().strong_text_color(),
+        );
+    }
+    if let (Some(d), true) = (
+        &dresp,
+        resp.hovered() || bresp.hovered() || current || dresp.as_ref().is_some_and(|d| d.hovered()),
+    ) {
+        p.rect_filled(
+            dbtn.shrink2(vec2(2.0, 2.0)),
+            3.0,
+            if d.hovered() {
+                ui.visuals().widgets.hovered.bg_fill
+            } else {
+                ui.visuals().widgets.inactive.weak_bg_fill
+            },
+        );
+        crate::icons::paint(
+            &p,
+            dbtn.shrink(4.0),
+            Icon::Undo,
+            ui.visuals().error_fg_color,
+        );
+    }
+    let click = if dresp.as_ref().is_some_and(|d| d.clicked()) {
+        Some(FileClick::Discard(path, letter == '?'))
+    } else if bresp.clicked() {
+        Some(FileClick::Toggle)
+    } else if resp.clicked() {
+        Some(FileClick::Open((!is_dir).then_some(path)))
+    } else {
+        None
+    };
+    if bresp.hovered() {
+        bresp.on_hover_text(verb);
+    }
+    if let Some(d) = dresp.filter(|d| d.hovered()) {
+        d.on_hover_text(if letter == '?' {
+            tr("Delete this untracked file (a copy is kept)")
+        } else {
+            tr("Discard the changes (a copy is kept)")
+        });
+    }
+    click
 }
 
 #[cfg(test)]
@@ -844,6 +1104,7 @@ mod tests {
                 .iter()
                 .map(|(rel, x, y)| ChangeEntry {
                     rel: rel.to_string(),
+                    orig: None,
                     x: *x,
                     y: *y,
                 })

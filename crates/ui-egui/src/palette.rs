@@ -1,52 +1,35 @@
-//! Quick switcher (files) and command palette: egui widgets. Ranking and selection live in `palette_model`.
 use crate::palette_model::{Nav, RowKind};
 use crate::state::AppState;
 use egui::{
     Align2, Color32, Key, Modifiers, Sense, TextFormat, WidgetInfo, pos2, text::LayoutJob, vec2,
 };
+use iron_sheets_app_core::i18n::tr;
 
 pub use crate::palette_model::PaletteMode;
 
 const ROW_H: f32 = 24.0;
 const LIST_H: f32 = 336.0;
 
-/// egui side of the palette: focus request and list scrolling. The model (`state.palette`) is in the core.
 #[derive(Default)]
 pub struct Palette {
-    /// `PaletteModel::open_seq` last seen; a change means the palette was (re)opened.
     seen: u32,
     focus: bool,
     scroll_y: f32,
     scroll_to: Option<f32>,
-    /// Selected file and since when (prefetch only after it stayed selected for `DWELL`).
     dwell: Option<(std::path::PathBuf, std::time::Instant)>,
 }
 
 const DWELL: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// Ellipsizes `dir` so it fits within `max_w` (measured by `measure`), returning empty when too narrow.
 pub(crate) fn fit_dir_text(dir: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> String {
-    if max_w < 12.0 || dir.is_empty() {
+    if max_w < 12.0 {
         return String::new();
     }
-    if measure(dir) <= max_w {
-        return dir.to_string();
-    }
-    let chars: Vec<char> = dir.chars().collect();
-    let (mut lo, mut hi) = (0usize, chars.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let cand: String = chars[..mid].iter().collect::<String>() + "…";
-        if measure(&cand) <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 {
+    let s = crate::elide::elide_end(dir, max_w, measure);
+    if s == "…" && s != dir {
         String::new()
     } else {
-        chars[..lo].iter().collect::<String>() + "…"
+        s
     }
 }
 
@@ -99,7 +82,6 @@ impl Palette {
         if !state.palette.open {
             return;
         }
-        // The model is taken out of the state while it reads the rest of it.
         let mut model = std::mem::take(&mut state.palette);
         self.show_model(ctx, state, &mut model);
         state.palette = model;
@@ -120,11 +102,9 @@ impl Palette {
         if model.throttled() {
             ctx.request_repaint_after(std::time::Duration::from_millis(160));
         }
-        // Small windows: the list shrinks so the whole palette stays inside.
         let screen_h = ctx.content_rect().height();
         let top_gap = 70.0_f32.min(screen_h * 0.1);
         let list_h = LIST_H.min((screen_h - top_gap - 80.0).max(ROW_H * 2.0));
-        // Keys are consumed before the text field sees them.
         let mut enter: Option<bool> = None;
         let mut moved = false;
         ctx.input_mut(|i| {
@@ -189,7 +169,7 @@ impl Palette {
                     .desired_width(f32::INFINITY)
                     .margin(egui::Margin::symmetric(6, 6));
                 let r = ui.add(te);
-                crate::theme::name_field(&r, "Quick switcher");
+                crate::theme::name_field(&r, tr("Quick switcher"));
                 if self.focus {
                     r.request_focus();
                     self.focus = false;
@@ -205,8 +185,10 @@ impl Palette {
                 }
                 if n == 0 {
                     if model.status().is_none() {
-                        ui.weak("No matches");
+                        ui.weak(tr("No matches"));
                     }
+                    ui.add_space(4.0);
+                    ui.weak(egui::RichText::new(model.footer()).small());
                     return;
                 }
                 let mut area = egui::ScrollArea::vertical()
@@ -274,13 +256,8 @@ impl Palette {
                             pos2(right_limit.max(rect.left()), rect.bottom()),
                         );
                         let text_painter = ui.painter().with_clip_rect(text_clip.intersect(rect));
-                        let g = text_painter.layout_job(job(
-                            &row.name,
-                            &row.name_pos,
-                            base,
-                            hi,
-                            font.clone(),
-                        ));
+                        let g =
+                            text_painter.layout_job(job(&row.name, &row.name_pos, base, hi, font));
                         let mut x = rect.left() + 8.0;
                         let w = g.size().x;
                         text_painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, base);
@@ -326,7 +303,6 @@ impl Palette {
                                 weak,
                             );
                         }
-                        // Middle-click opens a note in a new tab; it never runs a command (a stray wheel-click on "Quit").
                         let mid = resp.middle_clicked()
                             && matches!(row.kind, RowKind::File(_) | RowKind::Create(_));
                         if resp.clicked() || mid {
@@ -335,6 +311,8 @@ impl Palette {
                     }
                 });
                 self.scroll_y = out.state.clamped_offset().y;
+                ui.add_space(4.0);
+                ui.weak(egui::RichText::new(model.footer()).small());
             });
         if let Some((i, nt)) = clicked {
             model.activate(i, nt, state);

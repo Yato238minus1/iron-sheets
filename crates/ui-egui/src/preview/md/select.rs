@@ -1,13 +1,11 @@
-//! Text selection in the Markdown preview. The selection is two positions (block, segment, char), not widget
-//! state, so it survives blocks scrolling out of the visible range and a drag can run past the viewport.
 use super::layout::*;
+use crate::services::MathBitmap;
 use egui::epaint::text::Galley;
-use egui::{PointerButton, Pos2, Rect, Response, Ui, pos2};
+use egui::{PointerButton, Pos2, Rect, Response, Ui, pos2, vec2};
 use iron_sheets_md::model::*;
 use std::ops::Range;
 use std::sync::Arc;
 
-/// `seg` numbers the galleys of a block in reading order (a table cell is `row * cols + col`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
     pub blk: usize,
@@ -34,14 +32,10 @@ impl Sel {
 pub struct Seg<'a> {
     pub galley: &'a Galley,
     pub slots: &'a [Slot],
-    /// Top-left of the galley.
     pub pos: Pos2,
-    /// Text copied between this segment and the next one.
     pub sep: &'static str,
 }
 
-/// The selectable galleys of a block (none for math, images, rules) with the body at (`bx`, `by`).
-/// shortcut: tables and code blocks in a horizontal scroll area are hit-tested as if not scrolled.
 pub fn segs(l: &BlockLayout, bx: f32, by: f32) -> Vec<Seg<'_>> {
     match &l.body {
         Body::Text { tb, .. } => vec![Seg {
@@ -87,8 +81,6 @@ pub fn segs(l: &BlockLayout, bx: f32, by: f32) -> Vec<Seg<'_>> {
                 sep: "\n",
             })
             .collect(),
-        // The text of the embed's blocks (nested embeds included); its title and "show more" row are chrome.
-        // Mirrors `paint_embed`.
         Body::Embed(e) => {
             let x = bx + EMBED_PAD;
             let y0 = by + EMBED_PAD + e.title.size().y + 4.0;
@@ -101,7 +93,6 @@ pub fn segs(l: &BlockLayout, bx: f32, by: f32) -> Vec<Seg<'_>> {
     }
 }
 
-/// The number of segments [`segs`] returns for `l`, without building them.
 pub fn seg_count(l: &BlockLayout) -> usize {
     match &l.body {
         Body::Text { .. } | Body::Code { .. } => 1,
@@ -112,7 +103,6 @@ pub fn seg_count(l: &BlockLayout) -> usize {
     }
 }
 
-/// Chars of segment (`blk`, `seg`) inside the ordered selection `lo..hi`.
 pub fn seg_range(lo: Pos, hi: Pos, blk: usize, seg: usize) -> Option<Range<usize>> {
     let k = (blk, seg);
     if k < (lo.blk, lo.seg) || k > (hi.blk, hi.seg) {
@@ -127,7 +117,6 @@ pub fn seg_range(lo: Pos, hi: Pos, blk: usize, seg: usize) -> Option<Range<usize
     (a < b).then_some(a..b)
 }
 
-/// Highlight rectangles (galley space) of the chars `r`, one per row.
 pub fn sel_rects<'a>(g: &'a Galley, r: &'a Range<usize>) -> impl Iterator<Item = Rect> + 'a {
     let mut base = 0usize;
     g.rows.iter().filter_map(move |row| {
@@ -146,7 +135,41 @@ pub fn sel_rects<'a>(g: &'a Galley, r: &'a Range<usize>) -> impl Iterator<Item =
     })
 }
 
-/// The word (or run of spaces or punctuation) around char `ch`, as a char range.
+pub fn math_min(bx: f32, by: f32, right: f32, w: f32) -> Pos2 {
+    pos2(bx + ((right - bx - w) / 2.0).max(0.0), by + 4.0)
+}
+
+pub fn math_of(l: &BlockLayout) -> Option<(&MathBitmap, f32)> {
+    match &l.body {
+        Body::Math { bm, w, .. } if !bm.glyphs.is_empty() => Some((bm, *w)),
+        _ => None,
+    }
+}
+
+pub fn glyph_rects(bm: &MathBitmap, min: Pos2, w: f32) -> impl Iterator<Item = Rect> + '_ {
+    let k = w / bm.size_pt[0].max(1e-3);
+    bm.glyphs.iter().map(move |g| {
+        Rect::from_min_max(
+            min + vec2(g.rect[0], g.rect[1]) * k,
+            min + vec2(g.rect[2], g.rect[3]) * k,
+        )
+    })
+}
+
+pub fn glyph_cursor(bm: &MathBitmap, min: Pos2, w: f32, p: Pos2) -> usize {
+    let dist = |r: &Rect| r.distance_sq_to_pos(p);
+    glyph_rects(bm, min, w)
+        .enumerate()
+        .min_by(|a, b| dist(&a.1).total_cmp(&dist(&b.1)))
+        .map_or(0, |(k, r)| k + (p.x > r.center().x) as usize)
+}
+
+pub fn glyph_text<'a>(bm: &'a MathBitmap, r: &Range<usize>) -> Option<&'a str> {
+    let gs = bm.glyphs.get(r.start..r.end.min(bm.glyphs.len()))?;
+    let end = gs.iter().map(|g| g.range.end).max()?;
+    bm.glyph_text.get(gs[0].range.start..end)
+}
+
 pub fn word_range(text: &str, ch: usize) -> Range<usize> {
     let class = |c: char| {
         if c.is_alphanumeric() || c == '_' {
@@ -164,7 +187,7 @@ pub fn word_range(text: &str, ch: usize) -> Range<usize> {
     let target = ch.min(n - 1);
     let (mut start, mut end) = (0, n);
     let mut hit = false;
-    let mut k_prev = u8::MAX; // class of no character yet
+    let mut k_prev = u8::MAX;
     for (i, c) in text.chars().enumerate() {
         let k = class(c);
         if k != k_prev {
@@ -180,7 +203,6 @@ pub fn word_range(text: &str, ch: usize) -> Range<usize> {
     start..end
 }
 
-/// Chars `r` of a galley text; a slot (math, image) gives its source text.
 pub fn slice_text(text: &str, slots: &[Slot], r: &Range<usize>) -> String {
     let mut out = String::new();
     for (i, c) in text
@@ -209,7 +231,6 @@ fn inl_text(inl: &Inlines) -> String {
     out
 }
 
-/// Plain text of a whole block, straight from the model (no layout needed).
 pub fn block_text(b: &Block) -> String {
     match &b.kind {
         BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => inl_text(i),
@@ -232,8 +253,6 @@ pub fn block_text(b: &Block) -> String {
     }
 }
 
-/// The selected text: blocks joined with a blank line. The two end blocks use their layout (partial ranges);
-/// without one (evicted from the cache) they contribute whole.
 pub fn selected_text(
     doc: &Document,
     sel: &Sel,
@@ -249,7 +268,16 @@ pub fn selected_text(
             None
         };
         let segs = l.as_ref().map(|l| segs(l, 0.0, 0.0)).unwrap_or_default();
-        let t = if segs.is_empty() {
+        let math = l.as_deref().and_then(math_of).map(|(bm, _)| bm);
+        let t = if let Some(bm) = math {
+            match seg_range(lo, hi, i, 0) {
+                Some(r) if r.start == 0 && r.end >= bm.glyphs.len() => block_text(b),
+                Some(r) => glyph_text(bm, &r)
+                    .filter(|t| !t.is_empty())
+                    .map_or_else(|| block_text(b), str::to_string),
+                None => String::new(),
+            }
+        } else if segs.is_empty() {
             block_text(b)
         } else {
             let (mut s, mut sep) = (String::new(), "");
@@ -270,13 +298,13 @@ pub fn selected_text(
     parts.join("\n\n")
 }
 
-/// Where the document sits on screen.
 pub struct Geo<'a> {
     pub doc: &'a Document,
     pub tops: &'a [f32],
     pub origin: Pos2,
-    /// Left edge of the block column.
     pub x0: f32,
+    pub right: f32,
+    pub hoff: &'a rustc_hash::FxHashMap<usize, f32>,
 }
 
 type Layouts<'a> = &'a mut dyn FnMut(usize) -> Option<Arc<BlockLayout>>;
@@ -295,7 +323,15 @@ fn hit(g: &Geo, layout: Layouts, p: Pos2) -> Option<Pos> {
     let i = block_at(g, p.y);
     let top = g.origin.y + *g.tops.get(i)?;
     let l = layout(i)?;
-    let segs = segs(&l, g.x0 + l.indent, top + l.head_h);
+    let (bx, by) = (g.x0 + l.indent, top + l.head_h);
+    if let Some((bm, w)) = math_of(&l) {
+        return Some(Pos {
+            blk: i,
+            seg: 0,
+            ch: glyph_cursor(bm, math_min(bx, by, g.right, w), w, p),
+        });
+    }
+    let segs = segs(&l, bx - g.hoff.get(&i).copied().unwrap_or(0.0), by);
     let dist = |s: &Seg| {
         let r = Rect::from_min_size(s.pos, s.galley.size());
         let (dx, dy) = (
@@ -309,7 +345,6 @@ fn hit(g: &Geo, layout: Layouts, p: Pos2) -> Option<Pos> {
         .enumerate()
         .min_by(|a, b| dist(a.1).total_cmp(&dist(b.1)))
     else {
-        // Math, image, rule: the upper half is "before", the lower half "after" the block.
         return Some(Pos {
             blk: i,
             seg: 0,
@@ -323,18 +358,13 @@ fn hit(g: &Geo, layout: Layouts, p: Pos2) -> Option<Pos> {
     })
 }
 
-/// What the interaction asks the preview to do.
 #[derive(Default)]
 pub struct Out {
-    /// Source line to show (Alt+click).
     pub line: Option<u32>,
-    /// Scroll offset to go to (drag past the viewport edge).
     pub scroll: Option<f32>,
-    /// Source line of the block under a right click.
     pub ctx_line: Option<u32>,
 }
 
-/// Mouse handling on the response covering the viewport.
 pub fn handle(
     ui: &Ui,
     bg: &Response,
@@ -390,6 +420,9 @@ pub fn handle(
         };
         let n = |s: &Seg| s.galley.text().chars().count();
         let range = layout(h.blk).and_then(|l| {
+            if let Some((bm, _)) = math_of(&l) {
+                return Some(0..bm.glyphs.len());
+            }
             let segs = segs(&l, 0.0, 0.0);
             let s = segs.get(h.seg)?;
             Some(if bg.triple_clicked() {
@@ -462,6 +495,54 @@ mod tests {
             text: "$x^2$".into(),
         };
         assert_eq!(slice_text("a \u{A0}b", &[slot], &(1..4)), " $x^2$b");
+    }
+
+    fn formula() -> crate::services::MathBitmap {
+        let src = "A + B = C";
+        let glyphs = [0, 2, 4, 6, 8]
+            .iter()
+            .enumerate()
+            .map(|(k, &at)| crate::services::MathGlyph {
+                rect: [k as f32 * 10.0, 2.0, k as f32 * 10.0 + 8.0, 12.0],
+                range: at..at + 1,
+            })
+            .collect();
+        crate::services::MathBitmap {
+            key: 1,
+            width: 1,
+            height: 1,
+            rgba_premul: vec![],
+            size_pt: [48.0, 14.0],
+            baseline_pt: 10.0,
+            latex: false,
+            glyphs,
+            glyph_text: src.into(),
+        }
+    }
+
+    #[test]
+    fn glyphs_map_back_to_their_source() {
+        let bm = formula();
+        assert_eq!(glyph_text(&bm, &(0..1)), Some("A"));
+        assert_eq!(glyph_text(&bm, &(1..2)), Some("+"));
+        assert_eq!(glyph_text(&bm, &(0..3)), Some("A + B"));
+        assert_eq!(glyph_text(&bm, &(3..usize::MAX)), Some("= C"));
+        assert_eq!(glyph_text(&bm, &(5..9)), None);
+    }
+
+    #[test]
+    fn pointer_picks_the_nearest_glyph_boundary() {
+        let bm = formula();
+        let (min, w) = (pos2(100.0, 50.0), 96.0);
+        assert_eq!(glyph_cursor(&bm, min, w, pos2(101.0, 60.0)), 0);
+        assert_eq!(glyph_cursor(&bm, min, w, pos2(114.0, 60.0)), 1);
+        assert_eq!(glyph_cursor(&bm, min, w, pos2(150.0, 60.0)), 3);
+        assert_eq!(glyph_cursor(&bm, min, w, pos2(400.0, 0.0)), 5);
+        let r: Vec<Rect> = glyph_rects(&bm, min, w).collect();
+        assert_eq!(
+            r[1],
+            Rect::from_min_max(pos2(120.0, 54.0), pos2(136.0, 74.0))
+        );
     }
 
     #[test]

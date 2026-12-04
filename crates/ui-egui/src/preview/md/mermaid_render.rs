@@ -1,5 +1,3 @@
-//! Mermaid source -> SVG (mermaid-rs-renderer) -> pixels (resvg). Runs on a worker thread of `ImageCache`.
-//! Feature `mermaid`; the types it returns live in `mermaid.rs` so the image cache and viewers compile without it.
 use super::mermaid::{DiagramText, Fail, Job, Label, Link, Rendered, fail};
 use super::svgfonts::fonts;
 use egui::ColorImage;
@@ -8,27 +6,21 @@ use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-/// A layout that has not finished by now is abandoned (its thread keeps running until it ends by itself).
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// Same cap as ordinary images.
 const MAX_SIDE: f32 = 2048.0;
-/// Zoomed raster: side and pixel count caps (8192 x 4096 x 4 bytes = 128 MB).
-const ZOOM_SIDE: f32 = 8192.0;
-const ZOOM_PIXELS: f32 = 32.0 * 1024.0 * 1024.0;
+const ZOOM_SIDE: f32 = crate::tiles::ZOOM_SIDE as f32;
+const ZOOM_PIXELS: f32 = crate::tiles::ZOOM_PIXELS;
 const MAX_LABELS: usize = 600;
-/// Deep recursion in the layout fails one diagram here, not the process.
 const STACK: usize = 16 << 20;
 const MAX_STUCK: isize = 2;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_LINES: usize = 2000;
 
-/// Render threads that timed out and have not ended yet (signed: a thread may end before its timeout is counted).
 static STUCK: AtomicIsize = AtomicIsize::new(0);
 const RUNNING: u8 = 0;
 const ENDED: u8 = 1;
 const TIMED_OUT: u8 = 2;
 
-/// Nothing in a diagram may read files or data URLs (`<image href>` in a label).
 fn usvg_options(fonts: Arc<resvg::usvg::fontdb::Database>) -> resvg::usvg::Options<'static> {
     let href = resvg::usvg::ImageHrefResolver {
         resolve_data: Box::new(|_, _, _| None),
@@ -41,7 +33,6 @@ fn usvg_options(fonts: Arc<resvg::usvg::fontdb::Database>) -> resvg::usvg::Optio
     }
 }
 
-/// Normal form for comparing a node label with the text of its `<text>`.
 fn norm(s: &str) -> String {
     let s = s
         .replace("<br/>", " ")
@@ -50,7 +41,6 @@ fn norm(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Only http(s), mailto and scheme-less (relative) targets are followed.
 fn safe_url(u: &str) -> bool {
     let u = u.trim();
     match u.split_once(':') {
@@ -69,41 +59,49 @@ fn safe_url(u: &str) -> bool {
     }
 }
 
-/// A node's normalised label, its link and its box in SVG units.
-type NodeLink = (String, Link, Option<egui::Rect>);
+struct NodeBox {
+    id: String,
+    label: String,
+    link: Option<Link>,
+    rect: egui::Rect,
+}
 
-/// Links of the nodes by normalised label: `click` directives and Obsidian's `internal-link` class.
-/// shortcut: the link is attached to the `<text>` whose text equals the node label; the node box comes from the layout.
-fn node_links(
+fn node_boxes(
     g: &mermaid_rs_renderer::ir::Graph,
     layout: &mermaid_rs_renderer::layout::Layout,
-) -> Vec<NodeLink> {
+) -> Vec<NodeBox> {
     let mut v = Vec::new();
     for (id, node) in &g.nodes {
+        let Some(n) = layout.nodes.get(id) else {
+            continue;
+        };
         let label = norm(&node.label);
-        let shape = layout.nodes.get(id).map(|n| {
-            egui::Rect::from_min_size(egui::pos2(n.x, n.y), egui::vec2(n.width, n.height))
-        });
-        if let Some(l) = g.node_links.get(id) {
-            if safe_url(&l.url) {
-                v.push((label, Link::Url(l.url.trim().to_string()), shape));
-            }
+        let link = if let Some(l) = g.node_links.get(id) {
+            safe_url(&l.url).then(|| Link::Url(l.url.trim().to_string()))
         } else if g
             .node_classes
             .get(id)
             .is_some_and(|c| c.iter().any(|c| c == "internal-link"))
             && !label.is_empty()
         {
-            v.push((label.clone(), Link::Note(label), shape));
-        }
+            Some(Link::Note(label.clone()))
+        } else {
+            None
+        };
+        v.push(NodeBox {
+            id: id.clone(),
+            label,
+            link,
+            rect: egui::Rect::from_min_size(egui::pos2(n.x, n.y), egui::vec2(n.width, n.height)),
+        });
     }
     v
 }
 
-fn collect_labels(g: &resvg::usvg::Group, links: &[NodeLink], out: &mut Vec<Label>) {
+fn collect_labels(g: &resvg::usvg::Group, nodes: &[NodeBox], out: &mut Vec<Label>) {
     for n in g.children() {
         match n {
-            resvg::usvg::Node::Group(g) => collect_labels(g, links, out),
+            resvg::usvg::Node::Group(g) => collect_labels(g, nodes, out),
             resvg::usvg::Node::Text(t) if out.len() < MAX_LABELS => {
                 let lines: Vec<&str> = t.chunks().iter().map(|c| c.text()).collect();
                 let text = lines.join("\n");
@@ -116,22 +114,27 @@ fn collect_labels(g: &resvg::usvg::Group, links: &[NodeLink], out: &mut Vec<Labe
                 if text.trim().is_empty() || !(b.width() > 0.0 && b.height() > 0.0) {
                     continue;
                 }
-                let (link, node) = match links.iter().find(|(l, ..)| *l == norm(&text)) {
-                    Some((_, l, r)) => (Some(l.clone()), *r),
-                    None => (None, None),
-                };
                 let rect = egui::Rect::from_min_size(
                     egui::pos2(b.x(), b.y()),
                     egui::vec2(b.width(), b.height()),
                 );
-                // The node box only counts when it really encloses the text (other diagram kinds lay out differently).
-                let shape = node.filter(|n| n.expand(1.0).contains_rect(rect));
+                let inside = nodes
+                    .iter()
+                    .filter(|n| n.rect.expand(1.0).contains_rect(rect))
+                    .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
+                let node = inside.or_else(|| {
+                    let t = norm(&text);
+                    nodes
+                        .iter()
+                        .find(|n| n.label == t && n.rect.intersects(rect))
+                });
                 out.push(Label {
                     rect,
                     text,
                     size,
-                    link,
-                    shape,
+                    link: node.and_then(|n| n.link.clone()),
+                    shape: inside.filter(|n| n.link.is_some()).map(|n| n.rect),
+                    node: node.map(|n| n.id.clone()),
                 });
             }
             _ => {}
@@ -139,10 +142,9 @@ fn collect_labels(g: &resvg::usvg::Group, links: &[NodeLink], out: &mut Vec<Labe
     }
 }
 
-/// Text of the tree in reading order: rows (quantised to the font size) top to bottom, then left to right.
-fn labels(tree: &resvg::usvg::Tree, links: &[NodeLink]) -> Vec<Label> {
+fn labels(tree: &resvg::usvg::Tree, nodes: &[NodeBox]) -> Vec<Label> {
     let mut v = Vec::new();
-    collect_labels(tree.root(), links, &mut v);
+    collect_labels(tree.root(), nodes, &mut v);
     let row = |l: &Label| {
         (
             (l.rect.center().y / (l.size * 1.2).max(1.0)).round() as i64,
@@ -156,7 +158,6 @@ fn labels(tree: &resvg::usvg::Tree, links: &[NodeLink]) -> Vec<Label> {
     v
 }
 
-/// Bounds of everything drawn except a background that fills the whole canvas.
 fn content_bounds(tree: &resvg::usvg::Tree) -> Option<resvg::usvg::Rect> {
     let (w, h) = (tree.size().width(), tree.size().height());
     let fills_canvas = |b: resvg::usvg::Rect| {
@@ -184,11 +185,10 @@ fn rasterise(
     svg: &str,
     fonts: Arc<resvg::usvg::fontdb::Database>,
     job: &Job,
-    links: &[NodeLink],
+    nodes: &[NodeBox],
 ) -> Result<Rendered, String> {
     let opts = usvg_options(fonts);
     let tree = resvg::usvg::Tree::from_str(svg, &opts).map_err(|e| e.to_string())?;
-    // mermaid-rs-renderer pads the far sides twice as much as the near ones: crop to the content with the near padding all round.
     let (ox, oy, nw, nh) = match content_bounds(&tree) {
         Some(b) => {
             let pad = b.x().min(b.y()).max(0.0);
@@ -225,7 +225,7 @@ fn rasterise(
     let image =
         ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
     let d = egui::vec2(-ox, -oy);
-    let mut labels = labels(&tree, links);
+    let mut labels = labels(&tree, nodes);
     for l in &mut labels {
         l.rect = l.rect.translate(d);
         l.shape = l.shape.map(|r| r.translate(d));
@@ -255,17 +255,18 @@ fn render_now(job: &Job, fonts: Arc<resvg::usvg::fontdb::Database>) -> Result<Re
         mermaid_rs_renderer::parse_mermaid_strict(&job.source).map_err(|e| e.to_string())?;
     let layout = mermaid_rs_renderer::compute_layout(&parsed.graph, &opts.theme, &opts.layout);
     let svg = mermaid_rs_renderer::render_svg(&layout, &opts.theme, &opts.layout);
-    rasterise(&svg, fonts, job, &node_links(&parsed.graph, &layout))
+    rasterise(&svg, fonts, job, &node_boxes(&parsed.graph, &layout))
 }
 
-/// `render_now` with panics and hangs turned into errors. The first call loads the system fonts before the
-/// timeout starts. Threads that outlive their timeout are counted; at `MAX_STUCK` new renders fail fast (and are retried later, so other notes recover once a thread ends).
 pub fn render(job: &Job) -> Result<Rendered, Fail> {
     if job.source.len() > MAX_BYTES || job.source.lines().count() > MAX_LINES {
         return Err(fail(format!(
             "source too large (limit {} kB, {MAX_LINES} lines)",
             MAX_BYTES / 1024
         )));
+    }
+    if let Some(r) = super::mermaid_cache::load(job) {
+        return Ok(r);
     }
     let transient = |msg: &str| Fail {
         msg: msg.into(),
@@ -277,14 +278,15 @@ pub fn render(job: &Job) -> Result<Rendered, Fail> {
     }
     let (tx, rx) = mpsc::channel();
     let state = Arc::new(AtomicU8::new(RUNNING));
-    let (job, st) = (job.clone(), state.clone());
+    let (owned, st) = (job.clone(), state.clone());
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-mermaid".into())
         .stack_size(STACK)
         .spawn(move || {
-            let r =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_now(&job, fonts)))
-                    .unwrap_or_else(|_| Err("the renderer crashed".into()));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render_now(&owned, fonts)
+            }))
+            .unwrap_or_else(|_| Err("the renderer crashed".into()));
             let _ = tx.send(r);
             if st.swap(ENDED, Ordering::SeqCst) == TIMED_OUT {
                 STUCK.fetch_sub(1, Ordering::SeqCst);
@@ -294,7 +296,12 @@ pub fn render(job: &Job) -> Result<Rendered, Fail> {
         return Err(transient("could not start the render thread"));
     }
     match rx.recv_timeout(TIMEOUT) {
-        Ok(r) => r.map_err(fail),
+        Ok(r) => {
+            if let Ok(r) = &r {
+                super::mermaid_cache::store(job, r);
+            }
+            r.map_err(fail)
+        }
         Err(_) => {
             if state
                 .compare_exchange(RUNNING, TIMED_OUT, Ordering::SeqCst, Ordering::SeqCst)
@@ -302,7 +309,6 @@ pub fn render(job: &Job) -> Result<Rendered, Fail> {
             {
                 STUCK.fetch_add(1, Ordering::SeqCst);
             }
-            // Final for this source: a retry would pin another thread with the same hang (the crate has no cancel hook).
             Err(fail("timed out"))
         }
     }
@@ -349,7 +355,6 @@ mod tests {
             Some(Link::Url("https://example.com".into()))
         );
         assert_eq!(t.labels[2].link, Some(Link::Note("My Note".into())));
-        // A linked label carries its whole node, which is larger than the text; plain labels carry none.
         let shape = t.labels[1].shape.expect("node shape");
         assert!(
             shape.contains_rect(t.labels[1].rect) && shape.width() > t.labels[1].rect.width() + 4.0,
@@ -361,6 +366,25 @@ mod tests {
                 .iter()
                 .all(|l| l.rect.width() > 0.0 && l.rect.max.x <= t.size[0] + 1.0)
         );
+    }
+
+    #[test]
+    fn labels_with_the_same_text_keep_their_own_node_and_link() {
+        let src = "flowchart LR\n  A[Go] --> B[Go]\n  click A \"One.md\"\n  click B \"Two.md\"\n";
+        let t = render(&job(src)).unwrap().text;
+        let got: Vec<_> = t
+            .labels
+            .iter()
+            .map(|l| (l.text.as_str(), l.node.as_deref(), l.link.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Go", Some("A"), Some(Link::Url("One.md".into()))),
+                ("Go", Some("B"), Some(Link::Url("Two.md".into())))
+            ]
+        );
+        assert!(t.labels.iter().all(|l| l.shape.is_some()));
     }
 
     #[test]
@@ -394,7 +418,9 @@ mod tests {
         assert!(z.image.size[0] > base.image.size[0] * 2 && z.dims == base.dims);
         j.px_w = Some(1e6);
         let big = render(&j).unwrap();
-        assert!(big.image.size[0] <= 8192 && big.image.size[1] <= 8192);
+        let [w, h] = big.image.size;
+        assert!(w as f32 <= ZOOM_SIDE && h as f32 <= ZOOM_SIDE);
+        assert!(w * h <= ZOOM_PIXELS as usize + w + h, "{w}x{h}");
     }
 
     #[test]
@@ -473,7 +499,6 @@ mod tests {
             );
             assert!(!r.text.labels.is_empty());
             for l in &r.text.labels {
-                // Centre of the bright (text coloured) pixels inside the box.
                 let (mut n, mut cx, mut cy) = (0.0, 0.0, 0.0);
                 for y in (l.rect.min.y * sy) as usize
                     ..=((l.rect.max.y * sy) as usize).min(r.image.size[1] - 1)

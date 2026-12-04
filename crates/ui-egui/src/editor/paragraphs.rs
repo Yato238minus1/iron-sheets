@@ -1,17 +1,4 @@
-//! Own per-paragraph galley cache with viewport-first layout.
-//!
-//! egui lays a job out paragraph by paragraph and caches each by hash, but it evicts every entry that was
-//! not used during the last frame, and a whole-job hit costs a job clone plus a hash on every frame. The
-//! editor memoizes its galley per document version, so idle frames never call egui, and the paragraph
-//! galleys are kept here instead. A keystroke then lays out only the changed paragraph and concatenates
-//! the rest (`Galley::concat`, O(rows)).
-//!
-//! Only the paragraphs near the viewport (and near the caret) are shaped. Every other paragraph is a
-//! placeholder galley with the right number of chars per row and an estimated row count (monospace font:
-//! `chars * advance / wrap width`), so cursor movement, selection and the scroll range keep working over the
-//! whole text. A placeholder is replaced by the real layout as soon as the viewport gets near it; the caller
-//! keeps the viewport anchored with `Layout::shift` when those replacements change the height above it.
-use egui::emath::{GuiRounding, NumExt};
+use egui::emath::GuiRounding;
 use egui::epaint::text::{Glyph, PlacedRow, Row, RowVisuals};
 use egui::text::{ByteIndex, LayoutJob, LayoutSection};
 use egui::{Galley, Rect};
@@ -21,35 +8,36 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Source of the sections of a paragraph for big notes: the layout job then holds only the text, and the
-/// highlighting of a paragraph is produced when the paragraph is laid out.
 pub trait Sections {
-    /// Format of unhighlighted text (also used to measure the font).
     fn base_format(&self) -> egui::text::TextFormat;
-    /// Sections of the paragraph `start..end` of `text`, byte ranges relative to `start`.
     fn sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<LayoutSection>);
-    /// The last `sections` call used code colours that were still pending (the paragraph is styled anew when they arrive).
     fn pending(&self) -> bool {
         false
     }
+    fn substitute(&self, _unit: &str, _secs: &mut Vec<LayoutSection>) -> Option<String> {
+        None
+    }
+    fn state(&self, _start: usize, _end: usize) -> u64 {
+        0
+    }
+    fn replaced(&self, _start: usize, _end: usize) -> Option<f32> {
+        None
+    }
 }
 
-/// Real paragraphs farther than this many viewport heights from the view go back to placeholders when idle.
 const KEEP_SCREENS: f32 = 5.0;
 
-/// What has to be exact: the viewport (galley y range) and the paragraphs of the caret / selection ends.
+pub const CHUNK_CHARS: usize = 20_000;
+
 #[derive(Clone, Copy, Debug)]
 pub struct View {
     pub y: f32,
     pub h: f32,
-    /// Byte offsets (selection ends): their paragraphs and neighbours are exact.
     pub carets: [Option<usize>; 2],
-    /// Byte offset the view is about to jump to (find, link, go to line): a whole viewport around it is exact.
     pub target: Option<usize>,
 }
 
 impl View {
-    /// Everything exact (tests, small texts).
     pub fn all() -> View {
         View {
             y: 0.0,
@@ -61,45 +49,35 @@ impl View {
 }
 
 pub struct Layout {
-    pub galley: Arc<Galley>,
-    /// How far the content the viewport was anchored on moved (new y - old y). Add it to the scroll offset.
     pub shift: f32,
 }
 
 struct Para {
     start: usize,
     end: usize,
-    sec: (usize, usize),
     key: u64,
     real: bool,
-    /// Styled with pending code colours: the only kind `restyle` has to redo.
     pending: bool,
+    state: u64,
+    replaced: bool,
+    stale: bool,
 }
 
-/// Everything needed to swap placeholders for real paragraphs without laying out or hashing again.
 struct Prog {
     job: Arc<LayoutJob>,
     paras: Vec<Para>,
     children: Vec<Arc<Galley>>,
-    /// Last row, width and row count of every child.
     info: Vec<Info>,
-    /// Top of every paragraph in the current galley.
-    ys: Vec<f32>,
+    ys: Arc<Vec<f32>>,
     missing: usize,
-    /// Sections come from a `Sections` source, not from `job`; paragraph keys are computed when a paragraph is laid out.
-    big: bool,
-    /// The galley made from `children` the last time, and the child index range changed since (inclusive): the next
-    /// galley is made by patching that one when the caller let go of it (see `finish`).
-    prev: Option<Arc<Galley>>,
     span: Option<(usize, usize)>,
-    patches: u32,
-    /// Where the idle sweep that demotes far paragraphs (`LineCache::sweep`) continues.
     sweep: usize,
+    stale: bool,
+    cont: Arc<Vec<u32>>,
 }
 
 #[derive(Clone, Copy)]
 struct Info {
-    /// Top and height of the child's last row: where the next child starts (see `Info::next`).
     top: f32,
     bot: f32,
     w: f32,
@@ -122,10 +100,6 @@ fn info_of(g: &Galley) -> Info {
 }
 
 impl Info {
-    /// Where the child after this one starts, given this child's start `y`: `Galley::concat` offsets the next galley by the
-    /// bottom of the rows so far, and the last row's top is rounded to pixels on the way. Summing rect heights instead drifts
-    /// away from it (a placeholder's height is not a whole number of pixels), and a galley patched with those positions then
-    /// has rows that overlap or leave gaps where it meets the rows that were concatenated.
     fn next(&self, y: f32, ppp: f32) -> f32 {
         if self.rows == 0 {
             y
@@ -144,7 +118,6 @@ impl Prog {
     }
 }
 
-/// Glyph advance and row height of the editor font, plus a galley to clone placeholders from.
 struct Metrics {
     template: Galley,
     row: Row,
@@ -155,47 +128,129 @@ struct Metrics {
 
 #[derive(Default)]
 pub struct LineCache {
-    /// Paragraph hash -> (galley, generation of the last `layout` call that used it).
     map: FxHashMap<u64, (Arc<Galley>, u32)>,
     ppp: u32,
     generation: u32,
     prog: Option<Prog>,
     metrics: Option<Metrics>,
-    /// (chars, trailing newline, wrap bits) -> placeholder paragraph.
     holders: FxHashMap<(u32, bool, u32), Arc<Galley>>,
-    /// glyph count -> placeholder row.
     rows: FxHashMap<u32, Arc<Row>>,
-    /// Galleys made by patching instead of `Galley::concat` (diagnostics and tests).
-    patched: std::cell::Cell<usize>,
-    /// Serial of the last galley handed out (from a global counter, so it stays unique when the cache is reset): callers
-    /// compare it instead of the galley's address, which the allocator can reuse after the old galley was freed.
     serial: std::cell::Cell<u64>,
-    /// (words, chars) change of the text since the previous `layout_big`, when that call edited the previous layout.
-    delta: Option<(isize, isize)>,
+    w_max: std::cell::Cell<f32>,
+    hint: Option<(usize, usize)>,
+    patches: (usize, usize),
 }
 
-/// Same split rule as epaint's `layout_each_paragraph_individually`; returns the paragraph byte ranges.
-fn paragraphs(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
-    let mut start = 0;
+struct UnitLines {
+    ys: Arc<Vec<f32>>,
+    cont: Arc<Vec<u32>>,
+}
+
+impl UnitLines {
+    fn line_of(&self, unit: usize) -> usize {
+        unit - self.cont.partition_point(|&c| c as usize <= unit)
+    }
+}
+
+impl iron_sheets_core::scrollsync::LineSource for UnitLines {
+    fn lines(&self) -> usize {
+        self.ys.len() - self.cont.len().min(self.ys.len())
+    }
+
+    fn y_of_line(&self, line: usize) -> f32 {
+        let line = line.min(self.lines().saturating_sub(1));
+        let (mut lo, mut hi) = (0, self.ys.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.line_of(mid) < line {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        self.ys.get(lo).or(self.ys.last()).copied().unwrap_or(0.0)
+    }
+
+    fn line_at_y(&self, y: f32) -> usize {
+        match self.ys.partition_point(|&top| top < y) {
+            0 => 0,
+            k => self.line_of(k - 1) + 1,
+        }
+    }
+}
+
+fn units<'a>(
+    text: &'a str,
+    chunks: Option<usize>,
+    final_newline: bool,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut at = 0usize;
+    let mut rest: Option<usize> = None;
+    let mut after_break = !final_newline;
     std::iter::from_fn(move || {
-        if start >= text.len() {
+        if at > text.len() || (at == text.len() && !(after_break && !final_newline)) {
             return None;
         }
-        let mut end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-        if end == text.len() - 1 && text.ends_with('\n') {
-            end += 1;
+        let end = match rest {
+            Some(end) => end,
+            None => {
+                let mut end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+                if final_newline && end == text.len() - 1 && text.ends_with('\n') {
+                    end += 1;
+                }
+                end
+            }
+        };
+        let cut = text.floor_char_boundary(
+            chunks
+                .filter(|_| end - at > CHUNK_CHARS)
+                .map_or(end, |c| (at + c).min(end)),
+        );
+        let unit = (at, cut);
+        (at, rest, after_break) = (cut, None, false);
+        if cut < end {
+            rest = Some(end);
+        } else if cut < text.len() && text.as_bytes()[cut] == b'\n' {
+            at = cut + 1;
+            after_break = true;
         }
-        let r = (start, end);
-        start = end + 1;
-        Some(r)
+        Some(unit)
     })
 }
 
-/// Cache key of a paragraph of a big note: text, wrap width and sections (as in `LineCache::layout`).
-fn big_key(text: &str, wrap: f32, secs: &[LayoutSection]) -> u64 {
+fn style_unit(
+    src: &dyn Sections,
+    text: &str,
+    start: usize,
+    end: usize,
+    wrap: f32,
+    secs: &mut Vec<LayoutSection>,
+) -> (Option<String>, Option<f32>, u64) {
+    secs.clear();
+    src.sections(text, start, end, secs);
+    if secs.is_empty() {
+        secs.push(LayoutSection {
+            leading_space: 0.0,
+            byte_range: ByteIndex(0)..ByteIndex(0),
+            format: src.base_format(),
+        });
+    }
+    let shown = src.substitute(&text[start..end], secs);
+    let min_h = src.replaced(start, end);
+    let key = big_key(
+        shown.as_deref().unwrap_or(&text[start..end]),
+        wrap,
+        min_h,
+        secs,
+    );
+    (shown, min_h, key)
+}
+
+fn big_key(text: &str, wrap: f32, min_h: Option<f32>, secs: &[LayoutSection]) -> u64 {
     let mut h = rustc_hash::FxHasher::default();
     text.hash(&mut h);
     wrap.to_bits().hash(&mut h);
+    min_h.map(f32::to_bits).hash(&mut h);
     for s in secs {
         s.leading_space.to_bits().hash(&mut h);
         s.byte_range.start.hash(&mut h);
@@ -206,232 +261,9 @@ fn big_key(text: &str, wrap: f32, secs: &[LayoutSection]) -> u64 {
 }
 
 impl LineCache {
-    /// Lays `job` out; paragraphs near `view` are exact, the others placeholders unless cached.
-    pub fn layout(&mut self, ui: &egui::Ui, mut job: LayoutJob, view: &View) -> Layout {
-        let ppp = ui.pixels_per_point();
-        if self.ppp != ppp.to_bits() {
-            self.ppp = ppp.to_bits();
-            self.map.clear();
-            self.prog = None;
-            self.reset_metrics();
-        }
-        if !job.text.contains('\n') || !job.break_on_newline || job.wrap.max_rows != usize::MAX {
-            self.prog = None;
-            self.bump();
-            return Layout {
-                galley: ui.fonts_mut(|f| f.layout_job(job)),
-                shift: 0.0,
-            };
-        }
-        if job.wrap.max_width.is_finite() {
-            job.wrap.max_width = job.wrap.max_width.round();
-        }
-        let old = self.prog.take();
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let mut paras: Vec<Para> = Vec::with_capacity(old.as_ref().map_or(256, |o| o.paras.len()));
-        let mut first_sec = 0;
-        for (start, end) in paragraphs(&job.text) {
-            // Sections overlapping this paragraph: `first_sec..last_sec`.
-            while first_sec < job.sections.len()
-                && job.sections[first_sec].byte_range.end <= ByteIndex(start)
-            {
-                first_sec += 1;
-            }
-            let mut last_sec = first_sec;
-            while last_sec < job.sections.len()
-                && ByteIndex(end) >= job.sections[last_sec].byte_range.start
-            {
-                last_sec += 1;
-            }
-            let mut h = rustc_hash::FxHasher::default();
-            job.text[start..end].hash(&mut h);
-            job.wrap.max_width.to_bits().hash(&mut h);
-            if start == 0 {
-                job.first_row_min_height.to_bits().hash(&mut h);
-            }
-            for s in &job.sections[first_sec..last_sec] {
-                // The rebased section's fields, hashed without cloning the format.
-                (if ByteIndex(start) <= s.byte_range.start {
-                    s.leading_space
-                } else {
-                    0.0
-                })
-                .to_bits()
-                .hash(&mut h);
-                s.byte_range.start.saturating_sub(start).hash(&mut h);
-                (s.byte_range.end.min(ByteIndex(end)))
-                    .saturating_sub(start)
-                    .hash(&mut h);
-                s.format.hash(&mut h);
-            }
-            let key = h.finish();
-            let real = match self.map.get_mut(&key) {
-                Some((_, used)) => {
-                    *used = generation;
-                    true
-                }
-                None => false,
-            };
-            paras.push(Para {
-                start,
-                end,
-                sec: (first_sec, last_sec),
-                key,
-                real,
-                pending: false,
-            });
-        }
-        if self.metrics.is_none() {
-            self.make_metrics(
-                ui,
-                job.sections
-                    .first()
-                    .map(|s| s.format.clone())
-                    .unwrap_or_default(),
-            );
-        }
-        let wrap = job.wrap.max_width;
-        let mut children: Vec<Arc<Galley>> = Vec::with_capacity(paras.len());
-        let mut missing = 0;
-        for p in &paras {
-            if p.real {
-                children.push(self.map[&p.key].0.clone());
-            } else {
-                missing += 1;
-                children.push(self.holder(&job.text[p.start..p.end], wrap));
-            }
-        }
-        let job = Arc::new(job);
-        let info = children.iter().map(|g| info_of(g)).collect();
-        let mut prog = Prog {
-            job,
-            paras,
-            children,
-            info,
-            ys: Vec::new(),
-            missing,
-            big: false,
-            prev: None,
-            span: None,
-            patches: 0,
-            sweep: 0,
-        };
-        self.compute_ys(&mut prog);
-        let all = View::all();
-        self.fill_window(
-            ui,
-            &mut prog,
-            if self.metrics.is_some() { view } else { &all },
-            generation,
-            None,
-        );
-        let galley = Arc::new(Galley::concat(prog.job.clone(), &prog.children, ppp));
+    fn finish(&self, prog: &mut Prog) {
         self.bump();
-        // Keep the viewport on the same content: find where the paragraph at the old view top went.
-        let mut shift = 0.0;
-        if let Some(old) = old.filter(|o| o.job.text == prog.job.text && !o.ys.is_empty()) {
-            let i = old.ys.partition_point(|&y| y <= view.y).saturating_sub(1);
-            if let Ok(n) = prog
-                .paras
-                .binary_search_by_key(&old.paras[i].start, |p| p.start)
-            {
-                shift = prog.ys[n] + (view.y - old.ys[i]) - view.y;
-            }
-        }
-        // Drop paragraphs that no current paragraph used (an edit replaces one entry; this keeps the map bounded).
-        if self.map.len() > prog.paras.len() + 256 {
-            self.map.retain(|_, (_, used)| *used == generation);
-        }
-        self.prog = Some(prog);
-        Layout { galley, shift }
-    }
-
-    /// The galley of `prog.children`. `Galley::concat` costs O(rows) (about 4x a plain copy of the rows); when only a few
-    /// children changed since the last galley, that galley is patched instead: the rows of the changed span are rebuilt and
-    /// the rows below are moved. It is patched in place when the caller has let go of it, else a copy of it is (egui's
-    /// `TextEdit` still holds the previous galley while it asks for the new one, so that is the usual case while typing).
-    /// `shift_n` is how many children the changed span gained.
-    fn finish(&self, prog: &mut Prog, shift_n: isize) -> Arc<Galley> {
-        self.bump();
-        let ppp = self.ppp_f32();
-        fn full(prog: &mut Prog, ppp: f32) -> Arc<Galley> {
-            let g = Arc::new(Galley::concat(prog.job.clone(), &prog.children, ppp));
-            prog.prev = prog.big.then(|| g.clone());
-            prog.span = None;
-            prog.patches = 0;
-            g
-        }
-        let (Some((lo, hi)), Some(prev)) = (prog.span.take(), prog.prev.take()) else {
-            return full(prog, ppp);
-        };
-        let n = prog.children.len();
-        if !prog.big || prog.patches >= 48 || hi >= n || hi as isize - shift_n < lo as isize {
-            return full(prog, ppp);
-        }
-        let mut g = Arc::try_unwrap(prev).unwrap_or_else(|a| (*a).clone());
-        let before: usize = prog.info[..lo].iter().map(|i| i.rows as usize).sum();
-        let after: usize = prog.info[hi + 1..].iter().map(|i| i.rows as usize).sum();
-        let Some(old_span) = g.rows.len().checked_sub(before + after) else {
-            return full(prog, ppp);
-        };
-        let mut rows: Vec<PlacedRow> =
-            Vec::with_capacity(prog.info[lo..=hi].iter().map(|i| i.rows as usize).sum());
-        let (mut vertices, mut indices) = (0, 0);
-        for i in lo..=hi {
-            let c = &prog.children[i];
-            let y = prog.ys[i];
-            let last_child = i + 1 == n;
-            for (k, pr) in c.rows.iter().enumerate() {
-                let pos = (pr.pos + y * egui::Vec2::Y).round_to_pixels(ppp);
-                rows.push(PlacedRow {
-                    pos,
-                    row: Arc::clone(&pr.row),
-                    ends_with_newline: pr.ends_with_newline
-                        || (!last_child && k + 1 == c.rows.len()),
-                });
-            }
-            vertices += c.num_vertices;
-            indices += c.num_indices;
-        }
-        let new_rows = rows.len();
-        // Rows below the span move by the change in height.
-        let dy = if after > 0 {
-            let old_y = g.rows[before + old_span].pos.y;
-            let new_y = egui::pos2(0.0, prog.ys[hi + 1]).round_to_pixels(ppp).y;
-            new_y - old_y
-        } else {
-            0.0
-        };
-        g.rows.splice(before..before + old_span, rows);
-        if dy != 0.0 {
-            for r in &mut g.rows[before + new_rows..] {
-                r.pos = egui::pos2(r.pos.x, r.pos.y + dy).round_to_pixels(ppp);
-            }
-        }
-        let total_h = prog.info[n - 1].next(prog.ys[n - 1], ppp);
-        let width = prog.info.iter().map(|i| i.w).fold(0.0, f32::max);
-        let mut rect = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(width, total_h));
-        let exceeded = rect.width() > prog.job.wrap.max_width + 1.0;
-        rect = rect.round_ui();
-        if !exceeded {
-            rect.max.x = rect
-                .max
-                .x
-                .at_most(rect.min.x + prog.job.wrap.max_width)
-                .floor_ui();
-        }
-        g.rect = rect;
-        g.job = prog.job.clone();
-        g.elided = false;
-        // Only used as bounds and capacity hints: never smaller than the truth.
-        g.num_vertices += vertices;
-        g.num_indices += indices;
-        prog.patches += 1;
-        self.patched.set(self.patched.get() + 1);
-        let g = Arc::new(g);
-        prog.prev = Some(g.clone());
-        g
+        prog.span = None;
     }
 
     fn bump(&self) {
@@ -440,36 +272,149 @@ impl LineCache {
             .set(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     }
 
-    /// The text of the current big layout (what a `WindowHighlighter` has to be given as the previous text).
     pub fn text(&self) -> Option<&str> {
-        self.prog
-            .as_ref()
-            .filter(|p| p.big)
-            .map(|p| p.job.text.as_str())
+        self.prog.as_ref().map(|p| p.job.text.as_str())
     }
 
-    /// The word/char count change the last `layout_big` call saw (`None`: it had no previous text to compare with).
-    pub fn take_delta(&mut self) -> Option<(isize, isize)> {
-        self.delta.take()
-    }
-
-    /// Identifies the last galley handed out (changes with every new one).
     pub fn serial(&self) -> u64 {
         self.serial.get()
     }
 
-    /// The galley of the current big layout (to put back after it was let go of for patching).
-    pub fn current(&self) -> Option<Arc<Galley>> {
-        self.prog.as_ref().and_then(|p| p.prev.clone())
+    pub fn set_edit_hint(&mut self, prefix: usize, suffix: usize) {
+        self.hint = Some((prefix, suffix));
     }
 
-    /// Makes the paragraphs near `view` exact on the current layout. `None` when they already are.
-    #[cfg(test)]
-    pub fn refocus(&mut self, ui: &egui::Ui, view: &View) -> Option<Layout> {
-        self.refocus_with(ui, view, None)
+    pub fn hint_patches(&self) -> (usize, usize) {
+        self.patches
     }
 
-    /// `refocus` for a layout made by `layout_big` (`src` supplies the sections).
+    pub fn clear(&mut self) {
+        *self = LineCache::default();
+    }
+
+    pub fn unit_of_byte(&self, b: usize) -> usize {
+        self.prog.as_ref().map_or(0, |p| {
+            p.paras
+                .partition_point(|q| q.start <= b)
+                .saturating_sub(1)
+                .min(p.paras.len().saturating_sub(1))
+        })
+    }
+
+    pub fn widest(&self) -> f32 {
+        let Some(p) = self.prog.as_ref() else {
+            return 0.0;
+        };
+        if self.w_max.get().is_nan() {
+            self.w_max
+                .set(p.info.iter().map(|i| i.w).fold(0.0, f32::max));
+        }
+        self.w_max.get()
+    }
+
+    pub fn len(&self) -> usize {
+        self.prog.as_ref().map_or(0, |p| p.paras.len())
+    }
+
+    pub fn paragraph(&self, i: usize) -> Option<(f32, &Arc<Galley>)> {
+        let p = self.prog.as_ref()?;
+        Some((*p.ys.get(i)?, p.children.get(i)?))
+    }
+
+    pub fn replaced(&self, i: usize) -> bool {
+        self.prog
+            .as_ref()
+            .and_then(|p| p.paras.get(i))
+            .is_some_and(|q| q.real && q.replaced)
+    }
+
+    pub fn range(&self, i: usize) -> Option<Range<usize>> {
+        let p = self.prog.as_ref()?;
+        let p = p.paras.get(i)?;
+        Some(p.start..p.end)
+    }
+
+    pub fn paragraph_at_y(&self, y: f32) -> Option<usize> {
+        let ys = &self.prog.as_ref()?.ys;
+        if ys.is_empty() {
+            return None;
+        }
+        Some(ys.partition_point(|&top| top <= y).saturating_sub(1))
+    }
+
+    pub fn visible(&self, view: &View) -> Range<usize> {
+        let Some(ys) = self.prog.as_ref().map(|p| &p.ys) else {
+            return 0..0;
+        };
+        if ys.is_empty() {
+            return 0..0;
+        }
+        let lo = ys.partition_point(|&top| top <= view.y).saturating_sub(1);
+        let hi = ys
+            .partition_point(|&top| top < view.y + view.h)
+            .min(ys.len());
+        lo..hi.max(lo)
+    }
+
+    pub fn ys(&self) -> Arc<Vec<f32>> {
+        self.prog
+            .as_ref()
+            .map_or_else(Arc::default, |p| Arc::clone(&p.ys))
+    }
+
+    pub fn unit_stats(&self) -> super::LayoutStats {
+        let (mut rows, mut chars, mut overlapping) = (0, 0, 0);
+        for i in 0..self.len() {
+            let Some((y, g)) = self.paragraph(i) else {
+                continue;
+            };
+            rows += g.rows.len();
+            chars += g
+                .rows
+                .iter()
+                .map(|r| r.char_count_including_newline().0)
+                .sum::<usize>();
+            if let (Some(r), Some((next, _)), Some(a), Some(b)) = (
+                g.rows.last(),
+                self.paragraph(i + 1),
+                self.range(i),
+                self.range(i + 1),
+            ) {
+                chars += usize::from(a.end != b.start);
+                overlapping += usize::from(next + 1.0 < y + r.pos.y + r.size.y);
+            }
+        }
+        super::LayoutStats {
+            rows,
+            chars,
+            placeholders: self.placeholders(),
+            overlapping,
+        }
+    }
+
+    pub fn line_of_unit(&self, i: usize) -> usize {
+        self.prog
+            .as_ref()
+            .map_or(i, |p| i - p.cont.partition_point(|&c| c as usize <= i))
+    }
+
+    pub fn line_source(&self) -> Arc<dyn iron_sheets_core::scrollsync::LineSource> {
+        Arc::new(UnitLines {
+            ys: self.ys(),
+            cont: self
+                .prog
+                .as_ref()
+                .map_or_else(Arc::default, |p| Arc::clone(&p.cont)),
+        })
+    }
+
+    pub fn content_height(&self) -> f32 {
+        let Some(p) = self.prog.as_ref().filter(|p| !p.paras.is_empty()) else {
+            return 0.0;
+        };
+        p.info[p.paras.len() - 1].next(p.ys[p.paras.len() - 1], self.ppp_f32())
+    }
+
     pub fn refocus_with(
         &mut self,
         ui: &egui::Ui,
@@ -484,13 +429,12 @@ impl LineCache {
         let anchor = Self::anchor(&prog, view);
         let generation = self.generation;
         self.fill_window(ui, &mut prog, view, generation, src);
-        let galley = self.finish(&mut prog, 0);
+        self.finish(&mut prog);
         let shift = Self::shift_of(&prog, view, anchor);
         self.prog = Some(prog);
-        Some(Layout { galley, shift })
+        Some(Layout { shift })
     }
 
-    /// Placeholders within `screens` viewport heights around `view`: how many are left to lay out.
     pub fn prefetch_pending(&self, view: &View, screens: f32) -> usize {
         self.prog
             .as_ref()
@@ -512,13 +456,10 @@ impl LineCache {
         let (lo, hi) = (at(view.y - screens * h), at(view.y + (screens + 1.0) * h));
         let mid = at(view.y + 0.5 * h);
         let mut v: Vec<usize> = (lo..=hi).filter(|&i| !prog.paras[i].real).collect();
-        // Nearest the viewport first, below before above at equal distance.
         v.sort_by_key(|&i| (i.abs_diff(mid), i < mid));
         v
     }
 
-    /// Idle work: lays out placeholders around `view` (nearest first) until `budget` is used up. Returns the new layout when
-    /// something was laid out, and whether placeholders within `screens` viewport heights are still left.
     pub fn prefetch(
         &mut self,
         ui: &egui::Ui,
@@ -527,16 +468,17 @@ impl LineCache {
         screens: f32,
         budget: Duration,
     ) -> (Option<Layout>, bool) {
+        let Some(src) = src else {
+            if let Some(p) = self.prog.as_mut() {
+                p.stale = false;
+            }
+            return (None, false);
+        };
         let Some(mut prog) = self.prog.take() else {
             return (None, false);
         };
-        if prog.big && src.is_none() {
-            self.prog = Some(prog);
-            return (None, false);
-        }
         let todo = self.prefetch_todo(&prog, view, screens);
         let t0 = Instant::now();
-        // The paragraph at the view top and its y before anything moves.
         let anchor = Self::anchor(&prog, view);
         let generation = self.generation;
         let mut done = 0;
@@ -547,8 +489,7 @@ impl LineCache {
                 break;
             }
         }
-        // Nothing left to lay out: free what is far away.
-        let (demoted, more_sweep) = if done == todo.len() && prog.big {
+        let (demoted, more_sweep) = if done == todo.len() {
             self.sweep(&mut prog, view, t0, budget)
         } else {
             (false, false)
@@ -558,27 +499,21 @@ impl LineCache {
             return (None, false);
         }
         self.compute_ys(&mut prog);
-        let galley = self.finish(&mut prog, 0);
+        self.finish(&mut prog);
         let shift = Self::shift_of(&prog, view, anchor);
         self.prog = Some(prog);
-        (
-            Some(Layout { galley, shift }),
-            done < todo.len() || more_sweep,
-        )
+        (Some(Layout { shift }), done < todo.len() || more_sweep)
     }
 
-    /// Index and y of the paragraph at the top of `view`, before the layout changes.
     fn anchor(prog: &Prog, view: &View) -> (usize, f32) {
         let i = prog.ys.partition_point(|&y| y <= view.y).saturating_sub(1);
         (i, prog.ys.get(i).copied().unwrap_or(0.0))
     }
 
-    /// How far the content at the old view top moved.
     fn shift_of(prog: &Prog, view: &View, (i, y): (usize, f32)) -> f32 {
         prog.ys.get(i).map_or(0.0, |&ny| ny + (view.y - y) - view.y)
     }
 
-    /// Paragraph index range that stays exact around `view`: `KEEP_SCREENS` viewport heights each way, and the caret paragraphs.
     fn kept(prog: &Prog, view: &View) -> (usize, usize, [Option<usize>; 2]) {
         let n = prog.paras.len();
         let at = |y: f32| {
@@ -605,8 +540,6 @@ impl LineCache {
         (a..=b).contains(&i) || carets.iter().flatten().any(|&c| i.abs_diff(c) <= 2)
     }
 
-    /// Turns real paragraphs far from `view` back into placeholders, so that scrolling through a big note does not keep every
-    /// paragraph laid out in memory. Continues where the last call stopped; returns (anything demoted, more to look at).
     fn sweep(
         &mut self,
         prog: &mut Prog,
@@ -616,16 +549,19 @@ impl LineCache {
     ) -> (bool, bool) {
         let n = prog.paras.len();
         let keep = Self::kept(prog, view);
-        // Cheap exit: not much more laid out than the part that stays.
-        if n - prog.missing <= keep.1.saturating_sub(keep.0) + 512 {
+        let far = n - prog.missing > keep.1.saturating_sub(keep.0) + 512;
+        if !far && !prog.stale {
             prog.sweep = 0;
             return (false, false);
         }
         let mut i = prog.sweep.min(n);
         let mut any = false;
         while i < n {
-            if prog.paras[i].real && !Self::is_kept(&keep, i) {
+            if far && prog.paras[i].real && !Self::is_kept(&keep, i) {
                 self.demote(prog, i);
+                any = true;
+            } else if prog.paras[i].stale {
+                self.estimate(prog, i);
                 any = true;
             }
             i += 1;
@@ -634,23 +570,29 @@ impl LineCache {
             }
         }
         prog.sweep = if i >= n { 0 } else { i };
+        prog.stale &= i < n;
         (any, i < n)
     }
 
-    /// Paragraph `i` becomes an estimated placeholder again and its galley is let go of.
     fn demote(&mut self, prog: &mut Prog, i: usize) {
-        let (start, end) = (prog.paras[i].start, prog.paras[i].end);
         self.map.remove(&prog.paras[i].key);
+        prog.paras[i].real = false;
+        prog.missing += 1;
+        self.estimate(prog, i);
+    }
+
+    fn estimate(&mut self, prog: &mut Prog, i: usize) {
+        let (start, end) = (prog.paras[i].start, prog.paras[i].end);
         let h = self.holder(&prog.job.text[start..end], prog.job.wrap.max_width);
         prog.info[i] = info_of(&h);
         prog.children[i] = h;
-        prog.paras[i].real = false;
-        prog.missing += 1;
+        prog.paras[i].stale = false;
         prog.mark(i);
+        if !self.w_max.get().is_nan() {
+            self.w_max.set(self.w_max.get().max(prog.info[i].w));
+        }
     }
 
-    /// Makes every exact paragraph that was styled with pending code colours a placeholder again, so the next `refocus`
-    /// styles the ones in view anew (the colours of code blocks arrived).
     pub fn restyle(&mut self) {
         let Some(mut prog) = self.prog.take() else {
             return;
@@ -664,15 +606,158 @@ impl LineCache {
         self.prog = Some(prog);
     }
 
-    /// True when a paragraph near `view` is still a placeholder.
+    pub fn restate(&mut self, ui: &egui::Ui, view: &View, src: &dyn Sections) -> Option<Layout> {
+        let mut prog = self.prog.take()?;
+        let stale: Vec<usize> = (0..prog.paras.len())
+            .filter(|&i| {
+                prog.paras[i].real
+                    && prog.paras[i].state != src.state(prog.paras[i].start, prog.paras[i].end)
+            })
+            .collect();
+        if stale.is_empty() {
+            self.prog = Some(prog);
+            return None;
+        }
+        let anchor = Self::anchor(&prog, view);
+        let generation = self.generation;
+        for i in stale {
+            self.map.remove(&prog.paras[i].key);
+            prog.paras[i].real = false;
+            prog.missing += 1;
+            self.fill_one(ui, &mut prog, i, generation, src);
+        }
+        self.compute_ys(&mut prog);
+        self.finish(&mut prog);
+        let shift = Self::shift_of(&prog, view, anchor);
+        self.prog = Some(prog);
+        Some(Layout { shift })
+    }
+
+    pub fn compose(
+        &mut self,
+        ui: &egui::Ui,
+        src: &dyn Sections,
+        at: usize,
+        parts: &[(&str, f32)],
+    ) -> Option<(usize, Arc<Galley>)> {
+        let i = self.unit_of_byte(at);
+        let prog = self.prog.as_ref()?;
+        let q = prog.paras.get(i)?;
+        let (start, end) = (q.start, q.end);
+        let unit = prog.job.text.get(start..end)?;
+        let at = at.clamp(start, end) - start;
+        if !unit.is_char_boundary(at) {
+            return None;
+        }
+        let mut secs = Vec::new();
+        src.sections(&prog.job.text, start, end, &mut secs);
+        let base = secs
+            .iter()
+            .rev()
+            .find(|s| s.byte_range.start.0 <= at)
+            .map_or_else(|| src.base_format(), |s| s.format.clone());
+        let n: usize = parts.iter().map(|p| p.0.len()).sum();
+        let mut text = String::with_capacity(unit.len() + n);
+        text.push_str(&unit[..at]);
+        let mut out: Vec<LayoutSection> = secs
+            .iter()
+            .filter(|s| s.byte_range.start.0 < at)
+            .map(|s| LayoutSection {
+                byte_range: s.byte_range.start..ByteIndex(s.byte_range.end.0.min(at)),
+                ..s.clone()
+            })
+            .collect();
+        for &(t, w) in parts.iter().filter(|p| !p.0.is_empty()) {
+            out.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: ByteIndex(text.len())..ByteIndex(text.len() + t.len()),
+                format: egui::text::TextFormat {
+                    underline: egui::Stroke::new(w, base.color),
+                    ..base.clone()
+                },
+            });
+            text.push_str(t);
+        }
+        text.push_str(&unit[at..]);
+        out.extend(
+            secs.into_iter()
+                .filter(|s| s.byte_range.end.0 > at)
+                .map(|s| LayoutSection {
+                    byte_range: ByteIndex(s.byte_range.start.0.max(at) + n)
+                        ..ByteIndex(s.byte_range.end.0 + n),
+                    ..s
+                }),
+        );
+        if out.is_empty() {
+            out.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: ByteIndex(0)..ByteIndex(text.len()),
+                format: base,
+            });
+        }
+        let job = LayoutJob {
+            text,
+            sections: out,
+            wrap: prog.job.wrap.clone(),
+            break_on_newline: prog.job.break_on_newline,
+            halign: prog.job.halign,
+            justify: prog.job.justify,
+            first_row_min_height: src.replaced(start, end).unwrap_or(0.0),
+            round_output_to_gui: prog.job.round_output_to_gui,
+            keep_trailing_whitespace: prog.job.keep_trailing_whitespace,
+        };
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        self.put(i, Arc::clone(&g));
+        Some((i, g))
+    }
+
+    pub fn put(&mut self, i: usize, g: Arc<Galley>) {
+        let Some(mut prog) = self.prog.take() else {
+            return;
+        };
+        if i < prog.paras.len() && !Arc::ptr_eq(&prog.children[i], &g) {
+            prog.info[i] = info_of(&g);
+            prog.children[i] = g;
+            if !prog.paras[i].real {
+                prog.paras[i].real = true;
+                prog.missing -= 1;
+            }
+            prog.paras[i].stale = false;
+            if !self.w_max.get().is_nan() {
+                self.w_max.set(self.w_max.get().max(prog.info[i].w));
+            }
+            prog.mark(i);
+            self.compute_ys(&mut prog);
+            self.finish(&mut prog);
+        }
+        self.prog = Some(prog);
+    }
+
+    pub fn forget(&mut self, i: usize, g: &Arc<Galley>) {
+        let Some(mut prog) = self.prog.take() else {
+            return;
+        };
+        let i = if prog.children.get(i).is_some_and(|c| Arc::ptr_eq(c, g)) {
+            Some(i)
+        } else {
+            prog.children.iter().position(|c| Arc::ptr_eq(c, g))
+        };
+        if let Some(i) = i.filter(|&i| prog.paras[i].real) {
+            self.demote(&mut prog, i);
+            self.compute_ys(&mut prog);
+            self.finish(&mut prog);
+        }
+        self.prog = Some(prog);
+    }
+
     pub fn needs_focus(&self, view: &View) -> bool {
         self.prog
             .as_ref()
             .is_some_and(|p| !self.paras_to_fill(p, view).is_empty())
     }
 
-    pub fn patched(&self) -> usize {
-        self.patched.get()
+    pub fn stale_pending(&self) -> bool {
+        self.prog.as_ref().is_some_and(|p| p.stale)
     }
 
     pub fn placeholders(&self) -> usize {
@@ -684,6 +769,7 @@ impl LineCache {
     }
 
     fn reset_metrics(&mut self) {
+        self.w_max.set(f32::NAN);
         self.metrics = None;
         self.holders.clear();
         self.rows.clear();
@@ -713,7 +799,6 @@ impl LineCache {
         });
     }
 
-    /// Placeholder galley for a paragraph with the same char count as `text` (a trailing `\n` is the last paragraph's).
     fn holder(&mut self, text: &str, wrap: f32) -> Arc<Galley> {
         let trailing = text.ends_with('\n');
         let n = text.chars().count() - trailing as usize;
@@ -777,7 +862,6 @@ impl LineCache {
         g
     }
 
-    /// Empty galley used only when the font metrics could not be measured (then everything is laid out exactly).
     fn dummy(&self) -> Arc<Galley> {
         Arc::new(Galley::concat(
             Arc::new(LayoutJob::default()),
@@ -800,7 +884,6 @@ impl LineCache {
                 g
             })
             .collect();
-        // Already rounded: `Galley::concat` would otherwise deep-clone every shared row to round it.
         row.size = egui::vec2(k as f32 * m.adv, m.row_h).round_ui();
         row.visuals = RowVisuals::default();
         let r = Arc::new(row);
@@ -808,16 +891,17 @@ impl LineCache {
         Some(r)
     }
 
-    /// Brings `prog.ys` (top of every paragraph) up to date. After an edit only the paragraphs from the first changed
-    /// one are summed again, up to the point where the positions equal the old ones (typing usually changes no height).
     fn compute_ys(&self, prog: &mut Prog) {
         let n = prog.info.len();
+        if prog.span.is_none() && prog.ys.len() == n {
+            return;
+        }
+        let ys = Arc::make_mut(&mut prog.ys);
         let (lo, hi) = match prog.span {
-            Some(span) if prog.ys.len() == n => span,
-            None if prog.ys.len() == n => return,
+            Some(span) if ys.len() == n => span,
             _ => {
-                prog.ys.clear();
-                prog.ys.resize(n, 0.0);
+                ys.clear();
+                ys.resize(n, 0.0);
                 (0, n)
             }
         };
@@ -825,18 +909,22 @@ impl LineCache {
         let mut y = if lo == 0 {
             0.0
         } else {
-            prog.info[lo - 1].next(prog.ys[lo - 1], ppp)
+            prog.info[lo - 1].next(ys[lo - 1], ppp)
         };
-        for j in lo..n {
-            if j > hi && prog.ys[j] == y {
+        for (j, (yj, info)) in ys[lo..n]
+            .iter_mut()
+            .zip(&prog.info[lo..n])
+            .enumerate()
+            .map(|(k, v)| (lo + k, v))
+        {
+            if j > hi && *yj == y {
                 break;
             }
-            prog.ys[j] = y;
-            y = prog.info[j].next(y, ppp);
+            *yj = y;
+            y = info.next(y, ppp);
         }
     }
 
-    /// Paragraph indices (sorted, unique) that must be exact for `view` and are placeholders now.
     fn paras_to_fill(&self, prog: &Prog, view: &View) -> Vec<usize> {
         let n = prog.paras.len();
         if n == 0 {
@@ -866,8 +954,8 @@ impl LineCache {
         }
         let mut out = Vec::new();
         for (a, b) in ranges {
-            for i in a..=b {
-                if !prog.paras[i].real {
+            for (i, p) in prog.paras.iter().enumerate().take(b + 1).skip(a) {
+                if !p.real {
                     out.push(i);
                 }
             }
@@ -877,8 +965,6 @@ impl LineCache {
         out
     }
 
-    /// Lays out the paragraphs `paras_to_fill` names. The y positions move while this runs, so it repeats
-    /// (bounded) until the window is exact.
     fn fill_window(
         &mut self,
         ui: &egui::Ui,
@@ -887,9 +973,7 @@ impl LineCache {
         generation: u32,
         src: Option<&dyn Sections>,
     ) {
-        if prog.big && src.is_none() {
-            return;
-        }
+        let Some(src) = src else { return };
         for _ in 0..4 {
             let todo = self.paras_to_fill(prog, view);
             if todo.is_empty() {
@@ -908,62 +992,57 @@ impl LineCache {
         prog: &mut Prog,
         i: usize,
         generation: u32,
-        src: Option<&dyn Sections>,
+        src: &dyn Sections,
     ) {
-        let g = match src.filter(|_| prog.big) {
-            Some(src) => {
-                let mut secs = Vec::new();
-                let (start, end) = (prog.paras[i].start, prog.paras[i].end);
-                src.sections(&prog.job.text, start, end, &mut secs);
-                prog.paras[i].pending = src.pending();
-                if secs.is_empty() {
-                    secs.push(LayoutSection {
-                        leading_space: 0.0,
-                        byte_range: ByteIndex(0)..ByteIndex(0),
-                        format: src.base_format(),
-                    });
-                }
-                let key = big_key(&prog.job.text[start..end], prog.job.wrap.max_width, &secs);
-                prog.paras[i].key = key;
-                match self.map.get_mut(&key) {
-                    Some((g, used)) => {
-                        *used = generation;
-                        g.clone()
-                    }
-                    None => {
-                        let pj = LayoutJob {
-                            text: prog.job.text[start..end].to_owned(),
-                            wrap: prog.job.wrap.clone(),
-                            sections: secs,
-                            break_on_newline: prog.job.break_on_newline,
-                            halign: prog.job.halign,
-                            justify: prog.job.justify,
-                            first_row_min_height: 0.0,
-                            round_output_to_gui: prog.job.round_output_to_gui,
-                            keep_trailing_whitespace: prog.job.keep_trailing_whitespace,
-                        };
-                        let g = ui.fonts_mut(|f| f.layout_job(pj));
-                        self.map.insert(key, (g.clone(), generation));
-                        g
-                    }
-                }
+        let mut secs = Vec::new();
+        let (start, end) = (prog.paras[i].start, prog.paras[i].end);
+        let (shown, min_h, key) = style_unit(
+            src,
+            &prog.job.text,
+            start,
+            end,
+            prog.job.wrap.max_width,
+            &mut secs,
+        );
+        prog.paras[i].pending = src.pending();
+        prog.paras[i].state = src.state(start, end);
+        prog.paras[i].replaced = min_h.is_some();
+        let unit = shown.as_deref().unwrap_or(&prog.job.text[start..end]);
+        prog.paras[i].key = key;
+        let g = match self.map.get_mut(&key) {
+            Some((g, used)) => {
+                *used = generation;
+                g.clone()
             }
             None => {
-                let g = self.lay_para(ui, &prog.job, &prog.paras[i]);
-                self.map.insert(prog.paras[i].key, (g.clone(), generation));
+                let pj = LayoutJob {
+                    text: unit.to_owned(),
+                    wrap: prog.job.wrap.clone(),
+                    sections: secs,
+                    break_on_newline: prog.job.break_on_newline,
+                    halign: prog.job.halign,
+                    justify: prog.job.justify,
+                    first_row_min_height: min_h.unwrap_or(0.0),
+                    round_output_to_gui: prog.job.round_output_to_gui,
+                    keep_trailing_whitespace: prog.job.keep_trailing_whitespace,
+                };
+                let g = ui.fonts_mut(|f| f.layout_job(pj));
+                self.map.insert(key, (g.clone(), generation));
                 g
             }
         };
-        prog.info[i] = info_of(&g);
+        let info = info_of(&g);
+        if !self.w_max.get().is_nan() {
+            self.w_max.set(self.w_max.get().max(info.w));
+        }
+        prog.info[i] = info;
         prog.children[i] = g;
         prog.mark(i);
         prog.paras[i].real = true;
+        prog.paras[i].stale = false;
         prog.missing -= 1;
     }
 
-    /// Lays a big note out (see `Sections`): the job is the text alone, paragraph keys and sections are made
-    /// per paragraph when it is laid out. `dirty` is the byte range whose highlighting may have changed since the
-    /// last call; the previous layout is reused (edited in place) for everything outside the edit.
     pub fn layout_big(
         &mut self,
         ui: &egui::Ui,
@@ -982,7 +1061,8 @@ impl LineCache {
         }
         let wrap = if wrap.is_finite() { wrap.round() } else { wrap };
         let old = self.prog.take();
-        self.delta = None;
+        let hint = self.hint.take();
+        self.w_max.set(f32::NAN);
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let n = text.len();
@@ -1001,195 +1081,30 @@ impl LineCache {
         if self.metrics.is_none() {
             self.make_metrics(ui, base.clone());
         }
-        // Where the viewport is anchored in the old layout: paragraph index and its y.
         let anchor = old.as_ref().filter(|o| !o.ys.is_empty()).map(|o| {
             let i = o.ys.partition_point(|&y| y <= view.y).saturating_sub(1);
             (i, o.ys[i], o.paras[i].start)
         });
         let reusable = old.as_ref().is_some_and(|o| {
-            o.big
-                && o.job.wrap.max_width.to_bits() == wrap.to_bits()
-                && n > 0
-                && !o.paras.is_empty()
+            o.job.wrap.max_width.to_bits() == wrap.to_bits() && n > 0 && !o.paras.is_empty()
         });
         let same_text = !reusable && old.as_ref().is_some_and(|o| o.job.text == text);
-        // (old paragraph index range replaced, number of new paragraphs) when the old layout was reused.
+        let rewrap = same_text && n > 0 && old.as_ref().is_some_and(|o| !o.paras.is_empty());
         let mut replaced: Option<(usize, usize, usize)> = None;
-        let mut shift_n = 0isize;
-        let mut prog;
-        let job: Arc<LayoutJob>;
-        match old {
+        let mut prog = match old {
+            Some(mut o) if rewrap => {
+                self.rewrap(&mut o, wrap);
+                o
+            }
             Some(mut o) if reusable => {
-                let old_len = o.job.text.len();
-                let (p, s) = iron_sheets_md::diff_texts(&o.job.text, text);
-                self.delta = Some(iron_sheets_app_core::docs::count_delta(
-                    &o.job.text,
-                    text,
-                    p,
-                    s,
-                ));
-                job = fresh_job();
-                let delta = n as isize - old_len as isize;
-                let old_end = old_len - s;
-                let np = o.paras.len();
-                let mut i0 = o.paras.partition_point(|q| q.start <= p).saturating_sub(1);
-                let i1 = o
-                    .paras
-                    .partition_point(|q| q.start <= old_end)
-                    .saturating_sub(1)
-                    .max(i0);
-                let to_end = i1 + 1 >= np;
-                if to_end {
-                    // The last paragraph owns the final line break, so the one before it can change too.
-                    i0 = i0.saturating_sub(1);
-                }
-                let s0 = o.paras[i0].start;
-                let e1 = if to_end {
-                    n
-                } else {
-                    (o.paras[i1].end as isize + delta) as usize
-                };
-                let mut fresh: Vec<Para> = Vec::new();
-                if to_end {
-                    for (a, b) in paragraphs(&text[s0..e1]) {
-                        fresh.push(Para {
-                            start: s0 + a,
-                            end: s0 + b,
-                            sec: (0, 0),
-                            key: 0,
-                            real: false,
-                            pending: false,
-                        });
-                    }
-                } else {
-                    // `e1` is the position of the line break that ends the last paragraph: the text before it is split
-                    // at every line break and its tail (possibly empty) is a paragraph too.
-                    let slice = &text[s0..e1];
-                    let mut a = 0;
-                    loop {
-                        match slice[a..].find('\n') {
-                            Some(i) => {
-                                fresh.push(Para {
-                                    start: s0 + a,
-                                    end: s0 + a + i,
-                                    sec: (0, 0),
-                                    key: 0,
-                                    real: false,
-                                    pending: false,
-                                });
-                                a += i + 1;
-                            }
-                            None => {
-                                fresh.push(Para {
-                                    start: s0 + a,
-                                    end: e1,
-                                    sec: (0, 0),
-                                    key: 0,
-                                    real: false,
-                                    pending: false,
-                                });
-                                break;
-                            }
-                        }
-                    }
-                }
-                let fresh_n = fresh.len();
-                let holders: Vec<Arc<Galley>> = fresh
-                    .iter()
-                    .map(|q| self.holder(&text[q.start..q.end], wrap))
-                    .collect();
-                let infos: Vec<Info> = holders.iter().map(|g| info_of(g)).collect();
-                let removed_missing = o.paras[i0..=i1].iter().filter(|q| !q.real).count();
-                if o.ys.len() == np {
-                    o.ys.splice(i0..=i1, std::iter::repeat_n(0.0, fresh_n));
-                }
-                o.paras.splice(i0..=i1, fresh);
-                o.children.splice(i0..=i1, holders);
-                o.info.splice(i0..=i1, infos);
-                o.missing = o.missing - removed_missing + fresh_n;
-                if delta != 0 {
-                    for q in &mut o.paras[i0 + fresh_n..] {
-                        q.start = (q.start as isize + delta) as usize;
-                        q.end = (q.end as isize + delta) as usize;
-                    }
-                }
-                o.job = job.clone();
-                o.span = None;
-                o.mark(i0);
-                o.mark(i0 + fresh_n - 1);
-                replaced = Some((i0, i1, fresh_n));
-                shift_n = fresh_n as isize - (i1 + 1 - i0) as isize;
-                prog = o;
+                replaced = Some(self.patch(&mut o, text, wrap, hint, fresh_job));
+                o
             }
-            _ => {
-                let mut paras: Vec<Para> = Vec::with_capacity(n / 40 + 8);
-                let mut children = Vec::with_capacity(paras.capacity());
-                for (start, end) in paragraphs(text) {
-                    children.push(self.holder(&text[start..end], wrap));
-                    paras.push(Para {
-                        start,
-                        end,
-                        sec: (0, 0),
-                        key: 0,
-                        real: false,
-                        pending: false,
-                    });
-                }
-                let missing = paras.len();
-                let info = children.iter().map(|g| info_of(g)).collect();
-                job = fresh_job();
-                prog = Prog {
-                    job: job.clone(),
-                    paras,
-                    children,
-                    info,
-                    ys: Vec::new(),
-                    missing,
-                    big: true,
-                    prev: None,
-                    span: None,
-                    patches: 0,
-                    sweep: 0,
-                };
-            }
-        }
+            _ => self.build(text, wrap, fresh_job()),
+        };
         self.compute_ys(&mut prog);
-        // Paragraphs outside the edit whose highlighting changed (a fence opened above them, ...) are placeholders again;
-        // the far ones without looking (they are laid out when they come near), so a change that reaches to the end of the
-        // note costs per paragraph that is still real, not per paragraph.
         if let (false, Some((r0, _, fresh_n))) = (dirty.is_empty(), replaced) {
-            let keep = Self::kept(&prog, view);
-            let j0 = prog.paras.partition_point(|q| q.end < dirty.start);
-            let mut secs = Vec::new();
-            let mut changed = false;
-            for j in j0..prog.paras.len() {
-                if prog.paras[j].start >= dirty.end {
-                    break;
-                }
-                if (j >= r0 && j < r0 + fresh_n) || !prog.paras[j].real {
-                    continue;
-                }
-                let (start, end) = (prog.paras[j].start, prog.paras[j].end);
-                let stale = !Self::is_kept(&keep, j) || {
-                    secs.clear();
-                    src.sections(text, start, end, &mut secs);
-                    if secs.is_empty() {
-                        secs.push(LayoutSection {
-                            leading_space: 0.0,
-                            byte_range: ByteIndex(0)..ByteIndex(0),
-                            format: src.base_format(),
-                        });
-                    }
-                    big_key(&text[start..end], wrap, &secs) != prog.paras[j].key
-                };
-                if stale {
-                    self.demote(&mut prog, j);
-                    changed = true;
-                }
-            }
-            if changed {
-                self.compute_ys(&mut prog);
-            }
+            self.demote_dirty(&mut prog, text, wrap, src, dirty, r0..r0 + fresh_n, view);
         }
         let all = View::all();
         self.fill_window(
@@ -1199,8 +1114,7 @@ impl LineCache {
             generation,
             Some(src),
         );
-        let galley = self.finish(&mut prog, shift_n);
-        // Keep the viewport on the same content: where did the paragraph at the old view top go?
+        self.finish(&mut prog);
         let mut shift = 0.0;
         if let Some((i, y, start)) = anchor {
             let new_i = match replaced {
@@ -1220,7 +1134,6 @@ impl LineCache {
                 shift = prog.ys[ni] + (view.y - y) - view.y;
             }
         }
-        // Keep the paragraph map bounded: only what the current layout uses survives.
         let live = prog.paras.len() - prog.missing;
         if self.map.len() > live + 1024 {
             let keep: rustc_hash::FxHashSet<u64> = prog
@@ -1232,37 +1145,207 @@ impl LineCache {
             self.map.retain(|k, _| keep.contains(k));
         }
         self.prog = Some(prog);
-        Layout { galley, shift }
+        Layout { shift }
     }
 
-    fn lay_para(&self, ui: &egui::Ui, job: &LayoutJob, p: &Para) -> Arc<Galley> {
-        let (start, end) = (p.start, p.end);
-        let rebased = |s: &LayoutSection| LayoutSection {
-            leading_space: if ByteIndex(start) <= s.byte_range.start {
-                s.leading_space
+    fn rewrap(&mut self, o: &mut Prog, wrap: f32) {
+        Arc::make_mut(&mut o.job).wrap.max_width = wrap;
+        for q in &mut o.paras {
+            if q.real {
+                self.map.remove(&q.key);
+                q.real = false;
+            }
+            q.stale = true;
+        }
+        (o.missing, o.stale, o.sweep) = (o.paras.len(), true, 0);
+    }
+
+    fn build(&mut self, text: &str, wrap: f32, job: Arc<LayoutJob>) -> Prog {
+        let mut paras: Vec<Para> = Vec::with_capacity(text.len() / 40 + 8);
+        let mut children = Vec::with_capacity(paras.capacity());
+        let mut cont = Vec::new();
+        for (start, end) in units(text, Some(CHUNK_CHARS), true) {
+            children.push(self.holder(&text[start..end], wrap));
+            if paras.last().is_some_and(|q| q.end == start) {
+                cont.push(paras.len() as u32);
+            }
+            paras.push(Para {
+                start,
+                end,
+                key: 0,
+                real: false,
+                pending: false,
+                state: 0,
+                replaced: false,
+                stale: false,
+            });
+        }
+        let missing = paras.len();
+        let info = children.iter().map(|g| info_of(g)).collect();
+        Prog {
+            job,
+            paras,
+            children,
+            info,
+            ys: Arc::default(),
+            missing,
+            span: None,
+            sweep: 0,
+            stale: false,
+            cont: Arc::new(cont),
+        }
+    }
+
+    fn patch(
+        &mut self,
+        o: &mut Prog,
+        text: &str,
+        wrap: f32,
+        hint: Option<(usize, usize)>,
+        fresh_job: impl FnOnce() -> Arc<LayoutJob>,
+    ) -> (usize, usize, usize) {
+        let n = text.len();
+        let old_len = o.job.text.len();
+        let hint = hint.filter(|&(p, s)| p + s <= old_len.min(n));
+        let (p, s) = hint.unwrap_or_else(|| iron_sheets_md::diff_texts(&o.job.text, text));
+        let patched = hint.is_some()
+            && Arc::get_mut(&mut o.job).is_some_and(|j| {
+                j.text.replace_range(p..old_len - s, &text[p..n - s]);
+                if let Some(sec) = j.sections.first_mut() {
+                    sec.byte_range = ByteIndex(0)..ByteIndex(n);
+                }
+                j.text.len() == n
+            });
+        if hint.is_some() {
+            if patched {
+                self.patches.0 += 1;
             } else {
-                0.0
-            },
-            byte_range: s.byte_range.start.saturating_sub(start)
-                ..(s.byte_range.end.min(ByteIndex(end))).saturating_sub(start),
-            format: s.format.clone(),
+                self.patches.1 += 1;
+            }
+        }
+        let job = if patched { o.job.clone() } else { fresh_job() };
+        let delta = n as isize - old_len as isize;
+        let old_end = old_len - s;
+        let np = o.paras.len();
+        let mut i0 = o.paras.partition_point(|q| q.start <= p).saturating_sub(1);
+        let i1 = o
+            .paras
+            .partition_point(|q| q.start <= old_end)
+            .saturating_sub(1)
+            .max(i0);
+        let to_end = i1 + 1 >= np;
+        if to_end {
+            i0 = i0.saturating_sub(1);
+        }
+        let s0 = o.paras[i0].start;
+        let e1 = if to_end {
+            n
+        } else {
+            (o.paras[i1].end as isize + delta) as usize
         };
-        let pj = LayoutJob {
-            text: job.text[start..end].to_owned(),
-            wrap: job.wrap.clone(),
-            sections: job.sections[p.sec.0..p.sec.1].iter().map(rebased).collect(),
-            break_on_newline: job.break_on_newline,
-            halign: job.halign,
-            justify: job.justify,
-            first_row_min_height: if start == 0 {
-                job.first_row_min_height
-            } else {
-                0.0
-            },
-            round_output_to_gui: job.round_output_to_gui,
-            keep_trailing_whitespace: job.keep_trailing_whitespace,
+        let fresh: Vec<Para> = units(&text[s0..e1], Some(CHUNK_CHARS), to_end)
+            .map(|(a, b)| Para {
+                start: s0 + a,
+                end: s0 + b,
+                key: 0,
+                real: false,
+                pending: false,
+                state: 0,
+                replaced: false,
+                stale: false,
+            })
+            .collect();
+        let fresh_n = fresh.len();
+        let holders: Vec<Arc<Galley>> = fresh
+            .iter()
+            .map(|q| self.holder(&text[q.start..q.end], wrap))
+            .collect();
+        let infos: Vec<Info> = holders.iter().map(|g| info_of(g)).collect();
+        let removed_missing = o.paras[i0..=i1].iter().filter(|q| !q.real).count();
+        if o.ys.len() == np {
+            Arc::make_mut(&mut o.ys).splice(i0..=i1, std::iter::repeat_n(0.0, fresh_n));
+        }
+        let after = i0 + fresh_n;
+        let adjoins = |a: &Para, b: &Para| a.end == b.start;
+        let mut conts: Vec<u32> = (1..fresh.len())
+            .filter(|&k| adjoins(&fresh[k - 1], &fresh[k]))
+            .map(|k| (i0 + k) as u32)
+            .collect();
+        if i0 > 0 && fresh.first().is_some_and(|f| adjoins(&o.paras[i0 - 1], f)) {
+            conts.insert(0, i0 as u32);
+        }
+        if let (Some(l), Some(nx)) = (fresh.last(), o.paras.get(i1 + 1)) {
+            if l.end == (nx.start as isize + delta) as usize {
+                conts.push(after as u32);
+            }
+        }
+        if !(o.cont.is_empty() && conts.is_empty()) {
+            let c = Arc::make_mut(&mut o.cont);
+            let (c0, c1) = (
+                c.partition_point(|&x| (x as usize) < i0),
+                c.partition_point(|&x| (x as usize) <= i1 + 1),
+            );
+            let shift = fresh_n as isize - (i1 + 1 - i0) as isize;
+            for x in &mut c[c1..] {
+                *x = (*x as isize + shift) as u32;
+            }
+            c.splice(c0..c1, conts);
+        }
+        o.sweep = if o.sweep > i1 {
+            (o.sweep + fresh_n).saturating_sub(i1 + 1 - i0)
+        } else {
+            o.sweep.min(i0)
         };
-        ui.fonts_mut(|f| f.layout_job(pj))
+        o.paras.splice(i0..=i1, fresh);
+        o.children.splice(i0..=i1, holders);
+        o.info.splice(i0..=i1, infos);
+        o.missing = o.missing - removed_missing + fresh_n;
+        if delta != 0 {
+            for q in &mut o.paras[i0 + fresh_n..] {
+                q.start = (q.start as isize + delta) as usize;
+                q.end = (q.end as isize + delta) as usize;
+            }
+        }
+        o.job = job;
+        o.span = None;
+        o.mark(i0);
+        o.mark(i0 + fresh_n - 1);
+        (i0, i1, fresh_n)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn demote_dirty(
+        &mut self,
+        prog: &mut Prog,
+        text: &str,
+        wrap: f32,
+        src: &dyn Sections,
+        dirty: Range<usize>,
+        fresh: Range<usize>,
+        view: &View,
+    ) {
+        let keep = Self::kept(prog, view);
+        let j0 = prog.paras.partition_point(|q| q.end < dirty.start);
+        let mut secs = Vec::new();
+        let mut changed = false;
+        for j in j0..prog.paras.len() {
+            if prog.paras[j].start >= dirty.end {
+                break;
+            }
+            if fresh.contains(&j) || !prog.paras[j].real {
+                continue;
+            }
+            let (start, end) = (prog.paras[j].start, prog.paras[j].end);
+            let stale = !Self::is_kept(&keep, j)
+                || style_unit(src, text, start, end, wrap, &mut secs).2 != prog.paras[j].key;
+            if stale {
+                self.demote(prog, j);
+                changed = true;
+            }
+        }
+        if changed {
+            self.compute_ys(prog);
+        }
     }
 }
 
@@ -1272,67 +1355,71 @@ mod tests {
     use egui::text::TextFormat;
     use egui::{Color32, FontId};
 
-    fn job(text: &str) -> LayoutJob {
-        let mut j = LayoutJob::default();
-        j.wrap.max_width = 120.0;
-        let a = TextFormat::simple(FontId::monospace(13.0), Color32::WHITE);
-        let b = TextFormat::simple(FontId::monospace(13.0), Color32::RED);
-        for (i, piece) in text.split_inclusive('\n').enumerate() {
-            j.append(piece, 0.0, if i % 2 == 0 { a.clone() } else { b.clone() });
-        }
-        if text.is_empty() {
-            j.append("", 0.0, a);
-        }
-        j
-    }
-
     #[test]
-    fn matches_egui_layout() {
-        let ctx = egui::Context::default();
-        let mut cache = LineCache::default();
-        let texts = [
-            "",
-            "one",
-            "a\n",
-            "a\n\n",
-            "\n",
-            "\n\nx",
-            "a\nb\nc",
-            "a long line that wraps around the width\nshort\n\nend\n",
-            "x\n\n\n",
-        ];
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400.0, 400.0),
-            )),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| {
-            for round in 0..2 {
-                for t in texts {
-                    let mine = cache.layout(ui, job(t), &View::all()).galley;
-                    let theirs = ui.fonts_mut(|f| f.layout_job(job(t)));
-                    assert_eq!(mine.rows.len(), theirs.rows.len(), "{t:?} round {round}");
-                    for (a, b) in mine.rows.iter().zip(&theirs.rows) {
-                        assert_eq!(a.pos, b.pos, "{t:?}");
-                        assert_eq!(a.ends_with_newline, b.ends_with_newline, "{t:?}");
-                    }
-                    assert_eq!(mine.rect, theirs.rect, "{t:?}");
-                    assert_eq!(mine.text(), theirs.text());
+    fn an_edit_hint_gives_the_layout_of_an_unhinted_diff_without_copying_the_text() {
+        run(|ui| {
+            let base = "alpha\nbeta gamma\n\ndelta é字\n".repeat(8);
+            let edit = |t: &str, at: usize, del: usize, ins: &str| {
+                format!("{}{}{}", &t[..at], ins, &t[at + del..])
+            };
+            let mut hinted = LineCache::default();
+            hinted.layout_big(ui, &base, 300.0, &Plain, 0..0, &View::all());
+            let mut text = base.clone();
+            for (at, del, ins) in [
+                (8usize, 1usize, "X"),
+                (10, 0, "inserted"),
+                (3, 5, ""),
+                (20, 2, "a\nb\n\nc"),
+                (0, 0, "\n"),
+                (text.len(), 0, "tail"),
+            ] {
+                let at = at.min(text.len());
+                let new = edit(&text, at, del.min(text.len() - at), ins);
+                let (p, s) = (at, text.len() - at - del.min(text.len() - at));
+                let ptr = hinted.text().map(str::as_ptr);
+                hinted.set_edit_hint(p, s);
+                hinted.layout_big(ui, &new, 300.0, &Plain, 0..0, &View::all());
+                assert_eq!(
+                    hinted.text(),
+                    Some(new.as_str()),
+                    "the layout text follows the edit {at} {del} {ins:?}"
+                );
+                if del == ins.len() {
+                    assert_eq!(
+                        hinted.text().map(str::as_ptr),
+                        ptr,
+                        "an edit of the same length patches the buffer"
+                    );
                 }
+                let mut fresh = LineCache::default();
+                fresh.layout_big(ui, &new, 300.0, &Plain, 0..0, &View::all());
+                assert_eq!(
+                    hinted.ys(),
+                    fresh.ys(),
+                    "same unit tops after {at} {del} {ins:?}"
+                );
+                assert_eq!(hinted.len(), fresh.len());
+                text = new;
             }
+            assert_eq!(
+                hinted.hint_patches(),
+                (6, 0),
+                "every hinted edit patched the text in place"
+            );
+            hinted.set_edit_hint(usize::MAX / 2, usize::MAX / 2);
+            let new = edit(&text, 4, 1, "Z");
+            hinted.layout_big(ui, &new, 300.0, &Plain, 0..0, &View::all());
+            assert_eq!(hinted.text(), Some(new.as_str()));
         });
-        out.textures_delta.clear();
     }
 
     #[test]
-    fn serial_changes_with_every_galley() {
+    fn serial_changes_with_every_layout() {
         run(|ui| {
             let mut cache = LineCache::default();
             let mut seen = vec![cache.serial()];
             for t in ["a\nb\n", "a\nb\n", "a\nc\n"] {
-                cache.layout(ui, job(t), &View::all());
+                cache.layout_big(ui, t, 120.0, &Plain, 0..0, &View::all());
                 seen.push(cache.serial());
             }
             seen.dedup();
@@ -1375,7 +1462,6 @@ mod tests {
         }
     }
 
-    /// A source whose paragraphs are all styled with pending colours.
     struct Marked;
     impl Sections for Marked {
         fn base_format(&self) -> TextFormat {
@@ -1394,14 +1480,12 @@ mod tests {
         run(|ui| {
             let text = "plain a\n\nplain b\n";
             let view = View::all();
-            // Everything styled by a source that says "not pending": restyle leaves it exact.
             let mut cache = LineCache::default();
             cache.layout_big(ui, text, 300.0, &Plain, 0..0, &view);
             cache.refocus_with(ui, &view, Some(&Plain));
             assert_eq!(cache.placeholders(), 0);
             cache.restyle();
             assert_eq!(cache.placeholders(), 0, "nothing was pending");
-            // Styled while pending: restyle makes them placeholders again.
             let mut cache = LineCache::default();
             cache.layout_big(ui, text, 300.0, &Marked, 0..0, &view);
             cache.refocus_with(ui, &view, Some(&Marked));
@@ -1411,6 +1495,43 @@ mod tests {
                 cache.placeholders() > 0,
                 "pending paragraphs are styled anew"
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "perf measurement"]
+    fn open_5mb_breakdown() {
+        run(|ui| {
+            let mut text = doc(4000);
+            while text.len() < 5 << 20 {
+                text.push_str(&doc(4000));
+            }
+            let view = View {
+                y: 0.0,
+                h: 800.0,
+                carets: [None; 2],
+                target: None,
+            };
+            for _ in 0..5 {
+                let mut cache = LineCache::default();
+                cache.layout_big(ui, "warm\n", 600.0, &Plain, 0..0, &view);
+                let t = std::time::Instant::now();
+                let n = units(&text, Some(CHUNK_CHARS), true).count();
+                let t_units = t.elapsed();
+                let t = std::time::Instant::now();
+                let mut k = 0usize;
+                for (a, b) in units(&text, Some(CHUNK_CHARS), true) {
+                    k += cache.holder(&text[a..b], 600.0).rows.len();
+                }
+                let t_holders = t.elapsed();
+                let mut cache = LineCache::default();
+                let t = std::time::Instant::now();
+                cache.layout_big(ui, &text, 600.0, &Plain, 0..0, &view);
+                eprintln!(
+                    "units {n}: split {t_units:?}, holders {t_holders:?} ({k}), layout_big total {:?}",
+                    t.elapsed()
+                );
+            }
         });
     }
 
@@ -1425,16 +1546,13 @@ mod tests {
                 carets: [None; 2],
                 target: None,
             };
-            let mut l = cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &view);
+            cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &view);
             let p0 = cache.placeholders();
             assert!(p0 > 3000, "{p0}");
             let mut rounds = 0;
             loop {
-                let (n, more) =
+                let (_, more) =
                     cache.prefetch(ui, &view, Some(&Plain), 3.0, Duration::from_secs(5));
-                if let Some(n) = n {
-                    l = n;
-                }
                 rounds += 1;
                 if !more || rounds > 20 {
                     break;
@@ -1448,7 +1566,6 @@ mod tests {
             assert_eq!(cache.prefetch_pending(&view, 3.0), 0);
             let (n, more) = cache.prefetch(ui, &view, Some(&Plain), 3.0, Duration::from_secs(5));
             assert!(n.is_none() && !more, "nothing left to do");
-            drop(l);
         });
     }
 
@@ -1465,64 +1582,17 @@ mod tests {
         t
     }
 
-    fn chars_of(g: &Galley) -> usize {
-        g.rows
-            .iter()
-            .map(|r| r.char_count_including_newline().0)
-            .sum()
-    }
-
-    #[test]
-    fn placeholders_keep_chars_and_newlines() {
-        run(|ui| {
-            for text in [
-                doc(400),
-                format!("{}tail without newline", doc(400)),
-                format!("{}\n\n", doc(40)),
-            ] {
-                let mut cache = LineCache::default();
-                let view = View {
-                    y: 0.0,
-                    h: 200.0,
-                    carets: [None; 2],
-                    target: None,
-                };
-                let l = cache.layout(ui, job(&text), &view);
-                let exact = LineCache::default()
-                    .layout(ui, job(&text), &View::all())
-                    .galley;
-                if text.len() > 5000 {
-                    assert!(
-                        cache.placeholders() > 100,
-                        "most paragraphs are placeholders"
-                    );
-                }
-                assert_eq!(chars_of(&l.galley), text.chars().count());
-                assert_eq!(l.galley.text(), text);
-                let nl = |g: &Galley| g.rows.iter().filter(|r| r.ends_with_newline).count();
-                assert_eq!(nl(&l.galley), nl(&exact));
-                assert!(!l.galley.rows.is_empty());
-                // The first screen is exact.
-                for (a, b) in l.galley.rows.iter().zip(&exact.rows).take(10) {
-                    assert_eq!(a.pos, b.pos);
-                    assert_eq!(a.row.glyphs.len(), b.row.glyphs.len());
-                }
-                // y is monotonic.
-                assert!(l.galley.rows.windows(2).all(|w| w[1].pos.y >= w[0].pos.y));
-            }
-        });
-    }
-
     #[test]
     fn no_wrap_placeholders_have_exact_height() {
         run(|ui| {
             let text = doc(400);
-            let mut j = job(&text);
-            j.wrap.max_width = f32::INFINITY;
             let mut cache = LineCache::default();
-            let l = cache.layout(
+            cache.layout_big(
                 ui,
-                j.clone(),
+                &text,
+                f32::INFINITY,
+                &Plain,
+                0..0,
                 &View {
                     y: 0.0,
                     h: 100.0,
@@ -1530,20 +1600,21 @@ mod tests {
                     target: None,
                 },
             );
-            let exact = LineCache::default().layout(ui, j, &View::all()).galley;
+            let mut exact = LineCache::default();
+            exact.layout_big(ui, &text, f32::INFINITY, &Plain, 0..0, &View::all());
             assert!(cache.placeholders() > 100);
-            assert_eq!(l.galley.rows.len(), exact.rows.len());
+            assert_eq!(exact.placeholders(), 0);
             assert!(
-                (l.galley.rect.height() - exact.rect.height()).abs() < 1.0,
+                (cache.content_height() - exact.content_height()).abs() < 1.0,
                 "{} vs {}",
-                l.galley.rect.height(),
-                exact.rect.height()
+                cache.content_height(),
+                exact.content_height()
             );
         });
     }
 
     #[test]
-    fn refocus_lays_out_the_new_view_and_keeps_anchor() {
+    fn refocus_lays_out_the_new_view() {
         run(|ui| {
             let text = doc(2000);
             let mut cache = LineCache::default();
@@ -1553,49 +1624,37 @@ mod tests {
                 carets: [None; 2],
                 target: None,
             };
-            let l0 = cache.layout(ui, job(&text), &top);
+            cache.layout_big(ui, &text, 120.0, &Plain, 0..0, &top);
             let p0 = cache.placeholders();
             assert!(
-                cache.refocus(ui, &top).is_none(),
+                cache.refocus_with(ui, &top, Some(&Plain)).is_none(),
                 "nothing to do at the same view"
             );
-            let y = l0.galley.rect.height() * 0.6;
             let far = View {
-                y,
+                y: cache.content_height() * 0.6,
                 h: 300.0,
                 carets: [None; 2],
                 target: None,
             };
             assert!(cache.needs_focus(&far));
-            let l1 = cache.refocus(ui, &far).expect("layout near the new view");
+            cache
+                .refocus_with(ui, &far, Some(&Plain))
+                .expect("layout near the new view");
             assert!(cache.placeholders() < p0);
             assert!(!cache.needs_focus(&far));
-            assert_eq!(chars_of(&l1.galley), text.chars().count());
-            // The rows in view now equal the exact layout's rows (same text, so same glyph counts).
-            let exact = LineCache::default()
-                .layout(ui, job(&text), &View::all())
-                .galley;
-            // Anchor: the paragraph that was at `y` is at `y + shift` now; walking the rows from the top by chars finds the same row.
-            let mut pos = 0usize;
-            let mut found = None;
-            for r in &l1.galley.rows {
-                if r.pos.y >= y + l1.shift - 0.5 && found.is_none() {
-                    found = Some(pos);
-                }
-                pos += r.char_count_including_newline().0;
+            let mut exact = LineCache::default();
+            exact.layout_big(ui, &text, 120.0, &Plain, 0..0, &View::all());
+            for i in cache.visible(&far) {
+                let rows = |c: &LineCache| {
+                    c.paragraph(i).map(|(_, g)| {
+                        g.rows
+                            .iter()
+                            .map(|r| r.row.glyphs.len())
+                            .collect::<Vec<_>>()
+                    })
+                };
+                assert_eq!(rows(&cache), rows(&exact), "unit {i}");
             }
-            assert!(found.is_some());
-            // Paragraph-level equality of the exact window against the full layout.
-            let rows_exact: Vec<usize> = exact.rows.iter().map(|r| r.row.glyphs.len()).collect();
-            let start = l1.galley.rows.partition_point(|r| r.pos.y < y + l1.shift);
-            let want: Vec<usize> = l1.galley.rows[start..start + 5]
-                .iter()
-                .map(|r| r.row.glyphs.len())
-                .collect();
-            assert!(
-                rows_exact.windows(5).any(|w| w == want.as_slice()),
-                "rows near the view are real rows"
-            );
         });
     }
 
@@ -1611,7 +1670,7 @@ mod tests {
                 carets: [Some(end), Some(end)],
                 target: None,
             };
-            cache.layout(ui, job(&text), &v);
+            cache.layout_big(ui, &text, 120.0, &Plain, 0..0, &v);
             assert!(
                 !cache.needs_focus(&v),
                 "the paragraphs at the caret are exact"
@@ -1624,7 +1683,9 @@ mod tests {
                 target: Some(mid),
             };
             assert!(cache.needs_focus(&v2));
-            cache.refocus(ui, &v2).expect("target laid out");
+            cache
+                .refocus_with(ui, &v2, Some(&Plain))
+                .expect("target laid out");
             assert!(!cache.needs_focus(&v2));
         });
     }
@@ -1634,15 +1695,14 @@ mod tests {
         run(|ui| {
             let text = doc(2000);
             let mut cache = LineCache::default();
-            let mut j = job(&text);
-            j.wrap.max_width = 300.0;
-            let g = cache.layout(ui, j, &View::all()).galley;
-            let y = g.rect.height() * 0.5;
-            let mut j2 = job(&text);
-            j2.wrap.max_width = 200.0;
-            let l = cache.layout(
+            cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &View::all());
+            let y = cache.content_height() * 0.5;
+            let l = cache.layout_big(
                 ui,
-                j2,
+                &text,
+                200.0,
+                &Plain,
+                0..0,
                 &View {
                     y,
                     h: 300.0,
@@ -1650,12 +1710,158 @@ mod tests {
                     target: None,
                 },
             );
-            // A narrower pane wraps to more rows, so what was at `y` is lower now.
             assert!(l.shift > 0.0, "shift {}", l.shift);
         });
     }
 
-    /// Idle layout of a whole note, then back to the top: the paragraphs far from the view go back to placeholders.
+    #[test]
+    fn rewrap_settles_to_the_new_width_when_idle() {
+        run(|ui| {
+            let text = doc(4000);
+            let view = View {
+                y: 20_000.0,
+                h: 400.0,
+                carets: [None; 2],
+                target: None,
+            };
+            let mut cache = LineCache::default();
+            cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &View::all());
+            assert_eq!(cache.placeholders(), 0);
+            cache.layout_big(ui, &text, 200.0, &Plain, 0..0, &view);
+            assert!(
+                !cache.needs_focus(&view),
+                "the view is exact at the new width"
+            );
+            assert!(
+                cache.placeholders() > 3000,
+                "the rest waits for idle work: {}",
+                cache.placeholders()
+            );
+            let rows = |c: &LineCache, i: usize| c.paragraph(i).map(|(_, g)| g.rows.len());
+            let mut exact = LineCache::default();
+            exact.layout_big(ui, &text, 200.0, &Plain, 0..0, &View::all());
+            let mut est = LineCache::default();
+            est.layout_big(ui, &text, 200.0, &Plain, 0..0, &View { y: -1e9, ..view });
+            let off_width = |c: &LineCache| {
+                (0..c.len())
+                    .filter(|&i| rows(c, i) != rows(&exact, i) && rows(c, i) != rows(&est, i))
+                    .count()
+            };
+            assert!(
+                off_width(&cache) > 100,
+                "units of the old width are left before the idle work"
+            );
+            for _ in 0..200 {
+                if !cache
+                    .prefetch(ui, &view, Some(&Plain), 3.0, Duration::from_secs(5))
+                    .1
+                {
+                    break;
+                }
+            }
+            assert_eq!(
+                off_width(&cache),
+                0,
+                "every unit is laid out or estimated at the new width"
+            );
+            assert_eq!(cache.unit_stats().overlapping, 0);
+        });
+    }
+
+    #[test]
+    fn an_edit_during_the_sweep_leaves_no_stale_unit_behind() {
+        run(|ui| {
+            let text = doc(4000);
+            let view = View {
+                y: 20_000.0,
+                h: 400.0,
+                carets: [None; 2],
+                target: None,
+            };
+            let mut cache = LineCache::default();
+            cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &View::all());
+            cache.layout_big(ui, &text, 200.0, &Plain, 0..0, &view);
+            let sweep = |c: &LineCache| c.prog.as_ref().map_or(0, |p| p.sweep);
+            for _ in 0..200 {
+                if sweep(&cache) > 2000 {
+                    break;
+                }
+                cache.prefetch(ui, &view, Some(&Plain), 3.0, Duration::ZERO);
+            }
+            assert!(sweep(&cache) > 2000, "the sweep is half way");
+            let cut = text.find("## Heading 400\n").expect("heading");
+            let to = text.find("## Heading 800\n").expect("heading");
+            let edited = format!("{}{}", &text[..cut], &text[to..]);
+            cache.set_edit_hint(cut, text.len() - to);
+            cache.layout_big(ui, &edited, 200.0, &Plain, 0..0, &view);
+            for _ in 0..200 {
+                if !cache
+                    .prefetch(ui, &view, Some(&Plain), 3.0, Duration::from_secs(5))
+                    .1
+                {
+                    break;
+                }
+            }
+            let stale = cache
+                .prog
+                .as_ref()
+                .map_or(0, |p| p.paras.iter().filter(|q| q.stale).count());
+            assert_eq!(stale, 0, "every unit was estimated at the new width");
+        });
+    }
+
+    #[test]
+    fn a_composed_unit_takes_its_height_in_the_unit_tops() {
+        run(|ui| {
+            let text = "first\nsecond\nthird\n";
+            let mut cache = LineCache::default();
+            cache.layout_big(ui, text, 60.0, &Plain, 0..0, &View::all());
+            let top = |c: &LineCache| c.ys()[2];
+            let before = top(&cache);
+            let (i, g) = cache
+                .compose(ui, &Plain, 9, &[("a long preedit that wraps", 1.0)])
+                .expect("composed");
+            assert_eq!(i, 1);
+            assert!(g.rows.len() > 1, "the preedit wraps");
+            assert!(top(&cache) > before, "the next unit moves down");
+            assert!(g.job.text.starts_with("sec") && g.job.text.ends_with("ond"));
+            cache.forget(1, &g);
+            cache.prefetch(ui, &View::all(), Some(&Plain), 3.0, Duration::from_secs(5));
+            assert_eq!(top(&cache), before, "the unit is laid out again without it");
+        });
+    }
+
+    #[test]
+    fn unwrap_widens_the_range_to_a_far_long_line() {
+        run(|ui| {
+            let text = format!("{}{}\n", doc(2000), "w".repeat(3000));
+            let mut cache = LineCache::default();
+            cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &View::all());
+            let top = View {
+                y: 0.0,
+                h: 400.0,
+                carets: [None; 2],
+                target: None,
+            };
+            cache.layout_big(ui, &text, f32::INFINITY, &Plain, 0..0, &top);
+            assert!(
+                cache.widest() < 3000.0 * 5.0,
+                "the far line still has its wrapped galley: {}",
+                cache.widest()
+            );
+            for _ in 0..200 {
+                if !cache
+                    .prefetch(ui, &top, Some(&Plain), 3.0, Duration::from_secs(5))
+                    .1
+                {
+                    break;
+                }
+            }
+            assert!(!cache.stale_pending());
+            assert!(cache.widest() > 3000.0 * 5.0, "widest {}", cache.widest());
+        });
+    }
+
     #[test]
     fn far_paragraphs_are_demoted_when_idle() {
         run(|ui| {
@@ -1667,20 +1873,17 @@ mod tests {
                 carets: [None; 2],
                 target: None,
             };
-            let mut l = cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &view_at(0.0));
-            let total_h = l.galley.rect.height();
-            let paras = cache.prog.as_ref().map_or(0, |p| p.paras.len());
-            // Scroll end to end, idle at every stop.
+            cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &view_at(0.0));
+            let total_h = cache.content_height();
+            let paras = cache.len();
             for k in 0..=20 {
                 let view = view_at(total_h * k as f32 / 20.0);
-                if let Some(n) = cache.refocus_with(ui, &view, Some(&Plain)) {
-                    l = n;
-                }
+                cache.refocus_with(ui, &view, Some(&Plain));
                 for _ in 0..40 {
-                    let (n, more) =
-                        cache.prefetch(ui, &view, Some(&Plain), 3.0, Duration::from_secs(5));
-                    l = n.unwrap_or(l);
-                    if !more {
+                    if !cache
+                        .prefetch(ui, &view, Some(&Plain), 3.0, Duration::from_secs(5))
+                        .1
+                    {
                         break;
                     }
                 }
@@ -1690,16 +1893,16 @@ mod tests {
                 real < paras / 4,
                 "only the part around the last view stays laid out: {real} of {paras}"
             );
-            // A caret far from the view keeps its paragraphs laid out through the sweep.
             let end = View {
                 carets: [Some(0), None],
                 ..view_at(total_h)
             };
             cache.refocus_with(ui, &end, Some(&Plain));
             for _ in 0..40 {
-                let (n, more) = cache.prefetch(ui, &end, Some(&Plain), 3.0, Duration::from_secs(5));
-                l = n.unwrap_or(l);
-                if !more {
+                if !cache
+                    .prefetch(ui, &end, Some(&Plain), 3.0, Duration::from_secs(5))
+                    .1
+                {
                     break;
                 }
             }
@@ -1709,16 +1912,291 @@ mod tests {
                 cache.needs_focus(&view),
                 "the top was demoted while the view was at the end"
             );
-            let n = cache
+            cache
                 .refocus_with(ui, &view, Some(&Plain))
                 .expect("laid out again");
             assert!(!cache.needs_focus(&view));
-            assert_eq!(chars_of(&n.galley), text.chars().count());
-            drop(l);
+            assert_eq!(cache.unit_stats().overlapping, 0);
         });
     }
 
-    /// Deleting text (a selection over several lines, a backspace over a line break) keeps the rows of the patched galley in order.
+    #[test]
+    fn units_and_chunked_long_lines() {
+        run(|ui| {
+            let long = "0123456789abcdef".repeat(3000);
+            let text = format!("{}LONG:{}\ntail line\n", doc(300), long);
+            let lines = text.matches('\n').count();
+            let chunks = 48_000 / CHUNK_CHARS + 1;
+            let mut cache = LineCache::default();
+            let top = View {
+                y: 0.0,
+                h: 400.0,
+                carets: [None; 2],
+                target: None,
+            };
+            cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &top);
+            assert_eq!(
+                cache.len(),
+                lines - 1 + chunks,
+                "the long line is {} chunks",
+                chunks
+            );
+            let mut at = 0;
+            for i in 0..cache.len() {
+                let r = cache.range(i).expect("range");
+                assert_eq!(r.start, at, "unit {i}");
+                assert!(
+                    text[r.clone()].chars().count() <= CHUNK_CHARS,
+                    "unit {i} has {} chars",
+                    text[r].chars().count()
+                );
+                assert!(cache.paragraph(i).is_some());
+                at = r.end + usize::from(text.as_bytes().get(r.end) == Some(&b'\n'));
+            }
+            assert_eq!(at, text.len());
+            let real_top = top_range_real(&cache, 0..8);
+            assert!(real_top == 8, "the first screen is exact: {real_top}");
+            assert!(
+                cache.placeholders() > lines - 20,
+                "the rest is estimated: {}",
+                cache.placeholders()
+            );
+            let ys = cache.ys();
+            assert_eq!(ys.len(), cache.len());
+            for i in [
+                0usize,
+                5,
+                lines - 2,
+                lines - 1,
+                lines,
+                lines + chunks / 2,
+                cache.len() - 1,
+            ] {
+                let (y, _) = cache.paragraph(i).unwrap();
+                assert_eq!(ys[i], y);
+                assert_eq!(cache.paragraph_at_y(y), Some(i), "unit {i}");
+                assert_eq!(cache.paragraph_at_y(y + 1.0), Some(i), "unit {i}");
+            }
+            assert_eq!(cache.paragraph_at_y(-5.0), Some(0));
+            assert_eq!(cache.paragraph_at_y(f32::MAX), Some(cache.len() - 1));
+            assert_eq!(cache.paragraph(cache.len()), None);
+            let (y_last, g_last) = cache.paragraph(cache.len() - 1).unwrap();
+            assert!(!g_last.rows.is_empty() && y_last > 0.0);
+            let end = View {
+                y: 1e9,
+                h: 400.0,
+                carets: [None; 2],
+                target: None,
+            };
+            let mut c2 = LineCache::default();
+            c2.layout_big(ui, &text, 300.0, &Plain, 0..0, &end);
+            c2.refocus_with(ui, &end, Some(&Plain));
+            let h_exact: f32 = {
+                let mut c3 = LineCache::default();
+                c3.layout_big(ui, &text, 300.0, &Plain, 0..0, &View::all());
+                c3.content_height()
+            };
+            assert!(
+                (c2.content_height() - h_exact).abs() < 2000.0,
+                "estimates near the exact height: {} vs {h_exact}",
+                c2.content_height()
+            );
+            let v = cache.visible(&top);
+            assert_eq!(v.start, 0);
+            let (y_after, _) = cache.paragraph(v.end).expect("a unit after the viewport");
+            assert!(
+                y_after >= top.h,
+                "the units after `visible` start below the viewport: {y_after}"
+            );
+            assert!(cache.visible(&View::all()).end == cache.len());
+        });
+    }
+
+    #[test]
+    fn lines_of_units_skip_chunk_continuations() {
+        fn check(c: &LineCache, text: &str) {
+            let n = c.len();
+            let mut line = 0usize;
+            let mut firsts = Vec::new();
+            for i in 0..n {
+                let r = c.range(i).unwrap();
+                if i > 0 && c.range(i - 1).unwrap().end != r.start {
+                    line += 1;
+                }
+                if i == 0 || c.range(i - 1).unwrap().end != r.start {
+                    firsts.push(i);
+                }
+                assert_eq!(c.line_of_unit(i), line, "unit {i} of {} bytes", text.len());
+            }
+            let src = c.line_source();
+            let ys = c.ys();
+            assert_eq!(src.lines(), firsts.len());
+            assert_eq!(
+                src.lines(),
+                text.matches('\n').count() + usize::from(!text.ends_with('\n')),
+                "the source's line count"
+            );
+            for (l, &u) in firsts.iter().enumerate() {
+                assert_eq!(src.y_of_line(l), ys[u], "line {l}");
+                assert_eq!(src.line_at_y(ys[u] + 0.5), l + 1, "line_at_y at line {l}");
+            }
+            assert_eq!(src.line_at_y(-1.0), 0);
+            assert_eq!(src.y_of_line(firsts.len() + 5), ys[*firsts.last().unwrap()]);
+        }
+        let long = "w".repeat(CHUNK_CHARS * 2 + 500);
+        let base = format!("one\ntwo\n{long}\nfour\nfive\n");
+        let edits: [(usize, usize, &str); 6] = [
+            (0, 0, "zero\n"),
+            (base.len() / 2, 0, "x"),
+            (base.find("\nfour").unwrap(), 1, ""),
+            (base.find("two").unwrap(), 0, "a\nb\n"),
+            (base.find("\nfour").unwrap() - 3, 0, "\n"),
+            (base.len() - 1, 0, &long),
+        ];
+        run(|ui| {
+            let top = View {
+                y: 0.0,
+                h: 300.0,
+                carets: [None; 2],
+                target: None,
+            };
+            let mut c = LineCache::default();
+            c.layout_big(ui, &base, 300.0, &Plain, 0..0, &top);
+            check(&c, &base);
+            assert_eq!(
+                c.line_source().lines(),
+                5,
+                "one, two, the long line, four, five (the final break belongs to the last unit)"
+            );
+            for (at, del, ins) in edits {
+                let mut text = base.clone();
+                text.replace_range(at..at + del, ins);
+                let mut c = LineCache::default();
+                c.layout_big(ui, &base, 300.0, &Plain, 0..0, &top);
+                c.layout_big(ui, &text, 300.0, &Plain, 0..0, &top);
+                check(&c, &text);
+            }
+        });
+    }
+
+    #[test]
+    fn content_height_ends_at_the_last_row() {
+        run(|ui| {
+            let row = ui
+                .fonts_mut(|f| {
+                    f.layout_job(LayoutJob::single_section("x".into(), Plain.base_format()))
+                })
+                .rect
+                .height();
+            for (text, rows) in [
+                ("x", 1),
+                ("x\n", 2),
+                ("x\ny", 2),
+                ("x\ny\n", 3),
+                ("x\n\ny", 3),
+                ("x\n\n", 3),
+            ] {
+                let mut c = LineCache::default();
+                c.layout_big(ui, text, 300.0, &Plain, 0..0, &View::all());
+                assert_eq!(
+                    c.len(),
+                    text.matches('\n').count()
+                        + usize::from(!text.ends_with('\n') || text.is_empty()),
+                    "{text:?}"
+                );
+                assert!(
+                    (c.content_height() - row * rows as f32).abs() < 0.01,
+                    "{text:?}: {} vs {} x {row}",
+                    c.content_height(),
+                    rows
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn units_match_the_paragraph_split() {
+        fn old_paragraphs(text: &str) -> Vec<(usize, usize)> {
+            let mut out = Vec::new();
+            let mut start = 0;
+            while start < text.len() {
+                let mut end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+                if end == text.len() - 1 && text.ends_with('\n') {
+                    end += 1;
+                }
+                out.push((start, end));
+                start = end + 1;
+            }
+            out
+        }
+        fn old_range(slice: &str) -> Vec<(usize, usize)> {
+            let mut out = Vec::new();
+            let mut a = 0;
+            loop {
+                match slice[a..].find('\n') {
+                    Some(i) => {
+                        out.push((a, a + i));
+                        a += i + 1;
+                    }
+                    None => {
+                        out.push((a, slice.len()));
+                        return out;
+                    }
+                }
+            }
+        }
+        for base in [
+            "",
+            "a",
+            "\n",
+            "a\n",
+            "a\n\n",
+            "\n\nx",
+            "a\nb\n",
+            "x\n\n\n",
+            "é字\n😀\n",
+            "\n\n",
+        ] {
+            for _ in 0..6 {
+                assert_eq!(
+                    units(base, None, true).collect::<Vec<_>>(),
+                    old_paragraphs(base),
+                    "{base:?}"
+                );
+                assert_eq!(
+                    units(base, None, false).collect::<Vec<_>>(),
+                    old_range(base),
+                    "{base:?}"
+                );
+                assert_eq!(
+                    units(base, Some(CHUNK_CHARS), false).collect::<Vec<_>>(),
+                    old_range(base),
+                    "{base:?}"
+                );
+                assert_eq!(
+                    units(base, Some(CHUNK_CHARS), true).collect::<Vec<_>>(),
+                    old_paragraphs(base),
+                    "{base:?}"
+                );
+            }
+        }
+        let text = format!("start {} mid {} end", "é".repeat(9001), "字".repeat(4003));
+        let all: Vec<_> = units(&text, Some(CHUNK_CHARS), true).collect();
+        let mut at = 0;
+        for (a, b) in &all {
+            assert_eq!(*a, at);
+            assert!(text.is_char_boundary(*b) && b - a <= CHUNK_CHARS && *b > *a);
+            at = *b;
+        }
+        assert_eq!(at, text.len());
+        assert_eq!(all.len(), 2, "30 KB in two units");
+    }
+
+    fn top_range_real(cache: &LineCache, r: std::ops::Range<usize>) -> usize {
+        r.filter(|&i| !cache.paragraph(i).unwrap().1.rows.is_empty())
+            .count()
+    }
+
     #[test]
     fn deletions_keep_rows_in_order() {
         run(|ui| {
@@ -1752,21 +2230,19 @@ mod tests {
                     text.replace_range(at..end, "");
                     view.y = rnd(20_000) as f32;
                     view.carets = [Some(at.min(text.len())), None];
-                    let mut l = cache.layout_big(ui, &text, wrap, &Plain, 0..0, &view);
+                    cache.layout_big(ui, &text, wrap, &Plain, 0..0, &view);
                     if step % 2 == 0 {
-                        if let Some(n) = cache.refocus_with(ui, &view, Some(&Plain)) {
-                            l = n;
-                        }
+                        cache.refocus_with(ui, &view, Some(&Plain));
                     }
-                    let bad =
-                        l.galley.rows.windows(2).position(|w| {
-                            (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0
-                        });
-                    assert!(
-                        bad.is_none(),
-                        "wrap {wrap} step {step}: rows overlap at {bad:?} after deleting {at}..{end}"
+                    let s = cache.unit_stats();
+                    assert_eq!(
+                        s.overlapping, 0,
+                        "wrap {wrap} step {step}: units overlap after deleting {at}..{end}"
                     );
-                    assert_eq!(chars_of(&l.galley), text.chars().count(), "step {step}");
+                    assert!(
+                        cache.ys().windows(2).all(|w| w[1] >= w[0]),
+                        "wrap {wrap} step {step}: unit tops in order"
+                    );
                 }
             }
         });

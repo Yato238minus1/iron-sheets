@@ -1,5 +1,6 @@
-//! `![[...]]` embeds: target syntax, the part of a note an embed shows, and the cache of parsed embedded notes.
-use iron_sheets_app_core::docs::DocStore;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use egui::Context;
+use iron_sheets_app_core::docs::{Doc, DocStore};
 use iron_sheets_md::model::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
@@ -20,7 +21,6 @@ pub struct Target {
     pub part: Part,
 }
 
-/// `Note`, `Note#Heading`, `Note#^id`, with an optional `|alias` that is ignored.
 pub fn parse_target(t: &str) -> Target {
     let t = t.split('|').next().unwrap_or(t);
     let (name, part) = match t.split_once('#') {
@@ -37,8 +37,6 @@ pub fn parse_target(t: &str) -> Target {
     }
 }
 
-/// Blocks of `doc` an embed shows: a heading up to the next heading of the same or a higher level, or the one
-/// block whose text ends in `^id`. Empty when the heading or id does not exist.
 pub fn slice(doc: &Document, part: &Part) -> Range<usize> {
     let n = doc.blocks.len();
     match part {
@@ -66,41 +64,76 @@ pub fn slice(doc: &Document, part: &Part) -> Range<usize> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum Mode {
-    #[default]
-    Inline,
-    Collapsed,
-    Link,
+pub use iron_sheets_core::config::EmbedMode as Mode;
+
+const RESCAN: Duration = Duration::from_millis(500);
+
+fn open_stamp(d: &Doc, on_save: bool) -> u64 {
+    (d.version << 1 | (on_save && d.is_dirty()) as u64) | 1 << 63
 }
 
-impl Mode {
-    pub fn from_setting(s: &str) -> Mode {
-        match s {
-            "collapsed" => Mode::Collapsed,
-            "link" => Mode::Link,
-            _ => Mode::Inline,
+fn file_stamp(path: &Path) -> u64 {
+    let Ok(m) = std::fs::metadata(path) else {
+        return 0;
+    };
+    let t = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    ((t ^ m.len().rotate_left(40)) & !(1 << 63)).max(1)
+}
+
+pub enum Lookup {
+    Ready(Arc<Document>),
+    Waiting,
+    Missing,
+}
+
+enum Job {
+    Stat(PathBuf),
+    Parse(PathBuf, Option<(u64, String)>),
+}
+
+enum Reply {
+    Stat(PathBuf, u64),
+    Parsed(PathBuf, u64, Option<Arc<Document>>),
+}
+
+fn run(job: Job) -> Reply {
+    match job {
+        Job::Stat(p) => {
+            let s = file_stamp(&p);
+            Reply::Stat(p, s)
+        }
+        Job::Parse(p, Some((s, text))) => {
+            Reply::Parsed(p, s, Some(Arc::new(iron_sheets_md::parse(&text))))
+        }
+        Job::Parse(p, None) => {
+            let s = file_stamp(&p);
+            let d = (s != 0)
+                .then(|| iron_sheets_core::textio::load_text(&p).ok())
+                .flatten()
+                .map(|t| Arc::new(iron_sheets_md::parse(&t.text)));
+            Reply::Parsed(p, s, d)
         }
     }
 }
 
-/// Disk targets are looked at again at most this often after the index changed.
-const RESCAN: Duration = Duration::from_millis(500);
-
-/// Version of an open note, or modification time and size of the file (0 when it cannot be read).
-fn stamp(path: &Path, open: &DocStore) -> u64 {
-    match open.get(path) {
-        Some(d) => d.version | 1 << 63,
-        None => {
-            let Ok(m) = std::fs::metadata(path) else {
-                return 0;
-            };
-            let t = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos() as u64);
-            ((t ^ m.len().rotate_left(40)) & !(1 << 63)).max(1)
+fn worker(rx: Receiver<Job>, tx: Sender<Reply>, ctx: Option<Context>) {
+    while let Ok(job) = rx.recv() {
+        let path = match &job {
+            Job::Stat(p) | Job::Parse(p, _) => p.clone(),
+        };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)))
+            .unwrap_or(Reply::Parsed(path, 0, None));
+        if tx.send(r).is_err() {
+            return;
+        }
+        if rx.is_empty()
+            && let Some(c) = &ctx
+        {
+            c.request_repaint();
         }
     }
 }
@@ -109,19 +142,35 @@ fn stamp(path: &Path, open: &DocStore) -> u64 {
 pub struct EmbedCache {
     pub mode: Mode,
     pub max_depth: u32,
-    /// Hash of the note being shown: embed layouts of different notes never share a cache entry.
     pub host: u64,
-    /// Collapsed embeds (by block hash) the user opened.
+    pub on_save: bool,
     pub expanded: FxHashSet<u64>,
-    docs: FxHashMap<PathBuf, (u64, Arc<Document>)>,
-    /// Target of each embed block (by block hash and host); `None` when it names no note.
+    docs: FxHashMap<PathBuf, (u64, Option<Arc<Document>>, u64)>,
+    tick: u64,
     targets: FxHashMap<u64, Option<PathBuf>>,
-    /// Stamp of every target at its last check, and how often it changed: part of the cache key of its embeds only.
-    watch: FxHashMap<PathBuf, (u64, u64)>,
-    /// Changes when the index did (throttled): for embeds that name no note, a new file may resolve them.
+    watch: FxHashMap<PathBuf, (Option<u64>, u64)>,
+    asked: FxHashSet<PathBuf>,
+    jobs: Option<(Sender<Job>, Receiver<Reply>)>,
+    ctx: Option<Context>,
     res_epoch: u64,
     last_gen: u64,
     last_scan: Option<Instant>,
+}
+
+fn has_image(b: &Block) -> bool {
+    let inl = |i: &Inlines| {
+        i.objects
+            .iter()
+            .any(|o| matches!(o.kind, ObjectKind::Image { .. }))
+    };
+    match &b.kind {
+        BlockKind::Image { .. } => true,
+        BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => inl(i),
+        BlockKind::Table { header, rows, .. } => {
+            header.iter().chain(rows.iter().flatten()).any(inl)
+        }
+        _ => false,
+    }
 }
 
 impl EmbedCache {
@@ -129,24 +178,13 @@ impl EmbedCache {
         b.hash ^ self.host.rotate_left(17)
     }
 
-    /// The hash a block's layout is cached under. For an embed it covers the settings (`mode`, `max_depth` are
-    /// mixed in by the caller's frame), the host note, the expanded flag and the state of its own target.
     pub fn hash(&self, b: &Block) -> u64 {
         let slot = self.slot(b);
         let tracked = self.targets.get(&slot);
-        // Of the image blocks only Excalidraw drawings are laid out like embeds (from their target's content).
-        let embed_like = match &b.kind {
-            BlockKind::Embed { .. } => true,
-            BlockKind::Image { src, .. } => {
-                iron_sheets_core::FileKind::from_path(Path::new(src))
-                    == iron_sheets_core::FileKind::Excalidraw
-            }
-            _ => false,
-        };
+        let embed_like = matches!(b.kind, BlockKind::Embed { .. }) || has_image(b);
         if !embed_like && tracked.is_none() {
             return b.hash;
         }
-        // Odd for a registered target, even before: a layout from before registration never matches a later one.
         let epoch = match tracked {
             Some(Some(p)) => self.watch.get(p).map_or(0, |w| w.1) << 1 | 1,
             _ => self.res_epoch << 1,
@@ -156,34 +194,111 @@ impl EmbedCache {
             ^ self.expanded.contains(&b.hash) as u64
     }
 
-    #[cfg(feature = "excalidraw")]
-    pub fn stamp_of(&mut self, path: &Path, open: &DocStore) -> u64 {
-        if let Some(d) = open.get(path) {
-            return d.version | (1 << 63);
+    fn send(&mut self, job: Job) {
+        let job = match &self.jobs {
+            Some((tx, _)) => match tx.send(job) {
+                Ok(()) => return,
+                Err(e) => e.0,
+            },
+            None => job,
+        };
+        let (tx, jobs) = unbounded();
+        let (out, rx) = unbounded();
+        let c = self.ctx.clone();
+        let started = std::thread::Builder::new()
+            .name("iron-sheets-md-embed".into())
+            .spawn(move || worker(jobs, out, c))
+            .is_ok();
+        if started {
+            let _ = tx.send(job);
+            self.jobs = Some((tx, rx));
+        } else {
+            let r = run(job);
+            self.apply(r);
         }
-        if let Some((s, _)) = self.watch.get(path) {
-            return *s;
+    }
+
+    fn set_stamp(&mut self, path: PathBuf, s: u64) {
+        let w = self.watch.entry(path).or_insert((None, 0));
+        if w.0 != Some(s) {
+            *w = (Some(s), w.1 + 1);
         }
-        let s = stamp(path, open);
-        self.watch.insert(path.to_path_buf(), (s, 0));
+    }
+
+    fn apply(&mut self, r: Reply) {
+        match r {
+            Reply::Stat(p, s) => self.set_stamp(p, s),
+            Reply::Parsed(p, s, d) => {
+                self.asked.remove(&p);
+                if self.docs.len() >= 64
+                    && !self.docs.contains_key(&p)
+                    && let Some(old) = self.docs.iter().min_by_key(|e| e.1.2).map(|e| e.0.clone())
+                {
+                    self.docs.remove(&old);
+                }
+                self.docs.insert(p.clone(), (s, d, self.tick));
+                let w = self.watch.entry(p).or_insert((None, 0));
+                *w = (Some(s), w.1 + 1);
+            }
+        }
+    }
+
+    fn known(&self, path: &Path, open: &DocStore) -> Option<u64> {
+        match open.get(path) {
+            Some(d) => Some(open_stamp(d, self.on_save)),
+            None => self.watch.get(path).and_then(|w| w.0),
+        }
+    }
+
+    fn wake_with(&mut self, ctx: &Context) {
+        if self.ctx.is_none() {
+            self.ctx = Some(ctx.clone());
+        }
+    }
+
+    pub fn stamp_of(&mut self, path: &Path, open: &DocStore, ctx: &Context) -> Option<u64> {
+        self.wake_with(ctx);
+        let s = self.known(path, open);
+        if !self.watch.contains_key(path) {
+            self.watch.insert(path.to_path_buf(), (s, 0));
+            if s.is_none() {
+                self.send(Job::Stat(path.to_path_buf()));
+            }
+        }
         s
     }
 
-    /// Records what the embed block `b` of the shown note points at (called when it is laid out).
-    pub fn register(&mut self, b: &Block, target: Option<&Path>, open: &DocStore) {
+    pub fn register(&mut self, b: &Block, target: Option<&Path>, open: &DocStore, ctx: &Context) {
         let slot = self.slot(b);
         self.targets.insert(slot, target.map(Path::to_path_buf));
         if let Some(p) = target {
-            self.watch
-                .entry(p.to_path_buf())
-                .or_insert_with(|| (stamp(p, open), 0));
+            self.stamp_of(p, open, ctx);
         }
     }
 
-    /// Once per frame: bumps the epoch of targets that changed. Open notes are compared by version every frame;
-    /// files on disk only after the index changed (the watcher updates it), at most every `RESCAN`.
-    /// Returns true when a later frame has to look again.
+    pub fn poll(&mut self) {
+        let replies: Vec<Reply> = self
+            .jobs
+            .as_ref()
+            .map(|(_, rx)| rx.try_iter().collect())
+            .unwrap_or_default();
+        for r in replies {
+            self.apply(r);
+        }
+    }
+
+    pub fn file_changed(&mut self, path: &Path) {
+        if self.watch.contains_key(path) {
+            self.send(Job::Stat(path.to_path_buf()));
+        }
+    }
+
+    pub fn bump_resolution(&mut self) {
+        self.res_epoch += 1;
+    }
+
     pub fn refresh(&mut self, open: &DocStore, index_gen: u64) -> bool {
+        self.poll();
         let mut later = false;
         let mut scan = false;
         if index_gen != self.last_gen {
@@ -196,37 +311,53 @@ impl EmbedCache {
                 later = true;
             }
         }
+        let (mut stale, on_save) = (Vec::new(), self.on_save);
         for (p, w) in self.watch.iter_mut() {
-            if scan || open.get(p).is_some() {
-                let now = stamp(p, open);
-                if now != w.0 {
-                    *w = (now, w.1 + 1);
+            match (open.get(p), w.0) {
+                (Some(d), s) if s != Some(open_stamp(d, on_save)) => {
+                    *w = (Some(open_stamp(d, on_save)), w.1 + 1)
                 }
+                (None, Some(s)) if s & 1 << 63 != 0 => {
+                    w.0 = None;
+                    stale.push(p.clone());
+                }
+                (None, Some(_)) if scan => stale.push(p.clone()),
+                _ => {}
             }
+        }
+        for p in stale {
+            self.send(Job::Stat(p));
         }
         later
     }
 
-    /// The parsed note: the open document if there is one, else the file; parsed again when its version or
-    /// modification time changed. shortcut: parsed on the UI thread (3-6 ms for 100 KB), once per change.
-    pub fn doc(&mut self, path: &Path, open: &DocStore) -> Option<Arc<Document>> {
-        let stamp = stamp(path, open);
-        if stamp == 0 {
-            return None;
+    pub fn doc(&mut self, path: &Path, open: &DocStore, ctx: &Context) -> Lookup {
+        self.wake_with(ctx);
+        let want = self.known(path, open);
+        if want == Some(0) {
+            return Lookup::Missing;
         }
-        if let Some((_, d)) = self.docs.get(path).filter(|(s, _)| *s == stamp) {
-            return Some(d.clone());
-        }
-        let text = match open.get(path) {
-            Some(d) => d.text.clone(),
-            None => iron_sheets_core::textio::load_text(path).ok()?.text,
+        self.tick += 1;
+        let fresh = match self.docs.get_mut(path) {
+            Some(e) => {
+                e.2 = self.tick;
+                Some(e.0) == want
+            }
+            None => false,
         };
-        let d = Arc::new(iron_sheets_md::parse(&text));
-        if self.docs.len() > 64 {
-            self.docs.clear();
+        if !fresh && self.asked.insert(path.to_path_buf()) {
+            let on_save = self.on_save;
+            let text = open
+                .get(path)
+                .map(|d| (open_stamp(d, on_save), d.text.clone()));
+            self.send(Job::Parse(path.to_path_buf(), text));
         }
-        self.docs.insert(path.to_path_buf(), (stamp, d.clone()));
-        Some(d)
+        match self.docs.get(path) {
+            Some((_, Some(d), _)) => Lookup::Ready(d.clone()),
+            Some((_, None, _)) => Lookup::Missing,
+            None if self.known(path, open) == Some(0) => Lookup::Missing,
+            None => Lookup::Waiting,
+        }
     }
 }
 
@@ -257,7 +388,6 @@ mod tests {
             "intro\n\n# A\n\na1\n\n## A1\n\ndeep\n\n# B\n\nb1\n\nlast ^id1\n",
         );
         assert_eq!(slice(&d, &Part::Whole), 0..d.blocks.len());
-        // From "# A" up to "# B": the sub-heading stays inside.
         assert_eq!(slice(&d, &Part::Heading("A".into())), 1..5);
         assert_eq!(slice(&d, &Part::Heading("A1".into())), 3..5);
         assert_eq!(slice(&d, &Part::Heading("B".into())), 5..8);
@@ -274,13 +404,85 @@ mod tests {
             res_epoch: 1,
             ..Default::default()
         };
-        // Laid out before its target was registered (after the first index scan).
         let before = c.hash(b);
-        // Registered, then the target changed once: the stale first layout must not be reused.
         let p = PathBuf::from("E.md");
         c.targets.insert(c.slot(b), Some(p.clone()));
-        c.watch.insert(p, (7, 1));
+        c.watch.insert(p, (Some(7), 1));
         assert_ne!(c.hash(b), before);
+    }
+
+    fn settled(c: &mut EmbedCache, p: &Path, open: &DocStore, ctx: &Context) -> Lookup {
+        for _ in 0..500 {
+            c.refresh(open, 0);
+            match c.doc(p, open, ctx) {
+                Lookup::Waiting => std::thread::sleep(Duration::from_millis(2)),
+                l => return l,
+            }
+        }
+        Lookup::Waiting
+    }
+
+    #[test]
+    fn closed_notes_are_parsed_on_the_worker() {
+        let dir =
+            std::env::temp_dir().join(format!("iron-sheets-embed-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let p = dir.join("E.md");
+        std::fs::write(&p, "# E\n\nbody\n").expect("write");
+        let (ctx, open) = (Context::default(), DocStore::new(dir.clone()));
+        let mut c = EmbedCache::default();
+        assert!(
+            matches!(c.doc(&p, &open, &ctx), Lookup::Waiting),
+            "no read on the caller"
+        );
+        let Lookup::Ready(d) = settled(&mut c, &p, &open, &ctx) else {
+            panic!("not parsed");
+        };
+        assert_eq!(d.blocks.len(), 2);
+        assert!(c.asked.is_empty());
+        let gone = dir.join("Gone.md");
+        assert!(matches!(
+            settled(&mut c, &gone, &open, &ctx),
+            Lookup::Missing
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_open_note_shows_its_last_parse_until_the_new_one_arrives() {
+        let dir =
+            std::env::temp_dir().join(format!("iron-sheets-embed-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let p = dir.join("E.md");
+        std::fs::write(&p, "one\n").expect("write");
+        let (ctx, mut open) = (Context::default(), DocStore::new(dir.clone()));
+        open.open(&p).expect("open");
+        let mut c = EmbedCache::default();
+        assert!(matches!(settled(&mut c, &p, &open, &ctx), Lookup::Ready(_)));
+        let before = c.watch.get(&p).map(|w| w.1);
+        if let Some(d) = open.get_mut(&p) {
+            d.apply_edit(0..0, "zero\n\n");
+        }
+        c.refresh(&open, 0);
+        assert_ne!(
+            c.watch.get(&p).map(|w| w.1),
+            before,
+            "an edit changes the key"
+        );
+        let Lookup::Ready(old) = c.doc(&p, &open, &ctx) else {
+            panic!("the last parse stays shown");
+        };
+        assert_eq!(old.blocks.len(), 1);
+        let arrived = (0..500).any(|_| {
+            c.refresh(&open, 0);
+            let two = matches!(c.doc(&p, &open, &ctx), Lookup::Ready(d) if d.blocks.len() == 2);
+            if !two {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            two
+        });
+        assert!(arrived, "the new parse replaces the old one");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(feature = "excalidraw")]
@@ -297,7 +499,7 @@ mod tests {
             ..Default::default()
         };
         let (pic, draw) = (c.hash(&d.blocks[0]), c.hash(&d.blocks[1]));
-        c.res_epoch += 1; // an autosave or index change
+        c.res_epoch += 1;
         assert_eq!(c.hash(&d.blocks[0]), pic);
         assert_ne!(c.hash(&d.blocks[1]), draw);
     }

@@ -1,12 +1,3 @@
-//! Middle ellipsis for file names: `looooong.md` -> `lo…ong.md`.
-//!
-//! The extension always stays, the stem keeps its first and its last characters (the end of a name carries the
-//! distinguishing part more often than the middle: `report-2024-03`, `IMG_0042`). One "…" glyph is used, which is
-//! narrower than "..". Text is split on `char` boundaries (UTF-8, CJK, emoji); a ZWJ emoji sequence or a base letter
-//! with combining marks can be cut in two, which draws as two glyphs and never panics.
-//!
-//! [`elide_middle`] is pure. [`elide_cached`] remembers results per (name, width rounded to 4 px, font generation),
-//! so a steady frame measures no text at all.
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,7 +6,6 @@ use std::sync::Arc;
 
 const ELLIPSIS: &str = "…";
 
-/// Split a name into (stem, extension with its dot). A leading dot (`.gitignore`) or a very long "extension" is not one.
 fn split_ext(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(i) if i > 0 && name[i..].chars().count() <= 8 => name.split_at(i),
@@ -23,21 +13,17 @@ fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-/// `name` shortened to at most `max_w` (as measured by `measure`), or as short as possible when even `…` plus the
-/// extension does not fit. Binary search over the number of kept stem characters: O(log n) measurements.
 pub fn elide_middle(name: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> Cow<'_, str> {
     if measure(name) <= max_w {
         return Cow::Borrowed(name);
     }
     let (stem, ext) = split_ext(name);
-    // Byte offset of every char start, plus the end: slices at these offsets are always valid.
     let offs: Vec<usize> = stem
         .char_indices()
         .map(|(i, _)| i)
         .chain(std::iter::once(stem.len()))
         .collect();
     let n = offs.len() - 1;
-    // `k` kept characters: head = k / 2, tail = k - head (the tail gets the odd one).
     let build = |k: usize| -> String {
         let (h, t) = (k / 2, k - k / 2);
         let mut s = String::with_capacity(stem.len() + ext.len() + ELLIPSIS.len());
@@ -47,7 +33,6 @@ pub fn elide_middle(name: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> Co
         s.push_str(ext);
         s
     };
-    // Largest k < n that fits (k = n would be the whole name, which does not fit).
     let (mut lo, mut hi) = (0usize, n.saturating_sub(1));
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
@@ -58,6 +43,24 @@ pub fn elide_middle(name: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> Co
         }
     }
     Cow::Owned(build(lo))
+}
+
+pub fn elide_end(text: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = chars[..mid].iter().collect::<String>() + "…";
+        if measure(&cand) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars[..lo].iter().collect::<String>() + "…"
 }
 
 #[derive(Default)]
@@ -71,7 +74,6 @@ thread_local! {
 }
 
 fn stable_hash(name: &str) -> u64 {
-    // FNV-1a: cheap, no allocation, deterministic.
     let mut h: u64 = 0xcbf29ce484222325;
     for b in name.bytes() {
         h ^= b as u64;
@@ -90,10 +92,6 @@ thread_local! {
     static GALLEYS: RefCell<Galleys> = RefCell::new(Galleys::default());
 }
 
-/// The laid-out (and, when too wide, elided) text of a title: one galley per (name, 4 px width bucket), kept until
-/// `font_gen` or the pixel density changes, so a steady frame does no allocation and no text layout. The galley is
-/// laid out with `Color32::PLACEHOLDER`: pass the real colour to `Painter::galley`. `font_gen` must change whenever
-/// egui may have dropped its glyph atlas (the theme generation does).
 pub fn title_galley(
     painter: &egui::Painter,
     name: &str,
@@ -123,8 +121,6 @@ pub fn title_galley(
     })
 }
 
-/// [`elide_middle`] with a cache. `font_gen` must change whenever the font (family, size) changes; the width is
-/// rounded to 4 px so a window that is dragged smoothly does not fill the cache. Hits cost one hash of the name.
 pub fn elide_cached(
     name: &str,
     max_w: f32,
@@ -132,7 +128,6 @@ pub fn elide_cached(
     measure: impl Fn(&str) -> f32,
 ) -> Rc<str> {
     let bucket = (max_w / 4.0).floor().max(0.0) as u32;
-    // Measure against the bucket's lower edge so the result never overflows the real width.
     let w = bucket as f32 * 4.0;
     let key = (stable_hash(name), bucket);
     CACHE.with(|c| {
@@ -154,7 +149,6 @@ pub fn elide_cached(
 mod tests {
     use super::*;
 
-    /// One unit per char; "…" counts like any char.
     fn m(s: &str) -> f32 {
         s.chars().count() as f32
     }
@@ -191,7 +185,6 @@ mod tests {
         assert_eq!(elide_middle("abcdefghij", 6.0, m), "ab…hij");
         let r = elide_middle(".gitignore-long-name", 8.0, m);
         assert!(r.starts_with('.') && r.contains('…') && m(&r) <= 8.0);
-        // A long "extension" is part of the stem.
         let r = elide_middle("archive.verylongext", 10.0, m);
         assert!(r.contains('…') && m(&r) <= 10.0 && !r.ends_with(".verylongext"));
     }
@@ -261,10 +254,19 @@ mod tests {
                 "{}",
                 a.text()
             );
-            // A new generation empties the cache (egui's own cache may still hand back the same galley).
             title_galley(ui.painter(), name, 120.0, 2, &font);
             assert_eq!(GALLEYS.with(|g| g.borrow().map.len()), 1);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn elide_end_fits_the_width() {
+        let m = |t: &str| t.chars().count() as f32 * 10.0;
+        assert_eq!(elide_end("short", 100.0, m), "short");
+        let e = elide_end("a very long workspace name", 100.0, m);
+        assert!(e.ends_with('…') && m(&e) <= 100.0, "{e}");
+        assert_eq!(e, "a very lo…");
+        assert_eq!(elide_end("abc", 5.0, m), "…");
     }
 }

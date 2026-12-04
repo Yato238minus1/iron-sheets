@@ -1,30 +1,22 @@
-//! Mermaid diagrams: the job and result types, shared by the image cache and the diagram viewers. The renderer
-//! (mermaid-rs-renderer + resvg) is `mermaid_render.rs`, compiled with the cargo feature `mermaid`.
 use egui::ColorImage;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-/// One diagram to render. `w_pts` is the column width the picture is shrunk to, `ppp` the pixels per point.
 #[derive(Clone, Debug)]
 pub struct Job {
     pub source: String,
     pub dark: bool,
     pub w_pts: f32,
     pub ppp: f32,
-    /// Zoomed raster for the viewers: this many pixels wide (capped), whatever `w_pts` says.
     pub px_w: Option<f32>,
 }
 
-/// What a click on a diagram label opens.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Link {
-    /// `click A "url"` (http, https, mailto, or a relative note path like in Markdown links).
     Url(String),
-    /// `class A internal-link;`: the label is a note name.
     Note(String),
 }
 
-/// One `<text>` of the SVG: box in SVG units, its text lines joined with `\n`, font size, link of the node it labels
-/// and, for a linked label, the bounds of the whole node (its `<g id="node-..">`) so the shape is clickable too.
 #[derive(Clone, Debug)]
 pub struct Label {
     pub rect: egui::Rect,
@@ -32,25 +24,22 @@ pub struct Label {
     pub size: f32,
     pub link: Option<Link>,
     pub shape: Option<egui::Rect>,
+    pub node: Option<String>,
 }
 
-/// The selectable text of a diagram, in reading order (top to bottom, left to right).
 #[derive(Debug)]
 pub struct DiagramText {
-    /// SVG size in units.
     pub size: [f32; 2],
     pub labels: Vec<Label>,
 }
 
 #[derive(Debug)]
 pub struct Rendered {
-    /// Size in points at scale 1 (what layout uses).
     pub dims: [u32; 2],
     pub image: ColorImage,
     pub text: Arc<DiagramText>,
 }
 
-/// `transient`: the cause is load, not the diagram, so a later layout may try again.
 #[derive(Debug)]
 pub struct Fail {
     pub msg: String,
@@ -64,21 +53,79 @@ pub(super) fn fail(msg: impl ToString) -> Fail {
     }
 }
 
-/// Renders one diagram. Without the `mermaid` feature every job fails with a message (the layout never queues one:
-/// `render_mermaid` is forced off, so a ```mermaid block stays a code block).
 #[cfg(feature = "mermaid")]
 pub use super::mermaid_render::render;
 #[cfg(not(feature = "mermaid"))]
 pub fn render(_: &Job) -> Result<Rendered, Fail> {
-    Err(fail("Mermaid is not built in (cargo feature `mermaid`)"))
+    Err(fail(iron_sheets_app_core::i18n::tr(
+        "Mermaid is not built in (cargo feature `mermaid`)",
+    )))
 }
 
-/// First line of an error, short enough for a one-line note.
+const BASE_FONT: f32 = 15.0;
+
+pub fn scale(font_size: f32) -> f32 {
+    (font_size / BASE_FONT).clamp(0.4, 4.0)
+}
+
+pub fn job(src: &str, dark: bool, w: f32, ppp: f32, scale: f32) -> (PathBuf, Job) {
+    use std::hash::BuildHasher;
+    let bucket = (w / 64.0).ceil() * 64.0;
+    let key = rustc_hash::FxBuildHasher.hash_one((
+        src,
+        dark,
+        bucket as u32,
+        ppp.to_bits(),
+        scale.to_bits(),
+    ));
+    let job = Job {
+        source: src.to_string(),
+        dark,
+        w_pts: bucket / scale,
+        ppp: ppp * scale,
+        px_w: None,
+    };
+    (PathBuf::from(format!("mermaid:{key:x}")), job)
+}
+
+pub fn shown_size([iw, ih]: [u32; 2], w: f32, scale: f32) -> egui::Vec2 {
+    let (iw, ih) = (iw.max(1) as f32, ih as f32);
+    let k = (w / iw).min(scale);
+    egui::vec2(iw * k, ih * k)
+}
+
 pub fn short(e: &str) -> String {
     let l = e.lines().find(|l| !l.trim().is_empty()).unwrap_or(e).trim();
     if l.chars().count() > 70 {
         l.chars().take(70).collect::<String>() + "..."
     } else {
         l.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn diagrams_grow_with_the_font_but_fit_the_column() {
+        let s = super::scale(30.0);
+        assert_eq!(
+            super::shown_size([100, 50], 1000.0, s),
+            egui::vec2(200.0, 100.0)
+        );
+        assert_eq!(
+            super::shown_size([100, 50], 150.0, s),
+            egui::vec2(150.0, 75.0)
+        );
+        assert_eq!(
+            super::shown_size([100, 50], 1000.0, super::scale(15.0)),
+            egui::vec2(100.0, 50.0)
+        );
+        let (a, ja) = super::job("graph TD", true, 600.0, 2.0, 1.0);
+        let (b, jb) = super::job("graph TD", true, 600.0, 2.0, s);
+        assert_ne!(a, b);
+        assert_eq!(
+            (ja.w_pts * ja.ppp, jb.w_pts * jb.ppp),
+            (640.0 * 2.0, 640.0 * 2.0)
+        );
     }
 }

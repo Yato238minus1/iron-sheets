@@ -1,9 +1,9 @@
-//! Outline: headings of the active document, cursor heading highlighted.
 use super::outline_model::{OutlineModel, Refresh};
 use crate::command::Command;
 use crate::state::AppState;
 use crate::theme::{RowKind, focus_ring, row_text_color, selected_bg};
 use egui::{Align2, Key, Modifiers, Sense, WidgetInfo, pos2, vec2};
+use iron_sheets_app_core::i18n::tr;
 use std::time::Instant;
 
 const ROW_H: f32 = 22.0;
@@ -11,7 +11,6 @@ const ROW_H: f32 = 22.0;
 #[derive(Default)]
 pub struct OutlinePanel {
     pub model: OutlineModel,
-    /// Keyboard selection; kept across focus loss and cleared only when the active note changes.
     sel: Option<usize>,
     last_path: Option<std::path::PathBuf>,
     scroll_y: f32,
@@ -40,7 +39,6 @@ pub(super) struct PanelNav {
     pub esc: bool,
 }
 
-/// One focus stop for a whole virtualized list (rows come and go): keys pressed while it has focus.
 pub(super) fn panel_keys(ui: &mut egui::Ui, id: egui::Id) -> PanelNav {
     let r = ui.interact(
         ui.available_rect_before_wrap(),
@@ -90,8 +88,7 @@ pub(super) fn panel_keys(ui: &mut egui::Ui, id: egui::Id) -> PanelNav {
     })
 }
 
-/// Scroll offset that shows row `row` of a list scrolled to `scroll_y` in a view `view_h` high, if it changes.
-pub(super) fn reveal(row: usize, row_h: f32, scroll_y: f32, view_h: f32) -> Option<f32> {
+pub(crate) fn reveal(row: usize, row_h: f32, scroll_y: f32, view_h: f32) -> Option<f32> {
     let top = row as f32 * row_h;
     let vh = view_h.max(row_h);
     if top < scroll_y {
@@ -110,7 +107,7 @@ impl OutlinePanel {
             self.sel = None;
             self.last_path = None;
             ui.add_space(8.0);
-            ui.weak("No document open.");
+            ui.weak(tr("No document open."));
             self.model.clear();
             return;
         };
@@ -120,7 +117,7 @@ impl OutlinePanel {
         }
         let Some(doc) = state.docs.get(&path) else {
             ui.add_space(8.0);
-            ui.weak("Document not loaded.");
+            ui.weak(tr("Document not loaded."));
             return;
         };
         if let Refresh::Wait(d) =
@@ -133,7 +130,7 @@ impl OutlinePanel {
         if headings.is_empty() {
             self.sel = None;
             ui.add_space(8.0);
-            ui.weak("No headings.");
+            ui.weak(tr("No headings."));
             return;
         }
         let cur_head = self.model.current(

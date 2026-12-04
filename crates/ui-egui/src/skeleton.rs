@@ -1,8 +1,6 @@
-//! Faint placeholders in the final geometry of what they stand in for (shared by the editor, the Markdown preview and
-//! the Typst preview while their first content is still on its way).
 use egui::{Color32, Rect, pos2, vec2};
+use iron_sheets_app_core::i18n::tr;
 
-/// Placeholder fill; `pulse` breathes it (and asks for repaints) when animations are on.
 pub(crate) fn fill(ui: &egui::Ui, pulse: bool) -> Color32 {
     let blend = if pulse {
         let now = ui.input(|i| i.time);
@@ -19,7 +17,6 @@ pub(crate) fn fill(ui: &egui::Ui, pulse: bool) -> Color32 {
         .lerp_to_gamma(ui.visuals().weak_text_color(), blend)
 }
 
-/// Faint text rows (a title bar, then lines) starting at (`x`, top of `area`) and stopping at its bottom edge.
 pub(crate) fn text_rows(
     ui: &egui::Ui,
     area: Rect,
@@ -46,7 +43,6 @@ pub(crate) fn text_rows(
     }
 }
 
-/// An A4-shaped page filling the width of `area` (less `margin`), with faint text rows on it.
 #[cfg(feature = "typst")]
 pub(crate) fn page(ui: &mut egui::Ui, area: Rect, margin: f32, fill: Color32) {
     let w = (area.width() - 2.0 * margin).max(48.0);
@@ -67,7 +63,6 @@ pub(crate) fn page(ui: &mut egui::Ui, area: Rect, margin: f32, fill: Color32) {
     ui.allocate_rect(area, egui::Sense::hover());
 }
 
-/// Framed 4:3 placeholder box for an image whose background decode is still running.
 pub(crate) fn image_box(
     ui: &mut egui::Ui,
     area: Rect,
@@ -90,5 +85,5 @@ pub(crate) fn image_box(
     ui.painter()
         .rect_filled(box_rect.shrink(10.0), radius, fill);
     let resp = ui.allocate_rect(area, egui::Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Loading image"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, tr("Loading image")));
 }

@@ -1,0 +1,291 @@
+use super::mermaid::{DiagramText, Job, Label, Link, Rendered};
+use egui::{ColorImage, Rect, pos2};
+use std::hash::BuildHasher;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+const VERSION: &str = "iron-sheets-mermaid-2 mermaid-rs-renderer-0.3.1";
+const MAX_FILES: usize = 400;
+
+static DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_dir(dir: PathBuf) {
+    let _ = DIR.set(dir);
+}
+
+fn file(dir: &Path, job: &Job) -> PathBuf {
+    let key = rustc_hash::FxBuildHasher.hash_one((
+        VERSION,
+        &job.source,
+        job.dark,
+        job.w_pts.to_bits(),
+        job.ppp.to_bits(),
+    ));
+    dir.join(format!("{key:016x}.bin"))
+}
+
+pub fn load(job: &Job) -> Option<Rendered> {
+    load_from(DIR.get()?, job)
+}
+
+pub fn store(job: &Job, r: &Rendered) {
+    let Some(dir) = DIR.get() else { return };
+    if job.px_w.is_some() {
+        return;
+    }
+    let (dir, job, r) = (
+        dir.clone(),
+        job.clone(),
+        Rendered {
+            dims: r.dims,
+            image: r.image.clone(),
+            text: r.text.clone(),
+        },
+    );
+    let _ = std::thread::Builder::new()
+        .name("iron-sheets-mermaid-cache".into())
+        .spawn(move || {
+            store_to(&dir, &job, &r);
+            prune(&dir);
+        });
+}
+
+fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
+    if job.px_w.is_some() {
+        return None;
+    }
+    let bytes = std::fs::read(file(dir, job)).ok()?;
+    let mut r = Reader(&bytes);
+    let dims = [r.u32()?, r.u32()?];
+    let size = [r.f32()?, r.f32()?];
+    let n = r.u32()? as usize;
+    let mut labels = Vec::with_capacity(n.min(1024));
+    for _ in 0..n {
+        let rect = r.rect()?;
+        let size = r.f32()?;
+        let text = r.str()?;
+        let shape = if r.u8()? == 1 { Some(r.rect()?) } else { None };
+        let link = match r.u8()? {
+            1 => Some(Link::Url(r.str()?)),
+            2 => Some(Link::Note(r.str()?)),
+            _ => None,
+        };
+        let node = if r.u8()? == 1 { Some(r.str()?) } else { None };
+        labels.push(Label {
+            rect,
+            text,
+            size,
+            link,
+            shape,
+            node,
+        });
+    }
+    let png = image::load_from_memory_with_format(r.0, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let image = ColorImage::from_rgba_premultiplied(
+        [png.width() as usize, png.height() as usize],
+        png.as_raw(),
+    );
+    Some(Rendered {
+        dims,
+        image,
+        text: Arc::new(DiagramText { size, labels }),
+    })
+}
+
+fn store_to(dir: &Path, job: &Job, r: &Rendered) -> Option<()> {
+    let mut b = Vec::new();
+    let put_f32 = |b: &mut Vec<u8>, v: f32| b.extend_from_slice(&v.to_le_bytes());
+    let put_str = |b: &mut Vec<u8>, s: &str| {
+        b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    };
+    let put_rect = |b: &mut Vec<u8>, r: Rect| {
+        [r.min.x, r.min.y, r.max.x, r.max.y]
+            .into_iter()
+            .for_each(|v| put_f32(b, v))
+    };
+    b.extend_from_slice(&r.dims[0].to_le_bytes());
+    b.extend_from_slice(&r.dims[1].to_le_bytes());
+    put_f32(&mut b, r.text.size[0]);
+    put_f32(&mut b, r.text.size[1]);
+    b.extend_from_slice(&(r.text.labels.len() as u32).to_le_bytes());
+    for l in &r.text.labels {
+        put_rect(&mut b, l.rect);
+        put_f32(&mut b, l.size);
+        put_str(&mut b, &l.text);
+        match l.shape {
+            Some(s) => {
+                b.push(1);
+                put_rect(&mut b, s);
+            }
+            None => b.push(0),
+        }
+        match &l.link {
+            Some(Link::Url(u)) => {
+                b.push(1);
+                put_str(&mut b, u);
+            }
+            Some(Link::Note(n)) => {
+                b.push(2);
+                put_str(&mut b, n);
+            }
+            None => b.push(0),
+        }
+        match &l.node {
+            Some(n) => {
+                b.push(1);
+                put_str(&mut b, n);
+            }
+            None => b.push(0),
+        }
+    }
+    let [w, h] = r.image.size;
+    let rgba: Vec<u8> = r.image.pixels.iter().flat_map(|c| c.to_array()).collect();
+    let enc = image::codecs::png::PngEncoder::new_with_quality(
+        &mut b,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Adaptive,
+    );
+    image::ImageEncoder::write_image(
+        enc,
+        &rgba,
+        w as u32,
+        h as u32,
+        image::ExtendedColorType::Rgba8,
+    )
+    .ok()?;
+    std::fs::create_dir_all(dir).ok()?;
+    let path = file(dir, job);
+    let tmp = path.with_extension(format!("tmp{:x}", std::process::id()));
+    std::fs::write(&tmp, &b).ok()?;
+    std::fs::rename(&tmp, &path)
+        .ok()
+        .or_else(|| std::fs::remove_file(&tmp).ok())
+}
+
+fn prune(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if files.len() > MAX_FILES {
+        files.sort();
+        for (_, p) in &files[..files.len() - MAX_FILES] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (a, rest) = self.0.split_first_chunk::<N>()?;
+        self.0 = rest;
+        Some(*a)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take::<1>()?[0])
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take()?))
+    }
+    fn f32(&mut self) -> Option<f32> {
+        Some(f32::from_le_bytes(self.take()?))
+    }
+    fn rect(&mut self) -> Option<Rect> {
+        Some(Rect::from_min_max(
+            pos2(self.f32()?, self.f32()?),
+            pos2(self.f32()?, self.f32()?),
+        ))
+    }
+    fn str(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        if n > self.0.len() {
+            return None;
+        }
+        let (s, rest) = self.0.split_at(n);
+        self.0 = rest;
+        String::from_utf8(s.to_vec()).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cached_diagram_comes_back_identical() {
+        let dir = std::env::temp_dir().join(format!(
+            "iron-sheets-mermaid-cache-test-{}",
+            std::process::id()
+        ));
+        let job = Job {
+            source: "flowchart LR\n A[x] -->B\n click A \"https://a.b\"".into(),
+            dark: true,
+            w_pts: 640.0,
+            ppp: 2.0,
+            px_w: None,
+        };
+        assert!(load_from(&dir, &job).is_none());
+        let r = super::super::mermaid_render::render(&job).expect("renders");
+        store_to(&dir, &job, &r).expect("stored");
+        let c = load_from(&dir, &job).expect("cached");
+        assert_eq!(
+            (c.dims, c.image.size, &c.image.pixels),
+            (r.dims, r.image.size, &r.image.pixels)
+        );
+        assert_eq!(c.text.size, r.text.size);
+        let key = |t: &DiagramText| {
+            t.labels
+                .iter()
+                .map(|l| {
+                    (
+                        l.rect,
+                        l.text.clone(),
+                        l.size,
+                        l.link.clone(),
+                        l.shape,
+                        l.node.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(key(&c.text), key(&r.text));
+        assert!(
+            c.text.labels.iter().any(|l| l.link.is_some())
+                && c.text.labels.iter().any(|l| l.node.is_some()),
+            "the test covers a link and a node id"
+        );
+        assert!(
+            load_from(
+                &dir,
+                &Job {
+                    dark: false,
+                    ..job.clone()
+                }
+            )
+            .is_none()
+        );
+        assert!(
+            load_from(
+                &dir,
+                &Job {
+                    px_w: Some(4000.0),
+                    ..job.clone()
+                }
+            )
+            .is_none()
+        );
+        let f = file(&dir, &job);
+        let bytes = std::fs::read(&f).expect("file");
+        std::fs::write(&f, &bytes[..bytes.len() / 2]).expect("truncate");
+        assert!(load_from(&dir, &job).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

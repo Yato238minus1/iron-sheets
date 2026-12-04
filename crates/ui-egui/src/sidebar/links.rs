@@ -1,15 +1,16 @@
-//! Links panel: backlinks (background thread), outgoing links, tags.
 use super::links_model::{LinkRow, LinksModel};
-use super::outline::Jump;
+use super::outline::{Jump, PanelNav};
+use crate::command::Command;
 use crate::state::AppState;
 use egui::{Align2, Sense, WidgetInfo, pos2, vec2};
+use iron_sheets_app_core::i18n::tr;
+use std::path::Path;
 
 const ROW_H: f32 = 22.0;
 
 #[derive(Default)]
 pub struct LinksPanel {
     pub model: LinksModel,
-    /// Keyboard selection (row index and the row, so a rebuilt list drops it); preserved across focus loss.
     sel: Option<(usize, LinkRow)>,
     last_path: Option<std::path::PathBuf>,
     scroll_y: f32,
@@ -41,7 +42,6 @@ impl LinksPanel {
             return;
         }
         let mut out = Vec::new();
-        let rows = self.model.rows();
         let nt = ui.input(|i| i.modifiers.command);
         let pid = egui::Id::NULL.with("links_keys");
         if take_focus {
@@ -49,6 +49,20 @@ impl LinksPanel {
         }
         let nav = super::outline::panel_keys(ui, pid);
         let pid_focused = ui.memory(|m| m.has_focus(pid));
+        self.keys(&nav, path.as_deref(), nt, &mut out);
+        if nav.esc {
+            state.focus_editor = true;
+        }
+        let clicked = self.list(ui, pid_focused, path.as_deref(), nt, &mut out);
+        if clicked.is_some() {
+            self.sel = clicked;
+            ui.memory_mut(|m| m.request_focus(pid));
+        }
+        state.commands.extend(out);
+    }
+
+    fn keys(&mut self, nav: &PanelNav, path: Option<&Path>, nt: bool, out: &mut Vec<Command>) {
+        let rows = self.model.rows();
         if self
             .sel
             .as_ref()
@@ -88,12 +102,19 @@ impl LinksPanel {
         }
         if nav.enter {
             if let Some((_, row)) = &self.sel {
-                out.extend(row.command(path.as_deref(), nt));
+                out.extend(row.command(path, nt));
             }
         }
-        if nav.esc {
-            state.focus_editor = true;
-        }
+    }
+
+    fn list(
+        &mut self,
+        ui: &mut egui::Ui,
+        pid_focused: bool,
+        path: Option<&Path>,
+        nt: bool,
+        out: &mut Vec<Command>,
+    ) -> Option<(usize, LinkRow)> {
         let sel = self.sel.as_ref().map(|s| s.0);
         let mut area = egui::ScrollArea::vertical()
             .id_salt("links")
@@ -104,146 +125,27 @@ impl LinksPanel {
         let mut clicked = None;
         let sel_stroke = ui.visuals().selection.stroke;
         let ring_stroke = egui::Stroke::new((sel_stroke.width + 1.0).max(2.0), sel_stroke.color);
+        let rows = self.model.rows();
         let res = area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
             for i in range {
                 let row = &rows[i];
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-                // Middle-click acts like Ctrl+click: open in a new tab.
                 let mid = resp.middle_clicked();
                 let (hit, nt) = (resp.clicked() || mid, nt || mid);
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let painter = ui.painter().with_clip_rect(rect);
-                let pos = pos2(rect.left() + 6.0, rect.center().y);
-                if sel == Some(i) {
-                    painter.rect_filled(rect, 2.0, crate::theme::selected_bg(ui.visuals()));
-                }
-                if pid_focused && sel == Some(i) {
-                    ui.painter().rect_stroke(
-                        rect.shrink(1.0),
-                        crate::theme::tokens::RADIUS,
-                        ring_stroke,
-                        egui::StrokeKind::Inside,
-                    );
-                } else {
-                    crate::theme::focus_ring(ui, rect, &resp);
-                }
-                // Headers and notes are not targets: clicking them must not select a row Enter cannot open.
                 if hit && row.command(None, false).is_some() {
                     clicked = Some((i, row.clone()));
                 }
-                match row {
-                    LinkRow::Header(t) => {
-                        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, t));
-                        painter.text(
-                            pos,
-                            Align2::LEFT_CENTER,
-                            t,
-                            font,
-                            ui.visuals().strong_text_color(),
-                        );
-                    }
-                    LinkRow::Note(t) => {
-                        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, t));
-                        painter.text(
-                            pos,
-                            Align2::LEFT_CENTER,
-                            t,
-                            font,
-                            ui.visuals().weak_text_color(),
-                        );
-                    }
-                    LinkRow::Back { text, .. } => {
-                        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, text));
-                        if resp.hovered() {
-                            painter.rect_filled(
-                                rect,
-                                2.0,
-                                ui.visuals().widgets.hovered.weak_bg_fill,
-                            );
-                        }
-                        painter.text(
-                            pos + vec2(8.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            text,
-                            font,
-                            ui.visuals().hyperlink_color,
-                        );
-                        if hit {
-                            out.extend(row.command(path.as_deref(), nt));
-                        }
-                    }
-                    LinkRow::Out { text, resolved, .. } => {
-                        resp.widget_info(|| {
-                            let name = if *resolved {
-                                text.clone()
-                            } else {
-                                format!("{text} (unresolved)")
-                            };
-                            WidgetInfo::labeled(egui::Role::Button, true, &name)
-                        });
-                        if resp.hovered() {
-                            painter.rect_filled(
-                                rect,
-                                2.0,
-                                ui.visuals().widgets.hovered.weak_bg_fill,
-                            );
-                        }
-                        let c = if *resolved {
-                            ui.visuals().hyperlink_color
-                        } else {
-                            ui.visuals().warn_fg_color
-                        };
-                        let r = painter.text(
-                            pos + vec2(8.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            text,
-                            font.clone(),
-                            c,
-                        );
-                        if !*resolved {
-                            // Not colour alone: strike-through plus a text marker.
-                            painter.line_segment(
-                                [r.left_center(), r.right_center()],
-                                egui::Stroke::new(1.0, c),
-                            );
-                            painter.text(
-                                pos2(r.right() + 6.0, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                "unresolved",
-                                egui::TextStyle::Small.resolve(ui.style()),
-                                ui.visuals().weak_text_color(),
-                            );
-                        }
-                        if !*resolved && resp.hovered() {
-                            resp.clone()
-                                .on_hover_text("No note with this name in the workspace");
-                        }
-                        if hit {
-                            out.extend(row.command(path.as_deref(), nt));
-                        }
-                    }
-                    LinkRow::Tag(t) => {
-                        let label = format!("#{t}");
-                        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &label));
-                        if resp.hovered() {
-                            painter.rect_filled(
-                                rect,
-                                2.0,
-                                ui.visuals().widgets.hovered.weak_bg_fill,
-                            );
-                        }
-                        painter.text(
-                            pos + vec2(8.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            &label,
-                            font,
-                            ui.visuals().hyperlink_color,
-                        );
-                        if hit {
-                            out.extend(row.command(path.as_deref(), nt));
-                        }
-                    }
+                paint_row(
+                    ui,
+                    row,
+                    rect,
+                    resp,
+                    sel == Some(i),
+                    (pid_focused && sel == Some(i)).then_some(ring_stroke),
+                );
+                if hit {
+                    out.extend(row.command(path, nt));
                 }
             }
         });
@@ -257,10 +159,116 @@ impl LinksPanel {
         }
         self.scroll_y = res.state.clamped_offset().y;
         self.view_h = res.inner_rect.height();
-        if clicked.is_some() {
-            self.sel = clicked;
-            ui.memory_mut(|m| m.request_focus(pid));
+        clicked
+    }
+}
+
+fn paint_row(
+    ui: &egui::Ui,
+    row: &LinkRow,
+    rect: egui::Rect,
+    resp: egui::Response,
+    selected: bool,
+    ring: Option<egui::Stroke>,
+) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let painter = ui.painter().with_clip_rect(rect);
+    let pos = pos2(rect.left() + 6.0, rect.center().y);
+    if selected {
+        painter.rect_filled(rect, 2.0, crate::theme::selected_bg(ui.visuals()));
+    }
+    if let Some(ring) = ring {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            crate::theme::tokens::RADIUS,
+            ring,
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        crate::theme::focus_ring(ui, rect, &resp);
+    }
+    match row {
+        LinkRow::Header(t) => {
+            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, t));
+            painter.text(
+                pos,
+                Align2::LEFT_CENTER,
+                t,
+                font,
+                ui.visuals().strong_text_color(),
+            );
         }
-        state.commands.extend(out);
+        LinkRow::Note(t) => {
+            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, t));
+            painter.text(
+                pos,
+                Align2::LEFT_CENTER,
+                t,
+                font,
+                ui.visuals().weak_text_color(),
+            );
+        }
+        LinkRow::Back { text, .. } => {
+            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, text));
+            if resp.hovered() {
+                painter.rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            painter.text(
+                pos + vec2(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                text,
+                font,
+                ui.visuals().hyperlink_color,
+            );
+        }
+        LinkRow::Out { text, resolved, .. } => {
+            resp.widget_info(|| {
+                let name = if *resolved {
+                    text.clone()
+                } else {
+                    format!("{text} (unresolved)")
+                };
+                WidgetInfo::labeled(egui::Role::Button, true, &name)
+            });
+            if resp.hovered() {
+                painter.rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            let c = if *resolved {
+                ui.visuals().hyperlink_color
+            } else {
+                ui.visuals().warn_fg_color
+            };
+            let r = painter.text(pos + vec2(8.0, 0.0), Align2::LEFT_CENTER, text, font, c);
+            if !*resolved {
+                painter.line_segment(
+                    [r.left_center(), r.right_center()],
+                    egui::Stroke::new(1.0, c),
+                );
+                painter.text(
+                    pos2(r.right() + 6.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    "unresolved",
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            if !*resolved && resp.hovered() {
+                resp.on_hover_text(tr("No note with this name in the workspace"));
+            }
+        }
+        LinkRow::Tag(t) => {
+            let label = format!("#{t}");
+            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &label));
+            if resp.hovered() {
+                painter.rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            painter.text(
+                pos + vec2(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                &label,
+                font,
+                ui.visuals().hyperlink_color,
+            );
+        }
     }
 }

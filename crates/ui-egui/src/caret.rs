@@ -1,27 +1,14 @@
-//! Zed-style caret for the editor: glides to its new place and fades in and out instead of toggling.
-//!
-//! egui's `TextEdit` paints its own caret; when the "caret" animation is on the editor hides that one (transparent
-//! stroke, no blink) and paints this one. Positions are kept relative to the galley, so scrolling never makes the caret
-//! glide. The blink follows egui's rhythm (`on_duration` solid, `off_duration` hidden, restarting solid at every move or
-//! edit) with a short [`FADE`] at each edge. Repaints are asked for only while gliding and inside the fade windows.
 use crate::anim::ease_out;
 use egui::{Pos2, Vec2};
 
-/// Length of a fade in seconds, inside egui's on/off rhythm.
 pub const FADE: f32 = 0.1;
 
-/// A move farther than this many viewport heights (galley-relative, so a jump from find/goto or a far click) snaps instead of gliding.
 pub const SNAP_VIEWPORTS: f32 = 1.0;
 
-/// Frames after a find/goto jump during which the next caret move snaps (egui applies the jump one frame late).
-const JUMP_FRAMES: u8 = 3;
-
-/// Gliding across the whole screen looks wrong: snap when the move is longer than [`SNAP_VIEWPORTS`] viewports.
 pub fn snap(delta: Vec2, view_h: f32) -> bool {
     delta.length() > view_h * SNAP_VIEWPORTS
 }
 
-/// Position `t0 + dur` seconds into a glide from `from` to `to` (eased out) and whether it is still moving.
 pub fn glide(from: Pos2, to: Pos2, t0: f64, now: f64, dur: f32) -> (Pos2, bool) {
     if dur <= 0.0 || from == to || now >= t0 + dur as f64 {
         return (to, false);
@@ -32,14 +19,13 @@ pub fn glide(from: Pos2, to: Pos2, t0: f64, now: f64, dur: f32) -> (Pos2, bool) 
     )
 }
 
-/// Glide length in seconds: the `ms` setting, scaled like every other animation by the "Animation speed" setting
-/// (`anim_time` is [`crate::anim::DURATION`] divided by that speed, 0 with animations off).
 pub fn duration(ms: u32, anim_time: f32) -> f32 {
+    if ms == 0 {
+        return 0.0;
+    }
     ms.clamp(10, 200) as f32 / 1000.0 * anim_time / crate::anim::DURATION
 }
 
-/// Where the trail's tail is: the same move, squared-eased so it lags the head. `dur` is the tail's own, longer duration
-/// (glide plus lag), so it keeps moving after the head has arrived and collapses into it at `t0 + dur`.
 pub fn tail(from: Pos2, to: Pos2, t0: f64, now: f64, dur: f32) -> Pos2 {
     if dur <= 0.0 || now >= t0 + dur as f64 {
         return to;
@@ -48,22 +34,17 @@ pub fn tail(from: Pos2, to: Pos2, t0: f64, now: f64, dur: f32) -> Pos2 {
     from.lerp(to, e * e)
 }
 
-/// Longest tail lag in ms (setting range) and the most rows a smear may span; farther moves have no trail.
 pub const TRAIL_MAX_MS: u32 = 300;
 pub const TRAIL_ROWS: f32 = 3.0;
 
-/// Tail lag in seconds: the `ms` setting (0 = no trail), scaled by "Animation speed" like [`duration`].
 pub fn trail_lag(ms: u32, anim_time: f32) -> f32 {
     ms.min(TRAIL_MAX_MS) as f32 / 1000.0 * anim_time / crate::anim::DURATION
 }
 
-/// A vertical move of `dy` points between rows `row_h` high is smeared only up to [`TRAIL_ROWS`] rows.
 pub fn trail_fits(dy: f32, row_h: f32) -> bool {
     dy.abs() <= row_h * TRAIL_ROWS
 }
 
-/// Caret opacity `since` seconds after the last move, and the seconds until it next changes (0 while fading).
-/// Solid for `on - fade`, fades out over `fade`, hidden for `off - fade`, fades in over `fade`, repeat.
 pub fn blink(since: f64, on: f32, off: f32, fade: f32) -> (f32, f32) {
     let total = on + off;
     let fade = fade.min(on).min(off).max(f32::EPSILON);
@@ -83,45 +64,30 @@ pub fn blink(since: f64, on: f32, off: f32, fade: f32) -> (f32, f32) {
     }
 }
 
-/// What [`Caret::paint`] needs from the editor for one frame.
-pub struct Draw<'a> {
-    pub range: Option<egui::text::CCursorRange>,
-    pub key: (u64, u64),
-    pub galley: &'a egui::Galley,
-    pub galley_pos: Pos2,
-    pub clip: egui::Rect,
-    pub changed: bool,
-    pub view_h: f32,
-    /// Glide length setting in ms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
     pub glide_ms: u32,
-    /// Trail lag in ms (0 = no trail), opacity at the head and tail thickness as a fraction of the caret height.
     pub trail_ms: u32,
     pub trail_opacity: f32,
     pub trail_width: f32,
 }
 
-/// What the painted caret remembers between frames.
 #[derive(Default)]
 pub struct Caret {
     key: Option<(u64, u64)>,
     idx: usize,
     from: Pos2,
     to: Pos2,
+    tail: Pos2,
     t0: f64,
     reset: f64,
-    jump: u8,
-    /// An IME composition is in progress (egui paints the preedit caret itself).
-    pub composing: bool,
-    /// Where the caret was painted last (galley-relative), for tests.
     pub painted: Pos2,
     pub animating: bool,
     pub alpha: f32,
-    /// Distance between the head and the tail of the trail last painted (0 when none), for tests.
     pub trail_len: f32,
 }
 
 impl Caret {
-    /// The caret is not shown (no focus): the next appearance starts solid and snaps.
     pub fn hide(&mut self) {
         self.key = None;
         self.animating = false;
@@ -129,52 +95,31 @@ impl Caret {
         self.alpha = 0.0;
     }
 
-    /// Follow IME events: a non-empty preedit starts a composition, an empty one or a commit ends it.
-    pub fn track_ime(&mut self, events: &[egui::Event]) {
-        for e in events {
-            match e {
-                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-                    self.composing = !text.is_empty()
-                }
-                egui::Event::Ime(egui::ImeEvent::Commit(_)) => self.composing = false,
-                _ => {}
-            }
-        }
-    }
-
-    /// A find/goto jump is coming: snap instead of gliding.
-    pub fn jump(&mut self) {
-        self.jump = JUMP_FRAMES;
-    }
-
-    /// One frame. `(key, idx)`: `key` identifies the editor (tab and navigation), `idx` is the primary caret's char index; `changed`
-    /// says the text was edited, `target` the caret's top in galley coordinates. Returns the position to paint and
-    /// whether a glide is in progress. A moved caret restarts the blink solid.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         now: f64,
         dur: f32,
+        lag: f32,
         (key, idx): ((u64, u64), usize),
         changed: bool,
         target: Pos2,
         view_h: f32,
     ) -> (Pos2, bool) {
         let same = self.key == Some(key);
-        let jumping = self.jump > 0;
-        self.jump = self.jump.saturating_sub(1);
         if !same || idx != self.idx || changed {
             self.reset = now;
         }
         if !same {
-            (self.from, self.to) = (target, target);
+            (self.from, self.to, self.tail) = (target, target, target);
         } else if target != self.to {
             let (cur, _) = glide(self.from, self.to, self.t0, now, dur);
+            let left = tail(self.tail, self.to, self.t0, now, dur + lag);
             let moved = idx != self.idx || changed;
-            // shortcut: a reflow that moves the caret without moving it in the text (resize, zoom) snaps; fine, no glide wanted.
-            self.from = if moved && !jumping && dur > 0.0 && !snap(target - cur, view_h) {
-                cur
+            (self.from, self.tail) = if moved && dur > 0.0 && !snap(target - cur, view_h) {
+                (cur, left)
             } else {
-                target
+                (target, target)
             };
             (self.to, self.t0) = (target, now);
         }
@@ -184,55 +129,52 @@ impl Caret {
         (p, animating)
     }
 
-    /// Paint the caret (colour, width and rhythm of egui's) and ask for the repaints it needs: every frame while
-    /// gliding, only inside the fade windows while blinking, none without focus (`d.range` is `None`).
-    pub fn paint(&mut self, ui: &egui::Ui, d: Draw) {
-        let Some(range) = d.range else {
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_row(
+        &mut self,
+        ui: &egui::Ui,
+        row: Option<egui::Rect>,
+        key_idx: ((u64, u64), usize),
+        changed: bool,
+        view_h: f32,
+        clip: egui::Rect,
+        look: Look,
+        origin: Pos2,
+    ) {
+        let Some(r) = row else {
             self.hide();
             return;
         };
-        let style = ui.visuals().text_cursor.clone(); // the editor's own override is scoped to its child ui
+        let style = ui.visuals().text_cursor.clone();
         let now = ui.input(|i| i.time);
-        let dur = duration(d.glide_ms, ui.style().animation_time);
-        // Like egui: the row's box, a little taller than the text.
-        let r = d.galley.pos_from_cursor(range.primary).expand(1.5);
-        let (p, gliding) = self.update(
-            now,
-            dur,
-            (d.key, range.primary.index.into()),
-            d.changed,
-            r.center_top(),
-            d.view_h,
-        );
+        let dur = duration(look.glide_ms, ui.style().animation_time);
+        let lag = trail_lag(look.trail_ms, ui.style().animation_time);
+        let (p, gliding) = self.update(now, dur, lag, key_idx, changed, r.center_top(), view_h);
         let (alpha, wake) = if style.blink {
             blink(self.since(now), style.on_duration, style.off_duration, FADE)
         } else {
             (1.0, f32::INFINITY)
         };
         self.alpha = alpha;
-        let top = p + d.galley_pos.to_vec2();
+        let top = p + origin.to_vec2();
         if alpha > 0.0 {
             let stroke =
                 egui::Stroke::new(style.stroke.width, style.stroke.color.gamma_multiply(alpha));
-            ui.painter_at(d.clip)
+            ui.painter_at(clip)
                 .line_segment([top, top + egui::vec2(0.0, r.height())], stroke);
         }
         self.trail_len = 0.0;
-        // A smear from the full-height head to a thinner tail that keeps easing after the head has arrived.
-        let lag = trail_lag(d.trail_ms, ui.style().animation_time);
-        // shortcut: a new move restarts the tail at the head's current place, so fast typing smears one step; upgrade by carrying the tail over.
-        let moving = lag > 0.0 && self.from != self.to && now < self.t0 + (dur + lag) as f64;
-        let t = tail(self.from, self.to, self.t0, now, dur + lag) + d.galley_pos.to_vec2();
+        let moving = lag > 0.0 && self.tail != self.to && now < self.t0 + (dur + lag) as f64;
+        let t = tail(self.tail, self.to, self.t0, now, dur + lag) + origin.to_vec2();
         let h = r.height();
-        let trailing = moving && trail_fits(self.to.y - self.from.y, h);
+        let trailing = moving && trail_fits(self.to.y - self.tail.y, h);
         if trailing {
             self.trail_len = (top - t).length();
-            let half = d.trail_width.clamp(0.0, 1.0) * h / 2.0;
+            let half = look.trail_width.clamp(0.0, 1.0) * h / 2.0;
             let cy = t.y + h / 2.0;
             let col = |a: f32| style.stroke.color.gamma_multiply(a);
-            // A same-row smear is a bit lighter so it does not read as a selection.
             let head =
-                col(d.trail_opacity.clamp(0.1, 1.0) * ((top.y - t.y) / h).abs().clamp(0.6, 1.0));
+                col(look.trail_opacity.clamp(0.1, 1.0) * ((top.y - t.y) / h).abs().clamp(0.6, 1.0));
             let mut m = egui::Mesh::default();
             m.colored_vertex(top, head);
             m.colored_vertex(top + egui::vec2(0.0, h), head);
@@ -240,7 +182,7 @@ impl Caret {
             m.colored_vertex(egui::pos2(t.x, cy - half), col(0.0));
             m.add_triangle(0, 1, 2);
             m.add_triangle(0, 2, 3);
-            ui.painter_at(d.clip).add(m);
+            ui.painter_at(clip).add(m);
         }
         if gliding || trailing || wake == 0.0 {
             ui.request_repaint();
@@ -249,7 +191,6 @@ impl Caret {
         }
     }
 
-    /// Seconds since the last move or edit, for [`blink`].
     pub fn since(&self, now: f64) -> f64 {
         now - self.reset
     }
@@ -285,6 +226,11 @@ mod tests {
             "speed 2 halves it"
         );
         assert_eq!(duration(45, 0.0), 0.0, "animations off");
+        assert_eq!(
+            duration(0, crate::anim::DURATION),
+            0.0,
+            "0 ms is no glide, not the 10 ms floor"
+        );
     }
 
     #[test]
@@ -367,70 +313,66 @@ mod tests {
     }
 
     #[test]
-    fn update_glides_on_a_step_snaps_on_tab_change_jump_and_far_move() {
+    fn a_new_move_keeps_the_trail_where_it_was() {
         let mut c = Caret::default();
         let k = (1, 0);
-        // First sight: no glide.
+        let (dur, lag) = (0.05, 0.2);
+        c.update(0.0, dur, lag, (k, 0), false, pos2(0.0, 0.0), 600.0);
+        c.update(1.0, dur, lag, (k, 1), true, pos2(8.0, 0.0), 600.0);
+        let left = tail(c.tail, c.to, c.t0, 1.04, dur + lag);
+        assert!(
+            left.x > 0.0 && left.x < 8.0,
+            "the tail is on its way: {left:?}"
+        );
+        c.update(1.04, dur, lag, (k, 2), true, pos2(16.0, 0.0), 600.0);
         assert_eq!(
-            c.update(0.0, 0.08, (k, 0), false, pos2(0.0, 0.0), 600.0),
+            c.tail, left,
+            "the next move starts the tail where it was, not at the head"
+        );
+        assert!(c.from.x > left.x, "the head is ahead of the tail");
+        c.update(9.0, dur, lag, (k, 3), true, pos2(0.0, 900.0), 600.0);
+        assert_eq!(c.tail, pos2(0.0, 900.0), "a far move snaps the tail too");
+    }
+
+    #[test]
+    fn update_glides_on_a_step_snaps_on_tab_change_and_far_move() {
+        let mut c = Caret::default();
+        let k = (1, 0);
+        assert_eq!(
+            c.update(0.0, 0.08, 0.0, (k, 0), false, pos2(0.0, 0.0), 600.0),
             (pos2(0.0, 0.0), false)
         );
-        // One typed char: glides.
-        let (p, on) = c.update(1.0, 0.08, (k, 1), true, pos2(8.0, 0.0), 600.0);
+        let (p, on) = c.update(1.0, 0.08, 0.0, (k, 1), true, pos2(8.0, 0.0), 600.0);
         assert!(on && p.x == 0.0);
-        let (p, on) = c.update(1.04, 0.08, (k, 1), false, pos2(8.0, 0.0), 600.0);
+        let (p, on) = c.update(1.04, 0.08, 0.0, (k, 1), false, pos2(8.0, 0.0), 600.0);
         assert!(on && p.x > 0.0 && p.x < 8.0);
         assert_eq!(
-            c.update(1.1, 0.08, (k, 1), false, pos2(8.0, 0.0), 600.0),
+            c.update(1.1, 0.08, 0.0, (k, 1), false, pos2(8.0, 0.0), 600.0),
             (pos2(8.0, 0.0), false)
         );
-        // Far move snaps; other tab snaps; same index but moved caret (reflow) snaps.
         assert!(
-            !c.update(2.0, 0.08, (k, 9), false, pos2(8.0, 900.0), 600.0)
+            !c.update(2.0, 0.08, 0.0, (k, 9), false, pos2(8.0, 900.0), 600.0)
                 .1
         );
         assert!(
-            !c.update(3.0, 0.08, ((2, 0), 9), false, pos2(8.0, 20.0), 600.0)
+            !c.update(3.0, 0.08, 0.0, ((2, 0), 9), false, pos2(8.0, 20.0), 600.0)
                 .1
         );
         assert!(
-            !c.update(4.0, 0.08, ((2, 0), 9), false, pos2(40.0, 20.0), 600.0)
-                .1
-        );
-        // A find/goto jump (flagged a frame before the caret moves) snaps.
-        c.jump();
-        assert!(
-            !c.update(5.0, 0.08, ((2, 0), 9), false, pos2(40.0, 20.0), 600.0)
+            !c.update(4.0, 0.08, 0.0, ((2, 0), 9), false, pos2(40.0, 20.0), 600.0)
                 .1
         );
         assert!(
-            !c.update(5.1, 0.08, ((2, 0), 30), false, pos2(80.0, 40.0), 600.0)
+            c.update(6.0, 0.08, 0.0, ((2, 0), 10), false, pos2(48.0, 20.0), 600.0)
                 .1
         );
-        // A jump that lands on the same index must not make a later arrow move snap.
-        c.jump();
-        for t in 0..4 {
-            c.update(
-                5.2 + t as f64 * 0.1,
-                0.08,
-                ((2, 0), 30),
-                false,
-                pos2(80.0, 40.0),
-                600.0,
-            );
-        }
-        assert!(
-            c.update(6.0, 0.08, ((2, 0), 31), false, pos2(88.0, 40.0), 600.0)
-                .1
-        );
-        // Hiding forgets everything; animations off (dur 0) never glide.
         c.hide();
         assert!(
-            !c.update(6.0, 0.0, ((2, 0), 31), true, pos2(90.0, 40.0), 600.0)
+            !c.update(6.0, 0.0, 0.0, ((2, 0), 31), true, pos2(90.0, 40.0), 600.0)
                 .1
         );
         assert!(
-            !c.update(7.0, 0.0, ((2, 0), 32), true, pos2(98.0, 40.0), 600.0)
+            !c.update(7.0, 0.0, 0.0, ((2, 0), 32), true, pos2(98.0, 40.0), 600.0)
                 .1
         );
     }

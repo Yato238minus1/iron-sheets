@@ -1,8 +1,7 @@
-//! Background image decoding for the Markdown preview: dimensions first (so layout does not jump),
-//! then the downscaled pixels. Textures are kept under a byte cap.
 use super::mermaid;
 #[cfg(feature = "excalidraw")]
 use crate::preview::excalidraw::{self, RenderError};
+use crate::tiles::{self, Tiled};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 #[cfg(feature = "excalidraw")]
@@ -18,15 +17,13 @@ use std::time::{Duration, Instant};
 const MAX_SIDE: u32 = 2048;
 const TEXTURE_CAP_BYTES: usize = 192 * 1024 * 1024;
 const MAX_JOBS: usize = 3;
-/// Texture uploads per frame stop once this many bytes are in (at least one image always goes): a 2048 px image is
-/// 16 MB, and uploading a dozen in one frame is a visible hitch.
 const UPLOAD_BYTES_PER_FRAME: usize = 8 * 1024 * 1024;
-/// A changed diagram renders this long after its last edit.
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(300);
-/// A render that failed for load reasons is tried again after this.
 const RETRY: Duration = Duration::from_secs(1);
-/// A zoomed raster for the viewers starts this long after the zoom stopped changing its size class.
 const ZOOM_DEBOUNCE: Duration = Duration::from_millis(250);
+const PROBE_WAIT: Duration = Duration::from_millis(2);
+
+type Probe = (PathBuf, Result<[u32; 2], String>);
 
 #[cfg(feature = "excalidraw")]
 #[derive(Clone)]
@@ -51,97 +48,85 @@ enum Msg {
     Dims(PathBuf, [u32; 2]),
     Done(
         PathBuf,
-        ColorImage,
+        Tiled<ColorImage>,
         Option<[u32; 2]>,
         Option<Arc<mermaid::DiagramText>>,
     ),
     Failed(PathBuf, String),
-    /// Failed for load reasons (not the content): try again later.
     Retry(PathBuf),
 }
 
 enum Entry {
-    /// Only the size is known (header read, or the texture was evicted): no decode until it is painted.
+    Probing,
     Sized([u32; 2]),
-    /// Job queued or running; dimensions known once read.
     Loading {
         dims: Option<[u32; 2]>,
     },
     Ready {
         dims: [u32; 2],
-        tex: TextureHandle,
+        tex: Tiled<TextureHandle>,
         bytes: usize,
         used: u64,
-        /// Selectable text and links (diagrams).
         text: Option<Arc<mermaid::DiagramText>>,
     },
     Failed(String),
 }
 
-/// The diagram of a (note, line) slot: the current key and the last key that rendered (still shown while the
-/// current one renders or fails).
 struct Slot {
     key: PathBuf,
     good: Option<PathBuf>,
 }
 
-/// What to paint for a diagram block.
 #[derive(Debug)]
 pub struct Mer {
-    /// The cache key whose texture to paint (the last good render while the current source has not rendered).
     pub path: PathBuf,
     pub info: ImgInfo,
-    /// The current source failed (and `path` is the last good render).
     pub err: Option<String>,
-    /// `path` is not rendered yet or the current source still is: layout again when it is.
     pub pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImgInfo {
-    /// Dimensions not known yet.
     Unknown,
-    /// Original pixel size.
     Known([u32; 2]),
     Failed(String),
 }
 
 type UploadItem = (
     PathBuf,
-    ColorImage,
+    Tiled<ColorImage>,
     Option<[u32; 2]>,
     Option<Arc<mermaid::DiagramText>>,
 );
 
 pub struct ImageCache {
     entries: FxHashMap<PathBuf, Entry>,
-    /// Waiting for a job, oldest first: images in the order they were painted without a texture (top of the screen first).
     queue: VecDeque<PathBuf>,
-    /// Decoded, waiting for a texture upload (the per-frame cap).
     uploads: VecDeque<UploadItem>,
-    /// Mermaid diagrams & Excalidraw embeds: the cache key stands in for a path and the job says how to render it.
     jobs: FxHashMap<PathBuf, RenderJob>,
-    /// Jobs that start at the given time (debounce, retry).
     delayed: Vec<(Instant, PathBuf)>,
-    /// Size of every diagram rendered so far, by cache key: a diagram that comes back (note reopened, scrolled far
-    /// away and released) reserves its real size before it renders again.
     sizes: FxHashMap<PathBuf, [u32; 2]>,
-    /// The diagram key of each (note, first line) slot: a new key for a slot replaces the old one.
     slots: FxHashMap<u64, Slot>,
-    /// The zoomed raster of each viewer (0 fullscreen, 1 window), at most one each.
     zoom: [Option<PathBuf>; 2],
-    /// `tick` when the previous poll started: what was painted after it is on screen and not evicted.
     mark: u64,
     running: usize,
+    probe_tx: Option<Sender<PathBuf>>,
+    probe_out: Sender<Probe>,
+    probe_in: Receiver<Probe>,
+    probing: usize,
+    wait_left: Duration,
+    waker: Arc<std::sync::OnceLock<Context>>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     bytes: usize,
     tick: u64,
+    created: FxHashMap<String, PathBuf>,
 }
 
 impl Default for ImageCache {
     fn default() -> Self {
         let (tx, rx) = unbounded();
+        let (probe_out, probe_in) = unbounded();
         ImageCache {
             entries: Default::default(),
             queue: VecDeque::new(),
@@ -153,22 +138,42 @@ impl Default for ImageCache {
             zoom: [None, None],
             mark: 0,
             running: 0,
+            probe_tx: None,
+            probe_out,
+            probe_in,
+            probing: 0,
+            wait_left: PROBE_WAIT,
+            waker: Default::default(),
             tx,
             rx,
             bytes: 0,
             tick: 0,
+            created: Default::default(),
         }
     }
 }
 
 impl ImageCache {
     pub fn in_flight(&self) -> usize {
-        self.running + self.queue.len() + self.uploads.len()
+        self.running + self.probing + self.queue.len() + self.uploads.len()
     }
 
-    /// Drain finished jobs and start queued ones. Returns true when something changed.
+    pub fn take_wait(&mut self) -> Duration {
+        std::mem::take(&mut self.wait_left)
+    }
+
+    pub fn set_wait(&mut self, wait: Duration) {
+        self.wait_left = wait;
+    }
+
     pub fn poll(&mut self, ctx: &Context) -> bool {
+        let _ = self.waker.set(ctx.clone());
+        self.wait_left = PROBE_WAIT;
         let mut changed = false;
+        while let Ok(m) = self.probe_in.try_recv() {
+            changed = true;
+            self.probed(m);
+        }
         while let Ok(m) = self.rx.try_recv() {
             changed = true;
             match m {
@@ -200,13 +205,10 @@ impl ImageCache {
             let Some((p, img, dims_pts, text)) = self.uploads.pop_front() else {
                 break;
             };
-            // The diagram was replaced while it rendered.
             if !self.entries.contains_key(&p) {
                 continue;
             }
             changed = true;
-            // A diagram's size is its SVG size, never its pixels (a second render of a key whose entry is
-            // already Ready would otherwise take the raster size, `ppp` times too big, and scale the text overlay).
             let dims = match (dims_pts, &text, self.entries.get(&p)) {
                 (Some(d), _, _) => d,
                 (_, Some(t), _) => [t.size[0].ceil() as u32, t.size[1].ceil() as u32],
@@ -218,9 +220,9 @@ impl ImageCache {
             }
             let bytes = img.size[0] * img.size[1] * 4;
             uploaded += bytes;
-            let tex = ctx.load_texture(
-                format!("md-img:{}", p.display()),
-                img,
+            let tex = img.load(
+                ctx,
+                &format!("md-img:{}", p.display()),
                 TextureOptions::LINEAR,
             );
             self.bytes += bytes;
@@ -252,7 +254,6 @@ impl ImageCache {
         self.queue.extend(due.into_iter().map(|(_, p)| p));
         let shown = std::mem::replace(&mut self.mark, self.tick);
         self.evict(shown);
-        // Finished decodes still waiting for their upload count too, so the backlog stays bounded.
         while self.running + self.uploads.len() < MAX_JOBS {
             let Some(p) = self.queue.pop_front() else {
                 break;
@@ -283,39 +284,99 @@ impl ImageCache {
         changed
     }
 
-    /// Dimensions (and failure) of `path`; starts loading on first use.
     pub fn info(&mut self, path: &Path) -> ImgInfo {
         match self.entries.get(path) {
             Some(Entry::Sized(d)) | Some(Entry::Loading { dims: Some(d) }) => ImgInfo::Known(*d),
-            Some(Entry::Loading { dims: None }) => ImgInfo::Unknown,
+            Some(Entry::Probing) | Some(Entry::Loading { dims: None }) => ImgInfo::Unknown,
             Some(Entry::Ready { dims, .. }) => ImgInfo::Known(*dims),
             Some(Entry::Failed(e)) => ImgInfo::Failed(e.clone()),
+            None if is_network(path) => {
+                self.entries
+                    .insert(path.to_path_buf(), Entry::Loading { dims: None });
+                self.queue.push_back(path.to_path_buf());
+                ImgInfo::Unknown
+            }
             None => {
-                let p = path.to_path_buf();
-                // The size comes from the header (a few hundred bytes), so layout is final before any decode. The
-                // decode starts when the image is painted (`texture`), never from here: a note with hundreds of photos
-                // must not decode them all while idle.
-                // shortcut: the read is on the UI thread, so a network path or a special file skips it (the decode
-                // worker reports the size then, 80 px placeholder meanwhile); a slow disk still stalls one layout.
-                if !header_read_is_cheap(path) {
-                    self.entries
-                        .insert(p.clone(), Entry::Loading { dims: None });
-                    self.queue.push_back(p);
-                    return ImgInfo::Unknown;
-                }
-                match image::image_dimensions(path) {
-                    Ok((w, h)) => {
-                        self.entries.insert(p, Entry::Sized([w, h]));
-                        ImgInfo::Known([w, h])
-                    }
-                    Err(e) => {
-                        let e = e.to_string();
-                        self.entries.insert(p, Entry::Failed(e.clone()));
-                        ImgInfo::Failed(e)
-                    }
+                self.probe(path.to_path_buf());
+                self.await_probe(path);
+                match self.entries.get(path) {
+                    Some(Entry::Sized(d)) => ImgInfo::Known(*d),
+                    Some(Entry::Failed(e)) => ImgInfo::Failed(e.clone()),
+                    _ => ImgInfo::Unknown,
                 }
             }
         }
+    }
+
+    fn probed(&mut self, (p, r): Probe) {
+        self.probing = self.probing.saturating_sub(1);
+        if let Some(entry @ (Entry::Probing | Entry::Sized(_) | Entry::Failed(_))) =
+            self.entries.get_mut(&p)
+        {
+            *entry = r.map_or_else(Entry::Failed, Entry::Sized);
+        }
+    }
+
+    fn await_probe(&mut self, path: &Path) {
+        while matches!(self.entries.get(path), Some(Entry::Probing)) && !self.wait_left.is_zero() {
+            let t = Instant::now();
+            let r = self.probe_in.recv_timeout(self.wait_left);
+            self.wait_left = self.wait_left.saturating_sub(t.elapsed());
+            match r {
+                Ok(m) => self.probed(m),
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn probe(&mut self, p: PathBuf) {
+        self.entries.insert(p.clone(), Entry::Probing);
+        self.probing += 1;
+        let p = match &self.probe_tx {
+            Some(tx) => match tx.send(p) {
+                Ok(()) => return,
+                Err(e) => e.0,
+            },
+            None => p,
+        };
+        let (tx, rx) = unbounded();
+        let (out, waker) = (self.probe_out.clone(), self.waker.clone());
+        let spawned = std::thread::Builder::new()
+            .name("iron-sheets-md-probe".into())
+            .spawn(move || prober(rx, out, waker));
+        if spawned.is_ok() && tx.send(p.clone()).is_ok() {
+            self.probe_tx = Some(tx);
+        } else {
+            self.probing -= 1;
+            self.entries
+                .insert(p, Entry::Failed("the image worker did not start".into()));
+        }
+    }
+
+    pub fn forget(&mut self, path: &Path) -> bool {
+        if self.entries.contains_key(path) {
+            self.drop_entry(path);
+            self.sizes.remove(path);
+            self.probe(path.to_path_buf());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn note_created(&mut self, path: PathBuf) {
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return;
+        };
+        if self.created.len() >= 64 {
+            self.created.clear();
+        }
+        self.forget(&path);
+        self.created.insert(name, path);
+    }
+
+    pub fn created(&self, name: &str) -> Option<&Path> {
+        self.created.get(name).map(PathBuf::as_path)
     }
 
     fn drop_entry(&mut self, k: &Path) {
@@ -327,7 +388,6 @@ impl ImageCache {
         }
     }
 
-    /// `drop_entry` unless another slot still shows `k` (two identical diagrams share one key).
     fn release(&mut self, k: &Path) {
         if !self
             .slots
@@ -345,10 +405,6 @@ impl ImageCache {
         }
     }
 
-    /// Like `info` for a Mermaid diagram; `key` identifies (source, theme, width) and is never a real path. `slot`
-    /// identifies the block. A new key for a known slot (the source was edited) waits for the typing to stop; the
-    /// last good render stays shown meanwhile and when the new source fails. `hold` (setting "On save", note not
-    /// saved): an edited block keeps its last render and nothing new starts.
     pub fn mermaid(
         &mut self,
         key: &Path,
@@ -453,7 +509,6 @@ impl ImageCache {
         }
     }
 
-    /// Selectable text and links of a rendered diagram.
     pub fn texts(&self, path: &Path) -> Option<Arc<mermaid::DiagramText>> {
         match self.entries.get(path) {
             Some(Entry::Ready { text, .. }) => text.clone(),
@@ -461,7 +516,6 @@ impl ImageCache {
         }
     }
 
-    /// Where to look for the diagram of `slot` now: its current key, or the last good one while that renders or fails.
     pub fn slot_path(&self, slot: u64) -> Option<PathBuf> {
         let s = self.slots.get(&slot)?;
         if !self.entries.contains_key(&s.key) {
@@ -476,12 +530,10 @@ impl ImageCache {
         )
     }
 
-    /// The key `slot` was last asked for (in "On save" hold, the held one).
     pub fn slot_key(&self, slot: u64) -> Option<&Path> {
         self.slots.get(&slot).map(|s| s.key.as_path())
     }
 
-    /// Natural size of a diagram whose dimensions are known (never starts a job).
     pub fn dims(&self, path: &Path) -> Option<[u32; 2]> {
         match self.entries.get(path) {
             Some(Entry::Ready { dims, .. })
@@ -491,23 +543,20 @@ impl ImageCache {
         }
     }
 
-    /// A raster of diagram `base` at least `need_px` wide for viewer `viewer` (0 fullscreen, 1 window), once rendered;
-    /// `None` while it renders or when the base raster is sharp enough (the caller then scales the base texture).
-    /// Each viewer keeps one; `release_zoom` frees it.
     pub fn zoom_texture(
         &mut self,
         base: &Path,
         need_px: f32,
         viewer: usize,
-    ) -> Option<TextureHandle> {
-        let base_w = match self.entries.get(base) {
-            Some(Entry::Ready { tex, .. }) => tex.size()[0] as f32,
+    ) -> Option<Tiled<TextureHandle>> {
+        let (base_w, dims) = match self.entries.get(base) {
+            Some(Entry::Ready { tex, dims, .. }) => (tex.size[0] as f32, dims.map(|v| v as f32)),
             _ => return None,
         };
         if need_px <= base_w * 1.05 {
             return None;
         }
-        let bucket = (need_px.ceil() as u32).next_power_of_two().min(8192);
+        let bucket = tiles::zoom_bucket(need_px, dims);
         let key = PathBuf::from(format!("{}@{bucket}@{viewer}", base.display()));
         if self.zoom[viewer].as_ref() != Some(&key) {
             self.release_zoom(viewer);
@@ -534,31 +583,37 @@ impl ImageCache {
         }
     }
 
-    /// Frees the zoomed raster (and a pending job for it) of a viewer that closed or switched diagram.
     pub fn release_zoom(&mut self, viewer: usize) {
         if let Some(k) = self.zoom[viewer].take() {
             self.drop_entry(&k);
         }
     }
 
-    /// The texture when decoded.
     pub fn texture(&mut self, path: &Path) -> Option<TextureHandle> {
+        let t = self.shown(path)?;
+        debug_assert!(t.parts.len() <= 1, "base images fit one texture");
+        t.parts.first().map(|(_, h)| h.clone())
+    }
+
+    pub fn tiles(&mut self, path: &Path) -> Option<Tiled<TextureHandle>> {
+        self.shown(path).cloned()
+    }
+
+    fn shown(&mut self, path: &Path) -> Option<&Tiled<TextureHandle>> {
         self.tick += 1;
+        if matches!(self.entries.get(path), Some(Entry::Sized(_))) {
+            self.want(path);
+            return None;
+        }
         match self.entries.get_mut(path) {
             Some(Entry::Ready { tex, used, .. }) => {
                 *used = self.tick;
-                Some(tex.clone())
-            }
-            // Painted without a texture: now it is worth a decode (queued in paint order).
-            Some(Entry::Sized(_)) => {
-                self.want(path);
-                None
+                Some(tex)
             }
             _ => None,
         }
     }
 
-    /// Queues the decode of an image whose size is known but which has no texture (a no-op for anything else).
     pub fn want(&mut self, path: &Path) {
         if let Some(Entry::Sized(d)) = self.entries.get(path) {
             let d = *d;
@@ -568,7 +623,6 @@ impl ImageCache {
         }
     }
 
-    /// Images decoded or being decoded (tests).
     pub fn started(&self) -> usize {
         self.entries
             .values()
@@ -576,8 +630,6 @@ impl ImageCache {
             .count()
     }
 
-    /// Drop the least recently used textures while over the cap (they reload on demand).
-    /// Textures painted since `shown` (the previous frame) stay: evicting what is on screen would render it again.
     fn evict(&mut self, shown: u64) {
         while self.bytes > TEXTURE_CAP_BYTES {
             let oldest = self
@@ -592,7 +644,6 @@ impl ImageCache {
                 })
                 .min();
             let Some((_, p)) = oldest else { break };
-            // A zoom raster is not worth a render of its own: the viewer asks again if it still wants it.
             if let Some(z) = self.zoom.iter_mut().find(|z| z.as_ref() == Some(&p)) {
                 *z = None;
                 self.drop_entry(&p);
@@ -600,7 +651,6 @@ impl ImageCache {
                 .entries
                 .insert(p.clone(), Entry::Loading { dims: None })
             {
-                // Decoded again only when it is painted again.
                 self.bytes = self.bytes.saturating_sub(bytes);
                 self.entries.insert(p, Entry::Sized(dims));
             }
@@ -608,11 +658,33 @@ impl ImageCache {
     }
 }
 
-/// Reading the header on the UI thread is cheap: no UNC/network path, no FIFO or device (a missing file fails at once).
-fn header_read_is_cheap(p: &Path) -> bool {
+fn is_network(p: &Path) -> bool {
     let s = p.to_string_lossy();
-    !(s.starts_with("\\\\") || s.starts_with("//"))
-        && !std::fs::metadata(p).is_ok_and(|m| !m.is_file())
+    s.starts_with("\\\\") || s.starts_with("//")
+}
+
+fn prober(rx: Receiver<PathBuf>, tx: Sender<Probe>, waker: Arc<std::sync::OnceLock<Context>>) {
+    while let Ok(p) = rx.recv() {
+        let r = std::panic::catch_unwind(|| header(&p))
+            .unwrap_or_else(|_| Err("the worker crashed".into()));
+        if tx.send((p, r)).is_err() {
+            return;
+        }
+        if rx.is_empty()
+            && let Some(c) = waker.get()
+        {
+            c.request_repaint();
+        }
+    }
+}
+
+fn header(p: &Path) -> Result<[u32; 2], String> {
+    if !std::fs::metadata(p).map_err(|e| e.to_string())?.is_file() {
+        return Err("not a regular file".into());
+    }
+    image::image_dimensions(p)
+        .map(|(w, h)| [w, h])
+        .map_err(|e| e.to_string())
 }
 
 fn decode(p: &Path, tx: &Sender<Msg>, ctx: &Context) {
@@ -633,10 +705,14 @@ fn decode(p: &Path, tx: &Sender<Msg>, ctx: &Context) {
     let size = [rgba.width() as usize, rgba.height() as usize];
     let _ = tx.send(Msg::Done(
         p.to_path_buf(),
-        ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+        split(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), ctx),
         None,
         None,
     ));
+}
+
+fn split(img: ColorImage, ctx: &Context) -> Tiled<ColorImage> {
+    tiles::split(img, ctx.input(|i| i.max_texture_side))
 }
 
 fn render_mermaid(key: &Path, job: &mermaid::Job, tx: &Sender<Msg>, ctx: &Context) {
@@ -644,7 +720,12 @@ fn render_mermaid(key: &Path, job: &mermaid::Job, tx: &Sender<Msg>, ctx: &Contex
     let _ = match mermaid::render(job) {
         Ok(r) => {
             let _ = tx.send(Msg::Dims(k.clone(), r.dims));
-            tx.send(Msg::Done(k, r.image, Some(r.dims), Some(r.text)))
+            tx.send(Msg::Done(
+                k,
+                split(r.image, ctx),
+                Some(r.dims),
+                Some(r.text),
+            ))
         }
         Err(f) if f.transient => tx.send(Msg::Retry(k)),
         Err(f) => tx.send(Msg::Failed(k, f.msg)),
@@ -667,7 +748,7 @@ fn render_excalidraw(key: &Path, job: &ExcalidrawEmbedJob, tx: &Sender<Msg>, ctx
     let _ = match excalidraw::rasterise_job(&rjob) {
         Ok(r) => {
             let _ = tx.send(Msg::Dims(k.clone(), r.dims));
-            tx.send(Msg::Done(k, r.image, Some(r.dims), None))
+            tx.send(Msg::Done(k, split(r.image, ctx), Some(r.dims), None))
         }
         Err(RenderError::Empty) => tx.send(Msg::Failed(k, "Empty Excalidraw drawing".into())),
         Err(RenderError::Failed {
@@ -693,8 +774,11 @@ mod tests {
     }
 
     fn ready(c: &mut ImageCache, k: &str) {
-        let tex =
-            Context::default().load_texture("t", ColorImage::example(), TextureOptions::LINEAR);
+        let tex = tiles::split(ColorImage::example(), 4096).load(
+            &Context::default(),
+            "t",
+            TextureOptions::LINEAR,
+        );
         c.entries.insert(
             PathBuf::from(k),
             Entry::Ready {
@@ -716,17 +800,71 @@ mod tests {
         p
     }
 
+    fn settled(c: &mut ImageCache, ctx: &Context, p: &Path) -> ImgInfo {
+        for _ in 0..500 {
+            c.poll(ctx);
+            match c.info(p) {
+                ImgInfo::Unknown => std::thread::sleep(Duration::from_millis(2)),
+                i => return i,
+            }
+        }
+        ImgInfo::Unknown
+    }
+
     #[test]
-    fn looking_reads_the_header_only_and_painting_queues_the_decode() {
+    fn forgetting_a_path_reads_it_again_and_a_created_file_resolves_by_name() {
+        let p = png("forget", 7, 5);
+        let ctx = Context::default();
+        let mut c = ImageCache::default();
+        std::fs::write(&p, b"not a png").expect("write");
+        assert!(matches!(settled(&mut c, &ctx, &p), ImgInfo::Failed(_)));
+        image::RgbaImage::new(9, 4).save(&p).expect("png");
+        assert!(
+            matches!(c.info(&p), ImgInfo::Failed(_)),
+            "a failure is kept"
+        );
+        c.forget(&p);
+        assert_eq!(settled(&mut c, &ctx, &p), ImgInfo::Known([9, 4]));
+        c.probing += 1;
+        c.probed((p.clone(), Ok([3, 2])));
+        assert_eq!(
+            c.info(&p),
+            ImgInfo::Known([3, 2]),
+            "the reply of a later probe wins"
+        );
+        let never = Path::new("never-seen.png");
+        c.forget(never);
+        assert!(
+            !c.entries.contains_key(never),
+            "nothing to forget, nothing read"
+        );
+        let name = p.file_name().and_then(|n| n.to_str()).expect("name");
+        assert_eq!(c.created(name), None);
+        c.note_created(p.clone());
+        assert_eq!(c.created(name), Some(p.as_path()));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn looking_reads_the_header_on_the_worker_and_painting_queues_the_decode() {
         let (a, missing) = (
             png("dims", 30, 20),
             std::env::temp_dir().join("iron-sheets-img-test-missing.png"),
         );
-        let mut c = ImageCache::default();
-        assert_eq!(c.info(&a), ImgInfo::Known([30, 20]));
+        let ctx = Context::default();
+        let mut c = ImageCache {
+            wait_left: Duration::ZERO,
+            ..Default::default()
+        };
+        assert_eq!(c.info(&a), ImgInfo::Unknown, "no disk read on the caller");
+        assert_eq!(c.in_flight(), 1);
+        assert_eq!(settled(&mut c, &ctx, &a), ImgInfo::Known([30, 20]));
         assert!(c.queue.is_empty(), "layout alone never decodes");
-        assert!(matches!(c.info(&missing), ImgInfo::Failed(_)) && c.queue.is_empty());
-        // Painted without a texture: queued once, in paint order.
+        assert!(matches!(
+            settled(&mut c, &ctx, &missing),
+            ImgInfo::Failed(_)
+        ));
+        assert!(c.queue.is_empty() && c.in_flight() == 0);
         let b = PathBuf::from("b");
         c.entries.insert(b.clone(), Entry::Sized([1, 1]));
         assert!(c.texture(&b).is_none() && c.texture(&a).is_none() && c.texture(&b).is_none());
@@ -747,15 +885,43 @@ mod tests {
     }
 
     #[test]
-    fn network_paths_and_special_files_skip_the_header_read() {
-        assert!(
-            !header_read_is_cheap(Path::new("//server/share/a.png"))
-                && !header_read_is_cheap(Path::new("\\\\server\\a.png"))
+    fn layout_waits_for_the_prober_only_within_the_frame_budget() {
+        let a = png("budget", 7, 5);
+        let mut c = ImageCache {
+            wait_left: Duration::from_secs(5),
+            ..Default::default()
+        };
+        assert_eq!(
+            c.info(&a),
+            ImgInfo::Known([7, 5]),
+            "the layout waits for the prober within its budget"
         );
-        assert!(!header_read_is_cheap(Path::new("/dev/null")));
+        c.wait_left = Duration::ZERO;
+        assert_eq!(c.info(Path::new("/nonexistent/b.png")), ImgInfo::Unknown);
+        c.poll(&Context::default());
+        assert_eq!(c.wait_left, PROBE_WAIT, "each frame gets the budget again");
+        let _ = std::fs::remove_file(a);
+    }
+
+    #[test]
+    fn network_paths_get_their_size_from_the_decode_pool() {
         let mut c = ImageCache::default();
         assert_eq!(c.info(Path::new("//server/share/a.png")), ImgInfo::Unknown);
-        assert_eq!(c.queue.len(), 1, "the decode worker delivers the size");
+        assert_eq!(c.info(Path::new("\\\\server\\a.png")), ImgInfo::Unknown);
+        assert_eq!(
+            (c.queue.len(), c.probing),
+            (2, 0),
+            "a hung share never blocks the prober"
+        );
+    }
+
+    #[test]
+    fn special_files_fail_on_the_worker() {
+        let ctx = Context::default();
+        let mut c = ImageCache::default();
+        let dir = std::env::temp_dir();
+        assert!(matches!(settled(&mut c, &ctx, &dir), ImgInfo::Failed(_)));
+        assert!(c.queue.is_empty(), "nothing to decode");
     }
 
     #[test]
@@ -772,7 +938,10 @@ mod tests {
             );
             let _ = c.tx.send(Msg::Done(
                 k,
-                ColorImage::new([1600, 1600], vec![egui::Color32::WHITE; 1600 * 1600]),
+                tiles::split(
+                    ColorImage::new([1600, 1600], vec![egui::Color32::WHITE; 1600 * 1600]),
+                    4096,
+                ),
                 None,
                 None,
             ));
@@ -792,7 +961,6 @@ mod tests {
         c.poll(&ctx);
         c.poll(&ctx);
         assert_eq!((ready(&c), c.uploads.len()), (3, 0));
-        // Small ones go together.
         for i in 3..8 {
             let k = PathBuf::from(format!("img{i}"));
             c.entries.insert(
@@ -803,7 +971,10 @@ mod tests {
             );
             let _ = c.tx.send(Msg::Done(
                 k,
-                ColorImage::new([100, 100], vec![egui::Color32::WHITE; 10_000]),
+                tiles::split(
+                    ColorImage::new([100, 100], vec![egui::Color32::WHITE; 10_000]),
+                    4096,
+                ),
                 None,
                 None,
             ));
@@ -827,7 +998,7 @@ mod tests {
         }));
         let _ = c.tx.send(Msg::Done(
             "mermaid:a".into(),
-            ColorImage::example(),
+            tiles::split(ColorImage::example(), 4096),
             None,
             text,
         ));
@@ -850,7 +1021,6 @@ mod tests {
         c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
         assert!(c.queue.is_empty() && c.delayed.len() == 1 && c.jobs.len() == 1);
         assert!(!c.entries.contains_key(Path::new("mermaid:a")));
-        // Another block is not affected.
         c.mermaid(Path::new("mermaid:c"), 2, false, || job("c"));
         assert_eq!((c.queue.len(), c.jobs.len()), (1, 2));
     }
@@ -860,14 +1030,12 @@ mod tests {
         let mut c = ImageCache::default();
         c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
         ready(&mut c, "mermaid:a");
-        // Edited: the old picture is shown (pending), not a placeholder.
         let m = c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
         assert_eq!(
             (m.path.as_path(), m.pending, m.err.as_deref()),
             (Path::new("mermaid:a"), true, None)
         );
         assert!(matches!(m.info, ImgInfo::Known([40, 20])));
-        // The new source has a syntax error: still the old picture, with the message.
         c.entries
             .insert("mermaid:b".into(), Entry::Failed("bad".into()));
         let m = c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
@@ -875,13 +1043,11 @@ mod tests {
             (m.path.as_path(), m.pending, m.err.as_deref()),
             (Path::new("mermaid:a"), false, Some("bad"))
         );
-        // Edited again while failed: the old picture is kept through the next key too.
         let m = c.mermaid(Path::new("mermaid:c"), 1, false, || job("c"));
         assert_eq!(
             (m.path.as_path(), m.pending),
             (Path::new("mermaid:a"), true)
         );
-        // The new source renders: the new picture, the old one is dropped.
         ready(&mut c, "mermaid:c");
         let m = c.mermaid(Path::new("mermaid:c"), 1, false, || job("c"));
         assert_eq!(
@@ -910,7 +1076,6 @@ mod tests {
         c.mermaid(Path::new("mermaid:a"), 1, true, || job("a"));
         ready(&mut c, "mermaid:a");
         c.queue.clear();
-        // Unsaved edits: the old picture, nothing queued or delayed.
         let m = c.mermaid(Path::new("mermaid:b"), 1, true, || job("b"));
         assert_eq!(
             (m.path.as_path(), m.pending),
@@ -921,7 +1086,6 @@ mod tests {
                 && c.delayed.is_empty()
                 && !c.entries.contains_key(Path::new("mermaid:b"))
         );
-        // Saved: the render of the current source starts.
         let m = c.mermaid(Path::new("mermaid:b"), 1, false, || job("b"));
         assert_eq!(
             (m.path.as_path(), m.pending),
@@ -935,7 +1099,6 @@ mod tests {
         let mut c = ImageCache::default();
         c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
         ready(&mut c, "mermaid:a");
-        // The base texture (ColorImage::example, 64 px) is sharp enough for a small view.
         assert!(c.zoom_texture(Path::new("mermaid:a"), 60.0, 0).is_none() && c.delayed.is_empty());
         assert!(c.zoom_texture(Path::new("mermaid:a"), 500.0, 0).is_none());
         assert_eq!(c.delayed.len(), 1);
@@ -953,6 +1116,21 @@ mod tests {
                 }),
             Some(4096.0)
         );
+    }
+
+    #[test]
+    fn a_square_diagram_is_not_rendered_again_above_its_area_cap() {
+        let mut c = ImageCache::default();
+        c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
+        ready(&mut c, "mermaid:a");
+        if let Some(Entry::Ready { dims, .. }) = c.entries.get_mut(Path::new("mermaid:a")) {
+            *dims = [100, 100];
+        }
+        c.zoom_texture(Path::new("mermaid:a"), 4096.0, 0);
+        c.zoom_texture(Path::new("mermaid:a"), 8192.0, 0);
+        c.zoom_texture(Path::new("mermaid:a"), 16384.0, 0);
+        assert_eq!(c.delayed.len(), 1, "one render for the whole zoom range");
+        assert!(c.entries.contains_key(Path::new("mermaid:a@4096@0")));
     }
 
     #[test]
@@ -1000,7 +1178,7 @@ mod tests {
         c.bytes = 4;
         let _ = c.tx.send(Msg::Done(
             "mermaid:a".into(),
-            ColorImage::example(),
+            tiles::split(ColorImage::example(), 4096),
             None,
             None,
         ));
@@ -1041,12 +1219,14 @@ mod tests {
                 labels: vec![],
             }))
         };
-        // Two renders of one key: the second one's Dims message finds the entry Ready and is ignored.
         for _ in 0..2 {
             let _ = c.tx.send(Msg::Dims("mermaid:a".into(), [95, 164]));
             let _ = c.tx.send(Msg::Done(
                 "mermaid:a".into(),
-                ColorImage::new([140, 240], vec![egui::Color32::WHITE; 140 * 240]),
+                tiles::split(
+                    ColorImage::new([140, 240], vec![egui::Color32::WHITE; 140 * 240]),
+                    4096,
+                ),
                 None,
                 text(),
             ));
@@ -1068,7 +1248,6 @@ mod tests {
             c.ready(Path::new("mermaid:a")).is_some(),
             "slot 2 still shows it"
         );
-        // Slot 2 edited too: now nobody uses it.
         c.mermaid(Path::new("mermaid:c"), 2, false, || job("c"));
         ready(&mut c, "mermaid:c");
         c.mermaid(Path::new("mermaid:c"), 2, false, || job("c"));
@@ -1085,7 +1264,8 @@ mod tests {
         c.want(&k);
         assert_eq!(c.in_flight(), 1);
         c.queue.clear();
-        c.uploads.push_back((k, ColorImage::example(), None, None));
+        c.uploads
+            .push_back((k, tiles::split(ColorImage::example(), 4096), None, None));
         assert_eq!(c.in_flight(), 1);
         c.poll(&ctx);
         assert_eq!(c.in_flight(), 0);

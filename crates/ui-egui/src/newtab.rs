@@ -1,30 +1,39 @@
-//! Extras of the empty-tab page: a dimmed background image and a random quote at the bottom. Both are skipped in
-//! professional mode (see `iron_sheets_app_core::effective`).
 use crate::preview::markdown::images::{ImageCache, ImgInfo};
 use crate::state::AppState;
-use egui::{Align, Color32, Layout, Rect, UiBuilder, pos2};
+#[cfg(feature = "quotes")]
+use egui::{Align, Layout, UiBuilder};
+use egui::{Color32, Rect, pos2};
+#[cfg(feature = "quotes")]
+use iron_sheets_app_core::i18n::tr;
+#[cfg(feature = "quotes")]
 use iron_sheets_app_core::newtab::{Quote, pick, seed};
 use std::path::PathBuf;
+#[cfg(feature = "quotes")]
+use std::sync::mpsc::Receiver;
 
 #[derive(Default)]
 pub struct NewTabUi {
-    /// The quote of the tab shown last: (tab id, quotes file it came from, quote). Picked once per tab, not per frame.
-    quote: Option<(u64, String, Quote)>,
+    #[cfg(feature = "quotes")]
+    quote: Option<(u64, String, iron_sheets_app_core::i18n::Lang, Option<Quote>)>,
+    #[cfg(feature = "quotes")]
+    quote_rx: Option<Receiver<(Option<Quote>, Option<String>)>>,
     images: ImageCache,
     image_path: PathBuf,
-    /// Image path whose failure was already reported.
     image_failed: PathBuf,
 }
 
-/// Paints under the page's widgets: call before them with the tab's id.
-pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
+pub fn show(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    #[cfg_attr(not(feature = "quotes"), allow(unused))] tab_id: u64,
+) {
     let (image, quotes, file) = {
         let e = state.ui.eff.get(
             &state.config,
             state.settings.theme.as_ref(),
+            &state.settings.snippets,
             (state.config_gen, state.settings_gen),
         );
-        // A relative path is relative to the config folder.
         let abs = |p: &str| {
             if p.trim().is_empty() {
                 String::new()
@@ -40,7 +49,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
     };
     let full = ui.max_rect();
     let n = &mut state.ui.newtab;
-    // Another path (or none): drop the old cache and its texture.
     if n.image_path.as_os_str() != image.as_str() {
         n.images = ImageCache::default();
         n.image_path = PathBuf::from(&image);
@@ -48,7 +56,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
     if !image.is_empty() {
         n.images.poll(ui.ctx());
         let path = n.image_path.clone();
-        // Nothing is drawn until the decode (a worker thread) is done; a failure is reported once.
         if let ImgInfo::Failed(e) = n.images.info(&path) {
             if n.image_failed != path {
                 n.image_failed = path.clone();
@@ -67,29 +74,53 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
                 pos2((1.0 - fu) / 2.0, (1.0 - fv) / 2.0),
                 pos2((1.0 + fu) / 2.0, (1.0 + fv) / 2.0),
             );
-            // Faded into the page colour so the text on top stays readable.
             ui.painter_at(full)
                 .image(tex.id(), full, uv, Color32::from_white_alpha(60));
         }
     }
-    if !quotes {
-        return;
+    #[cfg(feature = "quotes")]
+    if quotes {
+        quote(ui, state, tab_id, file, full);
     }
-    let stale = state
-        .ui
-        .newtab
-        .quote
-        .as_ref()
-        .is_none_or(|(id, f, _)| *id != tab_id || *f != file);
+    #[cfg(not(feature = "quotes"))]
+    let _ = (quotes, file);
+}
+
+#[cfg(feature = "quotes")]
+fn quote(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64, file: String, full: Rect) {
+    let n = &mut state.ui.newtab;
+    let stale = n.quote.as_ref().is_none_or(|(id, f, l, _)| {
+        *id != tab_id || *f != file || *l != iron_sheets_app_core::i18n::current()
+    });
     if stale {
-        // shortcut: the quotes file is read on the UI thread once per new tab; a huge or network file would stall it.
-        let (q, err) = pick(&file, seed());
-        if let Some(e) = err {
-            state.status.error(e);
-        }
-        state.ui.newtab.quote = q.map(|q| (tab_id, file, q));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ctx, f) = (ui.ctx().clone(), file.clone());
+        let _ = std::thread::Builder::new()
+            .name("iron-sheets-quote".into())
+            .spawn(move || {
+                let _ = tx.send(pick(&f, seed()));
+                ctx.request_repaint();
+            });
+        n.quote = Some((tab_id, file, iron_sheets_app_core::i18n::current(), None));
+        n.quote_rx = Some(rx);
     }
-    let Some((_, _, q)) = &state.ui.newtab.quote else {
+    match n.quote_rx.as_ref().map(Receiver::try_recv) {
+        Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+            n.quote_rx = None;
+            state.status.error(tr("The quotes file could not be read"));
+        }
+        Some(Ok((q, err))) => {
+            n.quote_rx = None;
+            if let Some((_, _, _, slot)) = &mut n.quote {
+                *slot = q;
+            }
+            if let Some(e) = err {
+                state.status.error(e);
+            }
+        }
+        _ => {}
+    }
+    let Some((_, _, _, Some(q))) = &state.ui.newtab.quote else {
         return;
     };
     let w = (full.width() - 40.0).clamp(0.0, 640.0);
@@ -97,7 +128,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
         pos2(full.center().x - w / 2.0, full.bottom() - 120.0),
         pos2(full.center().x + w / 2.0, full.bottom() - 14.0),
     );
-    // A child ui, so the page's own layout does not move.
     let mut ui = ui.new_child(
         UiBuilder::new()
             .max_rect(area)

@@ -1,18 +1,14 @@
-//! egui <-> neutral conversions for keys, modifiers and shortcuts, plus the egui entry points of the keymap
-//! (dispatching pressed shortcuts and recording a new binding).
 use crate::keymap::{Captured, Keymap};
 use crate::keys::{Key, Mods, Shortcut};
 
 macro_rules! key_pairs {
     ($($v:ident),+ $(,)?) => {
-        /// Neutral key for an egui key.
         pub fn key_from_egui(k: egui::Key) -> Key {
             match k {
                 $(egui::Key::$v => Key::$v,)+
             }
         }
 
-        /// egui key for a neutral key.
         pub fn key_to_egui(k: Key) -> egui::Key {
             match k {
                 $(Key::$v => egui::Key::$v,)+
@@ -192,7 +188,6 @@ pub fn shortcut_to_egui(s: &Shortcut) -> egui::KeyboardShortcut {
     egui::KeyboardShortcut::new(mods_to_egui(s.mods), key_to_egui(s.key))
 }
 
-/// Pressed key events of this frame as neutral shortcuts (`mods` are the raw modifiers at press time).
 fn presses(i: &egui::InputState) -> Vec<Shortcut> {
     i.events
         .iter()
@@ -215,7 +210,6 @@ fn presses(i: &egui::InputState) -> Vec<Shortcut> {
         .collect()
 }
 
-/// Consumes pressed global shortcuts and returns the matching `all_commands()` indices.
 pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
     ctx.input_mut(|i| {
         if !i
@@ -229,7 +223,6 @@ pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
         for h in &hits {
             i.consume_shortcut(&shortcut_to_egui(&h.binding));
         }
-        // egui-winit also sends the typed character for Alt+key (it only drops it for Ctrl/Cmd): Alt+[ must not type "[".
         if hits
             .iter()
             .any(|h| h.binding.mods.alt && !h.binding.mods.command && !h.binding.mods.ctrl)
@@ -240,36 +233,66 @@ pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
     })
 }
 
-/// Editor-scope shortcut check (consumes the key when pressed).
 pub fn editor_pressed(km: &Keymap, input: &mut egui::InputState, id: &str) -> bool {
     km.editor_bindings(id)
         .iter()
         .any(|s| input.consume_shortcut(&shortcut_to_egui(s)))
 }
 
-/// While recording a binding: the next key press, consumed.
+fn capture_id() -> egui::Id {
+    egui::Id::unique("shortcut_capture_pending")
+}
+
+pub fn capture_pending(ctx: &egui::Context) -> Option<Shortcut> {
+    ctx.data(|d| d.get_temp(capture_id()))
+}
+
+pub fn reset_capture(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Shortcut>(capture_id()));
+}
+
 pub fn capture(ctx: &egui::Context) -> Captured {
-    ctx.input_mut(|i| {
-        let found = i.events.iter().find_map(|e| {
-            if let egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = e
-            {
-                Some((*key, *modifiers))
-            } else {
-                None
+    let mut pending = capture_pending(ctx);
+    let out = ctx.input_mut(|i| {
+        let mut cancelled = false;
+        for e in &i.events {
+            match e {
+                egui::Event::WindowFocused(false) => pending = None,
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => match Captured::from_press(Shortcut::new(
+                    mods_from_egui(modifiers),
+                    key_from_egui(*key),
+                )) {
+                    Captured::Key(sc) => pending = Some(sc),
+                    _ => cancelled = true,
+                },
+                _ => {}
             }
-        });
-        let Some((key, m)) = found else {
-            return Captured::Nothing;
-        };
-        let captured = Captured::from_press(Shortcut::new(mods_from_egui(&m), key_from_egui(key)));
-        i.consume_key(m, key);
-        captured
-    })
+        }
+        i.events.retain(|e| !matches!(e, egui::Event::Key { .. }));
+        if cancelled {
+            pending = None;
+            return Captured::Cancelled;
+        }
+        match pending {
+            Some(sc) if i.keys_down.is_empty() && i.modifiers.is_none() => {
+                pending = None;
+                Captured::Key(sc)
+            }
+            _ => Captured::Nothing,
+        }
+    });
+    match pending {
+        Some(sc) => ctx.data_mut(|d| {
+            d.insert_temp(capture_id(), sc);
+        }),
+        None => reset_capture(ctx),
+    }
+    out
 }
 
 #[cfg(test)]
@@ -288,7 +311,6 @@ mod tests {
         }
         for &k in egui::Key::ALL {
             assert_eq!(key_to_egui(key_from_egui(k)), k, "{k:?}");
-            // Names agree with egui's own, so stored shortcut strings are unchanged.
             assert_eq!(key_from_egui(k).name(), k.name());
         }
     }
@@ -323,7 +345,6 @@ mod tests {
         }
     }
 
-    /// Runs one frame with `events`, then asks `editor_pressed(id)`.
     fn pressed(id: &str, events: Vec<egui::Event>) -> bool {
         let km = Keymap::defaults();
         let ctx = egui::Context::default();
@@ -342,7 +363,6 @@ mod tests {
     #[test]
     fn alt_editor_keys_ignore_altgr_and_other_modifiers() {
         let alt = egui::Modifiers::ALT;
-        // AltGr arrives as Ctrl+Alt (command and ctrl set): Alt-only bindings must not fire.
         let altgr = egui::Modifiers {
             alt: true,
             ctrl: true,
@@ -357,7 +377,6 @@ mod tests {
             "editor.copy",
             vec![press(egui::Key::C, egui::Modifiers::NONE)]
         ));
-        // Alt+Shift+Up is the copy key; egui ignores an extra Shift, so features.rs checks it before Alt+Up.
         let alt_shift = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
         assert!(pressed(
             "editor.dup_up",
@@ -384,5 +403,127 @@ mod tests {
             );
             assert_eq!(mods_from_egui(&e), m);
         }
+    }
+
+    fn key(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn captures(frames: Vec<Vec<egui::Event>>) -> Vec<Option<Option<Shortcut>>> {
+        let ctx = egui::Context::default();
+        frames
+            .into_iter()
+            .map(|events| {
+                let mut got = None;
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        got = match capture(ui.ctx()) {
+                            Captured::Nothing => None,
+                            Captured::Cancelled => Some(None),
+                            Captured::Key(sc) => Some(Some(sc)),
+                        }
+                    },
+                );
+                out.textures_delta.clear();
+                got
+            })
+            .collect()
+    }
+
+    #[test]
+    fn capture_waits_until_every_key_is_released() {
+        use egui::{Event::ModifiersChanged, Key as K, Modifiers as M};
+        let ctrl_k = Some(Some(Shortcut::new(
+            mods_from_egui(&M::COMMAND).normalized(),
+            Key::K,
+        )));
+        assert_eq!(
+            captures(vec![
+                vec![ModifiersChanged(M::COMMAND), key(K::K, true, M::COMMAND)],
+                vec![key(K::K, false, M::COMMAND)],
+                vec![ModifiersChanged(M::NONE)],
+            ]),
+            [None, None, ctrl_k]
+        );
+        assert_eq!(
+            captures(vec![
+                vec![ModifiersChanged(M::COMMAND), key(K::K, true, M::COMMAND)],
+                vec![ModifiersChanged(M::NONE)],
+                vec![key(K::K, false, M::NONE)],
+            ]),
+            [None, None, ctrl_k],
+            "modifier released first keeps the chord"
+        );
+        assert_eq!(
+            captures(vec![vec![
+                ModifiersChanged(M::COMMAND),
+                key(K::K, true, M::COMMAND),
+                key(K::K, false, M::COMMAND),
+                ModifiersChanged(M::NONE),
+            ]]),
+            [ctrl_k]
+        );
+        assert_eq!(
+            captures(vec![vec![
+                key(K::F9, true, M::NONE),
+                key(K::F9, false, M::NONE)
+            ]]),
+            [Some(Some(Shortcut::new(Mods::default(), Key::F9)))]
+        );
+    }
+
+    #[test]
+    fn capture_cancels_on_escape_and_forgets_on_focus_loss() {
+        use egui::{Event::ModifiersChanged, Key as K, Modifiers as M};
+        assert_eq!(
+            captures(vec![vec![key(K::Escape, true, M::NONE)]]),
+            [Some(None)]
+        );
+        assert_eq!(
+            captures(vec![
+                vec![ModifiersChanged(M::COMMAND), key(K::K, true, M::COMMAND)],
+                vec![egui::Event::WindowFocused(false)],
+                vec![],
+            ]),
+            [None, None, None]
+        );
+    }
+
+    #[test]
+    fn reset_capture_drops_the_pending_chord() {
+        let ctx = egui::Context::default();
+        let run = |events: Vec<egui::Event>, reset: bool| {
+            let mut got = false;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if reset {
+                        reset_capture(ui.ctx());
+                    } else {
+                        got = matches!(capture(ui.ctx()), Captured::Key(_));
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            got
+        };
+        assert!(!run(vec![key(egui::Key::K, true, egui::Modifiers::NONE)], false));
+        assert!(capture_pending(&ctx).is_some());
+        run(vec![], true);
+        assert!(capture_pending(&ctx).is_none());
+        assert!(!run(vec![key(egui::Key::K, false, egui::Modifiers::NONE)], false));
     }
 }

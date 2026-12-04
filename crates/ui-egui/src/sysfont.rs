@@ -1,12 +1,6 @@
-//! Fallback fonts from the system, found lazily and off the UI thread. Registered at start as a cheap starter; the first
-//! char no bundled font has makes it build the real provider (system font list, fontconfig) on a background thread and
-//! draws tofu meanwhile. When the provider is ready it is added with `add_font_provider`, which resets egui's font
-//! caches (they also cache "no font" per char), so the next layout picks the glyph up. Emoji never start it.
-//! Needs the `system-fonts` feature; without it nothing is installed.
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-/// Scripts no system font covers; the frame turns each into one status message.
 pub type Missing = Arc<Mutex<Vec<&'static str>>>;
 
 #[cfg(any(test, feature = "system-fonts"))]
@@ -20,16 +14,31 @@ mod lazy {
     };
     use unicode_script::{Script, UnicodeScript};
 
-    /// Colour emoji took 396 ms on the UI thread (egui-0.37-text.md), so emoji and symbol blocks stay tofu.
-    /// shortcut: block ranges, also drops plain monochrome symbols; upgrade if a monochrome symbol font matters.
-    fn is_emoji(c: char) -> bool {
-        matches!(c,
-            '\u{A9}' | '\u{AE}' | '\u{2000}'..='\u{206F}' | '\u{2122}' | '\u{2139}' | '\u{2190}'..='\u{21FF}'
-            | '\u{2300}'..='\u{23FF}' | '\u{25A0}'..='\u{25FF}' | '\u{2600}'..='\u{27BF}' | '\u{2B00}'..='\u{2BFF}'
-            | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' | '\u{1F000}'..='\u{1FAFF}')
+    pub fn has_colour_tables(font: &[u8], index: u32) -> bool {
+        let be32 = |at: usize| {
+            font.get(at..at + 4)
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        let base = if font.starts_with(b"ttcf") {
+            match (be32(8), be32(12 + 4 * index as usize)) {
+                (Some(n), Some(b)) if (index as usize) < n => b,
+                _ => return false,
+            }
+        } else {
+            0
+        };
+        let n = font
+            .get(base + 4..base + 6)
+            .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
+        (0..n).any(|i| {
+            let at = base + 12 + 16 * i;
+            matches!(
+                font.get(at..at + 4),
+                Some(b"COLR" | b"CBDT" | b"sbix" | b"SVG ")
+            )
+        })
     }
 
-    /// Registered at start: on the first uncovered, non-emoji char builds the provider on a thread.
     pub struct Starter<P> {
         pub make: fn() -> P,
         pub started: AtomicBool,
@@ -38,22 +47,21 @@ mod lazy {
     }
 
     impl<P: FontProvider + 'static> FontProvider for Starter<P> {
-        fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
-            let c = request.cluster.chars().next()?;
-            if is_emoji(c) || self.started.swap(true, Relaxed) {
+        fn font_for(&self, _: &FallbackRequest<'_>) -> Option<FontInsert> {
+            if self.started.swap(true, Relaxed) {
                 return None;
             }
             let (make, ctx, missing) = (self.make, self.ctx.clone(), self.missing.clone());
-            // A failed spawn leaves tofu, same as no font.
             let _ = std::thread::Builder::new()
                 .name("system-fonts".into())
                 .spawn(move || {
                     let inner = make();
-                    // The first request waits for the provider's own font enumeration: do it here, not in layout.
-                    inner.font_for(&FallbackRequest {
-                        cluster: "a",
-                        family: &FontFamily::Proportional,
-                    });
+                    for cluster in ["a", "\u{1F680}"] {
+                        inner.font_for(&FallbackRequest {
+                            cluster,
+                            family: &FontFamily::Proportional,
+                        });
+                    }
                     ctx.add_font_provider(Arc::new(Ready {
                         inner,
                         seen: Mutex::default(),
@@ -64,7 +72,6 @@ mod lazy {
         }
     }
 
-    /// The built provider: skips emoji and records scripts it has no font for.
     pub struct Ready<P> {
         pub inner: P,
         pub seen: Mutex<Vec<Script>>,
@@ -74,10 +81,10 @@ mod lazy {
     impl<P: FontProvider> FontProvider for Ready<P> {
         fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
             let c = request.cluster.chars().next()?;
-            if is_emoji(c) {
-                return None;
-            }
-            let found = self.inner.font_for(request);
+            let found = self
+                .inner
+                .font_for(request)
+                .filter(|f| !has_colour_tables(f.data.bytes(), f.data.index));
             let script = c.script();
             if found.is_none()
                 && !matches!(script, Script::Common | Script::Inherited | Script::Unknown)
@@ -93,8 +100,6 @@ mod lazy {
     }
 }
 
-/// Registers the starter (one allocation; nothing is read until an uncovered char is laid out) and returns the list of
-/// scripts the system has no font for.
 pub fn install(ctx: &egui::Context) -> Missing {
     let missing = Missing::default();
     #[cfg(feature = "system-fonts")]
@@ -117,7 +122,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
-    /// Counts the requests for '日' that reach the built provider (only one test uses it); never has a font.
     static HITS: AtomicUsize = AtomicUsize::new(0);
     struct Slow;
     impl FontProvider for Slow {
@@ -129,7 +133,6 @@ mod tests {
         }
     }
 
-    /// A provider that takes 200 ms to build.
     fn starter_ctx() -> (egui::Context, Arc<Starter<Slow>>) {
         let ctx = egui::Context::default();
         let starter = Arc::new(Starter {
@@ -153,10 +156,39 @@ mod tests {
     }
 
     #[test]
-    fn latin_and_emoji_do_not_start_the_provider() {
+    fn latin_does_not_start_the_provider() {
         let (ctx, starter) = starter_ctx();
-        layout(&ctx, "plain text, 123 \u{1F600} \u{2705} \u{2192} \u{201C}");
+        layout(&ctx, "plain text, 123 \u{201C}");
         assert!(!starter.started.load(Relaxed));
+    }
+
+    fn sfnt(tags: &[&[u8; 4]]) -> Vec<u8> {
+        let mut f = vec![0, 1, 0, 0, 0, tags.len() as u8, 0, 0, 0, 0, 0, 0];
+        for t in tags {
+            f.extend_from_slice(*t);
+            f.extend_from_slice(&[0; 12]);
+        }
+        f
+    }
+
+    #[test]
+    fn colour_tables_tell_emoji_fonts_from_symbol_fonts() {
+        use super::lazy::has_colour_tables;
+        assert!(!has_colour_tables(&sfnt(&[b"cmap", b"glyf"]), 0));
+        for colour in [b"COLR", b"CBDT", b"sbix", b"SVG "] {
+            assert!(has_colour_tables(&sfnt(&[b"cmap", colour]), 0));
+        }
+        let (mono, emoji) = (sfnt(&[b"glyf"]), sfnt(&[b"CBDT"]));
+        let mut ttc = b"ttcf\0\x01\0\0\0\0\0\x02".to_vec();
+        ttc.extend_from_slice(&20u32.to_be_bytes());
+        ttc.extend_from_slice(&(20 + mono.len() as u32).to_be_bytes());
+        ttc.extend_from_slice(&mono);
+        ttc.extend_from_slice(&emoji);
+        assert!(!has_colour_tables(&ttc, 0));
+        assert!(has_colour_tables(&ttc, 1));
+        assert!(!has_colour_tables(&ttc, 7), "an index past the collection");
+        assert!(!has_colour_tables(b"junk", 0));
+        assert!(!has_colour_tables(&[], 0));
     }
 
     #[test]
@@ -175,7 +207,6 @@ mod tests {
         );
         assert!(starter.started.load(Relaxed));
         assert_eq!(hits.load(Relaxed), 0);
-        // Ready: the repaint request is what wakes the app; here poll by laying out again.
         let t = Instant::now();
         while hits.load(Relaxed) == 0 && t.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(20));
@@ -194,7 +225,6 @@ mod tests {
         assert_eq!(*starter.missing.lock(), ["Han", "Arabic"]);
     }
 
-    /// With a real system font: CJK and Arabic get glyphs once the provider is ready. Skips without such fonts.
     #[cfg(feature = "system-fonts")]
     #[test]
     fn system_fonts_cover_cjk_and_arabic() {
@@ -223,7 +253,6 @@ mod tests {
         }
     }
 
-    /// `cargo test -p iron-sheets-ui-egui --features system-fonts --release sysfont -- --ignored --nocapture`
     #[cfg(feature = "system-fonts")]
     #[test]
     #[ignore = "prints timings, depends on the installed fonts"]
@@ -250,5 +279,26 @@ mod tests {
         let t = Instant::now();
         layout(&ctx, &text);
         eprintln!("again (cached): {:.1} ms", t.elapsed().as_secs_f32() * 1e3);
+        let font_id = egui::FontId::proportional(14.0);
+        for c in [
+            '\u{1F600}',
+            '\u{1F680}',
+            '\u{1F6F8}',
+            '\u{1F951}',
+            '\u{1FAE0}',
+            '\u{2714}',
+            '\u{2192}',
+            '\u{265E}',
+        ] {
+            let t = Instant::now();
+            layout(&ctx, &c.to_string());
+            let ms = t.elapsed().as_secs_f32() * 1e3;
+            let mut has = false;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.fonts_mut(|f| has = f.has_glyph(&font_id, c))
+            });
+            out.textures_delta.clear();
+            eprintln!("{c:?} after ready: {ms:.1} ms, glyph: {has}");
+        }
     }
 }

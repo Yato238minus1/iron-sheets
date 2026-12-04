@@ -5,20 +5,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [lib]
 name = "iron_sheets_ui_egui"
 path = "src/lib.rs"
 
-# Set by build.rs when assets/syntax/ contains at least one .packdump (optional, not committed).
-[lints.rust.unexpected_cfgs]
-level = "warn"
-check-cfg = ['cfg(bundled_syntaxes)']
-
 [features]
-default = []
 # Typst UI: .typ preview, symbol panel, embedded fonts. Forwards to the core feature.
-typst = ["iron-sheets-app-core/typst", "dep:typst-assets", "dep:iron-sheets-typst", "dep:iron-sheets-symrec"]
+typst = ["iron-sheets-app-core/typst", "dep:iron-sheets-typst", "dep:iron-sheets-symrec"]
 
 # PDF export of Typst notes (the Export PDF command and its dialog).
 pdf = ["typst", "iron-sheets-app-core/pdf"]
@@ -38,11 +36,21 @@ image-extra = ["image/gif", "image/webp", "image/bmp"]
 kanban = ["iron-sheets-app-core/kanban", "iron-sheets-md/kanban"]
 git = ["iron-sheets-app-core/git"]
 calendar = ["iron-sheets-app-core/calendar"]
+spell = ["iron-sheets-app-core/spell"]
+quotes = ["iron-sheets-app-core/quotes"]
 excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-md/excalidraw", "dep:resvg"]
 # Colours fenced code blocks (syntect with the two-face syntax set).
 codehl = ["iron-sheets-app-core/codehl", "dep:syntect", "dep:two-face"]
 # Mermaid diagrams as images (mermaid-rs-renderer, rasterised by resvg).
 mermaid = ["iron-sheets-app-core/mermaid", "dep:mermaid-rs-renderer", "dep:resvg"]
+# Browser tabs, the page in a separate helper window process (the app binary in helper mode); this crate links no WebKit.
+webview = ["iron-sheets-app-core/webview", "dep:wry"]
+# Shared notes: the "Shared notes" panel (sessions, tickets, join field).
+collab = ["iron-sheets-app-core/collab"]
+# WASM plugins (host in app-core; here the Settings > Plugins row and the Plugins sidebar view).
+plugins = ["iron-sheets-app-core/plugins"]
+# Built-in PDF viewer tab (pure-Rust hayro rasterizer).
+pdf-view = ["iron-sheets-core/pdf-view", "iron-sheets-app-core/pdf-view", "dep:hayro"]
 
 [dependencies]
 iron-sheets-app-core = { workspace = true }
@@ -68,7 +76,9 @@ two-face = { version = "0.4.5", default-features = false, features = ["syntect-f
 # Mermaid diagrams: pure-Rust SVG renderer, rasterised by resvg (same 0.47 as typst-render, so nothing is built twice).
 mermaid-rs-renderer = { version = "0.3.1", default-features = false, optional = true }
 resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }
-typst-assets = { version = "=0.15.1", features = ["fonts"], optional = true }
+egui_dock = { version = "0.22", default-features = false }
+# Pure-Rust PDF rasterizer (matches typst-render's hayro version; embeds the 14 standard PDF fonts).
+hayro = { version = "0.7.1", default-features = false, features = ["embed-fonts"], optional = true }
 
 [dev-dependencies]
 unicode-script = "0.5"
@@ -82,3 +92,7 @@ required-features = ["codehl"]
 [[example]]
 name = "syntax_licenses"
 required-features = ["codehl"]
+
+# Windows browser tabs: the page is a WebView2 child window of the app window (src/webtab_win.rs); no helper process there.
+[target.'cfg(windows)'.dependencies]
+wry = { version = "0.58.2", optional = true }

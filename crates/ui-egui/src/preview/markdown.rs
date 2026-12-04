@@ -1,8 +1,6 @@
-//! Markdown preview: virtualized, cached per block, filling `tab.preview_scroll`.
 #[cfg(feature = "codehl")]
 #[path = "md/codehl.rs"]
 pub mod codehl;
-/// Without `codehl`: the same names backed by the null service, so every call site stays as it is.
 #[cfg(not(feature = "codehl"))]
 pub mod codehl {
     use iron_sheets_app_core::platform::Waker;
@@ -27,6 +25,8 @@ pub mod codehl {
         }
     }
 }
+#[path = "md/caret.rs"]
+mod caret;
 #[path = "md/diagram.rs"]
 mod diagram;
 #[path = "md/embed.rs"]
@@ -34,9 +34,12 @@ mod embed;
 #[path = "md/images.rs"]
 pub(crate) mod images;
 #[path = "md/layout.rs"]
-mod layout;
+pub(crate) mod layout;
 #[path = "md/mermaid.rs"]
 pub(crate) mod mermaid;
+#[cfg(feature = "mermaid")]
+#[path = "md/mermaid_cache.rs"]
+pub(crate) mod mermaid_cache;
 #[cfg(feature = "mermaid")]
 #[path = "md/mermaid_render.rs"]
 mod mermaid_render;
@@ -55,11 +58,14 @@ use crate::state::AppState;
 use crate::theme::PreviewStyle;
 use egui::epaint::text::Galley;
 use egui::{
-    Align2, Color32, Context, CursorIcon, Id, Pos2, Rect, Sense, Stroke, TextureId, UiBuilder,
-    pos2, vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, TextureId,
+    UiBuilder, pos2, vec2,
 };
 use embed::EmbedCache;
 use images::ImageCache;
+use iron_sheets_app_core::i18n::{fill, tr};
+use iron_sheets_app_core::prefetch::parse_rules;
+use iron_sheets_core::config::MermaidRender;
 use iron_sheets_md::model::*;
 pub(super) use layout::percent_decode;
 use layout::*;
@@ -75,16 +81,13 @@ const MARGIN: f32 = 20.0;
 const TOP_PAD: f32 = 14.0;
 const BOTTOM_PAD: f32 = 60.0;
 const BIG_TEXT: usize = 200 * 1024;
-/// Notes up to this size are parsed on the UI thread (about 0.7 ms at 24 KB).
 const SYNC_PARSE_MAX: usize = 24 * 1024;
 const DEBOUNCE: Duration = Duration::from_millis(150);
-/// Idle-laid blocks this close behind the visible range rebuild `tops` at once.
 const NEAR: usize = 64;
 const IDLE_BUDGET: Duration = Duration::from_millis(2);
+const TYPING_HOLD: Duration = Duration::from_millis(150);
 const MAX_DOCS: usize = 8;
-/// Share of the blank lines next to a tall block that the block borrows in the scroll map.
 const BORROW: f32 = 0.35;
-/// Background parses longer than this show a non-shifting "Updating preview…" cue.
 const STALE_CUE_AFTER: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -93,6 +96,7 @@ struct Geom {
     theme: u64,
     epoch: u32,
     dir: u64,
+    vlinks: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,32 +115,27 @@ struct ParseJob {
 struct ParseDone {
     path: PathBuf,
     version: u64,
+    rules: (bool, bool),
     doc: Document,
     took: Duration,
-    /// Time from `submit` to the end of the parse.
     latency: Duration,
 }
 
 #[derive(Default)]
 struct Inbox {
-    /// Newest queued text per document: submitting again replaces an older job that was not started yet.
     jobs: FxHashMap<PathBuf, ParseJob>,
-    /// Replaced parses, freed on the worker (dropping a 100 KB note's blocks takes ~0.25 ms).
     garbage: Vec<Arc<Document>>,
 }
 
 struct WorkerShared {
     queue: parking_lot::Mutex<Inbox>,
     wake: parking_lot::Condvar,
-    /// Text buffers of finished jobs, reused by `submit` (a fresh 100 KB allocation costs more than the copy).
     spare: parking_lot::Mutex<Vec<String>>,
     closed: std::sync::atomic::AtomicBool,
     active: std::sync::atomic::AtomicBool,
     paused: std::sync::atomic::AtomicBool,
 }
 
-/// One long-lived parse thread, started on the first parse of a big note. A keystroke only copies the text
-/// into the queue; if several versions are queued only the newest of each document is parsed.
 struct ParseWorker {
     shared: Arc<WorkerShared>,
     done: crossbeam_channel::Receiver<ParseDone>,
@@ -157,6 +156,8 @@ impl ParseWorker {
         std::thread::Builder::new()
             .name("iron-sheets-md-parse".into())
             .spawn(move || {
+                let mut parsers: FxHashMap<PathBuf, iron_sheets_md::IncrementalParser> =
+                    FxHashMap::default();
                 loop {
                     let (path, job, garbage) = {
                         let mut q = sh.queue.lock();
@@ -181,7 +182,14 @@ impl ParseWorker {
                     drop(garbage);
                     let Some(job) = job else { continue };
                     let t = Instant::now();
-                    let doc = iron_sheets_md::parse(&job.text);
+                    let rules = parse_rules();
+                    if parsers.len() >= 4
+                        && !parsers.contains_key(&path)
+                        && let Some(old) = parsers.keys().next().cloned()
+                    {
+                        parsers.remove(&old);
+                    }
+                    let doc = parsers.entry(path.clone()).or_default().parse(&job.text);
                     sh.active.store(false, std::sync::atomic::Ordering::Release);
                     let took = t.elapsed();
                     let latency = job.submitted.elapsed();
@@ -195,6 +203,7 @@ impl ParseWorker {
                         .send(ParseDone {
                             path,
                             version: job.version,
+                            rules,
                             doc,
                             took,
                             latency,
@@ -247,7 +256,6 @@ impl ParseWorker {
         self.shared.wake.notify_one();
     }
 
-    /// Hands a replaced parse to the worker to free.
     fn discard(&self, doc: Arc<Document>) {
         if Arc::strong_count(&doc) == 1 {
             self.shared.queue.lock().garbage.push(doc);
@@ -269,7 +277,6 @@ impl Drop for ParseWorker {
 struct DocView {
     doc: Option<Arc<Document>>,
     parsed_version: u64,
-    /// Newest version handed to the worker (and when submitted), cleared when its result landed or a sync parse replaced it.
     submitted: Option<(u64, Instant)>,
     dirty_since: Option<Instant>,
     geom: Geom,
@@ -277,21 +284,26 @@ struct DocView {
     exact: Vec<bool>,
     tops: Vec<f32>,
     total: f32,
+    end_pad: f32,
     map_dirty: bool,
-    /// Heights changed since `tops` was built (idle layout); see the throttle in `show`.
     tops_dirty: bool,
-    /// A block in the visible range changed height: rebuild `tops` this frame.
     urgent: bool,
-    /// Scroll offset of the previous frame, to tell a jump (scrollbar drag, reveal, sync) from a small scroll.
     last_off: f32,
-    /// Block hashes `heights` belongs to, so an edit reuses the heights of the unchanged blocks around it.
     hashes: Vec<u64>,
     used: u64,
-    /// Mermaid blocks keep their last render (see `Env::mermaid_hold`); part of their layout key.
     hold: bool,
-    /// The text selection and the doc version it was made in (an edit clears it).
+    tabs: FxHashMap<u64, TabView>,
+}
+
+#[derive(Default)]
+struct TabView {
+    used: u64,
     sel: Option<Sel>,
     sel_version: u64,
+    ctx_line: Option<u32>,
+    sel_active: bool,
+    autoscroll: bool,
+    hoff: FxHashMap<usize, f32>,
 }
 
 struct Cached {
@@ -304,9 +316,7 @@ struct Core {
     lcache: FxHashMap<Key, Cached>,
     hcache: FxHashMap<Key, f32>,
     images: ImageCache,
-    /// The "Render Mermaid diagrams" setting, copied in each frame.
     mermaid: bool,
-    /// Present while the module "Code highlighting" is on.
     hl: Option<Arc<codehl::SyntectHighlighter>>,
     textures: FxHashMap<u64, egui::TextureHandle>,
     nbsp_ratio: f32,
@@ -317,57 +327,42 @@ struct Core {
 #[derive(Default)]
 pub struct MarkdownPreview {
     docs: FxHashMap<PathBuf, DocView>,
+    caret: Option<(usize, std::ops::Range<usize>, usize)>,
+    inline_html: Option<(bool, bool)>,
     worker: Option<ParseWorker>,
     core: Core,
     frame: u64,
     epoch: u32,
     last_ppp: f32,
-    /// Blocks laid out in the last frame (visible and idle).
     pub laid_this_frame: usize,
     pub laid_total: usize,
     pub parse_count: usize,
-    /// Number of frames in which this preview was drawn (tests use it to see whether it is on screen).
     pub frames_shown: u64,
-    /// Blocks not yet laid out exactly (idle work left), for the current document.
     pub unlaid: usize,
-    /// Math formulas / images painted as textures in the last frame.
     pub textures_painted: usize,
-    /// Clickable things and math/images painted last frame (screen rect, "task:<offset>", "link:<tip>" or "slot").
     pub hits: Vec<(Rect, String)>,
-    /// Screen rect of each block painted last frame (tests).
     pub block_rects: Vec<(usize, Rect)>,
-    /// Source line of the block under the last right click (for "Show in source").
-    ctx_line: Option<u32>,
-    /// The last drag autoscroll request, applied by the next frame (it counts as a user scroll).
-    autoscroll: bool,
-    /// The last primary press was on the preview, so a selection there is what Ctrl+C copies.
-    sel_active: bool,
-    /// An image in the fullscreen viewer / in its own window.
+    pass: u64,
     pub image_full: Option<ImageWin>,
     pub image_win: Option<ImageWin>,
-    /// A Mermaid diagram in the fullscreen viewer / in its own window.
     pub diagram_full: Option<diagram::DiagramView>,
     pub diagram_win: Option<diagram::DiagramView>,
 }
 
-/// An image in the fullscreen viewer or its own window (the same viewers as a Mermaid diagram's).
 pub struct ImageWin {
     pub path: PathBuf,
-    /// The note it was opened from.
     pub note: PathBuf,
     pub view: crate::viewer::View,
     geom: iron_sheets_core::config::AuxWindowGeom,
     focus: bool,
 }
 
-/// Natural size of an image in points; a placeholder size until it is decoded.
 fn image_size(images: &mut ImageCache, p: &Path, ppp: f32) -> egui::Vec2 {
     images
         .texture(p)
         .map_or(vec2(120.0, 40.0), |t| t.size_vec2() / ppp)
 }
 
-/// An image in a viewer at `r`. Not decoded (again) yet: a placeholder until the worker reports; the decode wakes the UI.
 fn paint_image(ui: &egui::Ui, images: &mut ImageCache, p: &Path, r: Rect) {
     match images.texture(p) {
         Some(t) => {
@@ -383,26 +378,20 @@ fn paint_image(ui: &egui::Ui, images: &mut ImageCache, p: &Path, r: Rect) {
             ui.painter().text(
                 r.center(),
                 egui::Align2::CENTER_CENTER,
-                "Loading...",
+                tr("Loading..."),
                 egui::FontId::proportional(16.0),
                 Color32::from_gray(160),
-            ); // readable on the dark overlay and in the window
+            );
         }
     }
 }
 
 fn path_hash(p: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = rustc_hash::FxHasher::default();
-    p.hash(&mut h);
-    h.finish()
+    std::hash::BuildHasher::hash_one(&rustc_hash::FxBuildHasher, p)
 }
 
 fn dir_hash(p: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = rustc_hash::FxHasher::default();
-    p.parent().hash(&mut h);
-    h.finish()
+    std::hash::BuildHasher::hash_one(&rustc_hash::FxBuildHasher, p.parent())
 }
 
 fn key(e: &EmbedCache, dv: &DocView, doc: &Document, i: usize) -> Key {
@@ -414,7 +403,6 @@ fn block_key(e: &EmbedCache, hold: bool, g: Geom, doc: &Document, i: usize) -> K
     if !matches!(&b.kind, BlockKind::Code { lang, .. } if lang.eq_ignore_ascii_case("mermaid")) {
         return Key { hash: e.hash(b), g };
     }
-    // A diagram layout carries its block's slot: identical diagrams must not share one (see `diagrams_current`).
     let ord = (layout::mermaid_ordinal(doc, i) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     Key {
         hash: (e.hash(b) ^ ord) ^ (hold as u64) << 60,
@@ -430,7 +418,7 @@ fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
         dv.tops.push(y);
         y += dv.heights[i];
     }
-    dv.total = y + BOTTOM_PAD;
+    dv.total = y + BOTTOM_PAD + dv.end_pad;
     dv.map_dirty = true;
     dv.tops_dirty = false;
     dv.urgent = false;
@@ -442,7 +430,13 @@ fn find_range(dv: &DocView, y0: f32, y1: f32) -> Range<usize> {
     a..b.max(a)
 }
 
-/// Common prefix and suffix length of two hash lists (the suffix never overlaps the prefix).
+fn idle_budget(since_edit: Option<Duration>) -> Duration {
+    match since_edit {
+        Some(d) if d < TYPING_HOLD => Duration::ZERO,
+        _ => IDLE_BUDGET,
+    }
+}
+
 fn common_ends(a: &[u64], b: &[u64]) -> (usize, usize) {
     let p = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let s = a[p..]
@@ -454,17 +448,16 @@ fn common_ends(a: &[u64], b: &[u64]) -> (usize, usize) {
     (p, s)
 }
 
-/// `reuse`: the geometry is unchanged, so blocks with the same hash at the start and end of the note keep their
-/// height without a cache lookup (an edit changes a few blocks in the middle of 100 000).
 fn rebuild_heights(
     c: &mut Core,
     dv: &mut DocView,
     doc: &Document,
-    size: f32,
+    st: &PreviewStyle,
     width: f32,
     keep_old: bool,
     reuse: bool,
 ) {
+    let size = st.body_size;
     let old = std::mem::take(&mut dv.heights);
     let old_exact = std::mem::take(&mut dv.exact);
     let old_hashes = std::mem::take(&mut dv.hashes);
@@ -492,7 +485,7 @@ fn rebuild_heights(
                 let h = if keep_old && old.len() == n {
                     old[i]
                 } else {
-                    estimate(&doc.blocks[i], width, size)
+                    estimate(&doc.blocks[i], width, size, st.soft_breaks)
                 };
                 dv.heights.push(h);
                 dv.exact.push(false);
@@ -504,8 +497,6 @@ fn rebuild_heights(
     recompute_tops(dv, doc, size);
 }
 
-/// Applies the results the worker finished. Results of other documents go to their views (`others` does not
-/// hold the current one); returns true when `dv` got a new parse.
 fn apply_results(
     worker: &ParseWorker,
     path: &Path,
@@ -521,10 +512,16 @@ fn apply_results(
         } else {
             others.get_mut(&r.path)
         };
-        // Results of a view with nothing outstanding are stale (a sync parse replaced the job).
         let Some(t) = target.filter(|t| t.submitted.is_some()) else {
             continue;
         };
+        if r.rules != parse_rules() {
+            if t.submitted.is_some_and(|(v, _)| v == r.version) {
+                t.submitted = None;
+            }
+            worker.discard(Arc::new(r.doc));
+            continue;
+        }
         perf.record("md.parse", r.took);
         perf.record("md.parse.latency", r.latency);
         *parse_count += 1;
@@ -540,7 +537,6 @@ fn apply_results(
     changed
 }
 
-/// Parse bookkeeping. Returns true when the document changed.
 #[allow(clippy::too_many_arguments)]
 fn update_parse(
     worker: &mut Option<ParseWorker>,
@@ -560,16 +556,12 @@ fn update_parse(
     }
     if dv.doc.is_none() || dv.parsed_version != version {
         if let Some(d) = prefetched {
-            // Parsed in the background before the note was opened (same text).
             dv.doc = Some(d);
             dv.parsed_version = version;
             dv.submitted = None;
             dv.dirty_since = None;
             return true;
         }
-        // Small notes (and the first parse of a note up to BIG_TEXT, so there is no empty first frame) are parsed
-        // right here; a keystroke in a bigger note must not wait for the parser (3-6 ms for 100 KB), so those are
-        // parsed by the worker thread and the preview shows the previous parse until it lands.
         if text.len() <= SYNC_PARSE_MAX || (dv.doc.is_none() && text.len() <= BIG_TEXT) {
             let t = Instant::now();
             let d = iron_sheets_md::parse(text);
@@ -581,13 +573,8 @@ fn update_parse(
             dv.dirty_since = None;
             changed = true;
         } else if dv.submitted.is_none_or(|(v, _)| v != version) {
-            let debounce = if text.len() > BIG_TEXT {
-                DEBOUNCE
-            } else {
-                Duration::ZERO
-            };
             let since = *dv.dirty_since.get_or_insert_with(Instant::now);
-            if dv.doc.is_none() || since.elapsed() >= debounce {
+            if dv.doc.is_none() || since.elapsed() >= DEBOUNCE {
                 if worker.is_none() {
                     *worker = ParseWorker::start();
                 }
@@ -598,7 +585,6 @@ fn update_parse(
                         dv.dirty_since = None;
                     }
                     None => {
-                        // No thread available: parse here rather than never.
                         let d = iron_sheets_md::parse(text);
                         *parse_count += 1;
                         dv.doc = Some(Arc::new(d));
@@ -608,36 +594,57 @@ fn update_parse(
                     }
                 }
             } else {
-                ctx.request_repaint_after(debounce - since.elapsed());
+                ctx.request_repaint_after(DEBOUNCE.saturating_sub(since.elapsed()));
             }
         }
     }
     changed
 }
 
-/// Lay out block `i` (or fetch it from the cache), updating the stored height.
+struct LayCtx<'a> {
+    ctx: &'a Context,
+    style: &'a PreviewStyle,
+    math: &'a dyn crate::services::MathRenderer,
+    index: &'a Arc<parking_lot::RwLock<iron_sheets_core::index::Index>>,
+    docs: &'a iron_sheets_app_core::docs::DocStore,
+    note: &'a Path,
+    ppp: f32,
+    frame: u64,
+    vlinks: Option<&'a iron_sheets_app_core::vlinks::Dict>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn get_layout(
     c: &mut Core,
+    #[cfg(feature = "pdf-view")] pdf: &mut crate::pdf::PdfPreview,
     dv: &mut DocView,
     doc: &Document,
     i: usize,
-    ctx: &Context,
-    style: &PreviewStyle,
-    math: &dyn crate::services::MathRenderer,
-    index: &Arc<parking_lot::RwLock<iron_sheets_core::index::Index>>,
-    docs: &iron_sheets_app_core::docs::DocStore,
-    note: &Path,
-    ppp: f32,
-    frame: u64,
+    lc: &LayCtx,
     keep: bool,
     laid: &mut usize,
 ) -> Arc<BlockLayout> {
+    let LayCtx {
+        ctx,
+        style,
+        math,
+        index,
+        docs,
+        note,
+        ppp,
+        frame,
+        vlinks,
+    } = *lc;
     let k = key(&c.embeds, dv, doc, i);
     let cached = c
         .lcache
         .get_mut(&k)
-        .filter(|e| !e.layout.pending && e.layout.diagrams_current(&c.images))
+        .filter(|e| {
+            let ok = !e.layout.pending && e.layout.diagrams_current(&c.images);
+            #[cfg(feature = "pdf-view")]
+            let ok = ok && e.layout.pdfs_current(pdf);
+            ok
+        })
         .map(|e| {
             e.used = frame;
             e.layout.clone()
@@ -658,15 +665,16 @@ fn get_layout(
             nbsp_ratio: c.nbsp_ratio,
             ppp,
             embeds: &mut c.embeds,
+            #[cfg(feature = "pdf-view")]
+            pdf,
             open: docs,
             stack: Vec::new(),
             budget: &mut 0,
+            vlinks,
         };
         *laid += 1;
         Arc::new(layout_block(&mut env, &doc.blocks[i], dv.geom.width as f32))
     });
-    // Also on a cache hit: a block with the same content as one laid before (a repeated list item) still carries an
-    // estimated height and must take the exact one.
     if (dv.heights[i] - l.height).abs() > 0.01 {
         dv.heights[i] = l.height;
         dv.tops_dirty = true;
@@ -689,7 +697,6 @@ fn get_layout(
     l
 }
 
-/// Faint text rows in place of the preview while the first parse of a big note runs (the shape of a note, not a label).
 fn loading_skeleton(ui: &mut egui::Ui, animations: bool) {
     let rect = ui.available_rect_before_wrap();
     let pulse = ui.style().animation_time > 0.0 && animations;
@@ -714,30 +721,29 @@ struct Pc<'a> {
     hits: &'a mut Vec<(Rect, String)>,
     scroll_to: &'a mut Option<f32>,
     painted: usize,
-    /// Math syntax is Auto: hovering a formula says which syntax it was rendered in.
-    math_tip: bool,
-    /// Collapsed embed whose arrow was clicked (its block hash).
+    math: MathKind,
     toggle: Option<u64>,
-    /// Ordered selection and its colour, for the highlight behind the text.
     sel: Option<(SelPos, SelPos)>,
     sel_color: Color32,
-    /// Top-level block being painted.
     cur: usize,
-    /// Added to the segment numbers while an embed's blocks are painted (they share the host block's numbering).
     seg_off: usize,
-    /// The note whose blocks are painted when it is not the shown one (an embed).
     embed: Option<Arc<PathBuf>>,
-    /// An image's Fullscreen (false) or Open in new window (true) button was clicked.
     view_image: Option<(PathBuf, bool)>,
-    /// A diagram's Fullscreen (false) or Open in new window (true) button was clicked.
     open_diagram: Option<(u64, bool)>,
-    /// The code block whose Copy button was clicked last, and when.
     copied: &'a mut Option<(Id, Instant)>,
-    /// The internal link under the pointer (for the page preview popup).
     hover: &'a mut Option<popup::LinkHover>,
+    hoff: &'a mut FxHashMap<usize, f32>,
 }
 
-/// The row and glyph at char index `i`.
+fn slot_rect(galley: &Galley, s: &layout::Slot, pos: Pos2) -> Option<Rect> {
+    let (row, gl) = char_row(galley, s.ch)?;
+    let baseline = row.pos.y + (row.size.y - s.row_l) / 2.0 + s.row_a;
+    Some(Rect::from_min_size(
+        pos + vec2(row.pos.x + gl.pos.x, baseline - s.baseline),
+        vec2(s.w, s.h),
+    ))
+}
+
 fn char_row(
     g: &Galley,
     i: usize,
@@ -785,9 +791,14 @@ fn tex_for_math(pc: &mut Pc, ctx: &Context, bm: &crate::services::MathBitmap) ->
     pc.textures
         .entry(bm.key)
         .or_insert_with(|| {
+            let tf = ctx
+                .global_style()
+                .visuals
+                .text_options
+                .color_transfer_function;
             let img = egui::ColorImage::from_rgba_premultiplied(
                 [bm.width as usize, bm.height as usize],
-                &bm.rgba_premul,
+                &text_weight(&bm.rgba_premul, tf),
             );
             ctx.load_texture(
                 format!("md-math-{}", bm.key),
@@ -798,25 +809,80 @@ fn tex_for_math(pc: &mut Pc, ctx: &Context, bm: &crate::services::MathBitmap) ->
         .id()
 }
 
-/// Hover text for a formula in Auto mode; only looked at while the pointer is over the formula.
-fn math_tip(ui: &egui::Ui, pc: &Pc, rect: Rect, bm: &crate::services::MathBitmap) {
-    if pc.math_tip && ui.rect_contains_pointer(rect) {
-        let text = if bm.latex {
-            "Rendered as LaTeX"
-        } else {
-            "Rendered as Typst"
-        };
+pub(crate) fn text_weight(rgba: &[u8], tf: egui::epaint::FontColorTransferFunction) -> Vec<u8> {
+    let mut out = rgba.to_vec();
+    for p in out.as_chunks_mut::<4>().0 {
+        if p[3] != 0 && p[3] != 255 {
+            let k = tf.alpha_from_coverage(p[3] as f32 / 255.0) * 255.0 / p[3] as f32;
+            p.iter_mut()
+                .for_each(|c| *c = (*c as f32 * k).round().min(255.0) as u8);
+        }
+    }
+    out
+}
+
+pub(crate) fn pixel_snap(r: Rect, ppp: f32) -> Rect {
+    use egui::emath::GuiRounding as _;
+    Rect::from_min_size(r.min.round_to_pixels(ppp), r.size().round_to_pixels(ppp))
+}
+
+#[derive(Clone, Copy, Default)]
+struct MathKind {
+    tip: bool,
+    block: bool,
+    inline: bool,
+}
+
+fn math_kind(
+    ui: &egui::Ui,
+    pc: &mut Pc,
+    rect: Rect,
+    bm: &crate::services::MathBitmap,
+    block: bool,
+) {
+    let (name, short) = if bm.latex {
+        ("LaTeX", "L")
+    } else {
+        ("Typst", "T")
+    };
+    if pc.math.tip && ui.rect_contains_pointer(rect) {
         ui.interact(
             rect,
             ui.scope_id().with(("math_tip", bm.key)),
             egui::Sense::hover(),
         )
-        .on_hover_text(text);
+        .on_hover_text(fill(tr("Rendered as {name}"), &[("name", name)]));
+    }
+    let (on, text, size, at, anchor) = if block {
+        (
+            pc.math.block,
+            name,
+            10.0,
+            rect.right_top() + vec2(6.0, 0.0),
+            Align2::LEFT_TOP,
+        )
+    } else {
+        (
+            pc.math.inline,
+            short,
+            8.0,
+            rect.right_top() + vec2(1.0, 4.0),
+            Align2::LEFT_BOTTOM,
+        )
+    };
+    if on {
+        let r = ui.painter().text(
+            at,
+            anchor,
+            text,
+            FontId::proportional(size),
+            ui.visuals().weak_text_color(),
+        );
+        pc.hits.push((r, format!("math-badge {text}")));
     }
 }
 
 impl Pc<'_> {
-    /// The note the painted blocks belong to (links resolve against it).
     fn note(&self) -> &Path {
         self.embed.as_deref().map_or(self.path, |p| p.as_path())
     }
@@ -825,7 +891,6 @@ impl Pc<'_> {
 fn scroll_heading(pc: &mut Pc, name: &str) {
     let name = percent_decode(name);
     if let Some(p) = pc.embed.clone() {
-        // Inside an embed the heading is in the embedded note: open it there.
         let note = p
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
@@ -849,7 +914,6 @@ fn open_url(pc: &mut Pc, u: &str, new_tab: bool) {
     pc.cmds.extend(url_command(pc.note(), u, new_tab));
 }
 
-/// What a link target other than `#heading` opens, seen from `note`: a web address, a file next to the note or a note.
 fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
     let lower = u.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
@@ -866,6 +930,19 @@ fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
     }
     let full = note.parent().unwrap_or_else(|| Path::new("")).join(&dec);
     if full.is_file() {
+        #[cfg(feature = "pdf-view")]
+        if iron_sheets_core::FileKind::from_path(&full) == iron_sheets_core::FileKind::Pdf {
+            let f = frag
+                .as_deref()
+                .map(iron_sheets_core::links::parse_pdf_fragment)
+                .unwrap_or_default();
+            return Some(Command::OpenPdf {
+                path: full,
+                page: f.page,
+                selection: f.selection,
+                new_tab,
+            });
+        }
         return Some(Command::OpenPath {
             path: full,
             new_tab,
@@ -925,7 +1002,6 @@ fn click_link(pc: &mut Pc, l: &LinkSpan, new_tab: bool) {
     }
 }
 
-/// Selection highlight behind the galley of segment `seg` of the current block.
 fn highlight(ui: &egui::Ui, pc: &Pc, pos: Pos2, g: &Galley, seg: usize) {
     let Some((lo, hi)) = pc.sel else { return };
     if let Some(r) = select::seg_range(lo, hi, pc.cur, pc.seg_off + seg) {
@@ -947,13 +1023,12 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
             Stroke::new(1.0, k.border),
             egui::StrokeKind::Inside,
         );
-        pc.hits.push((r, "kbd".into())); // for tests
+        pc.hits.push((r, "kbd".into()));
     }
     highlight(ui, pc, pos, &tb.galley, seg);
     ui.painter()
         .galley(pos, tb.galley.clone(), Color32::PLACEHOLDER);
     let rect = Rect::from_min_size(pos, tb.size());
-    // Before the image buttons of the slots: egui gives a tied hit to the widget registered last.
     let resp = (!tb.links.is_empty()).then(|| ui.interact(rect, id, Sense::click()));
     let mut over_image = false;
     for s in tb
@@ -961,16 +1036,12 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         .iter()
         .filter(|s| !matches!(s.content, SlotContent::Text))
     {
-        // The row comes from the char lookup: finding it again by y picks the previous row when rounding makes rows overlap.
-        let Some((row, gl)) = char_row(&tb.galley, s.ch) else {
+        let Some(mut rect) = slot_rect(&tb.galley, s, pos) else {
             continue;
         };
-        let r = Rect::from_min_size(
-            pos2(row.pos.x + gl.pos.x, row.pos.y),
-            vec2(gl.advance_width, row.size.y),
-        );
-        let baseline = row.pos.y + (row.size.y - s.row_l) / 2.0 + s.row_a;
-        let rect = Rect::from_min_size(pos + vec2(r.min.x, baseline - s.baseline), vec2(s.w, s.h));
+        if matches!(s.content, SlotContent::Math(_)) {
+            rect = pixel_snap(rect, ctx.pixels_per_point());
+        }
         let tex = match &s.content {
             SlotContent::Text => None,
             SlotContent::Math(bm) => Some(tex_for_math(pc, &ctx, bm)),
@@ -986,16 +1057,14 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
-            pc.hits.push((rect, "slot".into())); // for tests
+            pc.hits.push((rect, "slot".into()));
             match &s.content {
                 SlotContent::Text => {}
-                SlotContent::Math(bm) => math_tip(ui, pc, rect, bm),
+                SlotContent::Math(bm) => math_kind(ui, pc, rect, bm, false),
                 SlotContent::Image(p) => {
-                    // An image inside a link is the link: a click follows it, no view buttons.
                     let linked = tb.links.iter().any(|l| {
                         matches!(l.action, LinkAction::Target(_)) && l.chars.contains(&s.ch)
                     });
-                    // An image is a picture, not text: no caret over it or its buttons (like a diagram's background).
                     over_image |=
                         ui.rect_contains_pointer(if linked { rect } else { view_area(rect) });
                     if !linked {
@@ -1023,7 +1092,6 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
             }
         }
     }
-    // A caret only over the text itself, not the empty end of a short row.
     let over_text = ui.rect_contains_pointer(rect)
         && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
             tb.galley.rows.iter().any(|r| {
@@ -1076,8 +1144,6 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
 const COPIED_FOR: Duration = Duration::from_millis(1200);
 const COPY_W: f32 = 24.0;
 
-/// Copy icon button in the top-right corner of a code block; clicking copies the block's text (no fences) and shows
-/// a check mark for a moment. Returns whether the pointer is over the button.
 fn copy_button(
     ui: &mut egui::Ui,
     pc: &mut Pc,
@@ -1091,8 +1157,8 @@ fn copy_button(
         pos2(code.max.x - COPY_W - 4.0, code.min.y + 3.0),
         vec2(COPY_W, 18.0),
     );
-    let rs = ui.interact(r, id, Sense::click()).on_hover_text("Copy");
-    crate::icons::name(&rs, "Copy");
+    let rs = ui.interact(r, id, Sense::click()).on_hover_text(tr("Copy"));
+    crate::icons::name(&rs, tr("Copy"));
     if rs.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1113,11 +1179,10 @@ fn copy_button(
         if just_copied { Icon::Check } else { Icon::Copy },
         st.text,
     );
-    pc.hits.push((r, "code-copy".into())); // for tests
+    pc.hits.push((r, "code-copy".into()));
     rs.hovered()
 }
 
-/// A picture with the strip of its view buttons, which stick out of a tiny picture.
 fn view_area(pic: Rect) -> Rect {
     pic.union(Rect::from_min_max(
         pos2(pic.max.x - 60.0, pic.min.y),
@@ -1125,9 +1190,6 @@ fn view_area(pic: Rect) -> Rect {
     ))
 }
 
-/// Fullscreen and open-in-window icon buttons in the top-right corner of a diagram or image (shown while the pointer
-/// or the buttons are over it; on a tiny picture they stick out of it). Returns `Some(true)` for the window,
-/// `Some(false)` for fullscreen.
 fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<bool> {
     if !ui.rect_contains_pointer(view_area(pic)) {
         return None;
@@ -1136,8 +1198,8 @@ fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<boo
     let mut clicked = None;
     let mut x = pic.max.x - 4.0;
     for (k, (tip, icon)) in [
-        ("Open in new window", Icon::Window),
-        ("Fullscreen", Icon::Fullscreen),
+        (tr("Open in new window"), Icon::Window),
+        (tr("Fullscreen"), Icon::Fullscreen),
     ]
     .into_iter()
     .enumerate()
@@ -1173,7 +1235,7 @@ fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<boo
                 "view-fullscreen"
             }
             .into(),
-        )); // for tests
+        ));
     }
     clicked
 }
@@ -1217,7 +1279,34 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
 }
 
 #[allow(clippy::too_many_arguments)]
-/// Paints block `i` of `doc` at screen `top` in the column starting at `x0` (the note's own blocks, and those of an embed).
+fn paint_caret(
+    painter: &egui::Painter,
+    color: Color32,
+    text: &str,
+    b: &iron_sheets_md::model::Block,
+    src: std::ops::Range<usize>,
+    l: &BlockLayout,
+    body: (f32, f32, f32),
+    at: usize,
+) -> Option<Rect> {
+    match caret::locate(text, b, src, l, body, at)? {
+        caret::Mark::Caret(r) => {
+            painter.rect_filled(r, 0.0, color);
+            Some(r)
+        }
+        caret::Mark::Outline(r) => {
+            painter.rect_stroke(
+                r,
+                3.0,
+                egui::Stroke::new(1.5, color),
+                egui::StrokeKind::Outside,
+            );
+            Some(r)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_block(
     ui: &mut egui::Ui,
     pc: &mut Pc,
@@ -1234,6 +1323,178 @@ fn paint_block(
     let right = x0 + col_w;
     let block_rect = Rect::from_min_max(pos2(x0, top), pos2(right, bottom));
     let tab_id = pc.tab_id;
+    let lxs = paint_containers(ui, pc, doc, i, top, x0, right, l);
+    let mut ty = top;
+    for (k, g, col) in &l.titles {
+        let x = lxs.get(*k).map_or(x0 + l.indent, |x| x + 12.0);
+        ui.painter().galley(pos2(x, ty), g.clone(), *col);
+        ty += g.size().y + 4.0;
+    }
+    let bx = x0 + l.indent;
+    let by = top + l.head_h;
+    let bw = right - bx;
+    let id = ui.scope_id().with(("md-body", tab_id, i));
+    match &l.body {
+        Body::Text { tb, rule_below } => {
+            paint_tb(ui, pc, pos2(bx, by), tb, id, 0);
+            if *rule_below {
+                let y = by + tb.size().y + 5.0;
+                ui.painter().hline(bx..=right, y, Stroke::new(1.0, st.rule));
+            }
+        }
+        Body::Code {
+            galley,
+            lang,
+            text_w,
+            literal_lines,
+        } => {
+            paint_code(
+                ui,
+                pc,
+                b,
+                i,
+                Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h)),
+                galley,
+                lang,
+                (*text_w, literal_lines),
+            );
+        }
+        Body::Table(t) => {
+            let mut dx = 0.0;
+            if t.total_w > bw {
+                let r = Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h));
+                let mut child =
+                    ui.new_child(UiBuilder::new().id_salt(("md-tbl", tab_id, i)).max_rect(r));
+                let min = egui::ScrollArea::horizontal()
+                    .id_salt(("md-tbl-sa", tab_id, i))
+                    .auto_shrink([false, false])
+                    .show(&mut child, |ui| {
+                        let (rr, _) =
+                            ui.allocate_exact_size(vec2(t.total_w, l.body_h), Sense::hover());
+                        paint_table(ui, pc, rr.min, t, id);
+                        rr.min
+                    })
+                    .inner;
+                dx = r.min.x - min.x;
+            } else {
+                paint_table(ui, pc, pos2(bx, by), t, id);
+            }
+            set_hoff(pc, i, dx);
+        }
+        Body::Rule => {
+            ui.painter()
+                .hline(bx..=right, by + 5.0, Stroke::new(1.5, st.rule));
+        }
+        Body::Math { bm, w, h } => {
+            let ctx = ui.ctx().clone();
+            let t = tex_for_math(pc, &ctx, bm);
+            pc.painted += 1;
+            let r = pixel_snap(
+                Rect::from_min_size(select::math_min(bx, by, right, *w), vec2(*w, *h)),
+                ctx.pixels_per_point(),
+            );
+            if let (Some((lo, hi)), None, false) = (pc.sel, &pc.embed, bm.glyphs.is_empty())
+                && let Some(sr) = select::seg_range(lo, hi, i, 0)
+            {
+                let n = bm.glyphs.len();
+                for g in select::glyph_rects(bm, r.min, *w)
+                    .take(sr.end.min(n))
+                    .skip(sr.start)
+                {
+                    ui.painter().rect_filled(g.expand(1.0), 1.0, pc.sel_color);
+                }
+            }
+            ui.painter().image(
+                t,
+                r,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            math_kind(ui, pc, r, bm, true);
+            let hover = (pc.embed.is_none() && ui.rect_contains_pointer(r))
+                .then(|| ui.input(|i| i.pointer.hover_pos()))
+                .flatten();
+            for g in select::glyph_rects(bm, r.min, *w) {
+                if hover.is_some_and(|p| g.contains(p)) {
+                    ctx.set_cursor_icon(CursorIcon::Text);
+                }
+                pc.hits.push((g, "math-glyph".into()));
+            }
+        }
+        Body::Embed(e) => {
+            let (tid, ok, outer) = (pc.tab_id, pc.text_ok, pc.embed.take());
+            pc.tab_id = tid.rotate_left(13) ^ (i as u64 + 1);
+            pc.text_ok = false;
+            pc.embed = Some(e.path.clone());
+            paint_embed(
+                ui,
+                pc,
+                e,
+                Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h)),
+                id,
+            );
+            (pc.tab_id, pc.text_ok, pc.embed) = (tid, ok, outer);
+        }
+        Body::Diagram(d) => paint_diagram(ui, pc, d, pos2(bx, by), id),
+        #[cfg(feature = "excalidraw")]
+        Body::Excalidraw(e) => paint_excalidraw(ui, pc, e, pos2(bx, by), id),
+        #[cfg(feature = "pdf-view")]
+        Body::Pdf(p) => paint_pdf(ui, pc, p, pos2(bx, by), id),
+        Body::Image { path, size } => {
+            let r = Rect::from_min_size(pos2(bx, by), *size);
+            match pc.images.texture(path) {
+                Some(t) => {
+                    ui.painter().image(
+                        t.id(),
+                        r,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    pc.hits.push((r, "image".into()));
+                    if let Some(w) = view_buttons(ui, pc, r, id.with("img")) {
+                        pc.view_image = Some((path.clone(), w));
+                    }
+                }
+                None => {
+                    ui.painter().rect_filled(r, 2.0, st.code_bg);
+                }
+            }
+        }
+    }
+    if let Some((lo, hi)) = pc.sel {
+        if pc.embed.is_none()
+            && i >= lo.blk
+            && i <= hi.blk
+            && !matches!(
+                l.body,
+                Body::Text { .. }
+                    | Body::Code { .. }
+                    | Body::Table(_)
+                    | Body::Diagram(_)
+                    | Body::Embed(_)
+            )
+            && select::math_of(l).is_none()
+        {
+            ui.painter()
+                .rect_filled(block_rect, 2.0, pc.sel_color.gamma_multiply(0.5));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_containers(
+    ui: &mut egui::Ui,
+    pc: &mut Pc,
+    doc: &Document,
+    i: usize,
+    top: f32,
+    x0: f32,
+    right: f32,
+    l: &BlockLayout,
+) -> Vec<f32> {
+    let st = pc.style;
+    let b = &doc.blocks[i];
+    let bottom = top + l.height;
     let gap_before = gap_at(doc, i, st.body_size);
     let mut lx = x0;
     let mut lxs = Vec::with_capacity(b.containers.len());
@@ -1270,44 +1531,8 @@ fn paint_block(
                     let mx = lx + ind - 11.0;
                     if let Some(t) = task {
                         let r = Rect::from_center_size(pos2(mx - 2.0, yc), vec2(14.0, 14.0));
-                        let id = ui.scope_id().with(("md-task", tab_id, i, k));
-                        let rs = ui.interact(r, id, Sense::click());
-                        let fill = if t.checked {
-                            st.link
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        ui.painter().rect(
-                            r,
-                            3.0,
-                            fill,
-                            Stroke::new(1.2, if rs.hovered() { st.link } else { st.text }),
-                            egui::StrokeKind::Inside,
-                        );
-                        if t.checked {
-                            let s = Stroke::new(1.8, Color32::WHITE);
-                            let c0 = r.center();
-                            ui.painter()
-                                .line_segment([c0 + vec2(-3.5, 0.0), c0 + vec2(-1.0, 3.0)], s);
-                            ui.painter()
-                                .line_segment([c0 + vec2(-1.0, 3.0), c0 + vec2(4.0, -3.5)], s);
-                        }
-                        pc.hits.push((r, format!("task:{}", t.offset)));
-                        if rs.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if rs.clicked() && pc.text_ok {
-                            if let Some(op) =
-                                iron_sheets_md::edit::toggle_task(pc.text, t.offset as usize)
-                            {
-                                pc.cmds.push(Command::ApplyEdit {
-                                    path: pc.path.to_path_buf(),
-                                    range: op.range,
-                                    insert: op.insert,
-                                    select: None,
-                                });
-                            }
-                        }
+                        let id = ui.scope_id().with(("md-task", pc.tab_id, i, k));
+                        paint_task_box(ui, pc, r, id, *t);
                     } else if let Some(n) = ordered {
                         ui.painter().text(
                             pos2(lx + ind - 6.0, yc),
@@ -1339,272 +1564,332 @@ fn paint_block(
         }
         lx += ind;
     }
-    let mut ty = top;
-    for (k, g, col) in &l.titles {
-        // `usize::MAX`: a note above the body (no container), aligned with it.
-        let x = lxs.get(*k).map_or(x0 + l.indent, |x| x + 12.0);
-        ui.painter().galley(pos2(x, ty), g.clone(), *col);
-        ty += g.size().y + 4.0;
+    lxs
+}
+
+fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task) {
+    let st = pc.style;
+    let rs = ui.interact(r, id, Sense::click());
+    let fill = if t.checked {
+        st.link
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect(
+        r,
+        3.0,
+        fill,
+        Stroke::new(1.2, if rs.hovered() { st.link } else { st.text }),
+        egui::StrokeKind::Inside,
+    );
+    if t.checked {
+        let s = Stroke::new(1.8, Color32::WHITE);
+        let c0 = r.center();
+        ui.painter()
+            .line_segment([c0 + vec2(-3.5, 0.0), c0 + vec2(-1.0, 3.0)], s);
+        ui.painter()
+            .line_segment([c0 + vec2(-1.0, 3.0), c0 + vec2(4.0, -3.5)], s);
     }
-    let bx = x0 + l.indent;
-    let by = top + l.head_h;
-    let bw = right - bx;
-    let id = ui.scope_id().with(("md-body", tab_id, i));
-    match &l.body {
-        Body::Text { tb, rule_below } => {
-            paint_tb(ui, pc, pos2(bx, by), tb, id, 0);
-            if *rule_below {
-                let y = by + tb.size().y + 5.0;
-                ui.painter().hline(bx..=right, y, Stroke::new(1.0, st.rule));
+    pc.hits.push((r, format!("task:{}", t.offset)));
+    if rs.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if rs.clicked() && pc.text_ok {
+        if let Some(op) = iron_sheets_md::edit::toggle_task(pc.text, t.offset as usize) {
+            pc.cmds.push(Command::ApplyEdit {
+                path: pc.path.to_path_buf(),
+                range: op.range,
+                insert: op.insert,
+                select: None,
+            });
+        }
+    }
+}
+
+fn set_hoff(pc: &mut Pc, i: usize, dx: f32) {
+    if pc.embed.is_some() {
+        return;
+    }
+    if dx == 0.0 {
+        pc.hoff.remove(&i);
+    } else {
+        pc.hoff.insert(i, dx);
+    }
+}
+
+const SPLIT_LINE_MAX: usize = 4096;
+
+fn paint_code_text(ui: &egui::Ui, pos: Pos2, galley: &Arc<Galley>, lines: &[usize]) {
+    if lines.is_empty() {
+        ui.painter()
+            .galley(pos, galley.clone(), Color32::PLACEHOLDER);
+        return;
+    }
+    let clip = ui.clip_rect();
+    let rows = &galley.rows;
+    let a = rows.partition_point(|r| pos.y + r.rect().max.y < clip.min.y);
+    let b = rows.partition_point(|r| pos.y + r.pos.y <= clip.max.y);
+    let job = &galley.job;
+    for k in a..b.min(lines.len()) {
+        let start = lines[k];
+        let end = lines.get(k + 1).map_or(job.text.len(), |e| e - 1);
+        let mut line = egui::text::LayoutJob::default();
+        line.wrap.max_width = f32::INFINITY;
+        let first = job
+            .sections
+            .partition_point(|s| s.byte_range.end.0 <= start);
+        for sec in job.sections[first..]
+            .iter()
+            .take_while(|s| s.byte_range.start.0 < end)
+        {
+            let r = sec.byte_range.start.0.max(start)..sec.byte_range.end.0.min(end);
+            if let Some(t) = job.text.get(r) {
+                layout::append_code(&mut line, t, &sec.format, end - start <= SPLIT_LINE_MAX);
             }
         }
-        Body::Code {
-            galley,
+        let g = layout_job(ui.ctx(), line);
+        ui.painter()
+            .galley(pos + vec2(0.0, rows[k].pos.y), g, Color32::PLACEHOLDER);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_code(
+    ui: &mut egui::Ui,
+    pc: &mut Pc,
+    b: &Block,
+    i: usize,
+    r: Rect,
+    galley: &Arc<Galley>,
+    lang: &str,
+    (text_w, lines): (f32, &[usize]),
+) {
+    let st = pc.style;
+    let (tab_id, bw, body_h) = (pc.tab_id, r.width(), r.height());
+    ui.painter().rect_filled(r, 4.0, st.code_bg);
+    let mut dx = 0.0;
+    if text_w + 2.0 * CODE_PAD > bw {
+        let mut child = ui.new_child(UiBuilder::new().id_salt(("md-code", tab_id, i)).max_rect(r));
+        let min = egui::ScrollArea::horizontal()
+            .id_salt(("md-code-sa", tab_id, i))
+            .auto_shrink([false, false])
+            .show(&mut child, |ui| {
+                let (rr, _) =
+                    ui.allocate_exact_size(vec2(text_w + 2.0 * CODE_PAD, body_h), Sense::hover());
+                let at = rr.min + vec2(CODE_PAD, CODE_PAD);
+                highlight(ui, pc, at, galley, 0);
+                paint_code_text(ui, at, galley, lines);
+                rr.min
+            })
+            .inner;
+        dx = r.min.x - min.x;
+    } else {
+        let at = r.min + vec2(CODE_PAD, CODE_PAD);
+        highlight(ui, pc, at, galley, 0);
+        paint_code_text(ui, at, galley, lines);
+    }
+    set_hoff(pc, i, dx);
+    let copy_id = ui.scope_id().with(("md-code-copy", pc.tab_id, i));
+    let just_copied = pc
+        .copied
+        .is_some_and(|(c, t)| c == copy_id && t.elapsed() < COPIED_FOR);
+    let copy_btn = (ui.rect_contains_pointer(r) || just_copied)
+        .then(|| copy_button(ui, pc, r, copy_id, just_copied, b));
+    let lang_x = r.max.x - 6.0 - if copy_btn.is_some() { COPY_W } else { 0.0 };
+    if !lang.is_empty() && text_w + 2.0 * CODE_PAD + 60.0 < bw {
+        ui.painter().text(
+            pos2(lang_x, r.min.y + 2.0),
+            Align2::RIGHT_TOP,
             lang,
-            text_w,
-        } => {
-            let r = Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h));
-            ui.painter().rect_filled(r, 4.0, st.code_bg);
-            highlight(ui, pc, r.min + vec2(CODE_PAD, CODE_PAD), galley, 0);
-            if text_w + 2.0 * CODE_PAD > bw {
-                let mut child =
-                    ui.new_child(UiBuilder::new().id_salt(("md-code", tab_id, i)).max_rect(r));
-                egui::ScrollArea::horizontal()
-                    .id_salt(("md-code-sa", tab_id, i))
-                    .auto_shrink([false, false])
-                    .show(&mut child, |ui| {
-                        let (rr, _) = ui.allocate_exact_size(
-                            vec2(text_w + 2.0 * CODE_PAD, l.body_h),
-                            Sense::hover(),
-                        );
-                        ui.painter().galley(
-                            rr.min + vec2(CODE_PAD, CODE_PAD),
-                            galley.clone(),
-                            Color32::PLACEHOLDER,
-                        );
-                    });
-            } else {
-                ui.painter().galley(
-                    r.min + vec2(CODE_PAD, CODE_PAD),
-                    galley.clone(),
-                    Color32::PLACEHOLDER,
-                );
-            }
-            let copy_id = ui.scope_id().with(("md-code-copy", pc.tab_id, i));
-            let just_copied = pc
-                .copied
-                .is_some_and(|(c, t)| c == copy_id && t.elapsed() < COPIED_FOR);
-            let copy_btn = (ui.rect_contains_pointer(r) || just_copied)
-                .then(|| copy_button(ui, pc, r, copy_id, just_copied, b));
-            let lang_x = r.max.x - 6.0 - if copy_btn.is_some() { COPY_W } else { 0.0 };
-            if !lang.is_empty() && text_w + 2.0 * CODE_PAD + 60.0 < bw {
-                ui.painter().text(
-                    pos2(lang_x, r.min.y + 2.0),
-                    Align2::RIGHT_TOP,
-                    lang,
-                    egui::FontId::proportional(10.5),
-                    st.rule,
-                );
-            }
-            if ui.rect_contains_pointer(r) && !copy_btn.unwrap_or(false) {
-                ui.ctx().set_cursor_icon(CursorIcon::Text);
-            }
-        }
-        Body::Table(t) => {
-            if t.total_w > bw {
-                let r = Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h));
-                let mut child =
-                    ui.new_child(UiBuilder::new().id_salt(("md-tbl", tab_id, i)).max_rect(r));
-                egui::ScrollArea::horizontal()
-                    .id_salt(("md-tbl-sa", tab_id, i))
-                    .auto_shrink([false, false])
-                    .show(&mut child, |ui| {
-                        let (rr, _) =
-                            ui.allocate_exact_size(vec2(t.total_w, l.body_h), Sense::hover());
-                        paint_table(ui, pc, rr.min, t, id);
-                    });
-            } else {
-                paint_table(ui, pc, pos2(bx, by), t, id);
-            }
-        }
-        Body::Rule => {
-            ui.painter()
-                .hline(bx..=right, by + 5.0, Stroke::new(1.5, st.rule));
-        }
-        Body::Math { bm, w, h } => {
-            let ctx = ui.ctx().clone();
-            let t = tex_for_math(pc, &ctx, bm);
-            pc.painted += 1;
-            let r =
-                Rect::from_min_size(pos2(bx + ((bw - w) / 2.0).max(0.0), by + 4.0), vec2(*w, *h));
+            egui::FontId::proportional(10.5),
+            st.rule,
+        );
+    }
+    if ui.rect_contains_pointer(r) && !copy_btn.unwrap_or(false) {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+}
+
+fn paint_diagram(ui: &mut egui::Ui, pc: &mut Pc, d: &DiagramBody, at: Pos2, id: Id) {
+    let r = Rect::from_min_size(at, d.size);
+    match pc.images.texture(&d.path) {
+        Some(t) => {
             ui.painter().image(
-                t,
+                t.id(),
                 r,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
-            math_tip(ui, pc, r, bm);
         }
-        Body::Embed(e) => {
-            // Widget ids are the host note's: an embed is drawn without them. Its text is selected through the host
-            // block's selection (see `select::segs`).
-            // Task boxes are read-only here: their offsets belong to the embedded note, not to the text in `pc.text`.
-            let (tid, ok, outer) = (pc.tab_id, pc.text_ok, pc.embed.take());
-            pc.tab_id = tid.rotate_left(13) ^ (i as u64 + 1);
-            pc.text_ok = false;
-            pc.embed = Some(e.path.clone());
-            paint_embed(
-                ui,
-                pc,
-                e,
-                Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h)),
-                id,
-            );
-            (pc.tab_id, pc.text_ok, pc.embed) = (tid, ok, outer);
+        None => {
+            ui.painter().rect_filled(r, 2.0, pc.style.code_bg);
+            pc.hits.push((r, "diagram-blank".into()));
         }
-        Body::Diagram(d) => {
-            let r = Rect::from_min_size(pos2(bx, by), d.size);
-            match pc.images.texture(&d.path) {
-                Some(t) => {
-                    ui.painter().image(
-                        t.id(),
-                        r,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-                None => {
-                    ui.painter().rect_filled(r, 2.0, st.code_bg);
-                    pc.hits.push((r, "diagram-blank".into())); // for tests
-                }
-            }
-            pc.hits.push((r, "diagram".into())); // for tests
-            // The text is invisible and lies over the picture: a translucent highlight keeps it readable.
-            let sel_color = pc.sel_color;
-            pc.sel_color = sel_color.gamma_multiply(0.4);
-            // Registered before the text boxes: where both lie, the (later) text box wins.
-            for (sh, k) in &d.shapes {
-                let sh = sh.translate(r.min.to_vec2());
-                let resp = ui
-                    .interact(sh, id.with(("diagram-node", *k)), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                pc.hits.push((sh, "diagram-node".into())); // for tests
-                if let Some(l) = d.texts[*k].1.links.first() {
-                    if resp.clicked() || resp.middle_clicked() {
-                        click_link(
-                            pc,
-                            l,
-                            ui.input(|i| i.modifiers.command) || resp.middle_clicked(),
-                        );
-                    }
-                }
-            }
-            for (k, (p, tb)) in d.texts.iter().enumerate() {
-                pc.hits.push((
-                    Rect::from_min_size(r.min + *p, tb.size()),
-                    "diagram-text".into(),
-                )); // for tests
-                paint_tb(ui, pc, r.min + *p, tb, id.with(("diagram", k)), k);
-            }
-            pc.sel_color = sel_color;
-            if let Some(g) = &d.err {
-                ui.painter().galley(
-                    pos2(bx, by + d.size.y + 4.0),
-                    g.clone(),
-                    Color32::PLACEHOLDER,
-                );
-            }
-            if let Some(w) = view_buttons(ui, pc, r, id) {
-                pc.open_diagram = Some((d.slot, w));
-            }
-        }
-        #[cfg(feature = "excalidraw")]
-        Body::Excalidraw(e) => {
-            let r = Rect::from_min_size(pos2(bx, by), e.size);
-            if e.size.y > 0.0 {
-                match pc.images.texture(&e.path) {
-                    Some(t) => {
-                        pc.painted += 1;
-                        ui.painter().image(
-                            t.id(),
-                            r,
-                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
-                    None => {
-                        ui.painter().rect_filled(r, 4.0, st.code_bg);
-                    }
-                }
-            }
-            if let Some(g) = &e.err {
-                let ey = if e.size.y > 0.0 {
-                    by + e.size.y + 4.0
-                } else {
-                    by + 4.0
-                };
-                ui.painter()
-                    .galley(pos2(bx, ey), g.clone(), Color32::PLACEHOLDER);
-            }
-            let click_r = if e.size.y > 0.0 {
-                r
-            } else if let Some(g) = &e.err {
-                Rect::from_min_size(pos2(bx, by), vec2(g.size().x.max(120.0), g.size().y + 8.0))
-            } else {
-                r
-            };
-            pc.hits.push((click_r, "excalidraw".into()));
-            let resp = ui
-                .interact(click_r, id.with("excalidraw"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Click to open Excalidraw drawing");
+    }
+    pc.hits.push((r, "diagram".into()));
+    let sel_color = pc.sel_color;
+    pc.sel_color = sel_color.gamma_multiply(0.4);
+    for (sh, k) in &d.shapes {
+        let sh = sh.translate(r.min.to_vec2());
+        let resp = ui
+            .interact(sh, id.with(("diagram-node", *k)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        pc.hits.push((sh, "diagram-node".into()));
+        if let Some(l) = d.texts[*k].1.links.first() {
             if resp.clicked() || resp.middle_clicked() {
-                let new_tab = ui.input(|i| i.modifiers.command) || resp.middle_clicked();
-                pc.cmds.push(Command::OpenPath {
-                    path: e.target.clone(),
-                    new_tab,
-                    line: None,
-                });
-            }
-        }
-        Body::Image { path, size } => {
-            let r = Rect::from_min_size(pos2(bx, by), *size);
-            match pc.images.texture(path) {
-                Some(t) => {
-                    ui.painter().image(
-                        t.id(),
-                        r,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                    pc.hits.push((r, "image".into())); // for tests
-                    if let Some(w) = view_buttons(ui, pc, r, id.with("img")) {
-                        pc.view_image = Some((path.clone(), w));
-                    }
-                }
-                None => {
-                    ui.painter().rect_filled(r, 2.0, st.code_bg);
-                }
+                click_link(
+                    pc,
+                    l,
+                    ui.input(|i| i.modifiers.command) || resp.middle_clicked(),
+                );
             }
         }
     }
-    // Blocks without text (math, image, rule, embed) inside the selection are tinted as a whole.
-    if let Some((lo, hi)) = pc.sel {
-        if pc.embed.is_none()
-            && i >= lo.blk
-            && i <= hi.blk
-            && !matches!(
-                l.body,
-                Body::Text { .. }
-                    | Body::Code { .. }
-                    | Body::Table(_)
-                    | Body::Diagram(_)
-                    | Body::Embed(_)
-            )
-        {
-            ui.painter()
-                .rect_filled(block_rect, 2.0, pc.sel_color.gamma_multiply(0.5));
+    for (k, (p, tb)) in d.texts.iter().enumerate() {
+        pc.hits.push((
+            Rect::from_min_size(r.min + *p, tb.size()),
+            "diagram-text".into(),
+        ));
+        paint_tb(ui, pc, r.min + *p, tb, id.with(("diagram", k)), k);
+    }
+    pc.sel_color = sel_color;
+    if let Some(g) = &d.err {
+        ui.painter().galley(
+            pos2(at.x, at.y + d.size.y + 4.0),
+            g.clone(),
+            Color32::PLACEHOLDER,
+        );
+    }
+    if let Some(w) = view_buttons(ui, pc, r, id) {
+        pc.open_diagram = Some((d.slot, w));
+    }
+}
+
+#[cfg(feature = "excalidraw")]
+fn paint_excalidraw(ui: &mut egui::Ui, pc: &mut Pc, e: &ExcalidrawBody, at: Pos2, id: Id) {
+    let (bx, by) = (at.x, at.y);
+    let r = Rect::from_min_size(at, e.size);
+    if e.size.y > 0.0 {
+        match pc.images.texture(&e.path) {
+            Some(t) => {
+                pc.painted += 1;
+                ui.painter().image(
+                    t.id(),
+                    r,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            None => {
+                ui.painter().rect_filled(r, 4.0, pc.style.code_bg);
+            }
         }
+    }
+    if let Some(g) = &e.err {
+        let ey = if e.size.y > 0.0 {
+            by + e.size.y + 4.0
+        } else {
+            by + 4.0
+        };
+        ui.painter()
+            .galley(pos2(bx, ey), g.clone(), Color32::PLACEHOLDER);
+    }
+    let click_r = if e.size.y > 0.0 {
+        r
+    } else if let Some(g) = &e.err {
+        Rect::from_min_size(pos2(bx, by), vec2(g.size().x.max(120.0), g.size().y + 8.0))
+    } else {
+        r
+    };
+    pc.hits.push((click_r, "excalidraw".into()));
+    let resp = ui
+        .interact(click_r, id.with("excalidraw"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tr("Click to open Excalidraw drawing"));
+    if resp.clicked() || resp.middle_clicked() {
+        let new_tab = ui.input(|i| i.modifiers.command) || resp.middle_clicked();
+        pc.cmds.push(Command::OpenPath {
+            path: e.target.clone(),
+            new_tab,
+            line: None,
+        });
+    }
+}
+
+#[cfg(feature = "pdf-view")]
+fn paint_pdf(ui: &mut egui::Ui, pc: &mut Pc, p: &PdfBody, at: Pos2, id: Id) {
+    let (bx, by) = (at.x, at.y);
+    let r = Rect::from_min_size(at, p.size);
+    if p.size.y > 0.0 {
+        let bg = if p.invert {
+            Color32::from_rgb(20, 20, 20)
+        } else {
+            Color32::WHITE
+        };
+        match &p.texture {
+            Some(t) => {
+                pc.painted += 1;
+                ui.painter().rect_filled(r, 2.0, bg);
+                ui.painter().image(
+                    t.id(),
+                    r,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            None => {
+                let fill = crate::skeleton::fill(ui, false);
+                ui.painter().rect_filled(r, 2.0, pc.style.code_bg);
+                crate::skeleton::text_rows(
+                    ui,
+                    r,
+                    r.left() + p.size.x * 0.1,
+                    p.size.x * 0.8,
+                    14.0,
+                    fill,
+                );
+            }
+        }
+        ui.painter().rect_stroke(
+            r,
+            2.0,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+            egui::StrokeKind::Outside,
+        );
+    }
+    if let Some(g) = &p.err {
+        let ey = if p.size.y > 0.0 {
+            by + p.size.y + 4.0
+        } else {
+            by + 4.0
+        };
+        ui.painter()
+            .galley(pos2(bx, ey), g.clone(), Color32::PLACEHOLDER);
+    }
+    let click_r = if p.size.y > 0.0 {
+        r
+    } else if let Some(g) = &p.err {
+        Rect::from_min_size(pos2(bx, by), vec2(g.size().x.max(120.0), g.size().y + 8.0))
+    } else {
+        r
+    };
+    pc.hits.push((click_r, "pdf-embed".into()));
+    let tip = fill(
+        tr("Click to open PDF at page {n}"),
+        &[("n", &p.page_1based.to_string())],
+    );
+    let resp = ui
+        .interact(click_r, id.with("pdf-embed"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    if resp.clicked() || resp.middle_clicked() {
+        let new_tab = ui.input(|i| i.modifiers.command) || resp.middle_clicked();
+        pc.cmds.push(Command::OpenPdf {
+            path: p.path.clone(),
+            page: Some(p.page_1based),
+            selection: p.selection,
+            new_tab,
+        });
     }
 }
 
@@ -1619,7 +1904,6 @@ fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id:
     let x = frame.min.x + EMBED_PAD;
     let title_pos = pos2(x, frame.min.y + EMBED_PAD);
     let base = pc.seg_off;
-    // Title and "show more" are chrome: not selectable, so they are painted without the selection.
     let sel = pc.sel.take();
     paint_tb(ui, pc, title_pos, &e.title, id.with("title"), 0);
     pc.sel = sel;
@@ -1648,7 +1932,7 @@ fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id:
             l,
         );
         if pc.sel.is_some() {
-            n += select::seg_count(l); // only needed while something is selected
+            n += select::seg_count(l);
         }
     }
     if let Some(m) = &e.more {
@@ -1678,14 +1962,38 @@ impl MarkdownPreview {
         }
     }
 
-    /// Block tops of a document's last layout (tests compare them with a fresh layout).
-    /// Images decoded or decoding (tests).
+    pub(crate) fn images_mut(&mut self) -> &mut ImageCache {
+        &mut self.core.images
+    }
+
+    pub(crate) fn file_changed(&mut self, path: &Path) {
+        self.core.embeds.file_changed(path);
+        if self.core.images.forget(path) {
+            self.core.embeds.bump_resolution();
+        }
+    }
+
     pub fn images_started(&self) -> usize {
         self.core.images.started()
     }
 
+    pub fn parsed(&self, path: &Path) -> Option<(u64, &Document)> {
+        self.docs
+            .get(path)
+            .and_then(|d| Some((d.parsed_version, d.doc.as_deref()?)))
+    }
+
     pub fn tops_of(&self, path: &Path) -> Option<&[f32]> {
         self.docs.get(path).map(|d| d.tops.as_slice())
+    }
+
+    pub fn selection_of(&self, path: &Path, tab_id: u64) -> (bool, Option<u32>) {
+        self.docs
+            .get(path)
+            .and_then(|d| d.tabs.get(&tab_id))
+            .map_or((false, None), |t| {
+                (t.sel.is_some_and(|s| s.anchor != s.cursor), t.ctx_line)
+            })
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
@@ -1716,9 +2024,6 @@ impl MarkdownPreview {
         }
     }
 
-    /// Draws the note at `path` into `ui`. `text` replaces the open document's text and version (the page preview
-    /// popup shows notes that are not open); `popup` is the popup mode: read-only and
-    /// the heading to scroll to once. Returns the internal link the pointer is on, for the page preview.
     #[allow(clippy::too_many_arguments)]
     pub fn show_doc(
         &mut self,
@@ -1733,41 +2038,22 @@ impl MarkdownPreview {
     ) -> Option<popup::LinkHover> {
         let ctx = ui.ctx().clone();
         let path = path.to_path_buf();
+        if state.config.preview_show_caret && popup.is_none() {
+            if let Some(d) = state.docs.get_mut(&path) {
+                d.line_index();
+            }
+        }
         let Some((text, version)) =
             text.or_else(|| state.docs.get(&path).map(|d| (d.text.as_str(), d.version)))
         else {
-            ui.label("Document not loaded");
+            ui.label(tr("Document not loaded"));
             return None;
         };
-        let mut hover_link = None;
-        self.frame += 1;
-        self.frames_shown += 1;
-        self.laid_this_frame = 0;
-        self.hits.clear();
-        self.block_rects.clear();
-        let ppp = ctx.pixels_per_point();
-        if (ppp - self.last_ppp).abs() > 1e-4 {
-            self.last_ppp = ppp;
-            self.epoch += 1;
-        }
-        if self.core.nbsp_ratio == 0.0 {
-            let fam = crate::theme::families().preview;
-            let r = ctx.fonts_mut(|f| f.glyph_width(&egui::FontId::new(100.0, fam), NBSP)) / 100.0;
-            self.core.nbsp_ratio = if r > 0.01 { r } else { 0.25 };
-        }
-        self.core.images.poll(&ctx);
-        self.core.mermaid = cfg!(feature = "mermaid") && state.config.render_mermaid;
-        #[cfg(feature = "codehl")]
-        let hl_on = state.modules.enabled(iron_sheets_app_core::modules::CODEHL);
-        #[cfg(not(feature = "codehl"))]
-        let hl_on = false;
-        if hl_on != self.core.hl.is_some() {
-            self.core.hl = hl_on.then(|| codehl::SyntectHighlighter::shared(&state.waker));
-        }
+        let hl_on = self.begin_frame(&ctx, state);
 
         let mut dv = self.docs.remove(&path).unwrap_or_default();
         dv.used = self.frame;
-        dv.hold = state.config.mermaid_render == "save"
+        dv.hold = state.config.mermaid_render == MermaidRender::OnSave
             && state.docs.get(&path).is_some_and(|d| d.is_dirty());
         let prefetched = if dv.doc.is_none() || dv.parsed_version != version {
             state.docs.prefetch.parsed(&path, text)
@@ -1792,15 +2078,21 @@ impl MarkdownPreview {
             return None;
         };
         #[cfg(feature = "mermaid")]
-        if doc_changed && state.config.render_mermaid && docp.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Code { lang, .. } if lang.eq_ignore_ascii_case("mermaid"))) {
+        if doc_changed
+            && state.config.render_mermaid
+            && docp.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Code { lang, .. } if lang.eq_ignore_ascii_case("mermaid")))
+        {
             svgfonts::warm_fonts();
         }
-        // The selection belongs to one parse: a newer one (an edit) clears it.
-        if dv.sel.is_some() && dv.sel_version != dv.parsed_version {
-            dv.sel = None;
+        if doc_changed {
+            dv.tabs.values_mut().for_each(|t| t.hoff.clear());
+        }
+        for t in dv.tabs.values_mut() {
+            if t.sel_version != dv.parsed_version {
+                t.sel = None;
+            }
         }
         let style = &state.ui.theme.preview;
-        let size = style.body_size;
         let avail = ui.available_width() - ui.spacing().scroll.allocated_width();
         let max_w = if state.config.preview_full_width {
             f32::MAX
@@ -1809,8 +2101,19 @@ impl MarkdownPreview {
         };
         let col_w = (avail - 2.0 * MARGIN).clamp(120.0, max_w).floor();
         let left = MARGIN + ((avail - 2.0 * MARGIN - col_w) / 2.0).max(0.0);
-        let state_math_auto = state.config.math_in_markdown
-            && state.config.math_syntax == iron_sheets_core::config::MathSyntax::Auto;
+        let c = &state.config;
+        let auto = c.math_syntax == iron_sheets_core::config::MathSyntax::Auto;
+        let badges = c.math_in_markdown && (auto || !c.math_badge_auto_only);
+        let kinds = MathKind {
+            tip: c.math_in_markdown && auto,
+            block: badges && c.math_badge_block,
+            inline: badges && c.math_badge_inline,
+        };
+        let vdict = state
+            .modules
+            .get::<iron_sheets_app_core::vlinks::VLinks>(iron_sheets_app_core::modules::VLINKS)
+            .and_then(|m| m.dict())
+            .cloned();
         let geom = Geom {
             width: col_w as u32,
             theme: state.ui.theme.generation
@@ -1820,50 +2123,289 @@ impl MarkdownPreview {
                 ^ ((hl_on as u64) << 53),
             epoch: self.epoch,
             dir: dir_hash(&path),
+            vlinks: vdict
+                .as_ref()
+                .map_or(0, |d| d.key ^ path_hash(&path).rotate_left(17)),
         };
-        if doc_changed || dv.heights.len() != docp.blocks.len() {
-            let same = dv.geom == geom;
-            dv.geom = geom;
-            rebuild_heights(&mut self.core, &mut dv, &docp, size, col_w, false, same);
-        } else if dv.geom != geom {
-            dv.geom = geom;
-            rebuild_heights(&mut self.core, &mut dv, &docp, size, col_w, true, false);
-        }
-        let index = state.indexer.index();
-        {
-            let e = &mut self.core.embeds;
-            e.mode = embed::Mode::from_setting(&state.config.embed_mode);
-            e.max_depth = state.config.embed_max_depth;
-            e.host = path_hash(&path);
-            // Open targets are compared by version, files on disk after the index changed (the watcher updates it).
-            if let Some(g) = index.try_read().map(|ix| ix.generation()) {
-                if e.refresh(&state.docs, g) {
-                    ctx.request_repaint_after(Duration::from_millis(250));
-                }
-            }
-        }
-        let math: &dyn crate::services::MathRenderer = if state.config.math_in_markdown {
-            &*state.math
-        } else {
-            &crate::services::NoMath
-        };
-        let n = docp.blocks.len();
-
-        // Visible range from last frame's offset (or the forced one).
-        let off = scroll.force.unwrap_or(scroll.offset);
         let vh = if scroll.viewport_h > 0.0 {
             scroll.viewport_h
         } else {
             ui.available_height()
         };
-        let had_force = scroll.force.is_some();
-        // A jump can land on blocks the idle pass laid since the last rebuild: their tops must be current before they
-        // are placed, not up to 7 frames later.
+        let end_pad = if popup.is_none() && state.config.end_space.is_finite() {
+            vh * state.config.end_space.clamp(0.0, 0.9)
+        } else {
+            0.0
+        };
+        if (dv.end_pad - end_pad).abs() > 0.5 {
+            dv.total = (dv.total - dv.end_pad).max(0.0) + end_pad;
+            dv.end_pad = end_pad;
+        }
+        let regeom = dv.geom != geom;
+        if doc_changed || dv.heights.len() != docp.blocks.len() {
+            let same = dv.geom == geom;
+            dv.geom = geom;
+            rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, false, same);
+        } else if dv.geom != geom {
+            dv.geom = geom;
+            rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
+        }
+        self.caret = None;
+        if state.config.preview_show_caret && popup.is_none() && dv.parsed_version == version {
+            let at = state
+                .tabs
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .and_then(|t| t.cursor.as_ref())
+                .map(|c| c.start.min(text.len()));
+            let lines = state.docs.get(&path).and_then(|d| d.current_lines());
+            if let (Some(at), Some(li)) = (at, lines) {
+                let line = li.line_of(at) as u32;
+                let next = docp.blocks.partition_point(|b| b.lines.end <= line);
+                let (i, inside) = match docp.blocks.get(next) {
+                    Some(b) if b.lines.start <= line => (next, true),
+                    Some(b)
+                        if next == 0
+                            || b.lines.start - line
+                                < line + 1 - docp.blocks[next - 1].lines.end =>
+                    {
+                        (next, false)
+                    }
+                    _ => (next.wrapping_sub(1), false),
+                };
+                if let Some(b) = docp.blocks.get(i) {
+                    let start_of = |n: u32| {
+                        if (n as usize) < li.lines() {
+                            li.start_of(n as usize)
+                        } else {
+                            text.len()
+                        }
+                    };
+                    let src = start_of(b.lines.start)..start_of(b.lines.end);
+                    let at = match (inside, i == next) {
+                        (true, _) => at,
+                        (false, true) => src.start,
+                        (false, false) => {
+                            src.start + text[src.clone()].trim_end_matches(['\n', '\r']).len()
+                        }
+                    };
+                    self.caret = Some((i, src, at));
+                }
+            }
+        }
+        let index = state.indexer.index();
+        self.refresh_embeds(&ctx, state, &path, &index);
+        let docs = &state.docs;
+        let config = &state.config;
+        let math = &state.math;
+        let style = &state.ui.theme.preview;
+        #[cfg(feature = "pdf-view")]
+        let pdf = &mut state.ui.pdf_preview;
+        let perf = &mut state.perf;
+        let commands = &mut state.commands;
+        #[cfg(feature = "pdf-view")]
+        pdf.poll(&ctx);
+        let math: &dyn crate::services::MathRenderer = if config.math_in_markdown {
+            &**math
+        } else {
+            &crate::services::NoMath
+        };
+        let lc = LayCtx {
+            ctx: &ctx,
+            style,
+            math,
+            index: &index,
+            docs,
+            note: &path,
+            ppp: ctx.pixels_per_point(),
+            frame: self.frame,
+            vlinks: vdict.as_deref(),
+        };
+
+        let off = scroll.force.unwrap_or(scroll.offset);
+        let scrolling = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
+        let (r, anchor_force) = self.lay_out(
+            &mut dv,
+            &docp,
+            &lc,
+            #[cfg(feature = "pdf-view")]
+            pdf,
+            off,
+            vh,
+            scroll.force.is_some(),
+            regeom,
+            scrolling,
+            perf,
+        );
+        update_scroll_map(
+            &mut dv,
+            &docp,
+            style.body_size,
+            scroll,
+            sync,
+            scrolling,
+            off,
+            vh,
+            anchor_force,
+        );
+
+        let text_ok = popup.is_none() && dv.parsed_version == version;
+        let pane_rect = ui.available_rect_before_wrap();
+        let mut out = self.paint_visible(
+            ui,
+            &mut dv,
+            &docp,
+            &lc,
+            scroll,
+            tab_id,
+            text,
+            text_ok,
+            (col_w, left),
+            off,
+            kinds,
+            config.preview_full_width,
+        );
+        if popup.is_none() {
+            stale_badge(ui, &ctx, &dv, pane_rect);
+        }
+        self.open_viewers(&path, out.opened.take(), out.open_diagram.take());
+        if popup.is_some() {
+            self.show_viewers(&ctx, &mut out.cmds);
+        }
+        if let Some(h) = out.toggled {
+            if !self.core.embeds.expanded.remove(&h) {
+                self.core.embeds.expanded.insert(h);
+            }
+            ctx.request_repaint();
+        }
+        if out.missing {
+            ctx.request_repaint();
+        }
+        if out.pending_visible {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        if let Some(y) = out.scroll_to {
+            scroll.force = Some(y);
+            ctx.request_repaint();
+        }
+        commands.extend(out.cmds);
+        if let Some(slot) = popup {
+            follow_heading(&ctx, &dv, &docp, scroll, slot);
+        }
+        self.prefetch_images(
+            &mut dv,
+            &docp,
+            &lc,
+            #[cfg(feature = "pdf-view")]
+            pdf,
+            off,
+            vh,
+            r,
+        );
+        self.docs.insert(path, dv);
+        if self.docs.len() > MAX_DOCS {
+            if let Some(old) = self
+                .docs
+                .iter()
+                .min_by_key(|(_, d)| d.used)
+                .map(|(p, _)| p.clone())
+            {
+                self.docs.remove(&old);
+            }
+        }
+        out.hover
+    }
+
+    fn begin_frame(&mut self, ctx: &Context, state: &AppState) -> bool {
+        self.frame += 1;
+        self.frames_shown += 1;
+        self.laid_this_frame = 0;
+        let pass = ctx.cumulative_pass_nr();
+        if self.pass != pass {
+            self.pass = pass;
+            self.hits.clear();
+            self.block_rects.clear();
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                for t in self.docs.values_mut().flat_map(|d| d.tabs.values_mut()) {
+                    t.sel_active = false;
+                }
+            }
+        }
+        let ppp = ctx.pixels_per_point();
+        if (ppp - self.last_ppp).abs() > 1e-4 {
+            self.last_ppp = ppp;
+            self.epoch += 1;
+        }
+        let html = parse_rules();
+        if self.inline_html.replace(html).is_some_and(|h| h != html) {
+            self.docs.clear();
+            self.core.embeds = Default::default();
+            self.epoch += 1;
+        }
+        if self.core.nbsp_ratio == 0.0 {
+            let fam = crate::theme::families().preview;
+            let r = ctx.fonts_mut(|f| f.glyph_width(&egui::FontId::new(100.0, fam), NBSP)) / 100.0;
+            self.core.nbsp_ratio = if r > 0.01 { r } else { 0.25 };
+        }
+        self.core.images.poll(ctx);
+        self.core.mermaid = cfg!(feature = "mermaid") && state.config.render_mermaid;
+        #[cfg(feature = "codehl")]
+        let hl_on = state.modules.enabled(iron_sheets_app_core::modules::CODEHL);
+        #[cfg(not(feature = "codehl"))]
+        let hl_on = false;
+        if hl_on != self.core.hl.is_some() {
+            self.core.hl = hl_on.then(|| codehl::SyntectHighlighter::shared(&state.waker));
+        }
+        hl_on
+    }
+
+    fn refresh_embeds(
+        &mut self,
+        ctx: &Context,
+        state: &AppState,
+        path: &Path,
+        index: &Arc<parking_lot::RwLock<iron_sheets_core::index::Index>>,
+    ) {
+        let e = &mut self.core.embeds;
+        e.mode = state.config.embed_mode;
+        e.max_depth = state.config.embed_max_depth;
+        e.host = path_hash(path);
+        e.on_save = state.config.mermaid_render == MermaidRender::OnSave;
+        e.poll();
+        if let Some(g) = index.try_read().map(|ix| ix.generation()) {
+            if e.refresh(&state.docs, g) {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lay_out(
+        &mut self,
+        dv: &mut DocView,
+        docp: &Document,
+        lc: &LayCtx,
+        #[cfg(feature = "pdf-view")] pdf: &mut crate::pdf::PdfPreview,
+        off: f32,
+        vh: f32,
+        had_force: bool,
+        regeom: bool,
+        scrolling: bool,
+        perf: &mut crate::perf::Perf,
+    ) -> (Range<usize>, Option<f32>) {
+        let size = lc.style.body_size;
+        let n = docp.blocks.len();
+        let budget = idle_budget(
+            lc.docs
+                .get(lc.note)
+                .and_then(|d| d.edited_at.map(|t| t.elapsed())),
+        );
         if dv.tops_dirty && (had_force || (off - dv.last_off).abs() > vh) {
-            recompute_tops(&mut dv, &docp, size);
+            recompute_tops(dv, docp, size);
         }
         dv.last_off = off;
-        let r = find_range(&dv, off - 100.0, off + vh + 100.0);
+        let r = find_range(dv, off - 100.0, off + vh + 100.0);
         let anchor = r.start;
         let anchor_top = dv.tops.get(anchor).copied().unwrap_or(0.0);
         let t0 = Instant::now();
@@ -1871,23 +2413,16 @@ impl MarkdownPreview {
         for i in r.clone() {
             get_layout(
                 &mut self.core,
-                &mut dv,
-                &docp,
+                #[cfg(feature = "pdf-view")]
+                pdf,
+                dv,
+                docp,
                 i,
-                &ctx,
-                style,
-                math,
-                &index,
-                &state.docs,
-                &path,
-                ppp,
-                self.frame,
+                lc,
                 true,
                 &mut laid,
             );
         }
-        // Idle work: exact heights for the rest, nearest the viewport first.
-        let scrolling = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
         let mut remaining = 0usize;
         if r.end <= n {
             let order = (r.end..n).chain(if scrolling { 0..0 } else { 0..r.start }.rev());
@@ -1896,28 +2431,22 @@ impl MarkdownPreview {
                 if dv.exact[i] {
                     continue;
                 }
-                if over || t0.elapsed() > IDLE_BUDGET {
+                if over || regeom || t0.elapsed() > budget {
                     over = true;
                     remaining += 1;
                     continue;
                 }
                 get_layout(
                     &mut self.core,
-                    &mut dv,
-                    &docp,
+                    #[cfg(feature = "pdf-view")]
+                    pdf,
+                    dv,
+                    docp,
                     i,
-                    &ctx,
-                    style,
-                    math,
-                    &index,
-                    &state.docs,
-                    &path,
-                    ppp,
-                    self.frame,
+                    lc,
                     false,
                     &mut laid,
                 );
-                // Blocks about to scroll into view must not be drawn at stale positions.
                 if dv.tops_dirty && i < r.end + NEAR {
                     dv.urgent = true;
                 }
@@ -1927,18 +2456,20 @@ impl MarkdownPreview {
             }
         }
         if laid > 0 {
-            state.perf.record("md.layout", t0.elapsed());
+            perf.record("md.layout", t0.elapsed());
         }
         self.laid_this_frame = laid;
         self.laid_total += laid;
         self.unlaid = remaining;
         if remaining > 0 {
-            ctx.request_repaint();
+            if budget.is_zero() {
+                lc.ctx.request_repaint_after(TYPING_HOLD);
+            } else {
+                lc.ctx.request_repaint();
+            }
         }
-        // Idle layout changes heights far from the viewport on most frames; rebuilding the O(blocks) tops and scroll
-        // map each time doubled its cost, so do it when the visible range changed, at the end, or every 8th frame.
         if dv.tops_dirty && (dv.urgent || remaining == 0 || self.frame.is_multiple_of(8)) {
-            recompute_tops(&mut dv, &docp, size);
+            recompute_tops(dv, docp, size);
         }
         let mut anchor_force = None;
         if !had_force && off > 1.0 {
@@ -1954,67 +2485,30 @@ impl MarkdownPreview {
                 self.core.lcache.clear();
             }
         }
+        (r, anchor_force)
+    }
 
-        // Paint.
-        let tab = &mut *scroll;
-        let follow = if sync { tab.follow } else { None };
-        let mut map_rebuilt = false;
-        if dv.map_dirty {
-            let mut pts = Vec::with_capacity(n * 2 + 2);
-            // A block much taller than its source lines (an image, a display formula, a wrapped paragraph) would make
-            // the editor race through the preview. It borrows part of the blank lines around it: its top and bottom map
-            // a little outside its own lines, which spreads the same pixels over more source lines.
-            let line_px = size * 1.5;
-            let nb = docp.blocks.len();
-            for (i, b) in docp.blocks.iter().enumerate() {
-                let (s0, e0) = (b.lines.start as f32, b.lines.end as f32);
-                let h = dv.heights[i];
-                let (mut s1, mut e1) = (s0, e0);
-                if h > 3.0 * line_px * (e0 - s0).max(1.0) {
-                    let prev_end = if i > 0 {
-                        docp.blocks[i - 1].lines.end as f32
-                    } else {
-                        s0
-                    };
-                    let next_start = if i + 1 < nb {
-                        docp.blocks[i + 1].lines.start as f32
-                    } else {
-                        docp.line_count as f32
-                    };
-                    s1 = s0 - BORROW * (s0 - prev_end).max(0.0);
-                    e1 = e0 + BORROW * (next_start - e0).max(0.0);
-                }
-                pts.push((s1, dv.tops[i]));
-                pts.push((e1, dv.tops[i] + h));
-            }
-            pts.push((docp.line_count as f32, dv.total));
-            tab.map = ScrollMap::from_points(pts);
-            dv.map_dirty = false;
-            map_rebuilt = true;
-        }
-        match follow {
-            // Driven by the editor: block heights changed (estimates replaced by real layouts), so re-derive the
-            // offset from the source line instead of keeping the old pixel offset. Not while the user scrolls here.
-            Some(f) => {
-                if map_rebuilt && (tab.force.is_some() || !scrolling) {
-                    let max = (dv.total - vh).max(0.0);
-                    let target = tab.follow_offset(f, max);
-                    if (target - off).abs() > 0.5 || tab.force.is_some() {
-                        tab.force = Some(target);
-                    }
-                }
-            }
-            None => {
-                if let Some(f) = anchor_force {
-                    tab.force = Some(f);
-                }
-            }
-        }
-        let mut cmds: Vec<Command> = Vec::new();
-        let mut scroll_to: Option<f32> = None;
+    #[allow(clippy::too_many_arguments)]
+    fn paint_visible(
+        &mut self,
+        ui: &mut egui::Ui,
+        dv: &mut DocView,
+        docp: &Document,
+        lc: &LayCtx,
+        scroll: &mut PaneScroll,
+        tab_id: u64,
+        text: &str,
+        text_ok: bool,
+        col: (f32, f32),
+        off: f32,
+        math: MathKind,
+        full_width: bool,
+    ) -> Painted {
+        let (col_w, left) = col;
+        let caret_at = self.caret.clone();
+        let mut out = Painted::default();
         let mut alt_line: Option<u32> = None;
-        let mut pending_visible = false;
-        let text_ok = popup.is_none() && dv.parsed_version == version;
+        let mut toggle_width = false;
         let total = dv.total;
         let Core {
             lcache,
@@ -2026,23 +2520,32 @@ impl MarkdownPreview {
         } = &mut self.core;
         let hits = &mut self.hits;
         let block_rects = &mut self.block_rects;
-        let mut sel = dv.sel;
-        let mut ctx_line = self.ctx_line;
-        let auto_prev = std::mem::take(&mut self.autoscroll);
+        let (frame, pass) = (self.frame, self.pass);
+        dv.tabs.retain(|id, t| *id == tab_id || t.used + 1 >= pass);
+        let tv = dv.tabs.entry(tab_id).or_default();
+        tv.used = pass;
+        let mut sel = tv.sel;
+        let mut ctx_line = tv.ctx_line;
+        let auto_prev = std::mem::take(&mut tv.autoscroll);
         let mut auto_now = false;
-        let mut sel_active = self.sel_active;
+        let mut sel_active = tv.sel_active;
         let sel_color = ui.visuals().selection.bg_fill;
         let tops = &dv.tops;
-        let frame = self.frame;
-        let mut missing = false;
+        let hoff = &mut tv.hoff;
         let mut painted = 0usize;
-        let mut toggled = None;
-        let mut opened = None;
-        let mut open_diagram = None;
         let diagram_open = self.diagram_full.is_some();
-        let hold = dv.hold;
-        let pane_rect = ui.available_rect_before_wrap();
-        scroll_pane(ui, (tab_id, "md_preview"), tab, |ui| {
+        let (hold, geom) = (dv.hold, dv.geom);
+        let Painted {
+            cmds,
+            hover,
+            scroll_to,
+            missing,
+            pending_visible,
+            toggled,
+            opened,
+            open_diagram,
+        } = &mut out;
+        scroll_pane(ui, (tab_id, "md_preview"), scroll, |ui| {
             ui.set_height(total);
             let origin = ui.max_rect().min;
             let clip = ui.clip_rect();
@@ -2055,27 +2558,32 @@ impl MarkdownPreview {
                 Sense::click_and_drag(),
             );
             let geo = select::Geo {
-                doc: &docp,
+                doc: docp,
                 tops,
                 origin,
                 x0: origin.x + left,
+                right: origin.x + left + col_w,
+                hoff: &*hoff,
             };
             let mut layout_of = |i: usize| {
-                let e = lcache.get_mut(&block_key(embeds, hold, geom, &docp, i))?;
+                let e = lcache.get_mut(&block_key(embeds, hold, geom, docp, i))?;
                 e.used = frame;
                 Some(e.layout.clone())
             };
-            let out = select::handle(ui, &bg, &mut sel, &geo, &mut layout_of, off);
-            if out.line.is_some() {
-                alt_line = out.line;
+            let o = select::handle(ui, &bg, &mut sel, &geo, &mut layout_of, off);
+            if o.line.is_some() {
+                alt_line = o.line;
             }
-            scroll_to = out.scroll;
-            auto_now = out.scroll.is_some();
-            if out.ctx_line.is_some() {
-                ctx_line = out.ctx_line;
+            *scroll_to = o.scroll;
+            auto_now = o.scroll.is_some();
+            if o.ctx_line.is_some() {
+                ctx_line = o.ctx_line;
             }
             if ui.input(|i| i.pointer.primary_pressed()) {
                 sel_active = bg.contains_pointer();
+                if sel_active && let Some(id) = ui.memory(|m| m.focused()) {
+                    ui.memory_mut(|m| m.surrender_focus(id));
+                }
             }
             let copy = sel_active
                 && !diagram_open
@@ -2083,20 +2591,20 @@ impl MarkdownPreview {
                 && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
                 && ui.memory(|m| m.focused().is_none());
             let mut pc = Pc {
-                style,
-                doc: &docp,
+                style: lc.style,
+                doc: docp,
                 text,
                 text_ok,
-                path: &path,
+                path: lc.note,
                 tab_id,
                 tops,
                 textures,
                 images,
-                cmds: &mut cmds,
+                cmds,
                 hits,
-                scroll_to: &mut scroll_to,
+                scroll_to,
                 painted: 0,
-                math_tip: state_math_auto,
+                math,
                 toggle: None,
                 sel: sel.filter(|s| s.anchor != s.cursor).map(|s| s.ordered()),
                 sel_color,
@@ -2106,96 +2614,91 @@ impl MarkdownPreview {
                 view_image: None,
                 open_diagram: None,
                 copied,
-                hover: &mut hover_link,
+                hover,
+                hoff,
             };
             for (i, &t) in tops.iter().enumerate().take(b).skip(a) {
-                let k = block_key(embeds, hold, geom, &docp, i);
-                let l = match lcache.get_mut(&k) {
-                    Some(e) => {
-                        e.used = frame;
-                        e.layout.clone()
-                    }
-                    None => {
-                        missing = true;
-                        continue; // laid out next frame (range moved this frame)
-                    }
+                let Some(l) = layout_of(i) else {
+                    *missing = true;
+                    continue;
                 };
                 if l.pending {
-                    pending_visible = true;
+                    *pending_visible = true;
                 }
                 let (top, x0) = (origin.y + t, origin.x + left);
                 block_rects.push((i, Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height))));
                 pc.cur = i;
-                paint_block(ui, &mut pc, &docp, i, top, x0, col_w, &l);
+                paint_block(ui, &mut pc, docp, i, top, x0, col_w, &l);
+                if let Some((_, src, at)) = caret_at.as_ref().filter(|c| c.0 == i) {
+                    let dx = pc.hoff.get(&i).copied().unwrap_or(0.0);
+                    if let Some(r) = paint_caret(
+                        &ui.painter().with_clip_rect(
+                            Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height)).expand(3.0),
+                        ),
+                        ui.visuals().text_cursor.stroke.color,
+                        pc.text,
+                        &docp.blocks[i],
+                        src.clone(),
+                        &l,
+                        (x0 + l.indent - dx, top + l.head_h, x0 + col_w),
+                        *at,
+                    ) {
+                        pc.hits.push((r, "preview-caret".into()));
+                    }
+                }
             }
             painted = pc.painted;
-            toggled = pc.toggle;
-            opened = pc.view_image.take();
-            open_diagram = pc.open_diagram.take();
-            let has_sel = sel.is_some_and(|s| s.anchor != s.cursor);
-            let mut menu_copy = false;
-            crate::anim::context_menu(&bg, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                menu_copy = ui.add_enabled(has_sel, egui::Button::new("Copy")).clicked();
-                if ui.button("Show in source").clicked() {
-                    alt_line = alt_line.or(ctx_line);
-                }
-            });
-            if copy {
-                // Ours: the editor must not copy its own selection as well.
-                ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
-            }
-            if let Some(s) = sel.filter(|_| copy || menu_copy) {
-                ctx.copy_text(select::selected_text(&docp, &s, |i| {
-                    lcache
-                        .get(&block_key(embeds, hold, geom, &docp, i))
-                        .map(|e| e.layout.clone())
-                }));
-            }
+            *toggled = pc.toggle;
+            *opened = pc.view_image.take();
+            *open_diagram = pc.open_diagram.take();
+            copy_menu(
+                ui,
+                &bg,
+                sel,
+                copy,
+                &mut alt_line,
+                ctx_line,
+                (full_width, &mut toggle_width),
+                |s| {
+                    select::selected_text(docp, s, |i| {
+                        lcache
+                            .get(&block_key(embeds, hold, geom, docp, i))
+                            .map(|e| e.layout.clone())
+                    })
+                },
+            );
         });
-        if popup.is_none() {
-            if let Some((_, since)) = dv.submitted {
-                let elapsed = since.elapsed();
-                if elapsed < STALE_CUE_AFTER {
-                    ctx.request_repaint_after(STALE_CUE_AFTER - elapsed);
-                } else {
-                    let badge_rect = Rect::from_min_max(
-                        pos2(
-                            (pane_rect.right() - 160.0).max(pane_rect.left() + 8.0),
-                            pane_rect.top() + 8.0,
-                        ),
-                        pos2(
-                            (pane_rect.right() - 10.0).max(pane_rect.left() + 80.0),
-                            pane_rect.top() + 36.0,
-                        ),
-                    );
-                    let mut overlay = ui.new_child(
-                        UiBuilder::new()
-                            .max_rect(badge_rect)
-                            .layout(egui::Layout::right_to_left(egui::Align::Min)),
-                    );
-                    egui::Frame::popup(overlay.style()).show(&mut overlay, |ui| {
-                        ui.weak("Updating preview…");
-                    });
-                }
-            }
+        let tv = dv.tabs.entry(tab_id).or_default();
+        if tv.sel != sel {
+            tv.sel = sel;
+            tv.sel_version = dv.parsed_version;
         }
-        if dv.sel != sel {
-            dv.sel = sel;
-            dv.sel_version = dv.parsed_version;
-        }
-        self.ctx_line = ctx_line;
-        self.sel_active = sel_active;
-        self.autoscroll = auto_now;
+        tv.ctx_line = ctx_line;
+        tv.sel_active = sel_active;
+        tv.autoscroll = auto_now;
         if auto_prev {
             scroll.user_scrolled = true;
         }
         if let Some(l) = alt_line {
-            cmds.push(Command::ScrollToLine(l));
+            out.cmds.push(Command::ScrollToLine(l));
         }
+        if toggle_width {
+            out.cmds.push(Command::TogglePreviewFullWidth);
+        }
+        self.textures_painted = painted;
+        out
+    }
+
+    fn open_viewers(
+        &mut self,
+        path: &Path,
+        opened: Option<(PathBuf, bool)>,
+        open_diagram: Option<(u64, bool)>,
+    ) {
         if let Some((p, window)) = opened {
             let w = Some(ImageWin {
                 path: p,
-                note: path.clone(),
+                note: path.to_path_buf(),
                 view: Default::default(),
                 geom: Default::default(),
                 focus: true,
@@ -2207,28 +2710,34 @@ impl MarkdownPreview {
             }
         }
         if let Some((slot, window)) = open_diagram {
-            let view = diagram::DiagramView::new(slot, path.clone());
+            let view = diagram::DiagramView::new(slot, path.to_path_buf());
             if window {
                 self.diagram_win = Some(view);
             } else {
                 self.diagram_full = Some(view);
             }
         }
-        if self.diagram_full.as_ref().is_some_and(|d| d.note != path) {
-            self.diagram_full = None;
+    }
+
+    pub fn show_viewers(&mut self, ctx: &Context, cmds: &mut Vec<Command>) {
+        let open = [&self.image_full, &self.image_win]
+            .iter()
+            .any(|w| w.is_some())
+            || self.diagram_full.is_some()
+            || self.diagram_win.is_some();
+        if open && self.pass != ctx.cumulative_pass_nr() {
+            self.core.images.poll(ctx);
         }
         if let Some(d) = &mut self.diagram_full {
-            if d.show_fullscreen(&ctx, &mut self.core.images, &mut cmds) {
+            if d.show_fullscreen(ctx, &mut self.core.images, cmds) {
                 self.diagram_full = None;
             }
         }
-        // shortcut: the window is drawn only while its note's preview is, so it vanishes while another tab is shown.
-        if let Some(d) = self.diagram_win.as_mut().filter(|d| d.note == path) {
-            if d.show_window(&ctx, &mut self.core.images, &mut cmds) {
+        if let Some(d) = &mut self.diagram_win {
+            if d.show_window(ctx, &mut self.core.images, cmds) {
                 self.diagram_win = None;
             }
         }
-        // Zoomed rasters live as long as their viewer.
         for (k, open) in [self.diagram_full.is_some(), self.diagram_win.is_some()]
             .into_iter()
             .enumerate()
@@ -2237,15 +2746,12 @@ impl MarkdownPreview {
                 self.core.images.release_zoom(k);
             }
         }
-        if self.image_full.as_ref().is_some_and(|w| w.note != path) {
-            self.image_full = None;
-        }
         let ppp = ctx.pixels_per_point();
         let images = &mut self.core.images;
         if let Some(w) = &mut self.image_full {
             let size = image_size(images, &w.path, ppp);
             if crate::viewer::show_with(
-                &ctx,
+                ctx,
                 Id::NULL.with("md-image-viewer"),
                 &mut w.view,
                 size,
@@ -2256,18 +2762,17 @@ impl MarkdownPreview {
                 self.image_full = None;
             }
         }
-        // shortcut: drawn only while its note's preview is, like the diagram window.
-        if let Some(w) = self.image_win.as_mut().filter(|w| w.note == path) {
+        if let Some(w) = &mut self.image_win {
             let spec = crate::aux_window::AuxSpec {
                 id: "image-viewer",
-                title: "Image",
+                title: tr("Image"),
                 default_size: vec2(900.0, 650.0),
                 min_size: vec2(320.0, 240.0),
             };
             let size = image_size(images, &w.path, ppp);
             let focus = std::mem::take(&mut w.focus);
             if crate::viewer::window(
-                &ctx,
+                ctx,
                 &spec,
                 &mut w.geom,
                 focus,
@@ -2280,104 +2785,246 @@ impl MarkdownPreview {
                 self.image_win = None;
             }
         }
-        if let Some(h) = toggled {
-            if !self.core.embeds.expanded.remove(&h) {
-                self.core.embeds.expanded.insert(h);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prefetch_images(
+        &mut self,
+        dv: &mut DocView,
+        docp: &Document,
+        lc: &LayCtx,
+        #[cfg(feature = "pdf-view")] pdf: &mut crate::pdf::PdfPreview,
+        off: f32,
+        vh: f32,
+        r: Range<usize>,
+    ) {
+        let pr = find_range(dv, off - vh, off + 2.0 * vh);
+        let t1 = Instant::now();
+        for i in (r.end..pr.end).chain((pr.start..r.start).rev()) {
+            if t1.elapsed() > IDLE_BUDGET {
+                lc.ctx.request_repaint();
+                break;
             }
-            ctx.request_repaint();
-        }
-        self.textures_painted = painted;
-        if missing {
-            ctx.request_repaint();
-        }
-        if pending_visible {
-            ctx.request_repaint_after(Duration::from_millis(50));
-        }
-        if let Some(y) = scroll_to {
-            scroll.force = Some(y);
-            ctx.request_repaint();
-        }
-        state.commands.extend(cmds);
-        if let Some(slot) = popup {
-            // The heading's top is only exact once every block above it is laid out: keep the jump until then.
-            if let Some(i) = slot.as_deref().and_then(|h| docp.find_heading(h)) {
-                if scroll.user_scrolled {
-                    *slot = None;
-                } else {
-                    scroll.force = Some((dv.tops[i] - 8.0).max(0.0));
-                    ctx.request_repaint();
-                    if dv.exact[..=i].iter().all(|e| *e) && !dv.tops_dirty {
-                        *slot = None;
+            let mut none = 0;
+            let l = get_layout(
+                &mut self.core,
+                #[cfg(feature = "pdf-view")]
+                pdf,
+                dv,
+                docp,
+                i,
+                lc,
+                true,
+                &mut none,
+            );
+            let imgs = &mut self.core.images;
+            match &l.body {
+                Body::Image { path, .. } => imgs.want(path),
+                #[cfg(feature = "excalidraw")]
+                Body::Excalidraw(e) => imgs.want(&e.path),
+                Body::Text { tb, .. } => {
+                    for s in &tb.slots {
+                        match &s.content {
+                            SlotContent::Image(p) => imgs.want(p),
+                            #[cfg(feature = "excalidraw")]
+                            SlotContent::Excalidraw { tex_key: p, .. } => imgs.want(p),
+                            _ => {}
+                        }
                     }
                 }
-            } else {
+                _ => {}
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Painted {
+    cmds: Vec<Command>,
+    hover: Option<popup::LinkHover>,
+    scroll_to: Option<f32>,
+    missing: bool,
+    pending_visible: bool,
+    toggled: Option<u64>,
+    opened: Option<(PathBuf, bool)>,
+    open_diagram: Option<(u64, bool)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_scroll_map(
+    dv: &mut DocView,
+    docp: &Document,
+    size: f32,
+    tab: &mut PaneScroll,
+    sync: bool,
+    scrolling: bool,
+    off: f32,
+    vh: f32,
+    anchor_force: Option<f32>,
+) {
+    let follow = if sync { tab.follow } else { None };
+    let mut map_rebuilt = false;
+    if dv.map_dirty {
+        let n = docp.blocks.len();
+        let mut pts = Vec::with_capacity(n * 2 + 2);
+        let line_px = size * 1.5;
+        for (i, b) in docp.blocks.iter().enumerate() {
+            let (s0, e0) = (b.lines.start as f32, b.lines.end as f32);
+            let h = dv.heights[i];
+            let (mut s1, mut e1) = (s0, e0);
+            if h > 3.0 * line_px * (e0 - s0).max(1.0) {
+                let prev_end = if i > 0 {
+                    docp.blocks[i - 1].lines.end as f32
+                } else {
+                    s0
+                };
+                let next_start = if i + 1 < n {
+                    docp.blocks[i + 1].lines.start as f32
+                } else {
+                    docp.line_count as f32
+                };
+                s1 = s0 - BORROW * (s0 - prev_end).max(0.0);
+                e1 = e0 + BORROW * (next_start - e0).max(0.0);
+            }
+            pts.push((s1, dv.tops[i]));
+            pts.push((e1, dv.tops[i] + h));
+        }
+        pts.push((docp.line_count as f32, (dv.total - dv.end_pad).max(TOP_PAD)));
+        tab.map = ScrollMap::from_points(pts);
+        dv.map_dirty = false;
+        map_rebuilt = true;
+    }
+    let vh_changed = (tab.viewport_h - vh).abs() > 0.5;
+    tab.viewport_h = vh;
+    match follow {
+        Some(f) => {
+            if (map_rebuilt || vh_changed) && (tab.force.is_some() || !scrolling) {
+                let max = (dv.total - vh).max(0.0);
+                let target = tab.follow_offset(f, max);
+                if (target - off).abs() > 0.5 || tab.force.is_some() {
+                    tab.force = Some(target);
+                }
+            }
+        }
+        None => {
+            if let Some(f) = anchor_force {
+                tab.force = Some(f);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_menu(
+    ui: &mut egui::Ui,
+    bg: &egui::Response,
+    sel: Option<Sel>,
+    copy: bool,
+    alt_line: &mut Option<u32>,
+    ctx_line: Option<u32>,
+    width: (bool, &mut bool),
+    text: impl FnOnce(&Sel) -> String,
+) {
+    let has_sel = sel.is_some_and(|s| s.anchor != s.cursor);
+    let mut menu_copy = false;
+    crate::anim::context_menu(bg, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        menu_copy = ui
+            .add_enabled(has_sel, egui::Button::new(tr("Copy")))
+            .clicked();
+        if ui.button(tr("Show in source")).clicked() {
+            *alt_line = alt_line.or(ctx_line);
+        }
+        let mut on = width.0;
+        *width.1 = ui.checkbox(&mut on, tr("Full width")).clicked();
+    });
+    if copy {
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
+    }
+    if let Some(s) = sel.filter(|_| copy || menu_copy) {
+        ui.ctx().copy_text(text(&s));
+    }
+}
+
+fn stale_badge(ui: &mut egui::Ui, ctx: &Context, dv: &DocView, pane_rect: Rect) {
+    let Some((_, since)) = dv.submitted else {
+        return;
+    };
+    let elapsed = since.elapsed();
+    if elapsed < STALE_CUE_AFTER {
+        ctx.request_repaint_after(STALE_CUE_AFTER - elapsed);
+        return;
+    }
+    let badge_rect = Rect::from_min_max(
+        pos2(
+            (pane_rect.right() - 160.0).max(pane_rect.left() + 8.0),
+            pane_rect.top() + 8.0,
+        ),
+        pos2(
+            (pane_rect.right() - 10.0).max(pane_rect.left() + 80.0),
+            pane_rect.top() + 36.0,
+        ),
+    );
+    let mut overlay = ui.new_child(
+        UiBuilder::new()
+            .max_rect(badge_rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Min)),
+    );
+    egui::Frame::popup(overlay.style()).show(&mut overlay, |ui| {
+        ui.weak(tr("Updating preview…"));
+    });
+}
+
+fn follow_heading(
+    ctx: &Context,
+    dv: &DocView,
+    docp: &Document,
+    scroll: &mut PaneScroll,
+    slot: &mut Option<String>,
+) {
+    if let Some(i) = slot.as_deref().and_then(|h| docp.find_heading(h)) {
+        if scroll.user_scrolled {
+            *slot = None;
+        } else {
+            scroll.force = Some((dv.tops[i] - 8.0).max(0.0));
+            ctx.request_repaint();
+            if dv.exact[..=i].iter().all(|e| *e) && !dv.tops_dirty {
                 *slot = None;
             }
         }
-        // Images up to one viewport above and below the screen start decoding now (after the visible ones, which the
-        // paint above queued first), so a normal scroll finds them ready. Further ones wait until they are painted.
-        {
-            let pr = find_range(&dv, off - vh, off + 2.0 * vh);
-            let t1 = Instant::now();
-            for i in (r.end..pr.end).chain((pr.start..r.start).rev()) {
-                if t1.elapsed() > IDLE_BUDGET {
-                    ctx.request_repaint();
-                    break;
-                }
-                let mut none = 0;
-                let l = get_layout(
-                    &mut self.core,
-                    &mut dv,
-                    &docp,
-                    i,
-                    &ctx,
-                    style,
-                    math,
-                    &index,
-                    &state.docs,
-                    &path,
-                    ppp,
-                    self.frame,
-                    true,
-                    &mut none,
-                );
-                let imgs = &mut self.core.images;
-                match &l.body {
-                    Body::Image { path, .. } => imgs.want(path),
-                    #[cfg(feature = "excalidraw")]
-                    Body::Excalidraw(e) => imgs.want(&e.path),
-                    Body::Text { tb, .. } => {
-                        for s in &tb.slots {
-                            match &s.content {
-                                SlotContent::Image(p) => imgs.want(p),
-                                #[cfg(feature = "excalidraw")]
-                                SlotContent::Excalidraw { tex_key: p, .. } => imgs.want(p),
-                                _ => {}
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        self.docs.insert(path, dv);
-        if self.docs.len() > MAX_DOCS {
-            if let Some(old) = self
-                .docs
-                .iter()
-                .min_by_key(|(_, d)| d.used)
-                .map(|(p, _)| p.clone())
-            {
-                self.docs.remove(&old);
-            }
-        }
-        hover_link
+    } else {
+        *slot = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::common_ends;
+    use super::{IDLE_BUDGET, TYPING_HOLD, common_ends, idle_budget, pixel_snap, text_weight};
+    use egui::epaint::FontColorTransferFunction as Tf;
+    use egui::{Rect, pos2, vec2};
+    use std::time::Duration;
+
+    #[test]
+    fn math_gets_the_text_weight_and_whole_pixels() {
+        let px = [128, 128, 128, 128, 64, 0, 0, 64, 0, 0, 0, 0, 9, 9, 9, 255];
+        assert_eq!(text_weight(&px, Tf::Off), px);
+        assert_eq!(
+            text_weight(&px, Tf::TwoCoverageMinusCoverageSq),
+            [192, 192, 192, 192, 112, 0, 0, 112, 0, 0, 0, 0, 9, 9, 9, 255]
+        );
+        let r = pixel_snap(Rect::from_min_size(pos2(10.3, 4.5), vec2(20.2, 7.9)), 2.0);
+        assert_eq!((r.min, r.size()), (pos2(10.5, 4.5), vec2(20.0, 8.0)));
+    }
+
+    #[test]
+    fn idle_budget_waits_for_a_pause() {
+        assert_eq!(idle_budget(None), IDLE_BUDGET);
+        assert_eq!(idle_budget(Some(TYPING_HOLD)), IDLE_BUDGET);
+        assert_eq!(idle_budget(Some(Duration::ZERO)), Duration::ZERO);
+        assert_eq!(
+            idle_budget(Some(TYPING_HOLD - Duration::from_millis(1))),
+            Duration::ZERO
+        );
+    }
 
     #[test]
     fn common_ends_never_overlap() {

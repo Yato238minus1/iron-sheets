@@ -1,19 +1,26 @@
-//! Menu bar driven by the command table.
-use crate::command::{Command, all_commands};
+use crate::command::{Command, MENU_GROUPS, all_commands};
 use crate::state::AppState;
+use iron_sheets_app_core::i18n::tr;
+use iron_sheets_app_core::tr_noop;
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut out: Vec<Command> = Vec::new();
     egui::MenuBar::new().ui(ui, |ui| {
-        for menu in ["File", "Edit", "View", "Workspace", "Help"] {
+        for menu in [
+            tr_noop!("File"),
+            tr_noop!("Edit"),
+            tr_noop!("View"),
+            tr_noop!("Workspace"),
+            tr_noop!("Help"),
+        ] {
             crate::anim::menu_button(
                 ui,
                 egui::Id::NULL.with(("menu_bar_menu", menu)),
-                menu,
+                tr(menu),
                 false,
                 |ui| {
                     if menu == "Workspace" {
-                        ui.menu_button("Switch workspace", |ui| {
+                        ui.menu_button(tr("Switch workspace"), |ui| {
                             let cur_ws = state.workspace.name.clone();
                             for n in state.workspace_list() {
                                 let cur = *n == cur_ws;
@@ -23,7 +30,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                             }
                         });
-                        ui.menu_button("Remove folder", |ui| {
+                        ui.menu_button(tr("Remove folder"), |ui| {
                             for i in 0..state.workspace.roots.len() {
                                 if ui.button(state.workspace.root_label(i)).clicked() {
                                     out.push(Command::RemoveRoot(i));
@@ -31,17 +38,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                             }
                             if state.workspace.roots.is_empty() {
-                                ui.label("No folders");
+                                ui.label(tr("No folders"));
                             }
                         });
                         ui.separator();
                     }
                     let mut item =
                         |ui: &mut egui::Ui, ci: usize, info: &crate::command::CommandInfo| {
+                            if iron_sheets_app_core::command::hidden(&state.config, info.id) {
+                                return;
+                            }
                             let cmd = (info.make)(&state.tabs);
                             let mut b = match checked(state, info.id) {
-                                Some(on) => egui::Button::selectable(on, info.title),
-                                None => egui::Button::new(info.title),
+                                Some(on) => egui::Button::selectable(on, tr(info.title)),
+                                None => egui::Button::new(tr(info.title)),
                             };
                             let hint = state.keymap.hint(ci);
                             if !hint.is_empty() {
@@ -56,31 +66,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         .iter()
                         .enumerate()
                         .filter(|(_, c)| c.menu == Some(menu));
-                    if menu == "View" {
-                        // The long View list is grouped into submenus; what is left stays flat.
-                        for group in VIEW_GROUPS {
-                            ui.menu_button(*group, |ui| {
-                                for (ci, info) in
-                                    all_commands().iter().enumerate().filter(|(_, c)| {
-                                        c.menu == Some(menu) && view_group(c.id) == Some(*group)
-                                    })
-                                {
+                    for group in MENU_GROUPS {
+                        let mut entries = cmds.clone().filter(|(_, c)| c.group == Some(*group));
+                        if let Some(first) = entries.next() {
+                            ui.menu_button(tr(group), |ui| {
+                                for (ci, info) in std::iter::once(first).chain(entries) {
                                     item(ui, ci, info);
                                 }
                             });
                         }
-                        for (ci, info) in cmds.filter(|(_, c)| view_group(c.id).is_none()) {
-                            item(ui, ci, info);
-                        }
-                    } else {
-                        for (ci, info) in cmds {
-                            item(ui, ci, info);
-                        }
+                    }
+                    for (ci, info) in cmds.filter(|(_, c)| c.group.is_none()) {
+                        item(ui, ci, info);
                     }
                     if menu == "View" {
-                        // The preview font without a trip to Settings.
                         ui.separator();
-                        ui.menu_button("Preview font", |ui| {
+                        ui.menu_button(tr("Preview font"), |ui| {
                             let cur = if state.config.professional {
                                 ""
                             } else {
@@ -104,23 +105,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     state.commands.extend(out);
 }
 
-const VIEW_GROUPS: &[&str] = &["Sidebar", "Editor mode", "Theme", "Zoom"];
-
-/// The View submenu a command belongs to, by id prefix (shortcut: a new group needs a prefix, upgrade: a field on `CommandInfo`).
-fn view_group(id: &str) -> Option<&'static str> {
-    match id {
-        "view.sidebar" | "view.focus_sidebar" | "view.files" | "view.search" | "view.outline"
-        | "view.links" | "view.symbols" | "view.git" | "view.calendar" => Some("Sidebar"),
-        "view.source" | "view.split" | "view.preview" | "view.cycle" | "view.sync" => {
-            Some("Editor mode")
-        }
-        _ if id.starts_with("view.theme_") => Some("Theme"),
-        _ if id.starts_with("view.zoom_") => Some("Zoom"),
-        _ => None,
-    }
-}
-
-/// `Some(on)` for a menu command that shows a state (current sidebar view, editor mode, theme, toggles).
 fn checked(state: &AppState, id: &str) -> Option<bool> {
     use crate::state::SidebarView::*;
     use iron_sheets_core::config::ThemePref;
@@ -138,10 +122,13 @@ fn checked(state: &AppState, id: &str) -> Option<bool> {
         #[cfg(feature = "calendar")]
         "view.calendar" => Some(state.sidebar_view == Calendar),
         "view.source" => mode(ViewMode::Source),
+        "view.live" => mode(ViewMode::Live),
         "view.split" => mode(ViewMode::Split),
         "view.preview" => mode(ViewMode::Preview),
         "view.sync" => Some(state.config.sync_scroll),
+        "view.full_width" => Some(state.config.preview_full_width),
         "view.wrap" => Some(state.config.editor_wrap),
+        "view.typewriter" => Some(state.config.typewriter),
         "view.theme_system" => theme(ThemePref::System),
         "view.theme_light" => theme(ThemePref::Light),
         "view.theme_dark" => theme(ThemePref::Dark),
@@ -154,19 +141,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_view_menu_command_lands_in_a_group_or_stays_flat() {
+    fn every_view_menu_group_has_entries_and_wrap_stays_flat() {
         let mut grouped = std::collections::BTreeMap::<&str, usize>::new();
         for c in all_commands().iter().filter(|c| c.menu == Some("View")) {
-            if let Some(g) = view_group(c.id) {
+            if let Some(g) = c.group {
                 *grouped.entry(g).or_default() += 1;
             }
         }
-        for g in VIEW_GROUPS {
+        for g in MENU_GROUPS {
             assert!(
                 grouped.get(g).copied().unwrap_or(0) >= 3,
                 "{g} has entries: {grouped:?}"
             );
         }
-        assert_eq!(view_group("view.wrap"), None);
+        let wrap = all_commands().iter().find(|c| c.id == "view.wrap");
+        assert_eq!(wrap.and_then(|c| c.group), None);
+        assert!(
+            all_commands()
+                .iter()
+                .all(|c| c.group.is_none() || c.menu.is_some())
+        );
     }
 }

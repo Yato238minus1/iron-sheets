@@ -1,45 +1,23 @@
-//! Auxiliary windows (Settings now, other dialogs later): a real OS window where the backend has them, an
-//! `egui::Window` inside the app window where it has not.
-//!
-//! Native (eframe glow on Linux X11/Wayland, Windows, macOS): an *immediate* viewport (`Context::show_viewport_immediate`).
-//! The content closure runs inside the root's frame with the caller's `&mut` state, so no shared state is needed. The
-//! window exists exactly as long as `show` is called every frame; stopping the calls closes it (egui drops the viewport
-//! at the end of the root pass and eframe destroys the window), so nothing dangles. Repaints of the window go through the
-//! root (eframe re-runs the parent); while neither window has input no frame runs at all.
-//!
-//! Embedded (`Context::embed_viewports()`: the kittest harness, Web, a backend without viewports): an `egui::Window`
-//! constrained to the app window, with its own close button.
-//!
-//! The persisted geometry is plain numbers (`AuxWindowGeom`, no egui types). Position is only recorded and restored
-//! where the platform reports one (X11, Windows, macOS); on Wayland clients can neither read nor set window positions,
-//! `outer_rect` is `None` and the compositor places the window.
 use egui::{
     Align2, Context, Id, LayerId, Order, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportCommand,
     ViewportId,
 };
+use iron_sheets_app_core::i18n::tr;
 use iron_sheets_core::config::AuxWindowGeom;
 
-/// What identifies and sizes an auxiliary window.
 pub struct AuxSpec<'a> {
-    /// Stable key (viewport id, temp data). Not shown.
     pub id: &'a str,
     pub title: &'a str,
-    /// Used when no geometry was stored (points).
     pub default_size: Vec2,
     pub min_size: Vec2,
 }
 
-/// Result of one `show` call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Shown {
-    /// The user asked to close it (OS close button, Esc, close control). The caller stops calling `show`.
     pub close: bool,
-    /// `geom` changed this frame (the caller persists it).
     pub geom_changed: bool,
 }
 
-/// Size and position the window was created with: kept so the builder stays constant while the user resizes
-/// (eframe sends a resize command whenever the builder changes).
 #[derive(Clone, Copy)]
 struct Initial {
     size: Vec2,
@@ -50,12 +28,10 @@ fn initial_key(spec: &AuxSpec) -> Id {
     Id::unique(("aux_window_initial", spec.id))
 }
 
-/// Viewport id of an auxiliary window.
 pub fn viewport_id(spec_id: &str) -> ViewportId {
     ViewportId::from_hash_of(("aux_window", spec_id))
 }
 
-/// Forget the creation geometry: the next `show` builds the window from the stored geometry again.
 pub fn reset(ctx: &Context, spec: &AuxSpec) {
     let key = initial_key(spec);
     if ctx.data(|d| d.get_temp::<Initial>(key)).is_some() {
@@ -63,17 +39,77 @@ pub fn reset(ctx: &Context, spec: &AuxSpec) {
     }
 }
 
-/// True when `show` opens a real OS window (not an embedded `egui::Window`).
+#[derive(Clone, Debug, PartialEq)]
+enum Stage {
+    Want,
+    Waiting,
+    Close(String),
+    Create(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Activation {
+    id: String,
+    end: f64,
+    stage: Stage,
+}
+
+fn activation_key() -> Id {
+    Id::unique("aux_window_activation")
+}
+
+fn wayland() -> bool {
+    cfg!(all(target_os = "linux", feature = "wayland"))
+        && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+}
+
+fn step(a: Activation, now: f64, token: Option<String>) -> Option<Activation> {
+    let (stage, end) = match (a.stage, token) {
+        (Stage::Want, _) => (Stage::Waiting, now + 1.0),
+        (Stage::Waiting, Some(t)) => (Stage::Close(t), now + 1.0),
+        (stage, _) => (stage, a.end),
+    };
+    (now < end).then_some(Activation {
+        id: a.id,
+        end,
+        stage,
+    })
+}
+
+pub fn activate(ctx: &Context, frame: &mut eframe::Frame) {
+    let key = activation_key();
+    let Some(a) = ctx.data(|d| d.get_temp::<Activation>(key)) else {
+        return;
+    };
+    if a.stage == Stage::Want {
+        frame.request_activation_token();
+    }
+    let next = step(a, ctx.input(|i| i.time), frame.take_activation_token());
+    if next.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    ctx.data_mut(|d| match next {
+        Some(n) => {
+            d.insert_temp(key, n);
+        }
+        None => d.remove::<Activation>(key),
+    });
+}
+
 pub fn is_native(ctx: &Context) -> bool {
     !ctx.embed_viewports()
 }
 
-/// A stored position is only used when it is plausible; a monitor that went away must not leave the window out of reach.
-fn sane_pos(x: f32, y: f32) -> bool {
+pub(crate) fn unzoom(ctx: &Context, r: egui::Rect) -> egui::Rect {
+    r * ctx.zoom_factor()
+}
+
+pub(crate) fn sane_pos(x: f32, y: f32) -> bool {
     x.is_finite() && y.is_finite() && x.abs() < 20_000.0 && (-50.0..20_000.0).contains(&y)
 }
 
-/// Shows the window. `focus` raises and focuses it (also the frame it is created in). `add` draws the content.
 pub fn show(
     ctx: &Context,
     spec: &AuxSpec,
@@ -84,9 +120,40 @@ pub fn show(
     if !is_native(ctx) {
         return show_embedded(ctx, spec, focus, add);
     }
+    let akey = activation_key();
+    match ctx
+        .data(|d| d.get_temp::<Activation>(akey))
+        .filter(|a| a.id == spec.id)
+    {
+        Some(Activation {
+            id,
+            end,
+            stage: Stage::Close(t),
+        }) => {
+            let stage = Stage::Create(t);
+            ctx.data_mut(|d| d.insert_temp(akey, Activation { id, end, stage }));
+            reset(ctx, spec);
+            ctx.request_repaint();
+            return Shown::default();
+        }
+        Some(Activation {
+            stage: Stage::Create(t),
+            ..
+        }) => {
+            ctx.data_mut(|d| d.remove::<Activation>(akey));
+            // SAFETY: set on the UI thread right before egui-winit creates this window and removes it again; C `getenv` on other threads can still race (docs/issues/ui-aux-window-wayland-raise.md).
+            unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", t) };
+        }
+        _ => {}
+    }
     let vid = viewport_id(spec.id);
     let key = initial_key(spec);
     let first = ctx.data(|d| d.get_temp::<Initial>(key));
+    if focus && first.is_some() && wayland() {
+        let (id, end, stage) = (spec.id.to_owned(), 0.0, Stage::Want);
+        ctx.data_mut(|d| d.insert_temp(akey, Activation { id, end, stage }));
+        ctx.request_repaint();
+    }
     let initial = first.unwrap_or_else(|| {
         let size = Vec2::new(geom.width, geom.height).max(spec.min_size);
         let pos = geom
@@ -100,7 +167,7 @@ pub fn show(
     });
     let mut builder = ViewportBuilder::default()
         .with_title(spec.title)
-        .with_app_id("iron-sheets")
+        .with_app_id(crate::app::APP_ID)
         .with_inner_size(initial.size)
         .with_min_inner_size(spec.min_size);
     if let Some(p) = initial.pos {
@@ -108,18 +175,9 @@ pub fn show(
     }
     let created = first.is_none();
     let mut out = Shown::default();
-    // eframe 0.37 returns from its immediate-viewport renderer without calling us when it cannot set up the window in
-    // this frame (`glow_integration.rs::render_immediate_viewport`), and egui then panics ("the user callback was never
-    // called", `context.rs` `show_viewport_immediate`). Seen once on X11 (XWayland) right after start, not reproducible.
-    // Nothing of ours ran in that case, so the panic is caught and the window is tried again shortly.
     let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         ctx.show_viewport_immediate(vid, builder, |ui, class| {
             let ctx = ui.ctx().clone();
-            if created || focus {
-                ctx.send_viewport_cmd_to(vid, ViewportCommand::Focus);
-            }
-            // Geometry and close request of this window (the input of this callback is the window's own).
-            // `inner_rect` is `None` on Wayland (no window positions); the viewport rect is the window size everywhere.
             let (close_requested, inner, outer, minimized) = ctx.input(|i| {
                 let v = i.viewport();
                 (
@@ -129,6 +187,13 @@ pub fn show(
                     v.minimized.unwrap_or(false),
                 )
             });
+            if focus && minimized {
+                ctx.send_viewport_cmd_to(vid, ViewportCommand::Minimized(false));
+            }
+            if created || focus {
+                ctx.send_viewport_cmd_to(vid, ViewportCommand::Focus);
+            }
+            let (inner, outer) = (unzoom(&ctx, inner), outer.map(|o| unzoom(&ctx, o)));
             if !minimized {
                 let mut g = *geom;
                 if let Some(r) = Some(inner).filter(|r| r.width() >= 100.0 && r.height() >= 100.0) {
@@ -153,9 +218,8 @@ pub fn show(
             }
             egui::CentralPanel::default().show(ui, |ui| {
                 if class == ViewportClass::EmbeddedWindow {
-                    // A backend without viewports wrapped us in a titled window that has no close button.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.button(tr("Close")).clicked() {
                             out.close = true;
                         }
                     });
@@ -180,7 +244,6 @@ fn show_embedded(
     focus: bool,
     mut add: impl FnMut(&mut Ui),
 ) -> Shown {
-    // Centred, and always fully inside the app window, also after the window was made smaller.
     let screen = ctx.content_rect();
     let room = screen.shrink(6.0);
     let size = Vec2::new(
@@ -208,11 +271,48 @@ fn show_embedded(
         close: !open,
         geom_changed: false,
     };
-    // Esc closes it while it is the top window (a palette or dialog above it takes the key first).
     if ctx.top_layer_id() == Some(layer)
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         out.close = true;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Activation, Stage, step};
+
+    fn at(stage: Stage, end: f64) -> Activation {
+        let id = "s".into();
+        Activation { id, end, stage }
+    }
+
+    #[test]
+    fn activation_waits_for_the_token_then_closes_and_creates_once() {
+        let waiting = at(Stage::Waiting, 11.0);
+        assert_eq!(
+            step(at(Stage::Want, 0.0), 10.0, None),
+            Some(waiting.clone())
+        );
+        assert_eq!(step(waiting.clone(), 10.5, None), Some(waiting.clone()));
+        assert_eq!(
+            step(waiting.clone(), 11.5, None),
+            None,
+            "gives up without a token"
+        );
+        let close = at(Stage::Close("t".into()), 11.9);
+        assert_eq!(
+            step(waiting, 10.9, Some("t".into())),
+            Some(close),
+            "a token restarts the clock"
+        );
+        let create = at(Stage::Create("t".into()), 11.9);
+        assert_eq!(step(create.clone(), 11.0, None), Some(create.clone()));
+        assert_eq!(
+            step(create, 12.0, None),
+            None,
+            "a recreate nobody took expires"
+        );
+    }
 }

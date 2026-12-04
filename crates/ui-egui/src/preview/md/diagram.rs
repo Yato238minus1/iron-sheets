@@ -1,7 +1,3 @@
-//! Mermaid diagram text and viewers. The picture is a raster; its text is laid out as invisible galleys over it
-//! (`label_box`), so the preview's own selection, hit testing, links and copy work on it. The fullscreen viewer and
-//! the separate window show one diagram with zoom, pan, a sharper raster at high zoom and the same text overlay
-//! (`DiagramView`).
 use super::images::ImageCache;
 use super::layout::{LinkAction, LinkSpan, TextBox, layout_job};
 use super::mermaid::{DiagramText, Label, Link};
@@ -10,15 +6,12 @@ use crate::aux_window::AuxSpec;
 use crate::command::Command;
 use crate::viewer::{self, View};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{
-    Color32, Context, FontId, Id, PointerButton, Pos2, Rect, Response, Ui, Vec2, pos2, vec2,
-};
+use egui::{Color32, Context, FontId, Id, PointerButton, Pos2, Rect, Response, Ui, Vec2, vec2};
+use iron_sheets_app_core::i18n::tr;
 use iron_sheets_core::config::AuxWindowGeom;
 use iron_sheets_md::model::LinkTarget;
 use std::path::PathBuf;
 
-/// An invisible text box for `l` at `scale` (SVG units to points): its position relative to the picture's top-left
-/// and the galley, scaled so its width matches the drawn text.
 pub fn label_box(ctx: &Context, l: &Label, scale: f32) -> (Pos2, TextBox) {
     let family = crate::theme::families().preview;
     let layout = |size: f32| {
@@ -69,12 +62,10 @@ pub fn label_box(ctx: &Context, l: &Label, scale: f32) -> (Pos2, TextBox) {
     )
 }
 
-/// Text boxes of a whole diagram at `scale`.
 pub fn label_boxes(ctx: &Context, t: &DiagramText, scale: f32) -> Vec<(Pos2, TextBox)> {
     t.labels.iter().map(|l| label_box(ctx, l, scale)).collect()
 }
 
-/// Boxes of the linked nodes at `scale`, each with the index of its label: the whole node shape opens the link.
 pub fn label_shapes(t: &DiagramText, scale: f32) -> Vec<(Rect, usize)> {
     let r = |r: Rect| Rect::from_min_max(r.min * scale, r.max * scale);
     t.labels
@@ -84,24 +75,15 @@ pub fn label_shapes(t: &DiagramText, scale: f32) -> Vec<(Rect, usize)> {
         .collect()
 }
 
-/// A diagram open in the fullscreen viewer or the separate window.
 pub struct DiagramView {
-    /// The block's slot in the image cache; the viewer follows it through edits.
     slot: u64,
-    /// Cache key of the picture shown now (the slot's current one).
     path: PathBuf,
-    /// The note it was opened from.
     pub note: PathBuf,
     pub view: View,
     sel: Option<Sel>,
-    /// Text boxes at scale 1 (SVG units), built when the diagram's text is known.
     boxes: Vec<(Pos2, TextBox)>,
-    /// Node boxes (SVG units) of the linked labels, with the label's index in `boxes`.
     shapes: Vec<(Rect, usize)>,
-    /// Screen rects of the boxes of the last frame (a press there selects instead of panning).
     hot: Vec<Rect>,
-    /// Whether the press that started the current drag was on text; fixed at the press, because the text moves under a
-    /// still pointer while the view pans (asking `hot` with the press origin each frame would flip it mid-drag).
     press_on_text: Option<bool>,
     pub geom: AuxWindowGeom,
     focus: bool,
@@ -124,12 +106,10 @@ impl DiagramView {
         }
     }
 
-    /// Screen rects of the text boxes in the last frame.
     pub fn text_rects(&self) -> &[Rect] {
         &self.hot
     }
 
-    /// Follows the slot to its current picture; false when the diagram is gone.
     fn sync(&mut self, images: &ImageCache) -> bool {
         let Some(p) = images.slot_path(self.slot) else {
             return false;
@@ -143,7 +123,6 @@ impl DiagramView {
         true
     }
 
-    /// The selected text (labels in order, joined with newlines).
     pub fn selected(&self) -> String {
         let Some((lo, hi)) = self.sel.map(|s| s.ordered()) else {
             return String::new();
@@ -159,7 +138,6 @@ impl DiagramView {
         parts.join("\n")
     }
 
-    /// Nearest box to `p` (SVG units) and the char under it.
     fn hit(&self, p: Pos2) -> Option<Pos> {
         let dist = |(pos, tb): &(Pos2, TextBox)| {
             let r = Rect::from_min_size(*pos, tb.galley.size());
@@ -181,8 +159,6 @@ impl DiagramView {
         })
     }
 
-    /// Picture, selection and links in `r`; `bg` covers the viewer (drag, wheel and double-click are
-    /// done by the caller through `viewer::pan_zoom`).
     #[allow(clippy::too_many_arguments)]
     fn paint(
         &mut self,
@@ -195,24 +171,17 @@ impl DiagramView {
         cmds: &mut Vec<Command>,
     ) {
         let ppp = ui.ctx().pixels_per_point();
-        let base = images.texture(&self.path);
+        let base = images.tiles(&self.path);
         match images
             .zoom_texture(&self.path, r.width() * ppp, zoom_slot)
             .or(base)
         {
-            Some(t) => {
-                ui.painter().image(
-                    t.id(),
-                    r,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
+            Some(t) => t.paint(ui.painter(), r),
             None => {
                 ui.painter().text(
                     r.center(),
                     egui::Align2::CENTER_CENTER,
-                    "Loading...",
+                    tr("Loading..."),
                     FontId::proportional(16.0),
                     Color32::WHITE,
                 );
@@ -228,7 +197,6 @@ impl DiagramView {
         let to_screen = |p: Pos2| r.min + p.to_vec2() * s;
         let to_svg = |p: Pos2| ((p - r.min) / s).to_pos2();
         let over = |p: Pos2| self.hot.iter().position(|h| h.contains(p));
-        // The linked label under `p`, by its text or else by its node's shape.
         let link_at = |p: Pos2| {
             over(p)
                 .filter(|&k| !self.boxes[k].1.links.is_empty())
@@ -239,7 +207,6 @@ impl DiagramView {
                         .map(|(_, k)| *k)
                 })
         };
-        // Selection.
         let (shift, origin) = ui.input(|i| (i.modifiers.shift, i.pointer.press_origin()));
         if bg.drag_started() {
             self.press_on_text = Some(origin.is_some_and(|o| over(o).is_some()));
@@ -297,7 +264,6 @@ impl DiagramView {
             }
         }
         if let Some((lo, hi)) = self.sel.map(|s| s.ordered()) {
-            // Translucent: the text under the highlight is part of the picture.
             let col = ui.visuals().selection.bg_fill.gamma_multiply(0.4);
             for (k, (pos, tb)) in self.boxes.iter().enumerate() {
                 if let Some(rg) = seg_range(lo, hi, 0, k) {
@@ -346,20 +312,17 @@ impl DiagramView {
         self.hot = hot;
     }
 
-    /// Whether a press belongs to the background (pans): decided by the latched press while a drag runs, else by the text rects.
     fn pan_pred(&self) -> impl Fn(Pos2) -> bool + use<> {
         let (hot, latched) = (self.hot.clone(), self.press_on_text);
         move |p| latched.map_or_else(|| !hot.iter().any(|h| h.contains(p)), |t| !t)
     }
 
-    /// Natural size of the diagram in points (placeholder while it loads).
     fn size(&self, images: &ImageCache) -> Vec2 {
         images
             .dims(&self.path)
             .map_or(vec2(120.0, 40.0), |[w, h]| vec2(w as f32, h as f32))
     }
 
-    /// Fullscreen: a dark overlay over the app window. Returns true when closed.
     pub fn show_fullscreen(
         &mut self,
         ctx: &Context,
@@ -380,7 +343,6 @@ impl DiagramView {
         close
     }
 
-    /// A separate OS window (an embedded `egui::Window` where there are no viewports). Returns true when closed.
     pub fn show_window(
         &mut self,
         ctx: &Context,
@@ -392,7 +354,7 @@ impl DiagramView {
         }
         let spec = AuxSpec {
             id: "mermaid-diagram",
-            title: "Diagram",
+            title: tr("Diagram"),
             default_size: vec2(900.0, 650.0),
             min_size: vec2(320.0, 240.0),
         };
@@ -416,7 +378,6 @@ impl DiagramView {
     }
 }
 
-/// Same targets as links in the preview text; `#heading` opens the host note at the heading.
 fn link_command(t: &LinkTarget, note: &std::path::Path, new_tab: bool) -> Option<Command> {
     match t {
         LinkTarget::Wiki {

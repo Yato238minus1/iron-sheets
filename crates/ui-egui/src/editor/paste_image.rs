@@ -1,14 +1,12 @@
-//! Pasting an image into the source editor: the clipboard image (egui's `Event::PasteImage`) is encoded as PNG and
-//! written into the attachment folder on a worker; when the file exists, `![[name]]` is inserted at the caret.
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::ColorImage;
-use iron_sheets_core::config::AppConfig;
+use iron_sheets_app_core::i18n::tr;
+use iron_sheets_core::config::{AppConfig, AttachmentMode};
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-/// A finished paste. `caret` and `version` are those of the note when the image was pasted.
 pub struct Done {
     pub note: PathBuf,
     pub dir: PathBuf,
@@ -30,7 +28,6 @@ impl Default for Pasting {
 }
 
 impl Pasting {
-    /// Encode and write on a worker thread; the result arrives on `rx` and wakes the UI.
     pub fn start(
         &self,
         ctx: &egui::Context,
@@ -42,7 +39,7 @@ impl Pasting {
     ) {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let res = write_png(&dir, &img, now_stamp());
+            let res = write_png(&dir, &img, &now_stamp());
             let _ = tx.send(Done {
                 note,
                 dir,
@@ -55,8 +52,6 @@ impl Pasting {
     }
 }
 
-/// Folder for pasted images of `note` per the settings, and a message when a bad setting made it fall back to
-/// `<note dir>/assets`. `roots` are the workspace root folders.
 pub fn attachment_dir(
     cfg: &AppConfig,
     note: &Path,
@@ -64,9 +59,9 @@ pub fn attachment_dir(
 ) -> (PathBuf, Option<&'static str>) {
     let base = note.parent().unwrap_or_else(|| Path::new(""));
     let default = base.join("assets");
-    match cfg.attachment_mode.as_str() {
-        "same" => (base.to_path_buf(), None),
-        "root" => (
+    match cfg.attachment_mode {
+        AttachmentMode::Same => (base.to_path_buf(), None),
+        AttachmentMode::Root => (
             roots
                 .iter()
                 .find(|r| note.starts_with(r))
@@ -74,18 +69,20 @@ pub fn attachment_dir(
                 .unwrap_or_else(|| base.to_path_buf()),
             None,
         ),
-        "folder" => {
+        AttachmentMode::Folder => {
             let f = Path::new(cfg.attachment_folder.trim());
             if f.is_absolute() {
                 (f.to_path_buf(), None)
             } else {
                 (
                     default,
-                    Some("The attachment folder must be an absolute path; using assets"),
+                    Some(tr(
+                        "The attachment folder must be an absolute path; using assets",
+                    )),
                 )
             }
         }
-        _ => {
+        AttachmentMode::Subfolder => {
             let sub = cfg.attachment_subfolder.trim();
             let p = Path::new(sub);
             if sub.is_empty() {
@@ -95,20 +92,18 @@ pub fn attachment_dir(
             } else {
                 (
                     default,
-                    Some("Invalid attachment subfolder name; using assets"),
+                    Some(tr("Invalid attachment subfolder name; using assets")),
                 )
             }
         }
     }
 }
 
-/// `YYYYMMDDHHMMSS` in local time, like Obsidian.
 fn now_stamp() -> String {
     chrono::Local::now().format("%Y%m%d%H%M%S").to_string()
 }
 
-/// Writes `img` as `Pasted image <stamp>[ n].png` into `dir` (created); never overwrites. Returns the file name.
-fn write_png(dir: &Path, img: &ColorImage, stamp: String) -> Result<String, String> {
+fn write_png(dir: &Path, img: &ColorImage, stamp: &str) -> Result<String, String> {
     let mut png = Vec::new();
     let [w, h] = img.size;
     let rgba: Vec<u8> = img
@@ -135,7 +130,7 @@ fn write_png(dir: &Path, img: &ColorImage, stamp: String) -> Result<String, Stri
                 let r = f.write_all(&png);
                 drop(f);
                 if let Err(e) = r {
-                    let _ = std::fs::remove_file(dir.join(&name)); // no partial file
+                    let _ = std::fs::remove_file(dir.join(&name));
                     return Err(e.to_string());
                 }
                 return Ok(name);
@@ -169,18 +164,17 @@ mod tests {
             attachment_dir(&c, note, &roots).0,
             Path::new("/ws/a/sub/assets")
         );
-        c.attachment_mode = "same".into();
+        c.attachment_mode = AttachmentMode::Same;
         assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/ws/a/sub"));
-        c.attachment_mode = "root".into();
+        c.attachment_mode = AttachmentMode::Root;
         assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/ws/a"));
-        c.attachment_mode = "folder".into();
+        c.attachment_mode = AttachmentMode::Folder;
         c.attachment_folder = "/x/y".into();
         assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/x/y"));
-        // Bad settings fall back to assets with a message.
         c.attachment_folder = "rel/dir".into();
         let (d, msg) = attachment_dir(&c, note, &roots);
         assert!(d == Path::new("/ws/a/sub/assets") && msg.is_some());
-        c.attachment_mode = String::new();
+        c.attachment_mode = AttachmentMode::Subfolder;
         c.attachment_subfolder = "../up".into();
         let (d, msg) = attachment_dir(&c, note, &roots);
         assert!(d == Path::new("/ws/a/sub/assets") && msg.is_some());
@@ -197,8 +191,8 @@ mod tests {
             .join(format!("iron-sheets-paste-{}", std::process::id()))
             .join("assets");
         let img = ColorImage::filled([2, 2], egui::Color32::RED);
-        let a = write_png(&dir, &img, "1".into()).expect("a");
-        let b = write_png(&dir, &img, "1".into()).expect("b");
+        let a = write_png(&dir, &img, "1").expect("a");
+        let b = write_png(&dir, &img, "1").expect("b");
         assert_eq!(
             (a.as_str(), b.as_str()),
             ("Pasted image 1.png", "Pasted image 1 1.png")

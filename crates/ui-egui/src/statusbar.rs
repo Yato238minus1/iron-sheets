@@ -1,23 +1,18 @@
-//! Bottom status bar.
-//!
-//! Segments are laid out left to right in reading order (so the accessibility tree follows it too), none of them is
-//! selectable text, and when the window is too narrow the least important ones are dropped and the rest is truncated
-//! with an ellipsis instead of overlapping.
 use crate::command::Command;
 use crate::state::AppState;
 use crate::statusbar_model::{
     DocBadge, WATCH_LIMIT_LABEL, WATCH_LIMIT_TIP, activity_text, message_text,
 };
 use egui::{Align, Color32, Layout, Rect, Ui, UiBuilder, pos2, vec2};
+use iron_sheets_app_core::i18n::{fill, tr};
+use iron_sheets_app_core::tr_noop;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 
-/// Gap between two segments.
 const GAP: f32 = crate::theme::tokens::STATUS_GAP;
-/// Width reserved before `Saved` / `Unsaved` for the 6 px status dot.
 const DOT_W: f32 = 11.0;
-/// A write shorter than this shows no "Saving…" badge.
 const SAVING_CUE_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
+const PRO_LABEL: &str = tr_noop!("Professional mode");
 
 #[derive(Default)]
 struct TextWCache {
@@ -54,10 +49,6 @@ fn text_w_uncached(ui: &Ui, text: &str) -> f32 {
         .x
 }
 
-/// Which optional segments fit next to the mandatory ones. Pure, so it is unit-tested.
-///
-/// `fixed` is the width that always stays (the workspace button, shrunk to `min_fixed` at most); `optional` are
-/// widths listed from the most to the least important segment. Returns how many of them are kept.
 pub fn fit_optional(avail: f32, fixed: f32, optional: &[f32]) -> usize {
     let mut used = fixed;
     let mut kept = 0;
@@ -71,30 +62,9 @@ pub fn fit_optional(avail: f32, fixed: f32, optional: &[f32]) -> usize {
     kept
 }
 
-/// `text` shortened with an ellipsis so it is at most `max_w` wide (as measured by `measure`).
-pub fn ellipsize(text: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> String {
-    if measure(text) <= max_w {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let (mut lo, mut hi) = (0usize, chars.len());
-    // Longest prefix that still fits together with the ellipsis.
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let cand: String = chars[..mid].iter().collect::<String>() + "…";
-        if measure(&cand) <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    chars[..lo].iter().collect::<String>() + "…"
-}
-
-/// Text of the save badge; a failed save says what a click does.
 fn badge_label(b: DocBadge) -> &'static str {
     if b.is_error() {
-        "Save failed – retry"
+        tr("Save failed – retry")
     } else {
         b.text()
     }
@@ -102,11 +72,7 @@ fn badge_label(b: DocBadge) -> &'static str {
 
 fn dot_color(ui: &Ui, b: DocBadge) -> Option<Color32> {
     match b {
-        DocBadge::Saved => Some(if ui.visuals().dark_mode {
-            Color32::from_rgb(90, 185, 115)
-        } else {
-            Color32::from_rgb(35, 138, 70)
-        }),
+        DocBadge::Saved => Some(crate::theme::git_green(ui.visuals())),
         DocBadge::Unsaved => Some(ui.visuals().warn_fg_color),
         _ => None,
     }
@@ -115,14 +81,12 @@ fn dot_color(ui: &Ui, b: DocBadge) -> Option<Color32> {
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut out: Vec<Command> = Vec::new();
     let ctx = ui.ctx().clone();
-    // Status text is not meant to be selected or copied.
     ui.style_mut().interaction.selectable_labels = false;
     let pad = ui.spacing().button_padding.x * 2.0;
     let total = ui.available_width();
     let font_gen = state.ui.theme.generation;
     let text_w = |ui: &Ui, text: &str| text_w_cached(ui, font_gen, text);
 
-    // Right group, in reading order: external change controls, save badge, counts, position.
     let mut right_ext: Option<(std::path::PathBuf, f32)> = None;
     let mut ext_compact = false;
     let mut ext_deleted = false;
@@ -131,7 +95,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut pos: Option<(String, f32)> = None;
     let ws_floor = 90.0_f32.min(text_w(ui, &state.workspace.name) + pad + 14.0);
     if let Some(path) = state.active_path() {
-        if let Some(doc) = state.docs.get(&path) {
+        if let Some(doc) = state.docs.get_mut(&path) {
             state.stats.update(
                 &path,
                 doc,
@@ -141,7 +105,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     .and_then(|t| t.cursor.as_ref())
                     .map(|c| c.start),
             );
-            // "Saving…" only for a write that takes noticeably long: a fast autosave must not flash it for a frame.
+        }
+        if let Some(doc) = state.docs.get(&path) {
             let slow = match state.docs.saving_for(&path) {
                 Some(d) if d >= SAVING_CUE_AFTER => true,
                 Some(d) => {
@@ -151,7 +116,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 None => false,
             };
             let b = DocBadge::of_note(doc, state.tabs.is_untitled(&path)).saving(slow);
-            // A hidden segment is neither measured nor drawn. The conflict controls below stay whatever the settings say.
             if state.config.status_badge || b.is_error() {
                 let extra = if matches!(b, DocBadge::Saved | DocBadge::Unsaved) {
                     DOT_W
@@ -171,11 +135,25 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             if doc.external_change || doc.deleted {
                 ext_deleted = doc.deleted;
                 let (msg, a, b, b_short) = if ext_deleted {
-                    ("Deleted on disk", "Save again", "Close", "Close")
+                    (
+                        tr("Deleted on disk"),
+                        tr("Save again"),
+                        tr("Close"),
+                        tr("Close"),
+                    )
                 } else {
-                    ("Changed on disk", "Reload", "Keep mine", "Keep")
+                    (
+                        tr("Changed on disk"),
+                        tr("Reload"),
+                        tr("Keep mine"),
+                        tr("Keep"),
+                    )
                 };
-                let a_short = if ext_deleted { "Save" } else { "Reload" };
+                let a_short = if ext_deleted {
+                    tr("Save")
+                } else {
+                    tr("Reload")
+                };
                 let sp = ui.spacing().item_spacing.x;
                 let full =
                     text_w(ui, msg) + text_w(ui, a) + text_w(ui, b) + 2.0 * pad + 2.0 * sp * 2.0;
@@ -184,7 +162,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     + text_w(ui, b_short)
                     + 2.0 * pad
                     + 2.0 * sp * 2.0;
-                // The conflict controls are never dropped: below the width where everything fits they shrink instead.
                 ext_compact = ws_floor + GAP + full > total;
                 right_ext = Some((path.clone(), if ext_compact { compact } else { full }));
             }
@@ -199,15 +176,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     };
     let git_seg = git_seg::GitSeg::build(ui, state, &text_w);
     let idx_status = state.indexer.status();
-    // The note count can be hidden; indexing progress is activity, so it always shows.
-    let show_idx = state.config.status_notes || idx_status.scanning;
+    let show_idx = state.config.status_notes || idx_status.scanning || idx_status.failed;
     let idx_text = if show_idx {
         state.stats.index_text(idx_status).to_string()
     } else {
         String::new()
     };
     let idx_w = if show_idx { text_w(ui, &idx_text) } else { 0.0 };
-    // A transient message wins; otherwise what the app is loading in the background (link, Typst, syntax colouring).
     let msg = state
         .status
         .current()
@@ -225,21 +200,52 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let msg_w = msg.as_ref().map_or(0.0, |(t, err)| {
         text_w(ui, t) + if *err { 22.0 } else { 0.0 }
     });
-    // Persistent while the OS has no watch slots left: a label plus the Rescan action.
     let watch_limit = state.watch_limit_hit();
     let watch_w = if watch_limit {
-        text_w(ui, WATCH_LIMIT_LABEL) + text_w(ui, "Rescan") + pad + ui.spacing().item_spacing.x
+        text_w(ui, tr(WATCH_LIMIT_LABEL))
+            + ui.spacing().interact_size.y
+            + ui.spacing().item_spacing.x
     } else {
         0.0
     };
+    let pro_w = if state.config.professional {
+        text_w(ui, tr(PRO_LABEL)) + pad
+    } else {
+        0.0
+    };
+    #[cfg(feature = "collab")]
+    let collab: Option<(String, String)> = {
+        let mut peers: Vec<(u64, &str)> = state
+            .collab
+            .sessions
+            .iter()
+            .filter_map(|s| s.remote.as_ref())
+            .map(|r| (r.id, r.name.as_str()))
+            .collect();
+        peers.sort_unstable();
+        peers.dedup_by_key(|p| p.0);
+        let names: Vec<&str> = peers.into_iter().map(|p| p.1).collect();
+        (!names.is_empty()).then(|| {
+            (
+                iron_sheets_app_core::i18n::trn("{n} person", "{n} people", names.len() + 1),
+                fill(
+                    tr("Editing with you: {names}"),
+                    &[("names", &names.join(", "))],
+                ),
+            )
+        })
+    };
+    #[cfg(not(feature = "collab"))]
+    let collab: Option<(String, String)> = None;
+    let collab_w = collab.as_ref().map_or(0.0, |(l, _)| text_w(ui, l) + pad);
 
-    // Priorities, most important first. The workspace button always stays (it shrinks); everything else may be
-    // dropped when the bar is too narrow.
     #[derive(Clone, Copy, PartialEq)]
     enum Seg {
         Ext,
         Badge,
         Watch,
+        Pro,
+        Collab,
         Msg,
         Git,
         Pos,
@@ -254,8 +260,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         order.push((Seg::Watch, watch_w));
     }
     if msg.is_some() {
-        // A message is shown truncated at worst; ask for a useful minimum.
         order.push((Seg::Msg, msg_w.min(120.0)));
+    }
+    if state.config.professional {
+        order.push((Seg::Pro, pro_w));
+    }
+    if collab.is_some() {
+        order.push((Seg::Collab, collab_w));
     }
     if let Some((_, w)) = &git_seg {
         order.push((Seg::Git, *w));
@@ -270,7 +281,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         order.push((Seg::Counts, *w));
     }
     let ws_min = if show_ws { ws_full.min(90.0) } else { 0.0 };
-    // An unsaved-conflict action has top priority: it is always shown and reserved before anything optional.
     let ext_w = right_ext.as_ref().map_or(0.0, |r| r.1 + GAP);
     let kept = fit_optional(
         (total - ext_w).max(0.0),
@@ -303,7 +313,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let right_rect = Rect::from_min_max(pos2(left_rect.right(), bar.top()), bar.max);
 
     let mut dismiss_error = false;
-    // Left group: workspace, git status, index status, transient message (takes what is left).
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(left_rect)
@@ -328,15 +337,25 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             } else {
                 0.0
             };
-            let ws_avail =
-                (left_rect.width() - reserve - git_reserve - watch_reserve - msg_reserve)
-                    .max(ws_min);
+            let badge_reserve = [(Seg::Pro, pro_w), (Seg::Collab, collab_w)]
+                .iter()
+                .filter(|(s, _)| shown(*s))
+                .map(|(_, w)| w + GAP)
+                .sum::<f32>();
+            let ws_avail = (left_rect.width()
+                - reserve
+                - git_reserve
+                - watch_reserve
+                - msg_reserve
+                - badge_reserve)
+                .max(ws_min);
             let mut need_gap = false;
             if show_ws {
                 need_gap = true;
-                let ws_label = ellipsize(&ws_name, (ws_avail - pad - 14.0).max(20.0), |t| {
-                    text_w_cached(ui, font_gen, t)
-                });
+                let ws_label =
+                    crate::elide::elide_end(&ws_name, (ws_avail - pad - 14.0).max(20.0), |t| {
+                        text_w_cached(ui, font_gen, t)
+                    });
                 let ws = ui.menu_button(ws_label, |ui| {
                     for n in state.workspace_list() {
                         if ui.selectable_label(n == &ws_name, n).clicked() {
@@ -346,10 +365,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                     ui.separator();
                     for (t, c) in [
-                        ("New workspace...", Command::NewWorkspace),
-                        ("Rename workspace...", Command::RenameWorkspace),
-                        ("Delete workspace...", Command::DeleteWorkspace),
-                        ("Add folder...", Command::AddRootDialog),
+                        (tr("New workspace..."), Command::NewWorkspace),
+                        (tr("Rename workspace..."), Command::RenameWorkspace),
+                        (tr("Delete workspace..."), Command::DeleteWorkspace),
+                        (tr("Add folder..."), Command::AddRootDialog),
                     ] {
                         if ui.button(t).clicked() {
                             out.push(c);
@@ -357,8 +376,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                     }
                 });
-                ws.response.on_hover_text(format!(
-                    "Workspace \"{ws_name}\": switch or manage workspaces"
+                ws.response.on_hover_text(fill(
+                    tr("Workspace \"{name}\": switch or manage workspaces"),
+                    &[("name", &ws_name)],
                 ));
             }
             if let (true, Some((g, _))) = (git_shown, git_seg.as_ref()) {
@@ -380,28 +400,42 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.add_space(GAP - ui.spacing().item_spacing.x);
                 }
                 need_gap = true;
-                ui.colored_label(ui.visuals().warn_fg_color, WATCH_LIMIT_LABEL)
-                    .on_hover_text(WATCH_LIMIT_TIP);
-                if ui
-                    .button("Rescan")
-                    .on_hover_text("Scan the workspace and register the folders again")
+                ui.colored_label(ui.visuals().warn_fg_color, tr(WATCH_LIMIT_LABEL))
+                    .on_hover_text(tr(WATCH_LIMIT_TIP));
+                if crate::icons::icon_button(ui, crate::icons::Icon::Reset, tr("Rescan"))
+                    .on_hover_text(tr("Scan the workspace and register the folders again"))
                     .clicked()
                 {
                     out.push(Command::Rescan);
                 }
             }
-            if state.config.professional {
+            if shown(Seg::Pro) {
                 if need_gap {
                     ui.add_space(GAP - ui.spacing().item_spacing.x);
                 }
                 need_gap = true;
                 if ui
-                    .small_button("Professional mode")
-                    .on_hover_text("Customisation is hidden. Click to turn off")
+                    .small_button(tr(PRO_LABEL))
+                    .on_hover_text(tr("Customisation is hidden. Click to turn off"))
                     .clicked()
                 {
                     out.push(Command::ToggleProfessional);
                 }
+            }
+            if let (true, Some((label, tip))) = (shown(Seg::Collab), collab.as_ref()) {
+                if need_gap {
+                    ui.add_space(GAP - ui.spacing().item_spacing.x);
+                }
+                need_gap = true;
+                let clicked = ui.small_button(label).on_hover_text(tip).clicked();
+                #[cfg(feature = "collab")]
+                if clicked {
+                    out.push(Command::Collab(
+                        iron_sheets_app_core::collab::session::Op::OpenPanel,
+                    ));
+                }
+                #[cfg(not(feature = "collab"))]
+                let _ = clicked;
             }
             if let (true, Some((text, error))) = (shown(Seg::Msg), msg.as_ref()) {
                 if need_gap {
@@ -418,7 +452,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     0.0
                 };
                 let max_lbl_w = (ui.available_width() - btn_reserve).max(0.0);
-                let shown_text = ellipsize(text, max_lbl_w, |t| text_w_cached(ui, font_gen, t));
+                let shown_text =
+                    crate::elide::elide_end(text, max_lbl_w, |t| text_w_cached(ui, font_gen, t));
                 let resp = ui.add(
                     egui::Label::new(egui::RichText::new(shown_text).color(color))
                         .selectable(false)
@@ -426,7 +461,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 );
                 if *error {
                     resp.on_hover_text(text.as_str());
-                    if crate::icons::button(ui, crate::icons::Icon::Close, "Dismiss error")
+                    if crate::icons::button(ui, crate::icons::Icon::Close, tr("Dismiss error"))
                         .clicked()
                     {
                         dismiss_error = true;
@@ -443,7 +478,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     let on_stroke = state.ui.theme.controls.on_stroke;
-    // Right group, left to right, aligned to the right edge of the bar.
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(right_rect)
@@ -452,9 +486,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             ui.add_space(GAP - ui.spacing().item_spacing.x);
             if let (true, Some((path, _))) = (shown(Seg::Ext), right_ext.as_ref()) {
                 let msg = if ext_deleted {
-                    "Deleted on disk"
+                    tr("Deleted on disk")
                 } else {
-                    "Changed on disk"
+                    tr("Changed on disk")
                 };
                 let warn = ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -462,27 +496,27 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 );
                 if ext_compact {
                     warn.on_hover_text(if ext_deleted {
-                        "This file was deleted on disk"
+                        tr("This file was deleted on disk")
                     } else {
-                        "This file changed on disk"
+                        tr("This file changed on disk")
                     });
                 }
                 let (a_label, a_tip, a_cmd) = if ext_deleted {
                     (
-                        "Save again",
-                        "Write the file again from my version",
+                        tr("Save again"),
+                        tr("Write the file again from my version"),
                         Command::SaveAgain(path.clone()),
                     )
                 } else {
                     (
-                        "Reload",
-                        "Reload the file from disk and discard my changes",
+                        tr("Reload"),
+                        tr("Reload the file from disk and discard my changes"),
                         Command::ReloadDoc(path.clone()),
                     )
                 };
                 let first = ui.add(
                     egui::Button::new(if ext_compact && ext_deleted {
-                        "Save"
+                        tr("Save")
                     } else {
                         a_label
                     })
@@ -495,11 +529,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     out.push(a_cmd);
                 }
                 let (b_label, b_tip, b_cmd) = if ext_deleted {
-                    ("Close", "Close the tab", Command::CloseActiveTab)
+                    (tr("Close"), tr("Close the tab"), Command::CloseActiveTab)
                 } else {
                     (
-                        if ext_compact { "Keep" } else { "Keep mine" },
-                        "Keep my version and ignore the change on disk",
+                        if ext_compact {
+                            tr("Keep")
+                        } else {
+                            tr("Keep mine")
+                        },
+                        tr("Keep my version and ignore the change on disk"),
                         Command::KeepMine(path.clone()),
                     )
                 };
@@ -514,14 +552,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
             if let (true, Some((b, _))) = (shown(Seg::Badge), badge.as_ref()) {
                 if b.is_error() {
-                    // Actionable: a click saves the document again (the failure reason is in the message and tooltip).
                     let retry = ui.add(
                         egui::Button::new(
                             egui::RichText::new(badge_label(*b)).color(ui.visuals().error_fg_color),
                         )
                         .frame(false),
                     );
-                    if retry.on_hover_text("Try saving again").clicked() {
+                    if retry.on_hover_text(tr("Try saving again")).clicked() {
                         out.push(Command::Save);
                     }
                 } else {
@@ -555,7 +592,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     state.commands.extend(out);
 }
 
-/// The notice (see `AppState::notify`) above the bar's left corner. One repaint is scheduled for its end.
 fn toast(ui: &Ui, state: &mut AppState, out: &mut Vec<Command>) {
     let Some(n) = &state.notice else { return };
     let now = std::time::Instant::now();
@@ -588,12 +624,12 @@ fn toast(ui: &Ui, state: &mut AppState, out: &mut Vec<Command>) {
     }
 }
 
-/// The Git segment: branch, dirty count and repo tip, or "Git unavailable".
 #[cfg(feature = "git")]
 mod git_seg {
     use crate::state::AppState;
     use egui::{Ui, vec2};
     use iron_sheets_app_core::git::{GitAvailability, GitModule};
+    use iron_sheets_app_core::i18n::{fill, tr, trn};
 
     pub enum GitSeg {
         Branch {
@@ -608,7 +644,6 @@ mod git_seg {
     }
 
     impl GitSeg {
-        /// The segment and its width, or `None` when Git is off or the active note is in no repo.
         pub fn build(
             ui: &Ui,
             state: &AppState,
@@ -618,7 +653,7 @@ mod git_seg {
             match snap.availability {
                 GitAvailability::NotARepo => None,
                 GitAvailability::Unavailable => {
-                    Some((GitSeg::Unavailable, text_w(ui, "Git unavailable")))
+                    Some((GitSeg::Unavailable, text_w(ui, tr("Git unavailable"))))
                 }
                 GitAvailability::Ready => {
                     let repo =
@@ -631,28 +666,36 @@ mod git_seg {
                         String::new()
                     };
                     let state_desc = if dirty == 0 {
-                        "working tree clean".to_string()
-                    } else if dirty == 1 {
-                        "1 uncommitted change".to_string()
+                        tr("working tree clean").to_string()
                     } else {
-                        format!("{dirty} uncommitted changes")
+                        trn("{n} uncommitted change", "{n} uncommitted changes", dirty)
                     };
                     let head_note = if repo.unborn {
-                        " (no commits yet)"
+                        tr(" (no commits yet)")
                     } else if repo.detached {
-                        " (detached HEAD)"
+                        tr(" (detached HEAD)")
                     } else {
                         ""
                     };
                     let sync = repo.sync_text();
-                    let up = repo
-                        .upstream
-                        .as_deref()
-                        .map_or_else(String::new, |u| format!("\nUpstream: {u} ({sync})"));
-                    let tip = format!(
-                        "Git branch: {branch}{head_note}\nRepo: {}\nStatus: {state_desc}{up}\nClick to switch branch",
-                        repo.repo_root.display()
+                    let mut tip = fill(
+                        tr("Git branch: {branch}{note}\nRepo: {repo}\nStatus: {status}"),
+                        &[
+                            ("branch", &branch),
+                            ("note", head_note),
+                            ("repo", &repo.repo_root.display().to_string()),
+                            ("status", &state_desc),
+                        ],
                     );
+                    if let Some(u) = repo.upstream.as_deref() {
+                        tip.push('\n');
+                        tip += &fill(
+                            tr("Upstream: {upstream} ({sync})"),
+                            &[("upstream", u), ("sync", &sync)],
+                        );
+                    }
+                    tip.push('\n');
+                    tip += tr("Click to switch branch");
                     let w = 14.0
                         + 4.0
                         + text_w(ui, &branch)
@@ -681,16 +724,15 @@ mod git_seg {
             }
         }
 
-        /// Draws the segment; the command to run when the branch was clicked (opens the branch picker).
         pub fn show(&self, ui: &mut Ui) -> Option<iron_sheets_app_core::command::Command> {
             match self {
                 GitSeg::Unavailable => {
                     ui.add(
-                        egui::Label::new(egui::RichText::new("Git unavailable").color(ui.visuals().weak_text_color()))
+                        egui::Label::new(egui::RichText::new(tr("Git unavailable")).color(ui.visuals().weak_text_color()))
                             .selectable(false)
                             .sense(egui::Sense::hover()),
                     )
-                    .on_hover_text("System git executable was not found; install git to see branch and file status");
+                    .on_hover_text(tr("System git executable was not found; install git to see branch and file status"));
                     None
                 }
                 GitSeg::Branch {
@@ -741,7 +783,7 @@ mod git_seg {
                         egui::WidgetInfo::labeled(
                             egui::Role::Button,
                             true,
-                            "Switch Git branch".to_string(),
+                            tr("Switch Git branch").to_string(),
                         )
                     });
                     let clicked = click
@@ -750,7 +792,8 @@ mod git_seg {
                         .clicked();
                     clicked.then(|| iron_sheets_app_core::command::Command::Module {
                         id: "git.branches",
-                        arg: repo_root.to_string_lossy().into_owned(),
+                        path: repo_root.clone(),
+                        arg: String::new(),
                     })
                 }
             }
@@ -758,7 +801,6 @@ mod git_seg {
     }
 }
 
-/// Without the `git` feature there is never a Git segment.
 #[cfg(not(feature = "git"))]
 mod git_seg {
     use crate::state::AppState;
@@ -783,7 +825,6 @@ mod tests {
 
     #[test]
     fn optional_segments_drop_from_the_end_of_the_priority_list() {
-        // 100 fixed + (12 + 50) each.
         assert_eq!(fit_optional(1000.0, 100.0, &[50.0, 50.0, 50.0]), 3);
         assert_eq!(
             fit_optional(100.0 + 62.0 * 2.0, 100.0, &[50.0, 50.0, 50.0]),
@@ -794,7 +835,6 @@ mod tests {
             1
         );
         assert_eq!(fit_optional(50.0, 100.0, &[50.0]), 0);
-        // A wide high-priority segment blocks the cheaper ones behind it: order is strict, never reshuffled.
         assert_eq!(fit_optional(200.0, 100.0, &[150.0, 10.0]), 0);
     }
 
@@ -809,15 +849,5 @@ mod tests {
             assert_eq!(b, c);
         });
         frame.textures_delta.clear();
-    }
-
-    #[test]
-    fn ellipsize_fits_the_width() {
-        let m = |t: &str| t.chars().count() as f32 * 10.0;
-        assert_eq!(ellipsize("short", 100.0, m), "short");
-        let e = ellipsize("a very long workspace name", 100.0, m);
-        assert!(e.ends_with('…') && m(&e) <= 100.0, "{e}");
-        assert_eq!(e, "a very lo…");
-        assert_eq!(ellipsize("abc", 5.0, m), "…");
     }
 }

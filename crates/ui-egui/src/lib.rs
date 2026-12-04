@@ -1,13 +1,12 @@
-//! egui/eframe frontend of iron sheets: all widget code, layout caches and the frame loop.
-//! The framework-free state and commands are in `iron-sheets-app-core`; modules that exist there too are re-exported
-//! (and extended) here, so `crate::docs`, `crate::keys` and so on resolve the same way as before the split.
-#![allow(clippy::collapsible_if)]
 pub mod anim;
 pub mod app;
 pub mod aux_window;
 pub mod caret;
+#[cfg(feature = "collab")]
+pub mod collab;
 pub mod command;
 pub mod dialogs;
+pub mod dock;
 pub mod editor;
 pub mod elide;
 #[cfg(feature = "git")]
@@ -22,6 +21,8 @@ pub mod keys_egui;
 pub mod menu;
 pub mod newtab;
 pub mod palette;
+#[cfg(feature = "pdf-view")]
+pub mod pdf;
 pub mod perf;
 pub mod platform_egui;
 pub mod preview;
@@ -32,15 +33,22 @@ pub(crate) mod skeleton;
 pub mod state;
 pub mod statusbar;
 pub mod sysfont;
-pub mod tabstrip;
+pub mod tab_ui;
 pub mod theme;
+pub mod tiles;
 pub mod titlebar;
 pub mod viewer;
+#[cfg(feature = "webview")]
+pub mod webtab;
+#[cfg(all(feature = "webview", windows))]
+pub mod webtab_win;
 
 pub use iron_sheets_app_core::{
     docs, keymap, keys, palette_model, platform, scrollsync, services, settings_model,
     statusbar_model, tabs, theme_model,
 };
+
+pub use iron_sheets_md as md;
 
 pub use app::{App, RunArgs, RunResult, run};
 pub use state::{AppOptions, AppState};

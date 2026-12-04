@@ -1,57 +1,44 @@
-//! Hunk popup: a click on a change bar in the editor gutter (or `git.hunk`, `git.hunk_next`, `git.hunk_prev`) shows the
-//! change under the bar: the removed lines of the last commit, the added lines of the buffer, and Revert hunk (a plain
-//! undoable edit of the buffer, no git), Stage hunk, Unstage hunk, Previous, Next, Close. Keyboard first: R, S, U, P, N and Esc
-//! work while the popup has the focus, which it takes when it opens. Nothing waits for git: the marks and the `HEAD` text come
-//! from the Git module's cache, staging goes out as a command to its worker.
-use crate::command::Command;
+use crate::command::{Command, nth_line_start};
 use crate::editor::features::EditorFrame;
 use crate::state::AppState;
-use egui::text::CCursor;
 use egui::{Key, Modifiers, Rect, RichText, Sense, WidgetInfo, pos2, vec2};
 use iron_sheets_app_core::git::{DiffKind, DiffMark, GitModule, HunkNav};
 use iron_sheets_app_core::git_hunks::{STALE, revert_edit};
+use iron_sheets_app_core::i18n::{fill, tr, trn};
+use iron_sheets_app_core::tr_noop;
 use std::path::PathBuf;
 
-/// Lines of each side the popup lists before "N more lines".
 const MAX_LINES: usize = 12;
 const WIDTH: f32 = 520.0;
-const UPDATING: &str = "Changes are being updated, try again in a moment";
+const UPDATING: &str = tr_noop!("Changes are being updated, try again in a moment");
 
 struct Open {
     path: PathBuf,
     mark: DiffMark,
-    /// The document version the popup shows; a later one (an edit, a revert, an undo) closes it.
     version: u64,
-    /// Char index of the start of the change's first line, to find its row in the editor.
-    start_char: usize,
-    /// Row of that line in screen space, and the visible editor area, as the editor laid them out this frame.
+    start: usize,
     anchor: Option<(Rect, Rect)>,
     old: Vec<String>,
     new: Vec<String>,
     old_n: usize,
     new_n: usize,
-    /// The file is new: `HEAD` has no text to revert to.
     new_file: bool,
-    /// Frames still asking for the keyboard focus (the editor takes it back once when the caret moves to the change).
     focus_frames: u8,
 }
 
 #[derive(Default)]
 pub struct HunkPopup {
     open: Option<Open>,
-    /// A gutter click the editor saw this frame.
     click: Option<(PathBuf, DiffMark)>,
 }
 
 impl HunkPopup {
-    /// The change the popup shows, if it is open.
     pub fn shown(&self) -> Option<(&std::path::Path, DiffMark)> {
         self.open.as_ref().map(|o| (o.path.as_path(), o.mark))
     }
 }
 
-/// Right after the editor drew: remembers a gutter click and where the popup's change is on screen.
-pub fn after_editor(state: &mut AppState, ti: usize, f: &EditorFrame) {
+pub fn after_editor(state: &mut AppState, ti: usize, f: &EditorFrame<'_>) {
     let Some(path) = state.tabs.tabs.get(ti).map(|t| t.path.clone()) else {
         return;
     };
@@ -60,30 +47,17 @@ pub fn after_editor(state: &mut AppState, ti: usize, f: &EditorFrame) {
         p.click = Some((path.clone(), m));
     }
     if let Some(o) = p.open.as_mut().filter(|o| o.path == path) {
-        let row = f
-            .galley
-            .pos_from_cursor(CCursor::new(o.start_char))
-            .translate(f.galley_pos.to_vec2());
-        o.anchor = Some((row, f.viewport));
+        let text = state.docs.get(&path).map_or("", |d| d.text.as_str());
+        if let Some(row) = f.at.caret_rect(o.start, text) {
+            o.anchor = Some((row, f.viewport));
+        }
     }
 }
 
-fn line_start(text: &str, line: usize) -> usize {
-    if line == 0 {
-        0
-    } else {
-        text.match_indices('\n')
-            .nth(line - 1)
-            .map_or(text.len(), |(i, _)| i + 1)
-    }
-}
-
-/// The change at line `line` (a deletion counts for the line it sits before).
 fn contains(m: &DiffMark, line: u32) -> bool {
     m.start <= line && line < m.end.max(m.start + 1)
 }
 
-/// The mark `nav` asks for: relative to `from` (the shown change's start) or, without one, to the caret line. Wraps around.
 fn pick(marks: &[DiffMark], nav: HunkNav, from: Option<u32>, caret: u32) -> Option<DiffMark> {
     let after = |p: u32| marks.iter().find(|m| m.start > p).or(marks.first());
     let before = |p: u32| marks.iter().rev().find(|m| m.start < p).or(marks.last());
@@ -108,20 +82,19 @@ fn pick(marks: &[DiffMark], nav: HunkNav, from: Option<u32>, caret: u32) -> Opti
 }
 
 impl HunkPopup {
-    /// Shows or navigates to the change `nav` asks for in the note at `path`.
     fn navigate(&mut self, state: &mut AppState, path: PathBuf, nav: HunkNav) {
         let Some((marks, _, version)) = GitModule::of(state).and_then(|g| g.hunk_data(&path))
         else {
             self.open = None;
             return state
                 .status
-                .info("No changes against the last commit in this note");
+                .info(tr("No changes against the last commit in this note"));
         };
         let Some((text, doc_version)) = state.docs.get(&path).map(|d| (&d.text, d.version)) else {
             return;
         };
         if version != doc_version {
-            return state.status.info(UPDATING);
+            return state.status.info(tr(UPDATING));
         }
         let caret = state
             .tabs
@@ -144,7 +117,6 @@ impl HunkPopup {
         }
     }
 
-    /// Opens the popup on `mark`; `go` also moves the caret to the change (the editor scrolls there).
     fn open_mark(&mut self, state: &mut AppState, path: PathBuf, mark: DiffMark, go: bool) {
         let (Some(doc), Some((_, old, version))) = (
             state.docs.get(&path),
@@ -152,9 +124,8 @@ impl HunkPopup {
         ) else {
             return;
         };
-        // The marks are debounced behind the text: act on them only when they are for this very version.
         if version != doc.version {
-            return state.status.info(UPDATING);
+            return state.status.info(tr(UPDATING));
         }
         let take = |text: &str, from: u32, to: u32| -> (Vec<String>, usize) {
             let n = to.saturating_sub(from) as usize;
@@ -169,8 +140,7 @@ impl HunkPopup {
         };
         let (new, new_n) = take(&doc.text, mark.start, mark.end);
         let (old_lines, old_n) = take(&old, mark.old_start, mark.old_end);
-        let at = line_start(&doc.text, mark.start as usize);
-        let start_char = doc.text[..at].chars().count();
+        let at = nth_line_start(&doc.text, mark.start);
         let version = doc.version;
         if go {
             if let Some(t) = state.tabs.tabs.iter_mut().find(|t| t.path == path) {
@@ -181,7 +151,7 @@ impl HunkPopup {
             path,
             mark,
             version,
-            start_char,
+            start: at,
             anchor: None,
             old: old_lines,
             new,
@@ -193,7 +163,6 @@ impl HunkPopup {
     }
 }
 
-/// Once per frame, after the central panel.
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let mut p = std::mem::take(&mut state.ui.git_hunk);
     p.run(ctx, state);
@@ -218,7 +187,6 @@ impl HunkPopup {
         let Some(mut o) = self.open.take() else {
             return;
         };
-        // The popup belongs to one note version and one of its changes as the Git module still knows them.
         let alive = state.active_path().as_deref() == Some(o.path.as_path())
             && state
                 .docs
@@ -230,7 +198,6 @@ impl HunkPopup {
         if !alive {
             return;
         }
-        // A new or ignored file is not in the index: there is nothing to stage a hunk into.
         let not_indexed = GitModule::of(state)
             .and_then(|g| g.snapshot().status_of(&o.path))
             .is_some_and(|s| {
@@ -245,7 +212,6 @@ impl HunkPopup {
         let dialog = state.dialogs.current.is_some();
         let mut act = None;
         if !dialog {
-            // Keys go to the popup while it has the focus; typing into the editor never reaches here.
             let has_focus = ctx.memory(|m| m.has_focus(sink)) || o.focus_frames > 0;
             if has_focus {
                 ctx.input_mut(|i| {
@@ -281,14 +247,12 @@ impl HunkPopup {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(WIDTH.min(view.width() - 12.0).max(260.0));
-                    // The key sink: focusable, so the editor gives the focus up and R, S, U, P, N and Esc reach us.
                     let r = ui.interact(ui.max_rect(), sink, Sense::focusable_noninteractive());
                     if o.focus_frames > 0 {
                         o.focus_frames -= 1;
                         r.request_focus();
-                        ui.ctx().request_repaint(); // the focus settles over a few frames
+                        ui.ctx().request_repaint();
                     }
-                    // Without this egui drops the focus on Escape before we see the key.
                     ui.memory_mut(|m| {
                         m.set_focus_lock_filter(
                             sink,
@@ -299,35 +263,31 @@ impl HunkPopup {
                         )
                     });
                     r.widget_info(|| {
-                        WidgetInfo::labeled(egui::Role::Group, true, "Change in the note")
+                        WidgetInfo::labeled(egui::Role::Group, true, tr("Change in the note"))
                     });
                     let m = o.mark;
                     let head = match m.kind {
-                        DiffKind::Added => format!(
-                            "Added line{} {}",
-                            if o.new_n == 1 { "" } else { "s" },
-                            range_text(m.start, m.end)
+                        DiffKind::Added => fill(
+                            &trn("Added line {lines}", "Added lines {lines}", o.new_n),
+                            &[("lines", &range_text(m.start, m.end))],
                         ),
-                        DiffKind::Modified => format!(
-                            "Changed line{} {}",
-                            if o.new_n == 1 { "" } else { "s" },
-                            range_text(m.start, m.end)
+                        DiffKind::Modified => fill(
+                            &trn("Changed line {lines}", "Changed lines {lines}", o.new_n),
+                            &[("lines", &range_text(m.start, m.end))],
                         ),
-                        DiffKind::Deleted => format!(
-                            "Deleted {} line{} after line {}",
-                            o.old_n,
-                            if o.old_n == 1 { "" } else { "s" },
-                            m.start
+                        DiffKind::Deleted => fill(
+                            &trn(
+                                "Deleted {n} line after line {line}",
+                                "Deleted {n} lines after line {line}",
+                                o.old_n,
+                            ),
+                            &[("line", &m.start.to_string())],
                         ),
                     };
                     ui.strong(head);
                     let (red, green) = (
                         ui.visuals().error_fg_color,
-                        if ui.visuals().dark_mode {
-                            egui::Color32::from_rgb(90, 185, 115)
-                        } else {
-                            egui::Color32::from_rgb(35, 138, 70)
-                        },
+                        crate::theme::git_green(ui.visuals()),
                     );
                     for (lines, total, sign, col) in
                         [(&o.old, o.old_n, "- ", red), (&o.new, o.new_n, "+ ", green)]
@@ -343,8 +303,8 @@ impl HunkPopup {
                         if total > lines.len() {
                             ui.label(
                                 RichText::new(format!(
-                                    "{sign}... {} more lines",
-                                    total - lines.len()
+                                    "{sign}{}",
+                                    trn("... {n} more line", "... {n} more lines", total - lines.len())
                                 ))
                                 .color(weak),
                             );
@@ -354,44 +314,44 @@ impl HunkPopup {
                     ui.horizontal_wrapped(|ui| {
                         for (text, a, enabled, tip) in [
                             (
-                                "Revert hunk (R)",
+                                tr("Revert hunk (R)"),
                                 Act::Revert,
                                 !read_only && !o.new_file,
                                 if o.new_file {
-                                    "The file is new: there is nothing to revert to"
+                                    tr("The file is new: there is nothing to revert to")
                                 } else {
-                                    "Put the last commit's lines back in the note (Undo undoes it)"
+                                    tr("Put the last commit's lines back in the note (Undo undoes it)")
                                 },
                             ),
                             (
-                                "Stage hunk (S)",
+                                tr("Stage hunk (S)"),
                                 Act::Stage(true),
                                 !not_indexed,
                                 if not_indexed {
-                                    "The file is not in the index yet: stage the file first"
+                                    tr("The file is not in the index yet: stage the file first")
                                 } else {
-                                    "Add this change to the index, whatever else is staged"
+                                    tr("Add this change to the index, whatever else is staged")
                                 },
                             ),
                             (
-                                "Unstage hunk (U)",
+                                tr("Unstage hunk (U)"),
                                 Act::Stage(false),
                                 !not_indexed,
-                                "Take this change out of the index again",
+                                tr("Take this change out of the index again"),
                             ),
                             (
-                                "Previous (P)",
+                                tr("Previous (P)"),
                                 Act::Nav(HunkNav::Prev),
                                 true,
-                                "Previous change in this note",
+                                tr("Previous change in this note"),
                             ),
                             (
-                                "Next (N)",
+                                tr("Next (N)"),
                                 Act::Nav(HunkNav::Next),
                                 true,
-                                "Next change in this note",
+                                tr("Next change in this note"),
                             ),
-                            ("Close (Esc)", Act::Close, true, ""),
+                            (tr("Close (Esc)"), Act::Close, true, ""),
                         ] {
                             let b = ui.add_enabled(enabled, egui::Button::new(text));
                             let b = if tip.is_empty() {
@@ -406,7 +366,6 @@ impl HunkPopup {
                     });
                 });
             });
-        // A press anywhere else leaves the popup (the click on another change bar opens that one instead).
         if ctx.input(|i| i.pointer.any_pressed()) {
             pressed_outside = ctx
                 .pointer_interact_pos()
@@ -431,7 +390,7 @@ impl HunkPopup {
                 self.open = Some(o);
                 state
                     .status
-                    .error("The file is not in the index yet: stage the file first");
+                    .error(tr("The file is not in the index yet: stage the file first"));
             }
             Some(Act::Stage(stage)) => {
                 state.commands.push(Command::GitHunk {
@@ -458,14 +417,13 @@ impl HunkPopup {
                             select: Some(at..at),
                         });
                     }
-                    None => state.status.error(STALE),
+                    None => state.status.error(tr(STALE)),
                 }
             }
         }
     }
 }
 
-/// `3` or `3-5` (1-based lines of the 0-based range `[start, end)`).
 fn range_text(start: u32, end: u32) -> String {
     if end <= start + 1 {
         format!("{}", start + 1)
@@ -529,16 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn line_starts_and_ranges() {
-        assert_eq!(
-            [
-                line_start("a\nbb\nc", 0),
-                line_start("a\nbb\nc", 1),
-                line_start("a\nbb\nc", 2),
-                line_start("a\nbb\nc", 9)
-            ],
-            [0, 2, 5, 6]
-        );
+    fn ranges() {
         assert_eq!(
             (range_text(0, 1), range_text(2, 5)),
             ("1".to_string(), "3-5".to_string())

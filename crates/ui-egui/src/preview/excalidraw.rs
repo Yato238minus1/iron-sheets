@@ -1,25 +1,25 @@
-//! Excalidraw preview (`.excalidraw` and `.excalidraw.md`): background SVG generation + `resvg` rasterization,
-//! pan/zoom viewer, toolbar, and M2 UX loading/empty/error+Retry states.
-
+use crate::preview::PerTab;
 use crate::preview::markdown::images::DEBOUNCE;
 use crate::state::AppState;
+use crate::tiles::{self, Tiled};
 use crate::viewer::{self, View};
 use crossbeam_channel::{Receiver, TryRecvError, unbounded};
 use egui::{ColorImage, Rect, Sense, TextureHandle, TextureOptions, Vec2};
 use iron_sheets_app_core::command::Command;
+use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::config::ViewMode;
 use iron_sheets_core::index::Index;
 use iron_sheets_md::excalidraw::{ExcalidrawError, RenderOptions, render_to_svg};
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const MAX_SIDE: f32 = 2048.0;
-const ZOOM_SIDE: f32 = 8192.0;
-const ZOOM_PIXELS: f32 = 32_000_000.0;
+const ZOOM_SIDE: f32 = crate::tiles::ZOOM_SIDE as f32;
+const ZOOM_PIXELS: f32 = crate::tiles::ZOOM_PIXELS;
 const MAX_EMBED_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const STACK: usize = 16 * 1024 * 1024;
@@ -31,6 +31,7 @@ const ENDED: u8 = 1;
 const TIMED_OUT: u8 = 2;
 
 static STUCK: AtomicIsize = AtomicIsize::new(0);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum ScaleMode {
@@ -132,7 +133,6 @@ fn usvg_options(
     fonts: Arc<resvg::usvg::fontdb::Database>,
     embeds: Arc<EmbedMap>,
 ) -> resvg::usvg::Options<'static> {
-    let embeds_for_str = embeds.clone();
     let href = resvg::usvg::ImageHrefResolver {
         resolve_data: Box::new(|mime, data, _| match mime.to_ascii_lowercase().as_str() {
             "image/png" => Some(resvg::usvg::ImageKind::PNG(data)),
@@ -143,7 +143,7 @@ fn usvg_options(
         }),
         resolve_string: Box::new(move |href, _| {
             let id = href.strip_prefix("vault-embed://")?;
-            let (mime, bytes) = embeds_for_str.get(id)?;
+            let (mime, bytes) = embeds.get(id)?;
             Some(match mime {
                 EmbedMime::Png => resvg::usvg::ImageKind::PNG(bytes.clone()),
                 EmbedMime::Jpeg => resvg::usvg::ImageKind::JPEG(bytes.clone()),
@@ -292,28 +292,79 @@ pub(crate) fn rasterise_job(job: &RasterJob) -> Result<Rasterized, RenderError> 
     }
 }
 
+type ZoomRx = Receiver<Result<Tiled<ColorImage>, RenderError>>;
+
 #[derive(Default)]
-pub struct ExcalidrawPreview {
+struct Drawing {
     path: Option<PathBuf>,
     doc_version: u64,
     dark: bool,
     ppp: f32,
-    mode: ScaleMode,
-    view: View,
+    generation: u64,
     natural_size: [f32; 2],
     base_tex: Option<TextureHandle>,
-    zoom_tex: Option<(u32, TextureHandle)>,
-    pending_zoom: Option<(u32, Instant)>,
     rx: Option<Receiver<Result<Rasterized, RenderError>>>,
-    zoom_rx: Option<(u32, Receiver<Result<Rasterized, RenderError>>)>,
     empty: bool,
     error: Option<String>,
 }
 
+#[derive(Default)]
+struct DrawingView {
+    path: Option<PathBuf>,
+    generation: u64,
+    mode: ScaleMode,
+    view: View,
+    zoom_tex: Option<(u32, Tiled<TextureHandle>)>,
+    pending_zoom: Option<(u32, Instant)>,
+    zoom_rx: Option<(u32, ZoomRx)>,
+}
+
+#[derive(Default)]
+pub struct ExcalidrawPreview {
+    drawings: PerTab<Drawing, PathBuf>,
+    views: PerTab<DrawingView>,
+}
+
 impl ExcalidrawPreview {
     pub fn in_flight(&self) -> usize {
+        self.drawings
+            .values()
+            .map(Drawing::in_flight)
+            .sum::<usize>()
+            + self
+                .views
+                .values()
+                .map(DrawingView::in_flight)
+                .sum::<usize>()
+    }
+
+    pub fn textures(&self) -> usize {
+        self.drawings
+            .values()
+            .filter(|d| d.base_tex.is_some())
+            .count()
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
+        let Some((path, tab_id)) = state
+            .tabs
+            .tabs
+            .get(tab_index)
+            .map(|t| (t.path.clone(), t.id))
+        else {
+            return;
+        };
+        let mut d = self.drawings.take(&path);
+        let mut v = self.views.take(&tab_id);
+        show_drawing(ui, state, tab_index, &path, &mut d, &mut v);
+        self.drawings.put(ui.ctx(), path, d);
+        self.views.put(ui.ctx(), tab_id, v);
+    }
+}
+
+impl Drawing {
+    fn in_flight(&self) -> usize {
         usize::from(self.rx.as_ref().is_some_and(|r| r.is_empty()))
-            + usize::from(self.zoom_rx.as_ref().is_some_and(|(_, r)| r.is_empty()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -327,22 +378,13 @@ impl ExcalidrawPreview {
         ppp: f32,
         index: Arc<RwLock<Index>>,
     ) {
-        let same_path = self.path.as_deref() == Some(path);
         self.path = Some(path.to_path_buf());
         self.doc_version = version;
         self.dark = dark;
         self.ppp = ppp;
-        self.zoom_tex = None;
-        self.zoom_rx = None;
-        self.pending_zoom = None;
+        self.generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
         self.error = None;
         self.empty = false;
-        if !same_path {
-            self.base_tex = None;
-            self.view = View::default();
-            self.mode = ScaleMode::Fit;
-            self.natural_size = [0.0, 0.0];
-        }
         crate::preview::markdown::svgfonts::warm_fonts();
         let (tx, rx) = unbounded();
         self.rx = Some(rx);
@@ -366,8 +408,211 @@ impl ExcalidrawPreview {
             });
         if let Err(e) = spawned {
             self.rx = None;
-            self.error = Some(format!("Cannot start Excalidraw renderer: {e}"));
+            self.error = Some(fill(
+                tr("Cannot start Excalidraw renderer: {error}"),
+                &[("error", &e.to_string())],
+            ));
         }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.rx else { return };
+        match rx.try_recv() {
+            Ok(Ok(r)) => {
+                self.natural_size = [r.dims[0] as f32, r.dims[1] as f32];
+                self.base_tex =
+                    Some(ctx.load_texture("excalidraw_preview", r.image, TextureOptions::LINEAR));
+                self.empty = false;
+                self.error = None;
+                self.rx = None;
+            }
+            Ok(Err(RenderError::Empty)) => {
+                self.base_tex = None;
+                self.empty = true;
+                self.error = None;
+                self.rx = None;
+            }
+            Ok(Err(RenderError::Failed { message, .. })) => {
+                self.error = Some(message);
+                self.rx = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.error = Some(tr("Excalidraw rendering failed unexpectedly").into());
+                self.rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    fn error_banner(&self, ui: &mut egui::Ui, cmds: &mut Vec<Command>) -> bool {
+        let mut retry_clicked = false;
+        if let Some(err) = &self.error
+            && self.base_tex.is_some()
+        {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    fill(
+                        tr("Render error (showing previous): {error}"),
+                        &[("error", &err.clone())],
+                    ),
+                );
+                if ui.button(tr("Retry")).clicked() {
+                    retry_clicked = true;
+                }
+                if ui.button(tr("View source")).clicked() {
+                    cmds.push(Command::SetViewMode(ViewMode::Source));
+                }
+            });
+            ui.separator();
+        }
+        retry_clicked
+    }
+}
+
+fn show_drawing(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    tab_index: usize,
+    path: &Path,
+    d: &mut Drawing,
+    v: &mut DrawingView,
+) {
+    if let Some(tab) = state.tabs.tabs.get_mut(tab_index) {
+        tab.preview_scroll.force = None;
+        tab.preview_scroll.content_h = 0.0;
+        tab.preview_scroll.viewport_h = 0.0;
+    }
+    let Some((version, last_edit)) = state.docs.get(path).map(|d| (d.version, d.last_edit)) else {
+        return;
+    };
+    let dark = state.ui.theme.dark;
+    let ppp = ui.ctx().pixels_per_point();
+    let index = state.indexer.index();
+
+    let restyle = d.path.as_deref() != Some(path) || d.dark != dark || (d.ppp - ppp).abs() > 0.01;
+    if restyle || d.doc_version != version {
+        let since = last_edit.elapsed();
+        if restyle || since >= DEBOUNCE {
+            d.start_render_with_index(
+                ui.ctx(),
+                path,
+                source(state, path),
+                version,
+                dark,
+                ppp,
+                index.clone(),
+            );
+        } else {
+            ui.ctx().request_repaint_after(DEBOUNCE - since);
+        }
+    }
+    d.poll(ui.ctx());
+    if v.path.as_deref() != Some(path) {
+        *v = DrawingView {
+            path: Some(path.to_path_buf()),
+            ..Default::default()
+        };
+    }
+    if v.generation != d.generation {
+        v.generation = d.generation;
+        v.zoom_tex = None;
+        v.zoom_rx = None;
+        v.pending_zoom = None;
+    }
+    v.poll(ui.ctx());
+
+    let mut cmds: Vec<Command> = Vec::new();
+    let size = Vec2::from(d.natural_size).max(Vec2::splat(1.0));
+    let (fit_clicked, actual_clicked, zoom_step) = v.toolbar(ui, path, &mut cmds);
+    ui.separator();
+    let mut retry_clicked = d.error_banner(ui, &mut cmds);
+
+    let area = ui.available_rect_before_wrap();
+    if area.width() <= 0.0 || area.height() <= 0.0 {
+        state.commands.extend(cmds);
+        return;
+    }
+
+    if fit_clicked {
+        v.mode = ScaleMode::Fit;
+        v.view = View::default();
+    }
+    if actual_clicked {
+        v.mode = ScaleMode::Actual;
+        let avail = (area.size() - Vec2::splat(48.0)).max(Vec2::splat(1.0));
+        let fit_scale = (avail.x / size.x).min(avail.y / size.y).clamp(0.01, 1.0);
+        v.view = View {
+            zoom: (1.0 / fit_scale).clamp(0.1, 64.0),
+            pan: Vec2::ZERO,
+        };
+    }
+    if let Some(factor) = zoom_step {
+        v.mode = ScaleMode::Fit;
+        v.view.zoom_at(area.center(), factor, area);
+    }
+
+    if d.empty {
+        ui.vertical_centered(|ui| {
+            ui.add_space((area.height() * 0.25).min(80.0));
+            ui.label(egui::RichText::new(tr("Empty Excalidraw drawing")).heading());
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(tr("This drawing has no visible elements.")).weak());
+            ui.add_space(10.0);
+            if ui.button(tr("View source")).clicked() {
+                cmds.push(Command::SetViewMode(ViewMode::Source));
+            }
+        });
+    } else if let Some(err) = &d.error
+        && d.base_tex.is_none()
+    {
+        let msg = fill(
+            tr("Cannot show drawing: {error}"),
+            &[("error", &err.clone())],
+        );
+        ui.vertical_centered(|ui| {
+            ui.add_space((area.height() * 0.25).min(80.0));
+            ui.colored_label(ui.visuals().error_fg_color, msg);
+            ui.add_space(10.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(160.0, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if ui.button(tr("Retry")).clicked() {
+                        retry_clicked = true;
+                    }
+                    if ui.button(tr("View source")).clicked() {
+                        cmds.push(Command::SetViewMode(ViewMode::Source));
+                    }
+                },
+            );
+        });
+    } else if let Some(base) = &d.base_tex {
+        v.canvas(ui, state, path, tab_index, area, size, base, index);
+    } else {
+        let pulse = ui.style().animation_time > 0.0 && state.config.animations;
+        let fill = crate::skeleton::fill(ui, pulse);
+        crate::skeleton::image_box(
+            ui,
+            area.shrink(12.0),
+            fill,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+            crate::theme::tokens::RADIUS,
+        );
+    }
+
+    if retry_clicked {
+        let idx = state.indexer.index();
+        d.start_render_with_index(ui.ctx(), path, source(state, path), version, dark, ppp, idx);
+    }
+
+    state.commands.extend(cmds);
+}
+
+impl DrawingView {
+    fn in_flight(&self) -> usize {
+        usize::from(self.zoom_rx.as_ref().is_some_and(|(_, r)| r.is_empty()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -383,6 +628,7 @@ impl ExcalidrawPreview {
     ) {
         let (tx, rx) = unbounded();
         self.zoom_rx = Some((bucket, rx));
+        let side = ctx.input(|i| i.max_texture_side);
         let ctx_c = ctx.clone();
         let p_c = path.to_path_buf();
         let spawned = std::thread::Builder::new()
@@ -397,7 +643,7 @@ impl ExcalidrawPreview {
                     px_w: Some(bucket as f32),
                     index,
                 };
-                let res = rasterise_job(&job);
+                let res = rasterise_job(&job).map(|r| tiles::split(r.image, side));
                 let _ = tx.send(res);
                 ctx_c.request_repaint();
             });
@@ -407,44 +653,13 @@ impl ExcalidrawPreview {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.rx {
-            match rx.try_recv() {
-                Ok(Ok(r)) => {
-                    self.natural_size = [r.dims[0] as f32, r.dims[1] as f32];
-                    self.base_tex = Some(ctx.load_texture(
-                        "excalidraw_preview",
-                        r.image,
-                        TextureOptions::LINEAR,
-                    ));
-                    self.empty = false;
-                    self.error = None;
-                    self.rx = None;
-                }
-                Ok(Err(RenderError::Empty)) => {
-                    self.base_tex = None;
-                    self.zoom_tex = None;
-                    self.empty = true;
-                    self.error = None;
-                    self.rx = None;
-                }
-                Ok(Err(RenderError::Failed { message, .. })) => {
-                    self.error = Some(message);
-                    self.rx = None;
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.error = Some("Excalidraw rendering failed unexpectedly".into());
-                    self.rx = None;
-                }
-                Err(TryRecvError::Empty) => {}
-            }
-        }
         if let Some((bucket, rx)) = &self.zoom_rx {
             let bucket = *bucket;
             match rx.try_recv() {
                 Ok(Ok(r)) => {
                     self.zoom_tex = Some((
                         bucket,
-                        ctx.load_texture("excalidraw_zoom", r.image, TextureOptions::LINEAR),
+                        r.load(ctx, "excalidraw_zoom", TextureOptions::LINEAR),
                     ));
                     self.zoom_rx = None;
                 }
@@ -456,270 +671,152 @@ impl ExcalidrawPreview {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
-        let Some((path, _is_split)) = state
-            .tabs
-            .tabs
-            .get(tab_index)
-            .map(|t| (t.path.clone(), t.view == ViewMode::Split))
-        else {
-            return;
-        };
-        if let Some(tab) = state.tabs.tabs.get_mut(tab_index) {
-            // Excalidraw pans/zooms freely; clear any residual scrollsync force so idle repaint stays 0.
-            tab.preview_scroll.force = None;
-            tab.preview_scroll.content_h = 0.0;
-            tab.preview_scroll.viewport_h = 0.0;
-        }
-        let Some((version, last_edit)) = state.docs.get(&path).map(|d| (d.version, d.last_edit))
-        else {
-            return;
-        };
-        // Cloned only when a render starts, never per frame.
-        let source = |state: &AppState| {
-            state
-                .docs
-                .get(&path)
-                .map(|d| d.text.clone())
-                .unwrap_or_default()
-        };
-        let dark = state.ui.theme.dark;
-        let ppp = ui.ctx().pixels_per_point();
-        let index = state.indexer.index();
-
-        let restyle = self.path.as_deref() != Some(path.as_path())
-            || self.dark != dark
-            || (self.ppp - ppp).abs() > 0.01;
-        if restyle || self.doc_version != version {
-            // Edits render after the Mermaid debounce; the previous render stays on screen meanwhile.
-            let since = last_edit.elapsed();
-            if restyle || since >= DEBOUNCE {
-                self.start_render_with_index(
-                    ui.ctx(),
-                    &path,
-                    source(state),
-                    version,
-                    dark,
-                    ppp,
-                    index.clone(),
-                );
-            } else {
-                ui.ctx().request_repaint_after(DEBOUNCE - since);
-            }
-        }
-        self.poll(ui.ctx());
-
-        let mut cmds: Vec<Command> = Vec::new();
-        let size = Vec2::from(self.natural_size).max(Vec2::splat(1.0));
-        let mut retry_clicked = false;
+    fn toolbar(
+        &self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        cmds: &mut Vec<Command>,
+    ) -> (bool, bool, Option<f32>) {
         let mut fit_clicked = false;
         let mut actual_clicked = false;
         let mut zoom_step: Option<f32> = None;
-
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            if ui
-                .selectable_label(
-                    self.mode == ScaleMode::Fit && (self.view.zoom - 1.0).abs() < 0.02,
-                    "Fit",
-                )
-                .clicked()
+            if crate::icons::toggle(
+                ui,
+                crate::icons::Icon::Fit,
+                tr("Fit"),
+                self.mode == ScaleMode::Fit && (self.view.zoom - 1.0).abs() < 0.02,
+            )
+            .on_hover_text(tr("Fit the drawing to the pane"))
+            .clicked()
             {
                 fit_clicked = true;
             }
-            if ui
-                .selectable_label(self.mode == ScaleMode::Actual, "100%")
-                .clicked()
+            if crate::icons::toggle(
+                ui,
+                crate::icons::Icon::ActualSize,
+                "100%",
+                self.mode == ScaleMode::Actual,
+            )
+            .on_hover_text(tr("Actual size (100%)"))
+            .clicked()
             {
                 actual_clicked = true;
             }
-            if ui.button("-").on_hover_text("Zoom out").clicked() {
+            if crate::icons::button(ui, crate::icons::Icon::ZoomOut, tr("Zoom out")).clicked() {
                 zoom_step = Some(0.8);
             }
             let pct = (self.view.zoom * 100.0).round() as u32;
             ui.label(egui::RichText::new(format!("{pct}%")).weak().monospace());
-            if ui.button("+").on_hover_text("Zoom in").clicked() {
+            let zoom_in = crate::icons::icon_button(ui, crate::icons::Icon::ZoomIn, "+")
+                .on_hover_text(tr("Zoom in"));
+            ui.ctx()
+                .accesskit_node_builder(zoom_in.id, |b| b.set_description(tr("Zoom in")));
+            if zoom_in.clicked() {
                 zoom_step = Some(1.25);
             }
             ui.separator();
-            if ui
-                .button("Source")
-                .on_hover_text("Edit drawing source (Ctrl+E)")
+            if crate::icons::icon_button(ui, crate::icons::Icon::Source, tr("Source"))
+                .on_hover_text(tr("Edit drawing source (Ctrl+E)"))
                 .clicked()
             {
                 cmds.push(Command::SetViewMode(ViewMode::Source));
             }
-            // Editing stays external (plan section 6): the system handler or an Excalidraw plugin takes over; the watcher reloads.
-            if ui
-                .button("Edit externally")
-                .on_hover_text("Open in the default app")
+            if crate::icons::icon_button(ui, crate::icons::Icon::External, tr("Edit externally"))
+                .on_hover_text(tr("Open in the default app"))
                 .clicked()
             {
-                cmds.push(Command::OpenExternal(path.clone()));
+                cmds.push(Command::OpenExternal(path.to_path_buf()));
             }
         });
-        ui.separator();
+        (fit_clicked, actual_clicked, zoom_step)
+    }
 
-        if let Some(err) = &self.error
-            && self.base_tex.is_some()
+    #[allow(clippy::too_many_arguments)]
+    fn canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &AppState,
+        path: &Path,
+        tab_index: usize,
+        area: Rect,
+        size: Vec2,
+        base: &TextureHandle,
+        index: Arc<RwLock<Index>>,
+    ) {
+        let ppp = ui.ctx().pixels_per_point();
+        let frame_nr = ui.ctx().cumulative_frame_nr();
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(crate::app::wheel_owner_id(), (area, frame_nr));
+        });
+        let bg = ui.interact(
+            area,
+            ui.scope_id().with(("exc-canvas", tab_index)),
+            Sense::click_and_drag(),
+        );
+        let prev_view = self.view;
+        viewer::pan_zoom(ui, &bg, &mut self.view, area, &|_| true);
+        if self.view != prev_view
+            && (self.view.zoom - 1.0).abs() < 0.01
+            && self.view.pan == Vec2::ZERO
         {
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    format!("Render error (showing previous): {err}"),
-                );
-                if ui.button("Retry").clicked() {
-                    retry_clicked = true;
-                }
-                if ui.button("View source").clicked() {
-                    cmds.push(Command::SetViewMode(ViewMode::Source));
-                }
-            });
-            ui.separator();
-        }
-
-        let area = ui.available_rect_before_wrap();
-        if area.width() <= 0.0 || area.height() <= 0.0 {
-            state.commands.extend(cmds);
-            return;
-        }
-
-        if fit_clicked {
             self.mode = ScaleMode::Fit;
-            self.view = View::default();
         }
-        if actual_clicked {
-            self.mode = ScaleMode::Actual;
-            let avail = (area.size() - Vec2::splat(48.0)).max(Vec2::splat(1.0));
-            let fit_scale = (avail.x / size.x).min(avail.y / size.y).clamp(0.01, 1.0);
-            self.view = View {
-                zoom: (1.0 / fit_scale).clamp(0.1, 64.0),
-                pan: Vec2::ZERO,
-            };
-        }
-        if let Some(factor) = zoom_step {
-            self.mode = ScaleMode::Fit;
-            self.view.zoom_at(area.center(), factor, area);
-        }
-
-        if self.empty {
-            ui.vertical_centered(|ui| {
-                ui.add_space((area.height() * 0.25).min(80.0));
-                ui.label(egui::RichText::new("Empty Excalidraw drawing").heading());
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("This drawing has no visible elements.").weak());
-                ui.add_space(10.0);
-                if ui.button("View source").clicked() {
-                    cmds.push(Command::SetViewMode(ViewMode::Source));
+        let r = self.view.rect(area, size, 1.0);
+        let need_px = (r.width() * ppp).ceil();
+        if need_px > base.size()[0] as f32 * 1.15 {
+            let bucket = tiles::zoom_bucket(need_px, size.into());
+            let have_tex = self.zoom_tex.as_ref().is_some_and(|(b, _)| *b == bucket);
+            let have_job = self.zoom_rx.as_ref().is_some_and(|(b, _)| *b == bucket);
+            if !have_tex && !have_job {
+                if self.pending_zoom.as_ref().is_none_or(|(b, _)| *b != bucket) {
+                    self.pending_zoom = Some((bucket, Instant::now()));
                 }
-            });
-        } else if let Some(err) = &self.error
-            && self.base_tex.is_none()
-        {
-            let msg = format!("Cannot show drawing: {err}");
-            ui.vertical_centered(|ui| {
-                ui.add_space((area.height() * 0.25).min(80.0));
-                ui.colored_label(ui.visuals().error_fg_color, msg);
-                ui.add_space(10.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(160.0, 28.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        if ui.button("Retry").clicked() {
-                            retry_clicked = true;
-                        }
-                        if ui.button("View source").clicked() {
-                            cmds.push(Command::SetViewMode(ViewMode::Source));
-                        }
-                    },
-                );
-            });
-        } else if let Some(base_tex_w) = self.base_tex.as_ref().map(|t| t.size()[0] as f32) {
-            let frame_nr = ui.ctx().cumulative_frame_nr();
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(crate::app::wheel_owner_id(), (area, frame_nr));
-            });
-            let bg = ui.interact(
-                area,
-                ui.scope_id().with(("exc-canvas", tab_index)),
-                Sense::click_and_drag(),
-            );
-            let prev_view = self.view;
-            viewer::pan_zoom(ui, &bg, &mut self.view, area, &|_| true);
-            if self.view != prev_view
-                && (self.view.zoom - 1.0).abs() < 0.01
-                && self.view.pan == Vec2::ZERO
-            {
-                self.mode = ScaleMode::Fit;
-            }
-            let r = self.view.rect(area, size, 1.0);
-            let need_px = (r.width() * ppp).ceil();
-            if need_px > base_tex_w * 1.15 {
-                let bucket = (need_px as u32).next_power_of_two().min(8192);
-                let have_tex = self.zoom_tex.as_ref().is_some_and(|(b, _)| *b == bucket);
-                let have_job = self.zoom_rx.as_ref().is_some_and(|(b, _)| *b == bucket);
-                if !have_tex && !have_job {
-                    if self.pending_zoom.as_ref().is_none_or(|(b, _)| *b != bucket) {
-                        self.pending_zoom = Some((bucket, Instant::now()));
+                if let Some((_, since)) = self.pending_zoom {
+                    let el = since.elapsed();
+                    if el >= ZOOM_DEBOUNCE {
+                        self.pending_zoom = None;
+                        self.start_zoom_render(
+                            ui.ctx(),
+                            path,
+                            source(state, path),
+                            state.ui.theme.dark,
+                            ppp,
+                            bucket,
+                            index,
+                        );
+                    } else {
+                        ui.ctx().request_repaint_after(ZOOM_DEBOUNCE - el);
                     }
-                    if let Some((_, since)) = self.pending_zoom {
-                        let el = since.elapsed();
-                        if el >= ZOOM_DEBOUNCE {
-                            self.pending_zoom = None;
-                            self.start_zoom_render(
-                                ui.ctx(),
-                                &path,
-                                source(state),
-                                dark,
-                                ppp,
-                                bucket,
-                                index,
-                            );
-                        } else {
-                            ui.ctx().request_repaint_after(ZOOM_DEBOUNCE - el);
-                        }
-                    }
-                } else {
-                    self.pending_zoom = None;
                 }
             } else {
                 self.pending_zoom = None;
             }
-
-            if let Some(draw_tex) = self
-                .zoom_tex
-                .as_ref()
-                .map(|(_, t)| t)
-                .or(self.base_tex.as_ref())
-            {
-                let clipped = ui.painter().with_clip_rect(area);
-                clipped.image(
-                    draw_tex.id(),
-                    r,
-                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
-            }
         } else {
-            let pulse = ui.style().animation_time > 0.0 && state.config.animations;
-            let fill = crate::skeleton::fill(ui, pulse);
-            crate::skeleton::image_box(
-                ui,
-                area.shrink(12.0),
-                fill,
-                ui.visuals().widgets.noninteractive.bg_stroke,
-                crate::theme::tokens::RADIUS,
+            self.pending_zoom = None;
+        }
+
+        let clipped = ui.painter().with_clip_rect(area);
+        if let Some((_, t)) = &self.zoom_tex {
+            t.paint(&clipped, r);
+        } else {
+            clipped.image(
+                base.id(),
+                r,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
             );
         }
-
-        if retry_clicked {
-            let idx = state.indexer.index();
-            self.start_render_with_index(ui.ctx(), &path, source(state), version, dark, ppp, idx);
-        }
-
-        state.commands.extend(cmds);
     }
+}
+
+fn source(state: &AppState, path: &Path) -> String {
+    state
+        .docs
+        .get(path)
+        .map(|d| d.text.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -730,7 +827,7 @@ mod tests {
     fn disconnected_channel_sets_error_and_clears_rx() {
         let ctx = egui::Context::default();
         let (tx, rx) = unbounded();
-        let mut st = ExcalidrawPreview {
+        let mut st = Drawing {
             path: Some(PathBuf::from("a.excalidraw")),
             rx: Some(rx),
             ..Default::default()
@@ -751,7 +848,7 @@ mod tests {
     fn empty_and_ready_results_clear_rx() {
         let ctx = egui::Context::default();
         let (tx, rx) = unbounded();
-        let mut st = ExcalidrawPreview {
+        let mut st = Drawing {
             path: Some(PathBuf::from("a.excalidraw")),
             rx: Some(rx),
             ..Default::default()

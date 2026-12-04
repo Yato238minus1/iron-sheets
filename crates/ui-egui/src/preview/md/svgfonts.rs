@@ -1,8 +1,5 @@
-//! System fonts for the SVG rasteriser (resvg), shared by Mermaid diagrams and Excalidraw drawings.
 use std::sync::{Arc, OnceLock};
 
-/// Loads the system fonts on a thread of their own (once), so the first diagram does not wait for them on its render
-/// worker. Call when a note with a diagram is opened.
 pub fn warm_fonts() {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {

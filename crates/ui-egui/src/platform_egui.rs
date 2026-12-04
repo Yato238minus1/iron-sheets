@@ -1,8 +1,6 @@
-//! egui implementations of the `platform` seam.
 use crate::platform::{Platform, Waker};
 use std::sync::Arc;
 
-/// Repaint requests through an `egui::Context`.
 pub struct EguiWaker(pub egui::Context);
 
 impl Waker for EguiWaker {
@@ -11,14 +9,12 @@ impl Waker for EguiWaker {
     }
 }
 
-/// Per-frame wrapper (lives on the stack).
 pub struct EguiPlatform<'a> {
     pub ctx: &'a egui::Context,
     waker: Arc<dyn Waker>,
 }
 
 impl<'a> EguiPlatform<'a> {
-    /// `waker` is the state's shared waker (cloning an `Arc` is cheap, no allocation).
     pub fn new(ctx: &'a egui::Context, waker: Arc<dyn Waker>) -> Self {
         Self { ctx, waker }
     }

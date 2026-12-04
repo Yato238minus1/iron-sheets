@@ -1,17 +1,18 @@
-//! Block layout for the Markdown preview: turns one parsed block into galleys and geometry.
-//! Everything here is position independent so layouts can be cached by block hash.
 use super::diagram;
-use super::embed::{EmbedCache, Mode, Part, parse_target, slice};
+use super::embed::{EmbedCache, Lookup, Mode, Part, parse_target, slice};
 #[cfg(feature = "excalidraw")]
 use super::images::ExcalidrawEmbedJob;
 use super::images::{ImageCache, ImgInfo};
 use super::mermaid;
+#[cfg(feature = "pdf-view")]
+use crate::pdf::{PdfEmbedStatus, PdfPreview};
 use crate::services::{CodeHighlighter, CodeHl, CodeRun, MathBitmap, MathRenderer, MathResult};
-use crate::theme::{PreviewStyle, families};
+use crate::theme::{PreviewLigatureMode, PreviewStyle, families};
 use egui::epaint::text::Galley;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, Context, FontFamily, FontId, Rect, Stroke, Vec2, pos2, vec2};
 use iron_sheets_app_core::docs::DocStore;
+use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::FileKind;
 use iron_sheets_core::index::Index;
 use iron_sheets_md::model::*;
@@ -27,7 +28,6 @@ pub const TABLE_PAD_X: f32 = 8.0;
 pub const TABLE_PAD_Y: f32 = 4.0;
 const TABLE_COL_CAP: f32 = 320.0;
 
-/// Everything layout needs from the outside world.
 pub struct Env<'a> {
     pub ctx: &'a Context,
     pub style: &'a PreviewStyle,
@@ -37,31 +37,27 @@ pub struct Env<'a> {
     pub note: &'a Path,
     pub images: &'a mut ImageCache,
     pub mermaid: bool,
-    /// "Re-render on save" and the note has unsaved changes: edited diagrams keep their last render.
     pub mermaid_hold: bool,
-    /// Index of the block being laid out among the note's Mermaid blocks (see `mermaid_ordinal`).
     pub mermaid_ordinal: u32,
     pub nbsp_ratio: f32,
     pub ppp: f32,
     pub embeds: &'a mut EmbedCache,
+    #[cfg(feature = "pdf-view")]
+    pub pdf: &'a mut PdfPreview,
     pub open: &'a DocStore,
-    /// The notes this layout is embedded in, outermost first (empty for the note itself).
     pub stack: Vec<PathBuf>,
-    /// Blocks the embed being laid out may still add (shared with its nested embeds): depth times width must not
-    /// multiply into a huge layout.
     pub budget: &'a mut u32,
+    pub vlinks: Option<&'a iron_sheets_app_core::vlinks::Dict>,
 }
 
 #[derive(Debug, Clone)]
 pub enum LinkAction {
     Target(LinkTarget),
-    /// Hover text only (math errors).
     Tip,
 }
 
 #[derive(Debug, Clone)]
 pub struct LinkSpan {
-    /// Char indices in the galley text.
     pub chars: Range<usize>,
     pub action: LinkAction,
     pub tip: String,
@@ -76,29 +72,23 @@ pub enum SlotContent {
         tex_key: PathBuf,
         target: PathBuf,
     },
-    /// Nothing to paint: a displayed glyph that stands for typed source (`→` for `->`), see [`arrows`].
     Text,
 }
 
-/// A reserved gap (NBSP) in a galley that is painted over with a texture.
 #[derive(Debug, Clone)]
 pub struct Slot {
     pub ch: usize,
     pub w: f32,
     pub h: f32,
-    /// Distance from the top of the object to its baseline.
     pub baseline: f32,
-    /// Height and baseline-in-row of the surrounding text (for baseline alignment).
     pub row_l: f32,
     pub row_a: f32,
     pub content: SlotContent,
-    /// Plain text of the object for copying (`$source$`, alt text).
     pub text: String,
 }
 
 impl Slot {
-    /// The char `ch` of the galley shows `text` (the typed source) in another form.
-    fn typed(ch: usize, text: &str) -> Slot {
+    pub(super) fn typed(ch: usize, text: &str) -> Slot {
         Slot {
             ch,
             w: 0.0,
@@ -123,7 +113,6 @@ pub struct TextBox {
     pub galley: Arc<Galley>,
     pub links: Vec<LinkSpan>,
     pub slots: Vec<Slot>,
-    /// Keycap boxes (`<kbd>`), one per row of a run, relative to the galley origin; painted behind the text.
     pub kbds: Vec<Kbd>,
 }
 
@@ -134,13 +123,10 @@ pub struct Kbd {
     pub border: Color32,
 }
 
-/// Space kept free on each side of a keycap by the section after / at it.
 const KBD_LEAD: f32 = 6.0;
-/// How far the box reaches past the glyphs sideways.
 const KBD_PAD: f32 = 4.0;
 
-/// One box per row for every char range in `runs`, from the glyph metrics of the laid-out galley.
-fn kbd_boxes(g: &Galley, runs: &[(Range<usize>, Color32, Color32)]) -> Vec<Kbd> {
+pub(crate) fn kbd_boxes(g: &Galley, runs: &[(Range<usize>, Color32, Color32)]) -> Vec<Kbd> {
     let mut out = Vec::new();
     let mut base = 0usize;
     for row in &g.rows {
@@ -158,7 +144,6 @@ fn kbd_boxes(g: &Galley, runs: &[(Range<usize>, Color32, Color32)]) -> Vec<Kbd> 
                 rect = Some(rect.map_or(b, |u| u.union(b)));
             }
             if let Some(rect) = rect {
-                // The pad must not stick out of the text box where the keycap starts or ends a wrapped row.
                 let r = rect.expand2(vec2(KBD_PAD, 0.0));
                 let rect =
                     Rect::from_x_y_ranges(r.min.x.max(0.0)..=r.max.x.min(g.size().x), r.y_range());
@@ -183,7 +168,6 @@ impl TextBox {
 pub struct TableLayout {
     pub cols: Vec<f32>,
     pub rows_h: Vec<f32>,
-    /// Row-major, header row first, `cols.len()` per row.
     pub cells: Vec<TextBox>,
     pub aligns: Vec<Align>,
     pub total_w: f32,
@@ -198,6 +182,7 @@ pub enum Body {
         galley: Arc<Galley>,
         lang: String,
         text_w: f32,
+        literal_lines: Vec<usize>,
     },
     Table(TableLayout),
     Rule,
@@ -213,10 +198,25 @@ pub enum Body {
     Diagram(Box<DiagramBody>),
     #[cfg(feature = "excalidraw")]
     Excalidraw(Box<ExcalidrawBody>),
+    #[cfg(feature = "pdf-view")]
+    Pdf(Box<PdfBody>),
     Embed(Box<EmbedLayout>),
 }
 
-/// An embedded Excalidraw drawing in a Markdown note.
+#[cfg(feature = "pdf-view")]
+pub struct PdfBody {
+    pub path: PathBuf,
+    pub page_idx: usize,
+    pub page_1based: usize,
+    pub selection: Option<(usize, usize)>,
+    pub zoom_bucket: u16,
+    pub invert: bool,
+    pub doc_gen: u64,
+    pub size: Vec2,
+    pub texture: Option<egui::TextureHandle>,
+    pub err: Option<Arc<Galley>>,
+}
+
 #[cfg(feature = "excalidraw")]
 pub struct ExcalidrawBody {
     pub target: PathBuf,
@@ -227,22 +227,17 @@ pub struct ExcalidrawBody {
     pub err: Option<Arc<Galley>>,
 }
 
-/// A rendered Mermaid diagram: the picture, invisible text boxes over it (position relative to the picture) and the
-/// error of a newer source that failed, shown below the last good picture.
 pub struct DiagramBody {
     pub path: PathBuf,
-    /// The block's slot in the image cache (what the viewers follow).
     pub slot: u64,
-    /// The slot's key when this was laid out: a cached layout is stale once the slot moved on (see `diagrams_current`).
     pub key: PathBuf,
     pub size: Vec2,
     pub texts: Vec<(Vec2, TextBox)>,
-    /// Node boxes of the linked labels (relative to the picture) with the label's index in `texts`.
+    pub nodes: Vec<Option<String>>,
     pub shapes: Vec<(Rect, usize)>,
     pub err: Option<Arc<Galley>>,
 }
 
-/// Position of block `i` among the Mermaid blocks of `doc`: the identity of a diagram while its source is edited.
 pub fn mermaid_ordinal(doc: &Document, i: usize) -> u32 {
     let is = |b: &Block| matches!(&b.kind, BlockKind::Code { lang, .. } if lang.eq_ignore_ascii_case("mermaid"));
     if doc.blocks.get(i).is_some_and(is) {
@@ -253,28 +248,20 @@ pub fn mermaid_ordinal(doc: &Document, i: usize) -> u32 {
 }
 
 pub const EMBED_PAD: f32 = 8.0;
-/// An inline embed stops adding blocks once it is this tall, so a huge note costs a bounded layout.
 const EMBED_MAX_H: f32 = 420.0;
-/// Blocks one embed, nested embeds included, may lay out.
 const EMBED_MAX_BLOCKS: u32 = 64;
 
-/// A framed box with the embedded blocks. `items` are (block index in `doc`, top below the title row, layout).
 pub struct EmbedLayout {
     pub doc: Arc<Document>,
-    /// The embedded note (links and tasks inside it belong to it, not to the host).
     pub path: Arc<PathBuf>,
     pub title: TextBox,
     pub items: Vec<(usize, f32, BlockLayout)>,
-    /// "Show more" row below the items when the note is longer than the cap.
     pub more: Option<TextBox>,
-    /// Y of `more` below the title row.
     pub more_y: f32,
-    /// Block hash of a collapsible embed (the title arrow toggles it).
     pub toggle: Option<u64>,
 }
 
 pub struct BlockLayout {
-    /// Total height: alert titles plus body.
     pub height: f32,
     pub head_h: f32,
     pub indent: f32,
@@ -282,13 +269,10 @@ pub struct BlockLayout {
     pub first_line_h: f32,
     pub titles: Vec<(usize, Arc<Galley>, Color32)>,
     pub body: Body,
-    /// Waiting for math or image information: layout again once it arrives.
     pub pending: bool,
 }
 
 impl BlockLayout {
-    /// Whether every diagram in this layout is still its slot's current one. A layout cached by content outlives the
-    /// slot's edits: after an edit and a revert, the cached layout would paint a picture the edit already released.
     pub fn diagrams_current(&self, images: &ImageCache) -> bool {
         match &self.body {
             Body::Diagram(d) => images.slot_key(d.slot) == Some(d.key.as_path()),
@@ -298,9 +282,20 @@ impl BlockLayout {
             _ => true,
         }
     }
+
+    #[cfg(feature = "pdf-view")]
+    pub fn pdfs_current(&self, pdf: &PdfPreview) -> bool {
+        match &self.body {
+            Body::Pdf(p) => {
+                p.err.is_some()
+                    || pdf.embed_is_current(&p.path, p.doc_gen, p.page_idx, p.zoom_bucket, p.invert)
+            }
+            Body::Embed(e) => e.items.iter().all(|(_, _, l)| l.pdfs_current(pdf)),
+            _ => true,
+        }
+    }
 }
 
-/// Horizontal offset of a table cell's text inside its column, from the column alignment.
 pub fn cell_dx(t: &TableLayout, c: usize, tb: &TextBox) -> f32 {
     let inner = t.cols[c] - 2.0 * TABLE_PAD_X;
     match t.aligns[c] {
@@ -361,7 +356,7 @@ fn heading_scale(level: u8) -> f32 {
     [2.0, 1.6, 1.3, 1.15, 1.0, 0.9][(level.clamp(1, 6) - 1) as usize]
 }
 
-fn color_rgba(c: Color32) -> [u8; 4] {
+pub(crate) fn color_rgba(c: Color32) -> [u8; 4] {
     c.to_srgba_unmultiplied()
 }
 
@@ -379,9 +374,7 @@ pub struct TextOpts {
     pub bold: bool,
     pub italic: bool,
     pub color: Color32,
-    /// `f32::INFINITY` for no wrapping.
     pub width: f32,
-    /// Allow math objects and images.
     pub objects: bool,
 }
 
@@ -405,11 +398,20 @@ fn mono_family(style: &PreviewStyle, bold: bool, italic: bool) -> FontFamily {
     }
 }
 
+fn ligature_family(bold: bool, italic: bool) -> FontFamily {
+    let f = families();
+    match (bold, italic) {
+        (false, false) => f.ligature,
+        (true, false) => f.ligature_bold,
+        (false, true) => f.ligature_italic,
+        (true, true) => f.ligature_bold_italic,
+    }
+}
+
 pub fn layout_job(ctx: &Context, job: LayoutJob) -> Arc<Galley> {
     ctx.fonts_mut(|f| f.layout_job(job))
 }
 
-/// Longest first. `<=`/`>=` are in: in prose they are comparisons. `==` and `...` stay as typed.
 const ARROWS: [(&str, &str); 8] = [
     ("<=>", "⇔"),
     ("<->", "↔"),
@@ -421,8 +423,35 @@ const ARROWS: [(&str, &str); 8] = [
     ("!=", "≠"),
 ];
 
-/// Arrow and operator sequences of `text` with the glyph that replaces each (byte range, glyph). A sequence touching
-/// another operator character (`-->`, `==>`, `!==`) stays as typed.
+const LIGATURE_OPS: [&str; 16] = [
+    "<==>", "<-->", "<=>", "<->", "-->", "<--", "==>", "<==", "===", "!==", "->", "<-", "=>", "<=",
+    ">=", "!=",
+];
+
+pub fn ligature_runs(text: &str) -> Vec<Range<usize>> {
+    const OPS: &[u8] = b"-<>=!|~";
+    let b = text.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let hit = if OPS.contains(&b[i]) {
+            LIGATURE_OPS.iter().find(|p| text[i..].starts_with(**p))
+        } else {
+            None
+        };
+        match hit {
+            Some(p)
+                if (i == 0 || !OPS.contains(&b[i - 1]))
+                    && b.get(i + p.len()).is_none_or(|n| !OPS.contains(n)) =>
+            {
+                out.push(i..i + p.len());
+                i += p.len();
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
 pub fn arrows(text: &str) -> Vec<(Range<usize>, &'static str)> {
     const OPS: &[u8] = b"-<>=!|~";
     let b = text.as_bytes();
@@ -455,7 +484,6 @@ fn push(job: &mut LayoutJob, text: &str, fmt: TextFormat, chars: &mut usize) {
     job.append(text, 0.0, fmt);
 }
 
-/// What `build_text` is filling: the job, the galley char count and the slots for substituted glyphs.
 struct Out<'a> {
     job: &'a mut LayoutJob,
     chars: &'a mut usize,
@@ -468,41 +496,88 @@ impl Out<'_> {
     }
 }
 
-/// Appends the text of one span. Code in an editor face that must stay literal is split between adjacent ligature
-/// characters (sections pushed directly: `LayoutJob::append` would merge equal formats back); prose (`subs`) shows
-/// arrows as glyphs, each with a slot that gives the typed characters back on copy.
-fn push_seg(env: &Env, out: &mut Out, text: &str, fmt: &TextFormat, sp: &Span, subs: bool) {
+fn push_seg(
+    env: &Env,
+    out: &mut Out,
+    text: &str,
+    fmt: &TextFormat,
+    sp: &Span,
+    o: &TextOpts,
+    ligatures: PreviewLigatureMode,
+) {
     if sp.style.contains(Style::CODE) || sp.style.contains(Style::KBD) {
-        // Plain Monospace (DejaVu) has no ligatures; only the editor family and its bold/italic faces can ligate.
-        if !env.style.split_code || fmt.font_id.family == FontFamily::Monospace {
-            return out.text(text, fmt);
+        append_code(
+            out.job,
+            text,
+            fmt,
+            env.style.split_code && fmt.font_id.family != FontFamily::Monospace,
+        );
+        *out.chars += text.chars().count();
+    } else if sp.link.is_none() && !sp.style.contains(Style::DIM) {
+        match ligatures {
+            PreviewLigatureMode::Off => {
+                if env.style.split_prose {
+                    append_code(out.job, text, fmt, true);
+                    *out.chars += text.chars().count();
+                } else {
+                    out.text(text, fmt);
+                }
+            }
+            PreviewLigatureMode::Native => out.text(text, fmt),
+            PreviewLigatureMode::LilexRuns => {
+                let runs = ligature_runs(text);
+                if runs.is_empty() {
+                    out.text(text, fmt);
+                } else {
+                    let bold = o.bold || sp.style.contains(Style::BOLD);
+                    let italic = o.italic || sp.style.contains(Style::ITALIC);
+                    let mut lig_fmt = fmt.clone();
+                    lig_fmt.font_id.family = ligature_family(bold, italic);
+                    let mut at = 0;
+                    for r in runs {
+                        out.text(&text[at..r.start], fmt);
+                        out.text(&text[r.clone()], &lig_fmt);
+                        at = r.end;
+                    }
+                    out.text(&text[at..], fmt);
+                }
+            }
+            PreviewLigatureMode::Unicode => {
+                let mut at = 0;
+                for (r, g) in arrows(text) {
+                    out.text(&text[at..r.start], fmt);
+                    out.slots.push(Slot::typed(*out.chars, &text[r.clone()]));
+                    out.text(g, fmt);
+                    at = r.end;
+                }
+                out.text(&text[at..], fmt);
+            }
         }
-        let mut at = 0;
-        for p in crate::editor::highlight::split_points(text, 0..text.len())
-            .into_iter()
-            .chain([text.len()])
-        {
-            let start = out.job.text.len();
-            out.job.text.push_str(&text[at..p]);
-            out.job.sections.push(egui::text::LayoutSection {
-                leading_space: 0.0,
-                byte_range: egui::text::ByteIndex(start)..egui::text::ByteIndex(out.job.text.len()),
-                format: fmt.clone(),
-            });
-            *out.chars += text[at..p].chars().count();
-            at = p;
-        }
-    } else if subs && sp.link.is_none() && !sp.style.contains(Style::DIM) {
-        let mut at = 0;
-        for (r, g) in arrows(text) {
-            out.text(&text[at..r.start], fmt);
-            out.slots.push(Slot::typed(*out.chars, &text[r.clone()]));
-            out.text(g, fmt);
-            at = r.end;
-        }
-        out.text(&text[at..], fmt);
+    } else if env.style.ligatures == PreviewLigatureMode::Native || env.style.split_prose {
+        append_code(out.job, text, fmt, true);
+        *out.chars += text.chars().count();
     } else {
         out.text(text, fmt);
+    }
+}
+
+pub(crate) fn append_code(job: &mut LayoutJob, text: &str, fmt: &TextFormat, literal: bool) {
+    if !literal {
+        return job.append(text, 0.0, fmt.clone());
+    }
+    let mut at = 0;
+    for p in crate::editor::highlight::split_points(text, 0..text.len())
+        .into_iter()
+        .chain([text.len()])
+    {
+        let start = job.text.len();
+        job.text.push_str(&text[at..p]);
+        job.sections.push(egui::text::LayoutSection {
+            leading_space: 0.0,
+            byte_range: egui::text::ByteIndex(start)..egui::text::ByteIndex(job.text.len()),
+            format: fmt.clone(),
+        });
+        at = p;
     }
 }
 
@@ -572,7 +647,6 @@ fn span_format(
         f.underline = Stroke::new(1.0, color);
     }
     if let Some((t, unresolved)) = link {
-        // Unresolved wiki links stay in the (AA-contrast) link colour and are italic: not colour alone.
         color = st.link;
         if unresolved && matches!(t, LinkTarget::Wiki { .. }) {
             f.italics = true;
@@ -583,7 +657,6 @@ fn span_format(
     f
 }
 
-/// (row height, baseline y inside the row) of plain text at `size`.
 fn probe(env: &Env, size: f32) -> (f32, f32) {
     let job = LayoutJob::single_section(
         "x".into(),
@@ -599,7 +672,6 @@ fn probe(env: &Env, size: f32) -> (f32, f32) {
     }
 }
 
-/// Appends a gap of `w` x `h` whose baseline sits `b` below its top.
 fn push_gap(
     job: &mut LayoutJob,
     env: &Env,
@@ -610,7 +682,6 @@ fn push_gap(
     chars: &mut usize,
 ) -> (f32, f32) {
     let (l, a) = probe(env, o.size);
-    // Row height such that the object (b above the baseline, h - b below) fits when text is centred.
     let rh = l.max(l + 2.0 * (b - a)).max(2.0 * (h - b) + 2.0 * a - l);
     let ratio = env.nbsp_ratio.max(0.05);
     let fmt = TextFormat {
@@ -625,24 +696,33 @@ fn push_gap(
     (l, a)
 }
 
-/// Resolve an image reference to a local file; `None` for remote URLs.
 pub fn resolve_image(env: &Env, src: &str, wiki: bool) -> Option<PathBuf> {
+    let made = env.images.created(src.trim()).filter(|_| wiki);
+    resolve_image_with(env.index.try_read().as_deref(), made, env.note, src, wiki)
+}
+
+pub(crate) fn resolve_image_with(
+    ix: Option<&Index>,
+    made: Option<&Path>,
+    note: &Path,
+    src: &str,
+    wiki: bool,
+) -> Option<PathBuf> {
     let s = src.trim();
     if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("data:") {
         return None;
     }
     if wiki {
-        let r = env
-            .index
-            .try_read()
-            .and_then(|ix| ix.resolve_file(s, Some(env.note)));
-        if let Some(p) = r {
+        if let Some(p) = ix.and_then(|ix| ix.resolve_file(s, Some(note))) {
             return Some(p);
+        }
+        if let Some(p) = made {
+            return Some(p.to_path_buf());
         }
     }
     let dec = percent_decode(s.trim_start_matches('<').trim_end_matches('>'));
     let rel = Path::new(&dec);
-    let base = env.note.parent().unwrap_or_else(|| Path::new(""));
+    let base = note.parent().unwrap_or_else(|| Path::new(""));
     Some(base.join(rel))
 }
 
@@ -672,31 +752,30 @@ fn wiki_resolved(env: &Env, note: &str) -> bool {
         return true;
     }
     match env.index.try_read() {
-        Some(ix) => ix.resolve(note, Some(env.note)).is_some(),
+        Some(ix) => ix.resolve_file(note, Some(env.note)).is_some(),
         None => true,
     }
 }
 
-/// Build one galley from inline content.
 pub fn build_text(env: &mut Env, inl: &Inlines, o: &TextOpts, pending: &mut bool) -> TextBox {
-    let subs = env.style.subs;
-    build_text_with(env, inl, o, pending, subs)
+    let ligatures = env.style.ligatures;
+    build_text_with(env, inl, o, pending, ligatures)
 }
 
-/// `subs`: show arrows as glyphs (see [`push_seg`]).
 fn build_text_with(
     env: &mut Env,
     inl: &Inlines,
     o: &TextOpts,
     pending: &mut bool,
-    subs: bool,
+    ligatures: PreviewLigatureMode,
 ) -> TextBox {
+    let linked = virtual_links(env, inl);
+    let inl = linked.as_ref().unwrap_or(inl);
     let mut job = LayoutJob::default();
     job.wrap.max_width = o.width;
     let mut chars = 0usize;
     let mut links: Vec<LinkSpan> = Vec::new();
     let mut slots: Vec<Slot> = Vec::new();
-    // (byte range in the job text, char range) of each keycap.
     let mut kbd_runs: Vec<(Range<usize>, Range<usize>)> = Vec::new();
     let mut oi = 0usize;
     let text = inl.text.as_str();
@@ -724,7 +803,6 @@ fn build_text_with(
         let (start_chars, start_bytes) = (chars, job.text.len());
         let mut pos = s;
         while pos < e {
-            // Next object inside this span.
             while oi < inl.objects.len() && (inl.objects[oi].at as usize) < pos {
                 oi += 1;
             }
@@ -734,6 +812,11 @@ fn build_text_with(
                 .filter(|ob| (ob.at as usize) < e && o.objects);
             let seg_end = obj.map_or(e, |ob| ob.at as usize);
             if seg_end > pos {
+                let soft_space = sp.style.contains(Style::SOFT_BREAK) && !env.style.soft_breaks;
+                if soft_space {
+                    slots.push(Slot::typed(chars, "\n"));
+                }
+                let seg = if soft_space { " " } else { &text[pos..seg_end] };
                 push_seg(
                     env,
                     &mut Out {
@@ -741,217 +824,51 @@ fn build_text_with(
                         chars: &mut chars,
                         slots: &mut slots,
                     },
-                    &text[pos..seg_end],
+                    seg,
                     &fmt,
                     sp,
-                    subs,
+                    o,
+                    ligatures,
                 );
             }
             let Some(ob) = obj else { break };
             pos = ob.at as usize + OBJ.len_utf8();
             oi += 1;
+            let mut out = Out {
+                job: &mut job,
+                chars: &mut chars,
+                slots: &mut slots,
+            };
             match &ob.kind {
                 ObjectKind::Math { source } => {
-                    let pt = o.size * 0.75;
-                    match env.math.math(
-                        source,
-                        false,
-                        pt,
-                        color_rgba(fmt.color),
-                        env.ppp * 4.0 / 3.0,
-                    ) {
-                        MathResult::Ready(bm) => {
-                            let (w, h, b) = (
-                                bm.size_pt[0] * 4.0 / 3.0,
-                                bm.size_pt[1] * 4.0 / 3.0,
-                                bm.baseline_pt * 4.0 / 3.0,
-                            );
-                            let at = chars;
-                            let (l, a) = push_gap(&mut job, env, o, w, h, b, &mut chars);
-                            slots.push(Slot {
-                                ch: at,
-                                w,
-                                h,
-                                baseline: b,
-                                row_l: l,
-                                row_a: a,
-                                content: SlotContent::Math(bm),
-                                text: obj_text(&ob.kind),
-                            });
-                        }
-                        MathResult::Error(e) => {
-                            let mut f = fmt.clone();
-                            f.color = Color32::from_rgb(220, 70, 70);
-                            let a = chars;
-                            push(&mut job, source, f, &mut chars);
-                            links.push(LinkSpan {
-                                chars: a..chars,
-                                action: LinkAction::Tip,
-                                tip: e.to_string(),
-                            });
-                        }
-                        MathResult::Pending => {
-                            // A gap of about the final size, drawn empty until the formula arrives.
-                            *pending = true;
-                            let (w, h) = math_pending_size(source, o.size);
-                            let at = chars;
-                            let (l, a) = push_gap(&mut job, env, o, w, h, h * 0.8, &mut chars);
-                            slots.push(Slot {
-                                ch: at,
-                                w,
-                                h,
-                                baseline: h * 0.8,
-                                row_l: l,
-                                row_a: a,
-                                content: SlotContent::Image(PathBuf::new()),
-                                text: obj_text(&ob.kind),
-                            });
-                        }
-                        _ => {
-                            let mut f = span_format(env, Style::CODE, o, None);
-                            f.color = env.style.text;
-                            push(&mut job, source, f, &mut chars);
-                        }
-                    }
+                    push_math(env, &mut out, &mut links, ob, source, &fmt, o, pending)
                 }
                 ObjectKind::Image { src, alt, wiki, .. } => {
                     let local = resolve_image(env, src, *wiki);
-                    // shortcut: `is_file` stats the disk on the UI thread (once per re-layout of this block, layouts are cached), upgrade to an index lookup if slow network shares show up in frame times.
                     #[cfg(feature = "excalidraw")]
                     let is_exc = local.as_ref().is_some_and(|p| {
                         FileKind::from_path(p) == FileKind::Excalidraw
-                            && (p.is_file() || env.open.get(p).is_some())
+                            && env.embeds.stamp_of(p, env.open, env.ctx) != Some(0)
                     });
                     #[cfg(feature = "excalidraw")]
                     if is_exc && let Some(target_path) = local {
-                        use std::hash::{Hash, Hasher};
-                        let stamp = env.embeds.stamp_of(&target_path, env.open);
-                        let (dark, ppp, bucket) = (env.style.dark, env.ppp, 320.0_f32);
-                        let mut kh = rustc_hash::FxHasher::default();
-                        (&target_path, stamp, dark, bucket as u32, ppp.to_bits()).hash(&mut kh);
-                        let key = PathBuf::from(format!("excalidraw:{:x}", kh.finish()));
-                        let mut sh = rustc_hash::FxHasher::default();
-                        (env.note, &target_path, chars, !env.stack.is_empty()).hash(&mut sh);
-                        let slot = sh.finish();
-                        let inline_source = env.open.get(&target_path).map(|d| d.text.clone());
-                        let m = env
-                            .images
-                            .excalidraw(&key, slot, false, || ExcalidrawEmbedJob {
-                                path: target_path.clone(),
-                                source: inline_source,
-                                dark,
-                                w_pts: bucket,
-                                ppp,
-                                px_w: None,
-                                index: env.index.clone(),
-                            });
-                        *pending |= m.pending;
-                        match m.info {
-                            ImgInfo::Known([iw, ih]) => {
-                                let maxw = o.width.clamp(20.0, 900.0);
-                                let k = (maxw / iw as f32).min(400.0 / ih as f32).min(1.0);
-                                let (w, h) = (iw as f32 * k, ih as f32 * k);
-                                let at = chars;
-                                let (l, a) = probe(env, o.size);
-                                let b = (h - l) / 2.0 + a;
-                                push_gap(&mut job, env, o, w, h, b, &mut chars);
-                                slots.push(Slot {
-                                    ch: at,
-                                    w,
-                                    h,
-                                    baseline: b,
-                                    row_l: l,
-                                    row_a: a,
-                                    content: SlotContent::Excalidraw {
-                                        tex_key: m.path,
-                                        target: target_path,
-                                    },
-                                    text: obj_text(&ob.kind),
-                                });
-                            }
-                            ImgInfo::Unknown => {
-                                *pending = true;
-                                push(
-                                    &mut job,
-                                    if alt.is_empty() { "drawing" } else { alt },
-                                    fmt.clone(),
-                                    &mut chars,
-                                );
-                            }
-                            ImgInfo::Failed(_) => {
-                                let mut f = fmt.clone();
-                                f.color = env.style.link;
-                                f.underline = Stroke::new(1.0, f.color);
-                                let a = chars;
-                                push(
-                                    &mut job,
-                                    if alt.is_empty() { src } else { alt },
-                                    f,
-                                    &mut chars,
-                                );
-                                links.push(LinkSpan {
-                                    chars: a..chars,
-                                    action: LinkAction::Target(LinkTarget::Url(src.clone())),
-                                    tip: src.clone(),
-                                });
-                            }
-                        }
-                        pos = seg_end;
-                        oi += 1;
+                        push_excalidraw(
+                            env,
+                            &mut out,
+                            &mut links,
+                            ob,
+                            target_path,
+                            src,
+                            alt,
+                            &fmt,
+                            o,
+                            pending,
+                        );
                         continue;
                     }
-                    let info = local.as_ref().map(|p| env.images.info(p));
-                    match (local, info) {
-                        (Some(p), Some(ImgInfo::Known([iw, ih]))) => {
-                            let maxw = o.width.clamp(20.0, 900.0);
-                            let k = (maxw / iw as f32).min(400.0 / ih as f32).min(1.0);
-                            let (w, h) = (iw as f32 * k, ih as f32 * k);
-                            let at = chars;
-                            // Centred on the text (CSS `vertical-align: middle`): sitting on the baseline would make the
-                            // centred row reserve about the image's height again as empty space below it.
-                            let (l, a) = probe(env, o.size);
-                            let b = (h - l) / 2.0 + a;
-                            push_gap(&mut job, env, o, w, h, b, &mut chars);
-                            slots.push(Slot {
-                                ch: at,
-                                w,
-                                h,
-                                baseline: b,
-                                row_l: l,
-                                row_a: a,
-                                content: SlotContent::Image(p),
-                                text: obj_text(&ob.kind),
-                            });
-                        }
-                        // Size not known yet: only a network path or special file (the decode worker reads it).
-                        (Some(_), Some(ImgInfo::Unknown)) => {
-                            *pending = true;
-                            push(
-                                &mut job,
-                                if alt.is_empty() { "image" } else { alt },
-                                fmt.clone(),
-                                &mut chars,
-                            );
-                        }
-                        _ => {
-                            // Remote or broken: the alt text as a link.
-                            let mut f = fmt.clone();
-                            f.color = env.style.link;
-                            f.underline = Stroke::new(1.0, f.color);
-                            let a = chars;
-                            push(
-                                &mut job,
-                                if alt.is_empty() { src } else { alt },
-                                f,
-                                &mut chars,
-                            );
-                            links.push(LinkSpan {
-                                chars: a..chars,
-                                action: LinkAction::Target(LinkTarget::Url(src.clone())),
-                                tip: src.clone(),
-                            });
-                        }
-                    }
+                    push_image(
+                        env, &mut out, &mut links, ob, local, src, alt, &fmt, o, pending,
+                    );
                 }
             }
         }
@@ -960,27 +877,10 @@ fn build_text_with(
         }
         if let Some(l) = link {
             if chars > start_chars {
-                let tip = match &l.target {
-                    LinkTarget::Url(u) => u.clone(),
-                    LinkTarget::Wiki { note, heading, .. } => {
-                        let mut t = note.clone();
-                        if let Some(h) = heading {
-                            t.push('#');
-                            t.push_str(h);
-                        }
-                        if unresolved {
-                            format!("{t} (not found)")
-                        } else {
-                            t
-                        }
-                    }
-                    LinkTarget::Footnote(f) => format!("Footnote {f}"),
-                    LinkTarget::Tag(t) => format!("#{t}"),
-                };
                 links.push(LinkSpan {
                     chars: start_chars..chars,
                     action: LinkAction::Target(l.target.clone()),
-                    tip,
+                    tip: link_tip(&l.target, unresolved),
                 });
             }
         }
@@ -992,7 +892,6 @@ fn build_text_with(
             TextFormat::simple(FontId::new(o.size, family(o.bold, o.italic)), o.color),
         );
     }
-    // Air around each keycap: its first section and the one after it.
     for (b, _) in &kbd_runs {
         for sec in job
             .sections
@@ -1025,15 +924,345 @@ fn build_text_with(
     }
 }
 
+fn virtual_links(env: &Env, inl: &Inlines) -> Option<Inlines> {
+    let d = env.vlinks?;
+    let whole = [Span {
+        range: 0..inl.text.len() as u32,
+        style: Style::EMPTY,
+        link: None,
+    }];
+    let spans: &[Span] = if inl.spans.is_empty() {
+        &whole
+    } else {
+        &inl.spans
+    };
+    let skip: Vec<Range<usize>> = spans
+        .iter()
+        .filter(|sp| {
+            sp.link.is_some()
+                || [Style::CODE, Style::TAG, Style::KBD]
+                    .iter()
+                    .any(|k| sp.style.contains(*k))
+        })
+        .map(|sp| sp.range.start as usize..sp.range.end as usize)
+        .collect();
+    let mut hits = Vec::new();
+    d.find(&inl.text, &skip, env.note, &mut hits);
+    let base = inl.links.len();
+    hits.truncate((u16::MAX as usize + 1).saturating_sub(base));
+    if hits.is_empty() {
+        return None;
+    }
+    let mut links = inl.links.clone();
+    for h in &hits {
+        let t = d.target(h.target)?;
+        links.push(Link {
+            target: LinkTarget::Wiki {
+                note: t.note.clone(),
+                heading: t.heading.clone(),
+                block: None,
+            },
+            title: None,
+        });
+    }
+    let mut out = Vec::with_capacity(spans.len() + hits.len() * 2);
+    for sp in spans {
+        let (s, e) = (sp.range.start, sp.range.end);
+        let mut at = s;
+        for (k, h) in hits.iter().enumerate() {
+            let (a, b) = ((h.range.start as u32).max(s), (h.range.end as u32).min(e));
+            if a >= b {
+                continue;
+            }
+            if a > at {
+                out.push(Span {
+                    range: at..a,
+                    ..sp.clone()
+                });
+            }
+            out.push(Span {
+                range: a..b,
+                style: sp.style,
+                link: Some((base + k) as u16),
+            });
+            at = b;
+        }
+        if at < e || s == e {
+            out.push(Span {
+                range: at..e,
+                ..sp.clone()
+            });
+        }
+    }
+    Some(Inlines {
+        text: inl.text.clone(),
+        spans: out,
+        links,
+        objects: inl.objects.clone(),
+    })
+}
+
+fn link_tip(target: &LinkTarget, unresolved: bool) -> String {
+    match target {
+        LinkTarget::Url(u) => u.clone(),
+        LinkTarget::Wiki { note, heading, .. } => {
+            let mut t = note.clone();
+            if let Some(h) = heading {
+                t.push('#');
+                t.push_str(h);
+            }
+            if unresolved {
+                format!("{t} (not found)")
+            } else {
+                t
+            }
+        }
+        LinkTarget::Footnote(f) => fill(tr("Footnote {name}"), &[("name", &f.clone())]),
+        LinkTarget::Tag(t) => format!("#{t}"),
+    }
+}
+
+fn push_alt_link(
+    env: &Env,
+    out: &mut Out,
+    links: &mut Vec<LinkSpan>,
+    src: &str,
+    alt: &str,
+    fmt: &TextFormat,
+) {
+    let mut f = fmt.clone();
+    f.color = env.style.link;
+    f.underline = Stroke::new(1.0, f.color);
+    let a = *out.chars;
+    push(
+        out.job,
+        if alt.is_empty() { src } else { alt },
+        f,
+        out.chars,
+    );
+    links.push(LinkSpan {
+        chars: a..*out.chars,
+        action: LinkAction::Target(LinkTarget::Url(src.to_string())),
+        tip: src.to_string(),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_math(
+    env: &Env,
+    out: &mut Out,
+    links: &mut Vec<LinkSpan>,
+    ob: &InlineObject,
+    source: &str,
+    fmt: &TextFormat,
+    o: &TextOpts,
+    pending: &mut bool,
+) {
+    let pt = o.size * 0.75;
+    match env.math.math(
+        source,
+        false,
+        pt,
+        color_rgba(fmt.color),
+        env.ppp * 4.0 / 3.0,
+    ) {
+        MathResult::Ready(bm) => {
+            let (w, h, b) = (
+                bm.size_pt[0] * 4.0 / 3.0,
+                bm.size_pt[1] * 4.0 / 3.0,
+                bm.baseline_pt * 4.0 / 3.0,
+            );
+            let at = *out.chars;
+            let (l, a) = push_gap(out.job, env, o, w, h, b, out.chars);
+            out.slots.push(Slot {
+                ch: at,
+                w,
+                h,
+                baseline: b,
+                row_l: l,
+                row_a: a,
+                content: SlotContent::Math(bm),
+                text: obj_text(&ob.kind),
+            });
+        }
+        MathResult::Error(e) => {
+            let mut f = fmt.clone();
+            f.color = Color32::from_rgb(220, 70, 70);
+            let a = *out.chars;
+            push(out.job, source, f, out.chars);
+            links.push(LinkSpan {
+                chars: a..*out.chars,
+                action: LinkAction::Tip,
+                tip: e.to_string(),
+            });
+        }
+        MathResult::Pending => {
+            *pending = true;
+            let (w, h) = math_pending_size(source, o.size);
+            let at = *out.chars;
+            let (l, a) = push_gap(out.job, env, o, w, h, h * 0.8, out.chars);
+            out.slots.push(Slot {
+                ch: at,
+                w,
+                h,
+                baseline: h * 0.8,
+                row_l: l,
+                row_a: a,
+                content: SlotContent::Image(PathBuf::new()),
+                text: obj_text(&ob.kind),
+            });
+        }
+        _ => {
+            let mut f = span_format(env, Style::CODE, o, None);
+            f.color = env.style.text;
+            push(out.job, source, f, out.chars);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_image(
+    env: &mut Env,
+    out: &mut Out,
+    links: &mut Vec<LinkSpan>,
+    ob: &InlineObject,
+    local: Option<PathBuf>,
+    src: &str,
+    alt: &str,
+    fmt: &TextFormat,
+    o: &TextOpts,
+    pending: &mut bool,
+) {
+    let info = local.as_ref().map(|p| env.images.info(p));
+    match (local, info) {
+        (Some(p), Some(ImgInfo::Known([iw, ih]))) => {
+            let maxw = o.width.clamp(20.0, 900.0);
+            let k = (maxw / iw as f32).min(400.0 / ih as f32).min(1.0);
+            let (w, h) = (iw as f32 * k, ih as f32 * k);
+            let at = *out.chars;
+            let (l, a) = probe(env, o.size);
+            let b = (h - l) / 2.0 + a;
+            push_gap(out.job, env, o, w, h, b, out.chars);
+            out.slots.push(Slot {
+                ch: at,
+                w,
+                h,
+                baseline: b,
+                row_l: l,
+                row_a: a,
+                content: SlotContent::Image(p),
+                text: obj_text(&ob.kind),
+            });
+        }
+        (Some(_), Some(ImgInfo::Unknown)) => {
+            *pending = true;
+            out.text(if alt.is_empty() { "image" } else { alt }, fmt);
+        }
+        _ => push_alt_link(env, out, links, src, alt, fmt),
+    }
+}
+
+#[cfg(feature = "excalidraw")]
+#[allow(clippy::too_many_arguments)]
+fn push_excalidraw(
+    env: &mut Env,
+    out: &mut Out,
+    links: &mut Vec<LinkSpan>,
+    ob: &InlineObject,
+    target_path: PathBuf,
+    src: &str,
+    alt: &str,
+    fmt: &TextFormat,
+    o: &TextOpts,
+    pending: &mut bool,
+) {
+    use std::hash::BuildHasher;
+    let Some(stamp) = env.embeds.stamp_of(&target_path, env.open, env.ctx) else {
+        *pending = true;
+        out.text(if alt.is_empty() { "drawing" } else { alt }, fmt);
+        return;
+    };
+    let (dark, ppp, bucket) = (env.style.dark, env.ppp, 320.0_f32);
+    let kh = rustc_hash::FxBuildHasher.hash_one((
+        &target_path,
+        stamp,
+        dark,
+        bucket as u32,
+        ppp.to_bits(),
+    ));
+    let key = PathBuf::from(format!("excalidraw:{kh:x}"));
+    let slot = rustc_hash::FxBuildHasher.hash_one((
+        env.note,
+        &target_path,
+        *out.chars,
+        !env.stack.is_empty(),
+    ));
+    let inline_source = env.open.get(&target_path).map(|d| d.text.clone());
+    let m = env
+        .images
+        .excalidraw(&key, slot, false, || ExcalidrawEmbedJob {
+            path: target_path.clone(),
+            source: inline_source,
+            dark,
+            w_pts: bucket,
+            ppp,
+            px_w: None,
+            index: env.index.clone(),
+        });
+    *pending |= m.pending;
+    match m.info {
+        ImgInfo::Known([iw, ih]) => {
+            let maxw = o.width.clamp(20.0, 900.0);
+            let k = (maxw / iw as f32).min(400.0 / ih as f32).min(1.0);
+            let (w, h) = (iw as f32 * k, ih as f32 * k);
+            let at = *out.chars;
+            let (l, a) = probe(env, o.size);
+            let b = (h - l) / 2.0 + a;
+            push_gap(out.job, env, o, w, h, b, out.chars);
+            out.slots.push(Slot {
+                ch: at,
+                w,
+                h,
+                baseline: b,
+                row_l: l,
+                row_a: a,
+                content: SlotContent::Excalidraw {
+                    tex_key: m.path,
+                    target: target_path,
+                },
+                text: obj_text(&ob.kind),
+            });
+        }
+        ImgInfo::Unknown => {
+            *pending = true;
+            out.text(if alt.is_empty() { "drawing" } else { alt }, fmt);
+        }
+        ImgInfo::Failed(_) => push_alt_link(env, out, links, src, alt, fmt),
+    }
+}
+
+fn code_font(env: &Env, len: usize) -> (FontFamily, bool) {
+    (
+        env.style.code_family.clone(),
+        env.style.split_code && len <= SPLIT_MAX,
+    )
+}
+
+const SPLIT_MAX: usize = 8 * 1024;
+
 fn mono_galley(env: &Env, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
     let text = if text.is_empty() { " " } else { text };
-    let mut job = LayoutJob::single_section(
-        text.to_string(),
-        TextFormat {
-            font_id: FontId::new(size, env.style.code_family.clone()),
+    let mut job = LayoutJob::default();
+    let (family, lit) = code_font(env, text.len());
+    append_code(
+        &mut job,
+        text,
+        &TextFormat {
+            font_id: FontId::new(size, family),
             color,
             ..Default::default()
         },
+        lit,
     );
     job.wrap.max_width = width;
     layout_job(env.ctx, job)
@@ -1050,7 +1279,6 @@ fn plain_text(env: &mut Env, s: &str, o: &TextOpts) -> TextBox {
     build_text(env, &inl, o, &mut p)
 }
 
-/// Layout `doc.blocks[i]` for a column `width` wide.
 pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
     let st = env.style;
     let indent = total_indent(&b.containers);
@@ -1074,7 +1302,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
                 },
             );
             head_h += tb.galley.size().y + 4.0;
-            titles.push((k, tb.galley.clone(), col));
+            titles.push((k, tb.galley, col));
         }
     }
     let size = st.body_size;
@@ -1122,9 +1350,9 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
         BlockKind::Code { lang, text } if env.mermaid && lang.eq_ignore_ascii_case("mermaid") => {
             let (body, h, err) = mermaid_body(env, text, w, &mut pending);
             if let Some(e) = err {
-                let note = format!(
-                    "Mermaid diagram could not be rendered: {}",
-                    mermaid::short(&e)
+                let note = fill(
+                    tr("Mermaid diagram could not be rendered: {error}"),
+                    &[("error", &mermaid::short(&e))],
                 );
                 let o = TextOpts {
                     size: st.body_size * 0.9,
@@ -1171,7 +1399,6 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
                         color: Color32::from_rgb(220, 70, 70),
                         ..base
                     };
-                    // The first line of the message sits under the red source (inline math keeps the tooltip only: no reflow in a line).
                     let msg = mermaid::short(&e);
                     let text = format!("{source}\n{msg}");
                     let cut = source.len() as u32 + 1;
@@ -1198,7 +1425,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
                         },
                         &o,
                         &mut p,
-                        false,
+                        PreviewLigatureMode::Off,
                     );
                     tb.links.push(LinkSpan {
                         chars: 0..source.chars().count(),
@@ -1215,7 +1442,6 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
                     )
                 }
                 MathResult::Pending => {
-                    // A box of about the final size (the formula is not drawn yet), not the source: the block must not jump.
                     pending = true;
                     let h = math_pending_height(source, size);
                     (
@@ -1273,9 +1499,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
     }
 }
 
-/// Height of a display formula that is still rendering: taller for the usual tall constructs, per source line.
-/// Measured on rendered formulas: `a^2 + b^2` is about 1.8 em, a sum with limits and a fraction about 3.9 em (the box adds 8 px around it).
-fn math_pending_height(source: &str, size: f32) -> f32 {
+pub(crate) fn math_pending_height(source: &str, size: f32) -> f32 {
     const TALL: [&str; 10] = [
         "sum", "int", "frac", "/", "lim", "prod", "mat", "binom", "root", "cases",
     ];
@@ -1292,47 +1516,32 @@ fn math_pending_height(source: &str, size: f32) -> f32 {
     lines * em * size
 }
 
-/// Size of an inline formula that is still rendering: about half an em per visible character.
 fn math_pending_size(source: &str, size: f32) -> (f32, f32) {
     let chars = source.chars().filter(|c| !c.is_whitespace()).count() as f32;
     ((chars * 0.5).max(1.0) * size, size * 1.125)
 }
 
-/// The diagram as an image block (an estimated-size box while it renders). On failure the source as code and the reason.
 fn mermaid_body(
     env: &mut Env,
     src: &str,
     w: f32,
     pending: &mut bool,
 ) -> (Body, f32, Option<String>) {
-    use std::hash::{Hash, Hasher};
-    // Cache key: source, theme, column width bucket, pixel density.
-    let (dark, ppp, bucket) = (env.style.dark, env.ppp, (w / 64.0).ceil() * 64.0);
-    let mut h = rustc_hash::FxHasher::default();
-    (src, dark, bucket as u32, ppp.to_bits()).hash(&mut h);
-    let path = PathBuf::from(format!("mermaid:{:x}", h.finish()));
-    let slot = {
-        let mut h = rustc_hash::FxHasher::default();
-        // An embed lays the note out at another width (another key): its own slot, or the two would release each other's render.
-        (env.note, env.mermaid_ordinal, !env.stack.is_empty()).hash(&mut h);
-        h.finish()
-    };
-    let m = env
-        .images
-        .mermaid(&path, slot, env.mermaid_hold, || mermaid::Job {
-            source: src.to_string(),
-            dark,
-            w_pts: bucket,
-            ppp,
-            px_w: None,
-        });
+    use std::hash::BuildHasher;
+    let (dark, ppp) = (env.style.dark, env.ppp);
+    let scale = mermaid::scale(env.style.body_size);
+    let (path, job) = mermaid::job(src, dark, w, ppp, scale);
+    let slot =
+        rustc_hash::FxBuildHasher.hash_one((env.note, env.mermaid_ordinal, !env.stack.is_empty()));
+    let m = env.images.mermaid(&path, slot, env.mermaid_hold, || job);
     *pending |= m.pending;
     match m.info {
-        ImgInfo::Known([iw, ih]) => {
-            let k = (w / iw as f32).min(1.0);
-            let size = Vec2::new(iw as f32 * k, ih as f32 * k);
+        ImgInfo::Known(dims) => {
+            let size = mermaid::shown_size(dims, w, scale);
             let (mut texts, mut shapes, mut h) = (Vec::new(), Vec::new(), size.y);
+            let mut nodes = Vec::new();
             if let Some(t) = env.images.texts(&m.path) {
+                nodes = t.labels.iter().map(|l| l.node.clone()).collect();
                 let sc = size.x / t.size[0].max(1.0);
                 texts = diagram::label_boxes(env.ctx, &t, sc)
                     .into_iter()
@@ -1343,9 +1552,9 @@ fn mermaid_body(
             let err = m.err.map(|e| {
                 let f = FontId::new(env.style.body_size * 0.9, families().preview);
                 let mut job = LayoutJob::single_section(
-                    format!(
-                        "Mermaid diagram could not be rendered: {}",
-                        mermaid::short(&e)
+                    fill(
+                        tr("Mermaid diagram could not be rendered: {error}"),
+                        &[("error", &mermaid::short(&e))],
                     ),
                     TextFormat {
                         font_id: f,
@@ -1370,6 +1579,7 @@ fn mermaid_body(
                     key,
                     size,
                     texts,
+                    nodes,
                     shapes,
                     err,
                 })),
@@ -1377,7 +1587,6 @@ fn mermaid_body(
                 None,
             )
         }
-        // A diagram that has not rendered before: an estimate until it does.
         ImgInfo::Unknown => {
             *pending = true;
             (
@@ -1396,7 +1605,6 @@ fn mermaid_body(
     }
 }
 
-/// `runs` colour parts of `text` (see `CodeRun`); the gaps and everything without runs use `color`.
 fn code_body(
     env: &Env,
     text: &str,
@@ -1410,7 +1618,8 @@ fn code_body(
     let g = match runs.filter(|r| !r.is_empty() && !text.is_empty()) {
         None => mono_galley(env, text, size, color, f32::INFINITY),
         Some(runs) => {
-            let font_id = FontId::new(size, env.style.code_family.clone());
+            let (family, lit) = code_font(env, text.len());
+            let font_id = FontId::new(size, family);
             let mut job = LayoutJob {
                 wrap: egui::text::TextWrapping {
                     max_width: f32::INFINITY,
@@ -1425,36 +1634,39 @@ fn code_body(
                     continue;
                 };
                 if let Some(gap) = text.get(pos..a).filter(|g| !g.is_empty()) {
-                    job.append(
+                    append_code(
+                        &mut job,
                         gap,
-                        0.0,
-                        TextFormat {
+                        &TextFormat {
                             font_id: font_id.clone(),
                             color,
                             ..Default::default()
                         },
+                        lit,
                     );
                 }
-                job.append(
+                append_code(
+                    &mut job,
                     s,
-                    0.0,
-                    TextFormat {
+                    &TextFormat {
                         font_id: font_id.clone(),
                         color: env.style.code_color(r.class),
                         ..Default::default()
                     },
+                    lit,
                 );
                 pos = b;
             }
             if let Some(rest) = text.get(pos..).filter(|g| !g.is_empty()) {
-                job.append(
+                append_code(
+                    &mut job,
                     rest,
-                    0.0,
-                    TextFormat {
+                    &TextFormat {
                         font_id,
                         color,
                         ..Default::default()
                     },
+                    lit,
                 );
             }
             layout_job(env.ctx, job)
@@ -1462,11 +1674,19 @@ fn code_body(
     };
     let h = g.size().y + 2.0 * CODE_PAD;
     let text_w = g.size().x;
+    let literal_lines = if env.style.split_code && text.len() > SPLIT_MAX {
+        std::iter::once(0)
+            .chain(g.job.text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect()
+    } else {
+        Vec::new()
+    };
     (
         Body::Code {
             galley: g,
             lang: lang.to_string(),
             text_w,
+            literal_lines,
         },
         h,
     )
@@ -1498,7 +1718,6 @@ fn table_body(
             }
         })
         .collect();
-    // Natural widths, no wrapping.
     let mut cols = vec![40.0f32; ncols];
     let o_nowrap = |bold| TextOpts {
         width: f32::INFINITY,
@@ -1556,12 +1775,20 @@ fn table_body(
     )
 }
 
-/// Rough height before a block has been laid out.
-pub fn estimate(b: &Block, width: f32, size: f32) -> f32 {
+pub fn estimate(b: &Block, width: f32, size: f32, soft: bool) -> f32 {
     let w = (width - total_indent(&b.containers)).max(60.0);
-    let text_h = |chars: usize, sz: f32| {
+    let text_h = |inl: &Inlines, sz: f32| {
         let per_line = (w / (sz * 0.5)).max(8.0);
-        ((chars as f32 / per_line).ceil().max(1.0)) * sz * 1.25
+        let soft_off = if soft {
+            0
+        } else {
+            inl.spans
+                .iter()
+                .filter(|s| s.style.contains(Style::SOFT_BREAK))
+                .count()
+        };
+        let lines = inl.text.matches('\n').count().saturating_sub(soft_off) + 1;
+        ((inl.text.len() as f32 / per_line).ceil().max(lines as f32)) * sz * 1.25
     };
     let head: f32 = b
         .containers
@@ -1570,10 +1797,9 @@ pub fn estimate(b: &Block, width: f32, size: f32) -> f32 {
         .count() as f32
         * (size * 1.25 + 4.0);
     head + match &b.kind {
-        BlockKind::Paragraph(i) => text_h(i.text.len(), size),
+        BlockKind::Paragraph(i) => text_h(i, size),
         BlockKind::Heading { level, content, .. } => {
-            text_h(content.text.len(), size * heading_scale(*level))
-                + if *level <= 2 { 8.0 } else { 0.0 }
+            text_h(content, size * heading_scale(*level)) + if *level <= 2 { 8.0 } else { 0.0 }
         }
         BlockKind::Code { text, .. }
         | BlockKind::Html { text }
@@ -1592,7 +1818,6 @@ pub fn estimate(b: &Block, width: f32, size: f32) -> f32 {
     }
 }
 
-/// Document-order gap above a block.
 pub fn gap(sp: Spacing, size: f32) -> f32 {
     match sp {
         Spacing::None => 0.0,
@@ -1618,20 +1843,43 @@ fn excalidraw_body(
     w: f32,
     pending: &mut bool,
 ) -> (Body, f32) {
-    use std::hash::{Hash, Hasher};
+    use std::hash::BuildHasher;
     if env.stack.is_empty() {
-        env.embeds.register(b, Some(&target_path), env.open);
+        env.embeds
+            .register(b, Some(&target_path), env.open, env.ctx);
     }
-    let stamp = env.embeds.stamp_of(&target_path, env.open);
-    let (dark, ppp, bucket) = (env.style.dark, env.ppp, (w / 64.0).ceil() * 64.0);
-    let mut kh = rustc_hash::FxHasher::default();
-    (&target_path, stamp, dark, bucket as u32, ppp.to_bits()).hash(&mut kh);
-    let key = PathBuf::from(format!("excalidraw:{:x}", kh.finish()));
-    let slot = {
-        let mut sh = rustc_hash::FxHasher::default();
-        (env.note, b.lines.start, &target_path, !env.stack.is_empty()).hash(&mut sh);
-        sh.finish()
+    let Some(stamp) = env.embeds.stamp_of(&target_path, env.open, env.ctx) else {
+        *pending = true;
+        let size = Vec2::new(w.min(320.0), 140.0);
+        return (
+            Body::Excalidraw(Box::new(ExcalidrawBody {
+                target: target_path,
+                path: PathBuf::new(),
+                slot: 0,
+                key: PathBuf::new(),
+                size,
+                err: None,
+            })),
+            size.y,
+        );
     };
+    let (dark, ppp, bucket) = (env.style.dark, env.ppp, (w / 64.0).ceil() * 64.0);
+    let key = PathBuf::from(format!(
+        "excalidraw:{:x}",
+        rustc_hash::FxBuildHasher.hash_one((
+            &target_path,
+            stamp,
+            dark,
+            bucket as u32,
+            ppp.to_bits()
+        ))
+    ));
+    let slot = rustc_hash::FxBuildHasher.hash_one((
+        env.note,
+        b.lines.start,
+        &target_path,
+        !env.stack.is_empty(),
+    ));
     let inline_source = env.open.get(&target_path).map(|d| d.text.clone());
     let m = env
         .images
@@ -1653,9 +1901,9 @@ fn excalidraw_body(
     let err_galley = |msg: &str| {
         let f = FontId::new(env.style.body_size * 0.9, families().preview);
         let mut job = LayoutJob::single_section(
-            format!(
-                "Excalidraw drawing could not be rendered: {}",
-                mermaid::short(msg)
+            fill(
+                tr("Excalidraw drawing could not be rendered: {error}"),
+                &[("error", &mermaid::short(msg))],
             ),
             TextFormat {
                 font_id: f,
@@ -1732,6 +1980,143 @@ fn excalidraw_body(
     }
 }
 
+#[cfg(feature = "pdf-view")]
+fn pdf_body(
+    env: &mut Env,
+    b: &Block,
+    target_path: PathBuf,
+    frag: iron_sheets_core::links::PdfFragment,
+    want: Option<(f32, Option<f32>)>,
+    w: f32,
+    pending: &mut bool,
+) -> (Body, f32) {
+    use std::hash::BuildHasher;
+    let page_1based = frag.page.unwrap_or(1);
+    let slot = rustc_hash::FxBuildHasher.hash_one((
+        env.note,
+        b.lines.start,
+        &target_path,
+        page_1based,
+        !env.stack.is_empty(),
+    ));
+    let height_opt = frag.height.or_else(|| want.and_then(|(_, th)| th));
+    let max_w = match want {
+        Some((tw, None)) if frag.height.is_none() => w.min(tw),
+        _ => w,
+    };
+    let invert = env.pdf.embed_invert(&target_path);
+    let err_galley = |msg: &str| {
+        let f = FontId::new(env.style.body_size * 0.9, families().preview);
+        let mut job = LayoutJob::single_section(
+            msg.to_string(),
+            TextFormat {
+                font_id: f,
+                color: Color32::from_rgb(220, 70, 70),
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = w;
+        layout_job(env.ctx, job)
+    };
+    match env.pdf.request_embed(
+        slot,
+        &target_path,
+        page_1based,
+        height_opt,
+        max_w,
+        invert,
+        env.ctx,
+    ) {
+        PdfEmbedStatus::Loading => {
+            *pending = true;
+            let h = height_opt.unwrap_or(180.0).clamp(48.0, 480.0);
+            let size = Vec2::new(max_w.min(h * (612.0 / 792.0)).max(120.0), h);
+            (
+                Body::Pdf(Box::new(PdfBody {
+                    path: target_path,
+                    page_idx: page_1based.saturating_sub(1),
+                    page_1based,
+                    selection: frag.selection,
+                    zoom_bucket: 0,
+                    invert,
+                    doc_gen: 0,
+                    size,
+                    texture: None,
+                    err: None,
+                })),
+                size.y,
+            )
+        }
+        PdfEmbedStatus::Encrypted => {
+            let g = err_galley(tr("Encrypted PDF"));
+            let h = (g.size().y + 12.0).max(32.0);
+            (
+                Body::Pdf(Box::new(PdfBody {
+                    path: target_path,
+                    page_idx: page_1based.saturating_sub(1),
+                    page_1based,
+                    selection: frag.selection,
+                    zoom_bucket: 0,
+                    invert,
+                    doc_gen: 0,
+                    size: Vec2::new(max_w.min(320.0), 0.0),
+                    texture: None,
+                    err: Some(g),
+                })),
+                h,
+            )
+        }
+        PdfEmbedStatus::Failed(msg) => {
+            let g = err_galley(&fill(tr("Cannot open PDF: {error}"), &[("error", &msg)]));
+            let h = (g.size().y + 12.0).max(32.0);
+            (
+                Body::Pdf(Box::new(PdfBody {
+                    path: target_path,
+                    page_idx: page_1based.saturating_sub(1),
+                    page_1based,
+                    selection: frag.selection,
+                    zoom_bucket: 0,
+                    invert,
+                    doc_gen: 0,
+                    size: Vec2::new(max_w.min(320.0), 0.0),
+                    texture: None,
+                    err: Some(g),
+                })),
+                h,
+            )
+        }
+        PdfEmbedStatus::Ready {
+            page_idx,
+            page_count: _,
+            size,
+            zoom_bucket,
+            invert,
+            doc_gen,
+            texture,
+        } => {
+            if texture.is_none() {
+                *pending = true;
+            }
+            (
+                Body::Pdf(Box::new(PdfBody {
+                    path: target_path,
+                    page_idx,
+                    page_1based: page_idx + 1,
+                    selection: frag.selection,
+                    zoom_bucket,
+                    invert,
+                    doc_gen,
+                    size,
+                    texture,
+                    err: None,
+                })),
+                size.y,
+            )
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ImageRef<'a> {
     src: &'a str,
     alt: &'a str,
@@ -1749,40 +2134,40 @@ fn image_block(
 ) -> (Body, f32) {
     let (src, alt, wiki) = (img.src, img.alt, img.wiki);
     let st = env.style;
-    let local = resolve_image(env, src, wiki);
-    // `![[pic.png|200]]` and `|200x100`: the alias is the size.
+    let (path_src, frag_str) = match src.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (src, None),
+    };
+    let local = resolve_image(env, path_src, wiki).or_else(|| resolve_image(env, src, wiki));
     let want = if wiki { wiki_size(alt) } else { None };
     let alt = if want.is_some() { "" } else { alt };
-    // shortcut: `is_file` stats the disk on the UI thread (once per re-layout of this block, layouts are cached), upgrade to an index lookup if slow network shares show up in frame times.
+    #[cfg(feature = "pdf-view")]
+    if let Some(p) = local.as_ref().filter(|p| FileKind::from_path(p) == FileKind::Pdf) {
+        let frag = frag_str
+            .map(|f| iron_sheets_core::links::parse_pdf_fragment(&percent_decode(f)))
+            .unwrap_or_default();
+        return pdf_body(env, b, p.clone(), frag, want, w, pending);
+    }
+    #[cfg(not(feature = "pdf-view"))]
+    let _ = frag_str;
     #[cfg(feature = "excalidraw")]
     if let Some(p) = local.as_ref().filter(|p| {
-        FileKind::from_path(p) == FileKind::Excalidraw && (p.is_file() || env.open.get(p).is_some())
+        FileKind::from_path(p) == FileKind::Excalidraw
+            && env.embeds.stamp_of(p, env.open, env.ctx) != Some(0)
     }) {
         return excalidraw_body(env, b, p.clone(), want, w, pending);
     }
     match local.as_ref().map(|p| (p, env.images.info(p))) {
-        Some((p, ImgInfo::Known([iw, ih]))) => {
-            let (mut sw, mut sh) = match want {
-                Some((tw, Some(th))) => (tw, th),
-                Some((tw, None)) => (tw, ih as f32 * tw / iw as f32),
-                None => {
-                    let k = (w / iw as f32).min(1.0);
-                    (iw as f32 * k, ih as f32 * k)
-                }
-            };
-            if sw > w {
-                sh *= w / sw;
-                sw = w;
-            }
+        Some((p, ImgInfo::Known(dims))) => {
+            let size = image_size(dims, want, w);
             (
                 Body::Image {
                     path: p.clone(),
-                    size: Vec2::new(sw, sh),
+                    size,
                 },
-                sh,
+                size.y,
             )
         }
-        // Size not known yet: only a network path or special file (the decode worker reads it).
         Some((p, ImgInfo::Unknown)) => {
             *pending = true;
             (
@@ -1794,7 +2179,6 @@ fn image_block(
             )
         }
         _ => {
-            // Remote or unreadable: the alt text as a link.
             let label = if alt.is_empty() { src } else { alt };
             let mut tb = plain_text(
                 env,
@@ -1821,8 +2205,24 @@ fn image_block(
     }
 }
 
-/// `200` or `200x100` (the alias of an image embed) as (width, height).
-fn wiki_size(alt: &str) -> Option<(f32, Option<f32>)> {
+pub(crate) fn image_size([iw, ih]: [u32; 2], want: Option<(f32, Option<f32>)>, w: f32) -> Vec2 {
+    let (iw, ih) = (iw.max(1) as f32, ih as f32);
+    let (mut sw, mut sh) = match want {
+        Some((tw, Some(th))) => (tw, th),
+        Some((tw, None)) => (tw, ih * tw / iw),
+        None => {
+            let k = (w / iw).min(1.0);
+            (iw * k, ih * k)
+        }
+    };
+    if sw > w {
+        sh *= w / sw;
+        sw = w;
+    }
+    Vec2::new(sw, sh)
+}
+
+pub(crate) fn wiki_size(alt: &str) -> Option<(f32, Option<f32>)> {
     let (w, h) = match alt.trim().split_once('x') {
         Some((w, h)) => (w, Some(h)),
         None => (alt.trim(), None),
@@ -1835,7 +2235,6 @@ fn wiki_size(alt: &str) -> Option<(f32, Option<f32>)> {
     Some((w, h))
 }
 
-/// One text row ("↪ name") that opens `action`, or plain text without one.
 fn row_tb(env: &mut Env, label: &str, action: Option<LinkTarget>, base: &TextOpts) -> TextBox {
     let color = if action.is_some() {
         env.style.link
@@ -1900,8 +2299,12 @@ fn embed_body(
         matches!(k, FileKind::Markdown | FileKind::Excalidraw).then(|| (m.path.clone(), k))
     });
     if env.stack.is_empty() {
-        env.embeds
-            .register(b, found.as_ref().map(|(p, _)| p.as_path()), env.open);
+        env.embeds.register(
+            b,
+            found.as_ref().map(|(p, _)| p.as_path()),
+            env.open,
+            env.ctx,
+        );
         *env.budget = EMBED_MAX_BLOCKS;
     }
     #[cfg(feature = "excalidraw")]
@@ -1909,8 +2312,22 @@ fn embed_body(
         let want = target.split_once('|').and_then(|(_, a)| wiki_size(a));
         return excalidraw_body(env, b, path, want, w, pending);
     }
+    #[cfg(feature = "pdf-view")]
+    if found.is_none()
+        && let Some(path) = env
+            .index
+            .try_read()
+            .and_then(|ix| ix.resolve_file(&t.name, Some(env.note)))
+            .filter(|p| FileKind::from_path(p) == FileKind::Pdf)
+    {
+        let frag = match &t.part {
+            Part::Heading(h) => iron_sheets_core::links::parse_pdf_fragment(h),
+            Part::Whole | Part::Block(_) => Default::default(),
+        };
+        let want = target.split_once('|').and_then(|(_, a)| wiki_size(a));
+        return pdf_body(env, b, path, frag, want, w, pending);
+    }
     let Some((path, _)) = found else {
-        // A PDF or other file: a link that opens it.
         let file = env
             .index
             .try_read()
@@ -1922,14 +2339,20 @@ fn embed_body(
         return embed_row(env, &format!("\u{BB} {}", t.name), Some(action), base);
     };
     if path == env.note || env.stack.contains(&path) {
-        return embed_row(env, "(embed cycle)", None, base);
+        return embed_row(env, tr("(embed cycle)"), None, base);
     }
     let link = |env: &mut Env| embed_row(env, &format!("\u{BB} {target}"), Some(wiki(&t)), base);
     if env.embeds.mode == Mode::Link || env.stack.len() as u32 >= env.embeds.max_depth {
         return link(env);
     }
-    let Some(edoc) = env.embeds.doc(&path, env.open) else {
-        return link(env);
+    let edoc = match env.embeds.doc(&path, env.open, env.ctx) {
+        Lookup::Ready(d) => d,
+        Lookup::Missing => return link(env),
+        Lookup::Waiting => {
+            *pending = true;
+            let label = fill(tr("» {target} (loading)"), &[("target", target)]);
+            return embed_row(env, &label, Some(wiki(&t)), base);
+        }
     };
     let range = slice(&edoc, &t.part);
     if range.is_empty() {
@@ -1979,15 +2402,17 @@ fn embed_body(
             note: &path,
             images: &mut *env.images,
             mermaid: env.mermaid,
-            // shortcut: embedded notes always re-render while typing, upgrade when embeds need the setting too.
-            mermaid_hold: false,
+            mermaid_hold: env.embeds.on_save && env.open.get(&path).is_some_and(|d| d.is_dirty()),
             mermaid_ordinal: 0,
             nbsp_ratio: env.nbsp_ratio,
             ppp: env.ppp,
             embeds: &mut *env.embeds,
+            #[cfg(feature = "pdf-view")]
+            pdf: &mut *env.pdf,
             open: env.open,
             stack: sub_stack,
             budget: &mut *env.budget,
+            vlinks: env.vlinks,
         };
         for k in range.clone() {
             if y > EMBED_MAX_H || *sub.budget == 0 {
@@ -2029,7 +2454,6 @@ fn embed_body(
     )
 }
 
-/// Gap above block `i`: a "tight" gap only applies between list items.
 pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {
     if i == 0 {
         return 0.0;
@@ -2052,6 +2476,18 @@ pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn estimate_counts_line_breaks() {
+        let d = iron_sheets_md::parse("a\nb\nc  \nd\n");
+        let row = 10.0 * 1.25;
+        assert_eq!(estimate(&d.blocks[0], 600.0, 10.0, true), 4.0 * row);
+        assert_eq!(
+            estimate(&d.blocks[0], 600.0, 10.0, false),
+            2.0 * row,
+            "only the hard break"
+        );
+    }
+
     fn conv(t: &str) -> String {
         let (mut out, mut at) = (String::new(), 0);
         for (r, g) in arrows(t) {
@@ -2071,7 +2507,6 @@ mod tests {
         assert_eq!(conv("a <= b >= c != d"), "a ≤ b ≥ c ≠ d");
         assert_eq!(conv("a == b ... c"), "a == b ... c");
         assert_eq!(conv("x->y"), "x→y");
-        // Touching another operator character: as typed.
         assert_eq!(conv("--> ==> !== <-- <!-- -->"), "--> ==> !== <-- <!-- -->");
         assert_eq!(conv("-> ->"), "→ →");
         assert_eq!(conv("héllo → ü->"), "héllo → ü→");

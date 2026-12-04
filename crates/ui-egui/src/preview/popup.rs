@@ -1,27 +1,21 @@
-//! Page preview: hovering an internal link (preview or editor) shows the target note in a popup, like Obsidian.
-//! The popup is a second `MarkdownPreview` fed with the note's text; the text of a note that is not open is read by
-//! the prefetch worker, never on the UI thread.
 use super::markdown::{MarkdownPreview, percent_decode};
 use crate::command::Command;
 use crate::scrollsync::PaneScroll;
 use crate::state::AppState;
 use egui::{Context, Key, Rect, vec2};
+use iron_sheets_app_core::i18n::tr;
 use iron_sheets_core::FileKind;
+use iron_sheets_core::config::PagePreview;
 use iron_sheets_md::model::LinkTarget;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const SIZE: egui::Vec2 = vec2(520.0, 360.0);
-/// The pointer may leave link and popup for this long (the gap between them) before the popup closes.
 const GRACE: Duration = Duration::from_millis(250);
-/// With "Always" the popup waits this long, so moving across a page does not flash popups.
 const DELAY: Duration = Duration::from_millis(350);
-/// How often the prefetch worker's result is looked at.
 const POLL: Duration = Duration::from_millis(60);
-/// A note that has not arrived after this long is too big to prefetch.
 const GIVE_UP: Duration = Duration::from_secs(3);
 
-/// An internal link the pointer is on, in screen space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkHover {
     pub note: String,
@@ -36,7 +30,6 @@ impl LinkHover {
     }
 }
 
-/// (note, heading) a link points at, `None` for web links, same-note anchors and footnotes.
 pub fn internal_target(t: &LinkTarget) -> Option<(String, Option<String>)> {
     match t {
         LinkTarget::Wiki { note, heading, .. } if !note.is_empty() => {
@@ -65,9 +58,7 @@ struct Cur {
     hover: LinkHover,
     since: Instant,
     delay: Duration,
-    /// The pointer left link and popup at this moment.
     left_at: Option<Instant>,
-    /// `Some(None)`: no such note.
     path: Option<Option<PathBuf>>,
     text: Option<(String, u64)>,
     goto: Option<String>,
@@ -79,29 +70,23 @@ struct Cur {
 pub struct PagePopup {
     offered: Option<LinkHover>,
     cur: Option<Cur>,
-    /// Esc closed the popup of this link; it stays closed until the pointer leaves the link.
     dismissed: Option<LinkHover>,
-    /// Esc was pressed while the popup was open (taken at the start of the frame, before anything else sees it).
     esc: bool,
     preview: MarkdownPreview,
     scroll: PaneScroll,
-    /// Popup for a link inside this popup, stacked on top.
     child: Option<Box<PagePopup>>,
     depth: u64,
 }
 
 impl PagePopup {
-    /// A link is under the pointer this frame (called by the preview and the editor).
     pub fn offer(&mut self, h: LinkHover) {
         self.offered = Some(h);
     }
 
-    /// The popup stacked on this one (tests).
     pub fn child(&self) -> Option<&PagePopup> {
         self.child.as_deref()
     }
 
-    /// The pointer is on this popup or a nested one.
     fn over(&self, p: egui::Pos2) -> bool {
         self.cur
             .as_ref()
@@ -110,7 +95,6 @@ impl PagePopup {
             || self.child.as_ref().is_some_and(|c| c.over(p))
     }
 
-    /// Esc goes to the topmost open popup.
     fn set_esc(&mut self) {
         match self.child.as_mut() {
             Some(c) if c.is_open() => c.set_esc(),
@@ -118,12 +102,10 @@ impl PagePopup {
         }
     }
 
-    /// Scroll offset of the popup's note (tests).
     pub fn scroll_offset(&self) -> f32 {
         self.scroll.offset
     }
 
-    /// Start of the frame: Esc belongs to the open popup alone (unless a modal dialog is open).
     pub fn take_escape(ctx: &Context, state: &mut AppState) {
         if state.dialogs.current.is_some() {
             return;
@@ -149,7 +131,6 @@ impl PagePopup {
         }
     }
 
-    /// Forgets the popup's note and frees what the second preview built (docs, textures, layouts, worker).
     fn close(&mut self) {
         self.cur = None;
         self.child = None;
@@ -160,7 +141,6 @@ impl PagePopup {
         };
     }
 
-    /// The popup's preview and its screen rect (tests).
     pub fn preview_rect(&self) -> (&MarkdownPreview, Option<Rect>) {
         (&self.preview, self.cur.as_ref().and_then(|c| c.rect))
     }
@@ -169,23 +149,21 @@ impl PagePopup {
         self.cur.as_ref().is_some_and(|c| c.rect.is_some())
     }
 
-    /// Once per frame, after the panels so the popup is on top.
     pub fn show(ctx: &Context, state: &mut AppState) {
         let mut me = std::mem::take(&mut state.ui.page_popup);
         me.run(ctx, state);
         state.ui.page_popup = me;
     }
 
-    /// Returns whether a click in this popup or one stacked on it followed a link.
     fn run(&mut self, ctx: &Context, state: &mut AppState) -> bool {
         let offered = self.offered.take();
         if offered.is_none() && self.cur.is_none() {
             self.dismissed = None;
             return false;
         }
-        let mode = state.config.page_preview.as_str();
+        let mode = state.config.page_preview;
         let ctrl = ctx.input(|i| i.modifiers.command);
-        let allowed = mode == "always" || (mode.is_empty() && ctrl);
+        let allowed = mode == PagePreview::Always || (mode == PagePreview::WithCtrl && ctrl);
         if offered.is_none() {
             self.dismissed = None;
         }
@@ -202,7 +180,7 @@ impl PagePopup {
                         ..Default::default()
                     };
                     self.child = None;
-                    let delay = if mode == "always" {
+                    let delay = if mode == PagePreview::Always {
                         DELAY
                     } else {
                         Duration::ZERO
@@ -256,7 +234,6 @@ impl PagePopup {
         let (rect, followed) = self.paint(&mut c, ctx, state);
         c.rect = Some(rect);
         self.cur = Some(c);
-        // A click followed a link: the page behind changes, so the whole stack goes away.
         let followed = followed || self.child.as_mut().is_some_and(|ch| ch.run(ctx, state));
         if followed {
             self.dismissed = None;
@@ -265,16 +242,21 @@ impl PagePopup {
         followed
     }
 
-    /// Finds the note and gets its text; leaves `text` empty while the background read runs.
     fn load(&mut self, c: &mut Cur, ctx: &Context, state: &mut AppState) {
         if c.path.is_none() {
             let Some(idx) = state.indexer.index().try_read().map(|g| {
-                g.resolve(&c.hover.note, Some(&c.hover.from))
+                let from = Some(c.hover.from.as_path());
+                g.resolve(&c.hover.note, from)
                     .and_then(|id| g.get(id).map(|m| m.path.clone()))
+                    .or_else(|| g.resolve_file(&c.hover.note, from))
             }) else {
                 ctx.request_repaint_after(Duration::from_millis(30));
                 return;
             };
+            if idx.is_none() && (state.indexer.partial() || state.indexer.status().scanning) {
+                ctx.request_repaint_after(POLL);
+                return;
+            }
             c.path = Some(idx);
         }
         let Some(Some(path)) = &c.path else { return };
@@ -282,12 +264,10 @@ impl PagePopup {
             return;
         }
         if let Some(d) = state.docs.get(path) {
-            // Open note: its live text, copied again only when it changed.
             if c.text.as_ref().is_none_or(|t| t.1 != d.version) {
                 c.text = Some((d.text.clone(), d.version));
             }
         } else if c.text.is_none() {
-            // `take` stats the file: ask once, then look every POLL, not every frame.
             if c.polled.is_none() {
                 state.docs.prefetch.request(path);
             }
@@ -303,7 +283,6 @@ impl PagePopup {
         }
     }
 
-    /// Returns the popup's rect and whether a click in it followed a link.
     fn paint(&mut self, c: &mut Cur, ctx: &Context, state: &mut AppState) -> (Rect, bool) {
         let screen = ctx.content_rect();
         let a = c.hover.rect;
@@ -327,13 +306,16 @@ impl PagePopup {
                 ui.set_max_size(SIZE);
                 match (&c.path, &c.text) {
                     (None, _) => {
-                        ui.label("Loading...");
+                        ui.label(tr("Loading..."));
                     }
                     (Some(None), _) => {
-                        ui.label("Note not found");
+                        ui.label(tr("Note not found"));
+                    }
+                    (Some(Some(p)), _) if FileKind::from_path(p) == FileKind::Image => {
+                        super::show_image_file(ui, state, p);
                     }
                     (Some(Some(p)), _) if FileKind::from_path(p) != FileKind::Markdown => {
-                        ui.label("No preview for this file type");
+                        ui.label(tr("No preview for this file type"));
                     }
                     (Some(Some(p)), Some((text, v))) => {
                         let n = state.commands.len();
@@ -353,9 +335,9 @@ impl PagePopup {
                     }
                     (Some(Some(_)), None) => {
                         ui.label(if c.since.elapsed() > GIVE_UP {
-                            "Note too large to preview"
+                            tr("Note too large to preview")
                         } else {
-                            "Loading..."
+                            tr("Loading...")
                         });
                     }
                 }

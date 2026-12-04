@@ -1,13 +1,7 @@
-//! Language colours of fenced code blocks in the source view: the runs the preview's highlighter gives for a block
-//! (key: language + body text, so a block coloured in one view is free in the other) as absolute byte spans.
 use iron_sheets_app_core::services::{CodeClass, CodeHl};
 use iron_sheets_md::highlight::Tok;
 use std::ops::Range;
 
-/// `(start, end, class)` byte spans, sorted and disjoint, that tile the bodies of the fenced blocks of `text` (`toks` tile
-/// it); `None` is plain code text (gaps between runs, blocks without runs). `get` is the highlighter lookup
-/// `(info string, body)`. Only blocks whose fences sit at the start of a line and whose lines are all plain code lines
-/// count (a quoted or indented fence has a body that differs from the block the preview sees).
 pub fn spans(
     text: &str,
     toks: &[(u32, Tok)],
@@ -19,7 +13,6 @@ pub fn spans(
         let (start, tok) = (at, toks[i].1);
         at += toks[i].0 as usize;
         i += 1;
-        // An indented closing fence is one token that starts at the line start, with its indentation: not an opener.
         if tok != Tok::CodeFence
             || (start > 0 && text.as_bytes()[start - 1] != b'\n')
             || !text[start..].starts_with(['`', '~'])
@@ -41,7 +34,6 @@ pub fn spans(
         if !closed && i < toks.len() {
             continue;
         }
-        // comrak's block text has no final line break
         let body = body.strip_suffix('\n').unwrap_or(body);
         if body.is_empty() {
             continue;
@@ -49,7 +41,7 @@ pub fn spans(
         tile(
             body_start,
             body,
-            if info.is_empty() {
+            &if info.is_empty() {
                 CodeHl::Plain
             } else {
                 get(info, body)
@@ -60,14 +52,13 @@ pub fn spans(
     out
 }
 
-/// Spans for one block body starting at `body_start` (`body` has no final line break), see `spans`.
 fn tile(
     body_start: usize,
     body: &str,
-    runs: CodeHl,
+    runs: &CodeHl,
     out: &mut Vec<(usize, usize, Option<CodeClass>)>,
 ) {
-    let runs = match &runs {
+    let runs = match runs {
         CodeHl::Runs(r) | CodeHl::Pending(Some(r)) => &r[..],
         _ => &[],
     };
@@ -87,8 +78,6 @@ fn tile(
     }
 }
 
-/// `spans` for the single block with info line `opener` and body `body` (byte ranges of `text`, from
-/// `WindowHighlighter::fence_block`), for big notes.
 pub fn block_spans(
     text: &str,
     opener: Range<usize>,
@@ -96,7 +85,6 @@ pub fn block_spans(
     get: impl FnOnce(&str, &str) -> CodeHl,
 ) -> Vec<(usize, usize, Option<CodeClass>)> {
     let info = text[opener].trim_start_matches(['`', '~']).trim();
-    // comrak's block text has no final line break
     let b = &text[body.clone()];
     let b = b.strip_suffix('\n').unwrap_or(b);
     let mut out = Vec::new();
@@ -104,7 +92,7 @@ pub fn block_spans(
         tile(
             body.start,
             b,
-            if info.is_empty() {
+            &if info.is_empty() {
                 CodeHl::Plain
             } else {
                 get(info, b)
@@ -127,7 +115,6 @@ mod tests {
         h.tokens().to_vec()
     }
 
-    /// Runs: the first word of the body is a keyword.
     fn kw_first_word(_lang: &str, body: &str) -> CodeHl {
         let end = body.find(' ').unwrap_or(body.len()) as u32;
         CodeHl::Runs(
@@ -202,7 +189,6 @@ mod tests {
             spans(t, &toks(t), |_, _| CodeHl::Pending(Some(runs.clone()))).len(),
             2
         );
-        // no runs: the whole body is plain code text
         for hl in [CodeHl::Pending(None), CodeHl::Plain] {
             assert_eq!(spans(t, &toks(t), |_, _| hl.clone()), [(6, 11, None)]);
         }

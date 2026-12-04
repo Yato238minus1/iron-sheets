@@ -1,11 +1,10 @@
-//! Dialog widgets and native pickers (rfd, on threads). The dialog data types are in `iron_sheets_app_core::dialogs`.
 use iron_sheets_app_core::command::Command;
 pub use iron_sheets_app_core::dialogs::*;
+use iron_sheets_app_core::i18n::tr;
 use iron_sheets_app_core::platform::Waker;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Native folder picker on a background thread.
 pub fn pick_folder(d: &mut Dialogs, waker: &Arc<dyn Waker>) {
     if d.picking {
         return;
@@ -17,7 +16,7 @@ pub fn pick_folder(d: &mut Dialogs, waker: &Arc<dyn Waker>) {
         .name("iron-sheets-pick".into())
         .spawn(move || {
             let r = rfd::FileDialog::new()
-                .set_title("Add folder to workspace")
+                .set_title(tr("Add folder to workspace"))
                 .pick_folder();
             let msg = match r {
                 Some(p) => Pick::Folder(p),
@@ -62,7 +61,6 @@ pub fn pick_files(d: &mut Dialogs, waker: &Arc<dyn Waker>) {
     }
 }
 
-/// Native "save as" for the untitled note `from` on a background thread; the answer arrives in `Dialogs::save_rx`.
 pub fn pick_save(
     d: &mut Dialogs,
     waker: &Arc<dyn Waker>,
@@ -85,9 +83,9 @@ pub fn pick_save(
         .name("iron-sheets-pick".into())
         .spawn(move || {
             let r = rfd::FileDialog::new()
-                .set_title("Save note as")
+                .set_title(tr("Save note as"))
                 .set_file_name(name)
-                .add_filter("Notes", &["md", "markdown", "typ"])
+                .add_filter(tr("Notes"), &["md", "markdown", "typ"])
                 .save_file();
             let msg = match r {
                 Some(mut to) => {
@@ -109,14 +107,12 @@ pub fn pick_save(
     }
 }
 
-/// Turn finished native "save as" dialogs into commands.
 pub fn poll_save(d: &mut Dialogs, out: &mut Vec<Command>) {
     while let Ok(p) = d.save_rx.try_recv() {
         d.picking = false;
         match p {
             SavePick::To { from, to, after } => out.push(Command::SaveAsTo { from, to, after }),
             SavePick::Unavailable { from, after } => {
-                // Use the in-app prompt from now on, for this note too.
                 d.native_ok = false;
                 out.push(Command::SaveAs { path: from, after });
             }
@@ -138,25 +134,38 @@ fn folder_browser_go(
         *error = None;
         matches_cached
     } else {
-        *error = Some("Not a folder".into());
+        *error = Some(tr("Not a folder").into());
         false
     }
 }
 
-/// Show the current dialog; returns commands to run (and the prompt result via `PromptSubmit`).
+fn dlg_seen_id() -> egui::Id {
+    egui::Id::NULL.with("iron_sheets_dlg_seen")
+}
+
+fn fb_sel_id() -> egui::Id {
+    egui::Id::NULL.with("iron_sheets_fb_sel")
+}
+
+fn fb_scroll_y_id() -> egui::Id {
+    egui::Id::NULL.with("iron_sheets_fb_scroll_y")
+}
+
+fn fb_view_h_id() -> egui::Id {
+    egui::Id::NULL.with("iron_sheets_fb_view_h")
+}
+
+fn fb_painted_id() -> egui::Id {
+    egui::Id::NULL.with("fb_painted_rows")
+}
+
 pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
     poll_save(d, out);
     let polled_dir = d.poll_dir_listing();
-    let dlg_seen_id = egui::Id::NULL.with("iron_sheets_dlg_seen");
-    let fb_sel_id = egui::Id::NULL.with("iron_sheets_fb_sel");
-    let fb_scroll_y_id = egui::Id::NULL.with("iron_sheets_fb_scroll_y");
-    let fb_view_h_id = egui::Id::NULL.with("iron_sheets_fb_view_h");
-    let fb_scroll_to_id = egui::Id::NULL.with("iron_sheets_fb_scroll_to");
-    let fb_painted_id = egui::Id::NULL.with("fb_painted_rows");
     let Some(mut dlg) = d.current.take() else {
         ctx.data_mut(|data| {
-            data.remove::<u8>(dlg_seen_id);
-            data.remove::<usize>(fb_sel_id);
+            data.remove::<u8>(dlg_seen_id());
+            data.remove::<usize>(fb_sel_id());
         });
         return;
     };
@@ -186,22 +195,20 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
         Dialog::Unsaved { .. } => 3,
         Dialog::FolderBrowser { .. } => 4,
     };
-    let just_opened = ctx.data(|data| data.get_temp::<u8>(dlg_seen_id)) != Some(kind_tag);
+    let just_opened = ctx.data(|data| data.get_temp::<u8>(dlg_seen_id())) != Some(kind_tag);
     if just_opened {
         ctx.data_mut(|data| {
-            data.insert_temp(dlg_seen_id, kind_tag);
-            data.remove::<usize>(fb_sel_id);
+            data.insert_temp(dlg_seen_id(), kind_tag);
+            data.remove::<usize>(fb_sel_id());
         });
     }
-    let mut dir_to_load: Option<PathBuf> = None;
-    let mut cancel_load = false;
+    let mut load = Load::default();
     let mut close = false;
     let title = match &dlg {
         Dialog::Prompt { title, .. } | Dialog::Confirm { title, .. } => title.clone(),
         Dialog::Unsaved { .. } => "Unsaved changes".into(),
         Dialog::FolderBrowser { .. } => "Select folder".into(),
     };
-    // Always fully inside the app window, also at tiny sizes.
     let room = ctx.content_rect().shrink(6.0);
     let field_w = (room.width() - 60.0).clamp(80.0, 360.0);
     let list_h = (room.height() - 170.0).clamp(60.0, 260.0);
@@ -217,7 +224,7 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
         ));
         ui.heading(&title);
         ui.separator();
-        match &mut dlg {
+        close = match &mut dlg {
             Dialog::Prompt {
                 label,
                 value,
@@ -227,56 +234,9 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
                 dirs,
                 dir_sel,
                 ..
-            } => {
-                if !dirs.is_empty() {
-                    ui.horizontal(|ui| {
-                        let folder_lab = ui.label("Folder");
-                        egui::ComboBox::from_id_salt("prompt_folder")
-                            .width(field_w.min(260.0))
-                            .selected_text(dirs.get(*dir_sel).map_or("", |d| d.0.as_str()))
-                            .show_ui(ui, |ui| {
-                                for (k, (name, path)) in dirs.iter().enumerate() {
-                                    ui.selectable_value(dir_sel, k, name.as_str())
-                                        .on_hover_text(path.display().to_string());
-                                }
-                            })
-                            .response
-                            .labelled_by(folder_lab.id);
-                    });
-                }
-                ui.label(label.as_str());
-                let r = ui.add(egui::TextEdit::singleline(value).desired_width(field_w.min(320.0)));
-                crate::theme::name_field(&r, label.as_str());
-                if *focus {
-                    r.request_focus();
-                    *focus = false;
-                }
-                if let Some(e) = error {
-                    ui.colored_label(ui.visuals().error_fg_color, e.as_str());
-                }
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() || enter {
-                        if value.trim().is_empty() {
-                            *error = Some("Name must not be empty".into());
-                        } else {
-                            if let (PromptAction::SaveUntitled { dir, .. }, Some((_, chosen))) =
-                                (&mut *action, dirs.get(*dir_sel))
-                            {
-                                *dir = chosen.clone();
-                            }
-                            out.push(Command::PromptSubmit(
-                                action.clone(),
-                                value.trim().to_string(),
-                            ));
-                            close = true;
-                        }
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            }
+            } => prompt(
+                ui, field_w, label, value, action, error, focus, dirs, dir_sel, out,
+            ),
             Dialog::Confirm {
                 message,
                 ok_label,
@@ -285,337 +245,34 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
                 dont_ask,
                 focus,
                 ..
-            } => {
-                ui.label(message.as_str());
-                if let Some((checked, _)) = dont_ask {
-                    ui.checkbox(checked, "Do not show again");
-                }
-                ui.horizontal(|ui| {
-                    let ok_r = ui.button(ok_label.as_str());
-                    if *focus {
-                        ok_r.request_focus();
-                        *focus = false;
-                    }
-                    if ok_r.clicked() {
-                        out.append(on_ok);
-                        if let Some((true, cmds)) = dont_ask {
-                            out.append(cmds);
-                        }
-                        close = true;
-                    }
-                    if let Some((label, cmds)) = alt {
-                        if ui.button(label.as_str()).clicked() {
-                            out.append(cmds);
-                            close = true;
-                        }
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            }
+            } => confirm(ui, message, ok_label, on_ok, alt, dont_ask, focus, out),
             Dialog::Unsaved {
                 message,
                 save,
                 discard,
-            } => {
-                ui.label(message.as_str());
-                ui.horizontal(|ui| {
-                    let save_r = ui.button("Save");
-                    if just_opened {
-                        save_r.request_focus();
-                    }
-                    if save_r.clicked() {
-                        out.append(save);
-                        close = true;
-                    }
-                    if ui.button("Discard").clicked() {
-                        out.append(discard);
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            }
+            } => unsaved(ui, message, save, discard, just_opened, out),
             Dialog::FolderBrowser {
                 path_text,
                 dir,
                 error,
                 listing,
             } => {
-                let path_id = egui::Id::NULL.with("fb_path_input");
-                let fb_list_id = egui::Id::NULL.with("fb_list_keys");
-                let is_loading = listing.as_ref().is_none_or(|(d_cur, _)| d_cur != dir);
-                if is_loading {
-                    dir_to_load = Some(dir.clone());
-                }
-                let subdirs: &[(String, PathBuf)] = if is_loading {
-                    &[]
-                } else {
-                    listing.as_ref().map_or(&[], |(_, v)| v.as_slice())
+                let mut fb = FolderBrowser {
+                    path_text,
+                    dir,
+                    error,
+                    listing,
+                    field_w,
+                    list_h,
+                    just_opened,
                 };
-                let parent_opt = dir.parent().map(std::path::Path::to_path_buf);
-                let has_parent = parent_opt.is_some();
-                let n = if is_loading {
-                    0
-                } else {
-                    usize::from(has_parent) + subdirs.len()
-                };
-                let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(20.0);
-                let mut fb_sel: Option<usize> = ctx.data(|data| data.get_temp(fb_sel_id));
-                let mut fb_scroll_to: Option<f32> =
-                    ctx.data_mut(|data| data.remove_temp::<f32>(fb_scroll_to_id));
-                let fb_scroll_y: f32 = ctx
-                    .data(|data| data.get_temp(fb_scroll_y_id))
-                    .unwrap_or(0.0);
-                let fb_view_h: f32 = ctx
-                    .data(|data| data.get_temp(fb_view_h_id))
-                    .unwrap_or(list_h);
-                if n == 0 {
-                    fb_sel = None;
-                } else if let Some(s) = fb_sel.as_mut() {
-                    *s = (*s).min(n - 1);
-                }
-
-                let mut move_focus_to_list = false;
-                if ui.memory(|m| m.has_focus(path_id)) && !is_loading && n > 0 {
-                    ui.memory_mut(|m| {
-                        m.set_focus_lock_filter(
-                            path_id,
-                            egui::EventFilter {
-                                vertical_arrows: true,
-                                ..Default::default()
-                            },
-                        )
-                    });
-                    let (down, up) = ui.input_mut(|i| {
-                        (
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                        )
-                    });
-                    if down {
-                        fb_sel = Some(0);
-                        fb_scroll_to = Some(0.0);
-                        move_focus_to_list = true;
-                    } else if up {
-                        fb_sel = Some(n - 1);
-                        let top = (n - 1) as f32 * row_h;
-                        fb_scroll_to = Some((top + row_h - fb_view_h).max(0.0));
-                        move_focus_to_list = true;
-                    }
-                }
-
-                ui.horizontal(|ui| {
-                    let r = ui.add(
-                        egui::TextEdit::singleline(path_text)
-                            .id(path_id)
-                            .desired_width((field_w - 40.0).max(80.0)),
-                    );
-                    crate::theme::name_field(&r, "Folder path");
-                    if just_opened {
-                        r.request_focus();
-                    }
-                    if ((r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        || ui.button("Go").clicked())
-                        && folder_browser_go(path_text.as_str(), dir, error, listing)
-                    {
-                        dir_to_load = None;
-                        cancel_load = true;
-                    }
-                });
-                if move_focus_to_list {
-                    ui.memory_mut(|m| m.request_focus(fb_list_id));
-                }
-                if let Some(e) = error {
-                    ui.colored_label(ui.visuals().error_fg_color, e.as_str());
-                }
-
-                let mut go: Option<PathBuf> = None;
-                let list_resp = ui.interact(
-                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(field_w, list_h)),
-                    fb_list_id,
-                    egui::Sense::focusable_noninteractive(),
-                );
-                let list_focused = list_resp.has_focus();
-                if list_focused && !is_loading && n > 0 {
-                    ui.memory_mut(|m| {
-                        m.set_focus_lock_filter(
-                            fb_list_id,
-                            egui::EventFilter {
-                                vertical_arrows: true,
-                                ..Default::default()
-                            },
-                        );
-                    });
-                    let page = ((fb_view_h / row_h).floor() as usize).max(1);
-                    let (down, up, home, end, pgdn, pgup, enter) = ui.input_mut(|i| {
-                        let mut k = |key| i.consume_key(egui::Modifiers::NONE, key);
-                        (
-                            k(egui::Key::ArrowDown),
-                            k(egui::Key::ArrowUp),
-                            k(egui::Key::Home),
-                            k(egui::Key::End),
-                            k(egui::Key::PageDown),
-                            k(egui::Key::PageUp),
-                            k(egui::Key::Enter),
-                        )
-                    });
-                    let mut moved = false;
-                    let cur = fb_sel.unwrap_or(0).min(n - 1);
-                    if down {
-                        fb_sel = Some((cur + 1).min(n - 1));
-                        moved = true;
-                    } else if up {
-                        if cur == 0 {
-                            ui.memory_mut(|m| m.request_focus(path_id));
-                        } else {
-                            fb_sel = Some(cur - 1);
-                            moved = true;
-                        }
-                    } else if home {
-                        fb_sel = Some(0);
-                        moved = true;
-                    } else if end {
-                        fb_sel = Some(n - 1);
-                        moved = true;
-                    } else if pgdn {
-                        fb_sel = Some((cur + page).min(n - 1));
-                        moved = true;
-                    } else if pgup {
-                        fb_sel = Some(cur.saturating_sub(page));
-                        moved = true;
-                    }
-                    if moved {
-                        if let Some(row_i) = fb_sel {
-                            let top = row_i as f32 * row_h;
-                            let vh = fb_view_h.max(row_h);
-                            if top < fb_scroll_y {
-                                fb_scroll_to = Some(top);
-                            } else if top + row_h > fb_scroll_y + vh {
-                                fb_scroll_to = Some(top + row_h - vh);
-                            }
-                        }
-                    }
-                    if enter {
-                        if let Some(row_i) = fb_sel {
-                            if has_parent && row_i == 0 {
-                                go = parent_opt.clone();
-                            } else if let Some((_, p)) =
-                                subdirs.get(row_i - usize::from(has_parent))
-                            {
-                                go = Some(p.clone());
-                            }
-                        }
-                    }
-                }
-
-                let mut area = egui::ScrollArea::vertical()
-                    .max_height(list_h)
-                    .id_salt("fb_list")
-                    .auto_shrink([false, false]);
-                if let Some(y) = fb_scroll_to.take() {
-                    area = area.vertical_scroll_offset(y);
-                }
-                if is_loading {
-                    ctx.data_mut(|data| data.insert_temp(fb_painted_id, 0usize));
-                    area.show(ui, |ui| {
-                        if let Some(parent) = &parent_opt {
-                            if ui.selectable_label(false, "..").clicked() {
-                                go = Some(parent.clone());
-                            }
-                        }
-                        ui.weak("Loading...");
-                        let anim_on = ui.style().animation_time > 0.0;
-                        let fill = crate::skeleton::fill(ui, anim_on);
-                        let avail_w = ui.available_width().max(40.0);
-                        for frac in [0.55_f32, 0.72, 0.44] {
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2((avail_w * frac).max(24.0), 12.0),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter().rect_filled(r, 3.0, fill);
-                            ui.add_space(4.0);
-                        }
-                    });
-                } else {
-                    let mut painted_rows = 0usize;
-                    let sel_stroke = ui.visuals().selection.stroke;
-                    let ring_stroke =
-                        egui::Stroke::new((sel_stroke.width + 1.0).max(2.0), sel_stroke.color);
-                    let scroll_out = area.show_rows(ui, row_h, n, |ui, range| {
-                        painted_rows = range.len();
-                        for idx in range {
-                            let is_sel = fb_sel == Some(idx);
-                            if has_parent && idx == 0 {
-                                let resp = ui.selectable_label(is_sel, "..");
-                                if list_focused && is_sel {
-                                    ui.painter().rect_stroke(
-                                        resp.rect.shrink(1.0),
-                                        crate::theme::tokens::RADIUS,
-                                        ring_stroke,
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
-                                if resp.clicked() {
-                                    go = parent_opt.clone();
-                                }
-                            } else if let Some((name, path)) =
-                                subdirs.get(idx - usize::from(has_parent))
-                            {
-                                let resp = ui.selectable_label(is_sel, name.as_str());
-                                if list_focused && is_sel {
-                                    ui.painter().rect_stroke(
-                                        resp.rect.shrink(1.0),
-                                        crate::theme::tokens::RADIUS,
-                                        ring_stroke,
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
-                                if resp.clicked() {
-                                    go = Some(path.clone());
-                                }
-                            }
-                        }
-                    });
-                    ctx.data_mut(|data| {
-                        data.insert_temp(fb_painted_id, painted_rows);
-                        data.insert_temp(fb_scroll_y_id, scroll_out.state.clamped_offset().y);
-                        data.insert_temp(fb_view_h_id, scroll_out.inner_rect.height());
-                    });
-                }
-
-                if let Some(p) = go {
-                    *path_text = p.display().to_string();
-                    *dir = p;
-                    *error = None;
-                    dir_to_load = Some(dir.clone());
-                    fb_sel = None;
-                    ctx.data_mut(|data| data.insert_temp(fb_scroll_to_id, 0.0f32));
-                }
-                ctx.data_mut(|data| match fb_sel {
-                    Some(s) => {
-                        data.insert_temp(fb_sel_id, s);
-                    }
-                    None => data.remove::<usize>(fb_sel_id),
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Select this folder").clicked() {
-                        out.push(Command::AddRoot(dir.clone()));
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
+                fb.show(ui, &mut load, out)
             }
-        }
+        };
     });
     modal_resp
         .response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, &title));
-    // A prompt holds typed text: only Esc or Cancel close it, never a stray click beside it.
     let backdrop_ignored =
         matches!(dlg, Dialog::Prompt { .. }) && modal_resp.backdrop_response.clicked();
     let esc = !backdrop_ignored && modal_resp.should_close();
@@ -624,18 +281,494 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
             d.cancel_dir_listing();
         }
         ctx.data_mut(|data| {
-            data.remove::<u8>(dlg_seen_id);
-            data.remove::<usize>(fb_sel_id);
+            data.remove::<u8>(dlg_seen_id());
+            data.remove::<usize>(fb_sel_id());
         });
     } else {
-        if let Some(dir) = dir_to_load {
+        if let Some(dir) = load.dir {
             let wake_ctx = ctx.clone();
             d.request_dir_listing(dir, Arc::new(move || wake_ctx.request_repaint()));
-        } else if cancel_load {
+        } else if load.cancel {
             d.cancel_dir_listing();
         }
         d.current = Some(dlg);
     }
+}
+
+#[derive(Default)]
+struct Load {
+    dir: Option<PathBuf>,
+    cancel: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prompt(
+    ui: &mut egui::Ui,
+    field_w: f32,
+    label: &str,
+    value: &mut String,
+    action: &mut PromptAction,
+    error: &mut Option<String>,
+    focus: &mut bool,
+    dirs: &[(String, PathBuf)],
+    dir_sel: &mut usize,
+    out: &mut Vec<Command>,
+) -> bool {
+    let mut close = false;
+    if !dirs.is_empty() {
+        ui.horizontal(|ui| {
+            let folder_lab = ui.label(tr("Folder"));
+            egui::ComboBox::from_id_salt("prompt_folder")
+                .width(field_w.min(260.0))
+                .selected_text(dirs.get(*dir_sel).map_or("", |d| d.0.as_str()))
+                .show_ui(ui, |ui| {
+                    for (k, (name, path)) in dirs.iter().enumerate() {
+                        ui.selectable_value(dir_sel, k, name.as_str())
+                            .on_hover_text(path.display().to_string());
+                    }
+                })
+                .response
+                .labelled_by(folder_lab.id);
+        });
+    }
+    ui.label(label);
+    let r = ui.add(egui::TextEdit::singleline(value).desired_width(field_w.min(320.0)));
+    crate::theme::name_field(&r, label);
+    if *focus {
+        r.request_focus();
+        *focus = false;
+    }
+    if let Some(e) = error {
+        ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+    }
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.horizontal(|ui| {
+        if ui.button("OK").clicked() || enter {
+            if value.trim().is_empty() {
+                *error = Some(tr("Name must not be empty").into());
+            } else {
+                if let (PromptAction::SaveUntitled { dir, .. }, Some((_, chosen))) =
+                    (&mut *action, dirs.get(*dir_sel))
+                {
+                    *dir = chosen.clone();
+                }
+                out.push(Command::PromptSubmit(
+                    action.clone(),
+                    value.trim().to_string(),
+                ));
+                close = true;
+            }
+        }
+        if ui.button(tr("Cancel")).clicked() {
+            close = true;
+        }
+    });
+    close
+}
+
+#[allow(clippy::too_many_arguments)]
+fn confirm(
+    ui: &mut egui::Ui,
+    message: &str,
+    ok_label: &str,
+    on_ok: &mut Vec<Command>,
+    alt: &mut Option<(String, Vec<Command>)>,
+    dont_ask: &mut Option<(bool, Vec<Command>)>,
+    focus: &mut bool,
+    out: &mut Vec<Command>,
+) -> bool {
+    let mut close = false;
+    ui.label(message);
+    if let Some((checked, _)) = dont_ask {
+        ui.checkbox(checked, tr("Do not show again"));
+    }
+    ui.horizontal(|ui| {
+        let ok_r = ui.button(ok_label);
+        if *focus {
+            ok_r.request_focus();
+            *focus = false;
+        }
+        if ok_r.clicked() {
+            out.append(on_ok);
+            if let Some((true, cmds)) = dont_ask {
+                out.append(cmds);
+            }
+            close = true;
+        }
+        if let Some((label, cmds)) = alt {
+            if ui.button(label.as_str()).clicked() {
+                out.append(cmds);
+                close = true;
+            }
+        }
+        if ui.button(tr("Cancel")).clicked() {
+            close = true;
+        }
+    });
+    close
+}
+
+fn unsaved(
+    ui: &mut egui::Ui,
+    message: &str,
+    save: &mut Vec<Command>,
+    discard: &mut Vec<Command>,
+    just_opened: bool,
+    out: &mut Vec<Command>,
+) -> bool {
+    let mut close = false;
+    ui.label(message);
+    ui.horizontal(|ui| {
+        let save_r = ui.button(tr("Save"));
+        if just_opened {
+            save_r.request_focus();
+        }
+        if save_r.clicked() {
+            out.append(save);
+            close = true;
+        }
+        if ui.button(tr("Discard")).clicked() {
+            out.append(discard);
+            close = true;
+        }
+        if ui.button(tr("Cancel")).clicked() {
+            close = true;
+        }
+    });
+    close
+}
+
+struct FolderBrowser<'a> {
+    path_text: &'a mut String,
+    dir: &'a mut PathBuf,
+    error: &'a mut Option<String>,
+    listing: &'a mut Option<(PathBuf, Vec<(String, PathBuf)>)>,
+    field_w: f32,
+    list_h: f32,
+    just_opened: bool,
+}
+
+struct ListKeys {
+    moved: bool,
+    enter: bool,
+}
+
+impl FolderBrowser<'_> {
+    fn show(&mut self, ui: &mut egui::Ui, load: &mut Load, out: &mut Vec<Command>) -> bool {
+        let ctx = ui.ctx().clone();
+        let fb_scroll_to_id = egui::Id::NULL.with("iron_sheets_fb_scroll_to");
+        let path_id = egui::Id::NULL.with("fb_path_input");
+        let fb_list_id = egui::Id::NULL.with("fb_list_keys");
+        let (field_w, list_h) = (self.field_w, self.list_h);
+        let is_loading = self
+            .listing
+            .as_ref()
+            .is_none_or(|(d_cur, _)| d_cur != &*self.dir);
+        if is_loading {
+            load.dir = Some(self.dir.clone());
+        }
+        let subdirs: &[(String, PathBuf)] = if is_loading {
+            &[]
+        } else {
+            self.listing.as_ref().map_or(&[], |(_, v)| v.as_slice())
+        };
+        let parent_opt = self.dir.parent().map(std::path::Path::to_path_buf);
+        let has_parent = parent_opt.is_some();
+        let n = if is_loading {
+            0
+        } else {
+            usize::from(has_parent) + subdirs.len()
+        };
+        let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(20.0);
+        let mut fb_sel: Option<usize> = ctx.data(|data| data.get_temp(fb_sel_id()));
+        let mut fb_scroll_to: Option<f32> =
+            ctx.data_mut(|data| data.remove_temp::<f32>(fb_scroll_to_id));
+        let fb_scroll_y: f32 = ctx
+            .data(|data| data.get_temp(fb_scroll_y_id()))
+            .unwrap_or(0.0);
+        let fb_view_h: f32 = ctx
+            .data(|data| data.get_temp(fb_view_h_id()))
+            .unwrap_or(list_h);
+        if n == 0 {
+            fb_sel = None;
+        } else if let Some(s) = fb_sel.as_mut() {
+            *s = (*s).min(n - 1);
+        }
+
+        let mut move_focus_to_list = false;
+        if ui.memory(|m| m.has_focus(path_id)) && !is_loading && n > 0 {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    path_id,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                )
+            });
+            let (down, up) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                )
+            });
+            if down {
+                fb_sel = Some(0);
+                fb_scroll_to = Some(0.0);
+                move_focus_to_list = true;
+            } else if up {
+                fb_sel = Some(n - 1);
+                let top = (n - 1) as f32 * row_h;
+                fb_scroll_to = Some((top + row_h - fb_view_h).max(0.0));
+                move_focus_to_list = true;
+            }
+        }
+
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(self.path_text)
+                    .id(path_id)
+                    .desired_width((field_w - 40.0).max(80.0)),
+            );
+            crate::theme::name_field(&r, tr("Folder path"));
+            if self.just_opened {
+                r.request_focus();
+            }
+            if ((r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                || crate::icons::icon_button(ui, crate::icons::Icon::Right, tr("Go"))
+                    .on_hover_text(tr("Go to this folder"))
+                    .clicked())
+                && folder_browser_go(
+                    self.path_text.as_str(),
+                    self.dir,
+                    self.error,
+                    &*self.listing,
+                )
+            {
+                load.dir = None;
+                load.cancel = true;
+            }
+        });
+        if move_focus_to_list {
+            ui.memory_mut(|m| m.request_focus(fb_list_id));
+        }
+        if let Some(e) = &*self.error {
+            ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+        }
+
+        let mut go: Option<PathBuf> = None;
+        let list_resp = ui.interact(
+            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(field_w, list_h)),
+            fb_list_id,
+            egui::Sense::focusable_noninteractive(),
+        );
+        let list_focused = list_resp.has_focus();
+        if list_focused && !is_loading && n > 0 {
+            fb_sel = fb_sel.or(Some(usize::from(has_parent && n > 1)));
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    fb_list_id,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+            let page = ((fb_view_h / row_h).floor() as usize).max(1);
+            let keys = list_keys(ui, n, page, &mut fb_sel, path_id);
+            if keys.moved {
+                fb_scroll_to = fb_sel
+                    .and_then(|row| {
+                        crate::sidebar::outline::reveal(row, row_h, fb_scroll_y, fb_view_h)
+                    })
+                    .or(fb_scroll_to);
+            }
+            if keys.enter {
+                if let Some(row_i) = fb_sel {
+                    if has_parent && row_i == 0 {
+                        go = parent_opt.clone();
+                    } else if let Some((_, p)) = subdirs.get(row_i - usize::from(has_parent)) {
+                        go = Some(p.clone());
+                    }
+                }
+            }
+        }
+
+        let mut area = egui::ScrollArea::vertical()
+            .max_height(list_h)
+            .id_salt("fb_list")
+            .auto_shrink([false, false]);
+        if let Some(y) = fb_scroll_to.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        let clicked = if is_loading {
+            loading_list(ui, area, parent_opt.as_ref())
+        } else {
+            folder_rows(
+                ui,
+                area,
+                row_h,
+                n,
+                fb_sel,
+                list_focused,
+                parent_opt.as_ref(),
+                subdirs,
+            )
+        };
+        go = clicked.or(go);
+
+        if let Some(p) = go {
+            *self.path_text = p.display().to_string();
+            *self.dir = p;
+            *self.error = None;
+            load.dir = Some(self.dir.clone());
+            fb_sel = None;
+            ctx.data_mut(|data| data.insert_temp(fb_scroll_to_id, 0.0f32));
+        }
+        ctx.data_mut(|data| match fb_sel {
+            Some(s) => {
+                data.insert_temp(fb_sel_id(), s);
+            }
+            None => data.remove::<usize>(fb_sel_id()),
+        });
+        let mut close = false;
+        ui.horizontal(|ui| {
+            if ui.button(tr("Select this folder")).clicked() {
+                out.push(Command::AddRoot(self.dir.clone()));
+                close = true;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                close = true;
+            }
+        });
+        close
+    }
+}
+
+fn list_keys(
+    ui: &mut egui::Ui,
+    n: usize,
+    page: usize,
+    sel: &mut Option<usize>,
+    path_id: egui::Id,
+) -> ListKeys {
+    let (down, up, home, end, pgdn, pgup, enter) = ui.input_mut(|i| {
+        let mut k = |key| i.consume_key(egui::Modifiers::NONE, key);
+        (
+            k(egui::Key::ArrowDown),
+            k(egui::Key::ArrowUp),
+            k(egui::Key::Home),
+            k(egui::Key::End),
+            k(egui::Key::PageDown),
+            k(egui::Key::PageUp),
+            k(egui::Key::Enter),
+        )
+    });
+    let mut moved = false;
+    let cur = sel.unwrap_or(0).min(n - 1);
+    if down {
+        *sel = Some((cur + 1).min(n - 1));
+        moved = true;
+    } else if up {
+        if cur == 0 {
+            ui.memory_mut(|m| m.request_focus(path_id));
+        } else {
+            *sel = Some(cur - 1);
+            moved = true;
+        }
+    } else if home {
+        *sel = Some(0);
+        moved = true;
+    } else if end {
+        *sel = Some(n - 1);
+        moved = true;
+    } else if pgdn {
+        *sel = Some((cur + page).min(n - 1));
+        moved = true;
+    } else if pgup {
+        *sel = Some(cur.saturating_sub(page));
+        moved = true;
+    }
+    ListKeys { moved, enter }
+}
+
+fn loading_list(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    parent: Option<&PathBuf>,
+) -> Option<PathBuf> {
+    let mut go = None;
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(fb_painted_id(), 0usize));
+    area.show(ui, |ui| {
+        if let Some(parent) = parent {
+            if ui.selectable_label(false, "..").clicked() {
+                go = Some(parent.clone());
+            }
+        }
+        ui.weak(tr("Loading..."));
+        let anim_on = ui.style().animation_time > 0.0;
+        let fill = crate::skeleton::fill(ui, anim_on);
+        let avail_w = ui.available_width().max(40.0);
+        for frac in [0.55_f32, 0.72, 0.44] {
+            let (r, _) = ui.allocate_exact_size(
+                egui::vec2((avail_w * frac).max(24.0), 12.0),
+                egui::Sense::hover(),
+            );
+            ui.painter().rect_filled(r, 3.0, fill);
+            ui.add_space(4.0);
+        }
+    });
+    go
+}
+
+#[allow(clippy::too_many_arguments)]
+fn folder_rows(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    row_h: f32,
+    n: usize,
+    sel: Option<usize>,
+    list_focused: bool,
+    parent: Option<&PathBuf>,
+    subdirs: &[(String, PathBuf)],
+) -> Option<PathBuf> {
+    let mut go = None;
+    let mut painted_rows = 0usize;
+    let has_parent = parent.is_some();
+    let sel_stroke = ui.visuals().selection.stroke;
+    let ring_stroke = egui::Stroke::new((sel_stroke.width + 1.0).max(2.0), sel_stroke.color);
+    let scroll_out = area.show_rows(ui, row_h, n, |ui, range| {
+        painted_rows = range.len();
+        for idx in range {
+            let is_sel = sel == Some(idx);
+            let (label, path) = if has_parent && idx == 0 {
+                ("..", parent)
+            } else if let Some((name, path)) = subdirs.get(idx - usize::from(has_parent)) {
+                (name.as_str(), Some(path))
+            } else {
+                continue;
+            };
+            let resp = ui.selectable_label(is_sel, label);
+            if list_focused && is_sel {
+                ui.painter().rect_stroke(
+                    resp.rect.shrink(1.0),
+                    crate::theme::tokens::RADIUS,
+                    ring_stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if resp.clicked() {
+                go = path.cloned();
+            }
+        }
+    });
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(fb_painted_id(), painted_rows);
+        data.insert_temp(fb_scroll_y_id(), scroll_out.state.clamped_offset().y);
+        data.insert_temp(fb_view_h_id(), scroll_out.inner_rect.height());
+    });
+    go
 }
 
 #[cfg(test)]
@@ -663,7 +796,6 @@ mod tests {
         let mut error = Some("old error".into());
         let listing = Some((cached.clone(), vec![("sub".into(), cached.join("sub"))]));
 
-        // Navigating via Go to an uncached dir clears error and does not cancel.
         assert!(!folder_browser_go(
             &slow.to_string_lossy(),
             &mut dir,
@@ -673,7 +805,6 @@ mod tests {
         assert_eq!(dir, slow);
         assert_eq!(error, None);
 
-        // Invalid path sets error and keeps current dir.
         assert!(!folder_browser_go(
             &base.join("missing").to_string_lossy(),
             &mut dir,
@@ -683,7 +814,6 @@ mod tests {
         assert_eq!(dir, slow);
         assert_eq!(error.as_deref(), Some("Not a folder"));
 
-        // Navigating back to the cached dir clears error and requests cancelling in-flight load.
         assert!(folder_browser_go(
             &cached.to_string_lossy(),
             &mut dir,
@@ -711,7 +841,7 @@ mod tests {
         d.set_dir_listing_paused(true);
         d.current = Some(Dialog::FolderBrowser {
             path_text: cached.display().to_string(),
-            dir: other.clone(),
+            dir: other,
             error: None,
             listing: Some((cached.clone(), vec![("sub".into(), cached.join("sub"))])),
         });
@@ -724,7 +854,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Run two frames so the auto-sized Window completes its initial sizing pass, then locate "Go" via AccessKit.
         let mut go_center = None;
         for _ in 0..2 {
             let mut frame = ctx.run_ui(input.clone(), |ui| show(ui.ctx(), &mut d, &mut out));
@@ -748,7 +877,6 @@ mod tests {
         );
         let go_center = go_center.expect("Go button bounds");
 
-        // Click "Go" to navigate back to `cached`.
         let mut click_input = input;
         click_input.events = vec![
             egui::Event::PointerMoved(go_center),

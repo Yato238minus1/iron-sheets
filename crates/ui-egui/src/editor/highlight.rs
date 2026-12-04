@@ -1,18 +1,18 @@
-//! Syntax highlighting for the editor: `Tok` / `TypTok` spans -> `LayoutJob` sections.
-//!
-//! Contract: sections never span a line break (egui caches layout per paragraph only then);
-//! texts above `PLAIN_ABOVE` bytes use the plain per-line layout.
+use super::live::UnitLook;
 use crate::theme::{EditorStyle, families};
 use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat};
 use egui::{Color32, FontFamily, FontId, Stroke};
+use iron_sheets_app_core::modules::{Deco, DecoStyle, Registry};
 use iron_sheets_app_core::services::{CodeClass, CodeHighlighter, CodeHl};
 use iron_sheets_core::FileKind;
 use iron_sheets_md::highlight::{IncrementalHighlighter, Tok, WindowHighlighter};
+use iron_sheets_md::live::Mark;
 use std::cell::RefCell;
+use std::ops::Range;
+use std::path::Path;
 
 pub const PLAIN_ABOVE: usize = iron_sheets_app_core::settings_model::DEFAULT_HIGHLIGHT_LIMIT;
 
-/// Size above which highlighting is skipped (setting `highlight_limit_kb`; the value lives in the core).
 pub fn limit() -> usize {
     #[cfg(test)]
     if let Some(l) = TEST_LIMIT.with(|c| c.get()) {
@@ -21,12 +21,9 @@ pub fn limit() -> usize {
     iron_sheets_app_core::settings_model::highlight_limit()
 }
 
-// Tests run in parallel: a test that lowers the limit must not change it for the others, so the override is per thread.
 #[cfg(test)]
 thread_local!(static TEST_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
 
-/// Highlighter caches kept per thread, one per recently shown text. `update` diffs the text against the cached
-/// one, so the right entry is found by similarity and no key from the caller is needed.
 const SLOTS: usize = 4;
 
 struct Slot<H> {
@@ -47,8 +44,6 @@ impl<H: Default> Cache<H> {
         }
     }
 
-    /// The cache whose text is most similar to `text` (`sim` = shared prefix + suffix bytes); a new or the
-    /// least recently used one when nothing is similar enough.
     fn pick_idx(&mut self, text_len: usize, sim: impl Fn(&H) -> usize) -> (usize, u64, &mut H) {
         self.clock += 1;
         let best = self
@@ -87,7 +82,6 @@ impl<H: Default> Cache<H> {
 #[derive(Default)]
 struct MdEntry {
     hl: IncrementalHighlighter,
-    /// `(line_byte_start, span_start_idx)` per line, plus sentinel `(text.len(), spans.len())`.
     lines: Vec<(u32, u32)>,
     fm_end: usize,
 }
@@ -96,20 +90,18 @@ struct MdEntry {
 #[derive(Default)]
 struct TypEntry {
     hl: iron_sheets_typst::IncrementalTypstHighlighter,
-    /// `(line_byte_start, span_start_idx)` per line, plus sentinel `(text.len(), spans.len())`.
     lines: Vec<(u32, u32)>,
-    /// Per-line span hashes for bounding `dirty` after incremental Typst updates.
     hashes: Vec<u64>,
 }
 
 thread_local! {
     static FORMATS: RefCell<Option<(EditorStyle, std::rc::Rc<Formats>)>> = const { RefCell::new(None) };
     static MD_CACHE: RefCell<Cache<MdEntry>> = const { RefCell::new(Cache::new()) };
+    static MD_LENIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[cfg(feature = "typst")]
     static TYP_CACHE: RefCell<Cache<TypEntry>> = const { RefCell::new(Cache::new()) };
 }
 
-/// Format table indices.
 #[derive(Clone, Copy)]
 enum F {
     Text,
@@ -141,8 +133,6 @@ enum F {
     Error,
     Operator,
     Func,
-    /// The code block colours, in `CodeClass` order.
-    /// Code text without a class (only with the code highlighter on): the normal text colour, as in the preview.
     CodePlain,
     CodeComment,
     CodeStr,
@@ -164,23 +154,16 @@ fn code_slot(c: CodeClass) -> F {
     }
 }
 
-/// Format table by slot, plus what must stay literal. `active` is false when no splitting can matter (the font has no
-/// ligatures, or everything may ligate).
 struct Formats {
     slots: Vec<TextFormat>,
     active: bool,
-    /// Ligatures off: every section is literal; otherwise only those with `CODE_MARK`.
     all_literal: bool,
 }
 
-/// Code slots (spans, fences, block text) carry this `expand_bg`; no other slot does (their default is 1.0).
 const CODE_MARK: f32 = 0.0;
 
-/// ASCII characters that programming fonts (Lilex) join into ligatures: `->` `<=>` `!=` `|>` `(*` `::` ...
 const LIGA: &[u8] = b"-<>=!:|/*&+.~#?_%^$\\@;()[]{}";
 
-/// Byte offsets inside `range` (exclusive of both ends) between two adjacent ligature characters of `text`.
-/// Starting a new section there keeps the font from joining them: runs of 2+ get one section per character.
 pub(crate) fn split_points(text: &str, range: std::ops::Range<usize>) -> Vec<usize> {
     let b = text.as_bytes();
     (range.start + 1..range.end)
@@ -189,14 +172,11 @@ pub(crate) fn split_points(text: &str, range: std::ops::Range<usize>) -> Vec<usi
 }
 
 impl Formats {
-    /// Sections of this format must stay literal.
     fn literal(&self, f: &TextFormat) -> bool {
         self.all_literal || f.expand_bg == CODE_MARK
     }
 }
 
-/// Splits the sections that must stay literal between adjacent ligature characters (after merging, so nothing
-/// merges back). `text` is what the section ranges index. Display only: the text is untouched.
 fn literalize(text: &str, secs: &mut Vec<LayoutSection>, fmts: &Formats) {
     if !fmts.active {
         return;
@@ -216,7 +196,6 @@ fn literalize(text: &str, secs: &mut Vec<LayoutSection>, fmts: &Formats) {
     if splits.is_empty() {
         return;
     }
-    // Move the sections over; only the split ones are cloned (once per piece).
     let old = std::mem::take(secs);
     secs.reserve(old.len() + splits.iter().map(|(_, p)| p.len()).sum::<usize>());
     let mut next = splits.into_iter().peekable();
@@ -236,7 +215,105 @@ fn literalize(text: &str, secs: &mut Vec<LayoutSection>, fmts: &Formats) {
     }
 }
 
-/// The format table for `style`, rebuilt only when the style changes.
+#[derive(Clone, Copy)]
+pub struct Decos<'a> {
+    pub reg: &'a Registry,
+    pub path: &'a Path,
+}
+
+pub const SQUIGGLE: Color32 = Color32::from_rgb(224, 64, 64);
+
+fn overlay(secs: &mut Vec<LayoutSection>, decos: &mut [Deco], fmts: &Formats) {
+    if decos.is_empty() {
+        return;
+    }
+    decos.sort_by_key(|d| d.range.start);
+    let link = fmts.slots[F::Link as usize].color;
+    let tint = fmts.slots[F::Highlight as usize].background;
+    let old = std::mem::take(secs);
+    secs.reserve(old.len() + decos.len() * 2);
+    let mut di = 0;
+    for s in old {
+        let (a, b) = (s.byte_range.start.0, s.byte_range.end.0);
+        while di < decos.len() && decos[di].range.end <= a {
+            di += 1;
+        }
+        if a == b || di >= decos.len() || decos[di].range.start >= b {
+            secs.push(s);
+            continue;
+        }
+        let mut at = a;
+        while at < b {
+            let mut end = b;
+            let mut format = s.format.clone();
+            for d in &decos[di..] {
+                if d.range.start > at {
+                    end = end.min(d.range.start);
+                    break;
+                }
+                if d.range.end > at {
+                    end = end.min(d.range.end);
+                    match d.style {
+                        DecoStyle::Squiggle => format.underline = Stroke::new(0.0, SQUIGGLE),
+                        DecoStyle::Underline => format.underline = Stroke::new(1.0, link),
+                        DecoStyle::Highlight => format.background = tint,
+                    }
+                }
+            }
+            secs.push(LayoutSection {
+                leading_space: if at == a { s.leading_space } else { 0.0 },
+                byte_range: ByteIndex(at)..ByteIndex(end),
+                format,
+            });
+            at = end;
+        }
+    }
+}
+
+fn decorate_para(
+    d: Decos,
+    para: &str,
+    skip: &[Range<usize>],
+    secs: &mut Vec<LayoutSection>,
+    fmts: &Formats,
+) -> bool {
+    let mut decos = Vec::new();
+    let pending = d.reg.decorate_all(d.path, para, skip, &mut decos);
+    overlay(secs, &mut decos, fmts);
+    pending
+}
+
+fn decorate_job(
+    d: Decos,
+    text: &str,
+    skips: &[Range<usize>],
+    secs: &mut Vec<LayoutSection>,
+    fmts: &Formats,
+) {
+    let mut all: Vec<Deco> = Vec::new();
+    let (mut at, mut si) = (0usize, 0usize);
+    let mut rel: Vec<Range<usize>> = Vec::new();
+    for line in text.split('\n') {
+        let end = at + line.len();
+        while si < skips.len() && skips[si].end <= at {
+            si += 1;
+        }
+        rel.clear();
+        let mut k = si;
+        while k < skips.len() && skips[k].start < end {
+            rel.push(skips[k].start.max(at) - at..skips[k].end.min(end) - at);
+            k += 1;
+        }
+        let from = all.len();
+        d.reg.decorate_all(d.path, line, &rel, &mut all);
+        for x in &mut all[from..] {
+            x.range = at + x.range.start..at + x.range.end;
+        }
+        at = end + 1;
+    }
+    overlay(secs, &mut all, fmts);
+}
+
 fn formats(style: &EditorStyle) -> std::rc::Rc<Formats> {
     FORMATS.with(|c| {
         let mut c = c.borrow_mut();
@@ -275,7 +352,6 @@ impl Formats {
         set(F::Strike, strike);
         let mut code = plain(style.code);
         code.background = style.code_bg;
-        // The default expands the background by 1 px: the next row's fill then covers the descender of `_` above it.
         code.expand_bg = CODE_MARK;
         set(F::Code, code.clone());
         let mut fence = plain(style.marker);
@@ -289,10 +365,7 @@ impl Formats {
         set(F::ListMark, with(fam.mono_bold.clone(), style.keyword));
         set(F::Quote, plain(style.quote));
         set(F::Comment, plain(style.comment));
-        set(
-            F::CommentItalic,
-            with(fam.mono_italic.clone(), style.comment),
-        );
+        set(F::CommentItalic, with(fam.mono_italic, style.comment));
         set(F::Math, plain(style.math));
         set(F::Tag, plain(style.tag));
         let mut hl = plain(style.text);
@@ -360,7 +433,6 @@ fn md_slot(tok: Tok) -> F {
     }
 }
 
-/// `toks` with the code lines of fenced blocks split at the highlighter's `spans` (sorted, disjoint).
 fn with_code(toks: &[(u32, Tok)], spans: &[(usize, usize, Option<CodeClass>)]) -> Vec<(u32, F)> {
     let mut out = Vec::with_capacity(toks.len() + spans.len() * 2);
     let (mut at, mut si) = (0usize, 0usize);
@@ -397,8 +469,6 @@ fn with_code(toks: &[(u32, Tok)], spans: &[(usize, usize, Option<CodeClass>)]) -
     out
 }
 
-/// Builds the job: one section per token (equal neighbouring formats merged inside a line), none spanning a
-/// line break. `tokens` are `(length, format slot)` and tile `text`.
 fn build_job(
     text: &str,
     wrap_width: f32,
@@ -439,7 +509,6 @@ fn plain_job(text: &str, style: &EditorStyle, wrap_width: f32) -> LayoutJob {
     job.wrap.max_width = wrap_width;
     let fmt = TextFormat::simple(style.font_id.clone(), style.text);
     if text.len() > limit() {
-        // One section per line is still required (paragraph caching), but nothing else is computed.
         job.text.reserve(text.len());
     }
     for line in text.split_inclusive('\n') {
@@ -456,28 +525,12 @@ pub fn big_partial() -> bool {
     iron_sheets_app_core::docs::highlight_big_partial()
 }
 
-/// True when `text` is laid out through the big-note path (no whole-text job).
 pub fn is_big(text_len: usize) -> bool {
     text_len > limit()
 }
 
-/// Which kinds get a highlighter in the big-note path (Markdown only: a Typst parse is whole-tree, see the README).
 pub fn big_highlighted(kind: FileKind) -> bool {
     big_partial() && kind == FileKind::Markdown
-}
-
-/// Multi-line exact notes at or above 4 KB use `LineCache::layout_big` with `IncrementalSource` so keystrokes
-/// only shape the edited/visible paragraphs instead of rebuilding a whole-note `LayoutJob`.
-pub(super) fn is_incremental_exact(text: &str, kind: FileKind) -> bool {
-    text.len() >= 4096
-        && text.len() <= limit()
-        && match kind {
-            FileKind::Markdown => true,
-            #[cfg(feature = "typst")]
-            FileKind::Typst => true,
-            _ => false,
-        }
-        && text.contains('\n')
 }
 
 fn common_prefix_boundary(a: &str, b: &str) -> usize {
@@ -552,8 +605,6 @@ impl MdEntry {
         let last_idx = self.lines.len().saturating_sub(1);
         let mut start_line = dirty_line.min(last_idx);
         let mut end_line = (dirty_line + redone).min(last_idx);
-        // Changing a fence opener, body line, or closer can alter `codehl` colors for the entire block even when
-        // `IncrementalHighlighter` stops after 1-2 lines. Expand `dirty` across any touched fenced block.
         let spans = self.hl.tokens();
         let line_has = |idx: usize, tok: Tok| -> bool {
             let (a, b) = (self.lines[idx].1 as usize, self.lines[idx + 1].1 as usize);
@@ -635,7 +686,6 @@ impl TypEntry {
         self.hl.update(text);
         self.rebuild_lines(text);
         if self.hl.incremental_updates() == old_inc {
-            // Non-incremental rebuild (syntax diagnostics or inconsistent root children): any line may have changed.
             return 0..text.len();
         }
         let n_old = old_hashes.len();
@@ -665,23 +715,19 @@ impl TypEntry {
     }
 }
 
-/// Sections for the paragraphs of a big note, from a `WindowHighlighter` (or plain when `hl` is `None`).
 pub struct BigSource<'a> {
     hl: Option<&'a WindowHighlighter>,
     fmts: std::rc::Rc<Formats>,
     plain: TextFormat,
-    /// Language colours of fenced blocks; `memo` keeps the spans of the block the last code line was in.
     code: Option<&'a dyn CodeHighlighter>,
     memo: std::cell::RefCell<Option<Memo>>,
-    /// The last `sections` call used a block whose colours were still pending.
     pending: std::cell::Cell<bool>,
+    decos: Option<Decos<'a>>,
 }
 
 type CodeSpan = (usize, usize, Option<CodeClass>);
-/// Spans of one fenced block: its body range, the spans, and whether any of them is still a pending result (stand-in colours).
 type Memo = (std::ops::Range<usize>, Vec<CodeSpan>, bool);
 
-/// `block_spans` for a block of `text`; the flag tells that `code` answered `Pending` for it.
 fn block_memo(
     code: &dyn CodeHighlighter,
     text: &str,
@@ -705,17 +751,21 @@ pub fn big_source<'a>(hl: Option<&'a WindowHighlighter>, style: &EditorStyle) ->
         code: None,
         memo: Default::default(),
         pending: Default::default(),
+        decos: None,
     }
 }
 
 impl<'a> BigSource<'a> {
-    /// Colours the code blocks of Markdown paragraphs with `code` (only blocks of the paragraphs asked for are requested).
     pub fn with_code(mut self, code: Option<&'a dyn CodeHighlighter>) -> Self {
         self.code = code;
         self
     }
 
-    /// Code spans of the fenced block that has the line starting at `ls` in its body, shifted by `-ls`.
+    pub fn with_decos(mut self, decos: Option<Decos<'a>>) -> Self {
+        self.decos = decos.filter(|_| self.hl.is_some());
+        self
+    }
+
     fn code_spans(
         &self,
         code: &dyn CodeHighlighter,
@@ -795,7 +845,6 @@ fn emit_line_sections<T: Copy>(
 ) {
     let mut at = line_start;
     if start == end {
-        // An empty line: egui takes the height from the (empty) section of its line break.
         for &(len, tok) in spans {
             let span_end = at + len as usize;
             if span_end > start {
@@ -884,7 +933,6 @@ fn emit_code_sections(
     }
 }
 
-/// Finds the enclosing `(opener, body)` byte ranges for an unquoted, unindented Markdown fenced code block.
 fn md_fence_block(
     text: &str,
     lines: &[(u32, u32)],
@@ -922,7 +970,6 @@ fn md_fence_block(
     Some((opener_start..opener_end, opener_end..lines[hi].0 as usize))
 }
 
-/// Sections for the paragraphs of an exact-highlighted note, backed by `MD_CACHE` or `TYP_CACHE`.
 pub(super) struct IncrementalSource<'a> {
     kind: FileKind,
     fmts: std::rc::Rc<Formats>,
@@ -930,8 +977,10 @@ pub(super) struct IncrementalSource<'a> {
     code: Option<&'a dyn CodeHighlighter>,
     memo: std::cell::RefCell<Option<Memo>>,
     pending: std::cell::Cell<bool>,
-    /// `(slot_idx, cache_stamp)` verified to hold `text` (avoids re-diffing across paragraphs in a frame).
     slot: std::cell::Cell<Option<(usize, u64)>>,
+    decos: Option<Decos<'a>>,
+    live: Option<&'a super::live::Live>,
+    glyphs: RefCell<Vec<(Range<usize>, char)>>,
 }
 
 pub(super) fn incremental_source<'a>(
@@ -943,6 +992,7 @@ pub(super) fn incremental_source<'a>(
     let src = incremental_source_lazy(kind, style, code);
     let dirty = match kind {
         FileKind::Markdown => MD_CACHE.with(|cell| {
+            md_rule_check();
             let mut cache = cell.borrow_mut();
             let (idx, stamp, entry) = cache.pick_idx(text.len(), |e| e.hl.similarity(text));
             let dirty = entry.update(text);
@@ -975,6 +1025,16 @@ pub(super) fn incremental_source_lazy<'a>(
         memo: Default::default(),
         pending: Default::default(),
         slot: std::cell::Cell::new(None),
+        decos: None,
+        live: None,
+        glyphs: RefCell::default(),
+    }
+}
+
+fn md_rule_check() {
+    let now = iron_sheets_md::math::lenient();
+    if MD_LENIENT.with(|c| c.replace(now)) != now {
+        MD_CACHE.with(|cell| cell.borrow_mut().slots.clear());
     }
 }
 
@@ -983,6 +1043,7 @@ fn with_md_slot<R>(
     slot_cell: &std::cell::Cell<Option<(usize, u64)>>,
     f: impl FnOnce(&MdEntry) -> R,
 ) -> R {
+    md_rule_check();
     MD_CACHE.with(|cell| {
         if let Some((idx, stamp)) = slot_cell.get() {
             let cache = cell.borrow();
@@ -1000,6 +1061,40 @@ fn with_md_slot<R>(
         slot_cell.set(Some((idx, stamp)));
         f(entry)
     })
+}
+
+#[cfg(feature = "typst")]
+pub fn typst_in_math(text: &str, cursor: usize) -> bool {
+    TYP_CACHE
+        .with(|cell| {
+            let cache = cell.try_borrow().ok()?;
+            let slot = cache.slots.iter().find(|s| s.hl.hl.text() == text)?;
+            slot.hl.hl.in_math(cursor)
+        })
+        .unwrap_or_else(|| iron_sheets_typst::in_math(text, cursor))
+}
+
+#[cfg(feature = "spell")]
+pub(super) fn skip_ranges_at(
+    text: &str,
+    big: Option<&iron_sheets_md::WindowHighlighter>,
+    start: usize,
+    end: usize,
+) -> Option<Vec<Range<usize>>> {
+    use iron_sheets_app_core::modules::skip_ranges;
+    let mut out = Vec::new();
+    if is_big(text.len()) {
+        let mut toks = Vec::new();
+        big?.tokens(text, start, end, &mut toks);
+        skip_ranges(&toks, start, start, end, &mut out);
+    } else {
+        with_md_slot(text, &std::cell::Cell::new(None), |e| {
+            if let Some((_, ls, a, b)) = line_slice(&e.lines, start) {
+                skip_ranges(&e.hl.tokens()[a..b], ls, start, end, &mut out);
+            }
+        });
+    }
+    Some(out)
 }
 
 #[cfg(feature = "typst")]
@@ -1027,6 +1122,253 @@ fn with_typ_slot<R>(
     })
 }
 
+pub(super) fn task_box_at(text: &str, at: usize) -> Option<usize> {
+    with_md_slot(text, &std::cell::Cell::new(None), |entry| {
+        let (li, line_start, sp0, sp1) = line_slice(&entry.lines, at)?;
+        let line_end = entry.lines[li + 1].0 as usize;
+        let mut marks = Vec::new();
+        iron_sheets_md::live::marks(
+            &text[line_start..line_end],
+            &entry.hl.tokens()[sp0..sp1],
+            &mut marks,
+        );
+        marks
+            .iter()
+            .find(|(r, m)| {
+                matches!(m, Mark::Glyph('☐' | '☑'))
+                    && (line_start + r.start..=line_start + r.start + 3).contains(&at)
+            })
+            .map(|(r, _)| line_start + r.start)
+    })
+}
+
+impl<'a> IncrementalSource<'a> {
+    pub(super) fn with_decos(mut self, decos: Option<Decos<'a>>) -> Self {
+        self.decos = decos.filter(|_| self.kind == FileKind::Markdown);
+        self
+    }
+
+    pub(super) fn with_live(mut self, live: Option<&'a super::live::Live>) -> Self {
+        self.live = live.filter(|_| self.kind == FileKind::Markdown);
+        self
+    }
+
+    pub(super) fn cells(
+        &self,
+        text: &str,
+        line: Range<usize>,
+        cells: impl Iterator<Item = Range<usize>>,
+        source: Option<usize>,
+    ) -> Vec<(String, Vec<LayoutSection>)> {
+        let (mut out, mut marks) = (Vec::new(), Vec::new());
+        self.raw_sections(text, line.start, line.end, &mut out, None, Some(&mut marks));
+        let l = &text[line.clone()];
+        literalize(l, &mut out, &self.fmts);
+        let raw = source.map(|_| out.clone());
+        marks.retain(|m| m.1 == Mark::Hide);
+        marks.extend(l.match_indices("\\|").map(|(i, _)| (i..i + 1, Mark::Hide)));
+        live_style(&marks, false, &self.fmts, &mut out, &mut Vec::new());
+        cells
+            .enumerate()
+            .map(|(k, c)| {
+                let out = raw.as_ref().filter(|_| source == Some(k)).unwrap_or(&out);
+                let (a, z) = (c.start - line.start, c.end - line.start);
+                let mut secs: Vec<LayoutSection> = out
+                    .iter()
+                    .filter(|s| s.byte_range.end.0 > a && s.byte_range.start.0 < z)
+                    .map(|s| LayoutSection {
+                        leading_space: 0.0,
+                        byte_range: ByteIndex(s.byte_range.start.0.max(a) - a)
+                            ..ByteIndex(s.byte_range.end.0.min(z) - a),
+                        format: s.format.clone(),
+                    })
+                    .collect();
+                if secs.is_empty() {
+                    secs.push(LayoutSection {
+                        leading_space: 0.0,
+                        byte_range: ByteIndex(0)..ByteIndex(z - a),
+                        format: self.plain.clone(),
+                    });
+                }
+                (text[c].to_owned(), secs)
+            })
+            .collect()
+    }
+
+    pub(super) fn find_blocks(&self, text: &str, live: &mut super::live::Live, row_h: f32) {
+        if self.kind == FileKind::Markdown {
+            with_md_slot(text, &self.slot, |e| live.set_blocks(&e.hl, row_h));
+        }
+    }
+}
+
+pub(super) const HEADING_SCALE: [f32; 6] = [1.5, 1.3, 1.15, 1.0, 1.0, 1.0];
+const HIDDEN_SIZE: f32 = 0.05;
+
+fn conceal(f: &mut TextFormat) {
+    f.font_id.size = HIDDEN_SIZE;
+    f.color = Color32::TRANSPARENT;
+    f.background = Color32::TRANSPARENT;
+    f.underline = Stroke::NONE;
+    f.strikethrough = Stroke::NONE;
+}
+
+fn restyle_range(secs: &mut Vec<LayoutSection>, r: &Range<usize>, f: impl Fn(&mut TextFormat)) {
+    let old = std::mem::take(secs);
+    for s in old {
+        let (a, b) = (s.byte_range.start.0, s.byte_range.end.0);
+        if b <= r.start || a >= r.end {
+            secs.push(s);
+            continue;
+        }
+        let (x, y) = (a.max(r.start), b.min(r.end));
+        if a < x {
+            secs.push(LayoutSection {
+                byte_range: ByteIndex(a)..ByteIndex(x),
+                ..s.clone()
+            });
+        }
+        let mut mid = LayoutSection {
+            leading_space: if a < x { 0.0 } else { s.leading_space },
+            byte_range: ByteIndex(x)..ByteIndex(y),
+            format: s.format.clone(),
+        };
+        f(&mut mid.format);
+        secs.push(mid);
+        if y < b {
+            secs.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: ByteIndex(y)..ByteIndex(b),
+                format: s.format,
+            });
+        }
+    }
+}
+
+fn live_style(
+    marks: &[(Range<usize>, Mark)],
+    revealed: bool,
+    fmts: &Formats,
+    secs: &mut Vec<LayoutSection>,
+    glyphs: &mut Vec<(Range<usize>, char)>,
+) {
+    for (r, m) in marks {
+        match *m {
+            Mark::Heading(n) => restyle_range(secs, r, |f| {
+                f.font_id.size *= HEADING_SCALE[(n.clamp(1, 6) - 1) as usize]
+            }),
+            _ if revealed => {}
+            Mark::Hide => restyle_range(secs, r, conceal),
+            Mark::Glyph(c) => glyphs.push((r.clone(), c)),
+            Mark::Callout(g) => restyle_range(secs, r, |f| f.color = super::live::callout_color(g)),
+            Mark::Html(st) => restyle_range(secs, r, |f| html_format(f, st, fmts)),
+        }
+    }
+}
+
+fn html_format(f: &mut TextFormat, st: iron_sheets_md::Style, fmts: &Formats) {
+    use iron_sheets_md::Style as S;
+    let slot = |k: F| &fmts.slots[k as usize];
+    match (st.contains(S::BOLD), st.contains(S::ITALIC)) {
+        (true, true) => f.font_id.family = slot(F::BoldItalic).font_id.family.clone(),
+        (true, false) => f.font_id.family = slot(F::Bold).font_id.family.clone(),
+        (false, true) => f.font_id.family = slot(F::Italic).font_id.family.clone(),
+        _ => {}
+    }
+    if st.contains(S::CODE) || st.contains(S::KBD) {
+        (f.color, f.background, f.expand_bg) = (
+            slot(F::Code).color,
+            slot(F::Code).background,
+            slot(F::Code).expand_bg,
+        );
+    }
+    if st.contains(S::HIGHLIGHT) {
+        f.background = slot(F::Highlight).background;
+    }
+    if st.contains(S::STRIKE) {
+        f.strikethrough = Stroke::new(1.0, f.color);
+    }
+    if st.contains(S::UNDERLINE) {
+        f.underline = Stroke::new(1.0, f.color);
+    }
+    if st.contains(S::SUP) || st.contains(S::SUB) {
+        f.font_id.size *= 0.75;
+        f.valign = if st.contains(S::SUP) {
+            egui::Align::TOP
+        } else {
+            egui::Align::BOTTOM
+        };
+    }
+}
+
+fn inline_math_style(
+    live: &super::live::Live,
+    start: usize,
+    end: usize,
+    secs: &mut Vec<LayoutSection>,
+    glyphs: &mut Vec<(Range<usize>, char)>,
+) {
+    let mut tall = false;
+    for (r, look, k) in live.inline_looks(start, end) {
+        match (look, live.metrics) {
+            (super::live::Look::Math(bm, s), Some((l, a, nbsp))) => {
+                let (l, a, b) = (l * k, a * k, bm.baseline_pt * 4.0 / 3.0);
+                let rh = l.max(l + 2.0 * (b - a)).max(2.0 * (s.y - b) + 2.0 * a - l);
+                restyle_range(secs, &r, conceal);
+                restyle_range(secs, &(r.start..r.start + 1), |f| {
+                    f.font_id.size = (s.x / nbsp).max(HIDDEN_SIZE);
+                    f.line_height = Some(rh);
+                });
+                glyphs.push((r.start..r.start + 1, '\u{a0}'));
+                tall = true;
+            }
+            (super::live::Look::Failed(_), _) => {
+                restyle_range(secs, &r, |f| f.color = Color32::from_rgb(220, 70, 70))
+            }
+            _ => {}
+        }
+    }
+    if tall {
+        secs.iter_mut()
+            .for_each(|s| s.format.valign = egui::Align::Center);
+        glyphs.sort_by_key(|g| g.0.start);
+    }
+}
+
+fn substitute_glyphs(
+    unit: &str,
+    glyphs: &[(Range<usize>, char)],
+    secs: &mut [LayoutSection],
+) -> String {
+    let mut out = String::with_capacity(unit.len() + 2 * glyphs.len());
+    let mut moved: Vec<(usize, isize)> = Vec::new();
+    let mut gi = 0;
+    for (i, c) in unit.char_indices() {
+        while gi < glyphs.len() && glyphs[gi].0.end <= i {
+            gi += 1;
+        }
+        match glyphs.get(gi).filter(|g| g.0.start <= i) {
+            Some(&(_, g)) => {
+                out.push(g);
+                let grown =
+                    moved.last().map_or(0, |m| m.1) + g.len_utf8() as isize - c.len_utf8() as isize;
+                moved.push((i + c.len_utf8(), grown));
+            }
+            None => out.push(c),
+        }
+    }
+    let at = |b: usize| {
+        (b as isize
+            + moved[..moved.partition_point(|m| m.0 <= b)]
+                .last()
+                .map_or(0, |m| m.1)) as usize
+    };
+    for s in secs {
+        s.byte_range = ByteIndex(at(s.byte_range.start.0))..ByteIndex(at(s.byte_range.end.0));
+    }
+    out
+}
+
 impl super::paragraphs::Sections for IncrementalSource<'_> {
     fn base_format(&self) -> TextFormat {
         self.plain.clone()
@@ -1038,13 +1380,88 @@ impl super::paragraphs::Sections for IncrementalSource<'_> {
 
     fn sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<LayoutSection>) {
         self.pending.set(false);
-        self.raw_sections(text, start, end, out);
+        let mut skip = Vec::new();
+        let mut marks = Vec::new();
+        self.raw_sections(
+            text,
+            start,
+            end,
+            out,
+            self.decos.is_some().then_some(&mut skip),
+            self.live
+                .filter(|l| !l.source)
+                .is_some()
+                .then_some(&mut marks),
+        );
         literalize(&text[start..end], out, &self.fmts);
+        if let Some(d) = self.decos.filter(|_| start < end) {
+            if decorate_para(d, &text[start..end], &skip, out, &self.fmts) {
+                self.pending.set(true);
+            }
+        }
+        if let Some(live) = self.live {
+            let mut glyphs = self.glyphs.borrow_mut();
+            glyphs.clear();
+            let content = 0..text[start..end].trim_end_matches(['\n', '\r']).len();
+            match live.unit(start, end) {
+                UnitLook::Text { revealed } => {
+                    live_style(&marks, revealed, &self.fmts, out, &mut glyphs);
+                    inline_math_style(live, start, end, out, &mut glyphs);
+                }
+                UnitLook::Failed => {
+                    restyle_range(out, &content, |f| f.color = Color32::from_rgb(220, 70, 70))
+                }
+                UnitLook::Source => {}
+                UnitLook::Props => {
+                    if let Some((_, v)) = iron_sheets_md::live::property(&text[start..end]) {
+                        restyle_range(out, &v, |f| f.color = self.plain.color);
+                    }
+                }
+                UnitLook::Boxed(_) => out
+                    .iter_mut()
+                    .for_each(|s| s.format.valign = egui::Align::TOP),
+                UnitLook::Hidden(_) if content.end == end - start => {
+                    if out.is_empty() {
+                        out.push(LayoutSection {
+                            leading_space: 0.0,
+                            byte_range: ByteIndex(0)..ByteIndex(0),
+                            format: self.plain.clone(),
+                        });
+                    }
+                    out.iter_mut().for_each(|s| conceal(&mut s.format));
+                }
+                UnitLook::Hidden(_) => restyle_range(out, &content, conceal),
+            }
+        }
+    }
+
+    fn substitute(&self, unit: &str, secs: &mut Vec<LayoutSection>) -> Option<String> {
+        let glyphs = std::mem::take(&mut *self.glyphs.borrow_mut());
+        (!glyphs.is_empty()).then(|| substitute_glyphs(unit, &glyphs, secs))
+    }
+
+    fn state(&self, start: usize, end: usize) -> u64 {
+        self.live.map_or(0, |l| l.state(start, end))
+    }
+
+    fn replaced(&self, start: usize, end: usize) -> Option<f32> {
+        match self.live?.unit(start, end) {
+            UnitLook::Hidden(h) | UnitLook::Boxed(h) => Some(h),
+            _ => None,
+        }
     }
 }
 
 impl IncrementalSource<'_> {
-    fn raw_sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<LayoutSection>) {
+    fn raw_sections(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        out: &mut Vec<LayoutSection>,
+        skip: Option<&mut Vec<Range<usize>>>,
+        marks: Option<&mut Vec<(Range<usize>, Mark)>>,
+    ) {
         out.clear();
         if text.is_empty() {
             return;
@@ -1056,6 +1473,22 @@ impl IncrementalSource<'_> {
                 };
                 let spans = entry.hl.tokens();
                 let line_spans = &spans[sp0..sp1];
+                if let Some(skip) = skip {
+                    iron_sheets_app_core::modules::skip_ranges(
+                        line_spans, line_start, start, end, skip,
+                    );
+                }
+                if let Some(marks) = marks {
+                    let mut line = Vec::new();
+                    let line_end = entry.lines[li + 1].0 as usize;
+                    iron_sheets_md::live::marks(&text[line_start..line_end], line_spans, &mut line);
+                    let (a, b) = (start - line_start, end - line_start);
+                    marks.extend(
+                        line.into_iter()
+                            .filter(|(r, _)| r.end > a && r.start < b)
+                            .map(|(r, m)| (r.start.max(a) - a..r.end.min(b) - a, m)),
+                    );
+                }
                 if let Some(code) = self
                     .code
                     .filter(|_| line_spans.iter().any(|&(_, t)| t == Tok::CodeBlock))
@@ -1105,13 +1538,26 @@ impl super::paragraphs::Sections for BigSource<'_> {
 
     fn sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<LayoutSection>) {
         self.pending.set(false);
-        self.raw_sections(text, start, end, out);
+        let toks = self.raw_sections(text, start, end, out);
         literalize(&text[start..end], out, &self.fmts);
+        if let Some(d) = self.decos.filter(|_| start < end) {
+            let mut skip = Vec::new();
+            iron_sheets_app_core::modules::skip_ranges(&toks, start, start, end, &mut skip);
+            if decorate_para(d, &text[start..end], &skip, out, &self.fmts) {
+                self.pending.set(true);
+            }
+        }
     }
 }
 
 impl BigSource<'_> {
-    fn raw_sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<LayoutSection>) {
+    fn raw_sections(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        out: &mut Vec<LayoutSection>,
+    ) -> Vec<(u32, Tok)> {
         out.clear();
         let Some(hl) = self.hl else {
             out.push(LayoutSection {
@@ -1119,14 +1565,13 @@ impl BigSource<'_> {
                 byte_range: ByteIndex(0)..ByteIndex(end - start),
                 format: self.plain.clone(),
             });
-            return;
+            return Vec::new();
         };
         let mut toks = Vec::new();
         hl.tokens(text, start, end, &mut toks);
         let mut at = start;
         let mut last: Option<F> = None;
         if start == end {
-            // An empty line: egui takes the height from the (empty) section of its line break.
             if let Some(&(_, tok)) = toks.first() {
                 out.push(LayoutSection {
                     leading_space: 0.0,
@@ -1134,16 +1579,16 @@ impl BigSource<'_> {
                     format: self.fmts.slots[md_slot(tok) as usize].clone(),
                 });
             }
-            return;
+            return toks;
         }
-        let toks: Vec<(u32, F)> = match self
+        let slots: Vec<(u32, F)> = match self
             .code
             .filter(|_| toks.iter().any(|t| t.1 == Tok::CodeBlock))
         {
             Some(code) => with_code(&toks, &self.code_spans(code, hl, text, start, end)),
             None => toks.iter().map(|&(l, t)| (l, md_slot(t))).collect(),
         };
-        for (len, slot) in toks {
+        for (len, slot) in slots {
             if at >= end {
                 break;
             }
@@ -1161,6 +1606,7 @@ impl BigSource<'_> {
             last = Some(slot);
             at += len as usize;
         }
+        toks
     }
 }
 
@@ -1168,7 +1614,6 @@ pub fn layout(text: &str, kind: FileKind, style: &EditorStyle, wrap_width: f32) 
     layout_with(text, kind, style, wrap_width, None)
 }
 
-/// `layout`, with the fenced code blocks of a Markdown text coloured by `code` (see `codehl`).
 pub fn layout_with(
     text: &str,
     kind: FileKind,
@@ -1176,11 +1621,24 @@ pub fn layout_with(
     wrap_width: f32,
     code: Option<&dyn CodeHighlighter>,
 ) -> LayoutJob {
+    layout_decorated(text, kind, style, wrap_width, code, None)
+}
+
+pub fn layout_decorated(
+    text: &str,
+    kind: FileKind,
+    style: &EditorStyle,
+    wrap_width: f32,
+    code: Option<&dyn CodeHighlighter>,
+    decos: Option<Decos>,
+) -> LayoutJob {
     if text.len() > limit() || text.is_empty() {
         return plain_job(text, style, wrap_width);
     }
+    let mut skips = Vec::new();
     let job = match kind {
         FileKind::Markdown => MD_CACHE.with(|cell| {
+            md_rule_check();
             let mut cache = cell.borrow_mut();
             let slot = cache.pick(text.len(), |e| e.hl.similarity(text));
             let old_len = slot.hl.text().len();
@@ -1189,6 +1647,9 @@ pub fn layout_with(
                 slot.lines.clear();
             }
             let toks = slot.hl.tokens();
+            if decos.is_some() {
+                iron_sheets_app_core::modules::skip_ranges(toks, 0, 0, text.len(), &mut skips);
+            }
             let spans = code
                 .map(|c| super::codehl::spans(text, toks, |lang, body| c.get(lang, body)))
                 .unwrap_or_default();
@@ -1241,6 +1702,9 @@ pub fn layout_with(
     }
     let mut job = job;
     literalize(&job.text, &mut job.sections, &formats(style));
+    if let Some(d) = decos.filter(|_| kind == FileKind::Markdown) {
+        decorate_job(d, &job.text, &skips, &mut job.sections, &formats(style));
+    }
     job
 }
 
@@ -1269,6 +1733,7 @@ fn typ_slot(tok: iron_sheets_typst::TypTok) -> F {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
     use iron_sheets_app_core::theme_model::editor_colors;
@@ -1277,7 +1742,6 @@ mod tests {
         EditorStyle::from_model(&editor_colors(false, 14.0))
     }
 
-    /// Format of every byte, from the sections.
     fn per_byte(job: &LayoutJob) -> Vec<TextFormat> {
         let mut v = Vec::with_capacity(job.text.len());
         for s in &job.sections {
@@ -1312,7 +1776,6 @@ mod tests {
         t
     }
 
-    /// The layout of an edited text (incremental) equals the layout of the same text highlighted from scratch.
     #[test]
     fn markdown_incremental_layout_equals_fresh() {
         let st = style();
@@ -1332,8 +1795,6 @@ mod tests {
             );
             let job = layout(&text, FileKind::Markdown, &st, 500.0);
             check_job(&job, &text);
-            // fresh: a text no cache matches closely (reversed order of calls through a different cache slot count is
-            // not possible, so compare against the reference highlighter directly)
             let mut spans = Vec::new();
             iron_sheets_md::highlight(&text, &mut spans);
             let fm = Formats::new(&st);
@@ -1345,6 +1806,23 @@ mod tests {
             }
             assert!(per_byte(&job) == want, "edit {i}");
         }
+    }
+
+    fn whole(
+        ui: &egui::Ui,
+        c: &super::super::paragraphs::LineCache,
+        wrap: f32,
+    ) -> std::sync::Arc<egui::Galley> {
+        let units: Vec<_> = (0..c.len())
+            .filter_map(|i| c.paragraph(i).map(|(_, g)| g.clone()))
+            .collect();
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = wrap;
+        std::sync::Arc::new(egui::Galley::concat(
+            std::sync::Arc::new(job),
+            &units,
+            ui.pixels_per_point(),
+        ))
     }
 
     fn same_galley(a: &egui::Galley, b: &egui::Galley, ctx: &str) {
@@ -1371,11 +1849,148 @@ mod tests {
         }
     }
 
-    /// The big-note path (paragraphs highlighted on demand from block states, layout reused across edits) lays out exactly
-    /// what the whole-note job does, for random edits and random viewports.
+    #[test]
+    fn glyph_substitution_moves_the_sections_with_the_text() {
+        let f = TextFormat::default();
+        let sec = |a: usize, b: usize| LayoutSection {
+            leading_space: 0.0,
+            byte_range: ByteIndex(a)..ByteIndex(b),
+            format: f.clone(),
+        };
+        let mut secs = vec![sec(0, 1), sec(1, 2), sec(2, 5), sec(5, 8)];
+        let shown = substitute_glyphs("- [ ] a\n", &[(0..1, '•'), (2..3, '☐')], &mut secs);
+        assert_eq!(shown, "• ☐ ] a\n");
+        assert_eq!(
+            shown.chars().count(),
+            "- [ ] a\n".chars().count(),
+            "carets map by char index"
+        );
+        let ranges: Vec<_> = secs
+            .iter()
+            .map(|s| (s.byte_range.start.0, s.byte_range.end.0))
+            .collect();
+        assert_eq!(ranges, [(0, 3), (3, 4), (4, 9), (9, 12)]);
+        use super::super::live::revealed;
+        assert!(
+            revealed(&[3..3], 0, 3)
+                && revealed(&[3..3], 3, 6)
+                && !revealed(&[3..3], 4, 6)
+                && !revealed(&[], 0, 9)
+        );
+    }
+
+    #[test]
+    fn live_lines_of_markers_only_keep_their_height() {
+        use super::super::paragraphs::{LineCache, View};
+        let st = style();
+        let text = "#\n# \n- \n> \nx\ny\n";
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 500.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let view = View::all();
+            let mut cache = LineCache::default();
+            let caret = super::super::live::Live::new(vec![text.len() - 2..text.len() - 2]);
+            let (src, dirty) = incremental_source(text, FileKind::Markdown, &st, None);
+            cache.layout_big(ui, text, 500.0, &src.with_live(Some(&caret)), dirty, &view);
+            let h = |i: usize| cache.paragraph(i).map_or(0.0, |(_, g)| g.rect.height());
+            let row = h(4);
+            for i in 0..4 {
+                assert!(
+                    h(i) >= row * 0.9,
+                    "line {i} keeps its height: {} vs {row}",
+                    h(i)
+                );
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn live_preview_conceals_outside_the_caret_line_and_restates_two_units() {
+        use super::super::paragraphs::{LineCache, View};
+        let st = style();
+        let text = "# Title\n**b** x\n- item\n";
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 500.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let view = View::all();
+            let mut cache = LineCache::default();
+            let shown = |c: &LineCache, i: usize| {
+                c.paragraph(i)
+                    .map(|(_, g)| (g.job.text.clone(), g.rect.width()))
+                    .unwrap_or_default()
+            };
+            let at_top = super::super::live::Live::new(vec![0..0]);
+            let (src, dirty) = incremental_source(text, FileKind::Markdown, &st, None);
+            let src = src.with_live(Some(&at_top));
+            cache.layout_big(ui, text, 500.0, &src, dirty, &view);
+            let (t0, w0) = shown(&cache, 0);
+            assert!(
+                t0.starts_with("# Title"),
+                "the caret line is source: {t0:?}"
+            );
+            let w1 = shown(&cache, 1).1;
+            assert!(
+                w1 < w0 * 0.6,
+                "`**` hidden: the line is narrower than `**b** x` would be"
+            );
+            assert!(
+                shown(&cache, 2).0.starts_with("• item"),
+                "a bullet: {:?}",
+                shown(&cache, 2).0
+            );
+            let mid = cache.paragraph(1).map(|(_, g)| g.clone());
+            let below = super::super::live::Live::new(vec![
+                text.find("- item").unwrap_or(0)..text.find("- item").unwrap_or(0),
+            ]);
+            let (src, _) = incremental_source(text, FileKind::Markdown, &st, None);
+            assert!(
+                cache
+                    .restate(ui, &view, &src.with_live(Some(&below)))
+                    .is_some()
+            );
+            assert!(
+                shown(&cache, 0).1 < w0,
+                "the heading conceals its `# ` once the caret left"
+            );
+            assert!(shown(&cache, 2).0.starts_with("- item"));
+            assert!(
+                mid.zip(cache.paragraph(1))
+                    .is_some_and(|(a, (_, b))| std::sync::Arc::ptr_eq(&a, b)),
+                "the line in between is kept"
+            );
+            let (src, _) = incremental_source(text, FileKind::Markdown, &st, None);
+            assert!(
+                cache
+                    .restate(ui, &view, &src.with_live(Some(&below)))
+                    .is_none(),
+                "nothing changed: nothing to do"
+            );
+            let (src, _) = incremental_source(text, FileKind::Markdown, &st, None);
+            assert!(cache.restate(ui, &view, &src).is_some(), "back to Source");
+            assert!(
+                shown(&cache, 2).0.starts_with("- item") && shown(&cache, 1).1 > w1 * 2.0,
+                "`**b** x` in full again"
+            );
+        });
+        out.textures_delta.clear();
+    }
+
     #[test]
     fn big_path_equals_whole_note_layout() {
-        use super::super::paragraphs::{LineCache, View};
+        use super::super::paragraphs::View;
         let st = style();
         let ctx = egui::Context::default();
         let input = egui::RawInput {
@@ -1418,32 +2033,24 @@ mod tests {
                     let wrap = if i % 40 == 39 { 300.0 } else { 500.0 };
                     let dirty = hl.update(big.text(), &text);
                     let src = big_source(Some(&hl), &st);
-                    // A random viewport: only part is exact; then make everything exact and compare.
                     let view = View {
                         y: ((seed >> 5) % 4000) as f32,
                         h: 500.0,
                         carets: [Some(at.min(text.len())), None],
                         target: None,
                     };
-                    let partial = big.layout_big(ui, &text, wrap, &src, dirty, &view).galley;
-                    let bad = partial
-                        .rows
-                        .windows(2)
-                        .position(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0);
-                    assert!(
-                        bad.is_none(),
-                        "seed {seed0} edit {i}: partial layout has a gap or overlap at row {bad:?}"
+                    big.layout_big(ui, &text, wrap, &src, dirty, &view);
+                    let bad = big.unit_stats().overlapping;
+                    assert_eq!(
+                        bad, 0,
+                        "seed {seed0} edit {i}: partial layout has a gap or overlap: {bad} units"
                     );
-                    let l = big.refocus_with(ui, &View::all(), Some(&src));
-                    let mine = match l {
-                        Some(l) => l.galley,
-                        None => {
-                            big.layout_big(ui, &text, wrap, &src, 0..0, &View::all())
-                                .galley
-                        }
-                    };
+                    if big.refocus_with(ui, &View::all(), Some(&src)).is_none() {
+                        big.layout_big(ui, &text, wrap, &src, 0..0, &View::all());
+                    }
+                    let mine = whole(ui, &big, wrap);
                     let job = layout(&text, FileKind::Markdown, &st, wrap);
-                    let want = LineCache::default().layout(ui, job, &View::all()).galley;
+                    let want = ui.fonts_mut(|f| f.layout_job(job));
                     same_galley(&mine, &want, &format!("seed {seed0} edit {i}"));
                 }
             }
@@ -1451,7 +2058,6 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    /// `cargo test -p iron-sheets-ui-egui --release --lib big_layout_bench -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn big_layout_bench() {
@@ -1505,7 +2111,6 @@ mod tests {
                     times.push(t.elapsed());
                 }
                 times.sort();
-                // Scroll: each step moves the view by 3 screens and makes the new window exact.
                 let mut scroll = Vec::new();
                 for k in 0..30 {
                     let v = View { y: 120_000.0 + k as f32 * 2100.0, h: 700.0, carets: [None, None], target: None };
@@ -1570,7 +2175,6 @@ mod tests {
         struct Fake;
         impl CodeHighlighter for Fake {
             fn get(&self, _: &str, body: &str) -> CodeHl {
-                // everything up to the first space (it may cross the line break) is a keyword
                 let end = body.find(' ').unwrap_or(body.len()) as u32;
                 CodeHl::Runs(
                     vec![CodeRun {
@@ -1621,7 +2225,6 @@ mod tests {
             "block without runs uses the plain text colour"
         );
         assert_eq!(at(0), st.text);
-        // without a highlighter nothing changes
         assert!(per_byte(&layout(text, FileKind::Markdown, &st, 500.0)) != per_byte(&job));
     }
 
@@ -1704,6 +2307,174 @@ mod tests {
                 assert_eq!(got, want, "{ctx} ({mode}) line {i} ({start}..{end})");
             }
         }
+    }
+
+    #[test]
+    fn overlay_splits_sections_at_the_borders_of_decorations() {
+        let fm = Formats::new(&style());
+        let f = TextFormat::simple(FontId::monospace(12.0), Color32::WHITE);
+        let sec = |a: usize, b: usize| LayoutSection {
+            leading_space: 0.0,
+            byte_range: ByteIndex(a)..ByteIndex(b),
+            format: f.clone(),
+        };
+        let deco = |a: usize, b: usize| Deco {
+            range: a..b,
+            style: DecoStyle::Squiggle,
+        };
+        let mut secs = vec![sec(0, 5), sec(5, 9), sec(9, 9), sec(9, 12), sec(12, 14)];
+        overlay(&mut secs, &mut [], &fm);
+        assert_eq!(secs.len(), 5, "no decorations: untouched");
+        overlay(&mut secs, &mut [deco(10, 11), deco(3, 7)], &fm);
+        let got: Vec<_> = secs
+            .iter()
+            .map(|s| {
+                (
+                    s.byte_range.start.0,
+                    s.byte_range.end.0,
+                    s.format.underline != Stroke::NONE,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0, 3, false),
+                (3, 5, true),
+                (5, 7, true),
+                (7, 9, false),
+                (9, 9, false),
+                (9, 10, false),
+                (10, 11, true),
+                (11, 12, false),
+                (12, 14, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn overlay_paints_each_style_and_overlaps_from_several_modules() {
+        let fm = Formats::new(&style());
+        let f = TextFormat::simple(FontId::monospace(12.0), Color32::WHITE);
+        let mut secs = vec![LayoutSection {
+            leading_space: 0.0,
+            byte_range: ByteIndex(0)..ByteIndex(10),
+            format: f,
+        }];
+        let d = |a: usize, b: usize, style| Deco { range: a..b, style };
+        overlay(
+            &mut secs,
+            &mut [
+                d(8, 9, DecoStyle::Underline),
+                d(2, 6, DecoStyle::Highlight),
+                d(0, 4, DecoStyle::Squiggle),
+            ],
+            &fm,
+        );
+        let link = fm.slots[F::Link as usize].color;
+        let tint = fm.slots[F::Highlight as usize].background;
+        assert_ne!(tint, Color32::TRANSPARENT);
+        let got: Vec<_> = secs
+            .iter()
+            .map(|s| {
+                (
+                    s.byte_range.start.0..s.byte_range.end.0,
+                    s.format.underline.color,
+                    s.format.background,
+                )
+            })
+            .collect();
+        let none = Color32::TRANSPARENT;
+        assert_eq!(
+            got,
+            [
+                (0..2, SQUIGGLE, none),
+                (2..4, SQUIGGLE, tint),
+                (4..6, none, tint),
+                (6..8, none, none),
+                (8..9, link, none),
+                (9..10, none, none),
+            ]
+        );
+    }
+
+    #[test]
+    fn decorations_merge_alike_in_the_whole_note_and_the_incremental_layout_and_skip_code() {
+        use super::super::paragraphs::Sections;
+        use iron_sheets_app_core::modules::{DecoStyle, Module, ModuleCx};
+        use iron_sheets_app_core::platform::Waker;
+        struct NoWake;
+        impl Waker for NoWake {
+            fn wake(&self) {}
+        }
+        struct Bad;
+        impl Module for Bad {
+            fn id(&self) -> &'static str {
+                "bad"
+            }
+            fn decorate(
+                &self,
+                _: &Path,
+                text: &str,
+                skip: &[Range<usize>],
+                out: &mut Vec<Deco>,
+            ) -> bool {
+                out.extend(
+                    text.match_indices("bad")
+                        .filter(|(i, _)| !skip.iter().any(|s| s.contains(i)))
+                        .map(|(i, _)| Deco {
+                            range: i..i + 3,
+                            style: DecoStyle::Squiggle,
+                        }),
+                );
+                false
+            }
+        }
+        let waker: std::sync::Arc<dyn Waker> = std::sync::Arc::new(NoWake);
+        let mut cmds = Vec::new();
+        let mut reg = Registry::default();
+        reg.enable(
+            Box::new(Bad),
+            &mut ModuleCx {
+                waker: &waker,
+                commands: &mut cmds,
+            },
+        );
+        let text =
+            "# bad title\n\nsome bad `bad` words\n\n```\nbad\n```\n\n> bad [[bad]] <b>bad</b>\n\n";
+        let st = style();
+        let d = Some(Decos {
+            reg: &reg,
+            path: Path::new("a.md"),
+        });
+        let job = layout_decorated(text, FileKind::Markdown, &st, 500.0, None, d);
+        let under: Vec<&str> = job
+            .sections
+            .iter()
+            .filter(|s| s.format.underline.color == SQUIGGLE)
+            .map(|s| &text[s.byte_range.start.0..s.byte_range.end.0])
+            .collect();
+        assert_eq!(
+            under, ["bad"; 4],
+            "title, plain word, quote, text between html tags; not code span, fence, wiki link"
+        );
+        let lazy = incremental_source_lazy(FileKind::Markdown, &st, None).with_decos(d);
+        let mut out = Vec::new();
+        for (i, (start, end)) in para_ranges(text).into_iter().enumerate() {
+            lazy.sections(text, start, end, &mut out);
+            let got: Vec<_> = out
+                .iter()
+                .map(|s| (s.byte_range.start.0..s.byte_range.end.0, s.format.clone()))
+                .collect();
+            assert_eq!(got, job_line_sections(&job, start, end), "line {i}");
+        }
+        let plain = layout_with(text, FileKind::Markdown, &st, 500.0, None);
+        assert!(
+            plain
+                .sections
+                .iter()
+                .all(|s| s.format.underline.color != SQUIGGLE)
+        );
     }
 
     #[test]
@@ -1852,26 +2623,19 @@ mod tests {
                         carets: [Some(at.min(text.len())), None],
                         target: None,
                     };
-                    let partial = cache.layout_big(ui, &text, wrap, &src, dirty, &view).galley;
-                    let bad = partial
-                        .rows
-                        .windows(2)
-                        .position(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0);
-                    assert!(
-                        bad.is_none(),
-                        "code={use_code} seed={seed0} edit={i}: partial layout overlap at {bad:?}"
+                    cache.layout_big(ui, &text, wrap, &src, dirty, &view);
+                    let bad = cache.unit_stats().overlapping;
+                    assert_eq!(
+                        bad, 0,
+                        "code={use_code} seed={seed0} edit={i}: partial layout overlap: {bad} units"
                     );
                     let lazy = incremental_source_lazy(FileKind::Markdown, &st, code);
-                    let mine = match cache.refocus_with(ui, &View::all(), Some(&lazy)) {
-                        Some(l) => l.galley,
-                        None => {
-                            cache
-                                .layout_big(ui, &text, wrap, &lazy, 0..0, &View::all())
-                                .galley
-                        }
-                    };
+                    if cache.refocus_with(ui, &View::all(), Some(&lazy)).is_none() {
+                        cache.layout_big(ui, &text, wrap, &lazy, 0..0, &View::all());
+                    }
+                    let mine = whole(ui, &cache, wrap);
                     let job = layout_with(&text, FileKind::Markdown, &st, wrap, code);
-                    let want = LineCache::default().layout(ui, job, &View::all()).galley;
+                    let want = ui.fonts_mut(|f| f.layout_job(job));
                     same_galley(
                         &mine,
                         &want,
@@ -1922,16 +2686,16 @@ mod tests {
                 let wrap = if i % 25 == 24 { 320.0 } else { 500.0 };
                 let (src, dirty) = incremental_source(&text, FileKind::Typst, &st, None);
                 let view = View { y: ((seed >> 5) % 3000) as f32, h: 500.0, carets: [Some(at.min(text.len())), None], target: None };
-                let partial = cache.layout_big(ui, &text, wrap, &src, dirty, &view).galley;
-                let bad = partial.rows.windows(2).position(|w| (w[1].pos.y - (w[0].pos.y + w[0].row.size.y)).abs() > 1.0);
-                assert!(bad.is_none(), "typst edit={i}: partial layout overlap at {bad:?}");
+                cache.layout_big(ui, &text, wrap, &src, dirty, &view);
+                let bad = cache.unit_stats().overlapping;
+                assert_eq!(bad, 0, "typst edit={i}: partial layout overlap: {bad} units");
                 let lazy = incremental_source_lazy(FileKind::Typst, &st, None);
-                let mine = match cache.refocus_with(ui, &View::all(), Some(&lazy)) {
-                    Some(l) => l.galley,
-                    None => cache.layout_big(ui, &text, wrap, &lazy, 0..0, &View::all()).galley,
-                };
+                if cache.refocus_with(ui, &View::all(), Some(&lazy)).is_none() {
+                    cache.layout_big(ui, &text, wrap, &lazy, 0..0, &View::all());
+                }
+                let mine = whole(ui, &cache, wrap);
                 let job = layout(&text, FileKind::Typst, &st, wrap);
-                let want = LineCache::default().layout(ui, job, &View::all()).galley;
+                let want = ui.fonts_mut(|f| f.layout_job(job));
                 same_galley(&mine, &want, &format!("typ incremental edit={i}"));
             }
         });
@@ -1979,24 +2743,20 @@ mod tests {
         st.font_ligates = true;
         let text = "a -> b `x->y` \n\n```\n=>\n```\n";
         let has = |v: &[(String, bool)], piece: &str| v.iter().any(|(t, _)| t == piece);
-        // Default: prose keeps `->` together, code is split.
         let v = sections_of(text, &st);
         assert!(has(&v, "a -> b "), "{v:?}");
         assert!(
             has(&v, "`x-") && has(&v, ">y`") && has(&v, "=") && has(&v, ">\n"),
             "{v:?}"
         );
-        // In code too: nothing is split.
         st.ligatures_in_code = true;
         let v = sections_of(text, &st);
         assert!(has(&v, "`x->y`") && has(&v, "=>\n"), "{v:?}");
-        // Off: prose is split as well.
         st.ligatures = false;
         st.ligatures_in_code = true;
         let v = sections_of(text, &st);
         assert!(has(&v, "a -") && has(&v, "> b "), "{v:?}");
         assert!(v.len() > 8);
-        // A theme without a code background still marks code.
         let mut st = style();
         st.font_ligates = true;
         st.code_bg = Color32::TRANSPARENT;
@@ -2017,7 +2777,46 @@ mod tests {
         assert_eq!(sections_of(text, &st), base);
     }
 
-    /// With Lilex the arrow really is drawn as a ligature (other glyph bitmaps than the literal split), one glyph per char.
+    #[test]
+    fn a_tab_is_as_wide_as_the_tab_width_setting() {
+        let ctx = egui::Context::default();
+        let width = |w: u8| {
+            let choice = crate::theme::FontChoice {
+                tab_width: w,
+                ..Default::default()
+            };
+            crate::theme::install_fonts(&ctx, &choice);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 200.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = (0.0, 0.0);
+            let mut o = ctx.run_ui(input, |ui| {
+                let fmt = TextFormat::simple(
+                    FontId::new(20.0, FontFamily::Name("editor".into())),
+                    Color32::WHITE,
+                );
+                let g = ui.fonts_mut(|f| {
+                    f.layout_job(LayoutJob::single_section("\tx".into(), fmt.clone()))
+                });
+                let sp =
+                    ui.fonts_mut(|f| f.layout_job(LayoutJob::single_section(" x".into(), fmt)));
+                out = (g.rows[0].glyphs[1].pos.x, sp.rows[0].glyphs[1].pos.x);
+            });
+            o.textures_delta.clear();
+            out
+        };
+        let (tab2, space) = width(2);
+        let (tab6, _) = width(6);
+        assert!(
+            (tab2 - 2.0 * space).abs() < 0.5 && (tab6 - 6.0 * space).abs() < 0.5,
+            "{tab2} {tab6} {space}"
+        );
+    }
+
     #[test]
     #[cfg(feature = "font-lilex")]
     fn lilex_arrow_is_a_ligature_unless_split() {
@@ -2070,7 +2869,6 @@ mod tests {
             );
             assert_eq!(a[0].uv_rect.size, b[0].uv_rect.size, "`a` is the same");
         };
-        // Fonts set with `set_fonts` apply at the start of the next pass.
         ctx.run_ui(input.clone(), |_| {}).textures_delta.clear();
         ctx.run_ui(input, lay).textures_delta.clear();
     }
@@ -2109,7 +2907,6 @@ mod bench {
         v[v.len() / 2]
     }
 
-    /// Cost of the literal splitting: sections and job build time (no shaping) of a 100 KB note, and one shaped paragraph.
     #[test]
     fn ligature_split_cost() {
         let text = md_note()
@@ -2180,7 +2977,6 @@ mod bench {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            // type inside prose: after the anchor text at a random occurrence
             let occ: Vec<usize> = text
                 .match_indices(anchor)
                 .map(|(k, m)| k + m.len())
@@ -2217,8 +3013,6 @@ mod bench {
         );
     }
 
-    /// Keystroke layout with and without the code highlighter (20 rust blocks in 100 KB).
-    /// `cargo test -p iron-sheets-ui-egui --release --lib codehl_bench -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn codehl_bench() {

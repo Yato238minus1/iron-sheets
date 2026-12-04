@@ -1,26 +1,34 @@
-//! Calendar panel: month grid, days with a daily note are marked, click or Enter opens (creating) the day's note.
-//! The marks come from the index inside `CalendarModel::update`, so a frame reads no files.
 use crate::command::Command;
 use crate::state::AppState;
 use egui::{Align2, EventFilter, Key, Modifiers, Sense, WidgetInfo, pos2, vec2};
 use iron_sheets_app_core::calendar::{Ymd, days_in_month};
+use iron_sheets_app_core::i18n::tr;
+use iron_sheets_app_core::tr_noop;
 
 const ROW_H: f32 = 26.0;
 const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
+    tr_noop!("January"),
+    tr_noop!("February"),
+    tr_noop!("March"),
+    tr_noop!("April"),
+    tr_noop!("May"),
+    tr_noop!("June"),
+    tr_noop!("July"),
+    tr_noop!("August"),
+    tr_noop!("September"),
+    tr_noop!("October"),
+    tr_noop!("November"),
+    tr_noop!("December"),
 ];
-const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+const WEEKDAYS: [&str; 7] = [
+    tr_noop!("Mo"),
+    tr_noop!("Tu"),
+    tr_noop!("We"),
+    tr_noop!("Th"),
+    tr_noop!("Fr"),
+    tr_noop!("Sa"),
+    tr_noop!("Su"),
+];
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let take_focus = std::mem::take(&mut state.focus_sidebar);
@@ -29,12 +37,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .enabled(iron_sheets_app_core::modules::CALENDAR)
     {
         ui.add_space(8.0);
-        ui.weak("Calendar is off (Settings, Modules).");
+        ui.weak(tr("Calendar is off (Settings, Modules)."));
         return;
     }
-    let Some(root) = state.workspace.roots.first().cloned() else {
+    let Some(root) =
+        iron_sheets_app_core::calendar::daily_root(&state.config, &state.workspace.roots)
+            .0
+            .cloned()
+    else {
         ui.add_space(8.0);
-        ui.weak("Add a folder to the workspace to use daily notes.");
+        ui.weak(tr("Add a folder to the workspace to use daily notes."));
         return;
     };
     let today = Ymd::today();
@@ -47,36 +59,29 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         state.config_gen,
         Some(&root),
     ) {
-        // A scan holds the index: keep the old marks and look again shortly.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
     }
     let mut open = None;
     let pid = egui::Id::NULL.with("calendar_keys");
     ui.horizontal(|ui| {
-        if ui
-            .small_button("<")
-            .on_hover_text("Previous month (Page Up)")
+        if crate::icons::button(ui, crate::icons::Icon::Left, tr("Previous month (Page Up)"))
             .clicked()
         {
             model.move_months(-1);
         }
         let (y, m) = model.month;
-        ui.strong(format!("{} {y}", MONTHS[m as usize - 1]));
-        if ui
-            .small_button(">")
-            .on_hover_text("Next month (Page Down)")
-            .clicked()
-        {
-            model.move_months(1);
-        }
-        if ui
-            .small_button("Today")
-            .on_hover_text("Go to today")
-            .clicked()
-        {
-            model.select(today);
-        }
+        ui.strong(format!("{} {y}", tr(MONTHS[m as usize - 1])));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if crate::icons::button(ui, crate::icons::Icon::Right, tr("Next month (Page Down)"))
+                .clicked()
+            {
+                model.move_months(1);
+            }
+            if crate::icons::button(ui, crate::icons::Icon::Today, tr("Today")).clicked() {
+                model.select(today);
+            }
+        });
     });
     ui.add_space(4.0);
     let (y, m) = model.month;
@@ -84,7 +89,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let lead = first.weekday();
     let dim = days_in_month(y, m);
     let rows = (lead + dim).div_ceil(7);
-    // The sidebar clips its views to the pane: size the grid to what is visible, not to the (wider) layout rect.
     let w = ui
         .available_width()
         .min(ui.clip_rect().right() - ui.cursor().left());
@@ -146,7 +150,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 grid.top() + ROW_H / 2.0,
             ),
             Align2::CENTER_CENTER,
-            name,
+            tr(name),
             font.clone(),
             weak,
         );
@@ -177,8 +181,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 true,
                 format!(
                     "{day} {} {m_y}{}",
-                    MONTHS[m_m as usize - 1],
-                    if has { ", has a note" } else { "" }
+                    tr(MONTHS[m_m as usize - 1]),
+                    if has { tr(", has a note") } else { "" }
                 ),
             )
         });

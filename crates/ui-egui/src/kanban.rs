@@ -1,15 +1,16 @@
-//! Obsidian-Kanban board view: a note with front matter `kanban-plugin` shows as lanes of cards in Preview. The data stays
-//! the Markdown text (`iron_sheets_md::kanban`); every change is a text edit on the document.
 use crate::command::Command;
 use crate::state::AppState;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Color32, FontId, Id, Key, Modifiers, Rect, Sense, Stroke, UiBuilder, WidgetInfo, pos2, vec2,
 };
+use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_core::FileKind;
 use iron_sheets_md::kanban::{Board, is_board, merge, parse, valid};
+use rustc_hash::FxHashMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 const LANE_W: f32 = 280.0;
 const PAD: f32 = 8.0;
@@ -27,24 +28,32 @@ struct Editing {
     target: Target,
     buf: String,
     fresh: bool,
-    /// Document version the lane and card indices belong to.
     version: u64,
 }
 
 #[derive(Default)]
+struct Parsed {
+    version: Option<u64>,
+    board: Option<Arc<Board>>,
+}
+
+#[derive(Default)]
+pub struct Boards {
+    parsed: FxHashMap<PathBuf, Parsed>,
+    views: FxHashMap<u64, KState>,
+    pub parses: usize,
+}
+
+#[derive(Default)]
 struct KState {
-    path: std::path::PathBuf,
+    path: PathBuf,
     version: u64,
     board: Option<Arc<Board>>,
-    /// Height of each card plus gap, per lane: estimated until the card has been drawn once.
     heights: Vec<Vec<f32>>,
     editing: Option<Editing>,
     drag: Option<(usize, usize)>,
-    /// Lane being dragged by its header.
     lane_drag: Option<usize>,
-    /// Lane with cards waiting for "Delete" to be confirmed.
     confirm: Option<usize>,
-    /// Scroll offsets as of the last frame (horizontal; vertical per lane) and the ones auto-scroll asks for next frame.
     h_off: f32,
     v_off: Vec<f32>,
     h_req: Option<f32>,
@@ -61,64 +70,11 @@ fn estimate(text: &str) -> f32 {
         + GAP
 }
 
-fn state_of(ctx: &egui::Context, tab_id: u64) -> Arc<Mutex<KState>> {
-    ctx.data_mut(|d| {
-        d.get_temp_mut_or_insert_with(Id::NULL.with(("kanban", tab_id)), || {
-            Arc::new(Mutex::new(KState::default()))
-        })
-        .clone()
-    })
-}
-
-/// True when the tab's note is a board (checked once per document version).
-pub fn is_board_tab(ui: &egui::Ui, state: &AppState, tab_index: usize) -> bool {
-    let Some(tab) = state.tabs.tabs.get(tab_index) else {
-        return false;
-    };
-    if !state.modules.enabled(iron_sheets_app_core::modules::KANBAN) {
-        // Module off: keep no board state (an open board tab's state is dropped here).
-        ui.ctx()
-            .data_mut(|d| d.remove_temp::<Arc<Mutex<KState>>>(Id::NULL.with(("kanban", tab.id))));
-        return false;
-    }
-    let Some(doc) = state
-        .docs
-        .get(&tab.path)
-        .filter(|d| d.kind == FileKind::Markdown)
-    else {
-        return false;
-    };
-    let ks = state_of(ui.ctx(), tab.id);
-    let mut ks = ks.lock().unwrap_or_else(|e| e.into_inner());
-    if ks.path != tab.path || ks.version != doc.version {
-        let board = is_board(&doc.text).then(|| parse(&doc.text));
-        (ks.drag, ks.lane_drag, ks.confirm) = (None, None, None);
-        if ks
-            .editing
-            .as_ref()
-            .is_some_and(|e| e.version != doc.version)
-        {
-            ks.editing = None;
-        }
-        ks.heights = board
-            .iter()
-            .flat_map(|b| &b.lanes)
-            .map(|l| l.cards.iter().map(|c| estimate(&c.text)).collect())
-            .collect();
-        ks.board = board.map(Arc::new);
-        ks.path = tab.path.clone();
-        ks.version = doc.version;
-    }
-    ks.board.is_some()
-}
-
 enum Link {
     Wiki(String),
     Url(String),
 }
 
-/// Cheap inline Markdown: `**bold**`, `*italic*`, `` `code` ``, `[[wiki|alias]]`, `[text](url)`. Returns the job and the
-/// char ranges of the links.
 fn inline_job(
     text: &str,
     done: bool,
@@ -150,7 +106,6 @@ fn inline_job(
         let rest = &text[i..];
         let close =
             |open: usize, pat: &str| rest[open..].find(pat).filter(|&e| e > 0).map(|e| (open, e));
-        // (display, consumed bytes, format, link)
         let tok: Option<(&str, usize, TextFormat, Option<Link>)> = if rest.starts_with("**") {
             close(2, "**")
                 .map(|(o, e)| (&rest[o..o + e], o + e + 2, fmt(v.strong_text_color()), None))
@@ -250,7 +205,6 @@ fn open_link(cmds: &mut Vec<Command>, from: &std::path::Path, link: &Link, new_t
     }
 }
 
-/// Result of a one-line/multi-line inline editor: Enter saves, Esc cancels, losing focus saves.
 fn edit_field(ui: &mut egui::Ui, e: &mut Editing, width: f32, rows: usize) -> Option<bool> {
     let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -259,7 +213,7 @@ fn edit_field(ui: &mut egui::Ui, e: &mut Editing, width: f32, rows: usize) -> Op
             .desired_width(width)
             .desired_rows(rows),
     );
-    crate::theme::name_field(&out, "Card text");
+    crate::theme::name_field(&out, tr("Card text"));
     if e.fresh {
         out.request_focus();
         e.fresh = false;
@@ -279,7 +233,6 @@ enum Action {
     EditCard(usize, usize, String),
     Rename(usize, String),
     AddCard(usize, String),
-    /// After lane `n`, or first when `None`.
     AddLane(Option<usize>),
     Move((usize, usize), (usize, usize)),
     DeleteLane(usize),
@@ -290,23 +243,71 @@ enum Action {
 struct Out {
     actions: Vec<Action>,
     cmds: Vec<Command>,
-    /// Visible cards (lane, index, rect) and lane rects, for the drop marker.
     rects: Vec<(usize, usize, Rect)>,
     lanes: Vec<Rect>,
-    /// Card list viewport of each lane, and the board's viewport (for auto-scroll).
     lists: Vec<Rect>,
     view: Option<Rect>,
 }
 
-pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
+pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) -> bool {
     let Some(tab) = state.tabs.tabs.get(tab_index) else {
-        return;
+        return false;
     };
     let (path, tab_id) = (tab.path.clone(), tab.id);
-    let ks = state_of(ui.ctx(), tab_id);
-    let mut ks = ks.lock().unwrap_or_else(|e| e.into_inner());
+    if !state.modules.enabled(iron_sheets_app_core::modules::KANBAN) {
+        state.ui.kanban = Boards::default();
+        return false;
+    }
+    let Some(doc) = state
+        .docs
+        .get(&path)
+        .filter(|d| d.kind == FileKind::Markdown)
+    else {
+        return false;
+    };
+    let boards = &mut state.ui.kanban;
+    let open = || {
+        state
+            .tabs
+            .tabs
+            .iter()
+            .chain(state.ui.split_shadows.values())
+    };
+    boards
+        .views
+        .retain(|id, _| *id == tab_id || open().any(|t| t.id == *id));
+    boards
+        .parsed
+        .retain(|p, _| *p == path || open().any(|t| t.path == *p));
+    let parsed = boards.parsed.entry(path.clone()).or_default();
+    if parsed.version != Some(doc.version) {
+        parsed.board = is_board(&doc.text).then(|| Arc::new(parse(&doc.text)));
+        parsed.version = Some(doc.version);
+        boards.parses += 1;
+    }
+    let board = parsed.board.clone();
+    let mut ks = boards.views.remove(&tab_id).unwrap_or_default();
+    if ks.path != path || ks.version != doc.version {
+        (ks.drag, ks.lane_drag, ks.confirm) = (None, None, None);
+        if ks
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.version != doc.version)
+        {
+            ks.editing = None;
+        }
+        ks.heights = board
+            .iter()
+            .flat_map(|b| &b.lanes)
+            .map(|l| l.cards.iter().map(|c| estimate(&c.text)).collect())
+            .collect();
+        ks.board = board;
+        ks.path = path.clone();
+        ks.version = doc.version;
+    }
     let Some(board) = ks.board.clone() else {
-        return;
+        boards.views.insert(tab_id, ks);
+        return false;
     };
     let doc = state.docs.get(&path);
     let read_only = doc.is_none_or(|d| d.read_only);
@@ -331,14 +332,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
                     ui, &mut ks, &board, text, lane, h, &path, read_only, &mut out,
                 );
             }
-            if board.lanes.is_empty() && !read_only && ui.button("+ Add lane").clicked() {
+            if board.lanes.is_empty()
+                && !read_only
+                && crate::icons::button(ui, crate::icons::Icon::Plus, tr("Add lane")).clicked()
+            {
                 out.actions.push(Action::AddLane(None));
             }
         });
     });
     ks.h_off = shown.state.unclamped_offset().x;
     if let Some(from) = ks.drag {
-        // A drag ends with the button: dropped where the pointer is, or cancelled (Esc, or the release was missed).
         let (down, released) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
         let p = ui.ctx().pointer_latest_pos();
         let to = p.and_then(|p| drop_target(&out, p));
@@ -372,12 +375,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         autoscroll(ui, &mut ks, &out, p);
     }
     apply_actions(state, &path, &board, &mut ks, out.actions, read_only);
-    drop(ks);
+    state.ui.kanban.views.insert(tab_id, ks);
     state.commands.extend(out.cmds);
+    true
 }
 
-/// Turns the frame's actions into edits against the current text, drops those that clash with an earlier one, and applies the
-/// rest only when all ranges are valid.
 fn apply_actions(
     state: &mut AppState,
     path: &std::path::Path,
@@ -415,10 +417,28 @@ fn apply_actions(
     if !valid(&doc.text, &all) {
         return;
     }
-    for e in &all {
-        doc.apply_edit(e.range.clone(), &e.insert);
+    let edits = all
+        .iter()
+        .rev()
+        .map(|e| iron_sheets_app_core::editor::transaction::Edit {
+            range: e.range.clone(),
+            insert: e.insert.clone(),
+        })
+        .collect();
+    if !all.is_empty() {
+        let tx = iron_sheets_app_core::editor::transaction::Transaction {
+            edits,
+            select: None,
+            origin: iron_sheets_app_core::editor::transaction::Origin::Command,
+        };
+        if let Err(e) = doc.apply(tx) {
+            state.status.error(fill(
+                tr("Board change refused: {error}"),
+                &[("error", &e.to_string())],
+            ));
+            return;
+        }
     }
-    // The new lane is renamed right away; it exists from the next frame on.
     if let (Some(lane), false) = (new_lane, all.is_empty()) {
         ks.editing = Some(Editing {
             lane,
@@ -430,7 +450,6 @@ fn apply_actions(
     }
 }
 
-/// (lane, slot) a dragged card would land in: the lane under `p.x`, before the first visible card whose middle is below `p.y`.
 fn drop_target(out: &Out, p: egui::Pos2) -> Option<(usize, usize)> {
     let lane = out
         .lanes
@@ -445,7 +464,6 @@ fn drop_target(out: &Out, p: egui::Pos2) -> Option<(usize, usize)> {
     Some((lane, slot))
 }
 
-/// Slot (0..=len) a dragged lane would land in: before the first lane whose middle is right of `p.x`.
 fn lane_slot(out: &Out, p: egui::Pos2) -> usize {
     out.lanes
         .iter()
@@ -453,7 +471,6 @@ fn lane_slot(out: &Out, p: egui::Pos2) -> usize {
         .unwrap_or(out.lanes.len())
 }
 
-/// While a lane is dragged: an insertion marker between lanes and a ghost with its title.
 fn lane_feedback(ui: &egui::Ui, board: &Board, out: &Out, from: usize, to: usize, p: egui::Pos2) {
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
@@ -471,7 +488,7 @@ fn lane_feedback(ui: &egui::Ui, board: &Board, out: &Out, from: usize, to: usize
     };
     if let Some(x) = x {
         let v = out.view.unwrap_or(Rect::EVERYTHING);
-        let x = x.clamp(v.left() + 1.5, v.right() - 1.5); // a lane scrolled out of view: the marker stays at the edge
+        let x = x.clamp(v.left() + 1.5, v.right() - 1.5);
         painter.line_segment(
             [pos2(x, v.top() + 4.0), pos2(x, v.bottom() - 4.0)],
             Stroke::new(2.5, accent),
@@ -492,15 +509,11 @@ fn lane_feedback(ui: &egui::Ui, board: &Board, out: &Out, from: usize, to: usize
     }
 }
 
-/// Distance from the edge of the board (or a card list) at which a drag starts scrolling it, and the top speed in points per second.
 const EDGE: f32 = 56.0;
 const SPEED: f32 = 1100.0;
 
-/// Scrolls the board sideways while a drag is near its left or right edge, and the card list under the pointer up or down when a
-/// card is dragged near its top or bottom. The new offsets are applied by the next frame.
 fn autoscroll(ui: &egui::Ui, ks: &mut KState, out: &Out, p: egui::Pos2) {
     let dt = ui.input(|i| i.stable_dt).min(0.05);
-    // 0 at the inner end of the zone, 1 at the edge and beyond.
     let push = |inside: f32| ((EDGE - inside) / EDGE).clamp(0.0, 1.0) * SPEED * dt;
     let Some(v) = out.view else { return };
     let dx = if p.x < v.left() + EDGE {
@@ -539,7 +552,6 @@ fn autoscroll(ui: &egui::Ui, ks: &mut KState, out: &Out, p: egui::Pos2) {
     }
 }
 
-/// While a card is dragged: an insertion marker where it would land and a ghost that follows the pointer.
 fn drag_feedback(
     ui: &egui::Ui,
     board: &Board,
@@ -612,24 +624,26 @@ fn show_lane(
     let ui = &mut child;
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     let w = rect.width() - 2.0 * PAD;
-    // Header: title (or its editor), card count, menu.
     let (mut rename, mut add, mut del) = (false, false, false);
     let renaming = ks
         .editing
         .as_ref()
         .is_some_and(|e| e.lane == lane && matches!(e.target, Target::Title));
     if !read_only && !renaming {
-        // Registered before the header widgets, so the menu button on top still gets its clicks.
         let grip = Rect::from_min_size(rect.min + vec2(PAD, PAD), vec2(w, 24.0));
         let r = ui
             .interact(
                 grip,
-                Id::NULL.with(("kanban_lane_grip", path, lane)),
+                ui.scope_id().with(("kanban_lane_grip", lane)),
                 Sense::drag(),
             )
             .on_hover_cursor(egui::CursorIcon::Grab);
         r.widget_info(|| {
-            WidgetInfo::labeled(egui::Role::Button, true, format!("Move lane {}", l.title))
+            WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                fill(tr("Move lane {name}"), &[("name", &l.title)]),
+            )
         });
         if r.drag_started() {
             (ks.lane_drag, ks.drag) = (Some(lane), None);
@@ -657,15 +671,16 @@ fn show_lane(
             if !read_only {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let r = ui.menu_button("\u{2026}", |ui| {
-                        rename = ui.button("Rename lane").clicked();
-                        add = ui.button("Add lane after").clicked();
-                        del = ui.button("Delete lane").clicked();
+                        rename = ui.button(tr("Rename lane")).clicked();
+                        add = ui.button(tr("Add lane after")).clicked();
+                        del = ui.button(tr("Delete lane")).clicked();
                         if rename || add || del {
                             ui.close();
                         }
                     });
-                    r.response
-                        .widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "Lane menu"));
+                    r.response.widget_info(|| {
+                        WidgetInfo::labeled(egui::Role::Button, true, tr("Lane menu"))
+                    });
                 });
             }
         }
@@ -689,12 +704,16 @@ fn show_lane(
     }
     if ks.confirm == Some(lane) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Delete this lane and its {} cards?", l.cards.len()));
-            if ui.button("Delete").clicked() {
+            ui.label(trn(
+                "Delete this lane and its {n} card?",
+                "Delete this lane and its {n} cards?",
+                l.cards.len(),
+            ));
+            if ui.button(tr("Delete")).clicked() {
                 out.actions.push(Action::DeleteLane(lane));
                 ks.confirm = None;
             }
-            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            if ui.button(tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                 ks.confirm = None;
             }
         });
@@ -705,7 +724,6 @@ fn show_lane(
         .is_some_and(|e| e.lane == lane && matches!(e.target, Target::NewCard));
     let footer = if adding { 64.0 } else { 34.0 };
     let list_h = (ui.available_height() - footer).max(40.0);
-    // Cards are virtualised: only those in the viewport are laid out; the rest are spacers of their (estimated) height.
     let mut area = egui::ScrollArea::vertical()
         .id_salt(("kanban_v", lane))
         .max_height(list_h)
@@ -753,9 +771,7 @@ fn show_lane(
             None => {}
         }
     } else if !read_only
-        && ui
-            .add(egui::Button::new("+ Add card").frame(false))
-            .clicked()
+        && crate::icons::button(ui, crate::icons::Icon::Plus, tr("Add card")).clicked()
     {
         ks.editing = Some(Editing {
             lane,
@@ -767,7 +783,6 @@ fn show_lane(
     }
 }
 
-/// Draws one card; returns its height including the gap below.
 #[allow(clippy::too_many_arguments)]
 fn show_card(
     ui: &mut egui::Ui,
@@ -826,7 +841,6 @@ fn show_card(
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, bg);
     painter.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
-    // Checkbox, created after the card so it wins clicks on its own area.
     let cb = Rect::from_min_size(rect.min + vec2(PAD, PAD), vec2(BOX, BOX));
     let cb_resp = ui.interact(cb, resp.id.with("done"), Sense::click());
     cb_resp.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, !read_only, c.done, &c.text));
@@ -868,7 +882,6 @@ fn show_card(
     } else if let Some(p) = resp.hover_pos().or(resp.interact_pointer_pos()) {
         if let Some(l) = link_at(p).filter(|_| ks.drag.is_none()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            // Ctrl+click and middle-click open in a new tab.
             let mid = resp.middle_clicked();
             if resp.clicked() || mid {
                 open_link(

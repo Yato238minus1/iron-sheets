@@ -1,18 +1,13 @@
-//! Viewers for one piece of content (a Mermaid diagram, an image) fit to the available area: a fullscreen dark
-//! overlay over the app window (`show_with`) or an auxiliary window (`window`). Wheel zooms around the pointer, drag
-//! pans, double-click resets, Esc closes. `View` is only the zoom/pan transform; what is painted is a callback, so
-//! callers decide (texture, shapes, a text overlay on top).
 use crate::aux_window::{self, AuxSpec};
 use crate::icons::Icon;
 use egui::{Area, Color32, Context, Id, LayerId, Order, Pos2, Rect, Sense, Vec2, vec2};
+use iron_sheets_app_core::i18n::tr;
 use iron_sheets_core::config::AuxWindowGeom;
 
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 64.0;
-/// Margin between the window edge and the fitted content.
 const MARGIN: f32 = 24.0;
 
-/// Zoom (a multiple of the fit-to-window scale) and pan (offset of the content centre from the window centre).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     pub zoom: f32,
@@ -29,7 +24,6 @@ impl Default for View {
 }
 
 impl View {
-    /// Where the content of `size` points lies in `area`. `max_fit` caps the fit scale (1.0: small content is not enlarged).
     pub fn rect(&self, area: Rect, size: Vec2, max_fit: f32) -> Rect {
         Rect::from_center_size(
             area.center() + self.pan,
@@ -45,7 +39,6 @@ impl View {
             * self.zoom
     }
 
-    /// Multiply the zoom by `factor`; the content point under `at` stays under it.
     pub fn zoom_at(&mut self, at: Pos2, factor: f32, area: Rect) {
         let zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         let k = zoom / self.zoom;
@@ -55,8 +48,6 @@ impl View {
     }
 }
 
-/// Drag pans, the wheel zooms around the pointer, a double-click resets: on the response `bg` that covers `area`.
-/// `pan(p)` says whether a press at `p` belongs to the background (false: the caller's content handles it).
 pub fn pan_zoom(
     ui: &egui::Ui,
     bg: &egui::Response,
@@ -79,8 +70,6 @@ pub fn pan_zoom(
     }
 }
 
-/// Zoom out, zoom in and reset icon buttons on their own dark bar at the top-right of `area`, `gap` points in from
-/// the edge (room for a close button). Never at the top-left, where the app's menu bar text is.
 pub fn toolbar(ui: &egui::Ui, id: Id, area: Rect, gap: f32, view: &mut View) {
     const W: f32 = 28.0;
     let bar = Rect::from_min_size(
@@ -97,7 +86,7 @@ pub fn toolbar(ui: &egui::Ui, id: Id, area: Rect, gap: f32, view: &mut View) {
             bar.min + vec2(4.0 + k as f32 * (W + 4.0), 4.0),
             vec2(W, 24.0),
         );
-        let name = ["Zoom out", "Zoom in", "Reset"][k];
+        let name = [tr("Zoom out"), tr("Zoom in"), tr("Reset")][k];
         let rs = ui
             .interact(r, id.with(("zoom-btn", k)), Sense::click())
             .on_hover_text(name);
@@ -118,8 +107,6 @@ pub fn toolbar(ui: &egui::Ui, id: Id, area: Rect, gap: f32, view: &mut View) {
     }
 }
 
-/// Draw the fullscreen viewer for one frame; `paint` gets the `Ui`, the rect the content occupies and the background
-/// response (selection, links); `pan` see `pan_zoom`. Returns true when the user closed it (the caller drops its `View`).
 pub fn show_with(
     ctx: &Context,
     id: Id,
@@ -138,7 +125,6 @@ pub fn show_with(
         .show(ctx, |ui| {
             ui.set_clip_rect(screen);
             let bg = ui.allocate_rect(screen, Sense::click_and_drag());
-            // Typing must not reach an editor underneath.
             bg.request_focus();
             ui.painter()
                 .rect_filled(screen, 0.0, Color32::from_black_alpha(225));
@@ -149,8 +135,8 @@ pub fn show_with(
             let x = Rect::from_min_size(screen.right_top() + vec2(-48.0, 8.0), Vec2::splat(40.0));
             let xr = ui
                 .interact(x, id.with("close"), Sense::click())
-                .on_hover_text("Close (Esc)");
-            crate::icons::name(&xr, "Close");
+                .on_hover_text(tr("Close (Esc)"));
+            crate::icons::name(&xr, tr("Close"));
             let col = if xr.hovered() {
                 Color32::WHITE
             } else {
@@ -169,8 +155,6 @@ pub fn show_with(
     close
 }
 
-/// Content of `size` points with zoom, pan and the zoom toolbar in an auxiliary window (the Mermaid diagram and image
-/// popups); `paint` gets the `Ui`, the rect the content occupies and the background response. Returns true when closed.
 #[allow(clippy::too_many_arguments)]
 pub fn window(
     ctx: &Context,
@@ -208,7 +192,6 @@ mod tests {
         let v = View::default();
         let r = v.rect(area(), vec2(2000.0, 1000.0), 1.0);
         assert!((r.width() - 952.0).abs() < 0.01 && r.center() == area().center());
-        // Smaller than the window: shown at 1:1 with max_fit 1, enlarged without the cap.
         assert_eq!(
             v.rect(area(), vec2(100.0, 50.0), 1.0).size(),
             vec2(100.0, 50.0)
@@ -231,7 +214,6 @@ mod tests {
         let after = r1.min + rel.to_vec2() * r1.size();
         assert!((after - at).length() < 0.01, "{after:?}");
         assert!((r1.width() / r0.width() - 2.5).abs() < 1e-3);
-        // Clamped.
         v.zoom_at(at, 1e9, area());
         assert_eq!(v.zoom, MAX_ZOOM);
     }

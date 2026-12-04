@@ -1,11 +1,9 @@
-//! F12 overlay of the perf counters (the counters themselves are in `iron_sheets_app_core::perf`).
 pub use iron_sheets_app_core::perf::*;
 
 pub fn show_overlay(perf: &Perf, ctx: &egui::Context) {
     if !perf.overlay {
         return;
     }
-    // While shown, one frame a second keeps "fps" honest (it falls to 0 when idle instead of freezing at the last value).
     ctx.request_repaint_after(std::time::Duration::from_secs(1));
     egui::Area::new(egui::Id::NULL.with("perf_overlay"))
         .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -28.0])
@@ -42,7 +40,6 @@ pub fn show_overlay(perf: &Perf, ctx: &egui::Context) {
         });
 }
 
-/// Refreshes `perf.inflight` from what the state can tell cheaply; called while the overlay is on only.
 pub fn collect_inflight(st: &mut crate::state::AppState) {
     let saves = st
         .tabs
@@ -52,6 +49,7 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
         .count();
     let search = usize::from(!st.ui.search.query.is_empty() && !st.ui.search.status_finished());
     let loads = usize::from(st.is_active_tab_loading()) + usize::from(!st.docs.prefetch.is_idle());
+    let reloads = st.docs.reloading();
     #[cfg(feature = "typst")]
     let typst = usize::from(st.typst.warming().is_some());
     #[cfg(feature = "typst")]
@@ -65,11 +63,17 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
     let drawings = st.ui.excalidraw_preview.in_flight();
     #[cfg(not(feature = "excalidraw"))]
     let drawings = 0;
-    let decodes = st.ui.image_preview.in_flight() + drawings + st.ui.md_preview.in_flight_decodes();
+    #[cfg(feature = "pdf-view")]
+    let pdfs = st.ui.pdf_preview.in_flight();
+    #[cfg(not(feature = "pdf-view"))]
+    let pdfs = 0;
+    let decodes =
+        st.ui.image_preview.in_flight() + drawings + pdfs + st.ui.md_preview.in_flight_decodes();
     let md_parses = st.ui.md_preview.in_flight_parses();
     let git_scans = st.modules.in_flight();
     st.perf.inflight = vec![
         ("open/prefetch loads", loads),
+        ("reload reads", reloads),
         ("saves", saves),
         ("index scans", usize::from(st.indexer.status().scanning)),
         ("search", search),
