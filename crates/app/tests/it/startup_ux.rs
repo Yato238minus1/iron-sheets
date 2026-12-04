@@ -1,4 +1,3 @@
-//! IS-01 / IS-21: the first stable frame with restored tabs, and the "Indexing" line of the Files panel during a scan.
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
@@ -23,7 +22,6 @@ fn first_frames_show_restored_tab_titles_without_reading_docs() {
     }
     let mut o = fx.opts(vec![]);
     o.workspace = Some("test".into());
-    // Stop the app after 3 frames (a step can hold several): the state before any background prefetch.
     let mut h = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1100.0, 720.0))
         .with_accessibility_check(false)
@@ -69,7 +67,6 @@ fn first_frames_show_restored_tab_titles_without_reading_docs() {
         "no doc reads beyond the active one"
     );
     assert!(st.docs.prefetch.counters().0 <= 1);
-    // Let the frames paint (frame 4 on) for the screenshot; the counts above were taken at frame 3.
     CAP.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
     h.step();
     for t in ["Welcome.md", "Ideas.md", "Reading.md"] {
@@ -82,7 +79,6 @@ fn first_frames_show_restored_tab_titles_without_reading_docs() {
 fn files_panel_says_indexing_while_the_index_scans() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    // `harness` settles the tree, not the indexer: wait for the startup scan before checking the idle state.
     let t = std::time::Instant::now();
     while h.state_mut().app().state.indexer.status().scanning
         && t.elapsed() < Duration::from_secs(10)

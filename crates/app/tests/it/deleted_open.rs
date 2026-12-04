@@ -1,4 +1,3 @@
-//! IS-23: an open note deleted on disk gets a cue and is not recreated by autosave; a changed clean note reloads in place.
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use std::time::Duration;
@@ -45,7 +44,6 @@ fn deleted_open_note_shows_cue_and_is_not_recreated_until_save_again() {
     );
     h.step();
     h.get_by_label("Deleted on disk");
-    // Edit: autosave (50 ms) must not bring the file back.
     h.state_mut()
         .app()
         .state
@@ -128,7 +126,7 @@ fn changed_clean_note_reloads_and_keeps_the_scroll_offset() {
     assert!(before > 100.0, "scrolled: {before}");
     std::thread::sleep(Duration::from_millis(30));
     std::fs::write(&path, body("b")).expect("write");
-    let p = path.clone();
+    let p = path;
     assert!(
         steps(&mut h, |h| h
             .state_mut()
@@ -165,6 +163,18 @@ fn open_deleted(fx: &Fx, rel: &str) -> (egui_kittest::Harness<'static, Slot>, st
             line: None,
         });
     settle(&mut h);
+    std::fs::remove_file(&path).expect("remove");
+    let p = path.clone();
+    assert!(
+        steps(&mut h, |h| h
+            .state_mut()
+            .app()
+            .state
+            .docs
+            .get(&p)
+            .is_some_and(|d| d.deleted)),
+        "deletion noticed"
+    );
     h.state_mut()
         .app()
         .state
@@ -172,13 +182,6 @@ fn open_deleted(fx: &Fx, rel: &str) -> (egui_kittest::Harness<'static, Slot>, st
         .get_mut(&path)
         .expect("doc")
         .apply_edit(0..0, "typed ");
-    h.state_mut()
-        .app()
-        .state
-        .docs
-        .get_mut(&path)
-        .expect("doc")
-        .deleted = true; // as `handle_fs` sets it
     (h, path)
 }
 
@@ -186,7 +189,6 @@ fn open_deleted(fx: &Fx, rel: &str) -> (egui_kittest::Harness<'static, Slot>, st
 fn closing_a_dirty_deleted_note_asks_instead_of_recreating() {
     let fx = Fx::new();
     let (mut h, path) = open_deleted(&fx, "Welcome.md");
-    std::fs::remove_file(&path).expect("remove");
     h.state_mut()
         .app()
         .state
@@ -204,7 +206,6 @@ fn closing_a_dirty_deleted_note_asks_instead_of_recreating() {
 fn ctrl_s_recreates_a_deleted_note_and_clears_the_cue() {
     let fx = Fx::new();
     let (mut h, path) = open_deleted(&fx, "Welcome.md");
-    std::fs::remove_file(&path).expect("remove");
     h.state_mut()
         .app()
         .state

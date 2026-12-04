@@ -1,4 +1,3 @@
-//! Instant startup, lazy priority loading, stale-while-revalidate, and skeleton UI tests on big folders.
 use crate::common::*;
 use egui::{Pos2, RawInput, Rect, vec2};
 use egui_kittest::kittest::Queryable;
@@ -26,10 +25,8 @@ fn create_big_folder(root: &Path, top_notes: usize, subdirs: usize, notes_per_su
 fn instant_startup_and_add_root_on_5000_files_200_subdirs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let big = dir.path().join("big_vault");
-    // 4,000 top-level notes + 200 subdirectories * 5 notes = 5,000 files + 200 subdirs.
     create_big_folder(&big, 4000, 200, 5);
 
-    // 1. Measure App::new + Frame 1 directly without blocking on 5,000 files.
     let mut opts = AppOptions::new(AppDirs::at(&dir.path().join("home1")));
     opts.config = AppConfig {
         autosave_delay_ms: 50,
@@ -43,7 +40,6 @@ fn instant_startup_and_add_root_on_5000_files_200_subdirs() {
     let t_new = Instant::now();
     let mut app = App::new(&ctx, opts);
     let app_new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
-    // Early startup kickoff enqueues at most the root on a background thread without blocking App::new.
     assert!(
         app.state.tree.dir_reads() <= 1,
         "at most the root may be read before Frame 1, got {}",
@@ -60,14 +56,12 @@ fn instant_startup_and_add_root_on_5000_files_200_subdirs() {
     out.textures_delta.clear();
     let frame1_ms = t_f1.elapsed().as_secs_f64() * 1000.0;
 
-    // Frame 1 only queues the root asynchronously (collapsed subdirs are untouched).
     assert!(
         app.state.tree.dir_reads() <= 1,
         "only root may be read lazily, got {}",
         app.state.tree.dir_reads()
     );
 
-    // Wait for background loading of top-level root to finish.
     let wait_start = Instant::now();
     while app.state.tree.has_pending_loads() {
         assert!(
@@ -100,7 +94,6 @@ fn instant_startup_and_add_root_on_5000_files_200_subdirs() {
         app.state.tree.dir_reads()
     );
 
-    // 2. Measure Command::AddRoot + frame time on the UI thread when adding the 5,000-file root.
     let mut opts2 = AppOptions::new(AppDirs::at(&dir.path().join("home2")));
     opts2.config = AppConfig {
         autosave_delay_ms: 50,
@@ -113,7 +106,7 @@ fn instant_startup_and_add_root_on_5000_files_200_subdirs() {
         .app()
         .state
         .commands
-        .push(Command::AddRoot(big.clone()));
+        .push(Command::AddRoot(big));
     let t_add = Instant::now();
     h.step();
     let add_root_frame_ms = t_add.elapsed().as_secs_f64() * 1000.0;
@@ -159,7 +152,6 @@ fn skeleton_ui_visual_verification_and_screenshot() {
     o.config.theme = ThemePref::Dark;
     o.config.sidebar_width = 270.0;
     let mut h = harness(o);
-    // Open Welcome.md so the split editor/preview looks realistic alongside the sidebar.
     h.state_mut().app().state.commands.push(Command::OpenPath {
         path: fx.notes().join("Welcome.md"),
         new_tab: false,
@@ -167,7 +159,6 @@ fn skeleton_ui_visual_verification_and_screenshot() {
     });
     settle(&mut h);
 
-    // Pause background worker, then expand `Projects` so skeleton rows appear cleanly under `Projects`.
     h.state_mut().app().state.tree.set_async_paused(true);
     h.get_by_label("Projects").click();
     h.step();
@@ -184,7 +175,6 @@ fn skeleton_ui_visual_verification_and_screenshot() {
             skel_count, 3,
             "three skeleton placeholder rows shown under Projects"
         );
-        // Skeleton rows must not pollute recorded clickable tree row labels.
         let rec = iron_sheets::theme::recorded_rows(&h.ctx, "files");
         assert!(
             !rec.iter().any(|(name, _)| name.is_empty()),
@@ -199,7 +189,6 @@ fn skeleton_ui_visual_verification_and_screenshot() {
         shot_path.display()
     );
 
-    // Resume loading and verify skeleton rows swap cleanly into real children.
     h.state_mut().app().state.tree.set_async_paused(false);
     settle(&mut h);
     {
@@ -210,7 +199,6 @@ fn skeleton_ui_visual_verification_and_screenshot() {
     h.get_by_label("Plan.md");
     h.get_by_label("Tasks.md");
 
-    // Also verify Light theme renders skeleton bars cleanly without panic.
     {
         let st = &mut h.state_mut().app().state;
         st.config.theme = ThemePref::Light;
@@ -238,7 +226,6 @@ fn skeleton_ui_visual_verification_and_screenshot() {
 #[test]
 fn priority_order_lazy_loading_and_stale_while_revalidate() {
     let fx = Fx::new();
-    // Create extra subdirectories to verify collapsed subdirs are never read.
     for i in 0..10 {
         let sub = fx.notes().join(format!("Collapsed_{i:02}"));
         std::fs::create_dir_all(&sub).expect("mkdir");
@@ -247,14 +234,12 @@ fn priority_order_lazy_loading_and_stale_while_revalidate() {
     let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
     settle(&mut h);
 
-    // Top-level roots loaded (2 reads total: notes + journal); collapsed subdirs were NEVER read.
     assert_eq!(
         h.state_mut().app().state.tree.dir_reads(),
         2,
         "only the 2 roots were read"
     );
 
-    // Stale-while-revalidate on invalidate(dir): keeps existing rows visible with ZERO skeleton flicker.
     std::fs::write(fx.notes().join("FreshNote.md"), "# Fresh\n").expect("write fresh");
     h.state_mut().app().state.tree.set_async_paused(true);
     h.state_mut().app().state.tree.invalidate(&fx.notes());
@@ -271,7 +256,6 @@ fn priority_order_lazy_loading_and_stale_while_revalidate() {
     h.get_by_label("Welcome.md");
     h.get_by_label("Ideas.md");
 
-    // Unpause and settle: FreshNote.md appears cleanly.
     h.state_mut().app().state.tree.set_async_paused(false);
     settle(&mut h);
     h.get_by_label("FreshNote.md");
@@ -281,8 +265,6 @@ fn priority_order_lazy_loading_and_stale_while_revalidate() {
         "only invalidated root was re-read; collapsed subdirs untouched"
     );
 
-    // Verify top-level-first priority with restored nested session.expanded vs top-level root + explicit reveal:
-    // Save session with Collapsed_00 expanded, then restart workspace with session restore.
     h.state_mut()
         .app()
         .state
@@ -294,7 +276,6 @@ fn priority_order_lazy_loading_and_stale_while_revalidate() {
     let mut o2 = fx.opts(vec![]);
     o2.workspace = Some("test".into());
     let mut h2 = harness(o2);
-    // All restored expanded paths (notes, journal, Collapsed_00) should now be loaded cleanly, while Collapsed_01..09 remain unread.
     let reads = h2.state_mut().app().state.tree.dir_reads();
     assert!(
         reads <= 3,
@@ -325,7 +306,6 @@ fn non_blocking_frame1_open_of_multi_mb_note_and_editor_skeleton() {
     }
     std::fs::write(&big_path, &big_text).expect("write 4 MB note");
 
-    // Save a session with Huge.md as the active restored tab.
     {
         let mut h = harness(fx.opts(vec![fx.notes()]));
         h.state_mut().app().state.commands.push(Command::OpenPath {
@@ -337,7 +317,6 @@ fn non_blocking_frame1_open_of_multi_mb_note_and_editor_skeleton() {
         h.state_mut().app().on_quit();
     }
 
-    // 1. Measure real Frame-1 startup without blocking on the 4 MB note read.
     let mut o1 = fx.opts(vec![]);
     o1.workspace = Some("test".into());
     let ctx = egui::Context::default();
@@ -368,7 +347,6 @@ fn non_blocking_frame1_open_of_multi_mb_note_and_editor_skeleton() {
         "Frame 1 blocked on 4 MB file load: {frame1_ms:.2} ms"
     );
 
-    // Pump until background open finishes and installs the document.
     let wait_start = Instant::now();
     while app.state.is_active_tab_loading() || app.state.tree.has_pending_loads() {
         assert!(
@@ -391,7 +369,6 @@ fn non_blocking_frame1_open_of_multi_mb_note_and_editor_skeleton() {
     );
     drop(app);
 
-    // 2. Deterministic skeleton rendering & screenshot verification while background open is paused.
     let small_path = fx.notes().join("Welcome.md");
     {
         let store = iron_sheets_core::workspace::WorkspaceStore::new(&fx.dirs());
@@ -474,7 +451,6 @@ fn non_blocking_frame1_open_of_multi_mb_note_and_editor_skeleton() {
         );
     }
 
-    // 3. Error case: a restored binary tab surfaces the same error and stays as a failed tab (IS-33).
     let bin_path = fx.notes().join("Bad.md");
     std::fs::write(&bin_path, b"not\0text").expect("write binary");
     {
@@ -510,11 +486,9 @@ fn non_blocking_frame1_open_of_multi_mb_note_and_editor_skeleton() {
 fn warm_restart_renders_cached_tree_on_frame1_and_reconciles() {
     let dir = tempfile::tempdir().expect("tempdir");
     let big = dir.path().join("warm_vault");
-    // 3,000 top-level notes + 100 subdirs * 5 notes = 3,500 files + 100 subdirs.
     create_big_folder(&big, 3000, 100, 5);
     let dirs = AppDirs::at(&dir.path().join("home"));
 
-    // Session 1: open workspace, expand sub_000, settle, and quit to persist tree-<slug>.bin.
     {
         let mut opts = AppOptions::new(dirs.clone());
         opts.config = AppConfig {
@@ -539,11 +513,9 @@ fn warm_restart_renders_cached_tree_on_frame1_and_reconciles() {
         "tree-<slug>.bin persisted on quit"
     );
 
-    // Mutate folder externally while closed.
     std::fs::remove_file(big.join("note_0000.md")).expect("remove note_0000");
     std::fs::write(big.join("ExternalAdded.md"), "# External\n").expect("write external note");
 
-    // Session 2: Frame 1 immediately renders cached rows with ZERO skeleton rows (even while worker is paused).
     let mut opts2 = AppOptions::new(dirs);
     opts2.config = AppConfig {
         autosave_delay_ms: 50,
@@ -585,7 +557,6 @@ fn warm_restart_renders_cached_tree_on_frame1_and_reconciles() {
         );
     }
 
-    // Resume background revalidation: external add/delete reconcile cleanly.
     app.state.tree.set_async_paused(false);
     let wait_start = Instant::now();
     while app.state.tree.has_pending_loads() {
@@ -652,7 +623,6 @@ fn early_startup_kicks_off_active_tab_before_frame1() {
         "no synchronous doc read in App::new"
     );
 
-    // Wait for background prefetch kicked off inside App::new BEFORE running Frame 1.
     app.state.docs.prefetch.wait_idle(Duration::from_secs(5));
 
     let input = RawInput {

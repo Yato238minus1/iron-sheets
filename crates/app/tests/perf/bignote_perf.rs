@@ -1,5 +1,3 @@
-//! Big-note measurements (1 MB, 5 MB): open, keystroke, scroll and idle frames.
-//! `cargo test -p iron-sheets --release --test perf -- bignote_perf:: --nocapture --test-threads 1`
 use crate::common::*;
 use egui::Event;
 use egui_kittest::Harness;
@@ -8,7 +6,6 @@ use iron_sheets_core::config::ViewMode;
 use std::time::{Duration, Instant};
 
 type H = Harness<'static, Slot>;
-/// Durations of frame 1 and frame 2 after an open.
 type Frames = (Duration, Duration);
 
 fn unit() -> String {
@@ -46,9 +43,14 @@ fn stats(mut v: Vec<Duration>) -> String {
     )
 }
 
+static ACCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn frame(h: &mut H, events: Vec<Event>) -> Duration {
     let ctx = h.ctx.clone();
-    ctx.disable_accesskit();
+    let access = ACCESS.load(std::sync::atomic::Ordering::Relaxed);
+    if !access {
+        ctx.disable_accesskit();
+    }
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -75,12 +77,15 @@ fn quiet(h: &mut H) {
     }
 }
 
-/// Resident set size in MB (0 where /proc is missing).
 fn rss_mb() -> f64 {
+    status_mb("VmRSS:")
+}
+
+fn status_mb(key: &str) -> f64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let kb = s
         .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .find_map(|l| l.strip_prefix(key))
         .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok());
     kb.unwrap_or(0.0) / 1024.0
 }
@@ -96,13 +101,15 @@ fn wheel(dy: f32) -> Event {
 }
 
 fn run(kb: usize) {
+    let engine = "own";
     let fx = Fx::new();
+    let opts = fx.opts(vec![fx.notes()]);
     let text = note_of(kb);
     let p = fx.notes().join("Big.md");
     std::fs::write(&p, &text).expect("write");
     let small = fx.notes().join("Small.md");
     std::fs::write(&small, "# Small\n\nA short note.\n").expect("write");
-    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let mut h = harness(opts);
     h.state_mut()
         .app()
         .state
@@ -120,11 +127,10 @@ fn run(kb: usize) {
         .push(Command::SetViewMode(ViewMode::Source));
     quiet(&mut h);
     h.state_mut().app().state.commands.push(Command::OpenPath {
-        path: p.clone(),
+        path: p,
         new_tab: true,
         line: None,
     });
-    // Source view unless BIGNOTE_SPLIT is set (then the preview and the scroll sync take part).
     let mode = if std::env::var_os("BIGNOTE_SPLIT").is_some() {
         ViewMode::Split
     } else {
@@ -139,11 +145,33 @@ fn run(kb: usize) {
     let f2 = frame(&mut h, vec![]);
     let f3 = frame(&mut h, vec![]);
     eprintln!(
-        "BIGNOTE {kb} KB open: frame1 {:.2} ms, frame2 {:.2} ms, frame3 {:.2} ms, first two {:.2} ms",
+        "BIGNOTE {kb} KB [{engine}] open: frame1 {:.2} ms, frame2 {:.2} ms, frame3 {:.2} ms, first two {:.2} ms",
         ms(f1),
         ms(f2),
         ms(f3),
         ms(f1 + f2)
+    );
+    let mut shown = Vec::new();
+    let t = Instant::now();
+    for _ in 0..400 {
+        shown.push(frame(&mut h, vec![]));
+        if h.state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab()
+            .is_some_and(|t| t.cursor.is_some())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let worst = shown.iter().copied().max().unwrap_or_default();
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] open: shown {} frames after the command, {:.1} ms wall-clock (loader included); the heaviest of them {:.2} ms",
+        shown.len(),
+        ms(t.elapsed()),
+        ms(worst)
     );
     quiet(&mut h);
     let rss_open = rss_mb();
@@ -151,11 +179,11 @@ fn run(kb: usize) {
     for _ in 0..30 {
         idle.push(frame(&mut h, vec![]));
     }
-    eprintln!("BIGNOTE {kb} KB idle frame: {}", stats(idle));
-    // Scroll by wheel.
+    eprintln!("BIGNOTE {kb} KB [{engine}] idle frame: {}", stats(idle));
     let hover = Event::PointerMoved(egui::pos2(600.0, 400.0));
     frame(&mut h, vec![hover]);
     let mut sc = Vec::new();
+    let mut next = Vec::new();
     for _ in 0..40 {
         let wheel = Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -165,10 +193,21 @@ fn run(kb: usize) {
             source: egui::MouseWheelSource::Unknown,
         };
         sc.push(frame(&mut h, vec![wheel]));
-        frame(&mut h, vec![]);
+        next.push(frame(&mut h, vec![]));
     }
-    eprintln!("BIGNOTE {kb} KB scroll frame: {}", stats(sc));
-    // End to end (bounded: 20 MB is ~200k rows), then back to the top.
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] scroll frame (the wheel event): {}",
+        stats(sc.clone())
+    );
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] scroll following frame (the offset moves, new rows are laid out): {}",
+        stats(next.clone())
+    );
+    let step: Vec<Duration> = sc.iter().zip(&next).map(|(a, b)| *a + *b).collect();
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] scroll step (both frames): {}",
+        stats(step)
+    );
     let t = Instant::now();
     let steps = if std::env::var_os("BIGNOTE_QUICK").is_some() {
         20
@@ -182,20 +221,42 @@ fn run(kb: usize) {
         frame(&mut h, vec![]);
     }
     eprintln!(
-        "BIGNOTE {kb} KB scroll end to end: {} steps in {:.0} ms",
+        "BIGNOTE {kb} KB [{engine}] scroll end to end: {} steps in {:.0} ms",
         steps,
         ms(t.elapsed())
     );
     quiet(&mut h);
     eprintln!(
-        "BIGNOTE {kb} KB RSS after open {rss_open:.0} MB, after scrolling to the end {:.0} MB",
+        "BIGNOTE {kb} KB [{engine}] RSS after open {rss_open:.0} MB, after scrolling to the end {:.0} MB",
         rss_mb()
     );
     for _ in 0..steps {
         frame(&mut h, vec![wheel(60_000.0)]);
     }
     quiet(&mut h);
-    // Typing in the middle.
+    let mid = text.len() / 2;
+    let mid = (0..=mid)
+        .rev()
+        .find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' '))
+        .unwrap_or(0);
+    let (mut jumps, mut tops) = (Vec::new(), Vec::new());
+    for k in 0..40 {
+        let b = if k % 2 == 0 { mid } else { 0 };
+        if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+            t.pending_cursor = Some(b..b);
+        }
+        jumps.push(frame(&mut h, vec![]));
+        tops.push(frame(&mut h, vec![]));
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] pending-cursor jump frame (to the middle / to the top): {}",
+        stats(jumps)
+    );
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] following frame: {}",
+        stats(tops)
+    );
     let mid = text.len() / 2;
     let mid = (0..=mid)
         .rev()
@@ -212,9 +273,18 @@ fn run(kb: usize) {
         next.push(frame(&mut h, vec![]));
         std::thread::sleep(Duration::from_millis(30));
     }
-    eprintln!("BIGNOTE {kb} KB keystroke frame: {}", stats(keys));
-    eprintln!("BIGNOTE {kb} KB following frame: {}", stats(next));
-    eprintln!("BIGNOTE {kb} KB RSS after typing {:.0} MB", rss_mb());
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] keystroke frame: {}",
+        stats(keys)
+    );
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] following frame: {}",
+        stats(next)
+    );
+    eprintln!(
+        "BIGNOTE {kb} KB [{engine}] RSS after typing {:.0} MB",
+        rss_mb()
+    );
     let st = &mut h.state_mut().app().state;
     if let Some(s) = st
         .tabs
@@ -223,10 +293,314 @@ fn run(kb: usize) {
         .and_then(|id| st.ui.editor.stats(id))
     {
         eprintln!(
-            "BIGNOTE {kb} KB after typing: {} rows, {} placeholders, {} galleys patched",
-            s.rows, s.placeholders, s.patched
+            "BIGNOTE {kb} KB [{engine}] after typing: {} rows, {} placeholders",
+            s.rows, s.placeholders
         );
     }
+}
+
+fn open_for_typing(fx: &Fx, text: &str) -> H {
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.restore_session = false;
+    opts.config.show_line_numbers = std::env::var_os("BIGNOTE_NUMBERS").is_some();
+    let p = fx.notes().join("Big.md");
+    std::fs::write(&p, text).expect("write");
+    let mut h = harness(opts);
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
+    for _ in 0..400 {
+        frame(&mut h, vec![]);
+        if h.state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab()
+            .is_some_and(|t| t.cursor.is_some())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mid = text.len() / 2;
+    let mid = (0..=mid)
+        .rev()
+        .find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' '))
+        .unwrap_or(0);
+    if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+        t.pending_cursor = Some(mid..mid);
+    }
+    quiet(&mut h);
+    h
+}
+
+fn median(v: &[Duration]) -> f64 {
+    let mut v = v.to_vec();
+    v.sort();
+    ms(v[v.len() / 2])
+}
+
+type Series = (Vec<Duration>, Vec<Duration>, Vec<Duration>);
+
+fn keystrokes(kb: usize, n: usize) -> Series {
+    let text = note_of(kb);
+    let fx = Fx::new();
+    let mut h = open_for_typing(&fx, &text);
+    let mut out = (Vec::new(), Vec::new(), Vec::new());
+    for k in 0..n {
+        let c = if k % 6 == 5 { " " } else { "a" };
+        out.0.push(frame(&mut h, vec![Event::Text(c.to_string())]));
+        out.1.push(frame(&mut h, vec![]));
+        std::thread::sleep(Duration::from_millis(20));
+        out.2.push(frame(&mut h, vec![]));
+    }
+    let st = &mut h.state_mut().app().state;
+    let len = st
+        .tabs
+        .active_tab()
+        .and_then(|t| st.docs.get(&t.path))
+        .map(|d| d.text.len());
+    assert_eq!(
+        len,
+        Some(text.len() + n),
+        "every keystroke reached the note"
+    );
+    out
+}
+
+#[test]
+fn keystroke_100k() {
+    let o = keystrokes(100, 120);
+    eprintln!(
+        "KEYSTROKE 100 KB own:    keystroke {:.2} ms, following {:.2} ms, idle {:.2} ms",
+        median(&o.0),
+        median(&o.1),
+        median(&o.2)
+    );
+    if !cfg!(debug_assertions) {
+        assert!(
+            median(&o.0) <= 2.0,
+            "100 KB keystroke median {:.2} ms is above 2 ms",
+            median(&o.0)
+        );
+    }
+}
+
+#[test]
+fn keystroke_carets_100k() {
+    use iron_sheets_app_core::editor::selection::{Sel, Selections};
+    let text = note_of(100);
+    let starts: Vec<usize> = text
+        .match_indices('\n')
+        .map(|(i, _)| i + 1)
+        .filter(|&i| i < text.len())
+        .collect();
+    let mid = starts.len() / 2;
+    let spread: Vec<usize> = starts
+        .iter()
+        .step_by(starts.len() / 200)
+        .take(200)
+        .copied()
+        .collect();
+    for (name, at) in [
+        ("on screen", starts[mid..mid + 20].to_vec()),
+        ("through the note", spread),
+    ] {
+        let fx = Fx::new();
+        let mut h = open_for_typing(&fx, &text);
+        let n = at.len();
+        let sel = Selections::new(at.iter().map(|&b| Sel::new(b, b)).collect(), n / 2);
+        h.state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab_mut()
+            .expect("tab")
+            .set_sel(sel);
+        quiet(&mut h);
+        let mut keys = Vec::new();
+        for k in 0..60 {
+            keys.push(frame(
+                &mut h,
+                vec![Event::Text(if k % 6 == 5 { " " } else { "a" }.to_string())],
+            ));
+            frame(&mut h, vec![]);
+            std::thread::sleep(Duration::from_millis(20));
+            frame(&mut h, vec![]);
+        }
+        let st = &mut h.state_mut().app().state;
+        let len = st
+            .tabs
+            .active_tab()
+            .and_then(|t| st.docs.get(&t.path))
+            .map(|d| d.text.len());
+        assert_eq!(
+            len,
+            Some(text.len() + 60 * n),
+            "every caret typed every key"
+        );
+        eprintln!(
+            "KEYSTROKE 100 KB, {n} carets {name}: keystroke {}",
+            stats(keys)
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn keystroke_big() {
+    let sizes: Vec<usize> = std::env::var("BIGNOTE_AB_KB")
+        .ok()
+        .and_then(|v| v.split(',').map(|x| x.parse().ok()).collect())
+        .unwrap_or_else(|| vec![1024, 5 * 1024, 20 * 1024]);
+    for kb in sizes {
+        let o = keystrokes(kb, 60);
+        eprintln!(
+            "KEYSTROKE {kb} KB own:    keystroke {}; following {}; idle {}",
+            stats(o.0.clone()),
+            stats(o.1),
+            stats(o.2)
+        );
+        if kb == 20 * 1024 && !cfg!(debug_assertions) {
+            assert!(
+                median(&o.0) <= 8.0,
+                "20 MB keystroke median {:.2} ms is above the 8 ms gate",
+                median(&o.0)
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn own_with_accesskit() {
+    ACCESS.store(true, std::sync::atomic::Ordering::Relaxed);
+    for kb in [100, 500, 1024] {
+        let fx = Fx::new();
+        let mut h = open_for_typing(&fx, &note_of(kb));
+        let (mut keys, mut idle) = (Vec::new(), Vec::new());
+        for k in 0..60 {
+            keys.push(frame(
+                &mut h,
+                vec![Event::Text(if k % 6 == 5 { " " } else { "a" }.to_string())],
+            ));
+            frame(&mut h, vec![]);
+            std::thread::sleep(Duration::from_millis(20));
+            idle.push(frame(&mut h, vec![]));
+        }
+        eprintln!(
+            "OWN+ACCESSKIT {kb} KB: keystroke {}; idle {}",
+            stats(keys),
+            stats(idle)
+        );
+    }
+    ACCESS.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "linux")]
+fn link_note(kb: usize) -> String {
+    let mut s = String::from("# Links\n\n");
+    let mut i = 0;
+    while s.len() < kb * 1024 {
+        s.push_str(&format!(
+            "- [[Note {}]], [[Topic {i}|alias {i}]], [[Small#Heading]] and [web](https://example.org/{i})\n",
+            i % 500
+        ));
+        i += 1;
+    }
+    s
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn link_heavy_4m_memory() {
+    let fx = Fx::new();
+    let text = link_note(4 * 1024);
+    let p = fx.notes().join("Links.md");
+    std::fs::write(&p, &text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let mem = |what: &str| {
+        eprintln!(
+            "LINKNOTE 4 MB, {} links, {what}: RSS {:.0} MB, peak (VmHWM) {:.0} MB",
+            text.matches("](").count() + text.matches("[[").count(),
+            rss_mb(),
+            status_mb("VmHWM:")
+        )
+    };
+    mem("harness up");
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .indexer
+            .wait_idle(Duration::from_secs(60)),
+        "indexed"
+    );
+    quiet(&mut h);
+    mem("indexed");
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
+    for _ in 0..400 {
+        frame(&mut h, vec![]);
+        if h.state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab()
+            .is_some_and(|t| t.cursor.is_some())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    quiet(&mut h);
+    mem("open in Source");
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    let mut quiet_for = 0;
+    for _ in 0..3000 {
+        frame(&mut h, vec![]);
+        let md = &h.state_mut().app().state.ui.md_preview;
+        let idle = md.unlaid == 0
+            && md.parse_count > 0
+            && md.in_flight_decodes() == 0
+            && md.in_flight_parses() == 0;
+        quiet_for = if idle { quiet_for + 1 } else { 0 };
+        if quiet_for >= 20 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(quiet_for >= 20, "preview settled");
+    mem("Preview shown");
+    for _ in 0..200 {
+        frame(&mut h, vec![wheel(-60_000.0)]);
+    }
+    quiet(&mut h);
+    mem("Preview scrolled to the end");
 }
 
 #[test]
@@ -239,16 +613,12 @@ fn bignote_5m() {
     run(5 * 1024);
 }
 
-/// Minutes in a dev build: `cargo test -p iron-sheets --release --test perf -- bignote_perf:: --ignored --nocapture bignote_20m`
-/// (`BIGNOTE_QUICK=1` shortens the scroll to the end).
 #[test]
 #[ignore]
 fn bignote_20m() {
     run(20 * 1024);
 }
 
-/// Time from the open command to the end of the first painted frame (frame 1 runs the command, frame 2 shows the
-/// note), for notes that were read in the background first and for cold ones.
 fn open_prefetch(kb: usize, mode: ViewMode) {
     let fx = Fx::new();
     let text = note_of(kb);
@@ -285,7 +655,7 @@ fn open_prefetch(kb: usize, mode: ViewMode) {
             }
             quiet(&mut h);
             h.state_mut().app().state.commands.push(Command::OpenPath {
-                path: p.clone(),
+                path: p,
                 new_tab: true,
                 line: None,
             });

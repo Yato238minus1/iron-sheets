@@ -1,4 +1,3 @@
-//! The wiki-link autocomplete must never make an editor frame wait for the index (a rescan holds its write lock).
 use crate::common::*;
 use iron_sheets::command::Command;
 use std::time::{Duration, Instant};

@@ -1,7 +1,3 @@
-//! Settings as an auxiliary window. The kittest harness has no native viewports (`embed_viewports()` is true), so
-//! these tests cover the embedded fallback: open/close/reopen, Esc, the close control, staying inside the app window,
-//! persisted open state and geometry, and startup with the window open. The native window is checked by hand (see
-//! the report).
 use crate::common::*;
 use egui::{Key, Modifiers, Pos2, Rect, Role};
 use egui_kittest::Harness;
@@ -48,28 +44,29 @@ fn opens_closes_with_esc_and_close_control_and_reopens() {
     settle(&mut h);
     assert!(st(&mut h).settings.open);
     assert!(settings_window(&h).is_some());
-    // Esc closes it.
     h.key_press(Key::Escape);
     settle(&mut h);
     assert!(!st(&mut h).settings.open, "Esc closes");
     assert!(settings_window(&h).is_none());
-    // The app keeps working: a shortcut still runs.
     st(&mut h).commands.push(Command::OpenSettings);
     settle(&mut h);
     assert!(settings_window(&h).is_some(), "reopens");
-    // The window's close control.
     h.get_by_label("Close window").click();
     settle(&mut h);
     assert!(!st(&mut h).settings.open, "close control closes");
     assert!(settings_window(&h).is_none());
-    // Opening twice does not duplicate and asks for focus.
     st(&mut h).commands.push(Command::OpenSettings);
     settle(&mut h);
     st(&mut h).commands.push(Command::OpenSettings);
     h.step();
     assert!(st(&mut h).settings.open);
+    assert!(
+        !st(&mut h).settings.focus_request,
+        "the open window took the raise"
+    );
     settle(&mut h);
     assert_eq!(h.get_all_by_label("Search settings").count(), 1);
+    shot(&mut h, "u1-settings-reopened-raised");
 }
 
 #[test]
@@ -122,7 +119,6 @@ fn open_state_is_written_to_the_config_and_read_back() {
         st(&mut h).save_config_now();
         let on_disk = AppConfig::load(&fx.dirs());
         assert!(on_disk.settings_window.is_some_and(|g| g.open));
-        // Quitting with the window open keeps the flag.
         h.state_mut().app().on_quit();
         assert!(
             AppConfig::load(&fx.dirs())
@@ -130,7 +126,6 @@ fn open_state_is_written_to_the_config_and_read_back() {
                 .is_some_and(|g| g.open)
         );
     }
-    // Restart: the window is open again, then closed by the user and stays closed.
     let mut o = fx.opts(vec![fx.notes()]);
     o.config = AppConfig::load(&fx.dirs());
     let mut h = harness(o);

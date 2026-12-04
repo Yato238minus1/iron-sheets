@@ -4,10 +4,6 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use std::time::Duration;
 
-// ============================================================================
-// F1. Multi-Root Workspaces & Virtualized File Tree
-// ============================================================================
-
 #[test]
 fn t1_f1_multi_root_launch() {
     let _env = read_env_lock();
@@ -122,7 +118,6 @@ fn t1_f1_tree_crud_new_rename_trash() {
     };
     let mut h = launch(fx.opts(vec![fx.notes()]));
 
-    // New note via tree context menu on root.
     h.get_by_role_and_label(Role::TreeItem, "notes")
         .click_secondary();
     settle(&mut h);
@@ -138,7 +133,6 @@ fn t1_f1_tree_crud_new_rename_trash() {
         |_| created.exists(),
     );
 
-    // New folder via tree context menu on root.
     h.get_by_role_and_label(Role::TreeItem, "notes")
         .click_secondary();
     settle(&mut h);
@@ -151,7 +145,6 @@ fn t1_f1_tree_crud_new_rename_trash() {
         created_dir.is_dir()
     });
 
-    // Rename note via F2.
     click_tree_item(&mut h, "CreatedNote.md");
     press_key(&mut h, Key::F2);
     press_shortcut(&mut h, Modifiers::COMMAND, Key::A);
@@ -165,7 +158,6 @@ fn t1_f1_tree_crud_new_rename_trash() {
         |_| renamed.exists() && !created.exists(),
     );
 
-    // Move to trash with confirmation dialog.
     h.get_by_role_and_label(Role::TreeItem, "RenamedNote.md")
         .click_secondary();
     settle(&mut h);
@@ -228,10 +220,6 @@ fn t1_f1_tree_sort_and_focus_folder() {
     });
 }
 
-// ============================================================================
-// F2. Notes, Tabs, CRLF/BOM, Autosave, Conflicts & History
-// ============================================================================
-
 #[test]
 fn t1_f2_untitled_type_autosave_saveas() {
     let _env = read_env_lock();
@@ -252,13 +240,11 @@ fn t1_f2_untitled_type_autosave_saveas() {
         "untitled tab created"
     );
 
-    // Wait for autosave to write Untitled-1.md in untitled_dir.
     let untitled_file = fx.dirs().untitled_dir().join("Untitled-1.md");
     wait_until(&mut h, Duration::from_secs(5), "untitled autosaved", |_| {
         untitled_file.exists()
     });
 
-    // Ctrl+Shift+S -> Save as prompt into workspace root.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
     assert!(h.query_all_by_role(Role::Dialog).next().is_some());
     press_shortcut(&mut h, Modifiers::COMMAND, Key::A);
@@ -399,7 +385,6 @@ fn t1_f2_close_other_and_right_preserves_dirty() {
         .center();
     click_pos_mods(&mut h, reading_pos, Modifiers::COMMAND);
 
-    // Dirty Ideas.md.
     h.get_by_role_and_label(Role::Tab, "Ideas.md").click();
     settle(&mut h);
     h.get_by_role(Role::MultilineTextInput).click();
@@ -407,7 +392,6 @@ fn t1_f2_close_other_and_right_preserves_dirty() {
     type_text(&mut h, "DIRTY ");
     assert!(has_label(&h, "Unsaved"));
 
-    // Close others from Welcome.md -> closes clean Reading.md, preserves dirty Ideas.md.
     h.get_by_role_and_label(Role::Tab, "Welcome.md")
         .click_secondary();
     settle(&mut h);
@@ -421,9 +405,8 @@ fn t1_f2_close_other_and_right_preserves_dirty() {
             .is_some(),
         "dirty tab kept"
     );
-    assert!(has_label_contains(&h, "unsaved changes were kept"));
+    assert!(has_label_contains(&h, "with unsaved changes was kept"));
 
-    // Close tabs to the right from Welcome.md (with Ideas.md to its right) -> preserves dirty tab.
     h.get_by_role_and_label(Role::Tab, "Welcome.md")
         .click_secondary();
     settle(&mut h);
@@ -433,7 +416,6 @@ fn t1_f2_close_other_and_right_preserves_dirty() {
             .is_some()
     );
 
-    // Close all -> closes Welcome.md, preserves dirty Ideas.md.
     h.get_by_role_and_label(Role::Tab, "Welcome.md")
         .click_secondary();
     settle(&mut h);
@@ -444,10 +426,6 @@ fn t1_f2_close_other_and_right_preserves_dirty() {
             .is_some()
     );
 }
-
-// ============================================================================
-// F3. Full GFM Markdown, Editor, Mermaid, Kanban & Images
-// ============================================================================
 
 #[test]
 fn t1_f3_gfm_blocks_render_and_task_toggle() {
@@ -463,7 +441,6 @@ fn t1_f3_gfm_blocks_render_and_task_toggle() {
     let mut h = launch(fx.opts(vec![fx.notes()]));
     click_tree_item(&mut h, "GfmAll.md");
 
-    // Verify Outline lists all H1-H6 headings parsed from GFM blocks.
     switch_sidebar(&mut h, "Outline");
     for heading in ["H1", "H2", "H3", "H4", "H5", "H6"] {
         assert!(
@@ -473,7 +450,6 @@ fn t1_f3_gfm_blocks_render_and_task_toggle() {
     }
     switch_sidebar(&mut h, "Files");
 
-    // Verify rendered preview text (headings, inline formatting, kbd, table cells, alert, footnote).
     click_label(&mut h, "Preview");
     let prev_area = preview_area_rect(&h);
     let footnote_band = egui::Rect::from_min_max(
@@ -527,7 +503,6 @@ fn t1_f3_gfm_blocks_render_and_task_toggle() {
         );
     }
 
-    // Switch back to Split and click the `- [ ] task one` checkbox in preview.
     click_label(&mut h, "Split");
     let area = preview_area_rect(&h);
     let mut toggled = false;
@@ -559,14 +534,12 @@ fn t1_f3_editor_shortcuts_and_auto_close() {
     h.get_by_role(Role::MultilineTextInput).click();
     settle(&mut h);
 
-    // Bracket auto-close.
     type_text(&mut h, "(");
     assert_eq!(editor_text(&h), "()");
     type_text(&mut h, "a");
     type_text(&mut h, ")");
     assert_eq!(editor_text(&h), "(a)");
 
-    // Bold, italic, link shortcuts on word.
     press_key(&mut h, Key::Enter);
     type_text(&mut h, "hello");
     press_shortcut(&mut h, Modifiers::SHIFT, Key::Home);
@@ -587,7 +560,6 @@ fn t1_f3_editor_shortcuts_and_auto_close() {
     press_shortcut(&mut h, Modifiers::COMMAND, Key::K);
     assert!(editor_text(&h).contains("[ref]("), "{}", editor_text(&h));
 
-    // Line move / duplicate, list continuation, Tab/Shift+Tab indent/outdent.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::A);
     type_text(&mut h, "- item 1");
     press_key(&mut h, Key::Enter);
@@ -706,7 +678,6 @@ fn t1_f3_kanban_board_card_toggle_edit_drag() {
     click_tree_item(&mut h, "Board.md");
     click_label(&mut h, "Preview");
 
-    // Toggle Alpha task checkbox.
     let cb = h
         .query_all_by_label_contains("Alpha")
         .next()
@@ -721,7 +692,6 @@ fn t1_f3_kanban_board_card_toggle_edit_drag() {
         |_| std::fs::read_to_string(&p).is_ok_and(|s| s.contains("- [x] Alpha task")),
     );
 
-    // Double-click Gamma task card to inline-edit + Enter.
     for _ in 0..30 {
         h.step();
     }
@@ -742,7 +712,6 @@ fn t1_f3_kanban_board_card_toggle_edit_drag() {
         |_| std::fs::read_to_string(&p).is_ok_and(|s| s.contains("- [ ] Gamma task edited")),
     );
 
-    // Drag Beta task into Doing lane.
     let from = h
         .query_all_by_label_contains("Beta")
         .next()
@@ -797,7 +766,6 @@ fn t1_f3_image_preview_and_md_inline_image() {
 
     let mut h = launch_dt(fx.opts(vec![fx.notes(), fx.journal()]), 0.05);
 
-    // 1. Standalone image preview.
     click_tree_item(&mut h, "picture.png");
     let area = preview_area_rect(&h);
     let ppp = h.ctx.pixels_per_point();
@@ -818,7 +786,6 @@ fn t1_f3_image_preview_and_md_inline_image() {
         },
     );
 
-    // 2. Inline Markdown image compared against text-only `# Pic` baseline.
     click_tree_item(&mut h, "PicPlain.md");
     click_label(&mut h, "Preview");
     let area2 = preview_area_rect(&h);
@@ -845,10 +812,6 @@ fn t1_f3_image_preview_and_md_inline_image() {
     );
 }
 
-// ============================================================================
-// F4. Obsidian Wiki-Links, Embeds, Dead Links & Links Panel
-// ============================================================================
-
 #[test]
 fn t1_f4_wikilink_basic_and_alias() {
     let _env = read_env_lock();
@@ -872,7 +835,6 @@ fn t1_f4_wikilink_basic_and_alias() {
         |h| h.query_by_role_and_label(Role::Tab, "Ideas.md").is_some(),
     );
 
-    // Go back, switch to Split, Ctrl+click alias link on line 2 in editor.
     press_shortcut(&mut h, Modifiers::ALT, Key::ArrowLeft);
     click_label(&mut h, "Split");
     let ed_r = editor_rect(&h);
@@ -1041,10 +1003,6 @@ fn t1_f4_tree_move_rewrites_links() {
     );
 }
 
-// ============================================================================
-// F5. Typst Live Preview, Markdown Math & PDF Export
-// ============================================================================
-
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f5_typst_note_live_compile_and_zoom() {
@@ -1067,7 +1025,6 @@ fn t1_f5_typst_note_live_compile_and_zoom() {
     assert!(has_label(&h, "125%"));
     click_label(&mut h, "Fit width");
 
-    // Live edit adds a pagebreak -> recompiles to 2 pages.
     h.get_by_role(Role::MultilineTextInput).click();
     settle(&mut h);
     press_shortcut(&mut h, Modifiers::COMMAND, Key::End);
@@ -1114,7 +1071,6 @@ fn t1_f5_typst_diagnostic_click_jumps_to_line() {
                 && has_label_contains(h, "(showing last good pages)")
         },
     );
-    // Move caret back to line 1 by clicking the top of the editor, then click diagnostic to verify cursor jumps to line 5.
     let ed_top = editor_rect(&h).min + egui::vec2(6.0, 6.0);
     click_pos(&mut h, ed_top);
     assert!(has_label_contains(&h, "Ln 1,"));
@@ -1207,12 +1163,10 @@ fn t1_f5_typst_page_click_jumps_to_source() {
         |h| has_label_contains(h, " page") && !has_label(h, "compiling..."),
     );
     settle(&mut h);
-    // Ensure caret starts at line 1.
     let ed_top = editor_rect(&h).min + egui::vec2(6.0, 6.0);
     click_pos(&mut h, ed_top);
     assert!(has_label_contains(&h, "Ln 1,"));
 
-    // Click over lower text on the rendered page.
     let area = preview_area_rect(&h);
     let mut jumped = false;
     for dy in [160.0_f32, 220.0, 280.0, 340.0] {
@@ -1248,10 +1202,6 @@ fn t1_f5_non_typst_fallback_build() {
     click_tree_item(&mut h, "Math.md");
     assert!(editor_text(&h).contains("$a^2 + b^2 = c^2$"));
 }
-
-// ============================================================================
-// F6. Hand-Drawn Symbol Recognizer & Symbol Search (`symrec`)
-// ============================================================================
 
 #[cfg(feature = "typst")]
 fn open_symbols_and_canvas(h: &mut H) -> egui::Rect {
@@ -1318,7 +1268,6 @@ fn t1_f6_symbol_insert_modes() {
         h.query_by_role_and_label(Role::Button, "+").is_some()
     });
 
-    // Test #sym.name, Name, and Char modes in .typ.
     for (mode, expected) in [("Name", "plus"), ("#sym.name", "#sym.plus"), ("Char", "+")] {
         click_label(&mut h, mode);
         h.get_by_role_and_label(Role::Button, "+").click();
@@ -1329,7 +1278,6 @@ fn t1_f6_symbol_insert_modes() {
         );
     }
 
-    // Test Auto mode in .md (outside math -> inserts unicode character 'α').
     open_note_via_palette(&mut h, "Welcome");
     wait_until(&mut h, Duration::from_secs(5), "Welcome.md opened", |h| {
         editor_text(h).contains("# Welcome")
@@ -1381,17 +1329,22 @@ fn t1_f6_canvas_undo_stroke_and_clear_esc() {
         h.query_by_role_and_label(Role::Button, "+").is_some()
     });
 
-    click_label(&mut h, "Undo stroke");
+    press_shortcut(&mut h, Modifiers::COMMAND, Key::Z);
     wait_until(
         &mut h,
         Duration::from_secs(20),
-        "+ gone and - remains after Undo stroke",
+        "+ gone and - remains after Ctrl+Z",
         |h| {
             h.query_by_role_and_label(Role::Button, "+").is_none()
                 && h.query_by_role_and_label(Role::Button, "-").is_some()
                 && h.query_by_label("Thinking...").is_none()
         },
     );
+    press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    wait_until(&mut h, Duration::from_secs(20), "+ back after redo", |h| {
+        h.query_by_role_and_label(Role::Button, "+").is_some()
+            && h.query_by_label("Thinking...").is_none()
+    });
     click_pos(&mut h, canvas.center());
     press_key(&mut h, Key::Escape);
     wait_until(
@@ -1436,21 +1389,13 @@ fn t1_f6_non_typst_symbols_fallback() {
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
     switch_sidebar(&mut h, "Symbols");
-    assert!(
-        h.query_by_label("Typst support is not built in (cargo feature `typst`), so the symbol panel is unavailable.").is_some()
-    );
+    assert!(h.query_by_label("Typst support is not built in (cargo feature `typst`), so the symbol panel is unavailable.").is_some());
 }
-
-// ============================================================================
-// F7. Synchronized Source <-> Preview Scrolling
-// ============================================================================
 
 fn long_markdown_doc() -> String {
     let mut s = String::new();
     for i in 0..100 {
-        s.push_str(&format!(
-            "## Section {i}\n\nParagraph {i} with enough words to wrap across multiple lines in split view.\n\n"
-        ));
+        s.push_str(&format!("## Section {i}\n\nParagraph {i} with enough words to wrap across multiple lines in split view.\n\n"));
     }
     s
 }
@@ -1558,7 +1503,6 @@ fn t1_f7_toggle_sync_scroll_decouples() {
     let prev_r = preview_area_rect(&h);
     let ppp = h.ctx.pixels_per_point();
 
-    // Turn Sync off -> scrolling editor leaves preview stationary.
     click_label(&mut h, "Sync");
     let p0 = render_pixels(&mut h);
     let ed_c = editor_visible_center(&h);
@@ -1569,7 +1513,6 @@ fn t1_f7_toggle_sync_scroll_decouples() {
         "with Sync off, editor wheel must not scroll preview"
     );
 
-    // Turn Sync back on -> scrolling editor drives preview again.
     click_label(&mut h, "Sync");
     let ed_c2 = editor_visible_center(&h);
     wheel_at(&mut h, ed_c2, egui::vec2(0.0, -1400.0));
@@ -1592,7 +1535,6 @@ fn t1_f7_heading_outline_jump_syncs_both_panes() {
     let prev_r = preview_area_rect(&h);
     let p0 = render_pixels(&mut h);
 
-    // Scroll Outline to reach late heading or use End + Enter to jump to Section 99.
     press_key(&mut h, Key::End);
     press_key(&mut h, Key::Enter);
     let p1 = render_pixels(&mut h);
@@ -1606,10 +1548,6 @@ fn t1_f7_heading_outline_jump_syncs_both_panes() {
     );
 }
 
-// ============================================================================
-// F8. Command Palette, Workspace Search, Find/Replace, Outline & Settings
-// ============================================================================
-
 #[test]
 fn t1_f8_quick_switcher_files_tags_and_create() {
     let _env = read_env_lock();
@@ -1618,11 +1556,9 @@ fn t1_f8_quick_switcher_files_tags_and_create() {
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
     wait_indexed(&mut h);
 
-    // File switch.
     open_note_via_palette(&mut h, "Tasks");
     assert!(editor_text(&h).contains("See [[Plan]]"));
 
-    // Tag switch -> opens Workspace Search for #research -> click hit to open TagNote.md.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::O);
     type_text(&mut h, "#research");
     press_key(&mut h, Key::Enter);
@@ -1641,7 +1577,6 @@ fn t1_f8_quick_switcher_files_tags_and_create() {
         |h| editor_text(h).contains("# Tagged"),
     );
 
-    // Create new note via quick switcher.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::O);
     type_text(&mut h, "PaletteCreated");
     assert!(
@@ -1766,10 +1701,6 @@ fn t1_f8_settings_modify_and_persist_restart() {
     );
 }
 
-// ============================================================================
-// F12. Startup CLI, Session Restore, Theme/Zoom & Idle/Perf Overlay
-// ============================================================================
-
 #[test]
 fn t1_f12_cli_paths_attach_roots_and_open_tabs() {
     let _env = read_env_lock();
@@ -1822,7 +1753,6 @@ fn t1_f12_theme_light_dark_high_contrast_switch() {
     let mut h = launch(fx.opts(vec![fx.notes()]));
     click_tree_item(&mut h, "Welcome.md");
 
-    // Switch to Light via Command Palette, then Dark, then toggle High contrast in Settings.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::P);
     type_text(&mut h, "Theme: light");
     press_key(&mut h, Key::Enter);

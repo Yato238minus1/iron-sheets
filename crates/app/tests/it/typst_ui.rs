@@ -9,7 +9,6 @@ type H = Harness<'static, Slot>;
 
 const DOC: &str = "#set page(width: 12cm, height: 7cm, margin: 1cm)\n= Page one\nSome text on the first page.\n\nMore text here.\n#pagebreak()\n= Page two\n$ sum_(i=1)^n i = (n(n+1))/2 $\n\nA paragraph.\n#pagebreak()\n= Page three\nLast page with *bold* and _italic_.\n";
 
-/// Step frames until `f` holds or the timeout passes.
 fn wait(h: &mut H, secs: u64, mut f: impl FnMut(&mut H) -> bool) -> bool {
     let t0 = Instant::now();
     loop {
@@ -28,7 +27,6 @@ fn setup() -> (Fx, H) {
     let fx = Fx::new();
     std::fs::write(fx.notes().join("Doc.typ"), DOC).expect("write doc");
     let h = harness(fx.opts(vec![fx.notes()]));
-    // The symbol grid includes symbols bundled fonts lack; app draws tofu in production.
     h.ctx
         .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     (fx, h)
@@ -74,7 +72,6 @@ fn three_pages_render_and_scroll_map() {
         t0.elapsed()
     );
     shot(&mut h, "typst-01-three-pages");
-    // Scroll map: non-empty, monotonic, spans the content.
     let st = &mut h.state_mut().app().state;
     let tab = st.tabs.active_tab().expect("tab");
     let map = &tab.preview_scroll.map;
@@ -257,7 +254,6 @@ fn draw_arrow_and_insert() {
     let names = h.state_mut().app().state.ui.symbols.candidate_names();
     shot(&mut h, "typst-04-draw-arrow");
     assert!(ok, "arrow.r among candidates: {names:?}");
-    // Click the arrow glyph: Auto mode in a .typ note outside math inserts `#sym.name`.
     h.get_all_by_label("\u{2192}")
         .next()
         .expect("arrow button")
@@ -329,7 +325,6 @@ fn compiling_indicator_shows_while_the_preview_is_behind() {
             select: None,
         });
     }
-    // The edit is fed after the typing debounce; from then until its compile is shown the indicator is on.
     assert!(
         wait(&mut h, 60, |h| h.query_by_label("compiling...").is_some()),
         "indicator while the edit is not compiled yet"
@@ -339,4 +334,54 @@ fn compiling_indicator_shows_while_the_preview_is_behind() {
         wait(&mut h, 60, |h| h.query_by_label("compiling...").is_none()),
         "indicator goes away when the compile is shown"
     );
+}
+
+#[test]
+fn a_page_taller_than_the_texture_side_is_tiled_and_drawn_to_its_bottom() {
+    let fx = Fx::new();
+    let doc = "#set page(width: 300pt, height: 4000pt, margin: 10pt)\nTop of the page\n#place(bottom, rect(width: 100%, height: 400pt, fill: rgb(\"#d02020\")))\n";
+    std::fs::write(fx.notes().join("Doc.typ"), doc).expect("write doc");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    open_doc(&mut h);
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(
+            iron_sheets_core::config::ViewMode::Preview,
+        ));
+    settle(&mut h);
+    assert!(
+        wait(&mut h, 60, |h| snapshot_pages(h)
+            .is_some_and(|s| s.0 == 1 && s.1)
+            && textures(h) >= 2),
+        "the tall page is uploaded as several tiles"
+    );
+    let at = h.ctx.content_rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for _ in 0..20 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -4000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.step();
+    }
+    assert!(wait(&mut h, 30, |h| textures(h) >= 2));
+    settle(&mut h);
+    let img = {
+        let _g = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        h.render().expect("render")
+    };
+    let red = img
+        .pixels()
+        .filter(|p| p[0] > 180 && p[1] < 80 && p[2] < 80)
+        .count();
+    assert!(
+        red > 20_000,
+        "the bottom of the page is drawn: {red} red pixels"
+    );
+    shot(&mut h, "typst_tall_page");
 }

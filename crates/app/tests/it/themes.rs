@@ -1,0 +1,185 @@
+use crate::common::*;
+use egui::vec2;
+use egui_kittest::Harness;
+use iron_sheets::command::Command;
+use iron_sheets::state::AppState;
+use iron_sheets::theme_model::Rgba;
+use iron_sheets_core::config::ThemePref;
+use iron_sheets_core::themes::{snippets_dir, themes_dir};
+use std::time::{Duration, Instant};
+
+type H = Harness<'static, Slot>;
+
+fn st(h: &mut H) -> &mut AppState {
+    &mut h.state_mut().app().state
+}
+
+fn ready(fx: &Fx, f: impl FnOnce(&mut iron_sheets_core::config::AppConfig)) -> H {
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.theme = ThemePref::Dark;
+    f(&mut o.config);
+    let mut h = harness(o);
+    h.set_size(vec2(1000.0, 640.0));
+    settle(&mut h);
+    h
+}
+
+fn change(h: &mut H, f: impl FnOnce(&mut iron_sheets_core::config::AppConfig)) {
+    let s = st(h);
+    f(&mut s.config);
+    s.touch_config();
+    iron_sheets::settings_model::apply(s, false);
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.step();
+        let s = st(h);
+        let theme = s.settings.theme.as_ref().map_or("", |t| t.id.as_str());
+        let snippets: Vec<&str> = s.settings.snippets.iter().map(|t| t.id.as_str()).collect();
+        if (theme == s.config.theme_file && snippets == s.config.snippets) || Instant::now() > end {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+}
+
+fn editor_bg(h: &mut H) -> Rgba {
+    st(h).ui.theme.model.ui.edit_bg
+}
+
+fn wait_for_bg(h: &mut H, want: Rgba) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while editor_bg(h) != want && Instant::now() < end {
+        h.step();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    h.step();
+    assert_eq!(editor_bg(h), want);
+}
+
+const DUO: &str = r##"name = "Duo"
+[colors]
+link = "#ff66cc"
+[colors.dark]
+panel_bg = "#1d2a1d"
+editor_bg = "#102010"
+editor_text = "#e0ffe0"
+ui_text = "#d0f0d0"
+[colors.light]
+panel_bg = "#efe6ff"
+editor_bg = "#fffaf0"
+editor_text = "#201030"
+ui_text = "#302040"
+"##;
+
+#[test]
+fn two_variant_theme_snippet_and_hot_reload() {
+    let fx = Fx::new();
+    let dirs = fx.dirs();
+    std::fs::create_dir_all(themes_dir(&dirs)).expect("dir");
+    std::fs::create_dir_all(snippets_dir(&dirs)).expect("dir");
+    std::fs::write(themes_dir(&dirs).join("duo.toml"), DUO).expect("write");
+    let warm = snippets_dir(&dirs).join("warm.toml");
+    std::fs::write(&warm, "[colors.dark]\neditor_bg = \"#2a1a10\"\n").expect("write");
+    let mut h = ready(&fx, |_| {});
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Welcome.md"),
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+    assert!(
+        !st(&mut h).settings.theme_live.watching(),
+        "nothing chosen: no watcher"
+    );
+    let _ = shot(&mut h, "themes_0_default");
+
+    change(&mut h, |c| c.theme_file = "duo".into());
+    assert_eq!(editor_bg(&mut h), Rgba::rgb(0x10, 0x20, 0x10));
+    let m = st(&mut h).ui.theme.model.clone();
+    assert_eq!(m.ui.panel_fill, Rgba::rgb(0x1d, 0x2a, 0x1d));
+    assert_eq!(m.preview.link, Rgba::rgb(0xff, 0x66, 0xcc));
+    assert!(st(&mut h).settings.theme_live.watching());
+    let _ = shot(&mut h, "themes_1_duo_dark");
+
+    change(&mut h, |c| c.theme = ThemePref::Light);
+    assert_eq!(editor_bg(&mut h), Rgba::rgb(0xff, 0xfa, 0xf0));
+    assert!(
+        !st(&mut h).ui.theme.dark,
+        "both variants: the preference decides"
+    );
+    let _ = shot(&mut h, "themes_2_duo_light");
+
+    change(&mut h, |c| {
+        c.theme = ThemePref::Dark;
+        c.snippets = vec!["warm".into()];
+    });
+    assert_eq!(editor_bg(&mut h), Rgba::rgb(0x2a, 0x1a, 0x10));
+    let _ = shot(&mut h, "themes_3_snippet");
+
+    std::fs::write(
+        &warm,
+        "[colors.dark]\neditor_bg = \"#3a2a50\"\nbogus = \"#fff\"\n",
+    )
+    .expect("write");
+    wait_for_bg(&mut h, Rgba::rgb(0x3a, 0x2a, 0x50));
+    let msgs: Vec<String> = st(&mut h)
+        .status
+        .msgs
+        .iter()
+        .map(|m| m.text.clone())
+        .collect();
+    assert_eq!(
+        msgs.iter()
+            .filter(|m| *m == "Snippet warm: unknown key dark.bogus")
+            .count(),
+        1,
+        "{msgs:?}"
+    );
+    let _ = shot(&mut h, "themes_4_hot_reload");
+
+    st(&mut h).settings.theme_live = Default::default();
+    std::fs::write(&warm, "[colors.dark]\neditor_bg = \"#402020\"\n").expect("write");
+    st(&mut h).commands.push(Command::ReloadThemes);
+    wait_for_bg(&mut h, Rgba::rgb(0x40, 0x20, 0x20));
+    let _ = shot(&mut h, "themes_5_reload_command");
+}
+
+#[test]
+fn theme_rebuild_and_startup_timing() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, |c| c.theme_file = "sepia".into());
+    let ctx = h.ctx.clone();
+    let n = 40;
+    let t = Instant::now();
+    for _ in 0..n {
+        let s = st(&mut h);
+        s.settings_gen += 1;
+        let eff = s.ui.eff.get(
+            &s.config,
+            s.settings.theme.as_ref(),
+            &s.settings.snippets,
+            (s.config_gen, s.settings_gen),
+        );
+        s.ui.theme.refresh(&ctx, eff, s.settings_gen);
+    }
+    eprintln!(
+        "THEME rebuild (sepia): {:.3} ms",
+        t.elapsed().as_secs_f64() * 1000.0 / n as f64
+    );
+    let mut best = Duration::MAX;
+    for _ in 0..5 {
+        let fx = Fx::new();
+        let o = fx.opts(vec![fx.notes()]);
+        let t = Instant::now();
+        let mut h = harness(o);
+        h.step();
+        best = best.min(t.elapsed());
+    }
+    eprintln!(
+        "STARTUP no theme (harness + settle): best {:.1} ms",
+        best.as_secs_f64() * 1000.0
+    );
+}

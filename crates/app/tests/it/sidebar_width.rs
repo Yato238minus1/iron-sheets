@@ -1,4 +1,3 @@
-//! Regression: the sidebar must not grow by itself on the Search and Symbols views.
 use crate::common::*;
 use egui::{Event, vec2};
 use egui_kittest::Harness;
@@ -16,7 +15,6 @@ fn ready_with(fx: &Fx, f: impl FnOnce(&mut iron_sheets_core::config::AppConfig))
     f(&mut o.config);
     o.config.theme = iron_sheets_core::config::ThemePref::Dark;
     let mut h = harness(o);
-    // The symbol grid shows symbols the bundled fonts lack; the app draws tofu for them (egui's default), kittest panics.
     h.ctx
         .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     h.set_size(vec2(1100.0, 700.0));
@@ -30,7 +28,6 @@ fn ready_with(fx: &Fx, f: impl FnOnce(&mut iron_sheets_core::config::AppConfig))
     h
 }
 
-/// Right edge of the sidebar: the left edge of the history arrows, the first thing in the strip next to it.
 fn sidebar_edge(h: &H) -> f32 {
     use egui_kittest::kittest::Queryable;
     h.query_all_by_label_contains("Back")
@@ -38,8 +35,6 @@ fn sidebar_edge(h: &H) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// Switch the sidebar view by its label. When the pane is too narrow for the five tabs the views are in a menu behind a
-/// button named after the current view: open it first.
 fn pick_view(h: &mut H, view: &str) {
     use egui_kittest::kittest::Queryable;
     if h.query_by_label(view).is_none() {
@@ -54,7 +49,6 @@ fn pick_view(h: &mut H, view: &str) {
 
 fn grows_while_moving(h: &mut H, view: &str) -> (f32, f32) {
     pick_view(h, view);
-    // The symbol table and fonts load in the background: let them arrive first.
     let t = Instant::now();
     while t.elapsed() < Duration::from_millis(1500) {
         h.step();
@@ -76,7 +70,6 @@ fn grows_while_moving(h: &mut H, view: &str) -> (f32, f32) {
 
 #[test]
 fn sidebar_does_not_grow_on_search_and_symbols() {
-    // Bigger UI text and zoom make the controls wider than any fixed allowance.
     for (font, zoom) in [(13.0, 1.0), (18.0, 1.0), (13.0, 1.5), (24.0, 1.3)] {
         let fx = Fx::new();
         let mut h = ready_with(&fx, |c| {
@@ -85,10 +78,7 @@ fn sidebar_does_not_grow_on_search_and_symbols() {
         });
         for view in ["Search", "Symbols"] {
             let (w0, w1) = grows_while_moving(&mut h, view);
-            assert!(
-                w0.is_finite() && w0 > 50.0,
-                "{view}: tab strip found ({w0})"
-            );
+            assert!(w0.is_finite() && w0 > 50.0, "{view}: tab bar found ({w0})");
             assert!(
                 (w1 - w0).abs() < 1.0,
                 "{view} at {font} pt, zoom {zoom}: sidebar grew from {w0} to {w1}"
@@ -107,8 +97,6 @@ fn switch(h: &mut H, view: &str) {
     settle(h);
 }
 
-/// The pane never changes size on its own: switching views at any font size and zoom keeps its width, and the
-/// stored width stays what it was.
 #[test]
 fn sidebar_keeps_its_width_when_switching_views() {
     for (font, zoom) in [
@@ -158,7 +146,6 @@ fn sidebar_keeps_its_width_when_switching_views() {
     }
 }
 
-/// A real drag of the edge still resizes the pane, and the width is remembered.
 #[test]
 fn sidebar_edge_drag_resizes_and_is_remembered() {
     let fx = Fx::new();
@@ -191,7 +178,6 @@ fn sidebar_edge_drag_resizes_and_is_remembered() {
         (w1 - (w0 + 120.0)).abs() < 6.0,
         "dragged from {w0} to {w1} (edge {edge})"
     );
-    // Not undone by later frames or view switches.
     switch(&mut h, "Symbols");
     switch(&mut h, "Files");
     assert!((st(&mut h).config.sidebar_width - w1).abs() < 1.0);

@@ -1,5 +1,3 @@
-//! Preview render timings on big notes. Run with
-//! `cargo test -p iron-sheets --release --test perf -- preview_perf:: --nocapture --test-threads=1`.
 use crate::common::*;
 use egui::Event;
 use egui_kittest::Harness;
@@ -141,7 +139,6 @@ fn measure(mb: usize, mode: ViewMode) {
             1100.0,
         ));
     }
-    // Jump to middle / end via the scroll contract.
     let mut jumps = Vec::new();
     for frac in [0.5f32, 0.999] {
         let tab = h
@@ -166,7 +163,6 @@ fn measure(mb: usize, mode: ViewMode) {
                 .join("/")
         ));
     }
-    // Edit in the middle.
     let mid = text.len() / 2;
     let mid = (0..=mid)
         .rev()
@@ -247,7 +243,6 @@ fn quiet(h: &mut H) -> bool {
     false
 }
 
-/// Horizontal extent of the ink in the note area (below the tab strip), measured on the screenshot.
 #[cfg(feature = "typst")]
 fn ink_span(img: &image::RgbaImage, x0: u32) -> (u32, u32) {
     let (w, hgt) = img.dimensions();
@@ -264,7 +259,6 @@ fn ink_span(img: &image::RgbaImage, x0: u32) -> (u32, u32) {
     (lo, hi)
 }
 
-// The ink-span measure is tuned to the Libertinus preview font (without Typst the chrome dominates the span).
 #[cfg(feature = "typst")]
 #[test]
 fn preview_full_width_option() {
@@ -305,7 +299,6 @@ fn preview_full_width_option() {
         laid1 - laid0 < 20,
         "switching re-lays out once, not per frame"
     );
-    // Settled: no frame lays anything out and nothing asks for an immediate repaint.
     let l = h.state_mut().app().state.ui.md_preview.laid_total;
     for _ in 0..10 {
         h.step();
@@ -314,7 +307,6 @@ fn preview_full_width_option() {
     assert!(quiet(&mut h));
 }
 
-/// A big note's idle layout must end (no immediate repaints afterwards) and an edit must leave the preview quiet.
 #[test]
 fn preview_goes_quiet_after_big_note_and_edit() {
     let fx = Fx::new();
@@ -366,4 +358,237 @@ fn preview_goes_quiet_after_big_note_and_edit() {
         m.unlaid, 0,
         "edit left nothing unlaid except what the idle pass finished"
     );
+}
+
+#[test]
+fn display_math_frames() {
+    let fx = Fx::new();
+    let mut text = String::new();
+    for i in 0..300 {
+        text.push_str(&format!("Paragraph {i} with some text.\n\n$$\nA_{i} + B^2 = sum_(k=0)^{i} k + frac({i}, k+1)\n$$\n\n"));
+    }
+    let p = fx.notes().join("Math.md");
+    std::fs::write(&p, &text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(60)
+        && h.state_mut().app().state.ui.md_preview.textures_painted < 8
+    {
+        frame(&mut h, vec![], 1100.0);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    settle_laid(&mut h);
+    let mut steady = Vec::new();
+    for _ in 0..60 {
+        steady.push(frame(&mut h, vec![], 1100.0));
+    }
+    let (a, b) = (egui::pos2(400.0, 120.0), egui::pos2(800.0, 650.0));
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut h, vec![Event::PointerMoved(a)], 1100.0);
+    frame(&mut h, vec![button(a, true)], 1100.0);
+    let mut drag = Vec::new();
+    for k in 1..=60 {
+        drag.push(frame(
+            &mut h,
+            vec![Event::PointerMoved(a.lerp(b, k as f32 / 60.0))],
+            1100.0,
+        ));
+    }
+    frame(&mut h, vec![button(b, false)], 1100.0);
+    let mut selected = Vec::new();
+    for _ in 0..60 {
+        selected.push(frame(&mut h, vec![], 1100.0));
+    }
+    eprintln!(
+        "[display math] painted {} formulas",
+        h.state_mut().app().state.ui.md_preview.textures_painted
+    );
+    eprintln!("[display math] steady {}", med(steady));
+    eprintln!("[display math] drag-select {}", med(drag));
+    eprintln!("[display math] with selection {}", med(selected));
+}
+
+#[test]
+fn preview_media_note_ui_thread() {
+    let fx = Fx::new();
+    let n = fx.notes();
+    let mut note = String::from("# Media\n\n");
+    for i in 0..20 {
+        image::RgbaImage::new(64, 24)
+            .save(n.join(format!("img{i}.png")))
+            .expect("png");
+        note.push_str(&format!("![[img{i}.png]]\n\n"));
+    }
+    let para = "Embedded paragraph with **bold**, *italic*, `code` and a [[Link]].\n\n";
+    for i in 0..5 {
+        std::fs::write(
+            n.join(format!("Emb{i}.md")),
+            para.repeat(100 * 1024 / para.len()),
+        )
+        .expect("embed");
+        note.push_str(&format!("![[Emb{i}]]\n\n"));
+    }
+    let art = "| a -> b | c => d | ---- | <== | != | // ~~ |\n";
+    note.push_str(&format!("```\n{}```\n", art.repeat(50 * 1024 / art.len())));
+    let p = n.join("Media.md");
+    std::fs::write(&p, &note).expect("write");
+    let mut h = harness(fx.opts(vec![n]));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    for _ in 0..10 {
+        frame(&mut h, vec![], 1100.0);
+    }
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    let mut frames = Vec::new();
+    let mut quiet_for = 0;
+    for _ in 0..600 {
+        frames.push(frame(&mut h, vec![], 1100.0));
+        let md = &h.state_mut().app().state.ui.md_preview;
+        let idle = md.unlaid == 0
+            && md.parse_count > 0
+            && md.in_flight_decodes() == 0
+            && md.in_flight_parses() == 0;
+        quiet_for = if idle { quiet_for + 1 } else { 0 };
+        if quiet_for >= 20 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let total: Duration = frames.iter().sum();
+    let max = frames.iter().max().copied().unwrap_or_default();
+    eprintln!(
+        "[media note] {} frames, UI thread total {:.1} ms, max frame {:.1} ms, frames > 8 ms: {}",
+        frames.len(),
+        ms(total),
+        ms(max),
+        frames.iter().filter(|d| ms(**d) > 8.0).count()
+    );
+}
+
+#[test]
+fn preview_caret_1mb() {
+    let fx = Fx::new();
+    let text = big_note(1);
+    let p = fx.notes().join("Big.md");
+    std::fs::write(&p, &text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    settle(&mut h);
+    for _ in 0..2000 {
+        frame(&mut h, vec![], 1100.0);
+        let md = &h.state_mut().app().state.ui.md_preview;
+        if md.parse_count > 0 && md.unlaid == 0 && md.in_flight_parses() == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let at = text.len() - 20;
+    let mut res = Vec::new();
+    for on in [false, true, false, true] {
+        let st = &mut h.state_mut().app().state;
+        st.config.preview_show_caret = on;
+        let tab = st.tabs.active_tab_mut().expect("tab");
+        tab.cursor = Some(at..at);
+        tab.preview_scroll.force = Some(tab.preview_scroll.content_h);
+        for _ in 0..20 {
+            frame(&mut h, vec![], 1100.0);
+        }
+        let mut v = Vec::new();
+        for _ in 0..60 {
+            v.push(frame(&mut h, vec![], 1100.0));
+        }
+        let painted = h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .md_preview
+            .hits
+            .iter()
+            .any(|(_, l)| l == "preview-caret");
+        let tab = h.state_mut().app().state.tabs.active_tab().expect("tab");
+        assert_eq!(
+            painted, on,
+            "caret painted: cursor {:?} offset {} of {}",
+            tab.cursor, tab.preview_scroll.offset, tab.preview_scroll.content_h
+        );
+        res.push(format!("caret {on}: {}", med(v)));
+    }
+    eprintln!("[caret 1 MB] {}", res.join(" | "));
+}
+
+#[cfg(feature = "font-lilex")]
+#[test]
+fn preview_long_literal_code() {
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.editor_font = "lilex".into();
+    let mut h = harness(o);
+    let art = "| a -> b | c => d | ---- | <== | != | // ~~ |\n";
+    for kb in [15usize, 104] {
+        let mut lay = Vec::new();
+        let mut steady = Vec::new();
+        for run in 0..5 {
+            let p = fx.notes().join(format!("Code{kb}_{run}.md"));
+            let body = art.repeat(kb * 1024 / art.len());
+            std::fs::write(&p, format!("# Code\n\n```\n// run {run}\n{body}```\n")).expect("write");
+            let st = &mut h.state_mut().app().state;
+            st.commands.push(Command::OpenPath {
+                path: p,
+                new_tab: false,
+                line: None,
+            });
+            st.commands.push(Command::SetViewMode(ViewMode::Preview));
+            st.perf.timers.remove("md.layout");
+            settle(&mut h);
+            let t = h
+                .state_mut()
+                .app()
+                .state
+                .perf
+                .timers
+                .get("md.layout")
+                .copied();
+            lay.push(t.map_or(0.0, |t| t.max_ms));
+            for _ in 0..20 {
+                steady.push(frame(&mut h, vec![], 1100.0));
+            }
+        }
+        lay.sort_by(f32::total_cmp);
+        eprintln!(
+            "[long code {kb} KB] layout max ms per open {lay:?} (median {:.2}); steady {}",
+            lay[lay.len() / 2],
+            med(steady)
+        );
+    }
 }

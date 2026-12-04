@@ -1,8 +1,7 @@
-//! Zoom, middle ellipsis in the tab strip, preview font, animations, reduce motion and the dropdown chevron.
 use crate::common::*;
-use egui::{Event, Key, Modifiers, MouseWheelUnit, Role, vec2};
-use egui_kittest::Harness;
+use egui::{vec2, Event, Key, Modifiers, MouseWheelUnit, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::Harness;
 use iron_sheets::command::Command;
 use iron_sheets::state::AppState;
 use std::path::PathBuf;
@@ -52,7 +51,6 @@ fn wheel_with_ctrl(h: &mut H, notches: f32) {
     settle(h);
 }
 
-/// The compact "Mode" button of the tab strip (the menu bar has a "View" menu too, above it).
 fn tab_view_button(h: &H) -> egui_kittest::Node<'_> {
     h.query_all_by_label("Mode")
         .find(|n| n.rect().top() > 30.0)
@@ -90,7 +88,6 @@ fn ctrl_wheel_changes_both_fonts_in_whole_points_and_clamps() {
     );
     wheel_with_ctrl(&mut h, -2.0);
     assert_eq!(st(&mut h).config.editor_font_size, e0 - 1.0);
-    // Clamped at the range of the settings.
     st(&mut h).config.editor_font_size = 6.0;
     wheel_with_ctrl(&mut h, -1.0);
     assert_eq!(st(&mut h).config.editor_font_size, 6.0);
@@ -157,12 +154,7 @@ fn long_tab_names_are_elided_in_the_middle_and_keep_the_extension() {
     open(&mut h, fx.notes().join("Welcome.md"));
     let tabs: Vec<_> = h
         .query_all_by_role(Role::Tab)
-        .map(|n| {
-            (
-                n.accesskit_node().label().unwrap_or_default().to_string(),
-                n.rect(),
-            )
-        })
+        .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
         .collect();
     let (name, r) = tabs
         .iter()
@@ -187,7 +179,6 @@ fn long_tab_names_are_elided_in_the_middle_and_keep_the_extension() {
     assert!(p.exists());
 }
 
-// the default preview font is Libertinus; without Typst it is already Ubuntu Light
 #[cfg(feature = "typst")]
 #[test]
 fn preview_font_is_applied_from_the_view_menu_and_changes_the_preview() {
@@ -201,24 +192,23 @@ fn preview_font_is_applied_from_the_view_menu_and_changes_the_preview() {
     let before = std::fs::read(&a).unwrap();
     st(&mut h)
         .commands
-        .push(Command::SetPreviewFont("sans".into()));
+        .push(Command::SetPreviewFont("mono".into()));
     settle(&mut h);
-    assert_eq!(st(&mut h).config.preview_font, "sans");
-    let b = shot(&mut h, "uxpolish_preview_font_sans");
+    assert_eq!(st(&mut h).config.preview_font, "mono");
+    let b = shot(&mut h, "uxpolish_preview_font_mono");
     assert_ne!(
         before,
         std::fs::read(&b).unwrap(),
         "the preview is drawn with another font"
     );
-    // The View menu offers the choice.
     h.get_by_label("View").click();
     settle(&mut h);
     h.get_by_label("Preview font").click();
     settle(&mut h);
-    h.get_by_label("New Computer Modern").click();
+    h.get_by_label("Ubuntu (sans-serif)").click();
     settle(&mut h);
-    assert_eq!(st(&mut h).config.preview_font, "newcm");
-    let _ = shot(&mut h, "uxpolish_preview_font_newcm");
+    assert_eq!(st(&mut h).config.preview_font, "");
+    let _ = shot(&mut h, "uxpolish_preview_font_ubuntu");
 }
 
 #[test]
@@ -227,8 +217,7 @@ fn view_toolbar_collapse_and_chevron_animate_then_go_quiet() {
     let mut h = ready(&fx, vec2(1100.0, 720.0));
     open(&mut h, fx.notes().join("Welcome.md"));
     h.get_by_label("Split");
-    // Narrow window: the toolbar collapses into one "Mode" button over a few frames.
-    h.set_size(vec2(620.0, 420.0));
+    h.set_size(vec2(520.0, 420.0));
     h.step();
     let mut animating = 0;
     for _ in 0..12 {
@@ -252,7 +241,6 @@ fn view_toolbar_collapse_and_chevron_animate_then_go_quiet() {
     tab_view_button(&h);
     assert!(h.query_by_label("Split").is_none(), "compact form");
     let _ = shot(&mut h, "uxpolish_narrow_view_closed");
-    // Opening the menu turns the chevron; the expanded state is reported.
     tab_view_button(&h).click();
     for _ in 0..8 {
         h.step();
@@ -280,7 +268,7 @@ fn reduce_motion_makes_every_transition_instant() {
     settle(&mut h);
     assert_eq!(h.ctx.global_style().animation_time, 0.0);
     open(&mut h, fx.notes().join("Welcome.md"));
-    h.set_size(vec2(620.0, 420.0));
+    h.set_size(vec2(520.0, 420.0));
     h.step();
     let mut repaints = 0;
     for _ in 0..12 {
@@ -295,8 +283,6 @@ fn reduce_motion_makes_every_transition_instant() {
     tab_view_button(&h);
 }
 
-/// Screenshot of the file tree with long names in a narrow sidebar. The tree shows the middle ellipsis only with the
-/// `sidebar/files.rs` hand-merge applied (see the report); without it the names are clipped at the edge.
 #[test]
 fn file_tree_with_long_names_screenshot() {
     let fx = Fx::new();
@@ -318,4 +304,47 @@ fn file_tree_with_long_names_screenshot() {
     }
     settle(&mut h);
     let _ = shot(&mut h, "uxpolish_tree_long_names");
+}
+
+#[test]
+fn visual_polish_rounded_tabs_show_in_dock() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, vec2(1100.0, 720.0));
+    open(&mut h, fx.notes().join("Welcome.md"));
+    open(&mut h, fx.notes().join("Ideas.md"));
+    let tabs: Vec<_> = h.query_all_by_role(Role::Tab).collect();
+    assert_eq!(tabs.len(), 2);
+    let p = shot(&mut h, "visual-polish-tabs");
+    assert!(p.exists());
+}
+
+#[cfg(feature = "typst")]
+#[test]
+fn visual_polish_preview_same_font_toggles_preview_family() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, vec2(1100.0, 720.0));
+    open(&mut h, fx.notes().join("Ideas.md"));
+    open(&mut h, fx.notes().join("Welcome.md"));
+    let tab = st(&mut h).tabs.active.unwrap();
+    st(&mut h).tabs.tabs[tab].view = iron_sheets_core::config::ViewMode::Split;
+    settle(&mut h);
+    assert!(!st(&mut h).config.preview_same_font);
+    let off = shot(&mut h, "visual-polish-preview-same-font-off");
+    let before = std::fs::read(&off).unwrap();
+
+    st(&mut h).settings.open = true;
+    st(&mut h).settings.section = iron_sheets::settings::Section::Preview;
+    settle(&mut h);
+    h.get_by_label("Use editor font in preview").click();
+    settle(&mut h);
+    assert!(st(&mut h).config.preview_same_font);
+    st(&mut h).settings.open = false;
+    settle(&mut h);
+
+    let on = shot(&mut h, "visual-polish-preview-same-font-on");
+    assert_ne!(
+        before,
+        std::fs::read(&on).unwrap(),
+        "preview_same_font must change the rendered preview"
+    );
 }

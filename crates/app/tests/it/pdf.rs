@@ -1,0 +1,1042 @@
+use crate::common::{Fx, Slot, harness_dt, settle, shot, wants_immediate_repaint};
+use egui_kittest::kittest::Queryable;
+use iron_sheets::command::Command;
+use iron_sheets::pdf::text::PageText;
+use iron_sheets_core::FileKind;
+use iron_sheets_core::config::{ThemePref, ViewMode};
+use std::time::{Duration, Instant};
+
+fn test_pdf_bytes(pages: &[(&str, (f32, f32, f32))], size_pt: [f32; 2]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    let w = size_pt[0];
+    let h = size_pt[1];
+
+    offsets.push(out.len());
+    out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    let kids: String = (0..pages.len())
+        .map(|i| format!("{} 0 R", 4 + i * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    offsets.push(out.len());
+    out.extend_from_slice(
+        format!(
+            "2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {} >>\nendobj\n",
+            pages.len()
+        )
+        .as_bytes(),
+    );
+
+    offsets.push(out.len());
+    out.extend_from_slice(
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+
+    for (i, (title, (r, g, b))) in pages.iter().enumerate() {
+        let page_id = 4 + i * 2;
+        let stream_id = page_id + 1;
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!(
+                "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /Font << /F1 3 0 R >> >> /Contents {stream_id} 0 R >>\nendobj\n"
+            )
+            .as_bytes(),
+        );
+        let esc = title.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+        let stream = format!(
+            "{r:.2} {g:.2} {b:.2} rg 40 {y_box:.1} {box_w:.1} 96 re f \
+             0.15 0.15 0.15 RG 2 w 30 30 {frame_w:.1} {frame_h:.1} re S \
+             0.90 0.90 0.90 rg 48 160 {body_w:.1} 360 re f \
+             0 0 0 rg BT /F1 26 Tf 56 {y_title:.1} Td ({esc}) Tj ET \
+             BT /F1 16 Tf 56 {y_sub:.1} Td (Iron Sheets PDF Viewer - Page {} of {}) Tj ET",
+            i + 1,
+            pages.len(),
+            y_box = h - 136.0,
+            box_w = w - 80.0,
+            frame_w = w - 60.0,
+            frame_h = h - 60.0,
+            body_w = w - 96.0,
+            y_title = h - 98.0,
+            y_sub = h - 180.0,
+        );
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!(
+                "{stream_id} 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n",
+                stream.len()
+            )
+            .as_bytes(),
+        );
+    }
+
+    let xref_pos = out.len();
+    let count = offsets.len() + 1;
+    out.extend_from_slice(format!("xref\n0 {count}\n0000000000 65535 f \n").as_bytes());
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n")
+            .as_bytes(),
+    );
+    out
+}
+
+fn encrypted_test_pdf_bytes() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    offsets.push(out.len());
+    out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets.push(out.len());
+    out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    offsets.push(out.len());
+    out.extend_from_slice(b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n");
+    offsets.push(out.len());
+    out.extend_from_slice(
+        b"4 0 obj\n<< /Filter /Standard /V 1 /R 2 /O (00000000000000000000000000000000) /U (00000000000000000000000000000000) /P -4 >>\nendobj\n",
+    );
+    let xref_pos = out.len();
+    out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<0123456789ABCDEF><0123456789ABCDEF>] >>\nstartxref\n{xref_pos}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn wait_until(
+    h: &mut egui_kittest::Harness<'static, Slot>,
+    what: &str,
+    mut cond: impl FnMut(&mut egui_kittest::Harness<'static, Slot>) -> bool,
+) {
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(12) {
+        h.step();
+        if cond(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+#[test]
+fn pdf_viewer_renders_navigates_zooms_thumbs_and_dark_invert() {
+    let fx = Fx::new();
+    let pdf_path = fx.notes().join("Guide.pdf");
+    std::fs::write(
+        &pdf_path,
+        test_pdf_bytes(
+            &[
+                ("Chapter 1: Overview", (0.25, 0.55, 0.90)),
+                ("Chapter 2: Details", (0.85, 0.35, 0.25)),
+                ("Chapter 3: Summary", (0.25, 0.75, 0.45)),
+                ("Chapter 4: Appendix", (0.65, 0.40, 0.85)),
+            ],
+            [612.0, 792.0],
+        ),
+    )
+    .expect("write Guide.pdf");
+    assert_eq!(FileKind::from_path(&pdf_path), FileKind::Pdf);
+
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.theme = ThemePref::Light;
+    let mut h = harness_dt(opts, 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: pdf_path.clone(),
+        new_tab: true,
+        line: None,
+    });
+    wait_until(&mut h, "pdf loaded and rendered", |h| {
+        let st = &h.state_mut().app().state;
+        st.ui.pdf_preview.page_count(&pdf_path) == Some(4)
+            && st.ui.pdf_preview.in_flight() == 0
+            && st.ui.pdf_preview.cached_page_textures(&pdf_path) > 0
+            && h.query_by_label("/ 4").is_some()
+    });
+    settle(&mut h);
+    {
+        let st = &mut h.state_mut().app().state;
+        assert_eq!(st.tabs.active_tab().unwrap().view, ViewMode::Preview);
+        let doc = st.docs.get(&pdf_path).expect("doc present");
+        assert!(doc.text.is_empty());
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.kind, FileKind::Pdf);
+        st.commands.push(Command::SetViewMode(ViewMode::Source));
+    }
+    settle(&mut h);
+    assert!(!wants_immediate_repaint(&h));
+    shot(&mut h, "pdf-viewer-light");
+
+    h.get_by_label("Next page").click();
+    wait_until(&mut h, "page 2 rendered", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+    assert_eq!(
+        h.get_by_label("Page number").value().as_deref(),
+        Some("2")
+    );
+
+    h.get_by_label("Page number").click();
+    h.step();
+    h.key_press(egui::Key::Backspace);
+    h.key_press(egui::Key::Backspace);
+    h.get_by_label("Page number").type_text("4");
+    h.key_press(egui::Key::Enter);
+    wait_until(&mut h, "page 4 rendered", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+    assert_eq!(
+        h.get_by_label("Page number").value().as_deref(),
+        Some("4")
+    );
+
+    h.get_by_label("Previous page").click();
+    wait_until(&mut h, "page 3 rendered", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+    assert_eq!(
+        h.get_by_label("Page number").value().as_deref(),
+        Some("3")
+    );
+
+    h.get_by_label("100%").click();
+    wait_until(&mut h, "100% zoom rendered", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_all_by_label("100%").count() >= 2
+    });
+    h.get_by_label("Zoom in").click();
+    wait_until(&mut h, "125% zoom rendered", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label("125%").is_some()
+    });
+    h.get_by_label("Zoom out").click();
+    wait_until(&mut h, "zoom out rendered", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_all_by_label("100%").count() >= 2
+    });
+    h.get_by_label("Fit width").click();
+    wait_until(&mut h, "fit width rendered", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+
+    h.get_by_label("Thumbnails").click();
+    wait_until(&mut h, "thumbnails rendered", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label("Page 1").is_some()
+    });
+    settle(&mut h);
+    shot(&mut h, "pdf-viewer-thumbs");
+
+    h.get_by_label("Page 1").click();
+    wait_until(&mut h, "thumbnail jump to page 1", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+    assert_eq!(
+        h.get_by_label("Page number").value().as_deref(),
+        Some("1")
+    );
+
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetTheme(ThemePref::Dark));
+    settle(&mut h);
+    h.get_by_label("Invert").click();
+    wait_until(&mut h, "dark inverted pages rendered", |h| {
+        h.state_mut().app().state.ui.theme.dark
+            && h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+    assert!(!wants_immediate_repaint(&h));
+    shot(&mut h, "pdf-viewer-dark-invert");
+}
+
+#[test]
+fn pdf_viewer_error_retry_and_encrypted_states() {
+    let fx = Fx::new();
+    let bad = fx.notes().join("Broken.pdf");
+    std::fs::write(&bad, b"not a valid pdf").expect("write broken pdf");
+    let enc = fx.notes().join("Locked.pdf");
+    std::fs::write(&enc, encrypted_test_pdf_bytes()).expect("write encrypted pdf");
+
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: bad.clone(),
+        new_tab: true,
+        line: None,
+    });
+    wait_until(&mut h, "corrupt error shown", |h| {
+        h.query_by_label("Retry").is_some()
+            && h.query_by_label_contains("Cannot open PDF:").is_some()
+            && h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+    shot(&mut h, "pdf-viewer-error");
+
+    std::fs::write(
+        &bad,
+        test_pdf_bytes(
+            &[("Recovered Page 1", (0.2, 0.6, 0.4)), ("Recovered Page 2", (0.3, 0.5, 0.8))],
+            [612.0, 792.0],
+        ),
+    )
+    .expect("repair pdf");
+    h.get_by_label("Retry").click();
+    wait_until(&mut h, "retry succeeded", |h| {
+        let st = &h.state_mut().app().state;
+        st.ui.pdf_preview.page_count(&bad) == Some(2)
+            && st.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label("Retry").is_none()
+    });
+    settle(&mut h);
+
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: enc.clone(),
+        new_tab: true,
+        line: None,
+    });
+    wait_until(&mut h, "encrypted state shown", |h| {
+        h.state_mut().app().state.ui.pdf_preview.is_encrypted(&enc)
+            && h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label("Encrypted PDF").is_some()
+            && h.query_by_label_contains("Password-protected PDF files are not supported")
+                .is_some()
+    });
+    settle(&mut h);
+    shot(&mut h, "pdf-viewer-encrypted");
+}
+
+fn custom_pdf_bytes(pages: &[(&str, &str, (f32, f32, f32))], size_pt: [f32; 2]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    let w = size_pt[0];
+    let h = size_pt[1];
+
+    offsets.push(out.len());
+    out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    let kids: String = (0..pages.len())
+        .map(|i| format!("{} 0 R", 4 + i * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    offsets.push(out.len());
+    out.extend_from_slice(
+        format!(
+            "2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {} >>\nendobj\n",
+            pages.len()
+        )
+        .as_bytes(),
+    );
+
+    offsets.push(out.len());
+    out.extend_from_slice(
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+
+    for (i, (title, body, (r, g, b))) in pages.iter().enumerate() {
+        let page_id = 4 + i * 2;
+        let stream_id = page_id + 1;
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!(
+                "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /Font << /F1 3 0 R >> >> /Contents {stream_id} 0 R >>\nendobj\n"
+            )
+            .as_bytes(),
+        );
+        let esc_t = title
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        let esc_b = body
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        let stream = format!(
+            "{r:.2} {g:.2} {b:.2} rg 40 {y_box:.1} {box_w:.1} 96 re f \
+             0.15 0.15 0.15 RG 2 w 30 30 {frame_w:.1} {frame_h:.1} re S \
+             0.94 0.94 0.94 rg 48 160 {body_w:.1} 360 re f \
+             0 0 0 rg BT /F1 26 Tf 56 {y_title:.1} Td ({esc_t}) Tj ET \
+             BT /F1 16 Tf 56 {y_sub:.1} Td ({esc_b}) Tj ET",
+            y_box = h - 136.0,
+            box_w = w - 80.0,
+            frame_w = w - 60.0,
+            frame_h = h - 60.0,
+            body_w = w - 96.0,
+            y_title = h - 98.0,
+            y_sub = h - 180.0,
+        );
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!(
+                "{stream_id} 0 obj\n<< /Length {} >>\nstream\n{stream}\nendstream\nendobj\n",
+                stream.len()
+            )
+            .as_bytes(),
+        );
+    }
+
+    let xref_pos = out.len();
+    let count = offsets.len() + 1;
+    out.extend_from_slice(format!("xref\n0 {count}\n0000000000 65535 f \n").as_bytes());
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n")
+            .as_bytes(),
+    );
+    out
+}
+
+fn drag(h: &mut egui_kittest::Harness<'static, Slot>, from: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    for k in 1..=5 {
+        let p = from + (to - from) * (k as f32 / 5.0);
+        h.event(egui::Event::PointerMoved(p));
+        h.step();
+    }
+    h.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    settle(h);
+}
+
+fn copied_texts(h: &egui_kittest::Harness<'static, Slot>) -> Vec<String> {
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn phrase_screen_span(
+    pt: &PageText,
+    page_rect: egui::Rect,
+    phrase: &str,
+) -> (egui::Pos2, egui::Pos2) {
+    let b0 = pt.text.find(phrase).expect("phrase present in page text");
+    let c0 = pt.text[..b0].chars().count();
+    let c1 = c0 + phrase.chars().count();
+    let r0 = PageText::rect_to_screen(pt.chars[c0].rect, page_rect, pt.page_size_pt);
+    let r1 = PageText::rect_to_screen(pt.chars[c1 - 1].rect, page_rect, pt.page_size_pt);
+    (
+        egui::pos2(r0.left() + 1.0, r0.center().y),
+        egui::pos2(r1.right() - 1.0, r1.center().y),
+    )
+}
+
+#[test]
+fn pdf_text_selection_and_copy() {
+    let fx = Fx::new();
+    let pdf_path = fx.notes().join("SelectCopy.pdf");
+    std::fs::write(
+        &pdf_path,
+        custom_pdf_bytes(
+            &[
+                (
+                    "Alpha Overview",
+                    "Iron Sheets PDF Viewer - First Page Body",
+                    (0.75, 0.85, 0.96),
+                ),
+                (
+                    "Beta Details",
+                    "Second Page Content",
+                    (0.85, 0.92, 0.82),
+                ),
+            ],
+            [612.0, 792.0],
+        ),
+    )
+    .expect("write SelectCopy.pdf");
+
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.theme = ThemePref::Light;
+    let mut h = harness_dt(opts, 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: pdf_path.clone(),
+        new_tab: true,
+        line: None,
+    });
+
+    let mut tab_id = 0u64;
+    wait_until(&mut h, "pdf loaded with text layer", |h| {
+        let st = &h.state_mut().app().state;
+        tab_id = st.tabs.active_tab().map_or(0, |t| t.id);
+        st.ui.pdf_preview.page_count(&pdf_path) == Some(2)
+            && st.ui.pdf_preview.in_flight() == 0
+            && st.ui.pdf_preview.page_text(&pdf_path, 0).is_some()
+            && st.ui.pdf_preview.tab_page_rect(tab_id, 0).is_some()
+    });
+    settle(&mut h);
+
+    let (from, to) = {
+        let st = &h.state_mut().app().state;
+        let pt = st.ui.pdf_preview.page_text(&pdf_path, 0).expect("page text");
+        let rect = st.ui.pdf_preview.tab_page_rect(tab_id, 0).expect("page rect");
+        phrase_screen_span(&pt, rect, "Alpha Overview")
+    };
+
+    drag(&mut h, from, to);
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .ui
+            .pdf_preview
+            .tab_selection(tab_id)
+            .is_some_and(|s| !s.is_empty()),
+        "selection should be non-empty after drag"
+    );
+    shot(&mut h, "pdf-text-selection");
+
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+    h.step();
+    h.event(egui::Event::Key {
+        key: egui::Key::C,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    h.step();
+    assert_eq!(copied_texts(&h), vec!["Alpha Overview".to_string()]);
+    h.event(egui::Event::Key {
+        key: egui::Key::C,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    h.step();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), vec!["Alpha Overview".to_string()]);
+
+    let word_center = {
+        let st = &h.state_mut().app().state;
+        let pt = st.ui.pdf_preview.page_text(&pdf_path, 0).expect("page text");
+        let rect = st.ui.pdf_preview.tab_page_rect(tab_id, 0).expect("page rect");
+        let (a, b) = phrase_screen_span(&pt, rect, "Overview");
+        egui::pos2(0.5 * (a.x + b.x), a.y)
+    };
+    h.event(egui::Event::PointerMoved(word_center));
+    h.step();
+    for _ in 0..2 {
+        h.event(egui::Event::PointerButton {
+            pos: word_center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: word_center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    settle(&mut h);
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), vec!["Overview".to_string()]);
+}
+
+#[test]
+fn pdf_find_across_pages_highlights_and_autoscrolls() {
+    let fx = Fx::new();
+    let pdf_path = fx.notes().join("SearchGuide.pdf");
+    std::fs::write(
+        &pdf_path,
+        custom_pdf_bytes(
+            &[
+                (
+                    "Chapter 1: Needle Alpha",
+                    "First page needle summary",
+                    (0.78, 0.88, 0.97),
+                ),
+                (
+                    "Chapter 2: Beta",
+                    "Second page ordinary body",
+                    (0.95, 0.84, 0.80),
+                ),
+                (
+                    "Chapter 3: Gamma",
+                    "Third page ordinary body",
+                    (0.82, 0.93, 0.85),
+                ),
+                (
+                    "Chapter 4: Delta",
+                    "Closing Needle on final page",
+                    (0.89, 0.83, 0.96),
+                ),
+            ],
+            [612.0, 792.0],
+        ),
+    )
+    .expect("write SearchGuide.pdf");
+
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.theme = ThemePref::Light;
+    let mut h = harness_dt(opts, 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: pdf_path.clone(),
+        new_tab: true,
+        line: None,
+    });
+
+    let mut tab_id = 0u64;
+    wait_until(&mut h, "search guide pdf loaded", |h| {
+        let st = &h.state_mut().app().state;
+        tab_id = st.tabs.active_tab().map_or(0, |t| t.id);
+        st.ui.pdf_preview.page_count(&pdf_path) == Some(4)
+            && st.ui.pdf_preview.in_flight() == 0
+            && st.ui.pdf_preview.cached_page_textures(&pdf_path) > 0
+    });
+    settle(&mut h);
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut h);
+    assert!(h.query_by_label("Find in PDF").is_some());
+
+    h.event(egui::Event::Text("needle".into()));
+    wait_until(&mut h, "all pages scanned for needle", |h| {
+        let st = &h.state_mut().app().state;
+        st.ui.pdf_preview.in_flight() == 0
+            && st.ui.pdf_preview.tab_find_state(tab_id) == Some((1, 3, false))
+            && h.query_by_label("1 / 3").is_some()
+    });
+    settle(&mut h);
+    assert!(!wants_immediate_repaint(&h));
+    shot(&mut h, "pdf-text-find-p1");
+
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert_eq!(
+        h.state_mut().app().state.ui.pdf_preview.tab_find_state(tab_id),
+        Some((2, 3, false))
+    );
+    assert!(h.query_by_label("2 / 3").is_some());
+
+    h.key_press(egui::Key::F3);
+    wait_until(&mut h, "auto-scrolled to page 4 match", |h| {
+        let ready = {
+            let st = &h.state_mut().app().state;
+            st.ui.pdf_preview.in_flight() == 0
+                && st.ui.pdf_preview.tab_find_state(tab_id) == Some((3, 3, false))
+                && st.ui.pdf_preview.page_text(&pdf_path, 3).is_some()
+        };
+        ready && h.get_by_label("Page number").value().as_deref() == Some("4")
+    });
+    settle(&mut h);
+    assert!(h.query_by_label("3 / 3").is_some());
+    shot(&mut h, "pdf-text-find-p4");
+
+    h.get_by_label("Previous").click();
+    wait_until(&mut h, "navigated back to page 1 match 2", |h| {
+        let st = &h.state_mut().app().state;
+        st.ui.pdf_preview.in_flight() == 0
+            && st.ui.pdf_preview.tab_find_state(tab_id) == Some((2, 3, false))
+            && h.get_by_label("Page number").value().as_deref() == Some("1")
+    });
+    settle(&mut h);
+    assert!(h.query_by_label("2 / 3").is_some());
+
+    h.get_by_label("Aa").click();
+    wait_until(&mut h, "case sensitive match count", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label("0 / 0").is_some()
+    });
+
+    h.get_by_label("Aa").click();
+    wait_until(&mut h, "case insensitive restored", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label("1 / 3").is_some()
+    });
+
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label("Find in PDF").is_none());
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .ui
+            .pdf_preview
+            .tab_find_state(tab_id)
+            .is_none()
+    );
+}
+
+#[test]
+fn pdf_link_fragment_opens_target_page_and_embeds_in_preview_and_live() {
+    let fx = Fx::new();
+    let pdf_path = fx.notes().join("Guide.pdf");
+    std::fs::write(
+        &pdf_path,
+        test_pdf_bytes(
+            &[
+                ("Chapter 1: Overview", (0.25, 0.55, 0.90)),
+                ("Chapter 2: Details", (0.85, 0.35, 0.25)),
+                ("Chapter 3: Summary", (0.25, 0.75, 0.45)),
+                ("Chapter 4: Appendix", (0.65, 0.40, 0.85)),
+            ],
+            [612.0, 792.0],
+        ),
+    )
+    .expect("write Guide.pdf");
+
+    let host_path = fx.notes().join("Host.md");
+    std::fs::write(
+        &host_path,
+        "# Host Note\n\nSee [[Guide.pdf#page=3]] for details.\n\n![[Guide.pdf#page=2&height=240]]\n",
+    )
+    .expect("write Host.md");
+
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.theme = ThemePref::Light;
+    let mut h = harness_dt(opts, 0.05);
+    wait_until(&mut h, "index ready", |h| {
+        let st = &h.state_mut().app().state;
+        !st.indexer.partial() && !st.indexer.status().scanning
+    });
+
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: host_path.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    wait_until(&mut h, "pdf embed rendered in markdown preview", |h| {
+        let st = &h.state_mut().app().state;
+        st.ui.pdf_preview.in_flight() == 0
+            && st.ui.md_preview.textures_painted > 0
+            && st
+                .ui
+                .md_preview
+                .hits
+                .iter()
+                .any(|(_, k)| k == "pdf-embed")
+    });
+    settle(&mut h);
+    assert!(!wants_immediate_repaint(&h));
+    let embed_rect = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .md_preview
+        .hits
+        .iter()
+        .find(|(_, k)| k == "pdf-embed")
+        .map(|(r, _)| *r)
+        .expect("pdf-embed hit");
+    assert!(
+        (embed_rect.height() - 240.0).abs() < 2.0,
+        "embed height should match #height=240, got {}",
+        embed_rect.height()
+    );
+    assert!(
+        (embed_rect.width() / embed_rect.height() - 612.0 / 792.0).abs() < 0.02,
+        "embed should preserve page aspect ratio"
+    );
+    shot(&mut h, "pdf-links-preview-embed");
+
+    h.event(egui::Event::PointerMoved(embed_rect.center()));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: embed_rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    wait_until(&mut h, "clicking pdf embed opens page 2", |h| {
+        let ready = {
+            let st = &h.state_mut().app().state;
+            st.tabs.active_path() == Some(pdf_path.as_path()) && st.ui.pdf_preview.in_flight() == 0
+        };
+        ready
+            && h.query_by_label("Page number")
+                .and_then(|n| n.value())
+                .as_deref()
+                == Some("2")
+    });
+    settle(&mut h);
+
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: host_path.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Live));
+    if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+        t.pending_cursor = Some(0..0);
+    }
+    wait_until(&mut h, "pdf embed rendered in live mode", |h| {
+        let st = &h.state_mut().app().state;
+        st.tabs.active_path() == Some(host_path.as_path())
+            && st.ui.pdf_preview.in_flight() == 0
+            && st.ui.editor.live_painted > 0
+    });
+    settle(&mut h);
+    assert!(!wants_immediate_repaint(&h));
+    shot(&mut h, "pdf-links-live-embed");
+
+    h.state_mut().app().state.commands.push(Command::OpenLink {
+        note: "Guide.pdf".into(),
+        heading: Some("page=3".into()),
+        from: Some(host_path),
+        new_tab: true,
+    });
+    wait_until(&mut h, "Guide.pdf opened at page 3", |h| {
+        let ready = {
+            let st = &h.state_mut().app().state;
+            st.tabs.active_path() == Some(pdf_path.as_path())
+                && st.ui.pdf_preview.in_flight() == 0
+                && st.ui.pdf_preview.cached_page_textures(&pdf_path) > 0
+        };
+        ready
+            && h.query_by_label("Page number")
+                .and_then(|n| n.value())
+                .as_deref()
+                == Some("3")
+    });
+    settle(&mut h);
+    assert!(!wants_immediate_repaint(&h));
+    shot(&mut h, "pdf-links-open-page3");
+}
+
+#[test]
+fn pdf_copy_link_to_page_and_selection_roundtrip() {
+    let fx = Fx::new();
+    let pdf_path = fx.notes().join("Paper.pdf");
+    std::fs::write(
+        &pdf_path,
+        custom_pdf_bytes(
+            &[
+                ("Title Page", "Introductory text on page one", (0.80, 0.88, 0.96)),
+                (
+                    "Methodology Section",
+                    "Second page target phrase for linking",
+                    (0.95, 0.87, 0.78),
+                ),
+                ("Conclusion", "Final remarks on page three", (0.82, 0.93, 0.84)),
+            ],
+            [612.0, 792.0],
+        ),
+    )
+    .expect("write Paper.pdf");
+
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.theme = ThemePref::Light;
+    let mut h = harness_dt(opts, 0.05);
+    wait_until(&mut h, "index ready", |h| {
+        let st = &h.state_mut().app().state;
+        !st.indexer.partial() && !st.indexer.status().scanning
+    });
+
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: pdf_path.clone(),
+        new_tab: true,
+        line: None,
+    });
+    wait_until(&mut h, "Paper.pdf loaded", |h| {
+        let st = &h.state_mut().app().state;
+        st.ui.pdf_preview.page_count(&pdf_path) == Some(3)
+            && st.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+
+    h.get_by_label("Next page").click();
+    let mut tab_id = 0u64;
+    wait_until(&mut h, "page 2 text extracted", |h| {
+        let ready = {
+            let st = &h.state_mut().app().state;
+            tab_id = st.tabs.active_tab().map_or(0, |t| t.id);
+            st.ui.pdf_preview.in_flight() == 0
+                && st.ui.pdf_preview.page_text(&pdf_path, 1).is_some()
+                && st.ui.pdf_preview.tab_page_rect(tab_id, 1).is_some()
+        };
+        ready && h.get_by_label("Page number").value().as_deref() == Some("2")
+    });
+    settle(&mut h);
+
+    h.get_by_label("Copy link to page").click();
+    h.step();
+    assert!(
+        copied_texts(&h).contains(&"[[Paper.pdf#page=2]]".to_string()),
+        "clipboard should receive page link, got {:?}",
+        copied_texts(&h)
+    );
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .status
+            .msgs
+            .iter()
+            .any(|m| m.text.contains("[[Paper.pdf#page=2]]")),
+        "statusbar should confirm copied page link"
+    );
+
+    let (from, to) = {
+        let st = &h.state_mut().app().state;
+        let pt = st.ui.pdf_preview.page_text(&pdf_path, 1).expect("page 2 text");
+        let rect = st.ui.pdf_preview.tab_page_rect(tab_id, 1).expect("page 2 rect");
+        phrase_screen_span(&pt, rect, "target phrase")
+    };
+    drag(&mut h, from, to);
+
+    h.get_by_label("Copy link to selection").click();
+    h.step();
+    let sel_link = copied_texts(&h)
+        .into_iter()
+        .find(|t| t.starts_with("[[Paper.pdf#page=2&selection="))
+        .expect("selection link copied to clipboard");
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .status
+            .msgs
+            .iter()
+            .any(|m| m.text.contains(&sel_link)),
+        "statusbar should confirm copied selection link"
+    );
+
+    let note_path = fx.notes().join("Notes.md");
+    std::fs::write(&note_path, format!("Ref: {sel_link}\n")).expect("write Notes.md");
+    let pdf_tab_idx = h
+        .state_mut()
+        .app()
+        .state
+        .tabs
+        .find(&pdf_path)
+        .expect("pdf tab idx");
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::CloseTab(pdf_tab_idx));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: note_path.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    wait_until(&mut h, "Notes.md preview rendered", |h| {
+        let st = &h.state_mut().app().state;
+        st.tabs.active_path() == Some(note_path.as_path())
+            && !st.ui.md_preview.hits.is_empty()
+    });
+    settle(&mut h);
+
+    let link_rect = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .md_preview
+        .hits
+        .iter()
+        .find(|(_, l)| l.starts_with("link:"))
+        .map(|(r, _)| *r)
+        .expect("pasted pdf selection link hit");
+    h.event(egui::Event::PointerMoved(link_rect.center()));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: link_rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+
+    let mut reopened_tab = 0u64;
+    wait_until(&mut h, "selection link reopened Paper.pdf at page 2 with selection", |h| {
+        let ready = {
+            let st = &h.state_mut().app().state;
+            reopened_tab = st.tabs.active_tab().map_or(0, |t| t.id);
+            st.tabs.active_path() == Some(pdf_path.as_path())
+                && st.ui.pdf_preview.in_flight() == 0
+                && st
+                    .ui
+                    .pdf_preview
+                    .tab_selection(reopened_tab)
+                    .is_some_and(|s| !s.is_empty())
+        };
+        ready && h.get_by_label("Page number").value().as_deref() == Some("2")
+    });
+    settle(&mut h);
+    let selected = {
+        let st = &h.state_mut().app().state;
+        let sel = st
+            .ui
+            .pdf_preview
+            .tab_selection(reopened_tab)
+            .expect("selection restored");
+        let pt = st
+            .ui
+            .pdf_preview
+            .page_text(&pdf_path, 1)
+            .expect("page 2 text");
+        let range = sel.page_char_range(1, pt.chars.len()).expect("page 2 range");
+        pt.slice_for_char_range(range).to_string()
+    };
+    assert_eq!(selected, "target phrase");
+    assert!(!wants_immediate_repaint(&h));
+    shot(&mut h, "pdf-links-selection-roundtrip");
+}

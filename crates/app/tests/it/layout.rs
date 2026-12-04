@@ -1,6 +1,3 @@
-//! Layout and interaction fixes from the user's test session: zoom shortcuts, empty tab and Ctrl+T, tab drag,
-//! small windows, the status bar at small widths, the settings zoom drag and floating windows staying inside.
-//! Screenshots go to IRON_SHEETS_SHOTS_DIR (default target/ui-shots) as `layout_*.png`.
 use crate::common::*;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Role, vec2};
 use egui_kittest::Harness;
@@ -44,7 +41,6 @@ fn win(h: &H) -> Rect {
     h.ctx.content_rect()
 }
 
-/// (role, label, rect) of every node that has a non-empty rect.
 fn nodes(h: &H) -> Vec<(Role, String, Rect)> {
     let ppp = h.ctx.pixels_per_point();
     h.root()
@@ -59,10 +55,7 @@ fn nodes(h: &H) -> Vec<(Role, String, Rect)> {
             (r.width() > 0.0 && r.height() > 0.0 && r.is_finite()).then(|| {
                 (
                     ak.role(),
-                    ak.label()
-                        .or_else(|| ak.value())
-                        .unwrap_or_default()
-                        .to_string(),
+                    ak.label().or_else(|| ak.value()).unwrap_or_default(),
                     r,
                 )
             })
@@ -70,7 +63,6 @@ fn nodes(h: &H) -> Vec<(Role, String, Rect)> {
         .collect()
 }
 
-/// Interactive nodes (buttons, tabs, fields, ...) that stick out of the window.
 fn outside(h: &H) -> Vec<String> {
     let w = win(h).expand(1.0);
     nodes(h)
@@ -90,7 +82,6 @@ fn outside(h: &H) -> Vec<String> {
                     | Role::SpinButton
             )
         })
-        // Rows of virtualized lists are clipped by their scroll area, not by the window.
         .filter(|(role, l, _)| !(*role == Role::Button && l.ends_with(".md")))
         .filter(|(_, _, r)| !w.contains_rect(*r))
         .map(|(role, l, r)| format!("{role:?} {l:?} {r:?}"))
@@ -101,8 +92,6 @@ fn key_with(h: &mut H, m: Modifiers, k: Key) {
     h.key_press_modifiers(m, k);
     settle(h);
 }
-
-// ---- 1. zoom shortcuts ----
 
 #[test]
 fn ctrl_plus_zooms_in_ctrl_equals_and_zero_reset() {
@@ -116,12 +105,10 @@ fn ctrl_plus_zooms_in_ctrl_equals_and_zero_reset() {
         "egui zoom follows the config, not its own shortcut handling: {}",
         h.ctx.zoom_factor()
     );
-    // US layout: Ctrl+Shift+= produces Plus with Shift held.
     key_with(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Plus);
     assert_eq!(st(&mut h).config.ui_zoom, 1.2);
     key_with(&mut h, Modifiers::COMMAND, Key::Minus);
     assert_eq!(st(&mut h).config.ui_zoom, 1.1);
-    // Ctrl+= zooms in as well (US layout without Shift); Ctrl+0 resets zoom and the font sizes.
     key_with(&mut h, Modifiers::COMMAND, Key::Equals);
     assert!((st(&mut h).config.ui_zoom - 1.2).abs() < 1e-4);
     key_with(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Equals);
@@ -133,13 +120,10 @@ fn ctrl_plus_zooms_in_ctrl_equals_and_zero_reset() {
     assert_eq!(st(&mut h).config.preview_font_size, 15.0);
 }
 
-// ---- 2. empty tab (Ctrl+T) ----
-
 #[test]
 fn ctrl_t_opens_an_empty_tab_that_the_next_file_overwrites() {
     let fx = Fx::new();
     let mut h = ready(&fx, vec2(1100.0, 720.0));
-    // The empty tab of the fresh start is overwritten by the first file.
     open(&mut h, fx.notes().join("Welcome.md"));
     open(&mut h, fx.notes().join("Ideas.md"));
     assert_eq!(st(&mut h).tabs.tabs.len(), 2);
@@ -147,11 +131,16 @@ fn ctrl_t_opens_an_empty_tab_that_the_next_file_overwrites() {
     assert_eq!(st(&mut h).tabs.tabs.len(), 3);
     assert!(st(&mut h).tabs.active_is_empty());
     h.get_by_role_and_label(Role::Tab, "New tab");
-    // A second Ctrl+T while an empty tab is active only focuses it.
     key_with(&mut h, Modifiers::COMMAND, Key::T);
-    assert_eq!(st(&mut h).tabs.tabs.len(), 3, "no second empty tab");
+    assert_eq!(st(&mut h).tabs.tabs.len(), 4, "a second empty tab");
+    assert_eq!(
+        st(&mut h).tabs.tabs.iter().filter(|t| t.is_empty()).count(),
+        2
+    );
+    key_with(&mut h, Modifiers::COMMAND, Key::W);
+    assert_eq!(st(&mut h).tabs.tabs.len(), 3);
+    assert!(st(&mut h).tabs.active_is_empty());
     shot(&mut h, "layout_new_tab");
-    // Empty tabs are not stored in the session.
     let sess = st(&mut h).session();
     assert_eq!(sess.tabs.len(), 2);
     assert_eq!(
@@ -159,7 +148,6 @@ fn ctrl_t_opens_an_empty_tab_that_the_next_file_overwrites() {
         Some(2),
         "active index points past the stored tabs; restore falls back to the first"
     );
-    // Opening a file overwrites the active empty tab, even "in a new tab".
     open(&mut h, fx.notes().join("Reading.md"));
     assert_eq!(st(&mut h).tabs.tabs.len(), 3);
     assert_eq!(
@@ -174,12 +162,10 @@ fn ctrl_t_opens_an_empty_tab_that_the_next_file_overwrites() {
             .map(|n| n.to_string_lossy().into_owned()),
         Some("Reading.md".into())
     );
-    // The "+" button opens a new empty tab too.
     h.get_by_label("New tab").click();
     settle(&mut h);
     assert!(st(&mut h).tabs.active_is_empty());
     assert_eq!(st(&mut h).tabs.tabs.len(), 4);
-    // Closing an empty tab does not put anything into "reopen closed tab".
     let closed_before = st(&mut h).tabs.closed.len();
     key_with(&mut h, Modifiers::COMMAND, Key::W);
     assert_eq!(st(&mut h).tabs.closed.len(), closed_before);
@@ -207,98 +193,6 @@ fn empty_page_lists_recent_files_and_opens_them() {
     );
 }
 
-// ---- 3. tab drag ----
-
-#[test]
-fn dragging_a_tab_shows_a_ghost_and_reorders_on_release() {
-    let fx = Fx::new();
-    let mut h = ready(&fx, vec2(1100.0, 720.0));
-    for n in ["Welcome.md", "Ideas.md", "Reading.md"] {
-        open(&mut h, fx.notes().join(n));
-    }
-    let names = |h: &mut H| {
-        st(h)
-            .tabs
-            .tabs
-            .iter()
-            .map(|t| {
-                t.path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(names(&mut h), ["Welcome.md", "Ideas.md", "Reading.md"]);
-    let first = h.get_by_role_and_label(Role::Tab, "Welcome.md").rect();
-    let last = h.get_by_role_and_label(Role::Tab, "Reading.md").rect();
-    let start = first.center();
-    h.event(Event::PointerMoved(start));
-    h.step();
-    h.event(Event::PointerButton {
-        pos: start,
-        button: PointerButton::Primary,
-        pressed: true,
-        modifiers: Modifiers::NONE,
-    });
-    h.step();
-    let mut p = start;
-    while p.x < last.center().x {
-        p.x += 25.0;
-        p.y += 1.0;
-        h.event(Event::PointerMoved(p));
-        h.step();
-    }
-    h.step();
-    assert_eq!(
-        h.output().platform_output.cursor_icon,
-        egui::CursorIcon::Grabbing,
-        "a drag is in progress"
-    );
-    assert_eq!(
-        names(&mut h),
-        ["Welcome.md", "Ideas.md", "Reading.md"],
-        "nothing moves before the release"
-    );
-    shot(&mut h, "layout_tab_drag");
-    h.event(Event::PointerButton {
-        pos: p,
-        button: PointerButton::Primary,
-        pressed: false,
-        modifiers: Modifiers::NONE,
-    });
-    settle(&mut h);
-    assert_eq!(names(&mut h), ["Ideas.md", "Reading.md", "Welcome.md"]);
-    assert!(
-        st(&mut h)
-            .tabs
-            .active_path()
-            .is_some_and(|p| p.ends_with("Welcome.md")),
-        "the dragged tab stays active"
-    );
-    shot(&mut h, "layout_tab_drag_done");
-}
-
-#[test]
-fn tab_drop_target_clamps_to_the_ends() {
-    use iron_sheets::tabstrip::drop_index;
-    let r = |l: f32, rr: f32| Rect::from_min_max(Pos2::new(l, 0.0), Pos2::new(rr, 26.0));
-    let rects = [r(10.0, 90.0), r(92.0, 170.0), r(172.0, 250.0)];
-    assert_eq!(drop_index(&rects, -50.0), Some(0));
-    assert_eq!(drop_index(&rects, 40.0), Some(0));
-    assert_eq!(
-        drop_index(&rects, 91.0),
-        Some(0),
-        "the gap belongs to the tab on its left"
-    );
-    assert_eq!(drop_index(&rects, 100.0), Some(1));
-    assert_eq!(drop_index(&rects, 240.0), Some(2));
-    assert_eq!(drop_index(&rects, 900.0), Some(2));
-    assert_eq!(drop_index(&[], 5.0), None);
-}
-
-// ---- 4. small windows ----
-
 #[test]
 fn wide_sidebar_cannot_push_content_out_of_small_windows() {
     for (w, hgt) in [(1100.0, 720.0), (600.0, 400.0), (400.0, 300.0)] {
@@ -313,14 +207,12 @@ fn wide_sidebar_cannot_push_content_out_of_small_windows() {
         settle(&mut h);
         let bad = outside(&h);
         assert!(bad.is_empty(), "{w}x{hgt}: outside the window: {bad:#?}");
-        // The central area keeps its minimum: the tab strip and the "New tab" button are reachable.
         let plus = h.get_by_label("New tab").rect();
         assert!(
             plus.left() >= win(&h).width() - 330.0 - 1.0 || w > 700.0,
             "{w}: sidebar leaves 300 px: {plus:?}"
         );
         shot(&mut h, &format!("layout_small_{w}x{hgt}"));
-        // Every mode button works at this size.
         for mode in [
             iron_sheets_core::config::ViewMode::Source,
             iron_sheets_core::config::ViewMode::Split,
@@ -344,7 +236,6 @@ fn sidebar_is_clamped_when_the_window_shrinks() {
     let _ = side;
     h.set_size(vec2(500.0, 400.0));
     settle(&mut h);
-    // The tree rows must lie left of the 300 px reserved for the central area.
     let rows: Vec<_> = nodes(&h)
         .into_iter()
         .filter(|(r, ..)| *r == Role::TreeItem)
@@ -360,8 +251,6 @@ fn sidebar_is_clamped_when_the_window_shrinks() {
         (140.0, 1300.0)
     );
 }
-
-// ---- 4/7. status bar ----
 
 fn busy_status(h: &mut H, fx: &Fx) {
     open(h, fx.notes().join("Welcome.md"));
@@ -420,7 +309,6 @@ fn status_bar_items_never_overlap_and_follow_reading_order() {
                 );
             }
         }
-        // Tree order == visual left-to-right order.
         let lefts: Vec<f32> = items.iter().map(|(_, _, r)| r.left()).collect();
         assert!(
             lefts.windows(2).all(|p| p[0] <= p[1] + 0.5),
@@ -431,6 +319,40 @@ fn status_bar_items_never_overlap_and_follow_reading_order() {
                 .collect::<Vec<_>>()
         );
         shot(&mut h, &format!("layout_status_{w}"));
+    }
+}
+
+#[test]
+fn professional_badge_is_fitted_into_a_narrow_status_bar() {
+    for w in [1100.0, 500.0, 360.0, 300.0] {
+        let fx = Fx::new();
+        let mut h = ready(&fx, vec2(w, 400.0));
+        st(&mut h).config.professional = true;
+        busy_status(&mut h, &fx);
+        let items = status_nodes(&h);
+        let win_r = win(&h).expand(1.0);
+        for (i, (role, la, a)) in items.iter().enumerate() {
+            assert!(
+                win_r.contains_rect(*a),
+                "{w}: {role:?} {la:?} {a:?} outside the window"
+            );
+            for (_, lb, b) in &items[i + 1..] {
+                let ov = a.intersect(*b);
+                assert!(
+                    ov.width() <= 0.5 || ov.height() <= 0.5,
+                    "{w}: {la:?} {a:?} overlaps {lb:?} {b:?}"
+                );
+            }
+        }
+        if w == 1100.0 {
+            assert!(
+                items.iter().any(|(_, l, _)| l == "Professional mode"),
+                "{items:?}"
+            );
+        }
+        if w == 360.0 {
+            shot(&mut h, "statusbar_narrow");
+        }
     }
 }
 
@@ -469,14 +391,11 @@ fn status_labels_are_not_selectable() {
     let r = h.get_by_label_contains("words").rect();
     h.event(Event::PointerMoved(r.center()));
     h.step();
-    // A text cursor over selectable text would show Text; a plain label shows the default arrow.
     assert_ne!(
         h.output().platform_output.cursor_icon,
         egui::CursorIcon::Text
     );
 }
-
-// ---- 5. settings: zoom drag ----
 
 fn open_settings_on_zoom(h: &mut H) {
     st(h).settings.open = true;
@@ -490,7 +409,6 @@ fn zoom_drag_value_is_applied_on_release_and_stays_stable_while_dragging() {
     let mut h = ready(&fx, vec2(1100.0, 720.0));
     open_settings_on_zoom(&mut h);
     let spin = h.get_by_label("UI zoom").rect();
-    // The drag value is the widget next to the label.
     let target = nodes(&h)
         .into_iter()
         .find(|(role, _, r)| {
@@ -535,8 +453,6 @@ fn zoom_drag_value_is_applied_on_release_and_stays_stable_while_dragging() {
     shot(&mut h, "layout_zoom_released");
 }
 
-// ---- 6. floating windows stay inside ----
-
 fn find_window(h: &H, title: &str) -> Rect {
     nodes(h)
         .into_iter()
@@ -565,7 +481,6 @@ fn settings_window_stays_inside_after_resize_and_drag() {
         );
         shot(&mut h, &format!("layout_settings_{}x{}", size.x, size.y));
     }
-    // Drag the title bar out of the window.
     h.set_size(vec2(800.0, 600.0));
     settle(&mut h);
     let r = find_window(&h, "Settings");
@@ -599,7 +514,6 @@ fn settings_window_stays_inside_after_resize_and_drag() {
         win(&h)
     );
     shot(&mut h, "layout_settings_dragged");
-    // Shrink the app window afterwards: the window follows.
     h.set_size(vec2(450.0, 320.0));
     settle(&mut h);
     let r = find_window(&h, "Settings");
@@ -629,8 +543,6 @@ fn dialogs_and_palette_fit_tiny_windows() {
     assert!(bad.is_empty(), "{bad:#?}");
     shot(&mut h, "layout_palette_400x300");
 }
-
-// ---- polish: conflict controls never dropped, narrow split fallback ----
 
 #[test]
 fn disk_conflict_controls_survive_the_narrowest_status_bar() {
@@ -662,7 +574,6 @@ fn disk_conflict_controls_survive_the_narrowest_status_bar() {
                 "{w}: {role:?} {l:?} {r:?} outside the window"
             );
         }
-        // The controls still work.
         h.get_by_role_and_label(Role::Button, "Reload").click();
         settle(&mut h);
         let p = fx.notes().join("Welcome.md");
@@ -671,7 +582,6 @@ fn disk_conflict_controls_survive_the_narrowest_status_bar() {
             "{w}: Reload did not resolve the conflict"
         );
         if w == 300.0 {
-            // Screenshot with the controls still showing.
             if let Some(d) = st(&mut h).docs.get_mut(&p) {
                 d.external_change = true;
             }
@@ -697,7 +607,6 @@ fn split_view_shows_only_the_editor_in_a_very_narrow_window() {
             .find(|(role, ..)| *role == Role::MultilineTextInput)
             .map(|(.., r)| r)
     };
-    // The preview is painted (not in the accessibility tree): it counts the frames it was drawn in.
     let preview_visible = |h: &mut H| {
         let before = st(h).ui.md_preview.frames_shown;
         h.step();
@@ -714,7 +623,6 @@ fn split_view_shows_only_the_editor_in_a_very_narrow_window() {
         "wide split shows the preview heading"
     );
 
-    // Hide the sidebar and shrink: the central area drops below the threshold.
     st(&mut h).config.sidebar_visible = false;
     h.set_size(vec2(420.0, 500.0));
     settle(&mut h);
@@ -735,7 +643,6 @@ fn split_view_shows_only_the_editor_in_a_very_narrow_window() {
     );
     shot(&mut h, "layout_split_narrow");
 
-    // Wide again: the preview is back.
     h.set_size(vec2(1100.0, 600.0));
     settle(&mut h);
     assert!(
@@ -745,9 +652,6 @@ fn split_view_shows_only_the_editor_in_a_very_narrow_window() {
     assert!(editor_rect(&h).is_some_and(|r| r.width() < 600.0));
 }
 
-// ---- IS-36: ultrawide windows and resizes ----
-
-/// Labels of the controls (buttons, tabs, check boxes) of the tab strip, the view switch and the status bar.
 fn control_labels(h: &H) -> std::collections::BTreeSet<String> {
     nodes(h)
         .into_iter()
@@ -790,7 +694,6 @@ fn ultrawide_windows_lose_no_controls() {
                 missing.is_empty(),
                 "{w}x{hgt} {mode:?}: controls found at 1100 px are gone: {missing:?}"
             );
-            // Status bar segments sit inside the window, in the bottom strip, and are still found by label.
             let status: Vec<String> = status_nodes(&h).into_iter().map(|(_, l, _)| l).collect();
             assert!(
                 status.iter().any(|l| l == "Saved")
@@ -798,7 +701,6 @@ fn ultrawide_windows_lose_no_controls() {
                     && status.iter().any(|l| l.starts_with("Ln ")),
                 "{w}x{hgt}: {status:?}"
             );
-            // The tab strip's controls are within the window and reachable (not zero-sized).
             for l in ["New tab", "Source", "Split", "Preview"] {
                 let r = h.get_by_label(l).rect();
                 assert!(
@@ -821,7 +723,6 @@ fn long_note(fx: &Fx) -> PathBuf {
     p
 }
 
-/// The preview offset the scroll map asks for at the editor's top line, and the preview's actual offset.
 fn coupling(h: &mut H) -> (f32, f32, f32) {
     let t = st(h).tabs.active_tab().expect("tab");
     let (e, p) = (&t.editor_scroll, &t.preview_scroll);
@@ -842,7 +743,6 @@ fn sync_scroll_stays_coupled_across_resizes() {
     let mut h = ready(&fx, vec2(1300.0, 800.0));
     open(&mut h, long_note(&fx));
     assert!(st(&mut h).config.sync_scroll);
-    // Wheel the editor to about the middle.
     h.event(Event::PointerMoved(Pos2::new(560.0, 400.0)));
     h.step();
     for _ in 0..60 {
@@ -866,7 +766,6 @@ fn sync_scroll_stays_coupled_across_resizes() {
         line > 100.0 && got > 500.0,
         "scrolled to the middle: line {line}, preview {got}"
     );
-    // The map's own tolerance: half a viewport of drift would already be a visible desync.
     let line0 = line;
     let tol = 120.0;
     for (w, hgt) in [

@@ -1,4 +1,3 @@
-//! Preview pointer shapes, the code-block Copy button and the page preview popup.
 use crate::common::*;
 use egui::{CursorIcon, Event, Pos2};
 use egui_kittest::Harness;
@@ -122,13 +121,10 @@ fn code_block_copy_button() {
     shot(&mut h, "hover-code-copied");
 }
 
-// ---- page preview popup ----
-
 fn write(fx: &Fx, name: &str, text: &str) {
     std::fs::write(fx.notes().join(name), text).expect("write");
 }
 
-/// Steps with the given modifiers held until `cond` holds (the note is read in the background), at most about 4 s.
 fn step_until(h: &mut H, mods: egui::Modifiers, what: &str, cond: impl Fn(&mut H) -> bool) {
     h.event(Event::ModifiersChanged(mods));
     for _ in 0..800 {
@@ -157,13 +153,11 @@ fn ctrl_hover_shows_page_preview() {
         "# Host\n\nGo to [[Target#Second]] or [[Nowhere]] now.\n",
     );
     let l = hit(&mut h, "link:");
-    // Without Ctrl nothing opens.
     hover(&mut h, l.center());
     for _ in 0..5 {
         h.step();
     }
     assert!(!popup_open(&mut h));
-    // With Ctrl it opens and shows the note, scrolled to the heading.
     h.event(Event::PointerMoved(l.center()));
     step_until(&mut h, egui::Modifiers::COMMAND, "popup", popup_open);
     for _ in 0..30 {
@@ -171,7 +165,6 @@ fn ctrl_hover_shows_page_preview() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     shot(&mut h, "hover-page-preview");
-    // The pointer in the popup keeps it open (Ctrl released); leaving closes it.
     let sc = h.state_mut().app().state.ui.page_popup.scroll_offset();
     assert!(sc > 0.0, "scrolled to the heading: {sc}");
     h.event(Event::PointerMoved(egui::pos2(
@@ -203,7 +196,6 @@ fn missing_target_and_off_setting() {
     }
     shot(&mut h, "hover-page-preview-missing");
     h.get_by_label_contains("Note not found");
-    // Esc closes it.
     h.event(Event::Key {
         key: egui::Key::Escape,
         physical_key: None,
@@ -213,8 +205,7 @@ fn missing_target_and_off_setting() {
     });
     h.step();
     assert!(!popup_open(&mut h));
-    // Off: never.
-    h.state_mut().app().state.config.page_preview = "off".into();
+    h.state_mut().app().state.config.page_preview = iron_sheets_core::config::PagePreview::Off;
     h.event(Event::PointerMoved(egui::pos2(900.0, 650.0)));
     h.step();
     h.event(Event::PointerMoved(l.center()));
@@ -235,8 +226,10 @@ fn editor_wiki_link_shows_page_preview() {
         .commands
         .push(Command::SetViewMode(ViewMode::Source));
     settle(&mut h);
-    // First character of the first line: the editor text starts at the top-left of the pane.
-    let p = egui::pos2(300.0, 92.0);
+    let r = h
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .rect();
+    let p = egui::pos2(r.left() + 30.0, r.top() + 10.0);
     h.event(Event::PointerMoved(p));
     step_until(&mut h, egui::Modifiers::COMMAND, "editor popup", popup_open);
     shot(&mut h, "hover-page-preview-editor");
@@ -284,8 +277,6 @@ fn heading_jump_lands_in_a_long_note() {
     );
 }
 
-// ---- nested page previews and links inside the popup ----
-
 fn nested_fixture(fx: &Fx) -> (H, egui::Rect) {
     write(fx, "A.md", "# A\n\nNote A links to [[B]] here.\n");
     write(fx, "B.md", "# B\n\nBody of note B, see [[C]].\n");
@@ -311,7 +302,6 @@ fn child_open(h: &mut H) -> bool {
         .is_some_and(|c| c.is_open())
 }
 
-/// Screen rect of the first link inside the top popup.
 fn popup_link(h: &mut H) -> egui::Rect {
     let p = &h.state_mut().app().state.ui.page_popup;
     p.preview_rect()
@@ -336,7 +326,6 @@ fn nested_popup_stacks_and_esc_closes_top_only() {
     }
     assert!(popup_open(&mut h), "parent stays open");
     shot(&mut h, "hover-page-preview-nested");
-    // Pointer into the child keeps both.
     let r = h
         .state_mut()
         .app()
@@ -352,7 +341,6 @@ fn nested_popup_stacks_and_esc_closes_top_only() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(popup_open(&mut h) && child_open(&mut h));
-    // Esc closes only the top one.
     h.event(Event::Key {
         key: egui::Key::Escape,
         physical_key: None,
@@ -361,7 +349,6 @@ fn nested_popup_stacks_and_esc_closes_top_only() {
         modifiers: egui::Modifiers::NONE,
     });
     h.step();
-    // Back onto A (where the child was may be outside A).
     let a = h
         .state_mut()
         .app()
@@ -375,7 +362,6 @@ fn nested_popup_stacks_and_esc_closes_top_only() {
     h.step();
     assert!(!child_open(&mut h));
     assert!(popup_open(&mut h));
-    // Leaving everything closes all.
     h.event(Event::PointerMoved(egui::pos2(1000.0, 700.0)));
     step_until(&mut h, egui::Modifiers::NONE, "close", |h| !popup_open(h));
 }

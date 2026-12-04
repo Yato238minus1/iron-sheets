@@ -1,4 +1,3 @@
-//! Symbol draw panel: no-match state and keyboard selection (IS-28/IS-29).
 use crate::common::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -7,10 +6,8 @@ use std::time::{Duration, Instant};
 
 type H = Harness<'static, Slot>;
 
-#[allow(dead_code)]
 const DOC: &str = "#set page(width: 12cm, height: 7cm, margin: 1cm)\n= Page one\nSome text on the first page.\n\nMore text here.\n#pagebreak()\n= Page two\n$ sum_(i=1)^n i = (n(n+1))/2 $\n\nA paragraph.\n#pagebreak()\n= Page three\nLast page with *bold* and _italic_.\n";
 
-/// Step frames until `f` holds or the timeout passes.
 fn wait(h: &mut H, secs: u64, mut f: impl FnMut(&mut H) -> bool) -> bool {
     let t0 = Instant::now();
     loop {
@@ -29,7 +26,6 @@ fn setup() -> (Fx, H) {
     let fx = Fx::new();
     std::fs::write(fx.notes().join("Doc.typ"), DOC).expect("write doc");
     let h = harness(fx.opts(vec![fx.notes()]));
-    // The symbol grid includes symbols bundled fonts lack; app draws tofu in production.
     h.ctx
         .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     (fx, h)
@@ -41,20 +37,6 @@ fn open_doc(h: &mut H) {
         .expect("Doc.typ in tree")
         .click();
     settle(h);
-}
-
-#[allow(dead_code)]
-fn snapshot_pages(h: &mut H) -> Option<(usize, bool, usize)> {
-    let st = &h.state_mut().app().state;
-    let id = st.tabs.active_tab()?.id;
-    st.typst
-        .document(id)
-        .map(|s| (s.pages.len(), s.ok, s.diagnostics.len()))
-}
-
-#[allow(dead_code)]
-fn textures(h: &mut H) -> usize {
-    h.state_mut().app().state.ui.typst_preview.texture_count()
 }
 
 fn drag(h: &mut H, pts: &[egui::Pos2]) {
@@ -118,11 +100,76 @@ fn open_symbols(h: &mut H) -> egui::Rect {
 }
 
 #[test]
+fn symbol_insert_follows_typst_math_mode() {
+    let fx = Fx::new();
+    let src = "// costs $5\nText $ a  $ end\n";
+    let path = fx.notes().join("Math.typ");
+    std::fs::write(&path, src).expect("write doc");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.get_all_by_label("Math.typ")
+        .next()
+        .expect("Math.typ in tree")
+        .click();
+    settle(&mut h);
+    open_symbols(&mut h);
+    let insert_at = |h: &mut H, at: usize| -> String {
+        if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+            t.cursor = Some(at..at);
+        }
+        let doc = |h: &mut H| {
+            h.state_mut()
+                .app()
+                .state
+                .docs
+                .get(&path)
+                .expect("doc")
+                .text
+                .clone()
+        };
+        let before = doc(h);
+        h.get_by_label("Search symbols by name").click();
+        settle(h);
+        h.get_by_label("Search symbols by name").type_text("arrow");
+        settle(h);
+        h.key_press(egui::Key::ArrowDown);
+        settle(h);
+        h.key_press(egui::Key::Enter);
+        settle(h);
+        let after = doc(h);
+        h.state_mut().app().state.ui.symbols.query.clear();
+        settle(h);
+        assert_eq!(after[..at], before[..at], "{after:?}");
+        assert!(after.ends_with(&before[at..]), "{after:?}");
+        after[at..after.len() - (before.len() - at)].to_string()
+    };
+    let in_math = src.find("a  ").expect("formula") + 2;
+    let got = insert_at(&mut h, in_math);
+    assert!(
+        got.starts_with("arrow") && !got.contains('#'),
+        "in math: {got:?}"
+    );
+    let end = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(&path)
+        .expect("doc")
+        .text
+        .len()
+        - 1;
+    let got = insert_at(&mut h, end);
+    assert!(got.starts_with("#sym.arrow"), "after the formula: {got:?}");
+    shot(&mut h, "symbols_in_math");
+}
+
+#[test]
 fn no_match_state_is_designed() {
     let (_fx, mut h) = setup();
     open_doc(&mut h);
     let r = open_symbols(&mut h);
-    // Draw a dense multi-loop chaotic scribble that scores below symrec::Config::min_score.
     let mut pts = Vec::new();
     for i in 0..70 {
         let t = i as f32 * 0.45;
@@ -175,20 +222,17 @@ fn symbol_search_grid_keyboard_nav() {
     settle(&mut h);
     let filtered = h.state_mut().app().state.ui.symbols.filtered_names();
     assert!(filtered.len() >= 3, "filtered={filtered:?}");
-    // Down moves focus into the virtualized symbol_grid, Right steps to the next column.
     h.key_press(egui::Key::ArrowDown);
     settle(&mut h);
     h.key_press(egui::Key::ArrowRight);
     settle(&mut h);
     shot(&mut h, "ux-w3-08-symbols-grid-keyboard");
-    // Esc from the focused grid clears the query and returns focus to search.
     h.key_press(egui::Key::Escape);
     settle(&mut h);
     assert!(
         h.state_mut().app().state.ui.symbols.query.is_empty(),
         "Escape clears symbol search query"
     );
-    // Re-filter, step into grid, and Enter inserts the selected symbol.
     h.get_by_label("Search symbols by name").type_text("arrow");
     settle(&mut h);
     h.key_press(egui::Key::ArrowDown);
@@ -225,7 +269,6 @@ fn keyboard_selects_candidate_and_enter_inserts() {
         &mut h,
         &line(c - egui::vec2(0.0, s), c + egui::vec2(0.0, s), 12),
     );
-    // Both strokes answered (the answer to a stroke set resets the highlight to the first candidate).
     assert!(wait(&mut h, 20, |h| h
         .state_mut()
         .app()
@@ -237,7 +280,6 @@ fn keyboard_selects_candidate_and_enter_inserts() {
         .is_some_and(|n| n == "plus")));
     settle(&mut h);
     let names = h.state_mut().app().state.ui.symbols.candidate_names();
-    // The canvas still has focus from drawing: Right moves to the second candidate, Enter inserts it.
     h.key_press(egui::Key::ArrowRight);
     settle(&mut h);
     shot(&mut h, "ux-w3-07-symbols-keyboard");

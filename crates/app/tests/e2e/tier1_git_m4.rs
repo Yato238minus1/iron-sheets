@@ -39,13 +39,12 @@ fn t1_f11_git_repo_branch_and_tree_badges() {
     );
     run_git(&notes, &["commit", "-m", "initial commit"]);
 
-    // Create M, A, and ? states.
     std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nModified content.\n").expect("modify");
     std::fs::write(notes.join("Added.md"), "# Added\n").expect("write Added");
     run_git(&notes, &["add", "Added.md"]);
     std::fs::write(notes.join("Untracked.md"), "# Untracked\n").expect("write Untracked");
 
-    let mut h = launch(fx.opts(vec![notes.clone()]));
+    let mut h = launch(fx.opts(vec![notes]));
     wait_until(
         &mut h,
         Duration::from_secs(10),
@@ -76,12 +75,11 @@ fn t1_f11_git_ignored_files_dimmed() {
     run_git(&notes, &["add", "."]);
     run_git(&notes, &["commit", "-m", "initial"]);
 
-    // One tracked dirty file + ignored folder/note.
     std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nDirty.\n").expect("modify");
     std::fs::create_dir_all(notes.join("secret")).expect("mkdir secret");
     std::fs::write(notes.join("secret/KeyNote.md"), "# Secret\n").expect("write KeyNote");
 
-    let mut h = launch(fx.opts(vec![notes.clone()]));
+    let mut h = launch(fx.opts(vec![notes]));
     wait_until(&mut h, Duration::from_secs(10), "git ready", |h| {
         h.query_by_label("main").is_some() && h.query_by_label("*1").is_some()
     });
@@ -130,7 +128,7 @@ fn t1_f11_git_live_edit_save_updates_status_and_gutter() {
     run_git(&notes, &["add", "."]);
     run_git(&notes, &["commit", "-m", "init"]);
 
-    let mut h = launch(fx.opts(vec![notes.clone()]));
+    let mut h = launch(fx.opts(vec![notes]));
     wait_until(&mut h, Duration::from_secs(10), "git ready", |h| {
         h.query_by_label("main").is_some()
     });
@@ -141,7 +139,6 @@ fn t1_f11_git_live_edit_save_updates_status_and_gutter() {
         "repo initially clean"
     );
 
-    // Edit in editor and save; wait for 8 px diff gutter shift + statusbar *1 + modified badge.
     h.get_by_role(Role::MultilineTextInput).click();
     settle(&mut h);
     type_text(&mut h, "Edited ");
@@ -222,7 +219,7 @@ fn t1_f11_git_settings_toggle_disables_cleanly() {
     run_git(&notes, &["commit", "-m", "init"]);
     std::fs::write(notes.join("Welcome.md"), "# Welcome\n\nEdited.\n").expect("write");
 
-    let mut h = launch(fx.opts(vec![notes.clone()]));
+    let mut h = launch(fx.opts(vec![notes]));
     wait_until(
         &mut h,
         Duration::from_secs(10),
@@ -234,9 +231,9 @@ fn t1_f11_git_settings_toggle_disables_cleanly() {
         },
     );
 
-    // Open Settings -> Modules -> toggle "Git integration" off.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::Comma);
-    click_label(&mut h, "Modules");
+    click_label(&mut h, "Extensions");
+    click_label(&mut h, "Jump to Git");
     click_label(&mut h, "Git integration");
     press_key(&mut h, Key::Escape);
 
@@ -250,9 +247,9 @@ fn t1_f11_git_settings_toggle_disables_cleanly() {
     );
     assert!(h.query_by_label("Git").is_none(), "Git sidebar tab removed");
 
-    // Re-enable in Settings -> Modules.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::Comma);
-    click_label(&mut h, "Modules");
+    click_label(&mut h, "Extensions");
+    click_label(&mut h, "Jump to Git");
     click_label(&mut h, "Git integration");
     press_key(&mut h, Key::Escape);
 
@@ -286,6 +283,6 @@ fn t1_f11_non_git_fallback() {
     assert!(h.query_by_label("main").is_none());
     assert!(h.query_by_label("Git").is_none());
     press_shortcut(&mut h, Modifiers::COMMAND, Key::Comma);
-    click_label(&mut h, "Modules");
+    click_label(&mut h, "Extensions");
     assert!(h.query_by_label("Git integration").is_none());
 }

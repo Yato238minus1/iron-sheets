@@ -1,4 +1,3 @@
-//! Dragging a tree file into the source editor inserts a link; onto the tab strip opens it in a new tab.
 use crate::common::*;
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2};
@@ -8,7 +7,6 @@ use std::time::Duration;
 
 type H = egui_kittest::Harness<'static, Slot>;
 
-/// Welcome.md open in a window with both roots; the tree shows Reading.md, Projects and journal/picture.png.
 fn setup() -> (Fx, H, PathBuf) {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
@@ -60,7 +58,6 @@ fn button(h: &mut H, pos: Pos2, pressed: bool) {
     h.step();
 }
 
-/// Press on `from`, move to `to` in steps (button still down).
 fn drag_to(h: &mut H, from: Pos2, to: Pos2) {
     h.event(Event::PointerMoved(from));
     h.step();
@@ -83,7 +80,6 @@ fn dropping_a_note_on_the_editor_inserts_a_link_at_the_pointer_then_undo() {
     let (_fx, mut h, path) = setup();
     let before = text(&mut h, &path);
     let (src, r) = (row(&h, "Reading.md"), editor_rect(&h));
-    // Hover first: caret marker and an accepting ghost.
     drag_to(&mut h, src, r.min + egui::vec2(2.0, 8.0));
     button(&mut h, r.min + egui::vec2(2.0, 8.0), false);
     settle(&mut h);
@@ -99,7 +95,6 @@ fn dropping_a_note_on_the_editor_inserts_a_link_at_the_pointer_then_undo() {
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
     settle(&mut h);
     assert_eq!(text(&mut h, &path), before);
-    // Below the text: at its end.
     let (src, r) = (row(&h, "Reading.md"), editor_rect(&h));
     drop_at(&mut h, src, egui::pos2(r.center().x, r.bottom() - 4.0));
     assert_eq!(text(&mut h, &path), format!("{before}[[Reading]]"));
@@ -161,7 +156,6 @@ fn dropping_a_note_on_the_tab_strip_opens_it_at_that_slot() {
     );
 }
 
-/// Mid-drag pictures (need the GPU, so apart from the logic tests): caret marker over the editor, insertion marker on the tab strip.
 #[test]
 fn screenshots_of_the_two_drop_targets() {
     let (_fx, mut h, _path) = setup();
@@ -217,7 +211,6 @@ fn dropping_an_open_note_moves_its_tab_to_the_slot() {
             .collect()
     };
     assert_eq!(names(&mut h), ["Welcome.md", "Ideas.md", "Reading.md"]);
-    // The tree row is the leftmost match; the tab strip is to its right.
     let src = h
         .get_all_by_label("Welcome.md")
         .map(|n| n.rect().center())

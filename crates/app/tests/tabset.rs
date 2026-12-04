@@ -1,5 +1,3 @@
-//! The empty tab (no editor, no preview) and the cheap-settings design: status bar and toolbar switches, fonts, colour
-//! overrides, and the check that an idle frame does no settings work. Screenshots go to IRON_SHEETS_SHOTS_DIR as `tabset_*.png`.
 mod common;
 use common::*;
 use egui::{Color32, Key, Modifiers, Role};
@@ -15,7 +13,6 @@ use std::path::PathBuf;
 
 type H = Harness<'static, Slot>;
 
-/// Counts the allocations made by the current thread (the frames of these tests run on the test thread).
 struct Counting;
 
 thread_local! {
@@ -63,7 +60,6 @@ fn open_note(h: &mut H, name: &str) {
     settle(h);
 }
 
-/// Apply the config the way the settings window does after a change.
 fn changed(h: &mut H) {
     settings::apply(st(h), false);
     settle(h);
@@ -72,8 +68,6 @@ fn changed(h: &mut H) {
 fn has_label(h: &H, label: &str) -> bool {
     h.query_by_label(label).is_some()
 }
-
-// ---- the empty tab ----
 
 #[test]
 fn fresh_start_is_one_empty_tab_without_editor_preview_or_view_buttons() {
@@ -91,18 +85,16 @@ fn fresh_start_is_one_empty_tab_without_editor_preview_or_view_buttons() {
             "{label} belongs to a note, not to the empty tab"
         );
     }
-    // Actions with their shortcuts, reachable as buttons.
     for label in [
-        "New note Ctrl+N",
+        "New note... Ctrl+N",
         "Open note Ctrl+O",
         "Command palette Ctrl+P",
-        "New untitled note",
+        "Empty note (start typing)",
     ] {
         h.get_by_role_and_label(Role::Button, label);
     }
     h.get_by_role_and_label(Role::Button, "New tab");
     shot(&mut h, "tabset_empty_fresh");
-    // A note brings the view buttons back and the empty tab is gone.
     open_note(&mut h, "Welcome.md");
     assert_eq!(st(&mut h).tabs.tabs.len(), 1);
     for label in ["Source", "Split", "Preview", "Sync"] {
@@ -149,7 +141,7 @@ fn a_workspace_without_a_session_opens_one_empty_tab() {
 fn creating_a_note_from_the_empty_tab_overwrites_it() {
     let fx = Fx::new();
     let mut h = start(&fx);
-    h.get_by_role_and_label(Role::Button, "New note Ctrl+N")
+    h.get_by_role_and_label(Role::Button, "New note... Ctrl+N")
         .click();
     settle(&mut h);
     h.get_by_label("OK").click();
@@ -185,7 +177,6 @@ fn empty_tabs_are_not_in_the_session_and_a_session_without_tabs_gives_one() {
             .is_some_and(|p| p.ends_with("Welcome.md")),
         "only the note came back"
     );
-    // Close it, quit, restart: nothing stored, one empty tab.
     h.key_press_modifiers(Modifiers::COMMAND, Key::W);
     settle(&mut h);
     h.state_mut().app().on_quit();
@@ -194,8 +185,6 @@ fn empty_tabs_are_not_in_the_session_and_a_session_without_tabs_gives_one() {
     assert_eq!(st(&mut h).tabs.tabs.len(), 1);
     assert!(st(&mut h).tabs.active_is_empty());
 }
-
-// ---- status bar and toolbar switches ----
 
 #[test]
 fn status_bar_segments_follow_their_switches() {
@@ -251,7 +240,6 @@ fn toolbar_buttons_follow_their_switches_and_commands_stay() {
     st(&mut h).config.toolbar_new_tab = false;
     settle(&mut h);
     assert!(!has_label(&h, "Sync") && !has_label(&h, "New tab"));
-    // The commands behind them stay reachable.
     st(&mut h).commands.push(Command::SetViewMode(
         iron_sheets_core::config::ViewMode::Preview,
     ));
@@ -276,8 +264,6 @@ fn toolbar_buttons_follow_their_switches_and_commands_stay() {
     }
     shot(&mut h, "tabset_toolbar_hidden");
 }
-
-// ---- colours ----
 
 #[test]
 fn colour_overrides_apply_on_top_of_high_contrast_and_per_theme() {
@@ -316,14 +302,12 @@ fn colour_overrides_apply_on_top_of_high_contrast_and_per_theme() {
         Color32::from_rgb(0, 255, 0)
     );
     shot(&mut h, "tabset_colors_applied");
-    // The light variant has its own override: switching theme uses it.
     st(&mut h).config.theme = ThemePref::Light;
     settle(&mut h);
     assert_eq!(
         st(&mut h).ui.theme.editor.text,
         Color32::from_rgb(0, 0, 255)
     );
-    // Reset: the theme's own colours come back.
     st(&mut h).config.colors_dark.clear();
     st(&mut h).config.colors_light.clear();
     st(&mut h).config.theme = ThemePref::Dark;
@@ -349,7 +333,7 @@ fn colour_rows_in_settings_show_both_variants_and_reset_one() {
         .insert("accent".into(), "#aa3366".into());
     changed(&mut h);
     st(&mut h).settings.open = true;
-    st(&mut h).settings.section = Section::Colors;
+    st(&mut h).settings.section = Section::Appearance;
     settle(&mut h);
     h.get_by_label("Accent");
     h.get_by_label("Editor background");
@@ -363,7 +347,6 @@ fn colour_rows_in_settings_show_both_variants_and_reset_one() {
         "reset removes the override"
     );
     assert!(st(&mut h).ui.theme.generation > n);
-    // Search finds the new options too.
     st(&mut h).settings.section = Section::General;
     st(&mut h).settings.search = "status bar".into();
     settle(&mut h);
@@ -382,7 +365,7 @@ fn settings_sections_with_the_new_items() {
     open_note(&mut h, "Welcome.md");
     st(&mut h).settings.open = true;
     for (s, name) in [
-        (Section::Interface, "interface"),
+        (Section::Appearance, "appearance"),
         (Section::Editor, "editor"),
         (Section::Preview, "preview"),
     ] {
@@ -390,15 +373,12 @@ fn settings_sections_with_the_new_items() {
         settle(&mut h);
         shot(&mut h, &format!("tabset_settings_{name}"));
     }
-    st(&mut h).settings.section = Section::Interface;
+    st(&mut h).settings.section = Section::Toolbars;
     settle(&mut h);
     h.get_by_label("Toolbar: new tab button");
     h.get_by_label("Status bar: workspace name");
 }
 
-// ---- fonts ----
-
-// renders every bundled choice, Lilex included
 #[cfg(feature = "font-lilex")]
 #[test]
 fn every_bundled_font_choice_renders_and_a_change_rebuilds_once() {
@@ -426,11 +406,11 @@ fn every_bundled_font_choice_renders_and_a_change_rebuilds_once() {
             let _ = g;
         }
     }
-    st(&mut h).config.editor_font = "hack".into();
-    st(&mut h).config.preview_font = "newcm".into();
+    st(&mut h).config.editor_font = "lilex".into();
+    st(&mut h).config.preview_font = "mono".into();
     st(&mut h).config.ui_font_size = 16.0;
     changed(&mut h);
-    shot(&mut h, "tabset_fonts_hack_newcm_ui16");
+    shot(&mut h, "tabset_fonts_lilex_mono_ui16");
     assert!((h.ctx.global_style().text_styles[&egui::TextStyle::Body].size - 16.0).abs() < 0.01);
 }
 
@@ -461,7 +441,6 @@ fn custom_font_files_load_only_when_set_and_bad_ones_report_an_error() {
     let fx = Fx::new();
     let mut h = start(&fx);
     open_note(&mut h, "Welcome.md");
-    // An unreadable path and a file that is not a font: an error in the status bar, the bundled family stays.
     st(&mut h).config.editor_font_file = fx.dir.path().join("missing.ttf").display().to_string();
     changed(&mut h);
     assert!(
@@ -482,7 +461,6 @@ fn custom_font_files_load_only_when_set_and_bad_ones_report_an_error() {
             .iter()
             .any(|m| m.text.contains("not a TTF or OTF"))
     );
-    // A real font from the system, when there is one.
     if let Some(f) = any_system_font() {
         let n = st(&mut h).status.msgs.len();
         st(&mut h).config.editor_font_file = f.display().to_string();
@@ -500,11 +478,6 @@ fn custom_font_files_load_only_when_set_and_bad_ones_report_an_error() {
     }
 }
 
-// ---- idle cost ----
-
-/// Idle frames with every new setting away from its default do no settings work: the derived values are not rebuilt
-/// (`settings_gen` and the theme generation stay put), nothing is read from the config strings, and the allocations
-/// per frame are not above those of the default settings.
 #[test]
 fn idle_frames_do_no_settings_work_and_allocate_no_more_than_defaults() {
     fn idle_allocs(custom: bool) -> (usize, u64, u64) {
@@ -517,8 +490,8 @@ fn idle_frames_do_no_settings_work_and_allocate_no_more_than_defaults() {
             c.status_position = false;
             c.status_notes = false;
             c.toolbar_sync_button = false;
-            c.editor_font = "hack".into();
-            c.preview_font = "newcm".into();
+            c.editor_font = "lilex".into();
+            c.preview_font = "mono".into();
             c.ui_font_size = 15.0;
             c.colors_dark.insert("accent".into(), "#336699".into());
             c.colors_dark.insert("editor_text".into(), "#eeeeee".into());
@@ -546,7 +519,6 @@ fn idle_frames_do_no_settings_work_and_allocate_no_more_than_defaults() {
     let (base, _, _) = idle_allocs(false);
     let (custom, _, _) = idle_allocs(true);
     eprintln!("idle allocations per frame: defaults {base}, all new settings changed {custom}");
-    // Hidden segments only make a frame cheaper; allow a little noise for background timing.
     assert!(
         custom <= base + base / 10 + 20,
         "settings must not add per-frame work: {custom} vs {base}"

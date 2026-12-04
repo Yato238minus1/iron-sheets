@@ -12,7 +12,6 @@ fn st(h: &mut H) -> &mut AppState {
     &mut h.state_mut().app().state
 }
 
-/// Step frames until `f` holds (or 10 s pass).
 fn wait(h: &mut H, what: &str, f: impl Fn(&mut AppState) -> bool) {
     let t = Instant::now();
     loop {
@@ -79,6 +78,38 @@ fn quick_switcher_opens_note_by_partial_name() {
 }
 
 #[test]
+fn quick_open_finds_a_note_the_index_scan_has_not_reached() {
+    let fx = Fx::new();
+    let mut h = ready(fx.opts(vec![fx.notes()]));
+    let idx = st(&mut h).indexer.index();
+    let guard = idx.write();
+    let fresh = fx.notes().join("Fresh idea.md");
+    std::fs::write(&fresh, "# Fresh\n").expect("write");
+    {
+        let s = st(&mut h);
+        s.tree.invalidate(&fx.notes());
+        s.indexer.rescan();
+        s.commands.push(Command::QuickOpen);
+    }
+    settle(&mut h);
+    typ(&mut h, "fresh");
+    assert!(
+        st(&mut h).indexer.status().scanning,
+        "the scan waits for our lock"
+    );
+    h.get_by_label_contains("Indexing...");
+    assert_eq!(st(&mut h).palette.selected_file(), Some(fresh.as_path()));
+    assert_eq!(st(&mut h).palette.rows()[0].hint, "not indexed");
+    shot(&mut h, "quickopen_indexing");
+    h.key_press(Key::Enter);
+    drop(guard);
+    settle(&mut h);
+    wait(&mut h, "opened", |s| {
+        s.tabs.active_path() == Some(fresh.as_path())
+    });
+}
+
+#[test]
 fn quick_switcher_create_row_creates_note() {
     let fx = Fx::new();
     let mut h = ready(fx.opts(vec![fx.notes()]));
@@ -87,7 +118,7 @@ fn quick_switcher_create_row_creates_note() {
     typ(&mut h, "Brand New Idea");
     h.get_by_label_contains("Create note 'Brand New Idea'");
     shot(&mut h, "panels-03-palette-create");
-    h.key_press(Key::ArrowUp); // wraps to the last row: the create row
+    h.key_press(Key::ArrowUp);
     h.key_press(Key::Enter);
     settle(&mut h);
     wait(&mut h, "created note", |s| {
@@ -160,7 +191,6 @@ fn search_finds_word_in_several_files_and_click_opens_hit() {
     let (hits, files) = st(&mut h).ui.search.counts();
     assert!(hits >= 5 && files >= 4, "hits {hits} files {files}");
     h.get_by_label_contains("hits in");
-    // Tasks.md line 6 (1-based): "See [[Plan]]."
     h.get_by_label("6: See [[Plan]].").click();
     settle(&mut h);
     assert_eq!(active_name(&mut h).as_deref(), Some("Tasks.md"));
@@ -188,6 +218,39 @@ fn search_finds_word_in_several_files_and_click_opens_hit() {
         5,
         "cursor on line index 5"
     );
+}
+
+#[test]
+fn search_finds_the_unsaved_text_of_two_open_notes() {
+    let fx = Fx::new();
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.autosave = false;
+    let mut h = ready(opts);
+    let (ideas, plan) = (
+        fx.notes().join("Ideas.md"),
+        fx.notes().join("Projects").join("Plan.md"),
+    );
+    open(&mut h, plan.clone());
+    st(&mut h).commands.push(Command::OpenPath {
+        path: ideas.clone(),
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+    for p in [&ideas, &plan] {
+        let d = st(&mut h).docs.get_mut(p).expect("open doc");
+        assert!(d.apply_edit(0..0, "Unsaved zebracorn line\n"));
+    }
+    view(&mut h, SidebarView::Search);
+    typ(&mut h, "zebracorn");
+    wait(&mut h, "search finished", |s| s.ui.search.status_finished());
+    settle(&mut h);
+    shot(&mut h, "search_unsaved");
+    assert_eq!(st(&mut h).ui.search.counts(), (2, 2));
+    for p in [&ideas, &plan] {
+        let disk = std::fs::read_to_string(p).unwrap();
+        assert!(!disk.contains("zebracorn"), "still unsaved");
+    }
 }
 
 #[test]

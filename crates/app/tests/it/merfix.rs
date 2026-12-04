@@ -1,4 +1,3 @@
-//! Mermaid text overlay alignment and blank renders.
 use crate::common::*;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -235,14 +234,12 @@ fn a_pan_that_started_on_empty_space_survives_crossing_text() {
         .expect("open")
         .text_rects()[0];
     let y = t.center().y;
-    // Press right of the label and drag right: the label moves under the (fixed) press point.
     let a = Pos2::new(t.max.x + 40.0, y);
     let (b, c) = (
         Pos2::new(a.x + 40.0 + t.width() / 2.0, y),
         Pos2::new(a.x + 150.0, y),
     );
     let p0 = prev(&mut h).diagram_full.as_ref().expect("open").view.pan;
-    // Two big steps; after the first the label lies under the press point.
     drag(&mut h, a, &[b, c]);
     let v = prev(&mut h).diagram_full.as_ref().expect("open");
     assert!(

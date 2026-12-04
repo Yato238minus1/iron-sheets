@@ -1,4 +1,3 @@
-//! Calendar module: month grid with marked days, click creates and opens a daily note, keyboard moves the selection.
 use crate::common::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -10,6 +9,15 @@ type H = Harness<'static, Slot>;
 
 fn st(h: &mut H) -> &mut AppState {
     &mut h.state_mut().app().state
+}
+
+fn wait_open(h: &mut H, p: &std::path::Path) {
+    let t0 = std::time::Instant::now();
+    while !st(h).tabs.is_open(p) && t0.elapsed() < std::time::Duration::from_secs(10) {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    settle(h);
 }
 
 fn open_nov_2026(fx: &Fx) -> H {
@@ -60,11 +68,10 @@ fn clicking_a_day_creates_and_opens_its_note() {
     let fx = Fx::new();
     let mut h = open_nov_2026(&fx);
     h.get_by_label("24 November 2026").click();
-    settle(&mut h);
     let p = fx.notes().join("Daily").join("2026-11-24.md");
+    wait_open(&mut h, &p);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "# 2026-11-24\n");
     assert_eq!(st(&mut h).tabs.active_path(), Some(p.as_path()));
-    // The index picks the new file up and the day gets its mark.
     assert!(
         st(&mut h)
             .indexer
@@ -72,7 +79,7 @@ fn clicking_a_day_creates_and_opens_its_note() {
     );
     settle(&mut h);
     assert!(h.query_by_label("24 November 2026, has a note").is_some());
-    shot(&mut h, "calendar_created");
+    shot(&mut h, "calendar_create");
 }
 
 #[test]
@@ -103,8 +110,9 @@ fn keyboard_moves_the_selection_and_enter_opens() {
         }
     );
     h.key_press(egui::Key::Enter);
-    settle(&mut h);
-    assert!(fx.notes().join("Daily").join("2026-12-26.md").is_file());
+    let p = fx.notes().join("Daily").join("2026-12-26.md");
+    wait_open(&mut h, &p);
+    assert!(p.is_file());
 }
 
 #[test]
@@ -112,16 +120,15 @@ fn today_command_creates_todays_note_and_the_toggle_hides_the_tab() {
     let fx = Fx::new();
     let mut h = open_nov_2026(&fx);
     st(&mut h).commands.push(Command::OpenDaily(None));
-    settle(&mut h);
     let t = iron_sheets_app_core::calendar::Ymd::today();
     let p = fx
         .notes()
         .join("Daily")
         .join(format!("{:04}-{:02}-{:02}.md", t.y, t.m, t.d));
+    wait_open(&mut h, &p);
     assert!(p.is_file());
     st(&mut h).config.module_calendar = false;
     st(&mut h).settings_gen += 1;
-    // Settings apply on change of the config; the same path as the Settings toggle.
     iron_sheets_app_core::settings_model::apply(st(&mut h), true);
     settle(&mut h);
     assert!(

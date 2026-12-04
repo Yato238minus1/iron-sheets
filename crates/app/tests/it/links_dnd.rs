@@ -1,4 +1,3 @@
-//! Dragging files in the tree moves them and rewrites the links to them.
 use crate::common::*;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::kittest::Queryable;
@@ -37,7 +36,6 @@ fn button(h: &mut H, pos: Pos2, pressed: bool) {
     h.step();
 }
 
-/// Press on `from`, move over `to` in steps, and return the pointer position there (button still down).
 fn drag_to(h: &mut H, from: Pos2, to: Pos2) {
     h.event(Event::PointerMoved(from));
     h.step();
@@ -72,7 +70,6 @@ fn drag_moves_a_note_and_updates_links_then_undo() {
     shot(&mut h, "links_dnd_mid_drag");
     button(&mut h, dst, false);
     settle(&mut h);
-    // Welcome.md links to it by path: the user is asked before anything moves.
     h.get_by_label("Update links in 1 note?");
     assert!(plan.exists());
     h.get_by_label("Update").click();
@@ -100,8 +97,6 @@ fn drag_moves_a_note_and_updates_links_then_undo() {
         .unwrap();
     assert_eq!(text, "Moved Plan.md to Archive. Updated 1 link in 1 note");
     shot(&mut h, "links_dnd_after_drop");
-    // Undo moves it back and the links with it.
-    // The index must have seen the new text of Welcome.md (the watcher reports it a moment later).
     wait_for(&mut h, "index", |h| {
         let ix = h.state_mut().app().state.indexer.index();
         let g = ix.read();
@@ -127,13 +122,11 @@ fn drag_moves_a_note_and_updates_links_then_undo() {
 fn refused_and_cancelled_drops_do_nothing() {
     let (fx, mut h) = setup();
     let plan = fx.notes().join("Projects/Plan.md");
-    // Onto its own folder: no move, no dialog.
     let (src, own) = (center(&h, "Plan.md"), center(&h, "Projects"));
     drag_to(&mut h, src, own);
     button(&mut h, own, false);
     settle(&mut h);
     assert!(plan.exists() && h.query_by_label("Update links in 1 note?").is_none());
-    // A folder into its own subtree.
     let (src, sub) = (center(&h, "Projects"), center(&h, "Archive"));
     drag_to(&mut h, src, sub);
     button(&mut h, sub, false);
@@ -142,7 +135,6 @@ fn refused_and_cancelled_drops_do_nothing() {
         fx.notes().join("Projects/Archive").is_dir()
             && !fx.notes().join("Projects/Archive/Projects").exists()
     );
-    // Esc while dragging over a valid folder cancels.
     let (src, dst) = (center(&h, "Plan.md"), center(&h, "Archive"));
     drag_to(&mut h, src, dst);
     h.key_press(egui::Key::Escape);
@@ -268,7 +260,6 @@ fn active_name(h: &mut H) -> Option<String> {
 #[test]
 fn a_release_away_from_the_pressed_row_is_not_a_click() {
     let (fx, mut h) = setup();
-    // A long drag on a root row (it cannot be dragged) does not toggle it.
     let label = h.state_mut().app().state.workspace.root_label(0);
     let root = center(&h, &label);
     drag_to(&mut h, root, root + egui::vec2(0.0, 100.0));
@@ -278,7 +269,6 @@ fn a_release_away_from_the_pressed_row_is_not_a_click() {
         h.state_mut().app().state.tree.is_expanded(&fx.notes()),
         "the root stayed open"
     );
-    // Press on one note, release on another: neither opens.
     let (a, b) = (center(&h, "Reading.md"), center(&h, "Ideas.md"));
     h.event(Event::PointerMoved(a));
     h.step();
@@ -288,7 +278,6 @@ fn a_release_away_from_the_pressed_row_is_not_a_click() {
     button(&mut h, b, false);
     settle(&mut h);
     assert_eq!(active_name(&mut h), None, "nothing opened");
-    // A refused drop (onto its own folder) does not open the note either.
     let (src, own) = (center(&h, "Plan.md"), center(&h, "Projects"));
     drag_to(&mut h, src, own);
     button(&mut h, own, false);

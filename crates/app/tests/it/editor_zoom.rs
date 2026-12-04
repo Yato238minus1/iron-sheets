@@ -1,4 +1,3 @@
-//! Zooming (UI zoom or editor font size) must never leave rows of the source editor overlapping, not even for a frame.
 use crate::common::*;
 use iron_sheets::command::Command;
 use iron_sheets_core::config::ViewMode;
@@ -92,13 +91,10 @@ fn font_size_big() {
     zoom_steps(300, ViewMode::Split, true);
 }
 
-/// The zoom eases over a few frames at 60 fps (never overlapping rows on the way) and is instant with the group off.
-/// Prints what one animation step costs with a 100 KB note in split view.
 #[test]
 fn zoom_animates_and_group_off_is_instant() {
     zoom_run(2, true);
     zoom_run(20, true);
-    // Big notes skip the easing (an 18 ms step with 100 KB in split view, 9 ms with 20 KB).
     zoom_run(100, false);
 }
 
@@ -160,7 +156,6 @@ fn zoom_run(kb: usize, eased: bool) {
     cfg.anim_zoom = false;
     cfg.ui_zoom = 1.0;
     h.state_mut().app().state.settings_gen += 1;
-    // egui applies a new zoom factor at the start of the next pass.
     for _ in 0..3 {
         h.step();
     }
@@ -171,7 +166,6 @@ fn zoom_run(kb: usize, eased: bool) {
     );
 }
 
-/// A preview that paints math must not ease the zoom (every intermediate scale would rasterise the formulas again).
 #[cfg(feature = "typst")]
 #[test]
 fn zoom_jumps_when_the_preview_shows_math() {

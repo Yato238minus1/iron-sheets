@@ -1,4 +1,3 @@
-//! Editor highlighting after edits that open and close fenced code / raw blocks (screenshots for a human to look at).
 use crate::common::*;
 use egui_kittest::Harness;
 use iron_sheets::command::Command;
@@ -50,7 +49,6 @@ const TYP: &str = "= Heading\n\nSome *strong* and _emph_ text, `raw`, #link(\"ht
 fn markdown_fence_open_close_screens() {
     let (_fx, mut h, p) = setup("Hl.md", MD);
     let before = shot(&mut h, "hl_md_0_initial");
-    // open a fence right after the heading: everything below turns into code until the next fence line
     let at = MD.find("A paragraph").expect("anchor");
     edit(&mut h, &p, at, 0, "```\n");
     let opened = shot(&mut h, "hl_md_1_fence_opened");

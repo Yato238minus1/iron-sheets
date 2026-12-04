@@ -1,4 +1,3 @@
-#![allow(clippy::collapsible_if)]
 mod common;
 
 #[path = "perf/bignote_perf.rs"]
@@ -7,7 +6,12 @@ mod bignote_perf;
 mod editor_perf;
 #[path = "perf/general.rs"]
 mod general;
+#[cfg(feature = "plugins")]
+#[path = "perf/plugins_perf.rs"]
+mod plugins_perf;
 #[path = "perf/preview_perf.rs"]
 mod preview_perf;
 #[path = "perf/uxpolish_perf.rs"]
 mod uxpolish_perf;
+#[path = "perf/vlinks_perf.rs"]
+mod vlinks_perf;

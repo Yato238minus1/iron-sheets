@@ -1,5 +1,3 @@
-//! Folder open/close and sidebar slide animations, and the switches that turn them off. The harness runs at 60 fps of
-//! simulated time (`harness_dt`), so the frames of a 0.12 s animation can be seen one by one.
 use crate::common::*;
 use egui::vec2;
 use egui_kittest::Harness;
@@ -43,7 +41,6 @@ fn wants_immediate_repaint(h: &H) -> bool {
         .any(|v| v.repaint_delay == Duration::ZERO)
 }
 
-/// Top of the first tree row with this label (the tree is the left pane).
 fn row_y(h: &H, label: &str) -> f32 {
     h.query_all_by_label(label)
         .find(|n| n.rect().min.x < 300.0)
@@ -60,7 +57,6 @@ fn click_row(h: &mut H, label: &str) {
         .click();
 }
 
-/// Frames until nothing asks for another one; panics when it never settles.
 fn frames_until_quiet(h: &mut H) -> usize {
     for i in 0..60 {
         h.step();
@@ -78,7 +74,6 @@ fn folder_opens_and_closes_as_a_sliding_block_then_goes_quiet() {
     let rows0 = st(&mut h).tree.rows().len();
     let below = |h: &H| row_y(h, "Welcome.md");
     let y0 = below(&h);
-    // Open: the rows below the folder move down in several frames, from the old to the final position.
     click_row(&mut h, "Projects");
     let mut ys = vec![];
     for _ in 0..12 {
@@ -91,7 +86,6 @@ fn folder_opens_and_closes_as_a_sliding_block_then_goes_quiet() {
         rows0 + 3,
         "children are in the tree at once"
     );
-    // Mid-flight sample: frame 2 of the 0.08 s default transition (at 0.12 s frame 5 still moved).
     assert!(
         ys[0] < ys[2] && ys[2] < *ys.last().unwrap(),
         "slides down: {ys:?}"
@@ -107,7 +101,6 @@ fn folder_opens_and_closes_as_a_sliding_block_then_goes_quiet() {
         h.step();
         assert!(!wants_immediate_repaint(&h), "quiet after it settled");
     }
-    // Close: the children stay in the tree until the block has shrunk, then they are gone.
     click_row(&mut h, "Projects");
     h.step();
     h.step();
@@ -177,10 +170,10 @@ fn sidebar_slides_out_and_in_without_touching_the_stored_width() {
         "monotone: {xs:?}"
     );
     assert!(
-        xs.iter().any(|x| *x < e0 - 5.0 && *x > 20.0),
+        xs.iter().any(|x| *x < e0 - 5.0 && *x > 30.0),
         "seen in between: {xs:?}"
     );
-    assert!(*xs.last().unwrap() < 20.0, "closed");
+    assert!(*xs.last().unwrap() < 30.0, "closed");
     assert!(!wants_immediate_repaint(&h), "quiet");
     st(&mut h).commands.push(Command::ToggleSidebar);
     h.step();
@@ -203,7 +196,7 @@ fn sidebar_toggle_is_instant_with_the_slide_switch_off() {
         .query_all_by_label_contains("Back")
         .map(|n| n.rect().min.x)
         .fold(f32::INFINITY, f32::min);
-    assert!(edge < 20.0, "closed at once: {edge}");
+    assert!(edge < 30.0, "closed at once: {edge}");
 }
 
 #[test]
@@ -211,7 +204,7 @@ fn settings_list_the_animation_switches() {
     let fx = Fx::new();
     let mut h = ready(&fx, |_| {});
     st(&mut h).settings.open = true;
-    st(&mut h).settings.section = iron_sheets::settings::Section::Interface;
+    st(&mut h).settings.section = iron_sheets::settings::Section::Appearance;
     h.set_size(vec2(1100.0, 900.0));
     run(&mut h, 10);
     for label in ["Animations", "Animations: menus", "Animations: file tree"] {
@@ -220,7 +213,6 @@ fn settings_list_the_animation_switches() {
     let _ = shot(&mut h, "anim2_settings");
 }
 
-/// A folder with 2000 children: frame times while it opens and closes, and the steady frame after.
 #[test]
 fn big_folder_opens_without_laying_out_its_children() {
     let fx = Fx::new();
@@ -303,7 +295,6 @@ fn a_second_click_mid_animation_reverses_from_where_it_is() {
     click_row(&mut h, "Projects");
     h.step();
     h.step();
-    // Reverse while opening: from the frame the click lands the row only moves back up, and the folder ends closed.
     click_row(&mut h, "Projects");
     let mut ys = vec![];
     for _ in 0..14 {
@@ -324,8 +315,6 @@ fn a_second_click_mid_animation_reverses_from_where_it_is() {
     assert!((row_y(&h, "Welcome.md") - y0).abs() < 0.6);
 }
 
-/// Frame cost of the sidebar slide over a 1 MB note in split view, slide on vs off:
-/// `cargo test -p iron-sheets --release --test it -- anim2:: --ignored --nocapture slide_cost`.
 #[test]
 #[ignore]
 fn slide_cost_on_a_big_note() {

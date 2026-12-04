@@ -1,10 +1,7 @@
-//! The sidebar header shows labels while they fit, icon-only tabs below that, and a "…" menu for what does not fit
-//! even as icons; the current view always has a button.
-//! Nothing keeps repainting once the width settled.
 use crate::common::*;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use iron_sheets::state::{AppState, SidebarView};
 use std::time::{Duration, Instant};
 
@@ -14,7 +11,6 @@ fn st(h: &mut H) -> &mut AppState {
     &mut h.state_mut().app().state
 }
 
-/// All seven views: Calendar is on by default, Git needs a repository in a root.
 fn ready(fx: &Fx, pane: f32, f: impl FnOnce(&mut iron_sheets_core::config::AppConfig)) -> H {
     let git = |args: &[&str]| {
         let _ = std::process::Command::new("git")
@@ -44,7 +40,16 @@ const NAMES: [&str; 7] = [
     "Files", "Search", "Outline", "Links", "Symbols", "Git", "Calendar",
 ];
 
-/// Names of the views with a button in the header row, left to right.
+fn in_header(n: &egui_kittest::Node<'_>, pane: f32) -> bool {
+    n.rect().top() > 30.0 && n.rect().top() < 62.0 && n.rect().left() < pane
+}
+
+fn header_shows_text(h: &H, pane: f32, text: &str) -> bool {
+    h.query_all_by(|a| a.label().as_deref() == Some(text) || a.value().as_deref() == Some(text))
+        .find(|n| n.accesskit_node().role() != egui::Role::Button && in_header(n, pane))
+        .is_some()
+}
+
 fn header(h: &H) -> Vec<&'static str> {
     let mut v: Vec<_> = NAMES
         .iter()
@@ -64,14 +69,14 @@ fn header_fits_what_it_can_and_the_rest_is_in_the_more_menu() {
     for pane in [140.0, 200.0, 260.0, 400.0] {
         let mut h = ready(&fx, pane, |_| {});
         let shown = header(&h);
-        let more = h.query_by_label("…");
+        let more = h.query_by_label("More views");
         eprintln!("SIDEBAR {pane}: {shown:?} more={}", more.is_some());
         assert!(
             shown.contains(&"Files"),
             "the current view has a button at {pane}"
         );
         for n in h
-            .query_all_by_label("…")
+            .query_all_by_label("More views")
             .chain(NAMES.iter().flat_map(|n| h.query_all_by_label(n)))
             .filter(|n| n.rect().top() < 70.0)
         {
@@ -80,31 +85,73 @@ fn header_fits_what_it_can_and_the_rest_is_in_the_more_menu() {
                 "{pane}: inside the pane: {:?}",
                 n.rect()
             );
+            assert!(
+                n.rect().height() >= 18.0 && n.rect().width() >= 18.0,
+                "{pane}: a usable pointer target: {:?}",
+                n.rect()
+            );
+        }
+        for n in h
+            .query_all_by_role(egui::Role::Button)
+            .filter(|n| in_header(n, pane))
+        {
+            assert!(
+                n.rect().width() < 30.0,
+                "{pane}: a text button in the header: {:?}",
+                n.rect()
+            );
+        }
+        for name in NAMES {
+            assert!(
+                !header_shows_text(&h, pane, name),
+                "{pane}: {name} written as text in the header"
+            );
         }
         assert_eq!(
             more.is_some(),
             shown.len() < NAMES.len(),
             "{pane}: a More button exactly when a view is left out"
         );
-        let _ = shot(&mut h, &format!("sidebar_header_{pane}"));
+        let _ = shot(&mut h, &format!("compact_sidebar_header_{pane}"));
     }
-    // 260 px is the default: all seven views as icons, no single-button collapse and no More button.
-    let h = ready(&fx, 260.0, |_| {});
+    let mut h = ready(&fx, 260.0, |_| {});
     assert_eq!(header(&h), NAMES, "usable at the default width");
-    assert!(h.query_by_label("…").is_none());
+    assert!(h.query_by_label("More views").is_none());
     assert!(h.get_by_label("Files").rect().width() < 30.0, "icon-only");
-    // 140 px has room for some icons and the More menu.
+    h.get_by_label("Files").hover();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(
+        h.query_by_label("File tree").is_some(),
+        "the hint is in the tooltip"
+    );
+    assert_eq!(
+        h.query_all_by_label("Files").count(),
+        2,
+        "the tooltip names the view"
+    );
+    let _ = shot(&mut h, "compact_sidebar_header_260_tooltip");
+    h.event(egui::Event::PointerGone);
+    h.step();
+    h.step();
+    assert!(
+        h.query_by_label("File tree").is_none(),
+        "the tooltip leaves with the pointer"
+    );
     let h = ready(&fx, 140.0, |_| {});
     assert!(
         (3..NAMES.len()).contains(&header(&h).len()),
         "{:?}",
         header(&h)
     );
-    // Wide: everything, no More button.
     let h = ready(&fx, 600.0, |_| {});
     assert_eq!(header(&h), NAMES);
-    assert!(h.query_by_label("…").is_none());
-    assert!(h.get_by_label("Files").rect().width() > 30.0, "labels");
+    assert!(h.query_by_label("More views").is_none());
+    assert!(
+        h.get_by_label("Files").rect().width() < 30.0,
+        "icons at every width: no label mode"
+    );
 }
 
 #[test]
@@ -112,10 +159,9 @@ fn the_current_view_stays_visible_when_it_is_in_the_more_menu() {
     let fx = Fx::new();
     let mut h = ready(&fx, 140.0, |_| {});
     assert!(!header(&h).contains(&"Calendar"));
-    h.get_by_label("…").click();
+    h.get_by_label("More views").click();
     settle(&mut h);
     let _ = shot(&mut h, "sidebar_more_open");
-    // Hover first: a click right after the menu opened lands one row off in the harness.
     h.get_by_label("Calendar").hover();
     h.step();
     h.get_by_label("Calendar").click();

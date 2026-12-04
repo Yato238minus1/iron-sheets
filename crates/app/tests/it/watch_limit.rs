@@ -1,4 +1,3 @@
-//! IS-30: a persistent status bar notice when the OS file-watch limit is hit, with a Rescan action.
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 
@@ -14,7 +13,6 @@ fn watch_limit_notice_is_persistent_and_offers_rescan() {
 
     h.state_mut().app().state.watch_limit_forced = true;
     settle(&mut h);
-    // Persistent: still there after many frames and simulated seconds.
     for _ in 0..40 {
         h.step();
     }

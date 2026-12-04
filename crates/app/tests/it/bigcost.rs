@@ -1,5 +1,3 @@
-//! Per-keystroke cost of big notes: the status bar counts follow the edits without recounting, and paragraphs far from
-//! the view are let go of when idle.
 use crate::common::*;
 use egui::{Event, Key};
 use iron_sheets::command::Command;
@@ -117,7 +115,6 @@ fn far_paragraphs_are_let_go_of_after_scrolling_through_the_note() {
     for _ in 0..30 {
         h.event(wheel(-16000.0));
         frames(&mut h, 2);
-        // Idle frames lay out around the view and let go of the far part.
         std::thread::sleep(Duration::from_millis(5));
         frames(&mut h, 2);
         let s = h
@@ -150,8 +147,6 @@ fn far_paragraphs_are_let_go_of_after_scrolling_through_the_note() {
     );
 }
 
-/// Screenshot of a 20 MB note at its middle after typing there (look at it):
-/// `IRON_SHEETS_SHOTS_DIR=... cargo test -p iron-sheets --release --test it -- bigcost:: --ignored shot_of_a_20_mb_note`
 #[test]
 #[ignore]
 fn shot_of_a_20_mb_note_after_editing_in_the_middle() {
@@ -215,7 +210,6 @@ fn shot_of_a_20_mb_note_after_editing_in_the_middle() {
 #[test]
 fn undo_survives_a_paste_that_crosses_a_size_class() {
     let fx = Fx::new();
-    // Just under the 640 KB undo size class; the paste takes it over.
     let mut text = big_note();
     text.truncate(600 * 1024);
     let text = text.trim_end_matches(|c: char| !c.is_ascii()).to_string();

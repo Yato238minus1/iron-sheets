@@ -1,4 +1,3 @@
-//! Git v2 UI: initialize repository, ahead/behind, discard with backup and undo, branch picker, remotes dialog.
 use crate::common::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -95,7 +94,6 @@ fn git_panel_without_a_repo_offers_initialize_and_switches_to_changes() {
     );
     shot(&mut h, "git_panel_no_repo");
 
-    // Keyboard: focus the button, Enter runs `git init` on the worker.
     h.get_by_label("Initialize repository in notes").focus();
     h.key_press(egui::Key::Enter);
     assert!(
@@ -122,7 +120,6 @@ fn git_init_failure_shows_git_line_and_keeps_the_button() {
     let mut h = harness(fx.opts(vec![notes.clone()]));
     assert!(wait(&mut h, 10, |h| !GitModule::of(st(h))
         .is_some_and(|g| g.scanning())));
-    // `.git` as a plain file: git refuses to init there, and the scan does not see a repo either.
     std::fs::write(notes.join(".git"), "not a gitdir").unwrap();
     open_git_panel(&mut h);
     h.get_by_label("Initialize repository in notes").click();
@@ -157,7 +154,7 @@ fn git_ahead_behind_in_status_bar_and_panel() {
     git(&notes, &["push", "-u", "origin", "main"]);
     git(&notes, &["commit", "--allow-empty", "-m", "local"]);
 
-    let mut h = harness(fx.opts(vec![notes.clone()]));
+    let mut h = harness(fx.opts(vec![notes]));
     assert!(
         wait(&mut h, 10, |h| GitModule::of(st(h)).is_some_and(|g| g
             .snapshot()
@@ -203,7 +200,6 @@ fn git_discard_asks_backs_up_and_undo_restores() {
     )));
     open_git_panel(&mut h);
 
-    // Cancel does nothing.
     h.get_by_label("Discard Ideas.md").click();
     settle(&mut h);
     assert!(
@@ -219,7 +215,6 @@ fn git_discard_asks_backs_up_and_undo_restores() {
         "# Ideas\n\nMy unsaved thoughts.\n"
     );
 
-    // Confirm: file back at HEAD, a toast says where the copy is, Undo brings the edit back.
     h.get_by_label("Discard Ideas.md").click();
     settle(&mut h);
     h.get_by_label("Discard").click();
@@ -249,7 +244,8 @@ fn git_discard_asks_backs_up_and_undo_restores() {
     shot(&mut h, "git_discard_toast");
     st(&mut h).commands.push(Command::Module {
         id: "git.undo_discard",
-        arg: notes.to_string_lossy().into_owned(),
+        path: notes.clone(),
+        arg: String::new(),
     });
     assert!(
         wait(&mut h, 10, |_| std::fs::read_to_string(
@@ -259,7 +255,6 @@ fn git_discard_asks_backs_up_and_undo_restores() {
         "undo restored the edit"
     );
 
-    // An untracked file: the confirm says it is deleted. Wait for the status that follows the undo first.
     assert!(
         wait(&mut h, 10, |h| GitModule::of(st(h)).is_some_and(|g| g
             .snapshot()
@@ -301,6 +296,141 @@ fn picker_open(h: &mut H) -> bool {
     st(h).ui.git_dialogs.is_open()
 }
 
+fn notice(h: &mut H) -> Option<(String, Option<&'static str>)> {
+    st(h)
+        .notice
+        .as_ref()
+        .map(|n| (n.text.clone(), n.action.as_ref().map(|a| a.0)))
+}
+
+#[test]
+fn git_refused_switch_offers_stash_and_switch_and_it_switches() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    git(&notes, &["add", "Welcome.md", "Ideas.md"]);
+    git(&notes, &["commit", "-m", "first"]);
+    git(&notes, &["switch", "-c", "feat-a"]);
+    std::fs::write(notes.join("Ideas.md"), "# Ideas\n\non feat-a\n").unwrap();
+    git(&notes, &["commit", "-am", "work on feat-a"]);
+    git(&notes, &["switch", "main"]);
+    std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nlocal edit\n").unwrap();
+
+    let mut h = harness(fx.opts(vec![notes.clone()]));
+    assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
+    settle(&mut h);
+    h.get_by_label("Switch Git branch").click();
+    assert!(
+        wait(&mut h, 10, |h| branch_names(h, &notes).len() == 2
+            && picker_open(h)),
+        "list loaded"
+    );
+    settle(&mut h);
+    h.get_by_label("Branch").type_text("feat-a");
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    assert!(
+        wait(&mut h, 10, |h| notice(h).is_some()),
+        "the refusal offers a way on"
+    );
+    settle(&mut h);
+    assert_eq!(branch_now(&notes), "main");
+    shot(&mut h, "git_stash_switch_offer");
+
+    h.get_by_label("Stash and switch").click();
+    assert!(
+        wait(&mut h, 10, |_| branch_now(&notes) == "feat-a"),
+        "switched"
+    );
+    assert!(wait(&mut h, 10, |h| last_op(h)
+        == Some(("Stash and switch", true))));
+    settle(&mut h);
+    let stashes = git(&notes, &["stash", "list"]);
+    assert!(
+        stashes.lines().count() == 1 && stashes.contains("feat-a"),
+        "{stashes}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(notes.join("Ideas.md")).unwrap(),
+        "# Ideas\n\non feat-a\n"
+    );
+    assert!(notice(&mut h).is_none(), "the toast closed on the click");
+    shot(&mut h, "git_stash_switch");
+}
+
+#[test]
+fn git_unstaging_a_rename_from_the_panel_unstages_both_paths() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    git(&notes, &["add", "."]);
+    git(&notes, &["commit", "-m", "first"]);
+    git(&notes, &["mv", "Ideas.md", "Plans.md"]);
+    let mut h = harness(fx.opts(vec![notes.clone()]));
+    assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
+    open_git_panel(&mut h);
+    assert!(h.query_by_label("Plans.md R staged").is_some());
+    shot(&mut h, "git_rename_staged");
+    h.get_by_label("Unstage Plans.md").click();
+    assert!(
+        wait(&mut h, 10, |_| git(
+            &notes,
+            &["diff", "--cached", "--name-only"]
+        )
+        .is_empty()),
+        "nothing staged"
+    );
+    assert!(wait(&mut h, 10, |h| h
+        .query_by_label("Ideas.md D not staged")
+        .is_some()
+        && h.query_by_label("Plans.md ? not staged").is_some()));
+    settle(&mut h);
+    shot(&mut h, "git_rename_unstaged");
+}
+
+#[test]
+fn git_panel_finds_a_repo_inside_a_nested_repos_untracked_folder() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    let proj = notes.join("proj");
+    let inner = proj.join("drafts/inner");
+    for dir in [&proj, &inner] {
+        std::fs::create_dir_all(dir).unwrap();
+        init_repo(dir);
+    }
+    std::fs::write(proj.join("p.md"), "p\n").unwrap();
+    git(&proj, &["add", "p.md"]);
+    git(&proj, &["commit", "-m", "first"]);
+    std::fs::write(inner.join("draft.md"), "d\n").unwrap();
+    let mut h = harness(fx.opts(vec![notes]));
+    assert!(
+        wait(&mut h, 10, |h| GitModule::of(st(h)).is_some_and(|g| g
+            .snapshot()
+            .repos
+            .len()
+            == 2)),
+        "the repo inside proj's untracked drafts/ is found"
+    );
+    open_git_panel(&mut h);
+    for label in [
+        "Repository notes/proj",
+        "Repository notes/proj/drafts/inner",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
+    assert!(h.query_by_label("draft.md ? not staged").is_some());
+    shot(&mut h, "git_nested");
+}
+
 #[test]
 fn git_branch_picker_switches_creates_deletes_and_shows_git_refusal() {
     if !has_git() {
@@ -321,7 +451,6 @@ fn git_branch_picker_switches_creates_deletes_and_shows_git_refusal() {
     assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
     settle(&mut h);
 
-    // The status bar branch opens the picker: first row preselected, the current branch marked.
     h.get_by_label("Switch Git branch").click();
     assert!(
         wait(&mut h, 10, |h| branch_names(h, &notes).len() == 3
@@ -338,7 +467,6 @@ fn git_branch_picker_switches_creates_deletes_and_shows_git_refusal() {
     );
     shot(&mut h, "git_branch_picker_filtered");
 
-    // Dirty tree: git refuses the switch with its first error line, nothing changes.
     std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nlocal edit\n").unwrap();
     h.key_press(egui::Key::Enter);
     assert!(
@@ -351,23 +479,22 @@ fn git_branch_picker_switches_creates_deletes_and_shows_git_refusal() {
     );
     settle(&mut h);
     assert!(!picker_open(&mut h), "the picker closed");
-    let msg = st(&mut h)
-        .status
-        .current()
-        .map(|m| (m.error, m.text.clone()));
+    let offer = notice(&mut h);
     assert!(
-        msg.as_ref()
-            .is_some_and(|(e, t)| *e && t.contains("would be overwritten")),
-        "{msg:?}"
+        offer
+            .as_ref()
+            .is_some_and(|(t, a)| t.contains("would overwrite") && *a == Some("Stash and switch")),
+        "{offer:?}"
     );
     assert_eq!(branch_now(&notes), "main");
     shot(&mut h, "git_branch_switch_refused");
+    st(&mut h).notice = None;
     git(&notes, &["checkout", "--", "Ideas.md"]);
 
-    // Enter switches; the tree follows.
     st(&mut h).commands.push(Command::Module {
         id: "git.branches",
-        arg: notes.to_string_lossy().into_owned(),
+        path: notes.clone(),
+        arg: String::new(),
     });
     settle(&mut h);
     h.get_by_label("Branch").type_text("feat-a");
@@ -390,10 +517,10 @@ fn git_branch_picker_switches_creates_deletes_and_shows_git_refusal() {
             .contains("on feat-a")
     );
 
-    // A new name creates a branch from the current one.
     st(&mut h).commands.push(Command::Module {
         id: "git.branches",
-        arg: notes.to_string_lossy().into_owned(),
+        path: notes.clone(),
+        arg: String::new(),
     });
     settle(&mut h);
     h.get_by_label("Branch").type_text("topic");
@@ -404,10 +531,10 @@ fn git_branch_picker_switches_creates_deletes_and_shows_git_refusal() {
         "created and switched"
     );
 
-    // Alt+Delete asks first; a merged branch goes, the picker stays.
     st(&mut h).commands.push(Command::Module {
         id: "git.branches",
-        arg: notes.to_string_lossy().into_owned(),
+        path: notes.clone(),
+        arg: String::new(),
     });
     settle(&mut h);
     h.get_by_label("Branch").type_text("merged-b");
@@ -426,7 +553,6 @@ fn git_branch_picker_switches_creates_deletes_and_shows_git_refusal() {
         "deleted"
     );
     assert!(picker_open(&mut h));
-    // Esc closes it.
     h.key_press(egui::Key::Escape);
     settle(&mut h);
     assert!(!picker_open(&mut h));
@@ -449,6 +575,12 @@ fn git_remotes_dialog_adds_validates_fetches_renames_and_removes() {
     let mut h = harness(fx.opts(vec![notes.clone()]));
     assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
     open_git_panel(&mut h);
+    assert!(
+        h.query_by_label("More Git actions").is_some(),
+        "the toolbar overflows at 260 px"
+    );
+    h.get_by_label("More Git actions").click();
+    settle(&mut h);
     h.get_by_label("Remotes...").click();
     assert!(wait(&mut h, 10, |h| picker_open(h)
         && GitModule::of(st(h))
@@ -461,7 +593,6 @@ fn git_remotes_dialog_adds_validates_fetches_renames_and_removes() {
     );
     shot(&mut h, "git_remotes_empty");
 
-    // Validation is inline, and nothing runs for a URL that would run a command.
     h.get_by_label("Remote name").type_text("origin");
     h.get_by_label("Remote URL").click();
     h.get_by_label("Remote URL")
@@ -491,7 +622,6 @@ fn git_remotes_dialog_adds_validates_fetches_renames_and_removes() {
     assert_eq!(git(&notes, &["remote"]), "origin");
     shot(&mut h, "git_remotes_listed");
 
-    // Fetch (local bare remote): works, the line says so; a vanished remote fails with git's line.
     h.get_by_label("Fetch origin").click();
     assert!(
         wait(&mut h, 10, |h| GitModule::of(st(h))
@@ -515,7 +645,6 @@ fn git_remotes_dialog_adds_validates_fetches_renames_and_removes() {
     settle(&mut h);
     shot(&mut h, "git_remotes_fetch_failed");
 
-    // Rename, then remove with a confirm.
     h.get_by_label("Rename remote origin").click();
     settle(&mut h);
     h.get_by_label("New remote name").click();
@@ -562,7 +691,6 @@ fn git_panel_lists_repos_found_below_the_workspace_folder_with_their_own_status(
     }
     let fx = Fx::new();
     let notes = fx.notes();
-    // The workspace folder is no repository; two folders below it are, one inside another subfolder.
     for (sub, file) in [("projects/foo", "foo.md"), ("bar", "bar.md")] {
         let dir = notes.join(sub);
         std::fs::create_dir_all(&dir).unwrap();
@@ -593,13 +721,11 @@ fn git_panel_lists_repos_found_below_the_workspace_folder_with_their_own_status(
     );
     shot(&mut h, "git_panel_nested_repos");
 
-    // A header click moves the commit box to that repo.
     h.get_by_label("Repository notes/bar").click();
     settle(&mut h);
     shot(&mut h, "git_panel_nested_repo_picked");
     assert!(h.query_by_label_contains("Commit (0)").is_some());
 
-    // A note inside a nested repo gets that repo's gutter marks.
     let note = notes.join("projects/foo/foo.md");
     st(&mut h).commands.push(Command::OpenPath {
         path: note.clone(),
@@ -627,4 +753,351 @@ fn git_panel_lists_repos_found_below_the_workspace_folder_with_their_own_status(
     );
     settle(&mut h);
     shot(&mut h, "git_nested_repo_gutter");
+}
+
+fn stash_count(h: &mut H, root: &Path) -> Option<usize> {
+    GitModule::of(st(h))
+        .and_then(|g| g.stash_list(root))
+        .and_then(|l| l.ok())
+        .map(|l| l.len())
+}
+
+fn open_stashes(h: &mut H, root: &Path, count: usize) {
+    st(h).commands.push(Command::Module {
+        id: "git.stashes",
+        path: root.to_path_buf(),
+        arg: String::new(),
+    });
+    assert!(
+        wait(h, 10, |h| stash_count(h, root) == Some(count)
+            && picker_open(h)),
+        "stash list loaded"
+    );
+    settle(h);
+}
+
+fn last_op(h: &mut H) -> Option<(&'static str, bool)> {
+    GitModule::of(st(h)).and_then(|g| g.last_outcome().map(|o| (o.op, o.result.is_ok())))
+}
+
+#[test]
+fn git_stash_picker_saves_applies_pops_drops_and_reports_a_conflict() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    git(&notes, &["add", "Welcome.md", "Ideas.md"]);
+    git(&notes, &["commit", "-m", "first"]);
+    let base = std::fs::read_to_string(notes.join("Ideas.md")).unwrap();
+    std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nwork in progress\n").unwrap();
+    std::fs::write(notes.join("Scratch.md"), "scratch\n").unwrap();
+
+    let mut h = harness(fx.opts(vec![notes.clone()]));
+    assert!(wait(&mut h, 10, |h| GitModule::of(st(h)).is_some_and(
+        |g| g
+            .snapshot()
+            .repos
+            .first()
+            .is_some_and(|r| r.changes.len() >= 2)
+    )));
+    open_git_panel(&mut h);
+
+    h.get_by_label("More Git actions").click();
+    settle(&mut h);
+    shot(&mut h, "git_panel_more_menu");
+    h.get_by_label("Stash...").click();
+    assert!(
+        wait(&mut h, 10, |h| stash_count(h, &notes) == Some(0)
+            && picker_open(h)),
+        "empty list loaded"
+    );
+    settle(&mut h);
+    assert!(h.query_by_label_contains("No stashes yet").is_some());
+    shot(&mut h, "git_stash_picker_empty");
+    h.get_by_label("Stash").type_text("my wip");
+    h.get_by_label("Include untracked files").click();
+    settle(&mut h);
+    assert!(
+        h.query_by_label("Stash the current changes as my wip")
+            .is_some()
+    );
+    h.key_press(egui::Key::Enter);
+    assert!(
+        wait(&mut h, 10, |_| std::fs::read_to_string(
+            notes.join("Ideas.md")
+        )
+        .is_ok_and(|t| t == base)
+            && !notes.join("Scratch.md").exists()),
+        "stashed with the untracked file"
+    );
+    settle(&mut h);
+    assert!(!picker_open(&mut h), "Enter closed the picker");
+    assert!(git(&notes, &["stash", "list"]).contains("my wip"));
+
+    open_stashes(&mut h, &notes, 1);
+    shot(&mut h, "git_stash_picker");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(!picker_open(&mut h));
+    assert_eq!(git(&notes, &["stash", "list"]).lines().count(), 1);
+
+    open_stashes(&mut h, &notes, 1);
+    h.key_press(egui::Key::Enter);
+    assert!(
+        wait(&mut h, 10, |_| notes.join("Scratch.md").exists()),
+        "applied"
+    );
+    assert_eq!(
+        git(&notes, &["stash", "list"]).lines().count(),
+        1,
+        "apply keeps the stash"
+    );
+    git(&notes, &["stash", "drop"]);
+    git(&notes, &["checkout", "--", "Ideas.md"]);
+    std::fs::remove_file(notes.join("Scratch.md")).unwrap();
+    std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nsecond wip\n").unwrap();
+    assert!(wait(&mut h, 10, |h| GitModule::of(st(h)).is_some_and(
+        |g| g
+            .snapshot()
+            .repos
+            .first()
+            .is_some_and(|r| r.changes.iter().any(|c| c.rel == "Ideas.md"))
+    )));
+    st(&mut h).commands.push(Command::Module {
+        id: "git.stash_save",
+        path: notes.clone(),
+        arg: "\0second".into(),
+    });
+    assert!(wait(&mut h, 10, |_| git(&notes, &["stash", "list"])
+        .contains("second")));
+
+    std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nmeanwhile on main\n").unwrap();
+    git(&notes, &["commit", "-am", "meanwhile"]);
+    open_stashes(&mut h, &notes, 1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    assert!(
+        wait(&mut h, 10, |h| last_op(h) == Some(("Pop stash", false))),
+        "pop reported as failed"
+    );
+    settle(&mut h);
+    assert!(!picker_open(&mut h));
+    assert_eq!(
+        git(&notes, &["stash", "list"]).lines().count(),
+        1,
+        "the stash is kept after a conflict"
+    );
+    assert!(
+        h.query_all_by_label_contains("The stash is kept").count() >= 1,
+        "error line in the panel"
+    );
+    shot(&mut h, "git_stash_pop_conflict");
+    git(&notes, &["reset", "--hard", "-q"]);
+
+    assert!(wait(&mut h, 10, |h| GitModule::of(st(h)).is_some_and(
+        |g| g
+            .snapshot()
+            .repos
+            .first()
+            .is_some_and(|r| !r.changes.iter().any(|c| c.rel == "Ideas.md"))
+    )));
+    open_stashes(&mut h, &notes, 1);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Delete);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Drop stash@{0}").is_some());
+    shot(&mut h, "git_stash_drop_confirm");
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert_eq!(git(&notes, &["stash", "list"]).lines().count(), 1);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Delete);
+    settle(&mut h);
+    h.get_by_label("Drop").click();
+    assert!(
+        wait(&mut h, 10, |h| stash_count(h, &notes) == Some(0)),
+        "dropped, list refreshed"
+    );
+    assert!(git(&notes, &["stash", "list"]).is_empty());
+}
+
+#[test]
+fn git_amend_box_loads_the_last_message_warns_when_pushed_and_rewrites_the_commit() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    git(&notes, &["add", "Welcome.md", "Ideas.md"]);
+    git(&notes, &["commit", "-m", "first note"]);
+    let bare = fx.home().join("remote.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--bare", "-b", "main"]);
+    git(&notes, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&notes, &["push", "-u", "origin", "main"]);
+    let count = git(&notes, &["rev-list", "--count", "HEAD"]);
+    std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nmore\n").unwrap();
+
+    let mut h = harness(fx.opts(vec![notes.clone()]));
+    assert!(wait(&mut h, 10, |h| GitModule::of(st(h)).is_some_and(
+        |g| g
+            .snapshot()
+            .repos
+            .first()
+            .is_some_and(|r| r.upstream.is_some() && !r.changes.is_empty())
+    )));
+    open_git_panel(&mut h);
+    shot(&mut h, "git_panel_amend_off");
+    h.get_by_label("Amend last commit").click();
+    assert!(
+        wait(&mut h, 10, |h| h
+            .get_by_label("Commit message")
+            .value()
+            .as_deref()
+            == Some("first note")),
+        "HEAD's message is in the box"
+    );
+    settle(&mut h);
+    assert!(
+        h.query_by_label_contains("already on origin/main")
+            .is_some(),
+        "warned, not refused"
+    );
+    assert!(
+        h.query_by_label("Amend").is_some(),
+        "the button says what it does"
+    );
+    shot(&mut h, "git_panel_amend_pushed_warning");
+
+    h.get_by_label("Amend last commit").click();
+    settle(&mut h);
+    assert_eq!(
+        h.get_by_label("Commit message").value().unwrap_or_default(),
+        ""
+    );
+    assert!(
+        h.query_by_label_contains("already on origin/main")
+            .is_none()
+    );
+    h.get_by_label("Amend last commit").click();
+    assert!(wait(&mut h, 10, |h| h
+        .get_by_label("Commit message")
+        .value()
+        .as_deref()
+        == Some("first note")));
+
+    let msg = h.get_by_label("Commit message");
+    msg.click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Commit message").type_text("reworded note");
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    assert!(
+        wait(&mut h, 10, |_| git(&notes, &["log", "-1", "--format=%s"])
+            == "reworded note"),
+        "amended"
+    );
+    assert_eq!(git(&notes, &["rev-list", "--count", "HEAD"]), count);
+    assert!(wait(&mut h, 10, |h| h
+        .query_by_label("Amend last commit")
+        .is_some()));
+    settle(&mut h);
+    assert_eq!(
+        h.get_by_label("Commit message").value().unwrap_or_default(),
+        "",
+        "the box is cleared and unticked"
+    );
+    shot(&mut h, "git_panel_after_amend");
+}
+
+#[test]
+fn git_file_history_lists_commits_and_opens_a_version_read_only() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    git(&notes, &["add", "Welcome.md", "Ideas.md"]);
+    git(&notes, &["commit", "-m", "add ideas"]);
+    for (i, w) in ["alpha", "beta", "gamma"].iter().enumerate() {
+        std::fs::write(notes.join("Ideas.md"), format!("# Ideas\n\nversion {w}\n")).unwrap();
+        git(&notes, &["commit", "-am", &format!("edit {i}: {w}")]);
+    }
+    let note = notes.join("Ideas.md");
+    let mut h = harness(fx.opts(vec![notes]));
+    assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
+    settle(&mut h);
+
+    st(&mut h).commands.push(Command::Module {
+        id: "git.history",
+        path: note.clone(),
+        arg: String::new(),
+    });
+    assert!(
+        wait(&mut h, 10, |h| GitModule::of(st(h))
+            .and_then(|g| g.file_history(&note))
+            .is_some_and(|l| l.is_ok_and(|l| l.len() == 4))
+            && picker_open(h)),
+        "history loaded"
+    );
+    settle(&mut h);
+    assert!(
+        h.query_by_label_contains("edit 2: gamma").is_some()
+            && h.query_by_label_contains("add ideas").is_some()
+    );
+    shot(&mut h, "git_history_list");
+
+    h.key_press(egui::Key::ArrowDown);
+    h.key_press(egui::Key::ArrowDown);
+    h.key_press(egui::Key::Enter);
+    assert!(
+        wait(&mut h, 10, |h| h.query_by_label("version alpha").is_some()),
+        "the old version shows"
+    );
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Read-only").is_some());
+    shot(&mut h, "git_history_version");
+    assert_eq!(
+        std::fs::read_to_string(&note).unwrap(),
+        "# Ideas\n\nversion gamma\n",
+        "nothing was written to disk"
+    );
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(
+        picker_open(&mut h) && h.query_by_label_contains("edit 2: gamma").is_some(),
+        "back at the list"
+    );
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(!picker_open(&mut h));
+    assert!(
+        st(&mut h).tabs.active_path().is_none_or(|p| p != note),
+        "no tab was opened for the old version"
+    );
+}
+
+#[test]
+fn git_file_history_shows_a_failed_state_for_a_note_outside_a_repo() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    git(&notes, &["add", "Welcome.md"]);
+    git(&notes, &["commit", "-m", "one"]);
+    let mut h = harness(fx.opts(vec![notes.clone()]));
+    assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
+    let fresh = notes.join("Ideas.md");
+    st(&mut h).commands.push(Command::Module {
+        id: "git.history",
+        path: fresh,
+        arg: String::new(),
+    });
+    assert!(wait(&mut h, 10, |h| picker_open(h)
+        && h.query_by_label_contains("No commits touch this file yet")
+            .is_some()));
+    shot(&mut h, "git_history_empty");
 }

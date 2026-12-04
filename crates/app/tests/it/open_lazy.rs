@@ -1,11 +1,8 @@
-//! Opening a note never reads it on the UI thread: the click frame only creates the tab.
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
 use std::time::{Duration, Instant};
 
-/// Big enough that a synchronous read would show in the click frame (debug build), small enough that four test
-/// threads each holding the note several times (doc, prefetch, index) stay well under the test memory cap.
 const BIG_MB: usize = 4;
 
 fn big_note(mb: usize) -> String {
@@ -154,12 +151,9 @@ fn wiki_link_never_blocks_a_frame_however_long_the_index_is_busy() {
     let mut s = setup();
     let idx = s.h.state_mut().app().state.indexer.index();
     let big = s.big.clone();
-    let opener = std::thread::spawn({
-        let idx = idx.clone();
-        move || {
-            let _g = idx.write();
-            std::thread::sleep(Duration::from_millis(500));
-        }
+    let opener = std::thread::spawn(move || {
+        let _g = idx.write();
+        std::thread::sleep(Duration::from_millis(500));
     });
     std::thread::sleep(Duration::from_millis(50));
     s.h.state_mut()
@@ -238,7 +232,6 @@ fn failed_replacing_open_keeps_the_previous_note() {
     );
     settle(&mut s.h);
     let missing = s.big.with_file_name("Nope.md");
-    // new_tab: false replaces the active clean tab before the load result is known.
     click_frame(
         &mut s,
         Command::OpenPath {
@@ -281,7 +274,6 @@ fn a_new_link_click_drops_the_older_waiting_one() {
         });
     s.h.step();
     drop(guard);
-    // The index is free again: B opens at once, and A (still waiting) must not follow it.
     s.h.state_mut()
         .app()
         .state
@@ -359,7 +351,7 @@ fn history_back_big_note_is_non_blocking_and_restores_cursor() {
     click_frame(
         &mut s,
         Command::OpenPath {
-            path: ideas.clone(),
+            path: ideas,
             new_tab: false,
             line: None,
         },

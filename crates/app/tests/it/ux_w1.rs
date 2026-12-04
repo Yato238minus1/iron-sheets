@@ -1,4 +1,3 @@
-//! UX wave 1: save-state badge and retry (IS-32), lazy-init cue (IS-02), debug overlay (IS-37), idle repaints (IS-14).
 use crate::common::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -28,7 +27,6 @@ fn open(h: &mut H, p: std::path::PathBuf) {
     settle(h);
 }
 
-/// Steps frames (with real time passing) until `f` holds or `secs` pass.
 fn wait(h: &mut H, secs: u64, mut f: impl FnMut(&mut H) -> bool) -> bool {
     let t0 = Instant::now();
     loop {
@@ -56,7 +54,6 @@ fn failed_save_is_a_retry_button_that_saves_again() {
         }
     };
     set(0o555);
-    // A read-only dir and file: skip when the process can write anyway (root).
     if std::fs::OpenOptions::new().append(true).open(&p).is_ok() {
         set(0o755);
         return;
@@ -132,7 +129,6 @@ fn idle_app_asks_for_no_repaint() {
     open(&mut h, fx.journal().join("Report.typ"));
     #[cfg(feature = "typst")]
     {
-        // Let the first compile and the page upload finish: that is work, not idle.
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(20) {
             h.step();
@@ -147,7 +143,6 @@ fn idle_app_asks_for_no_repaint() {
         }
     }
     settle(&mut h);
-    // ~5 s of simulated time at 0.25 s per frame. The caret blink is egui's own `request_repaint_after` (never zero).
     let (mut immediate, mut min_delay) = (0, Duration::MAX);
     for _ in 0..20 {
         h.step();

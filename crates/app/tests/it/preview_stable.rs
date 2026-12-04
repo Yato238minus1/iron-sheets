@@ -1,5 +1,3 @@
-//! Preview stability while images and math load: frames until the first image shows and how many block heights
-//! change after the first frame (layout jumps). Run with `-- --nocapture` for the numbers.
 use crate::common::*;
 use egui_kittest::Harness;
 use iron_sheets::command::Command;
@@ -12,11 +10,9 @@ fn prev(h: &mut H) -> &mut iron_sheets::preview::markdown::MarkdownPreview {
     &mut h.state_mut().app().state.ui.md_preview
 }
 
-/// 30 sections: text, an image (sizes vary), inline math, every third also display math.
 fn note(fx: &Fx) -> String {
     let mut s = String::from("# Stable\n\n");
     for i in 0..30u32 {
-        // Noise does not compress: a decode takes a few ms, like a photo.
         let (w, h) = (1200 + (i % 5) * 100, 700 + (i % 4) * 60);
         let mut r = 0x9E37_79B9u32 ^ i;
         let img = image::RgbaImage::from_fn(w, h, |_, _| {
@@ -57,7 +53,6 @@ fn images_and_math_load_without_jumping() {
     let (mut seen_changes, mut frames_to_image) = (0usize, None);
     let mut seen: std::collections::HashSet<usize> = Default::default();
     let mut last: Vec<f32> = Vec::new();
-    // Frames 0..: until the first image shows (capped), then 100 wheel steps through the whole note and a few more frames.
     for f in 0..900 {
         let scrolling = frames_to_image.is_some_and(|s| (s + 5..s + 105).contains(&f));
         if scrolling {
@@ -101,7 +96,6 @@ fn images_and_math_load_without_jumping() {
         "first image after {frames_to_image:?} frames; height changes of blocks already seen on screen: {seen_changes}"
     );
     assert!(frames_to_image.is_some(), "an image is painted");
-    // Measured 2-3 (math landing on different frames under load); before: 10.
     assert!(
         seen_changes <= 5,
         "{seen_changes} blocks changed height after they were on screen"
@@ -137,7 +131,6 @@ fn images_just_below_the_viewport_decode_before_they_are_scrolled_to() {
     }
     let m = prev(&mut h);
     let visible = m.hits.iter().filter(|(_, l)| l == "image").count();
-    // Each image is about 460 px; the 720 px window shows one or two, the margin adds one viewport below (and none above).
     assert!(
         m.images_started() > visible,
         "started {} images, {visible} on screen",

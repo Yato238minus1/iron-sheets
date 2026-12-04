@@ -1,4 +1,3 @@
-//! Auto math syntax: each formula is rendered in the syntax it looks like, with a fallback to the other one.
 use crate::common::*;
 use egui_kittest::Harness;
 use iron_sheets::command::Command;
@@ -45,7 +44,6 @@ fn wait_math(h: &mut H, textures: usize) {
     settle(h);
 }
 
-/// A few more frames, so a late fallback render would show up in the count.
 fn steps_quiet(h: &mut H) {
     for _ in 0..20 {
         h.step();
@@ -65,8 +63,6 @@ fn auto_is_the_default_syntax() {
 fn auto_renders_both_syntaxes_in_one_note() {
     let fx = Fx::new();
     let mut h = open(&fx, MathSyntax::Auto, MIXED);
-    // 4 inline + 2 display render; `\foo` is a LaTeX command, so it shows its LaTeX error instead of being retried as
-    // Typst (where it would silently become an escape plus "oo" = infinity).
     wait_math(&mut h, 6);
     steps_quiet(&mut h);
     let n = prev(&mut h).textures_painted;
@@ -86,11 +82,9 @@ fn explicit_typst_still_rejects_latex() {
     );
 }
 
-/// Timing: `cargo test -p iron-sheets --release --test it -- math_auto:: --ignored --nocapture`.
 #[test]
 #[ignore]
 fn auto_vs_explicit_timing_500_formulas() {
-    // 10 paragraphs of 50 formulas: 25 Typst-style and 25 LaTeX-style each, all distinct.
     let note = |latex_only: bool, typst_only: bool| {
         let mut s = String::new();
         for p in 0..10 {
@@ -117,7 +111,6 @@ fn auto_vs_explicit_timing_500_formulas() {
         let t0 = Instant::now();
         let mut h = open(&fx, syntax, &text);
         let first = t0.elapsed();
-        // Visible formulas only (virtualized); wait until the count stops growing.
         let (mut last, mut stable) = (0, 0);
         while stable < 30 && t0.elapsed() < Duration::from_secs(60) {
             h.step();

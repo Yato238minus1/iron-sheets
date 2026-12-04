@@ -1,4 +1,3 @@
-//! FolderBrowser 2k virtualization/nav, Dialog::Modal role/focus/Enter/Esc, Settings search/arrows, Find compact/expanded (Items #12).
 use crate::common::*;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -73,7 +72,6 @@ fn folder_browser_virtualizes_2000_dirs_and_supports_keyboard_nav() {
             .memory(|m| m.has_focus(egui::Id::NULL.with("fb_path_input"))),
         "initial focus in Folder path"
     );
-    // ArrowDown from path_text moves to list row 0 (`..`), ArrowDown moves to d0000.
     h.key_press(Key::ArrowDown);
     settle(&mut h);
     h.key_press(Key::ArrowDown);
@@ -94,6 +92,43 @@ fn folder_browser_virtualizes_2000_dirs_and_supports_keyboard_nav() {
         cur_dir,
         big.join("d0000"),
         "Enter on selected subdir navigates into d0000"
+    );
+}
+
+#[test]
+fn folder_list_focus_preselects_the_first_row() {
+    let fx = Fx::new();
+    let base = fx.dir.path().join("fb_base");
+    std::fs::create_dir_all(base.join("a")).expect("mkdir");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    st(&mut h).dialogs.current = Some(Dialog::FolderBrowser {
+        path_text: base.display().to_string(),
+        dir: base.clone(),
+        error: None,
+        listing: None,
+    });
+    let t0 = Instant::now();
+    while !matches!(&st(&mut h).dialogs.current, Some(Dialog::FolderBrowser { listing: Some((d, _)), .. }) if d == &base)
+    {
+        assert!(t0.elapsed() < Duration::from_secs(10), "timeout listing");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    settle(&mut h);
+    h.ctx
+        .memory_mut(|m| m.request_focus(egui::Id::NULL.with("fb_list_keys")));
+    settle(&mut h);
+    shot(&mut h, "m2-folder-browser-preselect");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    let dir = match &st(&mut h).dialogs.current {
+        Some(Dialog::FolderBrowser { dir, .. }) => dir.clone(),
+        _ => panic!("expected FolderBrowser"),
+    };
+    assert_eq!(
+        dir,
+        base.join("a"),
+        "Enter goes into the preselected first subfolder"
     );
 }
 
@@ -139,7 +174,6 @@ fn confirm_and_unsaved_modals_have_dialog_role_and_enter_esc() {
     assert!(st(&mut h).dialogs.current.is_none());
     assert!(!fx.notes().join("ModalMissing.md").exists());
 
-    // Unsaved dialog: disable autosave so CloseTab prompts, Esc cancels.
     let idea = fx.notes().join("Ideas.md");
     st(&mut h).config.autosave = false;
     st(&mut h).commands.push(Command::OpenPath {
@@ -167,7 +201,6 @@ fn confirm_and_unsaved_modals_have_dialog_role_and_enter_esc() {
     );
 }
 
-/// A click on the backdrop must not throw away what was typed into a prompt.
 #[test]
 fn backdrop_click_keeps_a_prompt_open() {
     let fx = Fx::new();
@@ -222,7 +255,6 @@ fn settings_escape_clears_search_and_section_arrows_navigate() {
     );
     assert!(st(&mut h).settings.search.is_empty());
 
-    // Section keyboard navigation: click General section button to focus section rail, then ArrowDown/End/Home.
     h.get_by_label("General").click();
     settle(&mut h);
     let initial = st(&mut h).settings.section;
@@ -263,7 +295,6 @@ fn find_bar_compact_vs_expanded_and_escape_from_controls() {
         .push(Command::SetViewMode(ViewMode::Source));
     settle(&mut h);
 
-    // Ctrl+F opens compact Find-only bar.
     h.key_press_modifiers(Modifiers::COMMAND, Key::F);
     settle(&mut h);
     assert!(h.query_by_label("Find in note").is_some());
@@ -272,14 +303,12 @@ fn find_bar_compact_vs_expanded_and_escape_from_controls() {
     assert!(h.query_by_label("Replace all").is_none());
     shot(&mut h, "m2-find-compact");
 
-    // Clicking "Replace…" expands Replace controls.
     h.get_by_label("Replace…").click();
     settle(&mut h);
     assert!(h.query_by_label("Replace with").is_some());
     assert!(h.query_by_label("Replace all").is_some());
     shot(&mut h, "m2-find-expanded");
 
-    // Esc from any focused toggle button inside Find closes Find and returns focus to editor.
     h.get_by_label("Aa").click();
     settle(&mut h);
     h.key_press(Key::Escape);
@@ -290,7 +319,6 @@ fn find_bar_compact_vs_expanded_and_escape_from_controls() {
     );
     assert!(editor_focused(&mut h), "Esc returns focus to Note editor");
 
-    // Ctrl+H opens Find with Replace expanded immediately.
     h.key_press_modifiers(Modifiers::COMMAND, Key::H);
     settle(&mut h);
     assert!(h.query_by_label("Replace with").is_some());

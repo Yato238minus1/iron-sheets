@@ -14,8 +14,6 @@ use std::time::{Duration, Instant};
 
 pub type H = Harness<'static, Slot>;
 
-/// Protects process-wide environment mutations (e.g. `PATH` in missing-git tests).
-/// Every normal `App` / `git` test holds `.read()` for its lifetime; env-mutating tests take `.write()`.
 pub static ENV_LOCK: RwLock<()> = RwLock::new(());
 
 pub fn read_env_lock() -> RwLockReadGuard<'static, ()> {
@@ -26,8 +24,6 @@ pub fn write_env_lock() -> RwLockWriteGuard<'static, ()> {
     ENV_LOCK.write().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Restores or removes an environment variable on drop.
-/// Caller MUST hold `write_env_lock()` for the entire lifetime of this guard.
 pub struct EnvVarGuard {
     key: &'static str,
     prev: Option<std::ffi::OsString>,
@@ -259,8 +255,6 @@ pub fn right_click_pos(h: &mut H, pos: Pos2) {
 pub fn double_click_pos(h: &mut H, pos: Pos2) {
     h.event(Event::PointerMoved(pos));
     h.step();
-    // Advance simulated time explicitly by 20ms per pointer event so both clicks stay well under
-    // egui's 0.3s `max_double_click_delay` regardless of the harness `step_dt`.
     let mut t = h.ctx.input(|i| i.time);
     for _ in 0..2 {
         for pressed in [true, false] {
@@ -380,7 +374,15 @@ pub fn shot(h: &mut H, name: &str) -> PathBuf {
 pub fn editor_text(h: &H) -> String {
     h.get_by_role(Role::MultilineTextInput)
         .value()
-        .unwrap_or_default()
+        .unwrap_or_else(|| {
+            let state = &h.state().app.as_ref().expect("app").state;
+            state
+                .tabs
+                .active_tab()
+                .and_then(|t| state.docs.get(&t.path))
+                .map(|d| d.text.clone())
+                .unwrap_or_default()
+        })
 }
 
 pub fn editor_rect(h: &H) -> Rect {
@@ -424,7 +426,6 @@ pub fn switch_sidebar(h: &mut H, label: &str) {
         settle(h);
         return;
     }
-    // If sidebar is collapsed or view is in overflow menu, open via View -> Sidebar menu.
     click_label(h, "View");
     click_label(h, "Sidebar");
     let item = match label {
@@ -440,7 +441,6 @@ pub fn switch_sidebar(h: &mut H, label: &str) {
     click_label(h, item);
 }
 
-/// Scans `area` with pointer hover events until a NEW tooltip containing `tip_substr` appears.
 pub fn find_tooltip_pos(
     h: &mut H,
     area: Rect,
@@ -468,8 +468,6 @@ pub fn find_tooltip_pos(
     None
 }
 
-/// Like `find_tooltip_pos`, but dwells >0.5s (`tooltip_delay`) at each point with a still pointer
-/// so delayed `on_hover_text` / `Tooltip::for_widget` popups appear regardless of `step_dt`.
 pub fn find_tooltip_pos_dwell(
     h: &mut H,
     area: Rect,
@@ -500,7 +498,6 @@ pub fn find_tooltip_pos_dwell(
     None
 }
 
-/// Counts distinct RGBA colors inside `logical_rect` of a rendered screenshot.
 pub fn distinct_colors_in_rect(img: &image::RgbaImage, logical_rect: Rect, ppp: f32) -> usize {
     let x0 = ((logical_rect.left() * ppp).max(0.0) as u32).min(img.width());
     let y0 = ((logical_rect.top() * ppp).max(0.0) as u32).min(img.height());
@@ -535,7 +532,6 @@ pub fn rect_pixels_differ(
     false
 }
 
-/// Logical preview area when in `Split` or `Preview` mode (bounded by content rect, tabstrip, statusbar, and editor if Split).
 pub fn preview_area_rect(h: &H) -> Rect {
     let screen = h.ctx.content_rect();
     let top = 74.0;

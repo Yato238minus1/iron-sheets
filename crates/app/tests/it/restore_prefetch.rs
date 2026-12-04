@@ -1,4 +1,3 @@
-//! Restored tabs that are not shown yet are read in the background one by one, so switching to them shows no skeleton.
 use crate::common::*;
 use iron_sheets::command::Command;
 use std::time::{Duration, Instant};
@@ -30,7 +29,6 @@ fn restored_tabs_are_prefetched_in_the_background() {
     o.workspace = Some("test".into());
     let mut h = harness(o);
     settle(&mut h);
-    // Idle frames: the worker reads the other tabs, one at a time.
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(3) {
         h.step();

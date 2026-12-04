@@ -23,7 +23,6 @@ fn commands(h: &H) -> Vec<ViewportCommand> {
         .unwrap_or_default()
 }
 
-/// Click `label` and return the viewport commands of the frame that handled the click.
 fn click(h: &mut H, label: &str) -> Vec<ViewportCommand> {
     h.get_by_label(label).click();
     h.step();

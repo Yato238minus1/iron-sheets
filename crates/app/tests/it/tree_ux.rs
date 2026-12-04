@@ -95,8 +95,8 @@ fn empty_space_menu_offers_sort_and_collapse() {
             desc: true
         }
     );
-    h.get_by_label("Order"); // the submenu is still open after both clicks
-    right_click(&mut h, egui::pos2(pos.x, 650.0)); // right-click while the menu is open
+    h.get_by_label("Order");
+    right_click(&mut h, egui::pos2(pos.x, 650.0));
     h.get_by_label("Collapse all").click();
     settle(&mut h);
     assert!(!h.state_mut().app().state.tree.is_expanded(&fx.notes()));
@@ -143,7 +143,7 @@ fn header_sort_menu_sets_key_and_order_in_one_opening() {
             desc: true
         }
     );
-    h.get_by_label("Date created"); // still open after both clicks
+    h.get_by_label("Date created");
     h.get_by_label("Name").click();
     settle(&mut h);
     assert_eq!(

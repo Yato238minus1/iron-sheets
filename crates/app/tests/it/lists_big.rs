@@ -1,5 +1,3 @@
-//! IS-20 / IS-26: on a 2,000-note workspace the file tree and the search results lay out only the rows in view, scrolling
-//! keeps the frame time flat, and opening a hit keeps the search state. Numbers go to stderr (`--nocapture`).
 use crate::common::*;
 use egui::Event;
 use egui_kittest::Harness;
@@ -11,7 +9,6 @@ use std::time::{Duration, Instant};
 type H = Harness<'static, Slot>;
 const FOLDERS: usize = 40;
 const PER_FOLDER: usize = 50;
-/// Tall enough viewport (720 px) holds ~35 rows; anything near the file count would break this bound.
 const ROW_BOUND: usize = 60;
 
 fn fixture() -> Fx {
@@ -31,8 +28,6 @@ fn fixture() -> Fx {
     fx
 }
 
-/// Wheels the list under `at` by `dy` per step; returns (max rows per frame, slowest step). A step is one harness
-/// step, so it can hold several frames: the time is an upper bound for one frame.
 fn scroll(
     h: &mut H,
     at: egui::Pos2,
@@ -85,7 +80,6 @@ fn file_tree_lays_out_only_visible_rows() {
     let at = egui::pos2(120.0, 400.0);
     let tree_rows = |h: &mut H| h.state_mut().app().state.ui.files.visible_rows();
     let (r1, t1) = scroll(&mut h, at, -900.0, 60, tree_rows);
-    // 60 steps x 900 px: well past the first folders, so the top rows are gone and later ones are painted.
     assert!(
         h.query_by_label("n0000.md").is_none(),
         "the tree scrolled down"
@@ -103,7 +97,6 @@ fn file_tree_lays_out_only_visible_rows() {
         "rows per frame {rows} of {total}"
     );
     assert!(worst < Duration::from_millis(500), "worst step {worst:?}");
-    // Down to the end: the last file is reachable and painted.
     scroll(&mut h, at, -60_000.0, 5, tree_rows);
     h.get_by_label("n1999.md");
     shot(&mut h, "lists-tree-end");
@@ -156,7 +149,6 @@ fn search_results_are_virtualized_and_survive_opening_a_hit() {
     assert!((10..=ROW_BOUND).contains(&rows), "rows per frame {rows}");
     assert!(worst < Duration::from_millis(500), "worst frame {worst:?}");
 
-    // Open a hit; the Search view still has its query and results after a round trip through the Files view (IS-26).
     let cmd = {
         let m = &mut h.state_mut().app().state.ui.search.model;
         m.set_selected(Some(1));

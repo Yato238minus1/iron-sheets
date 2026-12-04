@@ -1,4 +1,3 @@
-//! Notes read in the background before they are opened: used when unchanged, ignored when the file changed.
 use crate::common::*;
 use iron_sheets::command::Command;
 use std::time::Duration;
@@ -18,7 +17,6 @@ fn opening_uses_the_prefetched_text_and_never_a_stale_one() {
         st.docs.prefetch.request(&b);
         st.docs.prefetch.wait_idle(Duration::from_secs(5));
         assert!(st.docs.prefetch.has(&a) && st.docs.prefetch.has(&b));
-        // B changes on disk after it was read in the background.
         std::fs::write(&b, "# B\n\nbeta changed\n").expect("write");
         st.commands.push(Command::OpenPath {
             path: a.clone(),
@@ -42,7 +40,6 @@ fn opening_uses_the_prefetched_text_and_never_a_stale_one() {
         Some("# B\n\nbeta changed\n"),
         "the changed file is read again"
     );
-    // A is taken from the hover cache; B's stale entry is dropped and the background open reads it again.
     let (reads, _) = st.docs.prefetch.counters();
     assert_eq!(reads, 3, "A and B prefetched, B read again");
     assert_eq!(st.docs.sync_loads, 0, "nothing is read on the UI thread");

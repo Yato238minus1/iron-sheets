@@ -1,6 +1,3 @@
-//! Integration & kittest UI tests for Excalidraw viewing (`S4`), Markdown embeds (`S5`),
-//! file watcher reload, error/empty states, and idle repaint = 0 invariants.
-
 use crate::common::*;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::kittest::Queryable;
@@ -167,6 +164,14 @@ fn obsidian_excalidraw_md(json: &str, embedded_png: Option<(&str, &str)>) -> Str
         "---\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n---\n# Excalidraw Data\n## Text Elements\nClient App ^t1\n{emb}%%\n## Drawing\n```compressed-json\n{wrapped}\n```\n%%\n"
     )
 }
+fn wait_for_render(h: &mut egui_kittest::Harness<'static, Slot>, path: &std::path::Path) {
+    wait_until(h, "document loaded", |h| {
+        h.state_mut().app().state.docs.get(path).is_some()
+    });
+    wait_until(h, "render finished", |h| {
+        h.state_mut().app().state.ui.excalidraw_preview.in_flight() == 0
+    });
+}
 
 fn wait_until(
     h: &mut egui_kittest::Harness<'static, Slot>,
@@ -195,7 +200,7 @@ fn excalidraw_tab_renders_shapes_text_and_toolbar_fit_100_source_toggle() {
     opts.config.theme = ThemePref::Dark;
     let mut h = harness_dt(opts, 0.05);
     h.state_mut().app().state.commands.push(Command::OpenPath {
-        path: exc_md.clone(),
+        path: exc_md,
         new_tab: true,
         line: None,
     });
@@ -210,7 +215,6 @@ fn excalidraw_tab_renders_shapes_text_and_toolbar_fit_100_source_toggle() {
     );
     shot(&mut h, "excalidraw-viewer-dark");
 
-    // Switch to light mode and verify re-render
     h.state_mut()
         .app()
         .state
@@ -223,7 +227,6 @@ fn excalidraw_tab_renders_shapes_text_and_toolbar_fit_100_source_toggle() {
     settle(&mut h);
     shot(&mut h, "excalidraw-viewer-light");
 
-    // Zoom toolbar: click + then Fit, and 100% button
     h.get_by_label("+").click();
     settle(&mut h);
     assert!(
@@ -242,7 +245,6 @@ fn excalidraw_tab_renders_shapes_text_and_toolbar_fit_100_source_toggle() {
         "Fit reset zoom to 100%"
     );
 
-    // Source toggle button opens editor
     h.get_all_by_label("Source")
         .last()
         .expect("Source button")
@@ -253,7 +255,6 @@ fn excalidraw_tab_renders_shapes_text_and_toolbar_fit_100_source_toggle() {
         ViewMode::Source
     );
 
-    // Switch to Split view on a raw .excalidraw file and edit live
     let raw_p = fx.notes().join("Live.excalidraw");
     std::fs::write(&raw_p, SHAPE_RAW).expect("write raw");
     h.state_mut().app().state.commands.push(Command::OpenPath {
@@ -285,6 +286,49 @@ fn excalidraw_tab_renders_shapes_text_and_toolbar_fit_100_source_toggle() {
 }
 
 #[test]
+fn two_leaves_on_one_drawing_share_the_render_and_keep_their_own_zoom() {
+    let fx = Fx::new();
+    let exc = fx.notes().join("Same.excalidraw");
+    std::fs::write(&exc, SHAPE_RAW).expect("write raw");
+    std::fs::write(fx.notes().join("Other.md"), "Other\n").expect("write");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    for p in [exc.clone(), fx.notes().join("Other.md")] {
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Preview));
+        settle(&mut h);
+    }
+    let first = h.state_mut().app().state.tabs.tabs[0].id;
+    h.state_mut().app().state.tabs.tabs[1].path = exc;
+    h.state_mut().app().state.ui.dock.split_off(first);
+    settle(&mut h);
+    assert_eq!(h.state_mut().app().state.ui.dock.leaves(), 2);
+    wait_until(&mut h, "both leaves drawn", |h| {
+        h.state_mut().app().state.ui.excalidraw_preview.in_flight() == 0
+            && h.query_all_by_label("Fit").count() == 2
+    });
+    settle(&mut h);
+    assert_eq!(
+        h.state_mut().app().state.ui.excalidraw_preview.textures(),
+        1,
+        "one render for both leaves"
+    );
+    h.get_all_by_label("+").next().expect("zoom in").click();
+    settle(&mut h);
+    assert_eq!(h.query_all_by_label("125%").count(), 1, "one leaf zoomed");
+    assert_eq!(
+        h.query_all_by_label("100%").count(),
+        3,
+        "the other leaf stays at 100%"
+    );
+    shot(&mut h, "excalidraw_two_leaves_one_drawing");
+}
+
+#[test]
 fn excalidraw_error_retry_and_empty_states() {
     let fx = Fx::new();
     let bad = fx.notes().join("Broken.excalidraw");
@@ -304,7 +348,6 @@ fn excalidraw_error_retry_and_empty_states() {
     assert!(h.query_by_label("View source").is_some());
     shot(&mut h, "excalidraw-error");
 
-    // Fix file on disk, reload into doc or trigger watcher, click Retry
     std::fs::write(&bad, SHAPE_RAW).expect("write fixed");
     let _ = h.state_mut().app().state.docs.reload(&bad);
     h.get_by_label("Retry").click();
@@ -315,7 +358,6 @@ fn excalidraw_error_retry_and_empty_states() {
     settle(&mut h);
     shot(&mut h, "excalidraw-retried");
 
-    // Empty scene shows designed Empty state without error
     let empty = fx.notes().join("Empty.excalidraw");
     std::fs::write(&empty, r#"{"type":"excalidraw","elements":[]}"#).expect("write empty");
     h.state_mut().app().state.commands.push(Command::OpenPath {
@@ -335,7 +377,6 @@ fn excalidraw_error_retry_and_empty_states() {
 #[test]
 fn markdown_embeds_render_all_variants_and_click_opens_tab() {
     let fx = Fx::new();
-    // Copy picture.png into notes for vault Embedded Files inside Diagram.excalidraw.md
     std::fs::copy(
         fx.journal().join("picture.png"),
         fx.notes().join("picture.png"),
@@ -360,11 +401,7 @@ fn markdown_embeds_render_all_variants_and_click_opens_tab() {
     std::fs::write(&shape_raw, SHAPE_RAW).expect("write shape.excalidraw");
 
     let host = fx.notes().join("Host.md");
-    std::fs::write(
-        &host,
-        "# Embedded Drawings\n\n![[Diagram]]\n\n![[shape.excalidraw]]\n\n![Caption](shape.excalidraw)\n",
-    )
-    .expect("write host");
+    std::fs::write(&host, "# Embedded Drawings\n\n![[Diagram]]\n\n![[shape.excalidraw]]\n\n![Caption](shape.excalidraw)\n").expect("write host");
 
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
     h.state_mut()
@@ -414,7 +451,6 @@ fn markdown_embeds_render_all_variants_and_click_opens_tab() {
     );
     shot(&mut h, "excalidraw-md-embeds");
 
-    // Clicking the first embedded drawing opens Diagram.excalidraw.md in Preview mode
     let target_pt = rects[0].center();
     h.event(Event::PointerMoved(target_pt));
     h.step();
@@ -438,6 +474,58 @@ fn markdown_embeds_render_all_variants_and_click_opens_tab() {
         h.state_mut().app().state.tabs.active_tab().unwrap().view,
         ViewMode::Preview
     );
+}
+
+#[test]
+fn an_inline_drawing_does_not_swallow_the_next_inline_object() {
+    let fx = Fx::new();
+    std::fs::copy(
+        fx.journal().join("picture.png"),
+        fx.notes().join("picture.png"),
+    )
+    .expect("copy png");
+    std::fs::write(fx.notes().join("shape.excalidraw"), SHAPE_RAW).expect("write shape.excalidraw");
+    let host = fx.notes().join("Host.md");
+    std::fs::write(
+        &host,
+        "see ![[shape.excalidraw]] then ![[picture.png]] end\n",
+    )
+    .expect("write host");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: host,
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    let count = |h: &mut egui_kittest::Harness<'static, Slot>, k: &str| {
+        h.state_mut()
+            .app()
+            .state
+            .ui
+            .md_preview
+            .hits
+            .iter()
+            .filter(|(_, x)| x == k)
+            .count()
+    };
+    wait_until(&mut h, "drawing rendered", |h| {
+        h.state_mut().app().state.ui.md_preview.in_flight_decodes() == 0
+            && count(h, "excalidraw") == 1
+    });
+    settle(&mut h);
+    wait_until(&mut h, "the image after the drawing painted too", |h| {
+        count(h, "slot") == 2
+    });
 }
 
 #[test]
@@ -465,9 +553,8 @@ fn excalidraw_file_watcher_reload_updates_viewer_and_embed() {
     });
     let v0 = h.state_mut().app().state.docs.get(&shape).unwrap().version;
 
-    // Also open WatchHost in another tab
     h.state_mut().app().state.commands.push(Command::OpenPath {
-        path: host.clone(),
+        path: host,
         new_tab: true,
         line: None,
     });
@@ -488,7 +575,6 @@ fn excalidraw_file_watcher_reload_updates_viewer_and_embed() {
                 .any(|(_, k)| k == "excalidraw")
     });
 
-    // Modify file on disk -> watcher reloads open doc and updates embed
     std::thread::sleep(Duration::from_millis(30));
     std::fs::write(&shape, SAMPLE_RAW).expect("overwrite on disk");
     wait_until(&mut h, "watcher reloaded open excalidraw doc", |h| {
@@ -517,6 +603,7 @@ fn excalidraw_idle_asks_for_no_repaint_and_clears_inflight() {
         h.state_mut().app().state.ui.excalidraw_preview.in_flight() == 0
             && h.query_by_label("Fit").is_some()
     });
+    wait_for_render(&mut h, &fx.notes().join("Idle.excalidraw.md"));
     settle(&mut h);
     {
         let st = &mut h.state_mut().app().state;
@@ -528,7 +615,6 @@ fn excalidraw_idle_asks_for_no_repaint_and_clears_inflight() {
                 .any(|(k, v)| *k == "image/mermaid decodes" && *v == 0)
         );
     }
-    // Step 20 idle frames (5s simulated) with no user input and verify zero immediate repaints
     for _ in 0..20 {
         h.step();
         assert!(
@@ -558,6 +644,7 @@ fn excalidraw_ctrl_e_and_split_idle_repaint_zero() {
     wait_until(&mut h, "split drawing settled", |h| {
         h.state_mut().app().state.ui.excalidraw_preview.in_flight() == 0
     });
+    wait_for_render(&mut h, &fx.notes().join("SplitIdle.excalidraw"));
     settle(&mut h);
     for _ in 0..10 {
         h.step();
@@ -566,7 +653,6 @@ fn excalidraw_ctrl_e_and_split_idle_repaint_zero() {
             "split Excalidraw preview requested immediate repaint"
         );
     }
-    // Ctrl+E cycles view mode
     h.key_press_modifiers(Modifiers::CTRL, Key::E);
     h.step();
     assert_ne!(

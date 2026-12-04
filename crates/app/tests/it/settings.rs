@@ -2,11 +2,11 @@ use crate::common::*;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use iron_sheets::AppOptions;
 use iron_sheets::command::{Command, all_commands};
 use iron_sheets::keymap::Keymap;
 use iron_sheets::keys::{Shortcut, parse_shortcut};
 use iron_sheets::settings::{self, Section};
-use iron_sheets::{App, AppOptions};
 use iron_sheets_core::config::{AppConfig, ViewMode};
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ fn bind(h: &mut H, id: &str, keys: &[&str]) {
         .iter()
         .map(|k| parse_shortcut(k).expect("shortcut"))
         .collect();
-    settings::set_bindings(st, i, v);
+    settings::set_bindings(st, i, &v);
 }
 
 fn restart_opts(fx: &Fx) -> AppOptions {
@@ -67,11 +67,9 @@ fn rebound_shortcut_runs_the_command_and_old_one_does_not() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::J);
     settle(&mut h);
     assert_ne!(view(&mut h), v1, "new shortcut works");
-    // Persisted as a difference only.
     let cfg = &h.state_mut().app().state.config;
     assert_eq!(cfg.keybindings.len(), 1);
     assert_eq!(cfg.keybindings["view.cycle"], vec!["Ctrl+J".to_string()]);
-    // Back to the default removes the override.
     bind(&mut h, "view.cycle", &["Ctrl+E"]);
     assert!(h.state_mut().app().state.config.keybindings.is_empty());
 }
@@ -88,7 +86,6 @@ fn recording_captures_next_key_and_reports_conflicts() {
         st.settings.recording = st.keymap.index_of("view.sync");
     }
     settle(&mut h);
-    // Ctrl+E is "view.cycle": recording takes it instead of running it.
     let v0 = view(&mut h);
     h.key_press_modifiers(Modifiers::COMMAND, Key::E);
     settle(&mut h);
@@ -107,7 +104,6 @@ fn recording_captures_next_key_and_reports_conflicts() {
             .is_some()
     );
     shot(&mut h, "settings_keyboard_conflict");
-    // A bare letter is refused.
     {
         let st = &mut h.state_mut().app().state;
         st.settings.recording = st.keymap.index_of("view.sync");
@@ -124,6 +120,90 @@ fn recording_captures_next_key_and_reports_conflicts() {
         st.keymap.bindings[st.keymap.index_of("view.sync").expect("id")].len(),
         1
     );
+}
+
+#[test]
+fn recording_waits_until_every_key_is_released() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    open_note(&mut h, "Welcome.md");
+    let entry = {
+        let st = &mut h.state_mut().app().state;
+        st.settings.open = true;
+        st.settings.section = Section::Keyboard;
+        st.settings.kb_filter = "synchronized".into();
+        st.settings.recording = st.keymap.index_of("view.sync");
+        st.settings.recording.expect("id")
+    };
+    settle(&mut h);
+    let ctrl_k = parse_shortcut("Ctrl+K").expect("shortcut");
+    let key = |h: &mut H, pressed, modifiers| {
+        h.event(Event::Key {
+            key: Key::K,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+        settle(h);
+    };
+    h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    key(&mut h, true, Modifiers::COMMAND);
+    {
+        let st = &h.state_mut().app().state;
+        assert_eq!(st.settings.recording, Some(entry), "held keys do not commit");
+        assert!(!st.keymap.bindings[entry].contains(&ctrl_k));
+    }
+    assert!(h.get_all_by_label_contains("Ctrl+K…").next().is_some());
+    shot(&mut h, "u3-recording-pending");
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    settle(&mut h);
+    assert_eq!(h.state_mut().app().state.settings.recording, Some(entry));
+    key(&mut h, false, Modifiers::NONE);
+    let st = &h.state_mut().app().state;
+    assert!(st.settings.recording.is_none());
+    assert!(
+        st.keymap.bindings[entry].contains(&ctrl_k),
+        "Ctrl released before K still records Ctrl+K: {:?}",
+        st.keymap.bindings[entry]
+    );
+    shot(&mut h, "u3-recorded");
+}
+
+#[test]
+fn mouse_back_button_follows_its_setting() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let a = open_note(&mut h, "Welcome.md");
+    let b = fx.notes().join("B.md");
+    std::fs::write(&b, "b").expect("write");
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: b.clone(),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    let back = |h: &mut H| {
+        for pressed in [true, false] {
+            h.event(Event::PointerButton {
+                pos: egui::pos2(300.0, 300.0),
+                button: egui::PointerButton::Extra1,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        settle(h);
+        h.state_mut()
+            .app()
+            .state
+            .tabs
+            .active_path()
+            .map(|p| p.to_path_buf())
+    };
+    h.state_mut().app().state.config.mouse_nav_buttons = false;
+    assert_eq!(back(&mut h), Some(b), "off: the button does nothing");
+    h.state_mut().app().state.config.mouse_nav_buttons = true;
+    assert_eq!(back(&mut h), Some(a), "on: the button goes back");
 }
 
 #[test]
@@ -172,7 +252,6 @@ fn broken_config_falls_back_to_defaults_with_a_message() {
         .map(|m| m.text.clone())
         .unwrap_or_default();
     assert!(msg.contains("not valid JSON"), "{msg:?}");
-    // One bad value keeps the rest.
     std::fs::write(AppConfig::file(&fx.dirs()), br#"{"autosave": "maybe", "editor_font_size": 17.0, "keybindings": {"file.save": ["Bogus+"]}}"#)
         .expect("write");
     let mut h = harness(restart_opts(&fx));
@@ -212,13 +291,18 @@ fn autosave_off_keeps_the_document_dirty() {
             .starts_with("EDIT")
     );
     h.state_mut().app().state.config.autosave = true;
-    std::thread::sleep(Duration::from_millis(300));
-    h.run_steps(3);
-    assert!(
-        std::fs::read_to_string(&p)
-            .expect("read")
-            .starts_with("EDIT")
-    );
+    let t0 = std::time::Instant::now();
+    while !std::fs::read_to_string(&p)
+        .expect("read")
+        .starts_with("EDIT")
+    {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "autosave did not write"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -302,7 +386,6 @@ fn settings_window_sections_and_search() {
         settle(&mut h);
         shot(&mut h, &format!("settings_{}", s.title().to_lowercase()));
     }
-    // Search across sections.
     {
         let st = &mut h.state_mut().app().state;
         st.settings.search = "font".into();
@@ -314,7 +397,6 @@ fn settings_window_sections_and_search() {
     shot(&mut h, "settings_search");
     assert_eq!(settings::matching_items("zzzz"), 0);
     assert!(settings::matching_items("") >= 18);
-    // Toggle a checkbox through the UI.
     h.state_mut().app().state.settings.search.clear();
     h.state_mut().app().state.settings.section = Section::General;
     settle(&mut h);
@@ -328,20 +410,7 @@ fn settings_window_sections_and_search() {
 fn keymap_dispatch_cost_old_vs_new() {
     let ctx = egui::Context::default();
     let km = Keymap::defaults();
-    let legacy_order: Vec<Shortcut> = {
-        let mut v: Vec<Shortcut> = all_commands().iter().filter_map(|c| c.shortcut).collect();
-        v.sort_by_key(|s| {
-            std::cmp::Reverse(
-                s.mods.alt as u32
-                    + s.mods.ctrl as u32
-                    + s.mods.shift as u32
-                    + s.mods.command as u32,
-            )
-        });
-        v
-    };
     let legacy = |ctx: &egui::Context| -> usize {
-        // The previous implementation: allocate, sort, probe every command.
         let mut order: Vec<&iron_sheets::command::CommandInfo> = all_commands()
             .iter()
             .filter(|c| c.shortcut.is_some())
@@ -363,7 +432,6 @@ fn keymap_dispatch_cost_old_vs_new() {
         }
         n
     };
-    let _ = legacy_order;
     let press = |k: Key, m: Modifiers| egui::RawInput {
         events: vec![Event::Key {
             key: k,
@@ -408,5 +476,123 @@ fn keymap_dispatch_cost_old_vs_new() {
     println!("DISPATCH {}", results.join(" | "));
 }
 
-#[allow(dead_code)]
-fn _unused(_: App) {}
+#[test]
+fn settings_headings_are_marked_while_scrolling_and_flash_on_a_jump() {
+    fn st(h: &mut H) -> &mut iron_sheets::state::AppState {
+        &mut h.state_mut().app().state
+    }
+    let fx = Fx::new();
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    st(&mut h).settings.open = true;
+    st(&mut h).settings.section = Section::Appearance;
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).settings.current,
+        Some("Theme"),
+        "the first heading at the top"
+    );
+    let p = h.get_by_label("Jump to Animations").rect().center();
+    h.event(Event::PointerMoved(p));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(
+        st(&mut h).settings.current,
+        Some("Animations"),
+        "marked at once"
+    );
+    assert!(
+        st(&mut h)
+            .settings
+            .flash
+            .is_some_and(|f| f.0 == "Animations"),
+        "and flashing"
+    );
+    shot(&mut h, "settings_jump_flash");
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).settings.current,
+        Some("Animations"),
+        "still there once scrolled"
+    );
+    let over = h.get_by_label("Animation speed").rect().center();
+    h.event(Event::PointerMoved(over));
+    for _ in 0..10 {
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 400.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.step();
+    }
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).settings.current,
+        Some("Theme"),
+        "back at the top"
+    );
+}
+
+fn frames_in_3s(h: &mut H) -> usize {
+    let mut n = 0;
+    for _ in 0..180 {
+        let due = h
+            .output()
+            .viewport_output
+            .values()
+            .any(|v| v.repaint_delay <= Duration::from_secs_f32(1.0 / 60.0));
+        h.step();
+        n += usize::from(due);
+    }
+    n
+}
+
+#[test]
+fn an_open_settings_window_adds_no_idle_frames() {
+    let fx = Fx::new();
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 1.0 / 60.0);
+    open_note(&mut h, "Welcome.md");
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
+    settle(&mut h);
+    h.get_by_role(egui::Role::MultilineTextInput).type_text("x");
+    settle(&mut h);
+    let editor = frames_in_3s(&mut h);
+    h.state_mut().app().state.settings.open = true;
+    settle(&mut h);
+    let t = std::time::Instant::now();
+    while h
+        .state()
+        .app
+        .as_ref()
+        .is_some_and(|a| a.state.config_dirty_at.is_some())
+    {
+        assert!(t.elapsed() < Duration::from_secs(10), "config saved");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    frames_in_3s(&mut h);
+    let settings = frames_in_3s(&mut h);
+    eprintln!(
+        "IDLE frames in 3 s: editor focused (caret blink) {editor}, Settings open and focused {settings}"
+    );
+    assert!(
+        settings == 0,
+        "an idle Settings window asks for no frames: {settings}"
+    );
+}

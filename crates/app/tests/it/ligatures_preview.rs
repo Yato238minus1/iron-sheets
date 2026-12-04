@@ -1,6 +1,7 @@
-//! Ligatures module in the Markdown preview: arrows in prose show as Unicode glyphs (display only), code, links and
-//! URLs stay as typed, copying gives the typed characters, module off or "Ligatures in preview" off shows no glyph.
-//! Screenshots: `ligp_on`, `ligp_off`, `ligp_code_font`.
+#![cfg_attr(
+    not(any(feature = "typst", feature = "font-lilex")),
+    allow(dead_code, unused_imports)
+)]
 use crate::common::*;
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
@@ -22,7 +23,6 @@ fn setup(lilex: bool) -> (Fx, H) {
     if lilex {
         o.config.editor_font = "lilex".into();
     }
-    // Short frames: egui's double-click delay is 0.3 s.
     let mut h = harness_dt(o, 0.05);
     {
         let st = &mut h.state_mut().app().state;
@@ -49,7 +49,6 @@ fn texts(s: &egui::Shape, out: &mut String) {
     }
 }
 
-/// All text painted in the last frame.
 fn shown(h: &mut H) -> String {
     let mut out = String::new();
     h.output()
@@ -60,7 +59,6 @@ fn shown(h: &mut H) -> String {
 }
 
 #[cfg(feature = "font-lilex")]
-/// The layout sections of all text painted in the last frame (a split code span has one section per piece).
 fn sections(h: &mut H) -> Vec<String> {
     fn walk(s: &egui::Shape, out: &mut Vec<String>) {
         match s {
@@ -138,12 +136,46 @@ fn copied(h: &mut H) -> Option<String> {
         })
 }
 
-// the harness panics on a missing glyph; only the Typst fonts cover the arrows
+#[cfg(feature = "font-lilex")]
+fn ligature_sections(h: &mut H) -> Vec<String> {
+    fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+        match s {
+            egui::Shape::Text(t) => {
+                for x in &t.galley.job.sections {
+                    if matches!(
+                        &x.format.font_id.family,
+                        egui::FontFamily::Name(n) if n.starts_with("ligature")
+                    ) {
+                        out.push(
+                            t.galley.job.text[x.byte_range.start.0..x.byte_range.end.0].to_string(),
+                        );
+                    }
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output()
+        .shapes
+        .iter()
+        .for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
 #[cfg(feature = "typst")]
 #[test]
 fn prose_shows_glyphs_and_the_rest_stays_as_typed() {
     let (_fx, mut h) = setup(false);
     let t = shown(&mut h);
+    #[cfg(feature = "font-lilex")]
+    {
+        assert!(t.contains("a -> b => c != d <=> e <= f >= g"), "{t}");
+        let ligs = ligature_sections(&mut h);
+        assert_eq!(ligs, ["->", "=>", "!=", "<=>", "<=", ">="]);
+    }
+    #[cfg(not(feature = "font-lilex"))]
     assert!(t.contains("a → b ⇒ c ≠ d ⇔ e ≤ f ≥ g"), "{t}");
     assert!(
         t.contains("x -> y") && t.contains("p => q"),
@@ -157,7 +189,6 @@ fn prose_shows_glyphs_and_the_rest_stays_as_typed() {
     shot(&mut h, "ligp_on");
 }
 
-// the harness panics on a missing glyph; only the Typst fonts cover the arrows
 #[cfg(feature = "typst")]
 #[test]
 fn copying_a_preview_selection_gives_the_typed_characters() {
@@ -177,48 +208,60 @@ fn copying_a_preview_selection_gives_the_typed_characters() {
 #[cfg(feature = "font-lilex")]
 fn module_off_or_preview_option_off_shows_no_glyph() {
     let (_fx, mut h) = setup(true);
-    assert!(shown(&mut h).contains("a → b"));
+    assert_eq!(
+        ligature_sections(&mut h),
+        ["->", "=>", "!=", "<=>", "<=", ">="]
+    );
     config(&mut h, |c| c.ligatures_in_preview = false);
     let t = shown(&mut h);
     assert!(
-        t.contains("a -> b => c != d <=> e <= f >= g") && !t.contains('→'),
+        t.contains("a -> b => c != d <=> e <= f >= g") && ligature_sections(&mut h).is_empty(),
         "{t}"
     );
     shot(&mut h, "ligp_off");
     config(&mut h, |c| c.ligatures_in_preview = true);
-    assert!(shown(&mut h).contains("a → b"));
-    // The module off: no glyph, and the editor stays literal although the font ligates.
+    assert!(!ligature_sections(&mut h).is_empty());
     config(&mut h, |c| c.module_ligatures = false);
     let t = shown(&mut h);
-    assert!(t.contains("a -> b") && !t.contains('→'), "{t}");
+    assert!(
+        t.contains("a -> b") && ligature_sections(&mut h).is_empty(),
+        "{t}"
+    );
     let th = &h.state_mut().app().state.ui.theme;
-    assert!(th.editor.font_ligates && !th.editor.ligatures && !th.preview.subs);
+    assert!(
+        th.editor.font_ligates
+            && !th.editor.ligatures
+            && th.preview.ligatures == iron_sheets::theme::PreviewLigatureMode::Off
+    );
     config(&mut h, |c| c.module_ligatures = true);
-    assert!(shown(&mut h).contains("a → b"));
+    assert!(!ligature_sections(&mut h).is_empty());
 }
 
 #[test]
 #[cfg(feature = "font-lilex")]
-fn preview_code_uses_the_editor_font_only_when_it_may_ligate() {
-    let (_fx, mut h) = setup(true);
-    // Bold code uses the editor face: literal (split between `=` and `>`) unless the module and "in code" are on.
-    let split = |h: &mut H| {
-        sections(h).iter().any(|s| s.ends_with('=') && s != "=")
-            && sections(h).iter().any(|s| s.starts_with('>') && s != ">")
-    };
-    assert!(split(&mut h), "default: bold code stays literal");
-    config(&mut h, |c| c.ligatures_in_preview = false);
-    assert!(split(&mut h));
-    config(&mut h, |c| c.module_ligatures = false);
-    assert!(split(&mut h), "module off: bold code stays literal");
-    config(&mut h, |c| c.module_ligatures = true);
-    shot(&mut h, "ligp_code_split");
-    config(&mut h, |c| c.ligatures_in_code = true);
-    assert!(
-        sections(&mut h).iter().any(|s| s == "p => q"),
-        "in code on: one section, the font ligates"
+fn lilex_preview_font_ligates_natively_and_splits_when_off() {
+    let (_fx, mut h) = setup(false);
+    config(&mut h, |c| c.preview_font = "lilex".into());
+    assert_eq!(
+        h.state_mut().app().state.ui.theme.preview.ligatures,
+        iron_sheets::theme::PreviewLigatureMode::Native
     );
-    config(&mut h, |c| c.ligatures_in_code = false);
+    assert!(ligature_sections(&mut h).is_empty());
+    shot(&mut h, "ligp_lilex_preview");
+    config(&mut h, |c| c.ligatures_in_preview = false);
+    assert!(h.state_mut().app().state.ui.theme.preview.split_prose);
+    let s = sections(&mut h);
+    assert!(
+        s.iter().any(|x| x.ends_with('-') && x.len() > 1)
+            && s.iter().any(|x| x.starts_with('>') && x.len() > 1),
+        "prose ligatures split when off: {s:?}"
+    );
+}
+
+#[test]
+#[cfg(feature = "font-lilex")]
+fn preview_code_uses_the_editor_font_and_ligates_as_the_editor_does() {
+    let (_fx, mut h) = setup(true);
     let fam = |h: &mut H| {
         h.state_mut()
             .app()
@@ -229,16 +272,37 @@ fn preview_code_uses_the_editor_font_only_when_it_may_ligate() {
             .code_family
             .clone()
     };
+    let split = |h: &mut H, a: char| {
+        let s = sections(h);
+        s.iter().any(|x| x.ends_with(a) && x.len() > 1)
+            && s.iter().any(|x| x.starts_with('>') && x.len() > 1)
+    };
     assert_eq!(
         fam(&mut h),
-        egui::FontFamily::Monospace,
-        "default: code is literal"
+        egui::FontFamily::Name("editor".into()),
+        "code is drawn in the editor font, as in the source"
     );
-    config(&mut h, |c| c.ligatures_in_code = true);
+    assert!(
+        split(&mut h, '-') && split(&mut h, '='),
+        "default: code stays literal"
+    );
+    config(&mut h, |c| c.ligatures_in_preview = false);
+    assert!(split(&mut h, '-'));
+    config(&mut h, |c| c.module_ligatures = false);
+    assert!(split(&mut h, '-'), "module off: code stays literal");
     assert_eq!(fam(&mut h), egui::FontFamily::Name("editor".into()));
+    config(&mut h, |c| c.module_ligatures = true);
+    shot(&mut h, "ligp_code_split");
+    config(&mut h, |c| c.ligatures_in_code = true);
+    let s = sections(&mut h);
+    assert!(
+        s.iter().any(|x| x == "p => q")
+            && s.iter().any(|x| x == "x -> y")
+            && s.iter().any(|x| x.contains("f -> g")),
+        "in code on: whole sections, the font ligates: {s:?}"
+    );
     shot(&mut h, "ligp_code_font");
     config(&mut h, |c| c.module_ligatures = false);
-    assert_eq!(fam(&mut h), egui::FontFamily::Monospace);
     let t = shown(&mut h);
     assert!(t.contains("x -> y") && t.contains("f -> g"), "{t}");
 }
@@ -258,6 +322,6 @@ fn the_module_and_its_options_sit_together_in_the_modules_section() {
         ITEMS
             .iter()
             .filter(|i| i.label.contains("Ligatures"))
-            .all(|i| i.section == Section::Modules)
+            .all(|i| i.section == Section::Extensions)
     );
 }

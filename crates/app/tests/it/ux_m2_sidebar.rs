@@ -1,4 +1,3 @@
-//! Keyboard-first sidebar and list navigation (IS-34, IS-35).
 use crate::common::*;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
@@ -50,7 +49,6 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
     settle(&mut h);
     assert!(editor_focused(&mut h), "editor focused after opening note");
 
-    // Ctrl+Shift+E moves focus to active sidebar (Files).
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
     settle(&mut h);
     assert!(
@@ -58,7 +56,6 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
         "Ctrl+Shift+E moved focus out of editor"
     );
 
-    // Switching to Outline auto-focuses outline_keys and shows focus ring.
     st(&mut h)
         .commands
         .push(Command::SetSidebarView(SidebarView::Outline));
@@ -69,7 +66,6 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
     );
     shot(&mut h, "m2-outline-focus-ring");
 
-    // End / Home / PageUp / PageDown work and Esc returns focus to editor.
     h.key_press(Key::End);
     settle(&mut h);
     let sel_end = st(&mut h).ui.outline.selected();
@@ -85,12 +81,10 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
         "Esc from Outline returns focus to editor"
     );
 
-    // Selection is preserved across focus loss; FocusSidebar restores focus to Outline.
     st(&mut h).commands.push(Command::FocusSidebar);
     settle(&mut h);
     assert_eq!(st(&mut h).ui.outline.selected(), Some(0));
 
-    // Switching to Links auto-focuses links_keys while keeping sel = None initially.
     st(&mut h)
         .commands
         .push(Command::SetSidebarView(SidebarView::Links));
@@ -122,7 +116,6 @@ fn ctrl_shift_e_focuses_sidebar_and_view_switch_auto_focuses() {
         "selection kept across focus loss"
     );
 
-    // Opening a different note clears outline/links selection.
     st(&mut h).commands.push(Command::OpenPath {
         path: fx.notes().join("Ideas.md"),
         new_tab: true,
@@ -160,12 +153,10 @@ fn search_panel_clear_button_and_full_keyboard_nav() {
     assert!(st(&mut h).ui.search.selected().is_some());
     shot(&mut h, "m2-search-focus-ring");
 
-    // Clear (×) button empties the query and keeps focus in input.
     h.get_by_label("Clear search").click();
     settle(&mut h);
     assert!(st(&mut h).ui.search.query.is_empty());
 
-    // Type again, ArrowDown into rows, End/Home/PageDown/PageUp, Enter opens.
     h.event(Event::Text("plan".into()));
     wait(&mut h, "search finished 2", |s| {
         s.ui.search.status_finished()
@@ -182,7 +173,6 @@ fn search_panel_clear_button_and_full_keyboard_nav() {
     settle(&mut h);
     assert!(st(&mut h).ui.search.selected() <= after_down);
 
-    // Esc from input clears non-empty query first, second Esc returns focus to editor.
     h.get_by_label("Search in workspace").click();
     settle(&mut h);
     h.key_press(Key::Escape);
@@ -196,7 +186,6 @@ fn search_panel_clear_button_and_full_keyboard_nav() {
     assert!(editor_focused(&mut h), "second Esc returns focus to editor");
 }
 
-/// Enter while the query debounce is still running starts the search at once.
 #[test]
 fn search_enter_during_debounce_runs_now() {
     let fx = Fx::new();

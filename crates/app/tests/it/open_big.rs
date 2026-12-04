@@ -1,5 +1,3 @@
-//! Big notes open with only the viewport laid out exactly; everything else is estimated until it is needed.
-//! These tests check that cursor, selection, scrolling, resize and scroll sync stay correct while placeholders exist.
 use crate::common::*;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
@@ -98,8 +96,6 @@ fn render(h: &mut H) -> image::RgbaImage {
     h.render().expect("render")
 }
 
-/// Every 80 px band of the editor area must contain text pixels: an estimated (unpainted) row inside the viewport would
-/// leave a blank band, because the note has text in at least every third line.
 fn assert_no_blank_bands(img: &image::RgbaImage, what: &str) {
     let (w, hgt) = img.dimensions();
     let bg = *img.get_pixel(w - 4, hgt - 60);
@@ -147,7 +143,6 @@ fn opens_lazily_and_stays_consistent() {
 #[test]
 fn caret_at_end_right_after_opening() {
     let mut o = open(ViewMode::Source, 100);
-    // The caret starts at the end without scrolling there; go to the top, then jump to the end.
     o.h.state_mut()
         .app()
         .state
@@ -170,7 +165,6 @@ fn caret_at_end_right_after_opening() {
     assert_eq!(s.chars, o.text.chars().count());
     assert_no_blank_bands(&render(&mut o.h), "end after Ctrl+End");
     shot(&mut o.h, "open-02-end");
-    // Typing at the end goes to the end.
     o.h.event(Event::Text("Z".into()));
     frames(&mut o.h, 4);
     let doc =
@@ -233,7 +227,6 @@ fn jump_far_below_like_find_does() {
     );
     assert_no_blank_bands(&render(&mut o.h), "after jump");
     shot(&mut o.h, "open-04-jump");
-    // And back to the top.
     o.h.state_mut()
         .app()
         .state
@@ -251,7 +244,6 @@ fn find_far_below_selects_and_scrolls() {
     let mut o = open(ViewMode::Source, 100);
     o.h.state_mut().app().state.find_request = true;
     frames(&mut o.h, 3);
-    // Type a query that only matches far below.
     {
         use egui_kittest::kittest::Queryable;
         let q =
@@ -265,19 +257,16 @@ fn find_far_below_selects_and_scrolls() {
         use egui_kittest::kittest::Queryable;
         o.h.get_by_label("1/1");
     }
-    // (The editor does not have focus, so `tab.cursor` is not updated; the scroll position shows the jump.)
     let (off, _, ch) = scroll(&mut o.h);
     assert!(off > 0.3 * ch, "scrolled to the match: {off} of {ch}");
     assert_no_blank_bands(&render(&mut o.h), "after find");
     shot(&mut o.h, "open-05-find");
 }
 
-// tolerance tuned to the Libertinus preview font
 #[cfg(feature = "typst")]
 #[test]
 fn split_view_scrolls_to_the_bottom_in_sync_right_after_opening() {
     let mut o = open(ViewMode::Split, 100);
-    // Wheel over the editor (left half of the central area).
     o.h.hover_at(egui::pos2(420.0, 400.0));
     o.h.event(Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -296,15 +285,26 @@ fn split_view_scrolls_to_the_bottom_in_sync_right_after_opening() {
         e.max_offset(),
         p.max_offset()
     );
-    // (egui's own scroll limit is about 50 px short of content - viewport for this TextEdit, also without placeholders.)
+    let last4 = o.text.lines().count() as f32 - 4.0;
+    let (te, tp) = (
+        e.content_h - e.map.y_for_line(last4),
+        p.content_h - p.map.y_for_line(last4),
+    );
+    eprintln!(
+        "bottom tolerance: the last four source lines, editor {te:.0} px, preview {tp:.0} px"
+    );
     assert!(
-        e.offset >= e.max_offset() - 60.0,
+        te < e.viewport_h / 2.0 && tp < p.viewport_h / 2.0,
+        "both scroll maps know the last lines"
+    );
+    assert!(
+        e.offset >= e.max_offset() - te,
         "editor at the bottom: {} of {}",
         e.offset,
         e.max_offset()
     );
     assert!(
-        p.offset >= p.max_offset() - 60.0,
+        p.offset >= p.max_offset() - tp,
         "preview follows to the bottom: {} of {}",
         p.offset,
         p.max_offset()
@@ -367,7 +367,7 @@ fn no_wrap_mode_opens_and_ends() {
         let st = &mut h.state_mut().app().state;
         st.config.editor_wrap = false;
         st.commands.push(Command::OpenPath {
-            path: path.clone(),
+            path,
             new_tab: true,
             line: None,
         });

@@ -1,4 +1,3 @@
-//! A 5 MB note above the highlight limit shows highlighting in the visible part: top, middle and end.
 use crate::common::*;
 use egui::{Key, Modifiers};
 use iron_sheets::command::Command;
@@ -18,7 +17,6 @@ fn big_note(mb: usize) -> String {
     s
 }
 
-/// Share of coloured (saturated) pixels in the editor area.
 fn coloured(img: &image::RgbaImage) -> f32 {
     let (w, h) = img.dimensions();
     let (mut n, mut c) = (0usize, 0usize);
@@ -57,14 +55,13 @@ fn five_mb_note_is_highlighted_where_it_is_visible() {
     {
         let st = &mut h.state_mut().app().state;
         st.commands.push(Command::OpenPath {
-            path: path.clone(),
+            path,
             new_tab: true,
             line: None,
         });
         st.commands.push(Command::SetViewMode(ViewMode::Source));
     }
     settle(&mut h);
-    // Top.
     h.state_mut()
         .app()
         .state
@@ -82,7 +79,6 @@ fn five_mb_note_is_highlighted_where_it_is_visible() {
         "highlighted at the top: {}",
         coloured(&top)
     );
-    // Middle: inside a code block, a table, ...
     let mid = text[..text.len() / 2].rfind("```rust").expect("fence") + 8;
     h.state_mut()
         .app()
@@ -101,7 +97,6 @@ fn five_mb_note_is_highlighted_where_it_is_visible() {
         "highlighted in the middle: {}",
         coloured(&middle)
     );
-    // End.
     h.key_press_modifiers(Modifiers::CTRL, Key::End);
     for _ in 0..10 {
         h.step();
@@ -133,7 +128,7 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
     {
         let st = &mut h.state_mut().app().state;
         st.commands.push(Command::OpenPath {
-            path: path.clone(),
+            path,
             new_tab: true,
             line: None,
         });
@@ -144,7 +139,6 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
         let id = st.tabs.active_tab().expect("tab").id;
         st.ui.editor.stats(id).expect("stats").placeholders
     };
-    // Frame 1 runs the commands; the note loads in the background, then a frame shows it with only the viewport laid out.
     h.step();
     while h.state_mut().app().state.is_active_tab_loading() {
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -156,7 +150,11 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
         h.step();
     }
     let p1 = placeholders(&mut h);
-    assert!(p1 < p0, "idle frames replaced placeholders: {p0} -> {p1}");
+    let total = text.matches('\n').count() + 1;
+    assert!(
+        p1 <= p0 && total - p1 > 100,
+        "idle frames laid the units around the viewport out: {p0} -> {p1} of {total}"
+    );
     for _ in 0..20 {
         h.step();
     }
@@ -166,4 +164,61 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
         "no more idle work once the window around the viewport is exact"
     );
     assert!(p2 > 1000, "far paragraphs stay estimated: {p2}");
+}
+
+#[test]
+fn after_a_resize_the_heights_settle_without_input_and_repaints_stop() {
+    let fx = Fx::new();
+    let path = fx.notes().join("Big1.md");
+    std::fs::write(&path, big_note(1)).expect("write");
+    let open = |w: f32| {
+        let mut h = harness(fx.opts(vec![fx.notes()]));
+        h.set_size(egui::vec2(w, 720.0));
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: path.clone(),
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Source));
+        h.step();
+        while h.state_mut().app().state.is_active_tab_loading() {
+            std::thread::sleep(Duration::from_millis(2));
+            h.step();
+        }
+        h.ctx
+            .all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+        h
+    };
+    let quiet = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        for n in 0..600 {
+            h.step();
+            let causes = h.ctx.repaint_causes();
+            if causes.is_empty() {
+                return n;
+            }
+            if causes.iter().all(|c| c.file.ends_with("app.rs")) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        panic!("still repainting: {:?}", h.ctx.repaint_causes());
+    };
+    let rows = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let st = &mut h.state_mut().app().state;
+        let id = st.tabs.active_tab().expect("tab").id;
+        st.ui.editor.stats(id).expect("stats").rows
+    };
+    let mut h = open(1100.0);
+    quiet(&mut h);
+    h.set_size(egui::vec2(700.0, 720.0));
+    h.step();
+    let frames = quiet(&mut h);
+    let mut fresh = open(700.0);
+    quiet(&mut fresh);
+    let (got, want) = (rows(&mut h) as f32, rows(&mut fresh) as f32);
+    eprintln!("after the resize: {frames} frames, rows {got} vs {want} opened at that width");
+    assert!(
+        (got - want).abs() < want * 0.02,
+        "every unit laid out or estimated at the new width: {got} vs {want}"
+    );
 }

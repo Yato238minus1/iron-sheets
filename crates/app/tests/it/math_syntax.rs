@@ -1,4 +1,3 @@
-//! Math in Markdown previews: LaTeX option, the relaxed `$ x $` rule, math colour in both themes.
 use crate::common::*;
 use egui_kittest::Harness;
 use iron_sheets::command::Command;
@@ -51,7 +50,6 @@ fn typst_syntax_relaxed_dollar_and_currency() {
     for (theme, tag) in [(ThemePref::Light, "light"), (ThemePref::Dark, "dark")] {
         let fx = Fx::new();
         let mut h = open(&fx, theme, MathSyntax::Typst, "T.md", TYPST_NOTE);
-        // strict, relaxed-close, spaced, display = 4 formulas
         wait_math(&mut h, 4);
         let n = prev(&mut h).textures_painted;
         let p = shot(&mut h, &format!("math-typst-{tag}"));
@@ -65,7 +63,6 @@ fn latex_syntax_renders_and_reports_errors() {
     for (theme, tag) in [(ThemePref::Light, "light"), (ThemePref::Dark, "dark")] {
         let fx = Fx::new();
         let mut h = open(&fx, theme, MathSyntax::Latex, "L.md", LATEX_NOTE);
-        // 3 inline + display + ```math block = 5 images; `\foo` is an error shown as text
         wait_math(&mut h, 5);
         let n = prev(&mut h).textures_painted;
         let p = shot(&mut h, &format!("math-latex-{tag}"));
@@ -108,7 +105,6 @@ fn toggling_the_syntax_changes_results_live() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(prev(&mut h).textures_painted, 0);
-    // Switch in the settings the way the UI does: change the config, then `apply`.
     st(&mut h).config.math_syntax = MathSyntax::Latex;
     iron_sheets::core::settings_model::apply(st(&mut h), false);
     wait_math(&mut h, 1);
@@ -131,8 +127,6 @@ fn toggling_the_syntax_changes_results_live() {
     );
 }
 
-/// Math uses the text colour of the theme: its most saturated ink pixel equals the body text
-/// colour (it only looks lighter than the serif body text because the math font's strokes are thin).
 #[test]
 fn math_ink_has_the_theme_text_colour() {
     for (theme, tag) in [(ThemePref::Light, "light"), (ThemePref::Dark, "dark")] {
@@ -167,4 +161,25 @@ fn math_ink_has_the_theme_text_colour() {
             "{tag}: no pixel with the text colour (closest {best:?}, want {want:?})"
         );
     }
+}
+
+#[test]
+fn display_math_with_blank_lines() {
+    let fx = Fx::new();
+    let mut h = open(
+        &fx,
+        ThemePref::Light,
+        MathSyntax::Typst,
+        "B.md",
+        "# Blank lines\n\n$$\n\nA + B = C\n\n$$\n\nafter\n",
+    );
+    wait_math(&mut h, 1);
+    let n = prev(&mut h).textures_painted;
+    shot(&mut h, "math-display-blank-lines");
+    assert_eq!(n, 1, "the formula is rendered as math");
+    assert_eq!(
+        prev(&mut h).block_rects.len(),
+        3,
+        "heading, formula, paragraph"
+    );
 }

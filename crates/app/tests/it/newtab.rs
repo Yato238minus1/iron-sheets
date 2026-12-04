@@ -1,4 +1,3 @@
-//! Themes (built-in file theme), professional mode and the new-tab page extras.
 use crate::common::*;
 use egui::{Role, vec2};
 use egui_kittest::Harness;
@@ -32,6 +31,7 @@ fn wait_frames(h: &mut H, n: usize) {
     }
 }
 
+#[cfg(feature = "quotes")]
 fn quotes_file(fx: &Fx) -> String {
     let p = fx.journal().join("quotes.txt");
     std::fs::write(&p, "Only quote here — Tester\n").expect("write");
@@ -39,19 +39,24 @@ fn quotes_file(fx: &Fx) -> String {
 }
 
 #[test]
-fn newtab_shows_the_quote_and_the_background_image_and_professional_mode_hides_them() {
+fn newtab_shows_the_background_image_and_quote_and_professional_mode_hides_them() {
     let fx = Fx::new();
-    let (q, img) = (
-        quotes_file(&fx),
-        fx.journal().join("picture.png").display().to_string(),
-    );
+    #[cfg(feature = "quotes")]
+    let q = quotes_file(&fx);
+    let img = fx.journal().join("picture.png").display().to_string();
     let mut h = ready(&fx, |c| {
-        c.newtab_quotes_file = q;
+        #[cfg(feature = "quotes")]
+        {
+            c.newtab_quotes_file = q;
+        }
         c.newtab_image = img.clone();
     });
     wait_frames(&mut h, 40);
-    h.get_by_role_and_label(Role::Label, "Only quote here");
-    h.get_by_role_and_label(Role::Label, "— Tester");
+    #[cfg(feature = "quotes")]
+    {
+        h.get_by_role_and_label(Role::Label, "Only quote here");
+        h.get_by_role_and_label(Role::Label, "— Tester");
+    }
     let _ = shot(&mut h, "newtab_quote_image");
     assert!(
         st(&mut h).status.current().is_none(),
@@ -60,6 +65,7 @@ fn newtab_shows_the_quote_and_the_background_image_and_professional_mode_hides_t
 
     st(&mut h).commands.push(Command::ToggleProfessional);
     wait_frames(&mut h, 4);
+    #[cfg(feature = "quotes")]
     assert!(
         h.query_by_label("Only quote here").is_none(),
         "professional mode hides the quote"
@@ -82,6 +88,7 @@ fn newtab_shows_the_quote_and_the_background_image_and_professional_mode_hides_t
 
     st(&mut h).commands.push(Command::ToggleProfessional);
     wait_frames(&mut h, 4);
+    #[cfg(feature = "quotes")]
     h.get_by_role_and_label(Role::Label, "Only quote here");
     assert!(!st(&mut h).config.professional);
 }

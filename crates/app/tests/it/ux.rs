@@ -1,5 +1,3 @@
-//! UI polish and accessibility: active-row colours, accessible names, tree keyboard navigation,
-//! contrast, and screenshots of the main views (dark, light and 150 % zoom).
 use crate::common::*;
 use egui::accesskit::Toggled;
 use egui::{Key, Modifiers, Role};
@@ -92,13 +90,11 @@ fn active_file_and_folders_are_strong_in_tree() {
         "other notes stay grey"
     );
     assert_ne!(color_of(&rows, "picture.png"), v.strong_text_color());
-    // Clicking another folder makes that one the active folder.
     h.get_by_label("Archive").click();
     settle(&mut h);
     let rows = theme::recorded_rows(&h.ctx, "files");
     assert_eq!(color_of(&rows, "Archive"), v.strong_text_color());
     assert_eq!(color_of(&rows, "Projects"), v.text_color());
-    // Hovering a grey row brightens it.
     h.get_by_label("Ideas.md").hover();
     settle(&mut h);
     let rows = theme::recorded_rows(&h.ctx, "files");
@@ -111,14 +107,12 @@ fn custom_rows_expose_names_roles_and_selected_state() {
     let mut h = ready(&fx, ThemePref::Dark, 1.0);
     open(&mut h, fx.notes().join("Reading.md"));
     open(&mut h, fx.notes().join("Welcome.md"));
-    // Tabs.
     let tab = h.get_by_role_and_label(Role::Tab, "Welcome.md");
     assert_eq!(tab.accesskit_node().toggled(), Some(Toggled::True));
     let other = h.get_by_role_and_label(Role::Tab, "Reading.md");
     assert_eq!(other.accesskit_node().toggled(), Some(Toggled::False));
     h.get_by_label("Close Welcome.md");
     h.get_by_label("New tab");
-    // Tree rows.
     let row = h.get_by_role_and_label(Role::TreeItem, "Welcome.md");
     assert_eq!(row.accesskit_node().toggled(), Some(Toggled::True));
     assert_eq!(
@@ -127,19 +121,15 @@ fn custom_rows_expose_names_roles_and_selected_state() {
             .toggled(),
         Some(Toggled::False)
     );
-    // Sidebar tabs are toggle buttons with names.
     assert!(h.get_all_by_role_and_label(Role::Button, "Files").count() >= 1);
-    // Outline.
     view(&mut h, SidebarView::Outline);
     h.get_by_role_and_label(Role::Button, "Welcome");
-    // Links: unresolved targets are announced.
     open(&mut h, fx.notes().join("Ideas.md"));
     st(&mut h)
         .commands
         .push(Command::SetSidebarView(SidebarView::Links));
     settle(&mut h);
     assert!(h.get_all_by_label_contains("Welcome").count() >= 1);
-    // Search hits.
     st(&mut h).commands.push(Command::GlobalSearch {
         query: Some("Welcome".into()),
     });
@@ -149,7 +139,6 @@ fn custom_rows_expose_names_roles_and_selected_state() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(h.get_all_by_label_contains("Welcome.md (").count() >= 1);
-    // Palette rows.
     h.key_press_modifiers(Modifiers::COMMAND, Key::O);
     settle(&mut h);
     h.get_by_label("Quick switcher");
@@ -209,7 +198,6 @@ fn tree_arrow_key_navigation() {
         "Enter opens the focused file"
     );
 
-    // Left collapses an expanded folder, Right expands it again, Left on a file jumps to its folder.
     let dir = fx.notes().join("Projects");
     st(&mut h).reveal_request = Some(dir.join("Plan.md"));
     settle(&mut h);
@@ -321,7 +309,6 @@ fn screenshots_of_main_views() {
             "Escape closes the dialog"
         );
         if tag == "dark" {
-            // Empty start screen: close everything.
             st(&mut h)
                 .commands
                 .push(Command::CloseOtherTabs(usize::MAX));

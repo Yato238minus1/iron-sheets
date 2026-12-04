@@ -1,4 +1,3 @@
-//! IS-17: before the first Typst snapshot the preview shows a page-shaped placeholder and "compiling...".
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
@@ -14,7 +13,6 @@ fn first_render_shows_a_page_placeholder() {
         new_tab: true,
         line: None,
     });
-    // A few frames: the note is loaded and the preview drawn; the first compile is still running.
     for _ in 0..4 {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(5));

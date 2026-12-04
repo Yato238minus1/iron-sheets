@@ -1,4 +1,3 @@
-//! VS Code / Zed style Alt keys in the editor: Alt+Up/Down move lines, Alt+Shift+Up/Down copy lines, Alt+X/C cut/copy.
 use crate::common::*;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
@@ -24,7 +23,6 @@ fn setup(name: &str, body: &str) -> (Fx, H, PathBuf) {
         .expect("file in tree")
         .click();
     settle(&mut h);
-    // Focus the editor.
     h.get_by_role(Role::MultilineTextInput).click();
     settle(&mut h);
     (fx, h, path)
@@ -57,9 +55,6 @@ fn cursor(h: &mut H) -> Option<std::ops::Range<usize>> {
         .and_then(|t| t.cursor.clone())
 }
 
-/// One frame with what egui-winit sends for Alt+key on Linux/Windows: the key, and the typed character as well
-/// (`egui-winit-0.37.0/src/lib.rs:1177` only suppresses text for Ctrl/Cmd). kittest's `h.event` gives every event its
-/// own frame, so the events go straight into the next frame's input. Returns that frame's clipboard text.
 fn alt_press(h: &mut H, m: Modifiers, key: Key, typed: Option<&str>) -> Option<String> {
     let ev = &mut h.input_mut().events;
     ev.push(Event::ModifiersChanged(m));
@@ -103,7 +98,6 @@ fn alt_up_down_move_lines() {
     assert_eq!(text(&mut h, &p), "one\nthree\ntwo\n");
     alt_press(&mut h, Modifiers::ALT, Key::ArrowUp, None);
     assert_eq!(text(&mut h, &p), "one\ntwo\nthree\n");
-    // Ctrl+Shift+Down still works.
     select(&mut h, 5..5);
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowDown);
     settle(&mut h);
@@ -151,11 +145,9 @@ fn alt_x_cuts_alt_c_copies_and_no_character_leaks() {
         "alpha  gamma\n",
         "selection removed, no x typed"
     );
-    // Empty selection: like Ctrl+X, nothing happens.
     select(&mut h, 0..0);
     assert_eq!(alt_press(&mut h, Modifiers::ALT, Key::X, Some("x")), None);
     assert_eq!(text(&mut h, &p), "alpha  gamma\n");
-    // AltGr (Ctrl+Alt) is not Alt: nothing is cut.
     select(&mut h, 0..5);
     let altgr = Modifiers {
         alt: true,

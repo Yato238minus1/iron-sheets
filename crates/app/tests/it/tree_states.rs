@@ -1,4 +1,3 @@
-//! IS-21/IS-22: an expanded empty folder says so, an unreadable folder says why, and a workspace without folders explains itself.
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use iron_sheets_core::tree::RowNote;

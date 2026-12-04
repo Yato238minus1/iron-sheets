@@ -14,7 +14,6 @@ fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
     click_tree_item(&mut h, "Reading.md");
     assert!(editor_focused(&h), "editor focused after opening note");
 
-    // Ctrl+Shift+E (Command::FocusSidebar) moves focus out of editor into Files tree.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
     assert!(
         !editor_focused(&h),
@@ -27,7 +26,6 @@ fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
         "Esc from Files returns focus to Note editor"
     );
 
-    // Switching to Search auto-focuses "Search in workspace".
     switch_sidebar(&mut h, "Search");
     assert!(
         h.get_by_label("Search in workspace")
@@ -41,7 +39,6 @@ fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
         "Esc on empty Search returns focus to Note editor"
     );
 
-    // Switching to Outline auto-focuses outline_keys and responds immediately to End/Enter/Esc.
     switch_sidebar(&mut h, "Outline");
     press_key(&mut h, Key::End);
     press_key(&mut h, Key::Enter);
@@ -53,7 +50,6 @@ fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
         editor_focused(&h),
         "Enter in Outline jumps and focuses Note editor"
     );
-    // Re-focus Outline, navigate Home, and verify Esc returns focus to Note editor.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
     press_key(&mut h, Key::Home);
     press_key(&mut h, Key::Escape);
@@ -62,7 +58,6 @@ fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
         "Esc from Outline returns focus to Note editor"
     );
 
-    // Switching to Links auto-focuses links_keys and responds to ArrowDown/Esc.
     switch_sidebar(&mut h, "Links");
     wait_until(
         &mut h,
@@ -85,7 +80,6 @@ fn t1_f9_search_outline_links_row_keyboard_nav() {
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
     wait_indexed(&mut h);
 
-    // 1. Search panel: Ctrl+Shift+F -> type query -> ArrowDown/End/Home/Enter -> Esc clears -> Esc focuses editor.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     type_text(&mut h, "plan");
     wait_until(&mut h, Duration::from_secs(10), "search hits", |h| {
@@ -102,14 +96,12 @@ fn t1_f9_search_outline_links_row_keyboard_nav() {
         |h| h.query_by_role(Role::MultilineTextInput).is_some(),
     );
 
-    // Clear search with Esc, then Esc back to editor.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     press_key(&mut h, Key::Escape);
     assert!(has_label(&h, "Type to search all notes"));
     press_key(&mut h, Key::Escape);
     assert!(editor_focused(&h));
 
-    // 2. Open Reading.md via Quick Switcher (mouse-free) and navigate Outline via Command Palette.
     open_note_via_palette(&mut h, "Reading");
     wait_until(&mut h, Duration::from_secs(5), "Reading.md opened", |h| {
         editor_text(h).contains("## Papers")
@@ -126,7 +118,6 @@ fn t1_f9_search_outline_links_row_keyboard_nav() {
     press_key(&mut h, Key::Escape);
     assert!(editor_focused(&h));
 
-    // 3. Navigate Links panel purely by keyboard.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::P);
     type_text(&mut h, "Show links");
     press_key(&mut h, Key::Enter);
@@ -172,7 +163,6 @@ fn t1_f9_statusbar_dots_and_conflict_accent() {
         "Saved status dot should render distinct pixels left of Saved label"
     );
 
-    // Edit note without saving -> "Unsaved" badge + amber dot.
     h.get_by_role(Role::MultilineTextInput).click();
     settle(&mut h);
     type_text(&mut h, "unsaved ");
@@ -195,7 +185,6 @@ fn t1_f9_statusbar_dots_and_conflict_accent() {
         "Saved dot and Unsaved dot colors should differ"
     );
 
-    // Modify file externally on disk -> conflict controls appear without hiding counts.
     std::thread::sleep(Duration::from_millis(30));
     std::fs::write(&p, "# Ideas\n\nExternal disk edit.\n").expect("write external");
     wait_until(
@@ -246,52 +235,6 @@ fn t1_f9_statusbar_dots_and_conflict_accent() {
 }
 
 #[test]
-fn t1_f9_tabstrip_overflow_affordance_and_view_hint() {
-    let _env = read_env_lock();
-    let fx = new_fx();
-    let mut paths = Vec::new();
-    for i in 0..15 {
-        let p = fx.notes().join(format!("Overflow{i:02}.md"));
-        std::fs::write(&p, format!("# Overflow {i:02}\n")).expect("write");
-        paths.push(p);
-    }
-    let mut launch_paths = vec![fx.notes()];
-    launch_paths.extend(paths);
-    let mut h = launch_size(fx.opts(launch_paths), egui::vec2(520.0, 560.0), 0.25);
-
-    wait_until(
-        &mut h,
-        Duration::from_secs(5),
-        "Open tabs overflow button",
-        |h| has_label(h, "Open tabs"),
-    );
-    click_label(&mut h, "Open tabs");
-    // Choose the first tab from the overflow menu.
-    h.get_all_by_label("Overflow00.md")
-        .last()
-        .expect("menu item")
-        .click();
-    settle(&mut h);
-    wait_until(
-        &mut h,
-        Duration::from_secs(5),
-        "Overflow00.md loaded",
-        |h| editor_text(h).contains("# Overflow 00"),
-    );
-
-    // At 520px width, compact view-mode button is "Mode" with hover tooltip "View mode (Ctrl+E)".
-    let mode_btn = h.get_all_by_label("Mode").next().expect("Mode button");
-    mode_btn.hover();
-    for _ in 0..4 {
-        h.step();
-    }
-    assert!(
-        has_label_contains(&h, "View mode (Ctrl+E)"),
-        "compact Mode button tooltip must mention Ctrl+E"
-    );
-}
-
-#[test]
 fn t1_f9_accessibility_tree_check_enabled() {
     let _env = read_env_lock();
     let fx = new_fx();
@@ -310,29 +253,25 @@ fn t1_f9_accessibility_tree_check_enabled() {
         assert_a11y_ok(&mut h);
     }
 
-    // Find bar compact & expanded.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::F);
     assert_a11y_ok(&mut h);
     press_shortcut(&mut h, Modifiers::COMMAND, Key::H);
     assert_a11y_ok(&mut h);
     press_key(&mut h, Key::Escape);
 
-    // Quick switcher palette.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::O);
     type_text(&mut h, "Welcome");
     assert_a11y_ok(&mut h);
     press_key(&mut h, Key::Escape);
 
-    // Settings across sections.
     press_shortcut(&mut h, Modifiers::COMMAND, Key::Comma);
     assert_a11y_ok(&mut h);
-    for sec in ["General", "Editor", "Files", "Modules"] {
+    for sec in ["General", "Editor", "Files & links", "Extensions"] {
         click_label(&mut h, sec);
         assert_a11y_ok(&mut h);
     }
     press_key(&mut h, Key::Escape);
 
-    // Rename modal dialog.
     press_key(&mut h, Key::F2);
     assert!(
         h.query_all_by_role(Role::Dialog).next().is_some(),

@@ -1,4 +1,3 @@
-//! Image support: the image window from the preview, pasting images into the editor.
 use crate::common::*;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
@@ -40,7 +39,6 @@ fn open_note(fx: &Fx, text: &str, mode: ViewMode) -> H {
     h
 }
 
-/// Steps until `cond` holds (background decoding), at most about 4 s.
 fn wait(h: &mut H, what: &str, cond: impl Fn(&mut H) -> bool) {
     for _ in 0..800 {
         h.step();
@@ -68,7 +66,6 @@ fn hit(h: &mut H, label: &str) -> Option<egui::Rect> {
         .map(|(r, _)| *r)
 }
 
-/// Hovers `r` so its view buttons show, then clicks the button `label`.
 fn press_button(h: &mut H, r: egui::Rect, label: &str) {
     h.event(Event::PointerMoved(r.center()));
     h.step();
@@ -83,7 +80,6 @@ fn image_buttons_open_fullscreen_and_window_and_a_plain_click_opens_nothing() {
     let mut h = open_note(&fx, "# T\n\n![[pic.png]]\n", ViewMode::Preview);
     wait(&mut h, "image painted", |h| image_rect(h).is_some());
     let r = image_rect(&mut h).expect("rect");
-    // A click on the picture itself opens nothing; hovering shows the two buttons.
     click(&mut h, r.center());
     assert!(
         prev(&mut h).image_full.is_none() && prev(&mut h).image_win.is_none(),
@@ -94,25 +90,22 @@ fn image_buttons_open_fullscreen_and_window_and_a_plain_click_opens_nothing() {
         "buttons on hover"
     );
     shot(&mut h, "images-buttons");
-    // Fullscreen, closed by Esc.
     press_button(&mut h, r, "view-fullscreen");
     assert!(
         prev(&mut h).image_full.is_some() && prev(&mut h).image_win.is_none(),
         "fullscreen opened"
     );
-    h.step(); // the overlay is drawn from the frame after the click
+    h.step();
     shot(&mut h, "images-fullscreen");
     h.key_press(egui::Key::Escape);
     h.step();
     h.step();
     assert!(prev(&mut h).image_full.is_none(), "Esc closes fullscreen");
-    // The window.
     press_button(&mut h, r, "view-window");
     assert!(
         prev(&mut h).image_win.is_some() && prev(&mut h).image_full.is_none(),
         "window opened"
     );
-    // Wheel over the window zooms; double-click resets. The embedded window is centred on the app window.
     let c = h.ctx.content_rect().center();
     h.event(Event::PointerMoved(c));
     h.event(Event::MouseWheel {
@@ -205,7 +198,6 @@ fn pasting_an_image_writes_the_file_inserts_the_embed_and_shows_in_the_preview()
         prev(h).hits.iter().any(|(_, l)| l == "slot")
     });
     shot(&mut h, "images-pasted");
-    // Inline images have the buttons too; a plain click opens nothing.
     let r = prev(&mut h)
         .hits
         .iter()
@@ -259,7 +251,6 @@ fn inline_image_buttons_work_in_a_paragraph_with_a_link() {
     );
     wait(&mut h, "inline image painted", |h| hit(h, "slot").is_some());
     let r = hit(&mut h, "slot").expect("slot");
-    // Over the picture the pointer stays an arrow, not a text caret; over the words it is a caret.
     h.event(Event::PointerMoved(egui::pos2(r.center().x, r.max.y - 2.0)));
     h.step();
     h.step();
@@ -290,7 +281,6 @@ fn inline_image_buttons_work_in_a_paragraph_with_a_link() {
 fn an_inline_image_leaves_no_empty_band_below_it_and_no_caret_beside_short_rows() {
     let fx = Fx::new();
     std::fs::copy(fx.journal().join("picture.png"), fx.notes().join("pic.png")).expect("copy");
-    // The image line continues the list item (no blank line), so the picture is inline in the item's text.
     let mut h = open_note(&fx, "- item\n![[pic.png]]\n\nafter\n", ViewMode::Preview);
     wait(&mut h, "inline image painted", |h| hit(h, "slot").is_some());
     let img = hit(&mut h, "slot").expect("slot");
@@ -306,7 +296,6 @@ fn an_inline_image_leaves_no_empty_band_below_it_and_no_caret_beside_short_rows(
         gap < img.height() / 3.0,
         "empty band below the image: {gap} (image {img:?}, next block {next:?})"
     );
-    // Right of the short row "after": not over text, so no caret.
     h.event(Event::PointerMoved(egui::pos2(
         next.max.x - 10.0,
         next.center().y,
@@ -356,6 +345,47 @@ fn a_linked_inline_image_has_no_view_buttons() {
 }
 
 #[test]
+fn the_worker_sizes_an_image_and_its_block_jumps_at_most_once() {
+    let fx = Fx::new();
+    image::RgbaImage::from_pixel(300, 120, image::Rgba([200, 80, 40, 255]))
+        .save(fx.notes().join("wide.png"))
+        .expect("png");
+    let p = fx.notes().join("Host.md");
+    std::fs::write(&p, "# T\n\n![[wide.png]]\n\nafter\n").expect("write");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    let mut heights: Vec<f32> = Vec::new();
+    for _ in 0..800 {
+        h.step();
+        let b = prev(&mut h)
+            .block_rects
+            .iter()
+            .find(|(i, _)| *i == 1)
+            .map(|(_, r)| r.height());
+        if let Some(b) = b.filter(|b| heights.last() != Some(b)) {
+            heights.push(b);
+        }
+        if image_rect(&mut h).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let r = image_rect(&mut h).expect("image painted");
+    assert_eq!((r.width(), r.height()), (300.0, 120.0), "{r:?}");
+    assert!(
+        heights.len() <= 2,
+        "the block jumped more than once: {heights:?}"
+    );
+    shot(&mut h, "preview_image_worker");
+}
+
+#[test]
 fn image_preview_error_retry_and_inflight_counter() {
     use egui_kittest::kittest::Queryable;
     let fx = Fx::new();
@@ -401,5 +431,142 @@ fn image_preview_error_retry_and_inflight_counter() {
     assert!(
         !wants_immediate_repaint(&h),
         "idle image preview must not request immediate repaint"
+    );
+}
+
+#[test]
+fn two_image_tabs_in_two_leaves_each_load_once() {
+    let fx = Fx::new();
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    for name in ["a.png", "b.png"] {
+        let p = fx.notes().join(name);
+        std::fs::copy(fx.journal().join("picture.png"), &p).expect("copy png");
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Preview));
+        settle(&mut h);
+    }
+    let first = h.state_mut().app().state.tabs.tabs[0].id;
+    h.state_mut().app().state.ui.dock.split_off(first);
+    settle(&mut h);
+    assert_eq!(h.state_mut().app().state.ui.dock.leaves(), 2);
+    wait(&mut h, "both images decoded", |h| {
+        h.state_mut().app().state.ui.image_preview.in_flight() == 0
+    });
+    for _ in 0..6 {
+        h.step();
+        assert_eq!(
+            h.state_mut().app().state.ui.image_preview.in_flight(),
+            0,
+            "a leaf restarted the other leaf's decode"
+        );
+    }
+    shot(&mut h, "image_two_leaves");
+}
+
+#[test]
+fn two_leaves_on_one_image_share_one_decode() {
+    let fx = Fx::new();
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    let img = fx.notes().join("same.png");
+    std::fs::copy(fx.journal().join("picture.png"), &img).expect("copy png");
+    std::fs::write(fx.notes().join("Other.md"), "Other\n").expect("write");
+    for p in [img.clone(), fx.notes().join("Other.md")] {
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Preview));
+        settle(&mut h);
+    }
+    let first = h.state_mut().app().state.tabs.tabs[0].id;
+    h.state_mut().app().state.tabs.tabs[1].path = img;
+    h.state_mut().app().state.ui.dock.split_off(first);
+    settle(&mut h);
+    assert_eq!(h.state_mut().app().state.ui.dock.leaves(), 2);
+    let sizes = |h: &mut H| h.state_mut().app().state.ui.image_preview.texture_sizes();
+    wait(&mut h, "image decoded", |h| {
+        h.state_mut().app().state.ui.image_preview.in_flight() == 0 && !sizes(h).is_empty()
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(sizes(&mut h).len(), 1, "one texture for both leaves");
+    shot(&mut h, "image_two_leaves_one_note");
+}
+
+#[test]
+fn an_image_changed_on_disk_is_decoded_again() {
+    let fx = Fx::new();
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    let img = fx.notes().join("changing.png");
+    image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 30, 30, 255]))
+        .save(&img)
+        .expect("png");
+    {
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: img.clone(),
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    }
+    let sizes = |h: &mut H| h.state_mut().app().state.ui.image_preview.texture_sizes();
+    wait(&mut h, "first decode", |h| sizes(h) == vec![[40, 30]]);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    image::RgbaImage::from_pixel(24, 16, image::Rgba([30, 200, 30, 255]))
+        .save(&img)
+        .expect("png");
+    let _ = h.state_mut().app().state.docs.reload(&img);
+    wait(&mut h, "decoded again", |h| sizes(h) == vec![[24, 16]]);
+}
+
+#[test]
+fn an_image_wider_than_the_texture_side_is_drawn_whole_in_tiles() {
+    let fx = Fx::new();
+    let p = fx.notes().join("wide.png");
+    image::RgbaImage::from_fn(5000, 300, |x, y| {
+        let c = (x * 255 / 5000) as u8;
+        match x {
+            4900.. => image::Rgba([220, 30, 30, 255]),
+            _ if y < 30 => image::Rgba([30, 30, 220, 255]),
+            _ => image::Rgba([c, 160, 255 - c, 255]),
+        }
+    })
+    .save(&p)
+    .expect("png");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    let sizes = |h: &mut H| h.state_mut().app().state.ui.image_preview.texture_sizes();
+    wait(&mut h, "tiles uploaded", |h| !sizes(h).is_empty());
+    settle(&mut h);
+    let side = h.ctx.input(|i| i.max_texture_side);
+    let got = sizes(&mut h);
+    assert!(
+        side < 5000,
+        "the test needs a cap below the width, got {side}"
+    );
+    assert_eq!(got.len(), 5000usize.div_ceil(side), "{got:?}");
+    assert!(got.iter().all(|s| s[0] <= side && s[1] == 300), "{got:?}");
+    assert_eq!(got.iter().map(|s| s[0]).sum::<usize>(), 5000);
+    shot(&mut h, "images-wide-file-tiled");
+    h.step();
+    assert_eq!(h.output().textures_delta.set.len(), 0, "idle frame uploads");
+    assert!(
+        !wants_immediate_repaint(&h),
+        "an idle tiled image must not request repaints"
     );
 }

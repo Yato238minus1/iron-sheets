@@ -1,5 +1,3 @@
-//! Untitled notes: started by typing on the empty tab, Ctrl+T, autosave into the app data folder, replacing, save as,
-//! closing, quitting and session restore. Screenshots go to IRON_SHEETS_SHOTS_DIR as `untitled_*.png`.
 use crate::common::*;
 use egui::{Event, Key, Modifiers, Role};
 use egui_kittest::Harness;
@@ -21,7 +19,6 @@ fn key_with(h: &mut H, m: Modifiers, k: Key) {
     settle(h);
 }
 
-/// Type into whatever has keyboard focus (no click: proves the editor is focused).
 fn type_text(h: &mut H, text: &str) {
     h.event(Event::Text(text.into()));
     settle(h);
@@ -33,7 +30,6 @@ fn start(fx: &Fx, roots: Vec<PathBuf>, autosave_ms: u32) -> H {
     harness(o)
 }
 
-/// Waits `ms` for the autosave delay, then until the background save worker has written every dirty note.
 fn autosave(h: &mut H, ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
     settle(h);
@@ -97,11 +93,9 @@ fn typing_on_the_fresh_empty_tab_starts_a_focused_untitled_note_and_writes_nothi
         !untitled_dir(&fx).exists(),
         "no folder and no file before there is text"
     );
-    // The empty page offers the actions of the old welcome page.
     h.get_by_label("Start typing to begin an untitled note.");
-    h.get_by_role_and_label(Role::Button, "New untitled note");
+    h.get_by_role_and_label(Role::Button, "Empty note (start typing)");
     shot(&mut h, "untitled_fresh_start");
-    // Typing needs no click: the text starts an untitled note in this tab and the editor has focus.
     type_text(&mut h, "hello untitled");
     assert_eq!(
         st(&mut h).tabs.tabs.len(),
@@ -149,7 +143,7 @@ fn whitespace_alone_does_not_start_a_note_and_the_untitled_button_does() {
         st(&mut h).tabs.active_is_empty(),
         "Space alone activates buttons, it does not start a note"
     );
-    h.get_by_role_and_label(Role::Button, "New untitled note")
+    h.get_by_role_and_label(Role::Button, "Empty note (start typing)")
         .click();
     settle(&mut h);
     assert_eq!(st(&mut h).tabs.tabs.len(), 1);
@@ -294,7 +288,6 @@ fn opening_a_file_replaces_an_empty_untitled_note_but_not_one_with_text() {
         untitled_files(&fx).is_empty(),
         "nothing was ever written for it"
     );
-    // A note with text stays; the file opens next to it, also on a plain click.
     key_with(&mut h, Modifiers::COMMAND, Key::T);
     type_text(&mut h, "keep me");
     h.get_all_by_label("Ideas.md")
@@ -391,7 +384,6 @@ fn ctrl_s_asks_for_a_name_and_moves_the_note_into_the_workspace() {
         "indexed like a new note"
     );
     h.get_by_role_and_label(Role::Tab, "My new idea.md");
-    // From here on Ctrl+S is an ordinary save.
     type_text(&mut h, "!");
     key_with(&mut h, Modifiers::COMMAND, Key::S);
     assert!(st(&mut h).dialogs.current.is_none());
@@ -434,7 +426,6 @@ fn save_as_picks_the_target_folder_and_accepts_a_subfolder_path() {
         after: iron_sheets::dialogs::AfterSave::Nothing,
     });
     settle(&mut h);
-    // Name with a sub path, target folder = second root.
     if let Some(Dialog::Prompt {
         value,
         dir_sel,
@@ -603,8 +594,6 @@ fn without_folders_the_empty_page_keeps_the_workspace_reachable() {
     );
     h.get_by_role_and_label(Role::Button, "Open note Ctrl+O");
     shot(&mut h, "untitled_no_roots");
-    // Save as without folders uses the native dialog (a thread) or, when that is unavailable, the in-app prompt;
-    // here only the command routing is checked.
     type_text(&mut h, "x");
     let p = st(&mut h).tabs.tabs[0].path.clone();
     let routed = iron_sheets::core::command::execute(
@@ -632,7 +621,6 @@ impl iron_sheets::platform::Platform for NoPlatform {
     }
 }
 
-/// A background untitled tab whose file cannot be read (here: a folder) closes instead of "Still loading" forever.
 #[test]
 fn a_background_untitled_tab_that_failed_to_load_still_closes() {
     let fx = Fx::new();

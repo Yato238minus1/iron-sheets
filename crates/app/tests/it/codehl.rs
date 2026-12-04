@@ -1,4 +1,3 @@
-//! Code highlighting module: fenced blocks are coloured in Preview; off (or unknown language) stays plain.
 use crate::common::*;
 use egui_kittest::Harness;
 use iron_sheets::command::Command;
@@ -55,12 +54,10 @@ fn blocks_are_coloured_and_the_module_switch_works() {
         let a = colors(&shot(&mut on, &format!("codehl-{name}")));
         let (_fx2, mut off) = open(false, dark);
         let b = colors(&shot(&mut off, &format!("codehl-{name}-off")));
-        // Anti-aliased text gives many shades either way; coloured text adds many more.
         assert!(a > b + 50, "{name}: on {a} colours vs off {b}");
     }
 }
 
-/// The source view colours the fences like the preview beside it; module off leaves it plain.
 #[test]
 fn source_view_is_coloured_like_the_preview() {
     let mut counts = Vec::new();
@@ -81,7 +78,6 @@ fn source_view_is_coloured_like_the_preview() {
     );
 }
 
-/// A note above the highlight limit: the rust block the view is scrolled into is coloured (module on), plain when off.
 #[test]
 fn big_note_source_view_colours_the_visible_block() {
     let mut note = String::new();
@@ -112,7 +108,6 @@ fn big_note_source_view_colours_the_visible_block() {
         for _ in 0..10 {
             h.step();
         }
-        // Into the middle of the block, below its opener (and blank line), so the opener is off the window's paragraphs.
         let at = note.find("println").expect("block") + 3;
         h.state_mut()
             .app()
@@ -142,7 +137,6 @@ fn big_note_source_view_colours_the_visible_block() {
     );
 }
 
-/// Rust and Python fences in the source editor (screenshot for a human): both are coloured, and the colours arrive after the plain first paint.
 #[test]
 fn editor_colours_rust_and_python_fences() {
     let fx = Fx::new();

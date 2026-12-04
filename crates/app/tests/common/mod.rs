@@ -1,12 +1,12 @@
-#![allow(clippy::collapsible_if)]
 #![allow(dead_code)]
+#[cfg(feature = "plugins")]
+pub mod plugins;
 use egui_kittest::Harness;
 use iron_sheets::{App, AppOptions};
 use iron_sheets_core::config::AppConfig;
 use iron_sheets_core::paths::AppDirs;
 use std::path::{Path, PathBuf};
 
-/// Temporary IRON_SHEETS_HOME plus a sample vault with two root folders.
 pub struct Fx {
     pub dir: tempfile::TempDir,
 }
@@ -102,7 +102,6 @@ impl Fx {
             autosave_delay_ms: 50,
             ..AppConfig::default()
         };
-        // Perf A/B: IRON_MODULES_OFF=1 starts with every module disabled.
         if std::env::var_os("IRON_MODULES_OFF").is_some() {
             (
                 o.config.module_kanban,
@@ -122,9 +121,7 @@ pub fn harness(opts: AppOptions) -> Harness<'static, Slot> {
     harness_dt(opts, 0.25)
 }
 
-/// Like `harness`, with the simulated time per frame; a short one (1/60) lets a test see the frames of an animation.
 pub fn harness_dt(opts: AppOptions, step_dt: f32) -> Harness<'static, Slot> {
-    // The app records the colour of tab and tree rows only when asked (it allocates per row per frame).
     iron_sheets::theme::set_row_recording(true);
     let mut h = Harness::builder()
         .with_size(egui::vec2(1100.0, 720.0))
@@ -150,7 +147,6 @@ pub fn harness_dt(opts: AppOptions, step_dt: f32) -> Harness<'static, Slot> {
     h
 }
 
-/// Wait for pending async tree loads and run a few frames so queued commands run and layouts settle.
 pub fn settle(h: &mut Harness<'static, Slot>) {
     let start = std::time::Instant::now();
     let mut settled = 0usize;
@@ -161,7 +157,7 @@ pub fn settle(h: &mut Harness<'static, Slot>) {
                 || a.state.is_active_tab_loading()
                 || a.state.dialogs.is_folder_browser_loading()
                 || a.state.has_pending_trash()
-        });
+        }) || iron_sheets_app_core::editor::find_model::busy();
         if pending && start.elapsed() < std::time::Duration::from_secs(10) {
             settled = 0;
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -171,9 +167,6 @@ pub fn settle(h: &mut Harness<'static, Slot>) {
     }
 }
 
-/// wgpu creates a Vulkan instance per harness on its first render; creating them from several test threads at once
-/// crashes inside the Vulkan loader (SIGSEGV in `vkEnumerateInstanceExtensionProperties`, seen in 1 of 5 runs of the
-/// layout tests), so renders are serialised.
 pub static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn shot(h: &mut Harness<'static, Slot>, name: &str) -> PathBuf {
@@ -190,7 +183,6 @@ pub fn shot(h: &mut Harness<'static, Slot>, name: &str) -> PathBuf {
     p
 }
 
-/// True when the last frame asked for another frame at once (an animation, a pending command, a spinner, ...).
 pub fn wants_immediate_repaint<S>(h: &Harness<'_, S>) -> bool {
     h.output()
         .viewport_output

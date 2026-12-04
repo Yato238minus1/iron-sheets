@@ -1,4 +1,3 @@
-//! Wave C2: selectable preview text and `![[embed]]` rendering.
 use crate::common::*;
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
@@ -11,7 +10,6 @@ type H = Harness<'static, Slot>;
 fn open(fx: &Fx, file: &str, text: &str) -> (H, PathBuf) {
     let p = fx.notes().join(file);
     std::fs::write(&p, text).expect("write");
-    // Short frames: egui's double-click delay is 0.3 s.
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
     {
         let st = &mut h.state_mut().app().state;
@@ -61,7 +59,6 @@ fn drag(h: &mut H, from: Pos2, to: Pos2) {
     press(h, to, false, Modifiers::NONE);
 }
 
-/// Presses Ctrl+C and returns what the app put on the clipboard.
 fn copied(h: &mut H) -> Option<String> {
     h.event(Event::Copy);
     h.step();
@@ -110,7 +107,6 @@ fn double_click_selects_a_word_and_click_clears() {
         press(&mut h, p, false, Modifiers::NONE);
     }
     assert_eq!(copied(&mut h).as_deref(), Some("alpha"));
-    // A click in the empty area clears it.
     let far = pos2(a.max.x - 2.0, a.max.y + 300.0);
     h.event(Event::PointerMoved(far));
     h.step();
@@ -162,13 +158,10 @@ fn link_click_without_drag_still_opens() {
     );
 }
 
-// ---- embeds ----
-
 fn write(fx: &Fx, name: &str, text: &str) {
     std::fs::write(fx.notes().join(name), text).expect("write");
 }
 
-/// Steps until `cond` holds (the index scan and image decoding finish in the background), at most about 4 s.
 fn wait(h: &mut H, what: &str, cond: impl Fn(&mut H) -> bool) {
     for _ in 0..800 {
         h.step();
@@ -266,7 +259,6 @@ fn embed_cycle_and_depth() {
     write(&fx, "D.md", "# D\n\n[d](https://d.test)\n");
     write(&fx, "Self.md", "# S\n\n![[Self]]\n");
     let mut h = setup(&fx, "# T\n\n![[A]]\n\n![[Self]]\n");
-    // Host -> A (level 1) -> B (level 2); C would be level 3.
     wait(&mut h, "depth 2", |h| has_hit(h, "link:https://b.test"));
     assert!(
         !has_hit(&mut h, "link:https://c.test"),
@@ -278,11 +270,9 @@ fn embed_cycle_and_depth() {
     assert!(!has_hit(&mut h, "link:https://d.test"));
     h.state_mut().app().state.config.embed_max_depth = 4;
     wait(&mut h, "depth 4", |h| has_hit(h, "link:https://d.test"));
-    // A is embedded in itself through C: drawn as a cycle row, so the page stays finite.
     h.state_mut().app().state.config.embed_max_depth = 8;
     settle(&mut h);
     assert!(prev(&mut h).block_rects.len() < 10);
-    // Self.md embeds itself: its heading and one cycle row.
     let r = block_rect(&mut h, 2);
     assert!(r.height() < 160.0, "{r:?}");
     shot(&mut h, "c2-embed-cycle");
@@ -294,10 +284,10 @@ fn embed_modes() {
     write(&fx, "E.md", "# E\n\n[e](https://e.test)\n");
     let mut h = setup(&fx, "# T\n\n![[E]]\n");
     wait(&mut h, "inline", |h| has_hit(h, "link:https://e.test"));
-    h.state_mut().app().state.config.embed_mode = "link".into();
+    h.state_mut().app().state.config.embed_mode = iron_sheets_core::config::EmbedMode::Link;
     wait(&mut h, "link only", |h| !has_hit(h, "link:https://e.test"));
     assert!(has_hit(&mut h, "link:E"));
-    h.state_mut().app().state.config.embed_mode = "collapsed".into();
+    h.state_mut().app().state.config.embed_mode = iron_sheets_core::config::EmbedMode::Collapsed;
     wait(&mut h, "collapsed row", |h| has_hit(h, "link:E"));
     assert!(!has_hit(&mut h, "link:https://e.test"));
     shot(&mut h, "c2-embed-collapsed");
@@ -320,7 +310,6 @@ fn embed_follows_changes_of_the_target() {
     let mut h = setup(&fx, "# T\n\n![[E]]\n");
     wait(&mut h, "old", |h| has_hit(h, "link:https://old.test"));
     write(&fx, "E.md", "# E\n\n[new](https://new.test)\n");
-    // The watcher or the stat check of the next layout notices the new file.
     wait(&mut h, "new", |h| has_hit(h, "link:https://new.test"));
 }
 
@@ -371,7 +360,6 @@ fn embedded_task_box_never_edits_the_host() {
         .expect("doc")
         .text
         .clone();
-    // The lower box is the embedded one.
     let lower = tasks
         .iter()
         .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
@@ -428,7 +416,6 @@ fn embed_follows_an_open_target_note() {
     write(&fx, "E.md", "# E\n\n[old](https://old.test)\n");
     let mut h = setup(&fx, "# T\n\n![[E]]\n");
     wait(&mut h, "old", |h| has_hit(h, "link:https://old.test"));
-    // Open E, edit it (unsaved), come back: the embed shows the open text.
     open_more(&mut h, &fx, "E.md");
     let e = fx.notes().join("E.md");
     let st = &mut h.state_mut().app().state;
@@ -458,7 +445,6 @@ fn embed_layouts_do_not_leak_between_notes() {
     let mut h = setup(&fx, "# T\n");
     open_more(&mut h, &fx, "H1.md");
     wait(&mut h, "H1 shows X", |h| has_hit(h, "link:X"));
-    // Only H1's own link: H1 -> X -> H1 is a cycle.
     assert_eq!(
         prev(&mut h)
             .hits
@@ -490,9 +476,6 @@ fn empty_note_survives_mouse_input() {
     assert_eq!(copied(&mut h), None);
 }
 
-/// Pressing on a link and dragging selects text from the press point (the link only reacts to a click) and does
-/// not follow the link.
-// drag target tuned to the Libertinus preview font
 #[cfg(feature = "typst")]
 #[test]
 fn dragging_from_a_link_is_harmless() {
@@ -509,7 +492,7 @@ fn dragging_from_a_link_is_harmless() {
         .map(|(r, _)| *r)
         .expect("link");
     let b = block_rect(&mut h, 2);
-    drag(&mut h, r.center(), pos2(b.min.x + 40.0, b.center().y));
+    drag(&mut h, r.center(), pos2(b.max.x - 2.0, b.center().y));
     settle(&mut h);
     let st = &h.state_mut().app().state;
     assert_eq!(
@@ -566,7 +549,6 @@ fn frame_ms(h: &mut H, n: usize) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0 / n as f64
 }
 
-/// Prints the steady frame time without and with a selection, and for a note with 20 embeds of a big note.
 #[test]
 fn perf_numbers() {
     let fx = Fx::new();
@@ -636,7 +618,6 @@ fn embed_text_is_selectable_with_the_host_text() {
         block_rect(&mut h, 2),
         block_rect(&mut h, 3),
     );
-    // From the host paragraph into the embed's last paragraph: host and embed text are copied together, not the tail.
     drag(
         &mut h,
         pos2(host.min.x + 2.0, host.center().y),
@@ -650,7 +631,6 @@ fn embed_text_is_selectable_with_the_host_text() {
         "{t:?}"
     );
     assert!(!t.contains("Tail"), "{t:?}");
-    // From inside the embed to the host's tail.
     drag(
         &mut h,
         pos2(emb.min.x + EMBED_PAD, emb.max.y - 10.0),

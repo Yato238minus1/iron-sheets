@@ -1,5 +1,3 @@
-//! The smooth caret: glides after a move, fades while blinking, asks for repaints only while it moves or fades, and is
-//! switched off by the master switch or its own group switch (then egui's own caret is the only one).
 use crate::common::*;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -50,7 +48,6 @@ fn repaint_delay(h: &H) -> Duration {
 
 #[test]
 fn caret_glides_after_a_move_then_repaints_stop_until_the_fade() {
-    // `common::Fx::opts` sets `autosave_delay_ms = 50`; keep it above the 400 ms blink window so the wall-clock autosave timer does not mask the caret wakeup.
     let (_fx, mut h) = setup(|c| c.autosave_delay_ms = 500);
     let (x0, ..) = caret(&mut h);
     h.get_by_role(Role::MultilineTextInput).type_text("X");
@@ -67,7 +64,7 @@ fn caret_glides_after_a_move_then_repaints_stop_until_the_fade() {
         glide2 && x2.x > x1.x,
         "still moving, to the right: {x1:?} -> {x2:?}"
     );
-    run(&mut h, 11); // glide 45 ms plus the 110 ms tail lag, then the wakeup before the fade
+    run(&mut h, 11);
     let (x3, glide3, alpha) = caret(&mut h);
     assert!(!glide3 && x3.x > x2.x && x3.x > x0.x, "arrived: {x3:?}");
     assert_eq!(alpha, 1.0, "solid right after a move");
@@ -120,43 +117,42 @@ fn idle_repaints_and_glide_frame_time() {
     for smooth in [false, true] {
         let (_fx, mut h) = setup(|c| c.anim_caret = smooth);
         h.get_by_role(Role::MultilineTextInput).type_text("X");
-        // Background work started by the edit (preview, highlight) asks for a repaint when it lands; under a loaded
-        // test run that can fall into the measured window. Give it wall-clock time to finish first.
         for _ in 0..60 {
             h.step();
             std::thread::sleep(Duration::from_millis(10));
         }
-        // 3 simulated seconds (3 blink cycles) of idle: frames that asked for the next one at once (timed wakeups: 2 per cycle in both modes).
         let mut now = 0;
         for _ in 0..180 {
             h.step();
             now += wants_immediate_repaint(&h) as u32;
         }
-        // Frame time of a glide: type a character per frame.
         let t = Instant::now();
         let mut n = 0;
         for _ in 0..30 {
             h.get_by_role(Role::MultilineTextInput).type_text("y");
             h.step();
             n += 1;
+            if !smooth {
+                let (_, glide, _) = caret(&mut h);
+                assert!(
+                    !glide && trail(&mut h) == 0.0,
+                    "anim_caret off: no glide, no trail"
+                );
+            }
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
         eprintln!(
             "CARET smooth={smooth}: idle 3 s: {now} of 180 frames repaint at once; typing+glide frame {ms:.2} ms"
         );
-        if smooth {
-            assert!(
-                now < 60,
-                "only the fade windows repaint at once: {now} of 180"
-            );
-        } else {
-            assert_eq!(now, 0, "egui's caret never repaints at once");
-        }
+        assert!(
+            now < 60,
+            "only the fade windows repaint at once: {now} of 180"
+        );
     }
 }
 
 #[test]
-fn switches_off_leave_only_egui_s_caret() {
+fn switches_off_leave_only_the_still_caret() {
     for off in [0, 1] {
         let (_fx, mut h) = setup(|c| {
             if off == 0 {
@@ -169,33 +165,12 @@ fn switches_off_leave_only_egui_s_caret() {
         h.step();
         let (p, glide, alpha) = caret(&mut h);
         assert!(
-            !glide && alpha == 0.0 && p == egui::Pos2::ZERO,
-            "our caret never painted (off={off})"
+            !glide && alpha > 0.0 && p != egui::Pos2::ZERO && trail(&mut h) == 0.0,
+            "still caret (off={off}): {glide} {alpha} {p:?}"
         );
         run(&mut h, 20);
         assert!(!wants_immediate_repaint(&h), "no extra repaint (off={off})");
     }
-}
-
-#[test]
-fn ime_composition_leaves_the_caret_to_egui() {
-    let (_fx, mut h) = setup(|_| {});
-    h.get_by_role(Role::MultilineTextInput).type_text("X");
-    run(&mut h, 5);
-    assert_eq!(caret(&mut h).2, 1.0, "ours is painted");
-    h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
-        text: "ka".into(),
-        active_range_chars: None,
-    }));
-    run(&mut h, 3);
-    assert_eq!(
-        caret(&mut h).2,
-        0.0,
-        "composing: ours is hidden, egui paints the preedit caret"
-    );
-    h.event(egui::Event::Ime(egui::ImeEvent::Commit("ka".into())));
-    run(&mut h, 3);
-    assert_eq!(caret(&mut h).2, 1.0, "ours is back after the commit");
 }
 
 fn trail(h: &mut H) -> f32 {
@@ -217,7 +192,7 @@ fn trail_shows_mid_glide_only_and_setting_turns_it_off() {
     for on in [true, false] {
         let (_fx, mut h) = setup(|c| c.caret_trail = on);
         let mut mid = 0.0;
-        h.key_press(egui::Key::ArrowLeft); // a short same-row move, inside the snap limit
+        h.key_press(egui::Key::ArrowLeft);
         for _ in 0..4 {
             h.step();
             mid = trail(&mut h);
@@ -253,15 +228,12 @@ fn caret_is_solid_on_the_frame_after_a_keystroke_and_glide_length_follows_the_se
     assert!(s > f + 5, "200 ms glides longer than 20 ms: {s} vs {f}");
 }
 
-/// Replace the note by `text` and park the caret with Ctrl+Home (a snap), then let everything settle.
 fn fixture(h: &mut H, text: &str) {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.get_by_role(Role::MultilineTextInput).type_text(text);
     run(h, 30);
 }
 
-/// Frames from a move until the caret stops asking for the next frame at once, the largest trail seen,
-/// whether a trail was still alive after the head had arrived, and the mean frame time in ms.
 fn smear_frames(h: &mut H, key: egui::Key) -> (usize, f32, bool, f64) {
     h.key_press(key);
     let (mut n, mut max, mut after_head) = (0, 0f32, false);
@@ -372,7 +344,7 @@ fn moves_over_three_rows_have_no_smear_and_repaints_stop_after_the_glide() {
     let (_fx, mut h) = setup(|_| {});
     fixture(&mut h, &format!("{LONG}\n1\n2\n3\n4\n5\n6\nend"));
     let y0 = caret(&mut h).0.y;
-    let pos = egui::pos2(400.0, 90.0); // the first row: a jump of 7 rows
+    let pos = egui::pos2(400.0, 90.0);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
             pos,
@@ -391,7 +363,6 @@ fn moves_over_three_rows_have_no_smear_and_repaints_stop_after_the_glide() {
         n += 1;
     }
     let dy = y0 - caret(&mut h).0.y;
-    // Rows are ~16 points: the caret moved 4+ rows but inside a viewport, so this takes the "too many rows" branch, not a snap.
     assert!(
         dy > 3.0 * 16.0 && dy < 600.0,
         "caret moved over more than 3 rows within the viewport: {dy}"

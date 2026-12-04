@@ -1,4 +1,3 @@
-//! IS-33: a file that cannot be opened keeps its tab, showing why, with Retry / Reveal / Close.
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
@@ -33,7 +32,6 @@ fn failed_open_shows_panel_and_enter_retries() {
     h.get_by_label("Close");
     let p = shot(&mut h, "open_failed");
     eprintln!("screenshot {}", p.display());
-    // The file appears; Enter (Retry has focus) loads it.
     std::fs::write(&missing, "# Now here\n").expect("write");
     h.key_press(egui::Key::Enter);
     settle(&mut h);

@@ -1,5 +1,3 @@
-//! A note that is closed, changed on disk and opened again must not show the preview of the old text.
-//! Also tests the >150ms "Updating preview…" staleness cue without layout shift (IS-10).
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
@@ -51,7 +49,6 @@ fn reopened_note_is_parsed_again() {
         st.docs.get(&p).map(|d| d.text.clone()).as_deref(),
         Some("# New heading\n\n[new](https://new.test)\n")
     );
-    // The shown preview is of the new text, whether its parse came from the background open or the preview itself.
     let hits: Vec<&str> = st
         .ui
         .md_preview
@@ -132,10 +129,8 @@ fn stale_big_note_shows_updating_overlay_without_layout_shift() {
         select: None,
     });
     h.step();
-    // Wait past DEBOUNCE (150ms) so update_parse submits to the paused worker.
     std::thread::sleep(Duration::from_millis(180));
     h.step();
-    // Wait past STALE_CUE_AFTER (150ms) so the "Updating preview…" overlay appears.
     std::thread::sleep(Duration::from_millis(180));
     h.step();
     h.step();

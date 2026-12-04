@@ -85,7 +85,6 @@ fn undo_and_redo_leave_the_caret_where_the_change_was() {
     settle(&mut h);
     assert_eq!(text(&mut h, &p), "alpha XYbeta gamma delta\n");
     select(&mut h, 22..22);
-    // The caret move is its own history step; one press must still reach the text change.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     settle(&mut h);
     assert_eq!(text(&mut h, &p), "alpha beta gamma delta\n");
@@ -135,7 +134,6 @@ fn animation_speed_setting_reaches_the_style() {
         "speed 1 is the default pace"
     );
     h.state_mut().app().state.config.anim_speed = 2.0;
-    // The settings dialog runs this after every change; the theme rebuilds its styles on the bump.
     iron_sheets_app_core::settings_model::apply(&mut h.state_mut().app().state, false);
     settle(&mut h);
     assert_eq!(
@@ -155,7 +153,6 @@ fn context_menu_in_text_and_below_it() {
     h.get_by_label_contains("Select all").click();
     settle(&mut h);
     assert_eq!(caret(&mut h), Some(0..31), "select all");
-    // A right-click inside the selection keeps it (egui collapses it on the press; the menu puts it back).
     let r = h.get_by_role(Role::MultilineTextInput).rect();
     let pos = r.min + egui::vec2(40.0, 8.0);
     h.hover_at(pos);
@@ -175,7 +172,6 @@ fn context_menu_in_text_and_below_it() {
     );
     h.key_press(egui::Key::Escape);
     settle(&mut h);
-    // Empty space below the text: the menu opens, the caret goes to the text end without selecting.
     let r = h.get_by_role(Role::MultilineTextInput).rect();
     h.hover_at(egui::pos2(r.center().x, r.max.y - 20.0));
     h.get_by_role(Role::MultilineTextInput).click_secondary();

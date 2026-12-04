@@ -1,4 +1,3 @@
-#![allow(clippy::collapsible_if)]
 mod common;
 
 #[path = "it/alt_keys.rs"]
@@ -27,20 +26,28 @@ mod caret_anim;
 #[cfg(feature = "codehl")]
 #[path = "it/codehl.rs"]
 mod codehl;
+#[path = "it/compact.rs"]
+mod compact;
 #[path = "it/dead_links.rs"]
 mod dead_links;
 #[path = "it/deleted_open.rs"]
 mod deleted_open;
+#[path = "it/dock.rs"]
+mod dock;
 #[path = "it/editor.rs"]
 mod editor;
 #[path = "it/editor_easy.rs"]
 mod editor_easy;
+#[path = "it/editor_engine.rs"]
+mod editor_engine;
 #[path = "it/editor_tree.rs"]
 mod editor_tree;
 #[path = "it/editor_ux.rs"]
 mod editor_ux;
 #[path = "it/editor_zoom.rs"]
 mod editor_zoom;
+#[path = "it/embeds.rs"]
+mod embeds;
 #[cfg(feature = "excalidraw")]
 #[path = "it/excalidraw.rs"]
 mod excalidraw;
@@ -63,6 +70,9 @@ mod git_v2;
 mod hl_screens;
 #[path = "it/hover.rs"]
 mod hover;
+#[cfg(feature = "i18n")]
+#[path = "it/i18n.rs"]
+mod i18n;
 #[path = "it/images.rs"]
 mod images;
 #[cfg(feature = "kanban")]
@@ -75,16 +85,25 @@ mod layout;
 mod ligatures;
 #[path = "it/ligatures_preview.rs"]
 mod ligatures_preview;
+#[path = "it/link_names.rs"]
+mod link_names;
 #[path = "it/links_dnd.rs"]
 mod links_dnd;
 #[path = "it/lists_big.rs"]
 mod lists_big;
+#[path = "it/live.rs"]
+mod live;
 #[cfg(feature = "typst")]
 #[path = "it/math_auto.rs"]
 mod math_auto;
 #[cfg(feature = "typst")]
+#[path = "it/math_select.rs"]
+mod math_select;
+#[cfg(feature = "typst")]
 #[path = "it/math_syntax.rs"]
 mod math_syntax;
+#[path = "it/md_fixes.rs"]
+mod md_fixes;
 #[path = "it/md_preview.rs"]
 mod md_preview;
 #[path = "it/menus_ctx.rs"]
@@ -111,12 +130,33 @@ mod open_big;
 mod open_failed;
 #[path = "it/open_lazy.rs"]
 mod open_lazy;
+#[path = "it/own_editor.rs"]
+mod own_editor;
+#[path = "it/own_editor_big.rs"]
+mod own_editor_big;
+#[path = "it/own_editor_edit.rs"]
+mod own_editor_edit;
+#[path = "it/own_editor_keys.rs"]
+mod own_editor_keys;
+#[path = "it/own_integration.rs"]
+mod own_integration;
 #[path = "it/panels.rs"]
 mod panels;
+#[path = "it/pasted_images.rs"]
+mod pasted_images;
+#[cfg(feature = "pdf-view")]
+#[path = "it/pdf.rs"]
+mod pdf;
+#[cfg(feature = "plugins")]
+#[path = "it/plugins.rs"]
+mod plugins;
 #[path = "it/preview_bugs.rs"]
 mod preview_bugs;
 #[path = "it/preview_c2.rs"]
 mod preview_c2;
+#[cfg(feature = "typst")]
+#[path = "it/preview_look.rs"]
+mod preview_look;
 #[cfg(feature = "typst")]
 #[path = "it/preview_stable.rs"]
 mod preview_stable;
@@ -124,6 +164,10 @@ mod preview_stable;
 mod render;
 #[path = "it/restore_prefetch.rs"]
 mod restore_prefetch;
+#[path = "it/scroll_align.rs"]
+mod scroll_align;
+#[path = "it/scroll_jump.rs"]
+mod scroll_jump;
 #[path = "it/settings.rs"]
 mod settings;
 #[path = "it/settings_tree.rs"]
@@ -133,20 +177,29 @@ mod sidebar_width;
 #[cfg(all(feature = "calendar", feature = "git", feature = "typst"))]
 #[path = "it/sidecollapse.rs"]
 mod sidecollapse;
+#[cfg(feature = "spell")]
+#[path = "it/spell.rs"]
+mod spell;
 #[path = "it/startup_ux.rs"]
 mod startup_ux;
 #[path = "it/sync_enable.rs"]
 mod sync_enable;
+#[path = "it/themes.rs"]
+mod themes;
 #[path = "it/title_bar.rs"]
 mod title_bar;
 #[path = "it/trash.rs"]
 mod trash;
 #[path = "it/tree_dnd.rs"]
 mod tree_dnd;
+#[path = "it/tree_link.rs"]
+mod tree_link;
 #[path = "it/tree_states.rs"]
 mod tree_states;
 #[path = "it/tree_ux.rs"]
 mod tree_ux;
+#[path = "it/typewriter.rs"]
+mod typewriter;
 #[cfg(feature = "typst")]
 #[path = "it/typst_ui.rs"]
 mod typst_ui;
@@ -178,7 +231,20 @@ mod uxpolish;
 mod viewmenu;
 #[path = "it/viewports.rs"]
 mod viewports;
+#[path = "it/vlinks.rs"]
+mod vlinks;
 #[path = "it/watch_limit.rs"]
 mod watch_limit;
 #[path = "it/wiki_nonblock.rs"]
 mod wiki_nonblock;
+
+#[path = "e2e/driver.rs"]
+mod driver;
+#[path = "e2e/tier1_core.rs"]
+mod tier1_core;
+#[path = "e2e/tier1_excalidraw_m3.rs"]
+mod tier1_excalidraw_m3;
+#[path = "e2e/tier1_git_m4.rs"]
+mod tier1_git_m4;
+#[path = "e2e/tier1_ux_m2.rs"]
+mod tier1_ux_m2;

@@ -1,4 +1,3 @@
-//! Wave A bug regressions (bugs3).
 use crate::common::*;
 use egui::{Event, vec2};
 use egui_kittest::Harness;
@@ -25,8 +24,6 @@ fn sidebar_edge(h: &H) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// Shrinking the window and growing it again with the pointer held down (a window-edge drag) must bring the pane back
-/// to the stored width and leave the stored width alone.
 #[test]
 fn sidebar_grows_back_after_window_shrink() {
     let (_fx, mut h) = ready();
@@ -69,10 +66,19 @@ fn pixel(img: &egui::ColorImage, p: egui::Pos2) -> egui::Color32 {
     img.pixels[(p.y as usize) * img.width() + p.x as usize]
 }
 
-/// Hovering a view-mode segment or the Sync chip changes its fill and moves nothing; the selected segment reacts too.
 #[test]
 fn toolbar_controls_show_hover_without_moving() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    fn control<'a>(h: &'a H, label: &'a str) -> egui_kittest::Node<'a> {
+        h.query_all_by_label(label)
+            .find(|n| {
+                matches!(
+                    n.accesskit_node().role(),
+                    egui::Role::Button | egui::Role::CheckBox
+                )
+            })
+            .unwrap_or_else(|| panic!("button {label}"))
+    }
     for dark in [false, true] {
         let fx = Fx::new();
         let mut o = fx.opts(vec![fx.notes()]);
@@ -100,9 +106,12 @@ fn toolbar_controls_show_hover_without_moving() {
         for label in ["Source", "Split", "Preview", "Sync"] {
             h.event(Event::PointerMoved(away));
             settle(&mut h);
-            let rect = h.get_by_label(label).rect();
+            let rect = control(&h, label).rect();
+            assert!(
+                rect.width() < 30.0,
+                "{label}: an icon button, not text: {rect:?}"
+            );
             let rest = h.render().expect("render");
-            // Left padding of the button, clear of the text.
             let probe = egui::pos2(rect.min.x + 2.0, rect.center().y);
             let before = pixel(
                 &egui::ColorImage::from_rgba_unmultiplied(
@@ -113,11 +122,7 @@ fn toolbar_controls_show_hover_without_moving() {
             );
             h.event(Event::PointerMoved(rect.center()));
             settle(&mut h);
-            assert_eq!(
-                h.get_by_label(label).rect(),
-                rect,
-                "{label}: moved on hover"
-            );
+            assert_eq!(control(&h, label).rect(), rect, "{label}: moved on hover");
             let hov = h.render().expect("render");
             let after = pixel(
                 &egui::ColorImage::from_rgba_unmultiplied(

@@ -1,4 +1,3 @@
-//! Search, outline and links keyboard + empty states (IS-24/25/34), inline display-math errors (IS-18).
 use crate::common::*;
 use egui::{Event, Key};
 use egui_kittest::Harness;
@@ -108,7 +107,7 @@ fn search_preselects_first_hit_and_keyboard_opens_second() {
         assert!(hits.len() >= 3, "hits {hits:?}");
         assert_eq!(m.selected(), Some(hits[0]), "first hit preselected");
         let path = |row: usize| match m.rows()[row] {
-            SearchRow::Hit(g, _) | SearchRow::File(g) => m.group(g).path.clone(),
+            SearchRow::Hit(g, _) | SearchRow::File(g) => m.group(g).path.to_path_buf(),
         };
         (path(hits[0]), path(hits[1]))
     };
@@ -119,7 +118,7 @@ fn search_preselects_first_hit_and_keyboard_opens_second() {
     shot(&mut h, "ux-w3-02-search-keyboard");
     assert_eq!(
         st(&mut h).tabs.active_path().map(|p| p.to_path_buf()),
-        Some(second.clone())
+        Some(second)
     );
     let _ = first;
 }
@@ -130,7 +129,6 @@ fn outline_keyboard_moves_cursor_to_heading() {
     let mut h = ready(&fx);
     open(&mut h, fx.notes().join("Reading.md"));
     view(&mut h, SidebarView::Outline);
-    // Focus the list (what Tab does), then Down + Enter jumps to "Books" (line 2) and leaves the text alone.
     h.ctx
         .memory_mut(|m| m.request_focus(egui::Id::NULL.with("outline_keys")));
     h.step();
@@ -168,7 +166,6 @@ fn links_keyboard_opens_target() {
             .any(|r| matches!(r, LinkRow::Back { .. }))
     });
     settle(&mut h);
-    // Open Ideas through its backlink row; Down + Enter then opens the first selectable row of Ideas' links.
     h.get_by_label("Ideas \u{2014} line 3").click();
     settle(&mut h);
     wait(&mut h, "links of Ideas", |s| {
@@ -194,7 +191,6 @@ fn links_keyboard_opens_target() {
             other => panic!("first selectable row: {other:?}"),
         }
     };
-    // Opening a note hands focus to its editor; give the list focus again (what Tab does).
     h.ctx
         .memory_mut(|m| m.request_focus(egui::Id::NULL.with("links_keys")));
     h.step();

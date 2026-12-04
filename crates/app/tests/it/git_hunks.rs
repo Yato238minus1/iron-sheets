@@ -1,5 +1,3 @@
-//! Hunk popup: opens from a click on a gutter bar and from the keyboard, reverts as an undoable edit, stages and unstages
-//! one change, walks the changes with Alt+] and Alt+[.
 use crate::common::*;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -55,7 +53,6 @@ fn wait(h: &mut H, secs: u64, mut f: impl FnMut(&mut H) -> bool) -> bool {
 
 const BASE: &str = "# Hunks\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\n";
 
-/// `BASE` with line 3 changed, line 12 deleted and a line added after line 20.
 fn edited() -> String {
     let mut v: Vec<String> = BASE.lines().map(str::to_string).collect();
     v[2] = "line 3 changed".into();
@@ -64,7 +61,6 @@ fn edited() -> String {
     v.join("\n") + "\n"
 }
 
-/// A repo with `Hunks.md` committed as `BASE`, the file on disk edited and opened in the editor, marks arrived.
 fn setup() -> (Fx, H, PathBuf) {
     let fx = Fx::new();
     let notes = fx.notes();
@@ -123,7 +119,6 @@ fn text(h: &mut H, note: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Screen position of the change bar of 0-based `line`: just left of the editor text, in the row of that line.
 fn bar_at(h: &mut H, line: u32) -> egui::Pos2 {
     let r = h.get_by_role(Role::MultilineTextInput).rect();
     let lh = st(h).ui.theme.editor.line_height;
@@ -153,7 +148,6 @@ fn clicking_a_gutter_bar_opens_the_popup_and_r_reverts_that_change_as_one_undo()
     shot(&mut h, "git_hunk_gutter");
     assert_eq!(shown(&mut h), None);
 
-    // Line 3 (0-based 2) changed: the bar there opens the popup with the old and the new line.
     let p = bar_at(&mut h, 2);
     click(&mut h, p);
     assert_eq!(
@@ -168,7 +162,6 @@ fn clicking_a_gutter_bar_opens_the_popup_and_r_reverts_that_change_as_one_undo()
     );
     shot(&mut h, "git_hunk_popup_modified");
 
-    // R reverts it: the text is the edited one with only that change undone; one Ctrl+Z puts it back.
     let before = text(&mut h, &note);
     h.key_press(egui::Key::R);
     settle(&mut h);
@@ -194,19 +187,18 @@ fn keyboard_opens_walks_the_changes_stages_unstages_and_esc_closes() {
     }
     let (fx, mut h, note) = setup();
     let notes = fx.notes();
-    let arg = note.to_string_lossy().into_owned();
-    // Caret on line 3: `git.hunk` shows that change. Typing a letter later must not edit the note.
+    let arg = note.clone();
     st(&mut h).tabs.active_tab_mut().unwrap().pending_cursor = Some(12..12);
     settle(&mut h);
     st(&mut h).commands.push(Command::Module {
         id: "git.hunk",
-        arg: arg.clone(),
+        path: arg.clone(),
+        arg: String::new(),
     });
     settle(&mut h);
     assert_eq!(shown(&mut h), Some((DiffKind::Modified, 2)));
     let before = text(&mut h, &note);
 
-    // Alt+] walks to the next change (the deletion), then the added line, then wraps; Alt+[ goes back.
     for want in [
         (DiffKind::Deleted, 11),
         (DiffKind::Added, 19),
@@ -235,7 +227,6 @@ fn keyboard_opens_walks_the_changes_stages_unstages_and_esc_closes() {
         "navigating and the popup keys typed nothing"
     );
 
-    // S stages only that change.
     h.key_press(egui::Key::S);
     assert!(wait(&mut h, 10, |h| GitModule::of(st(h))
         .and_then(|g| g.last_outcome().cloned())
@@ -259,18 +250,19 @@ fn keyboard_opens_walks_the_changes_stages_unstages_and_esc_closes() {
     );
     shot(&mut h, "git_hunk_staged");
 
-    // Reopen it and U takes it out again; a second U says it is not staged.
     for want_ok in [true, false] {
         st(&mut h).tabs.active_tab_mut().unwrap().pending_cursor = Some(0..0);
         settle(&mut h);
         st(&mut h).commands.push(Command::Module {
             id: "git.hunk_next",
-            arg: arg.clone(),
+            path: arg.clone(),
+            arg: String::new(),
         });
         settle(&mut h);
         st(&mut h).commands.push(Command::Module {
             id: "git.hunk_next",
-            arg: arg.clone(),
+            path: arg.clone(),
+            arg: String::new(),
         });
         settle(&mut h);
         assert_eq!(shown(&mut h), Some((DiffKind::Deleted, 11)));
@@ -294,10 +286,10 @@ fn keyboard_opens_walks_the_changes_stages_unstages_and_esc_closes() {
         "the refusal is shown"
     );
 
-    // Esc closes.
     st(&mut h).commands.push(Command::Module {
         id: "git.hunk",
-        arg,
+        path: arg,
+        arg: String::new(),
     });
     settle(&mut h);
     assert!(shown(&mut h).is_some());
@@ -312,11 +304,10 @@ fn the_popup_closes_on_an_edit_a_press_elsewhere_and_without_changes_says_so() {
         return;
     }
     let (_fx, mut h, note) = setup();
-    let arg = note.to_string_lossy().into_owned();
+    let arg = note.clone();
     let p = bar_at(&mut h, 2);
     click(&mut h, p);
     assert!(shown(&mut h).is_some());
-    // The note changes under it: closed.
     {
         let doc = st(&mut h).docs.get_mut(&note).unwrap();
         doc.text.push_str("more\n");
@@ -324,12 +315,11 @@ fn the_popup_closes_on_an_edit_a_press_elsewhere_and_without_changes_says_so() {
     }
     settle(&mut h);
     assert_eq!(shown(&mut h), None);
-    // A press elsewhere closes it too.
-    // (Once the marks of the new text have arrived.)
     assert!(wait(&mut h, 10, |h| {
         st(h).commands.push(Command::Module {
             id: "git.hunk",
-            arg: arg.clone(),
+            path: arg.clone(),
+            arg: String::new(),
         });
         h.step();
         h.step();
@@ -339,7 +329,6 @@ fn the_popup_closes_on_an_edit_a_press_elsewhere_and_without_changes_says_so() {
     let r = h.get_by_role(Role::MultilineTextInput).rect();
     click(&mut h, egui::pos2(r.center().x, r.bottom() - 30.0));
     assert_eq!(shown(&mut h), None);
-    // A note with no change says so instead of opening an empty popup.
     git(&_fx.notes(), &["checkout", "--", "Hunks.md"]);
     let doc = st(&mut h).docs.get_mut(&note).unwrap();
     doc.text = BASE.into();
@@ -347,7 +336,8 @@ fn the_popup_closes_on_an_edit_a_press_elsewhere_and_without_changes_says_so() {
     assert!(wait(&mut h, 10, |h| marks(h, &note).is_empty()));
     st(&mut h).commands.push(Command::Module {
         id: "git.hunk",
-        arg,
+        path: arg,
+        arg: String::new(),
     });
     settle(&mut h);
     assert_eq!(shown(&mut h), None);
@@ -370,10 +360,10 @@ fn the_popup_waits_for_marks_of_the_current_text() {
         doc.text.push_str("typed\n");
         doc.touch();
     }
-    // Within the 150 ms debounce the cached marks are for the older text: no popup, a message instead.
     st(&mut h).commands.push(Command::Module {
         id: "git.hunk",
-        arg: note.to_string_lossy().into_owned(),
+        path: note,
+        arg: String::new(),
     });
     h.step();
     h.step();
@@ -384,4 +374,26 @@ fn the_popup_waits_for_marks_of_the_current_text() {
             .current()
             .is_some_and(|m| m.text.contains("being updated"))
     );
+}
+
+#[test]
+fn the_popup_is_anchored_at_its_change() {
+    if !has_git() {
+        return;
+    }
+    let (_fx, mut h, _note) = setup();
+    let bar = bar_at(&mut h, 2);
+    click(&mut h, bar);
+    assert_eq!(shown(&mut h), Some((DiffKind::Modified, 2)));
+    let popup = h.get_by_label_contains("Changed line 3").rect();
+    let lh = st(&mut h).ui.theme.editor.line_height;
+    assert!(
+        popup.top() >= bar.y - 1.0 && popup.top() < bar.y + 2.0 * lh,
+        "the popup starts under the changed row: {popup:?} vs bar {bar:?}"
+    );
+    for _ in 0..5 {
+        h.step();
+    }
+    let again = h.get_by_label_contains("Changed line 3").rect();
+    assert_eq!(again.top(), popup.top());
 }

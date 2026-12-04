@@ -1,4 +1,3 @@
-//! Regression tests for preview bugs reported by the user (sticky bullet spacing, scroll drift).
 use crate::common::*;
 use iron_sheets::command::Command;
 use iron_sheets_core::config::ViewMode;
@@ -39,8 +38,6 @@ fn settle_unlaid(h: &mut H) {
     run(h, 5);
 }
 
-/// A block with the same content as an earlier one (a repeated list item) took the cached layout without taking
-/// its height, so it kept the estimate for good and the list looked spread out.
 #[test]
 fn repeated_blocks_get_their_exact_height() {
     let fx = Fx::new();
@@ -75,7 +72,6 @@ fn repeated_blocks_get_their_exact_height() {
     );
 }
 
-/// Wheel-scroll through a long note in split view: the preview's top line stays near the editor's.
 #[test]
 fn preview_follows_editor_while_scrolling_a_long_note() {
     let fx = Fx::new();
@@ -83,7 +79,7 @@ fn preview_follows_editor_while_scrolling_a_long_note() {
     std::fs::write(&p, mixed_note(300)).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
     h.state_mut().app().state.commands.push(Command::OpenPath {
-        path: p.clone(),
+        path: p,
         new_tab: true,
         line: None,
     });

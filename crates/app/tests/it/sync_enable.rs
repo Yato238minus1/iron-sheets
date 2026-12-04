@@ -1,4 +1,3 @@
-//! Switching synchronized scrolling on brings the preview to the editor's position.
 use crate::common::*;
 use egui::vec2;
 use egui_kittest::Harness;
@@ -42,7 +41,6 @@ fn enabling_sync_moves_the_preview_to_the_editor() {
     });
     steps(&mut h, 800);
     let tab = st(&mut h).tabs.active.unwrap();
-    // Sync off: scroll only the editor far down.
     st(&mut h).tabs.tabs[tab].editor_scroll.force = Some(6000.0);
     steps(&mut h, 300);
     let (eo, po) = (

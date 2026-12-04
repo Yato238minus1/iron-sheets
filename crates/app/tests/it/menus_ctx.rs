@@ -1,4 +1,3 @@
-//! Right-clicking while a context menu is open must open the new menu and keep it open.
 use crate::common::*;
 use egui::{Event, Modifiers, PointerButton};
 use egui_kittest::kittest::Queryable;
@@ -53,23 +52,19 @@ fn second_right_click_keeps_the_new_menu_open() {
 
     right_click(&mut h, empty(420.0));
     assert!(has(&h, "Collapse all"), "tree menu opens");
-    // another spot of the same empty space
     right_click(&mut h, empty(650.0));
     assert!(
         has(&h, "Collapse all"),
         "tree menu stays open after a second right-click on empty space"
     );
-    // a tree row
     right_click(&mut h, row);
     assert!(
         has(&h, "Copy path"),
         "row menu opens over the empty-space menu"
     );
     assert!(!has(&h, "Collapse all"));
-    // empty space again, from the row menu
     right_click(&mut h, empty(650.0));
     assert!(has(&h, "Collapse all"), "tree menu opens over the row menu");
-    // the editor
     right_click(&mut h, editor);
     assert!(
         has(&h, "Select all"),

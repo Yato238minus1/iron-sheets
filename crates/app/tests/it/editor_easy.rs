@@ -68,7 +68,6 @@ fn ctrl_h_focuses_replace_enter_replaces_and_ctrl_alt_enter_replaces_all() {
     let (_fx, mut h) = open("T.md", "foo foo foo foo\n");
     h.key_press_modifiers(Modifiers::COMMAND, Key::H);
     settle(&mut h);
-    // Ctrl+H focuses the replace field at once: put the query into the find field first.
     h.get_all_by_role(Role::TextInput)
         .next()
         .expect("find field")
@@ -147,12 +146,7 @@ fn mouse_side_buttons_and_toolbar_arrows_navigate_history() {
     press(&mut h, egui::PointerButton::Extra1);
     assert_eq!(active(&mut h), Some(a.clone()), "back button goes back");
     press(&mut h, egui::PointerButton::Extra2);
-    assert_eq!(
-        active(&mut h),
-        Some(b.clone()),
-        "forward button goes forward"
-    );
-    // Toolbar arrow: the back arrow is a labelled button.
+    assert_eq!(active(&mut h), Some(b), "forward button goes forward");
     h.get_by_label("Back (Alt+Left)").click();
     settle(&mut h);
     assert_eq!(active(&mut h), Some(a));
@@ -183,7 +177,6 @@ fn line_numbers_gutter_screenshots() {
         "the text moves right by the gutter width"
     );
     shot(&mut h, "editor-easy-gutter-on");
-    // Scrolled down, three-digit numbers.
     h.state_mut()
         .app()
         .state
@@ -275,13 +268,11 @@ fn replace_field_focus_is_one_shot() {
     settle(&mut h);
     h.key_press(Key::Enter);
     settle(&mut h);
-    // Back to the find field: typing there must stay there.
     h.get_all_by_role(Role::TextInput)
         .next()
         .expect("find field")
         .click();
     settle(&mut h);
-    // Raw text events, like a keyboard: `type_text` would refocus the node itself.
     for _ in 0..2 {
         h.event(egui::Event::Text("o".into()));
         settle(&mut h);

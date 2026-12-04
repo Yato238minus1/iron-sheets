@@ -1,4 +1,3 @@
-//! Middle-click opens in a new tab on search hits, link rows and editor wiki-links; tab menu and free strip space.
 use crate::common::*;
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2};
@@ -15,7 +14,6 @@ fn st(h: &mut H) -> &mut AppState {
 }
 
 fn setup() -> (Fx, H) {
-    // Short frames: a double-click needs both clicks within egui's time window.
     let fx = Fx::new();
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.02);
     let t = Instant::now();
@@ -115,7 +113,6 @@ fn middle_click_on_an_editor_wiki_link_opens_a_new_tab() {
     open(&mut h, note);
     let r = h.get_by_role(Role::MultilineTextInput).rect();
     let p = r.min + egui::vec2(40.0, 10.0);
-    // egui-winit sends the PRIMARY selection paste with a middle press on Linux: it must not land in the note.
     h.event(Event::PointerMoved(p));
     h.step();
     h.event(Event::PointerButton {
@@ -160,7 +157,6 @@ fn tab_menu_closes_to_the_right_and_free_strip_space_opens_a_tab() {
         settle(&mut h);
     }
     assert_eq!(tabs(&mut h).len(), 3);
-    // Free space right of the last tab: double-click opens one more tab.
     let last = h.get_by_role_and_label(Role::Tab, "Reading.md").rect();
     let free = egui::pos2(last.right() + 80.0, last.center().y);
     h.event(Event::PointerMoved(free));
@@ -182,7 +178,6 @@ fn tab_menu_closes_to_the_right_and_free_strip_space_opens_a_tab() {
         4,
         "double-click on free space opens a tab"
     );
-    // Context menu on the first tab.
     h.get_by_role_and_label(Role::Tab, "Welcome.md")
         .click_secondary();
     settle(&mut h);

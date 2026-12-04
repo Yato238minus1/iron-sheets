@@ -1,6 +1,3 @@
-//! Frame times for the UX polish work: a font size change on the 100k-word note and the tab strip with 30 long names.
-//! Run with `cargo test --release -p iron-sheets --test perf -- uxpolish_perf:: --nocapture --test-threads 1`. Uses only
-//! APIs that exist before the change as well, so the same file runs against the base copy.
 use crate::common::*;
 use egui::Event;
 use egui_kittest::Harness;
@@ -60,7 +57,6 @@ fn words_note() -> String {
     s
 }
 
-/// Font size change (what Ctrl+wheel does): the frame that applies the new size and the frames after it.
 #[test]
 fn uxperf_font_zoom_on_100k_words() {
     for mode in [ViewMode::Source, ViewMode::Split] {
@@ -113,7 +109,6 @@ fn uxperf_font_zoom_on_100k_words() {
     }
 }
 
-/// Idle frame time of the tab strip with 30 tabs of long names, against one tab.
 #[test]
 fn uxperf_tab_strip_30_long_names() {
     let fx = Fx::new();
@@ -143,7 +138,7 @@ fn uxperf_tab_strip_30_long_names() {
     for _ in 0..60 {
         one.push(frame(&mut h, vec![]));
     }
-    eprintln!("UXPERF tab strip, 1 tab: idle frame {}", stats(one));
+    eprintln!("UXPERF tab bar, 1 tab: idle frame {}", stats(one));
     for p in &paths[1..] {
         h.state_mut().app().state.commands.push(Command::OpenPath {
             path: p.clone(),
@@ -159,10 +154,9 @@ fn uxperf_tab_strip_30_long_names() {
     for _ in 0..60 {
         many.push(frame(&mut h, vec![]));
     }
-    eprintln!("UXPERF tab strip, 30 long tabs: idle frame {}", stats(many));
+    eprintln!("UXPERF tab bar, 30 long tabs: idle frame {}", stats(many));
 }
 
-/// Idle frame time with the file tree showing a nested, expanded folder structure (guides, row loop).
 #[test]
 fn uxperf_file_tree_nested_idle_frame() {
     let fx = Fx::new();

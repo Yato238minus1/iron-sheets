@@ -125,7 +125,6 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
     click_tree_item(&mut h, "diagram.excalidraw");
     let before_img = wait_nonblank_drawing(&mut h);
 
-    // Zoom toolbar: "+" updates zoom percentage, "100%" resets, "Fit" fits.
     click_label(&mut h, "+");
     assert!(
         h.query_by_label("125%").is_some(),
@@ -143,7 +142,6 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
         "Fit resets zoom readout to 100% (button + readout)"
     );
 
-    // Wheel zoom over drawing area changes zoom percentage and rendered pixels.
     let area = preview_area_rect(&h);
     let ppp = h.ctx.pixels_per_point();
     wheel_at(&mut h, area.center(), egui::vec2(0.0, 200.0));
@@ -168,7 +166,6 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
         "wheel zoom must visibly change the drawing"
     );
 
-    // Drag pan shifts rendered pixels relative to post-wheel image.
     let c = area.center();
     drag(&mut h, c, c + egui::vec2(80.0, 40.0), 8);
     let panned_img = render_pixels(&mut h);
@@ -177,8 +174,6 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
         "drag pan must visibly move the drawing"
     );
 
-    // Verify "Edit externally" button + tooltip presence (Export PNG is not present in this viewer;
-    // do not click Edit externally in headless tests as it spawns an OS viewer).
     let ext_btn = h
         .get_all_by_label("Edit externally")
         .next()
@@ -189,7 +184,6 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
     }
     assert!(has_label_contains(&h, "Open in the default app"));
 
-    // Toggle "Source" -> reveals editor with raw JSON, edit it, and switch back to Preview.
     h.get_all_by_label("Source")
         .last()
         .expect("Source button")
@@ -248,7 +242,6 @@ fn t1_f10_excalidraw_markdown_embed_and_click_open() {
         std::thread::sleep(Duration::from_millis(15));
     }
     let pos = embed_pos.expect("rendered Excalidraw embed");
-    // Hover over the rendered embed to verify its tooltip, then click to open.
     h.event(egui::Event::PointerMoved(pos));
     for _ in 0..14 {
         h.step();
@@ -299,7 +292,6 @@ fn t1_f10_excalidraw_text_search_and_rename_relink() {
     let mut h = launch_dt(fx.opts(vec![fx.notes()]), 0.05);
     wait_indexed(&mut h);
 
-    // Workspace search finds text in .excalidraw.md ## Text Elements.
     press_shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     type_text(&mut h, "GatewayNode");
     wait_until(
@@ -309,7 +301,6 @@ fn t1_f10_excalidraw_text_search_and_rename_relink() {
         |h| has_label_contains(h, "ArchDiagram.excalidraw.md"),
     );
 
-    // Switch to Files, open ArchRaw.excalidraw, rename via F2 -> confirm link update.
     switch_sidebar(&mut h, "Files");
     click_tree_item(&mut h, "ArchRaw.excalidraw");
     wait_until(&mut h, Duration::from_secs(5), "ArchRaw opened", |h| {
@@ -362,8 +353,7 @@ fn t1_f10_non_excalidraw_fallback() {
     assert!(editor_text(&h).contains("Fallback markdown."));
     assert!(h.query_by_label("Edit externally").is_none());
 
-    // Without excalidraw feature, .excalidraw may be hidden unless show_other_files or opened via palette/path.
-    let mut opts = fx.opts(vec![fx.notes(), raw.clone()]);
+    let mut opts = fx.opts(vec![fx.notes(), raw]);
     opts.config.show_other_files = true;
     drop(h);
     let h = launch(opts);

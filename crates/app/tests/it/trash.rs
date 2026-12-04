@@ -1,4 +1,3 @@
-//! "Move to trash" dialog: the "Do not show again" checkbox skips later confirmations.
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
@@ -8,13 +7,12 @@ fn do_not_show_again_skips_the_dialog_next_time() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
     settle(&mut h);
-    // Missing files: the move fails with a status error, so nothing lands in the OS trash.
     let (a, b) = (fx.notes().join("Gone1.md"), fx.notes().join("Gone2.md"));
     h.state_mut()
         .app()
         .state
         .commands
-        .push(Command::Trash { path: a.clone() });
+        .push(Command::Trash { path: a });
     settle(&mut h);
     shot(&mut h, "trash_dialog");
     h.get_by_label("Do not show again").click();

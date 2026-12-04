@@ -1,5 +1,3 @@
-//! UX leftovers: Sync versus the view-mode segments, the empty tab names, the sidebar tab row at narrow widths and the
-//! tree guides.
 use crate::common::*;
 use egui::{Role, vec2};
 use egui_kittest::Harness;
@@ -41,7 +39,6 @@ fn open_welcome(h: &mut H, fx: &Fx) {
     settle(h);
 }
 
-/// Pixels of a screenshot inside a node's rect (at scale 1).
 fn crop(img: &image::RgbaImage, r: egui::Rect) -> Vec<u8> {
     let (x0, y0) = (r.min.x.max(0.0) as u32, r.min.y.max(0.0) as u32);
     let (x1, y1) = (
@@ -68,7 +65,6 @@ fn sync_is_a_check_toggle_and_not_a_segment_of_the_view_mode() {
     settle(&mut h);
     st(&mut h).config.sync_scroll = true;
     settle(&mut h);
-    // Sync is a check box with a state; the modes are buttons.
     let sync = h.get_by_role_and_label(Role::CheckBox, "Sync");
     assert_eq!(
         sync.accesskit_node().toggled(),
@@ -83,7 +79,6 @@ fn sync_is_a_check_toggle_and_not_a_segment_of_the_view_mode() {
         crop(&on_img, split_rect),
         "chip and segment draw differently"
     );
-    // Turning Sync off changes the chip but leaves the Split segment (the selected mode) as it was.
     st(&mut h).config.sync_scroll = false;
     settle(&mut h);
     let off_img = image::open(shot(&mut h, "uxfix_sync_off_split"))
@@ -94,7 +89,6 @@ fn sync_is_a_check_toggle_and_not_a_segment_of_the_view_mode() {
         crop(&off_img, sync_rect),
         "the chip shows its state"
     );
-    // The Split segment keeps its filled look: its centre pixel is the selection fill in both states.
     let c = split_rect.left_top() + vec2(3.0, split_rect.height() / 2.0);
     assert_eq!(
         on_img.get_pixel(c.x as u32, c.y as u32),
@@ -115,16 +109,14 @@ fn empty_tab_uses_one_name_and_right_aligns_the_shortcuts() {
     let mut h = ready(&fx, vec2(1100.0, 720.0), |_| {});
     h.get_by_role_and_label(Role::Tab, "New tab");
     h.get_by_role_and_label(Role::Label, "New tab");
-    // One button per action; its accessible name carries the shortcut, which is drawn as separate text at the right edge.
-    h.get_by_role_and_label(Role::Button, "New note Ctrl+N");
-    h.get_by_role_and_label(Role::Button, "New untitled note");
+    h.get_by_role_and_label(Role::Button, "New note... Ctrl+N");
+    h.get_by_role_and_label(Role::Button, "Empty note (start typing)");
     let _ = shot(&mut h, "uxfix_empty_tab");
 }
 
 #[test]
 fn sidebar_tabs_fit_in_one_row_and_overflow_into_a_menu_when_narrow() {
     let fx = Fx::new();
-    // Wide pane: five tabs on one line.
     let mut h = ready(&fx, vec2(1100.0, 720.0), |c| {
         c.sidebar_width = 400.0;
         c.module_calendar = false;
@@ -138,7 +130,6 @@ fn sidebar_tabs_fit_in_one_row_and_overflow_into_a_menu_when_narrow() {
         "one row: {ys:?}"
     );
     let _ = shot(&mut h, "uxfix_sidebar_260");
-    // 140 px: the views that fit, the others behind the "…" button; picking one makes it the visible tab.
     let mut h = ready(&fx, vec2(1100.0, 720.0), |c| {
         c.sidebar_width = 140.0;
         c.module_calendar = false;
@@ -150,7 +141,7 @@ fn sidebar_tabs_fit_in_one_row_and_overflow_into_a_menu_when_narrow() {
         "inside the pane: {:?}",
         button.rect()
     );
-    h.get_by_label("…").click();
+    h.get_by_label("More views").click();
     settle(&mut h);
     let _ = shot(&mut h, "uxfix_sidebar_200_menu");
     h.get_by_label("Symbols").click();

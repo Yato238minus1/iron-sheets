@@ -1,4 +1,3 @@
-//! Integration & UI screenshot tests for M4 Git integration (G1–G2).
 use crate::common::*;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -97,7 +96,6 @@ fn git_repo_branch_tree_badges_and_ignored_dimming() {
     );
     run_git(&notes, &["commit", "-m", "initial commit"]);
 
-    // Create dirty states: M, A, D, ?, and ignored entries.
     std::fs::write(notes.join("Ideas.md"), "# Ideas\n\nModified line.\n").unwrap();
     std::fs::write(notes.join("Added.md"), "# Added\n\nStaged.\n").unwrap();
     run_git(&notes, &["add", "Added.md"]);
@@ -109,7 +107,6 @@ fn git_repo_branch_tree_badges_and_ignored_dimming() {
 
     let mut h = harness(fx.opts(vec![notes.clone()]));
     wait_git_ready(&mut h);
-    // Expand `secret` folder so `KeyNote.md` is visible for dimming check & screenshot.
     st(&mut h).tree.set_expanded(&notes.join("secret"), true);
     settle(&mut h);
 
@@ -123,7 +120,6 @@ fn git_repo_branch_tree_badges_and_ignored_dimming() {
     );
     settle(&mut h);
 
-    // Status bar shows branch name and dirty count.
     assert!(
         h.query_by_label("main").is_some(),
         "branch 'main' in status bar"
@@ -133,7 +129,6 @@ fn git_repo_branch_tree_badges_and_ignored_dimming() {
         "dirty indicator in status bar"
     );
 
-    // Verify per-file git status & ignored exclusion from dirty_count.
     {
         let snap = GitModule::of(st(&mut h)).unwrap().snapshot();
         assert_eq!(
@@ -157,14 +152,12 @@ fn git_repo_branch_tree_badges_and_ignored_dimming() {
             Some(GitFileStatus::Ignored)
         );
         assert_eq!(snap.status_of(&notes.join("Welcome.md")), None);
-        // Deleted.md is not on disk so tree doesn't list it, but snapshot tracks it and counts it.
         assert_eq!(
             snap.status_of(&notes.join("Deleted.md")),
             Some(GitFileStatus::Deleted)
         );
     }
 
-    // Ignored markdown note is dimmed (`weak_text_color`) compared to normal markdown note (`text_color`).
     let rows = iron_sheets::theme::recorded_rows(&h.ctx, "files");
     let normal_col = rows
         .iter()
@@ -197,7 +190,7 @@ fn git_live_edit_save_updates_status_and_diff_gutter() {
     run_git(&notes, &["add", "."]);
     run_git(&notes, &["commit", "-m", "init"]);
 
-    let mut h = harness(fx.opts(vec![notes.clone()]));
+    let mut h = harness(fx.opts(vec![notes]));
     wait_git_ready(&mut h);
     st(&mut h).commands.push(Command::OpenPath {
         path: note.clone(),
@@ -210,13 +203,11 @@ fn git_live_edit_save_updates_status_and_diff_gutter() {
     let clean_left = editor_left(&mut h);
     assert!(h.query_by_label_contains("*").is_none(), "initially clean");
 
-    // Edit in memory: modify line 2, delete line 4, add line at end.
     {
         let doc = st(&mut h).docs.get_mut(&note).expect("doc");
         doc.text = "# Gutter Note\nline 2 edited\nline 3\nline 5\nline 6 added\n".into();
         doc.touch();
     }
-    // Wait past 150ms diff debounce + worker diff computation.
     std::thread::sleep(Duration::from_millis(180));
     assert!(
         wait(&mut h, 10, |h| {
@@ -246,7 +237,6 @@ fn git_live_edit_save_updates_status_and_diff_gutter() {
     );
     settle(&mut h);
 
-    // Editor shifted right by DIFF_W (6 px) even when show_line_numbers == false.
     let diff_only_left = editor_left(&mut h);
     assert!(
         diff_only_left >= clean_left + 5.0,
@@ -254,7 +244,6 @@ fn git_live_edit_save_updates_status_and_diff_gutter() {
     );
     shot(&mut h, "git_diff_gutter");
 
-    // Line numbers ON + diff gutter: shifts further without collision.
     st(&mut h).config.show_line_numbers = true;
     settle(&mut h);
     let with_nums_left = editor_left(&mut h);
@@ -264,7 +253,6 @@ fn git_live_edit_save_updates_status_and_diff_gutter() {
     );
     shot(&mut h, "git_diff_gutter_with_numbers");
 
-    // Save note -> status bar dirty count updates to *1 and tree status becomes Modified.
     st(&mut h).commands.push(Command::Save);
     assert!(
         wait(&mut h, 10, |h| {
@@ -300,7 +288,6 @@ fn git_external_commit_refreshes_snapshot() {
         "dirty count *1 shown"
     );
 
-    // Commit externally via CLI; `.git` metadata stat polling detects it within ~400ms.
     run_git(&notes, &["add", "-A"]);
     run_git(&notes, &["commit", "-m", "external commit"]);
 
@@ -339,10 +326,10 @@ fn git_settings_toggle_disables_and_reenables_cleanly() {
     settle(&mut h);
     assert!(h.query_by_label("main").is_some());
 
-    // Open Settings -> Modules -> toggle "Git integration" off.
     st(&mut h).commands.push(Command::OpenSettings);
     settle(&mut h);
-    st(&mut h).settings.section = Section::Modules;
+    st(&mut h).settings.section = Section::Extensions;
+    st(&mut h).settings.jump = Some("Git");
     settle(&mut h);
     h.get_by_label("Git integration").click();
     settle(&mut h);
@@ -365,10 +352,10 @@ fn git_settings_toggle_disables_and_reenables_cleanly() {
     );
     shot(&mut h, "git_module_disabled");
 
-    // Re-enable in Settings -> Modules.
     st(&mut h).commands.push(Command::OpenSettings);
     settle(&mut h);
-    st(&mut h).settings.section = Section::Modules;
+    st(&mut h).settings.section = Section::Extensions;
+    st(&mut h).settings.jump = Some("Git");
     settle(&mut h);
     h.get_by_label("Git integration").click();
     settle(&mut h);
@@ -417,7 +404,6 @@ fn git_unborn_repo_and_detached_head() {
         );
     }
 
-    // Open staged Added file in unborn repo -> diff gutter marks all lines Added without crash.
     st(&mut h).commands.push(Command::OpenPath {
         path: notes.join("Welcome.md"),
         new_tab: true,
@@ -448,7 +434,6 @@ fn git_unborn_repo_and_detached_head() {
         "staged file in unborn repo marks lines Added"
     );
 
-    // Commit and detach HEAD.
     run_git(&notes, &["commit", "-m", "first"]);
     run_git(&notes, &["checkout", "--detach", "HEAD"]);
     assert!(
@@ -522,7 +507,7 @@ fn git_large_note_over_2mb_diff_gutter_cap() {
     run_git(&notes, &["commit", "-m", "big"]);
     std::fs::write(&big, format!("changed\n{content}")).unwrap();
 
-    let mut h = harness(fx.opts(vec![notes.clone()]));
+    let mut h = harness(fx.opts(vec![notes]));
     wait_git_ready(&mut h);
     st(&mut h).commands.push(Command::OpenPath {
         path: big.clone(),
@@ -629,15 +614,13 @@ fn git_idle_zero_repaints_and_accessibility_check() {
     std::thread::sleep(Duration::from_millis(180));
     settle(&mut h);
 
-    // Open Settings -> Modules under accessibility check.
     st(&mut h).commands.push(Command::OpenSettings);
     settle(&mut h);
-    st(&mut h).settings.section = Section::Modules;
+    st(&mut h).settings.section = Section::Extensions;
     settle(&mut h);
     st(&mut h).settings.open = false;
     settle(&mut h);
 
-    // Settled git repo must ask for 0 immediate repaints when idle.
     let mut immediate = 0usize;
     for _ in 0..20 {
         h.step();
@@ -662,7 +645,7 @@ fn git_txt_keystroke_schedules_debounce_repaint_without_animations_or_autosave()
     run_git(&notes, &["add", "."]);
     run_git(&notes, &["commit", "-m", "init"]);
 
-    let mut opts = fx.opts(vec![notes.clone()]);
+    let mut opts = fx.opts(vec![notes]);
     opts.config.animations = false;
     opts.config.autosave = false;
     opts.config.show_other_files = true;
@@ -680,7 +663,6 @@ fn git_txt_keystroke_schedules_debounce_repaint_without_animations_or_autosave()
         Some(txt.clone())
     );
 
-    // Send a single keystroke frame to the tracked .txt file.
     h.event(egui::Event::Text("x".into()));
     h.step();
 
@@ -696,7 +678,6 @@ fn git_txt_keystroke_schedules_debounce_repaint_without_animations_or_autosave()
         "tracked .txt keystroke must schedule <= 160ms debounce repaint with animations=false & autosave=false (got {min_delay:?})"
     );
 
-    // Wait past 150ms diff debounce and verify diff gutter marks arrive cleanly.
     std::thread::sleep(Duration::from_millis(180));
     assert!(
         wait(&mut h, 10, |h| {
@@ -724,7 +705,6 @@ fn git_txt_keystroke_schedules_debounce_repaint_without_animations_or_autosave()
     );
     settle(&mut h);
 
-    // Verify 0 immediate repaints when settled.
     let mut immediate = 0usize;
     for _ in 0..20 {
         h.step();
@@ -784,7 +764,6 @@ fn git_panel_stage_by_keyboard_and_mouse_commit_and_failed_push() {
     assert_eq!(st(&mut h).sidebar_view, SidebarView::Git);
     shot(&mut h, "git_panel_changes");
 
-    // Keyboard: the list has focus, Down selects the first file, Space stages it.
     h.key_press(egui::Key::ArrowDown);
     h.key_press(egui::Key::Space);
     assert!(
@@ -794,7 +773,6 @@ fn git_panel_stage_by_keyboard_and_mouse_commit_and_failed_push() {
         "Space staged Ideas.md"
     );
     settle(&mut h);
-    // The selection followed the file into the Staged section: Space again unstages it, and once more stages it.
     h.key_press(egui::Key::Space);
     assert!(
         wait(&mut h, 10, |h| snap_changes(h)
@@ -812,7 +790,6 @@ fn git_panel_stage_by_keyboard_and_mouse_commit_and_failed_push() {
     );
     settle(&mut h);
 
-    // Mouse: the row's + button.
     h.get_by_label("Stage Untracked.md").click();
     let two_staged = |h: &mut H| {
         snap_changes(h)
@@ -853,7 +830,6 @@ fn git_panel_stage_by_keyboard_and_mouse_commit_and_failed_push() {
         "the other untracked files stay"
     );
 
-    // Stage all, commit with the button: the clean state is a designed empty state.
     h.get_by_label("Stage all").click();
     assert!(
         wait(&mut h, 10, |h| snap_changes(h).iter().all(|c| c.1)),
@@ -872,7 +848,6 @@ fn git_panel_stage_by_keyboard_and_mouse_commit_and_failed_push() {
     );
     shot(&mut h, "git_panel_clean");
 
-    // Push without a remote fails with git's line and the terminal hint, in the panel and the status bar.
     h.get_by_label("Push").click();
     assert!(
         wait(&mut h, 10, |h| GitModule::of(st(h))

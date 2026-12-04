@@ -1,5 +1,3 @@
-//! Arrow ligatures (Lilex): display only. The text, the caret steps and the file stay as typed; inline code and code
-//! blocks stay literal unless asked; "Ligatures" off draws no ligature anywhere. Screenshots: `lig_on`, `lig_code`, `lig_off`.
 use crate::common::*;
 use egui::Key;
 use egui::accesskit::Role;
@@ -80,12 +78,10 @@ fn ligatures_keep_text_and_caret_steps_and_toggle() {
     let (_fx, mut h, p) = setup();
     h.get_by_role(Role::MultilineTextInput).click();
     settle(&mut h);
-    // Typing goes through as typed.
     set_cursor(&mut h, NOTE.len());
     h.get_by_role(Role::MultilineTextInput).type_text("z -> y");
     settle(&mut h);
     assert_eq!(text(&mut h, &p), format!("{NOTE}z -> y"));
-    // The caret steps over `->` one character at a time.
     set_cursor(&mut h, 2);
     let mut seen = Vec::new();
     for _ in 0..4 {

@@ -1,4 +1,3 @@
-//! Mermaid fences in the Markdown preview: rendered image, error fallback, setting off.
 use crate::common::*;
 use egui_kittest::Harness;
 use iron_sheets::command::Command;
@@ -24,7 +23,6 @@ fn open(on: bool) -> (Fx, H) {
         line: None,
     });
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
-    // The worker renders in the background: give it time, then let the layout pick the result up.
     for _ in 0..40 {
         h.step();
         std::thread::sleep(Duration::from_millis(50));
@@ -52,13 +50,11 @@ fn diagrams_render_and_errors_fall_back() {
     let (_fx, mut h) = open(true);
     let hs = heights(&mut h);
     assert_eq!(hs.len(), 4, "{hs:?}");
-    // Rendered flowchart and sequence diagram: neither the 80 pt placeholder nor a few lines of code.
     assert!(hs[1] > 90.0 && hs[2] > 90.0, "{hs:?}");
     shot(&mut h, "mermaid-dark");
     let on_err = hs[3];
     let (_fx2, mut off) = open(false);
     let hs_off = heights(&mut off);
     shot(&mut off, "mermaid-off");
-    // The failed diagram is code plus a one-line note, so taller than the plain code block.
     assert!(on_err > hs_off[3] + 8.0, "{on_err} vs {hs_off:?}");
 }

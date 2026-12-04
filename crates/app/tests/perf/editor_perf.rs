@@ -1,5 +1,3 @@
-//! Editor frame timings on big notes. Run with
-//! `CARGO_TARGET_DIR=... cargo test -p iron-sheets --release --test perf -- editor_perf:: --nocapture --test-threads=1`.
 use crate::common::*;
 use egui::Event;
 use egui_kittest::Harness;
@@ -102,7 +100,6 @@ fn open(mb: usize, mode: ViewMode) -> (Fx, H, std::path::PathBuf, String) {
 fn measure(mb: usize, mode: ViewMode) {
     let (_fx, mut h, _p, text) = open(mb, mode);
     let tag = format!("[{mb} MB {mode:?}]");
-    // Settle idle prefetch so steady frames are really steady.
     for _ in 0..200 {
         frame(&mut h, vec![]);
     }
@@ -135,7 +132,6 @@ fn measure(mb: usize, mode: ViewMode) {
                 .join("/")
         ));
     }
-    // Typing in the middle: put the caret there, then type.
     let mid = text.len() / 2;
     let mid = (0..=mid)
         .rev()
@@ -194,7 +190,87 @@ fn editor_5mb_split() {
     measure(5, ViewMode::Split);
 }
 
-/// Long typing loop to attach a sampler to (`EDITOR_PERF_LOOP=secs`).
+fn click(at: egui::Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn editor_1mb_idle_with_selection() {
+    let (_fx, mut h, _p, text) = open(1, ViewMode::Source);
+    for _ in 0..100 {
+        frame(&mut h, vec![]);
+    }
+    let at = |i: usize| {
+        (0..=i)
+            .rev()
+            .find(|&b| text.is_char_boundary(b))
+            .unwrap_or(0)
+    };
+    let (a, b) = (at(text.len() / 2), at(text.len() / 2 + 6000));
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(a..b);
+    for _ in 0..20 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let idle: Vec<_> = (0..60).map(|_| frame(&mut h, vec![])).collect();
+    eprintln!("[1 MB selection] idle frame {}", med(idle));
+}
+
+#[test]
+fn editor_1mb_typing_with_find_open() {
+    let (_fx, mut h, _p, _text) = open(1, ViewMode::Source);
+    for _ in 0..100 {
+        frame(&mut h, vec![]);
+    }
+    h.state_mut().app().state.find_request = true;
+    for _ in 0..3 {
+        frame(&mut h, vec![]);
+    }
+    frame(&mut h, vec![Event::Text("ipsum".into())]);
+    for _ in 0..20 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let at = egui::pos2(600.0, 400.0);
+    frame(&mut h, vec![Event::PointerMoved(at)]);
+    frame(&mut h, vec![click(at, true)]);
+    frame(&mut h, vec![click(at, false)]);
+    for _ in 0..10 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (mut typed, mut after) = (Vec::new(), Vec::new());
+    for _ in 0..30 {
+        typed.push(frame(&mut h, vec![Event::Text("a".into())]));
+        after.push(frame(&mut h, vec![]));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let len = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .iter()
+        .map(|d| d.text.len())
+        .max();
+    eprintln!(
+        "[1 MB find open] key frame {}; next frame {}; text {len:?}",
+        med(typed),
+        med(after)
+    );
+}
+
 #[test]
 fn typing_loop() {
     let Some(secs) = std::env::var("EDITOR_PERF_LOOP")
@@ -218,4 +294,444 @@ fn typing_loop() {
         frame(&mut h, vec![]);
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn wiki_completion_cold_vs_prefetched_50k() {
+    use egui_kittest::kittest::Queryable;
+    let fx = Fx::new();
+    let big = fx.notes().join("z_build");
+    for d in 0..50 {
+        let dir = big.join(format!("d{d:02}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        for i in 0..1000 {
+            std::fs::write(dir.join(format!("z_libcrate_{d}_{i}.rlib")), "").expect("write file");
+        }
+    }
+    let p = fx.notes().join("T.md");
+    std::fs::write(&p, "").expect("write note");
+
+    let open_ready = |fx: &Fx| {
+        let mut h = harness(fx.opts(vec![fx.notes()]));
+        assert!(
+            h.state_mut()
+                .app()
+                .state
+                .indexer
+                .wait_idle(Duration::from_secs(120)),
+            "indexed"
+        );
+        h.state_mut().app().state.commands.push(Command::OpenPath {
+            path: p.clone(),
+            new_tab: false,
+            line: None,
+        });
+        settle(&mut h);
+        h.get_by_role(egui::Role::MultilineTextInput).click();
+        settle(&mut h);
+        h
+    };
+
+    let mut h_cold = open_ready(&fx);
+    h_cold.state_mut().app().state.ui.editor_features = Default::default();
+    let t_cold = Instant::now();
+    let cold_first = frame(&mut h_cold, vec![Event::Text("[[".into())]);
+    let mut cold_frames = 1usize;
+    while h_cold
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .editor_features
+        .wiki_selected()
+        .is_none()
+        && t_cold.elapsed() < Duration::from_secs(20)
+    {
+        frame(&mut h_cold, vec![]);
+        cold_frames += 1;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let cold_ready = t_cold.elapsed();
+    assert!(
+        h_cold
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .editor_features
+            .wiki_selected()
+            .is_some()
+    );
+    drop(h_cold);
+
+    let mut h_warm = open_ready(&fx);
+    let t_warm = Instant::now();
+    while t_warm.elapsed() < Duration::from_secs(20) {
+        let warm = {
+            let st = &h_warm.state_mut().app().state;
+            st.ui.editor_features.wiki_warm(&st.indexer)
+        };
+        if warm {
+            break;
+        }
+        frame(&mut h_warm, vec![]);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        {
+            let st = &h_warm.state_mut().app().state;
+            st.ui.editor_features.wiki_warm(&st.indexer)
+        },
+        "warmed"
+    );
+    let warm_first = frame(&mut h_warm, vec![Event::Text("[[".into())]);
+    assert!(
+        h_warm
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .editor_features
+            .wiki_selected()
+            .is_some(),
+        "prefetched popup appears on first frame"
+    );
+    h_warm.step();
+    assert!(h_warm.query_by_label_contains("Listing files...").is_none());
+    assert!(h_warm.query_by_label_contains("Plan").is_some());
+    eprintln!(
+        "PERF wiki e2e 50k cold vs prefetched: cold first_frame {:.2} ms, ready {:.2} ms ({cold_frames} frames); prefetched first_frame {:.2} ms (1 frame, 0 extra)",
+        ms(cold_first),
+        ms(cold_ready),
+        ms(warm_first),
+    );
+}
+
+fn typing_at_end(mb: usize) {
+    let (_fx, mut h, _p, text) = open(mb, ViewMode::Source);
+    let end = text.len();
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(end..end);
+    for _ in 0..10 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (mut typed, mut after) = (Vec::new(), Vec::new());
+    for _ in 0..40 {
+        typed.push(frame(&mut h, vec![Event::Text("a".into())]));
+        after.push(frame(&mut h, vec![]));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!(
+        "[{mb} MB end of note] key frame {}; next frame {}",
+        med(typed),
+        med(after)
+    );
+}
+
+#[test]
+fn editor_1mb_typing_end() {
+    typing_at_end(1);
+}
+#[test]
+fn editor_5mb_typing_end() {
+    typing_at_end(5);
+}
+
+fn many_lines_note(lines: usize) -> String {
+    let mut s = String::with_capacity(lines * 20);
+    for i in 0..lines {
+        s.push_str(&format!("Line {i} with some words and `code`\n"));
+    }
+    s
+}
+
+fn typing_many_lines(lines: usize, pos: u8) {
+    let fx = Fx::new();
+    let text = many_lines_note(lines);
+    let p = fx.notes().join("Many.md");
+    std::fs::write(&p, &text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    for _ in 0..10 {
+        frame(&mut h, vec![]);
+    }
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
+    for _ in 0..60 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let at = match pos {
+        0 => 0,
+        1 => text.len() / 2,
+        _ => text.len(),
+    };
+    let at = (0..=at)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(at..at);
+    for _ in 0..10 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (mut typed, mut after) = (Vec::new(), Vec::new());
+    for _ in 0..40 {
+        typed.push(frame(&mut h, vec![Event::Text("a".into())]));
+        after.push(frame(&mut h, vec![]));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!(
+        "[{lines} lines, pos {pos}] key frame {}; next frame {}",
+        med(typed),
+        med(after)
+    );
+}
+
+#[test]
+fn editor_100k_lines_typing_start() {
+    typing_many_lines(100_000, 0);
+}
+#[test]
+fn editor_100k_lines_typing_end() {
+    typing_many_lines(100_000, 2);
+}
+
+fn typst_note(mb: usize) -> String {
+    let mut s = String::new();
+    let mut i = 0;
+    while s.len() < mb << 20 {
+        s.push_str(&format!(
+            "= Section {i}\n\nSome *strong* and _emph_ text with `raw` and #link(\"https://x.org\")[link].\n\n- item one with $a^2 + b^2 = c^2$\n- item two\n\n#let f{i}(x, y: 2) = {{\n  let z = x + y * {i}\n  if z > 4 {{ [big #z] }} else {{ [small] }}\n}}\n\n#f{i}(3, y: 5)\n\n$ integral_0^oo e^(-x^2) dif x = sqrt(pi)/2 $\n\n"
+        ));
+        i += 1;
+    }
+    s
+}
+
+fn typing_typing_end(mb: usize) {
+    let fx = Fx::new();
+    let text = typst_note(mb);
+    let p = fx.notes().join("Big.typ");
+    std::fs::write(&p, &text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    for _ in 0..10 {
+        frame(&mut h, vec![]);
+    }
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
+    for _ in 0..60 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let end = text.len();
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(end..end);
+    for _ in 0..10 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (mut typed, mut after) = (Vec::new(), Vec::new());
+    for _ in 0..40 {
+        typed.push(frame(&mut h, vec![Event::Text("a".into())]));
+        after.push(frame(&mut h, vec![]));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!(
+        "[{mb} MB typst end of note] key frame {}; next frame {}",
+        med(typed),
+        med(after)
+    );
+}
+
+#[test]
+fn editor_typst_1mb_typing_end() {
+    typing_typing_end(1);
+}
+#[test]
+fn editor_typst_300kb_typing_end() {
+    typing_typing_end(0);
+}
+fn reload_cost(mb: usize) {
+    let (_fx, mut h, p, text) = open(mb, ViewMode::Source);
+    let (mut call, mut call_next) = (Vec::new(), Vec::new());
+    let (mut wall, mut applied, mut applied_next) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..12 {
+        let body = format!("{text}change {i}\n");
+        std::fs::write(&p, &body).expect("write");
+        std::thread::sleep(Duration::from_millis(4));
+        let t0 = Instant::now();
+        if i % 2 == 0 {
+            h.state_mut().app().state.docs.reload(&p).expect("reload");
+            call.push(t0.elapsed());
+            call_next.push(frame(&mut h, vec![]));
+        } else {
+            let waker = h.state_mut().app().state.waker.clone();
+            h.state_mut().app().state.docs.reload_async(&p, waker);
+            let mut first = None;
+            for _ in 0..200 {
+                let f = frame(&mut h, vec![]);
+                if h.state_mut()
+                    .app()
+                    .state
+                    .docs
+                    .get(&p)
+                    .is_some_and(|d| d.text == body)
+                {
+                    first = Some(f);
+                    break;
+                }
+            }
+            applied.push(first.expect("reloaded"));
+            wall.push(t0.elapsed());
+            applied_next.push(frame(&mut h, vec![]));
+        }
+        for _ in 0..10 {
+            frame(&mut h, vec![]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let tag = format!("[{mb} MB reload]");
+    eprintln!(
+        "{tag} sync call {}; frame after {}",
+        med(call),
+        med(call_next)
+    );
+    eprintln!(
+        "{tag} async wall {}; applying frame {}; frame after {}",
+        med(wall),
+        med(applied),
+        med(applied_next)
+    );
+}
+
+#[test]
+fn reload_1mb() {
+    reload_cost(1);
+}
+
+#[test]
+fn reload_5mb() {
+    reload_cost(5);
+}
+fn link_open_cost(text: &str, prefetched: bool) -> (usize, Duration, Duration) {
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("Hub.md"), "# Hub\n\nSee [[Big]].\n").expect("write");
+    let p = fx.notes().join("Big.md");
+    std::fs::write(&p, text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    for _ in 0..10 {
+        frame(&mut h, vec![]);
+    }
+    if prefetched {
+        let hub = fx.notes().join("Hub.md");
+        h.state_mut().app().state.commands.push(Command::OpenPath {
+            path: hub,
+            new_tab: true,
+            line: None,
+        });
+        for _ in 0..200 {
+            frame(&mut h, vec![]);
+            if h.state_mut().app().state.docs.prefetch.has(&p) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            h.state_mut().app().state.docs.prefetch.has(&p),
+            "the link target was prefetched"
+        );
+    }
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    let t0 = Instant::now();
+    let mut loading = 0;
+    let mut ui = Duration::ZERO;
+    for _ in 0..200 {
+        ui += frame(&mut h, vec![]);
+        if h.state_mut().app().state.docs.get(&p).is_some() {
+            return (loading, ui, t0.elapsed());
+        }
+        loading += 1;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("never opened");
+}
+
+fn link_open(tag: &str, text: &str) {
+    for prefetched in [false, true] {
+        let mut rows: Vec<(usize, Duration, Duration)> = Vec::new();
+        for _ in 0..7 {
+            rows.push(link_open_cost(text, prefetched));
+        }
+        rows.sort_by_key(|r| r.1);
+        let m = &rows[rows.len() / 2];
+        eprintln!(
+            "[link {tag}] {}: loading frames {}, UI thread until open {:.2} ms, wall {:.2} ms",
+            if prefetched { "prefetched" } else { "cold" },
+            m.0,
+            ms(m.1),
+            ms(m.2)
+        );
+    }
+}
+
+#[test]
+fn link_open_20kb() {
+    link_open("20 KB", &big_note(1)[..20_000].to_string());
+}
+
+#[test]
+fn link_open_1mb() {
+    link_open("1 MB", &big_note(1));
 }

@@ -1,0 +1,542 @@
+use super::own_editor::{H, caret, open, st};
+use crate::common::*;
+use egui::{Event, Key, Modifiers, Pos2};
+use iron_sheets::command::Command;
+use iron_sheets_core::config::ViewMode;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const TARGET: &str = "# Target\n\nfirst line\nsecond line\n";
+
+fn text_of(h: &mut H, p: &Path) -> String {
+    st(h)
+        .docs
+        .get(p)
+        .map(|d| d.text.clone())
+        .unwrap_or_default()
+}
+
+fn view_of(h: &mut H, name: &str) -> Option<(u64, Option<std::ops::Range<usize>>)> {
+    st(h)
+        .ui
+        .editor
+        .embed_views()
+        .into_iter()
+        .find(|v| v.1.ends_with(name))
+        .map(|v| (v.0, v.2))
+}
+
+fn in_box(h: &mut H, id: u64, b: usize) -> Pos2 {
+    st(h)
+        .ui
+        .editor
+        .caret_rect(id, b)
+        .expect("the box laid its note out")
+        .center()
+}
+
+fn click(h: &mut H, at: Pos2) {
+    super::own_editor::click(h, at);
+    settle(h);
+}
+
+fn typed(h: &mut H, t: &str) {
+    h.event(Event::Text(t.into()));
+    settle(h);
+}
+
+fn live(h: &mut H, at: usize) {
+    st(h).commands.push(Command::SetViewMode(ViewMode::Live));
+    if let Some(t) = st(h).tabs.active_tab_mut() {
+        t.pending_cursor = Some(at..at);
+    }
+    settle(h);
+}
+
+fn until(h: &mut H, mut cond: impl FnMut(&mut H) -> bool) -> bool {
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(5) {
+        if cond(h) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    cond(h)
+}
+
+#[test]
+fn a_live_embed_box_edits_the_embedded_note_and_hands_the_caret_back() {
+    let fx = Fx::new();
+    let target = fx.notes().join("Target.md");
+    std::fs::write(&target, TARGET).expect("write");
+    let host_text = "top\n\n![[Target]]\n\nafter\n";
+    let mut h = open(&fx, "Host.md", host_text, true);
+    let host = fx.notes().join("Host.md");
+    st(&mut h).commands.push(Command::OpenPath {
+        path: target.clone(),
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+    let end = TARGET.find("second line").unwrap_or(0) + "second line".len();
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.pending_cursor = Some(end..end);
+    }
+    settle(&mut h);
+    st(&mut h).commands.push(Command::OpenPath {
+        path: host.clone(),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    live(&mut h, 0);
+    assert!(
+        until(&mut h, |h| view_of(h, "Target.md").is_some()),
+        "the box shows a view of the note"
+    );
+    settle(&mut h);
+    assert!(
+        !wants_immediate_repaint(&h),
+        "a shown box asks for no frames when idle"
+    );
+    shot(&mut h, "embed_live");
+    let (id, _) = view_of(&mut h, "Target.md").expect("view");
+    let first = TARGET.find("first").unwrap_or(0);
+    let at = in_box(&mut h, id, first + 2);
+    click(&mut h, at);
+    assert_eq!(
+        st(&mut h).ui.editor.focused_embed(),
+        Some(target.as_path()),
+        "the box has the keyboard"
+    );
+    typed(&mut h, "XY");
+    assert_eq!(text_of(&mut h, &target), TARGET.replace("first", "fiXYrst"));
+    assert_eq!(text_of(&mut h, &host), host_text, "the host is untouched");
+    assert!(st(&mut h).docs.get(&host).is_some_and(|d| !d.is_dirty()));
+    assert_eq!(
+        st(&mut h).ui.editor.layout_text(id),
+        Some(TARGET.replace("first", "fiXYrst").as_str()),
+        "the box shows the edit"
+    );
+    shot(&mut h, "embed_live_editing");
+    assert!(
+        until(&mut h, |_| std::fs::read_to_string(&target).ok()
+            == Some(TARGET.replace("first", "fiXYrst"))),
+        "saved to disk"
+    );
+    let other = st(&mut h)
+        .tabs
+        .tabs
+        .iter()
+        .position(|t| t.path == target)
+        .expect("target tab");
+    st(&mut h).commands.push(Command::ActivateTab(other));
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).tabs.tabs[other].cursor,
+        Some(end + 2..end + 2),
+        "mapped, not clamped"
+    );
+    st(&mut h).commands.push(Command::OpenPath {
+        path: host.clone(),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    let at = in_box(&mut h, id, first);
+    click(&mut h, at);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    settle(&mut h);
+    assert_eq!(text_of(&mut h, &target), TARGET);
+    assert_eq!(text_of(&mut h, &host), host_text);
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    let block = host_text.find("![[").unwrap_or(0);
+    assert_eq!(st(&mut h).ui.editor.focused_embed(), None);
+    assert_eq!(
+        st(&mut h).tabs.active_tab().and_then(|t| t.cursor.clone()),
+        Some(block..block)
+    );
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.pending_cursor = Some(block - 1..block - 1);
+    }
+    settle(&mut h);
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).ui.editor.focused_embed(),
+        Some(target.as_path()),
+        "Down went into the box"
+    );
+    assert_eq!(view_of(&mut h, "Target.md").and_then(|v| v.1), Some(0..0));
+    h.key_press(Key::ArrowUp);
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).ui.editor.focused_embed(),
+        None,
+        "Up at the first line left the box"
+    );
+    assert_eq!(
+        st(&mut h).tabs.active_tab().and_then(|t| t.cursor.clone()),
+        Some(block - 1..block - 1)
+    );
+}
+
+#[test]
+fn nested_embeds_are_editable_down_to_the_depth_setting_and_stop_at_a_cycle() {
+    let fx = Fx::new();
+    let n = |s: &str| fx.notes().join(format!("{s}.md"));
+    std::fs::write(n("B"), "b text\n\n![[C]]\n").expect("write");
+    std::fs::write(n("C"), "c text\n\n![[A]]\n").expect("write");
+    let mut h = open(&fx, "A.md", "a text\n\n![[B]]\n", true);
+    live(&mut h, 0);
+    assert!(
+        until(&mut h, |h| view_of(h, "C.md").is_some()),
+        "B's box holds a box of C"
+    );
+    settle(&mut h);
+    assert!(
+        !wants_immediate_repaint(&h),
+        "nested boxes settle: no frames while idle"
+    );
+    shot(&mut h, "embed_nested");
+    assert_eq!(
+        st(&mut h).ui.editor.embed_views().len(),
+        2,
+        "C embeds A, which is above it: a line, no view"
+    );
+    let (c, _) = view_of(&mut h, "C.md").expect("C");
+    let at = in_box(&mut h, c, 1);
+    click(&mut h, at);
+    typed(&mut h, "Z");
+    assert_eq!(text_of(&mut h, &n("C")), "cZ text\n\n![[A]]\n");
+    st(&mut h).config.embed_edit_depth = 1;
+    let at = in_box(&mut h, c, 1);
+    click(&mut h, at);
+    typed(&mut h, "Q");
+    assert_eq!(
+        text_of(&mut h, &n("C")),
+        "cZ text\n\n![[A]]\n",
+        "read-only at depth 2"
+    );
+    let (b, _) = view_of(&mut h, "B.md").expect("B");
+    let at = in_box(&mut h, b, 1);
+    click(&mut h, at);
+    typed(&mut h, "Q");
+    assert_eq!(text_of(&mut h, &n("B")), "bQ text\n\n![[C]]\n");
+}
+
+#[test]
+fn boxes_stop_at_the_depth_limit() {
+    let fx = Fx::new();
+    for i in 1..=6 {
+        std::fs::write(
+            fx.notes().join(format!("N{i}.md")),
+            format!("n{i}\n\n![[N{}]]\n", i + 1),
+        )
+        .expect("write");
+    }
+    let mut h = open(&fx, "N0.md", "n0\n\n![[N1]]\n", true);
+    live(&mut h, 0);
+    assert!(until(&mut h, |h| view_of(h, "N4.md").is_some()));
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).ui.editor.embed_views().len(),
+        4,
+        "four levels of boxes, the fifth is a line"
+    );
+}
+
+#[test]
+fn a_heading_embed_edits_its_section_only() {
+    let fx = Fx::new();
+    let target = fx.notes().join("Parts.md");
+    let text = "# One\none body\n# Two\ntwo body\n# Three\nthree body\n";
+    std::fs::write(&target, text).expect("write");
+    let mut h = open(&fx, "Host.md", "top\n\n![[Parts#Two]]\n", true);
+    live(&mut h, 0);
+    assert!(until(&mut h, |h| view_of(h, "Parts.md")
+        .and_then(|v| v.1)
+        .is_some()));
+    settle(&mut h);
+    shot(&mut h, "embed_heading");
+    let (id, sel) = view_of(&mut h, "Parts.md").expect("view");
+    let two = text.find("# Two").unwrap_or(0);
+    assert_eq!(sel, Some(two..two), "the pane starts at the heading");
+    let end = text.find("two body").unwrap_or(0) + "two body".len();
+    let at = in_box(&mut h, id, end);
+    click(&mut h, at);
+    typed(&mut h, "!");
+    h.key_press(Key::Delete);
+    settle(&mut h);
+    assert_eq!(
+        text_of(&mut h, &target),
+        text.replace("two body", "two body!")
+    );
+}
+
+#[test]
+fn ctrl_d_in_a_heading_embed_stays_in_its_section_and_esc_collapses_before_leaving() {
+    let fx = Fx::new();
+    let target = fx.notes().join("Parts.md");
+    let text = "# A\nfoo\n# B\nfoo foo\n# C\nfoo\n";
+    std::fs::write(&target, text).expect("write");
+    let mut h = open(&fx, "Host.md", "top\n\n![[Parts#B]]\n", true);
+    live(&mut h, 0);
+    assert!(until(&mut h, |h| view_of(h, "Parts.md")
+        .and_then(|v| v.1)
+        .is_some()));
+    settle(&mut h);
+    let (id, _) = view_of(&mut h, "Parts.md").expect("view");
+    let at = in_box(&mut h, id, 17);
+    click(&mut h, at);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    settle(&mut h);
+    typed(&mut h, "X");
+    assert_eq!(text_of(&mut h, &target), "# A\nfoo\n# B\nX X\n# C\nfoo\n");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).ui.editor.focused_embed(),
+        Some(target.as_path()),
+        "still in the box"
+    );
+    typed(&mut h, "Y");
+    assert_eq!(
+        text_of(&mut h, &target),
+        "# A\nfoo\n# B\nXY X\n# C\nfoo\n",
+        "one caret left, the primary"
+    );
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(st(&mut h).ui.editor.focused_embed(), None);
+}
+
+#[test]
+fn source_view_shows_a_box_below_the_embed_line_unless_switched_off() {
+    let fx = Fx::new();
+    let target = fx.notes().join("Target.md");
+    std::fs::write(&target, TARGET).expect("write");
+    let host_text = "top\n![[Target]]\nafter\n";
+    let mut h = open(&fx, "Host.md", host_text, true);
+    assert!(until(&mut h, |h| view_of(h, "Target.md").is_some()));
+    settle(&mut h);
+    assert!(
+        !wants_immediate_repaint(&h),
+        "Source boxes settle: no frames while idle"
+    );
+    shot(&mut h, "embed_source");
+    let (line, after) = (
+        host_text.find("![[").unwrap_or(0),
+        host_text.find("after").unwrap_or(0),
+    );
+    let row = caret(&mut h, after).height();
+    let tall = caret(&mut h, after).top() - caret(&mut h, line).top();
+    assert!(
+        tall > 4.0 * row,
+        "the box below the line: {tall} vs a row of {row}"
+    );
+    assert!(
+        caret(&mut h, line + 4).left() > caret(&mut h, line).left() + 1.0,
+        "the line's source shows"
+    );
+    let (id, _) = view_of(&mut h, "Target.md").expect("view");
+    let at = in_box(&mut h, id, TARGET.find("second").unwrap_or(0));
+    click(&mut h, at);
+    typed(&mut h, "2nd ");
+    assert_eq!(
+        text_of(&mut h, &target),
+        TARGET.replace("second", "2nd second")
+    );
+    assert_eq!(text_of(&mut h, &fx.notes().join("Host.md")), host_text);
+    st(&mut h).config.embed_in_source = false;
+    settle(&mut h);
+    let tall = caret(&mut h, after).top() - caret(&mut h, line).top();
+    assert!(tall < 1.5 * row, "no box: {tall}");
+}
+
+#[test]
+fn missing_notes_cycles_and_loading_have_their_own_states() {
+    let fx = Fx::new();
+    let mut h = open(&fx, "Self.md", "top\n\n![[Nowhere]]\n\n![[Self]]\n", true);
+    live(&mut h, 0);
+    assert!(
+        st(&mut h).ui.editor.embed_views().is_empty(),
+        "no view for a missing note or the note itself"
+    );
+    shot(&mut h, "embed_states");
+    let later = fx.notes().join("Later.md");
+    std::fs::write(&later, TARGET).expect("write");
+    st(&mut h).indexer.update_from_text(&later, TARGET);
+    st(&mut h).indexer.wait_idle(Duration::from_secs(10));
+    st(&mut h).docs.prefetch.set_open_paused(true);
+    let p: PathBuf = fx.notes().join("Self.md");
+    if let Some(d) = st(&mut h).docs.get_mut(&p) {
+        d.apply_edit(0..0, "![[Later]]\n");
+    }
+    settle(&mut h);
+    shot(&mut h, "embed_loading");
+    assert!(view_of(&mut h, "Later.md").is_none());
+    st(&mut h).docs.prefetch.set_open_paused(false);
+    assert!(
+        until(&mut h, |h| view_of(h, "Later.md").is_some()),
+        "shown once read"
+    );
+}
+
+fn ctrl_click(h: &mut H, at: Pos2) {
+    h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    h.event(Event::PointerMoved(at));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::COMMAND,
+        });
+        h.step();
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    settle(h);
+}
+
+#[test]
+fn save_after_leaving_a_box_saves_the_active_note_and_source_links_stay_out_of_the_box() {
+    let fx = Fx::new();
+    let target = fx.notes().join("Target.md");
+    std::fs::write(&target, TARGET).expect("write");
+    let host_text = "top\n![[Target]]\nafter\n";
+    let mut h = open(&fx, "Host.md", host_text, true);
+    let host = fx.notes().join("Host.md");
+    st(&mut h).config.autosave = false;
+    assert!(until(&mut h, |h| view_of(h, "Target.md").is_some()));
+    settle(&mut h);
+    let (id, _) = view_of(&mut h, "Target.md").expect("view");
+    let line = host_text.find("![[").unwrap_or(0);
+    let below_link = Pos2::new(
+        caret(&mut h, line + 5).center().x,
+        in_box(&mut h, id, TARGET.find("first").unwrap_or(0)).y,
+    );
+    ctrl_click(&mut h, below_link);
+    assert!(
+        st(&mut h).tabs.active_tab().is_some_and(|t| t.path == host),
+        "the host still shows Host.md"
+    );
+    assert_eq!(st(&mut h).tabs.tabs.len(), 1, "no tab opened for the link");
+    if let Some(d) = st(&mut h).docs.get_mut(&host) {
+        d.apply_edit(0..0, "H");
+    }
+    let at = in_box(&mut h, id, 2);
+    click(&mut h, at);
+    typed(&mut h, "T");
+    assert_eq!(st(&mut h).ui.editor.focused_embed(), Some(target.as_path()));
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    assert!(
+        until(&mut h, |_| std::fs::read_to_string(&host)
+            .is_ok_and(|t| t.starts_with("Htop"))),
+        "Ctrl+S saved the host"
+    );
+    assert!(
+        st(&mut h).docs.get(&target).is_some_and(|d| d.is_dirty()),
+        "the embedded note was not saved"
+    );
+}
+
+#[test]
+fn undo_in_a_heading_box_stays_in_its_section() {
+    let fx = Fx::new();
+    let target = fx.notes().join("Parts.md");
+    let text = "# One\none body\n# Two\ntwo body\n";
+    std::fs::write(&target, text).expect("write");
+    let mut h = open(&fx, "Host.md", "top\n\n![[Parts#Two]]\n", true);
+    live(&mut h, 0);
+    assert!(until(&mut h, |h| view_of(h, "Parts.md")
+        .and_then(|v| v.1)
+        .is_some()));
+    settle(&mut h);
+    if let Some(d) = st(&mut h).docs.get_mut(&target) {
+        d.apply_edit(0..0, "X");
+    }
+    let (id, _) = view_of(&mut h, "Parts.md").expect("view");
+    let end = text.len();
+    let at = in_box(&mut h, id, end);
+    click(&mut h, at);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    settle(&mut h);
+    assert_eq!(text_of(&mut h, &target), format!("X{text}"));
+}
+
+#[test]
+fn a_preview_embed_of_a_closed_note_appears_after_its_worker_parse() {
+    let fx = Fx::new();
+    let closed = fx.notes().join("Closed.md");
+    std::fs::write(
+        &closed,
+        "# Closed\n\n[inner](https://inner.test)\n\nbody text\n",
+    )
+    .expect("write");
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, "top\n\n![[Closed]]\n\nafter\n").expect("write");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    st(&mut h).commands.push(Command::OpenPath {
+        path: host,
+        new_tab: true,
+        line: None,
+    });
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    assert!(until(&mut h, |h| st(h)
+        .ui
+        .md_preview
+        .hits
+        .iter()
+        .any(|(_, l)| l == "link:https://inner.test")));
+    assert!(
+        st(&mut h).docs.get(&closed).is_none(),
+        "the embedded note stays closed"
+    );
+    let embed = st(&mut h)
+        .ui
+        .md_preview
+        .block_rects
+        .iter()
+        .find(|(i, _)| *i == 1)
+        .map(|(_, r)| *r)
+        .expect("embed block painted");
+    assert!(
+        embed.height() > 60.0,
+        "the whole box, not the link row: {embed:?}"
+    );
+    shot(&mut h, "preview_embed_worker");
+}
+
+#[test]
+fn an_unreadable_embed_recovers_when_its_file_changes() {
+    let fx = Fx::new();
+    let bad = fx.notes().join("Bad.md");
+    std::fs::write(&bad, b"\0 binary bytes").expect("write");
+    let mut h = open(&fx, "Host.md", "top\n\n![[Bad]]\n\nend\n", true);
+    live(&mut h, 0);
+    assert!(
+        until(&mut h, |h| view_of(h, "Bad.md").is_some()),
+        "the box tried to read the note"
+    );
+    assert!(st(&mut h).docs.get(&bad).is_none(), "the read failed");
+    shot(&mut h, "embed_unreadable");
+    std::fs::write(&bad, TARGET).expect("write");
+    assert!(
+        until(&mut h, |h| st(h).docs.get(&bad).is_some()),
+        "the watcher's change report reads the note again without Retry"
+    );
+    settle(&mut h);
+    shot(&mut h, "embed_recovers");
+}

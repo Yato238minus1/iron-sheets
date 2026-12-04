@@ -20,7 +20,6 @@ fn starts_and_shows_tree_with_two_roots() {
     h.get_by_label("journal");
     h.get_by_label("Welcome.md");
     assert_eq!(h.state_mut().app().state.workspace.roots.len(), 2);
-    // A fresh start is one empty tab: no document, no editor, no preview.
     let st = &h.state_mut().app().state;
     assert_eq!(st.tabs.tabs.len(), 1);
     assert!(st.tabs.tabs[0].is_empty() && st.tabs.active_path().is_none());
@@ -51,7 +50,6 @@ fn click_opens_file_in_tab_and_navigation_replaces() {
 fn typing_marks_dirty_and_autosave_writes() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
-    // Long enough that a loaded machine cannot autosave before the dirty check below.
     h.state_mut().app().state.config.autosave_delay_ms = 1000;
     click_label(&mut h, "Welcome.md");
     h.get_by_role(Role::MultilineTextInput).type_text("ZZZ");
@@ -80,7 +78,6 @@ fn ctrl_w_closes_and_ctrl_shift_t_reopens() {
     click_label(&mut h, "Welcome.md");
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
     settle(&mut h);
-    // Closing the last tab leaves one empty tab, never none.
     assert!(
         h.state_mut().app().state.tabs.tabs.len() == 1
             && h.state_mut().app().state.tabs.active_is_empty()
@@ -90,7 +87,6 @@ fn ctrl_w_closes_and_ctrl_shift_t_reopens() {
         egui::Key::T,
     );
     settle(&mut h);
-    // The reopened note overwrites the empty tab.
     let st = &h.state_mut().app().state;
     assert_eq!(st.tabs.tabs.len(), 1);
     assert!(
@@ -118,7 +114,6 @@ fn session_restore_installs_only_the_active_file() {
         }
         h.state_mut().app().on_quit();
     }
-    // Unsettled harness: the prefetch of never-shown tabs starts after frame 3, so count exactly three frames first.
     let mut o = fx.opts(vec![]);
     o.workspace = Some("test".into());
     let mut h = egui_kittest::Harness::builder()
@@ -131,7 +126,6 @@ fn session_restore_installs_only_the_active_file() {
                         slot.app = Some(iron_sheets::App::new(ui.ctx(), o));
                     }
                 }
-                // One step runs several frames: stop the app at the frame cap instead.
                 if let Some(a) = slot
                     .app
                     .as_mut()
@@ -163,7 +157,6 @@ fn session_restore_installs_only_the_active_file() {
         st.docs.prefetch.counters()
     );
     CAP.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-    // Afterwards a bounded background prefetch may read the other tabs, but never installs them.
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(3) {
         h.step();

@@ -22,7 +22,6 @@ fn restored_cursor_inside_multibyte_char_does_not_panic() {
         h.state_mut().app().state.tabs.tabs[0].cursor = Some(5..5);
         h.state_mut().app().on_quit();
     }
-    // The file changed while the app was closed: byte 5 is now inside the second byte of a char.
     std::fs::write(&f, "abcd\u{e9}\u{e9}\u{e9}\n").expect("write");
     let mut o = fx.opts(vec![]);
     o.workspace = Some("test".into());
@@ -74,7 +73,7 @@ fn folder_rename_keeps_unsaved_edits() {
         st.config.autosave = false;
         assert!(st.docs.get_mut(&f).expect("doc").apply_edit(0..0, "EDIT"));
         st.commands.push(Command::PromptSubmit(
-            iron_sheets::dialogs::PromptAction::Rename { path: dir.clone() },
+            iron_sheets::dialogs::PromptAction::Rename { path: dir },
             "sub2".into(),
         ));
     }

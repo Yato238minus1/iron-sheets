@@ -33,10 +33,9 @@ fn keyboard_table_columns_line_up() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes()]));
     open_keyboard(&mut h);
-    // One row records, one is rebound (shows "Reset"): neither may move the other columns.
     {
         let st = &mut h.state_mut().app().state;
-        st.settings.recording = Some(0); // a visible row
+        st.settings.recording = Some(0);
     }
     settle(&mut h);
     let xs: Vec<f32> = h
@@ -78,7 +77,6 @@ fn find_by_shortcut_lists_bound_commands_and_swallows_the_press() {
     h.get_by_label("Commands bound to Ctrl+B");
     h.get_by_label(title);
     shot(&mut h, "settings_tree_shortcut_search");
-    // Esc while waiting cancels without searching.
     h.get_by_label("Clear").click();
     settle(&mut h);
     h.get_by_label("Find by shortcut").click();
@@ -105,18 +103,15 @@ fn tree_sort_is_per_workspace_and_folder_view_has_breadcrumb() {
     }
     settle(&mut h);
     shot(&mut h, "settings_tree_sorted_desc");
-    // Middle-click the Projects folder: it becomes the root and a breadcrumb appears.
     let pos = h.get_by_label("Projects").rect().center();
     middle_click(&mut h, pos);
     let st = &h.state_mut().app().state;
     assert_eq!(st.tree.focus(), Some(fx.notes().join("Projects").as_path()));
     shot(&mut h, "settings_tree_go_into");
     h.get_by_label("notes");
-    // The root crumb leaves the folder view; so does Esc on a focused row.
     h.get_by_label("notes").click();
     settle(&mut h);
     assert_eq!(h.state_mut().app().state.tree.focus(), None);
-    // Persisted with the workspace.
     h.state_mut().app().state.flush_session();
     let ws = iron_sheets_core::workspace::WorkspaceStore::new(&fx.dirs())
         .load("test")

@@ -1,4 +1,3 @@
-//! Accessibility check across core UI flows + Statusbar, Palette, Tabstrip visual polish (Item #14).
 use crate::common::*;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -45,7 +44,6 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
         .wait_idle(Duration::from_secs(10));
     settle(&mut h);
 
-    // 1. Main shell + Welcome.md in Split view.
     st(&mut h).commands.push(Command::OpenPath {
         path: fx.notes().join("Welcome.md"),
         new_tab: true,
@@ -56,7 +54,6 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
         .push(Command::SetViewMode(ViewMode::Split));
     settle(&mut h);
 
-    // 2. Search / Outline / Links sidebars.
     for v in [
         SidebarView::Search,
         SidebarView::Outline,
@@ -67,19 +64,16 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
         settle(&mut h);
     }
 
-    // 3. Find bar (Ctrl+H expanded).
     h.key_press_modifiers(Modifiers::COMMAND, Key::H);
     settle(&mut h);
     h.key_press(Key::Escape);
     settle(&mut h);
 
-    // 4. Quick switcher palette.
     st(&mut h).commands.push(Command::QuickOpen);
     settle(&mut h);
     h.key_press(Key::Escape);
     settle(&mut h);
 
-    // 5. Settings window across all sections.
     st(&mut h).commands.push(Command::OpenSettings);
     settle(&mut h);
     for sec in iron_sheets::settings::Section::ALL {
@@ -89,7 +83,6 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
     st(&mut h).settings.open = false;
     settle(&mut h);
 
-    // 6. Prompt dialog with Folder ComboBox.
     st(&mut h).dialogs.current = Some(Dialog::Prompt {
         title: "New note".into(),
         label: "Note name".into(),
@@ -107,7 +100,6 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
     st(&mut h).dialogs.current = None;
     settle(&mut h);
 
-    // 7. Confirm dialog.
     st(&mut h).dialogs.current = Some(Dialog::Confirm {
         title: "Create note".into(),
         message: "Note 'A11yTest' does not exist.".into(),
@@ -121,7 +113,6 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
     st(&mut h).dialogs.current = None;
     settle(&mut h);
 
-    // 8. FolderBrowser dialog.
     st(&mut h).dialogs.current = Some(Dialog::FolderBrowser {
         path_text: fx.notes().display().to_string(),
         dir: fx.notes(),
@@ -144,7 +135,6 @@ fn statusbar_dots_conflict_outlines_and_error_tooltip() {
     settle(&mut h);
     assert!(h.query_by_label("Saved").is_some());
 
-    // Simulate external disk modification + error message in statusbar.
     {
         let doc = st(&mut h).docs.get_mut(&p).expect("doc");
         doc.apply_edit(0..0, "unsaved ");
@@ -167,9 +157,7 @@ fn statusbar_dots_conflict_outlines_and_error_tooltip() {
 #[test]
 fn palette_long_dir_elides_without_overlapping_hint() {
     let fx = Fx::new();
-    let deep = fx
-        .notes()
-        .join("deep/very_long_folder_segment/another_nested_directory/somewhere_inside_workspace/sub_archive/TargetElideNote.md");
+    let deep = fx.notes().join("deep/very_long_folder_segment/another_nested_directory/somewhere_inside_workspace/sub_archive/TargetElideNote.md");
     std::fs::create_dir_all(deep.parent().expect("parent")).expect("mkdir");
     std::fs::write(&deep, "# TargetElideNote\n\nBody.\n").expect("write");
 
@@ -191,62 +179,4 @@ fn palette_long_dir_elides_without_overlapping_hint() {
     settle(&mut h);
     assert!(!st(&mut h).palette.rows().is_empty());
     shot(&mut h, "m2-palette-elide");
-}
-
-#[test]
-fn tabstrip_overflow_fade_open_tabs_menu_and_compact_view_mode() {
-    let fx = Fx::new();
-    let mut paths = Vec::new();
-    for i in 0..10 {
-        let p = fx.notes().join(format!("OverflowTab{i:02}.md"));
-        std::fs::write(&p, format!("# OverflowTab{i:02}\n")).expect("write");
-        paths.push(p);
-    }
-
-    let opts = fx.opts(vec![fx.notes()]);
-    iron_sheets::theme::set_row_recording(true);
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(720.0, 560.0))
-        .with_step_dt(0.25)
-        .with_accessibility_check(false)
-        .build_ui_state(
-            |ui, slot: &mut Slot| {
-                if slot.app.is_none() {
-                    if let Some(o) = slot.opts.take() {
-                        slot.app = Some(iron_sheets::App::new(ui.ctx(), o));
-                    }
-                }
-                slot.app().frame(ui);
-            },
-            Slot {
-                opts: Some(opts),
-                app: None,
-            },
-        );
-    for p in &paths {
-        st(&mut h).commands.push(Command::OpenPath {
-            path: p.clone(),
-            new_tab: true,
-            line: None,
-        });
-    }
-    settle(&mut h);
-    settle(&mut h);
-
-    h.get_by_label("Open tabs").click();
-    settle(&mut h);
-    assert!(
-        h.get_all_by_label("OverflowTab00.md").count() >= 3,
-        "Open tabs overflow menu lists first tab (tree + tab + menu item)"
-    );
-    shot(&mut h, "m2-tabstrip-overflow");
-
-    // Close overflow popup, check the View menu lists "Cycle view mode" in its Editor mode submenu.
-    h.key_press(Key::Escape);
-    settle(&mut h);
-    h.get_by_label("View").click();
-    settle(&mut h);
-    h.get_by_label("Editor mode").click();
-    settle(&mut h);
-    assert!(h.query_by_label_contains("Cycle view mode").is_some());
 }

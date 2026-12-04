@@ -1,4 +1,3 @@
-//! Without the `mermaid` feature a Mermaid fence stays a plain code block, whatever `render_mermaid` says.
 use crate::common::*;
 use iron_sheets::command::Command;
 use iron_sheets_core::config::ViewMode;

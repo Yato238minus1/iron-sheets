@@ -1,5 +1,3 @@
-//! Rendering regressions: theme switches must not leave stale text in the editor or the preview, and the
-//! synchronized scroll mapping must be smooth.
 use crate::common::*;
 use egui_kittest::Harness;
 use iron_sheets::command::Command;
@@ -42,7 +40,6 @@ fn open_split_wait(h: &mut H, p: PathBuf, wait: usize) {
     settle(h);
     st(h).commands.push(Command::SetViewMode(ViewMode::Split));
     settle(h);
-    // Let background work (math, images) land.
     for _ in 0..wait {
         h.step();
         std::thread::sleep(Duration::from_millis(10));
@@ -51,13 +48,11 @@ fn open_split_wait(h: &mut H, p: PathBuf, wait: usize) {
 
 const NOTE: &str = "# Theme check\n\nSome **bold** and *italic* text with `code` and a [[Ideas]] link.\n\n- item one\n- [ ] task\n\n> a quote\n\n```rust\nfn main() {}\n```\n\nInline math $a^2 + b^2 = c^2$ here.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
 
-/// Fraction of pixels (inside the central area, below the tab strip) that differ by more than a small amount.
 fn diff_fraction(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
     assert_eq!(a.dimensions(), b.dimensions());
     let (w, hgt) = a.dimensions();
     let mut n = 0u64;
     let mut total = 0u64;
-    // Editor and preview area only (the file tree highlights the open note in one run and not in the other).
     for y in 76..hgt.min(684) {
         for x in 270..w {
             total += 1;
@@ -87,7 +82,6 @@ fn render(h: &mut H, name: &str) -> image::RgbaImage {
     h.render().expect("render")
 }
 
-/// A theme switch must give the same picture as starting in that theme.
 #[test]
 fn theme_switch_matches_fresh_start() {
     for (from, to, tag) in [
@@ -96,7 +90,6 @@ fn theme_switch_matches_fresh_start() {
     ] {
         let fx = Fx::new();
         let p = note_path(&fx);
-        // Reference: start directly in the target theme.
         let mut fresh = ready(&fx, to, 1.0);
         open_split(&mut fresh, p.clone());
         let reference = render(&mut fresh, &format!("render-theme-{tag}-fresh"));
@@ -120,7 +113,6 @@ fn theme_switch_matches_fresh_start() {
             "{tag}: switched theme differs from a fresh start in {:.3}% of pixels",
             d * 100.0
         );
-        // And back again.
         st(&mut h).config.theme = from;
         for _ in 0..20 {
             h.step();
@@ -128,7 +120,7 @@ fn theme_switch_matches_fresh_start() {
         }
         let back = render(&mut h, &format!("render-theme-{tag}-back"));
         let mut fresh_from = ready(&fx2, from, 1.0);
-        open_split(&mut fresh_from, p.clone());
+        open_split(&mut fresh_from, p);
         let reference_from = render(&mut fresh_from, &format!("render-theme-{tag}-fresh-from"));
         let d = diff_fraction(&reference_from, &back);
         eprintln!(
@@ -143,11 +135,6 @@ fn theme_switch_matches_fresh_start() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Synchronized scrolling
-// ---------------------------------------------------------------------------------------------------------
-
-/// A long note with mixed blocks: headings, long wrapping paragraphs, code, lists, tables, images, math.
 fn mixed_note(sections: usize) -> String {
     let mut s = String::new();
     for i in 0..sections {
@@ -165,9 +152,7 @@ fn mixed_note(sections: usize) -> String {
 }
 
 struct Trace {
-    /// (editor offset, preview offset) after each frame.
     frames: Vec<(f32, f32)>,
-    /// Frames that belong to the scrolling phase (the rest is the smooth-scroll tail).
     driven: usize,
     editor_map: iron_sheets::scrollsync::ScrollMap,
     preview_map: iron_sheets::scrollsync::ScrollMap,
@@ -178,8 +163,6 @@ fn tab_scrolls(h: &mut H) -> (f32, f32) {
     (t.editor_scroll.offset, t.preview_scroll.offset)
 }
 
-/// Wheel-scroll one pane in small steps and record both offsets after every frame.
-/// A note whose preview has one-line blocks that are much taller than a source line: a 300 px image and display formulas.
 fn tall_note(sections: usize) -> String {
     let mut s = String::new();
     for i in 0..sections {
@@ -208,7 +191,6 @@ fn scroll_trace_note(
     std::fs::write(&p, note).expect("write");
     let mut h = ready(&fx, ThemePref::Light, 1.0);
     open_split_wait(&mut h, p, if warm { 20 } else { 2 });
-    // Let exact heights settle (or not: a cold preview still has estimated heights for blocks it never showed).
     for _ in 0..if warm { 60 } else { 0 } {
         h.step();
         std::thread::sleep(Duration::from_millis(5));
@@ -221,7 +203,6 @@ fn scroll_trace_note(
     h.event(egui::Event::PointerMoved(pos));
     h.step();
     if !from_top {
-        // Start in the middle of the note.
         let mid = st(&mut h)
             .tabs
             .active_tab()
@@ -251,7 +232,6 @@ fn scroll_trace_note(
         h.step();
         frames_v.push(tab_scrolls(&mut h));
     }
-    // Drain the smooth-scroll animation.
     for _ in 0..30 {
         h.step();
         frames_v.push(tab_scrolls(&mut h));
@@ -268,7 +248,6 @@ fn scroll_trace_note(
     }
 }
 
-/// (max step ratio, max step in px, max |second difference|) of the follower pane relative to the driver's step.
 fn analyse(t: &Trace, driver_is_editor: bool) -> (f32, f32, f32) {
     let off = |f: &(f32, f32)| {
         if driver_is_editor {
@@ -304,8 +283,6 @@ fn analyse(t: &Trace, driver_is_editor: bool) -> (f32, f32, f32) {
     (max_ratio, max_step, max_d2)
 }
 
-/// Position error of the follower in the driver's pixels: where the driver would have to be for the follower to be
-/// exactly in sync, minus where it is (final maps; positive = follower lags). Returns (max |err|, mean |err|).
 fn lag(t: &Trace, driver_is_editor: bool) -> (f32, f32) {
     let (dm, fm) = if driver_is_editor {
         (&t.editor_map, &t.preview_map)
@@ -333,7 +310,6 @@ fn lag(t: &Trace, driver_is_editor: bool) -> (f32, f32) {
     (max, sum / n.max(1) as f32)
 }
 
-/// Where the follower rests after the scrolling stopped, compared with where the final maps say it belongs.
 fn rest_error(t: &Trace, driver_is_editor: bool) -> f32 {
     let (dm, fm) = if driver_is_editor {
         (&t.editor_map, &t.preview_map)
@@ -351,7 +327,6 @@ fn rest_error(t: &Trace, driver_is_editor: bool) -> f32 {
 
 #[test]
 fn scroll_sync_smoothness_report() {
-    // (name, editor drives, warm, tall-block note, sections)
     for (name, over_editor, warm, tall, sections) in [
         ("editor drives preview (warm)", true, true, false, 60),
         (
@@ -384,7 +359,6 @@ fn scroll_sync_smoothness_report() {
             "{name}: max follower/driver step ratio {ratio:.2}, max follower step {step:.1} px, max step change {d2:.1} px (moved {moved:.0} px)"
         );
         {
-            // Where is the worst follower step (source line, in the editor's map)?
             let off = |f: &(f32, f32)| if over_editor { (f.0, f.1) } else { (f.1, f.0) };
             let mut worst = (0.0f32, 0usize);
             for (i, w) in t.frames.windows(2).enumerate().skip(3) {
@@ -410,10 +384,9 @@ fn scroll_sync_smoothness_report() {
             rest_error(&t, over_editor)
         );
         if std::env::var_os("SOFT").is_some() {
-            continue; // report only (used to record numbers of an older build)
+            continue;
         }
         if over_editor {
-            // Same-frame sync: the preview is where the map says it belongs, not one frame behind.
             let allowed = if warm { 1.0 } else { 100.0 };
             assert!(lmax <= allowed, "{name}: preview position error {lmax} px");
             assert!(
@@ -429,8 +402,6 @@ fn scroll_sync_smoothness_report() {
                 ratio < 4.0,
                 "{name}: editor jumped {ratio}x the preview step"
             );
-            // Same-frame sync in this direction too (one frame of lag at 6 px per frame was a constant 6 px error; what is
-            // left are a few frames where the preview corrects its own offset after block heights settled).
             assert!(
                 lmax <= 3.0 && lmean < 0.5,
                 "{name}: editor position error max {lmax} px, mean {lmean} px"

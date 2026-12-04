@@ -74,3 +74,51 @@ fn invalid_regex_shows_the_error_state() {
         "nothing replaced"
     );
 }
+
+#[test]
+fn find_counts_a_large_note_off_the_ui_thread_and_follows_typing() {
+    let fx = Fx::new();
+    let path = fx.notes().join("Large.md");
+    let text: String = (0..20_000).map(|i| format!("line {i} needle\n")).collect();
+    std::fs::write(&path, &text).expect("write note");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.get_all_by_label("Large.md")
+        .next()
+        .expect("file in tree")
+        .click();
+    settle(&mut h);
+    h.state_mut().app().state.find_request = true;
+    settle(&mut h);
+    h.get_by_label("Find in note").type_text("needle");
+    settle(&mut h);
+    assert!(
+        h.query_by_label("1/20000").is_some(),
+        "every match counted, the first current"
+    );
+    h.get_by_role(egui::Role::MultilineTextInput).click();
+    settle(&mut h);
+    h.get_by_role(egui::Role::MultilineTextInput)
+        .type_text("needle needle ");
+    settle(&mut h);
+    let n = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(&path)
+        .expect("doc")
+        .text
+        .matches("needle")
+        .count();
+    assert!(n > 20_000, "typed into the note: {n}");
+    assert!(
+        h.query_by_label_contains(&format!("/{n}")).is_some(),
+        "the count follows the edit"
+    );
+    shot(&mut h, "find_worker");
+}

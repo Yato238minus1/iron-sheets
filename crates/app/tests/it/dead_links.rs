@@ -1,4 +1,3 @@
-//! IS-31: Clicking an unresolved wiki-link prompts before creating a file on disk.
 use crate::common::*;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
@@ -103,7 +102,7 @@ fn preview_dead_link_click_confirms_then_cancel_and_create() {
     assert!(st(&mut h).dialogs.current.is_none());
     assert_eq!(
         st(&mut h).tabs.active_path().map(|p| p.to_path_buf()),
-        Some(host.clone())
+        Some(host)
     );
 
     let r = preview_hit(&mut h, "link:Missing");
@@ -174,7 +173,7 @@ fn editor_open_link_dead_note_prompts_cancel_and_create() {
     std::fs::write(&host, "[[FromEditor]] line\n").expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
     st(&mut h).commands.push(Command::OpenPath {
-        path: host.clone(),
+        path: host,
         new_tab: true,
         line: None,
     });
