@@ -1,4 +1,3 @@
-//! Highlighter measurements: `cargo run --release -p iron-sheets-typst --example hl_bench`
 use std::time::Instant;
 
 const CHUNK: &str = "= Heading {n}\n\nSome *strong* and _emph_ text with `raw` and a #link(\"https://x.org\")[link], a label <lab-{n}> and a ref @lab-{n}.\n\n- item one\n- item two with $a^2 + b^2 = c^2$\n+ numbered\n\n#let f(x, y: 2) = {\n  let z = x + y * 3\n  if z > 4 { [big #z] } else { [small] }\n}\n\n#f(3, y: 5)\n\n$ integral_0^oo e^(-x^2) dif x = sqrt(pi)/2 $\n\n```rust\nfn main() { println!(\"{}\", {n}); }\n```\n\n/ Term: a description list item\n\n// a comment\n/* block\ncomment */\n\nPlain paragraph text, long enough to be realistic: lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor {n}.\n\n";
@@ -59,7 +58,6 @@ fn main() {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
-        // type in prose: right after a random "lorem ipsum dolor sit amet" (keeps the text error-free)
         let occ: Vec<usize> = text
             .match_indices("lorem ipsum dolor sit amet")
             .map(|(k, m)| k + m.len())

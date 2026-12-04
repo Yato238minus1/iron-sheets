@@ -48,6 +48,25 @@ fn bench_typst_highlight(c: &mut Criterion) {
         })
     });
 
+    let big_a = corpus(1_000_000);
+    let at = big_a[..big_a.len() / 2]
+        .rfind("lorem ipsum dolor sit amet")
+        .map_or(big_a.len() / 2, |p| p + "lorem ipsum dolor sit amet".len());
+    let mut big_b = big_a.clone();
+    big_b.insert(at, 'x');
+    let mut inc = IncrementalTypstHighlighter::new();
+    inc.update(&big_a);
+    let mut flip = true;
+    group.throughput(Throughput::Bytes(big_a.len() as u64));
+    group.bench_function("incremental_keystroke_1mb", |b| {
+        b.iter(|| {
+            let next = if flip { &big_b } else { &big_a };
+            flip = !flip;
+            inc.update(black_box(next));
+            black_box(inc.tokens().len())
+        })
+    });
+
     group.finish();
 }
 

@@ -1,5 +1,3 @@
-//! The table of `sym` symbols (including all modifier variants).
-
 use std::sync::OnceLock;
 
 use codex::{Def, Module};
@@ -38,7 +36,6 @@ fn collect(module: Module, prefix: &str, out: &mut Vec<SymbolInfo>) {
                         deprecated: binding.deprecation.is_some() || deprecation.is_some(),
                     });
                 }
-                // The bare name resolves to the first variant.
                 if !has_bare && let Some(default) = out.get(first).cloned() {
                     out.insert(
                         first,

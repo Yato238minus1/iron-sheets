@@ -1,6 +1,3 @@
-//! Package resolution from Typst's data/cache directories (no network).
-//! Own test binary: it changes environment variables before the engine starts.
-
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,7 +20,6 @@ fn preview_package_from_cache_dir_resolves() {
     )
     .unwrap();
     std::fs::write(pkg.join("lib.typ"), "#let shout(body) = upper(body)\n").unwrap();
-    // `dirs` reads these on Linux; on other platforms this test is skipped.
     if !cfg!(target_os = "linux") {
         return;
     }
@@ -31,7 +27,7 @@ fn preview_package_from_cache_dir_resolves() {
     unsafe { std::env::set_var("XDG_CACHE_HOME", &base) };
 
     let pair = Arc::new((Mutex::new(0u64), Condvar::new()));
-    let p = pair.clone();
+    let p = pair;
     let engine = Engine::new(EngineConfig {
         system_fonts: false,
         notify: Arc::new(move || {

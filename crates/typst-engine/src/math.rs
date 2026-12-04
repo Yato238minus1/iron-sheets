@@ -1,20 +1,22 @@
-//! Rendering of Typst math snippets to transparent RGBA images.
-
+use std::fmt::Write as _;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use typst::WorldExt;
 use typst::diag::{Severity, SourceDiagnostic, Warned};
+use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
+use typst::syntax::Span;
+use typst::text::{Glyph, TextItem};
 use typst::utils::Scalar;
 use typst_layout::PagedDocument;
 use typst_render::RenderOptions;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::shared::Shared;
 use crate::world::MathWorld;
-use crate::{MathImage, panic_message};
+use crate::{MathGlyph, MathImage, panic_message};
 
-/// An owned math request.
 #[derive(Clone, Debug)]
 pub struct MathJob {
     pub source: String,
@@ -22,7 +24,6 @@ pub struct MathJob {
     pub font_size_pt: f32,
     pub color: [u8; 4],
     pub pixels_per_pt: f32,
-    /// `source` is LaTeX; converted by [`render_one`]/[`render_batch`] before compiling.
     pub latex: bool,
 }
 
@@ -45,51 +46,56 @@ impl MathJob {
 
     fn set_text(&self) -> String {
         let [r, g, b, a] = self.color;
-        // `bounds` edges make the (inline) equation's layout box the real ink
-        // box instead of clamping it to the cap height / baseline.
         format!(
             "#set text(size: {}pt, fill: rgb({r}, {g}, {b}, {a}), top-edge: \"bounds\", bottom-edge: \"bounds\")",
             self.size()
         )
     }
 
-    /// Safety margin (pt) around the content, so that anti-aliasing and
-    /// overhangs are not clipped before we crop to the ink bounds.
     fn pad(&self) -> f32 {
         2.0
     }
 
-    /// The paragraph: a zero-width, invisible marker (whose text item sits on
-    /// the line's baseline) followed by the equation.
-    fn paragraph(&self) -> String {
+    fn paragraph(&self) -> (String, usize) {
         let body = self.source.trim();
         let marker =
             format!("#box(width: 0pt, text(size: {MARKER_PT}pt, fill: rgb(0, 0, 0, 0))[{MARKER}])");
-        if self.display {
-            // An inline equation in display style: same layout as a block
-            // equation, but sized and aligned like inline content.
-            format!("{marker}#math.equation(block: false, math.display(${body}$.body))\n")
+        let (head, tail) = if self.display {
+            (
+                format!("{marker}#math.equation(block: false, math.display($"),
+                "$.body))\n",
+            )
         } else {
-            format!("{marker}${body}$\n")
+            (format!("{marker}$"), "$\n")
+        };
+        (format!("{head}{body}{tail}"), head.len())
+    }
+
+    fn page_head(&self, single: bool) -> String {
+        let pad = self.pad();
+        if single {
+            format!(
+                "#set page(width: auto, height: auto, margin: {pad}pt, fill: none)\n{}\n",
+                self.set_text()
+            )
+        } else {
+            format!(
+                "#page(width: auto, height: auto, margin: {pad}pt, fill: none)[{}\n",
+                self.set_text()
+            )
         }
     }
 
-    fn single_source(&self) -> String {
-        format!(
-            "#set page(width: auto, height: auto, margin: {}pt, fill: none)\n{}\n{}",
-            self.pad(),
-            self.set_text(),
-            self.paragraph()
-        )
+    fn single_source(&self) -> (String, usize) {
+        let head = self.page_head(true);
+        let (par, at) = self.paragraph();
+        (format!("{head}{par}"), head.len() + at)
     }
 }
 
-/// The invisible marker: a transparent, tiny "x" whose text item sits on the
-/// line's baseline.
 const MARKER: &str = "x";
 const MARKER_PT: f64 = 0.25;
 
-/// Formats the first error (plus its hints) of a failed compilation.
 fn describe(errors: &[SourceDiagnostic]) -> String {
     let Some(first) = errors
         .iter()
@@ -111,9 +117,7 @@ fn compile_world(world: &MathWorld) -> Result<PagedDocument, Vec<SourceDiagnosti
     output.map_err(|e| e.into_iter().collect())
 }
 
-/// Finds the invisible marker and returns its absolute baseline y (pt).
-fn find_marker(frame: &typst::layout::Frame, origin_y: f64) -> Option<f64> {
-    use typst::layout::FrameItem;
+fn find_marker(frame: &Frame, origin_y: f64) -> Option<f64> {
     for (pos, item) in frame.items() {
         let y = origin_y + pos.y.to_pt();
         match item {
@@ -131,7 +135,6 @@ fn find_marker(frame: &typst::layout::Frame, origin_y: f64) -> Option<f64> {
     None
 }
 
-/// Bounding box (x0, y0, x1, y1, exclusive end) of pixels with non-zero alpha.
 fn ink_bounds(data: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
     for y in 0..h {
@@ -156,9 +159,136 @@ fn ink_bounds(data: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, u
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
 }
 
-fn render_page(doc: &PagedDocument, index: usize, job: &MathJob, key: u64) -> Option<MathImage> {
+fn each_glyph(frame: &Frame, ts: Transform, f: &mut impl FnMut(&TextItem, &Glyph, [f64; 4])) {
+    for (pos, item) in frame.items() {
+        let ts = ts.pre_concat(Transform::translate(pos.x, pos.y));
+        match item {
+            FrameItem::Group(g) => each_glyph(&g.frame, ts.pre_concat(g.transform), f),
+            FrameItem::Text(t) => {
+                let s = t.size.to_pt() / t.font.units_per_em();
+                let (mut x, mut y) = (Abs::zero(), Abs::zero());
+                for g in &t.glyphs {
+                    let (gx, gy) = (
+                        (x + g.x_offset.at(t.size)).to_pt(),
+                        -(y + g.y_offset.at(t.size)).to_pt(),
+                    );
+                    if let Some(b) = t.font.ttf().glyph_bounding_box(ttf_parser::GlyphId(g.id)) {
+                        let (x0, x1) = (gx + f64::from(b.x_min) * s, gx + f64::from(b.x_max) * s);
+                        let (y0, y1) = (gy - f64::from(b.y_max) * s, gy - f64::from(b.y_min) * s);
+                        let mut r = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+                        for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                            let p = Point::new(Abs::pt(cx), Abs::pt(cy)).transform(ts);
+                            r = [
+                                r[0].min(p.x.to_pt()),
+                                r[1].min(p.y.to_pt()),
+                                r[2].max(p.x.to_pt()),
+                                r[3].max(p.y.to_pt()),
+                            ];
+                        }
+                        f(t, g, r);
+                    }
+                    x += g.x_advance.at(t.size);
+                    y += g.y_advance.at(t.size);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn source_range(
+    world: &MathWorld,
+    t: &TextItem,
+    g: &Glyph,
+    body: Range<usize>,
+    job: &MathJob,
+    prev: &mut (Span, usize),
+) -> Range<usize> {
+    let Some(r) = world
+        .range(g.span.0)
+        .filter(|r| body.start <= r.start && r.end <= body.end)
+    else {
+        return prev.1..prev.1;
+    };
+    let lead = job.source.len() - job.source.trim_start().len();
+    let r = r.start - body.start + lead..r.end - body.start + lead;
+    let from = if prev.0 == g.span.0 {
+        prev.1.clamp(r.start, r.end)
+    } else {
+        r.start
+    };
+    let shown = t
+        .text
+        .get(usize::from(g.range.start)..usize::from(g.range.end))
+        .unwrap_or("");
+    let found = (!shown.is_empty())
+        .then(|| job.source.get(from..r.end)?.find(shown))
+        .flatten();
+    let out = found.map_or(r, |i| from + i..from + i + shown.len());
+    *prev = (g.span.0, out.end);
+    out
+}
+
+fn page_glyphs(
+    page: &Frame,
+    world: &MathWorld,
+    job: &MathJob,
+    body_at: usize,
+    ox: f64,
+    oy: f64,
+) -> (Vec<MathGlyph>, String) {
+    let body = body_at..body_at + job.source.trim().len();
+    let mut text = if job.latex {
+        String::new()
+    } else {
+        job.source.clone()
+    };
+    let mut glyphs = Vec::new();
+    let mut prev = (Span::detached(), 0);
+    each_glyph(page, Transform::identity(), &mut |t, g, r| {
+        if t.text == MARKER && (t.size.to_pt() - MARKER_PT).abs() < 1e-6 {
+            return;
+        }
+        let range = if job.latex {
+            let a = text.len();
+            text.extend(
+                t.text
+                    .get(usize::from(g.range.start)..usize::from(g.range.end))
+                    .unwrap_or("")
+                    .nfkc(),
+            );
+            a..text.len()
+        } else {
+            source_range(world, t, g, body.clone(), job, &mut prev)
+        };
+        let rect = [
+            (r[0] - ox) as f32,
+            (r[1] - oy) as f32,
+            (r[2] - ox) as f32,
+            (r[3] - oy) as f32,
+        ];
+        glyphs.push(MathGlyph { rect, range });
+    });
+    glyphs.sort_by_key(|g| g.range.start);
+    (glyphs, text)
+}
+
+const MAX_SIDE_PX: f64 = 4096.0;
+
+fn render_page(
+    doc: &PagedDocument,
+    index: usize,
+    job: &MathJob,
+    key: u64,
+    world: &MathWorld,
+    body_at: usize,
+) -> Option<MathImage> {
     let page = doc.pages().get(index)?;
-    let ppp = job.ppp();
+    let size = page.frame.size();
+    let ppp = job
+        .ppp()
+        .min(MAX_SIDE_PX / size.x.to_pt().max(1.0))
+        .min(MAX_SIDE_PX / size.y.to_pt().max(1.0));
     let opts = RenderOptions {
         pixel_per_pt: Scalar::new(ppp),
         render_bleed: false,
@@ -166,8 +296,6 @@ fn render_page(doc: &PagedDocument, index: usize, job: &MathJob, key: u64) -> Op
     let pixmap = typst_render::render(page, &opts);
     let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
     let pad = f64::from(job.pad());
-    let size = page.frame.size();
-    // The layout box of the equation, in pixels.
     let lx0 = (pad * ppp).floor().max(0.0) as usize;
     let lx1 = (((size.x.to_pt() - pad) * ppp).ceil().max(0.0) as usize).min(w);
     let ly0 = (pad * ppp).floor().max(0.0) as usize;
@@ -188,7 +316,6 @@ fn render_page(doc: &PagedDocument, index: usize, job: &MathJob, key: u64) -> Op
         }
     }
     if x1 <= x0 || y1 <= y0 {
-        // Empty formula: a 1x1 transparent image.
         (x0, y0, x1, y1) = (0, 0, 1.min(w), 1.min(h));
     }
     let (cw, ch) = (x1 - x0, y1 - y0);
@@ -197,6 +324,14 @@ fn render_page(doc: &PagedDocument, index: usize, job: &MathJob, key: u64) -> Op
         rgba.extend_from_slice(&pixmap.data()[(y * w + x0) * 4..(y * w + x1) * 4]);
     }
     let baseline_abs = find_marker(&page.frame, 0.0).unwrap_or(size.y.to_pt() - pad);
+    let (glyphs, glyph_text) = page_glyphs(
+        &page.frame,
+        world,
+        job,
+        body_at,
+        x0 as f64 / ppp,
+        y0 as f64 / ppp,
+    );
     Some(MathImage {
         key,
         width: cw as u32,
@@ -204,11 +339,12 @@ fn render_page(doc: &PagedDocument, index: usize, job: &MathJob, key: u64) -> Op
         rgba,
         size_pt: [(cw as f64 / ppp) as f32, (ch as f64 / ppp) as f32],
         baseline_pt: (baseline_abs - y0 as f64 / ppp).max(0.0) as f32,
+        glyphs,
+        glyph_text,
     })
 }
 
 impl MathJob {
-    /// The job with Typst source: LaTeX is converted (only here, so nothing runs in Typst mode).
     fn prepared(&self) -> Result<MathJob, String> {
         if !self.latex {
             return Ok(self.clone());
@@ -216,13 +352,11 @@ impl MathJob {
         let source = crate::latex::latex_to_typst(&self.source)?;
         Ok(MathJob {
             source,
-            latex: false,
             ..self.clone()
         })
     }
 }
 
-/// One compile per formula.
 pub fn render_one(shared: &Arc<Shared>, job: &MathJob, key: u64) -> Result<MathImage, String> {
     if job.latex {
         return render_one_typst(shared, &job.prepared()?, key);
@@ -231,17 +365,16 @@ pub fn render_one(shared: &Arc<Shared>, job: &MathJob, key: u64) -> Result<MathI
 }
 
 fn render_one_typst(shared: &Arc<Shared>, job: &MathJob, key: u64) -> Result<MathImage, String> {
-    let world = MathWorld::new(shared.clone(), job.single_source());
+    let (text, body_at) = job.single_source();
+    let world = MathWorld::new(shared.clone(), text);
     let result = catch_unwind(AssertUnwindSafe(|| match compile_world(&world) {
-        Ok(doc) => render_page(&doc, 0, job, key).ok_or_else(|| "empty document".to_string()),
+        Ok(doc) => render_page(&doc, 0, job, key, &world, body_at)
+            .ok_or_else(|| "empty document".to_string()),
         Err(errors) => Err(describe(&errors)),
     }));
     result.unwrap_or_else(|p| Err(format!("internal error: {}", panic_message(&*p))))
 }
 
-/// Several formulas as pages of one document. Errors are isolated per
-/// formula: failing formulas are located by span, dropped, and the rest is
-/// compiled again.
 pub fn render_batch(
     shared: &Arc<Shared>,
     jobs: &[(MathJob, u64)],
@@ -249,7 +382,6 @@ pub fn render_batch(
     if !jobs.iter().any(|(j, _)| j.latex) {
         return render_batch_typst(shared, jobs);
     }
-    // Convert LaTeX first; conversion errors are per-formula results.
     let mut out: Vec<Option<Result<MathImage, String>>> = vec![None; jobs.len()];
     let mut ok: Vec<(MathJob, u64)> = Vec::with_capacity(jobs.len());
     let mut idx: Vec<usize> = Vec::with_capacity(jobs.len());
@@ -286,18 +418,16 @@ fn render_batch_typst(
             todo.clear();
             break;
         }
-        // Build the document and remember each formula's byte range.
         let mut text = String::new();
         let mut ranges: Vec<Range<usize>> = Vec::with_capacity(todo.len());
+        let mut body_at: Vec<usize> = Vec::with_capacity(todo.len());
         for &i in &todo {
             let job = &jobs[i].0;
             let start = text.len();
-            text.push_str(&format!(
-                "#page(width: auto, height: auto, margin: {}pt, fill: none)[{}\n{}]\n",
-                job.pad(),
-                job.set_text(),
-                job.paragraph()
-            ));
+            let (par, at) = job.paragraph();
+            text.push_str(&job.page_head(false));
+            body_at.push(text.len() + at);
+            let _ = writeln!(text, "{par}]");
             ranges.push(start..text.len());
         }
         let world = MathWorld::new(shared.clone(), text);
@@ -306,14 +436,13 @@ fn render_batch_typst(
             Ok(Ok(doc)) if doc.pages().len() == todo.len() => {
                 for (page, &i) in todo.iter().enumerate() {
                     results[i] = Some(
-                        render_page(&doc, page, &jobs[i].0, jobs[i].1)
+                        render_page(&doc, page, &jobs[i].0, jobs[i].1, &world, body_at[page])
                             .ok_or_else(|| "empty document".to_string()),
                     );
                 }
                 todo.clear();
             }
             Ok(Err(errors)) => {
-                // Attribute every error to a formula.
                 let mut failed: Vec<(usize, String)> = Vec::new();
                 for err in errors.iter().filter(|d| d.severity == Severity::Error) {
                     let Some(range) = world.range(err.span) else {
@@ -328,7 +457,6 @@ fn render_batch_typst(
                     }
                 }
                 if failed.is_empty() {
-                    // Cannot attribute: fall back to one compile each.
                     for &i in &todo {
                         results[i] = Some(render_one_typst(shared, &jobs[i].0, jobs[i].1));
                     }

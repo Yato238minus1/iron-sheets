@@ -1,4 +1,3 @@
-//! Alone in its binary: parallel tests would slow the font scan past the compile's wait.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -31,10 +30,7 @@ fn system_fonts_arriving_do_not_recompile_the_first_document() {
         );
         return;
     }
-    // Long enough for the font scan to finish and (before the fix) trigger a recompile.
     std::thread::sleep(Duration::from_millis(1500));
-    // Notifications also wake the UI when the warm-up and the font scan finish (status cue), so they are no measure of
-    // compiles: a recompile replaces the snapshot.
     let notified = notified.load(Ordering::SeqCst);
     let later = engine.document(1).expect("snapshot");
     eprintln!("first snapshot after {first:?}, notifications: {notified}");

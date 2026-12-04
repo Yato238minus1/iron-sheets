@@ -1,21 +1,8 @@
-//! A small LaTeX-math to Typst-math converter for the common subset.
-//!
-//! Pure Rust, no dependencies, no allocation beyond the output; it only runs when a formula is
-//! rendered in LaTeX mode (on the math worker thread). Output is plain Typst math without any
-//! package, so it compiles with the same world as native Typst formulas.
-//!
-//! Design notes (the reasons for the odd looking output):
-//! * Every identifier is emitted as a separate, space-separated token. LaTeX `ab` is a product of
-//!   two letters; in Typst `ab` would be an unknown variable.
-//! * `,` `;` `/` and the brackets are emitted as `comma`, `semi`, `\/`, `paren.l`, `bracket.r`...
-//!   so that a formula never splits the argument list of the Typst function it is nested in and
-//!   unbalanced delimiters such as `[0, 1)` stay harmless. (Plain brackets do not scale, as in LaTeX.)
-//! * `\left ... \right` becomes `lr(...)`, which does scale.
-//! * Unknown commands are an error (`unsupported LaTeX command \foo`), shown like a Typst error.
-
+use rustc_hash::FxHashMap;
 use std::fmt::Write as _;
+use std::sync::OnceLock;
+use unicode_normalization::UnicodeNormalization as _;
 
-/// Converts the body of a LaTeX math formula (no surrounding `$`) to Typst math source.
 pub fn latex_to_typst(src: &str) -> Result<String, String> {
     let mut p = Parser {
         s: src.as_bytes(),
@@ -39,17 +26,12 @@ struct Parser<'a> {
 #[derive(PartialEq)]
 enum End {
     Eof,
-    /// `}` of a brace group.
     Brace,
-    /// `\right`.
     Right,
-    /// `\end{...}`.
     Env,
-    /// `]` of an optional argument.
     Bracket,
 }
 
-/// One parsed atom plus a pending `\underbrace`/`\overbrace` that wants its label.
 struct Atom {
     text: String,
     brace: Option<(&'static str, String)>,
@@ -69,7 +51,6 @@ impl Atom {
 
 enum Tok {
     Eof,
-    /// A control sequence (`\foo`) or control symbol (`\,`); the name without the backslash.
     Cmd(usize, usize),
     Char(char),
 }
@@ -93,7 +74,6 @@ impl<'a> Parser<'a> {
                 e += 1;
             }
             if e == st {
-                // control symbol: one (possibly multibyte) char
                 if let Some(ch) = self.src[st.min(self.src.len())..].chars().next() {
                     e = st + ch.len_utf8();
                 }
@@ -110,7 +90,6 @@ impl<'a> Parser<'a> {
         &self.src[st..e]
     }
 
-    /// Sequence of atoms until `end` (which is consumed except for `Eof`).
     fn seq(&mut self, end: &End) -> Result<Vec<String>, String> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
@@ -155,7 +134,7 @@ impl<'a> Parser<'a> {
                     if name == "end" {
                         if *end == End::Env {
                             self.depth -= 1;
-                            return Ok(out); // caller reads the `\end{..}`
+                            return Ok(out);
                         }
                         return Err("`\\end` without `\\begin`".into());
                     }
@@ -166,9 +145,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// One atom with its scripts appended to `out`.
     fn item(&mut self, out: &mut Vec<String>) -> Result<(), String> {
-        // Row/column separators and spacing are items without scripts.
         match self.peek() {
             Tok::Char('&') => {
                 self.i += 1;
@@ -185,7 +162,6 @@ impl<'a> Parser<'a> {
             }
             Tok::Cmd(st, e) if self.cmd_name(st, e) == "\\" => {
                 self.i = e;
-                // optional `[len]` after `\\`
                 self.skip_ws();
                 if self.s.get(self.i) == Some(&b'[')
                     && let Some(p) = self.src[self.i..].find(']')
@@ -196,7 +172,6 @@ impl<'a> Parser<'a> {
                 return Ok(());
             }
             Tok::Char('^' | '_') => {
-                // script without a base: attach to an empty group
                 let mut a = Atom::new(String::new());
                 self.scripts(&mut a, out)?;
                 return Ok(());
@@ -211,7 +186,6 @@ impl<'a> Parser<'a> {
         self.scripts(&mut a, out)
     }
 
-    /// Reads `^`/`_` scripts (and `\limits`) after `a`, pushes the finished atom onto `out`.
     fn scripts(&mut self, a: &mut Atom, out: &mut Vec<String>) -> Result<(), String> {
         let mut sub: Option<String> = None;
         let mut sup: Option<String> = None;
@@ -235,7 +209,6 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
         }
-        // `\underbrace{x}_{y}` / `\overbrace{x}^{y}`: the label belongs to the brace.
         if let Some((f, body)) = a.brace.take() {
             let label = if f == "underbrace" {
                 sub.take()
@@ -258,7 +231,6 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// A script/command argument: a `{group}` or a single token.
     fn arg(&mut self) -> Result<String, String> {
         match self.peek() {
             Tok::Eof => Err("missing argument".into()),
@@ -267,7 +239,6 @@ impl<'a> Parser<'a> {
                 Ok(self.seq(&End::Brace)?.join(" "))
             }
             Tok::Char('}') => Err("missing argument".into()),
-            // LaTeX takes exactly one character: `\frac12` is 1 over 2
             Tok::Char(c) if c.is_ascii_digit() => {
                 self.i += 1;
                 Ok(c.to_string())
@@ -283,7 +254,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Optional `[...]` argument, raw tokens.
     fn opt_arg(&mut self) -> Result<Option<String>, String> {
         self.skip_ws();
         if self.s.get(self.i) == Some(&b'[') {
@@ -293,7 +263,6 @@ impl<'a> Parser<'a> {
         Ok(None)
     }
 
-    /// Raw text of a `{...}` argument (no nesting interpretation beyond brace matching).
     fn raw_group(&mut self) -> Result<&'a str, String> {
         self.skip_ws();
         if self.s.get(self.i) != Some(&b'{') {
@@ -320,7 +289,6 @@ impl<'a> Parser<'a> {
         Err("missing `}`".into())
     }
 
-    /// `None` for items that produce nothing (e.g. `\displaystyle`).
     fn atom(&mut self) -> Result<Option<Atom>, String> {
         self.depth += 1;
         let r = if self.depth > MAX_DEPTH {
@@ -351,7 +319,6 @@ impl<'a> Parser<'a> {
         Ok(match c {
             '{' => self.seq(&End::Brace)?.join(" "),
             c if c.is_ascii_digit() => {
-                // number with optional decimal part
                 let mut s = String::from(c);
                 while let Some(&d) = self.s.get(self.i) {
                     if d.is_ascii_digit() {
@@ -401,31 +368,10 @@ impl<'a> Parser<'a> {
             return simple(t);
         }
         match name {
-            // ----- ignored declarations
-            "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" | "bigl"
-            | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" | "big" | "Big"
-            | "bigg" | "Bigg" | "relax" | "protect" => {
-                if matches!(
-                    name,
-                    "bigl"
-                        | "bigr"
-                        | "Bigl"
-                        | "Bigr"
-                        | "biggl"
-                        | "biggr"
-                        | "Biggl"
-                        | "Biggr"
-                        | "big"
-                        | "Big"
-                        | "bigg"
-                        | "Bigg"
-                ) {
-                    // sized delimiter: keep the delimiter itself
-                    return self.delim_atom();
-                }
-                Ok(None)
-            }
-            // ----- spacing
+            "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" | "relax"
+            | "protect" => Ok(None),
+            "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" | "big"
+            | "Big" | "bigg" | "Bigg" => self.delim_atom(),
             "," | "thinspace" => simple("thin"),
             ":" | "medspace" | " " => simple("med"),
             ";" | "thickspace" => simple("thick"),
@@ -433,7 +379,6 @@ impl<'a> Parser<'a> {
             "quad" => simple("quad"),
             "qquad" => simple("wide"),
             "\\" => simple("\\"),
-            // ----- escapes
             "{" => simple("brace.l"),
             "}" => simple("brace.r"),
             "|" => simple("bar.v.double"),
@@ -443,23 +388,19 @@ impl<'a> Parser<'a> {
             "&" => simple("\\&"),
             "_" => simple("\\_"),
             "/" => Ok(None),
-            // ----- structures
-            "frac" | "dfrac" | "tfrac" | "cfrac" => {
-                let (a, b) = (self.arg()?, self.arg()?);
-                Ok(Some(Atom::new(format!("frac({a}, {b})"))))
-            }
-            "binom" | "dbinom" | "tbinom" => {
-                let (a, b) = (self.arg()?, self.arg()?);
-                Ok(Some(Atom::new(format!("binom({a}, {b})"))))
-            }
-            "sqrt" => {
-                let n = self.opt_arg()?;
+            "frac" | "dfrac" | "tfrac" | "cfrac" | "binom" | "dbinom" | "tbinom" => self.frac(name),
+            "not" => {
                 let a = self.arg()?;
-                Ok(Some(Atom::new(match n {
-                    Some(n) => format!("root({n}, {a})"),
-                    None => format!("sqrt({a})"),
-                })))
+                Ok(Some(Atom::new(negated(&a))))
             }
+            "xrightarrow" | "xleftarrow" => self.xarrow(name == "xrightarrow"),
+            "hspace" => self.hspace(),
+            "substack" => Ok(Some(Atom::new(self.arg()?))),
+            "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" | "cases" => {
+                self.plain_matrix(name)
+            }
+            "cr" => simple("\\"),
+            "sqrt" => self.sqrt(),
             "overline" | "bar" | "widebar" => self.wrap1("overline"),
             "underline" => self.wrap1("underline"),
             "hat" | "widehat" => self.wrap1("hat"),
@@ -473,29 +414,42 @@ impl<'a> Parser<'a> {
             "breve" => self.wrap1("breve"),
             "check" => self.wrap1("caron"),
             "cancel" => self.wrap1("cancel"),
-            "mathbb" => self.wrap_font("bb"),
+            "bcancel" => {
+                let a = self.arg()?;
+                Ok(Some(Atom::new(format!("cancel({a}, inverted: #true)"))))
+            }
+            "sout" => {
+                let a = self.arg()?;
+                Ok(Some(Atom::new(format!("cancel({a}, angle: #90deg)"))))
+            }
+            "mathring" => self.wrap1("circle"),
+            "overleftarrow" => self.wrap1("arrow.l"),
+            "overleftrightarrow" => self.wrap1("arrow.l.r"),
+            "phantom" => {
+                let a = self.arg()?;
+                Ok(Some(Atom::new(format!("#hide(${a}$)"))))
+            }
+            "hphantom" => {
+                let a = self.arg()?;
+                Ok(Some(Atom::new(format!(
+                    "class(\"unary\", #context box(width: measure(${a}$).width))"
+                ))))
+            }
+            "vphantom" => {
+                let a = self.arg()?;
+                Ok(Some(Atom::new(format!(
+                    "class(\"unary\", #box(width: 0pt, hide(${a}$)))"
+                ))))
+            }
+            "mathstrut" => simple("#hide($paren.l$)"),
+            "mathbb" | "Bbb" => self.wrap_font("bb"),
             "mathbf" | "boldsymbol" | "bm" | "pmb" => self.wrap_font("bold"),
             "mathcal" | "mathscr" => self.wrap_font("cal"),
             "mathfrak" => self.wrap_font("frak"),
             "mathsf" => self.wrap_font("sans"),
             "mathtt" => self.wrap_font("mono"),
             "mathit" => self.wrap_font("italic"),
-            "mathrm" | "rm" | "operatorname" | "mathop" => {
-                let star = name == "operatorname" && self.s.get(self.i) == Some(&b'*');
-                if star {
-                    self.i += 1;
-                }
-                let g = self.arg_text_or_math()?;
-                if name == "operatorname" || name == "mathop" {
-                    let q = quote_if_word(&g);
-                    return Ok(Some(Atom::new(if star {
-                        format!("op({q}, limits: #true)")
-                    } else {
-                        format!("op({q})")
-                    })));
-                }
-                Ok(Some(Atom::new(format!("upright({})", quote_if_word(&g)))))
-            }
+            "mathrm" | "rm" | "operatorname" | "mathop" => self.upright(name),
             "text" | "textrm" | "mbox" | "hbox" | "textnormal" => {
                 let raw = self.raw_group()?;
                 Ok(Some(Atom::new(quote(raw))))
@@ -520,28 +474,13 @@ impl<'a> Parser<'a> {
                     brace: Some((f, body)),
                 }))
             }
-            "left" => {
-                let open = self.delim()?;
-                let body = self.seq(&End::Right)?;
-                let close = self.delim()?;
-                let mut parts: Vec<String> = Vec::new();
-                if !open.is_empty() {
-                    parts.push(open);
-                }
-                parts.extend(body);
-                if !close.is_empty() {
-                    parts.push(close);
-                }
-                Ok(Some(Atom::new(format!("lr({})", parts.join(" ")))))
-            }
+            "left" => self.left_right(),
             "middle" => {
                 let d = self.delim()?;
                 Ok(Some(Atom::new(format!("mid({d})"))))
             }
             "begin" => self.environment(),
             "color" | "textcolor" => {
-                // `\color{red}` applies to what follows; the colour is ignored (the theme's text
-                // colour is used), `\textcolor{red}{x}` keeps its argument.
                 let _ = self.raw_group()?;
                 if name == "textcolor" {
                     let a = self.arg()?;
@@ -577,8 +516,98 @@ impl<'a> Parser<'a> {
                 }
                 Ok(None)
             }
-            _ => Err(format!("unsupported LaTeX command `\\{name}`")),
+            _ => match crate_symbol(name) {
+                Some(t) => simple(t),
+                None => Err(format!("unsupported LaTeX command `\\{name}`")),
+            },
         }
+    }
+
+    fn frac(&mut self, name: &str) -> Result<Option<Atom>, String> {
+        let (a, b) = (self.arg()?, self.arg()?);
+        let f = if name.ends_with("frac") {
+            "frac"
+        } else {
+            "binom"
+        };
+        Ok(Some(Atom::new(match name.as_bytes()[0] {
+            b'd' | b'c' => format!("display({f}({a}, {b}))"),
+            b't' => format!("inline({f}({a}, {b}))"),
+            _ => format!("{f}({a}, {b})"),
+        })))
+    }
+
+    fn xarrow(&mut self, right: bool) -> Result<Option<Atom>, String> {
+        let below = self.opt_arg()?;
+        let above = self.arg()?;
+        let mut t = format!(
+            "stretch({}, size: #(100% + 0.8em))",
+            if right { "->" } else { "<-" }
+        );
+        for (k, v) in [("_", below.unwrap_or_default()), ("^", above)] {
+            if !v.trim().is_empty() {
+                let _ = write!(t, "{k}({v})");
+            }
+        }
+        Ok(Some(Atom::new(t)))
+    }
+
+    fn hspace(&mut self) -> Result<Option<Atom>, String> {
+        if self.s.get(self.i) == Some(&b'*') {
+            self.i += 1;
+        }
+        let raw = self.raw_group()?;
+        Ok(Some(Atom::new(format!("#h({})", length(raw)?))))
+    }
+
+    fn plain_matrix(&mut self, name: &str) -> Result<Option<Atom>, String> {
+        self.skip_ws();
+        if self.s.get(self.i) != Some(&b'{') {
+            return Err(format!("expected `{{` after `\\{name}`"));
+        }
+        self.i += 1;
+        self.grid(name, true)
+    }
+
+    fn sqrt(&mut self) -> Result<Option<Atom>, String> {
+        let n = self.opt_arg()?;
+        let a = self.arg()?;
+        Ok(Some(Atom::new(match n {
+            Some(n) => format!("root({n}, {a})"),
+            None => format!("sqrt({a})"),
+        })))
+    }
+
+    fn upright(&mut self, name: &str) -> Result<Option<Atom>, String> {
+        let star = name == "operatorname" && self.s.get(self.i) == Some(&b'*');
+        if star {
+            self.i += 1;
+        }
+        let g = self.arg_text_or_math()?;
+        if name == "operatorname" || name == "mathop" {
+            let q = quote_if_word(&g);
+            return Ok(Some(Atom::new(if star {
+                format!("op({q}, limits: #true)")
+            } else {
+                format!("op({q})")
+            })));
+        }
+        Ok(Some(Atom::new(format!("upright({})", quote_if_word(&g)))))
+    }
+
+    fn left_right(&mut self) -> Result<Option<Atom>, String> {
+        let open = self.delim()?;
+        let body = self.seq(&End::Right)?;
+        let close = self.delim()?;
+        let mut parts: Vec<String> = Vec::new();
+        if !open.is_empty() {
+            parts.push(open);
+        }
+        parts.extend(body);
+        if !close.is_empty() {
+            parts.push(close);
+        }
+        Ok(Some(Atom::new(format!("lr({})", parts.join(" ")))))
     }
 
     fn wrap1(&mut self, f: &str) -> Result<Option<Atom>, String> {
@@ -586,14 +615,11 @@ impl<'a> Parser<'a> {
         Ok(Some(Atom::new(format!("{f}({a})"))))
     }
 
-    /// Font commands: single letters are separate arguments (`bb(R)`), words stay tokens.
     fn wrap_font(&mut self, f: &str) -> Result<Option<Atom>, String> {
         let a = self.arg()?;
         Ok(Some(Atom::new(format!("{f}({a})"))))
     }
 
-    /// Argument of `\mathrm`/`\operatorname`: its raw letters when it is plain text, otherwise the
-    /// converted math.
     fn arg_text_or_math(&mut self) -> Result<String, String> {
         self.skip_ws();
         if self.s.get(self.i) == Some(&b'{') {
@@ -607,7 +633,6 @@ impl<'a> Parser<'a> {
         self.arg()
     }
 
-    /// Delimiter after `\left`, `\right`, `\middle`: a Typst symbol name, or empty for `.`.
     fn delim(&mut self) -> Result<String, String> {
         match self.peek() {
             Tok::Eof => Err("missing delimiter".into()),
@@ -656,6 +681,10 @@ impl<'a> Parser<'a> {
 
     fn environment(&mut self) -> Result<Option<Atom>, String> {
         let env = self.raw_group()?.trim().to_string();
+        self.grid(&env, false)
+    }
+
+    fn grid(&mut self, env: &str, brace: bool) -> Result<Option<Atom>, String> {
         let base = env.trim_end_matches('*');
         let matrix_delim = match base {
             "matrix" | "smallmatrix" | "array" => Some("#none"),
@@ -663,7 +692,7 @@ impl<'a> Parser<'a> {
             "bmatrix" => Some("\"[\""),
             "Bmatrix" => Some("\"{\""),
             "vmatrix" => Some("\"|\""),
-            "Vmatrix" => Some("\"||\""),
+            "Vmatrix" => Some("\"‖\""),
             _ => None,
         };
         let is_cases = matches!(base, "cases" | "dcases" | "rcases");
@@ -684,14 +713,19 @@ impl<'a> Parser<'a> {
             return Err(format!("unsupported LaTeX environment `{env}`"));
         }
         if base == "array" || base == "alignat" {
-            let _ = self.raw_group()?; // column spec / count
+            let _ = self.raw_group()?;
         }
-        // Body as rows of cells.
         let mut rows: Vec<Vec<Vec<String>>> = vec![vec![Vec::new()]];
+        let mut gap = None;
         loop {
             match self.peek() {
+                Tok::Eof if brace => return Err("missing `}`".into()),
                 Tok::Eof => return Err(format!("missing `\\end{{{env}}}`")),
-                Tok::Cmd(st, e) if self.cmd_name(st, e) == "end" => {
+                Tok::Char('}') if brace => {
+                    self.i += 1;
+                    break;
+                }
+                Tok::Cmd(st, e) if !brace && self.cmd_name(st, e) == "end" => {
                     self.i = e;
                     let closing = self.raw_group()?.trim().to_string();
                     if closing != env {
@@ -699,12 +733,15 @@ impl<'a> Parser<'a> {
                     }
                     break;
                 }
-                Tok::Cmd(st, e) if self.cmd_name(st, e) == "\\" => {
+                Tok::Cmd(st, e) if matches!(self.cmd_name(st, e), "\\" | "cr") => {
+                    let cr = self.cmd_name(st, e) == "cr";
                     self.i = e;
                     self.skip_ws();
-                    if self.s.get(self.i) == Some(&b'[')
+                    if !cr
+                        && self.s.get(self.i) == Some(&b'[')
                         && let Some(p) = self.src[self.i..].find(']')
                     {
+                        gap = gap.or_else(|| length(&self.src[self.i + 1..self.i + p]).ok());
                         self.i += p + 1;
                     }
                     rows.push(vec![Vec::new()]);
@@ -738,31 +775,35 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        // Drop a trailing empty row (`\\` before `\end`).
         if rows.len() > 1 && rows.last().is_some_and(|r| r.len() == 1 && r[0].is_empty()) {
             rows.pop();
         }
         let cell = |c: &Vec<String>| c.join(" ");
+        let gap_arg = |name: &str| {
+            gap.as_ref()
+                .map_or_else(String::new, |g| format!("{name}: #(0.2em + {g}), "))
+        };
         let text = if let Some(delim) = matrix_delim {
             let body: Vec<String> = rows
                 .iter()
                 .map(|r| r.iter().map(cell).collect::<Vec<_>>().join(", "))
                 .collect();
-            if delim == "#none" {
-                format!("mat(delim: #none, {})", body.join("; "))
-            } else {
-                format!("mat(delim: {delim}, {})", body.join("; "))
-            }
+            format!(
+                "mat(delim: {delim}, {}{})",
+                gap_arg("row-gap"),
+                body.join("; ")
+            )
         } else if is_cases {
             let body: Vec<String> = rows
                 .iter()
                 .map(|r| r.iter().map(cell).collect::<Vec<_>>().join(" quad "))
                 .collect();
-            if base == "rcases" {
-                format!("cases(reverse: #true, {})", body.join(", "))
+            let reverse = if base == "rcases" {
+                "reverse: #true, "
             } else {
-                format!("cases({})", body.join(", "))
-            }
+                ""
+            };
+            format!("cases({reverse}{}{})", gap_arg("gap"), body.join(", "))
         } else {
             let body: Vec<String> = rows
                 .iter()
@@ -774,7 +815,37 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// `abc` -> `"abc"`; anything else is left as converted math.
+fn negated(a: &str) -> String {
+    match a.trim() {
+        "=" => "!=".into(),
+        "<" => "lt.not".into(),
+        ">" => "gt.not".into(),
+        "<=" => "lt.eq.not".into(),
+        ">=" => "gt.eq.not".into(),
+        "tilde.op" => "tilde.not".into(),
+        t @ ("in" | "equiv" | "approx" | "subset" | "subset.eq" | "supset" | "supset.eq"
+        | "parallel" | "exists" | "tilde.eq" | "tilde.equiv") => {
+            format!("{t}.not")
+        }
+        t => format!("cancel({t})"),
+    }
+}
+
+fn length(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    let split = t.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(t.len());
+    let (num, unit) = t.split_at(split);
+    let n: f64 = num
+        .trim()
+        .parse()
+        .map_err(|_| format!("unsupported length `{t}`"))?;
+    Ok(match unit.trim() {
+        u @ ("pt" | "mm" | "cm" | "in" | "em") => format!("{n}{u}"),
+        "ex" => format!("{}em", n / 2.0),
+        _ => return Err(format!("unsupported length `{t}`")),
+    })
+}
+
 fn quote_if_word(s: &str) -> String {
     if !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphabetic()) && s.len() > 1 {
         format!("\"{s}\"")
@@ -783,7 +854,6 @@ fn quote_if_word(s: &str) -> String {
     }
 }
 
-/// Typst string literal.
 fn quote(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
@@ -799,218 +869,386 @@ fn quote(s: &str) -> String {
     o
 }
 
-/// Commands that map to a Typst symbol or function-free word.
+pub fn latex_symbol_char(name: &str) -> Option<char> {
+    let t = symbol(name).or_else(|| {
+        crate_symbols()
+            .binary_search_by_key(&name, |e| e.0)
+            .ok()
+            .map(|i| crate_symbols()[i].1)
+    })?;
+    let short = match t {
+        "!=" => '≠',
+        "-->" => '⟶',
+        "->" => '→',
+        "<-" => '←',
+        "<--" => '⟵',
+        "<->" => '↔',
+        "<<" => '≪',
+        "<=" => '≤',
+        "<==>" => '⟺',
+        "<=>" => '⇔',
+        "==>" => '⟹',
+        "=>" => '⇒',
+        ">=" => '≥',
+        ">>" => '≫',
+        "|->" => '↦',
+        "oo" => '∞',
+        _ => {
+            static CHARS: OnceLock<FxHashMap<&str, char>> = OnceLock::new();
+            let m = CHARS.get_or_init(|| {
+                let mut m = FxHashMap::default();
+                for s in crate::symbols() {
+                    if let Some(c) = s.ch {
+                        m.entry(s.name.as_str()).or_insert(c);
+                    }
+                }
+                m
+            });
+            return m.get(t).copied();
+        }
+    };
+    Some(short)
+}
+
+const SYMBOLS: &[(&str, &str)] = &[
+    ("alpha", "alpha"),
+    ("beta", "beta"),
+    ("gamma", "gamma"),
+    ("delta", "delta"),
+    ("epsilon", "epsilon.alt"),
+    ("varepsilon", "epsilon"),
+    ("zeta", "zeta"),
+    ("eta", "eta"),
+    ("theta", "theta"),
+    ("vartheta", "theta.alt"),
+    ("iota", "iota"),
+    ("kappa", "kappa"),
+    ("varkappa", "kappa.alt"),
+    ("lambda", "lambda"),
+    ("mu", "mu"),
+    ("nu", "nu"),
+    ("xi", "xi"),
+    ("pi", "pi"),
+    ("varpi", "pi.alt"),
+    ("rho", "rho"),
+    ("varrho", "rho.alt"),
+    ("sigma", "sigma"),
+    ("varsigma", "sigma.alt"),
+    ("tau", "tau"),
+    ("upsilon", "upsilon"),
+    ("phi", "phi.alt"),
+    ("varphi", "phi"),
+    ("chi", "chi"),
+    ("psi", "psi"),
+    ("omega", "omega"),
+    ("Gamma", "Gamma"),
+    ("Delta", "Delta"),
+    ("Theta", "Theta"),
+    ("Lambda", "Lambda"),
+    ("Xi", "Xi"),
+    ("Pi", "Pi"),
+    ("Sigma", "Sigma"),
+    ("Upsilon", "Upsilon"),
+    ("Phi", "Phi"),
+    ("Psi", "Psi"),
+    ("Omega", "Omega"),
+    ("sum", "sum"),
+    ("prod", "product"),
+    ("coprod", "product.co"),
+    ("int", "integral"),
+    ("iint", "integral.double"),
+    ("iiint", "integral.triple"),
+    ("oint", "integral.cont"),
+    ("bigcup", "union.big"),
+    ("bigcap", "inter.big"),
+    ("bigoplus", "plus.o.big"),
+    ("bigotimes", "times.o.big"),
+    ("bigvee", "or.big"),
+    ("bigwedge", "and.big"),
+    ("sin", "sin"),
+    ("cos", "cos"),
+    ("tan", "tan"),
+    ("cot", "cot"),
+    ("sec", "sec"),
+    ("csc", "csc"),
+    ("arcsin", "arcsin"),
+    ("arccos", "arccos"),
+    ("arctan", "arctan"),
+    ("sinh", "sinh"),
+    ("cosh", "cosh"),
+    ("tanh", "tanh"),
+    ("coth", "coth"),
+    ("log", "log"),
+    ("ln", "ln"),
+    ("lg", "lg"),
+    ("exp", "exp"),
+    ("min", "min"),
+    ("max", "max"),
+    ("sup", "sup"),
+    ("inf", "inf"),
+    ("det", "det"),
+    ("gcd", "gcd"),
+    ("lim", "lim"),
+    ("limsup", "limsup"),
+    ("liminf", "liminf"),
+    ("ker", "ker"),
+    ("dim", "dim"),
+    ("deg", "deg"),
+    ("arg", "arg"),
+    ("hom", "hom"),
+    ("Pr", "Pr"),
+    ("leq", "<="),
+    ("le", "<="),
+    ("geq", ">="),
+    ("ge", ">="),
+    ("neq", "!="),
+    ("ne", "!="),
+    ("ll", "<<"),
+    ("gg", ">>"),
+    ("approx", "approx"),
+    ("equiv", "equiv"),
+    ("sim", "tilde.op"),
+    ("simeq", "tilde.eq"),
+    ("cong", "tilde.equiv"),
+    ("propto", "prop"),
+    ("doteq", "dot(eq)"),
+    ("prec", "prec"),
+    ("succ", "succ"),
+    ("preceq", "prec.eq"),
+    ("succeq", "succ.eq"),
+    ("in", "in"),
+    ("notin", "in.not"),
+    ("ni", "in.rev"),
+    ("subset", "subset"),
+    ("subseteq", "subset.eq"),
+    ("supset", "supset"),
+    ("supseteq", "supset.eq"),
+    ("nsubseteq", "subset.eq.not"),
+    ("perp", "perp"),
+    ("parallel", "parallel"),
+    ("mid", "bar.v"),
+    ("nmid", "divides.not"),
+    ("models", "tack.r.double"),
+    ("vdash", "tack.r"),
+    ("dashv", "tack.l"),
+    ("to", "->"),
+    ("rightarrow", "->"),
+    ("leftarrow", "<-"),
+    ("gets", "<-"),
+    ("leftrightarrow", "<->"),
+    ("Rightarrow", "=>"),
+    ("Leftarrow", "arrow.l.double"),
+    ("Leftrightarrow", "<=>"),
+    ("implies", "==>"),
+    ("iff", "<==>"),
+    ("mapsto", "|->"),
+    ("longrightarrow", "-->"),
+    ("longleftarrow", "<--"),
+    ("Longrightarrow", "==>"),
+    ("Longleftrightarrow", "<==>"),
+    ("uparrow", "arrow.t"),
+    ("downarrow", "arrow.b"),
+    ("hookrightarrow", "arrow.r.hook"),
+    ("rightharpoonup", "harpoon.rt"),
+    ("leadsto", "arrow.r.squiggly"),
+    ("cdot", "dot.op"),
+    ("times", "times"),
+    ("div", "div"),
+    ("pm", "plus.minus"),
+    ("mp", "minus.plus"),
+    ("ast", "ast"),
+    ("star", "star"),
+    ("circ", "compose"),
+    ("bullet", "bullet"),
+    ("oplus", "plus.o"),
+    ("otimes", "times.o"),
+    ("ominus", "minus.o"),
+    ("odot", "dot.o"),
+    ("cup", "union"),
+    ("cap", "inter"),
+    ("setminus", "without"),
+    ("wedge", "and"),
+    ("land", "and"),
+    ("vee", "or"),
+    ("lor", "or"),
+    ("sqcup", "union.sq"),
+    ("sqcap", "inter.sq"),
+    ("wr", "wreath"),
+    ("dagger", "dagger"),
+    ("ddagger", "dagger.double"),
+    ("infty", "oo"),
+    ("partial", "partial"),
+    ("nabla", "nabla"),
+    ("emptyset", "emptyset"),
+    ("varnothing", "emptyset"),
+    ("forall", "forall"),
+    ("exists", "exists"),
+    ("nexists", "exists.not"),
+    ("neg", "not"),
+    ("lnot", "not"),
+    ("ldots", "dots.h"),
+    ("dots", "dots.h"),
+    ("dotsc", "dots.h"),
+    ("dotsb", "dots.h"),
+    ("dotsm", "dots.h"),
+    ("dotsi", "dots.h"),
+    ("hdots", "dots.h"),
+    ("cdots", "dots.h.c"),
+    ("vdots", "dots.v"),
+    ("ddots", "dots.down"),
+    ("angle", "angle"),
+    ("triangle", "triangle.stroked.t"),
+    ("square", "square.stroked"),
+    ("Box", "square.stroked"),
+    ("prime", "prime"),
+    ("hbar", "planck"),
+    ("hslash", "planck"),
+    ("ell", "ell"),
+    ("Re", "Re"),
+    ("Im", "Im"),
+    ("aleph", "aleph"),
+    ("wp", "pee"),
+    ("top", "top"),
+    ("bot", "bot"),
+    ("therefore", "therefore"),
+    ("because", "because"),
+    ("degree", "degree"),
+    ("checkmark", "checkmark"),
+    ("langle", "chevron.l"),
+    ("rangle", "chevron.r"),
+    ("lfloor", "floor.l"),
+    ("rfloor", "floor.r"),
+    ("lceil", "ceil.l"),
+    ("rceil", "ceil.r"),
+    ("lbrace", "brace.l"),
+    ("rbrace", "brace.r"),
+    ("lbrack", "bracket.l"),
+    ("rbrack", "bracket.r"),
+    ("vert", "bar.v"),
+    ("Vert", "bar.v.double"),
+    ("backslash", "backslash"),
+    ("lvert", "bar.v"),
+    ("rvert", "bar.v"),
+    ("lVert", "bar.v.double"),
+    ("rVert", "bar.v.double"),
+    ("beth", "beth"),
+    ("gimel", "gimel"),
+    ("daleth", "daleth"),
+    ("digamma", "digamma"),
+    ("coloneqq", "colon.eq"),
+    ("impliedby", "arrow.l.double.long"),
+    ("blacksquare", "square.filled"),
+    ("enspace", "space.en"),
+    ("asymp", "≍"),
+    ("eth", "ð"),
+    ("surd", "sqrt(\"\")"),
+];
+
 fn symbol(name: &str) -> Option<&'static str> {
-    Some(match name {
-        // greek
-        "alpha" => "alpha",
-        "beta" => "beta",
-        "gamma" => "gamma",
-        "delta" => "delta",
-        "epsilon" => "epsilon.alt",
-        "varepsilon" => "epsilon",
-        "zeta" => "zeta",
-        "eta" => "eta",
-        "theta" => "theta",
-        "vartheta" => "theta.alt",
-        "iota" => "iota",
-        "kappa" => "kappa",
-        "varkappa" => "kappa.alt",
-        "lambda" => "lambda",
-        "mu" => "mu",
-        "nu" => "nu",
-        "xi" => "xi",
-        "pi" => "pi",
-        "varpi" => "pi.alt",
-        "rho" => "rho",
-        "varrho" => "rho.alt",
-        "sigma" => "sigma",
-        "varsigma" => "sigma.alt",
-        "tau" => "tau",
-        "upsilon" => "upsilon",
-        "phi" => "phi.alt",
-        "varphi" => "phi",
-        "chi" => "chi",
-        "psi" => "psi",
-        "omega" => "omega",
-        "Gamma" => "Gamma",
-        "Delta" => "Delta",
-        "Theta" => "Theta",
-        "Lambda" => "Lambda",
-        "Xi" => "Xi",
-        "Pi" => "Pi",
-        "Sigma" => "Sigma",
-        "Upsilon" => "Upsilon",
-        "Phi" => "Phi",
-        "Psi" => "Psi",
-        "Omega" => "Omega",
-        // big operators
-        "sum" => "sum",
-        "prod" => "product",
-        "coprod" => "product.co",
-        "int" => "integral",
-        "iint" => "integral.double",
-        "iiint" => "integral.triple",
-        "oint" => "integral.cont",
-        "bigcup" => "union.big",
-        "bigcap" => "inter.big",
-        "bigoplus" => "plus.o.big",
-        "bigotimes" => "times.o.big",
-        "bigvee" => "or.big",
-        "bigwedge" => "and.big",
-        // named functions
-        "sin" => "sin",
-        "cos" => "cos",
-        "tan" => "tan",
-        "cot" => "cot",
-        "sec" => "sec",
-        "csc" => "csc",
-        "arcsin" => "arcsin",
-        "arccos" => "arccos",
-        "arctan" => "arctan",
-        "sinh" => "sinh",
-        "cosh" => "cosh",
-        "tanh" => "tanh",
-        "coth" => "coth",
-        "log" => "log",
-        "ln" => "ln",
-        "lg" => "lg",
-        "exp" => "exp",
-        "min" => "min",
-        "max" => "max",
-        "sup" => "sup",
-        "inf" => "inf",
-        "det" => "det",
-        "gcd" => "gcd",
-        "lim" => "lim",
-        "limsup" => "limsup",
-        "liminf" => "liminf",
-        "ker" => "ker",
-        "dim" => "dim",
-        "deg" => "deg",
-        "arg" => "arg",
-        "hom" => "hom",
-        "Pr" => "Pr",
-        // relations
-        "leq" | "le" => "<=",
-        "geq" | "ge" => ">=",
-        "neq" | "ne" => "!=",
-        "ll" => "<<",
-        "gg" => ">>",
-        "approx" => "approx",
-        "equiv" => "equiv",
-        "sim" => "tilde.op",
-        "simeq" => "tilde.eq",
-        "cong" => "tilde.equiv",
-        "propto" => "prop",
-        "doteq" => "dot(eq)",
-        "prec" => "prec",
-        "succ" => "succ",
-        "preceq" => "prec.eq",
-        "succeq" => "succ.eq",
-        "in" => "in",
-        "notin" => "in.not",
-        "ni" => "in.rev",
-        "subset" => "subset",
-        "subseteq" => "subset.eq",
-        "supset" => "supset",
-        "supseteq" => "supset.eq",
-        "nsubseteq" => "subset.eq.not",
-        "perp" => "perp",
-        "parallel" => "parallel",
-        "mid" => "bar.v",
-        "nmid" => "divides.not",
-        "models" => "tack.r.double",
-        "vdash" => "tack.r",
-        "dashv" => "tack.l",
-        // arrows
-        "to" | "rightarrow" => "->",
-        "leftarrow" | "gets" => "<-",
-        "leftrightarrow" => "<->",
-        "Rightarrow" => "=>",
-        "Leftarrow" => "arrow.l.double",
-        "Leftrightarrow" => "<=>",
-        "implies" => "==>",
-        "iff" => "<==>",
-        "mapsto" => "|->",
-        "longrightarrow" => "-->",
-        "longleftarrow" => "<--",
-        "Longrightarrow" => "==>",
-        "Longleftrightarrow" => "<==>",
-        "uparrow" => "arrow.t",
-        "downarrow" => "arrow.b",
-        "hookrightarrow" => "arrow.r.hook",
-        "rightharpoonup" => "harpoon.rt",
-        "leadsto" => "arrow.r.squiggly",
-        // binary operators
-        "cdot" => "dot.op",
-        "times" => "times",
-        "div" => "div",
-        "pm" => "plus.minus",
-        "mp" => "minus.plus",
-        "ast" => "ast",
-        "star" => "star",
-        "circ" => "compose",
-        "bullet" => "bullet",
-        "oplus" => "plus.o",
-        "otimes" => "times.o",
-        "ominus" => "minus.o",
-        "odot" => "dot.o",
-        "cup" => "union",
-        "cap" => "inter",
-        "setminus" => "without",
-        "wedge" | "land" => "and",
-        "vee" | "lor" => "or",
-        "sqcup" => "union.sq",
-        "sqcap" => "inter.sq",
-        "wr" => "wreath",
-        "dagger" => "dagger",
-        "ddagger" => "dagger.double",
-        // misc symbols
-        "infty" => "oo",
-        "partial" => "partial",
-        "nabla" => "nabla",
-        "emptyset" | "varnothing" => "emptyset",
-        "forall" => "forall",
-        "exists" => "exists",
-        "nexists" => "exists.not",
-        "neg" | "lnot" => "not",
-        "ldots" | "dots" | "dotsc" | "dotsb" | "dotsm" | "dotsi" | "hdots" => "dots.h",
-        "cdots" => "dots.h.c",
-        "vdots" => "dots.v",
-        "ddots" => "dots.down",
-        "angle" => "angle",
-        "triangle" => "triangle.stroked.t",
-        "square" | "Box" => "square.stroked",
-        "prime" => "prime",
-        "hbar" | "hslash" => "planck",
-        "ell" => "ell",
-        "Re" => "Re",
-        "Im" => "Im",
-        "aleph" => "aleph",
-        "wp" => "pee",
-        "top" => "top",
-        "bot" => "bot",
-        "therefore" => "therefore",
-        "because" => "because",
-        "degree" => "degree",
-        "checkmark" => "checkmark",
-        "langle" => "chevron.l",
-        "rangle" => "chevron.r",
-        "lfloor" => "floor.l",
-        "rfloor" => "floor.r",
-        "lceil" => "ceil.l",
-        "rceil" => "ceil.r",
-        "lbrace" => "brace.l",
-        "rbrace" => "brace.r",
-        "lbrack" => "bracket.l",
-        "rbrack" => "bracket.r",
-        "vert" => "bar.v",
-        "Vert" => "bar.v.double",
-        "backslash" => "backslash",
-        "surd" => "sqrt(\"\")",
-        _ => return None,
+    static MAP: OnceLock<FxHashMap<&str, &str>> = OnceLock::new();
+    MAP.get_or_init(|| SYMBOLS.iter().rev().copied().collect())
+        .get(name)
+        .copied()
+}
+
+fn crate_symbol(name: &str) -> Option<&'static str> {
+    static NAMES: OnceLock<rustc_hash::FxHashSet<&str>> = OnceLock::new();
+    let t = *tex2typst_rs::map::SYMBOL_MAP.get(name)?;
+    let names = NAMES.get_or_init(|| {
+        crate::symbols()
+            .iter()
+            .filter(|s| !s.deprecated)
+            .map(|s| s.name.as_str())
+            .collect()
+    });
+    (names.contains(t) || (!t.is_empty() && !t.is_ascii())).then_some(t)
+}
+
+fn crate_symbols() -> &'static [(&'static str, &'static str)] {
+    static LIST: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut v: Vec<(&str, &str)> = tex2typst_rs::map::SYMBOL_MAP
+            .entries()
+            .filter(|(n, _)| symbol(n).is_none())
+            .filter_map(|(n, _)| Some((*n, crate_symbol(n)?)))
+            .filter(|(n, t)| latex_to_typst(&format!("\\{n}")).is_ok_and(|o| o == *t))
+            .collect();
+        v.sort_unstable();
+        v
     })
+}
+
+pub fn latex_command(ch: char) -> Option<&'static str> {
+    static MAP: OnceLock<FxHashMap<char, &str>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut m = FxHashMap::default();
+        for &(n, _) in SYMBOLS.iter().chain(crate_symbols()) {
+            if n.bytes().all(|b| b.is_ascii_alphabetic())
+                && let Some(c) = latex_symbol_char(n)
+            {
+                m.entry(c).or_insert(n);
+            }
+        }
+        m
+    })
+    .get(&ch)
+    .copied()
+}
+
+pub fn latex_for(ch: char) -> Option<String> {
+    let Some((font, base)) = math_alphabet(ch) else {
+        return latex_command(ch).map(|c| format!("\\{c}"));
+    };
+    let base = match base {
+        'A'..='Z' | 'a'..='z' | '0'..='9' => base.to_string(),
+        c => format!("\\{}", latex_command(c)?),
+    };
+    Some(match font {
+        "" => base,
+        f => format!("\\{f}{{{base}}}"),
+    })
+}
+
+fn math_alphabet(ch: char) -> Option<(&'static str, char)> {
+    let letterlike = match ch {
+        'ℂ' | 'ℍ' | 'ℕ' | 'ℙ' | 'ℚ' | 'ℝ' | 'ℤ' => Some("mathbb"),
+        'ℬ' | 'ℰ' | 'ℱ' | 'ℋ' | 'ℐ' | 'ℒ' | 'ℳ' | 'ℛ' => Some("mathcal"),
+        'ℭ' | 'ℌ' | 'ℑ' | 'ℜ' | 'ℨ' => Some("mathfrak"),
+        'ℎ' => Some(""),
+        _ => None,
+    };
+    let base = |c: char| c.nfkc().next().filter(|b| *b != c && b.is_alphanumeric());
+    if let Some(f) = letterlike {
+        return Some((f, base(ch)?));
+    }
+    let n = u32::from(ch);
+    let font = match n {
+        0x1D400..=0x1D6A3 => match (n - 0x1D400) / 52 {
+            0 => "mathbf",
+            1 => "",
+            2 => "boldsymbol",
+            3 => "mathcal",
+            5 => "mathfrak",
+            6 => "mathbb",
+            8 => "mathsf",
+            12 => "mathtt",
+            _ => return None,
+        },
+        0x1D6A8..=0x1D7C9 => match (n - 0x1D6A8) / 58 {
+            0 => "boldsymbol",
+            1 => "",
+            _ => return None,
+        },
+        0x1D7CE..=0x1D7FF => match (n - 0x1D7CE) / 10 {
+            0 => "mathbf",
+            1 => "mathbb",
+            2 => "mathsf",
+            4 => "mathtt",
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((font, base(ch)?))
 }
 
 #[cfg(test)]
@@ -1062,6 +1300,21 @@ mod tests {
     #[test]
     fn symbols() {
         assert_eq!(c("\\alpha\\leq\\beta"), "alpha <= beta");
+        assert_eq!(
+            ["alpha", "leq", "cdot", "infty", "frac"].map(super::latex_symbol_char),
+            [Some('α'), Some('≤'), Some('⋅'), Some('∞'), None]
+        );
+        assert_eq!(
+            ['α', '≤', '⋅', '∞', '→', 'x'].map(super::latex_command),
+            [
+                Some("alpha"),
+                Some("leq"),
+                Some("cdot"),
+                Some("infty"),
+                Some("to"),
+                None
+            ]
+        );
         assert_eq!(c("a\\cdot b\\times c"), "a dot.op b times c");
         assert_eq!(
             c("\\int_0^\\infty e^{-x}\\,dx"),
@@ -1104,6 +1357,129 @@ mod tests {
         assert!(c("\\begin{pmatrix} a").starts_with("ERR"));
         assert!(c("\\begin{foo} a \\end{foo}").starts_with("ERR"));
         assert!(c("\\begin{pmatrix} a \\end{bmatrix}").starts_with("ERR"));
+    }
+
+    #[test]
+    fn one_sided_phantoms() {
+        assert_eq!(c("\\phantom{x}"), "#hide($x$)");
+        assert_eq!(c("\\mathstrut"), "#hide($paren.l$)");
+        assert_eq!(
+            c("\\hphantom{x^2}"),
+            "class(\"unary\", #context box(width: measure($x^(2)$).width))"
+        );
+        assert_eq!(
+            c("\\vphantom{x^2}"),
+            "class(\"unary\", #box(width: 0pt, hide($x^(2)$)))"
+        );
+    }
+
+    #[test]
+    fn extended_forms() {
+        assert_eq!(
+            c("\\pmatrix{a & b \\cr c & d}"),
+            "mat(delim: \"(\", a, b; c, d)"
+        );
+        assert_eq!(
+            c("\\bmatrix{1 & 0 \\cr 0 & 1}"),
+            "mat(delim: \"[\", 1, 0; 0, 1)"
+        );
+        assert_eq!(c("\\matrix{a \\cr b}"), "mat(delim: #none, a; b)");
+        assert_eq!(
+            c("\\cases{1 & x>0 \\cr 0 & x<0}"),
+            "cases(1 quad x > 0, 0 quad x < 0)"
+        );
+        assert_eq!(
+            c("\\pmatrix{a \\cr [b]}"),
+            "mat(delim: \"(\", a; bracket.l b bracket.r)"
+        );
+        assert_eq!(
+            c("\\begin{matrix} a \\\\[2pt] b \\end{matrix}"),
+            "mat(delim: #none, row-gap: #(0.2em + 2pt), a; b)"
+        );
+        assert_eq!(
+            c("\\begin{pmatrix} a \\\\[1ex] b \\\\[3pt] c \\end{pmatrix}"),
+            "mat(delim: \"(\", row-gap: #(0.2em + 0.5em), a; b; c)"
+        );
+        assert_eq!(
+            c("\\begin{cases} a \\\\[-1pt] b \\end{cases}"),
+            "cases(gap: #(0.2em + -1pt), a, b)"
+        );
+        assert_eq!(
+            c("\\begin{rcases} a \\\\[2pt] b \\end{rcases}"),
+            "cases(reverse: #true, gap: #(0.2em + 2pt), a, b)"
+        );
+        assert_eq!(
+            c("\\begin{matrix} a \\\\[\\baselineskip] b \\end{matrix}"),
+            "mat(delim: #none, a; b)"
+        );
+        assert!(c("\\pmatrix{a & b").starts_with("ERR"));
+        assert!(c("\\pmatrix a").starts_with("ERR"));
+        assert_eq!(
+            c("\\begin{Bmatrix} a \\end{Bmatrix}"),
+            "mat(delim: \"{\", a)"
+        );
+        assert_eq!(
+            c("\\begin{vmatrix} a \\end{vmatrix}"),
+            "mat(delim: \"|\", a)"
+        );
+        assert_eq!(
+            c("\\begin{Vmatrix} a \\end{Vmatrix}"),
+            "mat(delim: \"‖\", a)"
+        );
+        assert_eq!(
+            c("\\begin{smallmatrix} a & b \\end{smallmatrix}"),
+            "mat(delim: #none, a, b)"
+        );
+        assert_eq!(
+            c("\\begin{array}{cc} 1 & 2 \\cr 3 & 4 \\end{array}"),
+            "mat(delim: #none, 1, 2; 3, 4)"
+        );
+        assert_eq!(
+            c("\\begin{align*} a &= b \\\\ c &= d \\end{align*}"),
+            "a & = b \\ c & = d"
+        );
+        assert_eq!(c("\\begin{gather} a \\\\ b \\end{gather}"), "a \\ b");
+        assert_eq!(
+            c("\\begin{equation} E = m c^2 \\end{equation}"),
+            "E = m c^(2)"
+        );
+        assert_eq!(c("\\dfrac{a}{b}"), "display(frac(a, b))");
+        assert_eq!(c("\\tfrac12"), "inline(frac(1, 2))");
+        assert_eq!(c("\\cfrac{1}{1+x}"), "display(frac(1, 1 + x))");
+        assert_eq!(c("\\dbinom{n}{k}"), "display(binom(n, k))");
+        assert_eq!(c("a \\not= b"), "a != b");
+        assert_eq!(c("x \\not\\in A"), "x in.not A");
+        assert_eq!(c("\\not\\le"), "lt.eq.not");
+        assert_eq!(c("\\not\\subseteq"), "subset.eq.not");
+        assert_eq!(c("\\not\\mid"), "cancel(bar.v)");
+        assert_eq!(
+            c("\\xrightarrow{f}"),
+            "stretch(->, size: #(100% + 0.8em))^(f)"
+        );
+        assert_eq!(
+            c("\\xleftarrow[g]{}"),
+            "stretch(<-, size: #(100% + 0.8em))_(g)"
+        );
+        assert_eq!(
+            c("a\\hspace{1em}b\\hspace*{-2.5pt}c\\hspace{2ex}"),
+            "a #h(1em) b #h(-2.5pt) c #h(1em)"
+        );
+        assert!(c("\\hspace{\\fill}").starts_with("ERR"));
+        assert_eq!(
+            c("\\sum_{\\substack{i<n \\\\ j<m}}"),
+            "sum_(i < n \\ j < m)"
+        );
+        assert_eq!(
+            c("\\mathit{x}\\mathsf{A}\\mathtt{t}\\boldsymbol{\\mu}"),
+            "italic(x) sans(A) mono(t) bold(mu)"
+        );
+        assert_eq!(c("\\color{red}{x} + \\textcolor{blue}{y}"), "x + y");
+        assert_eq!(
+            c("\\left. \\frac{a}{b} \\right|_0"),
+            "lr(frac(a, b) bar.v)_(0)"
+        );
+        assert_eq!(c("\\boxed{x}"), "#box(stroke: 0.5pt, inset: 3pt, $ x $)");
+        assert_eq!(c("a \\quad b \\qquad c \\, d"), "a quad b wide c thin d");
     }
 
     #[test]

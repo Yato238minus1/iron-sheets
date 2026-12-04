@@ -1,11 +1,3 @@
-//! Measurements for iron-sheets-typst.
-//!
-//!   cargo run -p iron-sheets-typst --example typst-bench            # everything
-//!   cargo run -p iron-sheets-typst --example typst-bench -- cold [sys]   # one cold start (own process)
-//!   cargo run --release -p iron-sheets-typst --example typst-bench -- latex  # LaTeX conversion + LaTeX-mode latency
-//!
-//! Outputs PNGs to target/agents/typst/out/ (or $BENCH_OUT).
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,7 +30,6 @@ fn make_engine(system_fonts: bool) -> (Engine, Arc<Waker>) {
     (engine, waker)
 }
 
-/// Polls `f` until it returns Some, sleeping on the notify condvar.
 fn wait_for<T>(waker: &Waker, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + timeout;
     let mut guard = waker.count.lock().unwrap();
@@ -57,7 +48,7 @@ fn wait_for<T>(waker: &Waker, timeout: Duration, mut f: impl FnMut() -> Option<T
             .cv
             .wait_timeout_while(guard, (deadline - now).min(Duration::from_millis(2)), |c| {
                 *c == seen
-            }) // capped: a notify between `f()` and reading `seen` is lost
+            })
             .unwrap();
         guard = g;
     }
@@ -99,7 +90,6 @@ fn out_dir() -> PathBuf {
     dir
 }
 
-/// Composites premultiplied RGBA over a background and writes a PNG.
 fn save_png(
     path: &Path,
     rgba: &[u8],
@@ -212,7 +202,6 @@ fn run_cold() {
     }
 }
 
-/// LaTeX mode: conversion cost per formula, cold first math (own process) and warm latency, vs Typst mode.
 fn latex_bench() {
     use iron_sheets_typst::latex_to_typst;
     let formulas: Vec<String> = (0..300)
@@ -318,7 +307,6 @@ fn main() {
     run_cold();
 
     let (engine, waker) = make_engine(false);
-    // Warm everything up.
     math_blocking(&engine, &waker, &req("a+b", false));
 
     println!(
@@ -365,7 +353,6 @@ fn main() {
         pixels_per_pt: 2.0,
         latex: false,
     };
-    // warm
     let _ = render_one(&shared, &mk(9999), 0);
     let jobs: Vec<(MathJob, u64)> = (0..200).map(|i| (mk(i), i as u64)).collect();
     let t = Instant::now();
@@ -440,7 +427,6 @@ fn main() {
         );
     }
 
-    // End to end through the engine (whatever strategy it uses).
     {
         let (engine, waker) = make_engine(false);
         math_blocking(&engine, &waker, &req("a+b", false));
@@ -469,7 +455,6 @@ fn main() {
             ms(t.elapsed()),
             done.is_some()
         );
-        // error isolation
         match math_blocking(&engine, &waker, &req("x_^ )(", false)) {
             MathState::Error(e) => println!(
                 "invalid formula -> Error({:?})",
@@ -541,7 +526,6 @@ fn main() {
     let mut walls = Vec::new();
     for ver in 2..22u64 {
         let mut edited = text.clone();
-        // insert one character in the middle of the first paragraph block
         let at = edited.find("Paragraph 3.2").unwrap() + 11;
         edited.insert(at, if ver % 2 == 0 { 'X' } else { 'Y' });
         let t = Instant::now();
@@ -561,7 +545,6 @@ fn main() {
         median(&mut walls)
     );
 
-    // page render
     let mut v = Vec::new();
     for page in 0..3 {
         let t = Instant::now();
@@ -590,7 +573,6 @@ fn main() {
         "page render at 2.0 px/pt (request -> Ready, pages 1..3): {:?} ms",
         v.iter().map(|x| x.round()).collect::<Vec<_>>()
     );
-    // anchors check
     let snap = engine.document(1).unwrap();
     let sorted = snap
         .anchors
@@ -602,12 +584,11 @@ fn main() {
         snap.anchors.first(),
         snap.anchors.last()
     );
-    // pdf
     #[cfg(feature = "pdf")]
     {
         let path = out.join("doc.pdf");
         let t = Instant::now();
-        engine.export_pdf(1, path.clone());
+        engine.export_pdf(1, path);
         let r = wait_for(&waker, Duration::from_secs(60), || {
             engine.take_export_result(1)
         });
@@ -643,7 +624,7 @@ fn main() {
     );
     let _ = TypTok::Text;
     println!("\nsymbols: {}", iron_sheets_typst::symbols().len());
-    println!("\n== typst_assets::fonts() (index: family, style, weight)");
+    println!("\n== EMBEDDED_FONTS (index: family, style, weight)");
     for (i, info) in Shared::new().embedded_font_infos().iter().enumerate() {
         println!(
             "{i:>2}: {} | {:?} | weight {} | stretch {:?}",

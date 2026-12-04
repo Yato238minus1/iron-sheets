@@ -1,8 +1,8 @@
-//! Syntax highlighting of Typst source, on top of `typst_syntax::highlight`.
-
 use std::ops::Range;
 
-use typst_syntax::{LinkedNode, Source, Tag, highlight as tag_of, parse};
+use typst_syntax::{
+    LinkedNode, Side, Source, SyntaxKind, SyntaxNode, Tag, highlight as tag_of, parse,
+};
 
 use crate::TypTok;
 
@@ -57,8 +57,39 @@ fn walk(node: &LinkedNode, inherited: TypTok, out: &mut Vec<(Range<usize>, TypTo
     }
 }
 
-/// Highlights `text` into `out` (cleared first): sorted, contiguous ranges
-/// covering `text` exactly. Adjacent ranges of the same kind are merged.
+pub fn in_math(text: &str, cursor: usize) -> bool {
+    in_math_at(&parse(text), cursor.min(text.len()))
+}
+
+fn in_math_at(root: &SyntaxNode, cursor: usize) -> bool {
+    let mut node = LinkedNode::new(root).leaf_at(cursor, Side::Before);
+    while let Some(n) = node {
+        match n.kind() {
+            SyntaxKind::Equation => {
+                let closed = n
+                    .children()
+                    .next_back()
+                    .is_some_and(|c| c.kind() == SyntaxKind::Dollar);
+                return n.offset() < cursor && !(closed && cursor >= n.range().end);
+            }
+            SyntaxKind::Markup | SyntaxKind::Code => return false,
+            SyntaxKind::Str | SyntaxKind::LineComment | SyntaxKind::BlockComment
+                if cursor < n.range().end =>
+            {
+                return false;
+            }
+            _ if cursor < n.range().end
+                && n.prev_sibling_with_trivia()
+                    .is_some_and(|p| p.kind() == SyntaxKind::Hash) =>
+            {
+                return false;
+            }
+            _ => node = n.parent().cloned(),
+        }
+    }
+    false
+}
+
 pub fn highlight(text: &str, out: &mut Vec<(Range<usize>, TypTok)>) {
     out.clear();
     if text.is_empty() {
@@ -66,7 +97,6 @@ pub fn highlight(text: &str, out: &mut Vec<(Range<usize>, TypTok)>) {
     }
     let root = parse(text);
     walk(&LinkedNode::new(&root), TypTok::Text, out);
-    // Fast path: well-formed trees cover `0..text.len()` contiguously with adjacent equal tokens merged.
     let mut pos = 0;
     if out.iter().all(|(r, _)| {
         let ok = r.start == pos;
@@ -76,8 +106,6 @@ pub fn highlight(text: &str, out: &mut Vec<(Range<usize>, TypTok)>) {
     {
         return;
     }
-    // Defensive: make the coverage invariant hold even if the tree were to
-    // leave gaps (it does not for well-formed trees).
     let mut fixed: Vec<(Range<usize>, TypTok)> = Vec::with_capacity(out.len());
     pos = 0;
     for (range, tok) in out.drain(..) {
@@ -93,13 +121,6 @@ pub fn highlight(text: &str, out: &mut Vec<(Range<usize>, TypTok)>) {
     *out = fixed;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Incremental highlighting
-// ---------------------------------------------------------------------------------------------
-
-/// Root children on each side of an edit that are highlighted again: a leaf's tag depends on its
-/// parent kinds and on the two leaves before / one after it (`typst_syntax::highlight`), and every
-/// root child holds at least one leaf.
 const MARGIN: usize = 3;
 
 fn common_prefix(a: &[u8], b: &[u8]) -> usize {
@@ -129,23 +150,66 @@ fn common_suffix(a: &[u8], b: &[u8], max: usize) -> usize {
     i
 }
 
-/// Typst highlighter that keeps the syntax tree (incrementally reparsed with `Source::edit`) and the
-/// spans of every top-level node. After an edit only the root children around the reparsed range
-/// (plus a margin) are walked again. The result equals [`highlight`] (adjacent equal tokens merged).
-///
-/// `Source::edit` is not always identical to a fresh parse when the text has syntax errors (measured:
-/// about 0.4% of random edits on garbage text, none among edits whose old and new trees were free of
-/// errors). So a text whose reparsed tree has any diagnostic is parsed again from scratch: such texts
-/// cost the same as `highlight`, error-free ones are incremental.
+const CHUNK_BYTES: usize = 2048;
+
+struct Chunk {
+    len: usize,
+    kids: usize,
+    source: Option<Source>,
+}
+
 #[derive(Default)]
 pub struct IncrementalTypstHighlighter {
-    source: Option<Source>,
-    /// `(bytes, spans)` per root child.
+    text: String,
+    chunks: Vec<Chunk>,
     children: Vec<(u32, u32)>,
-    /// `(length, token)`; no span contains a line break except as its last byte.
     spans: Vec<(u32, TypTok)>,
     redone: usize,
     incremental: u64,
+}
+
+fn cut_ok(root: &SyntaxNode, text: &str, first: bool, last: bool) -> bool {
+    let b = text.as_bytes();
+    !b.is_empty()
+        && (first || !b[0].is_ascii_whitespace())
+        && (last
+            || (b[b.len() - 1] == b'\n'
+                && root
+                    .children()
+                    .last()
+                    .is_some_and(|k| k.kind() == SyntaxKind::Parbreak)))
+}
+
+fn split(root: &SyntaxNode, text: &str) -> Vec<Chunk> {
+    let b = text.as_bytes();
+    let n = root.children().len();
+    let mut chunks = Vec::new();
+    let (mut start, mut first_kid, mut off) = (0, 0, 0);
+    let mut prev_break = false;
+    if !root.diagnosis().either() {
+        for (i, k) in root.children().enumerate() {
+            if prev_break
+                && off - start >= CHUNK_BYTES
+                && b[off - 1] == b'\n'
+                && b.get(off).is_some_and(|c| !c.is_ascii_whitespace())
+            {
+                chunks.push(Chunk {
+                    len: off - start,
+                    kids: i - first_kid,
+                    source: None,
+                });
+                (start, first_kid) = (off, i);
+            }
+            prev_break = k.kind() == SyntaxKind::Parbreak;
+            off += k.len();
+        }
+    }
+    chunks.push(Chunk {
+        len: text.len() - start,
+        kids: n - first_kid,
+        source: None,
+    });
+    chunks
 }
 
 impl IncrementalTypstHighlighter {
@@ -153,27 +217,40 @@ impl IncrementalTypstHighlighter {
         Self::default()
     }
 
-    /// The text the cached spans describe.
     pub fn text(&self) -> &str {
-        self.source.as_ref().map_or("", |s| s.text())
+        &self.text
     }
 
-    /// Number of root children the last `update` walked again.
+    pub fn in_math(&self, cursor: usize) -> Option<bool> {
+        if self.chunks.is_empty() {
+            return None;
+        }
+        let cursor = cursor.min(self.text.len());
+        let (k, start, _) = self.locate(cursor, false);
+        let c = &self.chunks[k];
+        let at = cursor - start;
+        Some(match &c.source {
+            Some(src) => in_math_at(src.root(), at),
+            None => in_math_at(&parse(&self.text[start..start + c.len]), at),
+        })
+    }
+
     pub fn children_redone(&self) -> usize {
         self.redone
     }
 
-    /// Number of updates that took the incremental path (the others parsed the whole text).
     pub fn incremental_updates(&self) -> u64 {
         self.incremental
     }
 
-    /// `(length, token)` spans in text order. A span never contains a line break except at its end.
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
     pub fn tokens(&self) -> &[(u32, TypTok)] {
         &self.spans
     }
 
-    /// Length of the common prefix and suffix with `new` (to pick the best of several caches).
     pub fn similarity(&self, new: &str) -> usize {
         let (p, s) = self.diff(new);
         p + s
@@ -193,7 +270,19 @@ impl IncrementalTypstHighlighter {
         (p, s)
     }
 
-    /// Walks root children `range` of the tree, appending their spans.
+    fn locate(&self, pos: usize, next: bool) -> (usize, usize, usize) {
+        let (mut start, mut kid) = (0, 0);
+        let last = self.chunks.len().saturating_sub(1);
+        for (k, c) in self.chunks.iter().enumerate() {
+            if pos < start + c.len || (pos == start + c.len && !next) || k == last {
+                return (k, start, kid);
+            }
+            start += c.len;
+            kid += c.kids;
+        }
+        (0, 0, 0)
+    }
+
     fn walk_children(
         root: &typst_syntax::SyntaxNode,
         text: &str,
@@ -210,7 +299,6 @@ impl IncrementalTypstHighlighter {
             let mut covered = 0usize;
             let base = child.offset();
             for (r, tok) in tmp.iter() {
-                // Splice-free coverage: the leaves of a node tile it exactly.
                 let (a, b) = (r.start, r.end);
                 debug_assert_eq!(a - base, covered);
                 covered = b - base;
@@ -219,7 +307,6 @@ impl IncrementalTypstHighlighter {
                 }
             }
             if covered != child.len() {
-                // Defensive (not expected): pad so the cached lengths stay exact.
                 spans.push(((child.len() - covered) as u32, TypTok::Text));
             }
             children.push((child.len() as u32, (spans.len() - before) as u32));
@@ -228,52 +315,124 @@ impl IncrementalTypstHighlighter {
 
     fn rebuild(&mut self, new: &str) {
         let source = Source::detached(new);
+        let root = source.root();
         let mut children = Vec::new();
         let mut spans = Vec::new();
-        let root = source.root();
         let n = root.children().len();
-        Self::walk_children(root, source.text(), 0..n, &mut children, &mut spans);
+        Self::walk_children(root, new, 0..n, &mut children, &mut spans);
         self.redone = n;
         self.children = children;
         self.spans = spans;
-        self.source = Some(source);
+        self.chunks = split(root, new);
+        if let [one] = self.chunks.as_mut_slice() {
+            one.source = Some(source);
+        }
+        self.text = new.to_owned();
     }
 
-    /// Brings the cached tree and spans up to date with `new`.
     pub fn update(&mut self, new: &str) {
-        let Some(source) = self.source.as_mut() else {
-            self.rebuild(new);
-            return;
-        };
-        let old_len = source.text().len();
-        let (p, s) = {
-            let (ob, nb) = (source.text().as_bytes(), new.as_bytes());
-            let mut p = common_prefix(ob, nb);
-            if p == old_len && p == nb.len() {
-                self.redone = 0;
-                return;
-            }
-            while p > 0 && !(new.is_char_boundary(p) && source.text().is_char_boundary(p)) {
-                p -= 1;
-            }
-            let mut s = common_suffix(ob, nb, ob.len().min(nb.len()) - p);
-            while s > 0
-                && !(new.is_char_boundary(nb.len() - s)
-                    && source.text().is_char_boundary(ob.len() - s))
-            {
-                s -= 1;
-            }
-            (p, s)
-        };
-        let n = new.len();
-        let reparsed = source.edit(p..old_len - s, &new[p..n - s]);
-        let root = source.root();
-        if root.diagnosis().either() {
+        if self.chunks.is_empty() {
             self.rebuild(new);
             return;
         }
+        let (p, s) = self.diff(new);
+        let old_len = self.text.len();
+        if p == old_len && p == new.len() {
+            self.redone = 0;
+            return;
+        }
+        let e = old_len - s;
+        let with = &new[p..new.len() - s];
+        let (k1, start, kid0) = self.locate(p, true);
+        let k2 = if e == p { k1 } else { self.locate(e, false).0 };
+        let c = &mut self.chunks[k1];
+        if k1 == k2 && c.source.is_none() {
+            c.source = Some(Source::detached(&self.text[start..start + c.len]));
+        }
+        self.text.replace_range(p..e, with);
+        let last = self.chunks.len() - 1;
+        let total: usize = self.chunks[k1..=k2].iter().map(|c| c.len).sum();
+        for c in &mut self.chunks[k1..=k2] {
+            c.len = 0;
+        }
+        let c = &mut self.chunks[k1];
+        c.len = total + with.len() - (e - p);
+        let (mut lo, mut hi) = (k1, k2);
+        if k1 == k2
+            && let Some(src) = c.source.as_mut()
+        {
+            let reparsed = src.edit(p - start..e - start, with);
+            if src.root().diagnosis().either() {
+                return self.rebuild_text();
+            }
+            if cut_ok(src.root(), src.text(), k1 == 0, k1 == last) {
+                return self.splice_window(k1, kid0, reparsed);
+            }
+            (lo, hi) = (k1.saturating_sub(1), (k1 + 1).min(last));
+        }
+        for _ in 0..3 {
+            match self.reparse_region(lo, hi) {
+                Some(true) => return,
+                Some(false) => {
+                    (lo, hi) = (lo.saturating_sub(1), (hi + 1).min(self.chunks.len() - 1))
+                }
+                None => break,
+            }
+        }
+        self.rebuild_text();
+    }
+
+    fn rebuild_text(&mut self) {
+        let text = std::mem::take(&mut self.text);
+        self.rebuild(&text);
+    }
+
+    fn reparse_region(&mut self, lo: usize, hi: usize) -> Option<bool> {
+        let start: usize = self.chunks[..lo].iter().map(|c| c.len).sum();
+        let len: usize = self.chunks[lo..=hi].iter().map(|c| c.len).sum();
+        let src = Source::detached(&self.text[start..start + len]);
+        let root = src.root();
+        if root.diagnosis().either() {
+            return None;
+        }
+        if !cut_ok(root, src.text(), lo == 0, hi + 1 == self.chunks.len()) {
+            return Some(false);
+        }
+        let kid_a: usize = self.chunks[..lo].iter().map(|c| c.kids).sum();
+        let kid_b = kid_a + self.chunks[lo..=hi].iter().map(|c| c.kids).sum::<usize>();
+        let n = root.children().len();
+        let mut children = Vec::with_capacity(n);
+        let mut spans = Vec::new();
+        Self::walk_children(root, src.text(), 0..n, &mut children, &mut spans);
+        let sa: usize = self.children[..kid_a].iter().map(|c| c.1 as usize).sum();
+        let sb = sa
+            + self.children[kid_a..kid_b]
+                .iter()
+                .map(|c| c.1 as usize)
+                .sum::<usize>();
+        self.children.splice(kid_a..kid_b, children);
+        self.spans.splice(sa..sb, spans);
+        let parts = if len > 4 * CHUNK_BYTES {
+            split(root, src.text())
+        } else {
+            vec![Chunk {
+                len,
+                kids: n,
+                source: Some(src),
+            }]
+        };
+        self.chunks.splice(lo..=hi, parts);
+        self.redone = n;
+        self.incremental += 1;
+        Some(true)
+    }
+
+    fn splice_window(&mut self, k: usize, kid0: usize, reparsed: Range<usize>) {
+        let Some(src) = self.chunks[k].source.as_ref() else {
+            return;
+        };
+        let root = src.root();
         let kids = root.children().as_slice();
-        // Dirty root children: those touching the reparsed range, plus the margin.
         let mut first = kids.len();
         let mut last_excl = kids.len();
         let mut off = 0usize;
@@ -290,39 +449,40 @@ impl IncrementalTypstHighlighter {
         let a = first.saturating_sub(MARGIN);
         let b = (last_excl + MARGIN).min(kids.len()).max(a);
         let tail = kids.len() - b;
-        // The cached children outside `a..b` must be the ones outside it in the new tree.
-        let old_n = self.children.len();
+        let old = &self.children[kid0..kid0 + self.chunks[k].kids];
+        let old_n = old.len();
         let consistent = a <= old_n && tail <= old_n - a && {
-            let head_bytes: usize = self.children[..a].iter().map(|c| c.0 as usize).sum();
-            let tail_bytes: usize = self.children[old_n - tail..]
-                .iter()
-                .map(|c| c.0 as usize)
-                .sum();
+            let head_bytes: usize = old[..a].iter().map(|c| c.0 as usize).sum();
+            let tail_bytes: usize = old[old_n - tail..].iter().map(|c| c.0 as usize).sum();
             let new_head: usize = kids[..a].iter().map(|k| k.len()).sum();
             let new_tail: usize = kids[b..].iter().map(|k| k.len()).sum();
             head_bytes == new_head && tail_bytes == new_tail
         };
-        if !consistent {
-            self.rebuild(new);
-            return;
-        }
+        let (a, b, old_b) = if consistent {
+            (a, b, old_n - tail)
+        } else {
+            (0, kids.len(), old_n)
+        };
         let mut mid_children = Vec::new();
         let mut mid_spans = Vec::new();
-        Self::walk_children(root, source.text(), a..b, &mut mid_children, &mut mid_spans);
-        let old_b = old_n - tail;
-        let sa: usize = self.children[..a].iter().map(|c| c.1 as usize).sum();
+        Self::walk_children(root, src.text(), a..b, &mut mid_children, &mut mid_spans);
+        let sa: usize = self.children[..kid0 + a].iter().map(|c| c.1 as usize).sum();
         let sb: usize = sa
-            + self.children[a..old_b]
+            + self.children[kid0 + a..kid0 + old_b]
                 .iter()
                 .map(|c| c.1 as usize)
                 .sum::<usize>();
         self.redone = mid_children.len();
         self.incremental += 1;
-        self.children.splice(a..old_b, mid_children);
+        let parts = (self.chunks[k].len > 4 * CHUNK_BYTES).then(|| split(root, src.text()));
+        self.chunks[k].kids = kids.len();
+        self.children.splice(kid0 + a..kid0 + old_b, mid_children);
         self.spans.splice(sa..sb, mid_spans);
+        if let Some(parts) = parts.filter(|p| p.len() > 1) {
+            self.chunks.splice(k..=k, parts);
+        }
     }
 
-    /// The spans as [`highlight`] returns them (adjacent equal tokens merged).
     pub fn spans(&self, out: &mut Vec<(Range<usize>, TypTok)>) {
         out.clear();
         let mut at = 0usize;

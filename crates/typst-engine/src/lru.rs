@@ -1,5 +1,3 @@
-//! A tiny size-bounded LRU map.
-
 use std::collections::BTreeMap;
 use std::hash::Hash;
 

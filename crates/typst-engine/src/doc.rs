@@ -1,5 +1,3 @@
-//! Compiling documents: world setup, diagnostics, scroll anchors.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -15,7 +13,6 @@ use crate::shared::Shared;
 use crate::world::{DocFiles, DocWorld};
 use crate::{Anchor, Diagnostic};
 
-/// What the editor handed us for one compile.
 pub struct Input {
     pub path: Option<PathBuf>,
     pub root: Option<PathBuf>,
@@ -23,10 +20,8 @@ pub struct Input {
     pub version: u64,
 }
 
-/// The result of the last successful compile of a document.
 pub struct Good {
     pub version: u64,
-    /// Internal counter, increments with every successful compile.
     pub generation: u64,
     pub doc: Arc<PagedDocument>,
     pub world: Arc<DocWorld>,
@@ -34,7 +29,6 @@ pub struct Good {
     pub anchors: Vec<Anchor>,
 }
 
-/// Document, world, page sizes and anchors of a successful compile.
 pub type GoodParts = (
     Arc<PagedDocument>,
     Arc<DocWorld>,
@@ -56,7 +50,6 @@ static UNTITLED: LazyLock<FileId> = LazyLock::new(|| {
     FileId::unique(RootedPath::new(VirtualRoot::Project, path))
 });
 
-/// Determines the main file id and the effective project root.
 fn main_id(path: &Option<PathBuf>, root: &Option<PathBuf>) -> (FileId, Option<PathBuf>) {
     let Some(path) = path else {
         return (*UNTITLED, root.clone());
@@ -72,7 +65,6 @@ fn main_id(path: &Option<PathBuf>, root: &Option<PathBuf>) -> (FileId, Option<Pa
             effective,
         );
     }
-    // The file lies outside the given root: use its own folder.
     let parent = path.parent().map(Path::to_path_buf);
     let name = path
         .file_name()
@@ -87,8 +79,6 @@ fn main_id(path: &Option<PathBuf>, root: &Option<PathBuf>) -> (FileId, Option<Pa
     }
 }
 
-/// Compiles `input`. `main_source` is the engine-owned persistent main source,
-/// edited in place for incremental parsing.
 pub fn compile(
     shared: &Arc<Shared>,
     input: &Input,
@@ -181,14 +171,9 @@ fn convert(world: &DocWorld, d: &SourceDiagnostic) -> Diagnostic {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Anchors
-// ---------------------------------------------------------------------------
-
 struct Collector<'a> {
     main: &'a Source,
     page: u32,
-    /// line -> (page, y) of its first appearance in layout order.
     best: FxHashMap<u32, (u32, f32)>,
 }
 
@@ -240,9 +225,6 @@ impl Collector<'_> {
     }
 }
 
-/// Builds the line -> position table by walking the page frames, then keeps
-/// the longest subsequence (by line) that is non-decreasing in (page, y) so
-/// that floating content cannot break monotonic scroll mapping.
 pub fn build_anchors(doc: &PagedDocument, main: &Source) -> Vec<Anchor> {
     let mut collector = Collector {
         main,
@@ -270,8 +252,7 @@ fn longest_non_decreasing(items: Vec<Anchor>) -> Vec<Anchor> {
     if items.is_empty() {
         return items;
     }
-    // Patience sorting with back-pointers.
-    let mut tails: Vec<usize> = Vec::new(); // index of the smallest tail per length
+    let mut tails: Vec<usize> = Vec::new();
     let mut prev: Vec<Option<usize>> = vec![None; items.len()];
     for i in 0..items.len() {
         let k = key(&items[i]);

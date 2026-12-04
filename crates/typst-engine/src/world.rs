@@ -1,6 +1,3 @@
-//! `World` implementations: one for documents (project files + packages, with
-//! mtime-validated caching) and one sandboxed for math snippets.
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -21,22 +18,17 @@ use typst_kit::files::FsRoot;
 
 use crate::shared::{Fonts, Shared};
 
-/// Per-document cache of files read from disk. Survives across compiles so
-/// that unchanged files are not re-read or re-parsed, and changed sources are
-/// re-parsed incrementally.
 #[derive(Default)]
 pub struct DocFiles {
     slots: Mutex<FxHashMap<FileId, Slot>>,
 }
 
 struct Slot {
-    /// The compile epoch in which the slot was last validated.
     epoch: u64,
     stamp: Option<(SystemTime, u64)>,
     data: FileResult<Bytes>,
     source: Option<Source>,
     source_fresh: bool,
-    /// Package files never change.
     immutable: bool,
 }
 
@@ -89,7 +81,6 @@ impl DocWorld {
         &self.main_source
     }
 
-    /// Display path of a file for diagnostics.
     pub fn display_path(&self, id: FileId) -> PathBuf {
         match id.root() {
             VirtualRoot::Project => match &self.root {
@@ -229,15 +220,12 @@ impl IdeWorld for DocWorld {
     }
 }
 
-/// The id used for the main source of math snippets.
 static MATH_ID: LazyLock<FileId> = LazyLock::new(|| {
-    // A constant, valid path: this cannot fail.
     #[allow(clippy::expect_used)]
     let path = VirtualPath::new("math-snippet.typ").expect("constant path is valid");
     FileId::unique(RootedPath::new(VirtualRoot::Project, path))
 });
 
-/// A sandboxed world for math snippets: no project files, no packages.
 pub struct MathWorld {
     shared: Arc<Shared>,
     fonts: Arc<Fonts>,
