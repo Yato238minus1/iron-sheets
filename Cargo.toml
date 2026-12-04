@@ -7,6 +7,22 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
+rust-version = "1.95"  # egui 0.37 needs 1.95
+
+[workspace.lints.rust.unexpected_cfgs]
+level = "warn"
+# Set by ui-egui's build.rs when assets/syntax/ contains at least one .packdump (optional, not committed).
+check-cfg = ['cfg(bundled_syntaxes)']
+
+[workspace.lints.clippy]
+collapsible_if = "allow"
+# Pedantic/nursery lints kept at zero hits. `needless_pass_by_value` is left off: it fires on owned `Arc`s and
+# channels handed to thread entry points and on by-value test helpers.
+redundant_clone = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+unnecessary_to_owned = "warn"
+trivially_copy_pass_by_ref = "warn"
 
 # Shared dependency versions. Keep these aligned with what `typst` 0.15 already
 # pulls in (tiny-skia 0.12, resvg/usvg 0.47, fontdb 0.23, syntect 5 + two-face 0.4)
@@ -16,8 +32,10 @@ iron-sheets-core = { path = "crates/core" }
 iron-sheets-md = { path = "crates/md" }
 iron-sheets-symrec = { path = "crates/symrec" }
 iron-sheets-typst = { path = "crates/typst-engine", default-features = false }
-iron-sheets-app-core = { path = "crates/app-core" }
-iron-sheets-ui-egui = { path = "crates/ui-egui" }
+# default-features off: the app forwards `i18n`, so its minimal build leaves it out.
+iron-sheets-app-core = { path = "crates/app-core", default-features = false }
+# default-features off: the app forwards each ui-egui feature itself, so its minimal build is minimal.
+iron-sheets-ui-egui = { path = "crates/ui-egui", default-features = false }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,6 +51,8 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 ttf-parser = "0.25"
 tiny-skia = "0.12"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+# WASM plugin host (feature `plugins`): the interpreter typst-library already links (it adds `simd`).
+wasmi = { version = "1.1", default-features = false, features = ["std"] }
 
 # Day-to-day builds: our crates lightly optimised, dependencies selectively optimised
 # (`opt-level = 1` baseline, `3` for runtime-hot text/render/Typst crates, `0` for heavy non-hot/proc-macro crates).
@@ -328,4 +348,76 @@ lto = "fat"
 codegen-units = 1
 strip = true
 debug = false
+
+# Cold paths (PDF export, bibliographies, Typst plugins, package download, D-Bus / screen reader,
+# file dialogs, clipboard) optimised for size: -2.42 MB (thin-LTO measurement).
+[profile.release.package.krilla]
+opt-level = "s"
+[profile.release.package.krilla-svg]
+opt-level = "s"
+[profile.release.package.typst-pdf]
+opt-level = "s"
+[profile.release.package.pdf-writer]
+opt-level = "s"
+[profile.release.package.subsetter]
+opt-level = "s"
+[profile.release.package.write-fonts]
+opt-level = "s"
+[profile.release.package.hayagriva]
+opt-level = "s"
+[profile.release.package.citationberg]
+opt-level = "s"
+[profile.release.package.biblatex]
+opt-level = "s"
+[profile.release.package.wasmi]
+opt-level = "s"
+[profile.release.package.wasmi_core]
+opt-level = "s"
+[profile.release.package.wasmi_ir]
+opt-level = "s"
+[profile.release.package.wasmi_collections]
+opt-level = "s"
+[profile.release.package.ureq]
+opt-level = "s"
+[profile.release.package.zbus]
+opt-level = "s"
+[profile.release.package.zbus_names]
+opt-level = "s"
+[profile.release.package.zvariant]
+opt-level = "s"
+[profile.release.package.atspi]
+opt-level = "s"
+[profile.release.package.atspi-common]
+opt-level = "s"
+[profile.release.package.atspi-proxies]
+opt-level = "s"
+[profile.release.package.accesskit]
+opt-level = "s"
+[profile.release.package.accesskit_unix]
+opt-level = "s"
+[profile.release.package.accesskit_atspi_common]
+opt-level = "s"
+[profile.release.package.accesskit_consumer]
+opt-level = "s"
+[profile.release.package.accesskit_winit]
+opt-level = "s"
+[profile.release.package.rfd]
+opt-level = "s"
+[profile.release.package.arboard]
+opt-level = "s"
+[profile.release.package.wl-clipboard-rs]
+opt-level = "s"
+
+# Size-first release for builds without Typst (docs/plans/minimal-build.md slice 6):
+# `cargo build -p iron-sheets --profile release-min --no-default-features --features ui-egui,wayland,x11`.
+[profile.release-min]
+inherits = "release"
+opt-level = "s"
+
+# Release-mode perf tests (`cargo test --profile perf -p iron-sheets --test perf`): fat LTO on a
+# test binary with kittest + wgpu is slow and runs out of memory; thin LTO keeps release speed.
+[profile.perf]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
 
