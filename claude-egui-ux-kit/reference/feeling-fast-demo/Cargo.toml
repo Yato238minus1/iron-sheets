@@ -1,0 +1,13 @@
+[package]
+name = "egui-pp-demo"
+version = "0.1.0"
+edition = "2021"
+description = "Perceived-performance UX patterns (skeleton UI, optimistic UI, SWR cache, lazy loading, prefetching, offline-first) adapted to egui"
+publish = false
+
+[dependencies]
+eframe = "0.37"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
