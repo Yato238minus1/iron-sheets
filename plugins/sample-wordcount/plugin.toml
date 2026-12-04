@@ -1,0 +1,19 @@
+id = "sample-wordcount"
+name = "Word count"
+version = "0.1.0"
+api = 1
+wasm = "sample_wordcount.wasm"
+
+[permissions]
+read = true
+write = false
+
+[events]
+save = true
+index = true
+decorate = true
+panel = true
+
+[[commands]]
+id = "count"
+title = "Word count: count words in note"
