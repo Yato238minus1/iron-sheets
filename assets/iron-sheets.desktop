@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=iron sheets
+GenericName=Note Editor
+Comment=Markdown and Typst notes
+Exec=iron-sheets %F
+Icon=iron-sheets
+Terminal=false
+Categories=Utility;TextEditor;
+StartupWMClass=iron-sheets

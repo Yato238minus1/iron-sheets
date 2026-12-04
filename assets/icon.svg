@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="iron-base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#232A34"/>
+      <stop offset="100%" stop-color="#14181F"/>
+    </linearGradient>
+    <linearGradient id="base-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4A5568"/>
+      <stop offset="50%" stop-color="#27303D"/>
+      <stop offset="100%" stop-color="#181D25"/>
+    </linearGradient>
+    <linearGradient id="back-sheet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5B697D"/>
+      <stop offset="100%" stop-color="#364152"/>
+    </linearGradient>
+    <linearGradient id="back-edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9CA9BA"/>
+      <stop offset="100%" stop-color="#485568"/>
+    </linearGradient>
+    <linearGradient id="front-sheet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A6B3C4"/>
+      <stop offset="50%" stop-color="#7C8A9C"/>
+      <stop offset="100%" stop-color="#566375"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#DCE3EC" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#DCE3EC" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#DCE3EC" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="steel-edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#DCE3EC"/>
+      <stop offset="55%" stop-color="#9BA8B8"/>
+      <stop offset="100%" stop-color="#465264"/>
+    </linearGradient>
+    <clipPath id="front-clip">
+      <path d="M52 80 H134 L160 106 V204 C160 206.209 158.209 208 156 208 H52 C49.791 208 48 206.209 48 204 V84 C48 81.791 49.791 80 52 80 Z"/>
+    </clipPath>
+  </defs>
+
+  <rect x="16" y="16" width="224" height="224" rx="48" fill="url(#iron-base)"/>
+  <rect x="18" y="18" width="220" height="220" rx="46" fill="none" stroke="url(#base-rim)" stroke-width="4"/>
+
+  <!-- Back steel sheet -->
+  <path d="M100 48 H182 L208 74 V172 C208 174.209 206.209 176 204 176 H100 C97.791 176 96 174.209 96 172 V52 C96 49.791 97.791 48 100 48 Z" fill="url(#back-sheet)"/>
+  <path d="M100 50 H181.2 L206 74.8 V172 C206 173.105 205.105 174 204 174 H100 C98.895 174 98 173.105 98 172 V52 C98 50.895 98.895 50 100 50 Z" fill="none" stroke="url(#back-edge)" stroke-width="4"/>
+
+  <!-- Separation shadow between sheets -->
+  <path d="M52 80 H134 L160 106 V204 C160 206.209 158.209 208 156 208 H52 C49.791 208 48 206.209 48 204 V84 C48 81.791 49.791 80 52 80 Z" fill="#14181F" stroke="#14181F" stroke-width="18" stroke-linejoin="round"/>
+
+  <!-- Front steel sheet -->
+  <path d="M52 80 H134 L160 106 V204 C160 206.209 158.209 208 156 208 H52 C49.791 208 48 206.209 48 204 V84 C48 81.791 49.791 80 52 80 Z" fill="url(#front-sheet)"/>
+  <polygon points="48,80 124,80 48,184" fill="url(#sheen)" clip-path="url(#front-clip)"/>
+  <path d="M52 82 H133.2 L158 106.8 V204 C158 205.105 157.105 206 156 206 H52 C50.895 206 50 205.105 50 204 V84 C50 82.895 50.895 82 52 82 Z" fill="none" stroke="url(#steel-edge)" stroke-width="4"/>
+</svg>
