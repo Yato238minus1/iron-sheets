@@ -1,5 +1,7 @@
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
-use iron_sheets_md::{IncrementalHighlighter, WindowHighlighter, highlight, parse};
+use iron_sheets_md::{
+    IncrementalHighlighter, IncrementalParser, WindowHighlighter, highlight, parse,
+};
 use std::time::Duration;
 
 const CHUNKS: &[&str] = &[
@@ -14,10 +16,14 @@ const CHUNKS: &[&str] = &[
 ];
 
 fn corpus(size: usize) -> String {
+    corpus_with(size, true)
+}
+
+fn corpus_with(size: usize, footnotes: bool) -> String {
     let mut s = String::with_capacity(size + 1024);
     let mut n = 0usize;
     while s.len() < size {
-        for c in CHUNKS {
+        for c in CHUNKS.iter().filter(|c| footnotes || !c.contains("[^")) {
             s.push_str(&c.replace("{n}", &n.to_string()));
             n += 1;
         }
@@ -25,22 +31,48 @@ fn corpus(size: usize) -> String {
     s
 }
 
+fn edit_at(text_a: &str) -> usize {
+    text_a[..text_a.len() / 2]
+        .rfind("Lorem ipsum")
+        .map_or(text_a.len() / 2, |p| p + 5)
+}
+
+fn one_char_edit(text_a: &str) -> String {
+    let mut text_b = text_a.to_owned();
+    text_b.insert(edit_at(text_a), 'x');
+    text_b
+}
+
 fn bench_md(c: &mut Criterion) {
     let text_a = corpus(96 * 1024);
-    let mid = text_a[..text_a.len() / 2]
-        .rfind("Lorem ipsum")
-        .map_or(text_a.len() / 2, |p| p + 5);
-    let mut text_b = text_a.clone();
-    text_b.insert(mid, 'x');
+    let text_b = one_char_edit(&text_a);
+    let mid = edit_at(&text_a);
 
     let mut parse_group = c.benchmark_group("md/parse");
     parse_group.sample_size(30);
     parse_group.warm_up_time(Duration::from_millis(500));
     parse_group.measurement_time(Duration::from_secs(2));
     parse_group.throughput(Throughput::Bytes(text_a.len() as u64));
-    parse_group.bench_function("parse_96kb_gfm", |b| {
-        b.iter(|| black_box(parse(black_box(&text_a))))
-    });
+    let plain_a = corpus_with(96 * 1024, false);
+    let plain_b = one_char_edit(&plain_a);
+    for (name, a, b2) in [
+        ("gfm", &text_a, &text_b),
+        ("no_footnotes", &plain_a, &plain_b),
+    ] {
+        parse_group.bench_function(format!("parse_96kb_{name}"), |b| {
+            b.iter(|| black_box(parse(black_box(a))))
+        });
+        let mut inc = IncrementalParser::new();
+        inc.parse(a);
+        let mut flip = true;
+        parse_group.bench_function(format!("parse_96kb_{name}_one_char_edit_cached"), |b| {
+            b.iter(|| {
+                let next = if flip { b2 } else { a };
+                flip = !flip;
+                black_box(inc.parse(black_box(next)))
+            })
+        });
+    }
     parse_group.finish();
 
     let mut hl_group = c.benchmark_group("md/highlight");

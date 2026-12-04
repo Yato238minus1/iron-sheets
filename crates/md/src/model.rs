@@ -1,19 +1,14 @@
-//! The flat block model produced by [`crate::parse`].
-
 use smallvec::SmallVec;
 use std::hash::{Hash, Hasher};
 use std::ops::{BitOr, BitOrAssign, Range};
 
-/// A parsed note: a flat, sorted list of blocks.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Document {
     pub blocks: Vec<Block>,
-    /// Number of editor lines: `'\n'` count + 1 (so `""` has 1 line, `"a\n"` has 2).
     pub line_count: u32,
 }
 
 impl Document {
-    /// Headings as `(level, text, 0-based source line)`.
     pub fn outline(&self) -> impl Iterator<Item = (u8, &str, u32)> {
         self.blocks.iter().filter_map(|b| match &b.kind {
             BlockKind::Heading { level, content, .. } => {
@@ -23,8 +18,6 @@ impl Document {
         })
     }
 
-    /// Index of the first heading whose text equals `name` (case-insensitive) or whose
-    /// GitHub slug equals `name` (or the slug of `name`).
     pub fn find_heading(&self, name: &str) -> Option<usize> {
         let name = name.trim();
         let lower = name.to_lowercase();
@@ -41,7 +34,6 @@ impl Document {
         })
     }
 
-    /// Index of the block whose line range contains `line` (binary search).
     pub fn block_at_line(&self, line: u32) -> Option<usize> {
         let i = self.blocks.partition_point(|b| b.lines.start <= line);
         let i = i.checked_sub(1)?;
@@ -49,7 +41,6 @@ impl Document {
     }
 }
 
-/// `foo-1` -> `foo` (duplicate-heading suffix removed).
 fn slug_base(slug: &str) -> &str {
     match slug.rsplit_once('-') {
         Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
@@ -60,13 +51,9 @@ fn slug_base(slug: &str) -> &str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub kind: BlockKind,
-    /// 0-based source lines `[start, end)`.
     pub lines: Range<u32>,
-    /// Enclosing containers, outermost first.
     pub containers: SmallVec<[Container; 2]>,
     pub spacing: Spacing,
-    /// Hash of everything that affects rendering and nothing positional. `spacing` is
-    /// deliberately not part of it (it is the gap *before* the block, applied by the app).
     pub hash: u64,
 }
 
@@ -80,10 +67,8 @@ pub enum Spacing {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Container {
-    /// Unique per container instance within one parse (not stable across parses).
     pub id: u32,
     pub kind: ContainerKind,
-    /// This block is the first block inside that instance.
     pub first: bool,
 }
 
@@ -97,7 +82,6 @@ impl Hash for Container {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ContainerKind {
     Quote,
-    /// GitHub alerts and Obsidian callouts.
     Alert {
         kind: AlertKind,
         title: Option<String>,
@@ -118,20 +102,18 @@ pub enum AlertKind {
     Important,
     Warning,
     Caution,
-    /// Any other Obsidian callout type, normalized (lowercase, hyphenated): `info`, `todo`...
     Other(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Task {
     pub checked: bool,
-    /// Byte offset in the source of the char between `[` and `]`.
     pub offset: u32,
 }
 
 impl Hash for Task {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.checked.hash(state); // not the offset: positional
+        self.checked.hash(state);
     }
 }
 
@@ -184,10 +166,6 @@ pub enum Align {
     Right,
 }
 
-/// Inline content of a block: text plus style spans, links and inline objects.
-///
-/// `spans` are sorted, non-overlapping and cover `text` completely. A soft break is `' '`,
-/// a hard break `'\n'`. Each [`InlineObject`] sits on one `U+FFFC` placeholder char.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Inlines {
     pub text: String,
@@ -229,7 +207,6 @@ pub enum LinkTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InlineObject {
-    /// Byte offset of a single U+FFFC placeholder char in `text`.
     pub at: u32,
     pub kind: ObjectKind,
 }
@@ -247,7 +224,6 @@ pub enum ObjectKind {
     },
 }
 
-/// Inline style flags (bitflags-like).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Style(u16);
 
@@ -264,9 +240,10 @@ impl Style {
     pub const KBD: Style = Style(1 << 8);
     pub const TAG: Style = Style(1 << 9);
     pub const DIM: Style = Style(1 << 10);
+    pub const SOFT_BREAK: Style = Style(1 << 11);
     pub(crate) const COUNT: usize = 11;
 
-    const NAMES: [(Style, &'static str); Self::COUNT] = [
+    const NAMES: [(Style, &'static str); Self::COUNT + 1] = [
         (Style::BOLD, "BOLD"),
         (Style::ITALIC, "ITALIC"),
         (Style::STRIKE, "STRIKE"),
@@ -278,6 +255,7 @@ impl Style {
         (Style::KBD, "KBD"),
         (Style::TAG, "TAG"),
         (Style::DIM, "DIM"),
+        (Style::SOFT_BREAK, "SOFT_BREAK"),
     ];
 
     pub const fn bits(self) -> u16 {

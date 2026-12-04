@@ -1,6 +1,3 @@
-//! Simplifies HTML blocks: tag-only wrappers vanish, `<summary>` becomes bold, `<img>` an
-//! image, anything with tags we do not understand stays raw.
-
 use crate::html::{decode_entities, parse_tag};
 use crate::inline::Builder;
 use crate::model::Inlines;
@@ -97,7 +94,6 @@ const BOUNDARY: &[&str] = &[
     "h6",
 ];
 
-/// `None` means "keep as raw Html". `base` is the 0-based source line of the block's first line.
 pub(crate) fn simplify(lit: &str, base: u32) -> Option<Vec<Out>> {
     struct St {
         b: Builder,
@@ -180,7 +176,7 @@ pub(crate) fn simplify(lit: &str, base: u32) -> Option<Vec<Out>> {
                         st.heading = Some(d);
                     }
                 } else {
-                    st.b.html_tag(&tag);
+                    st.b.html_tag(&tag, &rest[..len]);
                     if name == "img" && !tag.closing && st.b.text_len() > 0 {
                         st.first.get_or_insert(line);
                         st.last = line;
@@ -199,7 +195,6 @@ pub(crate) fn simplify(lit: &str, base: u32) -> Option<Vec<Out>> {
             i += 1;
             continue;
         }
-        // text run up to the next tag or whitespace
         let mut j = i + 1;
         while j < bytes.len() && bytes[j] != b'<' && !bytes[j].is_ascii_whitespace() {
             j += 1;

@@ -1,5 +1,3 @@
-//! Format detection and payload extraction for `.excalidraw` and `.excalidraw.md`.
-
 use super::{ExcalidrawError, MAX_INPUT_BYTES};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +19,6 @@ pub struct ExtractedDrawing<'a> {
     pub embedded_files: Vec<EmbeddedFileRef>,
 }
 
-/// Extracts the scene JSON or compressed-json payload (plus Obsidian `## Embedded Files` refs)
-/// from either raw `.excalidraw` JSON or Obsidian `.excalidraw.md` Markdown.
 pub fn extract_drawing(input: &str) -> Result<ExtractedDrawing<'_>, ExcalidrawError> {
     if input.len() > MAX_INPUT_BYTES {
         return Err(ExcalidrawError::TooLarge);
@@ -42,7 +38,6 @@ pub fn extract_drawing(input: &str) -> Result<ExtractedDrawing<'_>, ExcalidrawEr
     let after_fm = skip_front_matter(body);
     let embedded_files = extract_embedded_files(after_fm);
 
-    // Prefer a fence inside a `# Drawing` / `## Drawing` section; fall back to first drawing fence.
     let search_from = find_drawing_section(after_fm).unwrap_or(after_fm);
     if let Some(fmt) = find_fenced_block(search_from) {
         return Ok(ExtractedDrawing {

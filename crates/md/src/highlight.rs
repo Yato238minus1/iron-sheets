@@ -1,10 +1,6 @@
-//! Fast, stable source highlighter for the editor: a hand-written line scanner.
-//!
-//! The output covers the text exactly (sorted, contiguous, on char boundaries). It is not
-//! CommonMark-exact: it is meant to be cheap and to not flicker while typing.
-
 use std::ops::Range;
 
+mod inline;
 mod window;
 pub use window::WindowHighlighter;
 
@@ -46,7 +42,6 @@ pub struct HlSpan {
     pub tok: Tok,
 }
 
-/// Highlights `text` into `out` (cleared first). O(n), never panics.
 pub fn highlight(text: &str, out: &mut Vec<HlSpan>) {
     out.clear();
     let mut h = Hl {
@@ -127,6 +122,22 @@ impl<'a, 'o> Hl<'a, 'o> {
         self.pos = end;
     }
 
+    fn task_box(&mut self, p: usize, le: usize) -> usize {
+        let b = self.b;
+        let t = self.skip_ws(p, le);
+        if t + 3 <= le
+            && b[t] == b'['
+            && matches!(b[t + 1], b' ' | b'x' | b'X')
+            && b[t + 2] == b']'
+            && (t + 3 == le || matches!(b[t + 3], b' ' | b'\t'))
+        {
+            self.emit(t, Tok::Text);
+            self.emit(t + 3, Tok::TaskMark);
+            return t + 3;
+        }
+        p
+    }
+
     fn skip_ws(&self, mut i: usize, e: usize) -> usize {
         while i < e && matches!(self.b[i], b' ' | b'\t') {
             i += 1;
@@ -176,7 +187,6 @@ impl<'a, 'o> Hl<'a, 'o> {
         None
     }
 
-    /// Strips `>` prefixes of a line inside a quoted fence, emitting QuoteMark tokens.
     fn quote_prefix(&mut self, ls: usize, le: usize) -> usize {
         let mut p = ls;
         loop {
@@ -248,7 +258,6 @@ impl<'a, 'o> Hl<'a, 'o> {
             return;
         }
         let first = b[j];
-        // thematic break / setext underline
         if matches!(first, b'-' | b'*' | b'_') {
             let mut cnt = 0;
             let mut ok = true;
@@ -274,7 +283,6 @@ impl<'a, 'o> Hl<'a, 'o> {
             self.emit(end, Tok::HeadingMark);
             return;
         }
-        // table detection
         let has_pipe = memchr::memchr(b'|', &b[j..le]).is_some();
         if has_pipe {
             if self.is_delim_row(ls, le) {
@@ -294,7 +302,6 @@ impl<'a, 'o> Hl<'a, 'o> {
         } else {
             self.in_table = false;
         }
-        // container prefixes: quotes, list markers, task boxes
         let mut p = ls;
         let mut quoted = false;
         loop {
@@ -312,18 +319,7 @@ impl<'a, 'o> Hl<'a, 'o> {
                 b'-' | b'*' | b'+' if q + 1 == le || matches!(b[q + 1], b' ' | b'\t') => {
                     self.emit(q, Tok::Text);
                     self.emit(q + 1, Tok::ListMark);
-                    p = q + 1;
-                    let t = self.skip_ws(p, le);
-                    if t + 3 <= le
-                        && b[t] == b'['
-                        && matches!(b[t + 1], b' ' | b'x' | b'X')
-                        && b[t + 2] == b']'
-                        && (t + 3 == le || matches!(b[t + 3], b' ' | b'\t'))
-                    {
-                        self.emit(t, Tok::Text);
-                        self.emit(t + 3, Tok::TaskMark);
-                        p = t + 3;
-                    }
+                    p = self.task_box(q + 1, le);
                 }
                 b'0'..=b'9' => {
                     let mut k = q;
@@ -336,7 +332,7 @@ impl<'a, 'o> Hl<'a, 'o> {
                     {
                         self.emit(q, Tok::Text);
                         self.emit(k + 1, Tok::ListMark);
-                        p = k + 1;
+                        p = self.task_box(k + 1, le);
                     } else {
                         break;
                     }
@@ -350,7 +346,6 @@ impl<'a, 'o> Hl<'a, 'o> {
             return;
         }
         let c = b[q];
-        // fenced code opener
         if (c == b'`' || c == b'~') && !self.in_table {
             let run = b[q..le].iter().take_while(|&&x| x == c).count();
             if run >= 3 && (c == b'~' || memchr::memchr(b'`', &b[q + run..le]).is_none()) {
@@ -364,7 +359,6 @@ impl<'a, 'o> Hl<'a, 'o> {
                 return;
             }
         }
-        // ATX heading
         if c == b'#' {
             let h = b[q..le].iter().take_while(|&&x| x == b'#').count();
             if (1..=6).contains(&h) && (q + h == le || matches!(b[q + h], b' ' | b'\t')) {
@@ -389,7 +383,6 @@ impl<'a, 'o> Hl<'a, 'o> {
                 return;
             }
         }
-        // display math block start
         if c == b'$'
             && !quoted
             && b[q..le].starts_with(b"$$")
@@ -404,7 +397,6 @@ impl<'a, 'o> Hl<'a, 'o> {
         self.emit_eol(end);
     }
 
-    /// Newline after a plain line; part of a comment that is still open.
     fn emit_eol(&mut self, end: usize) {
         let tok = if matches!(self.state, State::HtmlComment | State::PercentComment) {
             Tok::Comment
@@ -413,496 +405,8 @@ impl<'a, 'o> Hl<'a, 'o> {
         };
         self.emit(end, tok);
     }
-
-    /// Finds the `]` matching the `[` at `i` (nesting aware, bounded).
-    fn match_bracket(&self, i: usize, e: usize) -> Option<usize> {
-        let b = self.b;
-        let limit = (i + 512).min(e);
-        let mut depth = 0usize;
-        let mut k = i;
-        while k < limit {
-            match b[k] {
-                b'\\' => k += 1,
-                b'[' => depth += 1,
-                b']' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(k);
-                    }
-                }
-                _ => {}
-            }
-            k += 1;
-        }
-        None
-    }
-
-    /// Finds the `)` matching the `(` at `i`.
-    fn match_paren(&self, i: usize, e: usize) -> Option<usize> {
-        let b = self.b;
-        let limit = (i + 1024).min(e);
-        let mut depth = 0usize;
-        let mut k = i;
-        while k < limit {
-            match b[k] {
-                b'\\' => k += 1,
-                b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(k);
-                    }
-                }
-                b' ' | b'\t' if depth == 1 => {
-                    // allow a title: `(url "title")`
-                    if let Some(rel) = memchr::memchr(b')', &b[k..limit]) {
-                        let inner = &b[k..k + rel];
-                        if inner.iter().filter(|&&c| c == b'(').count() == 0 {
-                            return Some(k + rel);
-                        }
-                    }
-                    return None;
-                }
-                _ => {}
-            }
-            k += 1;
-        }
-        None
-    }
-
-    /// Finds a closer run of `c` of exactly `n` bytes at or after `from`. Code spans are skipped
-    /// and inline math (both bind tighter than emphasis).
-    // shortcut: unmatched backtick runs rescan the line, fine for note-sized lines; memo like `inline`'s code_fail if needed.
-    fn find_closer(
-        &self,
-        c: u8,
-        n: usize,
-        from: usize,
-        e: usize,
-        underscore: bool,
-    ) -> Option<usize> {
-        let b = self.b;
-        let mut k = from;
-        while let Some(p) = memchr::memchr3(c, b'`', b'$', &b[k..e]) {
-            let q = k + p;
-            if b[q] == b'$' {
-                k = crate::math::inline_end(b, q, e).map_or(q + 1, |m| m.end);
-                continue;
-            }
-            let mut m = 1;
-            while q + m < e && b[q + m] == b[q] {
-                m += 1;
-            }
-            if b[q] == b'`' {
-                // Skip a whole code span; an unmatched run is literal.
-                let mut j = q + m;
-                k = q + m;
-                while let Some(p) = memchr::memchr(b'`', &b[j..e]) {
-                    let r = j + p;
-                    let mut l = 1;
-                    while r + l < e && b[r + l] == b'`' {
-                        l += 1;
-                    }
-                    if l == m {
-                        k = r + l;
-                        break;
-                    }
-                    j = r + l;
-                }
-                continue;
-            }
-            let prev = b[q - 1];
-            let ok = m == n
-                && !is_ws(prev)
-                && prev != b'\\'
-                && (!underscore || q + m >= e || !is_alnum_or_high(b[q + m]));
-            if ok {
-                return Some(q);
-            }
-            k = q + m;
-        }
-        None
-    }
-
-    fn inline(&mut self, s: usize, e: usize, base: Tok, depth: u8) {
-        let b = self.b;
-        let mut i = s;
-        let mut fail = [false; 10];
-        let mut code_fail = 0u64;
-        let mut gt_fail = false;
-        while i < e {
-            while i < e && !SPECIAL[b[i] as usize] {
-                i += 1;
-            }
-            if i >= e {
-                break;
-            }
-            let c = b[i];
-            match c {
-                b'\\' => {
-                    if i + 1 < e && b[i + 1].is_ascii_punctuation() {
-                        self.emit(i, base);
-                        self.emit(i + 2, Tok::Escape);
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                b'`' => {
-                    let mut n = 1;
-                    while i + n < e && b[i + n] == b'`' {
-                        n += 1;
-                    }
-                    let mut found = None;
-                    if n < 64 && code_fail & (1 << n) == 0 {
-                        let mut k = i + n;
-                        while let Some(p) = memchr::memchr(b'`', &b[k..e]) {
-                            let q = k + p;
-                            let mut m = 1;
-                            while q + m < e && b[q + m] == b'`' {
-                                m += 1;
-                            }
-                            if m == n {
-                                found = Some(q);
-                                break;
-                            }
-                            k = q + m;
-                        }
-                        if found.is_none() {
-                            code_fail |= 1 << n;
-                        }
-                    }
-                    match found {
-                        Some(q) => {
-                            self.emit(i, base);
-                            self.emit(q + n, Tok::Code);
-                            i = q + n;
-                        }
-                        None => i += n,
-                    }
-                }
-                b'*' | b'_' | b'~' | b'=' => {
-                    let mut n = 1;
-                    while i + n < e && b[i + n] == c {
-                        n += 1;
-                    }
-                    let left = i + n < e && !is_ws(b[i + n]);
-                    let intraword = c == b'_' && i > s && is_alnum_or_high(b[i - 1]);
-                    let valid_n = match c {
-                        b'*' | b'_' => n <= 3,
-                        b'~' => n <= 2,
-                        _ => n == 2,
-                    };
-                    if !left || intraword || !valid_n || depth >= 6 {
-                        i += n;
-                        continue;
-                    }
-                    let fi = match c {
-                        b'*' => n - 1,
-                        b'_' => 3 + n - 1,
-                        b'~' => 6 + n - 1,
-                        _ => 8,
-                    };
-                    if fail[fi] {
-                        i += n;
-                        continue;
-                    }
-                    match self.find_closer(c, n, i + n, e, c == b'_') {
-                        Some(q) => {
-                            let tok = match (c, n) {
-                                (b'*' | b'_', 1) => Tok::Italic,
-                                (b'*' | b'_', 2) => Tok::Bold,
-                                (b'*' | b'_', _) => Tok::BoldItalic,
-                                (b'~', _) => Tok::Strike,
-                                _ => Tok::Highlight,
-                            };
-                            self.emit(i, base);
-                            self.emit(i + n, Tok::MarkupPunct);
-                            self.inline(i + n, q, combine(base, tok), depth + 1);
-                            self.emit(q + n, Tok::MarkupPunct);
-                            i = q + n;
-                        }
-                        None => {
-                            fail[fi] = true;
-                            i += n;
-                        }
-                    }
-                }
-                b'[' => i = self.bracket(i, e, base),
-                b'!' => {
-                    if i + 1 < e && b[i + 1] == b'[' {
-                        let end = if i + 2 < e && b[i + 2] == b'[' {
-                            self.wiki_end(i + 1, e)
-                        } else {
-                            self.match_bracket(i + 1, e).and_then(|cj| {
-                                if cj + 1 < e && b[cj + 1] == b'(' {
-                                    self.match_paren(cj + 1, e).map(|p| p + 1)
-                                } else {
-                                    None
-                                }
-                            })
-                        };
-                        if let Some(end) = end {
-                            self.emit(i, base);
-                            self.emit(end, Tok::Image);
-                            i = end;
-                            continue;
-                        }
-                    }
-                    i += 1;
-                }
-                b'<' => {
-                    if b[i..e].starts_with(b"<!--") {
-                        self.emit(i, base);
-                        match memchr::memmem::find(&b[i + 4..e], b"-->") {
-                            Some(p) => {
-                                self.emit(i + 4 + p + 3, Tok::Comment);
-                                i = i + 4 + p + 3;
-                            }
-                            None => {
-                                self.emit(e, Tok::Comment);
-                                if e == self.line_end {
-                                    self.state = State::HtmlComment;
-                                }
-                                return;
-                            }
-                        }
-                        continue;
-                    }
-                    let nx = b.get(i + 1).copied().unwrap_or(b' ');
-                    if !(nx.is_ascii_alphabetic() || nx == b'/' || nx == b'!') || gt_fail {
-                        i += 1;
-                        continue;
-                    }
-                    match memchr::memchr(b'>', &b[i..(i + 1024).min(e)]) {
-                        Some(p) => {
-                            let q = i + p + 1;
-                            let tag = &b[i..q];
-                            let url = (tag.starts_with(b"<http") || tag.starts_with(b"<mailto:"))
-                                && !tag.iter().any(|&c| is_ws(c));
-                            let tok = if url { Tok::LinkUrl } else { Tok::Html };
-                            self.emit(i, base);
-                            self.emit(q, tok);
-                            i = q;
-                        }
-                        None => {
-                            if memchr::memchr(b'>', &b[i..e]).is_none() {
-                                gt_fail = true;
-                            }
-                            i += 1;
-                        }
-                    }
-                }
-                b'$' => {
-                    if i + 1 < e && b[i + 1] == b'$' {
-                        match memchr::memmem::find(&b[i + 2..e], b"$$") {
-                            Some(p) => {
-                                self.emit(i, base);
-                                self.emit(i + 2 + p + 2, Tok::Math);
-                                i = i + 2 + p + 2;
-                            }
-                            None => i += 2,
-                        }
-                    } else {
-                        // The one rule shared with the parser (see `math`).
-                        match crate::math::inline_end(b, i, e) {
-                            Some(m) => {
-                                self.emit(i, base);
-                                self.emit(m.end, Tok::Math);
-                                i = m.end;
-                            }
-                            None => i += 1,
-                        }
-                    }
-                }
-                b'#' => {
-                    let boundary = i == s || is_ws(b[i - 1]);
-                    let mut j = i + 1;
-                    let mut non_digit = false;
-                    while j < e {
-                        let x = b[j];
-                        if x.is_ascii_alphabetic() || x >= 0x80 || matches!(x, b'_' | b'-' | b'/') {
-                            non_digit = true;
-                        } else if !x.is_ascii_digit() {
-                            break;
-                        }
-                        j += 1;
-                    }
-                    if boundary && j > i + 1 && non_digit {
-                        self.emit(i, base);
-                        self.emit(j, Tok::Tag);
-                        i = j;
-                    } else {
-                        i += 1;
-                    }
-                }
-                b'%' => {
-                    if i + 1 < e && b[i + 1] == b'%' {
-                        self.emit(i, base);
-                        match memchr::memmem::find(&b[i + 2..e], b"%%") {
-                            Some(p) => {
-                                self.emit(i + 2 + p + 2, Tok::Comment);
-                                i = i + 2 + p + 2;
-                            }
-                            None => {
-                                self.emit(e, Tok::Comment);
-                                if e == self.line_end {
-                                    self.state = State::PercentComment;
-                                }
-                                return;
-                            }
-                        }
-                    } else {
-                        i += 1;
-                    }
-                }
-                b'h' => {
-                    let rest = &b[i..e];
-                    let scheme = if rest.starts_with(b"http://") {
-                        7
-                    } else if rest.starts_with(b"https://") {
-                        8
-                    } else {
-                        0
-                    };
-                    if scheme > 0
-                        && (i == s || !b[i - 1].is_ascii_alphanumeric())
-                        && rest.len() > scheme
-                    {
-                        let mut j = i + scheme;
-                        while j < e && !is_ws(b[j]) && !matches!(b[j], b'<' | b'>' | b'`') {
-                            j += 1;
-                        }
-                        while j > i + scheme
-                            && (matches!(
-                                b[j - 1],
-                                b'.' | b','
-                                    | b';'
-                                    | b':'
-                                    | b'!'
-                                    | b'?'
-                                    | b'\''
-                                    | b'"'
-                                    | b'*'
-                                    | b'_'
-                                    | b'~'
-                            ) || (b[j - 1] == b')' && !b[i..j].contains(&b'(')))
-                        {
-                            j -= 1;
-                        }
-                        if j > i + scheme {
-                            self.emit(i, base);
-                            self.emit(j, Tok::LinkUrl);
-                            i = j;
-                            continue;
-                        }
-                    }
-                    i += 1;
-                }
-                b'|' => {
-                    if self.in_table {
-                        self.emit(i, base);
-                        self.emit(i + 1, Tok::TableSep);
-                    }
-                    i += 1;
-                }
-                _ => i += 1,
-            }
-        }
-        self.emit(e, base);
-    }
-
-    fn wiki_end(&self, i: usize, e: usize) -> Option<usize> {
-        // b[i..i+2] == "[["
-        let b = self.b;
-        let limit = (i + 512).min(e);
-        let mut k = i + 2;
-        while let Some(p) = memchr::memchr(b']', &b[k..limit]) {
-            let q = k + p;
-            if q + 1 < e && b[q + 1] == b']' {
-                return Some(q + 2);
-            }
-            k = q + 1;
-        }
-        None
-    }
-
-    /// Handles `[` at `i`; returns the new position.
-    fn bracket(&mut self, i: usize, e: usize, base: Tok) -> usize {
-        let b = self.b;
-        if i + 1 < e && b[i + 1] == b'[' {
-            if let Some(end) = self.wiki_end(i, e) {
-                self.emit(i, base);
-                self.emit(end, Tok::WikiLink);
-                return end;
-            }
-            return i + 1;
-        }
-        if i + 1 < e && b[i + 1] == b'^' {
-            let limit = (i + 66).min(e);
-            if let Some(p) = memchr::memchr(b']', &b[i..limit]) {
-                let q = i + p;
-                if q > i + 2 && !b[i + 2..q].iter().any(|&c| is_ws(c)) {
-                    let end = if q + 1 < e && b[q + 1] == b':' {
-                        q + 2
-                    } else {
-                        q + 1
-                    };
-                    self.emit(i, base);
-                    self.emit(end, Tok::Footnote);
-                    return end;
-                }
-            }
-            return i + 1;
-        }
-        let Some(cj) = self.match_bracket(i, e) else {
-            return i + 1;
-        };
-        if cj + 1 >= e {
-            return i + 1;
-        }
-        match b[cj + 1] {
-            b'(' => {
-                if let Some(pj) = self.match_paren(cj + 1, e) {
-                    self.emit(i, base);
-                    self.emit(i + 1, Tok::MarkupPunct);
-                    self.emit(cj, Tok::LinkText);
-                    self.emit(cj + 2, Tok::MarkupPunct);
-                    let url_end = b[cj + 2..pj]
-                        .iter()
-                        .position(|&c| is_ws(c))
-                        .map_or(pj, |p| cj + 2 + p);
-                    self.emit(url_end, Tok::LinkUrl);
-                    self.emit(pj, base); // optional "title"
-                    self.emit(pj + 1, Tok::MarkupPunct);
-                    return pj + 1;
-                }
-                i + 1
-            }
-            b'[' => {
-                let limit = (cj + 2 + 256).min(e);
-                if let Some(p) = memchr::memchr(b']', &b[cj + 2..limit]) {
-                    let rj = cj + 2 + p;
-                    self.emit(i, base);
-                    self.emit(i + 1, Tok::MarkupPunct);
-                    self.emit(cj, Tok::LinkText);
-                    self.emit(cj + 2, Tok::MarkupPunct);
-                    self.emit(rj, Tok::LinkUrl);
-                    self.emit(rj + 1, Tok::MarkupPunct);
-                    return rj + 1;
-                }
-                i + 1
-            }
-            _ => i + 1,
-        }
-    }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Incremental highlighting
-// ---------------------------------------------------------------------------------------------
-
-/// What carries from one line to the next.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct LineState {
     state: State,
@@ -916,19 +420,15 @@ const LINE_START: LineState = LineState {
 
 #[derive(Clone, Copy, Debug)]
 struct Line {
-    /// Bytes including the line break.
     len: u32,
     nspans: u32,
-    /// Parser state at the start of the line.
     st: LineState,
-    /// Part of the front matter block (one `FrontMatter` span, no state change).
     fm: bool,
 }
 
 fn common_prefix(a: &[u8], b: &[u8]) -> usize {
     let n = a.len().min(b.len());
     let mut i = 0;
-    // Big blocks first (one `bcmp` each), then fine steps.
     while i + 4096 <= n && a[i..i + 4096] == b[i..i + 4096] {
         i += 4096;
     }
@@ -941,7 +441,6 @@ fn common_prefix(a: &[u8], b: &[u8]) -> usize {
     i
 }
 
-/// Common suffix length of `a` and `b`, at most `max`.
 fn common_suffix(a: &[u8], b: &[u8], max: usize) -> usize {
     let (la, lb) = (a.len(), b.len());
     let n = max.min(la).min(lb);
@@ -958,7 +457,6 @@ fn common_suffix(a: &[u8], b: &[u8], max: usize) -> usize {
     i
 }
 
-/// Length of the common prefix and suffix of `old` and `new` (char-boundary aligned, not overlapping).
 pub fn diff_texts(old: &str, new: &str) -> (usize, usize) {
     let (ob, nb) = (old.as_bytes(), new.as_bytes());
     let mut p = common_prefix(ob, nb);
@@ -972,18 +470,16 @@ pub fn diff_texts(old: &str, new: &str) -> (usize, usize) {
     (p, s)
 }
 
-/// A highlighter that keeps per-line results and the parser state at every line start. `update` finds
-/// the edited range against the previous text, re-highlights from the line before it (a table header
-/// looks one line ahead) until the line-start state matches the cached one again, and reuses the rest.
-/// The result equals [`highlight`] (spans of equal tokens are only not merged across lines).
 #[derive(Default)]
 pub struct IncrementalHighlighter {
     text: String,
     lines: Vec<Line>,
-    /// `(length, token)` per span, line after line; each line's lengths sum to its `len`.
     spans: Vec<(u32, Tok)>,
     fm_end: Option<usize>,
     redone: usize,
+    edits: u64,
+    edit: (usize, usize, usize),
+    redo: Range<usize>,
 }
 
 impl IncrementalHighlighter {
@@ -991,18 +487,22 @@ impl IncrementalHighlighter {
         Self::default()
     }
 
-    /// The text the cached lines describe.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Number of lines the last `update` highlighted again.
+    pub fn last_edit(&self) -> (u64, usize, usize, usize) {
+        (self.edits, self.edit.0, self.edit.1, self.edit.2)
+    }
+
     pub fn lines_redone(&self) -> usize {
         self.redone
     }
 
-    /// Length of the common prefix and suffix of the cached text and `new` (char-boundary aligned,
-    /// not overlapping). Cheap; used to pick the best cache for a text.
+    pub fn last_redo(&self) -> Range<usize> {
+        self.redo.clone()
+    }
+
     pub fn similarity(&self, new: &str) -> usize {
         let (p, s) = self.diff(new);
         p + s
@@ -1012,7 +512,6 @@ impl IncrementalHighlighter {
         diff_texts(&self.text, new)
     }
 
-    /// Brings the cached lines up to date with `new`.
     pub fn update(&mut self, new: &str) {
         let old_len = self.text.len();
         let (p, s) = self.diff(new);
@@ -1020,6 +519,8 @@ impl IncrementalHighlighter {
             self.redone = 0;
             return;
         }
+        self.edits += 1;
+        self.edit = (p, s, old_len);
         let nb = new.as_bytes();
         let n = nb.len();
         let mut scratch = Vec::new();
@@ -1043,7 +544,6 @@ impl IncrementalHighlighter {
         };
         let fm_end = fm_new.unwrap_or(0);
 
-        // First line to redo: the one before the line holding the first changed byte.
         let (mut start, mut sidx, mut a0) = (0usize, 0usize, 0usize);
         let mut prev = (0usize, 0usize);
         while a0 < self.lines.len() && start + self.lines[a0].len as usize <= p {
@@ -1052,7 +552,6 @@ impl IncrementalHighlighter {
             sidx += self.lines[a0].nspans as usize;
             a0 += 1;
         }
-        // Lines before the edit keep their result, unless the front matter block appeared, vanished or moved.
         let dirty = if fm_new != self.fm_end {
             start = 0;
             sidx = 0;
@@ -1070,7 +569,6 @@ impl IncrementalHighlighter {
         let mut state = self.lines.get(dirty).map_or(LINE_START, |l| l.st);
         let (mut oi, mut old_start, mut old_sidx) = (dirty, start, sidx);
         let mut ns = start;
-        // A cold start (nothing cached) fills everything: size the buffers for it.
         let cold = self.lines.is_empty();
         let mut mid_lines: Vec<Line> = Vec::with_capacity(if cold { n / 40 + 8 } else { 16 });
         let mut mid_spans: Vec<(u32, Tok)> = Vec::with_capacity(if cold { n / 10 + 8 } else { 64 });
@@ -1136,6 +634,7 @@ impl IncrementalHighlighter {
             ns = end;
         }
         self.redone = mid_lines.len();
+        self.redo = start..ns.min(n);
         if cold {
             self.lines = mid_lines;
             self.spans = mid_spans;
@@ -1147,12 +646,10 @@ impl IncrementalHighlighter {
         self.fm_end = fm_new;
     }
 
-    /// `(length, token)` of every span in text order. No span contains a line break except as its last byte.
     pub fn tokens(&self) -> &[(u32, Tok)] {
         &self.spans
     }
 
-    /// Calls `f(range, spans)` for every line: its byte range in [`Self::text`] and its `(length, token)` spans.
     pub fn for_each_line(&self, mut f: impl FnMut(Range<usize>, &[(u32, Tok)])) {
         let (mut at, mut si) = (0usize, 0usize);
         for l in &self.lines {
@@ -1163,7 +660,19 @@ impl IncrementalHighlighter {
         }
     }
 
-    /// The spans as `highlight` returns them (adjacent equal tokens merged).
+    pub fn lines_from(&self, from: usize, mut f: impl FnMut(Range<usize>, &[(u32, Tok)]) -> bool) {
+        let (mut at, mut si) = (0usize, 0usize);
+        for l in &self.lines {
+            let end = at + l.len as usize;
+            let spans = &self.spans[si..si + l.nspans as usize];
+            si += l.nspans as usize;
+            if end > from && !f(at..end, spans) {
+                return;
+            }
+            at = end;
+        }
+    }
+
     pub fn spans(&self, out: &mut Vec<HlSpan>) {
         out.clear();
         self.for_each_line(|r, spans| {

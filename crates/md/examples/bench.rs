@@ -1,5 +1,3 @@
-//! Throughput benchmark: `cargo run -p iron-sheets-md --example bench --release`.
-
 use std::time::{Duration, Instant};
 
 const CHUNKS: &[&str] = &[
@@ -26,7 +24,7 @@ fn corpus(size: usize) -> String {
 }
 
 fn measure<F: FnMut()>(mut f: F) -> f64 {
-    f(); // warm up
+    f();
     let t = Instant::now();
     let mut iters = 0u32;
     while t.elapsed() < Duration::from_millis(600) || iters < 3 {

@@ -1,5 +1,3 @@
-//! Full vs incremental highlight per keystroke: `cargo run --release -p iron-sheets-md --example hl_inc_bench`
-
 use std::time::Instant;
 
 const CHUNK: &str = "## Section {n}\n\nParagraph {n}: Lorem ipsum dolor sit amet, **consectetur** adipiscing elit, sed do eiusmod tempor [[Ideas]] and `code`, with inline math $x^{n} + y$ and a [link](https://example.org).\n\n- item one {n}\n- [ ] task {n}\n\n> quote {n} with a little more text in it\n\n```rust\nfn f{n}() { let a = {n}; }\n```\n\n| a | b |\n|---|---|\n| {n} | 2 |\n\n";

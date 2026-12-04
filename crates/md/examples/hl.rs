@@ -1,5 +1,3 @@
-//! Prints highlighter spans of a file or stdin: `cargo run -p iron-sheets-md --example hl -- note.md`
-
 use std::io::Read;
 
 fn main() {

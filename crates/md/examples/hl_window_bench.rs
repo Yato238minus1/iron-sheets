@@ -1,5 +1,3 @@
-//! Cost of the window highlighter on big notes: cold build, keystroke update, one paragraph.
-//! `cargo run --release -p iron-sheets-md --example hl_window_bench`
 use iron_sheets_md::{IncrementalHighlighter, WindowHighlighter, highlight};
 use std::time::Instant;
 
@@ -23,7 +21,6 @@ fn main() {
         let mut w = WindowHighlighter::new();
         w.update(None, &text);
         let cold = t.elapsed();
-        // Keystrokes in the middle.
         let mut mid = text.len() / 2;
         while !text.is_char_boundary(mid) || text.as_bytes()[mid] != b' ' {
             mid += 1;
@@ -37,7 +34,6 @@ fn main() {
             times.push(t.elapsed());
         }
         times.sort();
-        // One paragraph in the middle.
         let ls = text[..mid].rfind('\n').map_or(0, |i| i + 1);
         let le = text[mid..].find('\n').map_or(text.len(), |i| mid + i);
         let mut toks = Vec::new();

@@ -1,5 +1,3 @@
-//! Sanitized, deterministic pure-Rust SVG emitter for Excalidraw scenes.
-
 use super::extract::EmbeddedFileRef;
 use super::schema::{ExcalidrawElement, ExcalidrawScene, FontFamily};
 use super::{ExcalidrawError, MAX_SVG_BYTES};
@@ -34,7 +32,6 @@ pub struct RenderedSvg {
     pub embedded_files: Vec<EmbeddedFileRef>,
 }
 
-/// Deterministic SplitMix64 PRNG keyed by `element.seed`.
 struct Rng(u64);
 
 impl Rng {
@@ -50,7 +47,6 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// Returns a deterministic float in `[-1.0, 1.0]`.
     fn signed(&mut self) -> f64 {
         let u = (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64);
         u * 2.0 - 1.0
@@ -179,12 +175,7 @@ fn point_bounds(el: &ExcalidrawElement, x: f64, y: f64, w: f64, h: f64) -> (f64,
     }
 }
 
-/// Converts an Excalidraw scene into a sanitized SVG string.
-pub fn scene_to_svg(
-    scene: &ExcalidrawScene,
-    embedded_files: &[EmbeddedFileRef],
-    opts: &RenderOptions,
-) -> Result<RenderedSvg, ExcalidrawError> {
+fn scene_bounds(scene: &ExcalidrawScene) -> (Bounds, usize) {
     let mut bounds = Bounds::empty();
     let mut visible_count = 0usize;
 
@@ -208,7 +199,6 @@ pub fn scene_to_svg(
                 bounds.include_rotated_rect(bx, by, bw, bh, angle, pad);
             }
             "frame" | "magicframe" => {
-                // Leave headroom above top-left for frame title label.
                 bounds.include_rotated_rect(x, y - 22.0, w, h + 22.0, angle, pad);
             }
             _ => {
@@ -217,7 +207,58 @@ pub fn scene_to_svg(
         }
         visible_count += 1;
     }
+    (bounds, visible_count)
+}
 
+type FrameClips<'a> = FxHashMap<&'a str, (usize, f64, f64, f64, f64, f64)>;
+
+fn frame_clips(scene: &ExcalidrawScene) -> FrameClips<'_> {
+    let mut frame_clips = FrameClips::default();
+    for (idx, el) in scene.elements.iter().enumerate() {
+        if !el.is_deleted
+            && matches!(el.kind.as_str(), "frame" | "magicframe")
+            && !el.id.is_empty()
+            && let Some((x, y, w, h)) = normalized_rect(el)
+        {
+            let angle = if el.angle.is_finite() { el.angle } else { 0.0 };
+            frame_clips.insert(el.id.as_str(), (idx, x, y, w, h, angle));
+        }
+    }
+    frame_clips
+}
+
+fn emit_frame_clips(svg: &mut String, frame_clips: &FrameClips) {
+    if frame_clips.is_empty() {
+        return;
+    }
+    svg.push_str("<defs>");
+    for (idx, fx, fy, fw, fh, angle) in frame_clips.values() {
+        let _ = write!(svg, r#"<clipPath id="frame-{idx}">"#);
+        if angle.abs() > 1e-6 {
+            let deg = angle.to_degrees();
+            let cx = fx + fw * 0.5;
+            let cy = fy + fh * 0.5;
+            let _ = write!(
+                svg,
+                r#"<rect x="{fx:.2}" y="{fy:.2}" width="{fw:.2}" height="{fh:.2}" rx="8" transform="rotate({deg:.3} {cx:.2} {cy:.2})"/>"#,
+            );
+        } else {
+            let _ = write!(
+                svg,
+                r#"<rect x="{fx:.2}" y="{fy:.2}" width="{fw:.2}" height="{fh:.2}" rx="8"/>"#
+            );
+        }
+        svg.push_str("</clipPath>");
+    }
+    svg.push_str("</defs>");
+}
+
+pub fn scene_to_svg(
+    scene: &ExcalidrawScene,
+    embedded_files: &[EmbeddedFileRef],
+    opts: &RenderOptions,
+) -> Result<RenderedSvg, ExcalidrawError> {
+    let (bounds, visible_count) = scene_bounds(scene);
     if visible_count == 0 || !bounds.min_x.is_finite() {
         return Err(ExcalidrawError::EmptyScene);
     }
@@ -234,48 +275,14 @@ pub fn scene_to_svg(
         .map(|e| (e.file_id.as_str(), e.target.as_str()))
         .collect();
 
-    // Collect frame clip rects so children referencing `frameId` clip cleanly.
-    let mut frame_clips: FxHashMap<&str, (usize, f64, f64, f64, f64, f64)> = FxHashMap::default();
-    for (idx, el) in scene.elements.iter().enumerate() {
-        if !el.is_deleted
-            && matches!(el.kind.as_str(), "frame" | "magicframe")
-            && !el.id.is_empty()
-            && let Some((x, y, w, h)) = normalized_rect(el)
-        {
-            let angle = if el.angle.is_finite() { el.angle } else { 0.0 };
-            frame_clips.insert(el.id.as_str(), (idx, x, y, w, h, angle));
-        }
-    }
+    let frame_clips = frame_clips(scene);
 
     let mut svg = String::with_capacity((visible_count * 256).clamp(1024, 256 * 1024));
     let _ = write!(
         svg,
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb_x:.2} {vb_y:.2} {vb_w:.2} {vb_h:.2}" width="{vb_w:.0}" height="{vb_h:.0}">"#,
     );
-
-    if !frame_clips.is_empty() {
-        svg.push_str("<defs>");
-        for (idx, fx, fy, fw, fh, angle) in frame_clips.values() {
-            let _ = write!(svg, r#"<clipPath id="frame-{idx}">"#);
-            if angle.abs() > 1e-6 {
-                let deg = angle.to_degrees();
-                let cx = fx + fw * 0.5;
-                let cy = fy + fh * 0.5;
-                let _ = write!(
-                    svg,
-                    r#"<rect x="{fx:.2}" y="{fy:.2}" width="{fw:.2}" height="{fh:.2}" rx="8" transform="rotate({deg:.3} {cx:.2} {cy:.2})"/>"#,
-                );
-            } else {
-                let _ = write!(
-                    svg,
-                    r#"<rect x="{fx:.2}" y="{fy:.2}" width="{fw:.2}" height="{fh:.2}" rx="8"/>"#
-                );
-            }
-            svg.push_str("</clipPath>");
-        }
-        svg.push_str("</defs>");
-    }
-
+    emit_frame_clips(&mut svg, &frame_clips);
     let _ = write!(
         svg,
         r#"<rect x="{vb_x:.2}" y="{vb_y:.2}" width="{vb_w:.2}" height="{vb_h:.2}" fill="{bg}"/>"#,
@@ -301,7 +308,7 @@ pub fn scene_to_svg(
             let _ = write!(svg, r#"<g clip-path="url(#frame-{fidx})">"#);
         }
 
-        emit_element(&mut svg, idx, el, x, y, w, h, &bg, scene, &embed_map, opts);
+        emit_element(&mut svg, idx, el, x, y, w, h, &bg, scene, &embed_map, *opts);
 
         if frame_clip.is_some() {
             svg.push_str("</g>");
@@ -335,7 +342,7 @@ fn emit_element(
     bg: &str,
     scene: &ExcalidrawScene,
     embed_map: &FxHashMap<&str, &str>,
-    opts: &RenderOptions,
+    opts: RenderOptions,
 ) {
     let opacity = (if el.opacity.is_finite() {
         el.opacity
@@ -351,22 +358,32 @@ fn emit_element(
     } else {
         1.0
     };
-    let stroke = adapt_color(&el.stroke_color, opts.dark).unwrap_or_else(|| {
-        if opts.dark {
-            "#ededed".into()
-        } else {
-            "#1e1e1e".into()
-        }
-    });
-    let fill = adapt_color(&el.background_color, opts.dark);
     let angle = if el.angle.is_finite() { el.angle } else { 0.0 };
     let use_rough = opts.roughness && el.roughness.is_finite() && el.roughness > 0.0;
-    let rough_amp = if use_rough {
-        el.roughness.clamp(0.0, 2.5) * 1.15
-    } else {
-        0.0
+    let shape = Shape {
+        idx,
+        el,
+        x,
+        y,
+        w,
+        h,
+        sw,
+        stroke: adapt_color(&el.stroke_color, opts.dark).unwrap_or_else(|| {
+            if opts.dark {
+                "#ededed".into()
+            } else {
+                "#1e1e1e".into()
+            }
+        }),
+        fill: adapt_color(&el.background_color, opts.dark),
+        use_rough,
+        rough_amp: if use_rough {
+            el.roughness.clamp(0.0, 2.5) * 1.15
+        } else {
+            0.0
+        },
+        dash: stroke_dasharray(&el.stroke_style, sw),
     };
-    let dash = stroke_dasharray(&el.stroke_style, sw);
 
     let (cx, cy) = match el.kind.as_str() {
         "line" | "arrow" | "freedraw" => {
@@ -394,275 +411,320 @@ fn emit_element(
     }
 
     match el.kind.as_str() {
-        "rectangle" => {
-            let r = if el.roundness.is_some() {
-                (w.min(h) * 0.25).min(32.0)
-            } else {
-                0.0
-            };
-            let shape_path = rect_path(x, y, w, h, r);
-            emit_fill(
-                svg,
-                idx,
-                &shape_path,
-                x,
-                y,
-                w,
-                h,
-                fill.as_deref(),
-                &el.fill_style,
-                sw,
-                el.seed,
-                rough_amp,
-            );
-            if use_rough && r <= 0.5 {
-                let mut rng = Rng::new(el.seed);
-                let p1 = rough_poly_path(
-                    &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
-                    true,
-                    rough_amp,
-                    &mut rng,
-                );
-                let p2 = rough_poly_path(
-                    &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
-                    true,
-                    rough_amp * 0.85,
-                    &mut rng,
-                );
-                emit_stroke_path(svg, &p1, &stroke, sw, dash, 1.0);
-                emit_stroke_path(svg, &p2, &stroke, sw * 0.85, dash, 0.72);
-            } else if use_rough {
-                let mut rng = Rng::new(el.seed);
-                let jx = rng.signed() * rough_amp * 0.5;
-                let jy = rng.signed() * rough_amp * 0.5;
-                let p2 = rect_path(x + jx, y + jy, w, h, r);
-                emit_stroke_path(svg, &shape_path, &stroke, sw, dash, 1.0);
-                emit_stroke_path(svg, &p2, &stroke, sw * 0.85, dash, 0.65);
-            } else {
-                emit_stroke_path(svg, &shape_path, &stroke, sw, dash, 1.0);
-            }
-        }
-        "diamond" => {
-            let pts = [
-                (x + w * 0.5, y),
-                (x + w, y + h * 0.5),
-                (x + w * 0.5, y + h),
-                (x, y + h * 0.5),
-            ];
-            let shape_path = if el.roundness.is_some() {
-                rounded_polygon_path(&pts, (w.min(h) * 0.1).min(16.0))
-            } else {
-                poly_path(&pts, true)
-            };
-            emit_fill(
-                svg,
-                idx,
-                &shape_path,
-                x,
-                y,
-                w,
-                h,
-                fill.as_deref(),
-                &el.fill_style,
-                sw,
-                el.seed,
-                rough_amp,
-            );
-            if use_rough {
-                let mut rng = Rng::new(el.seed);
-                let p1 = rough_poly_path(&pts, true, rough_amp, &mut rng);
-                let p2 = rough_poly_path(&pts, true, rough_amp * 0.85, &mut rng);
-                emit_stroke_path(svg, &p1, &stroke, sw, dash, 1.0);
-                emit_stroke_path(svg, &p2, &stroke, sw * 0.85, dash, 0.72);
-            } else {
-                emit_stroke_path(svg, &shape_path, &stroke, sw, dash, 1.0);
-            }
-        }
-        "ellipse" => {
-            let shape_path =
-                ellipse_path(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0.0, &mut None);
-            emit_fill(
-                svg,
-                idx,
-                &shape_path,
-                x,
-                y,
-                w,
-                h,
-                fill.as_deref(),
-                &el.fill_style,
-                sw,
-                el.seed,
-                rough_amp,
-            );
-            if use_rough {
-                let mut rng = Rng::new(el.seed);
-                let p1 = ellipse_path(
-                    x + w * 0.5,
-                    y + h * 0.5,
-                    w * 0.5,
-                    h * 0.5,
-                    rough_amp,
-                    &mut Some(&mut rng),
-                );
-                let p2 = ellipse_path(
-                    x + w * 0.5,
-                    y + h * 0.5,
-                    w * 0.5,
-                    h * 0.5,
-                    rough_amp * 0.9,
-                    &mut Some(&mut rng),
-                );
-                emit_stroke_path(svg, &p1, &stroke, sw, dash, 1.0);
-                emit_stroke_path(svg, &p2, &stroke, sw * 0.85, dash, 0.72);
-            } else {
-                emit_stroke_path(svg, &shape_path, &stroke, sw, dash, 1.0);
-            }
-        }
-        "line" | "arrow" => {
-            let pts: Vec<(f64, f64)> = if el.points.is_empty() {
-                vec![(x, y), (x + w, y + h)]
-            } else {
-                el.points
-                    .iter()
-                    .filter_map(|&[px, py]| Some((clamp_coord(x + px)?, clamp_coord(y + py)?)))
-                    .collect()
-            };
-            if pts.len() >= 2 {
-                let is_closed = el.kind == "line"
-                    && pts.len() >= 3
-                    && (pts[0].0 - pts[pts.len() - 1].0).abs() < 0.5
-                    && (pts[0].1 - pts[pts.len() - 1].1).abs() < 0.5;
-                let curved = el.roundness.is_some() && pts.len() >= 3;
-                let path = if curved {
-                    smooth_curve_path(&pts, is_closed)
-                } else {
-                    poly_path(&pts, is_closed)
-                };
-                if is_closed {
-                    let (bx, by, bw, bh) = point_bounds(el, x, y, w, h);
-                    emit_fill(
-                        svg,
-                        idx,
-                        &path,
-                        bx,
-                        by,
-                        bw,
-                        bh,
-                        fill.as_deref(),
-                        &el.fill_style,
-                        sw,
-                        el.seed,
-                        rough_amp,
-                    );
-                }
-                if use_rough && !curved {
-                    let mut rng = Rng::new(el.seed);
-                    let p1 = rough_poly_path(&pts, is_closed, rough_amp * 0.8, &mut rng);
-                    let p2 = rough_poly_path(&pts, is_closed, rough_amp * 0.65, &mut rng);
-                    emit_stroke_path(svg, &p1, &stroke, sw, dash, 1.0);
-                    emit_stroke_path(svg, &p2, &stroke, sw * 0.85, dash, 0.7);
-                } else {
-                    emit_stroke_path(svg, &path, &stroke, sw, dash, 1.0);
-                }
-
-                if let Some(ah) = el.start_arrowhead.as_deref()
-                    && ah != "none"
-                {
-                    let (p0, p1) = (pts[0], pts[1]);
-                    emit_arrowhead(svg, ah, p1, p0, &stroke, bg, sw);
-                }
-                if let Some(ah) = el.end_arrowhead.as_deref()
-                    && ah != "none"
-                {
-                    let n = pts.len();
-                    emit_arrowhead(svg, ah, pts[n - 2], pts[n - 1], &stroke, bg, sw);
-                }
-            }
-        }
-        "freedraw" => {
-            let pts: Vec<(f64, f64)> = el
-                .points
-                .iter()
-                .filter_map(|&[px, py]| Some((clamp_coord(x + px)?, clamp_coord(y + py)?)))
-                .collect();
-            if pts.len() == 1 {
-                let (px, py) = pts[0];
-                let _ = write!(
-                    svg,
-                    r#"<circle cx="{px:.2}" cy="{py:.2}" r="{:.2}" fill="{stroke}"/>"#,
-                    (sw * 0.6).max(1.0)
-                );
-            } else if pts.len() >= 2 {
-                let path = smooth_curve_path(&pts, false);
-                let _ = write!(
-                    svg,
-                    r#"<path d="{path}" fill="none" stroke="{stroke}" stroke-width="{sw:.2}" stroke-linecap="round" stroke-linejoin="round"/>"#,
-                );
-            }
-        }
-        "text" => {
-            emit_text(svg, el, x, y, w, h, &stroke);
-        }
-        "frame" | "magicframe" => {
-            let frame_stroke = if opts.dark { "#6c6c75" } else { "#b8b8c0" };
-            let _ = write!(
-                svg,
-                r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" rx="8" fill="none" stroke="{frame_stroke}" stroke-width="1.5" stroke-dasharray="6 4"/>"#,
-            );
-            let label = el.name.as_deref().unwrap_or("Frame");
-            let mut esc = String::new();
-            xml_escape(label, &mut esc);
-            let label_color = if opts.dark { "#b0b0ba" } else { "#6b6b76" };
-            let _ = write!(
-                svg,
-                r#"<text x="{x:.2}" y="{:.2}" fill="{label_color}" font-family="Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif" font-size="13">{esc}</text>"#,
-                y - 6.0
-            );
-        }
-        "image" => {
-            let href = el.file_id.as_deref().and_then(|fid| {
-                if let Some(f) = scene.files.get(fid)
-                    && is_safe_raster_data_url(&f.data_url)
-                {
-                    return Some(f.data_url.clone());
-                }
-                if embed_map.contains_key(fid) {
-                    let mut esc_id = String::new();
-                    xml_escape(fid, &mut esc_id);
-                    return Some(format!("vault-embed://{esc_id}"));
-                }
-                None
-            });
-            if let Some(href) = href {
-                let mut esc_href = String::new();
-                xml_escape(&href, &mut esc_href);
-                let _ = write!(
-                    svg,
-                    r#"<image href="{esc_href}" x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" preserveAspectRatio="none"/>"#,
-                );
-            } else {
-                let ph_stroke = if opts.dark { "#55555e" } else { "#b0b0b8" };
-                let ph_fill = if opts.dark { "#232329" } else { "#f3f3f6" };
-                let _ = write!(
-                    svg,
-                    r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" fill="{ph_fill}" stroke="{ph_stroke}" stroke-width="1.2" stroke-dasharray="4 3"/>"#,
-                );
-                let _ = write!(
-                    svg,
-                    r#"<path d="M {x:.2} {y:.2} L {:.2} {:.2} M {:.2} {y:.2} L {x:.2} {:.2}" stroke="{ph_stroke}" stroke-width="1"/>"#,
-                    x + w,
-                    y + h,
-                    x + w,
-                    y + h
-                );
-            }
-        }
+        "rectangle" => shape.rectangle(svg),
+        "diamond" => shape.diamond(svg),
+        "ellipse" => shape.ellipse(svg),
+        "line" | "arrow" => shape.line(svg, bg),
+        "freedraw" => shape.freedraw(svg),
+        "text" => emit_text(svg, el, x, y, w, h, &shape.stroke),
+        "frame" | "magicframe" => shape.frame(svg, opts.dark),
+        "image" => shape.image(svg, scene, embed_map, opts.dark),
         _ => {}
     }
 
     if has_transform || has_opacity {
         svg.push_str("</g>");
+    }
+}
+
+struct Shape<'a> {
+    idx: usize,
+    el: &'a ExcalidrawElement,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    sw: f64,
+    stroke: String,
+    fill: Option<String>,
+    use_rough: bool,
+    rough_amp: f64,
+    dash: Option<&'static str>,
+}
+
+impl Shape<'_> {
+    fn fill_in(&self, svg: &mut String, path: &str, (x, y, w, h): (f64, f64, f64, f64)) {
+        let el = self.el;
+        emit_fill(
+            svg,
+            self.idx,
+            path,
+            x,
+            y,
+            w,
+            h,
+            self.fill.as_deref(),
+            &el.fill_style,
+            self.sw,
+            el.seed,
+            self.rough_amp,
+        );
+    }
+
+    fn fill(&self, svg: &mut String, path: &str) {
+        self.fill_in(svg, path, (self.x, self.y, self.w, self.h));
+    }
+
+    fn stroke(&self, svg: &mut String, path: &str) {
+        emit_stroke_path(svg, path, &self.stroke, self.sw, self.dash, 1.0);
+    }
+
+    fn stroke_rough(&self, svg: &mut String, p1: &str, p2: &str, op2: f64) {
+        emit_stroke_path(svg, p1, &self.stroke, self.sw, self.dash, 1.0);
+        emit_stroke_path(svg, p2, &self.stroke, self.sw * 0.85, self.dash, op2);
+    }
+
+    fn rectangle(&self, svg: &mut String) {
+        let Self {
+            x,
+            y,
+            w,
+            h,
+            rough_amp,
+            ..
+        } = *self;
+        let r = if self.el.roundness.is_some() {
+            (w.min(h) * 0.25).min(32.0)
+        } else {
+            0.0
+        };
+        let shape_path = rect_path(x, y, w, h, r);
+        self.fill(svg, &shape_path);
+        if self.use_rough && r <= 0.5 {
+            let mut rng = Rng::new(self.el.seed);
+            let p1 = rough_poly_path(
+                &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+                true,
+                rough_amp,
+                &mut rng,
+            );
+            let p2 = rough_poly_path(
+                &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+                true,
+                rough_amp * 0.85,
+                &mut rng,
+            );
+            self.stroke_rough(svg, &p1, &p2, 0.72);
+        } else if self.use_rough {
+            let mut rng = Rng::new(self.el.seed);
+            let jx = rng.signed() * rough_amp * 0.5;
+            let jy = rng.signed() * rough_amp * 0.5;
+            let p2 = rect_path(x + jx, y + jy, w, h, r);
+            self.stroke_rough(svg, &shape_path, &p2, 0.65);
+        } else {
+            self.stroke(svg, &shape_path);
+        }
+    }
+
+    fn diamond(&self, svg: &mut String) {
+        let Self {
+            x,
+            y,
+            w,
+            h,
+            rough_amp,
+            ..
+        } = *self;
+        let pts = [
+            (x + w * 0.5, y),
+            (x + w, y + h * 0.5),
+            (x + w * 0.5, y + h),
+            (x, y + h * 0.5),
+        ];
+        let shape_path = if self.el.roundness.is_some() {
+            rounded_polygon_path(&pts, (w.min(h) * 0.1).min(16.0))
+        } else {
+            poly_path(&pts, true)
+        };
+        self.fill(svg, &shape_path);
+        if self.use_rough {
+            let mut rng = Rng::new(self.el.seed);
+            let p1 = rough_poly_path(&pts, true, rough_amp, &mut rng);
+            let p2 = rough_poly_path(&pts, true, rough_amp * 0.85, &mut rng);
+            self.stroke_rough(svg, &p1, &p2, 0.72);
+        } else {
+            self.stroke(svg, &shape_path);
+        }
+    }
+
+    fn ellipse(&self, svg: &mut String) {
+        let Self {
+            x,
+            y,
+            w,
+            h,
+            rough_amp,
+            ..
+        } = *self;
+        let shape_path = ellipse_path(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, 0.0, &mut None);
+        self.fill(svg, &shape_path);
+        if self.use_rough {
+            let mut rng = Rng::new(self.el.seed);
+            let p1 = ellipse_path(
+                x + w * 0.5,
+                y + h * 0.5,
+                w * 0.5,
+                h * 0.5,
+                rough_amp,
+                &mut Some(&mut rng),
+            );
+            let p2 = ellipse_path(
+                x + w * 0.5,
+                y + h * 0.5,
+                w * 0.5,
+                h * 0.5,
+                rough_amp * 0.9,
+                &mut Some(&mut rng),
+            );
+            self.stroke_rough(svg, &p1, &p2, 0.72);
+        } else {
+            self.stroke(svg, &shape_path);
+        }
+    }
+
+    fn line(&self, svg: &mut String, bg: &str) {
+        let Self {
+            el,
+            x,
+            y,
+            w,
+            h,
+            rough_amp,
+            ..
+        } = *self;
+        let pts: Vec<(f64, f64)> = if el.points.is_empty() {
+            vec![(x, y), (x + w, y + h)]
+        } else {
+            el.points
+                .iter()
+                .filter_map(|&[px, py]| Some((clamp_coord(x + px)?, clamp_coord(y + py)?)))
+                .collect()
+        };
+        if pts.len() < 2 {
+            return;
+        }
+        let is_closed = el.kind == "line"
+            && pts.len() >= 3
+            && (pts[0].0 - pts[pts.len() - 1].0).abs() < 0.5
+            && (pts[0].1 - pts[pts.len() - 1].1).abs() < 0.5;
+        let curved = el.roundness.is_some() && pts.len() >= 3;
+        let path = if curved {
+            smooth_curve_path(&pts, is_closed)
+        } else {
+            poly_path(&pts, is_closed)
+        };
+        if is_closed {
+            self.fill_in(svg, &path, point_bounds(el, x, y, w, h));
+        }
+        if self.use_rough && !curved {
+            let mut rng = Rng::new(el.seed);
+            let p1 = rough_poly_path(&pts, is_closed, rough_amp * 0.8, &mut rng);
+            let p2 = rough_poly_path(&pts, is_closed, rough_amp * 0.65, &mut rng);
+            self.stroke_rough(svg, &p1, &p2, 0.7);
+        } else {
+            self.stroke(svg, &path);
+        }
+
+        if let Some(ah) = el.start_arrowhead.as_deref()
+            && ah != "none"
+        {
+            emit_arrowhead(svg, ah, pts[1], pts[0], &self.stroke, bg, self.sw);
+        }
+        if let Some(ah) = el.end_arrowhead.as_deref()
+            && ah != "none"
+        {
+            let n = pts.len();
+            emit_arrowhead(svg, ah, pts[n - 2], pts[n - 1], &self.stroke, bg, self.sw);
+        }
+    }
+
+    fn freedraw(&self, svg: &mut String) {
+        let Self { x, y, sw, .. } = *self;
+        let stroke = &self.stroke;
+        let pts: Vec<(f64, f64)> = self
+            .el
+            .points
+            .iter()
+            .filter_map(|&[px, py]| Some((clamp_coord(x + px)?, clamp_coord(y + py)?)))
+            .collect();
+        if pts.len() == 1 {
+            let (px, py) = pts[0];
+            let _ = write!(
+                svg,
+                r#"<circle cx="{px:.2}" cy="{py:.2}" r="{:.2}" fill="{stroke}"/>"#,
+                (sw * 0.6).max(1.0)
+            );
+        } else if pts.len() >= 2 {
+            let path = smooth_curve_path(&pts, false);
+            let _ = write!(
+                svg,
+                r#"<path d="{path}" fill="none" stroke="{stroke}" stroke-width="{sw:.2}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+            );
+        }
+    }
+
+    fn frame(&self, svg: &mut String, dark: bool) {
+        let Self { x, y, w, h, .. } = *self;
+        let frame_stroke = if dark { "#6c6c75" } else { "#b8b8c0" };
+        let _ = write!(
+            svg,
+            r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" rx="8" fill="none" stroke="{frame_stroke}" stroke-width="1.5" stroke-dasharray="6 4"/>"#,
+        );
+        let label = self.el.name.as_deref().unwrap_or("Frame");
+        let mut esc = String::new();
+        xml_escape(label, &mut esc);
+        let label_color = if dark { "#b0b0ba" } else { "#6b6b76" };
+        let _ = write!(
+            svg,
+            r#"<text x="{x:.2}" y="{:.2}" fill="{label_color}" font-family="Helvetica, Arial, Liberation Sans, DejaVu Sans, Noto Sans, sans-serif" font-size="13">{esc}</text>"#,
+            y - 6.0
+        );
+    }
+
+    fn image(
+        &self,
+        svg: &mut String,
+        scene: &ExcalidrawScene,
+        embed_map: &FxHashMap<&str, &str>,
+        dark: bool,
+    ) {
+        let Self { x, y, w, h, .. } = *self;
+        let href = self.el.file_id.as_deref().and_then(|fid| {
+            if let Some(f) = scene.files.get(fid)
+                && is_safe_raster_data_url(&f.data_url)
+            {
+                return Some(f.data_url.clone());
+            }
+            if embed_map.contains_key(fid) {
+                let mut esc_id = String::new();
+                xml_escape(fid, &mut esc_id);
+                return Some(format!("vault-embed://{esc_id}"));
+            }
+            None
+        });
+        if let Some(href) = href {
+            let mut esc_href = String::new();
+            xml_escape(&href, &mut esc_href);
+            let _ = write!(
+                svg,
+                r#"<image href="{esc_href}" x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" preserveAspectRatio="none"/>"#,
+            );
+        } else {
+            let ph_stroke = if dark { "#55555e" } else { "#b0b0b8" };
+            let ph_fill = if dark { "#232329" } else { "#f3f3f6" };
+            let _ = write!(
+                svg,
+                r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" fill="{ph_fill}" stroke="{ph_stroke}" stroke-width="1.2" stroke-dasharray="4 3"/>"#,
+            );
+            let _ = write!(
+                svg,
+                r#"<path d="M {x:.2} {y:.2} L {:.2} {:.2} M {:.2} {y:.2} L {x:.2} {:.2}" stroke="{ph_stroke}" stroke-width="1"/>"#,
+                x + w,
+                y + h,
+                x + w,
+                y + h
+            );
+        }
     }
 }
 
@@ -1228,10 +1290,8 @@ fn adapt_color(raw: &str, dark: bool) -> Option<String> {
     let Some((r, g, b, a)) = parse_rgb(&clean) else {
         return Some(clean);
     };
-    // Excalidraw dark theme filter: invert(93%) + hue-rotate(180deg) in sRGB.
     let inv = |c: f64| c * (1.0 - 0.93) + (255.0 - c) * 0.93;
     let (ir, ig, ib) = (inv(r as f64), inv(g as f64), inv(b as f64));
-    // Standard CSS hue-rotate(180deg) matrix:
     let nr = (-0.574 * ir + 1.430 * ig + 0.144 * ib)
         .clamp(0.0, 255.0)
         .round() as u8;

@@ -1,5 +1,3 @@
-//! Tolerant Excalidraw JSON scene schema with streaming element & point caps.
-
 use super::{ExcalidrawError, MAX_ELEMENTS, MAX_POINTS_PER_ELEMENT, MAX_TOTAL_POINTS};
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
@@ -384,7 +382,6 @@ mod tests {
             FontFamily::Named("Virgil".into())
         );
 
-        // Too many elements
         let mut many = String::from(r#"{"elements":["#);
         for i in 0..=MAX_ELEMENTS {
             if i > 0 {
@@ -398,7 +395,6 @@ mod tests {
             ExcalidrawError::TooManyElements
         );
 
-        // Too many points in one freedraw
         let mut pts = String::from(r#"{"elements":[{"type":"freedraw","points":["#);
         for i in 0..=MAX_POINTS_PER_ELEMENT {
             if i > 0 {

@@ -1,31 +1,20 @@
-//! Obsidian Kanban boards as plain Markdown: `parse` reads lanes and cards (byte ranges into the text) and every edit
-//! returns [`Edit`]s, so the text outside the edit stays byte for byte as it was (front matter, `**Complete**`,
-//! the `***` + `## Archive` tail, the `%% kanban:settings` block).
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
-    /// Card text; continuation lines (including nested items and blank lines) have their indent of up to two columns removed.
     pub text: String,
-    /// The checkbox is ticked (any character but a space; a bullet without a checkbox is not done).
     pub done: bool,
-    /// The whole card: first line plus indented continuation lines, without the final newline.
     pub range: Range<usize>,
-    /// Where the text starts (after `- [ ] ` or `- `).
     text_start: usize,
-    /// The character inside `[ ]`; `None` for a plain bullet.
     box_char: Option<Range<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lane {
     pub title: String,
-    /// Start of the `## ` heading line; the lane runs from here to the next lane (or the tail).
     start: usize,
     title_range: Range<usize>,
-    /// End of the heading line (without newline).
     heading_end: usize,
-    /// Start of the `**Complete**` line, if the lane has one: new cards go in before it.
     complete_at: Option<usize>,
     pub cards: Vec<Card>,
 }
@@ -33,18 +22,15 @@ pub struct Lane {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
     pub lanes: Vec<Lane>,
-    /// Start of the `***` / `%% kanban:settings` tail, or the text length.
     end: usize,
 }
 
-/// A replacement of a byte range. Lists of edits are ordered back to front, so applying them one by one is valid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Edit {
     pub range: Range<usize>,
     pub insert: String,
 }
 
-/// True when the (closed) front matter has the key `kanban-plugin` (any value).
 pub fn is_board(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("---\n") else {
         return false;
@@ -59,7 +45,6 @@ pub fn is_board(text: &str) -> bool {
     false
 }
 
-/// `- [x] text`, `- [ ]`, `* text`, `+ [?] text`: (done, box char range, text start) for a line starting a card.
 fn marker(line: &str) -> Option<(bool, Option<Range<usize>>, usize)> {
     let rest = line.strip_prefix(['-', '*', '+'])?.strip_prefix(' ')?;
     if let Some(inner) = rest.strip_prefix('[') {
@@ -92,7 +77,6 @@ pub fn parse(text: &str) -> Board {
             }
         }
     }
-    // `open`: the last card can still continue; `blanks`: blank lines seen since its last line.
     let (mut open, mut blanks, mut in_fence) = (false, 0usize, false);
     for line in text[pos..].split_inclusive('\n') {
         let start = pos;
@@ -170,7 +154,6 @@ pub fn parse(text: &str) -> Board {
     board
 }
 
-/// Card text as lines of a list item: continuation lines are indented, blank ones stay empty.
 fn indent(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for (i, l) in s.split('\n').enumerate() {
@@ -186,7 +169,6 @@ fn indent(s: &str) -> String {
 }
 
 impl Board {
-    /// The edit that puts `line` at slot `idx` of `lane` (0..=len; len is the end of the lane, before a `**Complete**` marker).
     fn insertion(&self, lane: usize, idx: usize, line: &str) -> Option<Edit> {
         let l = self.lanes.get(lane)?;
         if let Some(c) = l.cards.get(idx) {
@@ -195,7 +177,6 @@ impl Board {
                 insert: format!("{line}\n"),
             });
         }
-        // End of the lane: after the last card above a `**Complete**` marker, else at the marker, else under the heading.
         let above = |c: &&Card| l.complete_at.is_none_or(|m| c.range.end <= m);
         Some(match (l.cards.iter().rev().find(above), l.complete_at) {
             (Some(c), _) => Edit {
@@ -241,7 +222,6 @@ impl Board {
         let Some(c) = self.lanes.get(lane).and_then(|l| l.cards.get(idx)) else {
             return vec![];
         };
-        // `- [ ]` without text has no space after the bracket yet.
         let space = if text[..c.text_start].ends_with(']') {
             " "
         } else {
@@ -253,7 +233,6 @@ impl Board {
         }]
     }
 
-    /// Moves a card to slot `to.1` (0..=len, counted before the move) of lane `to.0`.
     pub fn move_card(&self, text: &str, from: (usize, usize), to: (usize, usize)) -> Vec<Edit> {
         let Some(c) = self.lanes.get(from.0).and_then(|l| l.cards.get(from.1)) else {
             return vec![];
@@ -264,7 +243,6 @@ impl Board {
         let Some(ins) = self.insertion(to.0, to.1, &text[c.range.clone()]) else {
             return vec![];
         };
-        // A card at the very end of the file has no newline of its own: take the one before it.
         let del = if c.range.end < text.len() {
             c.range.start..c.range.end + 1
         } else {
@@ -281,7 +259,6 @@ impl Board {
         v
     }
 
-    /// A new title is one line; an empty one is refused (no edit).
     pub fn rename_lane(&self, lane: usize, title: &str) -> Vec<Edit> {
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         match self.lanes.get(lane) {
@@ -293,7 +270,6 @@ impl Board {
         }
     }
 
-    /// A new empty lane after lane `after` (`None`: at the start).
     pub fn add_lane(&self, text: &str, after: Option<usize>, title: &str) -> Vec<Edit> {
         let next = after.map_or(0, |i| i + 1);
         let at = self.lanes.get(next).map_or(self.end, |l| {
@@ -313,19 +289,16 @@ impl Board {
         }]
     }
 
-    /// Byte range of a whole lane: its heading, `**Complete**` marker and cards, and the blank lines after them.
     fn lane_range(&self, lane: usize) -> Option<Range<usize>> {
         let l = self.lanes.get(lane)?;
         Some(l.start..self.lanes.get(lane + 1).map_or(self.end, |n| n.start))
     }
 
-    /// True when the lane is only its heading line: no cards, marker, paragraphs or code (nothing to lose by deleting it).
     pub fn lane_is_empty(&self, text: &str, lane: usize) -> bool {
         self.lane_range(lane)
             .is_some_and(|r| !text[r].trim().contains('\n'))
     }
 
-    /// Removes the lane with all its cards.
     pub fn delete_lane(&self, lane: usize) -> Vec<Edit> {
         self.lane_range(lane)
             .map(|range| Edit {
@@ -336,7 +309,6 @@ impl Board {
             .collect()
     }
 
-    /// Moves a lane before lane `to` (0..=len, counted before the move; len is after the last lane).
     pub fn move_lane(&self, text: &str, from: usize, to: usize) -> Vec<Edit> {
         let Some(range) = self.lane_range(from) else {
             return vec![];
@@ -345,8 +317,6 @@ impl Board {
             return vec![];
         }
         let at = self.lane_range(to).map_or(self.end, |r| r.start);
-        // The lane keeps its text; one blank line after it separates it from the lane that follows, and a file that
-        // ended without a newline gets one before the moved text.
         let pre = if at > 0 && !text[..at].ends_with('\n') {
             "\n"
         } else {
@@ -368,14 +338,11 @@ impl Board {
     }
 }
 
-/// Length of the `## ` prefix in front of byte `title_start`.
 fn heading_hashes(text: &str, title_start: usize) -> usize {
     let line = text[..title_start].rfind('\n').map_or(0, |i| i + 1);
     title_start - line
 }
 
-/// True when the edits are ordered back to front, do not overlap and lie on char boundaries inside `text`: then applying
-/// them one by one cannot fail half way.
 pub fn valid(text: &str, edits: &[Edit]) -> bool {
     let mut limit = text.len();
     edits.iter().all(|e| {
@@ -388,7 +355,6 @@ pub fn valid(text: &str, edits: &[Edit]) -> bool {
     })
 }
 
-/// Adds `new` to `all` (kept back to front) unless one of its ranges touches an edit already there; returns whether it was added.
 pub fn merge(all: &mut Vec<Edit>, new: Vec<Edit>) -> bool {
     let clash = |a: &Range<usize>, b: &Range<usize>| {
         a.start == b.start || (a.start < b.end && b.start < a.end)
@@ -483,18 +449,15 @@ mod tests {
     #[test]
     fn moves_cards() {
         let b = parse(EX);
-        // within a lane
         let t = apply(EX, &b.move_card(EX, (0, 0), (0, 2)));
         assert_eq!(
             titles(&parse(&t))[0],
             ["Review #urgent", "Write spec", "Set up repo"]
         );
-        // no-ops
         assert!(
             b.move_card(EX, (0, 1), (0, 1)).is_empty()
                 && b.move_card(EX, (0, 1), (0, 2)).is_empty()
         );
-        // across lanes, multi-line card to the front, then to the end of the other lane
         let t = apply(EX, &b.move_card(EX, (1, 0), (0, 0)));
         assert_eq!(
             titles(&parse(&t)),
@@ -517,7 +480,6 @@ mod tests {
             ]
         );
         assert!(t.ends_with("%%\n") && t.contains("## Archive"));
-        // card at EOF without newline
         let eof = "---\nkanban-plugin: basic\n---\n\n## A\n\n- [ ] a\n\n## B\n\n- [ ] b";
         let e = parse(eof);
         let t = apply(eof, &e.move_card(eof, (1, 0), (0, 0)));
@@ -536,7 +498,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let b = parse(EX);
-        // Deleting a lane takes its cards and its `**Complete**` section; the tail stays.
         let t = apply(EX, &b.delete_lane(0));
         assert_eq!(names(&t), ["Doing"]);
         assert!(
@@ -553,7 +514,6 @@ mod tests {
                 && !t.contains("Parser")
         );
         assert!(b.delete_lane(9).is_empty());
-        // Moving: to the end, to the front; neighbours and itself are no-ops.
         let t = apply(EX, &b.move_lane(EX, 0, 2));
         assert_eq!(names(&t), ["Doing", "Todo"]);
         assert_eq!(
@@ -573,7 +533,6 @@ mod tests {
                 && b.move_lane(EX, 1, 2).is_empty()
                 && b.move_lane(EX, 0, 3).is_empty()
         );
-        // Three lanes, the last without a trailing newline: every move keeps all lanes and cards.
         let eof = format!("{HEAD}## A\n\n- [ ] a\n\n## B\n\n- [ ] b\n\n## C\n\n- [ ] c");
         let e = parse(&eof);
         for (from, to, want) in [
@@ -616,16 +575,13 @@ mod tests {
         let t = format!("{HEAD}## A\n\n- [ ] one\n\n  para two\n- [ ] next\n");
         let b = parse(&t);
         assert_eq!(titles(&b)[0], ["one\n\npara two", "next"]);
-        // writing a multi-paragraph text gives empty lines, which parse back as the same card
         let t2 = apply(&t, &b.edit_text(&t, 0, 0, "a\n\nb"));
         assert_eq!(t2, format!("{HEAD}## A\n\n- [ ] a\n\n  b\n- [ ] next\n"));
         assert_eq!(titles(&parse(&t2))[0], ["a\n\nb", "next"]);
         let t3 = apply(&t2, &parse(&t2).add_card(0, "x\n\ny"));
         assert_eq!(titles(&parse(&t3))[0], ["a\n\nb", "next", "x\n\ny"]);
-        // a move takes the whole loose card
         let m = apply(&t2, &parse(&t2).move_card(&t2, (0, 0), (0, 2)));
         assert_eq!(titles(&parse(&m))[0], ["next", "a\n\nb"]);
-        // a blank line followed by unindented text ends the card
         let u = format!("{HEAD}## A\n\n- [ ] one\n\nstray\n");
         assert_eq!(
             parse(&u).lanes[0].cards[0].range.end,
@@ -675,16 +631,13 @@ mod tests {
                 ("[link](x)", false)
             ]
         );
-        // toggling: plain bullet gets a checkbox, multibyte tick becomes a space, an empty box ticks
         assert!(apply(&t, &b.toggle(0, 0)).contains("- [x] plain\n"));
         assert!(apply(&t, &b.toggle(0, 3)).contains("- [ ] tick \u{1F600}\n"));
         assert!(apply(&t, &b.toggle(0, 4)).contains("- [x]\n"));
-        // editing: emoji text, and text into an empty box
         let e = apply(&t, &b.edit_text(&t, 0, 4, "\u{1F680} go"));
         assert!(e.contains("- [ ] \u{1F680} go\n- [link]"), "{e}");
         let e = apply(&t, &b.edit_text(&t, 0, 3, "d\u{e9}j\u{e0}"));
         assert!(e.contains("- [\u{2713}] d\u{e9}j\u{e0}\n"));
-        // moving a multibyte card keeps its bytes
         let m = apply(&t, &b.move_card(&t, (0, 3), (0, 0)));
         assert_eq!(titles(&parse(&m))[0][0], "tick \u{1F600}");
     }
@@ -715,7 +668,6 @@ mod tests {
         );
         assert!(!is_board("---\nkanban-plugin: basic\n"));
         assert!(is_board("---\nkanban-plugin: x\n---"));
-        // an empty board takes a first lane
         let e = HEAD.to_string();
         let t = apply(&e, &parse(&e).add_lane(&e, None, "New lane"));
         assert_eq!(titles(&parse(&t)).len(), 1);

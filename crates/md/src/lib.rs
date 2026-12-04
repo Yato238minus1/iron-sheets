@@ -1,10 +1,3 @@
-//! GUI-free Markdown layer of iron sheets.
-//!
-//! * [`parse()`] / [`model`]: GitHub-flavored Markdown + Obsidian extras (via comrak) flattened
-//!   into a list of [`Block`]s with source line ranges and content hashes.
-//! * [`highlight()`]: a fast line scanner that colors Markdown source for the editor.
-//! * [`edit`]: pure text-editing helpers (list continuation, indentation, wrapping, ...).
-
 pub mod edit;
 #[cfg(feature = "excalidraw")]
 pub mod excalidraw;
@@ -14,13 +7,18 @@ mod html_block;
 mod inline;
 #[cfg(feature = "kanban")]
 pub mod kanban;
+pub mod live;
 pub mod math;
 pub mod model;
 pub mod parse;
+mod sections;
+pub mod table;
 
 pub use edit::*;
 pub use highlight::{
     HlSpan, IncrementalHighlighter, Tok, WindowHighlighter, diff_texts, highlight,
 };
+pub use html::{inline_html, inline_style, set_inline_html};
 pub use model::*;
 pub use parse::parse;
+pub use sections::IncrementalParser;

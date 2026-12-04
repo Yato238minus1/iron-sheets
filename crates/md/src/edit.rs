@@ -1,9 +1,5 @@
-//! Pure text-editing helpers for the source editor. All offsets are byte offsets on char
-//! boundaries; out-of-range or mid-char offsets are clamped, never a panic.
-
 use std::ops::Range;
 
-/// Replace `range` with `insert`, then select `select` (offsets in the *new* text).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditOp {
     pub range: Range<usize>,
@@ -12,7 +8,6 @@ pub struct EditOp {
 }
 
 impl EditOp {
-    /// Applies the op to `text` (handy for tests and for non-egui front ends).
     pub fn apply(&self, text: &str) -> String {
         let mut s = String::with_capacity(text.len() + self.insert.len());
         s.push_str(&text[..self.range.start]);
@@ -22,19 +17,15 @@ impl EditOp {
     }
 }
 
-fn clamp(text: &str, mut pos: usize) -> usize {
-    pos = pos.min(text.len());
-    while !text.is_char_boundary(pos) {
-        pos -= 1;
-    }
-    pos
+fn clamp(text: &str, pos: usize) -> usize {
+    text.floor_char_boundary(pos)
 }
 
-fn line_start(text: &str, pos: usize) -> usize {
+pub fn line_start(text: &str, pos: usize) -> usize {
     text[..pos].rfind('\n').map_or(0, |p| p + 1)
 }
 
-fn line_end(text: &str, pos: usize) -> usize {
+pub fn line_end(text: &str, pos: usize) -> usize {
     text[pos..].find('\n').map_or(text.len(), |p| pos + p)
 }
 
@@ -51,17 +42,11 @@ enum Marker {
     Ordered { num: u64, delim: u8 },
 }
 
-/// Structure of the start of a line: quote prefixes, then an optional list marker.
 struct Parsed {
-    /// Start of the list marker (after indentation / quote prefixes); equals `content` end of
-    /// prefix when there is no marker.
     marker_start: usize,
-    /// End of the quote prefix (indent + `>` markers + one space each), `ls` when none.
     quote_end: usize,
     marker: Option<Marker>,
-    /// End of the marker, before the whitespace that follows it.
     marker_end: usize,
-    /// First byte of the item's content (after marker, spaces, task box).
     content: usize,
     task: bool,
     quoted: bool,
@@ -123,7 +108,6 @@ fn parse_line(text: &str, ls: usize, le: usize) -> Parsed {
     res.marker = Some(marker);
     res.marker_end = mend;
     let mut c = skip_blank(b, mend, le);
-    // a single space is part of the marker; keep it simple and take all blanks
     if c + 3 <= le
         && b[c] == b'['
         && matches!(b[c + 1], b' ' | b'x' | b'X')
@@ -137,7 +121,6 @@ fn parse_line(text: &str, ls: usize, le: usize) -> Parsed {
     res
 }
 
-/// Enter pressed at `cursor`: continues list items / quotes. `None` means a plain newline.
 pub fn on_enter(text: &str, cursor: usize) -> Option<EditOp> {
     let cursor = clamp(text, cursor);
     let ls = line_start(text, cursor);
@@ -148,7 +131,7 @@ pub fn on_enter(text: &str, cursor: usize) -> Option<EditOp> {
     }
     let b = text.as_bytes();
     if cursor < p.content.min(le) && p.marker.is_some() {
-        return None; // inside the marker / indentation
+        return None;
     }
     if p.marker.is_none() && cursor < p.quote_end {
         return None;
@@ -162,7 +145,6 @@ pub fn on_enter(text: &str, cursor: usize) -> Option<EditOp> {
         if cursor < le && !text[cursor..le].trim().is_empty() {
             return None;
         }
-        // Empty item: drop the marker (keep an enclosing quote prefix).
         let keep = if p.marker.is_some() && p.quoted {
             text[ls..p.quote_end].to_owned()
         } else {
@@ -180,7 +162,6 @@ pub fn on_enter(text: &str, cursor: usize) -> Option<EditOp> {
     ins.push_str(&text[ls..prefix_end]);
     match p.marker {
         None => {
-            // quote only: reuse the whole prefix verbatim
             ins.clear();
             ins.push('\n');
             ins.push_str(&text[ls..p.quote_end]);
@@ -193,7 +174,6 @@ pub fn on_enter(text: &str, cursor: usize) -> Option<EditOp> {
                     ins.push(delim as char);
                 }
             }
-            // keep the original spacing after the marker
             let sp_end = skip_blank(b, p.marker_end, le);
             let spacing = &text[p.marker_end..sp_end];
             ins.push_str(if spacing.is_empty() { " " } else { spacing });
@@ -210,10 +190,17 @@ pub fn on_enter(text: &str, cursor: usize) -> Option<EditOp> {
     })
 }
 
-/// Tab / Shift+Tab. Indents or outdents the list item under the cursor or every selected
-/// line (2 spaces; 4 for ordered items). `None`: nothing to do, the caller inserts a plain
-/// tab (indent) or ignores the key (outdent).
 pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
+    on_tab_width(text, sel, outdent, 2, true)
+}
+
+pub fn on_tab_width(
+    text: &str,
+    sel: Range<usize>,
+    outdent: bool,
+    indent: usize,
+    spaces: bool,
+) -> Option<EditOp> {
     let (mut s, mut e) = (clamp(text, sel.start), clamp(text, sel.end));
     if s > e {
         std::mem::swap(&mut s, &mut e);
@@ -230,7 +217,7 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
 
     struct L {
         old_start: usize,
-        old_len: usize, // without newline
+        old_len: usize,
         add: usize,
         remove: usize,
     }
@@ -242,10 +229,12 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
         let line = &text[ls..le];
         let parsed = parse_line(text, ls, le);
         let is_item = parsed.marker.is_some();
-        let width = if matches!(parsed.marker, Some(Marker::Ordered { .. })) {
-            4
+        let width = if !spaces {
+            1
+        } else if matches!(parsed.marker, Some(Marker::Ordered { .. })) {
+            indent.max(4)
         } else {
-            2
+            indent
         };
         let (mut add, mut remove) = (0, 0);
         let applies = multi || is_item || (outdent && line.starts_with([' ', '\t']));
@@ -254,14 +243,18 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
                 if line.starts_with('\t') {
                     remove = 1;
                 } else {
-                    remove = line.bytes().take(width).take_while(|&c| c == b' ').count();
+                    remove = line
+                        .bytes()
+                        .take(if spaces { width } else { indent })
+                        .take_while(|&c| c == b' ')
+                        .count();
                 }
             } else if !line.trim().is_empty() {
                 add = width;
             }
         }
         if add > 0 {
-            out.push_str(&" ".repeat(add));
+            out.push_str(&(if spaces { " " } else { "\t" }).repeat(add));
         }
         out.push_str(&line[remove..]);
         lines.push(L {
@@ -282,7 +275,6 @@ pub fn on_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<EditOp> {
     let collapsed = s == e;
     let map = |pos: usize, is_start: bool| -> usize {
         if pos > last_le {
-            // selection end sitting at the start of the (excluded) following line
             let delta: isize = lines
                 .iter()
                 .map(|l| l.add as isize - l.remove as isize)
@@ -341,7 +333,6 @@ fn word_bounds(text: &str, pos: usize) -> (usize, usize) {
     (s, e)
 }
 
-/// Run length of byte `c` going forward from the start of `s`.
 fn run_fwd(s: &str, c: u8) -> usize {
     s.bytes().take_while(|&x| x == c).count()
 }
@@ -350,7 +341,6 @@ fn run_back(s: &str, c: u8) -> usize {
     s.bytes().rev().take_while(|&x| x == c).count()
 }
 
-/// Is a run of `r` marker characters exactly one wrapper for `marker`?
 fn run_matches(marker: &str, r: usize) -> bool {
     let m = marker.len();
     let b = marker.as_bytes();
@@ -427,8 +417,6 @@ fn wrap_range(text: &str, s: usize, e: usize, marker: &str) -> (EditOp, Wrapped)
     )
 }
 
-/// Copies the lines touched by `sel` above (`up`) or below the block; the selection ends on the copy that
-/// moved in the pressed direction (VS Code "copy line up/down"). Offsets are clamped.
 pub fn duplicate_lines(text: &str, sel: Range<usize>, up: bool) -> EditOp {
     let (a, b) = (clamp(text, sel.start), clamp(text, sel.end.max(sel.start)));
     let start = text[..a].rfind('\n').map_or(0, |i| i + 1);
@@ -450,9 +438,38 @@ pub fn duplicate_lines(text: &str, sel: Range<usize>, up: bool) -> EditOp {
     }
 }
 
-/// Toggles an inline marker (`**`, `*`, `~~`, `` ` ``, `==`) around the selection, or around
-/// the word under the cursor / an empty pair when the selection is empty. With an empty
-/// selection the caret is kept where it was (shifted by the marker length).
+pub fn move_lines(text: &str, sel: Range<usize>, up: bool) -> Option<EditOp> {
+    let (a, b) = (clamp(text, sel.start), clamp(text, sel.end.max(sel.start)));
+    let cur_start = line_start(text, a);
+    let cur_end = line_end(text, b);
+    if up {
+        if cur_start == 0 {
+            return None;
+        }
+        let prev_start = line_start(text, cur_start - 1);
+        let prev = &text[prev_start..cur_start - 1];
+        let cur = &text[cur_start..cur_end];
+        Some(EditOp {
+            range: prev_start..cur_end,
+            insert: format!("{cur}\n{prev}"),
+            select: a - cur_start + prev_start..b - cur_start + prev_start,
+        })
+    } else {
+        if cur_end >= text.len() {
+            return None;
+        }
+        let next_end = line_end(text, cur_end + 1);
+        let next = &text[cur_end + 1..next_end];
+        let cur = &text[cur_start..cur_end];
+        let shift = next.len() + 1;
+        Some(EditOp {
+            range: cur_start..next_end,
+            insert: format!("{next}\n{cur}"),
+            select: a + shift..b + shift,
+        })
+    }
+}
+
 pub fn toggle_wrap(text: &str, sel: Range<usize>, marker: &str) -> EditOp {
     let (mut s, mut e) = (clamp(text, sel.start), clamp(text, sel.end));
     if s > e {
@@ -495,8 +512,6 @@ pub fn toggle_wrap(text: &str, sel: Range<usize>, marker: &str) -> EditOp {
     op
 }
 
-/// Flips the checkbox char at `offset` (the char between `[` and `]`). The caret ends right
-/// after the replaced char.
 pub fn toggle_task(text: &str, offset: usize) -> Option<EditOp> {
     if offset == 0 || !text.is_char_boundary(offset) {
         return None;
@@ -515,7 +530,6 @@ pub fn toggle_task(text: &str, offset: usize) -> Option<EditOp> {
     })
 }
 
-/// Link insertion: `[sel](|)` for a selection, `[|]()` otherwise.
 pub fn insert_link(text: &str, sel: Range<usize>) -> EditOp {
     let (mut s, mut e) = (clamp(text, sel.start), clamp(text, sel.end));
     if s > e {
@@ -537,16 +551,12 @@ pub fn insert_link(text: &str, sel: Range<usize>) -> EditOp {
     }
 }
 
-/// Where a `[[` link is being typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WikiCtx<'a> {
-    /// Byte just after the `[[`.
     pub start: usize,
-    /// Text between `[[` and the cursor.
     pub query: &'a str,
 }
 
-/// The cursor is inside an unclosed `[[...` on its line, before any `|` or `#`.
 pub fn wikilink_context(text: &str, cursor: usize) -> Option<WikiCtx<'_>> {
     let cursor = clamp(text, cursor);
     let ls = line_start(text, cursor);
@@ -562,12 +572,60 @@ pub fn wikilink_context(text: &str, cursor: usize) -> Option<WikiCtx<'_>> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagCtx<'a> {
+    pub start: usize,
+    pub query: &'a str,
+}
+
+pub fn tag_context(text: &str, cursor: usize) -> Option<TagCtx<'_>> {
+    tag_context_with(text, cursor, |text, ls, cursor| {
+        in_fence(text, ls) || in_math(text, cursor)
+    })
+}
+
+pub fn tag_context_with(
+    text: &str,
+    cursor: usize,
+    in_block_code: impl FnOnce(&str, usize, usize) -> bool,
+) -> Option<TagCtx<'_>> {
+    let cursor = clamp(text, cursor);
+    let ls = line_start(text, cursor);
+    let seg = &text[ls..cursor];
+    let q = seg.rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/')))?;
+    if !seg[q..].starts_with('#') || seg[..q].ends_with("](") {
+        return None;
+    }
+    let query = &seg[q + 1..];
+    if query.is_empty() || query.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let ok_prev = seg[..q]
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | ',' | ';'));
+    if !ok_prev || seg.matches('`').count() % 2 == 1 || in_block_code(text, ls, cursor) {
+        return None;
+    }
+    Some(TagCtx {
+        start: ls + q + 1,
+        query,
+    })
+}
+
+pub fn in_fence(text: &str, ls: usize) -> bool {
+    text[..ls]
+        .lines()
+        .filter(|l| l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~"))
+        .count()
+        % 2
+        == 1
+}
+
 fn is_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | b'\r')
 }
 
-/// Can the single `$` at `q` open inline math? It needs a non-space char after it; when that
-/// char is a digit (`$5 and $6`) a valid closing `$` must also exist on the line.
 fn opens_inline(b: &[u8], q: usize) -> bool {
     let Some(&n) = b.get(q + 1) else { return false };
     if is_space(n) || n == b'$' {
@@ -592,12 +650,12 @@ fn opens_inline(b: &[u8], q: usize) -> bool {
     false
 }
 
-/// Is the cursor inside `$...$` or `$$...$$`? Scans from the start of the text up to the
-/// cursor (memchr speed); `$` next to whitespace does not open/close inline math.
 pub fn in_math(text: &str, cursor: usize) -> bool {
-    let cursor = clamp(text, cursor);
+    math_open(text, clamp(text, cursor)).is_some()
+}
+
+fn math_open(text: &str, cursor: usize) -> Option<(usize, bool)> {
     let b = text.as_bytes();
-    // 0 = none, 1 = inline, 2 = display
     let mut st = 0u8;
     let mut i = 0usize;
     let mut last = 0usize;
@@ -619,12 +677,13 @@ pub fn in_math(text: &str, cursor: usize) -> bool {
         let double = b.get(q + 1) == Some(&b'$');
         if double {
             if q + 2 > cursor {
-                break; // cursor between the two dollars
+                break;
             }
             st = match st {
                 0 => 2,
                 _ => 0,
             };
+            open_at = q;
             i = q + 2;
         } else {
             match st {
@@ -636,8 +695,8 @@ pub fn in_math(text: &str, cursor: usize) -> bool {
                 }
                 1 if q > 0
                     && (!matches!(b[q - 1], b' ' | b'\t' | b'\n' | b'\r')
-                        // `$x + y $`: closes under the relaxed rule of `math`
-                        || crate::math::inline_end(b, open_at, b.len()).is_some_and(|m| m.end == q + 1)) =>
+                        || crate::math::inline_end(b, open_at, b.len())
+                            .is_some_and(|m| m.end == q + 1)) =>
                 {
                     st = 0;
                 }
@@ -649,15 +708,11 @@ pub fn in_math(text: &str, cursor: usize) -> bool {
     if st == 1 && memchr::memchr(b'\n', &b[last..cursor]).is_some() {
         st = 0;
     }
-    st != 0
+    (st != 0).then_some((open_at, st == 2))
 }
 
-/// Does a math formula read as LaTeX rather than Typst? One byte scan: a backslash before an ASCII
-/// letter (`\alpha`), `\\`, or a braced script `^{` / `_{`. Typst only uses `\` for escapes (`\$`,
-/// `\#`), the line break (`\` + space) and `\u{..}`, so none of those count.
 pub fn looks_like_latex(src: &str) -> bool {
     let b = src.as_bytes();
-    // Backslashes inside a Typst string ("a\nb", "C:\dir") are string escapes, not LaTeX commands.
     let mut in_str = false;
     b.iter().enumerate().any(|(i, &c)| {
         if c == b'"' && (i == 0 || b[i - 1] != b'\\') {
@@ -675,26 +730,31 @@ pub fn looks_like_latex(src: &str) -> bool {
     })
 }
 
-/// The formula text around the cursor when it is inside `$..$` / `$$..$$`: from the previous to the
-/// next unescaped `$` (shortcut: bounded by `$` only, a display formula includes one of its `$$`).
 pub fn math_at(text: &str, cursor: usize) -> Option<&str> {
     let cursor = clamp(text, cursor);
-    if !in_math(text, cursor) {
-        return None;
-    }
+    let (open, double) = math_open(text, cursor)?;
     let b = text.as_bytes();
     let unescaped = |q: usize| b[..q].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 0;
-    let start = (0..cursor)
-        .rev()
-        .find(|&q| b[q] == b'$' && unescaped(q))
-        .map_or(0, |q| q + 1);
-    let end = (cursor..b.len())
-        .find(|&q| b[q] == b'$' && unescaped(q))
-        .unwrap_or(b.len());
-    Some(&text[start..end])
+    let (start, end) = if double {
+        let start = open + 2;
+        let end = (start..b.len().saturating_sub(1))
+            .find(|&q| b[q] == b'$' && b[q + 1] == b'$' && unescaped(q))
+            .unwrap_or(b.len());
+        (start, end)
+    } else {
+        let end = crate::math::inline_end(b, open, b.len()).map_or_else(
+            || {
+                (cursor..b.len())
+                    .find(|&q| b[q] == b'$' && unescaped(q))
+                    .unwrap_or(b.len())
+            },
+            |m| m.end - 1,
+        );
+        (open + 1, end)
+    };
+    Some(&text[start..end.max(start)])
 }
 
-/// Returns `(hash count, end of "#... " prefix)` when the line is an ATX heading.
 fn heading_prefix(text: &str, ls: usize, le: usize) -> Option<(u8, usize, usize)> {
     let b = text.as_bytes();
     let mut i = ls;
@@ -713,15 +773,12 @@ fn heading_prefix(text: &str, ls: usize, le: usize) -> Option<(u8, usize, usize)
     Some((n as u8, hs, end))
 }
 
-/// Heading level of the line under the cursor (`# ` .. `###### `).
 pub fn heading_line(text: &str, cursor: usize) -> Option<u8> {
     let cursor = clamp(text, cursor);
     let (ls, le) = (line_start(text, cursor), line_end(text, cursor));
     heading_prefix(text, ls, le).map(|h| h.0)
 }
 
-/// Sets the heading level of the cursor's line to `level` (1..=6); the same level again, or
-/// 0, removes the heading prefix.
 pub fn set_heading(text: &str, cursor: usize, level: u8) -> EditOp {
     let cursor = clamp(text, cursor);
     let (ls, le) = (line_start(text, cursor), line_end(text, cursor));
@@ -794,11 +851,21 @@ mod math_auto_tests {
         assert_eq!(math_at(t, t.len()), None);
         assert_eq!(math_at("$$", 1), None);
     }
+
+    #[test]
+    fn math_at_excludes_the_dollars_of_display_math() {
+        let t = "a $$x^2$$ b";
+        for cursor in 4..=8 {
+            assert_eq!(math_at(t, cursor), Some("x^2"), "{cursor}");
+        }
+        assert_eq!(math_at("$$\n\\frac{a}{b}\n$$", 5), Some("\n\\frac{a}{b}\n"));
+        assert_eq!(math_at("$$ a $ b $$", 3), Some(" a $ b "));
+        assert_eq!(math_at("$$x", 2), Some("x"));
+    }
 }
 
 #[cfg(test)]
 mod math_auto_bench {
-    /// Run with `cargo test -p iron-sheets-md --release detect_cost -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn detect_cost() {
@@ -858,5 +925,23 @@ mod duplicate_lines_tests {
         assert_eq!(run("a\nb", 3..3, false), ("a\nb\nb".into(), 5..5));
         assert_eq!(run("a\nb", 2..2, true), ("a\nb\nb".into(), 2..2));
         assert_eq!(run("", 0..0, false), ("\n".into(), 1..1));
+    }
+}
+
+#[cfg(test)]
+mod move_lines_tests {
+    use super::move_lines as m;
+
+    #[test]
+    fn swaps_with_the_neighbour_and_keeps_the_selection_on_the_block() {
+        let t = "a\nbc\nde\nf";
+        let up = m(t, 3..4, true).expect("op");
+        assert_eq!((up.apply(t), up.select), ("bc\na\nde\nf".into(), 1..2));
+        let down = m(t, 3..6, false).expect("op");
+        assert_eq!((down.apply(t), down.select), ("a\nf\nbc\nde".into(), 5..8));
+        assert!(
+            m(t, 0..0, true).is_none() && m(t, t.len()..t.len(), false).is_none(),
+            "no neighbour"
+        );
     }
 }

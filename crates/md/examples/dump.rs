@@ -1,7 +1,3 @@
-//! Prints the block list of a Markdown file: `cargo run -p iron-sheets-md --example dump -- note.md`
-//! (reads stdin when no path is given). Add `--src` to also print the first and last source
-//! line of every block (handy to check line ranges).
-
 use iron_sheets_md::*;
 use std::io::Read;
 

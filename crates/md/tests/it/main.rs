@@ -1,0 +1,9 @@
+mod common;
+mod edit;
+mod highlight;
+mod hl_incremental;
+mod hl_window;
+mod math_dollar;
+mod parse;
+mod sections;
+mod table;

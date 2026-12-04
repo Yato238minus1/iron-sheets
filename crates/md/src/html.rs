@@ -1,7 +1,32 @@
-//! Tiny HTML tag tokenizer used for inline HTML and simplifiable HTML blocks.
+use crate::model::Style;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub fn inline_style(name: &str) -> Option<Style> {
+    Some(match name {
+        "b" | "strong" | "summary" => Style::BOLD,
+        "i" | "em" | "cite" | "dfn" | "var" => Style::ITALIC,
+        "s" | "del" | "strike" => Style::STRIKE,
+        "u" | "ins" => Style::UNDERLINE,
+        "mark" => Style::HIGHLIGHT,
+        "kbd" => Style::KBD,
+        "code" | "tt" | "samp" => Style::CODE,
+        "sub" => Style::SUB,
+        "sup" => Style::SUP,
+        _ => return None,
+    })
+}
+
+static INLINE_HTML: AtomicBool = AtomicBool::new(true);
+
+pub fn set_inline_html(on: bool) {
+    INLINE_HTML.store(on, Ordering::Relaxed);
+}
+
+pub fn inline_html() -> bool {
+    INLINE_HTML.load(Ordering::Relaxed)
+}
 
 pub(crate) struct Tag {
-    /// Lowercased tag name.
     pub name: String,
     pub closing: bool,
     pub attrs: Vec<(String, String)>,
@@ -16,8 +41,6 @@ impl Tag {
     }
 }
 
-/// Parses a tag at the start of `s` (which must begin with `<`). Returns the tag and its
-/// byte length. Comments, doctypes and processing instructions are not tags.
 pub(crate) fn parse_tag(s: &str) -> Option<(Tag, usize)> {
     let b = s.as_bytes();
     if b.first() != Some(&b'<') {
@@ -58,7 +81,6 @@ pub(crate) fn parse_tag(s: &str) -> Option<(Tag, usize)> {
             i += 1;
         }
         if i == ks {
-            // stray char such as '='; skip it to guarantee progress
             i += 1;
             continue;
         }
@@ -101,35 +123,42 @@ pub(crate) fn parse_tag(s: &str) -> Option<(Tag, usize)> {
     ))
 }
 
-/// Decodes the handful of entities that matter in READMEs.
 pub(crate) fn decode_entities(s: &str) -> String {
+    use std::sync::OnceLock;
+    static NAMED: OnceLock<rustc_hash::FxHashMap<&str, &str>> = OnceLock::new();
     if !s.contains('&') {
         return s.to_owned();
     }
+    let named = NAMED.get_or_init(|| {
+        entities::ENTITIES
+            .iter()
+            .filter(|e| e.entity.ends_with(';'))
+            .map(|e| (e.entity, e.characters))
+            .collect()
+    });
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(p) = rest.find('&') {
         out.push_str(&rest[..p]);
         rest = &rest[p..];
-        let end = rest.find(';').filter(|&e| e <= 10);
+        let end = rest.find(';').filter(|&e| e <= 40);
         let decoded = end.and_then(|e| match &rest[1..e] {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some('\u{a0}'),
             ent if ent.starts_with("#x") || ent.starts_with("#X") => {
                 u32::from_str_radix(&ent[2..], 16)
                     .ok()
                     .and_then(char::from_u32)
+                    .map(String::from)
             }
-            ent if ent.starts_with('#') => ent[1..].parse().ok().and_then(char::from_u32),
-            _ => None,
+            ent if ent.starts_with('#') => ent[1..]
+                .parse()
+                .ok()
+                .and_then(char::from_u32)
+                .map(String::from),
+            _ => named.get(&rest[..=e]).map(|c| (*c).to_owned()),
         });
         match (decoded, end) {
             (Some(c), Some(e)) => {
-                out.push(c);
+                out.push_str(&c);
                 rest = &rest[e + 1..];
             }
             _ => {
@@ -140,4 +169,18 @@ pub(crate) fn decode_entities(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn entities_decode_by_name_and_number() {
+        let d = super::decode_entities;
+        assert_eq!(d("a &amp; b &lt;c&gt; &nbsp;"), "a & b <c> \u{a0}");
+        assert_eq!(
+            d("&rarr; &hellip; &mdash; &copy; &#955; &#x3bb;"),
+            "→ … — © λ λ"
+        );
+        assert_eq!(d("&nosuch; Q&A &"), "&nosuch; Q&A &");
+    }
 }

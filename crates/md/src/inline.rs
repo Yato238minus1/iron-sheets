@@ -1,5 +1,3 @@
-//! Inline content builder (text + spans + links + objects) and the comrak inline walker.
-
 use crate::html::{self, Tag};
 use crate::model::*;
 use comrak::nodes::{Node, NodeValue};
@@ -15,6 +13,7 @@ pub(crate) struct Builder {
     cur: Style,
     link: Option<u16>,
     link_stack: Vec<Option<u16>>,
+    pub html: bool,
 }
 
 const ALL_STYLES: [Style; Style::COUNT] = [
@@ -33,7 +32,10 @@ const ALL_STYLES: [Style; Style::COUNT] = [
 
 impl Builder {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            html: crate::html::inline_html(),
+            ..Self::default()
+        }
     }
 
     pub fn text_len(&self) -> usize {
@@ -135,23 +137,22 @@ impl Builder {
         self.objects.push(InlineObject { at, kind });
     }
 
-    /// Applies an HTML tag (inline mapping rules).
-    pub fn html_tag(&mut self, tag: &Tag) {
-        let style = match tag.name.as_str() {
-            "b" | "strong" | "summary" => Style::BOLD,
-            "i" | "em" | "cite" | "dfn" | "var" => Style::ITALIC,
-            "s" | "del" | "strike" => Style::STRIKE,
-            "u" | "ins" => Style::UNDERLINE,
-            "mark" => Style::HIGHLIGHT,
-            "kbd" => Style::KBD,
-            "code" | "tt" | "samp" => Style::CODE,
-            "sub" => Style::SUB,
-            "sup" => Style::SUP,
+    pub fn html_tag(&mut self, tag: &Tag, raw: &str) {
+        if let Some(style) = crate::html::inline_style(&tag.name) {
+            if !self.html {
+                self.push_str(raw);
+            } else if tag.closing {
+                self.html_close(style);
+            } else {
+                self.html_open(style);
+            }
+            return;
+        }
+        match tag.name.as_str() {
             "br" => {
                 if !tag.closing {
                     self.push_str("\n");
                 }
-                return;
             }
             "a" => {
                 if tag.closing {
@@ -167,7 +168,6 @@ impl Builder {
                         _ => self.link_stack.push(self.link),
                     }
                 }
-                return;
             }
             "img" => {
                 if !tag.closing
@@ -183,14 +183,8 @@ impl Builder {
                         wiki: false,
                     });
                 }
-                return;
             }
-            _ => return,
-        };
-        if tag.closing {
-            self.html_close(style);
-        } else {
-            self.html_open(style);
+            _ => {}
         }
     }
 
@@ -204,7 +198,6 @@ impl Builder {
         }
     }
 
-    /// `#tags` and trailing `^blockid`.
     fn post_process(&mut self, paragraph: bool) {
         let mut ranges: Vec<(u32, u32, Style, Option<u16>)> = Vec::new();
         let mut tag_names: Vec<(usize, String)> = Vec::new();
@@ -278,7 +271,6 @@ impl Builder {
         self.spans = apply_ranges(old, &ranges);
     }
 
-    /// True when `[a, b)` touches no code span and no link.
     fn plain_range(&self, a: usize, b: usize) -> bool {
         let (a, b) = (a as u32, b as u32);
         let first = self.spans.partition_point(|s| s.range.end <= a);
@@ -289,7 +281,6 @@ impl Builder {
     }
 }
 
-/// Splits `spans` at the (sorted, disjoint) `ranges` and adds their style/link.
 fn apply_ranges(spans: Vec<Span>, ranges: &[(u32, u32, Style, Option<u16>)]) -> Vec<Span> {
     let mut out = Vec::with_capacity(spans.len() + ranges.len() * 2);
     let mut ri = 0;
@@ -329,7 +320,6 @@ fn apply_ranges(spans: Vec<Span>, ranges: &[(u32, u32, Style, Option<u16>)]) -> 
     out
 }
 
-/// Concatenated plain text of a node's descendants (alt texts, titles).
 pub(crate) fn plain_text<'a>(node: Node<'a>) -> String {
     let mut s = String::new();
     for d in node.descendants() {
@@ -364,7 +354,6 @@ pub(crate) fn is_image_target(target: &str) -> bool {
     }
 }
 
-/// `Note#Heading` / `Note#^block` / `#Heading`.
 pub(crate) fn split_wiki(url: &str) -> (String, Option<String>, Option<String>) {
     match url.split_once('#') {
         None => (url.trim().to_owned(), None, None),
@@ -381,7 +370,6 @@ pub(crate) fn split_wiki(url: &str) -> (String, Option<String>, Option<String>) 
     }
 }
 
-/// Builds the inlines of a Paragraph / Heading / TableCell node.
 pub(crate) fn build<'a>(root: Node<'a>, paragraph: bool) -> Inlines {
     let mut b = Builder::new();
     walk(&mut b, root);
@@ -424,19 +412,18 @@ fn nonempty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_owned())
 }
 
-/// Returns true when the node's children must be visited (and `exit` called).
 fn enter<'a>(b: &mut Builder, node: Node<'a>) -> bool {
     let data = node.data();
     match &data.value {
         NodeValue::Text(t) => b.push_str(t),
-        NodeValue::SoftBreak => b.push_str(" "),
+        NodeValue::SoftBreak => b.push_str_with("\n", Style::SOFT_BREAK),
         NodeValue::LineBreak => b.push_str("\n"),
         NodeValue::Code(c) => b.push_str_with(&c.literal, Style::CODE),
         NodeValue::HtmlInline(h) => {
             if !h.starts_with("<!--")
                 && let Some((tag, _)) = html::parse_tag(h)
             {
-                b.html_tag(&tag);
+                b.html_tag(&tag, h);
             }
         }
         NodeValue::ShortCode(sc) => b.push_str(&sc.emoji),
@@ -547,5 +534,37 @@ fn exit<'a>(b: &mut Builder, node: Node<'a>) {
         NodeValue::Superscript => b.node_close(Style::SUP),
         NodeValue::Subscript => b.node_close(Style::SUB),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_html_module_on_and_off() {
+        for html in [true, false] {
+            let mut b = Builder {
+                html,
+                ..Builder::default()
+            };
+            for (raw, text) in [("<kbd>", None), ("", Some("K")), ("</kbd>", None)] {
+                match text {
+                    Some(t) => b.push_str(t),
+                    None => b.html_tag(&crate::html::parse_tag(raw).expect("tag").0, raw),
+                }
+            }
+            if html {
+                assert_eq!(
+                    (
+                        b.text(),
+                        b.spans.iter().map(|s| s.style).collect::<Vec<_>>()
+                    ),
+                    ("K", vec![Style::KBD])
+                );
+            } else {
+                assert_eq!(b.text(), "<kbd>K</kbd>");
+            }
+        }
     }
 }

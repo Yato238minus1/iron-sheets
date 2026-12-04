@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [features]
 default = []
@@ -18,6 +22,8 @@ comrak = { version = "0.59", default-features = false, features = ["shortcodes"]
 smallvec = { workspace = true }
 rustc-hash = { workspace = true }
 memchr = { workspace = true }
+# The HTML5 named character references (comrak already builds with it).
+entities = "1.0.1"
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 

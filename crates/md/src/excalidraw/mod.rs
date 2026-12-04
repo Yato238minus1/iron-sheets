@@ -1,5 +1,3 @@
-//! Pure-Rust Excalidraw (`.excalidraw` and `.excalidraw.md`) parser and sanitized SVG emitter.
-
 pub mod extract;
 pub mod lzstring;
 pub mod schema;
@@ -11,17 +9,11 @@ pub use schema::{
 };
 pub use svg::{RenderOptions, RenderedSvg, scene_to_svg};
 
-/// Maximum accepted raw `.excalidraw` or `.excalidraw.md` file size (16 MiB).
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum decompressed UTF-16 code units from `lz-string` (32M units = 64 MiB UTF-16).
 pub const MAX_DECOMPRESSED_UTF16_UNITS: usize = 32 * 1024 * 1024;
-/// Maximum elements permitted in a single Excalidraw scene.
 pub const MAX_ELEMENTS: usize = 20_000;
-/// Maximum points permitted in a single line/arrow/freedraw element.
 pub const MAX_POINTS_PER_ELEMENT: usize = 100_000;
-/// Maximum total points across all elements in a scene.
 pub const MAX_TOTAL_POINTS: usize = 500_000;
-/// Maximum emitted SVG output size in bytes (16 MiB).
 pub const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +63,6 @@ pub struct ParsedDrawing {
     pub embedded_files: Vec<EmbeddedFileRef>,
 }
 
-/// Extract, decompress (if needed), and parse an `.excalidraw` or `.excalidraw.md` document.
 pub fn parse_drawing(input: &str) -> Result<ParsedDrawing, ExcalidrawError> {
     let extracted = extract_drawing(input)?;
     let owned_json;
@@ -90,12 +81,10 @@ pub fn parse_drawing(input: &str) -> Result<ParsedDrawing, ExcalidrawError> {
     })
 }
 
-/// Parse an `.excalidraw` or `.excalidraw.md` document into a scene.
 pub fn parse_scene(input: &str) -> Result<ExcalidrawScene, ExcalidrawError> {
     parse_drawing(input).map(|d| d.scene)
 }
 
-/// Parse an `.excalidraw` or `.excalidraw.md` document and emit a sanitized SVG.
 pub fn render_to_svg(input: &str, opts: &RenderOptions) -> Result<RenderedSvg, ExcalidrawError> {
     let parsed = parse_drawing(input)?;
     let mut rendered = scene_to_svg(&parsed.scene, &parsed.embedded_files, opts)?;

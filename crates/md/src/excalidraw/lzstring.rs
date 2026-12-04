@@ -1,5 +1,3 @@
-//! Pure-Rust Pieroxy LZ-String `decompressFromBase64` with streaming bomb protection.
-
 use super::ExcalidrawError;
 
 #[inline]
@@ -119,8 +117,6 @@ fn emit_entry(
     Ok(())
 }
 
-/// Decompresses a Pieroxy `lz-string` Base64 string (with optional ASCII whitespace/line-wrapping).
-/// Stops immediately if output UTF-16 code units exceed `max_utf16_units`.
 pub fn decompress_from_base64(
     input: &str,
     max_utf16_units: usize,
@@ -395,13 +391,11 @@ mod tests {
 
     #[test]
     fn known_vectors_and_roundtrips() {
-        // Exact Pieroxy LZString.compressToBase64("hello") vector
         assert_eq!(compress_to_base64("hello"), "BYUwNmD2Q===");
         assert_eq!(
             decompress_from_base64("BYUwNmD2Q===", 1024).unwrap(),
             "hello"
         );
-        // Without padding
         assert_eq!(decompress_from_base64("BYUwNmD2Q", 1024).unwrap(), "hello");
 
         let samples = [
@@ -412,7 +406,6 @@ mod tests {
         ];
         for s in samples {
             let c = compress_to_base64(s);
-            // Line-wrap at 256 chars with blank lines like Obsidian Excalidraw
             let wrapped = c
                 .as_bytes()
                 .chunks(256)
