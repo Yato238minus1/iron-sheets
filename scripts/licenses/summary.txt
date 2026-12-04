@@ -1,0 +1,11 @@
+Bundled fonts and data
+----------------------
+
+Hack font (egui default fonts): MIT + Bitstream Vera
+Ubuntu Light font (egui default fonts): Ubuntu-font-1.0
+Noto Emoji font (egui default fonts): OFL-1.1
+Emoji icon font (egui default fonts): MIT
+egui icons font (egui default fonts): MIT
+Lilex 2.630 editor font: OFL-1.1
+Typst math font (New Computer Modern Math Book, from typst-assets 0.15.1, vendored in crates/typst-engine/assets/fonts/NewCMMath-Book.otf): GUST Font License Version 1.0, see NOTICE below.
+Syntax definitions (two-face): see the section at the end.

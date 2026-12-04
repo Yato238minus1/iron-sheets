@@ -4,3 +4,6 @@
 *.orig
 *.rej
 crates/ui-egui/assets/syntax/
+
+# Agent worktrees (local checkouts, never committed)
+.claude/worktrees/
