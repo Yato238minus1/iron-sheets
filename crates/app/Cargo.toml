@@ -1,11 +1,15 @@
 [package]
 name = "iron-sheets"
-description = "iron sheets: native Markdown + Typst note editor (binary; the frontend is chosen by cargo feature)"
+description = "iron sheets: native Markdown + Typst note editor (binary)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+rust-version.workspace = true
 default-run = "iron-sheets"
+
+[lints]
+workspace = true
 
 [lib]
 name = "iron_sheets"
@@ -16,13 +20,12 @@ name = "iron-sheets"
 path = "src/main.rs"
 
 [features]
-default = ["typst", "pdf", "typst-packages", "ui-egui", "font-lilex", "kanban", "git", "excalidraw", "calendar", "mermaid", "codehl", "wayland", "x11", "accesskit", "image-extra", "system-fonts"]
-# Exactly one frontend must be selected (see `lib.rs`).
+default = ["typst", "typst-packages", "ui-egui", "font-lilex", "calendar", "spell", "mermaid", "codehl", "wayland", "x11", "accesskit", "image-extra", "system-fonts", "i18n", "pdf-view"]
+# The egui frontend, the only one; required (see `lib.rs`). Kept as a feature so the minimal build stays
+# `--no-default-features --features ui-egui,...`.
 ui-egui = ["dep:iron-sheets-ui-egui"]
-# Placeholder: no code yet (the xilem spike was no-go, see docs/plans/ui-backends.md).
-ui-xilem = []
 # Typst-backed features: math in previews, .typ preview, symbol panel, embedded fonts.
-typst = ["iron-sheets-app-core/typst", "iron-sheets-ui-egui?/typst"]
+typst = ["iron-sheets-app-core/typst", "iron-sheets-ui-egui?/typst", "dep:half"]
 
 # Embeds the Lilex editor font in the egui frontend (440 KB).
 font-lilex = ["iron-sheets-ui-egui?/font-lilex"]
@@ -36,6 +39,9 @@ codehl = ["iron-sheets-app-core/codehl", "iron-sheets-ui-egui?/codehl"]
 # Mermaid diagrams as images.
 mermaid = ["iron-sheets-app-core/mermaid", "iron-sheets-ui-egui?/mermaid"]
 
+# UI translations (German) and the Language setting.
+i18n = ["iron-sheets-app-core/i18n"]
+
 # Linux windowing backends (Windows ignores them), screen-reader tree (AccessKit), gif/webp/bmp decoding.
 wayland = ["iron-sheets-ui-egui?/wayland"]
 x11 = ["iron-sheets-ui-egui?/x11"]
@@ -47,7 +53,21 @@ system-fonts = ["iron-sheets-ui-egui?/system-fonts"]
 kanban = ["iron-sheets-app-core/kanban", "iron-sheets-ui-egui?/kanban"]
 git = ["iron-sheets-app-core/git", "iron-sheets-ui-egui?/git"]
 calendar = ["iron-sheets-app-core/calendar", "iron-sheets-ui-egui?/calendar"]
+spell = ["iron-sheets-app-core/spell", "iron-sheets-ui-egui?/spell"]
+# New-tab quotes (niche; off by default).
+quotes = ["iron-sheets-app-core/quotes", "iron-sheets-ui-egui?/quotes"]
 excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-ui-egui?/excalidraw"]
+# Browser tabs (off by default): address bar, states and (Linux) the page in a tab, drawn by a helper process: this
+# binary started as `iron-sheets --webview-helper` (src/webview_helper.rs, wry; Linux: GTK offscreen WebKitGTK 4.1 into
+# shared memory; other non-Windows systems: a tao window), so the binary links WebKitGTK/GTK when the feature is on.
+# Windows has no helper: ui-egui shows the page as an in-process WebView2 child window (webtab_win.rs).
+webview = ["iron-sheets-app-core/webview", "iron-sheets-ui-egui?/webview", "dep:tao", "dep:wry", "dep:libc", "dep:gtk", "dep:webkit2gtk", "dep:memmap2"]
+# Live collaboration (off by default): share a note by a ticket over iroh P2P, join one (yrs CRDT; docs/plans/collaboration.md C1-C2).
+collab = ["iron-sheets-app-core/collab", "iron-sheets-ui-egui?/collab"]
+# Sandboxed WASM plugins from `<config>/plugins` (off by default; docs/plans/plugins.md).
+plugins = ["iron-sheets-app-core/plugins", "iron-sheets-ui-egui?/plugins"]
+# Built-in PDF viewer tab.
+pdf-view = ["iron-sheets-core/pdf-view", "iron-sheets-app-core/pdf-view", "iron-sheets-ui-egui?/pdf-view"]
 
 [dependencies]
 iron-sheets-core = { workspace = true }
@@ -57,7 +77,23 @@ iron-sheets-ui-egui = { workspace = true, optional = true }
 # so `cargo test` reuses crates built by `cargo build` instead of recompiling ~213 units.
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
 num-traits = { version = "0.2", default-features = false, features = ["libm"] }
-half = { version = "2", default-features = false, features = ["num-traits"] }
+# Only `typst` (ciborium) pulls in `half`; without it the alignment has nothing to align.
+half = { version = "2", default-features = false, features = ["num-traits"], optional = true }
+# The browser helper mode (feature `webview`); not on Windows, where the page is in-process.
+[target.'cfg(not(windows))'.dependencies]
+wry = { version = "0.58.2", optional = true }
+
+[target.'cfg(not(any(windows, target_os = "linux")))'.dependencies]
+tao = { version = "0.38.0", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+# The Linux browser helper paints the page offscreen into shared memory (feature `webview`); versions as wry 0.58 uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19.0", optional = true }
+webkit2gtk = { version = "3.0.0", features = ["v2_38"], optional = true }
+memmap2 = { version = "0.9", optional = true }
 
 [dev-dependencies]
 egui_kittest = { version = "=0.37.0", features = ["wgpu"] }
@@ -65,7 +101,33 @@ egui = { version = "=0.37.0", default-features = false, features = ["default_fon
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 tempfile = "3"
 criterion = { workspace = true }
+# WAT text fixtures for the plugin UI tests (not shipped; same version as app-core's).
+wat = { version = "=1.239.0", default-features = false }
+
+# The UI tests and the bench drive the egui frontend.
+[[test]]
+name = "it"
+required-features = ["ui-egui"]
+
+[[test]]
+name = "perf"
+required-features = ["ui-egui"]
+
+[[test]]
+name = "tabset"
+required-features = ["ui-egui"]
+
+[[test]]
+name = "collab"
+required-features = ["ui-egui", "collab"]
+
+# Its own `main`: the same binary is the fake browser helper the tests start.
+[[test]]
+name = "webview"
+harness = false
+required-features = ["ui-egui", "webview"]
 
 [[bench]]
 name = "ui_bench"
 harness = false
+required-features = ["ui-egui"]

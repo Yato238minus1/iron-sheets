@@ -80,7 +80,6 @@ fn setup_app(
     for _ in 0..16 {
         cpu_frame(&ctx, &mut app, vec![]);
     }
-    // Wait for background doc load to complete before touching docs/cursor.
     for _ in 0..200 {
         if app.state.docs.get(&note_path).is_some() {
             break;
@@ -88,7 +87,6 @@ fn setup_app(
         std::thread::sleep(Duration::from_millis(2));
         cpu_frame(&ctx, &mut app, vec![]);
     }
-    // Wait for initial preview parse/layout if preview is visible.
     if mode != ViewMode::Source {
         for _ in 0..200 {
             cpu_frame(&ctx, &mut app, vec![]);
@@ -98,7 +96,6 @@ fn setup_app(
             std::thread::sleep(Duration::from_millis(2));
         }
     }
-    // Place caret in prose in the middle of the note and settle focus.
     let mid = note_text[..note_text.len() / 2]
         .rfind("Lorem ipsum ")
         .map_or(note_text.len() / 2, |p| p + "Lorem ipsum ".len());
@@ -186,7 +183,6 @@ fn bench_app_frames(c: &mut Criterion) {
     group.warm_up_time(Duration::from_millis(500));
     group.measurement_time(Duration::from_secs(2));
 
-    // 1. Steady idle frame in Source mode (~100 KB, sidebar with 200 expanded dirs).
     {
         let (_dir, ctx, mut app, _) = setup_app(&note_100k, ViewMode::Source, 200);
         group.bench_function("idle_100kb_source_200_dirs", |b| {
@@ -194,7 +190,6 @@ fn bench_app_frames(c: &mut Criterion) {
         });
     }
 
-    // 2. Keystroke edit frame in Source mode (~100 KB).
     {
         let (_dir, ctx, mut app, path) = setup_app(&note_100k, ViewMode::Source, 50);
         let v0 = app.state.docs.get(&path).unwrap().version;
@@ -220,7 +215,6 @@ fn bench_app_frames(c: &mut Criterion) {
         });
     }
 
-    // 3. Keystroke edit frame on big note (> 300 KB highlight limit -> relayout + layout_big + BigSource::sections + galley patch).
     {
         let (_dir, ctx, mut app, path) = setup_app(&note_350k, ViewMode::Source, 50);
         let tab_id = app.state.tabs.active_tab().unwrap().id;
@@ -249,7 +243,6 @@ fn bench_app_frames(c: &mut Criterion) {
         });
     }
 
-    // 4. Steady idle frame in Split mode (~100 KB, editor + markdown preview + scrollsync + statusbar + sidebar).
     {
         let (_dir, ctx, mut app, _) = setup_app(&note_100k, ViewMode::Split, 50);
         group.bench_function("idle_100kb_split", |b| {
@@ -257,7 +250,6 @@ fn bench_app_frames(c: &mut Criterion) {
         });
     }
 
-    // 5. Keystroke edit frame in Split mode (~100 KB).
     {
         let (_dir, ctx, mut app, path) = setup_app(&note_100k, ViewMode::Split, 50);
         let v0 = app.state.docs.get(&path).unwrap().version;

@@ -1,4 +1,3 @@
-//! `cargo run -p iron-sheets --example sample_vault -- <dir> <count>`: generate a vault of `count` linked notes.
 use std::path::PathBuf;
 
 fn main() -> std::io::Result<()> {

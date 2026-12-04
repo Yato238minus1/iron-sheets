@@ -11,6 +11,13 @@ const HELP: &str = "iron sheets - Markdown and Typst notes\n\nUSAGE: iron-sheets
 
 #[cfg(feature = "ui-egui")]
 fn main() -> iron_sheets::RunResult {
+    #[cfg(all(feature = "webview", not(windows)))]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == iron_sheets::core::webview::HELPER_ARG)
+    {
+        iron_sheets::webview_helper::run();
+    }
     let t0 = Instant::now();
     let mut paths: Vec<PathBuf> = Vec::new();
     let (mut workspace, mut bench, mut bench_full, mut screenshot) = (None, false, false, None);
@@ -38,6 +45,7 @@ fn main() -> iron_sheets::RunResult {
             _ => paths.push(PathBuf::from(a)),
         }
     }
+    iron_sheets::core::i18n::use_system_locale();
     let dirs = iron_sheets_core::paths::AppDirs::discover();
     let (config, config_error) = iron_sheets_core::config::AppConfig::load_checked(&dirs);
     if bench {
@@ -53,7 +61,7 @@ fn main() -> iron_sheets::RunResult {
         paths,
         workspace,
         print_milestones: bench,
-        index_start_delay: std::time::Duration::from_millis(30),
+        index_start_timeout: std::time::Duration::from_secs(1),
         config_error,
     };
     iron_sheets::run(RunArgs {
@@ -65,6 +73,5 @@ fn main() -> iron_sheets::RunResult {
     })
 }
 
-// Without a frontend the library reports the error; this keeps the binary from adding noise.
 #[cfg(not(feature = "ui-egui"))]
 fn main() {}
