@@ -1,5 +1,3 @@
-//! Glyph outlines: flattening and a small anti-aliased scanline filler.
-
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 pub type Poly = Vec<[f32; 2]>;
@@ -64,7 +62,6 @@ impl OutlineBuilder for Flatten {
     }
 }
 
-/// Flattened outline of a glyph, y pointing down, font units.
 pub fn glyph_polys(face: &Face, gid: GlyphId) -> Option<Vec<Poly>> {
     let mut b = Flatten {
         polys: Vec::new(),
@@ -80,8 +77,6 @@ pub fn glyph_polys(face: &Face, gid: GlyphId) -> Option<Vec<Poly>> {
     }
 }
 
-/// Binary raster (`coverage >= 0.5`) of polygons already in pixel coordinates,
-/// non-zero winding rule, 4 sub-scanlines per pixel with exact x coverage.
 pub fn fill(polys: &[Poly], w: usize, h: usize) -> Vec<bool> {
     const SS: usize = 4;
     let mut rows: Vec<Vec<(f32, i8)>> = vec![Vec::new(); h * SS];
@@ -150,7 +145,6 @@ fn add_span(row: &mut [f32], xa: f32, xb: f32) {
     }
 }
 
-/// Bounding box of polygons: `(min, max)`.
 pub fn bounds(polys: &[Poly]) -> ([f32; 2], [f32; 2]) {
     let mut lo = [f32::MAX; 2];
     let mut hi = [f32::MIN; 2];
@@ -163,8 +157,6 @@ pub fn bounds(polys: &[Poly]) -> ([f32; 2], [f32; 2]) {
     (lo, hi)
 }
 
-/// Rasterises `polys` so the longer side measures `size` pixels with `pad`
-/// pixels of margin. Returns `(bitmap, w, h, scale)`.
 pub fn rasterise(polys: &[Poly], size: f32, pad: usize) -> (Vec<bool>, usize, usize, f32) {
     let (lo, hi) = bounds(polys);
     let ext = [hi[0] - lo[0], hi[1] - lo[1]];

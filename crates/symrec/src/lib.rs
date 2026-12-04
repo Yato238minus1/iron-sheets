@@ -1,15 +1,3 @@
-//! Offline hand-drawn symbol recognizer.
-//!
-//! Templates are built from font glyph outlines; a drawing (a list of pen
-//! strokes) is ranked against all templates. No network, no model files.
-//!
-//! Public contract (the app depends on exactly this):
-//!
-//! ```ignore
-//! let rec = Recognizer::build(&[font_bytes], symbols); // (id, char) pairs, ids may repeat
-//! let hits: Vec<Match> = rec.recognize(&strokes, 20);   // best first
-//! ```
-
 mod chamfer;
 mod feat;
 mod raster;
@@ -18,37 +6,25 @@ mod skeleton;
 
 pub use feat::Config;
 
-/// One pen stroke: points in canvas coordinates (x right, y down), any scale.
 pub type Stroke = Vec<[f32; 2]>;
 
-/// A ranked candidate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Match {
-    /// Caller-supplied symbol id.
     pub id: u32,
-    /// Similarity in `0.0..=1.0`, higher is better.
     pub score: f32,
 }
 
-/// Glyph-template recognizer.
 pub struct Recognizer {
     cfg: Config,
     dim: usize,
-    /// Flat template features, `dim` floats each.
     feats: Vec<f32>,
-    /// Template index -> slot (dense symbol index).
     slot: Vec<u32>,
-    /// Slot -> caller id.
     ids: Vec<u32>,
-    /// Oriented sample points of all templates, `pt_off[i]..pt_off[i+1]` per template.
     pts: Vec<chamfer::Pt>,
     pt_off: Vec<usize>,
-    /// Distance maps, `(K+1) * G * G` bytes per template.
     maps: Vec<u8>,
 }
 
-/// Centre-line strokes (raster pixel coordinates, y down) of a glyph, one
-/// polyline per skeleton edge.
 pub(crate) fn glyph_skeleton(
     face: &ttf_parser::Face,
     ch: char,
@@ -66,8 +42,6 @@ pub(crate) fn glyph_skeleton(
     if st.is_empty() { None } else { Some(st) }
 }
 
-/// Picks the math font (one with a `MATH` table, preferring a regular, non
-/// bold, non italic face whose name mentions "Math") out of a font list.
 pub fn find_math_font<'a>(fonts: &[&'a [u8]]) -> Option<&'a [u8]> {
     let mut best: Option<(i32, &'a [u8])> = None;
     for &data in fonts {
@@ -102,9 +76,6 @@ pub fn find_math_font<'a>(fonts: &[&'a [u8]]) -> Option<&'a [u8]> {
     best.map(|b| b.1)
 }
 
-/// Shapes people actually draw for `ch` when they differ from the font's
-/// upright glyph: lowercase Greek is written like the math-italic letters.
-/// Yields nothing for other characters.
 pub fn handwriting_aliases(ch: char) -> impl Iterator<Item = char> {
     let italic = match ch {
         '\u{3B1}'..='\u{3C9}' if ch != '\u{3C2}' => char::from_u32(0x1D6FC + (ch as u32 - 0x3B1)),
@@ -122,14 +93,10 @@ pub fn handwriting_aliases(ch: char) -> impl Iterator<Item = char> {
 }
 
 impl Recognizer {
-    /// Builds templates for `symbols` using the first font in `fonts` that has
-    /// a glyph for each char. The same id may appear with several chars
-    /// (alternative shapes); the best-scoring shape counts.
     pub fn build(fonts: &[&[u8]], symbols: impl IntoIterator<Item = (u32, char)>) -> Self {
         Self::build_with(fonts, symbols, Config::default())
     }
 
-    /// Like [`Recognizer::build`] with explicit parameters.
     pub fn build_with(
         fonts: &[&[u8]],
         symbols: impl IntoIterator<Item = (u32, char)>,
@@ -181,17 +148,14 @@ impl Recognizer {
         }
     }
 
-    /// Number of symbol ids that got at least one template.
     pub fn len(&self) -> usize {
         self.ids.len()
     }
 
-    /// True if no templates were built.
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
 
-    /// Ranks symbols for a drawing; at most `k` results, best first, one per id.
     pub fn recognize(&self, strokes: &[Stroke], k: usize) -> Vec<Match> {
         if k == 0 || self.is_empty() {
             return Vec::new();
@@ -208,7 +172,6 @@ impl Recognizer {
         let mut final_score = cos.clone();
         let mut excess_len_pen = 0.0f32;
         if self.cfg.shortlist > 0 {
-            // Shortlist by best template per id.
             let mut order: Vec<usize> = (0..nt).collect();
             order.sort_by(|&a, &b| cos[b].total_cmp(&cos[a]));
             let mut seen = vec![false; self.ids.len()];
@@ -224,8 +187,6 @@ impl Recognizer {
                 }
             }
             let qp = chamfer::points(&feat::samples(&self.cfg, &norm, self.cfg.c_step));
-            // Real math glyphs stay well under ~200 resampled points (`136` max across benchmark fonts);
-            // dense space-filling scribbles exceed that and are penalized against matching dense glyphs.
             if qp.len() > 200 {
                 excess_len_pen = (qp.len() - 200) as f32 * 0.002;
             }
@@ -270,7 +231,6 @@ impl Recognizer {
                 }
             }
             for (i, (t, al)) in st.iter().enumerate() {
-                // Candidates that were not refined keep a lower bonus so refined ones rank first.
                 let bonus = if cfg.c_refine < st.len() && i >= cfg.c_refine {
                     -1.0
                 } else {
@@ -313,7 +273,6 @@ impl Recognizer {
 }
 
 impl Recognizer {
-    /// Ids that have at least one template, in build order.
     pub fn ids(&self) -> &[u32] {
         &self.ids
     }

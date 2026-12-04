@@ -46,8 +46,9 @@ fn degenerate_inputs_do_not_panic() {
 
 #[test]
 fn math_font_found_and_aliases() {
-    let fonts: Vec<&'static [u8]> = typst_assets::fonts().collect();
-    assert!(find_math_font(&fonts).is_some());
+    let mono = include_bytes!("../../ui-egui/assets/fonts/Lilex-Regular.otf");
+    assert_eq!(find_math_font(&[&mono[..], MATH_FONT]), Some(MATH_FONT));
+    assert_eq!(find_math_font(&[&mono[..]]), None);
     assert_eq!(handwriting_aliases('α').next(), Some('\u{1D6FC}'));
     assert_eq!(handwriting_aliases('ω').next(), Some('\u{1D714}'));
     assert_eq!(handwriting_aliases('+').count(), 0);
@@ -64,7 +65,6 @@ fn ids_unique_in_results() {
     assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
 }
 
-/// Accuracy floors (measured: see README of the report); skipped without system fonts.
 #[test]
 fn accuracy_floors() {
     let fonts = query_fonts();
@@ -105,7 +105,6 @@ fn chaotic_scribble_returns_empty_and_real_symbols_pass() {
         vec![[20.0, 50.0], [80.0, 50.0]],
         vec![[50.0, 20.0], [50.0, 80.0]],
     ];
-    // Dense multi-loop chaotic scribble covering the canvas.
     let mut scribble = Vec::new();
     let mut pts = Vec::new();
     for i in 0..80 {
@@ -115,7 +114,6 @@ fn chaotic_scribble_returns_empty_and_real_symbols_pass() {
         pts.push([x, y]);
     }
     scribble.push(pts);
-    // Criss-cross dense scribble.
     let mut dense = scribble.clone();
     for k in 0..6 {
         let p = 10.0 + k as f32 * 16.0;

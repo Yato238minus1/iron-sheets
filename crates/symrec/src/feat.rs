@@ -1,47 +1,26 @@
-//! Shape normalisation and directional-element features.
-
 use crate::Stroke;
 
-/// Tunable parameters (defaults are the measured optimum).
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Aspect ratios below this are left alone (lines stay lines).
     pub rho: f32,
-    /// Exponent for aspect compression above `rho` (1 = keep aspect, 0 = stretch to square).
     pub gamma: f32,
-    /// Orientation bins over 0..180 degrees.
     pub bins: usize,
-    /// Grid sizes of the feature pyramid.
     pub grids: Vec<usize>,
-    /// Resampling step (fraction of the long side).
     pub step: f32,
-    /// Half window (in samples) for tangent estimation.
     pub tangent: usize,
-    /// Smoothing passes of the resampled polyline.
     pub smooth: usize,
-    /// Spatial blur passes ([1 2 1] kernel) on feature grids.
     pub blur: usize,
-    /// Weight of a dot (as equivalent stroke length).
     pub dot_weight: f32,
-    /// Strokes shorter than this fraction of the long side are dots.
     pub dot_len: f32,
-    /// Glyph raster size in pixels (long side) used for templates.
     pub raster: f32,
-    /// Spur pruning length in raster pixels.
     pub spur: usize,
-    /// Solid components with area/perimeter/length above this are outlined.
     pub blob_q: f32,
-    /// Round components below this fraction of the glyph size are dots.
     pub dot_frac: f32,
-    /// Round glyphs below this many em are dots.
     pub dot_em: f32,
-    /// Shortlist size for the chamfer stage (0 disables it).
     pub shortlist: usize,
-    /// Chamfer: orientation mismatch penalty (adjacent class), distance cap.
     pub c_pen: f32,
     pub c_cap: f32,
     pub c_rounds: usize,
-    /// Rounds applied to every shortlisted candidate, then `c_rounds` more for the best `c_refine`.
     pub c_rounds_a: usize,
     pub c_refine: usize,
     pub c_step: f32,
@@ -49,9 +28,7 @@ pub struct Config {
     pub c_reg_shear: f32,
     pub c_reg_rot: f32,
     pub c_reg_shift: f32,
-    /// Final score = cosine - c_weight * chamfer cost.
     pub c_weight: f32,
-    /// Minimum similarity score required for a candidate to be returned (0.0 disables filtering).
     pub min_score: f32,
 }
 
@@ -115,8 +92,6 @@ fn path_len(v: &[[f64; 2]]) -> f64 {
         .sum()
 }
 
-/// Normalises strokes into the unit square (centre 0.5,0.5). Dots become
-/// one-point strokes. Returns `None` for empty/unusable input.
 pub fn normalise(cfg: &Config, strokes: &[Stroke]) -> Option<Vec<Vec<[f32; 2]>>> {
     let mut st = clean(strokes);
     if st.is_empty() {
@@ -143,7 +118,6 @@ pub fn normalise(cfg: &Config, strokes: &[Stroke]) -> Option<Vec<Vec<[f32; 2]>>>
     {
         return Some(vec![vec![[0.5, 0.5]]]);
     }
-    // Dots.
     for s in st.iter_mut() {
         if path_len(s) < cfg.dot_len as f64 * long {
             let n = s.len() as f64;
@@ -163,7 +137,6 @@ pub fn normalise(cfg: &Config, strokes: &[Stroke]) -> Option<Vec<Vec<[f32; 2]>>>
     let k = if r > 1e-6 { (rp / r) as f64 } else { 1.0 };
     let (kx, ky) = if ext[0] >= ext[1] { (1.0, k) } else { (k, 1.0) };
     let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-    // long side maps to 1 (with a 6% margin on each side kept for the blur).
     let s = 1.0 / long;
     let out = st
         .iter()
@@ -219,15 +192,12 @@ fn smooth(v: &mut [[f32; 2]], passes: usize) {
     }
 }
 
-/// A point sample of a stroke with its (unsigned, 0..pi) tangent angle; dots
-/// have `theta == None`.
 #[derive(Clone, Copy)]
 pub struct Sample {
     pub p: [f32; 2],
     pub theta: Option<f32>,
 }
 
-/// Resamples normalised strokes at `step`, smoothed, with tangent angles.
 pub fn samples(cfg: &Config, strokes: &[Vec<[f32; 2]>], step: f32) -> Vec<Sample> {
     let mut out = Vec::new();
     for s in strokes {
@@ -264,9 +234,6 @@ pub fn samples(cfg: &Config, strokes: &[Vec<[f32; 2]>], step: f32) -> Vec<Sample
     out
 }
 
-/// Feature vector of normalised strokes: for each grid level the unsigned
-/// orientation histograms (soft-binned in angle and position), sqrt-compressed
-/// and L2-normalised; levels concatenated.
 pub fn features(cfg: &Config, strokes: &[Vec<[f32; 2]>]) -> Vec<f32> {
     let k = cfg.bins;
     let mut levels: Vec<Vec<f32>> = cfg.grids.iter().map(|&g| vec![0.0; g * g * k]).collect();

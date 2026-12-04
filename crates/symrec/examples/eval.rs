@@ -1,5 +1,3 @@
-//! `cargo run --release --example eval -- [key=value ...] [full]`
-//! Keys: rho gamma bins grids(4,8) step tangent smooth blur dot_weight dot_len raster spur aliases(0/1)
 #[path = "../tests/common/mod.rs"]
 mod common;
 use common::*;

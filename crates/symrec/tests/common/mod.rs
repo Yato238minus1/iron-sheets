@@ -3,12 +3,13 @@ use iron_sheets_symrec::sim::{self, Distortion, Rng};
 use iron_sheets_symrec::{Config, Recognizer, handwriting_aliases};
 use std::collections::{HashMap, HashSet};
 
+pub const MATH_FONT: &[u8] =
+    include_bytes!("../../../typst-engine/assets/fonts/NewCMMath-Book.otf");
+
 pub fn math_font() -> &'static [u8] {
-    let fonts: Vec<&'static [u8]> = typst_assets::fonts().collect();
-    iron_sheets_symrec::find_math_font(&fonts).expect("math font")
+    MATH_FONT
 }
 
-/// Single-codepoint symbols of Typst's `sym` module as `(id, char)`.
 pub fn symbols() -> Vec<(u32, char)> {
     let mut out = Vec::new();
     fn walk(m: codex::Module, out: &mut Vec<(u32, char)>) {
@@ -34,7 +35,6 @@ pub fn symbols() -> Vec<(u32, char)> {
     out
 }
 
-/// Symbols plus handwriting aliases.
 pub fn with_aliases(syms: &[(u32, char)]) -> Vec<(u32, char)> {
     let mut v = syms.to_vec();
     for &(id, c) in syms {
@@ -67,8 +67,6 @@ pub fn query_fonts() -> Vec<QueryFont> {
     .collect()
 }
 
-/// For each template id the set of ids whose NCM glyphs are near-identical
-/// (IoU of uniformly-fitted 28x28 fills >= `tau`); includes itself.
 pub fn equivalence(math: &[u8], syms: &[(u32, char)], tau: f32) -> HashMap<u32, Vec<u32>> {
     let face = ttf_parser::Face::parse(math, 0).unwrap();
     const N: usize = 28;
@@ -116,7 +114,6 @@ pub struct Score {
     pub top50: usize,
     pub rec_time: std::time::Duration,
     pub rec_max: std::time::Duration,
-    /// (id, char, rank) of queries missing the top 10.
     pub misses: Vec<(u32, char, Vec<u32>)>,
 }
 
@@ -135,7 +132,6 @@ impl Score {
 pub struct Opts {
     pub distort: bool,
     pub trials: usize,
-    /// Query the math-italic form of lowercase Greek (only Greek symbols).
     pub italic_greek_only: bool,
     pub seed: u64,
 }

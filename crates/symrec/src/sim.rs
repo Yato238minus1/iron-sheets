@@ -1,9 +1,5 @@
-//! Evaluation helpers: turning glyphs of any font into simulated, distorted
-//! pen strokes. Not needed by the app.
-
 use crate::{Config, Stroke, glyph_skeleton, raster};
 
-/// Small deterministic xorshift generator.
 #[derive(Clone)]
 pub struct Rng(pub u64);
 
@@ -23,11 +19,9 @@ impl Rng {
         self.0 = x;
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
-    /// Uniform in `0..1`.
     pub fn f32(&mut self) -> f32 {
         (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
     }
-    /// Uniform in `-a..a`.
     pub fn sym(&mut self, a: f32) -> f32 {
         (self.f32() * 2.0 - 1.0) * a
     }
@@ -49,9 +43,6 @@ fn ends_dir(s: &[[f32; 2]], at_end: bool) -> [f32; 2] {
     [dx / l, dy / l]
 }
 
-/// Joins skeleton edges meeting at junctions into longer strokes (as a pen
-/// would draw them): at each shared endpoint the two most collinear edges are
-/// merged.
 fn join_edges(mut edges: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
     loop {
         let mut best: Option<(f32, usize, bool, usize, bool)> = None;
@@ -79,7 +70,7 @@ fn join_edges(mut edges: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
                             continue;
                         }
                         let (a, b) = (ends_dir(&edges[i], ei), ends_dir(&edges[j], ej));
-                        let dot = a[0] * b[0] + a[1] * b[1]; // -1 = perfectly straight through
+                        let dot = a[0] * b[0] + a[1] * b[1];
                         if dot < -0.65 && best.is_none_or(|x| dot < x.0) {
                             best = Some((dot, i, ei, j, ej));
                         }
@@ -103,12 +94,10 @@ fn join_edges(mut edges: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
     edges
 }
 
-/// Pen strokes extracted from a glyph (centre-line, junction edges joined).
 pub fn glyph_strokes(face: &ttf_parser::Face, ch: char, cfg: &Config) -> Option<Vec<Stroke>> {
     glyph_skeleton(face, ch, cfg).map(join_edges)
 }
 
-/// Filled glyph bitmap, `n x n`, uniformly scaled (long side = `n`) and centred.
 pub fn bitmap(face: &ttf_parser::Face, ch: char, n: usize) -> Option<Vec<bool>> {
     let polys = raster::glyph_polys(face, face.glyph_index(ch)?)?;
     let (lo, hi) = raster::bounds(&polys);
@@ -129,7 +118,6 @@ pub fn bitmap(face: &ttf_parser::Face, ch: char, n: usize) -> Option<Vec<bool>> 
     Some(raster::fill(&moved, n, n))
 }
 
-/// Distortion strength; `Distortion::default()` is the evaluation setting.
 #[derive(Debug, Clone, Copy)]
 pub struct Distortion {
     pub scale: f32,
@@ -174,9 +162,6 @@ fn resample_random(s: &[[f32; 2]], rng: &mut Rng, size: f32) -> Vec<[f32; 2]> {
     out
 }
 
-/// Applies seeded random distortions: anisotropic scale, shear, rotation,
-/// point jitter, low-frequency wobble, random resampling, random stroke order
-/// and direction. Output is in canvas-like coordinates (hundreds of units).
 pub fn distort(strokes: &[Stroke], rng: &mut Rng, d: &Distortion) -> Vec<Stroke> {
     let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
     for p in strokes.iter().flatten() {
@@ -194,7 +179,6 @@ pub fn distort(strokes: &[Stroke], rng: &mut Rng, d: &Distortion) -> Vec<Stroke>
     let (st, ct) = th.sin_cos();
     let canvas = 150.0 + 200.0 * rng.f32();
     let off = [100.0 + 100.0 * rng.f32(), 100.0 + 100.0 * rng.f32()];
-    // Low-frequency wobble phases.
     let ph: [f32; 4] = std::array::from_fn(|_| rng.f32() * std::f32::consts::TAU);
     let fr: [f32; 2] = [2.0 + 3.0 * rng.f32(), 2.0 + 3.0 * rng.f32()];
     let mut out: Vec<Stroke> = Vec::new();
@@ -227,7 +211,6 @@ pub fn distort(strokes: &[Stroke], rng: &mut Rng, d: &Distortion) -> Vec<Stroke>
         }
         out.push(v);
     }
-    // Random order.
     for i in (1..out.len()).rev() {
         let j = (rng.next_u64() % (i as u64 + 1)) as usize;
         out.swap(i, j);
@@ -235,7 +218,6 @@ pub fn distort(strokes: &[Stroke], rng: &mut Rng, d: &Distortion) -> Vec<Stroke>
     out
 }
 
-/// Undistorted strokes scaled to canvas-like coordinates.
 pub fn plain(strokes: &[Stroke]) -> Vec<Stroke> {
     strokes
         .iter()

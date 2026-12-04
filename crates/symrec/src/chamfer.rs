@@ -1,21 +1,14 @@
-//! Oriented chamfer matching with a small affine alignment search, used to
-//! re-rank the shortlist of the feature stage.
-
 use crate::feat::{Config, Sample};
 
-/// Distance-map grid size and covered range (unit square plus margin).
 pub const G: usize = 32;
 const LO: f32 = -0.1;
 const SPAN: f32 = 1.2;
-/// Orientation classes (over 180 degrees).
 pub const K: usize = 6;
-/// Distance quantum of the stored u8 maps.
 const Q: f32 = 0.004;
 
 #[derive(Clone, Copy)]
 pub struct Pt {
     pub p: [f32; 2],
-    /// Orientation class, or `K` for dots.
     pub c: u8,
 }
 
@@ -32,7 +25,6 @@ pub fn points(samples: &[Sample]) -> Vec<Pt> {
         .collect()
 }
 
-/// `K + 1` distance maps (class maps and an orientation-free map), quantised.
 pub fn build_maps(pts: &[Pt], pen: f32) -> Vec<u8> {
     let mut maps = vec![f32::INFINITY; (K + 1) * G * G];
     for q in pts {
@@ -120,7 +112,6 @@ fn lookup(maps: &[u8], class: u8, p: [f32; 2], cap: f32) -> f32 {
     let c = maps[base + G] as f32;
     let d = maps[base + G + 1] as f32;
     let val = ((a * (1.0 - fu) + b * fu) * (1.0 - fv) + (c * (1.0 - fu) + d * fu) * fv) * Q;
-    // Outside the map area add the clamping distance.
     const E0: f32 = LO + 0.5 * SPAN / G as f32;
     const E1: f32 = LO + SPAN - 0.5 * SPAN / G as f32;
     let ox = (E0 - p[0]).max(p[0] - E1).max(0.0);
@@ -128,7 +119,6 @@ fn lookup(maps: &[u8], class: u8, p: [f32; 2], cap: f32) -> f32 {
     (val + ox + oy).min(cap)
 }
 
-/// Affine alignment parameters.
 #[derive(Clone, Copy, Default)]
 struct Aff {
     tx: f32,
@@ -149,7 +139,6 @@ impl Aff {
     }
     fn matrix(&self) -> [f32; 4] {
         let (s, c) = self.rot.sin_cos();
-        // R * [[sx, sh*sy],[0, sy]]
         [
             c * self.sx,
             c * self.sh * self.sy - s * self.sy,
@@ -191,7 +180,6 @@ fn cost(cfg: &Config, a: &Aff, q: &[Pt], qmaps: &[u8], t: &[Pt], tmaps: &[u8]) -
     s1 / q.len().max(1) as f32 + s2 / t.len().max(1) as f32 + a.reg(cfg)
 }
 
-/// Resumable alignment search state.
 #[derive(Clone, Copy)]
 pub struct Align {
     a: Aff,
@@ -209,7 +197,6 @@ impl Align {
         }
     }
 
-    /// Runs `rounds` coordinate-descent rounds with halving step sizes.
     pub fn run(
         &mut self,
         cfg: &Config,

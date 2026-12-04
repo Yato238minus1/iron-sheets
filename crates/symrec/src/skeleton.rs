@@ -1,6 +1,3 @@
-//! Thinning (Zhang-Suen), spur pruning and tracing of a binary raster into
-//! centre-line polylines.
-
 const NB: [(i32, i32); 8] = [
     (0, -1),
     (1, -1),
@@ -12,7 +9,6 @@ const NB: [(i32, i32); 8] = [
     (-1, -1),
 ];
 
-/// Up to eight neighbour coordinates without allocating.
 struct Nbrs {
     v: [(i32, i32); 8],
     n: usize,
@@ -70,19 +66,13 @@ impl Grid {
     }
 }
 
-/// How to treat solid (non stroke-like) components.
 #[derive(Debug, Clone, Copy)]
 pub struct BlobRules {
-    /// Components whose area / perimeter / long side exceeds this are outlined instead of thinned.
     pub q: f32,
-    /// Round components shorter than this fraction of the longest component are dots.
     pub dot_frac: f32,
-    /// Round components shorter than this many pixels are dots.
     pub dot_px: f32,
 }
 
-/// Replaces solid components by their outline, small round ones by a dot
-/// (returned as points).
 fn split_blobs(g: &mut Grid, r: &BlobRules) -> Vec<[f32; 2]> {
     let (w, h) = (g.w, g.h);
     let mut seen = vec![false; w * h];
@@ -165,7 +155,6 @@ fn split_blobs(g: &mut Grid, r: &BlobRules) -> Vec<[f32; 2]> {
 
 fn thin(g: &mut Grid) {
     let w = g.w as isize;
-    // N NE E SE S SW W NW as flat offsets.
     let off: [isize; 8] = [-w, -w + 1, 1, w + 1, w, w - 1, -1, -w - 1];
     let n = g.d.len();
     let mut inlist = vec![false; n];
@@ -224,7 +213,6 @@ fn thin(g: &mut Grid) {
                 }
             }
         }
-        // Drop deleted pixels from the list.
         cand.retain(|&i| {
             if g.d[i] == 0 {
                 inlist[i] = false;
@@ -237,7 +225,6 @@ fn thin(g: &mut Grid) {
     }
 }
 
-/// Removes pixels that merely round a staircase corner.
 fn clean_corners(g: &mut Grid, list: &[(i32, i32)]) {
     for _ in 0..3 {
         let mut any = false;
@@ -309,7 +296,6 @@ fn prune(g: &mut Grid, list: &[(i32, i32)], spur: usize) {
 }
 
 fn dp(pts: &[[f32; 2]], eps: f32, out: &mut Vec<[f32; 2]>) {
-    // Douglas-Peucker; pushes all but the first point.
     let n = pts.len();
     if n < 2 {
         return;
@@ -345,9 +331,6 @@ pub fn simplify(pts: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
     out
 }
 
-/// Thins a binary image and traces its skeleton into polylines (pixel
-/// coordinates, pixel centres at +0.5). Edges of a junction share the
-/// junction's exact coordinates.
 pub fn trace(
     img: &[bool],
     w: usize,
@@ -384,7 +367,6 @@ pub fn trace(
         .filter(|&(x, y)| g.get(x, y) != 0)
         .collect();
 
-    // Nodes: endpoints and clusters of junction pixels.
     let mut label = vec![-1i32; w * h];
     let mut cent: Vec<[f32; 2]> = Vec::new();
     for &(x, y) in &list {
@@ -472,7 +454,6 @@ pub fn trace(
         }
     }
     out.extend(dots.into_iter().map(|d| vec![d]));
-    // Pure loops.
     for &(x, y) in &list {
         {
             let i = idx(x, y);
