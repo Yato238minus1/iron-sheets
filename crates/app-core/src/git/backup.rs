@@ -1,0 +1,487 @@
+use super::discovery::posix_rel_to_path;
+use super::process::{GIT_TIMEOUT, WRITE_TIMEOUT, capture, exec};
+use crate::i18n::{fill, tr};
+use rustc_hash::FxBuildHasher;
+use std::hash::BuildHasher;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+pub fn discard_backup_folder() -> PathBuf {
+    iron_sheets_core::paths::AppDirs::discover()
+        .cache
+        .join("git-discard-backup")
+}
+
+const KEEP_BACKUPS: usize = 20;
+const MAX_BACKUP_BYTES: u64 = 50 * 1024 * 1024;
+
+fn backup_dir(base: &Path, repo: &Path) -> PathBuf {
+    let h =
+        FxBuildHasher.hash_one(std::path::absolute(repo).unwrap_or_else(|_| repo.to_path_buf()));
+    base.join(format!("{h:016x}"))
+}
+
+fn repo_file(repo: &Path, rel: &str) -> Result<PathBuf, String> {
+    let bad = rel.is_empty()
+        || rel.split('/').any(|s| s == ".." || s.is_empty())
+        || Path::new(rel).is_absolute()
+        || rel.contains('\0');
+    if bad {
+        return Err(fill(
+            tr("'{path}' is not a path inside the repository"),
+            &[("path", rel)],
+        ));
+    }
+    let mut p = repo.to_path_buf();
+    for seg in rel.split('/') {
+        p.push(seg);
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(fill(
+                tr("{path} is reached through a symbolic link; use a terminal"),
+                &[("path", rel)],
+            ));
+        }
+    }
+    Ok(p)
+}
+
+fn dir_size(d: &Path) -> u64 {
+    std::fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            e.metadata().map_or(0, |m| {
+                if m.is_dir() {
+                    dir_size(&e.path())
+                } else {
+                    m.len()
+                }
+            })
+        })
+        .sum()
+}
+
+fn content_sig(p: &Path) -> String {
+    match std::fs::read(p) {
+        Ok(b) => format!("{:016x}", FxBuildHasher.hash_one(b)),
+        Err(_) => "absent".into(),
+    }
+}
+
+fn stamps_of(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    v.sort();
+    v
+}
+
+fn backup_file(base: &Path, repo: &Path, rel: &str, file: &Path) -> Result<PathBuf, String> {
+    let dir = backup_dir(base, repo);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        fill(
+            tr("could not make the backup folder: {error}"),
+            &[("error", &e.to_string())],
+        )
+    })?;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let newest = stamps_of(&dir)
+        .last()
+        .and_then(|p| p.file_name()?.to_str()?.parse::<u128>().ok());
+    let stamp_dir = dir.join(format!("{:020}", newest.map_or(now, |n| now.max(n + 1))));
+    let dest = posix_rel_to_path(&stamp_dir.join("files"), rel);
+    let copied = dest
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::copy(file, &dest));
+    if let Err(e) = copied {
+        let _ = std::fs::remove_dir_all(&stamp_dir);
+        return Err(fill(
+            tr("could not back up {path}: {error}; nothing was discarded"),
+            &[("path", rel), ("error", &e.to_string())],
+        ));
+    }
+    let mut stamps = stamps_of(&dir);
+    let mut total: u64 = stamps.iter().map(|d| dir_size(d)).sum();
+    while stamps.len() > 1 && (stamps.len() > KEEP_BACKUPS || total > MAX_BACKUP_BYTES) {
+        let old = stamps.remove(0);
+        total = total.saturating_sub(dir_size(&old));
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(dest)
+}
+
+pub(super) fn backup_stamp(text: &str, base: &Path) -> Option<String> {
+    let path = Path::new(&text[text.find(&*base.to_string_lossy())?..]);
+    path.strip_prefix(base)
+        .ok()?
+        .components()
+        .nth(1)
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+}
+
+pub(super) fn discard(
+    repo: &Path,
+    rel: &str,
+    base: &Path,
+    git: &dyn Fn() -> Command,
+) -> Result<String, String> {
+    let file = repo_file(repo, rel)?;
+    let meta = std::fs::symlink_metadata(&file).ok();
+    if let Some(m) = &meta {
+        if m.is_dir() {
+            return Err(tr("Discarding a folder is not supported; use the file tree").into());
+        }
+        if !m.is_file() {
+            return Err(fill(
+                tr("{path} is not a regular file; use a terminal"),
+                &[("path", rel)],
+            ));
+        }
+        if m.len() > MAX_BACKUP_BYTES {
+            return Err(fill(
+                tr("{path} is over 50 MB, too large to back up; discard it in a terminal"),
+                &[("path", rel)],
+            ));
+        }
+    }
+    let tracked = !capture(git().args(["ls-files", "--"]).arg(rel), GIT_TIMEOUT)?
+        .trim()
+        .is_empty();
+    let backup = meta
+        .map(|_| backup_file(base, repo, rel, &file))
+        .transpose()?;
+    let result = if tracked {
+        exec(
+            git().args(["restore", "--worktree", "--"]).arg(rel),
+            WRITE_TIMEOUT,
+        )
+        .map(|_| ())
+    } else {
+        std::fs::remove_file(&file).map_err(|e| e.to_string())
+    };
+    let stamp_dir = backup
+        .as_ref()
+        .and_then(|b| b.ancestors().nth(rel.split('/').count() + 1));
+    if let Err(e) = result {
+        if let Some(d) = stamp_dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        return Err(e);
+    }
+    if let Some(d) = stamp_dir {
+        let _ = std::fs::write(d.join("after"), content_sig(&file));
+    }
+    Ok(match backup {
+        Some(b) => fill(
+            tr("Discarded {path}. Backup: {backup}"),
+            &[("path", rel), ("backup", &b.display().to_string())],
+        ),
+        None => fill(tr("Discarded {path}"), &[("path", rel)]),
+    })
+}
+
+pub(super) fn undo_discard(
+    repo: &Path,
+    base: &Path,
+    stamp: Option<&str>,
+) -> Result<String, String> {
+    let dir = backup_dir(base, repo);
+    let newest = match stamp {
+        Some(s) if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) => {
+            return Err(tr("Not a backup of this repository").into());
+        }
+        Some(s) => Some(dir.join(s)).filter(|p| p.is_dir()),
+        None => stamps_of(&dir).pop(),
+    };
+    let Some(newest) = newest else {
+        return Err(tr("No discarded file to restore").into());
+    };
+    let mut files = Vec::new();
+    let mut todo = vec![newest.join("files")];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p)
+            } else {
+                files.push(p)
+            }
+        }
+    }
+    let Some(backup) = files.first() else {
+        let _ = std::fs::remove_dir_all(&newest);
+        return Err(tr("No discarded file to restore").into());
+    };
+    let rel = backup
+        .strip_prefix(newest.join("files"))
+        .map_err(|e| e.to_string())?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let target = repo_file(repo, &rel)?;
+    if std::fs::read_to_string(newest.join("after")).is_ok_and(|a| a != content_sig(&target)) {
+        return Err(fill(
+            tr("{path} changed since it was discarded; not overwriting it. The copy is {backup}"),
+            &[("path", &rel), ("backup", &backup.display().to_string())],
+        ));
+    }
+    target
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::copy(backup, &target))
+        .map_err(|e| {
+            fill(
+                tr("could not restore {path}: {error}"),
+                &[("path", &rel), ("error", &e.to_string())],
+            )
+        })?;
+    let _ = std::fs::remove_dir_all(&newest);
+    Ok(fill(tr("Restored {path}"), &[("path", &rel)]))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::git::process::git_cmd;
+    use crate::git::safety::hooks_dir;
+    use crate::git::test_util::*;
+
+    #[cfg(unix)]
+    fn discard_with(bin: &str, repo: &Path, rel: &str, base: &Path) -> Result<String, String> {
+        let hooks = format!("core.hooksPath={}", hooks_dir().unwrap().display());
+        let git = || {
+            let mut c = git_cmd(bin, repo);
+            c.args(["-c", &hooks, "--literal-pathspecs"]);
+            c
+        };
+        discard(repo, rel, base, &git)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_backs_up_first_restores_and_undo_puts_it_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(bin) = isolated_git(tmp.path()) else {
+            return;
+        };
+        let (repo, base) = (tmp.path().join("repo"), tmp.path().join("backups"));
+        new_repo(&bin, &repo, true);
+        let odd: &[u8] = b"\xEF\xBB\xBFone\r\ntwo\r\n";
+        for f in ["[x] a.md", "b.md", "gone.md"] {
+            std::fs::write(repo.join(f), "orig\n").unwrap();
+        }
+        commit_all(&bin, &repo, "one");
+        std::fs::write(repo.join("[x] a.md"), odd).unwrap();
+        std::fs::write(repo.join("untracked.md"), "mine\n").unwrap();
+        std::fs::remove_file(repo.join("gone.md")).unwrap();
+
+        let msg = discard_with(&bin, &repo, "[x] a.md", &base).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("[x] a.md")).unwrap(),
+            "orig\n",
+            "a literal path, back to HEAD"
+        );
+        let backup = msg.split("Backup: ").nth(1).unwrap();
+        assert!(
+            Path::new(backup).starts_with(&base) && !Path::new(backup).starts_with(&repo),
+            "outside the repo: {backup}"
+        );
+        assert_eq!(std::fs::read(backup).unwrap(), odd);
+        discard_with(&bin, &repo, "untracked.md", &base).unwrap();
+        assert!(!repo.join("untracked.md").exists());
+        assert_eq!(
+            discard_with(&bin, &repo, "gone.md", &base),
+            Ok("Discarded gone.md".into()),
+            "a deleted file needs no backup"
+        );
+        assert!(repo.join("gone.md").exists());
+        assert!(changes(&bin, &repo).is_empty());
+
+        assert_eq!(
+            undo_discard(&repo, &base, None),
+            Ok("Restored untracked.md".into())
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("untracked.md")).unwrap(),
+            "mine\n"
+        );
+        assert_eq!(
+            undo_discard(&repo, &base, None),
+            Ok("Restored [x] a.md".into())
+        );
+        assert_eq!(std::fs::read(repo.join("[x] a.md")).unwrap(), odd);
+        assert_eq!(
+            undo_discard(&repo, &base, None),
+            Err("No discarded file to restore".into())
+        );
+
+        std::fs::create_dir_all(repo.join("dir")).unwrap();
+        assert!(
+            discard_with(&bin, &repo, "dir", &base)
+                .unwrap_err()
+                .contains("folder")
+        );
+        assert!(
+            discard_with(&bin, &repo, "../x", &base)
+                .unwrap_err()
+                .contains("not a path inside")
+        );
+        assert!(discard_with(&bin, &repo, "/etc/passwd", &base).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_failure_keeps_no_backup_and_old_backups_are_pruned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(bin) = isolated_git(tmp.path()) else {
+            return;
+        };
+        let (repo, base) = (tmp.path().join("repo"), tmp.path().join("backups"));
+        new_repo(&bin, &repo, true);
+        std::fs::write(repo.join("a.md"), "x\n").unwrap();
+        commit_all(&bin, &repo, "one");
+        g(&bin, &repo, &["checkout", "-q", "-b", "side"]);
+        std::fs::write(repo.join("a.md"), "side\n").unwrap();
+        commit_all(&bin, &repo, "side");
+        g(&bin, &repo, &["checkout", "-q", "main"]);
+        std::fs::write(repo.join("a.md"), "main\n").unwrap();
+        commit_all(&bin, &repo, "main");
+        let _ = Command::new(&bin)
+            .current_dir(&repo)
+            .args(["merge", "side"])
+            .output();
+        assert!(discard_with(&bin, &repo, "a.md", &base).is_err());
+        assert!(
+            std::fs::read_to_string(repo.join("a.md"))
+                .unwrap()
+                .contains("<<<<<<<")
+        );
+        assert_eq!(
+            undo_discard(&repo, &base, None),
+            Err("No discarded file to restore".into())
+        );
+
+        g(&bin, &repo, &["merge", "--abort"]);
+        for i in 0..(KEEP_BACKUPS + 5) {
+            std::fs::write(repo.join("a.md"), format!("edit {i}\n")).unwrap();
+            discard_with(&bin, &repo, "a.md", &base).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_dir(backup_dir(&base, &repo)).unwrap().count(),
+            KEEP_BACKUPS
+        );
+        assert_eq!(undo_discard(&repo, &base, None), Ok("Restored a.md".into()));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.md")).unwrap(),
+            format!("edit {}\n", KEEP_BACKUPS + 4),
+            "the newest backup comes back first"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_refuses_links_special_files_and_symlinked_parents_and_undo_keeps_newer_edits() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(bin) = isolated_git(tmp.path()) else {
+            return;
+        };
+        let (repo, base, outside) = (
+            tmp.path().join("repo"),
+            tmp.path().join("backups"),
+            tmp.path().join("outside"),
+        );
+        new_repo(&bin, &repo, true);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret"), "secret\n").unwrap();
+        std::fs::write(repo.join("a.md"), "one\n").unwrap();
+        commit_all(&bin, &repo, "one");
+
+        symlink("/dev/zero", repo.join("zero")).unwrap();
+        symlink(&outside, repo.join("linked")).unwrap();
+        let fifo = repo.join("fifo");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for rel in ["zero", "fifo", "linked/secret"] {
+            let err = discard_with(&bin, &repo, rel, &base).unwrap_err();
+            assert!(
+                err.contains("not a regular file") || err.contains("symbolic link"),
+                "{rel}: {err}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(outside.join("secret")).unwrap(),
+            "secret\n"
+        );
+        assert!(!base.exists(), "no backup was made");
+        assert!(
+            repo_file(&repo, "linked/new.md").is_err(),
+            "undo would write through the link too"
+        );
+
+        std::fs::write(repo.join("a.md"), "first edit\n").unwrap();
+        let m1 = discard_with(&bin, &repo, "a.md", &base).unwrap();
+        std::fs::write(repo.join("a.md"), "second edit\n").unwrap();
+        discard_with(&bin, &repo, "a.md", &base).unwrap();
+        let s1 = backup_stamp(&m1, &base).unwrap();
+        assert_eq!(
+            undo_discard(&repo, &base, Some(&s1)),
+            Ok("Restored a.md".into()),
+            "the first discard's backup, not the newest"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.md")).unwrap(),
+            "first edit\n"
+        );
+        std::fs::write(repo.join("a.md"), "typed after\n").unwrap();
+        let err = undo_discard(&repo, &base, None).unwrap_err();
+        assert!(
+            err.contains("changed since") && err.contains("backups"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.md")).unwrap(),
+            "typed after\n"
+        );
+        assert!(undo_discard(&repo, &base, Some("../x")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_stamps_keep_creation_order_when_the_clock_steps_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, base) = (tmp.path().join("repo"), tmp.path().join("b"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("f"), "x").unwrap();
+        let dir = backup_dir(&base, &repo);
+        std::fs::create_dir_all(dir.join(format!("{:020}", u64::MAX as u128))).unwrap();
+        let b = backup_file(&base, &repo, "f", &repo.join("f")).unwrap();
+        let newest = stamps_of(&dir).pop().unwrap();
+        assert!(
+            b.starts_with(&newest)
+                && newest
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .parse::<u128>()
+                    .unwrap()
+                    > u64::MAX as u128,
+            "the new stamp sorts last"
+        );
+    }
+}

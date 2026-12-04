@@ -5,13 +5,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [lib]
 name = "iron_sheets_app_core"
 path = "src/lib.rs"
 
 [features]
-default = []
+# UI translations (Fluent catalogues in `lang/`, Settings > Language, system locale). Off: English only, no catalogue compiled in.
+default = ["i18n"]
+i18n = ["dep:fluent-bundle", "dep:fluent-syntax", "dep:sys-locale"]
 # Typst-backed services: math renderer, shared engine in `AppState`.
 typst = ["dep:iron-sheets-typst"]
 # Typst PDF export and `@preview` package downloads (the engine's features of the same names).
@@ -24,6 +30,18 @@ kanban = []
 codehl = []
 git = []
 calendar = ["dep:chrono"]
+# Spell check in the source editor (Hunspell dictionaries from folders the user chooses; none are bundled).
+spell = ["dep:spellbook"]
+# New-tab quotes (built-in list, quotes file, Settings rows). Off by default.
+quotes = []
+# Browser tabs: pages in a separate helper window process (the app binary in helper mode); this crate links no WebKit. Off by default.
+webview = ["dep:serde", "dep:serde_json"]
+# Live collaboration on one note: a yrs (Yjs CRDT) mirror of the document (docs/plans/collaboration.md). Off by default.
+collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:postcard", "dep:getrandom"]
+# Sandboxed WASM plugins from `<config>/plugins` (docs/plans/plugins.md). Off by default.
+plugins = ["dep:wasmi", "dep:serde", "dep:serde_json"]
+# Built-in PDF viewer classification (forwarded to iron-sheets-core).
+pdf-view = ["iron-sheets-core/pdf-view"]
 
 [dependencies]
 iron-sheets-core = { workspace = true }
@@ -33,12 +51,40 @@ open = "5"
 # Local date for daily notes; `clock` is already enabled in the tree by typst-kit and ui-egui.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"], optional = true }
 regex = "1.13"
+# Virtual links: one automaton over all note names (vlinks.rs); already in the tree through regex.
+aho-corasick = "1.1.5"
+# Line starts (`LineIndex::new`), 2x the plain byte scan; already in the tree through regex.
+memchr = { workspace = true }
+# Pure-Rust Hunspell (.dic/.aff) checker and suggester; MPL-2.0, used unmodified.
+spellbook = { version = "0.4.2", optional = true }
 crossbeam-channel = { workspace = true }
+# Word boundaries for Ctrl+Backspace/Delete (already in the tree through egui; same rules as its TextEdit).
+unicode-segmentation = "1"
 parking_lot = { workspace = true }
 rustc-hash = { workspace = true }
+# The browser helper's line protocol (already in the tree through iron-sheets-core).
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+# Yjs CRDT port, pure Rust, MIT.
+yrs = { version = "0.28.2", features = ["sync"], optional = true } # sync: updates decoded on the network threads are Send
+# P2P QUIC (dial by public key, hole punching, relay fallback) for `collab`; ring TLS, no metrics or port mapping.
+iroh = { version = "1.5.0", default-features = false, features = ["tls-ring"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"], optional = true }
+# The share ticket's endpoint address (iroh's serde types) and its random note id and token.
+postcard = { workspace = true, optional = true }
+getrandom = { version = "0.3", optional = true }
+wasmi = { workspace = true, optional = true }
+
+# Project Fluent (Mozilla): the German catalogue is parsed once, on the first switch to German. Apache-2.0 / MIT.
+fluent-bundle = { version = "0.16", optional = true }
+fluent-syntax = { version = "0.12", optional = true }
+# The system language for Settings > Language "Automatic" (already in the tree through egui_system_font_provider).
+sys-locale = { version = "0.3.2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# WAT text fixtures for the plugin host tests (not shipped).
+wat = { version = "=1.239.0", default-features = false }
 criterion = { workspace = true }
 
 [[bench]]

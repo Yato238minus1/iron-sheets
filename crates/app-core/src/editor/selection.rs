@@ -1,4 +1,3 @@
-//! Selections: byte offsets on char boundaries, sorted and non-overlapping.
 use super::transaction::{Assoc, Transaction};
 use std::ops::Range;
 
@@ -6,8 +5,8 @@ use std::ops::Range;
 pub struct Sel {
     pub anchor: usize,
     pub head: usize,
-    /// Visual column kept while moving up/down.
     pub goal_x: Option<f32>,
+    pub goal_col: Option<usize>,
 }
 
 impl Sel {
@@ -16,6 +15,7 @@ impl Sel {
             anchor,
             head,
             goal_x: None,
+            goal_col: None,
         }
     }
 
@@ -28,7 +28,6 @@ impl Sel {
     }
 }
 
-/// One element in 99.9 % of cases. Invariant: sorted by start, no two overlap (two empty ones never share a place).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selections {
     ranges: Vec<Sel>,
@@ -36,7 +35,6 @@ pub struct Selections {
 }
 
 impl Selections {
-    /// Sorts and merges overlapping ranges; `primary` indexes `ranges` as given (an empty list gives a caret at 0).
     pub fn new(ranges: Vec<Sel>, primary: usize) -> Selections {
         let mut tagged: Vec<(Sel, bool)> = ranges
             .into_iter()
@@ -58,12 +56,14 @@ impl Selections {
                             anchor: start,
                             head: end,
                             goal_x: s.goal_x,
+                            goal_col: s.goal_col,
                         }
                     } else {
                         Sel {
                             anchor: end,
                             head: start,
                             goal_x: s.goal_x,
+                            goal_col: s.goal_col,
                         }
                     };
                     *lp |= p;
@@ -103,12 +103,19 @@ impl Selections {
         &self.ranges[self.primary]
     }
 
+    pub fn primary_index(&self) -> usize {
+        self.primary
+    }
+
     pub fn primary_range(&self) -> Range<usize> {
         self.primary().range()
     }
 
-    /// Where the selections are after `tx`: the start of a range sticks before text inserted at it, the end and a caret after it.
     pub fn map(&self, tx: &Transaction) -> Selections {
+        self.map_with(|p, a| tx.map(p, a))
+    }
+
+    pub fn map_with(&self, map: impl Fn(usize, Assoc) -> usize) -> Selections {
         let ranges = self
             .ranges
             .iter()
@@ -119,7 +126,7 @@ impl Selections {
                 } else {
                     (Assoc::Before, Assoc::After)
                 };
-                let (lo, hi) = (tx.map(r.start, a), tx.map(r.end, b));
+                let (lo, hi) = (map(r.start, a), map(r.end, b));
                 let (anchor, head) = if s.head >= s.anchor {
                     (lo, hi)
                 } else {
@@ -129,6 +136,7 @@ impl Selections {
                     anchor,
                     head,
                     goal_x: s.goal_x,
+                    goal_col: None,
                 }
             })
             .collect();

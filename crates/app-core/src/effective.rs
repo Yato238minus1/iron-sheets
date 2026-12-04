@@ -1,11 +1,12 @@
-//! The config the UI renders with: the stored config, with the chosen theme file merged in, or, in professional mode,
-//! with every cosmetic customisation replaced by its default. The stored config is never changed.
 use iron_sheets_core::config::AppConfig;
 use iron_sheets_core::themes::ThemeFile;
 use std::borrow::Cow;
 
-/// Borrowed (no copy) unless a theme file is chosen or professional mode is on.
-pub fn effective<'a>(c: &'a AppConfig, theme: Option<&ThemeFile>) -> Cow<'a, AppConfig> {
+pub fn effective<'a>(
+    c: &'a AppConfig,
+    theme: Option<&ThemeFile>,
+    snippets: &[ThemeFile],
+) -> Cow<'a, AppConfig> {
     if c.professional {
         let d = AppConfig::default();
         let mut e = c.clone();
@@ -29,28 +30,36 @@ pub fn effective<'a>(c: &'a AppConfig, theme: Option<&ThemeFile>) -> Cow<'a, App
         (e.newtab_quotes, e.newtab_image) = (false, String::new());
         return Cow::Owned(e);
     }
-    let Some(t) = theme else {
+    if theme.is_none() && snippets.is_empty() {
         return Cow::Borrowed(c);
-    };
+    }
     let mut e = c.clone();
-    e.theme = if t.dark {
-        iron_sheets_core::config::ThemePref::Dark
-    } else {
-        iron_sheets_core::config::ThemePref::Light
-    };
-    // The user's own overrides stay on top of the theme file's.
-    let map = if t.dark {
-        &mut e.colors_dark
-    } else {
-        &mut e.colors_light
-    };
-    for (k, v) in &t.colors {
-        map.entry(k.clone()).or_insert_with(|| v.clone());
+    let forced = theme.filter(|t| !t.both).map(|t| t.dark);
+    if let Some(dark) = forced {
+        e.theme = if dark {
+            iron_sheets_core::config::ThemePref::Dark
+        } else {
+            iron_sheets_core::config::ThemePref::Light
+        };
+    }
+    for dark in [true, false] {
+        let user = if dark {
+            &mut e.colors_dark
+        } else {
+            &mut e.colors_light
+        };
+        let mine = std::mem::take(user);
+        let own = theme.filter(|_| forced.is_none_or(|f| f == dark));
+        let layers = own
+            .into_iter()
+            .chain(snippets)
+            .flat_map(|t| t.layers(dark))
+            .chain([&mine]);
+        *user = crate::theme_model::stack(layers);
     }
     Cow::Owned(e)
 }
 
-/// `effective` computed again only when the keys change (config edits, settings bumps), so no frame clones the config.
 #[derive(Default)]
 pub struct EffCache {
     key: (u64, u64),
@@ -62,13 +71,14 @@ impl EffCache {
         &'a mut self,
         c: &'a AppConfig,
         theme: Option<&ThemeFile>,
+        snippets: &[ThemeFile],
         key: (u64, u64),
     ) -> &'a AppConfig {
-        if !c.professional && theme.is_none() {
+        if !c.professional && theme.is_none() && snippets.is_empty() {
             return c;
         }
         if self.cfg.is_none() || self.key != key {
-            self.cfg = Some(effective(c, theme).into_owned());
+            self.cfg = Some(effective(c, theme, snippets).into_owned());
             self.key = key;
         }
         self.cfg.as_ref().unwrap_or(c)
@@ -97,12 +107,12 @@ mod tests {
     fn professional_ignores_customisations_and_leaves_the_stored_config_alone() {
         let mut c = busy();
         assert!(
-            matches!(effective(&c, None), Cow::Borrowed(_)),
+            matches!(effective(&c, None, &[]), Cow::Borrowed(_)),
             "off: no copy"
         );
         c.professional = true;
         let before = c.clone();
-        let e = effective(&c, None);
+        let e = effective(&c, None, &[]);
         let d = AppConfig::default();
         assert_eq!(
             (
@@ -117,7 +127,7 @@ mod tests {
         assert_eq!(c, before);
         c.professional = false;
         assert_eq!(
-            effective(&c, None).editor_font_size,
+            effective(&c, None, &[]).editor_font_size,
             20.0,
             "off again: everything is back"
         );
@@ -132,10 +142,50 @@ mod tests {
             "sepia",
         )
         .unwrap();
-        let e = effective(&c, Some(&t));
+        let e = effective(&c, Some(&t), &[]);
         assert_eq!(e.theme, ThemePref::Light);
-        assert_eq!(e.colors_light["accent"], "#111111");
+        assert_eq!(e.colors_light["ui_selection"], "#111111");
         assert_eq!(e.colors_light["editor_bg"], "#f4ecd8");
         assert!(e.colors_dark.is_empty());
+    }
+
+    fn file(text: &str) -> ThemeFile {
+        iron_sheets_core::themes::parse("t", text).unwrap()
+    }
+
+    #[test]
+    fn snippets_stack_between_theme_and_user_and_two_variant_themes_follow_the_preference() {
+        let mut c = AppConfig {
+            theme: ThemePref::System,
+            ..Default::default()
+        };
+        c.colors_dark.insert("code".into(), "#000003".into());
+        let t = file(
+            "[colors]\ncode = \"#000001\"\ntag = \"#000001\"\npreview_link = \"#000001\"\n[colors.dark]\nmath = \"#000001\"\nlink = \"#000004\"\n[colors.light]\n",
+        );
+        let a = file("[colors]\ncode = \"#000002\"\ntag = \"#000002\"\nnumber = \"#00000a\"\n");
+        let b = file("[colors.light]\nnumber = \"#00000b\"\n");
+        let e = effective(&c, Some(&t), &[a.clone(), b.clone()]);
+        assert_eq!(
+            e.theme,
+            ThemePref::System,
+            "both variants: the preference stays"
+        );
+        let d = &e.colors_dark;
+        assert_eq!(
+            [&d["code"], &d["tag"], &d["math"], &d["number"]],
+            ["#000003", "#000002", "#000001", "#00000a"]
+        );
+        assert_eq!(
+            d["preview_link"], "#000004",
+            "a variant table is a layer above [colors]"
+        );
+        assert_eq!(e.colors_light["number"], "#00000b");
+        assert!(!e.colors_light.contains_key("math"));
+        let d = AppConfig::default();
+        let only = effective(&d, None, &[b]);
+        assert_eq!(only.theme, d.theme, "snippets never force a variant");
+        c.professional = true;
+        assert!(effective(&c, Some(&t), &[a]).colors_dark.is_empty());
     }
 }

@@ -1,0 +1,168 @@
+use super::*;
+
+pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
+    use Command::*;
+    match cmd {
+        ToggleWrap => {
+            state.config.editor_wrap = !state.config.editor_wrap;
+            state.touch_config();
+        }
+        ToggleTypewriter => {
+            state.config.typewriter = !state.config.typewriter;
+            state.status.info(if state.config.typewriter {
+                tr("Typewriter mode on")
+            } else {
+                tr("Typewriter mode off")
+            });
+            state.touch_config();
+        }
+        ToggleSidebar => {
+            state.config.sidebar_visible = !state.config.sidebar_visible;
+            state.touch_config();
+        }
+        FocusSidebar => {
+            state.config.sidebar_visible = true;
+            *state.focus_sidebar = true;
+            state.touch_config();
+        }
+        SetSidebarView(v) => {
+            *state.sidebar_view = v;
+            state.config.sidebar_visible = true;
+            *state.focus_sidebar = true;
+            state.touch_config();
+        }
+        SetViewMode(m) => set_view_mode(state, m),
+        CycleViewMode => cycle_view_mode(state),
+        ToggleSyncScroll => {
+            state.config.sync_scroll = !state.config.sync_scroll;
+            for t in &mut state.tabs.tabs {
+                t.resync = state.config.sync_scroll;
+            }
+            state.touch_config();
+        }
+        TogglePreviewFullWidth => {
+            state.config.preview_full_width = !state.config.preview_full_width;
+            state.touch_config();
+        }
+        QuickOpen => state.palette.begin(PaletteMode::Files),
+        CommandPalette => state.palette.begin(PaletteMode::Commands),
+        GlobalSearch { query } => {
+            *state.sidebar_view = SidebarView::Search;
+            state.config.sidebar_visible = true;
+            *state.search_request = Some(query.unwrap_or_default());
+        }
+        FindInNote => *state.find_request = true,
+        SetTheme(p) => {
+            state.config.theme = p;
+            state.config.theme_file.clear();
+            state.touch_config();
+            crate::settings_model::apply_inner(state, false);
+        }
+        ZoomReset | FontZoom(_) | SetPreviewFont(_) if state.config.professional => state
+            .status
+            .info(tr("Appearance is fixed while professional mode is on")),
+        ZoomIn => zoom(state, Some(0.1)),
+        ZoomOut => zoom(state, Some(-0.1)),
+        ZoomReset => zoom(state, None),
+        FontZoom(steps) => font_zoom(state, steps),
+        SetPreviewFont(id) => {
+            if state.config.preview_font != id {
+                state.config.preview_font = id;
+                state.touch_config();
+                crate::settings_model::apply_inner(state, false);
+            }
+        }
+        TogglePerfOverlay => state.perf.overlay = !state.perf.overlay,
+        ToggleProfessional => {
+            state.config.professional = !state.config.professional;
+            state.touch_config();
+            crate::settings_model::apply_inner(state, false);
+        }
+        OpenThemesFolder => open_folder(
+            state,
+            iron_sheets_core::themes::themes_dir(state.dirs),
+            tr("Cannot open themes folder: {error}"),
+        ),
+        OpenSnippetsFolder => open_folder(
+            state,
+            iron_sheets_core::themes::snippets_dir(state.dirs),
+            tr("Cannot open snippets folder: {error}"),
+        ),
+        ReloadThemes => crate::theme_load::reload(state),
+        OpenSettings => {
+            state.settings.open = true;
+        }
+        About => state
+            .status
+            .info(format!("iron sheets {}", env!("CARGO_PKG_VERSION"))),
+        _ => {}
+    }
+}
+
+pub(crate) fn open_folder(state: &mut CoreMut<'_>, dir: std::path::PathBuf, failed: &str) {
+    if let Err(e) = std::fs::create_dir_all(&dir)
+        .map_err(|e| e.to_string())
+        .and_then(|_| open::that_detached(&dir).map_err(|e| e.to_string()))
+    {
+        state.status.error(fill(failed, &[("error", &e)]));
+    }
+}
+
+fn set_view_mode(state: &mut CoreMut<'_>, m: ViewMode) {
+    let config = &*state.config;
+    if let Some(t) = state.tabs.active_tab_mut() {
+        t.view = if config.view_allowed(iron_sheets_core::FileKind::from_path(&t.path), m) {
+            m
+        } else {
+            ViewMode::Source
+        };
+    }
+}
+
+fn cycle_view_mode(state: &mut CoreMut<'_>) {
+    let config = &*state.config;
+    if let Some(t) = state.tabs.active_tab_mut() {
+        let live = config.view_allowed(
+            iron_sheets_core::FileKind::from_path(&t.path),
+            ViewMode::Live,
+        );
+        t.view = match t.view {
+            ViewMode::Source if live => ViewMode::Live,
+            ViewMode::Source | ViewMode::Live => ViewMode::Split,
+            ViewMode::Split => ViewMode::Preview,
+            ViewMode::Preview => ViewMode::Source,
+        };
+    }
+}
+
+fn zoom(state: &mut CoreMut<'_>, step: Option<f32>) {
+    let z = step.map_or(1.0, |s| state.config.ui_zoom + s);
+    state.config.ui_zoom = ((z * 10.0).round() / 10.0).clamp(0.5, 3.0);
+    if step.is_none() {
+        let d = iron_sheets_core::config::AppConfig::default();
+        state.config.editor_font_size = d.editor_font_size;
+        state.config.preview_font_size = d.preview_font_size;
+    }
+    state.status.info(fill(
+        tr("Zoom {percent} %"),
+        &[("percent", &format!("{:.0}", state.config.ui_zoom * 100.0))],
+    ));
+    state.touch_config();
+}
+
+fn font_zoom(state: &mut CoreMut<'_>, steps: i32) {
+    let c = &mut state.config;
+    let ed = (c.editor_font_size + steps as f32)
+        .round()
+        .clamp(FONT_MIN, FONT_MAX);
+    let pv = (c.preview_font_size + steps as f32)
+        .round()
+        .clamp(FONT_MIN, FONT_MAX);
+    if ed != c.editor_font_size || pv != c.preview_font_size {
+        (c.editor_font_size, c.preview_font_size) = (ed, pv);
+        state
+            .status
+            .info(fill(tr("Font {size} pt"), &[("size", &format!("{ed:.0}"))]));
+        state.touch_config();
+    }
+}

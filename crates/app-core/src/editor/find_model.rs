@@ -1,23 +1,23 @@
-//! Find / replace model: match scan, cache, current match, replace operations. No UI toolkit here.
-//! Plain text (ASCII case switch) or regular expressions (`regex` crate); no whole-word.
 use crate::docs::DocStore;
+use crate::editor::transaction::{Assoc, map_pos};
+use crate::platform::Waker;
 use crate::state::AppState;
 use crate::tabs::Tabs;
+use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Upper bound on matches kept for one document.
 pub const MAX_MATCHES: usize = 200_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
     pub b: Range<usize>,
-    /// Same range in chars (galley coordinates).
     pub c: Range<usize>,
 }
 
-/// All non-overlapping matches. Case-insensitive mode folds ASCII only (keeps byte offsets).
 pub fn scan(text: &str, query: &str, case: bool) -> Vec<Match> {
     let mut out = Vec::new();
     if query.is_empty() {
@@ -47,7 +47,6 @@ pub fn scan(text: &str, query: &str, case: bool) -> Vec<Match> {
     out
 }
 
-/// All non-empty, non-overlapping matches of `re`.
 pub fn scan_regex(text: &str, re: &Regex) -> Vec<Match> {
     let mut out = Vec::new();
     let (mut last_b, mut last_c) = (0usize, 0usize);
@@ -67,17 +66,123 @@ pub fn scan_regex(text: &str, re: &Regex) -> Vec<Match> {
     out
 }
 
-/// Last line of a regex error ("error: ..." detail) as the short message.
 fn short_error(full: &str) -> String {
     let l = full.lines().last().unwrap_or(full);
     l.strip_prefix("error: ").unwrap_or(l).to_string()
 }
 
-/// Compiled pattern for `(query, case)`; the error is `(short, full)`.
-struct Compiled {
-    query: String,
+type Compiled = Result<Regex, (String, String)>;
+
+fn compile(query: &str, case: bool) -> Compiled {
+    RegexBuilder::new(query)
+        .case_insensitive(!case)
+        .multi_line(true)
+        .size_limit(1 << 20)
+        .dfa_size_limit(1 << 20)
+        .build()
+        .map_err(|e| (short_error(&e.to_string()), e.to_string()))
+}
+
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+pub fn busy() -> bool {
+    BUSY.load(Ordering::Acquire) > 0
+}
+
+struct Busy;
+
+impl Busy {
+    fn new() -> Busy {
+        BUSY.fetch_add(1, Ordering::AcqRel);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Key {
+    tab: u64,
+    version: u64,
     case: bool,
-    re: Result<Regex, (String, String)>,
+    regex: bool,
+    query: String,
+}
+
+struct Job {
+    key: Key,
+    text: String,
+    re: Option<Compiled>,
+    _busy: Busy,
+}
+
+struct Done {
+    key: Key,
+    matches: Vec<Match>,
+    re: Option<Compiled>,
+    #[cfg(test)]
+    compiled: bool,
+}
+
+fn work(job: &Job) -> Done {
+    let key = job.key.clone();
+    if !key.regex {
+        let matches = scan(&job.text, &key.query, key.case);
+        return Done {
+            key,
+            matches,
+            re: None,
+            #[cfg(test)]
+            compiled: false,
+        };
+    }
+    #[cfg(test)]
+    let compiled = job.re.is_none();
+    let re = job
+        .re
+        .clone()
+        .unwrap_or_else(|| compile(&key.query, key.case));
+    let matches = re
+        .as_ref()
+        .map(|r| scan_regex(&job.text, r))
+        .unwrap_or_default();
+    Done {
+        key,
+        matches,
+        re: Some(re),
+        #[cfg(test)]
+        compiled,
+    }
+}
+
+fn worker(rx: Receiver<Job>, tx: Sender<Done>, waker: Arc<dyn Waker>) {
+    while let Ok(job) = rx.recv() {
+        let sent = tx.send(work(&job)).is_ok();
+        drop(job);
+        if !sent {
+            return;
+        }
+        waker.wake();
+    }
+}
+
+struct Worker {
+    tx: Sender<Job>,
+    rx: Receiver<Done>,
+}
+
+fn start(waker: Arc<dyn Waker>) -> Option<Worker> {
+    let (tx, jrx) = unbounded();
+    let (dtx, rx) = unbounded();
+    std::thread::Builder::new()
+        .name("iron-sheets-find".into())
+        .spawn(move || worker(jrx, dtx, waker))
+        .ok()?;
+    Some(Worker { tx, rx })
 }
 
 #[derive(Default)]
@@ -88,20 +193,20 @@ pub struct FindModel {
     pub query: String,
     pub replace: String,
     pub case: bool,
-    /// Query is a regular expression (`^`/`$` per line).
     pub regex: bool,
-    compiled: Option<Compiled>,
+    compiled: Option<(String, bool, Compiled)>,
     #[cfg(test)]
     compiles: usize,
     matches: Vec<Match>,
     cur: usize,
-    /// Cache key of `matches`: (document version, case, regex) plus `key_query`.
-    key: Option<(u64, bool, bool)>,
-    key_query: String,
+    placed: bool,
+    select_from: Option<(usize, u64)>,
+    shown: Option<Key>,
+    sent: Option<Key>,
+    worker: Option<Worker>,
 }
 
 impl FindModel {
-    /// Opens (or re-targets) the bar for tab `tab_id` in Find-only mode; a one-line `selection` becomes the query when newly opened.
     pub fn open_for(&mut self, tab_id: u64, selection: Option<&str>) {
         if !self.open || self.tab != tab_id {
             if let Some(s) = selection.filter(|s| !s.is_empty() && !s.contains('\n')) {
@@ -111,10 +216,11 @@ impl FindModel {
         self.open = true;
         self.show_replace = false;
         self.tab = tab_id;
-        self.key = None;
+        self.placed = false;
+        self.shown = None;
+        self.select_from = None;
     }
 
-    /// Opens (or re-targets) the bar with the Replace controls visible (`Ctrl+H`).
     pub fn open_replace_for(&mut self, tab_id: u64, selection: Option<&str>) {
         self.open_for(tab_id, selection);
         self.show_replace = true;
@@ -128,51 +234,54 @@ impl FindModel {
         self.open = false;
         self.show_replace = false;
         self.matches.clear();
-        self.key = None;
+        self.shown = None;
+        self.placed = false;
+        self.select_from = None;
     }
 
-    /// Forces a rescan on the next `refresh`.
-    pub fn invalidate(&mut self) {
-        self.key = None;
+    pub fn search_from(&mut self, at: usize, version: u64) {
+        self.shown = None;
+        self.placed = false;
+        self.select_from = Some((at, version));
     }
 
     pub fn toggle_case(&mut self) {
         self.case = !self.case;
-        self.key = None;
+        self.placed = false;
     }
 
     pub fn toggle_regex(&mut self) {
         self.regex = !self.regex;
-        self.key = None;
+        self.placed = false;
     }
 
-    /// Short message of an invalid pattern (regex mode only).
     pub fn error(&self) -> Option<&str> {
         self.compile_error().map(|e| e.0.as_str())
     }
 
-    /// The full compiler message, for a tooltip.
     pub fn error_detail(&self) -> Option<&str> {
         self.compile_error().map(|e| e.1.as_str())
     }
 
-    /// The compile error of the current query only (not of an earlier one, e.g. after the query was cleared).
     fn compile_error(&self) -> Option<&(String, String)> {
-        let c = self.compiled.as_ref().filter(|c| {
-            self.regex && !self.query.is_empty() && c.query == self.query && c.case == self.case
-        })?;
-        c.re.as_ref().err()
+        self.compiled
+            .as_ref()
+            .filter(|(q, case, _)| {
+                self.regex && !self.query.is_empty() && *q == self.query && *case == self.case
+            })?
+            .2
+            .as_ref()
+            .err()
     }
 
     fn regex_ref(&self) -> Option<&Regex> {
-        self.compiled.as_ref()?.re.as_ref().ok()
+        self.compiled.as_ref()?.2.as_ref().ok()
     }
 
     pub fn matches(&self) -> &[Match] {
         &self.matches
     }
 
-    /// Index of the current match (meaningful when `matches()` is not empty).
     pub fn current_index(&self) -> usize {
         self.cur
     }
@@ -181,66 +290,130 @@ impl FindModel {
         self.matches.get(self.cur)
     }
 
-    /// Rescans when the document version, query or case flag changed. On the first scan (or when the current index
-    /// fell off the end) the current match becomes the first one at or after byte `from`.
-    // shortcut: the scan runs on the UI thread (plain and regex), move it to a worker when large notes lag.
-    pub fn refresh(&mut self, text: &str, version: u64, from: usize) {
-        if self.key == Some((version, self.case, self.regex)) && self.key_query == self.query {
-            return;
+    fn is_current(&self, key: Option<&Key>, version: u64) -> bool {
+        key.is_some_and(|k| {
+            k.tab == self.tab
+                && k.version == version
+                && k.case == self.case
+                && k.regex == self.regex
+                && k.query == self.query
+        })
+    }
+
+    pub fn stale(&self, version: u64) -> bool {
+        !self.is_current(self.shown.as_ref(), version)
+    }
+
+    pub fn refresh(
+        &mut self,
+        text: &str,
+        version: u64,
+        from: usize,
+        waker: &Arc<dyn Waker>,
+    ) -> bool {
+        let selected = self.receive(from);
+        if self.sent.is_some() || !self.stale(version) {
+            return selected;
         }
-        let first = self.key.is_none();
-        self.key = Some((version, self.case, self.regex));
-        self.key_query.clear();
-        self.key_query.push_str(&self.query);
-        self.matches = if !self.regex {
-            scan(text, &self.query, self.case)
-        } else if self.query.is_empty() {
-            Vec::new()
-        } else {
-            self.compile();
-            self.regex_ref()
-                .map(|re| scan_regex(text, re))
-                .unwrap_or_default()
+        let key = Key {
+            version,
+            case: self.case,
+            regex: self.regex,
+            tab: self.tab,
+            query: self.query.clone(),
         };
-        if first || self.cur >= self.matches.len() {
+        let re = self
+            .compiled
+            .as_ref()
+            .filter(|(q, case, _)| *q == self.query && *case == self.case)
+            .map(|c| c.2.clone());
+        if self.query.is_empty() || (self.regex && re.as_ref().is_some_and(Result::is_err)) {
+            let done = Done {
+                key,
+                matches: Vec::new(),
+                re: None,
+                #[cfg(test)]
+                compiled: false,
+            };
+            return self.apply(done, from) | selected;
+        }
+        if self.worker.is_none() {
+            self.worker = start(waker.clone());
+        }
+        let job = Job {
+            key: key.clone(),
+            text: text.to_owned(),
+            re,
+            _busy: Busy::new(),
+        };
+        let job = match &self.worker {
+            Some(w) => match w.tx.send(job) {
+                Ok(()) => {
+                    self.sent = Some(key);
+                    return selected;
+                }
+                Err(e) => e.0,
+            },
+            None => job,
+        };
+        self.worker = None;
+        let done = work(&job);
+        self.apply(done, from) | selected
+    }
+
+    fn receive(&mut self, from: usize) -> bool {
+        let mut selected = false;
+        while let Some(r) = self.worker.as_ref().map(|w| w.rx.try_recv()) {
+            match r {
+                Ok(done) => {
+                    if self.sent.as_ref() == Some(&done.key) {
+                        self.sent = None;
+                    }
+                    if done.key.tab == self.tab {
+                        selected |= self.apply(done, from);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker = None;
+                    self.sent = None;
+                }
+            }
+        }
+        selected
+    }
+
+    fn apply(&mut self, done: Done, from: usize) -> bool {
+        let k = &done.key;
+        let same = k.case == self.case && k.regex == self.regex && k.query == self.query;
+        #[cfg(test)]
+        {
+            self.compiles += done.compiled as usize;
+        }
+        if let Some(re) = done.re {
+            self.compiled = Some((k.query.clone(), k.case, re));
+        }
+        self.matches = done.matches;
+        let select = same && self.select_from.is_some_and(|(_, v)| k.version >= v);
+        let at = if select {
+            self.select_from.take().map(|s| s.0)
+        } else if (same && !self.placed) || self.cur >= self.matches.len() {
+            Some(from)
+        } else {
+            None
+        };
+        if let Some(at) = at {
             self.cur = self
                 .matches
                 .iter()
-                .position(|m| m.b.start >= from)
+                .position(|m| m.b.start >= at)
                 .unwrap_or(0);
         }
+        self.placed |= same;
+        self.shown = Some(done.key);
+        select
     }
 
-    /// Compiles the query unless the cached pattern is for the same (query, case).
-    fn compile(&mut self) {
-        if self
-            .compiled
-            .as_ref()
-            .is_some_and(|c| c.query == self.query && c.case == self.case)
-        {
-            return;
-        }
-        #[cfg(test)]
-        {
-            self.compiles += 1;
-        }
-        let re = RegexBuilder::new(&self.query)
-            .case_insensitive(!self.case)
-            .multi_line(true)
-            // Bounds compile time of pathological patterns (they show as "bad regex").
-            .size_limit(1 << 20)
-            .dfa_size_limit(1 << 20)
-            .build()
-            .map_err(|e| (short_error(&e.to_string()), e.to_string()));
-        self.compiled = Some(Compiled {
-            query: self.query.clone(),
-            case: self.case,
-            re,
-        });
-    }
-
-    /// Replacement text for match `m` of `text`: literal in plain mode; in regex mode `$1`/`${name}`/`$$` expanded.
-    /// None when the match no longer sits where it was found (stale).
     fn replacement(&self, text: &str, m: &Match) -> Option<Cow<'_, str>> {
         if !self.regex {
             return Some(Cow::Borrowed(&self.replace));
@@ -254,7 +427,6 @@ impl FindModel {
         Some(Cow::Owned(s))
     }
 
-    /// Moves the current match by `step` (wrapping) and returns its byte range.
     pub fn go(&mut self, step: isize) -> Option<Range<usize>> {
         let n = self.matches.len();
         if n == 0 {
@@ -264,12 +436,11 @@ impl FindModel {
         self.current().map(|m| m.b.clone())
     }
 
-    /// "cur/total" label of the bar.
     pub fn label(&self) -> String {
         if self.query.is_empty() {
             "-/-".to_string()
         } else if self.error().is_some() {
-            "bad regex".to_string()
+            crate::i18n::tr("bad regex").to_string()
         } else if self.matches.is_empty() {
             "0/0".to_string()
         } else {
@@ -277,20 +448,31 @@ impl FindModel {
         }
     }
 
-    /// Selects the current match in tab `ti`. Returns true when a selection was requested.
     pub fn select_current<U>(&self, state: &mut AppState<U>, ti: usize) -> bool {
-        self.select_current_parts(&mut state.tabs, ti)
-    }
-
-    fn select_current_parts(&self, tabs: &mut Tabs, ti: usize) -> bool {
-        if let (Some(m), Some(tab)) = (self.matches.get(self.cur), tabs.tabs.get_mut(ti)) {
-            tab.pending_cursor = Some(m.b.clone());
-            return true;
+        let (Some(m), Some(shown), Some(tab)) = (
+            self.matches.get(self.cur),
+            self.shown.as_ref(),
+            state.tabs.tabs.get_mut(ti),
+        ) else {
+            return false;
+        };
+        let Some(steps) = state
+            .docs
+            .get(&tab.path)
+            .and_then(|d| d.changes_since(shown.version))
+        else {
+            return false;
+        };
+        let mut r = m.b.clone();
+        for edits in steps {
+            let at = |p, a| map_pos(edits.iter().cloned(), p, a);
+            let start = at(r.start, Assoc::After);
+            r = start..at(r.end, Assoc::Before).max(start);
         }
-        false
+        tab.pending_cursor = Some(r);
+        true
     }
 
-    /// Replaces the current match in tab `ti`; the cursor goes behind the replacement. True when the text changed.
     pub fn replace_current<U>(&self, state: &mut AppState<U>, ti: usize) -> bool {
         self.replace_current_parts(&mut state.tabs, &mut state.docs, ti)
     }
@@ -302,10 +484,12 @@ impl FindModel {
         let Some(path) = tabs.tabs.get(ti).map(|t| t.path.clone()) else {
             return false;
         };
-        let Some(doc) = docs.get_mut(&path).filter(|d| !d.read_only) else {
+        let Some(doc) = docs
+            .get_mut(&path)
+            .filter(|d| !d.read_only && !self.stale(d.version))
+        else {
             return false;
         };
-        // Stale match (doc moved on): refuse; the next frame rescans.
         let Some(rep) = self.replacement(&doc.text, &m) else {
             return false;
         };
@@ -317,7 +501,6 @@ impl FindModel {
         ok
     }
 
-    /// Replaces the current match, then rescans and selects the first match behind the replacement (wrapping).
     pub fn replace_and_select_next<U>(&mut self, state: &mut AppState<U>, ti: usize) -> bool {
         self.replace_and_select_next_parts(&mut state.tabs, &mut state.docs, ti)
     }
@@ -334,14 +517,11 @@ impl FindModel {
         let tab = &tabs.tabs[ti];
         let at = tab.pending_cursor.as_ref().map_or(0, |r| r.start);
         if let Some(d) = docs.get(&tab.path) {
-            self.key = None;
-            self.refresh(&d.text, d.version, at);
-            self.select_current_parts(tabs, ti);
+            self.search_from(at, d.version);
         }
         true
     }
 
-    /// Replaces every match in tab `ti` with one edit; the cursor goes to the start of the replaced span.
     pub fn replace_all<U>(&self, state: &mut AppState<U>, ti: usize) -> bool {
         self.replace_all_parts(&mut state.tabs, &mut state.docs, ti)
     }
@@ -357,7 +537,7 @@ impl FindModel {
         let Some(doc) = docs.get_mut(&path) else {
             return false;
         };
-        if doc.read_only {
+        if doc.read_only || self.stale(doc.version) {
             return false;
         }
         let mut new = String::with_capacity(e - s);
@@ -381,6 +561,55 @@ impl FindModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    fn sync(f: &mut FindModel, text: &str, version: u64, from: usize) -> bool {
+        let w: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut selected = f.refresh(text, version, from, &w);
+        while f.stale(version) {
+            assert!(Instant::now() < deadline, "the find worker answers");
+            std::thread::sleep(Duration::from_millis(1));
+            selected |= f.refresh(text, version, from, &w);
+        }
+        selected
+    }
+
+    #[test]
+    fn matches_come_from_the_worker_and_stay_until_new_ones_arrive() {
+        let mut f = FindModel {
+            query: "ab".into(),
+            ..Default::default()
+        };
+        sync(&mut f, "ab ab", 1, 0);
+        assert_eq!(f.matches().len(), 2);
+        let w: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        f.refresh("ab ab ab", 2, 0, &w);
+        assert!(f.stale(2) && f.sent.is_some());
+        assert_eq!(f.matches().len(), 2, "the old matches stay meanwhile");
+        sync(&mut f, "ab ab ab", 2, 0);
+        assert_eq!((f.matches().len(), f.stale(2)), (3, false));
+        f.refresh("ab ab ab", 2, 0, &w);
+        assert!(f.sent.is_none(), "same text and query: no job");
+        f.query = "a".into();
+        f.refresh("ab ab ab", 2, 0, &w);
+        assert!(f.stale(2), "a new query is stale until the worker answers");
+        sync(&mut f, "ab ab ab", 2, 0);
+        assert_eq!(f.matches().len(), 3);
+    }
+
+    #[test]
+    fn a_new_query_selects_the_first_match_from_where_it_started() {
+        let mut f = FindModel {
+            query: "x".into(),
+            ..Default::default()
+        };
+        sync(&mut f, "x x x", 1, 0);
+        f.search_from(1, 1);
+        assert!(sync(&mut f, "x x x", 1, 4), "the result asks to select");
+        assert_eq!(f.current_index(), 1, "from the search start, not the caret");
+        assert!(!sync(&mut f, "x x x", 1, 4));
+    }
 
     #[test]
     fn scan_counts_chars_and_bytes() {
@@ -396,7 +625,6 @@ mod tests {
         assert!(scan("abc", "", false).is_empty());
         assert_eq!(scan("aaaa", "aa", true).len(), 2, "non-overlapping");
         assert!(scan("abc", "x", false).is_empty());
-        // Case folding is ASCII only: non-ASCII letters match exactly.
         assert_eq!(scan("\u{c9}", "\u{e9}", false).len(), 0);
     }
 
@@ -407,21 +635,19 @@ mod tests {
             ..Default::default()
         };
         let text = "ab x ab y AB";
-        f.refresh(text, 1, 3);
+        sync(&mut f, text, 1, 3);
         assert_eq!(f.matches().len(), 3);
         assert_eq!(f.current_index(), 1, "first match at or after the cursor");
         assert_eq!(f.label(), "2/3");
         assert_eq!(f.go(1), Some(10..12));
         assert_eq!(f.go(1), Some(0..2), "wraps forward");
         assert_eq!(f.go(-1), Some(10..12), "wraps backward");
-        // Same key: no rescan, current kept.
-        f.refresh(text, 1, 0);
+        sync(&mut f, text, 1, 0);
         assert_eq!(f.current_index(), 2);
-        // New version rescans; the index is kept while it is valid.
-        f.refresh("ab ab ab", 2, 0);
+        sync(&mut f, "ab ab ab", 2, 0);
         assert_eq!(f.matches().len(), 3);
         assert_eq!(f.current_index(), 2);
-        f.refresh("ab", 3, 0);
+        sync(&mut f, "ab", 3, 0);
         assert_eq!(
             f.current_index(),
             0,
@@ -434,13 +660,13 @@ mod tests {
         let mut f = FindModel::default();
         assert_eq!(f.label(), "-/-");
         f.query = "AB".into();
-        f.refresh("ab AB", 1, 0);
+        sync(&mut f, "ab AB", 1, 0);
         assert_eq!(f.matches().len(), 2);
         f.toggle_case();
-        f.refresh("ab AB", 1, 0);
+        sync(&mut f, "ab AB", 1, 0);
         assert_eq!(f.matches().len(), 1);
         f.query = "zz".into();
-        f.refresh("ab AB", 1, 0);
+        sync(&mut f, "ab AB", 1, 0);
         assert_eq!(f.label(), "0/0");
         assert_eq!(f.go(1), None);
     }
@@ -472,7 +698,7 @@ mod tests {
     #[test]
     fn regex_offsets_in_bytes_and_chars() {
         let mut f = rx(r"b+");
-        f.refresh("\u{e9}\u{e9} bb x b", 1, 0);
+        sync(&mut f, "\u{e9}\u{e9} bb x b", 1, 0);
         assert_eq!(f.matches()[0], Match { b: 5..7, c: 3..5 });
         assert_eq!(f.matches()[1], Match { b: 10..11, c: 8..9 });
     }
@@ -480,18 +706,18 @@ mod tests {
     #[test]
     fn regex_case_multiline_and_empty_matches() {
         let mut f = rx("^ab");
-        f.refresh("ab\nxab\nab", 1, 0);
+        sync(&mut f, "ab\nxab\nab", 1, 0);
         assert_eq!(f.matches().len(), 2, "^ is per line");
         f.case = false;
         f.query = "AB$".into();
-        f.refresh("ab\nabx\nAb", 1, 0);
+        sync(&mut f, "ab\nabx\nAb", 1, 0);
         assert_eq!(f.matches().len(), 2, "case-insensitive, $ per line");
         let mut f = rx("a*");
-        f.refresh("baab", 1, 0);
+        sync(&mut f, "baab", 1, 0);
         assert_eq!(f.matches().len(), 1, "empty matches skipped");
         assert_eq!(f.matches()[0].b, 1..3);
         let mut f = rx("^");
-        f.refresh("a\nb", 1, 0);
+        sync(&mut f, "a\nb", 1, 0);
         assert!(f.matches().is_empty());
         assert_eq!(f.error(), None);
     }
@@ -499,18 +725,18 @@ mod tests {
     #[test]
     fn invalid_regex_reports_and_matches_nothing() {
         let mut f = rx("(ab");
-        f.refresh("(ab ab", 1, 0);
+        sync(&mut f, "(ab ab", 1, 0);
         assert!(f.matches().is_empty());
         assert!(f.error().is_some_and(|e| !e.contains('\n')));
         assert!(f.error_detail().is_some());
         assert_eq!(f.label(), "bad regex");
         f.query.clear();
-        f.refresh("(ab ab", 1, 0);
+        sync(&mut f, "(ab ab", 1, 0);
         assert_eq!(f.error(), None, "a cleared query shows no stale error");
         f.query = "(ab".into();
-        f.refresh("(ab ab", 1, 0);
+        sync(&mut f, "(ab ab", 1, 0);
         f.toggle_regex();
-        f.refresh("(ab ab", 1, 0);
+        sync(&mut f, "(ab ab", 1, 0);
         assert_eq!(
             (f.error(), f.matches().len()),
             (None, 1),
@@ -521,11 +747,11 @@ mod tests {
     #[test]
     fn compiled_regex_is_reused_across_versions() {
         let mut f = rx("a+");
-        f.refresh("aa", 1, 0);
-        f.refresh("aa a", 2, 0);
+        sync(&mut f, "aa", 1, 0);
+        sync(&mut f, "aa a", 2, 0);
         assert_eq!((f.compiles, f.matches().len()), (1, 2));
         f.toggle_case();
-        f.refresh("aa a", 2, 0);
+        sync(&mut f, "aa a", 2, 0);
         assert_eq!(f.compiles, 2);
     }
 
@@ -557,7 +783,7 @@ mod tests {
                 ..Default::default()
             };
             let doc = state.docs.get(&state.vault_path("n.md")).expect("doc");
-            f.refresh(&doc.text, doc.version, 0);
+            sync(&mut f, &doc.text, doc.version, 0);
             f
         }
 
@@ -580,9 +806,32 @@ mod tests {
             let mut f = model(&state, "a", "aa");
             assert!(f.replace_and_select_next(&mut state, 0));
             assert_eq!(text(&state), "aa a a");
-            // Skips the replacement text itself: next match is the old second `a` (now at byte 3).
+            assert_eq!(state.tabs.tabs[0].pending_cursor, Some(2..2));
+            assert!(
+                !f.replace_current(&mut state, 0),
+                "stale matches replace nothing"
+            );
+            assert!(
+                settle(&mut f, &state),
+                "the next match is selected once found"
+            );
+            assert!(f.select_current(&mut state, 0));
             assert_eq!(state.tabs.tabs[0].pending_cursor, Some(3..4));
             assert!(!f.replace_and_select_next(&mut state, 9));
+        }
+
+        #[test]
+        fn a_stale_match_is_selected_where_it_moved() {
+            let (_d, mut state) = setup("one two");
+            let f = model(&state, "two", "");
+            let p = state.vault_path("n.md");
+            state
+                .docs
+                .get_mut(&p)
+                .expect("doc")
+                .apply_edit(0..0, "zero ");
+            assert!(f.select_current(&mut state, 0));
+            assert_eq!(state.tabs.tabs[0].pending_cursor, Some(9..12));
         }
 
         #[test]
@@ -607,6 +856,11 @@ mod tests {
             assert!(!none.replace_all(&mut state, 0));
         }
 
+        fn settle<U>(f: &mut FindModel, state: &AppState<U>) -> bool {
+            let doc = state.docs.get(&state.vault_path("n.md")).expect("doc");
+            sync(f, &doc.text, doc.version, 0)
+        }
+
         fn rmodel<U>(state: &AppState<U>, query: &str, replace: &str, regex: bool) -> FindModel {
             let mut f = FindModel {
                 query: query.into(),
@@ -616,7 +870,7 @@ mod tests {
                 ..Default::default()
             };
             let doc = state.docs.get(&state.vault_path("n.md")).expect("doc");
-            f.refresh(&doc.text, doc.version, 0);
+            sync(&mut f, &doc.text, doc.version, 0);
             f
         }
 
@@ -626,7 +880,7 @@ mod tests {
             let mut f = rmodel(&state, r"(?P<k>k\d)=(v\d)", "$2=${k} $$", true);
             assert!(f.replace_current(&mut state, 0));
             assert_eq!(text(&state), "v1=k1 $ k2=v2");
-            f.refresh(&text(&state), 99, 0);
+            settle(&mut f, &state);
             let v0 = state
                 .docs
                 .get(&state.vault_path("n.md"))
@@ -650,8 +904,9 @@ mod tests {
             let mut f = rmodel(&state, r"a(\d)", "<$1>", true);
             assert!(f.replace_and_select_next(&mut state, 0));
             assert_eq!(text(&state), "<1> a2");
+            settle(&mut f, &state);
+            assert!(f.select_current(&mut state, 0));
             assert_eq!(state.tabs.tabs[0].pending_cursor, Some(4..6));
-            // The doc changed behind the model's back: refuse instead of replacing the wrong range.
             let p = state.vault_path("n.md");
             state.docs.get_mut(&p).expect("doc").apply_edit(0..0, "zz");
             assert!(!f.replace_current(&mut state, 0));

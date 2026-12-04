@@ -1,17 +1,16 @@
-//! Quick switcher and command palette: candidate cache, ranking, selection and activation. No UI toolkit here.
-//!
-//! Prefix `>` in files mode switches to commands, `#` lists tags.
 use crate::command::{Command, all_commands};
+use crate::i18n::{Lang, fill, tr, trn};
 use crate::keymap::Keymap;
 use crate::state::AppState;
 use crate::tabs::Tabs;
-use iron_sheets_core::fuzzy::{fuzzy_match, fuzzy_rank};
+use iron_sheets_core::fuzzy::fuzzy_rank;
 use iron_sheets_core::index::{Index, Indexer};
-use std::hash::{Hash, Hasher};
+use iron_sheets_core::tree::TreeModel;
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-/// Maximum rows shown.
 pub const LIMIT: usize = 100;
+const MAX_UNINDEXED: usize = 5_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PaletteMode {
@@ -20,7 +19,6 @@ pub enum PaletteMode {
     Commands,
 }
 
-/// What the query currently selects (mode plus prefix).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effective {
     Files,
@@ -32,8 +30,9 @@ pub enum Effective {
 pub enum RowKind {
     File(PathBuf),
     Create(String),
-    /// Index into `all_commands()`.
     Cmd(usize),
+    #[cfg(feature = "plugins")]
+    PluginCmd(std::sync::Arc<str>),
     Tag(String),
 }
 
@@ -42,14 +41,11 @@ pub struct Row {
     pub kind: RowKind,
     pub name: String,
     pub dir: String,
-    /// Matched char indices within `name`.
     pub name_pos: Vec<u32>,
-    /// Matched char indices within `dir`.
     pub dir_pos: Vec<u32>,
     pub hint: String,
 }
 
-/// Selection movement from the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
     Down,
@@ -65,11 +61,10 @@ struct Cand {
     rel: String,
     name_off: u32,
     stem_lc: String,
-    /// Folded like the fuzzy matcher does, for the cheap subsequence pre-filter.
     rel_lc: Vec<char>,
 }
 
-fn fold(c: char) -> char {
+pub(crate) fn fold(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_lowercase();
     }
@@ -92,12 +87,54 @@ fn split_rel(rel: &str) -> (String, String) {
     }
 }
 
+fn rel_in(roots: &[PathBuf], path: &Path) -> Option<String> {
+    let root = roots
+        .iter()
+        .filter(|r| path.starts_with(r))
+        .max_by_key(|r| r.as_os_str().len())?;
+    let parts: Vec<_> = path
+        .strip_prefix(root)
+        .ok()?
+        .iter()
+        .map(|c| c.to_string_lossy())
+        .collect();
+    (!parts.is_empty() && !parts.iter().any(|c| c.starts_with('.'))).then(|| parts.join("/"))
+}
+
+fn path_key(path: &Path) -> u64 {
+    rustc_hash::FxBuildHasher.hash_one(path.as_os_str())
+}
+
+fn name_off(rel: &str) -> u32 {
+    rel.rfind('/')
+        .map_or(0, |i| rel[..=i].chars().count() as u32)
+}
+
+fn match_row(path: &Path, rel: &str, name_off: u32, positions: &[u32], hint: &str) -> Row {
+    let (name, dir) = split_rel(rel);
+    Row {
+        kind: RowKind::File(path.to_path_buf()),
+        name,
+        dir,
+        name_pos: positions
+            .iter()
+            .filter(|&&p| p >= name_off)
+            .map(|p| p - name_off)
+            .collect(),
+        dir_pos: positions
+            .iter()
+            .filter(|&&p| p < name_off)
+            .copied()
+            .collect(),
+        hint: hint.to_string(),
+    }
+}
+
 fn row_for_path(ix: Option<&Index>, path: &Path, hint: &str, untitled: bool) -> Row {
-    // An untitled note lives in the app data folder, which is not shown.
     let (name, dir) = if untitled {
         (
             crate::command::untitled_title(path),
-            "not saved to a folder".to_string(),
+            tr("not saved to a folder").to_string(),
         )
     } else {
         match ix.and_then(|ix| ix.by_path(path).and_then(|id| ix.get(id))) {
@@ -122,37 +159,37 @@ fn row_for_path(ix: Option<&Index>, path: &Path, hint: &str, untitled: bool) -> 
     }
 }
 
-/// Cache key of the ranked rows: (effective mode, query, index generation, tabs signature for the empty query).
-type RankKey = (Effective, String, u64, u64, bool);
+type RankKey = (Effective, String, u64, u64, bool, Lang);
 
-/// While the palette is open the candidate list is rebuilt at most this often when only the index changed (a scan bumps
-/// its generation about every 50 ms).
 const REBUILD_EVERY: std::time::Duration = std::time::Duration::from_millis(150);
+
+const RECENT_COMMANDS: usize = 5;
 
 #[derive(Default)]
 pub struct PaletteModel {
     pub open: bool,
     pub mode: PaletteMode,
     pub query: String,
-    /// Incremented by every `begin`; a frontend resets its focus/scroll state when it changes.
     pub open_seq: u32,
     sel: usize,
     cands: Vec<Cand>,
     cands_gen: Option<u64>,
-    /// Candidates passing the subsequence test for `pool_q`; typing more characters narrows it.
     pool: Vec<u32>,
     pool_q: Vec<char>,
     cands_at: Option<std::time::Instant>,
-    /// A newer index generation is waiting for `REBUILD_EVERY` to pass: the frontend repaints soon.
     throttled: bool,
-    /// Notes known while the index is still scanning.
     indexing: Option<u32>,
+    unindexed: Vec<(PathBuf, String)>,
+    unindexed_key: Option<(Option<u64>, u64)>,
     rows: Vec<Row>,
     last: Option<RankKey>,
+    #[cfg(feature = "plugins")]
+    plugin_cmds: Vec<crate::plugins::PluginCmd>,
+    #[cfg(feature = "plugins")]
+    plugin_gen: u64,
 }
 
 impl PaletteModel {
-    /// Opens in `mode` with an empty query and the first row selected.
     pub fn begin(&mut self, mode: PaletteMode) {
         self.open = true;
         self.open_seq = self.open_seq.wrapping_add(1);
@@ -186,21 +223,27 @@ impl PaletteModel {
         }
     }
 
-    /// Placeholder text of the query field.
     pub fn placeholder(&self) -> &'static str {
         match self.eff().0 {
-            Effective::Commands => "Run a command...",
-            Effective::Tags => "Search a tag...",
-            Effective::Files => "Open note (type > for commands, # for tags)",
+            Effective::Commands => tr("Run a command..."),
+            Effective::Tags => tr("Search a tag..."),
+            Effective::Files => tr("Open note (type > for commands, # for tags)"),
         }
     }
 
-    /// "Indexing... N notes" while the index is still being built (the list may be incomplete), else `None`.
-    pub fn status(&self) -> Option<String> {
-        self.indexing.map(|n| format!("Indexing... {n} notes"))
+    pub fn footer(&self) -> &'static str {
+        match self.eff().0 {
+            Effective::Commands => tr("Enter run  |  Esc close"),
+            Effective::Tags => tr("Enter search  |  Esc close"),
+            Effective::Files => tr("Enter open  |  Ctrl+Enter new tab  |  Esc close"),
+        }
     }
 
-    /// True when a refresh was postponed: ask for another frame in `REBUILD_EVERY`.
+    pub fn status(&self) -> Option<String> {
+        self.indexing
+            .map(|n| trn("Indexing... {n} note", "Indexing... {n} notes", n as usize))
+    }
+
     pub fn throttled(&self) -> bool {
         self.throttled
     }
@@ -213,7 +256,6 @@ impl PaletteModel {
         self.sel
     }
 
-    /// The note the selected row would open (for reading it in the background while the user is still choosing).
     pub fn selected_file(&self) -> Option<&std::path::Path> {
         match self.rows.get(self.sel).map(|r| &r.kind) {
             Some(RowKind::File(p)) => Some(p.as_path()),
@@ -221,12 +263,10 @@ impl PaletteModel {
         }
     }
 
-    /// The query text was edited: selection returns to the top.
     pub fn query_changed(&mut self) {
         self.sel = 0;
     }
 
-    /// Moves the selection; returns true when it changed.
     pub fn nav(&mut self, nav: Nav) -> bool {
         let n = self.rows.len();
         let old = self.sel;
@@ -253,21 +293,39 @@ impl PaletteModel {
         self.sel != old
     }
 
-    /// Candidate cache per index generation; ranking only when mode, query or (for the empty query) tabs change.
-    /// Never blocks the UI thread if the index write lock is briefly held.
     pub fn refresh<U>(&mut self, state: &AppState<U>) {
+        #[cfg(feature = "plugins")]
+        {
+            let cmds = state
+                .modules
+                .get::<crate::plugins::PluginHost>(crate::modules::PLUGINS)
+                .map_or(&[][..], |h| h.commands());
+            if cmds != self.plugin_cmds.as_slice() {
+                self.plugin_cmds = cmds.to_vec();
+                self.plugin_gen += 1;
+            }
+        }
         let st = state.indexer.status();
         self.refresh_with_parts(
             &state.indexer,
             &state.tabs,
             &state.keymap,
+            &state.config,
+            (&state.tree, &state.workspace.roots),
             st.scanning.then_some(st.notes),
         );
     }
 
     #[cfg(test)]
     fn refresh_with<U>(&mut self, state: &AppState<U>, scanning: Option<u32>) {
-        self.refresh_with_parts(&state.indexer, &state.tabs, &state.keymap, scanning);
+        self.refresh_with_parts(
+            &state.indexer,
+            &state.tabs,
+            &state.keymap,
+            &state.config,
+            (&state.tree, &state.workspace.roots),
+            scanning,
+        );
     }
 
     fn refresh_with_parts(
@@ -275,13 +333,15 @@ impl PaletteModel {
         indexer: &Indexer,
         tabs: &Tabs,
         keymap: &Keymap,
+        config: &iron_sheets_core::config::AppConfig,
+        (tree, roots): (&TreeModel, &[PathBuf]),
         scanning: Option<u32>,
     ) {
+        let recent = &config.palette_recent;
         let (eff, q) = self.eff();
         let q = q.to_string();
         let ix_arc = indexer.index();
         let ix = ix_arc.try_read();
-        // No index yet (the first scan holds the lock) counts as indexing, whatever the indexer reports.
         let scanning = scanning.or((ix.is_none() && self.cands_gen.is_none()).then_some(0));
         self.indexing = scanning.map(|n| n.max(self.cands.len() as u32));
         let gen_ = match (&ix, self.cands_gen) {
@@ -297,18 +357,12 @@ impl PaletteModel {
                     self.cands_at = Some(std::time::Instant::now());
                     self.pool_q.clear();
                     let mut cands = Vec::with_capacity(ix.len());
-                    cands.extend(ix.notes().map(|n| {
-                        let name_off = n
-                            .rel
-                            .rfind('/')
-                            .map_or(0, |i| n.rel[..=i].chars().count() as u32);
-                        Cand {
-                            path: n.path.clone(),
-                            rel: n.rel.clone(),
-                            name_off,
-                            stem_lc: n.stem.to_lowercase(),
-                            rel_lc: n.rel.chars().map(fold).collect(),
-                        }
+                    cands.extend(ix.notes().map(|n| Cand {
+                        path: n.path.clone(),
+                        rel: n.rel.clone(),
+                        name_off: name_off(&n.rel),
+                        stem_lc: n.stem.to_lowercase(),
+                        rel_lc: n.rel.chars().map(fold).collect(),
                     }));
                     self.cands = cands;
                 }
@@ -321,7 +375,6 @@ impl PaletteModel {
                 }
                 g
             }
-            // The first scan holds the lock: show what is known without the index (the open tabs for an empty query).
             (None, None) => {
                 if eff == Effective::Tags {
                     return;
@@ -334,63 +387,132 @@ impl PaletteModel {
             for t in &tabs.tabs {
                 t.path.hash(&mut h);
             }
-            tabs.closed.hash(&mut h);
+            tabs.closed.iter().for_each(|c| c.path.hash(&mut h));
+            tabs.recent.hash(&mut h);
             h.finish()
+        } else if eff == Effective::Commands {
+            let mut h = rustc_hash::FxHasher::default();
+            if q.trim().is_empty() {
+                recent.hash(&mut h);
+                config.module_live.hash(&mut h);
+                config.module_plugins.hash(&mut h);
+            }
+            #[cfg(feature = "plugins")]
+            self.plugin_gen.hash(&mut h);
+            h.finish()
+        } else if eff == Effective::Files && self.indexing.is_some() {
+            tree.rows_gen()
         } else {
             0
         };
+        let lang = crate::i18n::current();
         if self.last.as_ref().is_some_and(|l| {
-            l.0 == eff && l.1 == q && l.2 == gen_ && l.3 == sig && l.4 == self.indexing.is_some()
+            l.0 == eff
+                && l.1 == q
+                && l.2 == gen_
+                && l.3 == sig
+                && l.4 == self.indexing.is_some()
+                && l.5 == lang
         }) {
             return;
         }
-        self.last = Some((eff, q.clone(), gen_, sig, self.indexing.is_some()));
+        self.last = Some((eff, q.clone(), gen_, sig, self.indexing.is_some(), lang));
         self.rows = match eff {
             Effective::Files => {
                 if !q.trim().is_empty() {
                     self.update_pool(&q);
+                    let key = Some((self.cands_gen, tree.rows_gen()));
+                    if self.indexing.is_some() && self.unindexed_key != key {
+                        self.unindexed_key = key;
+                        let known: rustc_hash::FxHashSet<u64> =
+                            self.cands.iter().map(|c| path_key(&c.path)).collect();
+                        self.unindexed = tree
+                            .loaded_files()
+                            .filter(|e| e.kind.is_note() && !known.contains(&path_key(&e.path)))
+                            .filter_map(|e| Some((e.path.clone(), rel_in(roots, &e.path)?)))
+                            .take(MAX_UNINDEXED)
+                            .collect();
+                    } else if self.indexing.is_none() && self.unindexed_key.is_some() {
+                        self.unindexed_key = None;
+                        self.unindexed = Vec::new();
+                    }
                 }
                 self.file_rows_parts(ix.as_deref(), tabs, &q)
             }
             Effective::Commands => {
                 let cmds = all_commands();
-                let mk = |i: usize, pos: Vec<u32>| Row {
-                    kind: RowKind::Cmd(i),
-                    name: cmds[i].title.to_string(),
-                    dir: String::new(),
-                    name_pos: pos,
-                    dir_pos: Vec::new(),
-                    hint: keymap.hint(i).to_string(),
+                let mk = |kind: RowKind, pos: Vec<u32>| {
+                    let (name, hint) = match &kind {
+                        #[cfg(feature = "plugins")]
+                        RowKind::PluginCmd(id) => self
+                            .plugin_cmds
+                            .iter()
+                            .find(|c| c.id == *id)
+                            .map(|c| (c.title.clone(), c.plugin.clone()))
+                            .unwrap_or_default(),
+                        RowKind::Cmd(i) => {
+                            (tr(cmds[*i].title).to_string(), keymap.hint(*i).to_string())
+                        }
+                        _ => Default::default(),
+                    };
+                    Row {
+                        kind,
+                        name,
+                        dir: String::new(),
+                        name_pos: pos,
+                        dir_pos: Vec::new(),
+                        hint,
+                    }
                 };
-                fuzzy_rank(
-                    &q,
-                    cmds.iter().enumerate().map(|(i, c)| (i, c.title)),
-                    LIMIT,
-                )
-                .into_iter()
-                .map(|(i, m)| mk(i, m.positions.to_vec()))
-                .collect()
+                let shown = cmds
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !crate::command::hidden(config, c.id))
+                    .map(|(i, c)| (RowKind::Cmd(i), tr(c.title)));
+                #[cfg(feature = "plugins")]
+                let shown = shown.chain(
+                    self.plugin_cmds
+                        .iter()
+                        .map(|c| (RowKind::PluginCmd(c.id.clone()), c.title.as_str())),
+                );
+                let ranked = fuzzy_rank(&q, shown, LIMIT)
+                    .into_iter()
+                    .map(|(k, m)| mk(k, m.positions.to_vec()));
+                if q.trim().is_empty() {
+                    let top: Vec<usize> = recent
+                        .iter()
+                        .filter_map(|id| cmds.iter().position(|c| c.id == id))
+                        .collect();
+                    top.iter()
+                        .map(|&i| mk(RowKind::Cmd(i), Vec::new()))
+                        .chain(
+                            ranked
+                                .filter(|r| !matches!(r.kind, RowKind::Cmd(i) if top.contains(&i))),
+                        )
+                        .take(LIMIT)
+                        .collect()
+                } else {
+                    ranked.collect()
+                }
             }
             Effective::Tags => ix
                 .as_deref()
                 .map(|ix| {
-                    ix.all_tags()
+                    let tags = ix.all_tags();
+                    let named = tags.iter().map(|(t, n)| {
+                        let t = t.trim_start_matches('#');
+                        ((t, *n), t)
+                    });
+                    fuzzy_rank(&q, named, LIMIT)
                         .into_iter()
-                        .filter_map(|(t, n)| {
-                            let t = t.trim_start_matches('#').to_string();
-                            let m = fuzzy_match(&q, &t)?;
-                            let row = Row {
-                                name: format!("#{t}"),
-                                dir: format!("{n} notes"),
-                                name_pos: m.positions.iter().map(|p| p + 1).collect(),
-                                dir_pos: Vec::new(),
-                                hint: String::new(),
-                                kind: RowKind::Tag(t),
-                            };
-                            Some((m.score, row))
+                        .map(|((t, n), m)| Row {
+                            name: format!("#{t}"),
+                            name_pos: m.positions.iter().map(|p| p + 1).collect(),
+                            dir: trn("{n} note", "{n} notes", n as usize),
+                            dir_pos: Vec::new(),
+                            hint: String::new(),
+                            kind: RowKind::Tag(t.to_string()),
                         })
-                        .take(LIMIT)
-                        .map(|(_, r)| r)
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -420,15 +542,25 @@ impl PaletteModel {
             let mut seen = rustc_hash::FxHashSet::default();
             for t in &tabs.tabs {
                 if !t.is_empty() && seen.insert(t.path.clone()) {
-                    rows.push(row_for_path(ix, &t.path, "open", tabs.is_untitled(&t.path)));
+                    rows.push(row_for_path(
+                        ix,
+                        &t.path,
+                        tr("open"),
+                        tabs.is_untitled(&t.path),
+                    ));
                 }
             }
-            for p in tabs.closed.iter().rev() {
+            for (p, hint) in tabs
+                .recent
+                .iter()
+                .map(|p| (p, tr("recent")))
+                .chain(tabs.closed.iter().rev().map(|c| (&c.path, tr("closed"))))
+            {
                 if rows.len() >= LIMIT {
                     break;
                 }
                 if seen.insert(p.clone()) {
-                    rows.push(row_for_path(ix, p, "closed", false));
+                    rows.push(row_for_path(ix, p, hint, false));
                 }
             }
             for c in &self.cands {
@@ -449,35 +581,25 @@ impl PaletteModel {
                 .map(|c| (c, c.rel.as_str())),
             LIMIT,
         ) {
-            let (name, dir) = split_rel(&c.rel);
-            // Positions below `name_off` belong to the directory part, the rest to the name (shifted).
-            let name_pos = m
-                .positions
-                .iter()
-                .filter(|&&p| p >= c.name_off)
-                .map(|p| p - c.name_off)
-                .collect();
-            let dir_pos = m
-                .positions
-                .iter()
-                .filter(|&&p| p < c.name_off)
-                .copied()
-                .collect();
-            rows.push(Row {
-                kind: RowKind::File(c.path.clone()),
-                name,
-                dir,
-                name_pos,
-                dir_pos,
-                hint: String::new(),
-            });
+            rows.push(match_row(&c.path, &c.rel, c.name_off, &m.positions, ""));
+        }
+        if self.indexing.is_some() && rows.len() < LIMIT {
+            let hint = tr("not indexed");
+            for ((p, rel), m) in fuzzy_rank(
+                qt,
+                self.unindexed
+                    .iter()
+                    .map(|(p, r)| ((p.as_path(), r.as_str()), r.as_str())),
+                LIMIT - rows.len(),
+            ) {
+                rows.push(match_row(p, rel, name_off(rel), &m.positions, hint));
+            }
         }
         let lc = qt.to_lowercase();
-        // While indexing, a note of that name may just not be known yet.
         if self.indexing.is_none() && !self.cands.iter().any(|c| c.stem_lc == lc) {
             rows.push(Row {
                 kind: RowKind::Create(qt.to_string()),
-                name: format!("Create note '{qt}'"),
+                name: fill(tr("Create note '{name}'"), &[("name", qt)]),
                 dir: String::new(),
                 name_pos: Vec::new(),
                 dir_pos: Vec::new(),
@@ -487,8 +609,15 @@ impl PaletteModel {
         rows
     }
 
-    /// Runs row `i` (by queueing commands) and closes the palette.
     pub fn activate<U>(&mut self, i: usize, new_tab: bool, state: &mut AppState<U>) {
+        if let Some(RowKind::Cmd(c)) = self.rows.get(i).map(|r| &r.kind) {
+            let id = all_commands()[*c].id;
+            let r = &mut state.config.palette_recent;
+            r.retain(|x| x != id);
+            r.insert(0, id.to_string());
+            r.truncate(RECENT_COMMANDS);
+            state.touch_config();
+        }
         self.activate_parts(i, new_tab, &state.tabs, &mut state.commands);
     }
 
@@ -518,6 +647,11 @@ impl PaletteModel {
                     commands.push(cmd);
                 }
             }
+            #[cfg(feature = "plugins")]
+            RowKind::PluginCmd(id) => commands.push(Command::Plugin {
+                id: id.clone(),
+                arg: String::new(),
+            }),
             RowKind::Tag(t) => commands.push(Command::GlobalSearch {
                 query: Some(format!("#{t}")),
             }),
@@ -529,10 +663,10 @@ impl PaletteModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::tr;
     use crate::test_support::{activate_tab, state_with, state_with_many};
     use std::time::Duration;
 
-    /// `cargo test -p iron-sheets-app-core --lib palette_rebuild_time -- --ignored --nocapture`
     #[test]
     #[ignore = "perf measurement"]
     fn palette_rebuild_time_at_50k_notes() {
@@ -547,6 +681,36 @@ mod tests {
             assert_eq!(m.cands.len(), 50_000);
         }
         println!("PERF palette cand build 50k notes: best of 5 {best:.1} ms");
+    }
+
+    #[test]
+    #[ignore = "perf measurement"]
+    fn quick_open_while_scanning_with_50k_loaded_tree_files() {
+        let (_d, mut state) = state_with_many(50_000);
+        for i in 0..500 {
+            let dir = state.vault_path(&format!("f{i:03}"));
+            state.tree.set_expanded(&dir, true);
+        }
+        state.tree.wait_idle();
+        assert_eq!(state.tree.loaded_files().count(), 50_000);
+        for scanning in [None, Some(1)] {
+            let mut m = PaletteModel::default();
+            m.begin(PaletteMode::Files);
+            m.query = "n".into();
+            let t = std::time::Instant::now();
+            m.refresh_with(&state, scanning);
+            let first = t.elapsed().as_secs_f64() * 1000.0;
+            let mut keys = Vec::new();
+            for q in ["no", "not", "note", "note 1", "note 12", "note 123"] {
+                m.query = q.into();
+                let t = std::time::Instant::now();
+                m.refresh_with(&state, scanning);
+                keys.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!(
+                "PERF quick open, 50k notes, 50k loaded tree files, scanning {scanning:?}: first query {first:.1} ms, keystrokes {keys:.1?} ms"
+            );
+        }
     }
 
     const VAULT: &[(&str, &str)] = &[
@@ -574,10 +738,8 @@ mod tests {
         assert!(
             matches!(&rows[0].kind, RowKind::File(p) if *p == state.vault_path("Projects/Tasks.md"))
         );
-        // Matched chars inside the name: "tasks" -> 0..5 of "Tasks.md"; none in the directory.
         assert_eq!(rows[0].name_pos, vec![0, 1, 2, 3, 4]);
         assert!(rows[0].dir_pos.is_empty());
-        // No note with the stem "tasks" exists? It does, so no create row.
         assert!(!rows.iter().any(|r| matches!(r.kind, RowKind::Create(_))));
         m.query = "zzq".into();
         m.refresh(&state);
@@ -592,14 +754,14 @@ mod tests {
         ]);
         let mut m = PaletteModel::default();
         m.begin(PaletteMode::Files);
-        m.query = "TASKS".into(); // ASCII fast path, other case: still an exact stem
+        m.query = "TASKS".into();
         m.refresh(&state);
         assert!(
             !m.rows()
                 .iter()
                 .any(|r| matches!(r.kind, RowKind::Create(_)))
         );
-        m.query = "überCAFÉ".into(); // non-ASCII: char offsets, folded case
+        m.query = "überCAFÉ".into();
         m.refresh(&state);
         let r = &m.rows()[0];
         assert_eq!((r.name.as_str(), r.dir.as_str()), ("Café.md", "Über"));
@@ -631,7 +793,10 @@ mod tests {
     fn empty_query_lists_open_then_closed_then_rest() {
         let (_d, mut state) = state_with(VAULT);
         activate_tab(&mut state, "Ideas.md");
-        state.tabs.closed.push(state.vault_path("Welcome.md"));
+        state
+            .tabs
+            .closed
+            .push(state.vault_path("Welcome.md").into());
         let mut m = PaletteModel::default();
         m.begin(PaletteMode::Files);
         m.refresh(&state);
@@ -645,7 +810,6 @@ mod tests {
             ("Welcome.md", "closed")
         );
         assert_eq!(rows.len(), 5, "all notes once");
-        // The tab set is part of the cache key for the empty query.
         activate_tab(&mut state, "Projects/Tasks.md");
         m.refresh(&state);
         assert_eq!(m.rows().iter().filter(|r| r.hint == "open").count(), 2);
@@ -694,11 +858,74 @@ mod tests {
             vec![1, 2, 3],
             "positions are shifted past the #"
         );
-        // Command mode without a prefix.
         m.begin(PaletteMode::Commands);
         m.query = "save".into();
         m.refresh(&state);
         assert_eq!(m.effective(), Effective::Commands);
+        assert!(m.rows()[0].name.to_lowercase().contains("save"));
+    }
+
+    #[test]
+    fn tag_rows_are_ranked_by_match_not_by_use_count() {
+        let mut files: Vec<(String, String)> = (0..120)
+            .flat_map(|i| {
+                let note = format!("# Note {i}\n\n#nxeexd{i:03}\n");
+                [
+                    (format!("a{i:03}.md"), note.clone()),
+                    (format!("b{i:03}.md"), note),
+                ]
+            })
+            .collect();
+        files.push(("hit.md".into(), "# Hit\n\n#needle\n".into()));
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let (_d, state) = state_with(&refs);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        m.query = "#need".into();
+        m.refresh(&state);
+        assert_eq!(m.effective(), Effective::Tags);
+        assert!(m.rows().len() <= LIMIT);
+        let names: Vec<&str> = m.rows().iter().map(|r| r.name.as_str()).collect();
+        assert!(
+            names.contains(&"#needle"),
+            "an exact match used once is not crowded out by weaker ones: {} rows",
+            names.len()
+        );
+        assert_eq!(names[0], "#needle", "the best match comes first");
+    }
+
+    #[test]
+    fn recent_commands_come_first() {
+        let (_d, mut state) = state_with(VAULT);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Commands);
+        m.refresh(&state);
+        let first = m.rows()[0].name.clone();
+        m.query = "toggle sidebar".into();
+        m.refresh(&state);
+        assert_eq!(m.rows()[0].name, "Toggle sidebar");
+        m.activate(0, false, &mut state);
+        assert_eq!(
+            state.config.palette_recent,
+            vec!["view.sidebar".to_string()]
+        );
+        m.begin(PaletteMode::Commands);
+        m.refresh(&state);
+        assert_eq!(m.rows()[0].name, "Toggle sidebar");
+        assert_eq!(
+            m.rows()
+                .iter()
+                .filter(|r| r.name == "Toggle sidebar")
+                .count(),
+            1,
+            "listed once"
+        );
+        assert!(m.rows().iter().any(|r| r.name == first) || first == "Toggle sidebar");
+        m.query = "save".into();
+        m.refresh(&state);
         assert!(m.rows()[0].name.to_lowercase().contains("save"));
     }
 
@@ -723,7 +950,6 @@ mod tests {
         assert_eq!(m.selected(), 4);
         m.query_changed();
         assert_eq!(m.selected(), 0);
-        // Selection is clamped when the list shrinks.
         m.nav(Nav::End);
         m.query = "zzq".into();
         m.refresh(&state);
@@ -762,7 +988,6 @@ mod tests {
         assert!(
             matches!(state.commands.pop(), Some(Command::GlobalSearch { query: Some(q) }) if q == "#intro")
         );
-        // Out of range: nothing happens and the palette stays open.
         m.begin(PaletteMode::Files);
         m.activate(99, false, &mut state);
         assert!(m.open && state.commands.is_empty());
@@ -780,24 +1005,20 @@ mod tests {
         let ix_arc = state.indexer.index();
         let _write_guard = ix_arc.write();
 
-        // While write lock is held, cached candidates still answer filtered file queries without blocking.
         m.query = "plan".into();
         m.refresh(&state);
         assert!(m.rows().iter().any(|r| r.name == "Plan.md"));
 
-        // Commands mode works without touching the index lock.
         m.query = ">save".into();
         m.refresh(&state);
         assert_eq!(m.effective(), Effective::Commands);
         assert!(m.rows().iter().any(|r| r.name == "Save"));
 
-        // Empty query keeps previous cached entries instead of blocking or dropping them.
         m.query = "".into();
         let prev_len = m.rows().len();
         m.refresh(&state);
         assert_eq!(m.rows().len(), prev_len);
 
-        // Fresh palette before first candidate cache build does not block either.
         let mut fresh = PaletteModel::default();
         fresh.begin(PaletteMode::Files);
         fresh.refresh(&state);
@@ -823,7 +1044,6 @@ mod tests {
             vec!["Ideas.md"],
             "the open tabs are listed without the index"
         );
-        // A note of that name may just not be indexed yet: no "Create" row while indexing.
         m.query = "zzq".into();
         m.refresh_with(&state, Some(7));
         assert!(names(&m).is_empty());
@@ -834,6 +1054,67 @@ mod tests {
     }
 
     #[test]
+    fn while_indexing_a_query_also_matches_the_notes_the_tree_has_loaded() {
+        let (_d, mut state) = state_with(VAULT);
+        for f in ["Fresh idea.md", "Planets.md", "photo.png"] {
+            std::fs::write(state.vault_path(f), "x\n").expect("write");
+        }
+        let root = state.workspace.roots[0].clone();
+        state.tree.invalidate(&root);
+        state.tree.wait_idle();
+        let not_indexed = tr("not indexed");
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        m.query = "fresh".into();
+        m.refresh_with(&state, Some(5));
+        assert_eq!(names(&m), vec!["Fresh idea.md"]);
+        assert_eq!(m.rows()[0].hint, not_indexed);
+        assert_eq!(m.rows()[0].name_pos, vec![0, 1, 2, 3, 4]);
+        assert_eq!(
+            m.selected_file(),
+            Some(state.vault_path("Fresh idea.md").as_path())
+        );
+        m.query = "plan".into();
+        m.refresh_with(&state, Some(5));
+        assert_eq!(names(&m), vec!["Plan.md", "Plan.md", "Planets.md"]);
+        assert_eq!(
+            m.rows().iter().map(|r| r.hint.as_str()).collect::<Vec<_>>(),
+            vec!["", "", not_indexed],
+            "indexed notes first, each note once"
+        );
+        m.query = "photo".into();
+        m.refresh_with(&state, Some(5));
+        assert!(names(&m).is_empty(), "only notes");
+        m.query = "plan".into();
+        m.refresh_with(&state, Some(5));
+        assert_eq!(names(&m).len(), 3);
+        std::fs::rename(state.vault_path("Planets.md"), state.vault_path("Moons.md")).expect("mv");
+        state.tree.invalidate(&root);
+        state.tree.wait_idle();
+        m.refresh_with(&state, Some(5));
+        assert_eq!(
+            names(&m),
+            vec!["Plan.md", "Plan.md"],
+            "a reloaded folder shows without a new keystroke"
+        );
+        let idx = state.indexer.index();
+        let held = idx.write();
+        let mut fresh = PaletteModel::default();
+        fresh.begin(PaletteMode::Files);
+        fresh.query = "fresh".into();
+        fresh.refresh_with(&state, Some(0));
+        assert_eq!(names(&fresh), vec!["Fresh idea.md"], "no index lock needed");
+        drop(held);
+        m.query = "fresh".into();
+        m.refresh_with(&state, None);
+        assert_eq!(
+            names(&m),
+            vec!["Create note 'fresh'"],
+            "after the scan: index only"
+        );
+    }
+
+    #[test]
     fn candidates_are_rebuilt_at_most_every_150ms_unless_the_query_changed() {
         let (_d, state) = state_with(VAULT);
         let mut m = PaletteModel::default();
@@ -841,7 +1122,6 @@ mod tests {
         m.query = "plan".into();
         m.refresh(&state);
         assert_eq!(m.rows().len(), 2, "two plans");
-        // The index changes (a new note) right after the rebuild.
         let p = state.vault_path("Projects/Plan B.md");
         std::fs::write(&p, "# Plan B\n").expect("write");
         state.indexer.file_changed(p);
@@ -849,11 +1129,9 @@ mod tests {
         m.refresh(&state);
         assert!(m.throttled());
         assert_eq!(m.rows().len(), 2, "not rebuilt yet");
-        // A new query does not wait.
         m.query = "plan b".into();
         m.refresh(&state);
         assert!(m.rows().iter().any(|r| r.name == "Plan B.md"));
-        // Same query: rebuilt once the interval has passed.
         m.query = "plan".into();
         m.refresh(&state);
         std::thread::sleep(Duration::from_millis(170));

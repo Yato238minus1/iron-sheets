@@ -1,26 +1,20 @@
-//! Undo/redo of one document: deltas, not snapshots; typing is grouped (docs/plans/text-widget.md, section 3).
 use super::selection::Selections;
 use super::transaction::{Edit, Origin, Transaction};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// Typing within this time of the previous edit may join its group.
 const GROUP_WINDOW: Duration = Duration::from_secs(1);
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_GROUPS: usize = 10_000;
-/// Cost of an edit besides its text.
 const EDIT_COST: usize = 64;
 
 #[derive(Debug, Clone)]
 struct Entry {
-    /// Applying it moves the text one step in this stack's direction.
     tx: Transaction,
-    /// Selections to set after applying `tx`, and (for the opposite stack) after undoing that again.
     restore: Option<Selections>,
     other: Option<Selections>,
     origin: Origin,
     at: Instant,
-    /// No later typing may join this group.
     closed: bool,
     bytes: usize,
 }
@@ -32,39 +26,40 @@ fn cost(tx: &Transaction) -> usize {
         .sum()
 }
 
-/// If `new` (the inverse of a typing edit) continues the group of `last`, the merged inverse edit.
-fn merge(last: &Transaction, new: &Transaction) -> Option<Edit> {
-    let (Some(p), Some(n)) = (
-        last.edits.first().filter(|_| last.edits.len() == 1),
-        new.edits.first().filter(|_| new.edits.len() == 1),
-    ) else {
+fn merge(last: &Transaction, new: &Transaction) -> Option<Vec<Edit>> {
+    if last.edits.len() != new.edits.len() {
         return None;
-    };
-    // Typed right after the previous typed text.
-    if n.insert.is_empty()
-        && !n.range.is_empty()
-        && !p.range.is_empty()
-        && n.range.start == p.range.end
-    {
+    }
+    let mut shift = 0isize;
+    let mut out = Vec::with_capacity(new.edits.len());
+    for (p, n) in last.edits.iter().zip(&new.edits) {
+        let at = (p.range.start as isize + shift) as usize;
+        out.push(merge_one(at..at + p.range.len(), &p.insert, n)?);
+        shift += n.range.len() as isize - n.insert.len() as isize;
+    }
+    Some(out)
+}
+
+fn merge_one(p: std::ops::Range<usize>, p_insert: &str, n: &Edit) -> Option<Edit> {
+    if n.insert.is_empty() && !n.range.is_empty() && !p.is_empty() && n.range.start == p.end {
         return Some(Edit {
-            range: p.range.start..n.range.end,
-            insert: p.insert.clone(),
+            range: p.start..n.range.end,
+            insert: p_insert.to_owned(),
         });
     }
-    // Deleting: the new deletion is a pure removal next to the previous pure removal.
-    if n.range.is_empty() && !n.insert.is_empty() && p.range.is_empty() {
+    if n.range.is_empty() && !n.insert.is_empty() && p.is_empty() {
         let at = n.range.start;
-        if at + n.insert.len() == p.range.start {
+        if at + n.insert.len() == p.start {
             return Some(Edit {
                 range: at..at,
-                insert: format!("{}{}", n.insert, p.insert),
-            }); // backspace
+                insert: format!("{}{}", n.insert, p_insert),
+            });
         }
-        if at == p.range.start {
+        if at == p.start {
             return Some(Edit {
                 range: at..at,
-                insert: format!("{}{}", p.insert, n.insert),
-            }); // delete key
+                insert: format!("{}{}", p_insert, n.insert),
+            });
         }
     }
     None
@@ -118,14 +113,12 @@ impl History {
         *self = History::with_limits(self.max_bytes, self.max_groups);
     }
 
-    /// The next typing edit starts a new group (caret jump, save, ...).
     pub fn close_group(&mut self) {
         if let Some(e) = self.undo.back_mut() {
             e.closed = true;
         }
     }
 
-    /// Record that `forward` was applied and `inverse` (from `Transaction::invert`) undoes it. Drops the redo stack.
     pub fn record(
         &mut self,
         forward: &Transaction,
@@ -135,8 +128,6 @@ impl History {
     ) {
         self.redo.clear();
         self.redo_bytes = 0;
-        // shortcut: one edit above a quarter of the bound (replace-all on a huge note) is not undoable, so the document
-        // does not keep that much text; upgrade when the history can spill to disk.
         if cost(&inverse) > self.max_bytes / 4 {
             self.clear();
             return;
@@ -152,8 +143,8 @@ impl History {
                 && !l.closed
                 && now.duration_since(l.at) < GROUP_WINDOW
         }) {
-            if let Some(edit) = merge(&last.tx, &inverse) {
-                last.tx.edits = vec![edit];
+            if let Some(edits) = merge(&last.tx, &inverse) {
+                last.tx.edits = edits;
                 last.other = forward.select.clone();
                 last.at = now;
                 last.closed = breaks;
@@ -178,8 +169,6 @@ impl History {
         self.trim();
     }
 
-    /// Take the newest entry of the undo (or redo) stack, run `apply` on its transaction (it returns the inverse of what it
-    /// applied, or None on failure) and move the entry to the other stack. Returns the selections to restore.
     pub fn step(
         &mut self,
         redo: bool,
@@ -218,7 +207,6 @@ impl History {
         Some(e.restore)
     }
 
-    /// Drop the oldest groups above the bounds; the newest group stays even when alone above the byte bound.
     fn trim(&mut self) {
         for (q, bytes) in [
             (&mut self.undo, &mut self.undo_bytes),

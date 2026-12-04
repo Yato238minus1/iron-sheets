@@ -1,40 +1,33 @@
-//! Workspace search model: debounce, background job, grouped results, flattened rows, selection.
-//! No UI toolkit here.
 use crate::command::Command;
 use crate::docs::DocStore;
+use crate::i18n::{fill, tr, trn};
 use crate::platform::Waker;
 use crate::state::AppState;
 use iron_sheets_core::index::{IndexHandle, Indexer};
 use iron_sheets_core::search::{OpenTexts, SearchHit, SearchJob, SearchQuery};
 use rustc_hash::FxHashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MAX_HITS: usize = 5000;
 pub const DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// Hits of one file.
 pub struct Group {
-    pub path: PathBuf,
+    pub path: Arc<Path>,
     pub name: String,
     pub dir: String,
     pub hits: Vec<SearchHit>,
 }
 
-/// One flattened result row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchRow {
-    /// File header of group `g`.
     File(usize),
-    /// Hit `h` of group `g`.
     Hit(usize, usize),
 }
 
-/// A hit line with leading whitespace removed and the match range inside it.
 pub struct HitText<'a> {
     pub text: &'a str,
-    /// Byte range of the match within `text`; `None` when it does not fall on char boundaries.
     pub matched: Option<(usize, usize)>,
 }
 
@@ -60,10 +53,9 @@ pub struct SearchModel {
     pending_since: Option<Instant>,
     pending_after_scan: bool,
     pending_handle: Option<(IndexHandle, Arc<dyn Fn() + Send + Sync>)>,
-    /// Unsaved texts taken when the search was deferred until the index scan ends.
     pending_open: OpenTexts,
     groups: Vec<Group>,
-    index: FxHashMap<PathBuf, usize>,
+    index: FxHashMap<Arc<Path>, usize>,
     rows: Vec<SearchRow>,
     total: usize,
     finished: bool,
@@ -71,17 +63,14 @@ pub struct SearchModel {
 }
 
 impl SearchModel {
-    /// (hits, files) found so far.
     pub fn counts(&self) -> (usize, usize) {
         (self.total, self.groups.len())
     }
 
-    /// True once the last started search has delivered everything.
     pub fn status_finished(&self) -> bool {
         self.finished && self.pending_since.is_none() && !self.pending_after_scan
     }
 
-    /// A query change is waiting for its debounce.
     pub fn is_pending(&self) -> bool {
         self.pending_since.is_some()
     }
@@ -122,9 +111,6 @@ impl SearchModel {
             .collect()
     }
 
-    /// Starts a search now over the indexed notes of the workspace without blocking on the index lock.
-    /// If the workspace is still scanning and has 0 indexed notes so far (or the write lock is held),
-    /// defers until scanning completes / the lock becomes free.
     pub fn start<U>(&mut self, state: &AppState<U>) {
         self.start_parts(&state.waker, &state.indexer, &state.docs);
     }
@@ -134,16 +120,14 @@ impl SearchModel {
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w.wake());
         let ix_arc = indexer.index();
         let scanning = indexer.status().scanning;
-        // shortcut: clones the text of every unsaved open note on the UI thread, fine for a few notes; upgrade to Arc<str> docs if that gets large.
         let open: OpenTexts = docs
             .iter()
             .filter(|d| d.is_dirty())
-            .map(|d| (d.path.clone(), d.text.clone()))
+            .map(|d| (d.path.clone(), d.shared_text()))
             .collect();
         if let Some(ix) = ix_arc.try_read() {
             let paths = Self::searchable_note_paths(&ix);
             drop(ix);
-            // A cold scan or a hydration still filling the index would give silently incomplete results.
             if (paths.is_empty() || indexer.partial()) && scanning {
                 self.defer_after_scan(indexer.handle(), notify, open);
                 return;
@@ -172,7 +156,6 @@ impl SearchModel {
         self.pending_open = open;
     }
 
-    /// Starts a search now over `paths`, using `open` (unsaved texts) instead of the files on disk; `notify` is called from the search thread when results arrive.
     pub fn start_with(
         &mut self,
         paths: Vec<PathBuf>,
@@ -194,7 +177,6 @@ impl SearchModel {
         self.job = Some(SearchJob::start(paths, open, q, MAX_HITS, notify));
     }
 
-    /// The query or an option changed: cancel the running job at once, start the new one after the debounce.
     pub fn query_edited(&mut self, now: Instant) {
         self.job = None;
         self.pending_after_scan = false;
@@ -207,8 +189,6 @@ impl SearchModel {
         }
     }
 
-    /// Starts the search when `run_now` or the debounce elapsed. Returns the time to wait before the next call
-    /// while a debounce is running.
     pub fn schedule<U>(
         &mut self,
         state: &AppState<U>,
@@ -236,7 +216,6 @@ impl SearchModel {
                 return Some(DEBOUNCE - el);
             }
         } else if self.pending_after_scan {
-            // Keep the handle synced with the current workspace's indexer in case the workspace changed.
             let w = waker.clone();
             self.pending_handle = Some((indexer.handle(), Arc::new(move || w.wake())));
             if !indexer.status().scanning {
@@ -249,7 +228,6 @@ impl SearchModel {
         None
     }
 
-    /// Takes new hits from the job and rebuilds the rows. `roots` are the workspace roots (for relative names).
     pub fn poll(&mut self, roots: &[PathBuf]) {
         if self.pending_after_scan && self.job.is_none() {
             if let Some((handle, notify)) = self.pending_handle.clone() {
@@ -265,7 +243,6 @@ impl SearchModel {
             }
         }
         let Some(job) = &self.job else { return };
-        // `done` first: hits are pushed before the job is marked done, so nothing can slip in between.
         let done = job.finished();
         let new = job.poll();
         let changed = !new.is_empty();
@@ -283,7 +260,6 @@ impl SearchModel {
         self.finished |= done;
         if changed {
             self.rebuild();
-            // Groups are inserted in final order, so rows can shift: keep the selection on its row.
             if let Some((path, h)) = sel {
                 let g = self.index[&path];
                 let want = h.map_or(SearchRow::File(g), |h| SearchRow::Hit(g, h));
@@ -298,10 +274,9 @@ impl SearchModel {
         }
     }
 
-    /// Groups are kept sorted by (dir, name) as they arrive, so rows never reorder while results stream in.
     fn add_hit(&mut self, h: SearchHit, roots: &[PathBuf]) {
         self.total += 1;
-        let gi = match self.index.get(&h.path) {
+        let gi = match self.index.get(&*h.path) {
             Some(&g) => g,
             None => {
                 let rel = roots
@@ -348,10 +323,7 @@ impl SearchModel {
         }
     }
 
-    /// Moves the selection to the next (`dir > 0`) or previous hit row, skipping file headers.
-    /// Returns the new row index.
     pub fn step_sel(&mut self, dir: isize) -> Option<usize> {
-        // Count the hit rows and find `sel`'s position among them in one pass.
         let (mut n, mut pos) = (0usize, None);
         for (i, r) in self.rows.iter().enumerate() {
             if matches!(r, SearchRow::Hit(..)) {
@@ -381,7 +353,6 @@ impl SearchModel {
         Some(row)
     }
 
-    /// The selected row, else the first hit row (what Enter opens).
     pub fn enter_row(&self) -> Option<usize> {
         self.sel.or_else(|| {
             self.rows
@@ -390,36 +361,43 @@ impl SearchModel {
         })
     }
 
-    /// The command that opens `row` (a file header opens the file, a hit opens it at its line).
     pub fn open_row(&self, row: usize, new_tab: bool) -> Option<Command> {
         let (path, line) = match self.rows.get(row)? {
             SearchRow::File(g) => (&self.groups[*g].path, None),
             SearchRow::Hit(g, h) => (&self.groups[*g].path, Some(self.groups[*g].hits[*h].line)),
         };
         Some(Command::OpenPath {
-            path: path.clone(),
+            path: path.to_path_buf(),
             new_tab,
             line,
         })
     }
 
-    /// Status line under the query field.
     pub fn status_text(&self) -> String {
         if self.query.is_empty() {
-            "Type to search all notes".into()
+            tr("Type to search all notes").into()
         } else if self.pending_since.is_some() {
             "...".into()
         } else if self.pending_after_scan {
-            "indexing workspace...".into()
+            tr("indexing workspace...").into()
         } else if self.total == 0 && self.finished {
-            format!("No results for '{}'", self.query)
+            fill(tr("No results for '{query}'"), &[("query", &self.query)])
         } else {
-            let mut s = format!("{} hits in {} files", self.total, self.groups.len());
+            let mut s = fill(
+                tr("{hits} in {files}"),
+                &[
+                    ("hits", &trn("{n} hit", "{n} hits", self.total)),
+                    ("files", &trn("{n} file", "{n} files", self.groups.len())),
+                ],
+            );
             if self.total >= MAX_HITS {
-                s.push_str(&format!(" (limit of {MAX_HITS} reached)"));
+                s.push_str(&fill(
+                    tr(" (limit of {n} reached)"),
+                    &[("n", &MAX_HITS.to_string())],
+                ));
             }
             if !self.finished {
-                s.push_str(", searching...");
+                s.push_str(tr(", searching..."));
             }
             s
         }
@@ -476,7 +454,6 @@ mod tests {
         };
         run(&mut m, &d);
         assert_eq!(m.counts(), (3, 2));
-        // Groups are sorted by (dir, name): root file first, then sub/a.md.
         assert_eq!(
             m.rows(),
             &[
@@ -562,7 +539,7 @@ mod tests {
     #[test]
     fn hit_text_trims_and_checks_boundaries() {
         let mk = |t: &str, r: std::ops::Range<u32>| SearchHit {
-            path: PathBuf::new(),
+            path: Arc::from(Path::new("")),
             line: 0,
             col: 0,
             line_text: t.into(),
@@ -584,7 +561,6 @@ mod tests {
         ]);
         let roots = state.workspace.roots.clone();
 
-        // Write-locked index: start() does not block, defers, and poll() starts search once unlocked.
         let ix_arc = state.indexer.index();
         let write_guard = ix_arc.write();
         let mut m = SearchModel {
@@ -606,7 +582,6 @@ mod tests {
         assert!(m.status_finished());
         assert_eq!(m.counts(), (2, 2));
 
-        // Scanning workspace with empty index defers until scan completes, then kicks off search in poll().
         let big_dir = d.path().join("big_ws");
         std::fs::create_dir_all(&big_dir).expect("mkdir");
         let chunk = format!(
@@ -636,8 +611,6 @@ mod tests {
         assert_eq!(m2.counts(), (4, 4));
     }
 
-    /// Streams 2000 files (given in reverse of their final order) and counts the polls in which rows that were
-    /// already shown changed their relative order.
     #[test]
     fn rows_never_reorder_while_streaming() {
         let d = tempfile::tempdir().expect("tempdir");
@@ -658,16 +631,16 @@ mod tests {
         m.start_with(paths, Default::default(), Arc::new(|| {}));
         let roots = vec![d.path().to_path_buf()];
         let (mut first_hit, mut reorders) = (None, 0);
-        let mut shown: Vec<PathBuf> = Vec::new();
+        let mut shown: Vec<Arc<Path>> = Vec::new();
         while !m.finished && t0.elapsed() < Duration::from_secs(20) {
             m.poll(&roots);
             if first_hit.is_none() && m.counts().0 > 0 {
                 first_hit = Some(t0.elapsed());
             }
-            let now: Vec<PathBuf> = (0..m.groups.len())
+            let now: Vec<Arc<Path>> = (0..m.groups.len())
                 .map(|g| m.group(g).path.clone())
                 .collect();
-            let kept: Vec<&PathBuf> = now.iter().filter(|p| shown.contains(p)).collect();
+            let kept: Vec<&Arc<Path>> = now.iter().filter(|p| shown.contains(p)).collect();
             if !kept.iter().copied().eq(shown.iter()) {
                 reorders += 1;
             }
@@ -684,6 +657,40 @@ mod tests {
         assert!(
             keys.windows(2).all(|w| w[0] <= w[1]),
             "final order is sorted"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_start_with_ten_dirty_1mb_notes() {
+        let files: Vec<(String, String)> = (0..10)
+            .map(|i| (format!("n{i}.md"), String::new()))
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let (_d, mut state) = crate::test_support::state_with(&refs);
+        let big = "lorem ipsum dolor sit amet\n".repeat(40_000);
+        for (name, _) in &files {
+            let p = state.vault_path(name);
+            state.docs.open(&p).expect("open");
+            assert!(state.docs.get_mut(&p).expect("doc").apply_edit(0..0, &big));
+        }
+        let mut m = SearchModel {
+            query: "needle".into(),
+            ..Default::default()
+        };
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            m.start(&state);
+            times.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+        eprintln!(
+            "search start, 10 dirty 1 MB notes: first {:.3} ms, repeats {:?} ms",
+            times[0],
+            &times[1..]
         );
     }
 

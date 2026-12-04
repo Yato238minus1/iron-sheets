@@ -1,8 +1,7 @@
-//! Framework-free core of the iron sheets application: state, commands, documents, tabs, scroll contract, keymap and
-//! the view-models the frontends draw. No GUI toolkit dependency; a frontend supplies `AppState<U>`'s `ui` field.
-#![allow(clippy::collapsible_if)]
 #[cfg(feature = "calendar")]
 pub mod calendar;
+#[cfg(feature = "collab")]
+pub mod collab;
 pub mod command;
 pub mod dialogs;
 pub mod docs;
@@ -12,24 +11,34 @@ pub mod effective;
 pub mod git;
 #[cfg(feature = "git")]
 pub mod git_hunks;
+pub mod i18n;
 pub mod keymap;
 pub mod keys;
 pub mod modules;
+#[cfg(feature = "quotes")]
 pub mod newtab;
 pub mod palette_model;
 pub mod perf;
 pub mod platform;
+#[cfg(feature = "plugins")]
+pub mod plugins;
 pub mod prefetch;
 mod saver;
 pub mod scrollsync;
 pub mod services;
 pub mod settings_model;
 pub mod sidebar;
+#[cfg(feature = "spell")]
+pub mod spell;
 pub mod state;
 pub mod statusbar_model;
 pub mod tabs;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod theme_load;
 pub mod theme_model;
+pub mod vlinks;
+#[cfg(feature = "webview")]
+pub mod webview;
 
 pub use state::{AppOptions, AppState};

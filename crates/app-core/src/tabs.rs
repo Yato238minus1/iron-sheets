@@ -1,8 +1,21 @@
-//! Tabs: one per open file, with Obsidian-like navigation history.
+use crate::editor::selection::Selections;
 use crate::scrollsync::PaneScroll;
 use iron_sheets_core::config::ViewMode;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+#[cfg(feature = "pdf-view")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PdfTarget {
+    pub page: Option<usize>,
+    pub selection: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Web {
+    pub url: String,
+    pub title: String,
+}
 
 #[derive(Debug)]
 pub struct Tab {
@@ -12,29 +25,27 @@ pub struct Tab {
     pub history: Vec<PathBuf>,
     hist_state: Vec<Option<(usize, f32)>>,
     pub hist_pos: usize,
-    /// Bumped when the tab shows another file (panes reset per-document state on change).
     pub nav_gen: u64,
     pub split_ratio: f32,
     pub editor_scroll: PaneScroll,
     pub preview_scroll: PaneScroll,
-    /// Sync was just switched on: the preview takes the editor's position once (see `scrollsync::sync`).
     pub resync: bool,
-    /// Byte range to select; applied by the editor next frame and scrolled into view.
     pub pending_cursor: Option<Range<usize>>,
-    /// Line to select once the document has loaded (the tab was opened before its text arrived).
     pub pending_line: Option<u32>,
-    /// The note (and view) this tab showed before an open that is still loading replaced it; restored if the load fails.
+    #[cfg(feature = "pdf-view")]
+    pub pending_pdf: Option<PdfTarget>,
     pub replaced: Option<(PathBuf, ViewMode)>,
-    /// History position, path, and view before a history navigation whose target is still loading; restored on error without popping `history`.
     pub replaced_hist: Option<(usize, PathBuf, ViewMode)>,
-    /// Why the file could not be opened; the tab shows a "Can't open" panel instead of the document (Retry clears it).
     pub load_error: Option<String>,
-    /// Current selection in bytes, written by the editor every frame.
     pub cursor: Option<Range<usize>>,
+    pub sel: Selections,
+    pub composition: Option<crate::editor::ime::Composition>,
+    pub sel_version: u64,
+    pub web: Option<Web>,
+    pub split_modes: (ViewMode, ViewMode),
 }
 
 impl Tab {
-    /// A tab with no document has an empty path: the empty tab (a page of actions, no editor and no preview).
     pub fn new(id: u64, path: PathBuf) -> Tab {
         Tab {
             id,
@@ -53,21 +64,71 @@ impl Tab {
             hist_pos: 0,
             nav_gen: 0,
             split_ratio: 0.5,
+            split_modes: (ViewMode::Source, ViewMode::Preview),
             editor_scroll: PaneScroll::default(),
             preview_scroll: PaneScroll::default(),
             resync: false,
             pending_cursor: None,
             pending_line: None,
+            #[cfg(feature = "pdf-view")]
+            pending_pdf: None,
             replaced: None,
             replaced_hist: None,
             load_error: None,
             cursor: None,
+            sel: Selections::caret(0),
+            composition: None,
+            sel_version: 0,
+            web: None,
         }
     }
 
-    /// True for a tab without a document (empty path).
+    pub fn set_sel(&mut self, sel: Selections) {
+        self.cursor = Some(sel.primary_range());
+        self.sel = sel;
+    }
+
+    pub fn follow(&mut self, doc: &crate::docs::Doc) {
+        if self.sel_version == doc.version
+            || self
+                .cursor
+                .as_ref()
+                .is_some_and(|c| *c != self.sel.primary_range())
+        {
+            return;
+        }
+        if self.sel_version != 0 {
+            let clamp = |b: usize| crate::editor::floor_boundary(&doc.text, b).min(doc.text.len());
+            let sel = doc
+                .map_selections(self.sel_version, &self.sel)
+                .unwrap_or_else(|| {
+                    Selections::new(
+                        self.sel
+                            .ranges()
+                            .iter()
+                            .map(|s| {
+                                crate::editor::selection::Sel::new(clamp(s.anchor), clamp(s.head))
+                            })
+                            .collect(),
+                        self.sel.primary_index(),
+                    )
+                });
+            if let Some(c) = self.composition.as_mut() {
+                c.at = doc
+                    .map_selections(self.sel_version, &Selections::caret(c.at))
+                    .map_or_else(|| clamp(c.at), |s| s.primary().head);
+            }
+            self.set_sel(sel);
+        }
+        self.sel_version = doc.version;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.path.as_os_str().is_empty()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.is_empty() && self.web.is_none()
     }
 
     pub fn reset_panes(&mut self) {
@@ -76,10 +137,16 @@ impl Tab {
         self.preview_scroll = PaneScroll::default();
         self.pending_cursor = None;
         self.pending_line = None;
+        #[cfg(feature = "pdf-view")]
+        {
+            self.pending_pdf = None;
+        }
         self.replaced = None;
         self.replaced_hist = None;
         self.load_error = None;
         self.cursor = None;
+        self.sel = Selections::caret(0);
+        self.composition = None;
     }
 
     pub fn record_current_history_state(&mut self) {
@@ -102,6 +169,20 @@ impl Tab {
                 .unwrap_or(self.editor_scroll.offset);
             self.hist_state[self.hist_pos] = Some((cursor, scroll));
         }
+    }
+
+    pub fn set_history(&mut self, history: Vec<PathBuf>, mut hist_state: HistState, pos: usize) {
+        if history.get(pos) != Some(&self.path) {
+            return;
+        }
+        hist_state.resize(history.len(), None);
+        hist_state[pos] = self
+            .hist_state
+            .first()
+            .copied()
+            .flatten()
+            .or(hist_state[pos]);
+        (self.history, self.hist_state, self.hist_pos) = (history, hist_state, pos);
     }
 
     pub fn restore_history_entry(&mut self, pos: usize, path: PathBuf, view: ViewMode) {
@@ -130,20 +211,47 @@ impl Tab {
     }
 }
 
+pub const RECENT_MAX: usize = 50;
+
+pub type HistState = Vec<Option<(usize, f32)>>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedTab {
+    pub path: PathBuf,
+    pub history: Vec<PathBuf>,
+    hist_state: HistState,
+    pub hist_pos: usize,
+}
+
+impl ClosedTab {
+    pub fn into_history(self) -> (Vec<PathBuf>, HistState, usize) {
+        (self.history, self.hist_state, self.hist_pos)
+    }
+}
+
+impl From<PathBuf> for ClosedTab {
+    fn from(path: PathBuf) -> ClosedTab {
+        ClosedTab {
+            history: vec![path.clone()],
+            hist_state: vec![None],
+            hist_pos: 0,
+            path,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Tabs {
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,
-    /// Most recently closed last.
-    pub closed: Vec<PathBuf>,
-    /// Folder of untitled notes (empty: none); tabs on files directly inside it are untitled tabs.
+    pub closed: Vec<ClosedTab>,
+    pub recent: Vec<PathBuf>,
     pub untitled_dir: PathBuf,
     next_id: u64,
 }
 
 pub struct Opened {
     pub index: usize,
-    /// File no longer shown by a tab because this one navigated away.
     pub released: Option<PathBuf>,
     pub created: bool,
 }
@@ -156,7 +264,6 @@ impl Tabs {
         }
     }
 
-    /// True for `<untitled dir>/Untitled-<n>.md`.
     pub fn is_untitled(&self, path: &Path) -> bool {
         iron_sheets_core::untitled::number_of(&self.untitled_dir, path).is_some()
     }
@@ -173,21 +280,18 @@ impl Tabs {
         self.active.and_then(|i| self.tabs.get_mut(i))
     }
 
-    /// Path of the active document; `None` for no tab and for a tab without a document.
     pub fn active_path(&self) -> Option<&Path> {
         self.active_tab()
             .filter(|t| !t.is_empty())
             .map(|t| t.path.as_path())
     }
 
-    /// New empty tab (no document) right after the active one; becomes active.
     pub fn new_empty(&mut self) -> usize {
         let i = self.push_tab(PathBuf::new(), ViewMode::Split, false);
         self.active = Some(i);
         i
     }
 
-    /// There is never a state without tabs: adds one empty tab when none is left. True when it did.
     pub fn ensure_one(&mut self) -> bool {
         if self.tabs.is_empty() {
             self.new_empty();
@@ -197,12 +301,20 @@ impl Tabs {
         }
     }
 
-    /// True when the active tab is empty (no document).
     pub fn active_is_empty(&self) -> bool {
-        self.active_tab().is_some_and(Tab::is_empty)
+        self.active_tab().is_some_and(Tab::is_blank)
     }
 
-    /// New tab for an untitled note right after the active one; becomes active.
+    pub fn open_web(&mut self, url: &str, new_tab: bool) -> usize {
+        let i = match self.active.filter(|&a| a < self.tabs.len()) {
+            Some(a) if self.tabs[a].is_blank() || (!new_tab && self.tabs[a].web.is_some()) => a,
+            _ => self.push_tab(PathBuf::new(), ViewMode::Split, false),
+        };
+        self.tabs[i].web.get_or_insert_with(Web::default).url = url.to_string();
+        self.active = Some(i);
+        i
+    }
+
     pub fn new_untitled(&mut self, path: PathBuf, view: ViewMode) -> usize {
         let i = self.push_tab(path, view, false);
         self.active = Some(i);
@@ -213,7 +325,6 @@ impl Tabs {
         self.tabs.iter().any(|t| t.path == path)
     }
 
-    /// New tab placed right after the active one (or at the end). Does not activate.
     pub fn push_tab(&mut self, path: PathBuf, view: ViewMode, at_end: bool) -> usize {
         self.next_id += 1;
         let mut t = Tab::new(self.next_id, path);
@@ -231,8 +342,6 @@ impl Tabs {
         at
     }
 
-    /// Obsidian-like open: focus an existing tab for `path`; else a new tab when `new_tab` or `!can_replace`
-    /// or nothing is active; else replace the active tab's document (pushing history).
     pub fn open(
         &mut self,
         path: &Path,
@@ -243,8 +352,6 @@ impl Tabs {
         self.open_ex(path, new_tab, can_replace, view, false)
     }
 
-    /// Like `open`; with `take_over` the active tab is reused whatever `new_tab` and `can_replace` say (it shows an
-    /// empty untitled note that the caller drops), its old path is returned as `released`.
     pub fn open_ex(
         &mut self,
         path: &Path,
@@ -262,8 +369,7 @@ impl Tabs {
             };
         }
         match self.active {
-            // An empty tab is always taken over, like Obsidian does.
-            Some(a) if a < self.tabs.len() && self.tabs[a].is_empty() => {
+            Some(a) if a < self.tabs.len() && self.tabs[a].is_blank() => {
                 let t = &mut self.tabs[a];
                 t.path = path.to_path_buf();
                 t.history = vec![path.to_path_buf()];
@@ -291,7 +397,9 @@ impl Tabs {
                     created: false,
                 }
             }
-            Some(a) if !new_tab && can_replace && a < self.tabs.len() => {
+            Some(a)
+                if !new_tab && can_replace && a < self.tabs.len() && self.tabs[a].web.is_none() =>
+            {
                 let t = &mut self.tabs[a];
                 t.record_current_history_state();
                 let old = std::mem::replace(&mut t.path, path.to_path_buf());
@@ -320,7 +428,6 @@ impl Tabs {
         }
     }
 
-    /// Move through history of the active tab. Returns (index, released path, new path).
     pub fn go_history(&mut self, back: bool) -> Option<(usize, PathBuf, PathBuf)> {
         let a = self.active?;
         let t = self.tabs.get_mut(a)?;
@@ -341,14 +448,20 @@ impl Tabs {
         Some((a, old, new))
     }
 
-    /// Remove tab `i`; the neighbour becomes active. Returns its path.
     pub fn close(&mut self, i: usize) -> Option<PathBuf> {
         if i >= self.tabs.len() {
             return None;
         }
-        let t = self.tabs.remove(i);
+        let mut t = self.tabs.remove(i);
         if !t.is_empty() && !self.is_untitled(&t.path) {
-            self.closed.push(t.path.clone());
+            t.record_current_history_state();
+            let c = ClosedTab {
+                path: t.path.clone(),
+                history: t.history.clone(),
+                hist_state: t.hist_state.clone(),
+                hist_pos: t.hist_pos,
+            };
+            self.closed.push(c);
             if self.closed.len() > 30 {
                 self.closed.remove(0);
             }
@@ -374,7 +487,35 @@ impl Tabs {
         }
     }
 
+    pub fn touch_recent(&mut self) {
+        let Some(p) = self.active_path().filter(|p| !p.as_os_str().is_empty()) else {
+            return;
+        };
+        if self.recent.first().map(PathBuf::as_path) == Some(p) || self.is_untitled(p) {
+            return;
+        }
+        let p = p.to_path_buf();
+        self.recent.retain(|r| *r != p);
+        self.recent.insert(0, p);
+        self.recent.truncate(RECENT_MAX);
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        self.recent.retain(|r| !r.starts_with(path));
+        self.closed.retain(|c| !c.path.starts_with(path));
+    }
+
     pub fn rename_path(&mut self, from: &Path, to: &Path) {
+        let moved = |h: &mut PathBuf| {
+            if h.starts_with(from) {
+                *h = to.join(h.strip_prefix(from).unwrap_or(Path::new("")));
+            }
+        };
+        self.recent.iter_mut().for_each(moved);
+        self.closed.iter_mut().for_each(|c| {
+            moved(&mut c.path);
+            c.history.iter_mut().for_each(moved);
+        });
         for t in &mut self.tabs {
             for h in t.history.iter_mut() {
                 if h.starts_with(from) {
@@ -391,6 +532,30 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_notes_follow_the_active_tab_and_renames() {
+        let mut t = Tabs::default();
+        for n in ["a", "b", "a"] {
+            t.open(&p(n), false, true, ViewMode::Source);
+            t.touch_recent();
+        }
+        assert_eq!(
+            t.recent,
+            vec![p("a"), p("b")],
+            "most recent first, no duplicates"
+        );
+        t.rename_path(&p("b"), &p("c"));
+        assert_eq!(t.recent, vec![p("a"), p("c")]);
+        t.forget(&p("c"));
+        assert_eq!(t.recent, vec![p("a")], "a deleted note leaves the list");
+        t.recent.push(p("c"));
+        for i in 0..RECENT_MAX + 5 {
+            t.open(&p(&format!("n{i}")), false, true, ViewMode::Source);
+            t.touch_recent();
+        }
+        assert_eq!(t.recent.len(), RECENT_MAX);
+    }
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
@@ -424,7 +589,6 @@ mod tests {
         t.open(&p("a"), false, true, ViewMode::Split);
         let i = t.new_untitled(u1.clone(), ViewMode::Split);
         assert_eq!((i, t.tabs.len(), t.active), (1, 2, Some(1)));
-        // `take_over` reuses the active tab whatever the other flags say.
         let o = t.open_ex(&p("b"), true, false, ViewMode::Source, true);
         assert_eq!(
             (o.index, o.created, o.released),
@@ -432,11 +596,9 @@ mod tests {
         );
         assert_eq!(t.tabs.len(), 2);
         assert_eq!(t.tabs[1].history, vec![p("b")]);
-        // Without it an untitled tab is not replaced and a new tab is created.
-        t.new_untitled(u1.clone(), ViewMode::Split);
+        t.new_untitled(u1, ViewMode::Split);
         let o = t.open_ex(&p("c"), false, false, ViewMode::Source, false);
         assert!(o.created);
-        // Closing untitled tabs is not remembered.
         let before = t.closed.len();
         t.close(2);
         assert_eq!(t.closed.len(), before);
@@ -449,16 +611,13 @@ mod tests {
         let mut t = Tabs::default();
         assert!(t.ensure_one() && !t.ensure_one());
         assert!(t.active_is_empty() && t.active_path().is_none() && t.tabs[0].history.is_empty());
-        // Opening a file overwrites the empty tab, even when a new tab was asked for.
         let o = t.open(&p("a"), true, false, ViewMode::Source);
         assert_eq!((o.index, o.created, t.tabs.len()), (0, false, 1));
         assert_eq!(t.tabs[0].history, vec![p("a")]);
-        // A new empty tab goes right after the active one.
         t.open(&p("b"), true, true, ViewMode::Split);
         t.active = Some(0);
         assert_eq!(t.new_empty(), 1);
         assert_eq!((t.active, t.tabs.len()), (Some(1), 3));
-        // Closing an empty tab is not remembered.
         let before = t.closed.len();
         t.close(1);
         assert_eq!(t.closed.len(), before);
@@ -466,6 +625,61 @@ mod tests {
         t.close(0);
         assert!(t.tabs.is_empty() && t.active.is_none());
         assert!(t.ensure_one());
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn own_selection_is_mirrored_into_cursor_and_reset_with_the_panes() {
+        let mut t = Tab::new(1, p("a"));
+        assert_eq!(
+            (t.cursor.clone(), t.sel.clone()),
+            (None, Selections::caret(0)),
+            "nothing selected before the editor ran"
+        );
+        t.set_sel(Selections::single(9..3));
+        assert_eq!(t.cursor, Some(3..9), "sorted primary range");
+        assert_eq!(
+            t.sel.primary().head,
+            3,
+            "the direction is kept for the view"
+        );
+        t.reset_panes();
+        assert_eq!(
+            (t.cursor.clone(), t.sel.clone()),
+            (None, Selections::caret(0))
+        );
+    }
+
+    #[test]
+    fn browser_tabs_take_over_only_the_empty_tab_and_are_never_taken_over() {
+        let mut t = Tabs::default();
+        t.ensure_one();
+        assert_eq!(
+            t.open_web("", false),
+            0,
+            "the empty tab becomes the browser tab"
+        );
+        assert!(
+            t.tabs[0].is_empty()
+                && !t.tabs[0].is_blank()
+                && !t.active_is_empty()
+                && t.active_path().is_none()
+        );
+        assert_eq!(
+            t.open_web("https://a", false),
+            0,
+            "the active browser tab shows the new page"
+        );
+        assert_eq!(
+            t.tabs[0].web.as_ref().map(|w| w.url.as_str()),
+            Some("https://a")
+        );
+        assert_eq!((t.open_web("https://b", true), t.tabs.len()), (1, 2));
+        let o = t.open(&p("n"), false, true, ViewMode::Split);
+        assert!(o.created && t.tabs.len() == 3 && t.tabs[1].web.is_some());
+        t.close(0);
+        assert!(t.closed.is_empty());
+        assert_eq!((t.open_web("https://c", false), t.tabs.len()), (2, 3));
     }
 
     #[test]

@@ -1,19 +1,17 @@
-//! Editor view-models (no toolkit).
+pub mod action;
 pub mod autoclose;
 pub mod buffer;
 pub mod find_model;
 pub mod history;
+pub mod ime;
 #[cfg(test)]
 mod model_tests;
+pub mod motion;
+pub mod multi;
 pub mod selection;
 pub mod transaction;
 pub mod wiki_model;
 
-/// Largest char boundary at or below `b` (clamped to the text length).
 pub fn floor_boundary(text: &str, b: usize) -> usize {
-    let mut b = b.min(text.len());
-    while !text.is_char_boundary(b) {
-        b -= 1;
-    }
-    b
+    text.floor_char_boundary(b)
 }

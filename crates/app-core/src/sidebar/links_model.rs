@@ -1,6 +1,5 @@
-//! Links model: backlinks (computed on a background thread), outgoing links and tags of the active note.
-//! No UI toolkit here.
 use crate::command::Command;
+use crate::i18n::{Lang, fill, tr};
 use crate::platform::Waker;
 use crate::state::AppState;
 use crossbeam_channel::{Receiver, bounded};
@@ -8,9 +7,7 @@ use iron_sheets_core::index::{Index, Indexer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// (index generation, note id) a backlink computation was made for.
 type BackKey = (u64, u32);
-/// (path, stem, 0-based line) per backlink.
 type BackRows = Vec<(PathBuf, String, u32)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +28,6 @@ pub enum LinkRow {
 }
 
 impl LinkRow {
-    /// The command a click on this row runs; `from` is the active note, `new_tab` the modifier state.
     pub fn command(&self, from: Option<&Path>, new_tab: bool) -> Option<Command> {
         match self {
             LinkRow::Header(_) | LinkRow::Note(_) => None,
@@ -55,22 +51,16 @@ impl LinkRow {
 
 #[derive(Default)]
 pub struct LinksModel {
-    /// Finished backlink rows for a key.
     back: Option<(BackKey, BackRows)>,
     pending: Option<(BackKey, Receiver<BackRows>)>,
-    /// Bumped whenever a backlink result arrives (part of the rows cache key).
     epoch: u64,
     rows: Vec<LinkRow>,
-    /// Rows cache key: (active path, index generation, backlink epoch, indexing active).
-    rows_key: Option<(Option<PathBuf>, u64, u64, bool)>,
-    /// True while waiting for an initial scan or contended index read lock.
+    rows_key: Option<(Option<PathBuf>, u64, u64, bool, Lang)>,
     waiting_for_index: bool,
-    /// The last `update` had an active note.
     has_note: bool,
 }
 
 impl LinksModel {
-    /// True while a backlink computation is running or the index is not ready yet (poll again soon).
     pub fn is_pending(&self) -> bool {
         self.pending.is_some() || self.waiting_for_index
     }
@@ -79,18 +69,16 @@ impl LinksModel {
         &self.rows
     }
 
-    /// What to show instead of the list while there are no rows.
     pub fn empty_message(&self) -> &'static str {
         if !self.has_note {
-            "No note open."
+            tr("No note open.")
         } else if self.is_pending() {
-            "Finding backlinks\u{2026}"
+            tr("Finding backlinks\u{2026}")
         } else {
-            "No links"
+            tr("No links")
         }
     }
 
-    /// The selectable row after (`dir > 0`) or before the row `from`, skipping headers and notes; stays on `from` at the ends.
     pub fn step_sel(&self, from: Option<usize>, dir: isize) -> Option<usize> {
         let ok = |i: &usize| self.rows[*i].command(None, false).is_some();
         if dir > 0 {
@@ -105,8 +93,6 @@ impl LinksModel {
         }
     }
 
-    /// Collects a finished backlink computation, starts one if the note or index changed, rebuilds rows if needed.
-    /// Cheap when nothing changed; never blocks the UI thread if the index write lock is held.
     pub fn update<U>(&mut self, state: &AppState<U>, path: Option<&Path>) {
         self.update_parts(&state.waker, &state.indexer, path);
     }
@@ -132,7 +118,7 @@ impl LinksModel {
             {
                 self.rows_key = None;
                 self.rows = match path {
-                    Some(_) if scanning => vec![LinkRow::Note("Indexing workspace...".into())],
+                    Some(_) if scanning => vec![LinkRow::Note(tr("Indexing workspace...").into())],
                     _ => Vec::new(),
                 };
             }
@@ -145,7 +131,6 @@ impl LinksModel {
 
         if let Some(id) = id {
             let want = (gen_, id);
-            // While the index is filled section by section every bump would start an O(N) backlink build over unfinished data.
             if self.back.as_ref().map(|b| b.0) != Some(want)
                 && self.pending.is_none()
                 && !indexer.partial()
@@ -174,11 +159,22 @@ impl LinksModel {
             }
         }
 
+        let lang = crate::i18n::current();
         let same = self.rows_key.as_ref().is_some_and(|k| {
-            k.0.as_deref() == path && k.1 == gen_ && k.2 == self.epoch && k.3 == scanning
+            k.0.as_deref() == path
+                && k.1 == gen_
+                && k.2 == self.epoch
+                && k.3 == scanning
+                && k.4 == lang
         });
         if !same {
-            self.rows_key = Some((path.map(Path::to_path_buf), gen_, self.epoch, scanning));
+            self.rows_key = Some((
+                path.map(Path::to_path_buf),
+                gen_,
+                self.epoch,
+                scanning,
+                lang,
+            ));
             self.rows = self.build(&ix, id, path, scanning);
         }
     }
@@ -194,9 +190,9 @@ impl LinksModel {
         let (Some(id), Some(path)) = (id, path) else {
             if path.is_some() {
                 let msg = if scanning {
-                    "Indexing workspace..."
+                    tr("Indexing workspace...")
                 } else {
-                    "Not indexed yet (or not a note)."
+                    tr("Not indexed yet (or not a note).")
                 };
                 rows.push(LinkRow::Note(msg.into()));
             }
@@ -205,45 +201,63 @@ impl LinksModel {
         let Some(meta) = ix.get(id) else { return rows };
         match &self.back {
             Some((k, b)) if k.1 == id => {
-                rows.push(LinkRow::Header(format!("Backlinks ({})", b.len())));
+                rows.push(LinkRow::Header(fill(
+                    tr("Backlinks ({n})"),
+                    &[("n", &b.len().to_string())],
+                )));
                 if b.is_empty() {
-                    rows.push(LinkRow::Note("None.".into()));
+                    rows.push(LinkRow::Note(tr("None.").into()));
                 }
                 for (p, stem, line) in b {
                     rows.push(LinkRow::Back {
                         path: p.clone(),
-                        text: format!("{stem} \u{2014} line {}", line + 1),
+                        text: fill(
+                            tr("{name} \u{2014} line {line}"),
+                            &[("name", stem), ("line", &(line + 1).to_string())],
+                        ),
                         line: *line,
                     });
                 }
             }
             _ => {
-                rows.push(LinkRow::Header("Backlinks".into()));
-                rows.push(LinkRow::Note("Finding backlinks\u{2026}".into()));
+                rows.push(LinkRow::Header(tr("Backlinks").into()));
+                rows.push(LinkRow::Note(tr("Finding backlinks\u{2026}").into()));
             }
         }
-        rows.push(LinkRow::Header(format!("Outgoing ({})", meta.links.len())));
+        rows.push(LinkRow::Header(fill(
+            tr("Outgoing ({n})"),
+            &[("n", &meta.links.len().to_string())],
+        )));
         if meta.links.is_empty() {
-            rows.push(LinkRow::Note("None.".into()));
+            rows.push(LinkRow::Note(tr("None.").into()));
         }
         for l in &meta.links {
-            let resolved = ix.resolve(&l.target, Some(path)).is_some();
-            let text = format!(
-                "-> {}{} \u{2014} line {}{}",
-                if l.embed { "!" } else { "" },
-                l.target,
-                l.line + 1,
-                if resolved { "" } else { " (unresolved)" }
+            let resolved = ix.resolve_file(&l.target, Some(path)).is_some();
+            let mut text = fill(
+                tr("-> {target} \u{2014} line {line}"),
+                &[
+                    (
+                        "target",
+                        &format!("{}{}", if l.embed { "!" } else { "" }, l.target),
+                    ),
+                    ("line", &(l.line + 1).to_string()),
+                ],
             );
+            if !resolved {
+                text.push_str(tr(" (unresolved)"));
+            }
             rows.push(LinkRow::Out {
                 target: l.target.clone(),
                 text,
                 resolved,
             });
         }
-        rows.push(LinkRow::Header(format!("Tags ({})", meta.tags.len())));
+        rows.push(LinkRow::Header(fill(
+            tr("Tags ({n})"),
+            &[("n", &meta.tags.len().to_string())],
+        )));
         if meta.tags.is_empty() {
-            rows.push(LinkRow::Note("None.".into()));
+            rows.push(LinkRow::Note(tr("None.").into()));
         }
         for t in &meta.tags {
             rows.push(LinkRow::Tag(t.trim_start_matches('#').to_string()));
@@ -291,11 +305,33 @@ mod tests {
     }
 
     #[test]
+    fn links_to_files_are_resolved() {
+        let (_d, state) = state_with(&[
+            ("Host.md", "[[img 1.png]] [[doc file.pdf]]\n"),
+            ("img 1.png", "x"),
+            ("doc file.pdf", "x"),
+        ]);
+        let mut m = LinksModel::default();
+        let host = state.vault_path("Host.md");
+        settle(&mut m, &state, &host);
+        let out: Vec<String> = texts(&m)
+            .into_iter()
+            .filter(|t| t.starts_with("->"))
+            .collect();
+        assert_eq!(
+            out,
+            [
+                "-> img 1.png \u{2014} line 1",
+                "-> doc file.pdf \u{2014} line 1"
+            ]
+        );
+    }
+
+    #[test]
     fn groups_backlinks_outgoing_and_tags() {
         let (_d, state) = state_with(VAULT);
         let mut m = LinksModel::default();
         let welcome = state.vault_path("Welcome.md");
-        // Immediately after the first update the backlinks are still being computed.
         m.update(&state, Some(&welcome));
         assert!(
             matches!(&m.rows()[..2], [LinkRow::Header(h), LinkRow::Note(n)] if h == "Backlinks" && n == "Finding backlinks\u{2026}")
@@ -336,7 +372,6 @@ mod tests {
         assert_eq!(m.empty_message(), "Finding backlinks\u{2026}");
         settle(&mut m, &state, &state.vault_path("Welcome.md"));
         assert_eq!(m.empty_message(), "No links");
-        // Rows: Backlinks header, 3 backs, Outgoing header, 3 outs, Tags header, 2 tags.
         assert_eq!(m.step_sel(None, 1), Some(1));
         assert_eq!(m.step_sel(Some(3), 1), Some(5), "skips the header");
         assert_eq!(m.step_sel(Some(5), -1), Some(3));
@@ -426,19 +461,16 @@ mod tests {
         settle(&mut m, &state, &welcome);
         let initial_rows = m.rows().len();
 
-        // Write lock held on the index: update returns immediately without blocking and keeps cached rows for the same path.
         let ix_arc = state.indexer.index();
         let write_guard = ix_arc.write();
         m.update(&state, Some(&welcome));
         assert!(m.is_pending());
         assert_eq!(m.rows().len(), initial_rows);
 
-        // Switching to an unseen path while write lock is held does not block.
         m.update(&state, Some(&missing));
         assert!(m.is_pending());
         drop(write_guard);
 
-        // While a scan is active on a larger folder, an unindexed note shows "Indexing workspace..." and marks is_pending().
         let dir = tempfile::tempdir().expect("tempdir");
         let chunk = "# H\n[[Target]] word\n".repeat(40_000);
         for i in 0..4 {

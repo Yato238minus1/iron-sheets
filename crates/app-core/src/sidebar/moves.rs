@@ -1,27 +1,23 @@
-//! Renaming and moving files and folders, with the links to them rewritten (see `iron_sheets_core::relink`).
 use crate::command::Command;
+use crate::i18n::{fill, tr, trn};
 use crate::state::{AppState, CoreMut};
+use iron_sheets_core::config::UpdateLinks;
 use iron_sheets_core::ops;
 use iron_sheets_core::relink::{self, Plan};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// What a move changed: sent back when the notes that were closed have been rewritten on a background thread.
 pub struct Done {
-    /// Start of the notice ("Moved a to b"), empty for a plain rename.
     prefix: String,
     undo: Option<Command>,
     links: usize,
     notes: usize,
     failed: Vec<(PathBuf, String)>,
-    /// Closed notes written on the background thread (their paths after the move): open ones must catch up.
     written: Vec<PathBuf>,
-    /// The index was still scanning when the plan was made: links may have been missed.
     incomplete: bool,
 }
 
-/// A move waiting for the answer to "Update links?", with the plan made for the question.
 pub struct Pending {
     from: PathBuf,
     to: PathBuf,
@@ -29,7 +25,6 @@ pub struct Pending {
     incomplete: bool,
 }
 
-/// Byte range of `old` that `new` replaces, and the replacement: what is left after the common start and end.
 fn changed_range<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
     let mut p = old
         .bytes()
@@ -53,11 +48,8 @@ fn changed_range<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
     (p..old.len() - s, &new[p..new.len() - s])
 }
 
-const SKIPPED: &str = "a link was left unchanged: the new name has # | [ ] ^ or < >";
-
-fn plural(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
-}
+const SKIPPED: &str =
+    crate::tr_noop!("a link was left unchanged: the new name has # | [ ] ^ or < >");
 
 fn name_of(p: &Path) -> String {
     p.file_name()
@@ -65,13 +57,10 @@ fn name_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Whether moving `from` into the folder `dir` is allowed: not onto its own parent, not into itself.
 pub fn can_drop(from: &Path, dir: &Path) -> bool {
     from.parent() != Some(dir) && !dir.starts_with(from)
 }
 
-/// Move or rename `from` to `to` (both full paths). `links`: `Some` = the user decided about the links, `None` = decide by
-/// the setting (and ask). `dnd`: a drag and drop move, answered with a notice that offers Undo.
 pub fn mv<U>(state: &mut AppState<U>, from: PathBuf, to: PathBuf, links: Option<bool>, dnd: bool) {
     mv_inner(&mut state.core_mut(), from, to, links, dnd);
 }
@@ -87,9 +76,8 @@ pub(crate) fn mv_inner(
         return;
     }
     if to.starts_with(&from) {
-        return state.status.error("Cannot move a folder into itself");
+        return state.status.error(tr("Cannot move a folder into itself"));
     }
-    // The plan made for the question is the one the answer uses.
     let pending = state
         .pending_move
         .take()
@@ -105,12 +93,16 @@ pub(crate) fn mv_inner(
     };
     let update = match links {
         Some(b) => b,
-        None => match state.config.update_links.as_str() {
-            "never" => false,
-            "always" => true,
+        None => match state.config.update_links {
+            UpdateLinks::Never => false,
+            UpdateLinks::Always => true,
             _ if plan.linking == 0 => true,
             _ => {
-                let msg = format!("Update links in {}?", plural(plan.linking, "note"));
+                let msg = trn(
+                    "Update links in {n} note?",
+                    "Update links in {n} notes?",
+                    plan.linking,
+                );
                 let ok = Command::Move {
                     from: from.clone(),
                     to: to.clone(),
@@ -130,11 +122,11 @@ pub(crate) fn mv_inner(
                     incomplete,
                 });
                 return state.dialogs.confirm_alt(
-                    "Update links",
+                    tr("Update links"),
                     msg,
-                    "Update",
+                    tr("Update"),
                     vec![ok],
-                    "Don't update",
+                    tr("Don't update"),
                     vec![alt],
                 );
             }
@@ -142,7 +134,10 @@ pub(crate) fn mv_inner(
     };
     state.docs.wait_saved_under(&from);
     if let Err(e) = ops::rename(&from, &to) {
-        return state.status.error(format!("Cannot move: {e}"));
+        return state.status.error(fill(
+            tr("Cannot move: {error}"),
+            &[("error", &e.to_string())],
+        ));
     }
     state.docs.rename(&from, &to);
     state.tabs.rename_path(&from, &to);
@@ -166,10 +161,16 @@ pub(crate) fn mv_inner(
         state.tree.set_expanded(&parent(&to), true);
         state.tree.reveal(&to);
         *state.reveal_request = Some(to.clone());
-        done.prefix = format!("Moved {} to {}", name_of(&from), name_of(&parent(&to)));
+        done.prefix = fill(
+            tr("Moved {name} to {folder}"),
+            &[
+                ("name", &name_of(&from)),
+                ("folder", &name_of(&parent(&to))),
+            ],
+        );
         done.undo = Some(Command::Move {
-            from: to.clone(),
-            to: from.clone(),
+            from: to,
+            to: from,
             links: Some(update),
             dnd: false,
         });
@@ -178,11 +179,10 @@ pub(crate) fn mv_inner(
     if update {
         for old in &plan.notes {
             match state.docs.get_mut(&plan.new_of(old)) {
-                // An open note is edited in its buffer: undoable, and unsaved changes stay.
                 Some(doc) if !doc.read_only => {
                     let r = relink::rewrite(&doc.text, old, &plan);
                     if r.skipped > 0 {
-                        done.failed.push((doc.path.clone(), SKIPPED.into()));
+                        done.failed.push((doc.path.clone(), tr(SKIPPED).into()));
                     }
                     if let Some(text) = r.text {
                         let (range, insert) = changed_range(&doc.text, &text);
@@ -191,11 +191,11 @@ pub(crate) fn mv_inner(
                             done.notes += 1;
                         } else {
                             done.failed
-                                .push((doc.path.clone(), "could not edit".into()));
+                                .push((doc.path.clone(), tr("could not edit").into()));
                         }
                     }
                 }
-                Some(doc) => done.failed.push((doc.path.clone(), "read-only".into())),
+                Some(doc) => done.failed.push((doc.path.clone(), tr("read-only").into())),
                 None => closed.push(old.clone()),
             }
         }
@@ -209,7 +209,7 @@ pub(crate) fn mv_inner(
             match relink::rewrite_file(&old, &plan) {
                 Ok((n, skipped)) => {
                     if skipped > 0 {
-                        done.failed.push((plan.new_of(&old), SKIPPED.into()));
+                        done.failed.push((plan.new_of(&old), tr(SKIPPED).into()));
                     }
                     if n > 0 {
                         (done.links, done.notes) = (done.links + n, done.notes + 1);
@@ -224,14 +224,12 @@ pub(crate) fn mv_inner(
     });
 }
 
-/// Report finished moves; called every frame to pick up the background results.
 pub fn poll<U>(state: &mut AppState<U>) {
     poll_inner(&mut state.core_mut());
 }
 
 fn poll_inner(state: &mut CoreMut<'_>) {
     while let Ok(mut done) = state.relink_rx.try_recv() {
-        // A note opened while it was rewritten shows the old text: take the new one, unless it has unsaved edits.
         for p in std::mem::take(&mut done.written) {
             match state.docs.get(&p).map(|d| d.is_dirty()) {
                 Some(false) => {
@@ -241,7 +239,7 @@ fn poll_inner(state: &mut CoreMut<'_>) {
                 }
                 Some(true) => done.failed.push((
                     p,
-                    "opened and edited meanwhile; its file changed on disk".into(),
+                    tr("opened and edited meanwhile; its file changed on disk").into(),
                 )),
                 None => {}
             }
@@ -259,20 +257,25 @@ fn finish(state: &mut CoreMut<'_>, done: Done) {
             .map(|(p, e)| format!("{} ({e})", name_of(p)))
             .collect();
         let more = if done.failed.len() > 3 { ", ..." } else { "" };
-        state.status.error(format!(
-            "Could not update links in {}: {}{more}",
-            plural(done.failed.len(), "note"),
-            list.join(", ")
+        state.status.error(fill(
+            &trn(
+                "Could not update links in {n} note: {list}",
+                "Could not update links in {n} notes: {list}",
+                done.failed.len(),
+            ),
+            &[("list", &format!("{}{more}", list.join(", ")))],
         ));
     }
     let unchecked = done
         .incomplete
-        .then(|| "Links not checked: still indexing".to_string());
+        .then(|| tr("Links not checked: still indexing").to_string());
     let updated = (done.links > 0).then(|| {
-        format!(
-            "Updated {} in {}",
-            plural(done.links, "link"),
-            plural(done.notes, "note")
+        fill(
+            tr("Updated {links} in {notes}"),
+            &[
+                ("links", &trn("{n} link", "{n} links", done.links)),
+                ("notes", &trn("{n} note", "{n} notes", done.notes)),
+            ],
         )
     });
     let text = [
@@ -285,7 +288,7 @@ fn finish(state: &mut CoreMut<'_>, done: Done) {
     .collect::<Vec<_>>()
     .join(". ");
     if !text.is_empty() {
-        state.notify(text, done.undo.map(|c| ("Undo", c)), 8);
+        state.notify(text, done.undo.map(|c| (tr("Undo"), c)), 8);
     }
 }
 
@@ -331,7 +334,7 @@ mod tests {
         ];
         let (_t, mut st) = crate::test_support::state_with(&files);
         let (old, new) = (st.vault_path("old.md"), st.vault_path("sub/new.md"));
-        st.config.update_links = "always".into();
+        st.config.update_links = UpdateLinks::Always;
         st.docs.open(&st.vault_path("open.md")).unwrap();
         mv(&mut st, old.clone(), new.clone(), None, true);
         assert!(new.exists() && !old.exists());
@@ -370,7 +373,7 @@ mod tests {
         );
         assert!(old.exists(), "nothing moved before the answer");
         st.dialogs.current = None;
-        st.config.update_links = "never".into();
+        st.config.update_links = UpdateLinks::Never;
         mv(&mut st, old, new, None, false);
         assert_eq!(
             std::fs::read_to_string(st.vault_path("a.md")).unwrap(),
@@ -409,11 +412,10 @@ mod tests {
             ("d.md", "[[old]]"),
         ]);
         let (c, d) = (st.vault_path("c.md"), st.vault_path("d.md"));
-        st.config.update_links = "always".into();
+        st.config.update_links = UpdateLinks::Always;
         let (old, new) = (st.vault_path("old.md"), st.vault_path("new.md"));
         mv(&mut st, old, new, None, false);
         pump(&mut st);
-        // Opened after the rewrite (clean): sees the new text. Opened and edited before `poll` ran: reported.
         st.docs.open(&c).unwrap();
         st.docs.open(&d).unwrap();
         st.docs.get_mut(&d).unwrap().apply_edit(0..0, "z");

@@ -1,7 +1,7 @@
-//! The single mutable application state.
 use crate::command::Command;
 use crate::dialogs::Dialogs;
 use crate::docs::DocStore;
+use crate::i18n::{fill, tr};
 use crate::palette_model::PaletteModel;
 use crate::perf::Perf;
 use crate::platform::Waker;
@@ -17,7 +17,7 @@ use iron_sheets_core::index::Indexer;
 use iron_sheets_core::paths::AppDirs;
 use iron_sheets_core::tree::{TreeCacheSnapshot, TreeModel};
 use iron_sheets_core::watch::{FsEvent, Watcher};
-use iron_sheets_core::workspace::{Session, TabState, Workspace, WorkspaceStore};
+use iron_sheets_core::workspace::{DockLayout, Session, TabState, Workspace, WorkspaceStore};
 use parking_lot::{Condvar, Mutex};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,10 +36,11 @@ pub enum SidebarView {
     Git,
     #[cfg(feature = "calendar")]
     Calendar,
+    #[cfg(feature = "plugins")]
+    Plugins,
 }
 
 impl SidebarView {
-    /// Every view in the default header order (Git and Calendar only exist with their feature).
     pub const ALL: &'static [SidebarView] = &[
         SidebarView::Files,
         SidebarView::Search,
@@ -50,9 +51,10 @@ impl SidebarView {
         SidebarView::Git,
         #[cfg(feature = "calendar")]
         SidebarView::Calendar,
+        #[cfg(feature = "plugins")]
+        SidebarView::Plugins,
     ];
 
-    /// Stable id: the config key and the suffix of the `view.<id>` command.
     pub const fn id(self) -> &'static str {
         match self {
             SidebarView::Files => "files",
@@ -64,6 +66,8 @@ impl SidebarView {
             SidebarView::Git => "git",
             #[cfg(feature = "calendar")]
             SidebarView::Calendar => "calendar",
+            #[cfg(feature = "plugins")]
+            SidebarView::Plugins => "plugins",
         }
     }
 }
@@ -93,7 +97,6 @@ fn notify_inner(
 }
 
 impl<U> AppState<U> {
-    /// Show a toast for `secs` seconds, with an optional button that runs `action`.
     pub fn notify(
         &mut self,
         text: impl Into<String>,
@@ -139,14 +142,12 @@ impl Status {
     }
 }
 
-/// One toast at the bottom of the window: a text and an optional action button. A new one replaces the old one.
 pub struct Notice {
     pub text: String,
     pub action: Option<(&'static str, Command)>,
     pub until: Instant,
 }
 
-/// A folder removed from the workspace, kept so it can be put back.
 pub struct RemovedRoot {
     pub workspace: String,
     pub idx: usize,
@@ -161,10 +162,7 @@ pub struct AppOptions {
     pub paths: Vec<PathBuf>,
     pub workspace: Option<String>,
     pub print_milestones: bool,
-    /// How long the indexer waits before its first scan (see `Indexer::spawn_after`); the binary sets a short one so
-    /// the first frames are not slowed by its burst, tests leave it at zero so the index is there at once.
-    pub index_start_delay: Duration,
-    /// Set when the config file existed but could not be used completely; shown in the status bar.
+    pub index_start_timeout: Duration,
     pub config_error: Option<String>,
 }
 
@@ -178,15 +176,13 @@ impl AppOptions {
             paths: Vec::new(),
             workspace: None,
             print_milestones: false,
-            index_start_delay: Duration::ZERO,
+            index_start_timeout: Duration::ZERO,
             config_error,
         }
     }
 }
 
-/// The single mutable application state. `U` is the frontend's own module state (`state.ui`); core code never looks into it.
 pub struct AppState<U = ()> {
-    /// Lets background threads ask the UI to repaint.
     pub waker: Arc<dyn Waker>,
     pub dirs: AppDirs,
     pub config: AppConfig,
@@ -197,17 +193,15 @@ pub struct AppState<U = ()> {
     pub tree: TreeModel,
     pub indexer: Indexer,
     pub watcher: Option<Watcher>,
-    /// Test hook: shows the "watch limit reached" status segment without exhausting the OS limit.
     pub watch_limit_forced: bool,
     pub fs_rx: Receiver<Vec<FsEvent>>,
-    /// Results of link rewrites on closed notes (background thread); `sidebar::moves::poll` reports them.
     pub relink_tx: Sender<crate::sidebar::moves::Done>,
     pub relink_rx: Receiver<crate::sidebar::moves::Done>,
-    /// Results of background trash operations; `command::poll_trash` reports them.
     pub trash_tx: Sender<(PathBuf, std::io::Result<()>)>,
     pub trash_rx: Receiver<(PathBuf, std::io::Result<()>)>,
     pub pending_trash: usize,
-    /// The move the user is being asked about, with its plan.
+    #[cfg(feature = "calendar")]
+    pub daily: crate::calendar::DailyJobs,
     pub pending_move: Option<crate::sidebar::moves::Pending>,
     pub commands: Vec<Command>,
     pub status: Status,
@@ -217,52 +211,41 @@ pub struct AppState<U = ()> {
     pub sidebar_view: SidebarView,
     pub perf: Perf,
     pub math: Box<dyn MathRenderer>,
-    /// Shared Typst engine. Creating it is free: threads and fonts start at first use.
     #[cfg(feature = "typst")]
     pub typst: Arc<iron_sheets_typst::Engine>,
     pub keymap: crate::keymap::Keymap,
     pub settings: SettingsUi,
-    /// Quick switcher / command palette model (open flag, query, ranked rows).
     pub palette: PaletteModel,
-    /// What clicking a symbol inserts (`symbol_insert_mode` setting).
     pub symbol_mode: InsertMode,
-    /// Frontend module states (widgets, layout caches, textures).
     pub ui: U,
-    // Requests and bookkeeping.
-    /// Set by `Command::GlobalSearch`; the search panel takes it.
     pub search_request: Option<String>,
-    /// Set by `Command::FindInNote`; editor features take it.
     pub find_request: bool,
-    /// Path the file tree should expand to and scroll to on the next frame; the file tree takes it.
     pub reveal_request: Option<PathBuf>,
-    /// Incremented whenever the indexer/watcher/tree are rebuilt; frontends reset per-tree view state when it changes.
     pub runtime_gen: u64,
     pub quit_ok: bool,
     pub session_sig: u64,
     pub session_dirty_at: Option<Instant>,
     pub config_dirty_at: Option<Instant>,
     pub had_focus: bool,
-    /// Set after a workspace rename: restart indexer/watcher under the new name.
     pub rename_restart: bool,
-    /// Bumped whenever a setting changed that derived values (theme colours, fonts, sizes) are built from. Frontends
-    /// rebuild those once per bump and keep reading the precomputed values every frame (see `settings_model::apply`).
     pub settings_gen: u64,
-    /// Bumped by every `touch_config`: caches of values derived from the config key on it.
     pub config_gen: u64,
-    /// Set when the empty tab should take keyboard focus (a second "New tab" while it is active); its page takes it.
     pub focus_empty_page: bool,
-    /// Set by `Command::FocusSidebar` or `Command::SetSidebarView`; the active sidebar panel takes focus next frame.
     pub focus_sidebar: bool,
-    /// Set when a sidebar panel returns focus to the editor via `Escape`.
     pub focus_editor: bool,
     pub stats: crate::statusbar_model::StatusBarModel,
-    /// Enabled feature modules (empty, no allocation, when all are off).
     pub modules: crate::modules::Registry,
     persist: PersistWorker,
     workspace_list: Vec<String>,
     workspace_list_at: Option<Instant>,
-    /// A wiki-link click that found the index busy (a scan holds the write lock); `command::poll_open` retries it.
     pub pending_link: Option<crate::command::PendingLink>,
+    pub link_prefetch: crate::command::LinkPrefetch,
+    pub dock_layout: Option<DockLayout>,
+    pub dock_restore: Option<DockLayout>,
+    #[cfg(feature = "webview")]
+    pub web: crate::webview::Browser,
+    #[cfg(feature = "collab")]
+    pub collab: crate::collab::session::Collab,
 }
 
 const WORKSPACE_LIST_TTL: Duration = Duration::from_secs(2);
@@ -352,12 +335,18 @@ fn persist_loop(sh: Arc<PersistShared>, waker: Arc<dyn Waker>) {
             match save_workspace_if_needed(&store, &ws) {
                 Ok(true) => sh.workspace_saved.store(true, Ordering::Release),
                 Ok(false) => {}
-                Err(e) => errs.push(format!("Cannot save workspace: {e}")),
+                Err(e) => errs.push(fill(
+                    tr("Cannot save workspace: {error}"),
+                    &[("error", &e.to_string())],
+                )),
             }
         }
         if let Some((dirs, cfg)) = cfg {
             if let Err(e) = cfg.save(&dirs) {
-                errs.push(format!("Cannot save settings: {e}"));
+                errs.push(fill(
+                    tr("Cannot save settings: {error}"),
+                    &[("error", &e.to_string())],
+                ));
             }
         }
         if let Some((_, path, snap)) = tc {
@@ -394,12 +383,10 @@ impl PersistWorker {
             match save_workspace_if_needed(&store, &ws) {
                 Ok(true) => self.shared.workspace_saved.store(true, Ordering::Release),
                 Ok(false) => {}
-                Err(e) => self
-                    .shared
-                    .mu
-                    .lock()
-                    .errors
-                    .push(format!("Cannot save workspace: {e}")),
+                Err(e) => self.shared.mu.lock().errors.push(fill(
+                    tr("Cannot save workspace: {error}"),
+                    &[("error", &e.to_string())],
+                )),
             }
             return;
         }
@@ -410,11 +397,10 @@ impl PersistWorker {
     fn enqueue_config(&mut self, dirs: AppDirs, config: AppConfig, waker: &Arc<dyn Waker>) {
         if !self.ensure_started(waker) {
             if let Err(e) = config.save(&dirs) {
-                self.shared
-                    .mu
-                    .lock()
-                    .errors
-                    .push(format!("Cannot save settings: {e}"));
+                self.shared.mu.lock().errors.push(fill(
+                    tr("Cannot save settings: {error}"),
+                    &[("error", &e.to_string())],
+                ));
             }
             return;
         }
@@ -524,7 +510,7 @@ fn start_runtime(
     dirs_store: &WorkspaceStore,
     ws: &Workspace,
     config: &AppConfig,
-    index_delay: Duration,
+    index_timeout: Duration,
 ) -> (TreeModel, Indexer, Option<Watcher>, Receiver<Vec<FsEvent>>) {
     let excludes = ExcludeSet::new(&config.exclude_globs);
     let mut tree = TreeModel::new(ws.roots.clone(), config.show_hidden_files);
@@ -546,8 +532,9 @@ fn start_runtime(
         Some(dirs_store.index_cache_file(&ws.name)),
         notify,
         excludes.clone(),
-        index_delay,
+        index_timeout,
     );
+    tree.set_index(indexer.index());
     let (tx, rx) = unbounded();
     let w = waker.clone();
     let watcher = Watcher::new_with_excludes(&ws.roots, excludes, move |evs| {
@@ -574,6 +561,8 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) trash_tx: &'a mut Sender<(PathBuf, std::io::Result<()>)>,
     pub(crate) trash_rx: &'a mut Receiver<(PathBuf, std::io::Result<()>)>,
     pub(crate) pending_trash: &'a mut usize,
+    #[cfg(feature = "calendar")]
+    pub(crate) daily: &'a mut crate::calendar::DailyJobs,
     pub(crate) pending_move: &'a mut Option<crate::sidebar::moves::Pending>,
     pub(crate) commands: &'a mut Vec<Command>,
     pub(crate) status: &'a mut Status,
@@ -582,7 +571,7 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) dialogs: &'a mut Dialogs,
     pub(crate) sidebar_view: &'a mut SidebarView,
     pub(crate) perf: &'a mut Perf,
-    pub(crate) math: &'a mut Box<dyn MathRenderer>,
+    pub(crate) math: &'a mut dyn MathRenderer,
     pub(crate) keymap: &'a mut crate::keymap::Keymap,
     pub(crate) settings: &'a mut SettingsUi,
     pub(crate) palette: &'a mut PaletteModel,
@@ -605,6 +594,8 @@ pub(crate) struct CoreMut<'a> {
     workspace_list: &'a mut Vec<String>,
     workspace_list_at: &'a mut Option<Instant>,
     pub(crate) pending_link: &'a mut Option<crate::command::PendingLink>,
+    pub(crate) dock_layout: &'a mut Option<DockLayout>,
+    pub(crate) dock_restore: &'a mut Option<DockLayout>,
 }
 
 fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
@@ -615,7 +606,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         paths,
         workspace,
         print_milestones,
-        index_start_delay,
+        index_start_timeout,
         config_error,
     } = opts;
     let store = WorkspaceStore::new(&dirs);
@@ -658,10 +649,9 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
     let mut config = config;
     config.last_workspace = Some(ws.name.clone());
     let (tree, indexer, watcher, fs_rx) =
-        start_runtime(&waker, &store, &ws, &config, index_start_delay);
+        start_runtime(&waker, &store, &ws, &config, index_start_timeout);
     let mut perf = Perf::new(start);
     perf.print = print_milestones;
-    // `start_runtime` seeded the tree from its cache.
     perf.milestone("tree seeded");
     #[cfg(feature = "typst")]
     let typst = {
@@ -674,6 +664,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         ))
     };
     let untitled_dir = dirs.untitled_dir();
+    #[cfg(feature = "webview")]
+    let dirs_cache_webview = dirs.cache.join("webview");
     let (relink_tx, relink_rx) = unbounded();
     let (trash_tx, trash_rx) = unbounded();
     let mut st = AppState {
@@ -694,6 +686,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         trash_tx,
         trash_rx,
         pending_trash: 0,
+        #[cfg(feature = "calendar")]
+        daily: Default::default(),
         pending_move: None,
         commands: Vec::new(),
         status: Status::default(),
@@ -734,24 +728,32 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         workspace_list: Vec::new(),
         workspace_list_at: None,
         pending_link: None,
+        link_prefetch: Default::default(),
+        dock_layout: None,
+        dock_restore: None,
+        #[cfg(feature = "webview")]
+        web: crate::webview::Browser::new(dirs_cache_webview),
+        #[cfg(feature = "collab")]
+        collab: Default::default(),
     };
     st.restore_session();
-    // A fresh start (nothing restored) is one empty tab; files given on the command line overwrite it.
     st.tabs.ensure_one();
     if files_arg.is_empty() {
         if let Some(active) = st.tabs.active_path().map(Path::to_path_buf) {
             st.docs.prefetch.request_open(&active, st.waker.clone());
         }
     }
-    st.keymap = crate::keymap::Keymap::build(&st.config.keybindings);
     crate::settings_model::apply(&mut st, true);
+    st.keymap = crate::keymap::Keymap::build(&st.config.keybindings);
     st.modules.set_roots(&st.workspace.roots);
+    st.sidebar_view = st.first_sidebar_view();
     if let Some(e) = config_error {
         st.status.error(e);
     }
     if !st.keymap.warnings.is_empty() {
         let w = st.keymap.warnings.join("; ");
-        st.status.error(format!("Ignored keybindings: {w}"));
+        st.status
+            .error(fill(tr("Ignored keybindings: {list}"), &[("list", &w)]));
     }
     for f in files_arg {
         st.commands.push(Command::OpenPath {
@@ -785,6 +787,8 @@ impl AppState<()> {
             trash_tx: self.trash_tx,
             trash_rx: self.trash_rx,
             pending_trash: self.pending_trash,
+            #[cfg(feature = "calendar")]
+            daily: self.daily,
             pending_move: self.pending_move,
             commands: self.commands,
             status: self.status,
@@ -822,6 +826,13 @@ impl AppState<()> {
             workspace_list: self.workspace_list,
             workspace_list_at: self.workspace_list_at,
             pending_link: self.pending_link,
+            link_prefetch: self.link_prefetch,
+            dock_layout: self.dock_layout,
+            dock_restore: self.dock_restore,
+            #[cfg(feature = "webview")]
+            web: self.web,
+            #[cfg(feature = "collab")]
+            collab: self.collab,
         }
     }
 }
@@ -836,17 +847,29 @@ fn is_blank_untitled_parts(tabs: &Tabs, docs: &DocStore, path: &Path) -> bool {
 }
 
 fn stored_parts(tabs: &Tabs, docs: &DocStore, t: &crate::tabs::Tab) -> bool {
-    !t.is_empty() && !is_blank_untitled_parts(tabs, docs, &t.path)
+    t.web.is_some() || (!t.is_empty() && !is_blank_untitled_parts(tabs, docs, &t.path))
 }
 
-fn session_parts(tabs: &Tabs, docs: &DocStore, tree: &TreeModel) -> Session {
+fn session_parts(
+    tabs: &Tabs,
+    docs: &DocStore,
+    tree: &TreeModel,
+    dock: Option<&DockLayout>,
+) -> Session {
     let active = tabs.active.map(|a| {
         tabs.tabs[..a.min(tabs.tabs.len())]
             .iter()
             .filter(|t| stored_parts(tabs, docs, t))
             .count()
     });
+    let stored: Vec<u64> = tabs
+        .tabs
+        .iter()
+        .filter(|t| stored_parts(tabs, docs, t))
+        .map(|t| t.id)
+        .collect();
     Session {
+        dock: dock.and_then(|l| l.map(|id| stored.iter().position(|s| *s == id).map(|i| i as u64))),
         tabs: tabs
             .tabs
             .iter()
@@ -864,19 +887,33 @@ fn session_parts(tabs: &Tabs, docs: &DocStore, tree: &TreeModel) -> Session {
                     .force
                     .filter(|_| t.editor_scroll.offset == 0.0)
                     .unwrap_or(t.editor_scroll.offset),
+                url: t.web.as_ref().map(|w| w.url.clone()),
+                history: if t.history.len() > 1 {
+                    t.history.clone()
+                } else {
+                    Vec::new()
+                },
+                hist_pos: if t.history.len() > 1 { t.hist_pos } else { 0 },
             })
             .collect(),
         active,
         expanded: tree.expanded(),
+        recent: tabs.recent.clone(),
     }
 }
 
-fn compute_session_sig_parts(tabs: &Tabs, docs: &DocStore, tree: &TreeModel) -> u64 {
+fn compute_session_sig_parts(
+    tabs: &Tabs,
+    docs: &DocStore,
+    tree: &TreeModel,
+    dock: Option<&DockLayout>,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
     for t in tabs.tabs.iter().filter(|t| stored_parts(tabs, docs, t)) {
         t.path.hash(&mut h);
         (t.view as u8).hash(&mut h);
+        t.web.as_ref().map(|w| &w.url).hash(&mut h);
     }
     tabs.active
         .map(|a| {
@@ -886,16 +923,20 @@ fn compute_session_sig_parts(tabs: &Tabs, docs: &DocStore, tree: &TreeModel) -> 
                 .count()
         })
         .hash(&mut h);
-    // O(1) order-independent hash avoids cloning & sorting expanded paths on every frame.
     tree.expanded_hash().hash(&mut h);
+    tabs.recent.first().hash(&mut h);
+    if let Some(d) = dock {
+        d.hash_into(&mut h);
+    }
     h.finish()
 }
 
 fn default_view_for_cfg(config: &AppConfig, path: &Path) -> ViewMode {
     use iron_sheets_core::FileKind::*;
     match iron_sheets_core::FileKind::from_path(path) {
-        Image | Excalidraw => ViewMode::Preview,
+        Image | Excalidraw | Pdf => ViewMode::Preview,
         Other => ViewMode::Source,
+        k @ (Markdown | Typst) if !config.view_allowed(k, config.default_view) => ViewMode::Source,
         Markdown | Typst => config.default_view,
     }
 }
@@ -925,7 +966,6 @@ impl CoreMut<'_> {
         self.flush_session();
         self.flush_tree_cache();
         self.invalidate_workspace_list();
-        // An undo offer belongs to the workspace it was made in.
         *self.removed_root = None;
         *self.notice = None;
         let untitled_dir = self.tabs.untitled_dir.clone();
@@ -969,6 +1009,7 @@ impl CoreMut<'_> {
             notify,
             excludes,
         );
+        self.tree.set_index(self.indexer.index());
     }
 
     pub(crate) fn refresh_workspace_list(&mut self) {
@@ -997,15 +1038,48 @@ impl CoreMut<'_> {
     }
 
     fn restore_session(&mut self) {
+        *self.dock_layout = None;
+        *self.dock_restore = Some(DockLayout {
+            main: iron_sheets_core::workspace::DockNode::Leaf {
+                tabs: Vec::new(),
+                active: 0,
+            },
+            windows: Vec::new(),
+            geoms: Vec::new(),
+        });
+        self.tabs.recent = self
+            .workspace
+            .session
+            .recent
+            .iter()
+            .filter(|p| p.exists())
+            .cloned()
+            .collect();
         if !self.config.restore_session {
             return;
         }
         let s = self.workspace.session.clone();
+        let mut ids = Vec::with_capacity(s.tabs.len());
         for t in &s.tabs {
             let i = self.tabs.push_tab(t.path.clone(), t.view, true);
             let tab = &mut self.tabs.tabs[i];
             tab.pending_cursor = Some(t.cursor as usize..t.cursor as usize);
             tab.editor_scroll.force = Some(t.scroll);
+            tab.web = t.url.clone().map(|url| crate::tabs::Web {
+                url,
+                title: String::new(),
+            });
+            if !t.history.is_empty() {
+                tab.set_history(t.history.clone(), Vec::new(), t.hist_pos);
+            }
+            ids.push(tab.id);
+        }
+        *self.dock_layout = s
+            .dock
+            .as_ref()
+            .and_then(|l| l.map(|i| usize::try_from(i).ok().and_then(|i| ids.get(i).copied())));
+        if let Some(l) = self.dock_layout.clone() {
+            *self.dock_restore = Some(l);
         }
         self.tabs.active = match s.active {
             Some(a) if a < self.tabs.tabs.len() => Some(a),
@@ -1032,7 +1106,10 @@ impl CoreMut<'_> {
                 }
             }
             Err(e) => {
-                self.status.error(format!("Cannot open a new note: {e}"));
+                self.status.error(fill(
+                    tr("Cannot open a new note: {error}"),
+                    &[("error", &e.to_string())],
+                ));
                 return false;
             }
         }
@@ -1056,7 +1133,10 @@ impl CoreMut<'_> {
         });
         let path = iron_sheets_core::untitled::path_for(&dir, n);
         if let Err(e) = self.docs.open(&path) {
-            self.status.error(format!("Cannot open a new note: {e}"));
+            self.status.error(fill(
+                tr("Cannot open a new note: {error}"),
+                &[("error", &e.to_string())],
+            ));
             return false;
         }
         let view = self.default_view_for(&path);
@@ -1065,11 +1145,11 @@ impl CoreMut<'_> {
     }
 
     pub(crate) fn session(&self) -> Session {
-        session_parts(self.tabs, self.docs, self.tree)
+        session_parts(self.tabs, self.docs, self.tree, self.dock_layout.as_ref())
     }
 
     pub(crate) fn compute_session_sig(&self) -> u64 {
-        compute_session_sig_parts(self.tabs, self.docs, self.tree)
+        compute_session_sig_parts(self.tabs, self.docs, self.tree, self.dock_layout.as_ref())
     }
 
     pub(crate) fn flush_session(&mut self) {
@@ -1079,7 +1159,10 @@ impl CoreMut<'_> {
         match save_workspace_if_needed(self.store, self.workspace) {
             Ok(true) => self.invalidate_workspace_list(),
             Ok(false) => {}
-            Err(e) => self.status.error(format!("Cannot save workspace: {e}")),
+            Err(e) => self.status.error(fill(
+                tr("Cannot save workspace: {error}"),
+                &[("error", &e.to_string())],
+            )),
         }
         *self.session_dirty_at = None;
     }
@@ -1134,7 +1217,10 @@ impl CoreMut<'_> {
     pub(crate) fn save_config_now(&mut self) {
         self.persist.drain_for_config();
         if let Err(e) = self.config.save(self.dirs) {
-            self.status.error(format!("Cannot save settings: {e}"));
+            self.status.error(fill(
+                tr("Cannot save settings: {error}"),
+                &[("error", &e.to_string())],
+            ));
         }
         *self.config_dirty_at = None;
     }
@@ -1174,6 +1260,22 @@ impl CoreMut<'_> {
 }
 
 impl<U> AppState<U> {
+    pub fn first_sidebar_view(&self) -> SidebarView {
+        let available = |v: SidebarView| match v {
+            #[cfg(feature = "git")]
+            SidebarView::Git => crate::git::GitModule::panel_shown(self),
+            #[cfg(feature = "calendar")]
+            SidebarView::Calendar => self.modules.enabled(crate::modules::CALENDAR),
+            #[cfg(feature = "plugins")]
+            SidebarView::Plugins => self.modules.enabled(crate::modules::PLUGINS),
+            _ => true,
+        };
+        crate::settings_model::sidebar_layout(&self.config.sidebar_views)
+            .into_iter()
+            .find(|&(v, shown)| shown && available(v))
+            .map_or(SidebarView::Files, |o| o.0)
+    }
+
     pub(crate) fn core_mut(&mut self) -> CoreMut<'_> {
         CoreMut {
             waker: &mut self.waker,
@@ -1192,6 +1294,8 @@ impl<U> AppState<U> {
             trash_tx: &mut self.trash_tx,
             trash_rx: &mut self.trash_rx,
             pending_trash: &mut self.pending_trash,
+            #[cfg(feature = "calendar")]
+            daily: &mut self.daily,
             pending_move: &mut self.pending_move,
             commands: &mut self.commands,
             status: &mut self.status,
@@ -1200,7 +1304,7 @@ impl<U> AppState<U> {
             dialogs: &mut self.dialogs,
             sidebar_view: &mut self.sidebar_view,
             perf: &mut self.perf,
-            math: &mut self.math,
+            math: &mut *self.math,
             keymap: &mut self.keymap,
             settings: &mut self.settings,
             palette: &mut self.palette,
@@ -1223,6 +1327,8 @@ impl<U> AppState<U> {
             workspace_list: &mut self.workspace_list,
             workspace_list_at: &mut self.workspace_list_at,
             pending_link: &mut self.pending_link,
+            dock_layout: &mut self.dock_layout,
+            dock_restore: &mut self.dock_restore,
         }
     }
 
@@ -1230,7 +1336,6 @@ impl<U> AppState<U> {
         new_unit(waker, opts).with_ui(ui)
     }
 
-    /// Replace the workspace: stops the old indexer/watcher, starts new ones, restores the session lazily.
     pub fn load_workspace(&mut self, ws: Workspace) {
         self.core_mut().load_workspace(ws);
     }
@@ -1239,7 +1344,6 @@ impl<U> AppState<U> {
         self.core_mut().start_runtime();
     }
 
-    /// The OS ran out of file-watch slots, so changes in some folders go unnoticed (shown in the status bar).
     pub fn watch_limit_hit(&self) -> bool {
         self.watch_limit_forced || self.watcher.as_ref().is_some_and(Watcher::limit_hit)
     }
@@ -1248,7 +1352,6 @@ impl<U> AppState<U> {
         self.core_mut().restart_indexer(excludes);
     }
 
-    /// Cached list of workspace names (refreshed at most once every 2 seconds or after `invalidate_workspace_list`).
     pub fn workspace_list(&mut self) -> &[String] {
         self.core_mut().refresh_workspace_list();
         &self.workspace_list
@@ -1266,57 +1369,56 @@ impl<U> AppState<U> {
         self.pending_trash > 0
     }
 
-    /// Tabs are created without reading any file; the active tab's file loads when first shown.
     fn restore_session(&mut self) {
         self.core_mut().restore_session();
     }
 
-    /// An untitled note without text (it has no file): nothing worth restoring.
     pub fn is_blank_untitled(&self, path: &Path) -> bool {
         is_blank_untitled_parts(&self.tabs, &self.docs, path)
     }
 
-    /// There is never a state without tabs: one empty tab is added when the last one is gone.
     pub fn ensure_tab(&mut self) {
         self.tabs.ensure_one();
     }
 
-    /// Start an untitled note holding `text` (possibly empty). The empty tab is overwritten when it is active, else
-    /// the note opens in a new tab. The caret goes to the end of the text. Returns false when no name could be opened.
     pub fn start_untitled(&mut self, text: &str) -> bool {
         self.core_mut().start_untitled(text)
     }
 
-    /// Open an empty untitled note in a new tab right after the active one and activate it. Nothing is written: the file
-    /// appears with the first autosave that finds text. Returns false when no untitled name could be opened.
     pub fn new_untitled(&mut self) -> bool {
         self.core_mut().new_untitled()
     }
 
-    /// Blank untitled notes and unstored tabs are left out; `active` is the index among the stored tabs.
     pub fn session(&self) -> Session {
-        session_parts(&self.tabs, &self.docs, &self.tree)
+        session_parts(
+            &self.tabs,
+            &self.docs,
+            &self.tree,
+            self.dock_layout.as_ref(),
+        )
     }
 
     pub fn compute_session_sig(&self) -> u64 {
-        compute_session_sig_parts(&self.tabs, &self.docs, &self.tree)
+        compute_session_sig_parts(
+            &self.tabs,
+            &self.docs,
+            &self.tree,
+            self.dock_layout.as_ref(),
+        )
     }
 
     pub fn flush_session(&mut self) {
         self.core_mut().flush_session();
     }
 
-    /// Snapshot and enqueue the workspace/session save on the background persistence thread (coalesced).
     pub fn flush_session_async(&mut self) {
         self.core_mut().flush_session_async();
     }
 
-    /// Synchronously persist the tree cache snapshot when expanded loaded dirs changed.
     pub fn flush_tree_cache(&mut self) {
         self.core_mut().flush_tree_cache();
     }
 
-    /// Snapshot and enqueue the tree cache save on the background persistence thread (coalesced).
     pub fn flush_tree_cache_async(&mut self) {
         self.core_mut().flush_tree_cache_async();
     }
@@ -1333,7 +1435,6 @@ impl<U> AppState<U> {
         self.core_mut().save_config_now();
     }
 
-    /// Enqueue the current config snapshot on the background persistence thread (coalesced).
     pub fn save_config_async(&mut self) {
         self.core_mut().save_config_async();
     }
@@ -1355,7 +1456,6 @@ impl<U> AppState<U> {
         default_view_for_cfg(&self.config, path)
     }
 
-    /// Directory for new notes: the active file's folder when inside a root, else the first root.
     pub fn default_note_dir(&self) -> Option<PathBuf> {
         default_note_dir_parts(&self.tabs, &self.workspace)
     }
@@ -1372,12 +1472,10 @@ mod tests {
         let opts = AppOptions::new(AppDirs::at(&home));
         let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts, ());
 
-        // An empty workspace never saved to disk must NOT be created by flush_session_async().
         st.flush_session_async();
         st.wait_persist_idle();
         assert!(st.store.load("Default").is_none());
 
-        // Rapid async writes coalesce, and a sync flush_session drains older async writes so newer state wins.
         let r1 = dir.path().join("r1");
         let r2 = dir.path().join("r2");
         std::fs::create_dir_all(&r1).unwrap();
@@ -1392,30 +1490,170 @@ mod tests {
         assert_eq!(on_disk.roots.len(), 2);
         assert!(on_disk.tree_sort.desc);
 
-        // Removing all roots on an ALREADY-saved workspace DOES persist the empty state via async flush.
         st.workspace.roots.clear();
         st.flush_session_async();
         st.wait_persist_idle();
         let emptied = st.store.load("Default").expect("still exists as empty");
         assert!(emptied.roots.is_empty());
 
-        // Async config save + sync barrier.
         st.config.editor_font_size = 21.0;
         st.save_config_async();
         st.config.editor_font_size = 23.0;
         st.save_config_now();
         assert_eq!(AppConfig::load(&st.dirs).editor_font_size, 23.0);
 
-        // Workspace list cache refreshes immediately after invalidation.
         assert_eq!(st.workspace_list(), &["Default".to_string()]);
         st.store.save(&Workspace::new("Alpha")).unwrap();
-        // Within TTL, cached value stays without hitting disk.
         assert_eq!(st.workspace_list(), &["Default".to_string()]);
         st.invalidate_workspace_list();
         assert_eq!(
             st.workspace_list(),
             &["Alpha".to_string(), "Default".to_string()]
         );
+    }
+
+    #[test]
+    fn dock_layout_is_saved_as_session_indices_and_restored_as_new_ids() {
+        use iron_sheets_core::workspace::DockNode;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let root = dir.path().join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let opts = || {
+            let mut o = AppOptions::new(AppDirs::at(&home));
+            o.paths = vec![root.clone()];
+            o.workspace = Some("Dock".into());
+            o
+        };
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        for n in ["a.md", "b.md", "c.md"] {
+            std::fs::write(root.join(n), n).unwrap();
+            st.tabs.open(&root.join(n), true, false, ViewMode::Source);
+        }
+        st.tabs
+            .push_tab(std::path::PathBuf::new(), ViewMode::Source, false);
+        let id = |st: &AppState<()>, n: &str| {
+            st.tabs
+                .tabs
+                .iter()
+                .find(|t| t.path.ends_with(n))
+                .map(|t| t.id)
+                .unwrap()
+        };
+        let (a, b, c) = (id(&st, "a.md"), id(&st, "b.md"), id(&st, "c.md"));
+        let leaf = |tabs: Vec<u64>| DockNode::Leaf { tabs, active: 0 };
+        let split = |a, b| DockNode::Split {
+            vertical: false,
+            fraction: 0.4,
+            a: Box::new(a),
+            b: Box::new(b),
+        };
+        let blank = st
+            .tabs
+            .tabs
+            .iter()
+            .find(|t| t.is_empty())
+            .map(|t| t.id)
+            .unwrap();
+        let sig = st.compute_session_sig();
+        st.dock_layout = Some(DockLayout {
+            main: split(leaf(vec![c, blank]), leaf(vec![a, b])),
+            windows: vec![],
+            geoms: vec![],
+        });
+        assert_ne!(
+            st.compute_session_sig(),
+            sig,
+            "a split marks the session dirty"
+        );
+        st.flush_session();
+        let saved = st.store.load("Dock").expect("saved");
+        let idx = |p: &str| {
+            saved
+                .session
+                .tabs
+                .iter()
+                .position(|t| t.path.ends_with(p))
+                .unwrap() as u64
+        };
+        assert_eq!(saved.session.tabs.len(), 3);
+        assert!(
+            saved.session.tabs.iter().all(|t| t.history.is_empty()),
+            "a tab without navigation saves no history"
+        );
+        assert_eq!(
+            saved.session.dock.as_ref().map(|d| &d.main),
+            Some(&split(
+                leaf(vec![idx("c.md")]),
+                leaf(vec![idx("a.md"), idx("b.md")])
+            ))
+        );
+        drop(st);
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let (a, b, c) = (id(&st, "a.md"), id(&st, "b.md"), id(&st, "c.md"));
+        let want = Some(DockLayout {
+            main: split(leaf(vec![c]), leaf(vec![a, b])),
+            windows: vec![],
+            geoms: vec![],
+        });
+        assert_eq!((&st.dock_restore, &st.dock_layout), (&want, &want));
+        st.load_workspace(Workspace::new("Other"));
+        assert_eq!(
+            (st.dock_restore, st.dock_layout),
+            (
+                Some(DockLayout {
+                    main: leaf(vec![]),
+                    windows: vec![],
+                    geoms: vec![]
+                }),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn tab_history_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, root) = (dir.path().join("home"), dir.path().join("vault"));
+        std::fs::create_dir_all(&root).unwrap();
+        let opts = || {
+            let mut o = AppOptions::new(AppDirs::at(&home));
+            o.paths = vec![root.clone()];
+            o.workspace = Some("Hist".into());
+            o
+        };
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let (a, b) = (root.join("a.md"), root.join("b.md"));
+        for p in [&a, &b] {
+            std::fs::write(p, "x").unwrap();
+        }
+        st.tabs.open(&a, true, false, ViewMode::Source);
+        st.tabs.touch_recent();
+        st.tabs.open(&b, false, true, ViewMode::Source);
+        st.tabs.touch_recent();
+        assert_eq!(st.tabs.tabs[0].history, vec![a.clone(), b.clone()]);
+        assert_eq!(
+            st.tabs.recent,
+            vec![b.clone(), a.clone()],
+            "most recent first"
+        );
+        st.flush_session();
+        drop(st);
+        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let t = &st.tabs.tabs[0];
+        assert_eq!(
+            (t.path.clone(), t.history.clone(), t.hist_pos, t.can_back()),
+            (b.clone(), vec![a.clone(), b.clone()], 1, true)
+        );
+        assert_eq!(
+            st.tabs.recent,
+            vec![b.clone(), a.clone()],
+            "recent notes come back too"
+        );
+        drop(st);
+        std::fs::remove_file(&a).unwrap();
+        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        assert_eq!(st.tabs.recent, vec![b]);
     }
 
     #[test]
@@ -1431,13 +1669,11 @@ mod tests {
         let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts, ());
         st.tree.wait_idle();
 
-        // Async tree cache flush writes tree-TreeWs.bin via PersistWorker.
         st.flush_tree_cache_async();
         st.wait_persist_idle();
         let cache_file = st.store.tree_cache_file("TreeWs");
         assert!(cache_file.exists(), "tree cache persisted");
 
-        // Second flush when unchanged is a no-op (does not rewrite mtime).
         let past = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         std::fs::OpenOptions::new()
             .write(true)
@@ -1451,7 +1687,6 @@ mod tests {
             past
         );
 
-        // Switching to a fresh workspace flushes pending changes and seeds cleanly on reload.
         std::fs::write(root.join("extra.md"), "# Extra").unwrap();
         st.tree.invalidate(&root);
         st.tree.wait_idle();
@@ -1462,7 +1697,6 @@ mod tests {
             "load_workspace flushed old workspace tree cache"
         );
 
-        // DeleteWorkspaceForce cancellation prevents stale async writes from recreating deleted tree cache.
         st.workspace.add_root(&root);
         st.start_runtime();
         st.tree.wait_idle();

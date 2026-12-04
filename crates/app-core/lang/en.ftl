@@ -1,0 +1,1824 @@
+### English source catalogue, generated from the tr("..."), trn("...", "...", n) and tr_noop!("...")
+### calls in crates/*/src by the test i18n::tests::english_catalogue_matches_the_sources. Do not edit:
+### regenerate with  I18N_BLESS=1 cargo test -p iron-sheets-app-core i18n  (docs/translating.md).
+
+## crates/app-core/src/calendar.rs
+
+add-a-folder-to-the-workspace = Add a folder to the workspace first
+calendar-is-off-settings-modules = Calendar is off (Settings, Modules)
+cannot-create-path-error = Cannot create { $path }: { $error }
+daily-note-name = Daily note name
+daily-note-template = Daily note template
+daily-note-template-error = Daily note template: { $error }
+daily-note-template-larger-than-1 = Daily note template: larger than 1 MiB
+daily-note-template-not-a-file = Daily note template: not a file
+daily-notes-folder = Daily notes folder
+daily-notes-folder-is-not-in = Daily notes folder is not in the workspace: using the first folder
+setting-value-must-be-a-relative = { $setting }: "{ $value }" must be a relative path inside the first workspace folder
+
+## crates/app-core/src/collab.rs
+
+a-peer-s-change-does-not = a peer's change does not fit this note
+a-shared-note-can-only-be = a shared note can only be joined into an empty note
+bad-data-from-a-peer-error = bad data from a peer: { $error }
+sharing-ended-reason = sharing ended: { $reason }
+the-crdt-failed-on-a-peer = the CRDT failed on a peer's update
+the-file-on-disk-could-not = the file on disk could not be taken in
+the-file-on-disk-is-no = the file on disk is no longer valid text
+the-note-is-already-shared = the note is already shared
+the-note-is-not-shared = the note is not shared
+the-note-is-read-only = the note is read-only
+the-shared-text-and-the-note = the shared text and the note differ
+too-large-to-share-limit-mb = too large to share (limit { $mb } MB)
+
+## crates/app-core/src/collab/net.rs
+
+bad-data-from-the-peer-error = bad data from the peer: { $error }
+cannot-reach-the-host-error = cannot reach the host: { $error }
+cannot-start-networking-error = cannot start networking: { $error }
+connection-ended-error = connection ended: { $error }
+the-host-did-not-answer-offline = the host did not answer (offline, or not sharing any more)
+the-host-is-not-sharing-this = the host is not sharing this note any more
+the-peer-left = the peer left
+the-ticket-s-address-is-damaged = the ticket's address is damaged
+
+## crates/app-core/src/collab/session.rs
+
+cannot-create-a-file-in-path = cannot create a file in { $path }: { $error }
+cannot-create-path-error-2 = cannot create { $path }: { $error }
+cannot-open-path-error = cannot open { $path }: { $error }
+cannot-retry-error = Cannot retry: { $error }
+cannot-share-error = Cannot share: { $error }
+cannot-share-save-the-note-as = Cannot share: save the note as a file first
+cannot-share-the-note-is-still = Cannot share: the note is still loading
+name-a-peer-joined = { $name }: a peer joined
+name-connected-to-the-host = { $name }: connected to the host
+name-could-not-sync-reason = { $name } could not sync: { $reason }
+name-the-host-left-reason = { $name }: the host left ({ $reason })
+name-the-peer-left-reason = { $name }: the peer left ({ $reason })
+retry = Retry
+sharing-ended = sharing ended
+show = Show
+the-host-refused-reason = the host refused: { $reason }
+the-note-is-not-open = the note is not open
+the-note-was-closed = the note was closed
+the-note-with-its-edit-history = the note with its edit history is too large to send
+this-note-is-already-joined = this note is already joined
+
+## crates/app-core/src/collab/wire.rs
+
+not-an-iron-sheets-share-ticket = not an iron sheets share ticket
+the-ticket-is-cut = the ticket is cut
+the-ticket-is-cut-or-damaged = the ticket is cut or damaged
+the-ticket-is-damaged = the ticket is damaged
+
+## crates/app-core/src/command/edit.rs
+
+the-caret-is-not-in-a = The caret is not in a table
+
+## crates/app-core/src/command/files.rs
+
+cannot-create-folder-error = Cannot create folder: { $error }
+cannot-create-note-error = Cannot create note: { $error }
+cannot-move-to-trash-error = Cannot move to trash: { $error }
+cannot-open-file-manager-error = Cannot open file manager: { $error }
+folder-name = Folder name
+invalid-name = Invalid name
+move-name-to-the-trash = Move "{ $name }" to the trash?
+move-to-trash = Move to trash
+moved-name-to-trash = Moved { $name } to trash
+name-add-typ-for-a-typst = Name (add .typ for a Typst note)
+new-folder = New folder
+new-name = New name
+new-note = New note
+rename = Rename
+
+## crates/app-core/src/command/mod.rs
+
+about-iron-sheets = About iron sheets
+add-folder-by-path = Add folder by path...
+add-folder-to-workspace = Add folder to workspace...
+cannot-open-path-error-2 = Cannot open { $path }: { $error }
+cannot-reload-path-error = Cannot reload { $path }: { $error }
+cannot-save-error = Cannot save: { $error }
+close-all-tabs = Close all tabs
+close-tab = Close tab
+close-tabs-to-the-right = Close tabs to the right
+command-palette = Command palette
+convert-virtual-link-to-real-link = Convert virtual link to real link
+copy-path = Copy path
+cycle-view-mode = Cycle view mode
+delete-workspace = Delete workspace...
+editor-mode = Editor mode
+export-pdf = Export PDF...
+find-in-note = Find in note
+focus-sidebar = Focus sidebar
+git-fetch = Git: fetch
+git-file-history = Git: file history
+git-initialize-repository = Git: initialize repository
+git-manage-remotes = Git: manage remotes...
+git-next-change = Git: next change
+git-previous-change = Git: previous change
+git-pull-fast-forward-only = Git: pull (fast-forward only)
+git-push = Git: push
+git-show-the-change-at-the = Git: show the change at the caret
+git-stash = Git: stash...
+git-switch-branch = Git: switch branch...
+git-undo-last-discard = Git: undo last discard
+insert-table = Insert table
+join-shared-note = Join shared note...
+larger-editor-and-preview-font = Larger editor and preview font
+live-preview-mode = Live preview mode
+move-file-to-trash = Move file to trash
+navigate-back = Navigate back
+navigate-forward = Navigate forward
+new-browser-tab = New browser tab
+new-tab = New tab
+new-untitled-note = New untitled note
+new-workspace = New workspace...
+new-workspace-2 = New workspace
+next-tab = Next tab
+open-file = Open file...
+open-in-default-app = Open in default app
+open-snippets-folder = Open snippets folder
+open-themes-folder = Open themes folder
+open-today-s-daily-note = Open today's daily note
+path-copied = Path copied
+plugins-open-folder = Plugins: open folder
+plugins-reload = Plugins: reload
+preview-mode = Preview mode
+previous-tab = Previous tab
+quick-open = Quick open
+quit = Quit
+reload-themes-and-snippets = Reload themes and snippets
+rename-file = Rename file...
+rename-workspace = Rename workspace...
+rename-workspace-2 = Rename workspace
+reopen-closed-tab = Reopen closed tab
+rescan-workspace = Rescan workspace
+reset-zoom-and-font-sizes = Reset zoom and font sizes
+reveal-in-file-manager = Reveal in file manager
+save = Save
+save-all = Save all
+save-as = Save as...
+search-in-workspace = Search in workspace
+settings = Settings...
+share-note = Share note
+show-calendar = Show calendar
+show-files = Show files
+show-git-changes = Show Git changes
+show-links = Show links
+show-outline = Show outline
+show-plugin-panels = Show plugin panels
+show-search = Show search
+show-symbols = Show symbols
+sidebar = Sidebar
+smaller-editor-and-preview-font = Smaller editor and preview font
+source-mode = Source mode
+split-mode = Split mode
+table-align-column-center = Table: align column center
+table-align-column-left = Table: align column left
+table-align-column-right = Table: align column right
+table-clear-column = Table: clear column
+table-clear-row = Table: clear row
+table-delete-column = Table: delete column
+table-delete-row = Table: delete row
+table-format = Table: format
+table-insert-column-left = Table: insert column left
+table-insert-column-right = Table: insert column right
+table-insert-row-above = Table: insert row above
+table-insert-row-below = Table: insert row below
+table-remove-column-alignment = Table: remove column alignment
+theme = Theme
+theme-dark = Theme: dark
+theme-light = Theme: light
+theme-system = Theme: system
+toggle-line-wrap = Toggle line wrap
+toggle-performance-overlay = Toggle performance overlay
+toggle-preview-full-width = Toggle preview full width
+toggle-professional-mode = Toggle professional mode
+toggle-sidebar = Toggle sidebar
+toggle-synchronized-scrolling = Toggle synchronized scrolling
+toggle-typewriter-mode = Toggle typewriter mode
+undo-remove-folder = Undo remove folder
+workspace-name = Workspace name
+zoom = Zoom
+zoom-in = Zoom in
+zoom-out = Zoom out
+
+## crates/app-core/src/command/nav.rs
+
+cannot-open-url-error = Cannot open URL: { $error }
+create = Create
+create-note = Create note
+created-path = Created { $path }
+index-busy-link-to-note-not = Index busy: link to "{ $note }" not opened, click it again
+note-name-does-not-exist = Note '{ $name }' does not exist.
+only-http-https-and-mailto-links = Only http, https and mailto links can be opened
+path-is-a-folder = { $path } is a folder
+
+## crates/app-core/src/command/save.rs
+
+cannot-read-the-untitled-note = Cannot read the untitled note
+cannot-reload-error = Cannot reload: { $error }
+cannot-save-path-error = Cannot save { $path }: { $error }
+current-folder = Current folder
+home-folder = Home folder
+path-already-exists-pick-another-name = { $path } already exists; pick another name
+save-note-as = Save note as
+saved = Saved
+saved-as-path = Saved as { $path }
+the-folder-does-not-exist = The folder does not exist
+this-file-cannot-be-written-back = This file cannot be written back
+this-file-was-opened-read-only = This file was opened read-only (invalid UTF-8)
+untitled-notes-are-not-kept-because = Untitled notes are not kept because "Restore session" is off. Save before quitting?
+you-have-unsaved-changes-save-before = You have unsaved changes. Save before quitting?
+
+## crates/app-core/src/command/tabs.rs
+
+cannot-delete-path-error = Cannot delete { $path }: { $error }
+n-tabs-with-unsaved-changes-were =
+    { $n ->
+        [one] { $n } tab with unsaved changes was kept
+       *[other] { $n } tabs with unsaved changes were kept
+    }
+save-changes-to-name = Save changes to { $name }?
+save-name-before-closing = Save "{ $name }" before closing?
+still-loading-note = Still loading note…
+
+## crates/app-core/src/command/view.rs
+
+appearance-is-fixed-while-professional-mode = Appearance is fixed while professional mode is on
+cannot-open-snippets-folder-error = Cannot open snippets folder: { $error }
+cannot-open-themes-folder-error = Cannot open themes folder: { $error }
+font-size-pt = Font { $size } pt
+typewriter-mode-off = Typewriter mode off
+typewriter-mode-on = Typewriter mode on
+zoom-percent = Zoom { $percent } %
+
+## crates/app-core/src/command/workspace.rs
+
+a-workspace-with-that-name-exists = A workspace with that name exists
+added-path = Added { $path }
+cannot-create-workspace-error = Cannot create workspace: { $error }
+cannot-delete-workspace-error = Cannot delete workspace: { $error }
+cannot-rename-workspace-error = Cannot rename workspace: { $error }
+delete = Delete
+delete-workspace-2 = Delete workspace
+delete-workspace-name-your-files-are = Delete workspace "{ $name }"? Your files are not touched.
+folder-is-already-in-the-workspace = Folder is already in the workspace
+folder-overlaps-with-a-folder-already = Folder overlaps with a folder already in the workspace
+nothing-to-undo = Nothing to undo
+path-is-no-longer-a-folder = { $path } is no longer a folder
+path-is-not-a-folder = { $path } is not a folder
+removed-name-from-workspace = Removed { $name } from workspace
+rescanning = Rescanning...
+save-changes-before-deleting-this-workspace = Save changes before deleting this workspace?
+save-changes-before-switching-workspace = Save changes before switching workspace?
+the-folder-is-already-in-the = The folder is already in the workspace
+undo = Undo
+workspace-name-2 = Workspace "{ $name }"
+workspace-name-not-found = Workspace "{ $name }" not found
+
+## crates/app-core/src/dialogs.rs
+
+cannot-start-directory-reader = cannot start directory reader
+
+## crates/app-core/src/docs.rs
+
+the-save-thread-is-not-running = the save thread is not running
+
+## crates/app-core/src/editor/find_model.rs
+
+bad-regex = bad regex
+
+## crates/app-core/src/git/backup.rs
+
+could-not-back-up-path-error = could not back up { $path }: { $error }; nothing was discarded
+could-not-make-the-backup-folder = could not make the backup folder: { $error }
+could-not-restore-path-error = could not restore { $path }: { $error }
+discarded-path = Discarded { $path }
+discarded-path-backup-backup = Discarded { $path }. Backup: { $backup }
+discarding-a-folder-is-not-supported = Discarding a folder is not supported; use the file tree
+no-discarded-file-to-restore = No discarded file to restore
+not-a-backup-of-this-repository = Not a backup of this repository
+path-changed-since-it-was-discarded = { $path } changed since it was discarded; not overwriting it. The copy is { $backup }
+path-is-not-a-path-inside = '{ $path }' is not a path inside the repository
+path-is-not-a-regular-file = { $path } is not a regular file; use a terminal
+path-is-over-50-mb-too = { $path } is over 50 MB, too large to back up; discard it in a terminal
+path-is-reached-through-a-symbolic = { $path } is reached through a symbolic link; use a terminal
+restored-path = Restored { $path }
+
+## crates/app-core/src/git/lists.rs
+
+hash-is-not-a-commit = '{ $hash }' is not a commit
+this-version-is-larger-than-2 = This version is larger than 2 MiB and is not shown
+
+## crates/app-core/src/git/mod.rs
+
+add-remote = Add remote
+amend = Amend
+apply-stash = Apply stash
+branches = Branches
+commit = Commit
+delete-branch = Delete branch
+discard = Discard
+drop-stash = Drop stash
+enter-a-commit-message-first = Enter a commit message first
+fetch = Fetch
+git-is-not-running = Git is not running
+history = History
+in-folder = {" "}in { $folder }
+init = Init
+new-branch = New branch
+op-failed-error = { $op } failed: { $error }
+op-failed-error-run-git-command = { $op } failed: { $error }. Run `git { $command }` in a terminal{ $where }.
+open-a-note-in-the-folder = Open a note in the folder first
+open-a-note-inside-a-repository = Open a note inside a repository first
+pop-stash = Pop stash
+pull = Pull
+push = Push
+remote = Remote
+remotes = Remotes
+remove-remote = Remove remote
+rename-remote = Rename remote
+stage = Stage
+stage-all = Stage all
+stage-hunk = Stage hunk
+stash = Stash
+stash-and-switch = Stash and switch
+stashes = Stashes
+switch-branch = Switch branch
+switching-to-branch-would-overwrite-your = Switching to { $branch } would overwrite your changes
+that-file-has-no-changes-to = That file has no changes to discard
+that-file-is-not-inside-the = That file is not inside the repository
+this-folder-is-already-in-a = This folder is already in a Git repository
+this-folder-is-not-in-a = This folder is not in a Git repository
+this-note-is-not-in-a = This note is not in a Git repository
+undo-discard = Undo discard
+unstage = Unstage
+unstage-hunk = Unstage hunk
+wait-for-the-running-op-to = Wait for the running { $op } to finish
+
+## crates/app-core/src/git/model.rs
+
+ahead-n = ahead { $n }
+behind-n = behind { $n }
+head-detached = HEAD (detached)
+
+## crates/app-core/src/git/ops.rs
+
+added-remote-remote = Added remote { $remote }
+applied-and-dropped-the-stash = Applied and dropped the stash
+applied-the-stash = Applied the stash
+created-and-switched-to-branch = Created and switched to { $branch }
+deleted-branch-branch = Deleted branch { $branch }
+dropped-the-stash = Dropped the stash
+error-your-changes-are-back = { $error }; your changes are back
+error-your-changes-stay-in-the = { $error }; your changes stay in the stash: { $why }
+fetched = Fetched
+git-does-not-know-who-you = Git does not know who you are ({ $key } is not set). Run in a terminal: git config --global user.name "Your Name" and git config --global user.email you@example.com
+git-timed-out-check-the-working = git timed out; check the working tree
+init-runs-before-the-repository-checks = Init runs before the repository checks
+no-local-changes-to-stash = No local changes to stash
+only-regular-files-that-are-not = Only regular files that are not in conflict can be staged by hunk
+pushed = Pushed
+removed-remote-remote = Removed remote { $remote }
+renamed-remote-from-to-to = Renamed remote { $from } to { $to }
+staged-all-changes = Staged all changes
+staged-hunk-in-path = Staged hunk in { $path }
+staged-path = Staged { $path }
+stashed-your-changes-and-switched-to = Stashed your changes and switched to { $branch }
+stashed-your-changes-untracked-files-too = Stashed your changes, untracked files too, and switched to { $branch }
+switched-to-branch = Switched to { $branch }
+the-stash-list-changed-reopen-it = The stash list changed: reopen it
+the-switch-did-not-run = The switch did not run
+this-file-is-not-in-the = This file is not in the index, or it has conflicts
+this-file-is-not-in-the-2 = This file is not in the last commit: unstage the whole file
+this-note-is-too-large-for = This note is too large for hunk staging; stage the whole file
+unstaged-hunk-in-path = Unstaged hunk in { $path }
+unstaged-path = Unstaged { $path }
+why-the-stash-is-kept = { $why }. The stash is kept
+
+## crates/app-core/src/git/process.rs
+
+git-exited-with-status = git exited with { $status }
+git-timed-out = git timed out
+git-was-not-found = git was not found
+nothing-staged-to-commit = Nothing staged to commit
+
+## crates/app-core/src/git/safety.rs
+
+could-not-create-the-empty-hooks = could not create the empty hooks folder in the cache
+enter-a-name = Enter a name
+enter-a-url-or-a-path = Enter a URL or a path
+git-could-not-read-this-repository = Git: could not read this repository's config
+git-the-remote-remote-runs-a = Git: the remote { $remote } runs a command; run git in a terminal
+git-this-repository-s-own-config = Git: this repository's own config sets { $key }; run git in a terminal
+name-is-not-a-valid-name = '{ $name }' is not a valid name
+this-is-not-a-url = This is not a URL
+this-url-would-run-a-command = This URL would run a command
+use-letters-digits-and-only = Use letters, digits, - _ and . only
+
+## crates/app-core/src/git/worker.rs
+
+could-not-start-git = could not start git
+could-not-start-git-error = could not start git: { $error }
+
+## crates/app-core/src/git_hunks.rs
+
+could-not-split-the-file-into = Could not split the file into lines
+that-change-is-already-staged = That change is already staged
+that-change-is-not-staged = That change is not staged
+the-committed-version-is-a-binary = The committed version is a binary file
+the-note-changed-since-this-change = The note changed since this change was shown; try again
+the-staged-version-is-a-binary = The staged version is a binary file
+
+## crates/app-core/src/keymap.rs
+
+add-a-caret = Add a caret
+alt-click = Alt+click
+continue-list-quote-or-accept-autocomplete = Continue list / quote, or accept autocomplete
+ctrl-click = Ctrl+click
+editor-add-caret-above = Editor: add caret above
+editor-add-caret-below = Editor: add caret below
+editor-bold = Editor: bold
+editor-copy-line-down = Editor: copy line down
+editor-copy-line-up = Editor: copy line up
+editor-copy-selection-alt = Editor: copy selection (Alt)
+editor-cut-selection-alt = Editor: cut selection (Alt)
+editor-find-and-replace = Editor: find and replace
+editor-find-next = Editor: find next
+editor-find-previous = Editor: find previous
+editor-inline-code = Editor: inline code
+editor-insert-link = Editor: insert link
+editor-italic = Editor: italic
+editor-move-line-down = Editor: move line down
+editor-move-line-up = Editor: move line up
+editor-select-all-occurrences = Editor: select all occurrences
+editor-select-next-occurrence = Editor: select next occurrence
+editor-trigger-completion = Editor: trigger completion
+editor-undo-last-cursor = Editor: undo last cursor
+enter = Enter
+enter-shift-enter-in-the-replace = Enter / Shift+Enter in the replace field
+escape-with-several-carets = Escape with several carets
+find-bar-replace-all = Find bar: replace all
+follow-link-under-the-pointer-shift = Follow link under the pointer (Shift flips the new-tab choice)
+indent-outdent-list-item = Indent / outdent list item
+keep-only-the-primary-caret = Keep only the primary caret
+replace-and-go-to-the-next = Replace and go to the next match / go to the previous match
+tab-shift-tab = Tab / Shift+Tab
+unknown-command-id-in-keybindings = unknown command "{ $id }" in keybindings
+
+## crates/app-core/src/keys.rs
+
+needs-ctrl-or-alt-only-function = needs Ctrl or Alt (only function keys can be used alone)
+
+## crates/app-core/src/newtab.rs
+
+a-journey-of-a-thousand-miles = A journey of a thousand miles begins with a single step.
+he-who-has-a-why-to = He who has a why to live can bear almost any how.
+it-is-not-that-we-have = It is not that we have a short time to live, but that we waste a lot of it.
+knowing-yourself-is-the-beginning-of = Knowing yourself is the beginning of all wisdom.
+quotes-file-file-error = Quotes file { $file }: { $error }
+quotes-file-file-has-no-quotes = Quotes file { $file } has no quotes
+simplicity-is-the-ultimate-sophistication = Simplicity is the ultimate sophistication.
+the-only-thing-we-have-to = The only thing we have to fear is fear itself.
+the-unexamined-life-is-not-worth = The unexamined life is not worth living.
+we-are-what-we-repeatedly-do = We are what we repeatedly do. Excellence, then, is not an act, but a habit.
+well-begun-is-half-done = Well begun is half done.
+what-we-think-we-become = What we think, we become.
+
+## crates/app-core/src/palette_model.rs
+
+closed = closed
+create-note-name = Create note '{ $name }'
+enter-open-ctrl-enter-new-tab = Enter open  |  Ctrl+Enter new tab  |  Esc close
+enter-run-esc-close = Enter run  |  Esc close
+enter-search-esc-close = Enter search  |  Esc close
+indexing-n-notes =
+    { $n ->
+        [one] Indexing... { $n } note
+       *[other] Indexing... { $n } notes
+    }
+n-notes =
+    { $n ->
+        [one] { $n } note
+       *[other] { $n } notes
+    }
+not-indexed = not indexed
+not-saved-to-a-folder = not saved to a folder
+open = open
+open-note-type-for-commands-for = Open note (type > for commands, # for tags)
+recent = recent
+run-a-command = Run a command...
+search-a-tag = Search a tag...
+
+## crates/app-core/src/plugins/module.rs
+
+cannot-open-plugins-folder-error = Cannot open plugins folder: { $error }
+n-new-plugins =
+    { $n ->
+        [one] { $n } new plugin
+       *[other] { $n } new plugins
+    }
+plugin-command-id-is-not-available = Plugin command { $id } is not available
+plugin-name-stopped-reason = Plugin { $name } stopped: { $reason }
+plugins-are-turned-off-settings-plugins = Plugins are turned off (Settings > Plugins)
+plugins-cannot-start-their-thread-error = Plugins cannot start their thread: { $error }
+plugins-stopped = Plugins stopped
+review = Review
+
+## crates/app-core/src/prefetch.rs
+
+cannot-start-background-reader = cannot start background reader
+is-a-folder = is a folder
+
+## crates/app-core/src/settings_model.rs
+
+a-gutter-left-of-the-source = A gutter left of the source editor
+a-note-shown-in-a-dock = A note shown in a dock pane without the focus keeps Source, Live or Split; off, it shows only its preview until you click into it
+a-plugin-asks-for-its-permissions = A plugin asks for its permissions in its plugin.toml; a new plugin, or one that asks for more, waits for Enable. Reload reads the folder again
+a-single-newline-inside-a-paragraph = A single newline inside a paragraph shows as a line break (Obsidian); off joins the lines with a space (CommonMark)
+a-smear-behind-the-moving-caret = A smear behind the moving caret, like Zed or Neovide
+accent = Accent
+also-load-installed-fonts-for-typst = Also load installed fonts for Typst
+always = Always
+animation-speed = Animation speed
+animations = Animations
+animations-caret = Animations: caret
+animations-file-tree = Animations: file tree
+animations-menus = Animations: menus
+animations-sidebar-slide = Animations: sidebar slide
+animations-zoom = Animations: zoom
+any-part-of-a-word = Any part of a word
+appearance = Appearance
+arrow-keys-navigate-completion-popup = Arrow keys navigate completion popup
+arrows-and-operators-as-one-glyph = Arrows and operators as one glyph: with a ligature font such as Lilex in the editor, and as Unicode glyphs in preview text; off draws every character on its own
+ask = Ask
+ask-first-the-dialog-s-checkbox = Ask first; the dialog's checkbox turns this off
+attachment-location = Attachment location
+attachment-specific-folder = Attachment specific folder
+attachment-subfolder-name = Attachment subfolder name
+attachments = Attachments
+auto = Auto
+auto-close-brackets-and-quotes = Auto-close brackets and quotes
+auto-detects-latex-or-typst-per = Auto detects LaTeX or Typst per formula; inside $...$, $$...$$ and ```math; .typ notes stay Typst
+automatic = Automatic
+autosave = Autosave
+autosave-delay-ms = Autosave delay (ms)
+background-of-text-fields-and-of = Background of text fields and of the tab strip
+big-notes = Big notes
+block-quotes-in-the-editor = Block quotes in the editor
+bold-text-in-the-editor = Bold text in the editor
+calendar = Calendar
+calendar-file-name-without-md-yyyy = Calendar: file name without .md; YYYY, MM and DD stand for year, month and day (all three needed; / makes subfolders)
+calendar-folder-under-the-first-workspace = Calendar: folder under the first workspace folder; empty = the folder itself
+calendar-note-whose-text-starts-a = Calendar: note whose text starts a new daily note (path under the first workspace folder); empty = a heading with the date
+calendar-which-workspace-folder-holds-the = Calendar: which workspace folder holds the daily notes and the template; empty = the first
+caret = Caret
+caret-glide-ms = Caret glide (ms)
+caret-position = Caret position
+caret-trail = Caret trail
+character = Character
+clicking-a-folder-with-a-note = Clicking a folder with a note named like it (Foo/Foo.md) opens that note
+code-colour = Code colour
+code-highlighting = Code highlighting
+collaboration = Collaboration
+collapsed = Collapsed
+colors = Colors
+colour-files-from-the-snippets-folder = Colour files from the snippets folder, applied on top of the theme in name order
+colours-fenced-code-blocks-in-preview = Colours fenced code blocks in Preview by language (Rust, Bash, and many more); off shows them as plain text
+comment-colour = Comment colour
+comments-in-the-editor = Comments in the editor
+complete-links-and-tags-while-typing = Complete links and tags while typing
+completion = Completion
+confirm-before-moving-to-trash = Confirm before moving to trash
+conflict-shortcut-is-also-used-by = Conflict: { $shortcut } is also used by { $commands }
+custom-title-bar = Custom title bar
+daily-note-name-2 = {"    "}Daily note name
+daily-note-template-2 = {"    "}Daily note template
+daily-notes-folder-2 = {"    "}Daily notes folder
+daily-notes-workspace-folder = {"    "}Daily notes workspace folder
+dark-light-or-follow-the-system = Dark, light, or follow the system
+default-view-mode = Default view mode
+diagrams = Diagrams
+dictionary-folders = {"    "}Dictionary folders
+dot-files-and-folders-in-the = Dot files and folders in the tree
+dropdown-arrows-and-the-fade-in = Dropdown arrows and the fade-in of menus
+each-half-of-split-view-gets = Each half of Split view gets its own switch (Source, Live or Preview), e.g. Live | Preview or Source | Live; off, Split is Source | Preview
+editable-embed-depth = Editable embed depth
+editor = Editor
+editor-background = Editor background
+editor-font = Editor font
+editor-font-file = Editor font file
+editor-font-size = Editor font size
+editor-text = Editor text
+embeds = Embeds
+embeds-hover = Embeds & hover
+embeds-inside-embeds-are-drawn-down = Embeds inside embeds are drawn down to this depth
+emphasis-colour = Emphasis colour
+end-space-fraction-of-viewport = End space (fraction of viewport)
+exclude-patterns = Exclude patterns
+excluded-folders = {"    "}Excluded folders
+excluded-words = {"    "}Excluded words
+extensions = Extensions
+families-that-ship-with-the-app = Families that ship with the app
+files = Files
+files-links = Files & links
+files-that-are-not-markdown-typst = Files that are not Markdown, Typst or images
+folder-notes = Folder notes
+folders-opening-and-closing-with-the = Folders opening and closing, with the arrow turning
+font = Font
+general = General
+git = Git
+git-integration = Git integration
+heading-colour = Heading colour
+headings-in-the-editor-and-the = Headings in the editor and the preview
+hide-folder-notes = Hide folder notes
+high-contrast = High contrast
+higher-makes-every-transition-faster-lower = Higher makes every transition faster, lower slower (1 = default)
+highlight-the-link-target-in-the = Highlight the link target in the tree
+highlight-the-visible-part-of-big = Highlight the visible part of big notes
+highlighting-size-limit-kib = Highlighting size limit (KiB)
+hovering-a-link-to-a-note = Hovering a link to a note shows that note in a popup: only while Ctrl is held, always, or never
+how-long-the-caret-takes-to = How long the caret takes to glide to its new place (lower is snappier, scaled by Animation speed)
+how-long-the-smear-s-tail = How long the smear's tail lags behind the caret (0 = no trail, scaled by Animation speed)
+how-note-shows-inline-collapsed-to = How ![[note]] shows: inline, collapsed to its title row (click to expand), or as a link only
+how-solid-the-smear-is-next = How solid the smear is next to the caret
+idle-time-before-a-note-is = Idle time before a note is saved
+image-path-shown-dimmed-behind-an = Image path shown dimmed behind an empty tab; empty = none
+inline = Inline
+inline-code-and-fences-in-the = Inline code and fences in the editor
+inline-html = Inline HTML
+insert-spaces-for-tab = Insert spaces for Tab
+installed-plugins = Installed plugins
+interface = Interface
+italic-text-in-the-editor = Italic text in the editor
+kanban-boards = Kanban boards
+keep-the-caret-line-at-a = Keep the caret line at a fixed height in the viewport when typing or moving the caret
+keyboard = Keyboard
+keyword-colour = Keyword colour
+keywords-in-the-editor = Keywords in the editor
+l-or-t-at-the-corner = "L" or "T" at the corner of each $...$ formula
+label-display-math-with-its-syntax = Label display math with its syntax
+label-inline-math-with-its-syntax = Label inline math with its syntax
+language = Language
+language-of-the-interface-automatic-follows = Language of the interface; Automatic follows the system language
+larger-notes-are-highlighted-only-around = Larger notes are highlighted only around the viewport (or not at all, see below)
+latex-or-typst-over-each-formula = "LaTeX" or "Typst" over each $$...$$ formula
+layout = Layout
+leave-the-folder-note-out-of = Leave the folder note out of its folder's rows
+lenient-inline-math = Lenient inline math
+ligatures = Ligatures
+ligatures-also-in-code-spans-and = Ligatures: also in code spans and code blocks (editor and preview; the preview needs the editor font to ligate)
+ligatures-in-code = {"    "}Ligatures in code
+ligatures-in-preview = {"    "}Ligatures in preview
+ligatures-show-in-preview-text-as = Ligatures: show -> => <= >= != <-> <=> in preview text as arrows and operators; copying gives the typed characters
+lilex-ligatures = Lilex (ligatures)
+line-and-column = Line and column
+line-breaks-as-typed = Line breaks as typed
+link-a-note-to-itself = {"    "}Link a note to itself
+link-colour = Link colour
+link-only = Link only
+links = Links
+links-in-the-editor-the-preview = Links in the editor, the preview and the interface
+linux-a-middle-click-pastes-the = Linux: a middle click pastes the text last selected anywhere on the desktop (the primary selection). Off: it pastes nothing
+live-button = {"    "}Live button
+live-preview = Live preview
+markdown-preview-fills-the-pane-instead = Markdown preview fills the pane instead of a 900 px column
+markup-colour = Markup colour
+markup-punctuation-in-the-editor = Markup punctuation in the editor
+master-switch-off-makes-every-transition = Master switch: off makes every transition instant, whatever the switches below say
+match-case = {"    "}Match case
+match-headings = {"    "}Match headings
+match-words = {"    "}Match words
+math = Math
+math-colour = Math colour
+math-in-the-editor = Math in the editor
+math-syntax = Math syntax
+maximum-embed-depth = Maximum embed depth
+mermaid-blocks-as-images-off-shows = ```mermaid blocks as images; off shows the code
+middle-click-pastes-the-selection = Middle-click pastes the selection
+minimum-length = {"    "}Minimum length
+month-grid-in-the-sidebar-clicking = Month grid in the sidebar; clicking a day opens or creates its daily note (command: Open today's daily note)
+mouse-back-forward-buttons = Mouse back/forward buttons
+mouse-buttons-4-and-5-go = Mouse buttons 4 and 5 go back and forward in the tab's history
+mouse-wheel-scrolling-in-all-panes = Mouse-wheel scrolling in all panes (1 = default)
+name = Name
+name-shown-to-collaborators = Name shown to collaborators
+never = Never
+new-tab-background-image = New-tab background image
+new-tab-page = New-tab page
+new-tab-quotes = New-tab quotes
+nn-dot-is-a-formula-too = $NN dot $ is a formula too (plain words with a space before the closing $, as Typst symbol names are); off, such text stays text, as $PATH are $ should. Markdown itself never takes a $ after a space as a closer
+note-embeds-can-be-edited-in = ![[Note]] embeds can be edited in place down to this depth; 0 shows them read-only
+notes-above-the-size-limit-highlighted = Notes above the size limit: highlighted around the viewport only (Markdown). Off shows them as plain text
+notes-with-front-matter-kanban-plugin = Notes with front matter kanban-plugin show as a board in Preview; off shows them as plain Markdown
+number-colour = Number colour
+number-of-indexed-notes-indexing-progress = Number of indexed notes (indexing progress always shows)
+numbers-in-the-editor = Numbers in the editor
+off = Off
+off-gives-a-horizontal-scroll-bar = Off gives a horizontal scroll bar
+off-the-system-browser-on-a = Off: the system browser. On: a browser tab, whose page shows in a separate window
+on-save = On save
+on-tab-types-spaces-off-tab = On: Tab types spaces. Off: Tab types a tab character
+one-glob-per-line-node-modules = One glob per line: node_modules, *.bak, drafts/**
+only-these-folders = {"    "}Only these folders
+open-links-in-a-new-tab = Open links in a new tab
+open-the-completion-popup-automatically-when = Open the completion popup automatically when typing [[ or #; Ctrl+Space always opens it at the caret
+open-web-links-in-a-browser = Open web links in a browser tab
+optional-ttf-or-otf-file-used = Optional TTF or OTF file used instead; read only when set. Bold and italic use the same file
+order-and-visibility-of-the-views-2 = Order and visibility of the views in the sidebar header; hidden views stay in the palette and the View menu
+outline-the-file-of-the-link = Outline the file of the link under the caret, or its nearest shown folder
+page-preview-on-hover = Page preview on hover
+panes-views = Panes & views
+plain-text-in-the-editor = Plain text in the editor
+plugins = Plugins
+points = Points
+present-the-app-clean-default-theme = Present the app clean: default theme, fonts, font sizes, no caret trail, perf overlay or new-tab extras. Your settings stay saved; UI zoom and high contrast (accessibility) are kept
+preview = Preview
+preview-button = {"    "}Preview button
+preview-font = Preview font
+preview-font-file = Preview font file
+preview-font-size = Preview font size
+preview-full-width = Preview full width
+preview-prose-uses-the-editor-font = Preview prose uses the editor font family instead of the preview font
+professional-mode = Professional mode
+quote-colour = Quote colour
+quotes-file = Quotes file
+re-render-mermaid-diagrams = Re-render Mermaid diagrams
+recording-cancelled = Recording cancelled
+red-underline-under-unknown-words-in = Red underline under unknown words in the Markdown source editor (not in code, math, links, tags or front matter); right-click a word for suggestions. Uses the Hunspell dictionaries found in the folders below; none are bundled
+render-math-in-markdown = Render math in Markdown
+render-mermaid-diagrams = Render Mermaid diagrams
+reopen-the-tabs-of-the-last = Reopen the tabs of the last session when a workspace opens
+restore-session = Restore session
+rewrite-links-to-a-note-or = Rewrite links to a note or folder that is renamed or moved
+run-the-wasm-plugins-in-the = Run the WASM plugins in the plugins folder of the settings folder; each one runs only after you enable it below, sandboxed and without network
+same-folder-as-the-note = Same folder as the note
+save-changed-notes-automatically = Save changed notes automatically
+saved-unsaved-draft-read-only = Saved, Unsaved, Draft, Read-only
+saving = Saving
+scale-factor-of-the-whole-interface = Scale factor of the whole interface
+scroll-source-and-preview-together = Scroll source and preview together
+scroll-speed = Scroll speed
+scrollable-space-below-the-last-line = Scrollable space below the last line in the editor and preview, as a fraction of viewport height (0 = off)
+selected-rows-selection-and-quote-bar = Selected rows, selection and quote bar
+shift-flips-the-choice-for-one = Shift flips the choice for one click
+shortcut-not-set-reason = { $shortcut } not set: { $reason }
+shortcut-set-for-command = { $shortcut } set for { $command }
+show-a-random-quote-at-the = Show a random quote at the bottom of an empty tab
+show-cursor-in-preview = Show cursor in preview
+show-embeds-in-source = Show embeds in Source
+show-hidden-files = Show hidden files
+show-kbd-ctrl-kbd-as-a = Show <kbd>Ctrl</kbd> as a key and <sup>, <sub>, <mark>, <u>, <s>, <b>, <i>, <code> as formatting in Preview and Live preview; off shows the tags as written
+show-line-numbers = Show line numbers
+show-non-note-files = Show non-note files
+show-the-active-branch-and-dirty = Show the active branch and dirty count in the status bar, file status badges in the tree, and diff markers in the editor gutter (uses system git)
+shown-at-your-caret-in-shared = Shown at your caret in shared notes; empty = "Guest"
+shown-for-the-active-note = Shown for the active note
+sidebar-views = Sidebar views
+snippets = Snippets
+source-button = {"    "}Source button
+source-split-and-preview-the-view = Source, Split and Preview; the View menu and the palette stay
+source-view-shows-the-embedded-note = Source view shows the embedded note in a box below its ![[...]] line
+spaces-per-indent-level-tab-shift = Spaces per indent level (Tab, Shift+Tab, lists); a tab character is painted this wide in the editor and the preview
+specific-folder = Specific folder
+spell-check = Spell check
+spell-check-a-word-is-right = Spell check: a word is right if any checked dictionary accepts it
+spell-check-languages = {"    "}Spell check languages
+spell-check-one-folder-per-line = Spell check: one folder per line, searched for xx_XX.dic + xx_XX.aff pairs (UTF-8, ISO8859-1 or ISO8859-15); ~ is your home folder; an earlier folder wins when a language is in several
+split-button = {"    "}Split button
+split-view-a-mode-for-each = Split view: a mode for each half
+startup-session = Startup & session
+status-bar = Status bar
+status-bar-cursor-position = Status bar: cursor position
+status-bar-note-count = Status bar: note count
+status-bar-save-state = Status bar: save state
+status-bar-word-and-character-count = Status bar: word and character count
+status-bar-workspace-name = Status bar: workspace name
+string-colour = String colour
+strings-in-the-editor = Strings in the editor
+strong-colour = Strong colour
+stronger-text-and-border-colours = Stronger text and border colours
+subfolder-of-the-note-s-folder = Subfolder of the note's folder
+sym-name = #sym.name
+symbol-panel-insert-mode = Symbol panel insert mode
+symbols-fonts = Symbols & fonts
+synchronized-scroll-alignment = Synchronized scroll alignment
+synchronized-scrolling = Synchronized scrolling
+synchronized-scrolling-the-view-menu-and = Synchronized scrolling; the View menu and the palette stay
+syntax-labels-in-the-source-view = Syntax labels in the source view too
+syntax-labels-only-in-auto-mode = Syntax labels only in Auto mode
+tab-bar = Tab bar
+tab-width = Tab width
+tag-colour = Tag colour
+tags-in-the-editor = Tags in the editor
+text-file-for-the-new-tab = Text file for the new-tab quotes, one per line, optional ' — author'; empty = built-in quotes
+text-size-of-the-interface-in = Text size of the interface in points; UI zoom scales everything on top
+text-that-matches-a-note-name = Text that matches a note name, title or alias is shown as a link in the editor (Ctrl+click) and in Preview (click). Nothing is written to the note and it is not a backlink; the command Convert virtual link to real link writes [[...]]
+the-editor-s-caret-is-drawn = The editor's caret is drawn in the preview too: in the text, in a table cell, next to a formula's symbol; a Mermaid diagram outlines the label on the caret's line
+the-interface-growing-or-shrinking-to = The interface growing or shrinking to a new UI zoom
+the-labels-switched-on-above-next = The labels switched on above, next to the formulas' source in the editor
+the-live-view-mode-one-editor = The Live view mode: one editor that shows the Markdown rendered outside the caret line. Off: no Live mode; tabs in it show Source
+the-menu-bar-becomes-the-window = The menu bar becomes the window title bar, without the system frame. Applies after a restart
+the-next-to-the-tabs-ctrl = The + next to the tabs; Ctrl+T stays
+the-sidebar-sliding-out-and-in = The sidebar sliding out and in with Ctrl+B
+the-text-caret-gliding-to-its = The text caret gliding to its new place and fading as it blinks
+the-workspace-button-the-workspace-menu = The workspace button; the Workspace menu stays
+thickness-of-the-smear-s-tail = Thickness of the smear's tail relative to the caret height, 0 to 1
+toolbar-new-tab-button = Toolbar: new tab button
+toolbar-sync-button = Toolbar: sync button
+toolbar-view-mode-buttons = Toolbar: view mode buttons
+toolbars = Toolbars
+top-of-viewport = Top of viewport
+trail-length-ms = Trail length (ms)
+trail-opacity = Trail opacity
+trail-width-fraction-of-caret-height = Trail width (fraction of caret height)
+typewriter-caret-height-fraction-of-viewport = Typewriter caret height (fraction of viewport)
+typewriter-mode = Typewriter mode
+typing = Typing
+typing-or-adds-the-closing-one = Typing ( [ {"{"} " ' ` or $ adds the closing one
+typst = Typst
+typst-math-in-and = Typst math in $...$ and $$...$$
+ubuntu-sans-serif = Ubuntu (sans-serif)
+ui-font-size = UI font size
+ui-zoom = UI zoom
+unfocused-panes-keep-their-view-mode = Unfocused panes keep their view mode
+up-and-down-choose-an-item = Up and Down choose an item when the popup is open; off, they move the caret and close the popup (Ctrl+N and Ctrl+P always navigate it)
+update-links-on-rename = Update links on rename
+use-editor-font-in-preview = Use editor font in preview
+use-system-fonts = Use system fonts
+used-by-specific-folder-a-path = Used by "Specific folder": a path on disk
+used-by-subfolder-of-the-note = Used by "Subfolder of the note's folder"; default assets
+vertical-position-of-the-caret-in = Vertical position of the caret in typewriter mode, from 0.1 (top) to 0.9 (bottom); 0.5 is centred
+view-mode-switch-the-live-button = View mode switch: the Live button (Markdown, with the Live preview extension)
+view-mode-switch-the-preview-button = View mode switch: the Preview button
+view-mode-switch-the-source-button = View mode switch: the Source button
+view-mode-switch-the-split-button = View mode switch: the Split button
+view-used-when-a-note-is = View used when a note is opened
+virtual-links = Virtual links
+virtual-links-a-name-must-be = Virtual links: a name must be a whole word, the start of a word, or may be any part of a word
+virtual-links-also-link-a-note = Virtual links: also link a note's own name and headings inside that note
+virtual-links-headings-of-all-notes = Virtual links: headings of all notes are names too; a match opens the note at that heading
+virtual-links-link-only-to-notes = Virtual links: link only to notes in these folders, one per line, relative to their workspace folder; empty = all
+virtual-links-never-link-to-notes = Virtual links: never link to notes in these folders, one per line, relative to their workspace folder
+virtual-links-one-name-per-line = Virtual links: one name per line that is never shown as a link (any case)
+virtual-links-only-text-with-the = Virtual links: only text with the same upper and lower case as the note name
+virtual-links-shorter-names-in-characters = Virtual links: shorter names (in characters) are never matched
+what-clicking-a-symbol-inserts = What clicking a symbol inserts
+where-pasted-images-are-saved = Where pasted images are saved
+which-point-in-split-view-stays = Which point in split view stays aligned: the top of the pane or the caret line
+while-typing = While typing
+while-typing-after-a-short-pause = While typing: after a short pause. On save: the last picture stays until the note is saved (autosave counts). A syntax error keeps the last picture and shows the message below it
+whole-words = Whole words
+with-a-fixed-math-syntax-every = With a fixed math syntax every formula has it anyway
+with-ctrl = With Ctrl
+word-starts = Word starts
+workspace-root-folder-of-the-note = Workspace root folder of the note
+wrap-long-lines = Wrap long lines
+
+## crates/app-core/src/sidebar/links_model.rs
+
+backlinks = Backlinks
+backlinks-n = Backlinks ({ $n })
+finding-backlinks = Finding backlinks…
+indexing-workspace = Indexing workspace...
+name-line-line = { $name } — line { $line }
+no-links = No links
+no-note-open = No note open.
+none = None.
+not-indexed-yet-or-not-a = Not indexed yet (or not a note).
+outgoing-n = Outgoing ({ $n })
+tags-n = Tags ({ $n })
+target-line-line = -> { $target } — line { $line }
+unresolved = {" "}(unresolved)
+
+## crates/app-core/src/sidebar/moves.rs
+
+a-link-was-left-unchanged-the = a link was left unchanged: the new name has # | [ ] ^ or < >
+cannot-move-a-folder-into-itself = Cannot move a folder into itself
+cannot-move-error = Cannot move: { $error }
+could-not-edit = could not edit
+could-not-update-links-in-n =
+    { $n ->
+        [one] Could not update links in { $n } note: { $list }
+       *[other] Could not update links in { $n } notes: { $list }
+    }
+don-t-update = Don't update
+links-not-checked-still-indexing = Links not checked: still indexing
+moved-name-to-folder = Moved { $name } to { $folder }
+n-links =
+    { $n ->
+        [one] { $n } link
+       *[other] { $n } links
+    }
+opened-and-edited-meanwhile-its-file = opened and edited meanwhile; its file changed on disk
+read-only = read-only
+update = Update
+update-links = Update links
+update-links-in-n-notes =
+    { $n ->
+        [one] Update links in { $n } note?
+       *[other] Update links in { $n } notes?
+    }
+updated-links-in-notes = Updated { $links } in { $notes }
+
+## crates/app-core/src/sidebar/search_model.rs
+
+hits-in-files = { $hits } in { $files }
+indexing-workspace-2 = indexing workspace...
+limit-of-n-reached = {" "}(limit of { $n } reached)
+n-files =
+    { $n ->
+        [one] { $n } file
+       *[other] { $n } files
+    }
+n-hits =
+    { $n ->
+        [one] { $n } hit
+       *[other] { $n } hits
+    }
+no-results-for-query = No results for '{ $query }'
+searching = , searching...
+type-to-search-all-notes = Type to search all notes
+
+## crates/app-core/src/spell.rs
+
+affix-file-error = affix file: { $error }
+dictionary-file-error = dictionary file: { $error }
+encoding-set-is-not-supported-utf = encoding { $set } is not supported (UTF-8, ISO8859-1 and ISO8859-15 are)
+not-valid-utf-8-error = not valid UTF-8: { $error }
+spell-check-cannot-save-word-to = Spell check: cannot save "{ $word }" to { $path }: { $error }
+spell-check-cannot-start-its-thread = Spell check: cannot start its thread: { $error }
+spell-check-dictionary-id-failed-and = Spell check: dictionary { $id } failed and is switched off
+spell-check-dictionary-id-not-used = Spell check: dictionary { $id } not used: { $error }
+the-dictionary-parser-crashed = the dictionary parser crashed
+
+## crates/app-core/src/state.rs
+
+cannot-open-a-new-note-error = Cannot open a new note: { $error }
+cannot-save-settings-error = Cannot save settings: { $error }
+cannot-save-workspace-error = Cannot save workspace: { $error }
+ignored-keybindings-list = Ignored keybindings: { $list }
+
+## crates/app-core/src/statusbar_model.rs
+
+changes-in-some-folders-are-not = Changes in some folders are not detected. Raise fs.inotify.max_user_watches (sysctl), then press Rescan.
+draft = Draft
+error-message = Error: { $message }
+file-watching-limit-reached = File watching limit reached
+index-failed-rescan = index failed: Rescan
+indexing-n-files =
+    { $n ->
+        [one] indexing... ({ $n } file)
+       *[other] indexing... ({ $n } files)
+    }
+ln-line-col-col = Ln { $line }, Col { $col }
+loading-syntax-highlighting = Loading syntax highlighting…
+n-chars =
+    { $n ->
+        [one] { $n } char
+       *[other] { $n } chars
+    }
+n-words =
+    { $n ->
+        [one] { $n } word
+       *[other] { $n } words
+    }
+opening-link = Opening link…
+read-only-2 = Read-only
+save-failed = Save failed
+saving-2 = Saving…
+unsaved = Unsaved
+
+## crates/app-core/src/theme_load.rs
+
+and-n-more = {" "}and { $n } more
+cannot-reload-themes-error = Cannot reload themes: { $error }
+dark = dark
+light = light
+snippet-error = Snippet: { $error }
+snippet-name-problems = Snippet { $name }: { $problems }
+theme-error = Theme: { $error }
+theme-name = Theme { $name }
+theme-name-problems = Theme { $name }: { $problems }
+who-low-contrast-mode-name-ratio = { $who }: low contrast ({ $mode }): { $name } { $ratio }:1, needs { $min }:1{ $more }
+
+## crates/app-core/src/theme_model.rs
+
+bad-colour-value-for-key = bad colour "{ $value }" for { $key }
+unknown-key-key = unknown key { $key }
+
+## crates/app-core/src/vlinks.rs
+
+no-virtual-link-at-the-caret = No virtual link at the caret
+virtual-links-cannot-start-its-thread = Virtual links: cannot start its thread: { $error }
+
+## crates/app-core/src/webview.rs
+
+browser-message = Browser: { $message }
+browser-window-closed = Browser window closed
+browser-window-crashed-code = Browser window crashed ({ $code })
+browser-window-crashed-code-reason = Browser window crashed ({ $code }): { $reason }
+cannot-start-the-browser-helper-error = Cannot start the browser helper: { $error }
+cannot-start-the-browser-helper-path = Cannot start the browser helper { $path }: { $error }
+exit-code-code = exit code { $code }
+killed = killed
+no-browser-helper-at-path = No browser helper at { $path }
+not-a-web-address-address-only = Not a web address: { $address } (only http and https pages open in a browser tab)
+the-app-binary-cannot-be-started = The app binary cannot be started as the browser helper ({ $path })
+the-browser-helper-could-not-load = The browser helper could not load a library: on Linux it needs WebKitGTK 4.1 (libwebkit2gtk-4.1)
+the-browser-helper-did-not-open = The browser helper did not open its window in { $seconds } s
+the-browser-helper-ended-before-its = The browser helper ended before its window opened ({ $code })
+the-page-could-not-be-painted = The page could not be painted in the tab
+
+## crates/ui-egui/src/app.rs
+
+cannot-install-plugin-error = Cannot install plugin: { $error }
+indexing-could-not-start-no-threads = Indexing could not start: no threads available
+installed-plugin-name = Installed plugin { $name }
+installed-plugin-name-turn-plugins-on = Installed plugin { $name }; turn Plugins on in Settings > Plugins
+no-native-file-dialog-available-using = No native file dialog available; using the built-in folder browser
+no-native-file-dialog-available-using-2 = No native file dialog available; using Quick Open
+no-system-font-for-script-installed = No system font for { $script } installed
+rescan = Rescan
+
+## crates/ui-egui/src/aux_window.rs
+
+close = Close
+
+## crates/ui-egui/src/collab.rs
+
+connected-edits-sync-live = Connected: edits sync live
+connecting-to-the-host = Connecting to the host...
+copy-ticket = Copy ticket
+failed-why = Failed: { $why }
+join = Join
+join-a-shared-note-paste-its = Join a shared note: paste its ticket
+joined = joined
+leave = Leave
+no-shared-notes-share-note-file = No shared notes. "Share note" (File menu) shares the open note; paste a ticket below to join one.
+send-it-to-the-person-you = Send it to the person you want to edit with
+shared-by-you = shared by you
+shared-notes = Shared notes
+starting-the-network = Starting the network...
+stop-sharing = Stop sharing
+the-host-left-why-edits-made = The host left ({ $why }). Edits made now are merged on reconnect.
+the-other-side-has-not-said = (the other side has not said who it is yet)
+the-ticket-is-a-password-whoever = The ticket is a password: whoever has it can edit this note while you share it (one person at a time; a newer join takes over). It holds your IP addresses. Stop sharing is the only way to revoke it; Retry keeps it valid.
+waiting-for-someone-to-join-with = Waiting for someone to join with the ticket
+you-me = You ({ $me })
+
+## crates/ui-egui/src/dialogs.rs
+
+add-folder-to-workspace-2 = Add folder to workspace
+cancel = Cancel
+do-not-show-again = Do not show again
+folder = Folder
+folder-path = Folder path
+go = Go
+go-to-this-folder = Go to this folder
+loading = Loading...
+name-must-not-be-empty = Name must not be empty
+not-a-folder = Not a folder
+notes = Notes
+select-this-folder = Select this folder
+
+## crates/ui-egui/src/dock.rs
+
+an-empty-tab-stays-in-the = An empty tab stays in the main window
+close-title = Close { $title }
+could-not-open-a-window-its =
+    { $n ->
+        [one] Could not open a window; its { $n } tab moved to the main window (Move to new window in a tab's menu tries again)
+       *[other] Could not open a window; its { $n } tabs moved to the main window (Move to new window in a tab's menu tries again)
+    }
+move-to-main-window = Move to main window
+move-to-new-window = Move to new window
+new-window = New window
+not-saved-to-a-folder-yet = Not saved to a folder yet (Ctrl+S)
+release-to-open-in-a-new = Release to open in a new window
+the-tab-is-already-alone-in = The tab is already alone in its window
+unsaved-changes-in-name-answer-in = Unsaved changes in { $name }: answer in the main window
+
+## crates/ui-egui/src/editor/ctxmenu.rs
+
+add-to-dictionary = Add to dictionary
+align-center = Align center
+align-left = Align left
+align-right = Align right
+bold = Bold
+clear-column = Clear column
+clear-row = Clear row
+code = Code
+convert-to-real-link = Convert to real link
+copy = Copy
+cut = Cut
+delete-column = Delete column
+delete-row = Delete row
+format = Format
+format-table = Format table
+highlight = Highlight
+insert-column-left = Insert column left
+insert-column-right = Insert column right
+insert-link = Insert link
+insert-row-above = Insert row above
+insert-row-below = Insert row below
+insert-wiki-link = Insert wiki link
+italic = Italic
+looking-for-suggestions = Looking for suggestions...
+no-alignment = No alignment
+no-suggestions = No suggestions
+open-in-new-tab = Open in new tab
+open-link = Open link
+paste = Paste
+paste-as-plain-text = Paste as plain text
+select-all = Select all
+strikethrough = Strikethrough
+table = Table
+
+## crates/ui-egui/src/editor/embed.rs
+
+cannot-open-pdf-error = Cannot open PDF: { $error }
+cannot-read-the-note-error = Cannot read the note: { $error }
+click-edit-the-embed-line-ctrl = Click: edit the embed line; Ctrl+click: open the note
+click-to-open-pdf-at-page = Click to open PDF at page { $n }
+embed-cycle-this-note-is-already = Embed cycle: this note is already shown above
+embed-depth-limit-open-the-note = Embed depth limit: open the note to see it
+encrypted-pdf = Encrypted PDF
+heading-heading-not-found-in-name = Heading "{ $heading }" not found in { $name }
+name-not-found = "{ $name }" not found
+not-a-markdown-note-ctrl-click = Not a Markdown note: Ctrl+click the title to open it
+open-externally = Open externally
+page-n = Page { $n }
+
+## crates/ui-egui/src/editor/features.rs
+
+could-not-save-the-pasted-image = Could not save the pasted image: { $error }
+save-the-note-first-to-paste = Save the note first to paste images
+saved-name-but-its-note-is = Saved { $name }, but its note is gone or read-only: link not inserted
+saved-name-but-the-link-could = Saved { $name }, but the link could not be inserted
+the-attachment-folder-is-outside-the = The attachment folder is outside the workspace: the image link will not resolve in the preview
+
+## crates/ui-egui/src/editor/find.rs
+
+find = Find
+match-case-2 = Match case
+next = Next
+previous = Previous
+regular-expression = Regular expression
+replace = Replace…
+replace-2 = Replace
+replace-all = Replace all
+replace-with = Replace with
+show-hide-replace = Show/hide replace
+
+## crates/ui-egui/src/editor/live.rs
+
+add-column = Add column
+add-row = Add row
+column = Column
+drag-to-move-click-for-more = Drag to move, click for more
+edit-source = Edit source
+mermaid-diagram-could-not-be-rendered = Mermaid diagram could not be rendered: { $error }
+more = More
+row = Row
+
+## crates/ui-egui/src/editor/mod.rs
+
+cannot-link-name-rename-it-without = Cannot link "{ $name }": rename it without # | ^ [ ]
+the-index-is-busy-drop-the = The index is busy: drop the file again
+
+## crates/ui-egui/src/editor/paste_image.rs
+
+invalid-attachment-subfolder-name-using-assets = Invalid attachment subfolder name; using assets
+the-attachment-folder-must-be-an = The attachment folder must be an absolute path; using assets
+
+## crates/ui-egui/src/editor/view.rs
+
+edit-refused-error = Edit refused: { $error }
+live-preview-is-off-above-size = Live preview is off above { $size } KB (the highlight limit): the note is shown as source
+note-editor = Note editor
+paste-refused-size-mb-is-above = Paste refused: { $size } MB is above the { $limit } MB limit
+that-undo-step-is-outside-this = That undo step is outside this embedded section: open the note to undo it
+
+## crates/ui-egui/src/editor/wiki.rs
+
+listing-files = Listing files...
+
+## crates/ui-egui/src/git_dialogs.rs
+
+back-to-the-list = Back to the list
+branch = Branch
+cancel-rename = Cancel rename
+create-branch-name = Create branch { $name }
+create-branch-name-from-current = Create branch { $name } from { $current }
+delete-branch-name = Delete branch { $name }
+delete-the-branch-name-only-a = Delete the branch { $name }? Only a fully merged branch can be deleted (git branch -d); git says no otherwise.
+drop = Drop
+drop-stash-index-message-its-changes = Drop stash@{"{"}{ $index }{"}"} ({ $message })? Its changes are gone for good unless you still have the commit id { $id }.
+enter-apply-keeps-it-ctrl-enter = Enter: apply (keeps it)   Ctrl+Enter: pop   Alt+Delete: drop   Esc: close
+enter-open-that-version-read-only = Enter: open that version, read-only   Esc: close   Newest { $n } commits, renames followed
+enter-switch-or-create-alt-delete = Enter: switch or create   Alt+Delete: delete a merged branch   Esc: close
+fetch-all = Fetch all
+fetch-name = Fetch { $name }
+fetching = Fetching...
+history-of-name = History of { $name }
+if-it-asks-for-a-password = If it asks for a password, run `git fetch` in a terminal.
+include-untracked-files = Include untracked files
+loading-branches = Loading branches...
+loading-history = Loading history...
+loading-remotes = Loading remotes...
+loading-stashes = Loading stashes...
+loading-this-version = Loading this version...
+new-remote = New remote
+new-remote-name = New remote name
+no-branches-yet-commit-first-then = No branches yet: commit first, then branches appear here.
+no-commits-touch-this-file-yet = No commits touch this file yet.
+no-remotes-yet-add-one-below = No remotes yet. Add one below.
+no-stashes-yet = No stashes yet.
+read-only-this-version-is-not = Read-only: this version is not written to disk.
+remote-name = Remote name
+remote-url = Remote URL
+remotes-of-repo = Remotes of { $repo }
+remove = Remove
+remove-remote-name = Remove remote { $name }
+remove-the-remote-name-its-remote = Remove the remote { $name }? Its remote-tracking branches are deleted from this repository; the server is not touched.
+rename-name-to = Rename { $name } to
+rename-remote-name = Rename remote { $name }
+rename-to-this-name = Rename to this name
+stash-the-current-changes = Stash the current changes
+stash-the-current-changes-as-message = Stash the current changes as { $message }
+stashes-of-repo-filter-or-type = Stashes of { $repo }: filter, or type a message for a new stash
+switch-branch-of-repo-or-type = Switch branch of { $repo }, or type a new branch name
+the-current-branch-cannot-be-deleted = The current branch cannot be deleted: switch to another one first
+this-version-is-empty = This version is empty.
+
+## crates/ui-egui/src/git_hunk.rs
+
+add-this-change-to-the-index = Add this change to the index, whatever else is staged
+added-lines-lines =
+    { $n ->
+        [one] Added line { $lines }
+       *[other] Added lines { $lines }
+    }
+change-in-the-note = Change in the note
+changed-lines-lines =
+    { $n ->
+        [one] Changed line { $lines }
+       *[other] Changed lines { $lines }
+    }
+changes-are-being-updated-try-again = Changes are being updated, try again in a moment
+close-esc = Close (Esc)
+deleted-n-lines-after-line-line =
+    { $n ->
+        [one] Deleted { $n } line after line { $line }
+       *[other] Deleted { $n } lines after line { $line }
+    }
+n-more-lines =
+    { $n ->
+        [one] {"."}.. { $n } more line
+       *[other] {"."}.. { $n } more lines
+    }
+next-change-in-this-note = Next change in this note
+next-n = Next (N)
+no-changes-against-the-last-commit = No changes against the last commit in this note
+previous-change-in-this-note = Previous change in this note
+previous-p = Previous (P)
+put-the-last-commit-s-lines = Put the last commit's lines back in the note (Undo undoes it)
+revert-hunk-r = Revert hunk (R)
+stage-hunk-s = Stage hunk (S)
+take-this-change-out-of-the = Take this change out of the index again
+the-file-is-new-there-is = The file is new: there is nothing to revert to
+the-file-is-not-in-the = The file is not in the index yet: stage the file first
+unstage-hunk-u = Unstage hunk (U)
+
+## crates/ui-egui/src/kanban.rs
+
+add-card = Add card
+add-lane = Add lane
+add-lane-after = Add lane after
+board-change-refused-error = Board change refused: { $error }
+card-text = Card text
+delete-lane = Delete lane
+delete-this-lane-and-its-n =
+    { $n ->
+        [one] Delete this lane and its { $n } card?
+       *[other] Delete this lane and its { $n } cards?
+    }
+lane-menu = Lane menu
+move-lane-name = Move lane { $name }
+rename-lane = Rename lane
+
+## crates/ui-egui/src/menu.rs
+
+edit = Edit
+file = File
+help = Help
+no-folders = No folders
+remove-folder = Remove folder
+switch-workspace = Switch workspace
+view = View
+workspace = Workspace
+
+## crates/ui-egui/src/newtab.rs
+
+the-quotes-file-could-not-be = The quotes file could not be read
+
+## crates/ui-egui/src/palette.rs
+
+no-matches = No matches
+quick-switcher = Quick switcher
+
+## crates/ui-egui/src/pdf/mod.rs
+
+actual-size-100 = Actual size (100%)
+cannot-start-pdf-renderer-error = Cannot start PDF renderer: { $error }
+copied-link = Copied { $link }
+copy-link-to-page = Copy link to page
+copy-link-to-selection = Copy link to selection
+find-in-pdf = Find in PDF
+fit-page-width-to-pane = Fit page width to pane
+fit-width = Fit width
+invert = Invert
+invert-page-colors-for-dark-mode = Invert page colors for dark mode
+next-page = Next page
+open-in-the-default-app = Open in the default app
+page-number = Page number
+password-protected-pdf-files-are-not = Password-protected PDF files are not supported.
+pdf-has-no-pages = PDF has no pages
+previous-page = Previous page
+thumbnails = Thumbnails
+toggle-page-thumbnails = Toggle page thumbnails
+
+## crates/ui-egui/src/preview/excalidraw.rs
+
+cannot-show-drawing-error = Cannot show drawing: { $error }
+cannot-start-excalidraw-renderer-error = Cannot start Excalidraw renderer: { $error }
+edit-drawing-source-ctrl-e = Edit drawing source (Ctrl+E)
+edit-externally = Edit externally
+empty-excalidraw-drawing = Empty Excalidraw drawing
+excalidraw-rendering-failed-unexpectedly = Excalidraw rendering failed unexpectedly
+fit = Fit
+fit-the-drawing-to-the-pane = Fit the drawing to the pane
+render-error-showing-previous-error = Render error (showing previous): { $error }
+source = Source
+this-drawing-has-no-visible-elements = This drawing has no visible elements.
+view-source = View source
+
+## crates/ui-egui/src/preview/markdown.rs
+
+click-to-open-excalidraw-drawing = Click to open Excalidraw drawing
+document-not-loaded = Document not loaded
+full-width = Full width
+fullscreen = Fullscreen
+image = Image
+open-in-new-window = Open in new window
+rendered-as-name = Rendered as { $name }
+show-in-source = Show in source
+updating-preview = Updating preview…
+
+## crates/ui-egui/src/preview/md/diagram.rs
+
+diagram = Diagram
+
+## crates/ui-egui/src/preview/md/layout.rs
+
+embed-cycle = (embed cycle)
+excalidraw-drawing-could-not-be-rendered = Excalidraw drawing could not be rendered: { $error }
+footnote-name = Footnote { $name }
+target-loading = » { $target } (loading)
+
+## crates/ui-egui/src/preview/md/mermaid.rs
+
+mermaid-is-not-built-in-cargo = Mermaid is not built in (cargo feature `mermaid`)
+
+## crates/ui-egui/src/preview/mod.rs
+
+cannot-show-image-error = Cannot show image: { $error }
+cannot-start-image-decoder-error = Cannot start image decoder: { $error }
+image-decoding-failed-unexpectedly = Image decoding failed unexpectedly
+
+## crates/ui-egui/src/preview/popup.rs
+
+no-preview-for-this-file-type = No preview for this file type
+note-not-found = Note not found
+note-too-large-to-preview = Note too large to preview
+
+## crates/ui-egui/src/preview/typst.rs
+
+pdf-export-is-not-built-in = PDF export is not built in (cargo feature `pdf`)
+typst-support-is-not-built-in = Typst support is not built in (cargo feature `typst`).
+
+## crates/ui-egui/src/settings.rs
+
+all-shortcuts-reset-to-their-defaults = All shortcuts reset to their defaults
+back-to-the-theme-theme-s = Back to the { $theme } theme's own colour
+clear = Clear
+clear-the-search = Clear the search
+command = Command
+commands-bound-to-shortcut = Commands bound to { $shortcut }
+conflict-shortcut-is-used-by-commands = Conflict: { $shortcut } is used by { $commands }
+dark-2 = Dark
+disabled = disabled
+enable = Enable
+enabled = enabled
+enabled-2 = Enabled
+failed-reason = failed: { $reason }
+filter-commands = Filter commands
+find-by-shortcut = Find by shortcut
+first-folder = First folder
+fixed-key-action = Fixed: { $key } - { $action }
+id-missing = { $id } (missing)
+ignore = Ignore
+install-plugin = Install plugin…
+install-plugin-2 = Install plugin
+jump-to-heading = Jump to { $heading }
+label-applies-after-restart = { $label } (applies after restart)
+light-2 = Light
+live = Live
+low-contrast-ratio-1 = low contrast ({ $ratio }:1)
+move-name-down = Move { $name } down
+move-name-up = Move { $name } up
+ms-ms-to-load = {" "}({ $ms } ms to load)
+n-matching-shortcuts-in-keyboard =
+    { $n ->
+        [one] { $n } matching shortcut in Keyboard
+       *[other] { $n } matching shortcuts in Keyboard
+    }
+no-dictionary-found-in-these-folders = No dictionary found in these folders.
+no-matching-command = No matching command
+no-matching-option = No matching option
+no-native-file-dialog-available-drop = No native file dialog available; drop plugin.toml or .wasm onto the window
+no-plugins-in-path = No plugins in { $path }
+none-2 = none
+none-in-the-snippets-folder = none in the snippets folder
+not-approved = not approved
+not-usable-error = {" "}(not usable: { $error })
+open-folder = Open folder
+open-plugins-folder = Open plugins folder
+open-the-folder-with-your-snippet = Open the folder with your snippet files in the file manager
+open-the-folder-with-your-theme = Open the folder with your theme files in the file manager
+plugin-plugin-toml-wasm = Plugin (plugin.toml, *.wasm)
+press-a-key-combination-to-list = Press a key combination to list the commands bound to it
+press-a-shortcut-esc-cancels = Press a shortcut (Esc cancels)
+press-keys-esc-cancels = Press keys (Esc cancels)
+professional-mode-is-on-appearance-settings = Professional mode is on: appearance settings apply when you turn it off
+read = read
+read-notes = read notes
+read-the-theme-and-snippet-files = Read the theme and snippet files again
+reading-the-plugins-folder = Reading the plugins folder...
+record = Record
+record-a-shortcut-for-command = Record a shortcut for { $command }
+reload = Reload
+remove-shortcut-from-command = Remove { $shortcut } from { $command }
+reset = Reset
+reset-all = Reset all
+reset-all-shortcuts = Reset all shortcuts
+reset-command-to-its-default = Reset { $command } to its default
+reset-every-option-and-shortcut-to = Reset every option and shortcut to its default
+search-all-settings = Search all settings
+search-settings = Search settings
+searching-the-folders = Searching the folders...
+settings-2 = Settings
+shortcut = Shortcut
+slow-ms-ms-per-call = slow: { $ms } ms per call
+split = Split
+system = System
+theme-colour = { $theme } colour
+themes = Themes
+turn-plugins-on-to-load-them = Turn Plugins on to load them.
+turn-spell-check-on-to-see = Turn Spell check on to see the dictionaries.
+unbound = unbound
+wants-permissions = wants: { $permissions }
+write = write
+write-notes = write notes
+
+## crates/ui-egui/src/sidebar/calendar.rs
+
+add-a-folder-to-the-workspace-2 = Add a folder to the workspace to use daily notes.
+april = April
+august = August
+calendar-is-off-settings-modules-2 = Calendar is off (Settings, Modules).
+december = December
+february = February
+fr = Fr
+has-a-note = , has a note
+january = January
+july = July
+june = June
+march = March
+may = May
+mo = Mo
+next-month-page-down = Next month (Page Down)
+november = November
+october = October
+previous-month-page-up = Previous month (Page Up)
+sa = Sa
+september = September
+su = Su
+th = Th
+today = Today
+tu = Tu
+we = We
+
+## crates/ui-egui/src/sidebar/files.rs
+
+add-folder = Add folder
+ascending = Ascending
+can-t-read-folder-error = Can't read folder: { $error }
+collapse-all = Collapse all
+created-asc = Created, asc.
+created-desc = Created, desc.
+date-created = Date created
+date-modified = Date modified
+descending = Descending
+empty = (empty)
+indexing-n-notes-2 =
+    { $n ->
+        [one] Indexing… { $n } note
+       *[other] Indexing… { $n } notes
+    }
+modified-asc = Modified, asc.
+modified-desc = Modified, desc.
+name-asc = Name, asc.
+name-desc = Name, desc.
+no-folders-in-this-workspace-yet = No folders in this workspace yet.
+order = Order
+remove-folder-from-workspace = Remove folder from workspace
+rename-2 = Rename...
+reveal-active-note = Reveal active note
+show-only-this-folder = Show only this folder
+show-the-whole-tree-esc = Show the whole tree (Esc)
+sort = Sort
+sort-by = Sort by
+sort-order = Sort: { $order }
+
+## crates/ui-egui/src/sidebar/git.rs
+
+a-copy-is-kept-first-in = A copy is kept first in { $folder } (Undo is offered afterwards).
+add-a-folder-to-the-workspace-3 = Add a folder to the workspace to use Git.
+ahead-of-behind-its-upstream = Ahead of / behind its upstream
+ahead-of-behind-upstream = Ahead of / behind { $upstream }
+amend-last-commit = Amend last commit
+another-git-operation-is-running = Another Git operation is running
+branches-2 = Branches...
+changes = Changes
+commit-message = Commit message
+commit-message-ctrl-enter-to-commit = Commit message (Ctrl+Enter to commit)
+commit-n = Commit ({ $n })
+commit-the-staged-files-ctrl-enter = Commit the staged files (Ctrl+Enter in the message box)
+delete-the-untracked-file-name = Delete the untracked file { $name }?
+delete-this-untracked-file-a-copy = Delete this untracked file (a copy is kept)
+discard-changes = Discard changes
+discard-name = Discard { $name }
+discard-the-changes-a-copy-is = Discard the changes (a copy is kept)
+discard-the-changes-in-name-the = Discard the changes in { $name }? The file goes back to its last staged or committed version.
+enter-a-message = Enter a message
+git-fetch-all-update-the-remote = git fetch --all: update the remote branches, change no file
+git-init-in-this-folder = git init in this folder
+git-is-off-settings-modules = Git is off (Settings, Modules).
+git-push-needs-an-upstream-branch = git push; needs an upstream branch
+initialize-repository = Initialize repository
+initialize-repository-in-name = Initialize repository in { $name }
+initializing = Initializing...
+list-add-rename-or-remove-remotes = List, add, rename or remove remotes
+loading-the-last-commit-s-message = Loading the last commit's message...
+more-git-actions = More Git actions
+not-staged = not staged
+nothing-is-staged = Nothing is staged
+nothing-left-to-stage = Nothing left to stage
+pull-from-upstream = Pull from { $upstream }
+push-to-upstream = Push to { $upstream }
+remotes-2 = Remotes...
+replace-the-last-commit-its-message = Replace the last commit: its message is loaded into the box, staged files join it (git commit --amend)
+repository-name = Repository { $name }
+run-git-command-in-a-terminal = Run `git { $command }` in a terminal.
+save-apply-pop-or-drop-stashes = Save, apply, pop or drop stashes (git stash)
+scanning-for-repositories = Scanning for repositories...
+stage-every-change = Stage every change
+stage-name = Stage { $name }
+staged = staged
+staged-changes = Staged Changes
+stash-2 = Stash...
+switch-create-or-delete-a-branch = Switch, create or delete a branch
+the-folders-of-this-workspace-are = The folders of this workspace are not Git repositories.
+the-git-program-was-not-found = The git program was not found. Install git to use this panel.
+the-last-commit-is-already-on = The last commit is already on { $upstream }: amending it needs a force push.
+the-last-commit-is-already-on-2 = The last commit is already on the upstream: amending it needs a force push.
+the-note-has-unsaved-edits-in = The note has unsaved edits in the editor; it will report that the file changed on disk.
+unstage-name = Unstage { $name }
+working-tree-clean-nothing-to-commit = Working tree clean. Nothing to commit.
+
+## crates/ui-egui/src/sidebar/links.rs
+
+no-note-with-this-name-in = No note with this name in the workspace
+
+## crates/ui-egui/src/sidebar/mod.rs
+
+changes-commit-push-and-pull = Changes, commit, push and pull
+file-tree = File tree
+find-a-typst-symbol = Find a Typst symbol
+headings-of-the-open-note = Headings of the open note
+links-and-backlinks-of-the-open = Links and backlinks of the open note
+month-grid-and-daily-notes = Month grid and daily notes
+more-views = More views
+outline = Outline
+panels-of-your-plugins = Panels of your plugins
+search = Search
+search-the-workspace = Search the workspace
+symbols = Symbols
+
+## crates/ui-egui/src/sidebar/outline.rs
+
+document-not-loaded-2 = Document not loaded.
+no-document-open = No document open.
+no-headings = No headings.
+
+## crates/ui-egui/src/sidebar/plugins.rs
+
+no-plugin-panels = No plugin panels
+no-rows-yet = No rows yet
+settings-plugins = Settings > Plugins
+
+## crates/ui-egui/src/sidebar/search.rs
+
+clear-search = Clear search
+whole-word = Whole word
+
+## crates/ui-egui/src/sidebar/symbols.rs
+
+typst-support-is-not-built-in-2 = Typst support is not built in (cargo feature `typst`), so the symbol panel is unavailable.
+
+## crates/ui-egui/src/skeleton.rs
+
+loading-image = Loading image
+
+## crates/ui-egui/src/statusbar.rs
+
+add-folder-2 = Add folder...
+changed-on-disk = Changed on disk
+click-to-switch-branch = Click to switch branch
+close-the-tab = Close the tab
+customisation-is-hidden-click-to-turn = Customisation is hidden. Click to turn off
+deleted-on-disk = Deleted on disk
+detached-head = {" "}(detached HEAD)
+dismiss-error = Dismiss error
+editing-with-you-names = Editing with you: { $names }
+git-branch-branch-note-repo-repo = Git branch: { $branch }{ $note }{"\u000A"}Repo: { $repo }{"\u000A"}Status: { $status }
+git-unavailable = Git unavailable
+keep = Keep
+keep-mine = Keep mine
+keep-my-version-and-ignore-the = Keep my version and ignore the change on disk
+n-people =
+    { $n ->
+        [one] { $n } person
+       *[other] { $n } people
+    }
+n-uncommitted-changes =
+    { $n ->
+        [one] { $n } uncommitted change
+       *[other] { $n } uncommitted changes
+    }
+no-commits-yet = {" "}(no commits yet)
+reload-the-file-from-disk-and = Reload the file from disk and discard my changes
+save-again = Save again
+save-failed-retry = Save failed – retry
+scan-the-workspace-and-register-the = Scan the workspace and register the folders again
+switch-git-branch = Switch Git branch
+system-git-executable-was-not-found = System git executable was not found; install git to see branch and file status
+this-file-changed-on-disk = This file changed on disk
+this-file-was-deleted-on-disk = This file was deleted on disk
+try-saving-again = Try saving again
+upstream-upstream-sync = Upstream: { $upstream } ({ $sync })
+working-tree-clean = working tree clean
+workspace-name-switch-or-manage-workspaces = Workspace "{ $name }": switch or manage workspaces
+write-the-file-again-from-my = Write the file again from my version
+
+## crates/ui-egui/src/tab_ui.rs
+
+back = Back
+browser = Browser
+browser-tab = Browser tab
+browser-tab-click-to-show-it = Browser tab: click to show it
+browser-tabs-are-not-in-this = Browser tabs are not in this build
+can-t-open-name = Can't open { $name }
+can-t-open-this-file-click = Can't open this file: click for details
+click-to-edit = Click to edit
+click-to-open = Click to open
+click-to-view = Click to view
+close-all = Close all
+close-others = Close others
+editor-and-preview-side-by-side = Editor and preview side by side
+editor-only = Editor only
+editor-with-the-markdown-rendered-outside = Editor with the Markdown rendered outside the caret line
+empty-note-start-typing = Empty note (start typing)
+forward = Forward
+left-half = Left half
+mode = Mode
+new-note-2 = New note...
+new-tab-click-to-use-it = New tab: click to use it
+open-in-system-browser = Open in system browser
+open-note = Open note
+open-tabs = Open tabs
+preview-only = Preview only
+recent-notes = Recent notes
+right-half = Right half
+split-divider = Split divider
+start-typing-to-begin-an-untitled = Start typing to begin an untitled note.
+sync = Sync
+sync-scrolling = Sync scrolling
+this-workspace-has-no-folders-yet = This workspace has no folders yet
+view-mode = View mode
+
+## crates/ui-egui/src/theme.rs
+
+cannot-use-font-file-path-error = Cannot use font file { $path }: { $error }
+lilex-is-not-built-into-this = Lilex is not built into this binary (feature font-lilex); using Hack
+not-a-file-or-larger-than = not a file, or larger than 64 MB
+not-a-ttf-or-otf-font = not a TTF or OTF font
+
+## crates/ui-egui/src/titlebar.rs
+
+maximize = Maximize
+minimize = Minimize
+restore = Restore
+
+## crates/ui-egui/src/typst_ui/preview.rs
+
+cannot-open-the-save-dialog = Cannot open the save dialog
+compile-failed-n-errors =
+    { $n ->
+        [one] compile failed: { $n } error
+       *[other] compile failed: { $n } errors
+    }
+compiling = compiling...
+copy-message = Copy message
+export-pdf-2 = Export PDF
+export-pdf-works-on-typst-notes = Export PDF works on Typst notes (.typ)
+exported-pdf-path = Exported PDF: { $path }
+fit-the-width-of-the-pane = Fit the width of the pane
+n-errors =
+    { $n ->
+        [one] { $n } error
+       *[other] { $n } errors
+    }
+n-pages =
+    { $n ->
+        [one] { $n } page
+       *[other] { $n } pages
+    }
+n-warnings =
+    { $n ->
+        [one] { $n } warning
+       *[other] { $n } warnings
+    }
+no-source-location-at-that-position = No source location at that position
+pdf-export-failed-error = PDF export failed: { $error }
+showing-last-good-pages = {" "}(showing last good pages)
+
+## crates/ui-egui/src/typst_ui/symbols.rs
+
+candidates-appear-when-the-recognizer-is = Candidates appear when the recognizer is ready.
+char = Char
+clear-the-drawing = Clear the drawing
+draw-a-symbol-here = Draw a symbol here
+no-match-try-drawing-larger-or = No match. Try drawing larger or adding strokes.
+no-symbols-match = No symbols match.
+open-a-note-to-insert-a = Open a note to insert a symbol
+preparing = Preparing...
+redo-stroke = Redo stroke
+redo-the-stroke-taken-back-ctrl = Redo the stroke taken back (Ctrl+Shift+Z)
+search-symbols-by-name = Search symbols by name
+thinking = Thinking...
+undo-stroke = Undo stroke
+undo-the-last-stroke-ctrl-z = Undo the last stroke (Ctrl+Z)
+
+## crates/ui-egui/src/webtab.rs
+
+browser-helper-missing = Browser helper missing
+copy-link-address = Copy link address
+loaded = Loaded
+open-link-in-new-browser-tab = Open link in new browser tab
+open-link-in-system-browser = Open link in system browser
+open-page-in-system-browser = Open page in system browser
+recent-2 = Recent
+reopen-window = Reopen window
+show-the-browser-window = Show the browser window
+show-window = Show window
+starting-browser = Starting browser...
+the-browser-is-iron-sheets-itself = The browser is iron-sheets itself started with --webview-helper (IRON_SHEETS_WEBVIEW names another helper program). It needs WebKitGTK 4.1 on Linux and the WebView2 runtime on Windows.
+the-page-is-shown-in-a = The page is shown in a separate browser window.
+type-a-web-address-and-press = Type a web address and press Enter. The page opens in a separate window.
+web-address = Web address
+web-page = Web page
+
+## crates/ui-egui/src/webtab_win.rs
+
+browser-error = Browser: { $error }
+it-needs-the-webview2-runtime-part = It needs the WebView2 runtime (part of Windows 11 and of Edge).
+the-browser-could-not-start = The browser could not start
+this-page-shows-in-the-main = This page shows in the main window
+type-a-web-address-and-press-2 = Type a web address and press Enter.

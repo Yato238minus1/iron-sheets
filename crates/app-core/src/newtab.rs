@@ -1,4 +1,4 @@
-//! New-tab page content: the quote at the bottom.
+use crate::i18n::{fill, tr};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Quote {
@@ -6,42 +6,47 @@ pub struct Quote {
     pub author: Option<String>,
 }
 
-/// Public-domain quotes shown when no quotes file is set.
 pub const BUILTIN_QUOTES: [(&str, &str); 10] = [
     (
-        "The only thing we have to fear is fear itself.",
+        crate::tr_noop!("The only thing we have to fear is fear itself."),
         "Franklin D. Roosevelt",
     ),
     (
-        "It is not that we have a short time to live, but that we waste a lot of it.",
+        crate::tr_noop!(
+            "It is not that we have a short time to live, but that we waste a lot of it."
+        ),
         "Seneca",
     ),
     (
-        "He who has a why to live can bear almost any how.",
+        crate::tr_noop!("He who has a why to live can bear almost any how."),
         "Friedrich Nietzsche",
     ),
-    ("The unexamined life is not worth living.", "Socrates"),
     (
-        "We are what we repeatedly do. Excellence, then, is not an act, but a habit.",
+        crate::tr_noop!("The unexamined life is not worth living."),
+        "Socrates",
+    ),
+    (
+        crate::tr_noop!(
+            "We are what we repeatedly do. Excellence, then, is not an act, but a habit."
+        ),
         "Will Durant",
     ),
     (
-        "Simplicity is the ultimate sophistication.",
+        crate::tr_noop!("Simplicity is the ultimate sophistication."),
         "Leonardo da Vinci",
     ),
-    ("Well begun is half done.", "Aristotle"),
+    (crate::tr_noop!("Well begun is half done."), "Aristotle"),
     (
-        "Knowing yourself is the beginning of all wisdom.",
+        crate::tr_noop!("Knowing yourself is the beginning of all wisdom."),
         "Aristotle",
     ),
     (
-        "A journey of a thousand miles begins with a single step.",
+        crate::tr_noop!("A journey of a thousand miles begins with a single step."),
         "Lao Tzu",
     ),
-    ("What we think, we become.", "Buddha"),
+    (crate::tr_noop!("What we think, we become."), "Buddha"),
 ];
 
-/// One quote per line; ` — ` (or ` -- `) splits off the author. Blank lines and `#` comments are skipped.
 pub fn parse_quotes(text: &str) -> Vec<Quote> {
     text.trim_start_matches('\u{feff}')
         .lines()
@@ -62,25 +67,31 @@ pub fn parse_quotes(text: &str) -> Vec<Quote> {
         .collect()
 }
 
-/// A quote for a new tab: from the file when it holds any, else a built-in one. `seed` picks. The error is the
-/// reason the file was not used (the built-ins are used then).
 pub fn pick(file: &str, seed: u64) -> (Option<Quote>, Option<String>) {
     let mut err = None;
     let mut list = Vec::new();
     if !file.trim().is_empty() {
         match std::fs::read_to_string(file.trim()) {
             Ok(t) => list = parse_quotes(&t),
-            Err(e) => err = Some(format!("Quotes file {file}: {e}")),
+            Err(e) => {
+                err = Some(fill(
+                    tr("Quotes file {file}: {error}"),
+                    &[("file", file), ("error", &e.to_string())],
+                ))
+            }
         }
         if list.is_empty() && err.is_none() {
-            err = Some(format!("Quotes file {file} has no quotes"));
+            err = Some(fill(
+                tr("Quotes file {file} has no quotes"),
+                &[("file", file)],
+            ));
         }
     }
     if list.is_empty() {
         list = BUILTIN_QUOTES
             .iter()
             .map(|(q, a)| Quote {
-                text: (*q).into(),
+                text: tr(q).into(),
                 author: Some((*a).into()),
             })
             .collect();
@@ -89,7 +100,6 @@ pub fn pick(file: &str, seed: u64) -> (Option<Quote>, Option<String>) {
     (Some(list.swap_remove(i)), err)
 }
 
-/// Different on every call (nanosecond clock); no RNG crate for one pick per new tab.
 pub fn seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

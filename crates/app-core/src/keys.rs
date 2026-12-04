@@ -1,28 +1,19 @@
-//! Framework-free keyboard types: `Key`, `Mods`, `Shortcut` and the shortcut string format stored in the config.
-//!
-//! The key set is a superset of what common toolkits report, so every key a backend reports has a neutral twin; other
-//! backends map their native keys onto it. Conversions live in the backend adapters (one table, tested both ways).
-
 macro_rules! key_table {
     ($($variant:ident = $name:literal [$($alias:literal),+ $(,)?],)+) => {
-        /// A logical key.
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
         pub enum Key {
             $($variant,)+
         }
 
         impl Key {
-            /// Every key.
             pub const ALL: &'static [Key] = &[$(Key::$variant,)+];
 
-            /// Canonical name used in shortcut strings (`Comma`, `Left`, `F12`, `A`).
             pub fn name(self) -> &'static str {
                 match self {
                     $(Key::$variant => $name,)+
                 }
             }
 
-            /// Inverse of `name`, also accepting aliases and symbols (`,`, `Esc`, `KeyA`, ...).
             pub fn from_name(key: &str) -> Option<Key> {
                 Some(match key {
                     $($($alias)|+ => Key::$variant,)+
@@ -181,8 +172,6 @@ key_table! {
     Clear = "Clear" ["Clear"],
 }
 
-/// Modifier state. `command` is the platform command key (Ctrl on Windows and Linux, Cmd on macOS); `ctrl` is the
-/// physical Ctrl key. On non-macOS platforms the two mean the same thing and are unified by `normalized`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Mods {
     pub alt: bool,
@@ -229,7 +218,6 @@ impl Mods {
         }
     }
 
-    /// Bit set with `command` and `ctrl` unified the way matching works: off macOS, Ctrl is the command key.
     pub fn bits(self) -> u8 {
         let mac = cfg!(target_os = "macos");
         let cmd = self.command || (!mac && self.ctrl);
@@ -248,7 +236,6 @@ impl Mods {
         }
     }
 
-    /// Canonical form (what shortcut strings can express).
     pub fn normalized(self) -> Mods {
         Mods::from_bits(self.bits())
     }
@@ -265,7 +252,6 @@ impl std::ops::BitOr for Mods {
     }
 }
 
-/// Modifiers plus a key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Shortcut {
     pub mods: Mods,
@@ -278,8 +264,6 @@ impl Shortcut {
     }
 }
 
-/// `Ctrl+Shift+F`, `Alt+Left`, `F12`. Modifier names are case-insensitive; `Ctrl`, `Cmd` and `Command` all mean
-/// the platform command key.
 pub fn parse_shortcut(s: &str) -> Result<Shortcut, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -287,7 +271,6 @@ pub fn parse_shortcut(s: &str) -> Result<Shortcut, String> {
     }
     let mut b = 0u8;
     let mut key: Option<Key> = None;
-    // A trailing "+" is the key itself ("Ctrl++").
     let parts: Vec<&str> = if let Some(head) = s.strip_suffix("++") {
         head.split('+').chain(std::iter::once("+")).collect()
     } else {
@@ -374,10 +357,11 @@ pub fn is_function_key(k: Key) -> bool {
     )
 }
 
-/// Shortcuts without Ctrl/Alt would fire while typing; only function keys may stand alone (or with Shift).
 pub fn bindable(s: &Shortcut) -> Result<(), &'static str> {
     if s.mods.bits() & (CMD | CTRL | ALT) == 0 && !is_function_key(s.key) {
-        return Err("needs Ctrl or Alt (only function keys can be used alone)");
+        return Err(crate::tr_noop!(
+            "needs Ctrl or Alt (only function keys can be used alone)"
+        ));
     }
     Ok(())
 }
@@ -412,7 +396,6 @@ mod tests {
             bad.len(),
             &bad[..bad.len().min(8)]
         );
-        // The keys users actually bind must round-trip.
         for s in [
             "Ctrl+Shift+F",
             "Ctrl+Backslash",

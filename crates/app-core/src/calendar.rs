@@ -1,15 +1,11 @@
-//! Calendar module: date math, daily-note paths, the month grid model and `Command::OpenDaily`.
-//! The grid marks days whose note is in the index (31 hash lookups per month or index change, no file IO);
-//! only creating a missing note touches the disk.
-//!
-//! shortcut: weeks start on Monday, no word-count or open-task dots (needs `NoteMeta` fields from the indexer),
-//! no `{{date}}` placeholders in templates; add them when asked.
-use crate::command::open_created;
-use crate::state::CoreMut;
+use crate::command::Command;
+use crate::i18n::{fill, tr};
+use crate::state::{AppState, CoreMut};
 use iron_sheets_core::config::AppConfig;
 use iron_sheets_core::index::Index;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ymd {
@@ -42,13 +38,11 @@ impl Ymd {
         }
     }
 
-    /// Seconds until the next local midnight (+1), for one scheduled repaint that moves the today highlight.
     pub fn secs_to_midnight() -> u64 {
         use chrono::Timelike;
         86_401 - u64::from(chrono::Local::now().num_seconds_from_midnight()).min(86_400)
     }
 
-    /// Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
     fn days(self) -> i64 {
         let y = i64::from(if self.m <= 2 { self.y - 1 } else { self.y });
         let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
@@ -75,7 +69,6 @@ impl Ymd {
         Ymd::from_days(self.days() + n)
     }
 
-    /// The same day `n` months away, clamped to the length of that month.
     pub fn add_months(self, n: i32) -> Ymd {
         let t = self.y * 12 + self.m as i32 - 1 + n;
         let (y, m) = (t.div_euclid(12), t.rem_euclid(12) as u32 + 1);
@@ -86,16 +79,13 @@ impl Ymd {
         }
     }
 
-    /// 0 = Monday.
     pub fn weekday(self) -> u32 {
-        // 1970-01-01 was a Thursday.
         (self.days() + 3).rem_euclid(7) as u32
     }
 }
 
 pub const DEFAULT_FORMAT: &str = "YYYY-MM-DD";
 
-/// `YYYY`, `MM` and `DD` replaced; a pattern that lacks one of them (every day would be the same file) falls back to the default.
 pub fn format_name(fmt: &str, d: Ymd) -> String {
     let fmt = if ["YYYY", "MM", "DD"].iter().all(|t| fmt.contains(t)) {
         fmt
@@ -107,8 +97,6 @@ pub fn format_name(fmt: &str, d: Ymd) -> String {
         .replace("DD", &format!("{:02}", d.d))
 }
 
-/// Pushes the components of a relative setting one by one (so separators are native and the keys equal the walker's);
-/// `..`, `.`, empty components, roots and prefixes (`C:`) are errors naming the setting. `allow_empty`: "" = nothing.
 fn push_rel(p: &mut PathBuf, setting: &str, v: &str, allow_empty: bool) -> Result<(), String> {
     let v = v.trim();
     if v.is_empty() && allow_empty {
@@ -116,8 +104,11 @@ fn push_rel(p: &mut PathBuf, setting: &str, v: &str, allow_empty: bool) -> Resul
     }
     for c in v.split(['/', '\\']) {
         if c.is_empty() || c == "." || c == ".." || c.contains(':') {
-            return Err(format!(
-                "{setting}: \"{v}\" must be a relative path inside the first workspace folder"
+            return Err(fill(
+                tr(
+                    "{setting}: \"{value}\" must be a relative path inside the first workspace folder",
+                ),
+                &[("setting", setting), ("value", v)],
             ));
         }
         p.push(c);
@@ -125,13 +116,23 @@ fn push_rel(p: &mut PathBuf, setting: &str, v: &str, allow_empty: bool) -> Resul
     Ok(())
 }
 
-/// Path of the daily note of `d`: `<root>/<folder>/<name>.md`, always inside `root`.
+pub fn daily_root<'a>(cfg: &AppConfig, roots: &'a [PathBuf]) -> (Option<&'a PathBuf>, bool) {
+    let want = cfg.daily_root.trim();
+    match roots
+        .iter()
+        .find(|r| !want.is_empty() && r.as_path() == Path::new(want))
+    {
+        Some(r) => (Some(r), false),
+        None => (roots.first(), !want.is_empty()),
+    }
+}
+
 pub fn daily_path(cfg: &AppConfig, root: &Path, d: Ymd) -> Result<PathBuf, String> {
     let mut p = root.to_path_buf();
-    push_rel(&mut p, "Daily notes folder", &cfg.daily_folder, true)?;
+    push_rel(&mut p, tr("Daily notes folder"), &cfg.daily_folder, true)?;
     let name = format_name(&cfg.daily_format, d);
     let mut file = PathBuf::new();
-    push_rel(&mut file, "Daily note name", &name, false)?;
+    push_rel(&mut file, tr("Daily note name"), &name, false)?;
     let mut file = file.into_os_string();
     file.push(".md");
     p.push(file);
@@ -140,32 +141,46 @@ pub fn daily_path(cfg: &AppConfig, root: &Path, d: Ymd) -> Result<PathBuf, Strin
 
 const TEMPLATE_MAX: u64 = 1 << 20;
 
-/// Template text: a regular file inside the root, at most 1 MiB.
-fn read_template(cfg: &AppConfig, root: &Path) -> Result<String, String> {
-    use std::io::Read;
+fn template_path(cfg: &AppConfig, root: &Path) -> Result<Option<PathBuf>, String> {
+    if cfg.daily_template.trim().is_empty() {
+        return Ok(None);
+    }
     let mut p = root.to_path_buf();
-    push_rel(&mut p, "Daily note template", &cfg.daily_template, false)?;
-    let f = std::fs::File::open(&p).map_err(|e| format!("Daily note template: {e}"))?;
+    push_rel(
+        &mut p,
+        tr("Daily note template"),
+        &cfg.daily_template,
+        false,
+    )?;
+    Ok(Some(p))
+}
+
+fn read_template(p: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let failed = |e: std::io::Error| {
+        fill(
+            tr("Daily note template: {error}"),
+            &[("error", &e.to_string())],
+        )
+    };
+    let f = std::fs::File::open(p).map_err(failed)?;
     if !f.metadata().is_ok_and(|m| m.is_file()) {
-        return Err("Daily note template: not a file".into());
+        return Err(tr("Daily note template: not a file").into());
     }
     let mut text = String::new();
     f.take(TEMPLATE_MAX + 1)
         .read_to_string(&mut text)
-        .map_err(|e| format!("Daily note template: {e}"))?;
+        .map_err(failed)?;
     if text.len() as u64 > TEMPLATE_MAX {
-        return Err("Daily note template: larger than 1 MiB".into());
+        return Err(tr("Daily note template: larger than 1 MiB").into());
     }
     Ok(text)
 }
 
-/// The month grid: shown month, selected day, and which days of the shown month have a note.
 pub struct CalendarModel {
     pub month: (i32, u32),
     pub sel: Ymd,
-    /// Bit `d` set = day `d` of `month` has a note.
     marks: u32,
-    /// What `marks` was built from: month, index generation, config generation.
     key: Option<((i32, u32), u64, u64)>,
 }
 
@@ -189,7 +204,6 @@ impl CalendarModel {
         self.marks & (1 << day) != 0
     }
 
-    /// Moves the selection (and the shown month with it).
     pub fn select(&mut self, d: Ymd) {
         self.sel = d;
         self.month = (d.y, d.m);
@@ -203,7 +217,6 @@ impl CalendarModel {
         self.select(self.sel.add_months(n));
     }
 
-    /// Rebuilds the marks when the month, the index or the settings changed; false = the index was busy (retry next frame).
     pub fn update(
         &mut self,
         idx: &parking_lot::RwLock<Index>,
@@ -240,16 +253,25 @@ impl CalendarModel {
     }
 }
 
-/// `Command::OpenDaily`: opens the daily note of `date` (today when `None`), creating it first when it is missing.
 pub(crate) fn open_daily(state: &mut CoreMut<'_>, date: Option<Ymd>) {
     if !state.modules.enabled(crate::modules::CALENDAR) {
-        state.status.error("Calendar is off (Settings, Modules)");
+        state
+            .status
+            .error(tr("Calendar is off (Settings, Modules)"));
         return;
     }
-    let Some(root) = state.workspace.roots.first().cloned() else {
-        state.status.error("Add a folder to the workspace first");
+    let (root, missing) = daily_root(state.config, &state.workspace.roots);
+    let Some(root) = root.cloned() else {
+        state
+            .status
+            .error(tr("Add a folder to the workspace first"));
         return;
     };
+    if missing {
+        state.status.info(tr(
+            "Daily notes folder is not in the workspace: using the first folder",
+        ));
+    }
     let date = date.unwrap_or_else(Ymd::today);
     let path = match daily_path(state.config, &root, date) {
         Ok(p) => p,
@@ -258,45 +280,122 @@ pub(crate) fn open_daily(state: &mut CoreMut<'_>, date: Option<Ymd>) {
             return;
         }
     };
-    if !path.exists() {
-        let name = format_name(&state.config.daily_format, date);
-        let text = if state.config.daily_template.trim().is_empty() {
-            format!("# {name}\n")
-        } else {
-            read_template(state.config, &root).unwrap_or_else(|e| {
-                state.status.error(e);
-                format!("# {name}\n")
-            })
-        };
-        // shortcut: create_dir_all and create_new run on the UI thread (tiny writes, but a network share can block); move to a worker if that hurts.
-        let made = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| {
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)
-                {
-                    Ok(mut f) => f.write_all(text.as_bytes()),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-                    Err(e) => Err(e),
-                }
-            });
-        if let Err(e) = made {
-            state
-                .status
-                .error(format!("Cannot create {}: {e}", path.display()));
-            return;
-        }
-        state.tree.invalidate(&root);
-        if let Some(dir) = path.parent() {
-            state.tree.invalidate(dir);
-        }
-        state.indexer.file_changed(path.clone());
-        state.modules.on_save(&path);
+    if !state.daily.1.insert(path.clone()) {
+        return;
     }
-    open_created(state, path, false);
+    let heading = format!("# {}\n", format_name(&state.config.daily_format, date));
+    let template = template_path(state.config, &root);
+    let key = path.clone();
+    let (jobs, waker, shown) = (
+        state.daily.0.clone(),
+        state.waker.clone(),
+        path.display().to_string(),
+    );
+    let spawned = std::thread::Builder::new()
+        .name("iron-sheets-daily".into())
+        .spawn(move || {
+            let (made, template_error) = create(&path, template, heading);
+            jobs.lock().push(Created {
+                path,
+                root,
+                made,
+                template_error,
+            });
+            waker.wake();
+        });
+    if let Err(e) = spawned {
+        state.daily.1.remove(&key);
+        state.status.error(cannot_create(&shown, &e.to_string()));
+    }
+}
+
+fn cannot_create(path: &str, error: &str) -> String {
+    fill(
+        tr("Cannot create {path}: {error}"),
+        &[("path", path), ("error", error)],
+    )
+}
+
+struct Created {
+    path: PathBuf,
+    root: PathBuf,
+    made: std::io::Result<bool>,
+    template_error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct DailyJobs(
+    Arc<parking_lot::Mutex<Vec<Created>>>,
+    std::collections::HashSet<PathBuf>,
+);
+
+fn create(
+    path: &Path,
+    template: Result<Option<PathBuf>, String>,
+    heading: String,
+) -> (std::io::Result<bool>, Option<String>) {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => return (Err(std::io::ErrorKind::IsADirectory.into()), None),
+        Ok(_) => return (Ok(false), None),
+        Err(_) => {}
+    }
+    let (text, template_error) =
+        match template.and_then(|t| t.map(|t| read_template(&t)).transpose()) {
+            Ok(Some(t)) => (t, None),
+            Ok(None) => (heading, None),
+            Err(e) => (heading, Some(e)),
+        };
+    let made = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(mut f) => f.write_all(text.as_bytes()).map(|()| true),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(e),
+            }
+        });
+    (made, template_error)
+}
+
+pub fn poll<U>(state: &mut AppState<U>) {
+    poll_inner(&mut state.core_mut());
+}
+
+fn poll_inner(state: &mut CoreMut<'_>) {
+    let done = std::mem::take(&mut *state.daily.0.lock());
+    for c in done {
+        state.daily.1.remove(&c.path);
+        if let Some(e) = c.template_error {
+            state.status.error(e);
+        }
+        match c.made {
+            Err(e) => {
+                state
+                    .status
+                    .error(cannot_create(&c.path.display().to_string(), &e.to_string()));
+                continue;
+            }
+            Ok(true) => {
+                state.tree.invalidate(&c.root);
+                if let Some(dir) = c.path.parent() {
+                    state.tree.invalidate(dir);
+                }
+                state.indexer.file_changed(c.path.clone());
+                state.modules.on_save(&c.path);
+            }
+            Ok(false) => {}
+        }
+        state.commands.push(Command::OpenPath {
+            path: c.path,
+            new_tab: false,
+            line: None,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -324,7 +423,6 @@ mod tests {
 
     #[test]
     fn weekdays_and_day_arithmetic() {
-        // Monday = 0.
         assert_eq!(ymd(1970, 1, 1).weekday(), 3);
         assert_eq!(ymd(2024, 2, 29).weekday(), 3);
         assert_eq!(ymd(2026, 11, 1).weekday(), 6);
@@ -404,6 +502,22 @@ mod tests {
         fn set_title(&mut self, _: &str) {}
     }
 
+    fn open_daily_and_wait(st: &mut crate::state::AppState<()>, day: Ymd) {
+        let _ = execute(st, &mut P, Command::OpenDaily(Some(day)));
+        wait_daily(st);
+    }
+
+    fn wait_daily(st: &mut crate::state::AppState<()>) {
+        let t0 = std::time::Instant::now();
+        while Arc::strong_count(&st.daily.0) > 1 && t0.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        poll(st);
+        for c in std::mem::take(&mut st.commands) {
+            let _ = execute(st, &mut P, c);
+        }
+    }
+
     #[test]
     fn creating_a_daily_note_uses_folder_format_and_template() {
         let (_d, mut st) = crate::test_support::state_with(&[("tpl.md", "## Plan\n")]);
@@ -419,19 +533,49 @@ mod tests {
         let day = ymd(2026, 11, 24);
         let _ = execute(&mut st, &mut P, Command::OpenDaily(Some(day)));
         let p = st.vault_path("Logs/Daily/24.11.2026.md");
+        assert!(!st.tabs.is_open(&p), "created on a worker");
+        wait_daily(&mut st);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "## Plan\n");
         assert_eq!(st.tabs.active_path(), Some(p.as_path()));
-        // An existing note is opened, not overwritten.
         std::fs::write(&p, "mine").unwrap();
-        let _ = execute(&mut st, &mut P, Command::OpenDaily(Some(day)));
+        open_daily_and_wait(&mut st, day);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine");
-        // Without a template: a heading with the name.
         st.config.daily_template.clear();
-        let _ = execute(&mut st, &mut P, Command::OpenDaily(Some(ymd(2026, 11, 25))));
+        open_daily_and_wait(&mut st, ymd(2026, 11, 25));
         assert_eq!(
             std::fs::read_to_string(st.vault_path("Logs/Daily/25.11.2026.md")).unwrap(),
             "# 25.11.2026\n"
         );
+    }
+
+    #[test]
+    fn daily_root_picks_the_chosen_folder_or_falls_back() {
+        let roots = [PathBuf::from("a"), PathBuf::from("b")];
+        let cfg = |r: &str| AppConfig {
+            daily_root: r.into(),
+            ..Default::default()
+        };
+        assert_eq!(daily_root(&cfg(""), &roots), (Some(&roots[0]), false));
+        assert_eq!(daily_root(&cfg("b"), &roots), (Some(&roots[1]), false));
+        assert_eq!(daily_root(&cfg("gone"), &roots), (Some(&roots[0]), true));
+        assert_eq!(daily_root(&cfg("b"), &[]), (None, true));
+    }
+
+    #[test]
+    fn a_second_root_gets_the_daily_note() {
+        let (d, mut st) = crate::test_support::state_with(&[("x.md", "x")]);
+        let other = d.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        st.workspace.roots.push(other.clone());
+        st.config.daily_root = other.to_string_lossy().into_owned();
+        st.config.module_calendar = true;
+        let cx = &mut crate::modules::ModuleCx {
+            waker: &st.waker,
+            commands: &mut st.commands,
+        };
+        st.modules.sync(crate::modules::DEFS, &st.config, cx);
+        open_daily_and_wait(&mut st, ymd(2026, 11, 24));
+        assert!(other.join("Daily").join("2026-11-24.md").exists());
     }
 
     #[test]
@@ -450,7 +594,8 @@ mod tests {
             st.config.daily_folder = folder.into();
             st.config.daily_format = fmt.into();
             st.config.daily_template = tpl.into();
-            let _ = execute(&mut st, &mut P, Command::OpenDaily(Some(ymd(2026, 1, 2))));
+            st.status = Default::default();
+            open_daily_and_wait(&mut st, ymd(2026, 1, 2));
             assert!(st.status.current().is_some_and(|m| m.error));
         }
         assert!(
@@ -459,18 +604,48 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_creation_is_reported_and_opens_nothing() {
+        let (_d, mut st) = crate::test_support::state_with(&[("Daily", "a file, not a folder")]);
+        let cx = &mut crate::modules::ModuleCx {
+            waker: &st.waker,
+            commands: &mut st.commands,
+        };
+        st.modules.sync(crate::modules::DEFS, &st.config, cx);
+        open_daily_and_wait(&mut st, ymd(2026, 1, 2));
+        assert!(
+            st.status
+                .current()
+                .is_some_and(|m| m.error && m.text.starts_with("Cannot create"))
+        );
+        assert!(!st.tabs.is_open(&st.vault_path("Daily/2026-01-02.md")));
+    }
+
+    #[test]
+    fn a_folder_with_the_daily_note_name_is_reported_not_opened() {
+        let (_d, mut st) = crate::test_support::state_with(&[("Daily/2026-01-02.md/x.md", "x")]);
+        let cx = &mut crate::modules::ModuleCx {
+            waker: &st.waker,
+            commands: &mut st.commands,
+        };
+        st.modules.sync(crate::modules::DEFS, &st.config, cx);
+        open_daily_and_wait(&mut st, ymd(2026, 1, 2));
+        assert!(
+            st.status
+                .current()
+                .is_some_and(|m| m.error && m.text.starts_with("Cannot create"))
+        );
+        assert!(!st.tabs.is_open(&st.vault_path("Daily/2026-01-02.md")));
+    }
+
+    #[test]
     fn template_must_be_a_small_file() {
         let (_d, st) = crate::test_support::state_with(&[("big.md", "x")]);
         let root = st.workspace.roots[0].clone();
         std::fs::write(root.join("big.md"), vec![b'a'; (TEMPLATE_MAX + 1) as usize]).unwrap();
         std::fs::create_dir(root.join("dir")).unwrap();
-        let cfg = |t: &str| AppConfig {
-            daily_template: t.into(),
-            ..Default::default()
-        };
-        assert!(read_template(&cfg("big.md"), &root).is_err_and(|e| e.contains("1 MiB")));
-        assert!(read_template(&cfg("dir"), &root).is_err());
-        assert!(read_template(&cfg("nope.md"), &root).is_err());
+        assert!(read_template(&root.join("big.md")).is_err_and(|e| e.contains("1 MiB")));
+        assert!(read_template(&root.join("dir")).is_err());
+        assert!(read_template(&root.join("nope.md")).is_err());
     }
 
     #[test]
@@ -497,7 +672,6 @@ mod tests {
             root.as_deref()
         ));
         assert!(m.has_note(3) && !m.has_note(4));
-        // A nested folder written with mixed separators finds the walker's keys.
         let cfg = AppConfig {
             daily_folder: "Daily\\Sub".into(),
             ..Default::default()

@@ -1,44 +1,107 @@
-//! Built-in feature modules: switched on and off in Settings, built only while enabled. A disabled module has no struct,
-//! thread or channel, and every hook walks an empty `Vec`. See docs/plans/extensions.md 1.2 and 1.4.
-//!
-//! shortcut: no `decorate`/`overlay`/`epoch` yet (nothing uses them); spell check adds them with the editor hook (slice M3).
-//!
-//! A module that owns a preview-side service (a code highlighter) does it like `AppState::math`: the frontend-neutral
-//! service trait lives in `services`, `settings_model::apply` swaps the real implementation and a no-op one in when
-//! `Registry::enabled(ID)` changes (it already diffs `Applied`, which carries the module toggles).
 use crate::command::Command;
 use crate::platform::Waker;
 use iron_sheets_core::config::AppConfig;
 use iron_sheets_core::watch::FsEvent;
+use iron_sheets_md::highlight::Tok;
 use std::any::Any;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// What a module may touch: wake the UI from a worker, queue commands (modules never call each other).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecoStyle {
+    Squiggle,
+    Underline,
+    Highlight,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deco {
+    pub range: Range<usize>,
+    pub style: DecoStyle,
+}
+
+pub fn skipped(tok: Tok) -> bool {
+    matches!(
+        tok,
+        Tok::Code
+            | Tok::CodeFence
+            | Tok::CodeBlock
+            | Tok::LinkUrl
+            | Tok::WikiLink
+            | Tok::Image
+            | Tok::Html
+            | Tok::Math
+            | Tok::Tag
+            | Tok::FrontMatter
+            | Tok::Footnote
+            | Tok::Escape
+            | Tok::Comment
+    )
+}
+
+pub fn skip_ranges(
+    spans: &[(u32, Tok)],
+    span_start: usize,
+    from: usize,
+    to: usize,
+    out: &mut Vec<Range<usize>>,
+) {
+    out.clear();
+    let mut at = span_start;
+    for &(len, tok) in spans {
+        let end = at + len as usize;
+        if end > from && at < to && skipped(tok) {
+            let (a, b) = (at.max(from) - from, end.min(to) - from);
+            match out.last_mut() {
+                Some(l) if l.end == a => l.end = b,
+                _ => out.push(a..b),
+            }
+        }
+        at = end;
+        if at >= to {
+            break;
+        }
+    }
+}
+
 pub struct ModuleCx<'a> {
     pub waker: &'a Arc<dyn Waker>,
     pub commands: &'a mut Vec<Command>,
 }
 
-/// All hooks are optional and cheap: heavy work goes to the module's own worker, started in `start`.
 pub trait Module: Send {
     fn id(&self) -> &'static str;
-    /// Once on the UI thread, after the first frame (or when enabled later). Start workers here, never in the constructor.
     fn start(&mut self, _cx: &mut ModuleCx) {}
-    /// The active document changed: another path (tab switch) or a new text version since the last frame. Mark dirty; queue work to a worker.
     fn on_doc_changed(&mut self, _path: &Path, _version: u64) {}
     fn on_save(&mut self, _path: &Path) {}
     fn on_workspace_roots(&mut self, _roots: &[PathBuf]) {}
     fn on_focus_gained(&mut self) {}
     fn on_fs_event(&mut self, _evs: &[FsEvent]) {}
-    /// `Command::Module { id, arg }`, offered to every enabled module; the module checks `id`.
-    fn on_command(&mut self, _id: &str, _arg: &str, _cx: &mut ModuleCx) {}
-    /// Drain the worker channel once per frame; true = repaint.
+    fn on_command(&mut self, _id: &str, _path: &Path, _arg: &str, _cx: &mut ModuleCx) {}
     fn poll(&mut self) -> bool {
         false
     }
     fn in_flight(&self) -> usize {
         0
+    }
+    fn decorate(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _skip: &[Range<usize>],
+        _out: &mut Vec<Deco>,
+    ) -> bool {
+        false
+    }
+    fn epoch(&self) -> u64 {
+        0
+    }
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn take_notice(&mut self) -> Option<String> {
+        None
     }
     fn as_any(&self) -> Option<&dyn Any> {
         None
@@ -48,7 +111,6 @@ pub trait Module: Send {
     }
 }
 
-/// One built-in module: its settings toggle and its constructor.
 pub struct Def {
     pub id: &'static str,
     pub on: fn(&AppConfig) -> bool,
@@ -58,7 +120,6 @@ pub struct Def {
 #[cfg(feature = "kanban")]
 pub const KANBAN: &str = "kanban";
 
-/// Kanban boards: the module only marks the feature as on; the board view checks `Registry::enabled(KANBAN)`.
 #[cfg(feature = "kanban")]
 struct Kanban;
 #[cfg(feature = "kanban")]
@@ -71,8 +132,6 @@ impl Module for Kanban {
 #[cfg(feature = "codehl")]
 pub const CODEHL: &str = "codehl";
 
-/// Code highlighting: the module only marks the feature as on; the Markdown preview builds the highlighter while
-/// `Registry::enabled(CODEHL)` (nothing is loaded before the first fenced block).
 #[cfg(feature = "codehl")]
 struct CodeHl;
 #[cfg(feature = "codehl")]
@@ -84,7 +143,6 @@ impl Module for CodeHl {
 
 pub const LIGATURES: &str = "ligatures";
 
-/// Ligatures: the module only marks the feature as on; the theme reads `Registry::enabled(LIGATURES)` for the editor and the preview.
 struct Ligatures;
 impl Module for Ligatures {
     fn id(&self) -> &'static str {
@@ -98,7 +156,6 @@ pub const GIT: &str = "git";
 #[cfg(feature = "calendar")]
 pub const CALENDAR: &str = "calendar";
 
-/// Calendar: the module only marks the feature as on; the sidebar view and `Command::OpenDaily` check `Registry::enabled(CALENDAR)`.
 #[cfg(feature = "calendar")]
 struct Calendar;
 #[cfg(feature = "calendar")]
@@ -107,6 +164,14 @@ impl Module for Calendar {
         CALENDAR
     }
 }
+
+#[cfg(feature = "spell")]
+pub const SPELL: &str = "spell";
+
+#[cfg(feature = "plugins")]
+pub const PLUGINS: &str = "plugins";
+
+pub const VLINKS: &str = "vlinks";
 
 pub static DEFS: &[Def] = &[
     #[cfg(feature = "kanban")]
@@ -138,12 +203,28 @@ pub static DEFS: &[Def] = &[
         on: |c| c.module_calendar,
         make: || Box::new(Calendar),
     },
+    #[cfg(feature = "spell")]
+    Def {
+        id: SPELL,
+        on: |c| c.module_spell,
+        make: || Box::new(crate::spell::SpellModule::new()),
+    },
+    #[cfg(feature = "plugins")]
+    Def {
+        id: PLUGINS,
+        on: |c| c.module_plugins,
+        make: || Box::new(crate::plugins::PluginHost::default()),
+    },
+    Def {
+        id: VLINKS,
+        on: |c| c.module_vlinks,
+        make: || Box::new(crate::vlinks::VLinks::default()),
+    },
 ];
 
 #[derive(Default)]
 pub struct Registry {
     mods: Vec<Box<dyn Module>>,
-    /// False until the first frame is on screen: modules built before that are started by `go_live`.
     live: bool,
     last_doc: Option<(PathBuf, u64)>,
     roots: Vec<PathBuf>,
@@ -158,6 +239,17 @@ impl Registry {
         self.mods.iter().any(|m| m.id() == id)
     }
 
+    pub fn decorates(&self) -> bool {
+        let ids: &[&str] = &[
+            #[cfg(feature = "spell")]
+            SPELL,
+            #[cfg(feature = "plugins")]
+            PLUGINS,
+            VLINKS,
+        ];
+        ids.iter().any(|id| self.enabled(id))
+    }
+
     pub fn enable(&mut self, mut m: Box<dyn Module>, cx: &mut ModuleCx) {
         if self.enabled(m.id()) {
             return;
@@ -169,7 +261,6 @@ impl Registry {
             m.start(cx);
         }
         self.mods.push(m);
-        // The newcomer has not seen the current document yet.
         self.last_doc = None;
     }
 
@@ -177,7 +268,6 @@ impl Registry {
         self.mods.retain(|m| m.id() != id);
     }
 
-    /// Build or drop modules so that they match `defs` under `config`; true when something changed.
     pub fn sync(&mut self, defs: &[Def], config: &AppConfig, cx: &mut ModuleCx) -> bool {
         let mut changed = false;
         for d in defs {
@@ -191,10 +281,8 @@ impl Registry {
         changed
     }
 
-    /// First frame is done: start the modules built so far; later ones start when built.
     pub fn go_live(&mut self, cx: &mut ModuleCx) {
         self.live = true;
-        // Roots already reached every module through `enable`/`set_roots`; resending them would rescan.
         self.mods.iter_mut().for_each(|m| m.start(cx));
     }
 
@@ -205,7 +293,6 @@ impl Registry {
         }
     }
 
-    /// Once per frame: drain workers and report a changed active document. True = repaint.
     pub fn frame(&mut self, active_doc: Option<(&Path, u64)>) -> bool {
         if self.mods.is_empty() {
             return false;
@@ -235,12 +322,45 @@ impl Registry {
         self.mods.iter_mut().for_each(|m| m.on_fs_event(evs));
     }
 
-    pub fn on_command(&mut self, id: &str, arg: &str, cx: &mut ModuleCx) {
-        self.mods.iter_mut().for_each(|m| m.on_command(id, arg, cx));
+    pub fn on_command(&mut self, id: &str, path: &Path, arg: &str, cx: &mut ModuleCx) {
+        self.mods
+            .iter_mut()
+            .for_each(|m| m.on_command(id, path, arg, cx));
     }
 
     pub fn in_flight(&self) -> usize {
         self.mods.iter().map(|m| m.in_flight()).sum()
+    }
+
+    pub fn decorate_all(
+        &self,
+        path: &Path,
+        text: &str,
+        skip: &[Range<usize>],
+        out: &mut Vec<Deco>,
+    ) -> bool {
+        self.mods
+            .iter()
+            .fold(false, |p, m| m.decorate(path, text, skip, out) | p)
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.mods
+            .iter()
+            .fold(0u64, |e, m| e.wrapping_add(m.epoch()))
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.mods
+            .iter()
+            .fold(0u64, |e, m| e.wrapping_add(m.generation()))
+    }
+
+    pub fn take_notices(&mut self) -> Vec<String> {
+        self.mods
+            .iter_mut()
+            .filter_map(|m| m.take_notice())
+            .collect()
     }
 
     pub fn get<M: Module + 'static>(&self, id: &str) -> Option<&M> {
@@ -268,7 +388,6 @@ mod tests {
         fn wake(&self) {}
     }
 
-    /// start, doc_changed, fs_event, command, poll
     #[derive(Default)]
     struct Calls([AtomicUsize; 5]);
     impl Calls {
@@ -290,7 +409,7 @@ mod tests {
         fn on_fs_event(&mut self, _: &[FsEvent]) {
             self.1.0[2].fetch_add(1, Relaxed);
         }
-        fn on_command(&mut self, id: &str, _: &str, _: &mut ModuleCx) {
+        fn on_command(&mut self, id: &str, _: &Path, _: &str, _: &mut ModuleCx) {
             if id == "fake.go" {
                 self.1.0[3].fetch_add(1, Relaxed);
             }
@@ -309,6 +428,68 @@ mod tests {
     }
 
     #[test]
+    fn decoration_skip_ranges_come_from_highlighter_tokens() {
+        let spans = [
+            (3u32, Tok::Text),
+            (4, Tok::Code),
+            (2, Tok::LinkUrl),
+            (5, Tok::Text),
+            (1, Tok::Math),
+        ];
+        let mut out = Vec::new();
+        skip_ranges(&spans, 10, 10, 25, &mut out);
+        assert_eq!(out, [3..9, 14..15]);
+        skip_ranges(&spans, 10, 15, 20, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0], 0..4);
+    }
+
+    #[test]
+    fn decorations_are_collected_from_enabled_modules_and_epochs_add_up() {
+        struct Deco1(&'static str, u64);
+        impl Module for Deco1 {
+            fn id(&self) -> &'static str {
+                self.0
+            }
+            fn decorate(
+                &self,
+                _: &Path,
+                text: &str,
+                _: &[Range<usize>],
+                out: &mut Vec<Deco>,
+            ) -> bool {
+                out.push(Deco {
+                    range: 0..text.len(),
+                    style: DecoStyle::Squiggle,
+                });
+                true
+            }
+            fn epoch(&self) -> u64 {
+                self.1
+            }
+        }
+        let waker: Arc<dyn Waker> = Arc::new(NoWake);
+        let mut cmds = Vec::new();
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
+        let mut r = Registry::default();
+        let mut out = Vec::new();
+        assert!(
+            !r.decorate_all(Path::new(A), "ab", &[], &mut out) && out.is_empty() && r.epoch() == 0,
+            "no module: nothing, no cost"
+        );
+        r.enable(Box::new(Deco1("d1", 2)), &mut cx);
+        r.enable(Box::new(Deco1("d2", 5)), &mut cx);
+        assert!(
+            r.decorate_all(Path::new(A), "ab", &[], &mut out) && out.len() == 2 && r.epoch() == 7
+        );
+        r.disable("d1");
+        assert_eq!(r.epoch(), 5);
+    }
+
+    #[test]
     fn empty_registry_calls_nothing() {
         let waker: Arc<dyn Waker> = Arc::new(NoWake);
         let mut cmds = Vec::new();
@@ -319,7 +500,7 @@ mod tests {
         let mut r = Registry::default();
         assert!(!r.any() && !r.frame(doc(1)));
         r.on_fs_event(&[FsEvent::Rescan]);
-        r.on_command("fake.go", "", &mut cx);
+        r.on_command("fake.go", Path::new(""), "", &mut cx);
         r.go_live(&mut cx);
         let (m, c) = fake("fake");
         r.enable(m, &mut cx);
@@ -337,20 +518,18 @@ mod tests {
             commands: &mut cmds,
         };
         let mut r = Registry::default();
-        // Enabled before the first frame: built, not started.
         let (m, c) = fake("fake");
         r.enable(m, &mut cx);
         assert!(r.enabled("fake") && c.get()[0] == 0);
         r.go_live(&mut cx);
         assert_eq!(c.get()[0], 1);
-        // One doc-changed per new (path, version); poll every frame; its result is the repaint flag.
         assert!(r.frame(doc(1)));
         assert!(!r.frame(doc(1)));
         assert!(!r.frame(doc(2)));
         assert_eq!((c.get()[1], c.get()[4]), (2, 3));
         r.on_fs_event(&[FsEvent::Rescan]);
-        r.on_command("fake.go", "", &mut cx);
-        r.on_command("other", "", &mut cx);
+        r.on_command("fake.go", Path::new(""), "", &mut cx);
+        r.on_command("other", Path::new(""), "", &mut cx);
         assert_eq!((c.get()[2], c.get()[3]), (1, 1));
         r.disable("fake");
         assert!(!r.any());
@@ -425,6 +604,7 @@ mod tests {
             module_ligatures: false,
             module_git: false,
             module_calendar: false,
+            module_plugins: false,
             ..Default::default()
         };
         assert!(!r.sync(DEFS, &cfg, &mut cx) && !r.any());

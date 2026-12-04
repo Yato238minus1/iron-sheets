@@ -1,4 +1,3 @@
-//! Startup milestones, frame timing and named timers with an F12 overlay.
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -18,11 +17,8 @@ pub struct Perf {
     pub last_frame_ms: f32,
     pub avg_frame_ms: f32,
     pub timers: BTreeMap<&'static str, Timer>,
-    /// Background work in flight as (what, count), refreshed by the frontend each frame while the overlay is on.
     pub inflight: Vec<(&'static str, usize)>,
-    /// Starts of the frames of the last second (see `fps`).
     recent: std::collections::VecDeque<Instant>,
-    /// Print milestones to stdout as they are recorded (`--bench-startup`).
     pub print: bool,
 }
 
@@ -50,7 +46,6 @@ impl Perf {
         }
     }
 
-    /// Report a duration under a name (e.g. `"md.parse"`).
     pub fn record(&mut self, name: &'static str, d: Duration) {
         let ms = d.as_secs_f32() * 1000.0;
         let t = self.timers.entry(name).or_default();
@@ -60,7 +55,6 @@ impl Perf {
         t.max_ms = t.max_ms.max(ms);
     }
 
-    /// Time a closure under `name`.
     pub fn time<R>(&mut self, name: &'static str, f: impl FnOnce() -> R) -> R {
         let t = Instant::now();
         let r = f();
@@ -68,7 +62,6 @@ impl Perf {
         r
     }
 
-    /// Frames painted during the last second (0 when idle: the app only repaints on demand).
     pub fn fps(&self) -> usize {
         let now = Instant::now();
         self.recent

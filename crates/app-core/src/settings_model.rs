@@ -1,49 +1,55 @@
-//! Settings model: what is configurable (table of options), defaults, applying a changed config, and the keymap
-//! override editing with its conflict logic. Widgets live in `settings.rs`.
 use crate::command::all_commands;
+use crate::i18n::{fill, tr};
 use crate::keymap::{Captured, Keymap};
-use crate::keys::{Shortcut, bindable, format_shortcut};
+use crate::keys::{bindable, format_shortcut, Shortcut};
 use crate::state::{AppState, CoreMut, SidebarView};
-use iron_sheets_core::config::{AppConfig, MathSyntax};
+pub use iron_sheets_core::config::SymbolInsertMode as InsertMode;
+use iron_sheets_core::config::{AppConfig, ChoiceId, MathSyntax, SyncAlign};
 use iron_sheets_core::glob::ExcludeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Section {
     #[default]
     General,
-    Interface,
+    Appearance,
     Editor,
     Preview,
-    Colors,
-    Typst,
+    Toolbars,
     Files,
-    Modules,
+    Typst,
+    Extensions,
+    #[cfg(feature = "plugins")]
+    Plugins,
     Keyboard,
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 9 + cfg!(feature = "plugins") as usize] = [
         Section::General,
-        Section::Interface,
+        Section::Appearance,
         Section::Editor,
         Section::Preview,
-        Section::Colors,
-        Section::Typst,
+        Section::Toolbars,
         Section::Files,
-        Section::Modules,
+        Section::Typst,
+        Section::Extensions,
+        #[cfg(feature = "plugins")]
+        Section::Plugins,
         Section::Keyboard,
     ];
     pub fn title(self) -> &'static str {
         match self {
-            Section::General => "General",
-            Section::Interface => "Interface",
-            Section::Colors => "Colors",
-            Section::Editor => "Editor",
-            Section::Preview => "Preview",
-            Section::Typst => "Typst",
-            Section::Files => "Files",
-            Section::Modules => "Modules",
-            Section::Keyboard => "Keyboard",
+            Section::General => crate::tr_noop!("General"),
+            Section::Appearance => crate::tr_noop!("Appearance"),
+            Section::Editor => crate::tr_noop!("Editor"),
+            Section::Preview => crate::tr_noop!("Preview"),
+            Section::Toolbars => crate::tr_noop!("Toolbars"),
+            Section::Files => crate::tr_noop!("Files & links"),
+            Section::Typst => crate::tr_noop!("Typst"),
+            Section::Extensions => crate::tr_noop!("Extensions"),
+            #[cfg(feature = "plugins")]
+            Section::Plugins => crate::tr_noop!("Plugins"),
+            Section::Keyboard => crate::tr_noop!("Keyboard"),
         }
     }
 }
@@ -52,70 +58,84 @@ pub enum Kind {
     Bool(fn(&mut AppConfig) -> &mut bool),
     F32(fn(&mut AppConfig) -> &mut f32, f32, f32),
     U32(fn(&mut AppConfig) -> &mut u32, u32, u32),
+    Slider(fn(&mut AppConfig) -> &mut u8, u8, u8),
+    DailyRoot,
     Theme,
+    Snippets,
     View,
-    SymbolMode,
     MathSyntax,
     Globs,
-    /// Order and visibility of the sidebar views (`sidebar_layout`).
+    Lines(fn(&mut AppConfig) -> &mut Vec<String>),
+    #[cfg(feature = "spell")]
+    SpellLangs,
+    #[cfg(feature = "plugins")]
+    Plugins,
     SidebarViews,
-    /// One of a fixed list of (id, label) choices stored as a string; the first entry is the default (empty id).
     Choice(
-        fn(&mut AppConfig) -> &mut String,
+        fn(&mut AppConfig) -> &mut dyn ChoiceId,
         &'static [(&'static str, &'static str)],
     ),
-    /// A free text (a font file path).
     Text(fn(&mut AppConfig) -> &mut String),
-    /// A colour override per theme variant, by `theme_model::COLOR_KEYS` key.
     Color(&'static str),
 }
 
-/// Editor font families that ship with the app: (id, label). The empty id is the default.
 pub const EDITOR_FONTS: &[(&str, &str)] = &[
-    ("", "DejaVu Sans Mono"),
-    ("hack", "Hack"),
-    ("lilex", "Lilex (ligatures)"),
-    ("sans", "Ubuntu (sans-serif)"),
+    ("", "Hack"),
+    ("lilex", crate::tr_noop!("Lilex (ligatures)")),
+    ("sans", crate::tr_noop!("Ubuntu (sans-serif)")),
 ];
-/// Preview font families that ship with the app: (id, label). The empty id is the default.
 pub const PREVIEW_FONTS: &[(&str, &str)] = &[
-    ("", "Libertinus Serif"),
-    ("newcm", "New Computer Modern"),
-    ("sans", "Ubuntu (sans-serif)"),
-    ("mono", "DejaVu Sans Mono"),
+    ("", crate::tr_noop!("Ubuntu (sans-serif)")),
+    ("lilex", crate::tr_noop!("Lilex (ligatures)")),
+    ("mono", "Hack"),
 ];
 
-/// Choices of "Embeds": (id, label); the empty id is inline.
 pub const EMBED_MODES: &[(&str, &str)] = &[
-    ("", "Inline"),
-    ("collapsed", "Collapsed"),
-    ("link", "Link only"),
+    ("", crate::tr_noop!("Inline")),
+    ("collapsed", crate::tr_noop!("Collapsed")),
+    ("link", crate::tr_noop!("Link only")),
 ];
 
-/// Choices of "Page preview on hover"; the empty id is with Ctrl.
-pub const PAGE_PREVIEWS: &[(&str, &str)] =
-    &[("", "With Ctrl"), ("always", "Always"), ("off", "Off")];
+pub const PAGE_PREVIEWS: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("With Ctrl")),
+    ("always", crate::tr_noop!("Always")),
+    ("off", crate::tr_noop!("Off")),
+];
 
-/// Choices of "Re-render Mermaid diagrams": (id, label); the empty id is while typing.
 #[cfg(feature = "mermaid")]
-pub const MERMAID_RENDER: &[(&str, &str)] = &[("", "While typing"), ("save", "On save")];
+pub const MERMAID_RENDER: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("While typing")),
+    ("save", crate::tr_noop!("On save")),
+];
 
-/// Choices of "Update links on rename": (id, label); the empty id asks every time.
-pub const UPDATE_LINKS: &[(&str, &str)] = &[("", "Ask"), ("always", "Always"), ("never", "Never")];
+pub const VLINK_WORDS: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Whole words")),
+    ("start", crate::tr_noop!("Word starts")),
+    ("any", crate::tr_noop!("Any part of a word")),
+];
 
-/// Choices of "Attachment location" (pasted images): (id, label); the empty id is a subfolder of the note's folder.
+pub const UPDATE_LINKS: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Ask")),
+    ("always", crate::tr_noop!("Always")),
+    ("never", crate::tr_noop!("Never")),
+];
+
 pub const ATTACHMENT_MODES: &[(&str, &str)] = &[
-    ("", "Subfolder of the note's folder"),
-    ("same", "Same folder as the note"),
-    ("root", "Workspace root folder of the note"),
-    ("folder", "Specific folder"),
+    ("", crate::tr_noop!("Subfolder of the note's folder")),
+    ("same", crate::tr_noop!("Same folder as the note")),
+    ("root", crate::tr_noop!("Workspace root folder of the note")),
+    ("folder", crate::tr_noop!("Specific folder")),
+];
+
+pub const SYNC_ALIGN: &[(&str, &str)] = &[
+    ("top", crate::tr_noop!("Top of viewport")),
+    ("caret", crate::tr_noop!("Caret position")),
 ];
 
 pub struct Item {
     pub section: Section,
     pub label: &'static str,
     pub help: &'static str,
-    /// Takes effect only after a restart (or when a workspace is opened).
     pub restart: bool,
     pub kind: Kind,
 }
@@ -137,707 +157,1458 @@ const fn item(
 }
 
 use Section as S;
-pub static ITEMS: &[Item] = &[
-    item(
+pub type Heading = (&'static str, &'static [&'static str]);
+
+pub static LAYOUT: &[(Section, &[Heading])] = &[
+    (
         S::General,
-        "Theme",
-        "Dark, light, or follow the system",
+        &[
+            (
+                crate::tr_noop!("Startup & session"),
+                &["Restore session", "Default view mode"],
+            ),
+            (
+                crate::tr_noop!("Saving"),
+                &[
+                    "Autosave",
+                    "Autosave delay (ms)",
+                    "Confirm before moving to trash",
+                ],
+            ),
+            (
+                crate::tr_noop!("Panes & views"),
+                &[
+                    "Split view: a mode for each half",
+                    "Unfocused panes keep their view mode",
+                    "Synchronized scrolling",
+                    "Synchronized scroll alignment",
+                    "Scroll speed",
+                ],
+            ),
+            (
+                crate::tr_noop!("Links"),
+                &[
+                    "Open links in a new tab",
+                    "Open web links in a browser tab",
+                    "Mouse back/forward buttons",
+                ],
+            ),
+            (
+                crate::tr_noop!("Collaboration"),
+                &["Name shown to collaborators"],
+            ),
+        ],
+    ),
+    (
+        S::Appearance,
+        &[
+            (
+                crate::tr_noop!("Theme"),
+                &["Theme", "Snippets", "Professional mode", "High contrast"],
+            ),
+            (
+                crate::tr_noop!("Interface"),
+                &["Language", "UI font size", "UI zoom", "Custom title bar"],
+            ),
+            (
+                crate::tr_noop!("Colors"),
+                &[
+                    "Accent",
+                    "Editor background",
+                    "Editor text",
+                    "Link colour",
+                    "Heading colour",
+                    "Emphasis colour",
+                    "Strong colour",
+                    "Code colour",
+                    "Quote colour",
+                    "Markup colour",
+                    "Comment colour",
+                    "Keyword colour",
+                    "String colour",
+                    "Number colour",
+                    "Tag colour",
+                    "Math colour",
+                ],
+            ),
+            (
+                crate::tr_noop!("Animations"),
+                &[
+                    "Animations",
+                    "Animation speed",
+                    "Animations: menus",
+                    "Animations: sidebar slide",
+                    "Animations: file tree",
+                    "Animations: zoom",
+                    "Animations: caret",
+                ],
+            ),
+            (
+                crate::tr_noop!("New-tab page"),
+                &["New-tab quotes", "Quotes file", "New-tab background image"],
+            ),
+        ],
+    ),
+    (
+        S::Editor,
+        &[
+            (
+                crate::tr_noop!("Font"),
+                &["Editor font size", "Editor font", "Editor font file"],
+            ),
+            (
+                crate::tr_noop!("Layout"),
+                &[
+                    "Wrap long lines",
+                    "Show line numbers",
+                    "End space (fraction of viewport)",
+                ],
+            ),
+            (
+                crate::tr_noop!("Typing"),
+                &[
+                    "Tab width",
+                    "Insert spaces for Tab",
+                    "Auto-close brackets and quotes",
+                    "Middle-click pastes the selection",
+                ],
+            ),
+            (
+                crate::tr_noop!("Completion"),
+                &[
+                    "Complete links and tags while typing",
+                    "Arrow keys navigate completion popup",
+                ],
+            ),
+            (
+                crate::tr_noop!("Caret"),
+                &[
+                    "Typewriter mode",
+                    "Typewriter caret height (fraction of viewport)",
+                    "Caret glide (ms)",
+                    "Caret trail",
+                    "Trail length (ms)",
+                    "Trail opacity",
+                    "Trail width (fraction of caret height)",
+                ],
+            ),
+            (
+                crate::tr_noop!("Big notes"),
+                &[
+                    "Highlighting size limit (KiB)",
+                    "Highlight the visible part of big notes",
+                ],
+            ),
+            (
+                crate::tr_noop!("Embeds"),
+                &["Editable embed depth", "Show embeds in Source"],
+            ),
+        ],
+    ),
+    (
+        S::Preview,
+        &[
+            (
+                crate::tr_noop!("Font"),
+                &[
+                    "Preview font size",
+                    "Use editor font in preview",
+                    "Preview font",
+                    "Preview font file",
+                ],
+            ),
+            (
+                crate::tr_noop!("Layout"),
+                &[
+                    "Preview full width",
+                    "Line breaks as typed",
+                    "Show cursor in preview",
+                ],
+            ),
+            (
+                crate::tr_noop!("Embeds & hover"),
+                &["Embeds", "Page preview on hover", "Maximum embed depth"],
+            ),
+            (
+                crate::tr_noop!("Math"),
+                &[
+                    "Render math in Markdown",
+                    "Math syntax",
+                    "Lenient inline math",
+                    "Label display math with its syntax",
+                    "Label inline math with its syntax",
+                    "Syntax labels only in Auto mode",
+                    "Syntax labels in the source view too",
+                ],
+            ),
+            (
+                crate::tr_noop!("Diagrams"),
+                &["Render Mermaid diagrams", "Re-render Mermaid diagrams"],
+            ),
+        ],
+    ),
+    (
+        S::Toolbars,
+        &[
+            (
+                crate::tr_noop!("Tab bar"),
+                &[
+                    "Toolbar: view mode buttons",
+                    "    Source button",
+                    "    Live button",
+                    "    Split button",
+                    "    Preview button",
+                    "Toolbar: sync button",
+                    "Toolbar: new tab button",
+                ],
+            ),
+            (crate::tr_noop!("Sidebar"), &["Sidebar views"]),
+            (
+                crate::tr_noop!("Status bar"),
+                &[
+                    "Status bar: word and character count",
+                    "Status bar: cursor position",
+                    "Status bar: save state",
+                    "Status bar: note count",
+                    "Status bar: workspace name",
+                ],
+            ),
+        ],
+    ),
+    (
+        S::Files,
+        &[
+            (
+                crate::tr_noop!("Files"),
+                &[
+                    "Show hidden files",
+                    "Show non-note files",
+                    "Folder notes",
+                    "Hide folder notes",
+                    "Highlight the link target in the tree",
+                    "Exclude patterns",
+                ],
+            ),
+            (crate::tr_noop!("Links"), &["Update links on rename"]),
+            (
+                crate::tr_noop!("Attachments"),
+                &[
+                    "Attachment location",
+                    "Attachment subfolder name",
+                    "Attachment specific folder",
+                ],
+            ),
+        ],
+    ),
+    (
+        S::Typst,
+        &[(
+            crate::tr_noop!("Symbols & fonts"),
+            &["Symbol panel insert mode", "Use system fonts"],
+        )],
+    ),
+    (
+        S::Extensions,
+        &[
+            (crate::tr_noop!("Live preview"), &["Live preview"]),
+            (crate::tr_noop!("Inline HTML"), &["Inline HTML"]),
+            (
+                crate::tr_noop!("Ligatures"),
+                &[
+                    "Ligatures",
+                    "    Ligatures in code",
+                    "    Ligatures in preview",
+                ],
+            ),
+            (crate::tr_noop!("Code highlighting"), &["Code highlighting"]),
+            (crate::tr_noop!("Kanban boards"), &["Kanban boards"]),
+            (crate::tr_noop!("Git"), &["Git integration"]),
+            (
+                crate::tr_noop!("Calendar"),
+                &[
+                    "Calendar",
+                    "    Daily notes folder",
+                    "    Daily notes workspace folder",
+                    "    Daily note name",
+                    "    Daily note template",
+                ],
+            ),
+            (
+                crate::tr_noop!("Spell check"),
+                &[
+                    "Spell check",
+                    "    Dictionary folders",
+                    "    Spell check languages",
+                ],
+            ),
+            (
+                crate::tr_noop!("Virtual links"),
+                &[
+                    crate::tr_noop!("Virtual links"),
+                    crate::tr_noop!("    Match case"),
+                    crate::tr_noop!("    Match words"),
+                    crate::tr_noop!("    Link a note to itself"),
+                    crate::tr_noop!("    Match headings"),
+                    crate::tr_noop!("    Minimum length"),
+                    crate::tr_noop!("    Excluded words"),
+                    crate::tr_noop!("    Only these folders"),
+                    crate::tr_noop!("    Excluded folders"),
+                ],
+            ),
+        ],
+    ),
+    #[cfg(feature = "plugins")]
+    (
+        S::Plugins,
+        &[(
+            crate::tr_noop!("Plugins"),
+            &["Plugins", "Installed plugins"],
+        )],
+    ),
+];
+
+#[cfg(feature = "i18n")]
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Automatic")),
+    ("en", "English"),
+    ("de", "Deutsch"),
+];
+
+pub static ITEMS: &[Item] = &[
+    #[cfg(feature = "i18n")]
+    item(
+        S::Appearance,
+        crate::tr_noop!("Language"),
+        crate::tr_noop!("Language of the interface; Automatic follows the system language"),
+        false,
+        Kind::Choice(|c| &mut c.language, LANGUAGES),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("Theme"),
+        crate::tr_noop!("Dark, light, or follow the system"),
         false,
         Kind::Theme,
     ),
     item(
-        S::General,
-        "Professional mode",
-        "Present the app clean: default theme, fonts, font sizes, no caret trail, perf overlay or new-tab extras. Your settings stay saved; UI zoom and high contrast (accessibility) are kept",
+        S::Appearance,
+        crate::tr_noop!("Snippets"),
+        crate::tr_noop!(
+            "Colour files from the snippets folder, applied on top of the theme in name order"
+        ),
+        false,
+        Kind::Snippets,
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("Professional mode"),
+        crate::tr_noop!(
+            "Present the app clean: default theme, fonts, font sizes, no caret trail, perf overlay or new-tab extras. Your settings stay saved; UI zoom and high contrast (accessibility) are kept"
+        ),
         false,
         Kind::Bool(|c| &mut c.professional),
     ),
     item(
-        S::General,
-        "High contrast",
-        "Stronger text and border colours",
+        S::Appearance,
+        crate::tr_noop!("High contrast"),
+        crate::tr_noop!("Stronger text and border colours"),
         false,
         Kind::Bool(|c| &mut c.high_contrast),
     ),
     item(
         S::General,
-        "Scroll speed",
-        "Mouse-wheel scrolling in all panes (1 = default)",
+        crate::tr_noop!("Scroll speed"),
+        crate::tr_noop!("Mouse-wheel scrolling in all panes (1 = default)"),
         false,
         Kind::F32(|c| &mut c.scroll_speed, 0.1, 10.0),
     ),
     item(
-        S::General,
-        "UI zoom",
-        "Scale factor of the whole interface",
+        S::Appearance,
+        crate::tr_noop!("UI zoom"),
+        crate::tr_noop!("Scale factor of the whole interface"),
         false,
         Kind::F32(|c| &mut c.ui_zoom, 0.5, 3.0),
     ),
     item(
         S::General,
-        "Autosave",
-        "Save changed notes automatically",
+        crate::tr_noop!("Autosave"),
+        crate::tr_noop!("Save changed notes automatically"),
         false,
         Kind::Bool(|c| &mut c.autosave),
     ),
     item(
         S::General,
-        "Autosave delay (ms)",
-        "Idle time before a note is saved",
+        crate::tr_noop!("Autosave delay (ms)"),
+        crate::tr_noop!("Idle time before a note is saved"),
         false,
         Kind::U32(|c| &mut c.autosave_delay_ms, 100, 600_000),
     ),
     item(
         S::General,
-        "Restore session",
-        "Reopen the tabs of the last session when a workspace opens",
+        crate::tr_noop!("Restore session"),
+        crate::tr_noop!("Reopen the tabs of the last session when a workspace opens"),
         true,
         Kind::Bool(|c| &mut c.restore_session),
     ),
     item(
         S::General,
-        "Confirm before moving to trash",
-        "Ask first; the dialog's checkbox turns this off",
+        crate::tr_noop!("Confirm before moving to trash"),
+        crate::tr_noop!("Ask first; the dialog's checkbox turns this off"),
         false,
         Kind::Bool(|c| &mut c.confirm_trash),
     ),
     item(
         S::General,
-        "Default view mode",
-        "View used when a note is opened",
+        crate::tr_noop!("Default view mode"),
+        crate::tr_noop!("View used when a note is opened"),
         false,
         Kind::View,
     ),
     item(
         S::General,
-        "Synchronized scrolling",
-        "Scroll source and preview together",
+        crate::tr_noop!("Split view: a mode for each half"),
+        crate::tr_noop!(
+            "Each half of Split view gets its own switch (Source, Live or Preview), e.g. Live | Preview or Source | Live; off, Split is Source | Preview"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.split_each_half),
+    ),
+    item(
+        S::General,
+        crate::tr_noop!("Unfocused panes keep their view mode"),
+        crate::tr_noop!(
+            "A note shown in a dock pane without the focus keeps Source, Live or Split; off, it shows only its preview until you click into it"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.unfocused_keep_mode),
+    ),
+    item(
+        S::General,
+        crate::tr_noop!("Synchronized scrolling"),
+        crate::tr_noop!("Scroll source and preview together"),
         false,
         Kind::Bool(|c| &mut c.sync_scroll),
     ),
     item(
         S::General,
-        "Open links in a new tab",
-        "Shift flips the choice for one click",
+        crate::tr_noop!("Synchronized scroll alignment"),
+        crate::tr_noop!(
+            "Which point in split view stays aligned: the top of the pane or the caret line"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.sync_align, SYNC_ALIGN),
+    ),
+    item(
+        S::General,
+        crate::tr_noop!("Open links in a new tab"),
+        crate::tr_noop!("Shift flips the choice for one click"),
         false,
         Kind::Bool(|c| &mut c.links_new_tab),
     ),
     item(
-        S::Interface,
-        "New-tab quotes",
-        "Show a random quote at the bottom of an empty tab",
+        S::General,
+        crate::tr_noop!("Mouse back/forward buttons"),
+        crate::tr_noop!("Mouse buttons 4 and 5 go back and forward in the tab's history"),
+        false,
+        Kind::Bool(|c| &mut c.mouse_nav_buttons),
+    ),
+    #[cfg(feature = "webview")]
+    item(
+        S::General,
+        crate::tr_noop!("Open web links in a browser tab"),
+        crate::tr_noop!(
+            "Off: the system browser. On: a browser tab, whose page shows in a separate window"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.web_links_in_tab),
+    ),
+    #[cfg(feature = "collab")]
+    item(
+        S::General,
+        crate::tr_noop!("Name shown to collaborators"),
+        crate::tr_noop!("Shown at your caret in shared notes; empty = \"Guest\""),
+        false,
+        Kind::Text(|c| &mut c.collab_name),
+    ),
+    #[cfg(feature = "quotes")]
+    item(
+        S::Appearance,
+        crate::tr_noop!("New-tab quotes"),
+        crate::tr_noop!("Show a random quote at the bottom of an empty tab"),
         false,
         Kind::Bool(|c| &mut c.newtab_quotes),
     ),
+    #[cfg(feature = "quotes")]
     item(
-        S::Interface,
-        "Quotes file",
-        "Text file for the new-tab quotes, one per line, optional ' — author'; empty = built-in quotes",
+        S::Appearance,
+        crate::tr_noop!("Quotes file"),
+        crate::tr_noop!(
+            "Text file for the new-tab quotes, one per line, optional ' — author'; empty = built-in quotes"
+        ),
         false,
         Kind::Text(|c| &mut c.newtab_quotes_file),
     ),
     item(
-        S::Interface,
-        "New-tab background image",
-        "Image path shown dimmed behind an empty tab; empty = none",
+        S::Appearance,
+        crate::tr_noop!("New-tab background image"),
+        crate::tr_noop!("Image path shown dimmed behind an empty tab; empty = none"),
         false,
         Kind::Text(|c| &mut c.newtab_image),
     ),
     item(
-        S::Interface,
-        "UI font size",
-        "Text size of the interface in points; UI zoom scales everything on top",
+        S::Appearance,
+        crate::tr_noop!("UI font size"),
+        crate::tr_noop!("Text size of the interface in points; UI zoom scales everything on top"),
         false,
         Kind::F32(|c| &mut c.ui_font_size, 8.0, 32.0),
     ),
     item(
-        S::Interface,
-        "Animations",
-        "Master switch: off makes every transition instant, whatever the switches below say",
+        S::Appearance,
+        crate::tr_noop!("Animations"),
+        crate::tr_noop!(
+            "Master switch: off makes every transition instant, whatever the switches below say"
+        ),
         false,
         Kind::Bool(|c| &mut c.animations),
     ),
     item(
-        S::Interface,
-        "Animation speed",
-        "Higher makes every transition faster, lower slower (1 = default)",
+        S::Appearance,
+        crate::tr_noop!("Animation speed"),
+        crate::tr_noop!("Higher makes every transition faster, lower slower (1 = default)"),
         false,
         Kind::F32(|c| &mut c.anim_speed, 0.5, 3.0),
     ),
     item(
-        S::Interface,
-        "Animations: menus",
-        "Dropdown arrows and the fade-in of menus",
+        S::Appearance,
+        crate::tr_noop!("Animations: menus"),
+        crate::tr_noop!("Dropdown arrows and the fade-in of menus"),
         false,
         Kind::Bool(|c| &mut c.anim_menus),
     ),
     item(
-        S::Interface,
-        "Animations: toolbar buttons",
-        "The toolbar's view buttons gliding into one button when the window is narrow",
-        false,
-        Kind::Bool(|c| &mut c.anim_collapse),
-    ),
-    item(
-        S::Interface,
-        "Animations: sidebar slide",
-        "The sidebar sliding out and in with Ctrl+B",
+        S::Appearance,
+        crate::tr_noop!("Animations: sidebar slide"),
+        crate::tr_noop!("The sidebar sliding out and in with Ctrl+B"),
         false,
         Kind::Bool(|c| &mut c.anim_slide),
     ),
     item(
-        S::Interface,
-        "Animations: file tree",
-        "Folders opening and closing, with the arrow turning",
+        S::Appearance,
+        crate::tr_noop!("Animations: file tree"),
+        crate::tr_noop!("Folders opening and closing, with the arrow turning"),
         false,
         Kind::Bool(|c| &mut c.anim_tree),
     ),
     item(
-        S::Interface,
-        "Animations: hover",
-        "Fades of hovered tabs",
-        false,
-        Kind::Bool(|c| &mut c.anim_hover),
-    ),
-    item(
-        S::Interface,
-        "Animations: zoom",
-        "The interface growing or shrinking to a new UI zoom",
+        S::Appearance,
+        crate::tr_noop!("Animations: zoom"),
+        crate::tr_noop!("The interface growing or shrinking to a new UI zoom"),
         false,
         Kind::Bool(|c| &mut c.anim_zoom),
     ),
     item(
-        S::Interface,
-        "Animations: caret",
-        "The text caret gliding to its new place and fading as it blinks",
+        S::Appearance,
+        crate::tr_noop!("Animations: caret"),
+        crate::tr_noop!("The text caret gliding to its new place and fading as it blinks"),
         false,
         Kind::Bool(|c| &mut c.anim_caret),
     ),
     item(
-        S::Interface,
-        "Caret glide (ms)",
-        "How long the caret takes to glide to its new place (lower is snappier, scaled by Animation speed)",
+        S::Editor,
+        crate::tr_noop!("Caret glide (ms)"),
+        crate::tr_noop!(
+            "How long the caret takes to glide to its new place (lower is snappier, scaled by Animation speed)"
+        ),
         false,
         Kind::U32(|c| &mut c.caret_glide_ms, 10, 200),
     ),
     item(
-        S::Interface,
-        "Caret trail",
-        "A smear behind the moving caret, like Zed or Neovide",
+        S::Editor,
+        crate::tr_noop!("Caret trail"),
+        crate::tr_noop!("A smear behind the moving caret, like Zed or Neovide"),
         false,
         Kind::Bool(|c| &mut c.caret_trail),
     ),
     item(
-        S::Interface,
-        "Trail length (ms)",
-        "How long the smear's tail lags behind the caret (0 = no trail, scaled by Animation speed)",
+        S::Editor,
+        crate::tr_noop!("Trail length (ms)"),
+        crate::tr_noop!(
+            "How long the smear's tail lags behind the caret (0 = no trail, scaled by Animation speed)"
+        ),
         false,
         Kind::U32(|c| &mut c.caret_trail_ms, 0, 300),
     ),
     item(
-        S::Interface,
-        "Trail opacity",
-        "How solid the smear is next to the caret",
+        S::Editor,
+        crate::tr_noop!("Trail opacity"),
+        crate::tr_noop!("How solid the smear is next to the caret"),
         false,
         Kind::F32(|c| &mut c.caret_trail_opacity, 0.1, 1.0),
     ),
     item(
-        S::Interface,
-        "Trail width (fraction of caret height)",
-        "Thickness of the smear's tail relative to the caret height, 0 to 1",
+        S::Editor,
+        crate::tr_noop!("Trail width (fraction of caret height)"),
+        crate::tr_noop!("Thickness of the smear's tail relative to the caret height, 0 to 1"),
         false,
         Kind::F32(|c| &mut c.caret_trail_width, 0.0, 1.0),
     ),
     item(
-        S::Interface,
-        "Custom title bar",
-        "The menu bar becomes the window title bar, without the system frame. Applies after a restart",
+        S::Appearance,
+        crate::tr_noop!("Custom title bar"),
+        crate::tr_noop!(
+            "The menu bar becomes the window title bar, without the system frame. Applies after a restart"
+        ),
         false,
         Kind::Bool(|c| &mut c.custom_title_bar),
     ),
     item(
-        S::Interface,
-        "Status bar: word and character count",
-        "Shown for the active note",
+        S::Toolbars,
+        crate::tr_noop!("Status bar: word and character count"),
+        crate::tr_noop!("Shown for the active note"),
         false,
         Kind::Bool(|c| &mut c.status_counts),
     ),
     item(
-        S::Interface,
-        "Status bar: cursor position",
-        "Line and column",
+        S::Toolbars,
+        crate::tr_noop!("Status bar: cursor position"),
+        crate::tr_noop!("Line and column"),
         false,
         Kind::Bool(|c| &mut c.status_position),
     ),
     item(
-        S::Interface,
-        "Status bar: save state",
-        "Saved, Unsaved, Draft, Read-only",
+        S::Toolbars,
+        crate::tr_noop!("Status bar: save state"),
+        crate::tr_noop!("Saved, Unsaved, Draft, Read-only"),
         false,
         Kind::Bool(|c| &mut c.status_badge),
     ),
     item(
-        S::Interface,
-        "Status bar: note count",
-        "Number of indexed notes (indexing progress always shows)",
+        S::Toolbars,
+        crate::tr_noop!("Status bar: note count"),
+        crate::tr_noop!("Number of indexed notes (indexing progress always shows)"),
         false,
         Kind::Bool(|c| &mut c.status_notes),
     ),
     item(
-        S::Interface,
-        "Status bar: workspace name",
-        "The workspace button; the Workspace menu stays",
+        S::Toolbars,
+        crate::tr_noop!("Status bar: workspace name"),
+        crate::tr_noop!("The workspace button; the Workspace menu stays"),
         false,
         Kind::Bool(|c| &mut c.status_workspace),
     ),
     item(
-        S::Interface,
-        "Toolbar: view mode buttons",
-        "Source, Split and Preview; the View menu and the palette stay",
+        S::Toolbars,
+        crate::tr_noop!("Toolbar: view mode buttons"),
+        crate::tr_noop!("Source, Split and Preview; the View menu and the palette stay"),
         false,
         Kind::Bool(|c| &mut c.toolbar_view_buttons),
     ),
     item(
-        S::Interface,
-        "Toolbar: sync button",
-        "Synchronized scrolling; the View menu and the palette stay",
+        S::Toolbars,
+        crate::tr_noop!("    Source button"),
+        crate::tr_noop!("View mode switch: the Source button"),
+        false,
+        Kind::Bool(|c| &mut c.toolbar_mode_source),
+    ),
+    item(
+        S::Toolbars,
+        crate::tr_noop!("    Live button"),
+        crate::tr_noop!(
+            "View mode switch: the Live button (Markdown, with the Live preview extension)"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.toolbar_mode_live),
+    ),
+    item(
+        S::Toolbars,
+        crate::tr_noop!("    Split button"),
+        crate::tr_noop!("View mode switch: the Split button"),
+        false,
+        Kind::Bool(|c| &mut c.toolbar_mode_split),
+    ),
+    item(
+        S::Toolbars,
+        crate::tr_noop!("    Preview button"),
+        crate::tr_noop!("View mode switch: the Preview button"),
+        false,
+        Kind::Bool(|c| &mut c.toolbar_mode_preview),
+    ),
+    item(
+        S::Toolbars,
+        crate::tr_noop!("Toolbar: sync button"),
+        crate::tr_noop!("Synchronized scrolling; the View menu and the palette stay"),
         false,
         Kind::Bool(|c| &mut c.toolbar_sync_button),
     ),
     item(
-        S::Interface,
-        "Sidebar views",
-        "Order and visibility of the views in the sidebar header; hidden views stay in the palette and the View menu, Files cannot be hidden",
+        S::Toolbars,
+        crate::tr_noop!("Sidebar views"),
+        crate::tr_noop!(
+            "Order and visibility of the views in the sidebar header; hidden views stay in the palette and the View menu"
+        ),
         false,
         Kind::SidebarViews,
     ),
     item(
-        S::Interface,
-        "Toolbar: new tab button",
-        "The + next to the tabs; Ctrl+T stays",
+        S::Toolbars,
+        crate::tr_noop!("Toolbar: new tab button"),
+        crate::tr_noop!("The + next to the tabs; Ctrl+T stays"),
         false,
         Kind::Bool(|c| &mut c.toolbar_new_tab),
     ),
     item(
         S::Editor,
-        "Editor font size",
-        "Points",
+        crate::tr_noop!("Editor font size"),
+        crate::tr_noop!("Points"),
         false,
         Kind::F32(|c| &mut c.editor_font_size, 6.0, 60.0),
     ),
     item(
         S::Editor,
-        "Editor font",
-        "Families that ship with the app",
+        crate::tr_noop!("Editor font"),
+        crate::tr_noop!("Families that ship with the app"),
         false,
         Kind::Choice(|c| &mut c.editor_font, EDITOR_FONTS),
     ),
     item(
         S::Editor,
-        "Editor font file",
-        "Optional TTF or OTF file used instead; read only when set. Bold and italic use the same file",
+        crate::tr_noop!("Editor font file"),
+        crate::tr_noop!(
+            "Optional TTF or OTF file used instead; read only when set. Bold and italic use the same file"
+        ),
         false,
         Kind::Text(|c| &mut c.editor_font_file),
     ),
     item(
         S::Editor,
-        "Wrap long lines",
-        "Off gives a horizontal scroll bar",
+        crate::tr_noop!("Wrap long lines"),
+        crate::tr_noop!("Off gives a horizontal scroll bar"),
         false,
         Kind::Bool(|c| &mut c.editor_wrap),
     ),
     item(
         S::Editor,
-        "Show line numbers",
-        "A gutter left of the source editor",
+        crate::tr_noop!("Tab width"),
+        crate::tr_noop!(
+            "Spaces per indent level (Tab, Shift+Tab, lists); a tab character is painted this wide in the editor and the preview"
+        ),
+        false,
+        Kind::Slider(|c| &mut c.tab_width, 1, 8),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Insert spaces for Tab"),
+        crate::tr_noop!("On: Tab types spaces. Off: Tab types a tab character"),
+        false,
+        Kind::Bool(|c| &mut c.tab_spaces),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Show line numbers"),
+        crate::tr_noop!("A gutter left of the source editor"),
         false,
         Kind::Bool(|c| &mut c.show_line_numbers),
     ),
     item(
         S::Editor,
-        "Auto-close brackets and quotes",
-        "Typing ( [ { \" ' ` or $ adds the closing one",
+        crate::tr_noop!("End space (fraction of viewport)"),
+        crate::tr_noop!(
+            "Scrollable space below the last line in the editor and preview, as a fraction of viewport height (0 = off)"
+        ),
+        false,
+        Kind::F32(|c| &mut c.end_space, 0.0, 0.9),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Typewriter mode"),
+        crate::tr_noop!(
+            "Keep the caret line at a fixed height in the viewport when typing or moving the caret"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.typewriter),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Typewriter caret height (fraction of viewport)"),
+        crate::tr_noop!(
+            "Vertical position of the caret in typewriter mode, from 0.1 (top) to 0.9 (bottom); 0.5 is centred"
+        ),
+        false,
+        Kind::F32(|c| &mut c.typewriter_height, 0.1, 0.9),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Editable embed depth"),
+        crate::tr_noop!(
+            "![[Note]] embeds can be edited in place down to this depth; 0 shows them read-only"
+        ),
+        false,
+        Kind::U32(|c| &mut c.embed_edit_depth, 0, 4),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Show embeds in Source"),
+        crate::tr_noop!("Source view shows the embedded note in a box below its ![[...]] line"),
+        false,
+        Kind::Bool(|c| &mut c.embed_in_source),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Auto-close brackets and quotes"),
+        crate::tr_noop!("Typing ( [ { \" ' ` or $ adds the closing one"),
         false,
         Kind::Bool(|c| &mut c.auto_close_brackets),
     ),
     item(
         S::Editor,
-        "Highlighting size limit (KiB)",
-        "Larger notes are highlighted only around the viewport (or not at all, see below)",
+        crate::tr_noop!("Complete links and tags while typing"),
+        crate::tr_noop!(
+            "Open the completion popup automatically when typing [[ or #; Ctrl+Space always opens it at the caret"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.completion_on_type),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Arrow keys navigate completion popup"),
+        crate::tr_noop!(
+            "Up and Down choose an item when the popup is open; off, they move the caret and close the popup (Ctrl+N and Ctrl+P always navigate it)"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.completion_arrow_keys),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Middle-click pastes the selection"),
+        crate::tr_noop!(
+            "Linux: a middle click pastes the text last selected anywhere on the desktop (the primary selection). Off: it pastes nothing"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.middle_click_paste),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Highlighting size limit (KiB)"),
+        crate::tr_noop!(
+            "Larger notes are highlighted only around the viewport (or not at all, see below)"
+        ),
         false,
         Kind::U32(|c| &mut c.highlight_limit_kb, 1, 100_000),
     ),
     item(
         S::Editor,
-        "Highlight the visible part of big notes",
-        "Notes above the size limit: highlighted around the viewport only (Markdown). Off shows them as plain text",
+        crate::tr_noop!("Highlight the visible part of big notes"),
+        crate::tr_noop!(
+            "Notes above the size limit: highlighted around the viewport only (Markdown). Off shows them as plain text"
+        ),
         false,
         Kind::Bool(|c| &mut c.highlight_big_partial),
     ),
     item(
         S::Preview,
-        "Preview font size",
-        "Points",
+        crate::tr_noop!("Preview font size"),
+        crate::tr_noop!("Points"),
         false,
         Kind::F32(|c| &mut c.preview_font_size, 6.0, 60.0),
     ),
     item(
         S::Preview,
-        "Preview full width",
-        "Markdown preview fills the pane instead of a 900 px column",
+        crate::tr_noop!("Use editor font in preview"),
+        crate::tr_noop!("Preview prose uses the editor font family instead of the preview font"),
+        false,
+        Kind::Bool(|c| &mut c.preview_same_font),
+    ),
+    item(
+        S::Preview,
+        crate::tr_noop!("Show cursor in preview"),
+        crate::tr_noop!(
+            "The editor's caret is drawn in the preview too: in the text, in a table cell, next to a formula's symbol; a Mermaid diagram outlines the label on the caret's line"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.preview_show_caret),
+    ),
+    item(
+        S::Preview,
+        crate::tr_noop!("Preview full width"),
+        crate::tr_noop!("Markdown preview fills the pane instead of a 900 px column"),
         false,
         Kind::Bool(|c| &mut c.preview_full_width),
     ),
     item(
         S::Preview,
-        "Embeds",
-        "How ![[note]] shows: inline, collapsed to its title row (click to expand), or as a link only",
+        crate::tr_noop!("Line breaks as typed"),
+        crate::tr_noop!(
+            "A single newline inside a paragraph shows as a line break (Obsidian); off joins the lines with a space (CommonMark)"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.preview_soft_breaks),
+    ),
+    item(
+        S::Preview,
+        crate::tr_noop!("Embeds"),
+        crate::tr_noop!(
+            "How ![[note]] shows: inline, collapsed to its title row (click to expand), or as a link only"
+        ),
         false,
         Kind::Choice(|c| &mut c.embed_mode, EMBED_MODES),
     ),
     item(
         S::Preview,
-        "Page preview on hover",
-        "Hovering a link to a note shows that note in a popup: only while Ctrl is held, always, or never",
+        crate::tr_noop!("Page preview on hover"),
+        crate::tr_noop!(
+            "Hovering a link to a note shows that note in a popup: only while Ctrl is held, always, or never"
+        ),
         false,
         Kind::Choice(|c| &mut c.page_preview, PAGE_PREVIEWS),
     ),
     item(
         S::Preview,
-        "Maximum embed depth",
-        "Embeds inside embeds are drawn down to this depth",
+        crate::tr_noop!("Maximum embed depth"),
+        crate::tr_noop!("Embeds inside embeds are drawn down to this depth"),
         false,
         Kind::U32(|c| &mut c.embed_max_depth, 1, 8),
     ),
     item(
         S::Preview,
-        "Preview font",
-        "Families that ship with the app",
+        crate::tr_noop!("Preview font"),
+        crate::tr_noop!("Families that ship with the app"),
         false,
         Kind::Choice(|c| &mut c.preview_font, PREVIEW_FONTS),
     ),
     item(
         S::Preview,
-        "Preview font file",
-        "Optional TTF or OTF file used instead; read only when set. Bold and italic use the same file",
+        crate::tr_noop!("Preview font file"),
+        crate::tr_noop!(
+            "Optional TTF or OTF file used instead; read only when set. Bold and italic use the same file"
+        ),
         false,
         Kind::Text(|c| &mut c.preview_font_file),
     ),
     item(
         S::Preview,
-        "Render math in Markdown",
-        "Typst math in $...$ and $$...$$",
+        crate::tr_noop!("Render math in Markdown"),
+        crate::tr_noop!("Typst math in $...$ and $$...$$"),
         false,
         Kind::Bool(|c| &mut c.math_in_markdown),
     ),
     #[cfg(feature = "mermaid")]
     item(
         S::Preview,
-        "Render Mermaid diagrams",
-        "```mermaid blocks as images; off shows the code",
+        crate::tr_noop!("Render Mermaid diagrams"),
+        crate::tr_noop!("```mermaid blocks as images; off shows the code"),
         false,
         Kind::Bool(|c| &mut c.render_mermaid),
     ),
     #[cfg(feature = "mermaid")]
     item(
         S::Preview,
-        "Re-render Mermaid diagrams",
-        "While typing: after a short pause. On save: the last picture stays until the note is saved (autosave counts). A syntax error keeps the last picture and shows the message below it",
+        crate::tr_noop!("Re-render Mermaid diagrams"),
+        crate::tr_noop!(
+            "While typing: after a short pause. On save: the last picture stays until the note is saved (autosave counts). A syntax error keeps the last picture and shows the message below it"
+        ),
         false,
         Kind::Choice(|c| &mut c.mermaid_render, MERMAID_RENDER),
     ),
     item(
         S::Preview,
-        "Math syntax",
-        "Auto detects LaTeX or Typst per formula; inside $...$, $$...$$ and ```math; .typ notes stay Typst",
+        crate::tr_noop!("Math syntax"),
+        crate::tr_noop!(
+            "Auto detects LaTeX or Typst per formula; inside $...$, $$...$$ and ```math; .typ notes stay Typst"
+        ),
         false,
         Kind::MathSyntax,
     ),
     item(
-        S::Colors,
-        "Accent",
-        "Selected rows, selection and quote bar",
+        S::Preview,
+        crate::tr_noop!("Lenient inline math"),
+        crate::tr_noop!(
+            "$NN dot $ is a formula too (plain words with a space before the closing $, as Typst symbol names are); off, such text stays text, as $PATH are $ should. Markdown itself never takes a $ after a space as a closer"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.math_lenient_inline),
+    ),
+    item(
+        S::Preview,
+        crate::tr_noop!("Label display math with its syntax"),
+        crate::tr_noop!("\"LaTeX\" or \"Typst\" over each $$...$$ formula"),
+        false,
+        Kind::Bool(|c| &mut c.math_badge_block),
+    ),
+    item(
+        S::Preview,
+        crate::tr_noop!("Label inline math with its syntax"),
+        crate::tr_noop!("\"L\" or \"T\" at the corner of each $...$ formula"),
+        false,
+        Kind::Bool(|c| &mut c.math_badge_inline),
+    ),
+    item(
+        S::Preview,
+        crate::tr_noop!("Syntax labels only in Auto mode"),
+        crate::tr_noop!("With a fixed math syntax every formula has it anyway"),
+        false,
+        Kind::Bool(|c| &mut c.math_badge_auto_only),
+    ),
+    item(
+        S::Preview,
+        crate::tr_noop!("Syntax labels in the source view too"),
+        crate::tr_noop!("The labels switched on above, next to the formulas' source in the editor"),
+        false,
+        Kind::Bool(|c| &mut c.math_badge_source),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("Accent"),
+        crate::tr_noop!("Selected rows, selection and quote bar"),
         false,
         Kind::Color("accent"),
     ),
     item(
-        S::Colors,
-        "Editor background",
-        "Background of the editor and of text fields",
+        S::Appearance,
+        crate::tr_noop!("Editor background"),
+        crate::tr_noop!("Background of text fields and of the tab strip"),
         false,
         Kind::Color("editor_bg"),
     ),
     item(
-        S::Colors,
-        "Editor text",
-        "Plain text in the editor",
+        S::Appearance,
+        crate::tr_noop!("Editor text"),
+        crate::tr_noop!("Plain text in the editor"),
         false,
         Kind::Color("editor_text"),
     ),
     item(
-        S::Colors,
-        "Link colour",
-        "Links in the editor, the preview and the interface",
+        S::Appearance,
+        crate::tr_noop!("Link colour"),
+        crate::tr_noop!("Links in the editor, the preview and the interface"),
         false,
         Kind::Color("link"),
     ),
     item(
-        S::Colors,
-        "Heading colour",
-        "Headings in the editor and the preview",
+        S::Appearance,
+        crate::tr_noop!("Heading colour"),
+        crate::tr_noop!("Headings in the editor and the preview"),
         false,
         Kind::Color("heading"),
     ),
     item(
-        S::Colors,
-        "Emphasis colour",
-        "Italic text in the editor",
+        S::Appearance,
+        crate::tr_noop!("Emphasis colour"),
+        crate::tr_noop!("Italic text in the editor"),
         false,
         Kind::Color("emphasis"),
     ),
     item(
-        S::Colors,
-        "Strong colour",
-        "Bold text in the editor",
+        S::Appearance,
+        crate::tr_noop!("Strong colour"),
+        crate::tr_noop!("Bold text in the editor"),
         false,
         Kind::Color("strong"),
     ),
     item(
-        S::Colors,
-        "Code colour",
-        "Inline code and fences in the editor",
+        S::Appearance,
+        crate::tr_noop!("Code colour"),
+        crate::tr_noop!("Inline code and fences in the editor"),
         false,
         Kind::Color("code"),
     ),
     item(
-        S::Colors,
-        "Quote colour",
-        "Block quotes in the editor",
+        S::Appearance,
+        crate::tr_noop!("Quote colour"),
+        crate::tr_noop!("Block quotes in the editor"),
         false,
         Kind::Color("quote"),
     ),
     item(
-        S::Colors,
-        "Markup colour",
-        "Markup punctuation in the editor",
+        S::Appearance,
+        crate::tr_noop!("Markup colour"),
+        crate::tr_noop!("Markup punctuation in the editor"),
         false,
         Kind::Color("marker"),
     ),
     item(
-        S::Colors,
-        "Comment colour",
-        "Comments in the editor",
+        S::Appearance,
+        crate::tr_noop!("Comment colour"),
+        crate::tr_noop!("Comments in the editor"),
         false,
         Kind::Color("comment"),
     ),
     item(
-        S::Colors,
-        "Keyword colour",
-        "Keywords in the editor",
+        S::Appearance,
+        crate::tr_noop!("Keyword colour"),
+        crate::tr_noop!("Keywords in the editor"),
         false,
         Kind::Color("keyword"),
     ),
     item(
-        S::Colors,
-        "String colour",
-        "Strings in the editor",
+        S::Appearance,
+        crate::tr_noop!("String colour"),
+        crate::tr_noop!("Strings in the editor"),
         false,
         Kind::Color("string"),
     ),
     item(
-        S::Colors,
-        "Number colour",
-        "Numbers in the editor",
+        S::Appearance,
+        crate::tr_noop!("Number colour"),
+        crate::tr_noop!("Numbers in the editor"),
         false,
         Kind::Color("number"),
     ),
     item(
-        S::Colors,
-        "Tag colour",
-        "Tags in the editor",
+        S::Appearance,
+        crate::tr_noop!("Tag colour"),
+        crate::tr_noop!("Tags in the editor"),
         false,
         Kind::Color("tag"),
     ),
     item(
-        S::Colors,
-        "Math colour",
-        "Math in the editor",
+        S::Appearance,
+        crate::tr_noop!("Math colour"),
+        crate::tr_noop!("Math in the editor"),
         false,
         Kind::Color("math"),
     ),
     item(
         S::Typst,
-        "Symbol panel insert mode",
-        "What clicking a symbol inserts",
+        crate::tr_noop!("Symbol panel insert mode"),
+        crate::tr_noop!("What clicking a symbol inserts"),
         false,
-        Kind::SymbolMode,
+        Kind::Choice(|c| &mut c.symbol_insert_mode, SYMBOL_MODES),
     ),
     item(
         S::Typst,
-        "Use system fonts",
-        "Also load installed fonts for Typst",
+        crate::tr_noop!("Use system fonts"),
+        crate::tr_noop!("Also load installed fonts for Typst"),
         true,
         Kind::Bool(|c| &mut c.typst_system_fonts),
     ),
     item(
         S::Files,
-        "Update links on rename",
-        "Rewrite links to a note or folder that is renamed or moved",
+        crate::tr_noop!("Update links on rename"),
+        crate::tr_noop!("Rewrite links to a note or folder that is renamed or moved"),
         false,
         Kind::Choice(|c| &mut c.update_links, UPDATE_LINKS),
     ),
     item(
         S::Files,
-        "Attachment location",
-        "Where pasted images are saved",
+        crate::tr_noop!("Attachment location"),
+        crate::tr_noop!("Where pasted images are saved"),
         false,
         Kind::Choice(|c| &mut c.attachment_mode, ATTACHMENT_MODES),
     ),
     item(
         S::Files,
-        "Attachment subfolder name",
-        "Used by \"Subfolder of the note's folder\"; default assets",
+        crate::tr_noop!("Attachment subfolder name"),
+        crate::tr_noop!("Used by \"Subfolder of the note's folder\"; default assets"),
         false,
         Kind::Text(|c| &mut c.attachment_subfolder),
     ),
     item(
         S::Files,
-        "Attachment specific folder",
-        "Used by \"Specific folder\": a path on disk",
+        crate::tr_noop!("Attachment specific folder"),
+        crate::tr_noop!("Used by \"Specific folder\": a path on disk"),
         false,
         Kind::Text(|c| &mut c.attachment_folder),
     ),
     item(
         S::Files,
-        "Show hidden files",
-        "Dot files and folders in the tree",
+        crate::tr_noop!("Show hidden files"),
+        crate::tr_noop!("Dot files and folders in the tree"),
         false,
         Kind::Bool(|c| &mut c.show_hidden_files),
     ),
     item(
         S::Files,
-        "Show non-note files",
-        "Files that are not Markdown, Typst or images",
+        crate::tr_noop!("Show non-note files"),
+        crate::tr_noop!("Files that are not Markdown, Typst or images"),
         false,
         Kind::Bool(|c| &mut c.show_other_files),
     ),
     item(
         S::Files,
-        "Folder notes",
-        "Clicking a folder with a note named like it (Foo/Foo.md) opens that note",
+        crate::tr_noop!("Folder notes"),
+        crate::tr_noop!("Clicking a folder with a note named like it (Foo/Foo.md) opens that note"),
         false,
         Kind::Bool(|c| &mut c.folder_notes),
     ),
     item(
         S::Files,
-        "Hide folder notes",
-        "Leave the folder note out of its folder's rows",
+        crate::tr_noop!("Hide folder notes"),
+        crate::tr_noop!("Leave the folder note out of its folder's rows"),
         false,
         Kind::Bool(|c| &mut c.folder_note_hide),
     ),
     item(
         S::Files,
-        "Exclude patterns",
-        "One glob per line: node_modules, *.bak, drafts/**",
+        crate::tr_noop!("Highlight the link target in the tree"),
+        crate::tr_noop!(
+            "Outline the file of the link under the caret, or its nearest shown folder"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.tree_highlight_link),
+    ),
+    item(
+        S::Files,
+        crate::tr_noop!("Exclude patterns"),
+        crate::tr_noop!("One glob per line: node_modules, *.bak, drafts/**"),
         false,
         Kind::Globs,
     ),
     #[cfg(feature = "kanban")]
     item(
-        S::Modules,
-        "Kanban boards",
-        "Notes with front matter kanban-plugin show as a board in Preview; off shows them as plain Markdown",
+        S::Extensions,
+        crate::tr_noop!("Kanban boards"),
+        crate::tr_noop!(
+            "Notes with front matter kanban-plugin show as a board in Preview; off shows them as plain Markdown"
+        ),
         false,
         Kind::Bool(|c| &mut c.module_kanban),
     ),
     #[cfg(feature = "codehl")]
     item(
-        S::Modules,
-        "Code highlighting",
-        "Colours fenced code blocks in Preview by language (Rust, Bash, and many more); off shows them as plain text",
+        S::Extensions,
+        crate::tr_noop!("Code highlighting"),
+        crate::tr_noop!(
+            "Colours fenced code blocks in Preview by language (Rust, Bash, and many more); off shows them as plain text"
+        ),
         false,
         Kind::Bool(|c| &mut c.module_codehl),
     ),
     item(
-        S::Modules,
-        "Ligatures",
-        "Arrows and operators as one glyph: with a ligature font such as Lilex in the editor, and as Unicode glyphs in preview text; off draws every character on its own",
+        S::Extensions,
+        crate::tr_noop!("Live preview"),
+        crate::tr_noop!(
+            "The Live view mode: one editor that shows the Markdown rendered outside the caret line. Off: no Live mode; tabs in it show Source"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_live),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("Inline HTML"),
+        crate::tr_noop!(
+            "Show <kbd>Ctrl</kbd> as a key and <sup>, <sub>, <mark>, <u>, <s>, <b>, <i>, <code> as formatting in Preview and Live preview; off shows the tags as written"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_inline_html),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("Ligatures"),
+        crate::tr_noop!(
+            "Arrows and operators as one glyph: with a ligature font such as Lilex in the editor, and as Unicode glyphs in preview text; off draws every character on its own"
+        ),
         false,
         Kind::Bool(|c| &mut c.module_ligatures),
     ),
     item(
-        S::Modules,
-        "    Ligatures in code",
-        "Ligatures: also in code spans and code blocks (editor and preview; the preview needs the editor font to ligate)",
+        S::Extensions,
+        crate::tr_noop!("    Ligatures in code"),
+        crate::tr_noop!(
+            "Ligatures: also in code spans and code blocks (editor and preview; the preview needs the editor font to ligate)"
+        ),
         false,
         Kind::Bool(|c| &mut c.ligatures_in_code),
     ),
     item(
-        S::Modules,
-        "    Ligatures in preview",
-        "Ligatures: show -> => <= >= != <-> <=> in preview text as arrows and operators; copying gives the typed characters",
+        S::Extensions,
+        crate::tr_noop!("    Ligatures in preview"),
+        crate::tr_noop!(
+            "Ligatures: show -> => <= >= != <-> <=> in preview text as arrows and operators; copying gives the typed characters"
+        ),
         false,
         Kind::Bool(|c| &mut c.ligatures_in_preview),
     ),
     #[cfg(feature = "git")]
     item(
-        S::Modules,
-        "Git integration",
-        "Show the active branch and dirty count in the status bar, file status badges in the tree, and diff markers in the editor gutter (uses system git)",
+        S::Extensions,
+        crate::tr_noop!("Git integration"),
+        crate::tr_noop!(
+            "Show the active branch and dirty count in the status bar, file status badges in the tree, and diff markers in the editor gutter (uses system git)"
+        ),
         false,
         Kind::Bool(|c| &mut c.module_git),
     ),
     #[cfg(feature = "calendar")]
     item(
-        S::Modules,
-        "Calendar",
-        "Month grid in the sidebar; clicking a day opens or creates its daily note (command: Open today's daily note)",
+        S::Extensions,
+        crate::tr_noop!("Calendar"),
+        crate::tr_noop!(
+            "Month grid in the sidebar; clicking a day opens or creates its daily note (command: Open today's daily note)"
+        ),
         false,
         Kind::Bool(|c| &mut c.module_calendar),
     ),
+    #[cfg(feature = "spell")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Spell check"),
+        crate::tr_noop!(
+            "Red underline under unknown words in the Markdown source editor (not in code, math, links, tags or front matter); right-click a word for suggestions. Uses the Hunspell dictionaries found in the folders below; none are bundled"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_spell),
+    ),
+    #[cfg(feature = "plugins")]
+    item(
+        S::Plugins,
+        crate::tr_noop!("Plugins"),
+        crate::tr_noop!(
+            "Run the WASM plugins in the plugins folder of the settings folder; each one runs only after you enable it below, sandboxed and without network"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_plugins),
+    ),
+    #[cfg(feature = "plugins")]
+    item(
+        S::Plugins,
+        crate::tr_noop!("Installed plugins"),
+        crate::tr_noop!(
+            "A plugin asks for its permissions in its plugin.toml; a new plugin, or one that asks for more, waits for Enable. Reload reads the folder again"
+        ),
+        false,
+        Kind::Plugins,
+    ),
+    #[cfg(feature = "spell")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Dictionary folders"),
+        crate::tr_noop!(
+            "Spell check: one folder per line, searched for xx_XX.dic + xx_XX.aff pairs (UTF-8, ISO8859-1 or ISO8859-15); ~ is your home folder; an earlier folder wins when a language is in several"
+        ),
+        false,
+        Kind::Lines(|c| &mut c.spell_dirs),
+    ),
+    #[cfg(feature = "spell")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Spell check languages"),
+        crate::tr_noop!("Spell check: a word is right if any checked dictionary accepts it"),
+        false,
+        Kind::SpellLangs,
+    ),
     #[cfg(feature = "calendar")]
     item(
-        S::Modules,
-        "    Daily notes folder",
-        "Calendar: folder under the first workspace folder; empty = the folder itself",
+        S::Extensions,
+        crate::tr_noop!("    Daily notes folder"),
+        crate::tr_noop!(
+            "Calendar: folder under the first workspace folder; empty = the folder itself"
+        ),
         false,
         Kind::Text(|c| &mut c.daily_folder),
     ),
     #[cfg(feature = "calendar")]
     item(
-        S::Modules,
-        "    Daily note name",
-        "Calendar: file name without .md; YYYY, MM and DD stand for year, month and day (all three needed; / makes subfolders)",
+        S::Extensions,
+        crate::tr_noop!("    Daily notes workspace folder"),
+        crate::tr_noop!(
+            "Calendar: which workspace folder holds the daily notes and the template; empty = the first"
+        ),
+        false,
+        Kind::DailyRoot,
+    ),
+    #[cfg(feature = "calendar")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Daily note name"),
+        crate::tr_noop!(
+            "Calendar: file name without .md; YYYY, MM and DD stand for year, month and day (all three needed; / makes subfolders)"
+        ),
         false,
         Kind::Text(|c| &mut c.daily_format),
     ),
     #[cfg(feature = "calendar")]
     item(
-        S::Modules,
-        "    Daily note template",
-        "Calendar: note whose text starts a new daily note (path under the first workspace folder); empty = a heading with the date",
+        S::Extensions,
+        crate::tr_noop!("    Daily note template"),
+        crate::tr_noop!(
+            "Calendar: note whose text starts a new daily note (path under the first workspace folder); empty = a heading with the date"
+        ),
         false,
         Kind::Text(|c| &mut c.daily_template),
     ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("Virtual links"),
+        crate::tr_noop!(
+            "Text that matches a note name, title or alias is shown as a link in the editor (Ctrl+click) and in Preview (click). Nothing is written to the note and it is not a backlink; the command Convert virtual link to real link writes [[...]]"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_vlinks),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Match case"),
+        crate::tr_noop!(
+            "Virtual links: only text with the same upper and lower case as the note name"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.vlinks_case_sensitive),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Match words"),
+        crate::tr_noop!(
+            "Virtual links: a name must be a whole word, the start of a word, or may be any part of a word"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.vlinks_words, VLINK_WORDS),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Link a note to itself"),
+        crate::tr_noop!("Virtual links: also link a note's own name and headings inside that note"),
+        false,
+        Kind::Bool(|c| &mut c.vlinks_self_links),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Match headings"),
+        crate::tr_noop!(
+            "Virtual links: headings of all notes are names too; a match opens the note at that heading"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.vlinks_headings),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Minimum length"),
+        crate::tr_noop!("Virtual links: shorter names (in characters) are never matched"),
+        false,
+        Kind::U32(|c| &mut c.vlinks_min_len, 1, 100),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Excluded words"),
+        crate::tr_noop!(
+            "Virtual links: one name per line that is never shown as a link (any case)"
+        ),
+        false,
+        Kind::Lines(|c| &mut c.vlinks_exclude),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Only these folders"),
+        crate::tr_noop!(
+            "Virtual links: link only to notes in these folders, one per line, relative to their workspace folder; empty = all"
+        ),
+        false,
+        Kind::Lines(|c| &mut c.vlinks_folders),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Excluded folders"),
+        crate::tr_noop!(
+            "Virtual links: never link to notes in these folders, one per line, relative to their workspace folder"
+        ),
+        false,
+        Kind::Lines(|c| &mut c.vlinks_exclude_folders),
+    ),
 ];
 
-/// What clicking a symbol in the symbol panel inserts (setting `symbol_insert_mode`; the panel can change it too).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum InsertMode {
-    /// `.typ`: the name in math, `#sym.name` elsewhere. Markdown: the name inside `$...$`, the character elsewhere.
-    #[default]
-    Auto,
-    Name,
-    SymName,
-    Character,
-}
-
-/// Default size above which the editor shows text without syntax highlighting.
 pub const DEFAULT_HIGHLIGHT_LIMIT: usize = 300 * 1024;
 static HIGHLIGHT_LIMIT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(DEFAULT_HIGHLIGHT_LIMIT);
 
-/// Size in bytes above which highlighting is skipped (setting `highlight_limit_kb`, applied by `apply`).
 pub fn highlight_limit() -> usize {
     HIGHLIGHT_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -846,11 +1617,11 @@ pub fn set_highlight_limit(bytes: usize) {
     HIGHLIGHT_LIMIT.store(bytes, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub const SYMBOL_MODES: [(&str, &str); 4] = [
-    ("auto", "Auto"),
-    ("name", "Name"),
-    ("sym", "#sym.name"),
-    ("char", "Character"),
+pub const SYMBOL_MODES: &[(&str, &str)] = &[
+    ("auto", crate::tr_noop!("Auto")),
+    ("name", crate::tr_noop!("Name")),
+    ("sym", crate::tr_noop!("#sym.name")),
+    ("char", crate::tr_noop!("Character")),
 ];
 
 #[derive(Clone, PartialEq, Default)]
@@ -860,7 +1631,8 @@ pub(crate) struct Applied {
     folder_notes: bool,
     folder_note_hide: bool,
     excludes: Vec<String>,
-    symbol_mode: String,
+    symbol_mode: InsertMode,
+    sync_align: SyncAlign,
     highlight_limit_kb: u32,
     highlight_big_partial: bool,
     math_syntax: MathSyntax,
@@ -868,16 +1640,28 @@ pub(crate) struct Applied {
     module_codehl: bool,
     module_git: bool,
     module_calendar: bool,
-    // Derived by the frontend's theme (colours, fonts, text size): any change bumps `settings_gen`.
+    module_spell: bool,
+    spell_dirs: Vec<String>,
+    spell_langs_off: Vec<String>,
+    module_plugins: bool,
+    plugins: std::collections::BTreeMap<String, iron_sheets_core::config::PluginGrant>,
+    module_vlinks: bool,
+    vlinks: crate::vlinks::Opts,
     ui_font_size: u32,
-    /// Master switch, the six group switches, and the speed multiplier.
-    anim: [bool; 8],
+    anim: [bool; 6],
     anim_speed: u32,
     fonts: [String; 4],
+    preview_same_font: bool,
     ligatures: [bool; 3],
+    inline_html: bool,
+    lenient_math: bool,
+    live: bool,
+    soft_breaks: bool,
     colors: [std::collections::BTreeMap<String, String>; 2],
     theme_file: String,
+    snippets: Vec<String>,
     professional: bool,
+    language: String,
 }
 
 impl Applied {
@@ -888,7 +1672,8 @@ impl Applied {
             folder_notes: c.folder_notes,
             folder_note_hide: c.folder_note_hide,
             excludes: c.exclude_globs.clone(),
-            symbol_mode: c.symbol_insert_mode.clone(),
+            symbol_mode: c.symbol_insert_mode,
+            sync_align: c.sync_align,
             highlight_limit_kb: c.highlight_limit_kb,
             highlight_big_partial: c.highlight_big_partial,
             math_syntax: c.math_syntax,
@@ -896,14 +1681,19 @@ impl Applied {
             module_codehl: c.module_codehl,
             module_git: c.module_git,
             module_calendar: c.module_calendar,
+            module_spell: c.module_spell,
+            spell_dirs: c.spell_dirs.clone(),
+            spell_langs_off: c.spell_langs_off.clone(),
+            module_plugins: c.module_plugins,
+            plugins: c.plugins.clone(),
+            module_vlinks: c.module_vlinks,
+            vlinks: crate::vlinks::Opts::of(c),
             ui_font_size: c.ui_font_size.to_bits(),
             anim: [
                 c.animations,
                 c.anim_menus,
-                c.anim_collapse,
                 c.anim_slide,
                 c.anim_tree,
-                c.anim_hover,
                 c.anim_zoom,
                 c.anim_caret,
             ],
@@ -914,14 +1704,21 @@ impl Applied {
                 c.preview_font.clone(),
                 c.preview_font_file.clone(),
             ],
+            preview_same_font: c.preview_same_font,
             ligatures: [
                 c.module_ligatures,
                 c.ligatures_in_code,
                 c.ligatures_in_preview,
             ],
+            inline_html: c.module_inline_html,
+            lenient_math: c.math_lenient_inline,
+            live: c.module_live,
+            soft_breaks: c.preview_soft_breaks,
             colors: [c.colors_dark.clone(), c.colors_light.clone()],
             theme_file: c.theme_file.clone(),
+            snippets: c.snippets.clone(),
             professional: c.professional,
+            language: c.language.clone(),
         }
     }
 }
@@ -932,18 +1729,21 @@ pub struct SettingsUi {
     pub section: Section,
     pub search: String,
     pub kb_filter: String,
-    /// Entry index being recorded.
     pub recording: Option<usize>,
-    /// One-line message about the last recorded binding (rejections, conflicts).
     pub note: String,
     pub(crate) applied: Applied,
     pub globs_text: Option<String>,
-    /// Set when the user asks for Settings while it is already open: the frontend raises and focuses the window.
+    pub lines_text: std::collections::HashMap<&'static str, String>,
     pub focus_request: bool,
-    /// The chosen theme file, read when the choice changes (and at startup only when one is chosen).
     pub theme: Option<iron_sheets_core::themes::ThemeFile>,
-    /// (id, name) of the themes, read when the theme choice opens and dropped when it closes.
+    pub snippets: Vec<iron_sheets_core::themes::ThemeFile>,
     pub theme_list: Option<Vec<(String, String)>>,
+    pub snippet_list: Option<Vec<String>>,
+    pub theme_live: crate::theme_load::Live,
+    pub jump: Option<&'static str>,
+    pub current: Option<&'static str>,
+    pub flash: Option<(&'static str, f64)>,
+    pub hold: bool,
 }
 
 impl SettingsUi {
@@ -951,16 +1751,15 @@ impl SettingsUi {
         self.matches_q(&self.search.trim().to_lowercase(), it)
     }
 
-    /// `matches` with the lowered query already computed (loops lower it once, not per item).
     fn matches_q(&self, q: &str, it: &Item) -> bool {
-        q.is_empty()
-            || it.label.to_lowercase().contains(q)
-            || it.help.to_lowercase().contains(q)
-            || it.section.title().to_lowercase().contains(q)
+        let hit = |s: &'static str| {
+            let t = tr(s);
+            s.to_lowercase().contains(q) || (!std::ptr::eq(s, t) && t.to_lowercase().contains(q))
+        };
+        q.is_empty() || hit(it.label) || hit(it.help) || hit(it.section.title())
     }
 }
 
-/// Number of option rows that match a search (for tests and the search summary).
 pub fn matching_items(query: &str) -> usize {
     let s = SettingsUi {
         search: query.to_string(),
@@ -970,12 +1769,6 @@ pub fn matching_items(query: &str) -> usize {
     ITEMS.iter().filter(|i| s.matches_q(&q, i)).count()
 }
 
-pub fn symbol_mode_from(s: &str) -> usize {
-    SYMBOL_MODES.iter().position(|(v, _)| *v == s).unwrap_or(0)
-}
-
-/// Push config values that live outside `AppConfig` readers (tree filter, symbol panel, indexer).
-/// Called at startup and after each change; cheap when nothing changed.
 pub fn apply<U>(state: &mut AppState<U>, force: bool) {
     apply_inner(&mut state.core_mut(), force);
 }
@@ -991,22 +1784,45 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         || old.anim != now.anim
         || old.anim_speed != now.anim_speed
         || old.fonts != now.fonts
+        || old.preview_same_font != now.preview_same_font
         || old.ligatures != now.ligatures
+        || old.inline_html != now.inline_html
+        || old.lenient_math != now.lenient_math
+        || old.soft_breaks != now.soft_breaks
         || old.colors != now.colors
         || old.theme_file != now.theme_file
+        || old.snippets != now.snippets
         || old.professional != now.professional
+        || old.language != now.language
     {
-        // The frontend rebuilds its derived values (visuals, fonts, colours, layout caches) once for this bump.
         *state.settings_gen += 1;
     }
-    if force || old.theme_file != now.theme_file {
-        state.settings.theme = None;
-        if !now.theme_file.is_empty() {
-            match iron_sheets_core::themes::load(state.dirs, &now.theme_file) {
-                Ok(t) => state.settings.theme = Some(t),
-                // Falls back to the base theme (`config.theme`).
-                Err(e) => state.status.error(format!("Theme: {e}")),
-            }
+    if force || old.language != now.language {
+        if let Err(e) = crate::i18n::set_language(&now.language) {
+            state.status.error(e);
+        }
+    }
+    if force || old.theme_file != now.theme_file || old.snippets != now.snippets {
+        if force || (now.theme_file.is_empty() && now.snippets.is_empty()) {
+            let loaded = crate::theme_load::load(state.dirs, &now.theme_file, &now.snippets);
+            crate::theme_load::install(state.settings, state.status, state.settings_gen, loaded);
+            state.settings.theme_live.rewatch = true;
+        } else {
+            crate::theme_load::load_async(state);
+        }
+    } else if old.professional != now.professional {
+        state.settings.theme_live.rewatch = true;
+    }
+    iron_sheets_md::set_inline_html(now.inline_html);
+    iron_sheets_md::math::set_lenient(now.lenient_math);
+    if !now.live {
+        for t in state
+            .tabs
+            .tabs
+            .iter_mut()
+            .filter(|t| t.view == iron_sheets_core::config::ViewMode::Live)
+        {
+            t.view = iron_sheets_core::config::ViewMode::Source;
         }
     }
     set_highlight_limit(now.highlight_limit_kb as usize * 1024);
@@ -1019,6 +1835,9 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         || old.module_codehl != now.module_codehl
         || old.module_git != now.module_git
         || old.module_calendar != now.module_calendar
+        || old.module_spell != now.module_spell
+        || old.module_plugins != now.module_plugins
+        || old.module_vlinks != now.module_vlinks
         || old.ligatures[0] != now.ligatures[0]
     {
         let cx = &mut crate::modules::ModuleCx {
@@ -1027,11 +1846,47 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         };
         state.modules.sync(crate::modules::DEFS, state.config, cx);
     }
+    #[cfg(feature = "spell")]
+    if force
+        || old.module_spell != now.module_spell
+        || old.spell_dirs != now.spell_dirs
+        || old.spell_langs_off != now.spell_langs_off
+    {
+        if let Some(sp) = state
+            .modules
+            .get_mut::<crate::spell::SpellModule>(crate::modules::SPELL)
+        {
+            sp.configure(
+                &now.spell_dirs,
+                &now.spell_langs_off,
+                state.dirs.config.join("spell-words.txt"),
+            );
+        }
+    }
+    #[cfg(feature = "plugins")]
+    if force || old.module_plugins != now.module_plugins || old.plugins != now.plugins {
+        if let Some(h) = state
+            .modules
+            .get_mut::<crate::plugins::PluginHost>(crate::modules::PLUGINS)
+        {
+            h.configure(
+                iron_sheets_core::plugins::plugins_dir(state.dirs),
+                now.plugins.clone(),
+            );
+        }
+    }
+    if force || old.module_vlinks != now.module_vlinks || old.vlinks != now.vlinks {
+        if let Some(v) = state
+            .modules
+            .get_mut::<crate::vlinks::VLinks>(crate::modules::VLINKS)
+        {
+            v.configure(now.vlinks.clone());
+        }
+    }
     state.tree.set_show_hidden(now.show_hidden);
     state
         .tree
         .set_folder_notes(now.folder_notes, now.folder_note_hide);
-    // Also when the module was just switched on: it starts without the patterns.
     #[cfg(feature = "git")]
     if force || old.module_git != now.module_git || old.excludes != now.excludes {
         if let Some(g) = state
@@ -1053,27 +1908,25 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
             if let Some(w) = state.watcher.as_mut() {
                 w.set_excludes(excludes.clone());
             }
-            // The indexer filters while walking: respawn it under the new patterns without tearing down the tree or watcher.
             state.restart_indexer(excludes);
             state.flush_tree_cache_async();
         }
     }
-    *state.symbol_mode = [
-        InsertMode::Auto,
-        InsertMode::Name,
-        InsertMode::SymName,
-        InsertMode::Character,
-    ][symbol_mode_from(&now.symbol_mode)];
+    *state.symbol_mode = now.symbol_mode;
+    if !force && old.sync_align != now.sync_align {
+        for t in &mut state.tabs.tabs {
+            t.resync = state.config.sync_scroll;
+        }
+    }
 }
 
-/// Replace the bindings of one entry; stores only differences from the defaults.
-pub fn set_bindings<U>(state: &mut AppState<U>, entry: usize, bindings: Vec<Shortcut>) {
+pub fn set_bindings<U>(state: &mut AppState<U>, entry: usize, bindings: &[Shortcut]) {
     set_bindings_inner(&mut state.core_mut(), entry, bindings);
 }
 
-fn set_bindings_inner(state: &mut CoreMut<'_>, entry: usize, bindings: Vec<Shortcut>) {
+fn set_bindings_inner(state: &mut CoreMut<'_>, entry: usize, bindings: &[Shortcut]) {
     let id = state.keymap.entries[entry].id;
-    if bindings.as_slice() == state.keymap.entries[entry].default.as_slice() {
+    if bindings == state.keymap.entries[entry].default.as_slice() {
         state.config.keybindings.remove(id);
     } else {
         state.config.keybindings.insert(
@@ -1095,8 +1948,6 @@ fn reset_all_bindings_inner(state: &mut CoreMut<'_>) {
     state.touch_config();
 }
 
-/// The sidebar views in header order with their visibility, from `AppConfig::sidebar_views`. Unknown ids and repeats
-/// are ignored, views the list lacks come last and visible, Files is always visible.
 pub fn sidebar_layout(list: &[String]) -> Vec<(SidebarView, bool)> {
     let mut out: Vec<(SidebarView, bool)> = Vec::with_capacity(SidebarView::ALL.len());
     for e in list {
@@ -1105,7 +1956,7 @@ pub fn sidebar_layout(list: &[String]) -> Vec<(SidebarView, bool)> {
             .map_or((e.as_str(), true), |id| (id, false));
         if let Some(&v) = SidebarView::ALL.iter().find(|v| v.id() == id) {
             if !out.iter().any(|o| o.0 == v) {
-                out.push((v, shown || v == SidebarView::Files));
+                out.push((v, shown));
             }
         }
     }
@@ -1129,7 +1980,6 @@ fn store_layout(l: &[(SidebarView, bool)]) -> Vec<String> {
         .collect()
 }
 
-/// Move `v` one place up (`-1`) or down (`1`) in the header; the list is written out in full.
 pub fn move_sidebar_view(list: &mut Vec<String>, v: SidebarView, delta: isize) {
     let mut l = sidebar_layout(list);
     if let Some(i) = l.iter().position(|o| o.0 == v) {
@@ -1140,16 +1990,14 @@ pub fn move_sidebar_view(list: &mut Vec<String>, v: SidebarView, delta: isize) {
     *list = store_layout(&l);
 }
 
-/// Show or hide `v` in the header (Files stays).
 pub fn set_sidebar_view_shown(list: &mut Vec<String>, v: SidebarView, shown: bool) {
     let mut l = sidebar_layout(list);
     if let Some(o) = l.iter_mut().find(|o| o.0 == v) {
-        o.1 = shown || v == SidebarView::Files;
+        o.1 = shown;
     }
     *list = store_layout(&l);
 }
 
-/// Reset every option and shortcut to its default (window geometry, workspace and sidebar stay).
 pub fn reset_all<U>(state: &mut AppState<U>) {
     reset_all_inner(&mut state.core_mut());
 }
@@ -1168,8 +2016,6 @@ fn reset_all_inner(state: &mut CoreMut<'_>) {
     state.touch_config();
 }
 
-/// Apply a captured key press while recording (the toolkit adapter produces `captured`). Returns true when recording
-/// is active, i.e. the press must not be dispatched as a shortcut.
 pub fn handle_captured<U>(state: &mut AppState<U>, captured: Captured) -> bool {
     handle_captured_inner(&mut state.core_mut(), captured)
 }
@@ -1182,12 +2028,17 @@ fn handle_captured_inner(state: &mut CoreMut<'_>, captured: Captured) -> bool {
         Captured::Nothing => {}
         Captured::Cancelled => {
             state.settings.recording = None;
-            state.settings.note = "Recording cancelled".into();
+            state.settings.note = tr("Recording cancelled").into();
         }
         Captured::Key(sc) => {
             state.settings.recording = None;
             match bindable(&sc) {
-                Err(m) => state.settings.note = format!("{} not set: {m}", format_shortcut(&sc)),
+                Err(m) => {
+                    state.settings.note = fill(
+                        tr("{shortcut} not set: {reason}"),
+                        &[("shortcut", &format_shortcut(&sc)), ("reason", tr(m))],
+                    )
+                }
                 Ok(()) => {
                     let mut v = state.keymap.bindings[entry].clone();
                     if !v.contains(&sc) {
@@ -1195,15 +2046,24 @@ fn handle_captured_inner(state: &mut CoreMut<'_>, captured: Captured) -> bool {
                     }
                     let others = state.keymap.others_with(&sc, entry);
                     let text = format_shortcut(&sc);
-                    set_bindings_inner(state, entry, v);
+                    set_bindings_inner(state, entry, &v);
                     state.settings.note = if others.is_empty() {
-                        format!("{text} set for {}", state.keymap.entries[entry].title)
+                        fill(
+                            tr("{shortcut} set for {command}"),
+                            &[
+                                ("shortcut", &text),
+                                ("command", tr(state.keymap.entries[entry].title)),
+                            ],
+                        )
                     } else {
                         let names: Vec<&str> = others
                             .iter()
-                            .map(|&i| state.keymap.entries[i].title)
+                            .map(|&i| tr(state.keymap.entries[i].title))
                             .collect();
-                        format!("Conflict: {text} is also used by {}", names.join(", "))
+                        fill(
+                            tr("Conflict: {shortcut} is also used by {commands}"),
+                            &[("shortcut", &text), ("commands", &names.join(", "))],
+                        )
                     };
                 }
             }
@@ -1212,7 +2072,6 @@ fn handle_captured_inner(state: &mut CoreMut<'_>, captured: Captured) -> bool {
     true
 }
 
-/// Indices of the keymap entries shown for a filter (title, id or any bound shortcut contains it).
 pub fn keyboard_rows(keymap: &Keymap, filter: &str) -> Vec<usize> {
     let q = filter.trim().to_lowercase();
     (0..keymap.entries.len())
@@ -1220,6 +2079,7 @@ pub fn keyboard_rows(keymap: &Keymap, filter: &str) -> Vec<usize> {
             let e = &keymap.entries[i];
             q.is_empty()
                 || e.title.to_lowercase().contains(&q)
+                || tr(e.title).to_lowercase().contains(&q)
                 || e.id.contains(&q)
                 || keymap.bindings[i]
                     .iter()
@@ -1228,32 +2088,46 @@ pub fn keyboard_rows(keymap: &Keymap, filter: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Number of commands whose title contains the search text (the "matching shortcuts" hint).
 pub fn matching_commands(query: &str) -> usize {
     let q = query.trim().to_lowercase();
     all_commands()
         .iter()
-        .filter(|c| c.title.to_lowercase().contains(&q))
+        .filter(|c| c.title.to_lowercase().contains(&q) || tr(c.title).to_lowercase().contains(&q))
         .count()
 }
 
-/// Options shown for a search text, or for `section` when the search is empty.
-pub fn visible_items(search: &SettingsUi, section: Section) -> Vec<&'static Item> {
+pub fn visible_items(search: &SettingsUi, section: Section) -> Vec<(&'static str, &'static Item)> {
     let q = search.search.trim().to_lowercase();
     let searching = !q.is_empty();
-    ITEMS
+    LAYOUT
         .iter()
-        .filter(|i| {
-            if searching {
-                search.matches_q(&q, i)
-            } else {
-                i.section == section
-            }
+        .filter(|(s, _)| searching || *s == section)
+        .flat_map(|(_, heads)| {
+            heads.iter().flat_map(|(h, labels)| {
+                labels
+                    .iter()
+                    .filter_map(move |l| ITEMS.iter().find(|i| i.label == *l).map(|i| (*h, i)))
+            })
+        })
+        .filter(|(h, i)| {
+            !searching
+                || search.matches_q(&q, i)
+                || h.to_lowercase().contains(&q)
+                || tr(h).to_lowercase().contains(&q)
         })
         .collect()
 }
 
-/// Remove the `binding`-th shortcut of an entry.
+pub fn headings(section: Section) -> Vec<&'static str> {
+    LAYOUT
+        .iter()
+        .filter(|(s, _)| *s == section)
+        .flat_map(|(_, heads)| heads.iter())
+        .filter(|(_, labels)| labels.iter().any(|l| ITEMS.iter().any(|i| i.label == *l)))
+        .map(|(h, _)| *h)
+        .collect()
+}
+
 pub fn remove_binding<U>(state: &mut AppState<U>, entry: usize, binding: usize) {
     remove_binding_inner(&mut state.core_mut(), entry, binding);
 }
@@ -1263,20 +2137,18 @@ fn remove_binding_inner(state: &mut CoreMut<'_>, entry: usize, binding: usize) {
     if binding < v.len() {
         v.remove(binding);
     }
-    set_bindings_inner(state, entry, v);
+    set_bindings_inner(state, entry, &v);
 }
 
-/// Restore an entry's default shortcut(s).
 pub fn reset_binding<U>(state: &mut AppState<U>, entry: usize) {
     reset_binding_inner(&mut state.core_mut(), entry);
 }
 
 fn reset_binding_inner(state: &mut CoreMut<'_>, entry: usize) {
     let d: Vec<Shortcut> = state.keymap.entries[entry].default.into_iter().collect();
-    set_bindings_inner(state, entry, d);
+    set_bindings_inner(state, entry, &d);
 }
 
-/// Start or stop recording a binding for an entry.
 pub fn toggle_recording(ui: &mut SettingsUi, entry: usize) {
     ui.recording = if ui.recording == Some(entry) {
         None
@@ -1289,6 +2161,38 @@ pub fn toggle_recording(ui: &mut SettingsUi, entry: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_option_is_placed_once_on_its_page() {
+        for it in ITEMS {
+            let places: Vec<Section> = LAYOUT
+                .iter()
+                .filter(|(_, heads)| heads.iter().any(|(_, l)| l.contains(&it.label)))
+                .map(|(s, _)| *s)
+                .collect();
+            assert_eq!(places, vec![it.section], "{:?}", it.label);
+        }
+        let all: Vec<&str> = LAYOUT
+            .iter()
+            .flat_map(|(_, h)| h.iter().flat_map(|(_, l)| l.iter().copied()))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            all.iter().all(|l| seen.insert(*l)),
+            "a label twice in LAYOUT"
+        );
+        assert!(headings(Section::Appearance).contains(&"Colors"));
+        let s = SettingsUi {
+            search: "caret".into(),
+            ..Default::default()
+        };
+        assert!(
+            visible_items(&s, Section::General)
+                .iter()
+                .any(|(h, _)| *h == "Caret"),
+            "search finds by heading too"
+        );
+    }
     use crate::keys::{Key, Mods};
 
     #[test]
@@ -1316,9 +2220,29 @@ mod tests {
             "first, a repeat is ignored"
         );
         assert_eq!(l[1], (SidebarView::Search, false));
-        assert_eq!(l[2], (SidebarView::Files, true), "Files cannot be hidden");
+        assert_eq!(l[2], (SidebarView::Files, false), "Files can be hidden");
         assert_eq!(l.len(), all.len(), "the missing views are appended");
         assert!(l[3..].iter().all(|o| o.1));
+    }
+
+    #[test]
+    fn start_view_is_the_first_shown_available_view() {
+        let (_d, mut state) = crate::test_support::state_with(&[]);
+        assert_eq!(state.first_sidebar_view(), SidebarView::Files);
+        state.config.sidebar_views = vec!["-files".into(), "-search".into()];
+        assert_eq!(state.first_sidebar_view(), SidebarView::Outline);
+        state.config.sidebar_views = SidebarView::ALL
+            .iter()
+            .map(|v| format!("-{}", v.id()))
+            .collect();
+        assert_eq!(state.first_sidebar_view(), SidebarView::Files, "all hidden");
+        #[cfg(feature = "calendar")]
+        {
+            state.config.sidebar_views = vec!["-files".into(), "calendar".into()];
+            state.config.module_calendar = false;
+            apply(&mut state, true);
+            assert_eq!(state.first_sidebar_view(), SidebarView::Search);
+        }
     }
 
     #[test]
@@ -1337,7 +2261,8 @@ mod tests {
         set_sidebar_view_shown(&mut l, SidebarView::Outline, false);
         assert!(sidebar_layout(&l).contains(&(SidebarView::Outline, false)));
         set_sidebar_view_shown(&mut l, SidebarView::Files, false);
-        assert!(sidebar_layout(&l).contains(&(SidebarView::Files, true)));
+        assert!(sidebar_layout(&l).contains(&(SidebarView::Files, false)));
+        set_sidebar_view_shown(&mut l, SidebarView::Files, true);
         set_sidebar_view_shown(&mut l, SidebarView::Outline, true);
         assert!(sidebar_layout(&l).iter().all(|o| o.1));
     }
@@ -1364,7 +2289,6 @@ mod tests {
         labels.sort();
         labels.dedup();
         assert_eq!(labels.len(), ITEMS.len(), "duplicate labels");
-        // Every section except the keyboard one has options.
         for s in Section::ALL {
             if s != Section::Keyboard {
                 assert!(ITEMS.iter().any(|i| i.section == s), "{s:?}");
@@ -1384,7 +2308,6 @@ mod tests {
 
     #[test]
     fn highlight_limit_applies_when_it_is_the_only_change() {
-        // The limit is process-global and other tests build states (which reset it), so retry on a lost race.
         let (_dir, mut st) = crate::test_support::state_with(&[("a.md", "x")]);
         apply(&mut st, true);
         let mut ok = false;
@@ -1463,6 +2386,7 @@ mod tests {
         for change in [
             |c: &mut AppConfig| c.editor_font = "hack".into(),
             |c: &mut AppConfig| c.preview_font_file = "x.ttf".into(),
+            |c: &mut AppConfig| c.preview_same_font = true,
             |c: &mut AppConfig| c.ui_font_size = 15.0,
             |c: &mut AppConfig| {
                 c.colors_light.insert("accent".into(), "#112233".into());
@@ -1489,26 +2413,20 @@ mod tests {
                 }
             })
             .collect();
-        let keys: Vec<&str> = crate::theme_model::COLOR_KEYS.iter().map(|k| k.0).collect();
+        let keys: Vec<&str> = crate::theme_model::settings_keys().map(|k| k.key).collect();
         assert_eq!(items, keys);
         for (it, k) in ITEMS
             .iter()
             .filter(|i| matches!(i.kind, Kind::Color(_)))
-            .zip(crate::theme_model::COLOR_KEYS)
+            .zip(crate::theme_model::settings_keys())
         {
-            assert_eq!(it.label, k.1);
+            assert_eq!(it.label, k.label);
         }
         assert!(
             matching_items("status bar") >= 5
                 && matching_items("font") >= 5
                 && matching_items("colour") >= 10
         );
-    }
-
-    #[test]
-    fn symbol_mode_lookup_falls_back_to_auto() {
-        assert_eq!(symbol_mode_from("char"), 3);
-        assert_eq!(symbol_mode_from("bogus"), 0);
     }
 
     #[test]
@@ -1568,7 +2486,6 @@ mod tests {
         let cache_file = st.store.tree_cache_file(&st.workspace.name);
         assert!(cache_file.exists());
 
-        // Real exclude change updates filter_sig & cache_snapshot().config_hash() immediately (test with workspace.name cleared so flush_tree_cache_async does not consume it).
         let ws_name = std::mem::take(&mut st.workspace.name);
         let (_, snap0) = {
             let mut probe = iron_sheets_core::tree::TreeModel::new(
@@ -1590,7 +2507,6 @@ mod tests {
             "apply must update tree cache config_hash"
         );
 
-        // Cosmetic exclude_globs edit (comment added) keeps ExcludeSet equal, updates filter_sig immediately, and flushes cache to disk.
         st.workspace.name = ws_name;
         st.flush_tree_cache();
         st.config.exclude_globs = vec!["drafts".into(), "# cosmetic".into()];

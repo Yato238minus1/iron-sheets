@@ -1,8 +1,6 @@
-//! `Edit`, `Transaction` and `Origin`: the one way text changes (`Doc::apply`).
 use super::selection::Selections;
 use std::ops::Range;
 
-/// Replace `range` (coordinates of the text BEFORE the transaction) with `insert`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     pub range: Range<usize>,
@@ -20,7 +18,6 @@ pub enum Origin {
     Remote(u32),
 }
 
-/// Which side a position sticks to when text is inserted exactly at it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Assoc {
     Before,
@@ -29,11 +26,9 @@ pub enum Assoc {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
-    /// Edits are not sorted, or overlap.
     Unsorted,
     OutOfBounds,
     NotCharBoundary,
-    /// The result would not fit the `u32` line index.
     TooLarge,
     ReadOnly,
 }
@@ -52,9 +47,7 @@ impl std::fmt::Display for EditError {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transaction {
-    /// Sorted and disjoint.
     pub edits: Vec<Edit>,
-    /// Selections after the transaction, if the sender wants them set.
     pub select: Option<Selections>,
     pub origin: Origin,
 }
@@ -71,7 +64,6 @@ impl Transaction {
         }
     }
 
-    /// Err unless every edit is in bounds on char boundaries of `text`, sorted and disjoint.
     pub fn validate(&self, text: &str) -> Result<(), EditError> {
         let mut prev_end = 0;
         for e in &self.edits {
@@ -89,7 +81,6 @@ impl Transaction {
         Ok(())
     }
 
-    /// Change of the text length in bytes.
     pub fn delta(&self) -> isize {
         self.edits
             .iter()
@@ -97,35 +88,14 @@ impl Transaction {
             .sum()
     }
 
-    /// Where `pos` (a byte offset in the old text) is in the new text. A position inside a replaced range goes by `assoc`;
-    /// at its start it stays before the new text, at its end it moves behind it.
     pub fn map(&self, pos: usize, assoc: Assoc) -> usize {
-        let mut shift = 0isize;
-        for e in &self.edits {
-            let (s, t) = (e.range.start, e.range.end);
-            if pos < s {
-                break;
-            }
-            if pos > t {
-                shift += e.insert.len() as isize - (t - s) as isize;
-                continue;
-            }
-            let after = if s == t {
-                assoc == Assoc::After
-            } else if pos == s {
-                false
-            } else if pos == t {
-                true
-            } else {
-                assoc == Assoc::After
-            };
-            return (s as isize + shift) as usize + if after { e.insert.len() } else { 0 };
-        }
-        (pos as isize + shift) as usize
+        map_pos(
+            self.edits.iter().map(|e| (e.range.clone(), e.insert.len())),
+            pos,
+            assoc,
+        )
     }
 
-    /// The transaction that undoes this one, in the coordinates of the text after it; `text` is the text before it.
-    /// Origin `Undo`, no selection (the history stores those).
     pub fn invert(&self, text: &str) -> Transaction {
         let mut shift = 0isize;
         let edits = self
@@ -146,4 +116,33 @@ impl Transaction {
             origin: Origin::Undo,
         }
     }
+}
+
+pub fn map_pos(
+    edits: impl IntoIterator<Item = (Range<usize>, usize)>,
+    pos: usize,
+    assoc: Assoc,
+) -> usize {
+    let mut shift = 0isize;
+    for (r, ins) in edits {
+        let (s, t) = (r.start, r.end);
+        if pos < s {
+            break;
+        }
+        if pos > t {
+            shift += ins as isize - (t - s) as isize;
+            continue;
+        }
+        let after = if s == t {
+            assoc == Assoc::After
+        } else if pos == s {
+            false
+        } else if pos == t {
+            true
+        } else {
+            assoc == Assoc::After
+        };
+        return (s as isize + shift) as usize + if after { ins } else { 0 };
+    }
+    (pos as isize + shift) as usize
 }

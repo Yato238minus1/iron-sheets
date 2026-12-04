@@ -1,5 +1,3 @@
-//! Modal dialog data: text prompt, confirm, unsaved-changes, built-in folder browser. Widgets and the native pickers
-//! (which send `Pick` results through `Dialogs::tx`) live in the frontend.
 use crate::command::Command;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::{Condvar, Mutex};
@@ -7,19 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// What happens once an untitled note has been saved to its final place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterSave {
     Nothing,
-    /// Close the tab (the user chose Save while closing it).
     CloseTab,
-    /// Continue quitting (the user chose Save while quitting).
     Quit,
 }
 
 #[derive(Debug, Clone)]
 pub enum PromptAction {
-    /// Save the untitled note `path` as `<dir>/<name>`.
     SaveUntitled {
         path: PathBuf,
         dir: PathBuf,
@@ -46,7 +40,6 @@ pub enum Dialog {
         action: PromptAction,
         error: Option<String>,
         focus: bool,
-        /// Target folders to choose from (label, path) and the selected one; empty: no choice (the action has its folder).
         dirs: Vec<(String, PathBuf)>,
         dir_sel: usize,
     },
@@ -55,13 +48,10 @@ pub enum Dialog {
         message: String,
         ok_label: String,
         on_ok: Vec<Command>,
-        /// A second way forward next to OK (label, commands); Cancel still does nothing.
         alt: Option<(String, Vec<Command>)>,
-        /// "Do not show again" checkbox: (checked, commands appended to OK when checked).
         dont_ask: Option<(bool, Vec<Command>)>,
         focus: bool,
     },
-    /// Save / Discard / Cancel.
     Unsaved {
         message: String,
         save: Vec<Command>,
@@ -78,14 +68,11 @@ pub enum Dialog {
 pub enum Pick {
     Folder(PathBuf),
     Files(Vec<PathBuf>),
-    /// The native folder dialog could not be shown (no portal); fall back to the built-in browser.
     Unavailable,
-    /// The native file picker could not be shown (no portal); fall back to Quick Open / Add Folder.
     FilesUnavailable,
     Cancelled,
 }
 
-/// Result of the native "save as" dialog for an untitled note.
 #[derive(Debug, Clone)]
 pub enum SavePick {
     To {
@@ -93,7 +80,6 @@ pub enum SavePick {
         to: PathBuf,
         after: AfterSave,
     },
-    /// No native dialog could be shown; use the in-app prompt.
     Unavailable {
         from: PathBuf,
         after: AfterSave,
@@ -106,10 +92,8 @@ pub struct Dialogs {
     pub tx: Sender<Pick>,
     pub rx: Receiver<Pick>,
     pub picking: bool,
-    /// Native "save as" results; the frontend turns them into commands.
     pub save_tx: Sender<SavePick>,
     pub save_rx: Receiver<SavePick>,
-    /// False once the platform showed it cannot open a native dialog.
     pub native_ok: bool,
     dir_loader: DirLoader,
 }
@@ -237,7 +221,7 @@ fn dir_worker(sh: Arc<DirShared>) {
                 if cancelled || sh.active_seq.load(Ordering::Acquire) != req.seq {
                     continue;
                 }
-                v.sort_by_key(|(n, _)| n.to_lowercase());
+                v.sort_by_cached_key(|(n, _)| n.to_lowercase());
                 Ok(v)
             }
             Err(e) => Err(e.to_string()),
@@ -277,7 +261,7 @@ impl DirLoader {
                 let _ = self.shared.res_tx.send(DirRes {
                     seq,
                     dir,
-                    subdirs: Err("cannot start directory reader".into()),
+                    subdirs: Err(crate::i18n::tr("cannot start directory reader").into()),
                 });
                 wake();
                 return;
@@ -320,7 +304,6 @@ impl Dialogs {
         });
     }
 
-    /// Prompt with a choice of target folders (the first one is selected).
     pub fn prompt_in_folders(
         &mut self,
         title: &str,
@@ -353,7 +336,6 @@ impl Dialogs {
         });
     }
 
-    /// Confirm with a "Do not show again" checkbox; `if_checked` runs after `on_ok` when it is ticked.
     pub fn confirm_dont_ask(
         &mut self,
         title: &str,
@@ -373,7 +355,6 @@ impl Dialogs {
         });
     }
 
-    /// Confirm with a second button `alt_label` that runs `alt`.
     pub fn confirm_alt(
         &mut self,
         title: &str,
@@ -428,7 +409,6 @@ impl Dialogs {
         self.dir_loader.in_flight.is_some()
     }
 
-    /// Pause or resume background directory listing (for deterministic UI tests).
     #[doc(hidden)]
     pub fn set_dir_listing_paused(&self, paused: bool) {
         let _guard = self.dir_loader.shared.pending.lock();
@@ -461,7 +441,7 @@ mod tests {
         let wakes = Arc::new(AtomicU64::new(0));
         let w = wakes.clone();
         d.request_dir_listing(
-            a.clone(),
+            a,
             Arc::new(move || {
                 w.fetch_add(1, Ordering::Relaxed);
             }),

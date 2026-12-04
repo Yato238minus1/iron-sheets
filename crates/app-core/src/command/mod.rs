@@ -1,0 +1,1387 @@
+use crate::dialogs::{AfterSave, Dialog, PromptAction};
+use crate::docs::DocStore;
+use crate::editor::selection::Selections;
+use crate::editor::transaction::{Edit, Origin, Transaction};
+use crate::i18n::{fill, tr};
+use crate::keys::{Key, Mods, Shortcut};
+use crate::palette_model::PaletteMode;
+use crate::platform::{Platform, Waker};
+use crate::state::{AppState, CoreMut, RemovedRoot, SidebarView};
+use crate::tabs::Tabs;
+use iron_sheets_core::FileKind;
+use iron_sheets_core::config::{ThemePref, ViewMode};
+use iron_sheets_core::index::Indexer;
+use iron_sheets_core::ops;
+use iron_sheets_core::workspace::{AddRoot, Workspace};
+pub use iron_sheets_md::table::{Align, Op as TableOp};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+mod edit;
+mod files;
+mod nav;
+mod save;
+mod tabs;
+mod view;
+mod workspace;
+
+use edit::apply_transaction;
+pub use edit::nth_line_start;
+pub use files::poll_trash;
+pub(crate) use nav::open_created;
+pub use nav::{
+    LinkPrefetch, PendingLink, poll_open, prefetch_link_targets, prefetch_restored_tabs,
+};
+use nav::{create_linked_note, open_link, open_path};
+pub use save::{
+    after_save, autosave_async, autosave_path, fix_cursors, poll_saves, save_all, save_all_async,
+    save_all_force, save_one, save_path, save_path_async, suggested_name,
+};
+use save::{
+    autosave_active, autosave_path_inner, fix_cursors_parts, save_all_force_inner, save_all_inner,
+    save_one_parts, save_path_inner, save_target, save_untitled_as,
+};
+pub use tabs::untitled_title;
+use tabs::{close_tabs, do_close, drop_untitled, release_doc, request_close, untitled_is_empty};
+#[cfg(feature = "plugins")]
+pub(crate) use view::open_folder;
+use workspace::{add_root, switch_workspace};
+
+#[derive(Debug, Clone)]
+pub enum Command {
+    Module {
+        id: &'static str,
+        path: PathBuf,
+        arg: String,
+    },
+    #[cfg(feature = "plugins")]
+    Plugin {
+        id: Arc<str>,
+        arg: String,
+    },
+    OpenPath {
+        path: PathBuf,
+        new_tab: bool,
+        line: Option<u32>,
+    },
+    OpenLink {
+        note: String,
+        heading: Option<String>,
+        from: Option<PathBuf>,
+        new_tab: bool,
+    },
+    #[cfg(feature = "pdf-view")]
+    OpenPdf {
+        path: PathBuf,
+        page: Option<usize>,
+        selection: Option<(usize, usize)>,
+        new_tab: bool,
+    },
+    #[cfg(feature = "calendar")]
+    OpenDaily(Option<crate::calendar::Ymd>),
+    CreateLinkedNote {
+        note: String,
+        from: Option<PathBuf>,
+        new_tab: bool,
+    },
+    OpenUrl(String),
+    #[cfg(feature = "webview")]
+    OpenWeb {
+        url: String,
+        new_tab: bool,
+    },
+    #[cfg(feature = "collab")]
+    Collab(crate::collab::session::Op),
+    #[cfg(feature = "webview")]
+    Web {
+        tab: u64,
+        op: crate::webview::WebOp,
+    },
+    NewTab,
+    StartUntitled {
+        text: String,
+    },
+    CloseTab(usize),
+    CloseActiveTab,
+    RetryOpen(usize),
+    CloseOtherTabs(usize),
+    CloseTabsToRight(usize),
+    CloseAllTabs,
+    ActivateTab(usize),
+    NextTab,
+    PrevTab,
+    ReopenClosedTab,
+    HistoryBack,
+    HistoryForward,
+    Save,
+    SaveAs {
+        path: PathBuf,
+        after: AfterSave,
+    },
+    SaveAsDialog {
+        path: PathBuf,
+        after: AfterSave,
+    },
+    SaveAsTo {
+        from: PathBuf,
+        to: PathBuf,
+        after: AfterSave,
+    },
+    SaveAll,
+    NewNote {
+        dir: Option<PathBuf>,
+    },
+    NewFolder {
+        parent: Option<PathBuf>,
+    },
+    Rename {
+        path: PathBuf,
+    },
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        links: Option<bool>,
+        dnd: bool,
+    },
+    Trash {
+        path: PathBuf,
+    },
+    RevealInFileManager(PathBuf),
+    OpenExternal(PathBuf),
+    CopyPath(PathBuf),
+    ToggleSidebar,
+    FocusSidebar,
+    ToggleWrap,
+    ToggleTypewriter,
+    SetSidebarView(SidebarView),
+    SetViewMode(ViewMode),
+    CycleViewMode,
+    ToggleSyncScroll,
+    TogglePreviewFullWidth,
+    QuickOpen,
+    CommandPalette,
+    GlobalSearch {
+        query: Option<String>,
+    },
+    FindInNote,
+    AddRootDialog,
+    AddRootByPath,
+    AddRoot(PathBuf),
+    RemoveRoot(usize),
+    UndoRemoveRoot,
+    SetTreeSort(iron_sheets_core::tree::TreeSort),
+    CollapseTree,
+    SwitchWorkspace(String),
+    SwitchWorkspaceForce(String),
+    NewWorkspace,
+    RenameWorkspace,
+    DeleteWorkspace,
+    Rescan,
+    InsertText(String),
+    ApplyEdit {
+        path: PathBuf,
+        range: Range<usize>,
+        insert: String,
+        select: Option<Range<usize>>,
+    },
+    Apply(PathBuf, Transaction),
+    Table(iron_sheets_md::table::Op),
+    InsertTable,
+    ConvertVirtualLink,
+    #[cfg(feature = "git")]
+    GitHunk {
+        path: PathBuf,
+        mark: crate::git::DiffMark,
+        stage: bool,
+    },
+    ScrollToLine(u32),
+    SetTheme(ThemePref),
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    FontZoom(i32),
+    SetPreviewFont(String),
+    TogglePerfOverlay,
+    ToggleProfessional,
+    OpenThemesFolder,
+    OpenSnippetsFolder,
+    ReloadThemes,
+    Quit,
+    OpenFileDialog,
+    ExportPdf,
+    About,
+    OpenSettings,
+    PromptSubmit(PromptAction, String),
+    TrashConfirmed(PathBuf),
+    SetConfirmTrash(bool),
+    DeleteWorkspaceConfirmed(String),
+    DeleteWorkspaceForce(String),
+    CloseTabByPath {
+        path: PathBuf,
+        discard: bool,
+    },
+    ReloadDoc(PathBuf),
+    KeepMine(PathBuf),
+    SaveAgain(PathBuf),
+    QuitNow,
+}
+
+pub struct CommandInfo {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub menu: Option<&'static str>,
+    pub group: Option<&'static str>,
+    pub shortcut: Option<Shortcut>,
+    pub extra_shortcut: Option<Shortcut>,
+    pub make: fn(&Tabs) -> Option<Command>,
+}
+
+impl CommandInfo {
+    const fn in_group(mut self, group: &'static str) -> Self {
+        self.group = Some(group);
+        self
+    }
+}
+
+const SIDEBAR: &str = crate::tr_noop!("Sidebar");
+const EDITOR_MODE: &str = crate::tr_noop!("Editor mode");
+const THEME: &str = crate::tr_noop!("Theme");
+const ZOOM: &str = crate::tr_noop!("Zoom");
+pub const MENU_GROUPS: &[&str] = &[SIDEBAR, EDITOR_MODE, THEME, ZOOM];
+
+const fn sc(m: Mods, k: Key) -> Option<Shortcut> {
+    Some(Shortcut::new(m, k))
+}
+
+const C: Mods = Mods::COMMAND;
+const CS: Mods = Mods::COMMAND.plus(Mods::SHIFT);
+
+#[cfg(feature = "git")]
+fn git_cmd(id: &'static str, s: &Tabs) -> Command {
+    Command::Module {
+        id,
+        path: s.active_path().map(Path::to_path_buf).unwrap_or_default(),
+        arg: String::new(),
+    }
+}
+
+fn table_cmd(s: &Tabs, op: TableOp) -> Option<Command> {
+    s.active_path()
+        .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
+        .map(|_| Command::Table(op))
+}
+
+#[cfg(feature = "pdf")]
+fn active(s: &Tabs) -> Option<PathBuf> {
+    s.active_path().map(Path::to_path_buf)
+}
+
+fn active_real(s: &Tabs) -> Option<PathBuf> {
+    s.active_path()
+        .filter(|p| !s.is_untitled(p))
+        .map(Path::to_path_buf)
+}
+
+fn active_untitled(s: &Tabs) -> Option<PathBuf> {
+    s.active_path()
+        .filter(|p| s.is_untitled(p))
+        .map(Path::to_path_buf)
+}
+
+macro_rules! cmd {
+    ($id:expr, $title:expr, $menu:expr, $sc:expr, $make:expr) => {
+        CommandInfo {
+            id: $id,
+            title: $title,
+            menu: $menu,
+            group: None,
+            shortcut: $sc,
+            extra_shortcut: None,
+            make: $make,
+        }
+    };
+    ($id:expr, $title:expr, $menu:expr, $sc:expr, $extra:expr, $make:expr) => {
+        CommandInfo {
+            id: $id,
+            title: $title,
+            menu: $menu,
+            group: None,
+            shortcut: $sc,
+            extra_shortcut: $extra,
+            make: $make,
+        }
+    };
+}
+
+pub(super) fn cannot_reload(path: &Path, error: &str) -> String {
+    fill(
+        tr("Cannot reload {path}: {error}"),
+        &[("path", &path.display().to_string()), ("error", error)],
+    )
+}
+
+fn cannot_open(path: &Path, error: &str) -> String {
+    fill(
+        tr("Cannot open {path}: {error}"),
+        &[("path", &path.display().to_string()), ("error", error)],
+    )
+}
+
+pub const FONT_MIN: f32 = 6.0;
+pub const FONT_MAX: f32 = 60.0;
+
+static COMMANDS: &[CommandInfo] = &[
+    cmd!(
+        "file.new_note",
+        crate::tr_noop!("New note"),
+        Some("File"),
+        sc(C, Key::N),
+        |_| Some(Command::NewNote { dir: None })
+    ),
+    cmd!(
+        "file.new_folder",
+        crate::tr_noop!("New folder"),
+        Some("File"),
+        None,
+        |_| { Some(Command::NewFolder { parent: None }) }
+    ),
+    cmd!(
+        "file.open",
+        crate::tr_noop!("Open file..."),
+        Some("File"),
+        None,
+        |_| Some(Command::OpenFileDialog)
+    ),
+    cmd!(
+        "app.settings",
+        crate::tr_noop!("Settings..."),
+        Some("File"),
+        sc(C, Key::Comma),
+        |_| Some(Command::OpenSettings)
+    ),
+    cmd!(
+        "file.quick_open",
+        crate::tr_noop!("Quick open"),
+        Some("File"),
+        sc(C, Key::O),
+        |_| Some(Command::QuickOpen)
+    ),
+    cmd!(
+        "file.save",
+        crate::tr_noop!("Save"),
+        Some("File"),
+        sc(C, Key::S),
+        |s| s.active.is_some().then_some(Command::Save)
+    ),
+    #[cfg(feature = "pdf")]
+    cmd!(
+        "file.export_pdf",
+        crate::tr_noop!("Export PDF..."),
+        Some("File"),
+        None,
+        |s| active(s)
+            .filter(|p| matches!(
+                iron_sheets_core::FileKind::from_path(p),
+                iron_sheets_core::FileKind::Typst
+            ))
+            .map(|_| Command::ExportPdf)
+    ),
+    cmd!(
+        "file.save_as",
+        crate::tr_noop!("Save as..."),
+        Some("File"),
+        sc(CS, Key::S),
+        |s| active_untitled(s).map(|path| Command::SaveAs {
+            path,
+            after: AfterSave::Nothing
+        })
+    ),
+    cmd!(
+        "file.save_all",
+        crate::tr_noop!("Save all"),
+        Some("File"),
+        None,
+        |_| Some(Command::SaveAll)
+    ),
+    cmd!(
+        "file.rename",
+        crate::tr_noop!("Rename file..."),
+        Some("File"),
+        sc(Mods::NONE, Key::F2),
+        |s| active_real(s).map(|path| Command::Rename { path })
+    ),
+    cmd!(
+        "file.trash",
+        crate::tr_noop!("Move file to trash"),
+        Some("File"),
+        None,
+        |s| active_real(s).map(|path| Command::Trash { path })
+    ),
+    cmd!(
+        "file.reveal",
+        crate::tr_noop!("Reveal in file manager"),
+        Some("File"),
+        None,
+        |s| active_real(s).map(Command::RevealInFileManager)
+    ),
+    cmd!(
+        "file.open_external",
+        crate::tr_noop!("Open in default app"),
+        Some("File"),
+        None,
+        |s| active_real(s).map(Command::OpenExternal)
+    ),
+    cmd!(
+        "file.copy_path",
+        crate::tr_noop!("Copy path"),
+        Some("File"),
+        None,
+        |s| { active_real(s).map(Command::CopyPath) }
+    ),
+    cmd!(
+        "tab.new",
+        crate::tr_noop!("New tab"),
+        Some("File"),
+        sc(C, Key::T),
+        |_| Some(Command::NewTab)
+    ),
+    #[cfg(feature = "webview")]
+    cmd!(
+        "web.new",
+        crate::tr_noop!("New browser tab"),
+        Some("File"),
+        sc(CS, Key::O),
+        |_| Some(Command::OpenWeb {
+            url: String::new(),
+            new_tab: true
+        })
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
+        "collab.share",
+        crate::tr_noop!("Share note"),
+        Some("File"),
+        None,
+        |s| { active_real(s).map(|_| Command::Collab(crate::collab::session::Op::Share)) }
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
+        "collab.join",
+        crate::tr_noop!("Join shared note..."),
+        Some("File"),
+        None,
+        |_| Some(Command::Collab(crate::collab::session::Op::OpenPanel))
+    ),
+    cmd!(
+        "file.new_untitled",
+        crate::tr_noop!("New untitled note"),
+        Some("File"),
+        None,
+        |_| Some(Command::StartUntitled {
+            text: String::new()
+        })
+    ),
+    cmd!(
+        "tab.close",
+        crate::tr_noop!("Close tab"),
+        Some("File"),
+        sc(C, Key::W),
+        |s| s.active.map(|_| Command::CloseActiveTab)
+    ),
+    cmd!(
+        "tab.close_all",
+        crate::tr_noop!("Close all tabs"),
+        None,
+        None,
+        |s| (!s.tabs.is_empty()).then_some(Command::CloseAllTabs)
+    ),
+    cmd!(
+        "tab.close_right",
+        crate::tr_noop!("Close tabs to the right"),
+        None,
+        None,
+        |s| s
+            .active
+            .filter(|&i| i + 1 < s.tabs.len())
+            .map(Command::CloseTabsToRight)
+    ),
+    cmd!(
+        "tab.reopen",
+        crate::tr_noop!("Reopen closed tab"),
+        Some("File"),
+        sc(CS, Key::T),
+        |s| (!s.closed.is_empty()).then_some(Command::ReopenClosedTab)
+    ),
+    cmd!(
+        "app.quit",
+        crate::tr_noop!("Quit"),
+        Some("File"),
+        None,
+        |_| Some(Command::Quit)
+    ),
+    cmd!(
+        "edit.find",
+        crate::tr_noop!("Find in note"),
+        Some("Edit"),
+        sc(C, Key::F),
+        |s| s.active.is_some().then_some(Command::FindInNote)
+    ),
+    cmd!(
+        "edit.search",
+        crate::tr_noop!("Search in workspace"),
+        Some("Edit"),
+        sc(CS, Key::F),
+        |_| Some(Command::GlobalSearch { query: None })
+    ),
+    cmd!(
+        "edit.palette",
+        crate::tr_noop!("Command palette"),
+        Some("Edit"),
+        sc(C, Key::P),
+        |_| Some(Command::CommandPalette)
+    ),
+    cmd!(
+        "table.row_above",
+        crate::tr_noop!("Table: insert row above"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::InsertRow { below: false })
+    ),
+    cmd!(
+        "table.row_below",
+        crate::tr_noop!("Table: insert row below"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::InsertRow { below: true })
+    ),
+    cmd!(
+        "table.delete_row",
+        crate::tr_noop!("Table: delete row"),
+        None,
+        None,
+        |s| { table_cmd(s, TableOp::DeleteRow) }
+    ),
+    cmd!(
+        "table.col_left",
+        crate::tr_noop!("Table: insert column left"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::InsertCol { right: false })
+    ),
+    cmd!(
+        "table.col_right",
+        crate::tr_noop!("Table: insert column right"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::InsertCol { right: true })
+    ),
+    cmd!(
+        "table.delete_col",
+        crate::tr_noop!("Table: delete column"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::DeleteCol)
+    ),
+    cmd!(
+        "table.clear_row",
+        crate::tr_noop!("Table: clear row"),
+        None,
+        None,
+        |s| { table_cmd(s, TableOp::ClearRow) }
+    ),
+    cmd!(
+        "table.clear_col",
+        crate::tr_noop!("Table: clear column"),
+        None,
+        None,
+        |s| { table_cmd(s, TableOp::ClearCol) }
+    ),
+    cmd!(
+        "table.align_left",
+        crate::tr_noop!("Table: align column left"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::Align(Align::Left))
+    ),
+    cmd!(
+        "table.align_center",
+        crate::tr_noop!("Table: align column center"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::Align(Align::Center))
+    ),
+    cmd!(
+        "table.align_right",
+        crate::tr_noop!("Table: align column right"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::Align(Align::Right))
+    ),
+    cmd!(
+        "table.align_none",
+        crate::tr_noop!("Table: remove column alignment"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::Align(Align::None))
+    ),
+    cmd!(
+        "table.format",
+        crate::tr_noop!("Table: format"),
+        None,
+        None,
+        |s| table_cmd(s, TableOp::Format)
+    ),
+    cmd!(
+        "table.insert",
+        crate::tr_noop!("Insert table"),
+        None,
+        None,
+        |s| s
+            .active_path()
+            .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
+            .map(|_| Command::InsertTable)
+    ),
+    cmd!(
+        "vlinks.convert",
+        crate::tr_noop!("Convert virtual link to real link"),
+        None,
+        None,
+        |s| s
+            .active_path()
+            .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
+            .map(|_| Command::ConvertVirtualLink)
+    ),
+    cmd!(
+        "nav.back",
+        crate::tr_noop!("Navigate back"),
+        Some("Edit"),
+        sc(Mods::ALT, Key::ArrowLeft),
+        |s| s
+            .active_tab()
+            .filter(|t| t.can_back())
+            .map(|_| Command::HistoryBack)
+    ),
+    cmd!(
+        "nav.forward",
+        crate::tr_noop!("Navigate forward"),
+        Some("Edit"),
+        sc(Mods::ALT, Key::ArrowRight),
+        |s| s
+            .active_tab()
+            .filter(|t| t.can_forward())
+            .map(|_| Command::HistoryForward)
+    ),
+    cmd!(
+        "tab.next",
+        crate::tr_noop!("Next tab"),
+        Some("Edit"),
+        sc(Mods::CTRL, Key::Tab),
+        |_| Some(Command::NextTab)
+    ),
+    cmd!(
+        "tab.prev",
+        crate::tr_noop!("Previous tab"),
+        Some("Edit"),
+        sc(Mods::CTRL.plus(Mods::SHIFT), Key::Tab),
+        |_| Some(Command::PrevTab)
+    ),
+    cmd!(
+        "view.sidebar",
+        crate::tr_noop!("Toggle sidebar"),
+        Some("View"),
+        sc(C, Key::B),
+        sc(C, Key::Backslash),
+        |_| Some(Command::ToggleSidebar)
+    )
+    .in_group(SIDEBAR),
+    cmd!(
+        "view.focus_sidebar",
+        crate::tr_noop!("Focus sidebar"),
+        Some("View"),
+        sc(CS, Key::E),
+        |_| Some(Command::FocusSidebar)
+    )
+    .in_group(SIDEBAR),
+    cmd!(
+        "view.wrap",
+        crate::tr_noop!("Toggle line wrap"),
+        Some("View"),
+        sc(Mods::ALT, Key::Z),
+        |_| Some(Command::ToggleWrap)
+    ),
+    cmd!(
+        "view.typewriter",
+        crate::tr_noop!("Toggle typewriter mode"),
+        Some("View"),
+        None,
+        |_| Some(Command::ToggleTypewriter)
+    ),
+    cmd!(
+        "view.files",
+        crate::tr_noop!("Show files"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Files))
+    )
+    .in_group(SIDEBAR),
+    cmd!(
+        "view.search",
+        crate::tr_noop!("Show search"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Search))
+    )
+    .in_group(SIDEBAR),
+    cmd!(
+        "view.outline",
+        crate::tr_noop!("Show outline"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Outline))
+    )
+    .in_group(SIDEBAR),
+    cmd!(
+        "view.links",
+        crate::tr_noop!("Show links"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Links))
+    )
+    .in_group(SIDEBAR),
+    cmd!(
+        "view.symbols",
+        crate::tr_noop!("Show symbols"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Symbols))
+    )
+    .in_group(SIDEBAR),
+    #[cfg(feature = "calendar")]
+    cmd!(
+        "view.calendar",
+        crate::tr_noop!("Show calendar"),
+        Some("View"),
+        None,
+        |_| { Some(Command::SetSidebarView(SidebarView::Calendar)) }
+    )
+    .in_group(SIDEBAR),
+    #[cfg(feature = "plugins")]
+    cmd!(
+        "view.plugins",
+        crate::tr_noop!("Show plugin panels"),
+        Some("View"),
+        None,
+        |_| { Some(Command::SetSidebarView(SidebarView::Plugins)) }
+    ),
+    #[cfg(feature = "calendar")]
+    cmd!(
+        "calendar.today",
+        crate::tr_noop!("Open today's daily note"),
+        Some("File"),
+        None,
+        |_| Some(Command::OpenDaily(None))
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "view.git",
+        crate::tr_noop!("Show Git changes"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::Git))
+    )
+    .in_group(SIDEBAR),
+    #[cfg(feature = "git")]
+    cmd!("git.push", crate::tr_noop!("Git: push"), None, None, |s| {
+        Some(git_cmd("git.push", s))
+    }),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.pull",
+        crate::tr_noop!("Git: pull (fast-forward only)"),
+        None,
+        None,
+        |s| Some(git_cmd("git.pull", s))
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.fetch",
+        crate::tr_noop!("Git: fetch"),
+        None,
+        None,
+        |s| Some(git_cmd("git.fetch", s))
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.branches",
+        crate::tr_noop!("Git: switch branch..."),
+        None,
+        None,
+        |s| { Some(git_cmd("git.branches", s)) }
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.stashes",
+        crate::tr_noop!("Git: stash..."),
+        None,
+        None,
+        |s| Some(git_cmd("git.stashes", s))
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.history",
+        crate::tr_noop!("Git: file history"),
+        None,
+        None,
+        |s| s.active_path().is_some().then(|| git_cmd("git.history", s))
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.remotes",
+        crate::tr_noop!("Git: manage remotes..."),
+        None,
+        None,
+        |s| { Some(git_cmd("git.remotes", s)) }
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.init",
+        crate::tr_noop!("Git: initialize repository"),
+        None,
+        None,
+        |s| { Some(git_cmd("git.init", s)) }
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.hunk",
+        crate::tr_noop!("Git: show the change at the caret"),
+        Some("Edit"),
+        sc(Mods::ALT, Key::H),
+        |s| Some(git_cmd("git.hunk", s))
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.hunk_next",
+        crate::tr_noop!("Git: next change"),
+        Some("Edit"),
+        sc(Mods::ALT, Key::CloseBracket),
+        |s| Some(git_cmd("git.hunk_next", s))
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.hunk_prev",
+        crate::tr_noop!("Git: previous change"),
+        Some("Edit"),
+        sc(Mods::ALT, Key::OpenBracket),
+        |s| Some(git_cmd("git.hunk_prev", s))
+    ),
+    #[cfg(feature = "git")]
+    cmd!(
+        "git.undo_discard",
+        crate::tr_noop!("Git: undo last discard"),
+        None,
+        None,
+        |s| Some(git_cmd("git.undo_discard", s))
+    ),
+    cmd!(
+        "view.source",
+        crate::tr_noop!("Source mode"),
+        Some("View"),
+        sc(Mods::ALT, Key::Num1),
+        |_| Some(Command::SetViewMode(ViewMode::Source))
+    )
+    .in_group(EDITOR_MODE),
+    cmd!(
+        "view.split",
+        crate::tr_noop!("Split mode"),
+        Some("View"),
+        sc(Mods::ALT, Key::Num3),
+        |_| Some(Command::SetViewMode(ViewMode::Split))
+    )
+    .in_group(EDITOR_MODE),
+    cmd!(
+        "view.preview",
+        crate::tr_noop!("Preview mode"),
+        Some("View"),
+        sc(Mods::ALT, Key::Num4),
+        |_| Some(Command::SetViewMode(ViewMode::Preview))
+    )
+    .in_group(EDITOR_MODE),
+    cmd!(
+        "view.live",
+        crate::tr_noop!("Live preview mode"),
+        Some("View"),
+        sc(Mods::ALT, Key::Num2),
+        |_| Some(Command::SetViewMode(ViewMode::Live))
+    )
+    .in_group(EDITOR_MODE),
+    cmd!(
+        "view.cycle",
+        crate::tr_noop!("Cycle view mode"),
+        Some("View"),
+        sc(C, Key::E),
+        |_| Some(Command::CycleViewMode)
+    )
+    .in_group(EDITOR_MODE),
+    cmd!(
+        "view.sync",
+        crate::tr_noop!("Toggle synchronized scrolling"),
+        Some("View"),
+        None,
+        |_| Some(Command::ToggleSyncScroll)
+    )
+    .in_group(EDITOR_MODE),
+    cmd!(
+        "view.full_width",
+        crate::tr_noop!("Toggle preview full width"),
+        Some("View"),
+        None,
+        |_| Some(Command::TogglePreviewFullWidth)
+    )
+    .in_group(EDITOR_MODE),
+    cmd!(
+        "view.theme_system",
+        crate::tr_noop!("Theme: system"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetTheme(ThemePref::System))
+    )
+    .in_group(THEME),
+    cmd!(
+        "view.theme_light",
+        crate::tr_noop!("Theme: light"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetTheme(ThemePref::Light))
+    )
+    .in_group(THEME),
+    cmd!(
+        "view.theme_dark",
+        crate::tr_noop!("Theme: dark"),
+        Some("View"),
+        None,
+        |_| { Some(Command::SetTheme(ThemePref::Dark)) }
+    )
+    .in_group(THEME),
+    cmd!(
+        "view.zoom_in",
+        crate::tr_noop!("Zoom in"),
+        Some("View"),
+        sc(C, Key::Plus),
+        sc(C, Key::Equals),
+        |_| Some(Command::ZoomIn)
+    )
+    .in_group(ZOOM),
+    cmd!(
+        "view.zoom_out",
+        crate::tr_noop!("Zoom out"),
+        Some("View"),
+        sc(C, Key::Minus),
+        |_| Some(Command::ZoomOut)
+    )
+    .in_group(ZOOM),
+    cmd!(
+        "view.zoom_reset",
+        crate::tr_noop!("Reset zoom and font sizes"),
+        Some("View"),
+        sc(C, Key::Num0),
+        |_| Some(Command::ZoomReset)
+    )
+    .in_group(ZOOM),
+    cmd!(
+        "view.font_up",
+        crate::tr_noop!("Larger editor and preview font"),
+        None,
+        None,
+        |_| Some(Command::FontZoom(1))
+    ),
+    cmd!(
+        "view.font_down",
+        crate::tr_noop!("Smaller editor and preview font"),
+        None,
+        None,
+        |_| Some(Command::FontZoom(-1))
+    ),
+    cmd!(
+        "view.perf",
+        crate::tr_noop!("Toggle performance overlay"),
+        Some("View"),
+        sc(Mods::NONE, Key::F12),
+        |_| Some(Command::TogglePerfOverlay)
+    ),
+    cmd!(
+        "view.professional",
+        crate::tr_noop!("Toggle professional mode"),
+        Some("View"),
+        None,
+        |_| Some(Command::ToggleProfessional)
+    ),
+    cmd!(
+        "view.themes_folder",
+        crate::tr_noop!("Open themes folder"),
+        Some("View"),
+        None,
+        |_| Some(Command::OpenThemesFolder)
+    ),
+    cmd!(
+        "view.snippets_folder",
+        crate::tr_noop!("Open snippets folder"),
+        Some("View"),
+        None,
+        |_| Some(Command::OpenSnippetsFolder)
+    ),
+    cmd!(
+        "view.reload_themes",
+        crate::tr_noop!("Reload themes and snippets"),
+        Some("View"),
+        None,
+        |_| Some(Command::ReloadThemes)
+    ),
+    cmd!(
+        "ws.add_folder",
+        crate::tr_noop!("Add folder to workspace..."),
+        Some("Workspace"),
+        None,
+        |_| Some(Command::AddRootDialog)
+    ),
+    cmd!(
+        "ws.add_folder_path",
+        crate::tr_noop!("Add folder by path..."),
+        Some("Workspace"),
+        None,
+        |_| Some(Command::AddRootByPath)
+    ),
+    cmd!(
+        "ws.undo_remove",
+        crate::tr_noop!("Undo remove folder"),
+        Some("Workspace"),
+        None,
+        |_| Some(Command::UndoRemoveRoot)
+    ),
+    cmd!(
+        "ws.new",
+        crate::tr_noop!("New workspace..."),
+        Some("Workspace"),
+        None,
+        |_| Some(Command::NewWorkspace)
+    ),
+    cmd!(
+        "ws.rename",
+        crate::tr_noop!("Rename workspace..."),
+        Some("Workspace"),
+        None,
+        |_| Some(Command::RenameWorkspace)
+    ),
+    cmd!(
+        "ws.delete",
+        crate::tr_noop!("Delete workspace..."),
+        Some("Workspace"),
+        None,
+        |_| Some(Command::DeleteWorkspace)
+    ),
+    cmd!(
+        "ws.rescan",
+        crate::tr_noop!("Rescan workspace"),
+        Some("Workspace"),
+        None,
+        |_| Some(Command::Rescan)
+    ),
+    #[cfg(feature = "plugins")]
+    cmd!(
+        "plugins.reload",
+        crate::tr_noop!("Plugins: reload"),
+        None,
+        None,
+        |_| Some(Command::Plugin {
+            id: Arc::from("@reload"),
+            arg: String::new()
+        })
+    ),
+    #[cfg(feature = "plugins")]
+    cmd!(
+        "plugins.folder",
+        crate::tr_noop!("Plugins: open folder"),
+        None,
+        None,
+        |_| {
+            Some(Command::Plugin {
+                id: Arc::from("@folder"),
+                arg: String::new(),
+            })
+        }
+    ),
+    cmd!(
+        "help.about",
+        crate::tr_noop!("About iron sheets"),
+        Some("Help"),
+        None,
+        |_| Some(Command::About)
+    ),
+];
+
+pub fn all_commands() -> &'static [CommandInfo] {
+    COMMANDS
+}
+
+pub fn hidden(config: &iron_sheets_core::config::AppConfig, id: &str) -> bool {
+    (id == "view.live" && !config.module_live)
+        || (id.starts_with("plugins.") && !config.module_plugins)
+        || (id.starts_with("vlinks.") && !config.module_vlinks)
+}
+
+fn parent_of(p: &Path) -> PathBuf {
+    p.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+fn prompt_submit(state: &mut CoreMut<'_>, action: PromptAction, value: String) {
+    match action {
+        PromptAction::SaveUntitled { path, dir, after } => match save_target(&dir, &value) {
+            Ok(to) => save_untitled_as(state, &path, &to, after),
+            Err(e) => state
+                .status
+                .error(fill(tr("Cannot save: {error}"), &[("error", &e)])),
+        },
+        PromptAction::NewNote { dir } => files::create_note(state, &dir, &value),
+        PromptAction::NewFolder { parent } => files::create_folder(state, &parent, &value),
+        PromptAction::Rename { path } => files::rename(state, path, value),
+        PromptAction::NewWorkspace => workspace::create(state, value),
+        PromptAction::RenameWorkspace => workspace::rename(state, value),
+    }
+}
+
+#[must_use = "a returned command needs the frontend"]
+pub fn execute<U>(
+    state: &mut AppState<U>,
+    platform: &mut dyn Platform,
+    cmd: Command,
+) -> Option<Command> {
+    #[cfg(feature = "webview")]
+    let cmd = crate::webview::execute(state, cmd)?;
+    #[cfg(feature = "collab")]
+    let cmd = crate::collab::session::execute(state, cmd)?;
+    execute_inner(&mut state.core_mut(), platform, cmd)
+}
+
+fn execute_inner(
+    state: &mut CoreMut<'_>,
+    platform: &mut dyn Platform,
+    cmd: Command,
+) -> Option<Command> {
+    match cmd {
+        c @ (Command::AddRootDialog
+        | Command::OpenFileDialog
+        | Command::ExportPdf
+        | Command::SaveAsDialog { .. }) => Some(c),
+        Command::SaveAs { path, after }
+            if state.workspace.roots.is_empty()
+                && state.dialogs.native_ok
+                && state.tabs.is_untitled(&path) =>
+        {
+            Some(Command::SaveAsDialog { path, after })
+        }
+        cmd => {
+            execute_core(state, platform, cmd);
+            state.ensure_tab();
+            None
+        }
+    }
+}
+
+fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Command) {
+    use Command::*;
+    if matches!(
+        cmd,
+        OpenPath { .. }
+            | OpenLink { .. }
+            | ActivateTab(_)
+            | NextTab
+            | PrevTab
+            | CloseTab(_)
+            | CloseActiveTab
+            | NewTab
+            | HistoryBack
+            | HistoryForward
+    ) {
+        *state.pending_link = None;
+    }
+    #[cfg(feature = "pdf-view")]
+    if matches!(cmd, OpenPdf { .. }) {
+        *state.pending_link = None;
+    }
+    match cmd {
+        Module { id, path, arg } => state.modules.on_command(
+            id,
+            &path,
+            &arg,
+            &mut crate::modules::ModuleCx {
+                waker: state.waker,
+                commands: state.commands,
+            },
+        ),
+        #[cfg(feature = "plugins")]
+        Plugin { id, arg } => crate::plugins::run(state, &id, arg),
+        #[cfg(feature = "git")]
+        GitHunk { path, mark, stage } => {
+            let text = state.docs.get(&path).map(|d| d.text.clone());
+            if let (Some(text), Some(g)) = (
+                text,
+                state
+                    .modules
+                    .get_mut::<crate::git::GitModule>(crate::modules::GIT),
+            ) {
+                g.hunk_op(&path, mark, text, stage);
+            }
+        }
+        OpenPath {
+            path,
+            new_tab,
+            line,
+        } => open_path(state, path, new_tab, line),
+        OpenLink {
+            note,
+            heading,
+            from,
+            new_tab,
+        } => {
+            let new_tab = new_tab != state.config.links_new_tab;
+            open_link(state, &note, heading.as_deref(), from, new_tab)
+        }
+        #[cfg(feature = "pdf-view")]
+        OpenPdf {
+            path,
+            page,
+            selection,
+            new_tab,
+        } => {
+            let new_tab = new_tab != state.config.links_new_tab;
+            nav::open_pdf(state, path, new_tab, page, selection);
+        }
+        #[cfg(feature = "calendar")]
+        OpenDaily(date) => crate::calendar::open_daily(state, date),
+        CreateLinkedNote {
+            note,
+            from,
+            new_tab,
+        } => create_linked_note(state, &note, from.as_deref(), new_tab),
+        OpenUrl(url) => nav::open_url(state, &url),
+        #[cfg(feature = "webview")]
+        OpenWeb { .. } | Web { .. } => {}
+        ReopenClosedTab => {
+            if let Some(c) = state.tabs.closed.pop() {
+                open_path(state, c.path.clone(), true, None);
+                if let Some(t) = state
+                    .tabs
+                    .active
+                    .and_then(|a| state.tabs.tabs.get_mut(a))
+                    .filter(|t| t.path == c.path)
+                {
+                    let (history, hist_state, pos) = c.into_history();
+                    t.set_history(history, hist_state, pos);
+                }
+            }
+        }
+        HistoryBack | HistoryForward => nav::history(state, matches!(cmd, HistoryBack)),
+        RetryOpen(i) => {
+            if let Some(t) = state.tabs.tabs.get_mut(i) {
+                t.load_error = None;
+            }
+        }
+        NewTab => tabs::new_tab(state),
+        StartUntitled { text } => tabs::start_untitled(state, &text),
+        CloseTab(i) => request_close(state, i),
+        CloseActiveTab => {
+            if let Some(i) = state.tabs.active {
+                request_close(state, i);
+            }
+        }
+        CloseOtherTabs(keep) => close_tabs(state, |j| j != keep),
+        CloseTabsToRight(i) => close_tabs(state, |j| j > i),
+        CloseAllTabs => close_tabs(state, |_| true),
+        CloseTabByPath { path, discard } => tabs::close_by_path(state, &path, discard),
+        ActivateTab(i) => tabs::activate(state, i),
+        NextTab | PrevTab => tabs::cycle(state, matches!(cmd, NextTab)),
+        Save => {
+            if let Some(p) = state.active_path() {
+                save_one_parts(state, p);
+            }
+        }
+        SaveAs { path, after } => save::prompt_save_as(state, platform, path, after),
+        SaveAsTo { from, to, after } => save_untitled_as(state, &from, &to, after),
+        SaveAll => save_all_force_inner(state),
+        ReloadDoc(p) => save::reload(state, p),
+        SaveAgain(p) => save::save_again(state, &p),
+        KeepMine(p) => save::keep_mine(state, &p),
+        Quit => save::quit(state),
+        QuitNow => save::quit_now(state, platform),
+        NewNote { dir } => files::new_note_prompt(state, dir),
+        NewFolder { parent } => files::new_folder_prompt(state, parent),
+        Rename { .. } if state.dialogs.current.is_some() => {}
+        Rename { path } => files::rename_prompt(state, path),
+        Move {
+            from,
+            to,
+            links,
+            dnd,
+        } => crate::sidebar::moves::mv_inner(state, from, to, links, dnd),
+        Trash { path } => files::trash(state, path),
+        SetConfirmTrash(on) => {
+            state.config.confirm_trash = on;
+            state.touch_config();
+        }
+        TrashConfirmed(path) => files::trash_confirmed(state, path),
+        RevealInFileManager(p) => files::reveal(state, p),
+        OpenExternal(p) => files::open_external(state, &p),
+        CopyPath(p) => {
+            platform.clipboard_set(&p.display().to_string());
+            state.status.info(tr("Path copied"));
+        }
+        PromptSubmit(a, v) => prompt_submit(state, a, v),
+        AddRootByPath => workspace::add_root_by_path(state),
+        AddRoot(p) => add_root(state, &p),
+        RemoveRoot(i) => workspace::remove_root(state, i),
+        UndoRemoveRoot => workspace::undo_remove_root(state),
+        SetTreeSort(sort) => {
+            state.workspace.tree_sort = sort;
+            state.tree.set_sort(sort);
+            state.flush_session_async();
+        }
+        CollapseTree => state.tree.collapse_all(),
+        SwitchWorkspace(n) => switch_workspace(state, &n, false),
+        SwitchWorkspaceForce(n) => switch_workspace(state, &n, true),
+        NewWorkspace => state.dialogs.prompt(
+            tr("New workspace"),
+            tr("Workspace name"),
+            "",
+            PromptAction::NewWorkspace,
+        ),
+        RenameWorkspace => {
+            let n = state.workspace.name.clone();
+            state.dialogs.prompt(
+                tr("Rename workspace"),
+                tr("New name"),
+                &n,
+                PromptAction::RenameWorkspace,
+            );
+        }
+        DeleteWorkspace => workspace::delete_prompt(state),
+        DeleteWorkspaceConfirmed(n) => workspace::delete_confirmed(state, n),
+        DeleteWorkspaceForce(n) => workspace::delete_force(state, &n),
+        Rescan => workspace::rescan(state),
+        InsertText(text) => edit::insert_text(state, text),
+        ApplyEdit {
+            path,
+            range,
+            insert,
+            select,
+        } => edit::apply_edit(state, &path, range, insert, select),
+        Apply(path, tx) => apply_transaction(state, &path, tx),
+        Table(op) => edit::table(state, op),
+        InsertTable => edit::insert_table(state),
+        ConvertVirtualLink => crate::vlinks::convert(state),
+        ScrollToLine(l) => edit::scroll_to_line(state, l),
+        cmd => view::execute(state, cmd),
+    }
+}
+
+#[cfg(test)]
+mod tests;

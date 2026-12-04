@@ -91,7 +91,7 @@ fn bench_frame_state(c: &mut Criterion) {
                 }
             }
             if let Some(p) = state.active_path()
-                && let Some(doc) = state.docs.get(&p)
+                && let Some(doc) = state.docs.get_mut(&p)
             {
                 state.stats.update(&p, doc, Some(0));
             }

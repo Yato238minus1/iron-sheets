@@ -1,5 +1,3 @@
-//! Property tests of the text model against a naive reference (`Vec<char>` text, per-position arithmetic), a seeded loop
-//! (no proptest in the tree), plus the grouping table and the 20 MB timing probe.
 use super::buffer::LineIndex;
 use super::history::History;
 use super::selection::{Sel, Selections};
@@ -26,7 +24,6 @@ fn piece(r: &mut Lcg) -> String {
     (0..r.next(5)).map(|_| BITS[r.next(BITS.len())]).collect()
 }
 
-/// Byte offset of every char position (and the end).
 fn offsets(chars: &[char]) -> Vec<usize> {
     let mut v = vec![0];
     for c in chars {
@@ -35,7 +32,6 @@ fn offsets(chars: &[char]) -> Vec<usize> {
     v
 }
 
-/// A random transaction as char-coordinate edits (sorted, disjoint, adjacent allowed).
 fn random_edits(r: &mut Lcg, len: usize) -> Vec<(Range<usize>, String)> {
     let k = if r.next(10) == 0 {
         5 + r.next(8)
@@ -67,7 +63,6 @@ fn ref_apply(chars: &mut Vec<char>, edits: &[(Range<usize>, String)]) {
     }
 }
 
-/// Reference `map` in chars (edits are in char coordinates, so this also checks the byte/char bookkeeping).
 fn ref_map(edits: &[(Range<usize>, String)], p: usize, assoc: Assoc) -> usize {
     let mut shift = 0isize;
     for (r, s) in edits {
@@ -93,7 +88,6 @@ fn ref_map(edits: &[(Range<usize>, String)], p: usize, assoc: Assoc) -> usize {
     (p as isize + shift) as usize
 }
 
-/// The incrementally kept line index equals a fresh build.
 fn check_index(doc: &mut Doc, ctx: &str) {
     let fresh = LineIndex::new(&doc.text);
     assert_eq!(doc.line_index(), &fresh, "{ctx}");
@@ -122,7 +116,6 @@ fn transactions_agree_with_the_reference_model() {
             let old = doc.text.clone();
             let ctx = format!("seed {seed} step {step}");
 
-            // Map: against the reference, monotone, on char boundaries of the new text.
             let mut new_chars = chars.clone();
             ref_apply(&mut new_chars, &edits);
             let new_offs = offsets(&new_chars);
@@ -140,7 +133,6 @@ fn transactions_agree_with_the_reference_model() {
                 }
             }
 
-            // Selections against a naive endpoint-by-endpoint mapping.
             let sels: Vec<Sel> = (0..1 + r.next(4))
                 .map(|_| Sel::new(offs[r.next(chars.len() + 1)], offs[r.next(chars.len() + 1)]))
                 .collect();
@@ -177,7 +169,6 @@ fn transactions_agree_with_the_reference_model() {
                 "{ctx}: primary kept"
             );
 
-            // Apply: text, line index, counts, invert round trip.
             doc.apply(tx.clone()).expect("valid transaction");
             let inverse = tx.invert(&old);
             chars = new_chars;
@@ -207,11 +198,11 @@ fn invalid_transactions_change_nothing() {
         vec![Edit {
             range: 2..2,
             insert: "x".into(),
-        }], // inside é
+        }],
         vec![Edit {
             range: 0..9,
             insert: "x".into(),
-        }], // out of bounds
+        }],
         vec![
             Edit {
                 range: 3..4,
@@ -221,7 +212,7 @@ fn invalid_transactions_change_nothing() {
                 range: 1..2,
                 insert: String::new(),
             },
-        ], // unsorted
+        ],
         vec![
             Edit {
                 range: 0..2,
@@ -231,7 +222,7 @@ fn invalid_transactions_change_nothing() {
                 range: 1..3,
                 insert: String::new(),
             },
-        ], // overlap
+        ],
     ] {
         assert!(
             doc.apply(Transaction {
@@ -292,7 +283,6 @@ fn undo_then_redo_is_identity_and_the_bound_holds() {
         assert_eq!(up, down, "seed {seed}: redo walks the same states back");
         assert_eq!(doc.text, end);
         check_index(&mut doc, "");
-        // With the bound never hit (the default history) all the way back to the start is the original text.
     }
     let mut doc = Doc::scratch("start");
     for i in 0..50 {
@@ -320,7 +310,7 @@ fn an_oversized_edit_clears_the_history_instead_of_keeping_it() {
         .expect("valid");
     assert_eq!(doc.history.undo_groups(), 2);
     doc.apply(Transaction::one(1..101, "z".repeat(5000), Origin::Replace))
-        .expect("valid"); // above a quarter of the bound
+        .expect("valid");
     assert_eq!(
         (doc.history.undo_groups(), doc.history.undo_bytes()),
         (0, 0)
@@ -390,7 +380,6 @@ fn undoing_back_to_the_saved_text_is_clean() {
 
 #[test]
 fn map_of_two_inserts_at_one_position_is_pinned() {
-    // Two inserts at byte 1 ("ab"): the first edit takes the position, the second one only moves it.
     let tx = Transaction {
         edits: vec![
             Edit {
@@ -420,7 +409,6 @@ fn text_changed_behind_the_history_is_not_undone_into_garbage() {
     doc.touch();
     assert!(doc.undo().is_none());
     assert_eq!(doc.text, "xabczzz");
-    // The line index follows an edit made after the stale change.
     doc.apply(Transaction::one(0..0, "\n", Origin::Command))
         .expect("valid");
     check_index(&mut doc, "");
@@ -437,7 +425,6 @@ use Op::*;
 
 #[test]
 fn grouping_rules() {
-    // (name, ops with ms since the previous op, expected undo groups)
     type Row = (&'static str, Vec<(Op, u64)>, usize);
     let table: Vec<Row> = vec![
         (

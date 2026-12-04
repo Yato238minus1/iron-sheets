@@ -1,4 +1,3 @@
-//! Helpers for unit tests that need an `AppState` over a temporary vault (no UI toolkit involved).
 use crate::platform::Waker;
 use crate::state::{AppOptions, AppState};
 use iron_sheets_core::config::ViewMode;
@@ -13,7 +12,6 @@ impl Waker for NoopWaker {
     fn wake(&self) {}
 }
 
-/// A state whose single workspace root holds `files` (relative path, text); the index is settled.
 pub fn state_with(files: &[(&str, &str)]) -> (tempfile::TempDir, AppState) {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("vault");
@@ -27,7 +25,6 @@ pub fn state_with(files: &[(&str, &str)]) -> (tempfile::TempDir, AppState) {
     opts.paths = vec![root];
     opts.workspace = Some("test".into());
     let mut state = AppState::new(Arc::new(NoopWaker), opts, ());
-    // Tests start without the empty tab a real start opens.
     state.tabs.tabs.clear();
     state.tabs.active = None;
     assert!(
@@ -38,20 +35,17 @@ pub fn state_with(files: &[(&str, &str)]) -> (tempfile::TempDir, AppState) {
 }
 
 impl<U> crate::state::AppState<U> {
-    /// Path of a note of the vault created by `state_with`.
     pub fn vault_path(&self, rel: &str) -> PathBuf {
         self.workspace.roots[0].join(rel)
     }
 }
 
-/// Opens vault note `rel` as the active tab (no document is loaded).
 pub fn activate_tab(state: &mut AppState, rel: &str) {
     let p = state.vault_path(rel);
     let i = state.tabs.push_tab(p, ViewMode::Source, true);
     state.tabs.active = Some(i);
 }
 
-/// `state_with` over `n` tiny notes spread over 500 folders (ignored perf tests).
 pub fn state_with_many(n: usize) -> (tempfile::TempDir, AppState) {
     let files: Vec<(String, String)> = (0..n)
         .map(|i| {

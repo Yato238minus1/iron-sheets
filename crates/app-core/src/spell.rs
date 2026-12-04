@@ -1,0 +1,1406 @@
+use crate::i18n::{fill, tr};
+use crate::modules::{Deco, DecoStyle, Module, ModuleCx, SPELL};
+use crate::platform::Waker;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use spellbook::Dictionary;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::hash::BuildHasher;
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const DEBOUNCE: Duration = Duration::from_millis(400);
+const HOLD: Duration = Duration::from_millis(60);
+const MAX_CACHED: usize = 8192;
+const MAX_SUGGESTIONS: usize = 5;
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn is_apostrophe(c: char) -> bool {
+    c == '\'' || c == '\u{2019}'
+}
+
+pub fn candidates(text: &str, skip: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut si = 0;
+    let (mut chunk_end, mut chunk_ok) = (0usize, true);
+    let mut it = text.char_indices().peekable();
+    while let Some((start, c)) = it.next() {
+        if !is_word_char(c) {
+            continue;
+        }
+        let mut end = start + c.len_utf8();
+        while let Some(&(j, d)) = it.peek() {
+            let inner_apostrophe = is_apostrophe(d)
+                && text[j + d.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric);
+            if !is_word_char(d) && !inner_apostrophe {
+                break;
+            }
+            end = j + d.len_utf8();
+            it.next();
+        }
+        while si < skip.len() && skip[si].end <= start {
+            si += 1;
+        }
+        if start >= chunk_end {
+            let a = text[..start]
+                .rfind(char::is_whitespace)
+                .map_or(0, |i| i + 1);
+            chunk_end = text[end..]
+                .find(char::is_whitespace)
+                .map_or(text.len(), |i| end + i);
+            let chunk = &text[a..chunk_end];
+            chunk_ok = !(chunk.contains("://")
+                || chunk.contains('@')
+                || chunk.contains('/')
+                || chunk.contains('\\')
+                || chunk.starts_with("www."));
+        }
+        if skip.get(si).is_some_and(|s| s.start < end) || !chunk_ok || !is_prose(text, start, end) {
+            continue;
+        }
+        out.push(start..end);
+    }
+    out
+}
+
+fn is_prose(text: &str, start: usize, end: usize) -> bool {
+    let tok = &text[start..end];
+    if tok.chars().count() < 2 || tok.chars().any(|c| c.is_numeric() || c == '_') {
+        return false;
+    }
+    let mut prev_lower = false;
+    let mut upper = 0;
+    let mut letters = 0;
+    for c in tok.chars() {
+        if c.is_uppercase() {
+            if prev_lower {
+                return false;
+            }
+            upper += 1;
+        }
+        prev_lower = c.is_lowercase();
+        letters += c.is_alphabetic() as usize;
+    }
+    if upper == letters && letters <= 3 {
+        return false;
+    }
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    if matches!(before, Some('#' | '@' | '\\' | '<' | '/')) {
+        return false;
+    }
+    let dot_before = before == Some('.')
+        && text[..start]
+            .chars()
+            .rev()
+            .nth(1)
+            .is_some_and(char::is_alphanumeric);
+    let dot_after = after == Some('.')
+        && text[end + 1..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric);
+    !(dot_before || dot_after)
+}
+
+fn compound(text: &str, r: Range<usize>) -> Range<usize> {
+    let inside = |c: char| is_word_char(c) || is_apostrophe(c) || c == '-';
+    let edge = |c: char| is_apostrophe(c) || c == '-';
+    let start = text[..r.start]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| inside(c))
+        .last()
+        .map_or(r.start, |(i, _)| i);
+    let end = text[r.end..]
+        .char_indices()
+        .find(|&(_, c)| !inside(c))
+        .map_or(text.len(), |(i, _)| r.end + i);
+    let w = &text[start..end];
+    let s = start + (w.len() - w.trim_start_matches(edge).len());
+    s..s + w.trim_matches(edge).len()
+}
+
+pub fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
+    let at = at.min(text.len());
+    let inside = |c: char| c.is_alphanumeric() || is_apostrophe(c) || c == '_';
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| inside(c))
+        .last()
+        .map_or(at, |(i, _)| i);
+    let end = text[at..]
+        .char_indices()
+        .find(|&(_, c)| !inside(c))
+        .map_or(text.len(), |(i, _)| at + i);
+    let w = &text[start..end];
+    let trimmed = w.trim_matches(is_apostrophe);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let s = start + (w.len() - w.trim_start_matches(is_apostrophe).len());
+    Some(s..s + trimmed.len())
+}
+
+fn key_of(text: &str, skip: &[Range<usize>]) -> u64 {
+    FxBuildHasher.hash_one((text, skip))
+}
+
+type Bad = Arc<[Range<usize>]>;
+
+#[derive(Default)]
+struct ParaCache {
+    map: FxHashMap<u64, (Bad, Cell<u64>)>,
+    tick: Cell<u64>,
+}
+
+impl ParaCache {
+    fn stamp(&self) -> u64 {
+        self.tick.set(self.tick.get() + 1);
+        self.tick.get()
+    }
+
+    fn get(&self, key: u64) -> Option<&Bad> {
+        let (bad, used) = self.map.get(&key)?;
+        used.set(self.stamp());
+        Some(bad)
+    }
+
+    fn insert(&mut self, key: u64, bad: Bad) {
+        let t = self.stamp();
+        self.map.insert(key, (bad, Cell::new(t)));
+        if self.map.len() > MAX_CACHED {
+            let mut used: Vec<u64> = self.map.values().map(|(_, u)| u.get()).collect();
+            let half = used.len() / 2;
+            let cut = *used.select_nth_unstable(half).1;
+            self.map.retain(|_, (_, u)| u.get() > cut);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LangState {
+    Loaded { ms: u32 },
+    Off,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LangInfo {
+    pub id: String,
+    pub state: LangState,
+}
+
+fn expand_home(dir: &str) -> PathBuf {
+    match dir.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .unwrap_or_default();
+            Path::new(&home).join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(dir),
+    }
+}
+
+#[derive(Default)]
+struct Engine {
+    pool: FxHashMap<PathBuf, Dictionary>,
+    active: Vec<(String, PathBuf)>,
+    personal: FxHashSet<String>,
+    personal_path: Option<PathBuf>,
+    notices: Vec<String>,
+}
+
+fn aff_encoding(aff: &[u8]) -> String {
+    aff.split(|&b| b == b'\n')
+        .find_map(|l| {
+            let l = l.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(l).trim_ascii();
+            l.strip_prefix(b"SET")
+                .filter(|v| v.first().is_some_and(u8::is_ascii_whitespace))
+        })
+        .map(|v| String::from_utf8_lossy(v.trim_ascii()).into_owned())
+        .unwrap_or_default()
+}
+
+fn latin(bytes: &[u8], euro: bool) -> String {
+    bytes
+        .iter()
+        .map(|&b| match (euro, b) {
+            (true, 0xA4) => '\u{20AC}',
+            (true, 0xA6) => '\u{160}',
+            (true, 0xA8) => '\u{161}',
+            (true, 0xB4) => '\u{17D}',
+            (true, 0xB8) => '\u{17E}',
+            (true, 0xBC) => '\u{152}',
+            (true, 0xBD) => '\u{153}',
+            (true, 0xBE) => '\u{178}',
+            _ => char::from(b),
+        })
+        .collect()
+}
+
+fn decode(mut bytes: Vec<u8>, set: &str) -> Result<(String, bool), String> {
+    if bytes.starts_with(b"\xEF\xBB\xBF") {
+        bytes.drain(..3);
+    }
+    match set.to_ascii_uppercase().replace(['-', '_'], "").as_str() {
+        "" => Ok(String::from_utf8(bytes)
+            .map_or_else(|e| (latin(e.as_bytes(), false), true), |t| (t, false))),
+        "UTF8" => String::from_utf8(bytes).map(|t| (t, false)).map_err(|e| {
+            fill(
+                tr("not valid UTF-8: {error}"),
+                &[("error", &e.utf8_error().to_string())],
+            )
+        }),
+        "ISO88591" => Ok((latin(&bytes, false), true)),
+        "ISO885915" => Ok((latin(&bytes, true), true)),
+        _ => String::from_utf8(bytes).map(|t| (t, false)).map_err(|_| {
+            fill(
+                tr("encoding {set} is not supported (UTF-8, ISO8859-1 and ISO8859-15 are)"),
+                &[("set", set)],
+            )
+        }),
+    }
+}
+
+fn load_dictionary(dic: &Path) -> Result<Dictionary, String> {
+    let affix = |e: String| fill(tr("affix file: {error}"), &[("error", &e)]);
+    let dict = |e: String| fill(tr("dictionary file: {error}"), &[("error", &e)]);
+    let aff = std::fs::read(dic.with_extension("aff")).map_err(|e| affix(e.to_string()))?;
+    let set = aff_encoding(&aff);
+    let (mut aff, latin) = decode(aff, &set).map_err(affix)?;
+    if latin
+        && !aff
+            .lines()
+            .any(|l| l.split_whitespace().next() == Some("FLAG"))
+    {
+        aff.insert_str(0, "FLAG UTF-8\n");
+    }
+    let words = std::fs::read(dic).map_err(|e| dict(e.to_string()))?;
+    let (words, _) = decode(words, &set).map_err(dict)?;
+    match catch_unwind(AssertUnwindSafe(|| Dictionary::new(&aff, &words))) {
+        Ok(Ok(d)) => Ok(d),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err(tr("the dictionary parser crashed").into()),
+    }
+}
+
+impl Engine {
+    fn configure(&mut self, dirs: &[String], off: &[String], personal: PathBuf) -> Vec<LangInfo> {
+        self.personal = std::fs::read_to_string(&personal)
+            .map(|t| {
+                t.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.personal_path = Some(personal);
+        let mut found: Vec<(String, PathBuf)> = Vec::new();
+        for d in dirs {
+            let Ok(rd) = std::fs::read_dir(expand_home(d)) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                let Some(id) = p
+                    .extension()
+                    .filter(|x| *x == "dic")
+                    .and(p.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                else {
+                    continue;
+                };
+                if p.with_extension("aff").is_file() && !found.iter().any(|(i, _)| *i == id) {
+                    found.push((id, p));
+                }
+            }
+        }
+        found.sort();
+        self.active.clear();
+        let wanted: FxHashSet<&PathBuf> = found
+            .iter()
+            .filter(|(id, _)| !off.contains(id))
+            .map(|(_, p)| p)
+            .collect();
+        self.pool.retain(|p, _| wanted.contains(p));
+        let mut langs = Vec::new();
+        for (id, path) in found {
+            let state = if off.contains(&id) {
+                LangState::Off
+            } else if self.pool.contains_key(&path) {
+                self.active.push((id.clone(), path));
+                LangState::Loaded { ms: 0 }
+            } else {
+                let t = Instant::now();
+                match load_dictionary(&path) {
+                    Ok(d) => {
+                        self.pool.insert(path.clone(), d);
+                        self.active.push((id.clone(), path));
+                        LangState::Loaded {
+                            ms: t.elapsed().as_millis() as u32,
+                        }
+                    }
+                    Err(e) => {
+                        self.notices.push(fill(
+                            tr("Spell check: dictionary {id} not used: {error}"),
+                            &[("id", &id), ("error", &e)],
+                        ));
+                        LangState::Failed(e)
+                    }
+                }
+            };
+            langs.push(LangInfo { id, state });
+        }
+        langs
+    }
+
+    fn fail(&mut self, i: usize) {
+        let (id, path) = self.active.remove(i);
+        self.pool.remove(&path);
+        self.notices.push(fill(
+            tr("Spell check: dictionary {id} failed and is switched off"),
+            &[("id", &id)],
+        ));
+    }
+
+    fn accepted(&mut self, word: &str) -> bool {
+        let word = word.replace('\u{2019}', "'");
+        if self.personal.contains(&word) || self.personal.contains(&word.to_lowercase()) {
+            return true;
+        }
+        let mut crashed = Vec::new();
+        let mut ok = self.active.is_empty();
+        for (i, (_, p)) in self.active.iter().enumerate() {
+            match catch_unwind(AssertUnwindSafe(|| self.pool[p].check(&word))) {
+                Ok(true) => {
+                    ok = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(_) => crashed.push(i),
+            }
+        }
+        for i in crashed.into_iter().rev() {
+            self.fail(i);
+        }
+        ok
+    }
+
+    fn misspelled(&mut self, text: &str, words: &[Range<usize>]) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        let mut whole: Option<(Range<usize>, bool)> = None;
+        for r in words {
+            if text[..r.start].ends_with('-') || text[r.end..].starts_with('-') {
+                if whole.as_ref().is_none_or(|(c, _)| c.end <= r.start) {
+                    let c = compound(text, r.clone());
+                    let ok = c != *r && self.accepted(&text[c.clone()]);
+                    whole = Some((c, ok));
+                }
+                if whole.as_ref().is_some_and(|(_, ok)| *ok) {
+                    continue;
+                }
+            }
+            if !self.accepted(&text[r.clone()]) {
+                out.push(r.clone());
+            }
+        }
+        out
+    }
+
+    fn suggestions(&mut self, word: &str) -> Option<Vec<String>> {
+        if self.accepted(word) {
+            return None;
+        }
+        let word = word.replace('\u{2019}', "'");
+        let mut out: Vec<String> = Vec::new();
+        let mut crashed = Vec::new();
+        for (i, (_, p)) in self.active.iter().enumerate() {
+            let mut got = Vec::new();
+            if catch_unwind(AssertUnwindSafe(|| self.pool[p].suggest(&word, &mut got))).is_err() {
+                crashed.push(i);
+            }
+            for s in got {
+                if out.len() < MAX_SUGGESTIONS && !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        for i in crashed.into_iter().rev() {
+            self.fail(i);
+        }
+        Some(out)
+    }
+
+    fn add_word(&mut self, word: &str) {
+        if !self.personal.insert(word.to_string()) {
+            return;
+        }
+        let Some(path) = &self.personal_path else {
+            return;
+        };
+        use std::io::Write;
+        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+        let lead = if std::fs::read(path).is_ok_and(|b| b.last().is_some_and(|&c| c != b'\n')) {
+            "\n"
+        } else {
+            ""
+        };
+        let r = made
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+            })
+            .and_then(|mut f| writeln!(f, "{lead}{word}"));
+        if let Err(e) = r {
+            self.notices.push(fill(
+                tr("Spell check: cannot save \"{word}\" to {path}: {error}"),
+                &[
+                    ("word", word),
+                    ("path", &path.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ));
+        }
+    }
+}
+
+enum Job {
+    Config {
+        era: u64,
+        dirs: Vec<String>,
+        off: Vec<String>,
+        personal: PathBuf,
+    },
+    Check {
+        era: u64,
+        key: u64,
+        text: String,
+        words: Vec<Range<usize>>,
+        due: Instant,
+    },
+    Suggest {
+        era: u64,
+        word: String,
+    },
+    Add {
+        era: u64,
+        word: String,
+    },
+    Typing,
+}
+
+enum Msg {
+    Checked {
+        era: u64,
+        key: u64,
+        bad: Vec<Range<usize>>,
+    },
+    Suggested {
+        era: u64,
+        word: String,
+        list: Option<Vec<String>>,
+    },
+    Langs(Vec<LangInfo>),
+    Notice(String),
+}
+
+static CHECKS_RUN: AtomicUsize = AtomicUsize::new(0);
+
+fn worker(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>) {
+    let mut eng = Engine::default();
+    let mut era = 0u64;
+    let mut quiet = Instant::now();
+    let mut pending: Vec<Job> = Vec::new();
+    loop {
+        fn when(j: &Job, quiet: Instant) -> Instant {
+            if let Job::Check { due, .. } = j {
+                (*due).max(quiet)
+            } else {
+                quiet
+            }
+        }
+        let next = pending.iter().map(|j| when(j, quiet)).min();
+        let first = match next {
+            Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let mut sent = false;
+        let mut batch = match first {
+            Ok(j) => vec![j],
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        batch.extend(rx.try_iter());
+        for j in batch {
+            match j {
+                Job::Config {
+                    era: g,
+                    dirs,
+                    off,
+                    personal,
+                } => {
+                    era = g;
+                    let langs = eng.configure(&dirs, &off, personal);
+                    sent |= tx.send(Msg::Langs(langs)).is_ok();
+                }
+                Job::Add { era: g, word } => {
+                    era = g;
+                    eng.add_word(&word);
+                }
+                Job::Suggest { era: g, word } => {
+                    let list = eng.suggestions(&word);
+                    sent |= tx.send(Msg::Suggested { era: g, word, list }).is_ok();
+                }
+                Job::Typing => quiet = Instant::now() + DEBOUNCE,
+                c @ Job::Check { .. } => pending.push(c),
+            }
+        }
+        let now = Instant::now();
+        let (ready, later): (Vec<Job>, Vec<Job>) =
+            pending.drain(..).partition(|j| when(j, quiet) <= now);
+        pending = later;
+        for j in ready {
+            if let Job::Check {
+                era: g,
+                key,
+                text,
+                words,
+                ..
+            } = j
+            {
+                if g != era {
+                    continue;
+                }
+                CHECKS_RUN.fetch_add(1, Ordering::Relaxed);
+                let bad = eng.misspelled(&text, &words);
+                sent |= tx.send(Msg::Checked { era: g, key, bad }).is_ok();
+            }
+        }
+        for n in eng.notices.drain(..) {
+            sent |= tx.send(Msg::Notice(n)).is_ok();
+        }
+        if sent {
+            waker.wake();
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WordMenu {
+    Fine,
+    Pending,
+    Bad(Vec<String>),
+}
+
+pub struct SpellModule {
+    tx: Option<Sender<Job>>,
+    rx: Option<Receiver<Msg>>,
+    cfg: Option<(Vec<String>, Vec<String>, PathBuf)>,
+    era: u64,
+    cache: ParaCache,
+    queued: RefCell<FxHashSet<u64>>,
+    flagged: RefCell<FxHashSet<String>>,
+    suggestions: RefCell<FxHashMap<String, Option<Vec<String>>>>,
+    asked: RefCell<FxHashSet<String>>,
+    epoch: u64,
+    last_doc: Option<(PathBuf, u64)>,
+    langs: Option<Vec<LangInfo>>,
+    notices: VecDeque<String>,
+    waker: Option<Arc<dyn Waker>>,
+}
+
+impl Default for SpellModule {
+    fn default() -> Self {
+        SpellModule::new()
+    }
+}
+
+impl SpellModule {
+    pub fn new() -> SpellModule {
+        SpellModule {
+            tx: None,
+            rx: None,
+            cfg: None,
+            era: 0,
+            cache: ParaCache::default(),
+            queued: RefCell::default(),
+            flagged: RefCell::default(),
+            suggestions: RefCell::default(),
+            asked: RefCell::default(),
+            epoch: 0,
+            last_doc: None,
+            langs: None,
+            notices: VecDeque::new(),
+            waker: None,
+        }
+    }
+
+    pub fn configure(&mut self, dirs: &[String], off: &[String], personal: PathBuf) {
+        self.cfg = Some((dirs.to_vec(), off.to_vec(), personal));
+        self.reset();
+        self.send_config();
+    }
+
+    fn send_config(&self) {
+        if let (Some(tx), Some((dirs, off, personal))) = (&self.tx, &self.cfg) {
+            let _ = tx.send(Job::Config {
+                era: self.era,
+                dirs: dirs.clone(),
+                off: off.clone(),
+                personal: personal.clone(),
+            });
+        }
+    }
+
+    fn reset(&mut self) {
+        self.era += 1;
+        self.cache.clear();
+        self.queued.get_mut().clear();
+        self.flagged.get_mut().clear();
+        self.suggestions.get_mut().clear();
+        self.asked.get_mut().clear();
+        self.epoch += 1;
+    }
+
+    pub fn langs(&self) -> Option<&[LangInfo]> {
+        self.langs.as_deref()
+    }
+
+    pub fn cached(&self) -> usize {
+        self.cache.len()
+    }
+
+    pub fn checks_run() -> usize {
+        CHECKS_RUN.load(Ordering::Relaxed)
+    }
+
+    pub fn word_menu(&self, word: &str) -> WordMenu {
+        if !self.flagged.borrow().contains(word) {
+            return WordMenu::Fine;
+        }
+        if let Some(r) = self.suggestions.borrow().get(word) {
+            return r.clone().map_or(WordMenu::Fine, WordMenu::Bad);
+        }
+        if self.asked.borrow_mut().insert(word.to_string()) {
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(Job::Suggest {
+                    era: self.era,
+                    word: word.to_string(),
+                });
+            }
+        }
+        WordMenu::Pending
+    }
+
+    pub fn add_word(&mut self, word: &str) {
+        let era = self.era + 1;
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Job::Add {
+                era,
+                word: word.to_string(),
+            });
+        }
+        self.reset();
+    }
+}
+
+impl Module for SpellModule {
+    fn id(&self) -> &'static str {
+        SPELL
+    }
+
+    fn start(&mut self, cx: &mut ModuleCx) {
+        if self.tx.is_some() {
+            return;
+        }
+        let (jtx, jrx) = unbounded();
+        let (mtx, mrx) = unbounded();
+        let waker = cx.waker.clone();
+        match std::thread::Builder::new()
+            .name("iron-sheets-spell".into())
+            .spawn(move || worker(jrx, mtx, waker))
+        {
+            Ok(_) => {
+                self.tx = Some(jtx);
+                self.rx = Some(mrx);
+                self.waker = Some(cx.waker.clone());
+                self.send_config();
+            }
+            Err(e) => self.notices.push_back(fill(
+                tr("Spell check: cannot start its thread: {error}"),
+                &[("error", &e.to_string())],
+            )),
+        }
+    }
+
+    fn on_doc_changed(&mut self, path: &Path, version: u64) {
+        let typing = self
+            .last_doc
+            .as_ref()
+            .is_some_and(|(p, v)| p == path && *v != version);
+        self.last_doc = Some((path.to_path_buf(), version));
+        if let (true, Some(tx)) = (typing, &self.tx) {
+            let _ = tx.send(Job::Typing);
+        }
+    }
+
+    fn on_command(&mut self, id: &str, _path: &Path, arg: &str, _cx: &mut ModuleCx) {
+        if id == "spell.add" && !arg.is_empty() {
+            self.add_word(arg);
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let Some(rx) = &self.rx else { return false };
+        let msgs: Vec<Msg> = rx.try_iter().collect();
+        let mut any = false;
+        let mut results = false;
+        for m in msgs {
+            any = true;
+            match m {
+                Msg::Checked { era, key, bad } if era == self.era => {
+                    self.queued.get_mut().remove(&key);
+                    self.cache.insert(key, bad.into());
+                    results = true;
+                }
+                Msg::Suggested { era, word, list } if era == self.era => {
+                    self.suggestions.get_mut().insert(word, list);
+                }
+                Msg::Langs(l) => self.langs = Some(l),
+                Msg::Notice(n) => self.notices.push_back(n),
+                _ => {}
+            }
+        }
+        if results {
+            self.epoch += 1;
+        }
+        any
+    }
+
+    fn in_flight(&self) -> usize {
+        self.queued.borrow().len()
+    }
+
+    fn decorate(
+        &self,
+        _path: &Path,
+        text: &str,
+        skip: &[Range<usize>],
+        out: &mut Vec<Deco>,
+    ) -> bool {
+        if self.tx.is_none()
+            || self.langs.as_ref().is_some_and(|l| {
+                !l.iter()
+                    .any(|l| matches!(l.state, LangState::Loaded { .. }))
+            })
+        {
+            return false;
+        }
+        let key = key_of(text, skip);
+        if let Some(bad) = self.cache.get(key) {
+            if !bad.is_empty() {
+                let mut flagged = self.flagged.borrow_mut();
+                for (r, w) in bad.iter().filter_map(|r| Some((r, text.get(r.clone())?))) {
+                    flagged.insert(w.replace('\u{2019}', "'"));
+                    out.push(Deco {
+                        range: r.clone(),
+                        style: DecoStyle::Squiggle,
+                    });
+                }
+            }
+            return false;
+        }
+        let words = candidates(text, skip);
+        if words.is_empty() {
+            return false;
+        }
+        if self.queued.borrow_mut().insert(key) {
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(Job::Check {
+                    era: self.era,
+                    key,
+                    text: text.to_owned(),
+                    words,
+                    due: Instant::now() + HOLD,
+                });
+            }
+        }
+        true
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn generation(&self) -> u64 {
+        self.era
+    }
+
+    fn take_notice(&mut self) -> Option<String> {
+        self.notices.pop_front()
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AFF: &str = "SET UTF-8\nSFX S Y 1\nSFX S 0 s .\n";
+    const EN: &str =
+        "12\nthe\nquick\nbrown\nfox/S\njumps\nover\nlazy\ndog/S\nhello\nworld\nnote\nis\n";
+    const DE: &str = "8\nder\nschnelle\nbraune\nFuchs\nspringt\nueber\nHund\nWelt\n";
+
+    fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().expect("tempdir");
+        for (n, c) in files {
+            std::fs::write(d.path().join(n), c).expect("write fixture");
+        }
+        d
+    }
+
+    fn dicts() -> tempfile::TempDir {
+        folder(&[
+            ("en_X.dic", EN),
+            ("en_X.aff", AFF),
+            ("de_X.dic", DE),
+            ("de_X.aff", AFF),
+            ("orphan.dic", "1\nx\n"),
+        ])
+    }
+
+    fn engine(d: &tempfile::TempDir, off: &[&str]) -> (Engine, Vec<LangInfo>) {
+        let mut e = Engine::default();
+        let off: Vec<String> = off.iter().map(|s| s.to_string()).collect();
+        let langs = e.configure(
+            &[d.path().to_string_lossy().into_owned()],
+            &off,
+            d.path().join("words.txt"),
+        );
+        (e, langs)
+    }
+
+    fn bad(e: &mut Engine, text: &str) -> Vec<String> {
+        let w = candidates(text, &[]);
+        e.misspelled(text, &w)
+            .into_iter()
+            .map(|r| text[r].to_string())
+            .collect()
+    }
+
+    fn words(text: &str, skip: &[Range<usize>]) -> Vec<String> {
+        candidates(text, skip)
+            .into_iter()
+            .map(|r| text[r].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn tokenizer_skips_what_is_not_prose() {
+        assert_eq!(
+            words("The quick, brown fox's don\u{2019}t", &[]),
+            ["The", "quick", "brown", "fox's", "don\u{2019}t"]
+        );
+        assert_eq!(
+            words(
+                "42 abc123 3rd snake_case camelCase iPhone USB NASA a I",
+                &[]
+            ),
+            ["NASA"]
+        );
+        assert_eq!(
+            words(
+                "see https://example.org/path and me@host.org or /usr/bin/ls foo.rs e.g. #tag @bob \\alpha <div>",
+                &[]
+            ),
+            ["see", "and", "or"]
+        );
+        assert_eq!(
+            words("well-known e-mail -x y- a--b", &[]),
+            ["well", "known", "mail"]
+        );
+        let t = "alpha `beta` gamma";
+        let code = 6..12;
+        assert_eq!(words(t, std::slice::from_ref(&code)), ["alpha", "gamma"]);
+        assert_eq!(words("Über straße", &[]), ["Über", "straße"]);
+    }
+
+    #[test]
+    fn word_at_finds_the_word_under_the_caret() {
+        let t = "say 'hello' don't, x";
+        assert_eq!(word_at(t, 7).map(|r| &t[r]), Some("hello"));
+        assert_eq!(word_at(t, 11).map(|r| &t[r]), Some("hello"));
+        assert_eq!(word_at(t, 14).map(|r| &t[r]), Some("don't"));
+        assert_eq!(word_at("  ", 1), None);
+    }
+
+    #[test]
+    fn a_word_is_right_if_any_enabled_dictionary_accepts_it() {
+        let d = dicts();
+        let (mut e, langs) = engine(&d, &[]);
+        assert_eq!(
+            langs.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
+            ["de_X", "en_X"],
+            "orphan.dic has no .aff"
+        );
+        assert!(
+            langs
+                .iter()
+                .all(|l| matches!(l.state, LangState::Loaded { .. }))
+        );
+        assert_eq!(bad(&mut e, "the Fuchs jumps ueber dogs qwxz"), ["qwxz"]);
+        let (mut e, langs) = engine(&d, &["de_X"]);
+        assert_eq!(langs[0].state, LangState::Off);
+        assert_eq!(bad(&mut e, "the Fuchs dogs"), ["Fuchs"]);
+    }
+
+    #[test]
+    fn a_broken_dictionary_is_reported_and_the_others_still_work() {
+        let d = folder(&[
+            ("en_X.dic", EN),
+            ("en_X.aff", AFF),
+            ("bad_X.dic", "\u{0}\u{0}not a count\n"),
+            ("bad_X.aff", "SFX x x x x x x x\nFLAG banana\n"),
+        ]);
+        let (mut e, langs) = engine(&d, &[]);
+        let bad_l = langs
+            .iter()
+            .find(|l| l.id == "bad_X")
+            .map(|l| l.state.clone());
+        assert!(matches!(bad_l, Some(LangState::Failed(_))), "{bad_l:?}");
+        assert_eq!(bad(&mut e, "hello wrld"), ["wrld"]);
+    }
+
+    #[test]
+    fn a_hyphenated_word_is_right_as_a_whole_or_when_each_part_is() {
+        let d = folder(&[
+            ("en_X.dic", "5\nco-op\nwell\nknown\nmail\nthe\n"),
+            ("en_X.aff", AFF),
+        ]);
+        let (mut e, _) = engine(&d, &[]);
+        assert_eq!(
+            bad(
+                &mut e,
+                "the co-op well-known e-mail well-knwon e-mial cop-op teh-2 -knwon- well--knwon"
+            ),
+            ["knwon", "mial", "cop", "op", "teh", "knwon", "knwon"]
+        );
+        let line = "well-knwon-".repeat(50_000);
+        let t = Instant::now();
+        assert_eq!(bad(&mut e, &line).len(), 50_000);
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn latin1_dictionaries_are_decoded_by_their_set_line() {
+        let latin = |s: &str| -> Vec<u8> {
+            s.chars()
+                .map(|c| u8::try_from(u32::from(c)).expect("latin-1 fixture"))
+                .collect()
+        };
+        let d = folder(&[]);
+        let aff = "SET ISO8859-1\nSFX S Y 1\nSFX S 0 s .\n";
+        std::fs::write(
+            d.path().join("de_L.aff"),
+            latin("SET ISO8859-1\nSFX Ä Y 1\nSFX Ä 0 s .\nSFX Ö Y 1\nSFX Ö 0 en .\n"),
+        )
+        .expect("aff");
+        std::fs::write(
+            d.path().join("de_L.dic"),
+            latin("3\nÜbung/Ä\nstraße\nMädchen/ÄÖ\n"),
+        )
+        .expect("dic");
+        std::fs::write(d.path().join("fr_L.aff"), aff.replace("8859-1", "8859-15")).expect("aff");
+        std::fs::write(
+            d.path().join("fr_L.dic"),
+            [b"2\n\xBDuvre\nc\xBDur\n".as_slice()].concat(),
+        )
+        .expect("dic");
+        std::fs::write(d.path().join("ru_K.aff"), "SET KOI8-R\n").expect("aff");
+        std::fs::write(d.path().join("ru_K.dic"), b"1\n\xF0\xD2\xC9\n").expect("dic");
+        std::fs::write(d.path().join("cs_A.aff"), "SET ISO8859-2\n").expect("aff");
+        std::fs::write(d.path().join("cs_A.dic"), "1\nahoj\n").expect("dic");
+        let (mut e, langs) = engine(&d, &[]);
+        let state = |id: &str| langs.iter().find(|l| l.id == id).map(|l| l.state.clone());
+        assert!(
+            matches!(state("de_L"), Some(LangState::Loaded { .. })),
+            "{langs:?}"
+        );
+        assert!(
+            matches!(state("fr_L"), Some(LangState::Loaded { .. })),
+            "{langs:?}"
+        );
+        assert!(
+            matches!(state("cs_A"), Some(LangState::Loaded { .. })),
+            "plain ASCII loads whatever SET says: {langs:?}"
+        );
+        assert!(
+            matches!(state("ru_K"), Some(LangState::Failed(ref m)) if m.contains("KOI8-R")),
+            "{langs:?}"
+        );
+        assert_eq!(e.notices.len(), 1, "{:?}", e.notices);
+        assert_eq!(
+            bad(
+                &mut e,
+                "Übungs straße Mädchens Mädchenen œuvre cœur ahoj Strasse Übungen"
+            ),
+            ["Strasse", "Übungen"]
+        );
+    }
+
+    #[test]
+    fn a_dictionary_without_a_set_line_is_utf8_or_else_latin1() {
+        let d = folder(&[("a_U.aff", "TRY abc\n"), ("a_U.dic", "1\nÜbung\n")]);
+        std::fs::write(d.path().join("b_L.aff"), "TRY abc\n").expect("aff");
+        std::fs::write(d.path().join("b_L.dic"), b"1\nstra\xDFe\n").expect("dic");
+        std::fs::write(d.path().join("c_B.aff"), "\u{FEFF}SET UTF-8\n").expect("aff");
+        std::fs::write(d.path().join("c_B.dic"), "\u{FEFF}1\nMädchen\n").expect("dic");
+        let (mut e, langs) = engine(&d, &[]);
+        assert!(
+            langs
+                .iter()
+                .all(|l| matches!(l.state, LangState::Loaded { .. })),
+            "{langs:?}"
+        );
+        assert!(bad(&mut e, "Übung straße Mädchen").is_empty());
+    }
+
+    #[test]
+    fn the_paragraph_cache_keeps_what_was_used_recently() {
+        let bad: Bad = vec![0..1, 2..3].into();
+        let mut c = ParaCache::default();
+        for k in 0..MAX_CACHED as u64 {
+            c.insert(k, bad.clone());
+        }
+        assert!(c.get(0).is_some());
+        c.insert(MAX_CACHED as u64, bad);
+        assert!(c.get(0).is_some(), "used just now");
+        assert!(c.get(MAX_CACHED as u64).is_some(), "inserted just now");
+        assert!(c.get(1).is_none(), "the least recently used goes first");
+        assert!(c.len() <= MAX_CACHED);
+        c.clear();
+        assert_eq!(c.len(), 0);
+    }
+
+    #[test]
+    fn no_dictionary_means_no_squiggles() {
+        let d = folder(&[]);
+        let (mut e, langs) = engine(&d, &[]);
+        assert!(langs.is_empty());
+        assert!(bad(&mut e, "qwxz").is_empty());
+    }
+
+    #[test]
+    fn personal_words_are_kept_in_a_file_and_match_any_case_of_a_lowercase_entry() {
+        let d = dicts();
+        let (mut e, _) = engine(&d, &[]);
+        assert_eq!(bad(&mut e, "Yato"), ["Yato"]);
+        e.add_word("yato");
+        e.add_word("yato");
+        assert!(bad(&mut e, "yato Yato YATO").is_empty());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("words.txt")).expect("words file"),
+            "yato\n"
+        );
+        let (mut again, _) = engine(&d, &[]);
+        assert!(bad(&mut again, "yato").is_empty(), "loaded from the file");
+    }
+
+    #[test]
+    fn a_word_is_added_on_its_own_line_even_when_the_file_lacks_the_final_newline() {
+        let d = dicts();
+        std::fs::write(d.path().join("words.txt"), "alpha").expect("words");
+        let (mut e, _) = engine(&d, &[]);
+        e.add_word("beta");
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("words.txt")).expect("words"),
+            "alpha\nbeta\n"
+        );
+    }
+
+    #[test]
+    fn a_long_line_without_spaces_is_tokenized_in_linear_time() {
+        let line = "ab,".repeat(200_000);
+        let t = Instant::now();
+        assert_eq!(candidates(&line, &[]).len(), 200_000);
+        assert!(
+            t.elapsed() < Duration::from_secs(1),
+            "took {:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn suggestions_are_at_most_five_and_none_for_a_right_word() {
+        let d = dicts();
+        let (mut e, _) = engine(&d, &[]);
+        assert_eq!(e.suggestions("hello"), None);
+        let s = e.suggestions("helo").expect("misspelled");
+        assert!(
+            s.contains(&"hello".to_string()) && s.len() <= MAX_SUGGESTIONS,
+            "{s:?}"
+        );
+    }
+
+    fn module(d: &tempfile::TempDir) -> SpellModule {
+        struct NoWake;
+        impl Waker for NoWake {
+            fn wake(&self) {}
+        }
+        let waker: Arc<dyn Waker> = Arc::new(NoWake);
+        let mut cmds = Vec::new();
+        let mut m = SpellModule::new();
+        m.configure(
+            &[d.path().to_string_lossy().into_owned()],
+            &[],
+            d.path().join("words.txt"),
+        );
+        m.start(&mut ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        });
+        m
+    }
+
+    fn wait(m: &mut SpellModule, mut done: impl FnMut(&SpellModule) -> bool) {
+        let t = Instant::now();
+        while !done(m) {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "worker did not answer"
+            );
+            m.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn ask(m: &SpellModule, text: &str) -> (Vec<String>, bool) {
+        let mut out = Vec::new();
+        let pending = m.decorate(Path::new("a.md"), text, &[], &mut out);
+        (
+            out.iter()
+                .map(|d| text[d.range.clone()].to_string())
+                .collect(),
+            pending,
+        )
+    }
+
+    #[test]
+    fn paragraphs_are_checked_once_per_text_and_an_edit_elsewhere_rechecks_nothing() {
+        let d = dicts();
+        let mut m = module(&d);
+        let (p1, p2, p3) = ("hello wrld", "the quick fox", "lazy dogz");
+        for p in [p1, p2, p3] {
+            assert!(ask(&m, p).1, "a miss is pending");
+        }
+        let e0 = m.epoch();
+        wait(&mut m, |m| m.in_flight() == 0);
+        assert!(m.epoch() > e0);
+        assert_eq!(ask(&m, p1), (vec!["wrld".to_string()], false));
+        assert_eq!(ask(&m, p2), (vec![], false));
+        assert_eq!(ask(&m, p3), (vec!["dogz".to_string()], false));
+        let runs = SpellModule::checks_run();
+        for p in [p1, p2, p3] {
+            assert!(!ask(&m, p).1);
+        }
+        assert!(ask(&m, "hello wrld!").1);
+        wait(&mut m, |m| m.in_flight() == 0);
+        assert!(SpellModule::checks_run() > runs);
+        assert_eq!(ask(&m, "hello wrld!").0, ["wrld"]);
+        assert_eq!(ask(&m, "42 `x` 1/2"), (vec![], false));
+        assert_eq!(m.in_flight(), 0);
+    }
+
+    #[test]
+    fn without_a_dictionary_nothing_is_asked_of_the_worker() {
+        let d = folder(&[]);
+        let mut m = module(&d);
+        wait(&mut m, |m| m.langs().is_some());
+        assert_eq!(ask(&m, "qwxz qwxz"), (vec![], false));
+        assert_eq!(m.in_flight(), 0);
+    }
+
+    #[test]
+    fn typing_holds_the_check_back_and_adding_a_word_clears_the_flag() {
+        let d = dicts();
+        let mut m = module(&d);
+        m.on_doc_changed(Path::new("a.md"), 1);
+        m.on_doc_changed(Path::new("a.md"), 2);
+        let t = Instant::now();
+        assert!(ask(&m, "hello wrld").1);
+        wait(&mut m, |m| m.in_flight() == 0);
+        assert!(
+            t.elapsed() >= DEBOUNCE - Duration::from_millis(60),
+            "answered after {:?}",
+            t.elapsed()
+        );
+        assert_eq!(ask(&m, "hello wrld").0, ["wrld"]);
+        assert_eq!(m.word_menu("hello"), WordMenu::Fine);
+        assert_eq!(m.word_menu("wrld"), WordMenu::Pending);
+        wait(&mut m, |m| m.word_menu("wrld") != WordMenu::Pending);
+        assert!(matches!(m.word_menu("wrld"), WordMenu::Bad(_)));
+        m.add_word("wrld");
+        wait(&mut m, |m| !ask(m, "hello wrld").1);
+        assert!(ask(&m, "hello wrld").0.is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_paragraph_cache() {
+        let bad: Bad = vec![0..4, 5..9].into();
+        let mut c = ParaCache::default();
+        let n = 200_000u64;
+        let t = Instant::now();
+        for k in 0..n {
+            c.insert(k.wrapping_mul(0x9E37_79B9_7F4A_7C15), bad.clone());
+        }
+        let insert = t.elapsed().as_secs_f64() * 1e9 / n as f64;
+        let resident: Vec<u64> = (n - 50..n)
+            .map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .collect();
+        let rounds = 40_000;
+        let t = Instant::now();
+        let mut hits = 0usize;
+        for _ in 0..rounds {
+            for &k in &resident {
+                hits += c.get(std::hint::black_box(k)).is_some() as usize;
+            }
+        }
+        let get = t.elapsed().as_secs_f64() * 1e9 / (rounds * resident.len()) as f64;
+        let texts: Vec<String> = (0..1000)
+            .map(|i| format!("the quick brown fox jumps over the lazy dog and hello {i}"))
+            .collect();
+        let t = Instant::now();
+        for _ in 0..rounds / 1000 {
+            for text in &texts {
+                hits += c.get(key_of(std::hint::black_box(text), &[])).is_some() as usize;
+            }
+        }
+        let keyed = t.elapsed().as_secs_f64() * 1e9 / (rounds / 1000 * 1000) as f64;
+        eprintln!(
+            "paragraph cache: insert {insert:.1} ns, hit {get:.1} ns, hash + miss of a 60-byte paragraph {keyed:.1} ns ({hits} hits, {} kept)",
+            c.len()
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_spell() {
+        fn ms(t: Instant) -> f64 {
+            t.elapsed().as_secs_f64() * 1000.0
+        }
+        let fixture = dicts();
+        let t = Instant::now();
+        let (_, langs) = engine(&fixture, &[]);
+        eprintln!("fixture: load {:.2} ms ({} languages)", ms(t), langs.len());
+        let sys = Path::new("/usr/share/hunspell");
+        for name in ["en_US", "en_US-large"] {
+            if !sys.join(format!("{name}.dic")).is_file() {
+                continue;
+            }
+            let mut e = Engine::default();
+            let t = Instant::now();
+            let langs = e.configure(
+                &[sys.to_string_lossy().into_owned()],
+                &["en_US".into(), "en_US-large".into()]
+                    .iter()
+                    .filter(|i| **i != name)
+                    .cloned()
+                    .collect::<Vec<String>>(),
+                PathBuf::from("/nonexistent/words.txt"),
+            );
+            eprintln!(
+                "{name}: scan + load {:.1} ms ({:?})",
+                ms(t),
+                langs.iter().find(|l| l.id == name).map(|l| &l.state)
+            );
+            let dic = std::fs::read_to_string(sys.join(format!("{name}.dic"))).unwrap_or_default();
+            let vocab: Vec<&str> = dic
+                .lines()
+                .skip(1)
+                .map(|l| l.split('/').next().unwrap_or(""))
+                .filter(|w| w.len() > 2 && w.chars().all(char::is_alphabetic))
+                .step_by(7)
+                .collect();
+            let (mut note, mut i) = (String::new(), 0usize);
+            while note.len() < 100_000 {
+                let w = vocab[(i * 7919) % vocab.len()];
+                if i % 40 == 39 {
+                    note.push_str(&format!("{w}qz"))
+                } else {
+                    note.push_str(w)
+                }
+                note.push(if i % 12 == 11 { '\n' } else { ' ' });
+                i += 1;
+            }
+            let paras: Vec<&str> = note.lines().collect();
+            let t = Instant::now();
+            let all: usize = paras.iter().map(|p| candidates(p, &[]).len()).sum();
+            eprintln!(
+                "tokenizer, all {} paragraphs ({} words): {:.2} ms",
+                paras.len(),
+                all,
+                ms(t)
+            );
+            let visible = &paras[paras.len() / 2..paras.len() / 2 + 50];
+            let t = Instant::now();
+            let n: usize = visible
+                .iter()
+                .map(|p| e.misspelled(p, &candidates(p, &[])).len())
+                .sum();
+            eprintln!(
+                "check, 50 visible paragraphs: {:.2} ms ({n} misspelled)",
+                ms(t)
+            );
+            let t = Instant::now();
+            let n: usize = paras
+                .iter()
+                .map(|p| e.misspelled(p, &candidates(p, &[])).len())
+                .sum();
+            eprintln!("check, whole 100 KB note: {:.1} ms ({n} misspelled)", ms(t));
+            let t = Instant::now();
+            let s = e.suggestions("helo");
+            eprintln!("suggest helo: {:.2} ms {s:?}", ms(t));
+            let t = Instant::now();
+            let s = e.suggestions("recieve");
+            eprintln!("suggest recieve: {:.2} ms {s:?}", ms(t));
+        }
+    }
+}
