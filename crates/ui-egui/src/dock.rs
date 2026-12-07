@@ -1,6 +1,6 @@
 use crate::command::Command;
 use crate::state::AppState;
-use crate::theme::{row_text_color, tokens, RowKind};
+use crate::theme::{RowKind, row_text_color, tokens};
 use egui::{Rect, Sense, WidgetInfo};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{
@@ -814,7 +814,7 @@ impl Dock {
                     node,
                 });
             }
-            let builder = window_builder(n, &mut tmp, state, monitor);
+            let builder = window_builder(ctx, n, &mut tmp, state, monitor);
             let (vid, created) = (n.vid, n.created);
             let (mut gained, mut ran) = (false, false);
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1008,6 +1008,7 @@ impl Dock {
 }
 
 fn window_builder(
+    ctx: &egui::Context,
     n: &mut Native,
     tmp: &mut DockState<u64>,
     state: &AppState,
@@ -1026,15 +1027,15 @@ fn window_builder(
     if let Some(m) = monitor.filter(|_| !n.created) {
         n.size = n.size.min(m).max(WINDOW_MIN);
     }
-    let mut builder = egui::ViewportBuilder::default()
-        .with_title(title)
-        .with_app_id(crate::app::APP_ID)
-        .with_inner_size(n.size)
-        .with_min_inner_size(WINDOW_MIN);
-    if let Some(p) = n.pos {
-        builder = builder.with_position(p);
-    }
-    builder
+    crate::aux_window::rezoom(
+        ctx,
+        egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_app_id(crate::app::APP_ID)
+            .with_min_inner_size(WINDOW_MIN),
+        n.size,
+        n.pos,
+    )
 }
 
 fn read_window_geom(ctx: &egui::Context, n: &mut Native) {
@@ -1165,7 +1166,7 @@ impl<'a> Viewer<'a> {
 
 impl Viewer<'_> {
     fn bar_controls(&mut self, ui: &mut egui::Ui, i: usize, body: Rect, leaf: &[(u64, Rect)]) {
-        use egui::{pos2, Align, Layout, UiBuilder};
+        use egui::{Align, Layout, UiBuilder, pos2};
         let st = &mut *self.st;
         let m = self.body_margin;
         let top = body.top() - f32::from(m.top);
