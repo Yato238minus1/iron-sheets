@@ -168,6 +168,8 @@ mod restore_prefetch;
 mod scroll_align;
 #[path = "it/scroll_jump.rs"]
 mod scroll_jump;
+#[path = "it/scroll_memory.rs"]
+mod scroll_memory;
 #[path = "it/settings.rs"]
 mod settings;
 #[path = "it/settings_tree.rs"]

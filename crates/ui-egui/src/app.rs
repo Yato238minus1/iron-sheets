@@ -718,6 +718,43 @@ impl App {
                 }
             }
         }
+        if let Some(t) = st.tabs.active_tab_mut()
+            && let Some(mut r) = t.restore.take()
+        {
+            let touched = ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::MouseWheel { .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Ime(_)
+                            | egui::Event::Touch { .. }
+                            | egui::Event::Zoom(_)
+                            | egui::Event::Key { pressed: true, .. }
+                            | egui::Event::PointerButton { pressed: true, .. }
+                    )
+                })
+            });
+            if (r.fresh || !touched) && r.frames > 0 {
+                let mut ready = false;
+                for (line, p) in [
+                    (r.editor, &mut t.editor_scroll),
+                    (r.preview, &mut t.preview_scroll),
+                ] {
+                    ready |= line.is_some() && !p.map.is_empty();
+                    if let Some(l) = line.filter(|_| !p.map.is_empty() && p.max_offset() > 0.0) {
+                        let y = p.map.y_for_line(l).min(p.max_offset());
+                        if (y - p.force.unwrap_or(p.offset)).abs() > 0.5 {
+                            p.force = Some(y);
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+                r.frames -= u16::from(ready || r.editor.or(r.preview).is_none());
+                r.fresh = false;
+                t.restore = Some(r);
+            }
+        }
         let missing = std::mem::take(&mut *self.font_missing.lock());
         for script in &missing {
             st.status.info(fill(
