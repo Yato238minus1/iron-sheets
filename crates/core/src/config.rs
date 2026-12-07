@@ -123,6 +123,19 @@ choice!(
 choice!(
     SourceCodeBg { Text = "", Line = "line" }
 );
+choice!(
+    UntitledView { Live = "live", Source = "source", Split = "split" }
+);
+
+impl UntitledView {
+    pub fn view(self) -> ViewMode {
+        match self {
+            UntitledView::Live => ViewMode::Live,
+            UntitledView::Source => ViewMode::Source,
+            UntitledView::Split => ViewMode::Split,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -297,6 +310,8 @@ pub struct AppConfig {
     pub toolbar_mode_preview: bool,
     pub toolbar_sync_button: bool,
     pub toolbar_new_tab: bool,
+    pub toolbar_nav_buttons: bool,
+    pub status_sidebar_button: bool,
     pub editor_font: String,
     pub preview_font: String,
     pub preview_same_font: bool,
@@ -357,6 +372,9 @@ pub struct AppConfig {
     pub vlinks_exclude: Vec<String>,
     pub vlinks_folders: Vec<String>,
     pub vlinks_exclude_folders: Vec<String>,
+    pub cycle_skips_hidden: bool,
+    pub untitled_view: UntitledView,
+    pub newtab_random_note: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,6 +495,8 @@ impl Default for AppConfig {
             toolbar_mode_preview: true,
             toolbar_sync_button: true,
             toolbar_new_tab: true,
+            toolbar_nav_buttons: true,
+            status_sidebar_button: true,
             editor_font: String::new(),
             preview_font: String::new(),
             preview_same_font: false,
@@ -535,6 +555,9 @@ impl Default for AppConfig {
             vlinks_exclude: Vec::new(),
             vlinks_folders: Vec::new(),
             vlinks_exclude_folders: Vec::new(),
+            cycle_skips_hidden: true,
+            untitled_view: UntitledView::Live,
+            newtab_random_note: true,
         }
     }
 }
@@ -695,6 +718,13 @@ mod tests {
         let (c, _) =
             AppConfig::from_json(br#"{"vlinks_words": "start", "module_vlinks": true}"#, "t");
         assert!(c.module_vlinks && c.vlinks_words == VlinkWords::Start);
+    }
+
+    #[test]
+    fn old_config_without_nav_and_sidebar_buttons_shows_them() {
+        let (c, note) = AppConfig::from_json(br#"{"toolbar_new_tab": false}"#, "t");
+        assert!(note.is_none() && !c.toolbar_new_tab);
+        assert!(c.toolbar_nav_buttons && c.status_sidebar_button);
     }
 
     #[test]

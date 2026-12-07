@@ -14,6 +14,11 @@ const DOT_W: f32 = 11.0;
 const SAVING_CUE_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
 const PRO_LABEL: &str = tr_noop!("Professional mode");
 
+fn item(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let r = ui.add(egui::Label::new(text).selectable(false));
+    ui.interact(r.rect, r.id.with("menu"), egui::Sense::CLICK)
+}
+
 #[derive(Default)]
 struct TextWCache {
     key: (u64, u32),
@@ -93,7 +98,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut badge: Option<(DocBadge, f32)> = None;
     let mut counts: Option<(String, f32)> = None;
     let mut pos: Option<(String, f32)> = None;
-    let ws_floor = 90.0_f32.min(text_w(ui, &state.workspace.name) + pad + 14.0);
+    let side_w = if state.config.status_sidebar_button {
+        ui.spacing().interact_size.y + ui.spacing().item_spacing.x
+    } else {
+        0.0
+    };
+    let ws_floor = side_w + 90.0_f32.min(text_w(ui, &state.workspace.name) + pad + 14.0);
     if let Some(path) = state.active_path() {
         if let Some(doc) = state.docs.get_mut(&path) {
             state.stats.update(
@@ -196,7 +206,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 .is_loading();
             activity_text(state.pending_link.is_some(), typst, syntax)
                 .map(|t| (t.to_string(), false))
-        });
+        })
+        .or_else(|| state.copies.progress_text().map(|t| (t, false)));
     let msg_w = msg.as_ref().map_or(0.0, |(t, err)| {
         text_w(ui, t) + if *err { 22.0 } else { 0.0 }
     });
@@ -219,7 +230,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             .collab
             .sessions
             .iter()
-            .filter_map(|s| s.remote.as_ref())
+            .flat_map(|s| s.peers.iter())
             .map(|r| (r.id, r.name.as_str()))
             .collect();
         peers.sort_unstable();
@@ -280,7 +291,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if let Some((_, w)) = &counts {
         order.push((Seg::Counts, *w));
     }
-    let ws_min = if show_ws { ws_full.min(90.0) } else { 0.0 };
+    let ws_min = side_w + if show_ws { ws_full.min(90.0) } else { 0.0 };
     let ext_w = right_ext.as_ref().map_or(0.0, |r| r.1 + GAP);
     let kept = fit_optional(
         (total - ext_w).max(0.0),
@@ -350,12 +361,29 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 - badge_reserve)
                 .max(ws_min);
             let mut need_gap = false;
+            if state.config.status_sidebar_button {
+                let open = state.config.sidebar_visible;
+                let (icon, tip) = if open {
+                    (crate::icons::Icon::Left, tr("Hide sidebar"))
+                } else {
+                    (crate::icons::Icon::Right, tr("Show sidebar"))
+                };
+                let r = crate::icons::flat_button(ui, icon, tip).on_hover_text(
+                    crate::tab_ui::tip_with_key(&state.keymap, tip, "view.sidebar"),
+                );
+                if r.clicked() {
+                    out.push(Command::ToggleSidebar);
+                }
+                crate::tab_ui::hide_button_menu(&r, "Status bar: sidebar button", &mut out);
+                need_gap = true;
+            }
             if show_ws {
                 need_gap = true;
-                let ws_label =
-                    crate::elide::elide_end(&ws_name, (ws_avail - pad - 14.0).max(20.0), |t| {
-                        text_w_cached(ui, font_gen, t)
-                    });
+                let ws_label = crate::elide::elide_end(
+                    &ws_name,
+                    (ws_avail - side_w - pad - 14.0).max(20.0),
+                    |t| text_w_cached(ui, font_gen, t),
+                );
                 let ws = ui.menu_button(ws_label, |ui| {
                     for n in state.workspace_list() {
                         if ui.selectable_label(n == &ws_name, n).clicked() {
@@ -376,6 +404,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                     }
                 });
+                crate::tab_ui::hide_button_menu(
+                    &ws.response,
+                    "Status bar: workspace name",
+                    &mut out,
+                );
                 ws.response.on_hover_text(fill(
                     tr("Workspace \"{name}\": switch or manage workspaces"),
                     &[("name", &ws_name)],
@@ -393,7 +426,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.add_space(GAP - ui.spacing().item_spacing.x);
                 }
                 need_gap = true;
-                ui.add(egui::Label::new(idx_text.as_str()).selectable(false));
+                let r = item(ui, idx_text.as_str());
+                if state.config.status_notes {
+                    crate::tab_ui::hide_button_menu(&r, "Status bar: note count", &mut out);
+                }
             }
             if shown(Seg::Watch) {
                 if need_gap {
@@ -562,7 +598,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         out.push(Command::Save);
                     }
                 } else {
-                    if let Some(col) = dot_color(ui, *b) {
+                    let r = if let Some(col) = dot_color(ui, *b) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let (dot_rect, _) = ui.allocate_exact_size(
@@ -570,20 +606,28 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 egui::Sense::hover(),
                             );
                             ui.painter().circle_filled(dot_rect.center(), 3.0, col);
-                            ui.label(b.text());
-                        });
+                            item(ui, b.text())
+                        })
+                        .inner
                     } else {
-                        ui.label(b.text());
-                    }
+                        item(ui, b.text())
+                    };
+                    crate::tab_ui::hide_button_menu(&r, "Status bar: save state", &mut out);
                 }
                 ui.add_space(GAP - ui.spacing().item_spacing.x);
             }
             if let (true, Some((t, _))) = (shown(Seg::Counts), counts.as_ref()) {
-                ui.label(t.as_str());
+                let r = item(ui, t.as_str());
+                crate::tab_ui::hide_button_menu(
+                    &r,
+                    "Status bar: word and character count",
+                    &mut out,
+                );
                 ui.add_space(GAP - ui.spacing().item_spacing.x);
             }
             if let (true, Some((t, _))) = (shown(Seg::Pos), pos.as_ref()) {
-                ui.label(t.as_str());
+                let r = item(ui, t.as_str());
+                crate::tab_ui::hide_button_menu(&r, "Status bar: cursor position", &mut out);
             }
         },
     );

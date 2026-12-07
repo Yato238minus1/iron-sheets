@@ -18,6 +18,8 @@ mod bignote_screens;
 mod bignote_stale;
 #[path = "it/bugs3.rs"]
 mod bugs3;
+#[path = "it/buttons.rs"]
+mod buttons;
 #[cfg(feature = "calendar")]
 #[path = "it/calendar.rs"]
 mod calendar;
@@ -247,6 +249,8 @@ mod uxfix;
 mod uxpolish;
 #[path = "it/viewmenu.rs"]
 mod viewmenu;
+#[path = "it/viewmode_newtab.rs"]
+mod viewmode_newtab;
 #[path = "it/viewports.rs"]
 mod viewports;
 #[path = "it/vlinks.rs"]

@@ -986,13 +986,17 @@ fn compute_session_sig_parts(
     h.finish()
 }
 
-fn default_view_for_cfg(config: &AppConfig, path: &Path) -> ViewMode {
+fn default_view_for_cfg(config: &AppConfig, path: &Path, untitled: bool) -> ViewMode {
     use iron_sheets_core::FileKind::*;
+    let want = match config.default_view {
+        ViewMode::Preview if untitled => config.untitled_view.view(),
+        v => v,
+    };
     match iron_sheets_core::FileKind::from_path(path) {
         Image | Excalidraw | Pdf => ViewMode::Preview,
         Other => ViewMode::Source,
-        k @ (Markdown | Typst) if !config.view_allowed(k, config.default_view) => ViewMode::Source,
-        Markdown | Typst => config.default_view,
+        k @ (Markdown | Typst) if !config.view_allowed(k, want) => ViewMode::Source,
+        Markdown | Typst => want,
     }
 }
 
@@ -1319,7 +1323,7 @@ impl CoreMut<'_> {
     }
 
     pub(crate) fn default_view_for(&self, path: &Path) -> ViewMode {
-        default_view_for_cfg(self.config, path)
+        default_view_for_cfg(self.config, path, self.tabs.is_untitled(path))
     }
 
     pub(crate) fn default_note_dir(&self) -> Option<PathBuf> {
@@ -1526,7 +1530,7 @@ impl<U> AppState<U> {
     }
 
     pub fn default_view_for(&self, path: &Path) -> ViewMode {
-        default_view_for_cfg(&self.config, path)
+        default_view_for_cfg(&self.config, path, self.tabs.is_untitled(path))
     }
 
     pub fn default_note_dir(&self) -> Option<PathBuf> {

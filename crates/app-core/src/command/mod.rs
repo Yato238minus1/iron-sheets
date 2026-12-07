@@ -101,6 +101,7 @@ pub enum Command {
         op: crate::webview::WebOp,
     },
     NewTab,
+    OpenRandomNote,
     StartUntitled {
         text: String,
     },
@@ -180,6 +181,7 @@ pub enum Command {
     SetTreeSort(iron_sheets_core::tree::TreeSort),
     CollapseTree,
     HideFolder(PathBuf),
+    HideButton(&'static str),
     SwitchWorkspace(String),
     SwitchWorkspaceForce(String),
     NewWorkspace,
@@ -501,6 +503,13 @@ static COMMANDS: &[CommandInfo] = &[
         Some("File"),
         None,
         |_| Some(Command::Collab(crate::collab::session::Op::OpenPanel))
+    ),
+    cmd!(
+        "file.random_note",
+        crate::tr_noop!("Open random note"),
+        Some("File"),
+        None,
+        |_| Some(Command::OpenRandomNote)
     ),
     cmd!(
         "file.new_untitled",
@@ -1184,6 +1193,36 @@ pub fn hidden(config: &iron_sheets_core::config::AppConfig, id: &str) -> bool {
     (id == "view.live" && !config.module_live)
         || (id.starts_with("plugins.") && !config.module_plugins)
         || (id.starts_with("vlinks.") && !config.module_vlinks)
+        || (id == "file.random_note" && !config.newtab_random_note)
+}
+
+fn open_random_note(state: &mut CoreMut<'_>) {
+    let index = state.indexer.index();
+    let Some(ix) = index.try_read() else {
+        state.status.info(tr("Index busy: try again"));
+        return;
+    };
+    let active = state.tabs.active_path();
+    let pick = |m: &&iron_sheets_core::index::NoteMeta| {
+        matches!(m.kind, FileKind::Markdown | FileKind::Typst) && Some(m.path.as_path()) != active
+    };
+    let n = ix.notes().filter(pick).count() as u64;
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64 / 7);
+    let path = (n > 0)
+        .then(|| ix.notes().filter(pick).nth((seed % n) as usize))
+        .flatten()
+        .map(|m| m.path.clone());
+    drop(ix);
+    match path {
+        Some(path) => state.commands.push(Command::OpenPath {
+            path,
+            new_tab: false,
+            line: None,
+        }),
+        None => state.status.info(tr("No note to open yet")),
+    }
 }
 
 fn parent_of(p: &Path) -> PathBuf {
@@ -1346,6 +1385,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             }
         }
         NewTab => tabs::new_tab(state),
+        OpenRandomNote => open_random_note(state),
         StartUntitled { text } => tabs::start_untitled(state, &text),
         CloseTab(i) => request_close(state, i),
         CloseActiveTab => {
@@ -1407,6 +1447,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         }
         CollapseTree => state.tree.collapse_all(),
         HideFolder(dir) => files::hide_folder(state, &dir),
+        HideButton(label) => crate::settings_model::hide_button(state, label),
         SwitchWorkspace(n) => switch_workspace(state, &n, false),
         SwitchWorkspaceForce(n) => switch_workspace(state, &n, true),
         NewWorkspace => state.dialogs.prompt(
