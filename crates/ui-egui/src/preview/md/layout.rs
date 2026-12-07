@@ -639,7 +639,7 @@ fn span_format(
         color = if st.dark {
             Color32::from_rgb(235, 150, 165)
         } else {
-            Color32::from_rgb(170, 40, 70)
+            Color32::from_rgb(0x8c, 0x38, 0x52)
         };
         f.font_id = FontId::new(size, mono_family(st, bold, italic));
         f.background = st.code_bg;
@@ -653,7 +653,7 @@ fn span_format(
         f.background = if st.dark {
             Color32::from_rgb(110, 95, 20)
         } else {
-            Color32::from_rgb(255, 240, 130)
+            Color32::from_rgb(246, 234, 178)
         };
     }
     if style.contains(Style::TAG) {

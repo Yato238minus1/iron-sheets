@@ -655,6 +655,38 @@ pub fn apply_ui_colors(v: &mut egui::Visuals, u: &UiColors) {
     v.widgets.inactive.fg_stroke.color = color32(u.inactive_text);
     v.widgets.hovered.fg_stroke.color = color32(u.hovered_text);
     v.widgets.noninteractive.bg_stroke.color = color32(u.separator);
+    v.window_stroke.color = color32(u.separator);
+    v.widgets.noninteractive.bg_fill = color32(u.panel_fill);
+    v.widgets.noninteractive.weak_bg_fill = color32(u.panel_fill);
+    v.text_cursor.stroke.color = color32(u.focus_ring);
+    if !v.dark_mode {
+        v.widgets.inactive.bg_fill = color32(u.inactive_bg);
+        v.widgets.hovered.bg_fill = color32(u.hovered_bg);
+        v.widgets.open.weak_bg_fill = color32(u.hovered_bg);
+        v.widgets.open.bg_fill = color32(u.hovered_bg);
+        v.widgets.open.fg_stroke.color = color32(u.hovered_text);
+        v.code_bg_color = color32(u.inactive_bg);
+    }
+}
+
+pub fn chrome_fill(v: &egui::Visuals, high_contrast: bool) -> Color32 {
+    if v.dark_mode || high_contrast {
+        v.panel_fill
+    } else {
+        v.panel_fill.lerp_to_gamma(v.text_color(), 0.036)
+    }
+}
+
+pub fn tab_bar_fill(v: &egui::Visuals, high_contrast: bool) -> Color32 {
+    let luma = |c: Color32| {
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b)
+    };
+    if v.dark_mode || high_contrast || luma(v.extreme_bg_color) < luma(v.panel_fill) {
+        v.extreme_bg_color
+    } else {
+        v.panel_fill.lerp_to_gamma(v.text_color(), 0.062)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -856,6 +888,26 @@ mod tests {
                 themed.separator
             );
         }
+    }
+
+    #[test]
+    fn light_chrome_and_tab_bar_recede_behind_panel() {
+        let luma = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b)
+        };
+        let mut light = egui::Visuals::light();
+        adjust_visuals(&mut light, false);
+        let chrome = chrome_fill(&light, false);
+        let bar = tab_bar_fill(&light, false);
+        assert!(luma(bar) < luma(chrome) && luma(chrome) < luma(light.panel_fill));
+        assert_eq!(chrome_fill(&light, true), light.panel_fill);
+        assert_eq!(tab_bar_fill(&light, true), light.extreme_bg_color);
+
+        let mut dark = egui::Visuals::dark();
+        adjust_visuals(&mut dark, false);
+        assert_eq!(chrome_fill(&dark, false), dark.panel_fill);
+        assert_eq!(tab_bar_fill(&dark, false), dark.extreme_bg_color);
     }
 
     #[test]

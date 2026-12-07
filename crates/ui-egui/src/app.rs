@@ -599,11 +599,17 @@ impl App {
     fn panels(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, root_focused: bool) {
         let st = &mut self.state;
         crate::preview::popup::PagePopup::take_escape(ctx, st);
-        egui::Panel::top("menu_bar").show(ui, |ui| menu::show(ui, st));
+        let chrome = egui::Frame::side_top_panel(ui.style())
+            .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
+        egui::Panel::top("menu_bar")
+            .frame(chrome)
+            .show(ui, |ui| menu::show(ui, st));
         if st.config.custom_title_bar {
             crate::titlebar::resize_zones(ctx);
         }
-        egui::Panel::bottom("status_bar").show(ui, |ui| statusbar::show(ui, st));
+        egui::Panel::bottom("status_bar")
+            .frame(chrome)
+            .show(ui, |ui| statusbar::show(ui, st));
         Self::sidebar(ui, ctx, st);
         egui::CentralPanel::default().show(ui, |ui| {
             crate::dock::show(ui, st);
@@ -661,7 +667,12 @@ impl App {
                 .is_some_and(|r| r.dragged() || r.drag_stopped());
             let full = w0.clamp(min_w, max_w);
             let shift = full * (1.0 - slide);
-            let panel = egui::Panel::left("sidebar").resizable(shift == 0.0);
+            let panel = egui::Panel::left("sidebar")
+                .frame(
+                    egui::Frame::side_top_panel(ui.style())
+                        .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast)),
+                )
+                .resizable(shift == 0.0);
             let panel = if dragging {
                 panel.default_size(full).size_range(min_w..=max_w)
             } else {

@@ -552,7 +552,7 @@ fn drop_anchor(leaf: &[u64], slot: usize) -> Option<(u64, bool)> {
         .or_else(|| leaf.last().map(|id| (*id, true)))
 }
 
-fn style(ui: &egui::Ui, bar: Bar) -> egui_dock::Style {
+fn style(ui: &egui::Ui, bar: Bar, high_contrast: bool) -> egui_dock::Style {
     let mut s = egui_dock::Style::from_egui(ui.style());
     let m = |w: f32| w.ceil().clamp(0.0, MARGIN_MAX) as i8;
     s.tab_bar.inner_margin = egui::Margin {
@@ -591,6 +591,15 @@ fn style(ui: &egui::Ui, bar: Bar) -> egui_dock::Style {
     ] {
         tab.corner_radius = tab_rounding;
     }
+    let v = ui.visuals();
+    if !v.dark_mode {
+        let bar_bg = crate::theme::tab_bar_fill(v, high_contrast);
+        s.tab_bar.bg_fill = bar_bg;
+        s.tab.inactive.bg_fill = bar_bg;
+        s.tab.inactive.outline_color = egui::Color32::TRANSPARENT;
+        s.tab.hovered.bg_fill = v.widgets.hovered.weak_bg_fill;
+        s.tab.hovered.outline_color = v.widgets.noninteractive.bg_stroke.color;
+    }
     s.overlay.overlay_type = egui_dock::OverlayType::HighlightedAreas;
     s.overlay.feel.center_drop_coverage = DROP_APPEND;
     s.overlay.feel.window_drop_coverage = DROP_APPEND;
@@ -603,7 +612,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     dock.begin(state);
     let active = state.tabs.active_tab().map(|t| t.id);
     let reveal = active.filter(|_| active != dock.shown);
-    let style = style(ui, dock.bar);
+    let style = style(ui, dock.bar, state.ui.theme.high_contrast);
     let last_leaf: Vec<u64> = dock
         .order()
         .last()
@@ -1862,6 +1871,7 @@ mod tests {
                     left: 32.0,
                     right: 64.0,
                 },
+                false,
             ));
         })
         .textures_delta
@@ -1879,5 +1889,25 @@ mod tests {
         ] {
             assert_eq!(tab.corner_radius, want, "{name}");
         }
+    }
+
+    #[test]
+    fn light_dock_tab_bar_sits_behind_active_tab() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::ThemePreference::Light);
+        ctx.all_styles_mut(|st| {
+            st.visuals = egui::Visuals::light();
+            crate::theme::adjust_visuals(&mut st.visuals, false);
+        });
+        let mut got = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            got = Some(style(ui, Bar::default(), false));
+        })
+        .textures_delta
+        .clear();
+        let s = got.expect("dock style");
+        assert_ne!(s.tab_bar.bg_fill, s.tab.active.bg_fill);
+        assert_eq!(s.tab.inactive.bg_fill, s.tab_bar.bg_fill);
+        assert_eq!(s.tab.inactive.outline_color, egui::Color32::TRANSPARENT);
     }
 }
