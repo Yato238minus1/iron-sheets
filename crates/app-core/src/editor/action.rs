@@ -69,6 +69,16 @@ pub fn selected_text(text: &str, sel: &Selections) -> String {
     parts.join("\n")
 }
 
+pub fn whole_lines(text: &str, sel: &Selections) -> Option<Selections> {
+    sel.ranges().iter().all(Sel::is_empty).then(|| {
+        let line = |s: &Sel| {
+            let end = edit::line_end(text, s.head);
+            Sel::new(edit::line_start(text, s.head), (end + 1).min(text.len()))
+        };
+        Selections::new(sel.ranges().iter().map(line).collect(), sel.primary_index())
+    })
+}
+
 pub fn normalize_paste(s: &str) -> std::borrow::Cow<'_, str> {
     if !s.contains('\r') {
         return s.into();
@@ -845,5 +855,20 @@ mod tests {
         let s = Selections::new(vec![Sel::new(0, 2), Sel::new(3, 3), Sel::new(4, 6)], 0);
         assert_eq!(selected_text("abcdefgh", &s), "ab\nef");
         assert_eq!(selected_text("abc", &Selections::caret(1)), "");
+    }
+
+    #[test]
+    fn whole_lines_expands_carets_only_without_a_selection() {
+        let t = "one\ntwo\nthree";
+        let lines = |s: &Selections| {
+            whole_lines(t, s).map(|l| l.ranges().iter().map(|s| (s.anchor, s.head)).collect::<Vec<_>>())
+        };
+        assert_eq!(lines(&Selections::caret(5)), Some(vec![(4, 8)]));
+        assert_eq!(lines(&Selections::caret(10)), Some(vec![(8, 13)]));
+        let two = Selections::new(vec![Sel::new(1, 1), Sel::new(5, 5), Sel::new(6, 6)], 1);
+        assert_eq!(lines(&two), Some(vec![(0, 4), (4, 8)]));
+        assert_eq!(whole_lines(t, &two).map(|l| l.primary_range()), Some(4..8));
+        let mixed = Selections::new(vec![Sel::new(0, 2), Sel::new(5, 5)], 0);
+        assert_eq!(whole_lines(t, &mixed), None);
     }
 }

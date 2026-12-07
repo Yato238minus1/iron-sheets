@@ -243,9 +243,6 @@ impl EditorFeatures {
                 |e| !matches!(e, egui::Event::MiddleClickPaste { pos, .. } if on_link(*pos)),
             )
         });
-        if ui.memory(|m| m.has_focus(id)) {
-            alt_clipboard(ui, &state.keymap);
-        }
         if doc.read_only {
             self.wiki.close();
             return;
@@ -474,27 +471,6 @@ impl EditorFeatures {
         };
         state.commands.push(cmd);
     }
-}
-
-fn alt_clipboard(ui: &Ui, km: &crate::keymap::Keymap) {
-    ui.input_mut(|i| {
-        for (id, ev) in [
-            ("editor.cut", egui::Event::Cut),
-            ("editor.copy", egui::Event::Copy),
-        ] {
-            let at = i.events.iter().position(
-                |e| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.alt),
-            );
-            if crate::keys_egui::editor_pressed(km, i, id) {
-                if let Some(n) =
-                    at.filter(|&n| matches!(i.events.get(n), Some(egui::Event::Text(_))))
-                {
-                    i.events.remove(n);
-                }
-                i.events.push(ev);
-            }
-        }
-    });
 }
 
 #[cfg(test)]

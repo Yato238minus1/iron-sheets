@@ -63,13 +63,13 @@ pub static EDITOR_KEYS: &[EditorKey] = &[
     },
     EditorKey {
         id: "editor.cut",
-        title: crate::tr_noop!("Editor: cut selection (Alt)"),
+        title: crate::tr_noop!("Editor: cut selection or line (Alt)"),
         default: Shortcut::new(Mods::ALT, Key::X),
         extra: None,
     },
     EditorKey {
         id: "editor.copy",
-        title: crate::tr_noop!("Editor: copy selection (Alt)"),
+        title: crate::tr_noop!("Editor: copy selection or line (Alt)"),
         default: Shortcut::new(Mods::ALT, Key::C),
         extra: None,
     },
