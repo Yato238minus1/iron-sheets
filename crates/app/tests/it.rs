@@ -66,6 +66,8 @@ mod git_hunks;
 #[cfg(feature = "git")]
 #[path = "it/git_v2.rs"]
 mod git_v2;
+#[path = "it/heading_fold.rs"]
+mod heading_fold;
 #[path = "it/hl_screens.rs"]
 mod hl_screens;
 #[path = "it/hover.rs"]
