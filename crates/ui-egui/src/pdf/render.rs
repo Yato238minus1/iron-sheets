@@ -149,6 +149,7 @@ struct Queue {
     in_flight_search: Option<(u64, u64)>,
     invalidated: Vec<(PathBuf, u64)>,
     results: Vec<WorkerMsg>,
+    memory: FxHashMap<PathBuf, Arc<Vec<u8>>>,
 }
 
 struct Shared {
@@ -184,6 +185,14 @@ impl PdfWorker {
         Ok(Self { shared })
     }
 
+    pub fn set_bytes(&self, path: &Path, bytes: Option<Arc<Vec<u8>>>) {
+        let mut q = self.shared.queue.lock();
+        match bytes {
+            Some(b) => q.memory.insert(path.to_path_buf(), b),
+            None => q.memory.remove(path),
+        };
+    }
+
     pub fn request_meta(&self, path: &Path, generation: u64, ctx: &egui::Context) {
         let mut q = self.shared.queue.lock();
         if q.in_flight_meta
@@ -216,10 +225,9 @@ impl PdfWorker {
         ctx: &egui::Context,
     ) {
         let mut q = self.shared.queue.lock();
-        let unchanged = q
-            .wanted_by_tab
-            .get(&tab_id)
-            .is_some_and(|cur| cur.path == path && cur.generation == generation && cur.items == items);
+        let unchanged = q.wanted_by_tab.get(&tab_id).is_some_and(|cur| {
+            cur.path == path && cur.generation == generation && cur.items == items
+        });
         if unchanged {
             return;
         }
@@ -443,8 +451,13 @@ fn pop_next_work(shared: &Shared, doc_cache: &mut Vec<CachedWorkerDoc>) -> Optio
                     Some((bp, bt, bpage, _, _)) => score < (bt, bp, bpage),
                 };
                 if replace {
-                    best_render =
-                        Some((item.priority, item.key.is_thumb, item.key.page_idx, tab_id, idx));
+                    best_render = Some((
+                        item.priority,
+                        item.key.is_thumb,
+                        item.key.page_idx,
+                        tab_id,
+                        idx,
+                    ));
                 }
             }
         }
@@ -469,10 +482,9 @@ fn pop_next_work(shared: &Shared, doc_cache: &mut Vec<CachedWorkerDoc>) -> Optio
             }
         }
 
-        let pick_vis_render = best_render
-            .is_some_and(|(prio, is_thumb, _, _, _)| !is_thumb && prio == 0);
-        let pick_vis_text = !pick_vis_render
-            && best_text.is_some_and(|(prio, _, _, _)| prio == 0);
+        let pick_vis_render =
+            best_render.is_some_and(|(prio, is_thumb, _, _, _)| !is_thumb && prio == 0);
+        let pick_vis_text = !pick_vis_render && best_text.is_some_and(|(prio, _, _, _)| prio == 0);
 
         if (pick_vis_render || (!pick_vis_text && best_render.is_some()))
             && let Some((_, _, _, tab_id, idx)) = best_render
@@ -539,7 +551,10 @@ fn pop_next_work(shared: &Shared, doc_cache: &mut Vec<CachedWorkerDoc>) -> Optio
                 s.cursor = end;
                 let done = end >= s.spec.missing_pages.len();
                 remove_after = done;
-                let already_cached = s.spec.total_pages.saturating_sub(s.spec.missing_pages.len());
+                let already_cached = s
+                    .spec
+                    .total_pages
+                    .saturating_sub(s.spec.missing_pages.len());
                 Work::SearchBatch {
                     tab_id,
                     path: s.spec.path.clone(),
@@ -575,12 +590,17 @@ fn worker_loop(shared: Arc<Shared>) {
     while let Some(work) = pop_next_work(&shared, &mut doc_cache) {
         match work {
             Work::Meta(job) => {
-                let (pdf_res, meta_res) = match load_and_parse_pdf(&job.path) {
+                let (pdf_res, meta_res) = match load_and_parse_pdf(&shared, &job.path) {
                     Ok((pdf, meta)) => (Some(pdf), Ok(meta)),
                     Err(e) => (None, Err(e)),
                 };
                 if let Some(pdf) = pdf_res {
-                    put_doc(&mut doc_cache, job.path.clone(), job.generation, Arc::new(pdf));
+                    put_doc(
+                        &mut doc_cache,
+                        job.path.clone(),
+                        job.generation,
+                        Arc::new(pdf),
+                    );
                 }
                 {
                     let mut q = shared.queue.lock();
@@ -601,9 +621,11 @@ fn worker_loop(shared: Arc<Shared>) {
                 max_side,
                 ctx,
             } => {
-                let pdf = match get_or_load_doc(&mut doc_cache, &path, generation) {
+                let pdf = match get_or_load_doc(&mut doc_cache, &shared, &path, generation) {
                     Ok(p) => Ok(p),
-                    Err(PdfError::Encrypted) => Err("Password-protected PDFs are not supported".into()),
+                    Err(PdfError::Encrypted) => {
+                        Err("Password-protected PDFs are not supported".into())
+                    }
                     Err(PdfError::Failed(e)) => Err(e),
                 };
                 let res = match pdf {
@@ -635,7 +657,7 @@ fn worker_loop(shared: Arc<Shared>) {
                 page_idx,
                 ctx,
             } => {
-                let res = match get_or_load_doc(&mut doc_cache, &path, generation) {
+                let res = match get_or_load_doc(&mut doc_cache, &shared, &path, generation) {
                     Ok(pdf) => match pdf.pages().get(page_idx) {
                         Some(page) => {
                             let cache = InterpreterCache::new();
@@ -676,7 +698,7 @@ fn worker_loop(shared: Arc<Shared>) {
                 ctx,
             } => {
                 let mut items = Vec::with_capacity(pages.len());
-                if let Ok(pdf) = get_or_load_doc(&mut doc_cache, &path, generation) {
+                if let Ok(pdf) = get_or_load_doc(&mut doc_cache, &shared, &path, generation) {
                     let cache = InterpreterCache::new();
                     let doc_pages = pdf.pages();
                     for page_idx in pages {
@@ -720,27 +742,38 @@ fn put_doc(cache: &mut Vec<CachedWorkerDoc>, path: PathBuf, generation: u64, pdf
     if cache.len() >= WORKER_DOC_CACHE_CAP {
         cache.remove(0);
     }
-    cache.push(CachedWorkerDoc { path, generation, pdf });
+    cache.push(CachedWorkerDoc {
+        path,
+        generation,
+        pdf,
+    });
 }
 
 fn get_or_load_doc(
     cache: &mut Vec<CachedWorkerDoc>,
+    shared: &Shared,
     path: &Path,
     generation: u64,
 ) -> Result<Arc<Pdf>, PdfError> {
-    if let Some(pos) = cache.iter().position(|d| d.path == path && d.generation == generation) {
+    if let Some(pos) = cache
+        .iter()
+        .position(|d| d.path == path && d.generation == generation)
+    {
         let entry = cache.remove(pos);
         let pdf = Arc::clone(&entry.pdf);
         cache.push(entry);
         return Ok(pdf);
     }
-    let (pdf, _) = load_and_parse_pdf(path)?;
+    let (pdf, _) = load_and_parse_pdf(shared, path)?;
     let arc = Arc::new(pdf);
     put_doc(cache, path.to_path_buf(), generation, Arc::clone(&arc));
     Ok(arc)
 }
 
-fn load_and_parse_pdf(path: &Path) -> Result<(Pdf, PdfMeta), PdfError> {
+fn load_and_parse_pdf(shared: &Shared, path: &Path) -> Result<(Pdf, PdfMeta), PdfError> {
+    if let Some(bytes) = shared.queue.lock().memory.get(path).cloned() {
+        return parse_pdf_meta(bytes);
+    }
     let meta = std::fs::metadata(path).map_err(|e| PdfError::Failed(e.to_string()))?;
     if !meta.is_file() {
         return Err(PdfError::Failed("Not a file".into()));
@@ -752,7 +785,9 @@ fn load_and_parse_pdf(path: &Path) -> Result<(Pdf, PdfMeta), PdfError> {
     parse_pdf_meta(bytes)
 }
 
-pub fn parse_pdf_meta(bytes: Vec<u8>) -> Result<(Pdf, PdfMeta), PdfError> {
+pub fn parse_pdf_meta(
+    bytes: impl Into<hayro::hayro_syntax::PdfData>,
+) -> Result<(Pdf, PdfMeta), PdfError> {
     let parsed = catch_unwind(AssertUnwindSafe(|| Pdf::new(bytes)))
         .map_err(|_| PdfError::Failed("PDF parser failed unexpectedly".into()))?;
     match parsed {
@@ -771,9 +806,7 @@ pub fn parse_pdf_meta(bytes: Vec<u8>) -> Result<(Pdf, PdfMeta), PdfError> {
             Ok((pdf, PdfMeta { page_sizes_pt }))
         }
         Err(LoadPdfError::Decryption(_)) => Err(PdfError::Encrypted),
-        Err(LoadPdfError::Invalid) => {
-            Err(PdfError::Failed("Invalid or corrupted PDF file".into()))
-        }
+        Err(LoadPdfError::Invalid) => Err(PdfError::Failed("Invalid or corrupted PDF file".into())),
     }
 }
 
@@ -866,7 +899,10 @@ pub(crate) fn test_pdf_bytes(pages: &[(&str, (f32, f32, f32))], size_pt: [f32; 2
             )
             .as_bytes(),
         );
-        let esc = title.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+        let esc = title
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
         let stream = format!(
             "{r:.2} {g:.2} {b:.2} rg 40 {y_box:.1} {box_w:.1} 90 re f \
              0.15 0.15 0.15 RG 2 w 30 30 {frame_w:.1} {frame_h:.1} re S \
@@ -914,7 +950,9 @@ pub(crate) fn encrypted_test_pdf_bytes() -> Vec<u8> {
     offsets.push(out.len());
     out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
     offsets.push(out.len());
-    out.extend_from_slice(b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n");
+    out.extend_from_slice(
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+    );
     offsets.push(out.len());
     out.extend_from_slice(
         b"4 0 obj\n<< /Filter /Standard /V 1 /R 2 /O (00000000000000000000000000000000) /U (00000000000000000000000000000000) /P -4 >>\nendobj\n",

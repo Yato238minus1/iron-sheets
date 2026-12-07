@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 use text::{PageText, PdfSearchMatch, TextPos, TextSelection, search_page_text};
 
 type VersionKey = (u64, Option<SystemTime>);
+type MemoryPdf = (u64, Arc<Vec<u8>>);
 
 const EMBED_SLOT_BIT: u64 = 1 << 62;
 const EMBED_SLOT_KEEP_FRAMES: u64 = 300;
@@ -57,6 +58,37 @@ struct PdfDoc {
     page_textures: LruCache<RenderKey, TextureHandle>,
     thumb_textures: LruCache<RenderKey, TextureHandle>,
     page_texts: LruCache<usize, Arc<PageText>>,
+    stale: FxHashMap<usize, TextureHandle>,
+}
+
+pub struct SyncIo {
+    pub scroll: crate::scrollsync::PaneScroll,
+    pub anchors: Vec<(f32, usize, f32)>,
+    pub lines: f32,
+    pub click: Option<(usize, [f32; 2])>,
+    map_key: Option<(u64, u32)>,
+}
+
+impl SyncIo {
+    pub fn new(
+        scroll: crate::scrollsync::PaneScroll,
+        anchors: Vec<(f32, usize, f32)>,
+        lines: f32,
+    ) -> SyncIo {
+        SyncIo {
+            scroll,
+            anchors,
+            lines,
+            click: None,
+            map_key: None,
+        }
+    }
+}
+
+struct Extra<'a> {
+    stale: &'a FxHashMap<usize, TextureHandle>,
+    sync: Option<&'a mut SyncIo>,
+    doc_gen: u64,
 }
 
 impl PdfDoc {
@@ -69,7 +101,23 @@ impl PdfDoc {
             page_textures: LruCache::new(MAX_PAGE_TEXTURES),
             thumb_textures: LruCache::new(MAX_THUMB_TEXTURES),
             page_texts: LruCache::new(MAX_PAGE_TEXTS),
+            stale: FxHashMap::default(),
         }
+    }
+
+    fn keep_as_stale(&mut self) {
+        let mut best: FxHashMap<usize, (u16, TextureHandle)> = FxHashMap::default();
+        for (k, t) in self.page_textures.peek_iter() {
+            if !k.is_thumb && best.get(&k.page_idx).is_none_or(|b| b.0 < k.zoom_bucket) {
+                best.insert(k.page_idx, (k.zoom_bucket, t.clone()));
+            }
+        }
+        for (i, (_, t)) in best {
+            self.stale.insert(i, t);
+        }
+        self.page_textures.clear();
+        self.thumb_textures.clear();
+        self.page_texts.clear();
     }
 }
 
@@ -441,9 +489,14 @@ impl PdfPreview {
         }
         if self.docs.len() > 8 {
             let embed_slots = &self.embed_slots;
+            let worker = &self.worker;
             self.docs.retain(|p, _| {
-                open_paths.contains(&p.as_path())
-                    || embed_slots.values().any(|(ep, _)| ep == p)
+                let keep = open_paths.contains(&p.as_path())
+                    || embed_slots.values().any(|(ep, _)| ep == p);
+                if !keep && let Some(w) = worker {
+                    w.set_bytes(p, None);
+                }
+                keep
             });
         }
     }
@@ -573,9 +626,9 @@ impl PdfPreview {
     }
 
     pub fn cached_page_textures(&self, path: &Path) -> usize {
-        self.docs
-            .get(path)
-            .map_or(0, |d| d.page_textures.len() + d.thumb_textures.len())
+        self.docs.get(path).map_or(0, |d| {
+            d.page_textures.len() + d.thumb_textures.len() + d.stale.len()
+        })
     }
 
     pub fn cached_page_texts(&self, path: &Path) -> usize {
@@ -627,6 +680,27 @@ impl PdfPreview {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
+        self.show_with(ui, state, tab_index, None);
+    }
+
+    pub fn show_memory(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut AppState,
+        tab_index: usize,
+        pdf: MemoryPdf,
+        sync: &mut SyncIo,
+    ) {
+        self.show_with(ui, state, tab_index, Some((pdf, sync)));
+    }
+
+    fn show_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut AppState,
+        tab_index: usize,
+        mut memory: Option<(MemoryPdf, &mut SyncIo)>,
+    ) {
         let (tab_id, path, is_active, pending_pdf) = {
             let Some(tab) = state.tabs.tabs.get_mut(tab_index) else {
                 return;
@@ -640,10 +714,13 @@ impl PdfPreview {
         };
         let modal_open =
             state.settings.open || state.palette.open || state.dialogs.current.is_some();
-        let version_key = state
-            .docs
-            .get(&path)
-            .map_or((0, None), |d| (d.version, d.disk_mtime));
+        let version_key = match &memory {
+            Some(((v, _), _)) => (*v + 1, None),
+            None => state
+                .docs
+                .get(&path)
+                .map_or((0, None), |d| (d.version, d.disk_mtime)),
+        };
         let animations = state.config.animations;
 
         let open_ids: Vec<u64> = state.tabs.tabs.iter().map(|t| t.id).collect();
@@ -667,6 +744,14 @@ impl PdfPreview {
             let _ = self.ensure_worker();
         }
 
+        if let (Some(((_, bytes), _)), Some(w)) = (&memory, &self.worker)
+            && self
+                .docs
+                .get(&path)
+                .is_none_or(|d| d.version_key != version_key)
+        {
+            w.set_bytes(&path, Some(bytes.clone()));
+        }
         if !self.docs.contains_key(&path) {
             self.next_gen = self.next_gen.wrapping_add(1);
             let generation = self.next_gen;
@@ -685,10 +770,14 @@ impl PdfPreview {
                     doc.version_key = version_key;
                     doc.generation = self.next_gen;
                     doc.meta_requested = false;
-                    doc.state = PdfDocState::Loading;
-                    doc.page_textures.clear();
-                    doc.thumb_textures.clear();
-                    doc.page_texts.clear();
+                    if memory.is_some() && matches!(doc.state, PdfDocState::Ready(_)) {
+                        doc.keep_as_stale();
+                    } else {
+                        doc.state = PdfDocState::Loading;
+                        doc.page_textures.clear();
+                        doc.thumb_textures.clear();
+                        doc.page_texts.clear();
+                    }
                     if let Some(w) = &self.worker {
                         w.invalidate(&path, doc.generation);
                     }
@@ -702,7 +791,12 @@ impl PdfPreview {
             }
         }
 
-        if is_active && state.find_request {
+        let preview_only = state
+            .tabs
+            .tabs
+            .get(tab_index)
+            .is_some_and(|t| t.view == iron_sheets_core::config::ViewMode::Preview);
+        if is_active && state.find_request && (memory.is_none() || preview_only) {
             state.find_request = false;
             let prefill = self
                 .docs
@@ -807,6 +901,11 @@ impl PdfPreview {
                             self.worker.as_ref(),
                             ui.ctx(),
                         );
+                        let mut extra = Extra {
+                            stale: &doc.stale,
+                            sync: memory.as_mut().map(|m| &mut *m.1),
+                            doc_gen,
+                        };
                         show_ready_pdf(
                             ui,
                             tab_id,
@@ -822,6 +921,7 @@ impl PdfPreview {
                             is_active && !modal_open,
                             &mut copy_page_link,
                             &mut copy_sel_link,
+                            &mut extra,
                         );
                     }
                 }
@@ -854,6 +954,16 @@ impl PdfPreview {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default()
                 });
+            let target = match path.extension().and_then(|e| e.to_str()) {
+                Some(ext)
+                    if iron_sheets_core::FileKind::from_path(&path)
+                        == iron_sheets_core::FileKind::Typst
+                        && !target.ends_with(&format!(".{ext}")) =>
+                {
+                    format!("{target}.{ext}")
+                }
+                _ => target,
+            };
             let link = if copy_sel_link {
                 tab_st
                     .selection
@@ -1070,7 +1180,7 @@ fn toolbar(
             *copy_sel_link = true;
         }
 
-        if crate::icons::button(ui, Icon::External, tr("Open externally"))
+        if crate::icons::icon_button(ui, Icon::External, tr("Open externally"))
             .on_hover_text(tr("Open in the default app"))
             .clicked()
         {
@@ -1295,6 +1405,7 @@ fn show_ready_pdf(
     is_active: bool,
     copy_page_link: &mut bool,
     copy_sel_link: &mut bool,
+    extra: &mut Extra,
 ) {
     let ppp = ui.ctx().pixels_per_point();
     let max_side = ui.ctx().input(|i| i.max_texture_side) as u32;
@@ -1460,6 +1571,7 @@ fn show_ready_pdf(
                 is_active,
                 copy_page_link,
                 copy_sel_link,
+                extra,
             );
         });
     } else {
@@ -1477,6 +1589,7 @@ fn show_ready_pdf(
             is_active,
             copy_page_link,
             copy_sel_link,
+            extra,
         );
     }
 
@@ -1501,6 +1614,7 @@ fn draw_main_pages(
     is_active: bool,
     copy_page_link: &mut bool,
     copy_sel_link: &mut bool,
+    extra: &mut Extra,
 ) {
     let pane_rect = ui.max_rect();
     let frame_nr = ui.ctx().cumulative_frame_nr();
@@ -1552,6 +1666,7 @@ fn draw_main_pages(
         .id_salt((tab_id, "pdf_pages"))
         .auto_shrink([false, false]);
 
+    let mut forced = None;
     let jumped_page = tab_st.pending_scroll_page.take();
     if let Some((sel_page, range)) = tab_st.pending_scroll_selection.take()
         && let Some(&span) = layout.pages.get(sel_page)
@@ -1586,11 +1701,11 @@ fn draw_main_pages(
             Some(page_scroll_offset(&layout.pages, sel_page, PAGE_MARGIN))
         };
         if let Some(off) = off {
-            scroll = scroll.vertical_scroll_offset(off);
+            forced = Some(off);
         }
     } else if let Some(target_page) = jumped_page {
         let off = page_scroll_offset(&layout.pages, target_page, PAGE_MARGIN);
-        scroll = scroll.vertical_scroll_offset(off);
+        forced = Some(off);
     } else if let Some(m) = tab_st.find.pending_scroll_match.take()
         && let Some(&span) = layout.pages.get(m.page_idx)
     {
@@ -1617,7 +1732,7 @@ fn draw_main_pages(
             Some(page_scroll_offset(&layout.pages, m.page_idx, PAGE_MARGIN))
         };
         if let Some(off) = scrolled {
-            scroll = scroll.vertical_scroll_offset(off);
+            forced = Some(off);
         }
         tab_st.current_page = m.page_idx;
         if !tab_st.page_input_editing {
@@ -1628,7 +1743,26 @@ fn draw_main_pages(
         }
     }
 
-    scroll.show_viewport(ui, |ui, vp| {
+    if let Some(s) = extra.sync.as_deref_mut() {
+        let key = (extra.doc_gen, eff_zoom.to_bits());
+        if s.map_key != Some(key) {
+            s.map_key = Some(key);
+            let mut pts = vec![(0.0, 0.0)];
+            for &(line, page, y_pt) in &s.anchors {
+                if let Some(span) = layout.pages.get(page)
+                    && pts.last().is_none_or(|l: &(f32, f32)| l.0 < line)
+                {
+                    pts.push((line, span.y + y_pt * eff_zoom));
+                }
+            }
+            let last = pts.last().map_or(0.0, |p| p.0);
+            pts.push((s.lines.max(last + 1.0), layout.total_height));
+            s.scroll.map = crate::scrollsync::ScrollMap::from_points(pts);
+        }
+    }
+    let stale = extra.stale;
+    let mut click = None;
+    let mut body = |ui: &mut egui::Ui, vp: Rect| {
         tab_st.last_viewport = Some(vp);
         tab_st.last_page_rects.clear();
         let content_w = if horizontal {
@@ -1777,6 +1911,13 @@ fn draw_main_pages(
                 }
             } else {
                 tab_st.selection = None;
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    click = vis_paint.clone().find_map(|i| {
+                        let r = page_screen_rect(&layout, content_rect, content_w, i);
+                        r.contains(pos)
+                            .then(|| (i, PageText::screen_to_pt(pos, r, page_sizes[i])))
+                    });
+                }
             }
         }
 
@@ -1811,7 +1952,8 @@ fn draw_main_pages(
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
-            } else if let Some(fallback) = find_fallback_texture(page_textures, i, tab_st.dark_invert)
+            } else if let Some(fallback) =
+                find_fallback_texture(page_textures, i, tab_st.dark_invert).or(stale.get(&i))
             {
                 ui.painter().image(
                     fallback.id(),
@@ -1916,7 +2058,32 @@ fn draw_main_pages(
                 wanted_text.push((i, u8::from(!is_vis)));
             }
         }
-    });
+    };
+    match extra.sync.as_deref_mut() {
+        Some(s) => {
+            if forced.is_some() {
+                s.scroll.force = forced;
+            }
+            crate::scrollsync_egui::scroll_pane_viewport(
+                ui,
+                (tab_id, "pdf_pages"),
+                &mut s.scroll,
+                true,
+                None,
+                |ui| {
+                    let vp = ui.clip_rect().translate(-ui.min_rect().min.to_vec2());
+                    body(ui, vp)
+                },
+            );
+            s.click = click;
+        }
+        None => {
+            if let Some(off) = forced {
+                scroll = scroll.vertical_scroll_offset(off);
+            }
+            scroll.show_viewport(ui, body);
+        }
+    }
 }
 
 fn page_screen_rect(
