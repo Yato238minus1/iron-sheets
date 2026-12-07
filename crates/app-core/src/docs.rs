@@ -110,6 +110,7 @@ pub struct Doc {
     pub(crate) history: History,
     history_at: u64,
     changes: std::collections::VecDeque<Change>,
+    pub folds: crate::fold::Folds,
     #[cfg(feature = "collab")]
     pub(crate) collab: Option<Box<crate::collab::Binding>>,
     #[cfg(feature = "collab")]
@@ -138,6 +139,7 @@ fn reload_doc(doc: &mut Doc, l: iron_sheets_core::textio::LoadedText, derived: O
         doc.version += 1;
         doc.lines.0 = 0;
         doc.history.clear();
+        doc.folds.unfold_all();
         if let Some(d) = derived {
             doc.seed(d);
         }
@@ -423,13 +425,13 @@ impl Doc {
         if self.changes.len() == CHANGE_LOG {
             self.changes.pop_front();
         }
-        self.changes.push_back((
-            from,
-            tx.edits
-                .iter()
-                .map(|e| (e.range.clone(), e.insert.len()))
-                .collect(),
-        ));
+        let edits: Box<[(Range<usize>, usize)]> = tx
+            .edits
+            .iter()
+            .map(|e| (e.range.clone(), e.insert.len()))
+            .collect();
+        self.folds.map(&edits, &self.text);
+        self.changes.push_back((from, edits));
         if let (Some((a, b)), Some((ow, oc))) = (window, before) {
             let e = (b as isize + tx.delta()) as usize;
             let (nw, nc) = count_text(&self.text[a..e]);
@@ -537,6 +539,7 @@ impl Doc {
             history: History::default(),
             history_at: version,
             changes: Default::default(),
+            folds: Default::default(),
             #[cfg(feature = "collab")]
             collab: None,
             #[cfg(feature = "collab")]

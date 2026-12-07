@@ -1237,3 +1237,33 @@ fn reopening_a_note_without_a_target_restores_where_it_was_left() {
         "a line target wins"
     );
 }
+
+#[test]
+fn folding_moves_a_caret_out_of_the_hidden_section_and_toggles_at_the_caret() {
+    let text = "# A\na1\n## B\nb1\n# C\nc1\n";
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", text)]);
+    crate::test_support::activate_tab(&mut state, "a.md");
+    let p = state.vault_path("a.md");
+    state.docs.open(&p).unwrap();
+    let b1 = text.find("b1").unwrap();
+    state.tabs.tabs[0].set_sel(Selections::caret(b1));
+    let fold = |state: &mut crate::state::AppState, op| {
+        let _ = execute(state, &mut TestPlatform, Command::Fold(op));
+    };
+    fold(&mut state, crate::fold::FoldOp::Caret);
+    let heads = |state: &crate::state::AppState| state.docs.get(&p).unwrap().folds.heads().to_vec();
+    assert_eq!(heads(&state), vec![text.find("## B").unwrap()]);
+    assert_eq!(
+        state.tabs.tabs[0].sel.primary().head,
+        b1 - 1,
+        "end of the ## B line"
+    );
+    fold(&mut state, crate::fold::FoldOp::All);
+    assert_eq!(
+        state.tabs.tabs[0].sel.primary().head,
+        3,
+        "end of the # A line"
+    );
+    fold(&mut state, crate::fold::FoldOp::None);
+    assert!(heads(&state).is_empty());
+}

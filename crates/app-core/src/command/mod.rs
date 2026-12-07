@@ -196,6 +196,7 @@ pub enum Command {
         stage: bool,
     },
     ScrollToLine(u32),
+    Fold(crate::fold::FoldOp),
     SetTheme(ThemePref),
     ZoomIn,
     ZoomOut,
@@ -265,6 +266,12 @@ fn git_cmd(id: &'static str, s: &Tabs) -> Command {
         path: s.active_path().map(Path::to_path_buf).unwrap_or_default(),
         arg: String::new(),
     }
+}
+
+fn md_cmd(s: &Tabs, op: crate::fold::FoldOp) -> Option<Command> {
+    s.active_path()
+        .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
+        .map(|_| Command::Fold(op))
 }
 
 fn table_cmd(s: &Tabs, op: TableOp) -> Option<Command> {
@@ -554,6 +561,27 @@ static COMMANDS: &[CommandInfo] = &[
         Some("Edit"),
         sc(C, Key::P),
         |_| Some(Command::CommandPalette)
+    ),
+    cmd!(
+        "edit.fold_all",
+        crate::tr_noop!("Fold all headings"),
+        None,
+        None,
+        |s| md_cmd(s, crate::fold::FoldOp::All)
+    ),
+    cmd!(
+        "edit.unfold_all",
+        crate::tr_noop!("Unfold all headings"),
+        None,
+        None,
+        |s| md_cmd(s, crate::fold::FoldOp::None)
+    ),
+    cmd!(
+        "edit.toggle_fold",
+        crate::tr_noop!("Toggle fold at caret"),
+        None,
+        None,
+        |s| md_cmd(s, crate::fold::FoldOp::Caret)
     ),
     cmd!(
         "table.row_above",
@@ -1394,6 +1422,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         InsertTable => edit::insert_table(state),
         ConvertVirtualLink => crate::vlinks::convert(state),
         ScrollToLine(l) => edit::scroll_to_line(state, l),
+        Fold(op) => crate::fold::run(state, op),
         cmd => view::execute(state, cmd),
     }
 }

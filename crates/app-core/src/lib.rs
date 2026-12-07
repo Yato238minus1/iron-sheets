@@ -7,6 +7,7 @@ pub mod dialogs;
 pub mod docs;
 pub mod editor;
 pub mod effective;
+pub mod fold;
 #[cfg(feature = "git")]
 pub mod git;
 #[cfg(feature = "git")]
