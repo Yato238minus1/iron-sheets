@@ -73,6 +73,8 @@ mod hover;
 #[cfg(feature = "i18n")]
 #[path = "it/i18n.rs"]
 mod i18n;
+#[path = "it/icons.rs"]
+mod icons;
 #[path = "it/images.rs"]
 mod images;
 #[cfg(feature = "kanban")]
