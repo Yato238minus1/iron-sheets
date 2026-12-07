@@ -520,10 +520,16 @@ mod tests {
             out.textures_delta.clear();
             got
         };
-        assert!(!run(vec![key(egui::Key::K, true, egui::Modifiers::NONE)], false));
+        assert!(!run(
+            vec![key(egui::Key::K, true, egui::Modifiers::NONE)],
+            false
+        ));
         assert!(capture_pending(&ctx).is_some());
         run(vec![], true);
         assert!(capture_pending(&ctx).is_none());
-        assert!(!run(vec![key(egui::Key::K, false, egui::Modifiers::NONE)], false));
+        assert!(!run(
+            vec![key(egui::Key::K, false, egui::Modifiers::NONE)],
+            false
+        ));
     }
 }

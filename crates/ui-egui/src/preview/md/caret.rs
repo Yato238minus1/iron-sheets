@@ -478,19 +478,12 @@ mod tests {
         assert_eq!(super::align_seg(&full[..arrow], shown, &slots), 38);
         assert_eq!(super::align_seg(&full[..arrow + 1], shown, &slots), 38);
         assert_eq!(super::align_seg(&full[..arrow + 2], shown, &slots), 39);
-        assert_eq!(
-            super::align_seg(full, shown, &slots),
-            shown.chars().count()
-        );
+        assert_eq!(super::align_seg(full, shown, &slots), shown.chars().count());
 
         let bullet_arrow = "- [x] -> hello";
         let shown_bullet = "→ hello";
         assert_eq!(
-            super::align_seg(
-                bullet_arrow,
-                shown_bullet,
-                &[super::Slot::typed(0, "->")],
-            ),
+            super::align_seg(bullet_arrow, shown_bullet, &[super::Slot::typed(0, "->")],),
             shown_bullet.chars().count()
         );
 

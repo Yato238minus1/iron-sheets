@@ -68,8 +68,7 @@ fn drive(a: &PaneScroll, b: &mut PaneScroll, align: SyncAlign) {
                 let anchor = anchor.clamp(0.0, a.viewport_h.max(0.0));
                 if a.offset <= EDGE && anchor <= EDGE {
                     Follow::Top
-                } else if max_a > 0.0 && a.offset >= max_a - EDGE && anchor >= a.viewport_h - EDGE
-                {
+                } else if max_a > 0.0 && a.offset >= max_a - EDGE && anchor >= a.viewport_h - EDGE {
                     Follow::Bottom
                 } else {
                     let frac = if a.viewport_h > 0.0 {
@@ -312,7 +311,10 @@ mod tests {
         t.editor_scroll.anchor_moved = true;
         sync(&mut t, true, SyncAlign::Caret);
         let force = t.preview_scroll.force.expect("preview force");
-        assert!((force - 600.0).abs() < 0.01, "line 25 at y=750 - 0.25*600 = 600, got {force}");
+        assert!(
+            (force - 600.0).abs() < 0.01,
+            "line 25 at y=750 - 0.25*600 = 600, got {force}"
+        );
         assert_eq!(
             t.preview_scroll.follow,
             Some(Follow::Anchor {
@@ -345,7 +347,10 @@ mod tests {
         t.editor_scroll.anchor_moved = true;
         sync(&mut t, true, SyncAlign::Caret);
         let force = t.preview_scroll.force.expect("force near bottom");
-        assert!((force - 2400.0).abs() < 0.01, "line 95 at y=2850 - 0.75*600 = 2400, got {force}");
+        assert!(
+            (force - 2400.0).abs() < 0.01,
+            "line 95 at y=2850 - 0.75*600 = 2400, got {force}"
+        );
 
         let mut t = tab();
         t.editor_scroll.offset = 1600.0;
