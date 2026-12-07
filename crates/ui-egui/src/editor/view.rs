@@ -559,6 +559,11 @@ const CLICK_SECS: f64 = 0.3;
 const CLICK_DIST: f32 = 6.0;
 const DRAG_SCROLL_EDGE: f32 = 24.0;
 const DRAG_SCROLL_MAX: f32 = 1200.0;
+const READABLE_W: f32 = 900.0;
+
+fn readable_inset(col_w: f32) -> f32 {
+    ((col_w - READABLE_W) / 2.0).max(0.0).floor()
+}
 
 impl TabView {
     fn press_count(&mut self, now: f64, pos: Pos2, at: usize) -> (u8, usize) {
@@ -1243,7 +1248,7 @@ fn restate(
                 entry.live = None;
             }
             if let Some(l) = entry.live.as_mut() {
-                l.labels = env.labels;
+                (l.labels, l.code_lines) = (env.labels, env.code_lines);
             }
             let live = match entry.live.as_mut() {
                 Some(l) => l,
@@ -1251,7 +1256,7 @@ fn restate(
                     changed = true;
                     let mut l = Live::new(Vec::new());
                     l.source = env.source;
-                    (l.boxes, l.labels) = (env.boxes, env.labels);
+                    (l.boxes, l.labels, l.code_lines) = (env.boxes, env.labels, env.code_lines);
                     l.hold = true;
                     super::highlight::incremental_source_lazy(kind, style, code).find_blocks(
                         text,
@@ -1329,6 +1334,7 @@ struct Env<'a> {
     wrap_on: bool,
     live_mode: bool,
     source_boxes: bool,
+    code_lines: bool,
     labels: super::live::Labels,
     follows_preview: bool,
     show_numbers: bool,
@@ -1336,6 +1342,7 @@ struct Env<'a> {
     diff_marks: Arc<[gutter::DiffMark]>,
     gutter_w: f32,
     fold_w: f32,
+    inset: f32,
     avail_w: f32,
     wrap: f32,
     view_w: f32,
@@ -1487,12 +1494,22 @@ pub(super) fn show_tab(
 
     let config = &state.config;
     let avail_w = ui.available_width();
+    let col_w = avail_w - entry.view.wrap_delta - gutter_w;
+    let inset = if config.editor_wrap
+        && nested.is_none()
+        && config.editor_readable_width
+        && !config.preview_full_width
+    {
+        readable_inset(col_w)
+    } else {
+        0.0
+    };
     let wrap = if config.editor_wrap {
-        (avail_w - entry.view.wrap_delta - gutter_w).max(32.0)
+        (col_w - 2.0 * inset).max(32.0)
     } else {
         f32::INFINITY
     };
-    let view_w = (avail_w - entry.view.wrap_delta - gutter_w).max(1.0);
+    let view_w = (col_w - 2.0 * inset).max(1.0);
     let view_h = if scroll.viewport_h > 1.0 {
         scroll.viewport_h
     } else {
@@ -1530,6 +1547,9 @@ pub(super) fn show_tab(
         source_boxes: tab.view == ViewMode::Source
             && kind == FileKind::Markdown
             && config.embed_in_source,
+        code_lines: tab.view != ViewMode::Live
+            && kind == FileKind::Markdown
+            && config.source_code_bg == iron_sheets_core::config::SourceCodeBg::Line,
         labels: {
             let auto = config.math_syntax == iron_sheets_core::config::MathSyntax::Auto;
             let on = tab.view != ViewMode::Live
@@ -1549,6 +1569,7 @@ pub(super) fn show_tab(
         diff_marks,
         gutter_w,
         fold_w,
+        inset,
         avail_w,
         wrap,
         view_w,
@@ -2544,7 +2565,8 @@ fn lay_out(
     }
     shift += entry.lines.refold(&view).map_or(0.0, |l| l.shift);
     let labels = env.labels.block || env.labels.inline;
-    let index = (env.live_mode || env.source_boxes || labels).then(|| env.indexer.index());
+    let index = (env.live_mode || env.source_boxes || labels || env.code_lines)
+        .then(|| env.indexer.index());
     let live = index.as_ref().filter(|_| entry.path == 3).map(|index| {
         let (r, mut e) = look_env(
             ui,
@@ -2745,6 +2767,7 @@ fn look_env<'a>(
             math_key,
             source: !env.live_mode,
             boxes: env.source_boxes,
+            code_lines: env.code_lines,
             labels: env.labels,
             mermaid,
             mermaid_hold: false,
@@ -2902,7 +2925,7 @@ fn paint(
     out: &mut Painted,
 ) {
     let text = doc.text.as_str();
-    let (id, style, gutter_w) = (env.id, &env.style, env.gutter_w);
+    let (id, style, gutter_w, inset) = (env.id, &env.style, env.gutter_w, env.inset);
     #[cfg(not(feature = "collab"))]
     let _ = peers;
     let Cached {
@@ -2911,11 +2934,15 @@ fn paint(
         live,
         ..
     } = entry;
-    let pane = ui.clip_rect();
-    let origin = ui.max_rect().min + egui::vec2(gutter_w, 0.0);
+    let full = ui.clip_rect();
+    let pane = full.with_min_x(full.left() + inset);
+    let origin = ui.max_rect().min + egui::vec2(inset + gutter_w, 0.0);
     out.origin = origin;
     let mut clip = pane;
     clip.min.x += gutter_w;
+    if inset > 0.0 {
+        clip.max.x = clip.max.x.min(origin.x + env.block_w + 2.0);
+    }
     out.viewport = clip;
     let canvas = Canvas {
         lines,
@@ -2930,7 +2957,15 @@ fn paint(
             lines.widest().max(ui.available_width() - gutter_w)
         };
     ui.allocate_exact_size(egui::vec2(w.max(1.0), content_h), Sense::hover());
-    let r = ui.interact(clip, id, Sense::click());
+    let hit = Rect::from_x_y_ranges(
+        if gutter_w > env.fold_w {
+            clip.left()
+        } else {
+            full.left()
+        }..=full.right(),
+        clip.y_range(),
+    );
+    let r = ui.interact(hit, id, Sense::click());
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     }
@@ -3029,7 +3064,15 @@ fn paint(
         }
     }
     #[cfg(feature = "collab")]
-    paint_peers(ui, &canvas, visible.clone(), peers, pane, gutter_w, id);
+    paint_peers(
+        ui,
+        &canvas,
+        visible.clone(),
+        peers,
+        pane.with_max_x(clip.right()),
+        gutter_w,
+        id,
+    );
     if gutter_w > 0.0 {
         let (right, diff_x) = (
             pane.left() + env.numbers_w - 6.0,
@@ -3728,6 +3771,14 @@ mod tests {
     use super::*;
     use egui::text::{LayoutSection, TextFormat};
     use egui::{Color32, FontId, pos2};
+
+    #[test]
+    fn readable_inset_centres_a_900_px_column() {
+        assert_eq!(readable_inset(600.0), 0.0);
+        assert_eq!(readable_inset(900.0), 0.0);
+        assert_eq!(readable_inset(1101.0), 100.0);
+        assert_eq!(1101.0 - 2.0 * readable_inset(1101.0), 901.0);
+    }
 
     struct Plain;
     impl Sections for Plain {
