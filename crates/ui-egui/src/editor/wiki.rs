@@ -145,8 +145,7 @@ impl Wiki {
                 && (i.consume_key(egui::Modifiers::COMMAND, Key::N)
                     || i.consume_key(egui::Modifiers::CTRL, Key::N));
             let plain = !i.modifiers.command && !i.modifiers.alt && !i.modifiers.ctrl;
-            let raw_arrow =
-                plain && (i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::ArrowDown));
+            let raw_arrow = plain && (i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::ArrowDown));
             let (up, down) = if !active {
                 if !arrow_nav && raw_arrow {
                     dismiss_for_arrow = true;

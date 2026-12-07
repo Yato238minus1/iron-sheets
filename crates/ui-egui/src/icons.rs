@@ -359,8 +359,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             p.circle_stroke(c, rad, s);
             let pts: Vec<Pos2> = (0..=12)
                 .map(|i| {
-                    let a = -std::f32::consts::FRAC_PI_2
-                        + std::f32::consts::PI * (i as f32 / 12.0);
+                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / 12.0);
                     c + vec2(a.cos(), a.sin()) * rad
                 })
                 .collect();

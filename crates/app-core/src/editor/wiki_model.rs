@@ -181,11 +181,7 @@ fn build_cands(raw: Vec<(String, Option<String>)>) -> CandIndex {
             let rel = std::mem::take(&mut e.rel);
             let key = std::mem::take(&mut e.key);
             let ascii_exact = label.is_ascii() && label.trim().len() == label.len();
-            let label_folded = if ascii_exact {
-                key
-            } else {
-                fold_label(&label)
-            };
+            let label_folded = if ascii_exact { key } else { fold_label(&label) };
             let cand = Cand {
                 label,
                 label_folded,
@@ -482,9 +478,7 @@ fn spawn_worker() -> Option<Worker> {
                     (top, Arc::default())
                 } else {
                     let ql = fold_query(&req.query);
-                    let worker_base = from_cache
-                        .then(|| best_pool(&cached_pools, &ql))
-                        .flatten();
+                    let worker_base = from_cache.then(|| best_pool(&cached_pools, &ql)).flatten();
                     let req_base = (!req_pool.0.is_empty() && ql.starts_with(&req_pool.0))
                         .then_some(&req_pool);
                     let base = match (worker_base, req_base) {
@@ -672,12 +666,7 @@ impl WikiModel {
         self.pending = None;
     }
 
-    fn adopt_cands(
-        &mut self,
-        key: (u64, usize),
-        next: Arc<CandIndex>,
-        top: Option<Vec<Item>>,
-    ) {
+    fn adopt_cands(&mut self, key: (u64, usize), next: Arc<CandIndex>, top: Option<Vec<Item>>) {
         if Arc::ptr_eq(&self.cands, &next) {
             self.gen_key = Some(key);
             if let Some(t) = top {
@@ -769,9 +758,7 @@ impl WikiModel {
         if need_cands
             && !force
             && !self.cands.is_empty()
-            && self
-                .cands_at
-                .is_some_and(|t| t.elapsed() < REBUILD_EVERY)
+            && self.cands_at.is_some_and(|t| t.elapsed() < REBUILD_EVERY)
         {
             return;
         }
@@ -914,10 +901,7 @@ impl WikiModel {
         }
         let mut latest: Option<Done> = None;
         for d in received {
-            if self
-                .prefetch_pending
-                .is_some_and(|(pseq, _)| d.seq >= pseq)
-            {
+            if self.prefetch_pending.is_some_and(|(pseq, _)| d.seq >= pseq) {
                 self.prefetch_pending = None;
             }
             if let Some(key) = d.key
@@ -939,7 +923,10 @@ impl WikiModel {
         let Some(done) = latest else {
             return;
         };
-        let is_current = self.pending.as_ref().is_some_and(|(seq, ..)| done.seq == *seq);
+        let is_current = self
+            .pending
+            .as_ref()
+            .is_some_and(|(seq, ..)| done.seq == *seq);
         if is_current {
             self.pending = None;
         } else if self.pending.is_none() || !self.items.is_empty() {
@@ -963,13 +950,7 @@ impl WikiModel {
         }
     }
 
-    fn apply_items(
-        &mut self,
-        key: RankKey,
-        query: &str,
-        items: Vec<Item>,
-        picked: Option<String>,
-    ) {
+    fn apply_items(&mut self, key: RankKey, query: &str, items: Vec<Item>, picked: Option<String>) {
         self.ranked_for = Some(key);
         self.ranked_note = None;
         self.ranked_query.clear();
@@ -1231,9 +1212,7 @@ impl WikiModel {
         match note {
             Some(_) if tag => {
                 let all = self.tags.iter().filter(|(t, _)| !same_folded(t, query));
-                for ((t, n), _) in
-                    fuzzy_rank_scores(query, all.map(|e| (e, e.0.as_str())), LIMIT)
-                {
+                for ((t, n), _) in fuzzy_rank_scores(query, all.map(|e| (e, e.0.as_str())), LIMIT) {
                     self.items.push(Item {
                         label: format!("#{t}"),
                         dim: format!("{n} {}", if *n == 1 { "note" } else { "notes" }),
@@ -1983,19 +1962,16 @@ mod tests {
             &from,
             Trigger::Edit { on_type: false },
         );
-        assert!(!m.active(), "edit with completion_on_type=false must not open");
+        assert!(
+            !m.active(),
+            "edit with completion_on_type=false must not open"
+        );
 
         m.update_for(&state, "[[Rea]]", 5, &from, Trigger::Manual);
         assert!(m.active(), "manual trigger opens inside existing link");
         assert_eq!(labels(&m), ["Reading"]);
 
-        m.update_for(
-            &state,
-            "[[Re]]",
-            4,
-            &from,
-            Trigger::Edit { on_type: false },
-        );
+        m.update_for(&state, "[[Re]]", 4, &from, Trigger::Edit { on_type: false });
         assert!(
             m.active(),
             "already-open popup continues updating even when completion_on_type=false"
@@ -2053,7 +2029,10 @@ mod tests {
                 if i == 25_000 {
                     ("assets/Pasted image 1.png".into(), None)
                 } else {
-                    (format!("notes/d{:03}/Note_{i}.md", i % 100), Some(format!("Note_{i}")))
+                    (
+                        format!("notes/d{:03}/Note_{i}.md", i % 100),
+                        Some(format!("Note_{i}")),
+                    )
                 }
             })
             .collect();
@@ -2072,10 +2051,7 @@ mod tests {
         for q in ["p", "pa", "pas", "past", "paste", "pasted"] {
             let base = (!p.0.is_empty()).then_some(&p);
             p = narrow(&cands, base, &fold_query(q));
-            std::hint::black_box(rank_items(
-                p.1.iter().map(|&i| &cands.cands[i as usize]),
-                q,
-            ));
+            std::hint::black_box(rank_items(p.1.iter().map(|&i| &cands.cands[i as usize]), q));
         }
         let narrow_ms = t.elapsed().as_secs_f64() * 1000.0;
 
@@ -2087,10 +2063,7 @@ mod tests {
 
         let t = Instant::now();
         let p_sub = narrow(&cands, Some(&p_first), &fold_query("note_42"));
-        let r_sub = rank_items(
-            p_sub.1.iter().map(|&i| &cands.cands[i as usize]),
-            "note_42",
-        );
+        let r_sub = rank_items(p_sub.1.iter().map(|&i| &cands.cands[i as usize]), "note_42");
         std::hint::black_box(r_sub);
         let narrowed_sub_ms = t.elapsed().as_secs_f64() * 1000.0;
 

@@ -172,7 +172,13 @@ impl PageText {
         if end <= line.char_start {
             return Some(line.char_start);
         }
-        for (idx, c) in self.chars.iter().enumerate().take(end).skip(line.char_start) {
+        for (idx, c) in self
+            .chars
+            .iter()
+            .enumerate()
+            .take(end)
+            .skip(line.char_start)
+        {
             let mid = 0.5 * (c.rect[0] + c.rect[2]);
             if pt[0] < mid {
                 return Some(idx);
@@ -202,11 +208,15 @@ impl PageText {
         let is_word = |c: char| c.is_alphanumeric() || c == '_';
         if is_word(ch) {
             let mut start = idx;
-            while start > 0 && !self.chars[start - 1].is_newline && is_word(self.char_at(start - 1)) {
+            while start > 0 && !self.chars[start - 1].is_newline && is_word(self.char_at(start - 1))
+            {
                 start -= 1;
             }
             let mut end = idx + 1;
-            while end < self.chars.len() && !self.chars[end].is_newline && is_word(self.char_at(end)) {
+            while end < self.chars.len()
+                && !self.chars[end].is_newline
+                && is_word(self.char_at(end))
+            {
                 end += 1;
             }
             start..end
@@ -253,16 +263,30 @@ impl PageText {
             .unwrap_or('\0')
     }
 
-    pub fn rect_to_screen(rect_pt: [f32; 4], page_rect: egui::Rect, page_size_pt: [f32; 2]) -> egui::Rect {
+    pub fn rect_to_screen(
+        rect_pt: [f32; 4],
+        page_rect: egui::Rect,
+        page_size_pt: [f32; 2],
+    ) -> egui::Rect {
         let sx = page_rect.width() / page_size_pt[0].max(1.0);
         let sy = page_rect.height() / page_size_pt[1].max(1.0);
         egui::Rect::from_min_max(
-            egui::pos2(page_rect.left() + rect_pt[0] * sx, page_rect.top() + rect_pt[1] * sy),
-            egui::pos2(page_rect.left() + rect_pt[2] * sx, page_rect.top() + rect_pt[3] * sy),
+            egui::pos2(
+                page_rect.left() + rect_pt[0] * sx,
+                page_rect.top() + rect_pt[1] * sy,
+            ),
+            egui::pos2(
+                page_rect.left() + rect_pt[2] * sx,
+                page_rect.top() + rect_pt[3] * sy,
+            ),
         )
     }
 
-    pub fn screen_to_pt(pos: egui::Pos2, page_rect: egui::Rect, page_size_pt: [f32; 2]) -> [f32; 2] {
+    pub fn screen_to_pt(
+        pos: egui::Pos2,
+        page_rect: egui::Rect,
+        page_size_pt: [f32; 2],
+    ) -> [f32; 2] {
         let sx = page_size_pt[0].max(1.0) / page_rect.width().max(1.0);
         let sy = page_size_pt[1].max(1.0) / page_rect.height().max(1.0);
         [
@@ -519,7 +543,12 @@ fn build_page_text(page_size_pt: [f32; 2], raw: Vec<RawGlyph>) -> PageText {
     for (line_idx, glyphs) in grouped.into_iter().enumerate() {
         let line_byte_start = text.len();
         let line_char_start = chars.len();
-        let mut line_rect = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut line_rect = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
 
         let mut prev_end_x: Option<f32> = None;
         let mut prev_was_space = false;
@@ -632,7 +661,9 @@ mod tests {
         out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
 
         offsets.push(out.len());
-        out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>\nendobj\n");
+        out.extend_from_slice(
+            b"2 0 obj\n<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>\nendobj\n",
+        );
 
         offsets.push(out.len());
         out.extend_from_slice(
@@ -741,7 +772,10 @@ mod tests {
                 char_idx: 6,
             },
         };
-        assert_eq!(sel.page_char_range(0, p0.chars.len()), Some(6..p0.chars.len()));
+        assert_eq!(
+            sel.page_char_range(0, p0.chars.len()),
+            Some(6..p0.chars.len())
+        );
         assert_eq!(sel.page_char_range(1, 30), Some(0..6));
         assert_eq!(sel.page_char_range(2, 30), None);
     }
