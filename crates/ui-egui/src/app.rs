@@ -684,7 +684,7 @@ impl App {
                 st.config.sidebar_width = w;
                 st.touch_config();
             }
-        } else {
+        } else if !st.ui.dock.in_main(crate::state::SidebarView::Files) {
             sidebar::files::finish_close(st);
         }
     }

@@ -1,11 +1,11 @@
 use crate::command::Command;
-use crate::state::AppState;
+use crate::state::{AppState, SidebarView};
 use crate::theme::{RowKind, row_text_color, tokens};
 use egui::{Rect, Sense, WidgetInfo};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{
     DockArea, DockState, LeafNode, Node, NodeIndex, NodePath, Split, Surface, SurfaceIndex,
-    TabIndex, TabPath, TabViewer, Tree,
+    TabIndex, TabInsert, TabPath, TabViewer, Tree,
 };
 use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tabs::Tabs;
@@ -24,6 +24,16 @@ pub struct Dock {
     next_vid: u64,
     zones: Vec<Rect>,
     exported: u64,
+    pub side: DockState<u64>,
+    side_ready: bool,
+    side_view: Option<SidebarView>,
+    pub reveal: Option<SidebarView>,
+    side_drag: Option<u64>,
+    pub strip_drag: Option<u64>,
+    moves: Vec<(u64, bool, Option<Target>)>,
+    moves_pass: u64,
+    side_rect: Rect,
+    main_rect: Rect,
 }
 
 impl Default for Dock {
@@ -40,6 +50,16 @@ impl Default for Dock {
             next_vid: 0,
             zones: Vec::new(),
             exported: 0,
+            side: DockState::new(Vec::new()),
+            side_ready: false,
+            side_view: None,
+            reveal: None,
+            side_drag: None,
+            strip_drag: None,
+            moves: Vec::new(),
+            moves_pass: 0,
+            side_rect: Rect::NOTHING,
+            main_rect: Rect::NOTHING,
         }
     }
 }
@@ -94,7 +114,11 @@ impl Dock {
     }
 
     pub fn order(&self) -> Vec<u64> {
-        self.state.iter_all_tabs().map(|(_, id)| *id).collect()
+        self.state
+            .iter_all_tabs()
+            .map(|(_, id)| *id)
+            .filter(|id| !is_side(*id))
+            .collect()
     }
 
     pub fn leaves(&self) -> usize {
@@ -117,7 +141,11 @@ impl Dock {
             }
         }
         let ids: Vec<u64> = tabs.tabs.iter().map(|t| t.id).collect();
-        if self.state.iter_all_tabs().any(|(_, id)| !ids.contains(id)) {
+        if self
+            .state
+            .iter_all_tabs()
+            .any(|(_, id)| !ids.contains(id) && !is_side(*id))
+        {
             let shown: Vec<u64> = self
                 .state
                 .iter_leaves()
@@ -127,7 +155,7 @@ impl Dock {
                 .state
                 .iter_all_tabs()
                 .map(|(_, id)| *id)
-                .filter(|id| !ids.contains(id))
+                .filter(|id| !ids.contains(id) && !is_side(*id))
                 .collect();
             for id in gone {
                 if let Some(p) = self.state.find_tab(&id) {
@@ -172,7 +200,8 @@ impl Dock {
         }
         self.refill_main(tabs);
         let active = tabs.active_tab().map(|t| t.id);
-        if self.focused() != active {
+        let f = self.focused();
+        if f != active && !(f.is_some_and(is_side) && active == self.shown) {
             if let Some(p) = active.and_then(|id| self.state.find_tab(&id)) {
                 let _ = self.state.set_active_tab(p);
                 self.state.set_focused_node_and_surface(p.node_path());
@@ -216,9 +245,15 @@ impl Dock {
     pub fn layout_sig(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = rustc_hash::FxHasher::default();
-        for (i, s) in self.state.iter_surfaces_indexed() {
-            i.0.hash(&mut h);
-            for n in s.node_tree().into_iter().flat_map(|t| t.iter()) {
+        let side = (usize::MAX, Some(self.side.main_surface()));
+        for (i, t) in self
+            .state
+            .iter_surfaces_indexed()
+            .map(|(i, s)| (i.0, s.node_tree()))
+            .chain([side])
+        {
+            i.hash(&mut h);
+            for n in t.into_iter().flat_map(|t| t.iter()) {
                 match n {
                     Node::Empty => 0u8.hash(&mut h),
                     Node::Leaf(l) => {
@@ -264,6 +299,7 @@ impl Dock {
             }),
             windows,
             geoms,
+            sidebar: export_node(self.side.main_surface(), NodeIndex::root()),
         }
     }
 
@@ -279,6 +315,11 @@ impl Dock {
 
     pub fn restore(&mut self, l: &DockLayout) {
         self.state = Dock::import(l);
+        self.side = DockState::new(Vec::new());
+        if let Some(n) = &l.sidebar {
+            import_node(self.side.main_surface_mut(), NodeIndex::root(), n);
+        }
+        self.side_ready = l.sidebar.is_some();
         self.natives.clear();
         self.exported = 0;
         let wins: Vec<SurfaceIndex> = self
@@ -397,6 +438,126 @@ impl Dock {
         });
     }
 
+    fn prepare(&mut self, state: &mut AppState, pass: u64) {
+        if let Some(l) = state.dock_restore.take() {
+            self.restore(&l);
+            if let Some(v) = self
+                .side
+                .iter_leaves()
+                .find_map(|(_, l)| l.tabs.get(l.active.0))
+                .and_then(|id| SidebarView::from_tab_id(*id))
+            {
+                state.sidebar_view = v;
+            }
+            self.side_view = Some(state.sidebar_view);
+        }
+        if pass != self.moves_pass {
+            for (id, side, to) in std::mem::take(&mut self.moves) {
+                self.dock_view(id, side, to);
+                if let Some(v) = SidebarView::from_tab_id(id).filter(|_| side) {
+                    (state.sidebar_view, self.side_view) = (v, Some(v));
+                }
+            }
+        }
+        let v = state.sidebar_view;
+        if !self.side_ready {
+            let free = self.state.find_tab(&v.tab_id()).is_none();
+            self.side = DockState::new(if free { vec![v.tab_id()] } else { Vec::new() });
+            (self.side_ready, self.side_view) = (true, Some(v));
+        }
+        let prev = self.side_view.replace(v);
+        if let Some(want) = self.reveal.take().or((prev != Some(v)).then_some(v)) {
+            self.show_view(want, prev);
+        }
+    }
+
+    pub fn in_main(&self, v: SidebarView) -> bool {
+        self.state.find_tab(&v.tab_id()).is_some()
+    }
+
+    pub fn show_view(&mut self, v: SidebarView, near: Option<SidebarView>) {
+        let id = v.tab_id();
+        for d in [&mut self.side, &mut self.state] {
+            if let Some(p) = d.find_tab(&id) {
+                let _ = d.set_active_tab(p);
+                d.set_focused_node_and_surface(p.node_path());
+                return;
+            }
+        }
+        let at = near
+            .and_then(|n| self.side.find_tab(&n.tab_id()))
+            .map(|p| p.node_path())
+            .or_else(|| self.side.focused_leaf())
+            .or_else(|| self.side.iter_leaves().next().map(|(p, _)| p))
+            .filter(|p| self.side.leaf(*p).is_ok());
+        match at.and_then(|p| self.side.leaf_mut(p).ok()) {
+            Some(l) if l.tabs.len() == 1 => {
+                l.tabs[0] = id;
+                l.active = TabIndex(0);
+            }
+            Some(l) => l.append_tab(id),
+            None => *self.side.main_surface_mut() = Tree::new(vec![id]),
+        }
+        if let Some(p) = at {
+            self.side.set_focused_node_and_surface(p);
+        }
+    }
+
+    pub fn close_side(&mut self, v: SidebarView) {
+        if let Some(p) = self.side.find_tab(&v.tab_id()) {
+            self.side.remove_tab(p);
+        }
+    }
+
+    pub fn queue(&mut self, id: u64, side: bool, to: Option<Target>, pass: u64) {
+        self.moves.push((id, side, to));
+        self.moves_pass = pass;
+    }
+
+    pub fn dock_view(&mut self, id: u64, side: bool, to: Option<Target>) {
+        let (dst, other) = if side {
+            (&mut self.side, &mut self.state)
+        } else {
+            (&mut self.state, &mut self.side)
+        };
+        let to = to.filter(|(p, _)| dst.leaf(*p).is_ok());
+        if let Some(src) = dst.find_tab(&id) {
+            if let Some((p, dir)) = to {
+                dst.move_tab(src, (p, dir.map_or(TabInsert::Append, TabInsert::Split)));
+            }
+        } else {
+            if let Some(p) = other.find_tab(&id) {
+                other.remove_tab(p);
+            }
+            match to {
+                Some((p, Some(dir))) => {
+                    dst.split(p, dir, SIDE_SPLIT, Node::leaf(id));
+                }
+                Some((p, None)) => {
+                    if let Ok(l) = dst.leaf_mut(p) {
+                        l.append_tab(id);
+                    }
+                }
+                None if dst.main_surface().num_tabs() == 0 => {
+                    *dst.main_surface_mut() = Tree::new(vec![id]);
+                }
+                None if side => {
+                    if let Some((_, l)) = dst.iter_leaves_mut().next() {
+                        l.append_tab(id);
+                    }
+                }
+                None => {
+                    dst.main_surface_mut()
+                        .split_right(NodeIndex::root(), SIDE_SPLIT, vec![id]);
+                }
+            }
+        }
+        if let Some(p) = dst.find_tab(&id) {
+            let _ = dst.set_active_tab(p);
+            dst.set_focused_node_and_surface(p.node_path());
+        }
+    }
+
     fn reconcile(&mut self) {
         let wins: Vec<SurfaceIndex> = self
             .state
@@ -411,6 +572,57 @@ impl Dock {
             }
         }
     }
+}
+
+const SIDE_SPLIT: f32 = 0.7;
+
+type Target = (NodePath, Option<Split>);
+const SIDE_EDGE: f32 = 0.25;
+
+pub fn is_side(id: u64) -> bool {
+    id >= SidebarView::TAB_BASE
+}
+
+fn main_target(d: &DockState<u64>, p: egui::Pos2) -> Option<(NodePath, Option<Split>, Rect)> {
+    let (at, l) = d
+        .iter_leaves()
+        .find(|(n, l)| n.surface.is_main() && l.rect.contains(p))?;
+    let r = l.rect;
+    let u = (p - r.min) / r.size();
+    let k = 1.0 - SIDE_SPLIT;
+    let (dir, shown) = if u.x < SIDE_EDGE {
+        (Some(Split::Left), r.with_max_x(r.left() + r.width() * k))
+    } else if u.x > 1.0 - SIDE_EDGE {
+        (Some(Split::Right), r.with_min_x(r.right() - r.width() * k))
+    } else if u.y > 1.0 - SIDE_EDGE {
+        (
+            Some(Split::Below),
+            r.with_min_y(r.bottom() - r.height() * k),
+        )
+    } else {
+        (None, r)
+    };
+    Some((at, dir, shown))
+}
+
+fn side_target(side: &DockState<u64>, area: Rect, p: egui::Pos2) -> (Option<Target>, Rect) {
+    main_target(side, p).map_or((None, area), |(n, d, r)| (Some((n, d)), r))
+}
+
+fn drop_preview(ui: &egui::Ui, r: Rect) {
+    let v = ui.visuals();
+    ui.ctx()
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::NULL.with("side_drop"),
+        ))
+        .rect(
+            r,
+            4.0,
+            v.selection.bg_fill.gamma_multiply(0.4),
+            v.selection.stroke,
+            egui::StrokeKind::Inside,
+        );
 }
 
 fn drag_out(
@@ -440,15 +652,21 @@ fn off(p: Option<egui::Pos2>, area: Rect, zones: &[Rect]) -> bool {
     p.is_none_or(|p| !area.contains(p) || zones.iter().any(|z| z.contains(p)))
 }
 
-fn drag_hint(ctx: &egui::Context, at: egui::Pos2) {
+fn hint(ctx: &egui::Context, at: egui::Pos2, text: &str) {
     egui::Area::new(egui::Id::unique("dock_drag_hint"))
         .order(egui::Order::Tooltip)
         .fixed_pos(at + egui::vec2(16.0, 18.0))
         .interactable(false)
         .show(ctx, |ui| {
-            egui::Frame::popup(ui.style())
-                .show(ui, |ui| ui.label(tr("Release to open in a new window")));
+            egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(text));
         });
+}
+
+fn show_sidebar(state: &mut AppState) {
+    if !state.config.sidebar_visible {
+        state.config.sidebar_visible = true;
+        state.touch_config();
+    }
 }
 
 fn asks(st: &AppState, id: u64) -> bool {
@@ -609,7 +827,7 @@ fn style(ui: &egui::Ui, bar: Bar, high_contrast: bool) -> egui_dock::Style {
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     crate::theme::clear_rows(ui.ctx(), "tabs");
     let mut dock = std::mem::take(&mut state.ui.dock);
-    dock.begin(state);
+    dock.begin(state, ui.ctx().cumulative_pass_nr());
     let active = state.tabs.active_tab().map(|t| t.id);
     let reveal = active.filter(|_| active != dock.shown);
     let style = style(ui, dock.bar, state.ui.theme.high_contrast);
@@ -650,7 +868,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         None,
         false,
     );
-    viewer.drag_targets = dock.dragging.is_some();
+    viewer.drag_targets = dock.dragging.is_some_and(|d| !is_side(d.0));
     DockArea::new(&mut dock.state)
         .id(egui::Id::NULL.with("central_dock"))
         .style(style.clone())
@@ -659,8 +877,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .show_leaf_collapse_buttons(false)
         .tab_context_menus(false)
         .show_inside(ui, &mut viewer);
+    let to_side = std::mem::take(&mut viewer.to_side);
     let mut acc = viewer.done();
+    dock.main_rect = ui.max_rect();
     let main_focus = dock.state.focused_leaf();
+    let held = dock.dragging.filter(|d| is_side(d.0));
     let zones: Vec<Rect> = last_zones
         .iter()
         .flat_map(|a| acc.zones.iter().map(|b| a.intersect(*b)))
@@ -673,12 +894,32 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         &dock.state,
         area,
         &zones,
-    );
-    if let Some(p) = ctx
-        .pointer_latest_pos()
-        .filter(|p| dock.dragging.is_some() && off(Some(*p), area, &zones))
-    {
-        drag_hint(&ctx, p);
+    )
+    .filter(|id| !is_side(*id));
+    let pointer = ctx.pointer_latest_pos();
+    let over_side = pointer.filter(|p| dock.side_rect.contains(*p));
+    let pass = ctx.cumulative_pass_nr();
+    let side_target = over_side.map(|p| side_target(&dock.side, dock.side_rect, p));
+    if let Some((id, from)) = held.filter(|_| dock.dragging.is_none()) {
+        if let Some((to, _)) = side_target.filter(|_| dock.state.find_tab(&id) == Some(from)) {
+            dock.queue(id, true, to, pass);
+        }
+    }
+    for id in to_side {
+        dock.queue(id, true, None, pass);
+        show_sidebar(state);
+    }
+    match (dock.dragging, pointer) {
+        (Some((id, _)), Some(p)) if is_side(id) => {
+            if let Some((_, r)) = side_target {
+                drop_preview(ui, r);
+                hint(&ctx, p, tr("Release to move to the sidebar"));
+            }
+        }
+        (Some(_), Some(p)) if off(Some(p), area, &zones) => {
+            hint(&ctx, p, tr("Release to open in a new window"))
+        }
+        _ => {}
     }
     dock.zones = std::mem::take(&mut acc.zones);
     let pass = Pass {
@@ -720,6 +961,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         ctx.request_repaint();
     }
     dock.finish(ui, state, acc, active, wins.ask_in_main);
+    dock.side_rect = Rect::NOTHING;
     let sig = dock.layout_sig();
     if sig != dock.exported || state.dock_layout.is_none() {
         state.dock_layout = Some(dock.export());
@@ -747,10 +989,8 @@ struct Windows {
 type Lent = Vec<(SurfaceIndex, Tree<u64>, egui_dock::WindowState)>;
 
 impl Dock {
-    fn begin(&mut self, state: &mut AppState) {
-        if let Some(l) = state.dock_restore.take() {
-            self.restore(&l);
-        }
+    fn begin(&mut self, state: &mut AppState, pass: u64) {
+        self.prepare(state, pass);
         if let Some((path, anchor, after)) = self.drop.take() {
             if let Some(id) = state
                 .tabs
@@ -1093,6 +1333,7 @@ struct Viewer<'a> {
     moves: Vec<(u64, bool)>,
     drag_targets: bool,
     zones: Vec<Rect>,
+    to_side: Vec<u64>,
 }
 
 struct Out {
@@ -1157,6 +1398,7 @@ impl<'a> Viewer<'a> {
             moves: Vec::new(),
             drag_targets: false,
             zones: Vec::new(),
+            to_side: Vec::new(),
         }
     }
 
@@ -1327,9 +1569,16 @@ impl TabViewer for Viewer<'_> {
     fn title(&mut self, tab: &mut u64) -> egui::WidgetText {
         let st = &*self.st;
         let Some(t) = st.tabs.tabs.iter().find(|t| t.id == *tab) else {
-            return "?".into();
+            return SidebarView::from_tab_id(*tab)
+                .map_or("?", crate::sidebar::label)
+                .into();
         };
         let name = crate::tab_ui::tab_title(&st.tabs, t);
+        #[cfg(feature = "collab")]
+        let name: std::borrow::Cow<str> = match crate::collab::session_of(st, &t.path) {
+            Some(_) => format!("{name} · {}", tr("shared")).into(),
+            None => name,
+        };
         let shown = if !t.is_empty() && st.docs.get(&t.path).is_some_and(|d| d.is_dirty()) {
             format!("{name} *").into()
         } else {
@@ -1347,6 +1596,9 @@ impl TabViewer for Viewer<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut u64) {
         let leaf = std::mem::take(&mut self.leaf_tabs);
+        if let Some(v) = SidebarView::from_tab_id(*tab) {
+            return crate::sidebar::show_view(ui, self.st, v);
+        }
         let Some(i) = self.st.tabs.tabs.iter().position(|t| t.id == *tab) else {
             return;
         };
@@ -1368,6 +1620,12 @@ impl TabViewer for Viewer<'_> {
             self.dragging = Some(*tab);
         } else {
             self.leaf_tabs.push((*tab, resp.rect));
+        }
+        if let Some(v) = SidebarView::from_tab_id(*tab) {
+            if side_tab_button(resp, v, tr("Move to the sidebar")) {
+                self.to_side.push(*tab);
+            }
+            return;
         }
         let st = &*self.st;
         let Some(i) = st.tabs.tabs.iter().position(|t| t.id == *tab) else {
@@ -1411,6 +1669,10 @@ impl TabViewer for Viewer<'_> {
         } else if !empty {
             resp.clone().on_hover_ui(|ui| {
                 ui.label(t.path.display().to_string());
+                #[cfg(feature = "collab")]
+                if let Some(tip) = crate::collab::tab_tip(st, &t.path) {
+                    ui.label(tip);
+                }
             });
         }
         let mut out = Vec::new();
@@ -1451,6 +1713,9 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_close(&mut self, tab: &mut u64) -> OnCloseResponse {
+        if is_side(*tab) {
+            return OnCloseResponse::Close;
+        }
         self.closing.push(*tab);
         OnCloseResponse::Ignore
     }
@@ -1462,6 +1727,198 @@ impl TabViewer for Viewer<'_> {
     fn scroll_bars(&self, _: &u64) -> [bool; 2] {
         [false, false]
     }
+}
+
+fn side_tab_button(resp: &egui::Response, v: SidebarView, move_label: &str) -> bool {
+    let name = crate::sidebar::label(v);
+    let label = fill(tr("{view} panel"), &[("view", name)]);
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Tab, true, &label));
+    resp.ctx
+        .accesskit_node_builder(resp.id.with("close-button"), |n| {
+            n.set_label(fill(tr("Close {title}"), &[("title", name)]))
+        });
+    let mut moved = false;
+    crate::anim::context_menu(resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        if ui.button(move_label).clicked() {
+            moved = true;
+            ui.close();
+        }
+    });
+    moved
+}
+
+struct SideViewer<'a> {
+    st: &'a mut AppState,
+    dragging: Option<u64>,
+    to_main: Vec<u64>,
+    clicked: Option<SidebarView>,
+}
+
+impl TabViewer for SideViewer<'_> {
+    type Tab = u64;
+
+    fn id(&mut self, tab: &mut u64) -> egui::Id {
+        egui::Id::NULL.with(("side_tab", *tab))
+    }
+
+    fn title(&mut self, tab: &mut u64) -> egui::WidgetText {
+        SidebarView::from_tab_id(*tab)
+            .map_or("?", crate::sidebar::label)
+            .into()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut u64) {
+        if let Some(v) = SidebarView::from_tab_id(*tab) {
+            crate::sidebar::show_view(ui, self.st, v);
+        }
+    }
+
+    fn on_tab_button(&mut self, tab: &mut u64, resp: &egui::Response) {
+        if resp
+            .ctx
+            .dragged_id()
+            .is_some_and(|d| d.with("dragged") == resp.id)
+        {
+            self.dragging = Some(*tab);
+        }
+        let Some(v) = SidebarView::from_tab_id(*tab) else {
+            return;
+        };
+        if resp.clicked() {
+            self.clicked = Some(v);
+        }
+        if side_tab_button(resp, v, tr("Move to the main area")) {
+            self.to_main.push(*tab);
+        }
+    }
+
+    fn on_close(&mut self, _: &mut u64) -> OnCloseResponse {
+        OnCloseResponse::Close
+    }
+
+    fn allowed_in_windows(&self, _: &mut u64) -> bool {
+        false
+    }
+
+    fn scroll_bars(&self, _: &u64) -> [bool; 2] {
+        [false, false]
+    }
+}
+
+fn side_style(ui: &egui::Ui, high_contrast: bool) -> egui_dock::Style {
+    let mut s = egui_dock::Style::from_egui(ui.style());
+    s.main_surface_border_stroke = egui::Stroke::NONE;
+    s.tab_bar.show_scroll_bar_on_overflow = false;
+    let v = ui.visuals();
+    if !v.dark_mode {
+        let chrome = crate::theme::chrome_fill(v, high_contrast);
+        let bar_bg = crate::theme::tab_bar_fill(v, high_contrast);
+        s.tab_bar.bg_fill = bar_bg;
+        s.tab.tab_body.bg_fill = chrome;
+        s.tab.active.bg_fill = chrome;
+        s.tab.focused.bg_fill = chrome;
+        s.tab.active_with_kb_focus.bg_fill = chrome;
+        s.tab.focused_with_kb_focus.bg_fill = chrome;
+        s.tab.inactive.bg_fill = bar_bg;
+        s.tab.inactive.outline_color = egui::Color32::TRANSPARENT;
+        s.tab.hovered.bg_fill = v.widgets.hovered.weak_bg_fill;
+        s.tab.hovered.outline_color = v.widgets.noninteractive.bg_stroke.color;
+    }
+    s.overlay.overlay_type = egui_dock::OverlayType::HighlightedAreas;
+    s
+}
+
+pub fn show_side(ui: &mut egui::Ui, state: &mut AppState) {
+    let mut dock = std::mem::take(&mut state.ui.dock);
+    let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    dock.prepare(state, pass);
+    let area = ui.max_rect();
+    dock.side_rect = area;
+    let (mut dragging, mut to_main, mut clicked) = (None, Vec::new(), None);
+    match dock.side.main_surface().num_tabs() {
+        0 => {
+            ui.weak(tr("Drag a view here, or pick one above"));
+        }
+        1 => {
+            for (_, l) in dock.side.iter_leaves_mut() {
+                l.rect = area;
+            }
+            if let Some(v) = dock
+                .side
+                .iter_all_tabs()
+                .find_map(|(_, t)| SidebarView::from_tab_id(*t))
+            {
+                crate::sidebar::show_view(ui, state, v);
+            }
+        }
+        _ => {
+            let high_contrast = state.ui.theme.high_contrast;
+            let mut v = SideViewer {
+                st: state,
+                dragging: None,
+                to_main: Vec::new(),
+                clicked: None,
+            };
+            DockArea::new(&mut dock.side)
+                .id(egui::Id::NULL.with("side_dock"))
+                .style(side_style(ui, high_contrast))
+                .show_add_buttons(false)
+                .show_leaf_close_all_buttons(false)
+                .show_leaf_collapse_buttons(false)
+                .tab_context_menus(false)
+                .show_inside(ui, &mut v);
+            (dragging, to_main, clicked) = (v.dragging, v.to_main, v.clicked);
+        }
+    }
+    if let Some(c) = clicked {
+        (state.sidebar_view, dock.side_view) = (c, Some(c));
+    }
+    for id in to_main {
+        dock.queue(id, false, None, pass);
+    }
+    let released = ctx.input(|i| i.pointer.primary_released());
+    dock.side_drag = dragging
+        .or(dock.strip_drag.take())
+        .or(dock.side_drag.filter(|_| released));
+    if dock.side_drag.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.stop_dragging();
+        dock.side_drag = None;
+    }
+    if let (Some(id), Some(p)) = (dock.side_drag, ctx.pointer_latest_pos()) {
+        let target = if dock.main_rect.contains(p) {
+            main_target(&dock.state, p).map(|(n, d, r)| (false, Some((n, d)), r))
+        } else if area.contains(p) {
+            let (to, r) = side_target(&dock.side, area, p);
+            Some((true, to, r))
+        } else {
+            None
+        };
+        if released {
+            dock.side_drag = None;
+            if let Some((side, to, _)) = target {
+                dock.queue(id, side, to, pass);
+            }
+        } else {
+            if let Some((_, _, r)) = target {
+                drop_preview(ui, r);
+            }
+            if let Some(v) = SidebarView::from_tab_id(id) {
+                hint(&ctx, p, crate::sidebar::label(v));
+            }
+        }
+    }
+    let files = SidebarView::Files.tab_id();
+    if ![&dock.side, &dock.state].iter().any(|d| {
+        d.iter_leaves()
+            .any(|(_, l)| l.tabs.get(l.active.0) == Some(&files))
+    }) {
+        crate::sidebar::files::finish_close(state);
+    }
+    if !dock.moves.is_empty() {
+        ctx.request_repaint();
+    }
+    state.ui.dock = dock;
 }
 
 #[cfg(test)]
@@ -1551,6 +2008,89 @@ mod tests {
         t.active = Some(0);
         d.sync_to(&mut t);
         assert_eq!(d.order(), ids(&t));
+    }
+
+    #[test]
+    fn a_sidebar_view_moves_into_the_main_dock_and_back_and_survives_sync() {
+        let mut t = tabs(&["a", "b"]);
+        let mut d = Dock::default();
+        d.sync_to(&mut t);
+        let (a, b) = (t.tabs[0].id, t.tabs[1].id);
+        let (files, outline) = (SidebarView::Files, SidebarView::Outline);
+        d.show_view(files, None);
+        d.show_view(outline, Some(files));
+        assert_eq!(
+            d.side.iter_all_tabs().map(|(_, t)| *t).collect::<Vec<_>>(),
+            vec![outline.tab_id()],
+            "a single view is switched, as before"
+        );
+        d.dock_view(files.tab_id(), true, None);
+        assert_eq!(d.side.main_surface().num_tabs(), 2, "one leaf, two tabs");
+        let o = outline.tab_id();
+        let at = d.state.find_tab(&a).expect("a").node_path();
+        d.dock_view(o, false, Some((at, Some(Split::Right))));
+        assert_eq!(d.leaves(), 2);
+        assert!(d.side.find_tab(&o).is_none() && d.in_main(outline));
+        assert_eq!(d.order(), vec![a, b], "views are not note tabs");
+        d.shown = t.active_tab().map(|t| t.id);
+        d.sync_to(&mut t);
+        assert!(d.in_main(outline), "sync keeps the view");
+        assert_eq!(d.focused(), Some(o), "the moved view keeps the focus");
+        let l = d.export();
+        assert_eq!(
+            l.sidebar,
+            Some(DockNode::Leaf {
+                tabs: vec![files.tab_id()],
+                active: 0
+            })
+        );
+        let mut back = Dock::default();
+        back.restore(&l);
+        assert!(back.in_main(outline) && back.side.find_tab(&files.tab_id()).is_some());
+        back.show_view(outline, None);
+        assert!(back.side.find_tab(&o).is_none(), "shown where it is docked");
+        back.dock_view(o, true, None);
+        assert!(!back.in_main(outline));
+        assert_eq!(back.side.main_surface().num_tabs(), 2);
+        let leaf = back.side.find_tab(&o).expect("o").node_path();
+        back.dock_view(o, true, Some((leaf, Some(Split::Below))));
+        assert_eq!(
+            back.side.iter_leaves().count(),
+            2,
+            "split inside the sidebar"
+        );
+        back.close_side(files);
+        back.close_side(outline);
+        assert!(back.side.main_surface().is_empty());
+        back.show_view(files, None);
+        assert_eq!(
+            back.side.main_surface().num_tabs(),
+            1,
+            "an empty sidebar takes a view again"
+        );
+        back.dock_view(files.tab_id(), false, None);
+        back.dock_view(files.tab_id(), false, None);
+        assert_eq!(back.order(), vec![a, b]);
+        assert!(back.in_main(files) && back.side.main_surface().num_tabs() == 0);
+    }
+
+    #[test]
+    fn dropping_on_a_leaf_edge_splits_and_the_middle_joins_its_tabs() {
+        let mut t = tabs(&["a"]);
+        let mut d = Dock::default();
+        d.sync_to(&mut t);
+        let r = Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(400.0, 300.0));
+        for (_, l) in d.state.iter_leaves_mut() {
+            l.rect = r;
+        }
+        let at = |x: f32, y: f32| main_target(&d.state, egui::pos2(x, y)).map(|t| (t.1, t.2));
+        assert_eq!(at(50.0, 50.0), None);
+        assert_eq!(at(110.0, 150.0).map(|t| t.0), Some(Some(Split::Left)));
+        assert_eq!(at(490.0, 150.0).map(|t| t.0), Some(Some(Split::Right)));
+        assert_eq!(at(300.0, 290.0).map(|t| t.0), Some(Some(Split::Below)));
+        assert_eq!(at(300.0, 100.0), Some((None, r)));
+        let shown = at(490.0, 150.0).map(|t| t.1).expect("right");
+        assert!((shown.width() - 120.0).abs() < 0.01 && shown.right() == r.right());
     }
 
     #[test]

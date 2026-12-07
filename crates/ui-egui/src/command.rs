@@ -26,7 +26,20 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
     ) {
         return iron_sheets_app_core::command::save_one(state, &p);
     }
-    let Some(cmd) = iron_sheets_app_core::command::execute(state, platform, cmd) else {
+    let reveal = match &cmd {
+        Command::SetSidebarView(v) => Some(*v),
+        Command::GlobalSearch { .. } => Some(crate::state::SidebarView::Search),
+        _ => None,
+    };
+    let shown = state.config.sidebar_visible;
+    let cmd = iron_sheets_app_core::command::execute(state, platform, cmd);
+    if let Some(v) = reveal {
+        state.ui.dock.reveal = Some(v);
+        if state.ui.dock.in_main(v) {
+            state.config.sidebar_visible = shown;
+        }
+    }
+    let Some(cmd) = cmd else {
         return;
     };
     let w = platform.waker();
