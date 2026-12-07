@@ -596,3 +596,27 @@ fn an_open_settings_window_adds_no_idle_frames() {
         "an idle Settings window asks for no frames: {settings}"
     );
 }
+
+#[test]
+fn typst_settings_are_on_the_typst_page_and_link_to_their_home() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.set_size(egui::vec2(1100.0, 800.0));
+    open_note(&mut h, "Welcome.md");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    settle(&mut h);
+    h.state_mut().app().state.settings.section = Section::Typst;
+    settle(&mut h);
+    assert!(h.query_all_by_label_contains("Typst in Markdown notes").count() >= 1);
+    h.get_by_label_contains("Render math in Markdown");
+    shot(&mut h, "settings_typst_mirrors");
+    h.query_all_by_label_contains("Also in Preview › Math")
+        .next()
+        .expect("link")
+        .click();
+    settle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    assert_eq!(st.settings.section, Section::Preview);
+    assert_eq!(st.settings.current, Some("Math"));
+    shot(&mut h, "settings_typst_jumped_home");
+}
