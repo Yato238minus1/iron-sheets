@@ -106,6 +106,20 @@ pub(crate) fn unzoom(ctx: &Context, r: egui::Rect) -> egui::Rect {
     r * ctx.zoom_factor()
 }
 
+pub(crate) fn rezoom(
+    ctx: &Context,
+    b: ViewportBuilder,
+    size: Vec2,
+    pos: Option<egui::Pos2>,
+) -> ViewportBuilder {
+    let z = ctx.zoom_factor();
+    let b = b.with_inner_size(size / z);
+    match pos {
+        Some(p) => b.with_position(egui::pos2(p.x / z, p.y / z)),
+        None => b,
+    }
+}
+
 pub(crate) fn sane_pos(x: f32, y: f32) -> bool {
     x.is_finite() && y.is_finite() && x.abs() < 20_000.0 && (-50.0..20_000.0).contains(&y)
 }
@@ -165,14 +179,15 @@ pub fn show(
         ctx.data_mut(|d| d.insert_temp(key, i));
         i
     });
-    let mut builder = ViewportBuilder::default()
-        .with_title(spec.title)
-        .with_app_id(crate::app::APP_ID)
-        .with_inner_size(initial.size)
-        .with_min_inner_size(spec.min_size);
-    if let Some(p) = initial.pos {
-        builder = builder.with_position(p);
-    }
+    let builder = rezoom(
+        ctx,
+        ViewportBuilder::default()
+            .with_title(spec.title)
+            .with_app_id(crate::app::APP_ID)
+            .with_min_inner_size(spec.min_size),
+        initial.size,
+        initial.pos,
+    );
     let created = first.is_none();
     let mut out = Shown::default();
     let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -282,6 +297,17 @@ fn show_embedded(
 #[cfg(test)]
 mod tests {
     use super::{Activation, Stage, step};
+
+    #[test]
+    fn a_saved_window_reopens_at_its_saved_size_and_place_under_zoom() {
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(1.25);
+        let inner = egui::Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(600.0, 400.0));
+        let saved = super::unzoom(&ctx, inner);
+        let b = super::rezoom(&ctx, egui::ViewportBuilder::default(), saved.size(), Some(saved.min));
+        assert_eq!(b.inner_size, Some(inner.size()));
+        assert_eq!(b.position, Some(inner.min));
+    }
 
     fn at(stage: Stage, end: f64) -> Activation {
         let id = "s".into();
