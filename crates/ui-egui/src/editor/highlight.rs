@@ -1260,7 +1260,9 @@ fn live_style(
             _ if revealed => {}
             Mark::Hide => restyle_range(secs, r, conceal),
             Mark::Glyph(c) => glyphs.push((r.clone(), c)),
-            Mark::Callout(g) => restyle_range(secs, r, |f| f.color = super::live::callout_color(g)),
+            Mark::Callout(g) => {
+                restyle_range(secs, r, |f| f.color = crate::theme::callout_color(g))
+            }
             Mark::Html(st) => restyle_range(secs, r, |f| html_format(f, st, fmts)),
         }
     }

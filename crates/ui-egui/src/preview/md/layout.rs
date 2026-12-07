@@ -327,10 +327,43 @@ pub fn alert_color(kind: &AlertKind, dark: bool) -> Color32 {
         AlertKind::Important => ([130, 80, 223], [188, 140, 255]),
         AlertKind::Warning => ([154, 103, 0], [210, 153, 34]),
         AlertKind::Caution => ([207, 34, 46], [248, 81, 73]),
-        AlertKind::Other(_) => ([90, 100, 120], [140, 150, 170]),
+        AlertKind::Other(o) => {
+            return crate::theme::callout_color(iron_sheets_md::live::callout_group(o));
+        }
     };
     let v = if dark { d } else { l };
     Color32::from_rgb(v[0], v[1], v[2])
+}
+
+pub fn callout_key(b: &Block) -> u64 {
+    b.hash ^ 0x000C_4110_u64.rotate_left(40)
+}
+
+pub fn folds(doc: &Document, toggled: &rustc_hash::FxHashSet<u64>) -> Vec<Option<usize>> {
+    let mut heads = rustc_hash::FxHashMap::default();
+    doc.blocks
+        .iter()
+        .map(|b| {
+            b.containers.iter().position(|c| {
+                let ContainerKind::Alert {
+                    folded: Some(init), ..
+                } = c.kind
+                else {
+                    return false;
+                };
+                if c.first {
+                    heads.insert(c.id, callout_key(b));
+                }
+                heads
+                    .get(&c.id)
+                    .is_some_and(|h| init != toggled.contains(h))
+            })
+        })
+        .collect()
+}
+
+pub fn fold_hidden(b: &Block, fold: Option<usize>) -> bool {
+    fold.is_some_and(|k| b.containers.get(k).is_some_and(|c| !c.first))
 }
 
 pub fn alert_title(kind: &AlertKind, title: &Option<String>) -> String {
@@ -533,6 +566,7 @@ fn push_seg(
                     let italic = o.italic || sp.style.contains(Style::ITALIC);
                     let mut lig_fmt = fmt.clone();
                     lig_fmt.font_id.family = ligature_family(bold, italic);
+                    lig_fmt.italics &= !italic;
                     let mut at = 0;
                     for r in runs {
                         out.text(&text[at..r.start], fmt);
@@ -646,6 +680,7 @@ fn span_format(
     if style.contains(Style::UNDERLINE) {
         f.underline = Stroke::new(1.0, color);
     }
+    f.italics = italic && !crate::theme::has_italic_face(style.contains(Style::CODE));
     if let Some((t, unresolved)) = link {
         color = st.link;
         if unresolved && matches!(t, LinkTarget::Wiki { .. }) {
@@ -1279,19 +1314,49 @@ fn plain_text(env: &mut Env, s: &str, o: &TextOpts) -> TextBox {
     build_text(env, &inl, o, &mut p)
 }
 
-pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
+pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -> BlockLayout {
     let st = env.style;
     let indent = total_indent(&b.containers);
     let w = (width - indent).max(60.0);
     let mut pending = false;
     let mut head_h = 0.0;
     let mut titles = Vec::new();
-    for (k, c) in b.containers.iter().enumerate() {
-        if let (true, ContainerKind::Alert { kind, title }) = (c.first, &c.kind) {
+    if fold_hidden(b, fold) {
+        return BlockLayout {
+            height: 0.0,
+            head_h,
+            indent,
+            body_h: 0.0,
+            first_line_h: 0.0,
+            titles,
+            body: Body::Rule,
+            pending,
+        };
+    }
+    for (k, c) in b
+        .containers
+        .iter()
+        .enumerate()
+        .take(fold.map_or(usize::MAX, |f| f + 1))
+    {
+        if let (
+            true,
+            ContainerKind::Alert {
+                kind,
+                title,
+                folded,
+            },
+        ) = (c.first, &c.kind)
+        {
             let col = alert_color(kind, st.dark);
+            let arrow = match folded {
+                None => "",
+                Some(_) if fold == Some(k) => "\u{25B8} ",
+                Some(_) => "\u{25BE} ",
+            };
             let tb = plain_text(
                 env,
-                &alert_title(kind, title),
+                &format!("{arrow}{}", alert_title(kind, title)),
                 &TextOpts {
                     size: st.body_size,
                     bold: true,
@@ -1314,6 +1379,21 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32) -> BlockLayout {
         width: w,
         objects: true,
     };
+    if fold.is_some() {
+        return BlockLayout {
+            height: head_h,
+            head_h,
+            indent,
+            body_h: 0.0,
+            first_line_h: 0.0,
+            titles,
+            body: Body::Text {
+                tb: plain_text(env, "", &base),
+                rule_below: false,
+            },
+            pending,
+        };
+    }
     let mut first_line_h = size * 1.3;
     let (body, body_h) = match &b.kind {
         BlockKind::Paragraph(inl) => {
@@ -2423,7 +2503,7 @@ fn embed_body(
                 y += gap_at(&edoc, k, env.style.body_size);
             }
             sub.mermaid_ordinal = mermaid_ordinal(&edoc, k);
-            let l = layout_block(&mut sub, &edoc.blocks[k], inner_w);
+            let l = layout_block(&mut sub, &edoc.blocks[k], inner_w, None);
             *pending |= l.pending;
             let h = l.height;
             items.push((k, y, l));

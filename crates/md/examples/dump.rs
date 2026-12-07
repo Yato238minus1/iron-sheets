@@ -101,7 +101,7 @@ fn main() {
             .map(|c| {
                 let k = match &c.kind {
                     ContainerKind::Quote => "Quote".to_string(),
-                    ContainerKind::Alert { kind, title } => format!("Alert({kind:?},{title:?})"),
+                    ContainerKind::Alert { kind, title, .. } => format!("Alert({kind:?},{title:?})"),
                     ContainerKind::ListItem { ordered, task } => match (ordered, task) {
                         (Some(n), None) => format!("Item#{n}"),
                         (None, None) => "Item".to_string(),

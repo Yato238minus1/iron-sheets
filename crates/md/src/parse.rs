@@ -1,7 +1,7 @@
 use crate::html_block;
 use crate::inline::{self, build, is_image_target, plain_text, split_wiki};
 use crate::model::*;
-use comrak::nodes::{AlertType, Node, NodeValue, Sourcepos, TableAlignment};
+use comrak::nodes::{AlertType, CalloutFold, Node, NodeValue, Sourcepos, TableAlignment};
 use comrak::{Anchorizer, Arena, Options};
 use rustc_hash::FxHasher;
 use smallvec::SmallVec;
@@ -403,6 +403,7 @@ impl<'t> Cx<'t> {
                         ContainerKind::Alert {
                             kind,
                             title: a.title.clone(),
+                            folded: None,
                         },
                         false,
                         sp,
@@ -418,7 +419,20 @@ impl<'t> Cx<'t> {
                         "caution" => AlertKind::Caution,
                         other => AlertKind::Other(other.to_owned()),
                     };
-                    self.push_frame(ContainerKind::Alert { kind, title: None }, false, sp);
+                    let folded = match c.fold {
+                        CalloutFold::None => None,
+                        CalloutFold::Expanded => Some(false),
+                        CalloutFold::Collapsed => Some(true),
+                    };
+                    self.push_frame(
+                        ContainerKind::Alert {
+                            kind,
+                            title: None,
+                            folded,
+                        },
+                        false,
+                        sp,
+                    );
                     Act::Descend
                 }
                 NodeValue::CalloutTitle => {

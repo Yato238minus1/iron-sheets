@@ -567,7 +567,7 @@ fn task_items() {
 #[test]
 fn quotes_and_alerts() {
     let d = parse_checked(
-        "> a\n> > b\nlazy\n\n> [!NOTE]\n> n\n\n> [!warning] Careful!\n> w\n\n> [!faq]- Q?\n> a\n\n> [!TIP]\n",
+        "> a\n> > b\nlazy\n\n> [!NOTE]\n> n\n\n> [!warning] Careful!\n> w\n\n> [!faq]- Q?\n> a\n\n> [!TIP]\n\n> [!info]+\n> i\n",
     );
     assert_eq!(d.blocks[0].containers.len(), 1);
     assert_eq!(d.blocks[0].containers[0].kind, ContainerKind::Quote);
@@ -577,31 +577,43 @@ fn quotes_and_alerts() {
         d.blocks[2].containers[0].kind,
         ContainerKind::Alert {
             kind: AlertKind::Note,
-            title: None
+            title: None,
+            folded: None
         }
     );
     assert_eq!(
         d.blocks[3].containers[0].kind,
         ContainerKind::Alert {
             kind: AlertKind::Warning,
-            title: Some("Careful!".into())
+            title: Some("Careful!".into()),
+            folded: None
         }
     );
     assert_eq!(
         d.blocks[4].containers[0].kind,
         ContainerKind::Alert {
             kind: AlertKind::Other("faq".into()),
-            title: Some("Q?".into())
+            title: Some("Q?".into()),
+            folded: Some(true)
         }
     );
     assert_eq!(
         d.blocks[5].containers[0].kind,
         ContainerKind::Alert {
             kind: AlertKind::Tip,
-            title: None
+            title: None,
+            folded: None
         }
     );
     assert!(para(&d, 5).text.is_empty());
+    assert_eq!(
+        d.blocks[6].containers[0].kind,
+        ContainerKind::Alert {
+            kind: AlertKind::Other("info".into()),
+            title: None,
+            folded: Some(false)
+        }
+    );
 }
 
 #[test]
