@@ -8,6 +8,7 @@ use crossbeam_channel::Receiver;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use yrs::updates::encoder::Encode;
 
 pub const PRESENCE_EVERY: Duration = Duration::from_millis(50);
 
@@ -50,12 +51,18 @@ pub struct Session {
     addr: Vec<u8>,
     link: Option<Box<dyn Link>>,
     rx: Option<Receiver<NetEvent>>,
-    peer: Option<u64>,
-    sv_answered: bool,
-    pub remote: Option<Peer>,
-    inbox: Option<Presence>,
+    remotes: Vec<Remote>,
+    pub peers: Vec<Peer>,
+    inbox: Vec<Presence>,
     taken: Option<Instant>,
     sent: Option<Sent>,
+    files: Vec<PathBuf>,
+}
+
+struct Remote {
+    link: u64,
+    sv_answered: bool,
+    id: Option<u64>,
 }
 
 struct Sent {
@@ -75,6 +82,7 @@ pub struct Collab {
     pub transport: Option<Arc<dyn Transport>>,
     pub me: u64,
     next_id: u64,
+    added_root: Option<(String, PathBuf)>,
 }
 
 pub fn my_name(config: &iron_sheets_core::config::AppConfig) -> String {
@@ -103,9 +111,75 @@ impl Session {
         self.rx = Some(rx);
     }
 
+    fn new(path: PathBuf, host: bool) -> Session {
+        Session {
+            id: 0,
+            path,
+            host,
+            conn: Conn::Connecting,
+            ticket: None,
+            note: [0; 16],
+            token: [0; 16],
+            key: [0; 32],
+            addr: Vec::new(),
+            link: None,
+            rx: None,
+            remotes: Vec::new(),
+            peers: Vec::new(),
+            inbox: Vec::new(),
+            taken: None,
+            sent: None,
+            files: Vec::new(),
+        }
+    }
+
+    fn send_to(&self, link: u64, frame: &Frame) {
+        if let Some(l) = &self.link {
+            l.send(link, frame);
+        }
+    }
+
+    fn send_except(&self, skip: Option<u64>, frame: &Frame) {
+        for r in self.remotes.iter().filter(|r| Some(r.link) != skip) {
+            self.send_to(r.link, frame);
+        }
+    }
+
     fn send(&self, frame: Frame) {
-        if let (Some(l), Some(p)) = (&self.link, self.peer) {
-            l.send(p, &frame);
+        self.send_except(None, &frame);
+    }
+
+    fn remote(&mut self, link: u64) -> Option<&mut Remote> {
+        self.remotes.iter_mut().find(|r| r.link == link)
+    }
+
+    fn take_presence(&mut self, link: u64, p: Presence, me: u64) {
+        if p.id == me {
+            return;
+        }
+        if self.host {
+            let Some(r) = self.remote(link) else { return };
+            if r.id.is_some_and(|id| id != p.id) {
+                return;
+            }
+            r.id = Some(p.id);
+            self.send_except(Some(link), &Frame::Presence(p.clone()));
+        }
+        match self.inbox.iter_mut().find(|q| q.id == p.id) {
+            Some(q) => *q = p,
+            None => self.inbox.push(p),
+        }
+    }
+
+    fn drop_remote(&mut self, link: u64) {
+        let Some(i) = self.remotes.iter().position(|r| r.link == link) else {
+            return;
+        };
+        let gone = self.remotes.remove(i).id;
+        if let Some(id) = gone.filter(|&id| !self.remotes.iter().any(|r| r.id == Some(id))) {
+            self.peers.retain(|p| p.id != id);
+            self.inbox.retain(|p| p.id != id);
+            self.send(Frame::Left(id));
         }
     }
 
@@ -117,9 +191,10 @@ impl Session {
     }
 
     fn forget_peer(&mut self) {
-        self.peer = None;
-        self.sv_answered = false;
-        (self.remote, self.inbox, self.taken, self.sent) = (None, None, None, None);
+        self.remotes.clear();
+        self.peers.clear();
+        self.inbox.clear();
+        (self.taken, self.sent) = (None, None);
     }
 }
 
@@ -161,13 +236,49 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
         Op::Stop(id) => {
             if let Some(i) = st.collab.sessions.iter().position(|s| s.id == id) {
                 let s = st.collab.sessions.remove(i);
-                if let Some(d) = st.docs.get_mut(&s.path) {
-                    d.unshare();
-                }
+                leave(st, s);
             }
         }
     }
     None
+}
+
+fn leave<U>(st: &mut AppState<U>, s: Session) {
+    if let Some(d) = st.docs.get_mut(&s.path) {
+        d.unshare();
+    }
+    if s.host {
+        return;
+    }
+    for f in &s.files {
+        st.docs.remove(f);
+        for _ in st.tabs.tabs.iter().filter(|t| t.path == *f) {
+            st.commands.push(Command::CloseTabByPath {
+                path: f.clone(),
+                discard: true,
+            });
+        }
+        if let Err(e) = std::fs::remove_file(f)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            st.status.error(fill(
+                tr("cannot delete {path}: {error}"),
+                &[
+                    ("path", &f.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ));
+        }
+    }
+    let Some((workspace, dir)) = st.collab.added_root.clone() else {
+        return;
+    };
+    if workspace == st.workspace.name && std::fs::remove_dir(&dir).is_ok() {
+        st.collab.added_root = None;
+        if let Some(i) = st.workspace.roots.iter().position(|r| *r == dir) {
+            st.commands.push(Command::RemoveRoot(i));
+        }
+    }
 }
 
 fn share<U>(st: &mut AppState<U>) {
@@ -195,25 +306,8 @@ fn share<U>(st: &mut AppState<U>) {
     }
     let started = (|| -> Result<Session, String> {
         let t = transport(&mut st.collab)?;
-        let mut s = Session {
-            id: 0,
-            path: path.clone(),
-            host: true,
-            conn: Conn::Connecting,
-            ticket: None,
-            note: wire::random()?,
-            token: wire::random()?,
-            key: wire::random()?,
-            addr: Vec::new(),
-            link: None,
-            rx: None,
-            peer: None,
-            sv_answered: false,
-            remote: None,
-            inbox: None,
-            taken: None,
-            sent: None,
-        };
+        let mut s = Session::new(path.clone(), true);
+        (s.note, s.token, s.key) = (wire::random()?, wire::random()?, wire::random()?);
         s.start(&*t, st.waker.clone());
         Ok(s)
     })();
@@ -275,25 +369,10 @@ fn join<U>(st: &mut AppState<U>, ticket: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
-    let mut s = Session {
-        id: 0,
-        path: path.clone(),
-        host: false,
-        conn: Conn::Connecting,
-        ticket: Some(ticket.trim().to_string()),
-        note: t.note,
-        token: t.token,
-        key: [0; 32],
-        addr: t.addr,
-        link: None,
-        rx: None,
-        peer: None,
-        sv_answered: false,
-        remote: None,
-        inbox: None,
-        taken: None,
-        sent: None,
-    };
+    let mut s = Session::new(path.clone(), false);
+    (s.ticket, s.note, s.token, s.addr) =
+        (Some(ticket.trim().to_string()), t.note, t.token, t.addr);
+    s.files.push(path.clone());
     s.start(&*net, st.waker.clone());
     add(&mut st.collab, s);
     if !st
@@ -302,6 +381,7 @@ fn join<U>(st: &mut AppState<U>, ticket: &str) -> Result<(), String> {
         .iter()
         .any(|r| dir.starts_with(r) || r.starts_with(&dir))
     {
+        st.collab.added_root = Some((st.workspace.name.clone(), dir.clone()));
         st.commands.push(Command::AddRoot(dir));
     }
     st.commands.push(Command::OpenPath {
@@ -342,7 +422,12 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
         }
     } else if let Some(ticket) = s.ticket.clone() {
         match join(st, &ticket) {
-            Ok(()) => drop(st.collab.sessions.remove(i)),
+            Ok(()) => {
+                let old = st.collab.sessions.remove(i);
+                if let Some(n) = st.collab.sessions.last_mut() {
+                    n.files.extend(old.files);
+                }
+            }
             Err(e) => st.collab.sessions[i].fail(e),
         }
     }
@@ -449,7 +534,12 @@ fn poll_one(
                 s.conn = Conn::Waiting;
             }
             NetEvent::Connected(p) if !s.host => {
-                s.peer = Some(p);
+                s.forget_peer();
+                s.remotes.push(Remote {
+                    link: p,
+                    sv_answered: false,
+                    id: None,
+                });
                 s.send(Frame::Hello {
                     version: wire::VERSION,
                     note: s.note,
@@ -460,38 +550,46 @@ fn poll_one(
                 }
             }
             NetEvent::Connected(p) => {
-                if let (Some(old), Some(l)) = (s.peer.filter(|&q| q != p), &s.link) {
-                    l.send(
-                        old,
-                        &Frame::Refused("the note was joined again with its ticket".into()),
-                    );
-                }
-                s.forget_peer();
-                s.peer = Some(p);
+                s.remotes.push(Remote {
+                    link: p,
+                    sv_answered: false,
+                    id: None,
+                });
                 s.conn = Conn::Connected;
+                s.sent = None;
                 status.info(fill(
                     tr("{name}: a peer joined"),
                     &[("name", &name(&s.path))],
                 ));
                 if let Ok(sv) = doc.collab_state_vector() {
-                    s.send(Frame::Sv(sv));
+                    s.send_to(p, &Frame::Sv(sv));
+                }
+                let known = s.peers.iter().map(|q| Presence {
+                    id: q.id,
+                    name: q.name.clone(),
+                    sel: q.sticky.clone(),
+                });
+                for q in known.chain(s.inbox.iter().cloned()) {
+                    s.send_to(p, &Frame::Presence(q));
                 }
             }
-            NetEvent::Frame(p, f) if Some(p) == s.peer => match f {
-                Incoming::Sv(_) if s.sv_answered => {}
+            NetEvent::Frame(p, f) if s.remotes.iter().any(|r| r.link == p) => match f {
+                Incoming::Sv(_) if s.remote(p).is_some_and(|r| r.sv_answered) => {}
                 Incoming::Sv(sv) => {
-                    s.sv_answered = true;
+                    if let Some(r) = s.remote(p) {
+                        r.sv_answered = true;
+                    }
                     match doc.collab_diff(&sv) {
                         Ok(d) if d.len() > MAX_UPDATE_BYTES => {
                             let why = crate::tr_noop!(
                                 "the note with its edit history is too large to send"
                             );
                             if s.host {
-                                s.send(Frame::Refused(why.into()));
+                                s.send_to(p, &Frame::Refused(why.into()));
                             }
                             status.error(format!("{}: {}", name(&s.path), tr(why)));
                         }
-                        Ok(d) => s.send(Frame::Update(d)),
+                        Ok(d) => s.send_to(p, &Frame::Update(d)),
                         Err(e) => status.error(format!("{}: {e}", name(&s.path))),
                     }
                     if !s.host && s.conn != Conn::Connected {
@@ -502,29 +600,42 @@ fn poll_one(
                         ));
                     }
                 }
-                Incoming::Update(u) => updates.push(u),
+                Incoming::Update(u) => updates.push((p, u)),
                 Incoming::Refused(why) if !s.host => {
                     s.fail(fill(tr("the host refused: {reason}"), &[("reason", &why)]))
                 }
-                Incoming::Presence(p) if s.conn == Conn::Connected => s.inbox = Some(p),
-                Incoming::Hello { .. } | Incoming::Refused(_) | Incoming::Presence(_) => {}
+                Incoming::Presence(q) if s.conn == Conn::Connected => s.take_presence(p, q, me.0),
+                Incoming::Left(id) if !s.host => {
+                    s.peers.retain(|q| q.id != id);
+                    s.inbox.retain(|q| q.id != id);
+                }
+                Incoming::Hello { .. }
+                | Incoming::Refused(_)
+                | Incoming::Presence(_)
+                | Incoming::Left(_) => {}
             },
             NetEvent::Frame(..) => {}
             NetEvent::Presence(p, slot) => {
                 let newest = slot.lock().take();
-                if Some(p) == s.peer && s.conn == Conn::Connected && newest.is_some() {
-                    s.inbox = newest;
+                if let Some(q) = newest
+                    .filter(|_| s.conn == Conn::Connected && s.remotes.iter().any(|r| r.link == p))
+                {
+                    s.take_presence(p, q, me.0);
                 }
             }
-            NetEvent::Closed(p, why) if Some(p) == s.peer => {
-                s.forget_peer();
+            NetEvent::Closed(p, why) if s.remotes.iter().any(|r| r.link == p) => {
                 if s.host {
+                    s.drop_remote(p);
                     status.info(fill(
                         tr("{name}: the peer left ({reason})"),
                         &[("name", &name(&s.path)), ("reason", &why)],
                     ));
-                    s.conn = Conn::Waiting;
+                    if s.remotes.is_empty() {
+                        s.forget_peer();
+                        s.conn = Conn::Waiting;
+                    }
                 } else {
+                    s.forget_peer();
                     s.link = None;
                     s.rx = None;
                     s.conn = Conn::PeerLeft(why);
@@ -536,6 +647,12 @@ fn poll_one(
     }
     let remote_edit = !updates.is_empty();
     if remote_edit {
+        let relay: Vec<(u64, Vec<u8>)> = updates
+            .iter()
+            .filter(|(p, _)| s.host && s.remotes.iter().any(|r| r.link != *p))
+            .map(|(p, u)| (*p, u.encode_v1()))
+            .collect();
+        let mut updates: Vec<yrs::Update> = updates.into_iter().map(|(_, u)| u).collect();
         let u = if updates.len() == 1 {
             updates.remove(0)
         } else {
@@ -547,7 +664,11 @@ fn poll_one(
                 return None;
             }
             Err(e) => status.error(format!("{}: {e}", name(&s.path))),
-            Ok(()) => {}
+            Ok(()) => {
+                for (from, b) in relay {
+                    s.send_except(Some(from), &Frame::Update(b));
+                }
+            }
         }
     }
     let own = doc.collab_take_updates();
@@ -559,24 +680,28 @@ fn poll_one(
     }
     let now = Instant::now();
     let mut next = None;
-    if s.inbox.is_some() {
+    if !s.inbox.is_empty() {
         match s.taken.map(|t| t + PRESENCE_EVERY).filter(|&d| d > now) {
             Some(d) => next = Some(d - now),
             None => {
-                if let Some(p) = s.inbox.take() {
-                    s.taken = Some(now);
-                    s.remote = Some(Peer {
+                s.taken = Some(now);
+                for p in std::mem::take(&mut s.inbox) {
+                    let peer = Peer {
                         id: p.id,
                         name: p.name,
                         sel: None,
                         version: u64::MAX,
                         sticky: p.sel,
-                    });
+                    };
+                    match s.peers.iter_mut().find(|q| q.id == peer.id) {
+                        Some(q) => *q = peer,
+                        None => s.peers.push(peer),
+                    }
                 }
             }
         }
     }
-    if let Some(r) = s.remote.as_mut().filter(|r| r.version != doc.version) {
+    for r in s.peers.iter_mut().filter(|r| r.version != doc.version) {
         let mapped = (!remote_edit).then(|| map(doc, r.sel, r.version)).flatten();
         r.sel = mapped.or_else(|| {
             r.sticky

@@ -34,7 +34,7 @@ fn until(a: &mut H, b: &mut H, what: &str, done: impl Fn(&mut H, &mut H) -> bool
 }
 
 fn peer_sel(h: &mut H) -> Option<(usize, usize)> {
-    st(h).collab.sessions.first()?.remote.as_ref()?.sel
+    st(h).collab.sessions.first()?.peers.first()?.sel
 }
 
 fn text(h: &mut H, i: usize) -> String {
@@ -142,4 +142,133 @@ fn share_join_edit_and_the_host_leaving() {
         "a toast with Retry"
     );
     shot(&mut g, "collab_guest_host_left");
+}
+
+fn until_all(hs: &mut [&mut H], what: &str, done: impl Fn(&mut [&mut H]) -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done(hs) {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        for h in hs.iter_mut() {
+            h.step();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for h in hs.iter_mut() {
+        settle(h);
+    }
+}
+
+fn names(h: &mut H) -> Vec<String> {
+    let mut n: Vec<String> = st(h)
+        .collab
+        .sessions
+        .first()
+        .map(|s| s.peers.iter().map(|p| p.name.clone()).collect())
+        .unwrap_or_default();
+    n.sort();
+    n
+}
+
+fn type_at(h: &mut H, at: usize, s: &str) {
+    let st = st(h);
+    let p = st.collab.sessions[0].path.clone();
+    let d = st.docs.get_mut(&p).expect("doc");
+    perform(
+        d,
+        &Selections::caret(at),
+        &EditAction::Insert(s.into()),
+        true,
+    )
+    .expect("typed");
+}
+
+#[test]
+fn two_guests_edit_together_and_one_leaves_cleanly() {
+    let net = Arc::new(Memory::default());
+    let (fh, fa, fb) = (Fx::new(), Fx::new(), Fx::new());
+    let mut h = harness(fh.opts(vec![fh.notes()]));
+    let mut a = harness(fa.opts(vec![fa.notes()]));
+    let mut b = harness(fb.opts(vec![fb.notes()]));
+    for (x, name) in [(&mut h, "Hana"), (&mut a, "Ann"), (&mut b, "Ben")] {
+        st(x).collab.transport = Some(net.clone());
+        st(x).config.collab_name = name.into();
+    }
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fh.notes().join("Ideas.md"),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    st(&mut h).commands.push(Command::Collab(Op::Share));
+    until(&mut h, &mut a, "the ticket", |h, _| {
+        conn(h) == Some(Conn::Waiting)
+    });
+    let ticket = st(&mut h).collab.sessions[0]
+        .ticket
+        .clone()
+        .expect("ticket");
+    for g in [&mut a, &mut b] {
+        st(g)
+            .commands
+            .push(Command::Collab(Op::Join(ticket.clone())));
+    }
+    until_all(&mut [&mut h, &mut a, &mut b], "both guests in", |hs| {
+        let t = text(hs[0], 0);
+        hs.iter_mut()
+            .all(|x| conn(x) == Some(Conn::Connected) && text(x, 0) == t)
+    });
+    type_at(&mut a, 0, "ann ");
+    type_at(&mut h, 0, "hana ");
+    until_all(&mut [&mut h, &mut a, &mut b], "edits everywhere", |hs| {
+        let t = text(hs[0], 0);
+        t.contains("ann ") && t.contains("hana ") && hs.iter_mut().all(|x| text(x, 0) == t)
+    });
+    until_all(&mut [&mut h, &mut a, &mut b], "everyone's presence", |hs| {
+        names(hs[0]) == ["Ann", "Ben"]
+            && names(hs[1]) == ["Ben", "Hana"]
+            && names(hs[2]) == ["Ann", "Hana"]
+    });
+    assert!(h.query_by_label("Ann").is_some() && h.query_by_label("Ben").is_some());
+    assert!(h.query_by_label_contains("Hosting").is_some());
+    assert!(
+        h.query_by_label("3 people").is_some(),
+        "status bar counts everyone"
+    );
+    shot(&mut h, "collab_host_two_guests");
+    st(&mut a).collab.panel = false;
+    settle(&mut a);
+    shot(&mut a, "collab_guest_shared_tab");
+
+    let bp = st(&mut b).collab.sessions[0].path.clone();
+    let dir = bp.parent().expect("shared folder").to_path_buf();
+    assert!(st(&mut b).workspace.roots.contains(&dir), "Shared with me");
+    assert!(st(&mut b).tabs.find(&bp).is_some());
+    let id = st(&mut b).collab.sessions[0].id;
+    st(&mut b).commands.push(Command::Collab(Op::Stop(id)));
+    settle(&mut b);
+    let bs = st(&mut b);
+    assert!(!bp.exists() && !dir.exists(), "the copy is deleted");
+    assert!(
+        !bs.workspace.roots.contains(&dir),
+        "the shared folder left the workspace"
+    );
+    assert!(bs.tabs.find(&bp).is_none(), "its tab is closed");
+    assert!(bs.collab.sessions.is_empty());
+    shot(&mut b, "collab_guest_left_clean");
+    drop(b);
+
+    until_all(&mut [&mut h, &mut a], "the leaver gone", |hs| {
+        names(hs[0]) == ["Ann"] && names(hs[1]) == ["Hana"]
+    });
+    type_at(&mut a, 0, "still ");
+    until_all(
+        &mut [&mut h, &mut a],
+        "the other guest keeps editing",
+        |hs| {
+            let t = text(hs[0], 0);
+            t.starts_with("still ") && text(hs[1], 0) == t
+        },
+    );
+    assert_eq!(conn(&mut a), Some(Conn::Connected));
+    shot(&mut h, "collab_host_one_left");
 }

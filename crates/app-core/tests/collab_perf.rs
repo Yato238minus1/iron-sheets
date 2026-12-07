@@ -139,5 +139,25 @@ fn collab_perf() {
             remote / 500
         );
         assert_eq!(a.text, b.text);
+        let mut relay = Duration::ZERO;
+        for i in 0..500 {
+            type_at(
+                a,
+                at + i,
+                "w",
+                Instant::now() + Duration::from_secs(i as u64 * 2),
+            );
+            for u in a.collab_take_updates() {
+                let d = iron_sheets_app_core::collab::decode_update(&u).expect("decode");
+                let t = Instant::now();
+                std::hint::black_box(yrs::updates::encoder::Encode::encode_v1(&d));
+                relay += t.elapsed();
+            }
+        }
+        println!(
+            "hub relay {} KB: re-encoding a guest's 1-char update {:?}",
+            text.len() / 1024,
+            relay / 500
+        );
     }
 }

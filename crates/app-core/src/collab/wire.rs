@@ -5,7 +5,7 @@ use yrs::StickyIndex;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const MAX_FRAME: usize = MAX_UPDATE_BYTES + 64;
 const TICKET_PREFIX: &str = "iron-sheets-share-1-";
 
@@ -14,6 +14,7 @@ const SV: u8 = 2;
 const UPDATE: u8 = 3;
 const REFUSED: u8 = 4;
 const PRESENCE: u8 = 5;
+const LEFT: u8 = 6;
 pub const MAX_PRESENCE: usize = 1024;
 pub const MAX_NAME: usize = 40;
 
@@ -39,17 +40,18 @@ pub fn clean_name(name: &str) -> String {
     }
 }
 
+const PALETTE: [[u8; 3]; 8] = [
+    [230, 80, 70],
+    [40, 150, 230],
+    [60, 175, 90],
+    [235, 150, 30],
+    [160, 90, 220],
+    [20, 170, 170],
+    [220, 80, 160],
+    [130, 130, 40],
+];
+
 pub fn color_of(id: u64) -> [u8; 3] {
-    const PALETTE: [[u8; 3]; 8] = [
-        [230, 80, 70],
-        [40, 150, 230],
-        [60, 175, 90],
-        [235, 150, 30],
-        [160, 90, 220],
-        [20, 170, 170],
-        [220, 80, 160],
-        [130, 130, 40],
-    ];
     PALETTE[color_index(id)]
 }
 
@@ -57,12 +59,22 @@ fn color_index(id: u64) -> usize {
     (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as usize
 }
 
-pub fn peer_color(id: u64, me: u64) -> [u8; 3] {
-    if color_index(id) == color_index(me) {
-        color_of(id.wrapping_add(1 << 61))
-    } else {
-        color_of(id)
+pub fn peer_color(id: u64, me: u64, peers: impl IntoIterator<Item = u64>) -> [u8; 3] {
+    let mut ids: Vec<u64> = peers.into_iter().chain([id]).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut used = vec![color_index(me)];
+    for p in ids {
+        let mut i = color_index(p);
+        while used.contains(&i) && used.len() < PALETTE.len() {
+            i = (i + 1) % PALETTE.len();
+        }
+        if p == id {
+            return PALETTE[i];
+        }
+        used.push(i);
     }
+    color_of(id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +88,7 @@ pub enum Frame {
     Update(Vec<u8>),
     Refused(String),
     Presence(Presence),
+    Left(u64),
 }
 
 #[derive(Debug)]
@@ -89,6 +102,7 @@ pub enum Incoming {
     Update(yrs::Update),
     Refused(String),
     Presence(Presence),
+    Left(u64),
 }
 
 impl Frame {
@@ -103,6 +117,7 @@ impl Frame {
             Frame::Update(b) => (UPDATE, b.as_slice().into()),
             Frame::Refused(r) => (REFUSED, r.as_bytes().into()),
             Frame::Presence(p) => (PRESENCE, encode_presence(p).into()),
+            Frame::Left(id) => (LEFT, id.to_le_bytes().to_vec().into()),
         };
         let mut out = Vec::with_capacity(5 + payload.len());
         out.extend_from_slice(&(payload.len() as u32 + 1).to_le_bytes());
@@ -145,6 +160,10 @@ pub fn decode(body: &[u8]) -> Result<Incoming, String> {
                 .collect(),
         ),
         PRESENCE => Incoming::Presence(decode_presence(p)?),
+        LEFT => Incoming::Left(u64::from_le_bytes(
+            p.try_into()
+                .map_err(|_| format!("bad left ({} bytes)", p.len()))?,
+        )),
         k => return Err(format!("unknown frame kind {k}")),
     })
 }
@@ -361,12 +380,14 @@ mod tests {
         let n = frame_len(b[..4].try_into().expect("head")).expect("len");
         assert_eq!(n, b.len() - 4);
         assert!(
-            matches!(decode(&b[4..]), Ok(Incoming::Hello { version: 1, note, token }) if note == [1; 16] && token == [2; 16])
+            matches!(decode(&b[4..]), Ok(Incoming::Hello { version: VERSION, note, token }) if note == [1; 16] && token == [2; 16])
         );
         let sv = Frame::Sv(vec![0]).encode();
         assert!(matches!(decode(&sv[4..]), Ok(Incoming::Sv(v)) if v == [0]));
         let r = Frame::Refused("no\u{7}pe".into()).encode();
         assert!(matches!(decode(&r[4..]), Ok(Incoming::Refused(s)) if s == "nope"));
+        let l = Frame::Left(7).encode();
+        assert!(matches!(decode(&l[4..]), Ok(Incoming::Left(7))));
         assert!(frame_len(u32::MAX.to_le_bytes()).is_err());
         assert!(frame_len([0; 4]).is_err());
         for body in [
@@ -374,6 +395,7 @@ mod tests {
             &[9, 1, 2],
             &[HELLO, 1],
             &[UPDATE, 0xff, 0xff, 0xff],
+            &[LEFT, 1, 2, 3],
         ] {
             assert!(decode(body).is_err(), "{body:?}");
         }
@@ -422,9 +444,23 @@ mod tests {
         assert_eq!(clean_name("\u{200F}\u{2060}"), "Guest");
         for me in 0..64u64 {
             for id in 0..64u64 {
-                assert_ne!(peer_color(id, me), color_of(me), "{id} {me}");
+                assert_ne!(peer_color(id, me, []), color_of(me), "{id} {me}");
             }
         }
+        let peers: Vec<u64> = (1..=7).map(|i| i * 8).collect();
+        let mut seen: Vec<[u8; 3]> = peers
+            .iter()
+            .map(|&p| peer_color(p, 0, peers.iter().copied()))
+            .collect();
+        seen.push(color_of(0));
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 8, "up to eight people get eight colours");
+        assert_eq!(
+            peer_color(8, 0, peers.iter().copied()),
+            peer_color(8, 0, peers[..2].iter().copied()),
+            "stable as others come and go above"
+        );
         let mut big = vec![PRESENCE];
         big.extend([0; 8]);
         big.push(0);

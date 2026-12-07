@@ -2569,6 +2569,7 @@ fn reset_all_inner(state: &mut CoreMut<'_>) {
         last_workspace: state.config.last_workspace.clone(),
         window: state.config.window,
         settings_window: state.config.settings_window,
+        collab_window: state.config.collab_window,
         sidebar_visible: state.config.sidebar_visible,
         sidebar_width: state.config.sidebar_width,
         ..Default::default()
