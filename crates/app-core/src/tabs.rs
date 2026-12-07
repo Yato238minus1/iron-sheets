@@ -23,7 +23,7 @@ pub struct Tab {
     pub path: PathBuf,
     pub view: ViewMode,
     pub history: Vec<PathBuf>,
-    hist_state: Vec<Option<(usize, f32)>>,
+    hist_state: HistState,
     pub hist_pos: usize,
     pub nav_gen: u64,
     pub split_ratio: f32,
@@ -43,7 +43,27 @@ pub struct Tab {
     pub sel_version: u64,
     pub web: Option<Web>,
     pub split_modes: (ViewMode, ViewMode),
+    pub restore: Option<Restore>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub cursor: usize,
+    pub editor: f32,
+    pub editor_line: Option<f32>,
+    pub preview_line: Option<f32>,
+    pub view: ViewMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Restore {
+    pub editor: Option<f32>,
+    pub preview: Option<f32>,
+    pub frames: u16,
+    pub fresh: bool,
+}
+
+pub const RESTORE_FRAMES: u16 = 120;
 
 impl Tab {
     pub fn new(id: u64, path: PathBuf) -> Tab {
@@ -80,6 +100,7 @@ impl Tab {
             composition: None,
             sel_version: 0,
             web: None,
+            restore: None,
         }
     }
 
@@ -147,28 +168,60 @@ impl Tab {
         self.cursor = None;
         self.sel = Selections::caret(0);
         self.composition = None;
+        self.restore = None;
     }
 
-    pub fn record_current_history_state(&mut self) {
-        if self.history.is_empty() {
-            return;
+    pub fn spot(&self) -> Spot {
+        let line = |p: &PaneScroll| {
+            let y = p.force.unwrap_or(p.offset);
+            (!p.map.is_empty()).then(|| p.map.line_for_y(y))
+        };
+        Spot {
+            cursor: self
+                .cursor
+                .as_ref()
+                .or(self.pending_cursor.as_ref())
+                .map_or(0, |c| c.start),
+            editor: self
+                .editor_scroll
+                .force
+                .filter(|_| self.editor_scroll.offset == 0.0)
+                .unwrap_or(self.editor_scroll.offset),
+            editor_line: line(&self.editor_scroll).or(self.restore.and_then(|r| r.editor)),
+            preview_line: line(&self.preview_scroll).or(self.restore.and_then(|r| r.preview)),
+            view: self.view,
+        }
+    }
+
+    pub fn apply_spot(&mut self, s: Spot) {
+        self.pending_cursor = Some(s.cursor..s.cursor);
+        self.editor_scroll.force = Some(s.editor);
+        self.restore = Some(Restore {
+            editor: s.editor_line,
+            preview: s.preview_line,
+            frames: RESTORE_FRAMES,
+            fresh: true,
+        });
+    }
+
+    pub fn drop_restore(&mut self) {
+        self.restore = None;
+        self.editor_scroll.force = None;
+        self.preview_scroll.force = None;
+    }
+
+    pub fn record_current_history_state(&mut self) -> Option<Spot> {
+        if self.history.is_empty() || self.is_empty() {
+            return None;
         }
         if self.hist_state.len() < self.history.len() {
             self.hist_state.resize(self.history.len(), None);
         }
-        if self.hist_pos < self.hist_state.len() {
-            let cursor = self
-                .cursor
-                .as_ref()
-                .or(self.pending_cursor.as_ref())
-                .map_or(0, |c| c.start);
-            let scroll = self
-                .editor_scroll
-                .force
-                .filter(|_| self.editor_scroll.offset == 0.0)
-                .unwrap_or(self.editor_scroll.offset);
-            self.hist_state[self.hist_pos] = Some((cursor, scroll));
+        let spot = self.spot();
+        if let Some(e) = self.hist_state.get_mut(self.hist_pos) {
+            *e = Some(spot);
         }
+        Some(spot)
     }
 
     pub fn set_history(&mut self, history: Vec<PathBuf>, mut hist_state: HistState, pos: usize) {
@@ -190,9 +243,8 @@ impl Tab {
         self.path = path;
         self.view = view;
         self.reset_panes();
-        if let Some((cursor, scroll)) = self.hist_state.get(self.hist_pos).copied().flatten() {
-            self.pending_cursor = Some(cursor..cursor);
-            self.editor_scroll.force = Some(scroll);
+        if let Some(s) = self.hist_state.get(self.hist_pos).copied().flatten() {
+            self.apply_spot(s);
         }
     }
 
@@ -212,8 +264,9 @@ impl Tab {
 }
 
 pub const RECENT_MAX: usize = 50;
+pub const SPOTS_MAX: usize = 2000;
 
-pub type HistState = Vec<Option<(usize, f32)>>;
+pub type HistState = Vec<Option<Spot>>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosedTab {
@@ -247,6 +300,7 @@ pub struct Tabs {
     pub closed: Vec<ClosedTab>,
     pub recent: Vec<PathBuf>,
     pub untitled_dir: PathBuf,
+    pub spots: rustc_hash::FxHashMap<PathBuf, Spot>,
     next_id: u64,
 }
 
@@ -266,6 +320,24 @@ impl Tabs {
 
     pub fn is_untitled(&self, path: &Path) -> bool {
         iron_sheets_core::untitled::number_of(&self.untitled_dir, path).is_some()
+    }
+
+    pub fn remember(&mut self, i: usize) -> Option<Spot> {
+        let t = self.tabs.get_mut(i)?;
+        let spot = t.record_current_history_state()?;
+        if self.spots.len() >= SPOTS_MAX && !self.spots.contains_key(&t.path) {
+            self.spots.clear();
+        }
+        self.spots.insert(t.path.clone(), spot);
+        Some(spot)
+    }
+
+    pub fn recall(&mut self, i: usize) {
+        if let Some(t) = self.tabs.get_mut(i)
+            && let Some(s) = self.spots.get(&t.path)
+        {
+            t.apply_spot(*s);
+        }
     }
 
     pub fn find(&self, path: &Path) -> Option<usize> {
@@ -377,6 +449,7 @@ impl Tabs {
                 t.hist_pos = 0;
                 t.view = view;
                 t.reset_panes();
+                self.recall(a);
                 Opened {
                     index: a,
                     released: None,
@@ -391,6 +464,7 @@ impl Tabs {
                 t.hist_pos = 0;
                 t.view = view;
                 t.reset_panes();
+                self.recall(a);
                 Opened {
                     index: a,
                     released: Some(old),
@@ -400,8 +474,8 @@ impl Tabs {
             Some(a)
                 if !new_tab && can_replace && a < self.tabs.len() && self.tabs[a].web.is_none() =>
             {
+                self.remember(a);
                 let t = &mut self.tabs[a];
-                t.record_current_history_state();
                 let old = std::mem::replace(&mut t.path, path.to_path_buf());
                 t.history.truncate(t.hist_pos + 1);
                 t.hist_state.truncate(t.hist_pos + 1);
@@ -410,6 +484,7 @@ impl Tabs {
                 t.hist_pos = t.history.len() - 1;
                 t.view = view;
                 t.reset_panes();
+                self.recall(a);
                 Opened {
                     index: a,
                     released: Some(old),
@@ -419,6 +494,7 @@ impl Tabs {
             _ => {
                 let i = self.push_tab(path.to_path_buf(), view, false);
                 self.active = Some(i);
+                self.recall(i);
                 Opened {
                     index: i,
                     released: None,
@@ -430,20 +506,24 @@ impl Tabs {
 
     pub fn go_history(&mut self, back: bool) -> Option<(usize, PathBuf, PathBuf)> {
         let a = self.active?;
-        let t = self.tabs.get_mut(a)?;
+        let t = self.tabs.get(a)?;
         let pos = if back {
             t.hist_pos.checked_sub(1)?
         } else {
             (t.hist_pos + 1 < t.history.len()).then_some(t.hist_pos + 1)?
         };
-        t.record_current_history_state();
+        self.remember(a);
+        let t = &mut self.tabs[a];
         t.hist_pos = pos;
         let new = t.history[pos].clone();
         let old = std::mem::replace(&mut t.path, new.clone());
         t.reset_panes();
-        if let Some((cursor, scroll)) = t.hist_state.get(pos).copied().flatten() {
-            t.pending_cursor = Some(cursor..cursor);
-            t.editor_scroll.force = Some(scroll);
+        match t.hist_state.get(pos).copied().flatten() {
+            Some(s) => {
+                t.apply_spot(s);
+                t.view = s.view;
+            }
+            None => self.recall(a),
         }
         Some((a, old, new))
     }
@@ -452,9 +532,9 @@ impl Tabs {
         if i >= self.tabs.len() {
             return None;
         }
-        let mut t = self.tabs.remove(i);
+        self.remember(i);
+        let t = self.tabs.remove(i);
         if !t.is_empty() && !self.is_untitled(&t.path) {
-            t.record_current_history_state();
             let c = ClosedTab {
                 path: t.path.clone(),
                 history: t.history.clone(),
@@ -503,6 +583,7 @@ impl Tabs {
     pub fn forget(&mut self, path: &Path) {
         self.recent.retain(|r| !r.starts_with(path));
         self.closed.retain(|c| !c.path.starts_with(path));
+        self.spots.retain(|p, _| !p.starts_with(path));
     }
 
     pub fn rename_path(&mut self, from: &Path, to: &Path) {
@@ -512,6 +593,13 @@ impl Tabs {
             }
         };
         self.recent.iter_mut().for_each(moved);
+        self.spots = std::mem::take(&mut self.spots)
+            .into_iter()
+            .map(|(mut p, s)| {
+                moved(&mut p);
+                (p, s)
+            })
+            .collect();
         self.closed.iter_mut().for_each(|c| {
             moved(&mut c.path);
             c.history.iter_mut().for_each(moved);
@@ -559,6 +647,27 @@ mod tests {
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    #[test]
+    fn spots_follow_renames_and_go_with_deletes() {
+        let mut t = Tabs::new(PathBuf::from("/u"));
+        let spot = Spot {
+            cursor: 3,
+            editor: 10.0,
+            editor_line: Some(2.0),
+            preview_line: None,
+            view: ViewMode::Split,
+        };
+        t.spots.insert(PathBuf::from("/n/a.md"), spot);
+        t.spots.insert(PathBuf::from("/n/c.md"), spot);
+        t.rename_path(Path::new("/n/a.md"), Path::new("/n/b.md"));
+        assert!(
+            t.spots.contains_key(Path::new("/n/b.md"))
+                && !t.spots.contains_key(Path::new("/n/a.md"))
+        );
+        t.forget(Path::new("/n/c.md"));
+        assert_eq!(t.spots.len(), 1);
     }
 
     #[test]

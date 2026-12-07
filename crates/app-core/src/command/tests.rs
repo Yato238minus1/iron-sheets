@@ -1152,3 +1152,88 @@ fn typewriter_command_toggles_config_and_notifies_status() {
     assert!(!state.config.typewriter);
     assert_eq!(state.config_gen, gen0 + 2);
 }
+
+#[test]
+fn history_back_restores_the_view_mode_an_image_changed() {
+    use iron_sheets_core::config::ViewMode;
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("a.md", "alpha"), ("pic.png", "not really a png")]);
+    let a = state.vault_path("a.md");
+    let pic = state.vault_path("pic.png");
+    let open = |state: &mut _, path: std::path::PathBuf| {
+        let _ = execute(
+            state,
+            &mut TestPlatform,
+            Command::OpenPath {
+                path,
+                new_tab: false,
+                line: None,
+            },
+        );
+    };
+    open(&mut state, a.clone());
+    while state.is_active_tab_loading() {
+        poll_open(&mut state);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    state.tabs.tabs[0].view = ViewMode::Split;
+    open(&mut state, pic);
+    assert_ne!(
+        state.tabs.tabs[0].view,
+        ViewMode::Split,
+        "an image opens as a preview"
+    );
+    let _ = execute(&mut state, &mut TestPlatform, Command::HistoryBack);
+    assert_eq!(state.tabs.active_path(), Some(a.as_path()));
+    assert_eq!(state.tabs.tabs[0].view, ViewMode::Split);
+    let _ = execute(&mut state, &mut TestPlatform, Command::HistoryForward);
+    assert_ne!(state.tabs.tabs[0].view, ViewMode::Split);
+}
+
+#[test]
+fn reopening_a_note_without_a_target_restores_where_it_was_left() {
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("a.md", "one\ntwo\nthree\nfour"), ("b.md", "bee")]);
+    let a = state.vault_path("a.md");
+    let b = state.vault_path("b.md");
+    let open = |state: &mut _, path: std::path::PathBuf, line: Option<u32>| {
+        let _ = execute(
+            state,
+            &mut TestPlatform,
+            Command::OpenPath {
+                path,
+                new_tab: false,
+                line,
+            },
+        );
+        while state.is_active_tab_loading() {
+            poll_open(state);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    open(&mut state, a.clone(), None);
+    let t = &mut state.tabs.tabs[0];
+    t.editor_scroll.offset = 240.0;
+    t.editor_scroll.map = crate::scrollsync::ScrollMap::from_points(vec![(0.0, 0.0), (4.0, 400.0)]);
+    t.preview_scroll.map =
+        crate::scrollsync::ScrollMap::from_points(vec![(0.0, 0.0), (4.0, 800.0)]);
+    t.preview_scroll.offset = 600.0;
+    t.cursor = Some(8..8);
+    open(&mut state, b.clone(), None);
+    assert!(
+        state.tabs.tabs[0].restore.is_none(),
+        "a note never shown starts at the top"
+    );
+    open(&mut state, a.clone(), None);
+    let t = &state.tabs.tabs[0];
+    assert_eq!(t.editor_scroll.force, Some(240.0));
+    let r = t.restore.expect("restore");
+    assert_eq!((r.editor, r.preview), (Some(2.4), Some(3.0)));
+    open(&mut state, b, None);
+    open(&mut state, a, Some(1));
+    let t = &state.tabs.tabs[0];
+    assert!(
+        t.restore.is_none() && t.editor_scroll.force.is_none(),
+        "a line target wins"
+    );
+}

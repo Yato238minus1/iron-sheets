@@ -16,6 +16,7 @@ pub(super) fn open_pdf(
         && (page.is_some() || selection.is_some())
         && let Some(tab) = state.tabs.tabs.get_mut(idx)
     {
+        tab.drop_restore();
         tab.pending_pdf = Some(crate::tabs::PdfTarget { page, selection });
         if FileKind::from_path(&tab.path) == FileKind::Typst
             && tab.view == iron_sheets_core::config::ViewMode::Source
@@ -90,6 +91,7 @@ pub(super) fn open_path_ex(
         }
     }
     if let Some(l) = line {
+        state.tabs.tabs[o.index].drop_restore();
         match state.docs.get(&path) {
             Some(doc) => {
                 let at = nth_line_start(&doc.text, l);
@@ -261,6 +263,7 @@ pub(super) fn poll_open_inner(state: &mut CoreMut<'_>) -> bool {
                     t.path = old;
                     t.view = view;
                     t.reset_panes();
+                    state.tabs.recall(i);
                     return true;
                 }
                 state.tabs.tabs[i].load_error = Some(e.to_string());
