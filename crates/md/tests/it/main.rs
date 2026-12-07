@@ -7,3 +7,4 @@ mod math_dollar;
 mod parse;
 mod sections;
 mod table;
+mod typst_out;
