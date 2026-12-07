@@ -1867,3 +1867,5 @@ indexing-n-notes-2 =
         [one] Indizierung … { $n } Notiz
        *[other] Indizierung … { $n } Notizen
     }
+scrollable-space-above-the-first-line = Scrollbarer Platz über der ersten Zeile in Editor und Vorschau, als Anteil der Fensterhöhe (0 = aus)
+top-space-fraction-of-viewport = Platz oben (Anteil der Fensterhöhe)

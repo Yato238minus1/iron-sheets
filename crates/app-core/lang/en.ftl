@@ -763,6 +763,7 @@ saving = Saving
 scale-factor-of-the-whole-interface = Scale factor of the whole interface
 scroll-source-and-preview-together = Scroll source and preview together
 scroll-speed = Scroll speed
+scrollable-space-above-the-first-line = Scrollable space above the first line in the editor and preview, as a fraction of viewport height (0 = off)
 scrollable-space-below-the-last-line = Scrollable space below the last line in the editor and preview, as a fraction of viewport height (0 = off)
 selected-rows-selection-and-quote-bar = Selected rows, selection and quote bar
 shift-flips-the-choice-for-one = Shift flips the choice for one click
@@ -833,6 +834,7 @@ toolbar-sync-button = Toolbar: sync button
 toolbar-view-mode-buttons = Toolbar: view mode buttons
 toolbars = Toolbars
 top-of-viewport = Top of viewport
+top-space-fraction-of-viewport = Top space (fraction of viewport)
 trail-length-ms = Trail length (ms)
 trail-opacity = Trail opacity
 trail-width-fraction-of-caret-height = Trail width (fraction of caret height)
