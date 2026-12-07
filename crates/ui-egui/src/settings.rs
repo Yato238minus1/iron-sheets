@@ -1084,6 +1084,21 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
                     }
                 });
             }
+            #[cfg(feature = "spell-download")]
+            Kind::SpellDownload => {
+                changed |= spell_download_row(
+                    ui,
+                    &mut state.modules,
+                    &mut state.commands,
+                    &mut cfg.spell_langs_off,
+                    lab.id,
+                );
+            }
+            #[cfg(feature = "spell")]
+            Kind::SpellWords => {
+                let text = ui_state.lines_text.entry(it.label).or_default();
+                spell_words_row(ui, &mut state.modules, &mut state.commands, text, lab.id);
+            }
             #[cfg(feature = "plugins")]
             Kind::Plugins => {
                 changed |= plugins_row(
@@ -1238,6 +1253,200 @@ enum PickedPlugin {
 struct PluginInstallUi {
     rx: Option<crossbeam_channel::Receiver<PickedPlugin>>,
     feedback: Option<Result<String, String>>,
+}
+
+#[cfg(feature = "spell")]
+fn spell_module(
+    modules: &mut iron_sheets_app_core::modules::Registry,
+) -> Option<&mut iron_sheets_app_core::spell::SpellModule> {
+    modules.get_mut(iron_sheets_app_core::modules::SPELL)
+}
+
+#[cfg(feature = "spell")]
+fn path_actions(
+    ui: &mut egui::Ui,
+    commands: &mut Vec<crate::command::Command>,
+    path: &std::path::Path,
+    open: bool,
+) {
+    use crate::command::Command;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(path.display().to_string())
+                .small()
+                .monospace(),
+        );
+        if open && ui.button(tr("Open file")).clicked() {
+            commands.push(Command::OpenExternal(path.to_path_buf()));
+        }
+        if ui.button(tr("Reveal in file manager")).clicked() {
+            commands.push(Command::RevealInFileManager(path.to_path_buf()));
+        }
+    });
+}
+
+#[cfg(feature = "spell-download")]
+fn spell_download_row(
+    ui: &mut egui::Ui,
+    modules: &mut iron_sheets_app_core::modules::Registry,
+    commands: &mut Vec<crate::command::Command>,
+    off: &mut Vec<String>,
+    label: egui::Id,
+) -> bool {
+    use iron_sheets_app_core::spell::{Fetching, download};
+    let mut changed = false;
+    ui.vertical(|ui| {
+        let Some(sp) = spell_module(modules) else {
+            ui.weak(tr("Turn Spell check on to download dictionaries."));
+            return;
+        };
+        let Some(dir) = sp.dict_dir() else { return };
+        let own =
+            |l: &&iron_sheets_app_core::spell::LangInfo| l.dic.parent() == Some(dir.as_path());
+        path_actions(ui, commands, &dir, false);
+        let langs = sp.langs().unwrap_or_default().to_vec();
+        let busy: Vec<String> = sp.fetches().iter().map(|(id, _)| id.clone()).collect();
+        let mut install = None;
+        let mut remove = None;
+        egui::ComboBox::from_id_salt("spell_download")
+            .selected_text(tr("Choose a language…"))
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                for e in download::CATALOG {
+                    let have = langs.iter().filter(own).any(|l| l.id == e.id)
+                        || busy.iter().any(|b| b == e.id);
+                    let r = ui.add_enabled(
+                        !have,
+                        egui::Button::selectable(false, format!("{} ({})", e.name, e.id)),
+                    );
+                    if r.clicked() {
+                        install = Some(e.id.to_string());
+                    }
+                }
+            })
+            .response
+            .labelled_by(label);
+        for (id, f) in sp.fetches() {
+            ui.horizontal_wrapped(|ui| match f {
+                Fetching::Running => {
+                    ui.spinner();
+                    ui.label(fill(tr("Downloading {id}…"), &[("id", id)]));
+                }
+                Fetching::Removing => {
+                    ui.spinner();
+                    ui.label(fill(tr("Removing {id}…"), &[("id", id)]));
+                }
+                Fetching::Failed(e) => {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        fill(
+                            tr("Download of {id} failed: {error}"),
+                            &[("id", id), ("error", e)],
+                        ),
+                    );
+                    if ui.button(tr("Retry")).clicked() {
+                        install = Some(id.clone());
+                    }
+                }
+            });
+        }
+        for l in langs.iter().filter(own) {
+            ui.horizontal(|ui| {
+                ui.label(fill(tr("{id} (downloaded)"), &[("id", &l.id)]));
+                let idle = !busy.contains(&l.id);
+                if ui
+                    .add_enabled(idle, egui::Button::new(tr("Remove")))
+                    .clicked()
+                {
+                    remove = Some(l.id.clone());
+                }
+            });
+        }
+        if let Some(id) = install {
+            changed = off.contains(&id);
+            off.retain(|i| *i != id);
+            sp.install(&id);
+        }
+        if let Some(id) = remove {
+            sp.uninstall(&id);
+        }
+    });
+    changed
+}
+
+#[cfg(feature = "spell")]
+fn spell_words_row(
+    ui: &mut egui::Ui,
+    modules: &mut iron_sheets_app_core::modules::Registry,
+    commands: &mut Vec<crate::command::Command>,
+    text: &mut String,
+    label: egui::Id,
+) {
+    ui.vertical(|ui| {
+        let Some(sp) = spell_module(modules) else {
+            ui.weak(tr("Turn Spell check on to edit the word list."));
+            return;
+        };
+        if let Some(p) = sp.words_path() {
+            let exists = sp.words().is_some_and(|w| !w.is_empty());
+            path_actions(ui, commands, p, exists);
+        }
+        let mut remove = None;
+        match sp.words() {
+            None => {
+                ui.weak(tr("Reading the word list..."));
+            }
+            Some([]) => {
+                ui.weak(tr("No words added yet."));
+            }
+            Some(words) => {
+                let row_h = ui.spacing().interact_size.y;
+                egui::ScrollArea::vertical()
+                    .id_salt("spell_words")
+                    .max_height(row_h * 8.0)
+                    .show_rows(ui, row_h, words.len(), |ui, rows| {
+                        for w in &words[rows] {
+                            ui.horizontal(|ui| {
+                                ui.label(w);
+                                let tip = fill(tr("Remove {item}"), &[("item", w)]);
+                                if crate::icons::button(ui, crate::icons::Icon::Close, &tip)
+                                    .clicked()
+                                {
+                                    remove = Some(w.clone());
+                                }
+                            });
+                        }
+                    });
+            }
+        }
+        if let Some(w) = remove {
+            sp.remove_word(&w);
+        }
+        let r = ui
+            .add(
+                egui::TextEdit::singleline(text)
+                    .hint_text(tr("Add, then press Enter"))
+                    .desired_width(220.0),
+            )
+            .labelled_by(label);
+        if r.lost_focus() {
+            let (enter, esc) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if !esc {
+                for w in std::mem::take(text).split_whitespace() {
+                    sp.add_word(w);
+                }
+            }
+            text.clear();
+            if enter {
+                r.request_focus();
+            }
+        }
+    });
 }
 
 #[cfg(feature = "plugins")]

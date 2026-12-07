@@ -198,6 +198,9 @@ mod sidepane_dock;
 #[cfg(feature = "spell")]
 #[path = "it/spell.rs"]
 mod spell;
+#[cfg(feature = "spell")]
+#[path = "it/spell_ui.rs"]
+mod spell_ui;
 #[path = "it/startup_ux.rs"]
 mod startup_ux;
 #[path = "it/sync_enable.rs"]
