@@ -385,3 +385,23 @@ fn a_page_taller_than_the_texture_side_is_tiled_and_drawn_to_its_bottom() {
     );
     shot(&mut h, "typst_tall_page");
 }
+
+#[test]
+fn the_export_window_offers_every_format_with_its_options() {
+    let (_fx, mut h) = setup();
+    open_doc(&mut h);
+    h.state_mut().app().state.commands.push(Command::Export);
+    settle(&mut h);
+    for f in ["PDF", "PNG images", "SVG", "HTML", "Markdown", "Plain text"] {
+        assert!(h.query_by_label(f).is_some(), "format {f}");
+    }
+    assert!(h.query_by_label("Page range").is_some(), "PDF has a page range");
+    h.get_by_label("PNG images").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Resolution (ppi)").is_some());
+    h.get_by_label("Page range").click();
+    shot(&mut h, "typst-export-window");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label("Plain text").is_none(), "Esc closes the window");
+}

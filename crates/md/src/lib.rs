@@ -13,6 +13,7 @@ pub mod model;
 pub mod parse;
 mod sections;
 pub mod table;
+pub mod typst_out;
 
 pub use edit::*;
 pub use highlight::{

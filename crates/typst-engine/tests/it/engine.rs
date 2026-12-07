@@ -4,7 +4,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use iron_sheets_typst::{
-    DocSnapshot, Engine, EngineConfig, MathRequest, MathState, PageState, TypTok, highlight,
+    DocSnapshot, Engine, EngineConfig, ExportFormat, MathRequest, MathState, PageState, TypTok,
+    highlight,
     symbols,
 };
 
@@ -580,4 +581,242 @@ fn highlight_covers_text_exactly() {
     assert!(out.iter().any(|(_, t)| *t == TypTok::Number));
     highlight("", &mut out);
     assert!(out.is_empty());
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn pdf_bytes_follow_the_compiled_version() {
+    let h = harness(false);
+    for v in [1u64, 2] {
+        h.engine
+            .set_document(7, None, None, format!("= Version {v}\n\nText."), v);
+        let (version, bytes) = h.wait(|| h.engine.pdf(7).filter(|p| p.0 == v));
+        assert_eq!(version, v);
+        let bytes = bytes.expect("export works");
+        assert!(bytes.starts_with(b"%PDF"), "a PDF file");
+    }
+    h.engine.close_document(7);
+    assert!(h.engine.pdf(7).is_none(), "closed documents export nothing");
+}
+
+const EXPORT_DOC: &str = "= Intro\n\nSome *bold* and _emph_ text with a #link(\"https://example.com\")[link].\n\n- one\n- two\n  - nested\n\n#table(columns: 2, [a], [b], [c], [d])\n\n$ x^2 + y^2 = z^2 $\n\n#pagebreak()\n\n= Second\n\nInline $a + b$ math.\n\n```rust\nfn main() {}\n```\n";
+
+fn exported(h: &Harness, id: u64, out: PathBuf, format: ExportFormat) -> PathBuf {
+    h.engine.export(id, out, format);
+    h.wait(|| h.engine.take_export_result(id))
+        .expect("export works")
+}
+
+fn export_harness() -> Harness {
+    let h = harness(false);
+    h.engine
+        .set_document(1, None, None, EXPORT_DOC.to_string(), 1);
+    assert_eq!(h.doc(1, 1).pages.len(), 2);
+    h
+}
+
+#[test]
+fn export_format_extensions() {
+    assert_eq!(ExportFormat::Html.extension(), "html");
+    assert_eq!(ExportFormat::Markdown.extension(), "md");
+    assert_eq!(ExportFormat::Text.extension(), "txt");
+    assert_eq!(
+        ExportFormat::Png {
+            ppi: 72.0,
+            pages: None
+        }
+        .extension(),
+        "png"
+    );
+}
+
+#[test]
+fn export_png_writes_one_file_per_page_or_one_for_a_single_page() {
+    let h = export_harness();
+    let dir = tmp_dir("export-png");
+    let main = exported(
+        &h,
+        1,
+        dir.join("doc.png"),
+        ExportFormat::Png {
+            ppi: 72.0,
+            pages: None,
+        },
+    );
+    assert_eq!(main, dir.join("doc-1.png"));
+    for name in ["doc-1.png", "doc-2.png"] {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"), "{name} is a PNG");
+    }
+    assert!(!dir.join("doc.png").exists());
+    let one = exported(
+        &h,
+        1,
+        dir.join("one.png"),
+        ExportFormat::Png {
+            ppi: 144.0,
+            pages: Some((2, 2)),
+        },
+    );
+    assert_eq!(one, dir.join("one.png"));
+    assert!(!dir.join("one-1.png").exists());
+}
+
+#[test]
+fn export_png_rejects_an_empty_page_range() {
+    let h = export_harness();
+    let dir = tmp_dir("export-png-range");
+    h.engine.export(
+        1,
+        dir.join("x.png"),
+        ExportFormat::Png {
+            ppi: 72.0,
+            pages: Some((5, 9)),
+        },
+    );
+    assert!(h.wait(|| h.engine.take_export_result(1)).is_err());
+}
+
+#[test]
+fn export_svg_per_page_and_merged() {
+    let h = export_harness();
+    let dir = tmp_dir("export-svg");
+    exported(
+        &h,
+        1,
+        dir.join("doc.svg"),
+        ExportFormat::Svg {
+            merged: false,
+            pages: None,
+        },
+    );
+    for name in ["doc-1.svg", "doc-2.svg"] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert!(text.starts_with("<svg"), "{name} is an SVG");
+    }
+    let merged = exported(
+        &h,
+        1,
+        dir.join("all.svg"),
+        ExportFormat::Svg {
+            merged: true,
+            pages: None,
+        },
+    );
+    assert_eq!(merged, dir.join("all.svg"));
+    let text = std::fs::read_to_string(&merged).unwrap();
+    assert_eq!(text.matches("<svg").count(), 1);
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn export_pdf_with_page_range_and_standard() {
+    let h = export_harness();
+    let dir = tmp_dir("export-pdf");
+    let all = exported(
+        &h,
+        1,
+        dir.join("all.pdf"),
+        ExportFormat::Pdf {
+            standard: None,
+            pages: None,
+        },
+    );
+    let first = exported(
+        &h,
+        1,
+        dir.join("first.pdf"),
+        ExportFormat::Pdf {
+            standard: Some(iron_sheets_typst::PdfStandardChoice::A2b),
+            pages: Some((1, 1)),
+        },
+    );
+    let all = std::fs::read(all).unwrap();
+    let first = std::fs::read(first).unwrap();
+    assert!(first.starts_with(b"%PDF"));
+    let has = |b: &[u8], s: &str| b.windows(s.len()).any(|w| w == s.as_bytes());
+    assert!(has(&all, "/Count 2"), "two pages in the full export");
+    assert!(has(&first, "/Count 1"), "one page in the range export");
+    assert!(has(&first, "pdfaid"), "PDF/A metadata");
+}
+
+#[test]
+fn export_html_writes_a_document() {
+    let h = export_harness();
+    let dir = tmp_dir("export-html");
+    let out = exported(&h, 1, dir.join("doc.html"), ExportFormat::Html);
+    let html = std::fs::read_to_string(out).unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    for want in ["<table>", "<math", "href=\"https://example.com\"", "<li>"] {
+        assert!(html.contains(want), "missing {want} in {html}");
+    }
+}
+
+#[test]
+fn export_markdown_converts_the_html_tree() {
+    let h = export_harness();
+    let dir = tmp_dir("export-md");
+    let out = exported(&h, 1, dir.join("doc.md"), ExportFormat::Markdown);
+    let md = std::fs::read_to_string(out).unwrap();
+    for want in [
+        "# Intro\n",
+        "# Second\n",
+        "Some **bold** and *emph* text with a [link](https://example.com).",
+        "- one\n- two\n  - nested\n",
+        "| a | b |\n| --- | --- |\n| c | d |\n",
+        "![x^2 + y^2 = z^2](doc-assets/eq-1.svg)",
+        "Inline ![a + b](doc-assets/eq-2.svg) math.",
+        "```rust\nfn main() {}\n```\n",
+    ] {
+        assert!(md.contains(want), "missing {want:?} in:\n{md}");
+    }
+    for eq in ["eq-1.svg", "eq-2.svg"] {
+        let svg = std::fs::read_to_string(dir.join("doc-assets").join(eq)).unwrap();
+        assert!(svg.starts_with("<svg"), "{eq} is an SVG");
+    }
+}
+
+#[test]
+fn export_text_is_the_reading_order_text() {
+    let h = export_harness();
+    let dir = tmp_dir("export-txt");
+    let out = exported(&h, 1, dir.join("doc.txt"), ExportFormat::Text);
+    let text = std::fs::read_to_string(out).unwrap();
+    let intro = text.find("Intro").expect("heading text");
+    let second = text.find("Second").expect("second heading");
+    assert!(intro < second);
+    assert!(text.contains("Some bold and emph text"), "{text}");
+}
+
+#[test]
+fn html_compile_runs_only_for_html_based_exports() {
+    let h = export_harness();
+    h.engine
+        .set_document(1, None, None, format!("{EXPORT_DOC}\nMore."), 2);
+    h.doc(1, 2);
+    assert_eq!(h.engine.html_compiles(), 0);
+    let dir = tmp_dir("export-count");
+    exported(&h, 1, dir.join("doc.txt"), ExportFormat::Text);
+    assert_eq!(h.engine.html_compiles(), 0);
+    exported(&h, 1, dir.join("doc.md"), ExportFormat::Markdown);
+    assert_eq!(h.engine.html_compiles(), 1);
+}
+
+#[test]
+fn export_markdown_footnotes_quotes_and_ordered_lists() {
+    let h = harness(false);
+    let src = "Text#footnote[A note.] with #strike[gone] and `x*y`.\n\n#quote(block: true)[Quoted *text*.]\n\n+ first\n+ second\n";
+    h.engine.set_document(2, None, None, src.to_string(), 1);
+    h.doc(2, 1);
+    let dir = tmp_dir("export-md-notes");
+    let out = exported(&h, 2, dir.join("n.md"), ExportFormat::Markdown);
+    let md = std::fs::read_to_string(out).unwrap();
+    for want in [
+        "Text[^1] with ~~gone~~ and `x*y`.",
+        "> Quoted **text**.",
+        "1. first\n2. second",
+        "[^1]: A note.",
+    ] {
+        assert!(md.contains(want), "missing {want:?} in:\n{md}");
+    }
 }

@@ -1771,8 +1771,6 @@ compile-failed-n-errors =
     }
 compiling = wird kompiliert …
 copy-message = Meldung kopieren
-export-pdf-works-on-typst-notes = PDF-Export funktioniert mit Typst-Notizen (.typ)
-exported-pdf-path = PDF exportiert: { $path }
 fit-the-width-of-the-pane = An die Breite des Bereichs anpassen
 n-errors =
     { $n ->
@@ -1790,7 +1788,6 @@ n-warnings =
        *[other] { $n } Warnungen
     }
 no-source-location-at-that-position = Keine Quelltextstelle an dieser Position
-pdf-export-failed-error = PDF-Export fehlgeschlagen: { $error }
 showing-last-good-pages = {" "}(letzte fehlerfreie Seiten werden gezeigt)
 
 ## crates/ui-egui/src/typst_ui/symbols.rs
@@ -1860,7 +1857,6 @@ rename-2 = Umbenennen …
 add-a-folder-to-the-workspace-3 = Füge dem Arbeitsbereich einen Ordner hinzu, um Git zu nutzen.
 branches-2 = Branches …
 remotes-2 = Remotes …
-export-pdf-2 = PDF exportieren
 recent-2 = Zuletzt besucht
 indexing-n-notes-2 =
     { $n ->
@@ -1869,3 +1865,28 @@ indexing-n-notes-2 =
     }
 scrollable-space-above-the-first-line = Scrollbarer Platz über der ersten Zeile in Editor und Vorschau, als Anteil der Fensterhöhe (0 = aus)
 top-space-fraction-of-viewport = Platz oben (Anteil der Fensterhöhe)
+export = Exportieren …
+all-or-e-g-2-5 = alle, oder z. B. 2-5
+export-2 = Exportieren
+export-failed-error = Export fehlgeschlagen: { $error }
+export-works-on-typst-and-markdown = Exportieren geht mit Typst- und Markdown-Notizen
+exported-path = Exportiert: { $path }
+markdown-from-the-html-export-equations = Markdown aus dem HTML-Export; Formeln als SVG-Dateien daneben
+none-3 = Keiner
+one-file-with-all-pages = Eine Datei mit allen Seiten
+one-image-per-page-name-1 = Ein Bild pro Seite (name-1.png, name-2.png, ...)
+page-range = Seitenbereich
+pages = Seiten
+pages-a-number-or-a-range = Seiten: eine Zahl oder ein Bereich wie 2-5
+plain-text = Reiner Text
+png-images = PNG-Bilder
+resolution-ppi = Auflösung (ppi)
+standard = Standard
+the-compiled-document-as-pdf = Das kompilierte Dokument als PDF
+the-document-s-text-in-reading = Der Text des Dokuments in Lesereihenfolge
+typst-s-html-export-compiled-again = Typsts HTML-Export (wird dafür erneut kompiliert)
+vector-pages-one-file-per-page = Vektorseiten, eine Datei pro Seite, außer zusammengefasst
+an-export-of-this-note-is = Ein Export dieser Notiz läuft noch
+export-cancelled-the-note-was-closed = Export abgebrochen: die Notiz wurde geschlossen
+export-stopped-the-note-has-compile = Export angehalten: die Notiz hat Kompilierfehler (siehe Vorschau)
+the-index-is-busy-export-again = Der Index ist beschäftigt: gleich noch einmal exportieren

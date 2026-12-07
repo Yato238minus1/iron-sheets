@@ -1,4 +1,4 @@
-#[cfg(not(feature = "pdf"))]
+#[cfg(not(all(feature = "pdf", feature = "typst")))]
 use crate::state::AppState;
 
 #[cfg(feature = "typst")]
@@ -7,7 +7,7 @@ mod imp;
 #[cfg(feature = "pdf")]
 pub use imp::export_pdf;
 #[cfg(feature = "typst")]
-pub use imp::{TypstPreview, poll};
+pub use imp::{TypstPreview, export_dialog, poll};
 
 #[cfg(not(feature = "typst"))]
 #[derive(Default)]
@@ -24,6 +24,9 @@ impl TypstPreview {
 
 #[cfg(not(feature = "typst"))]
 pub fn poll(_state: &mut AppState, _ctx: &egui::Context) {}
+
+#[cfg(not(feature = "typst"))]
+pub fn export_dialog(_state: &mut AppState) {}
 
 #[cfg(not(feature = "pdf"))]
 pub fn export_pdf(state: &mut AppState, _waker: &std::sync::Arc<dyn crate::platform::Waker>) {

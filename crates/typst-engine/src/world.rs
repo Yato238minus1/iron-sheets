@@ -54,6 +54,7 @@ pub struct DocWorld {
     files: Arc<DocFiles>,
     epoch: u64,
     now: Time,
+    html: bool,
 }
 
 impl DocWorld {
@@ -74,6 +75,21 @@ impl DocWorld {
             files,
             epoch,
             now: Time::system(),
+            html: false,
+        }
+    }
+
+    pub fn for_html(&self, text: String) -> DocWorld {
+        DocWorld {
+            shared: self.shared.clone(),
+            fonts: self.fonts.clone(),
+            main: self.main,
+            main_source: Source::new(self.main, text),
+            root: self.root.clone(),
+            files: self.files.clone(),
+            epoch: self.epoch,
+            now: Time::system(),
+            html: true,
         }
     }
 
@@ -160,7 +176,11 @@ impl DocWorld {
 
 impl World for DocWorld {
     fn library(&self) -> &LazyHash<Library> {
-        &self.shared.library
+        if self.html {
+            self.shared.html_library()
+        } else {
+            &self.shared.library
+        }
     }
 
     fn book(&self) -> &LazyHash<FontBook> {

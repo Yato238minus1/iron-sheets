@@ -5,7 +5,7 @@ use crate::tiles::{Tiled, grid};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Color32, Rect, Sense, TextureHandle, TextureOptions, pos2, vec2};
 use iron_sheets_app_core::i18n::{fill, tr, trn};
-use iron_sheets_typst::{DocSnapshot, Engine, PageState};
+use iron_sheets_typst::{DocSnapshot, Engine, ExportFormat, PageState, PdfStandardChoice};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -39,9 +39,17 @@ struct TabView {
     diag_open: bool,
     jump_waiting: Option<Instant>,
     map_key: Option<(u64, u32, u32)>,
+    md_lines: Option<Vec<u32>>,
 }
 
 impl TabView {
+    fn to_src(&self, line: u32, column: u32) -> (u32, u32) {
+        match &self.md_lines {
+            Some(m) => (m.get(line as usize).or(m.last()).copied().unwrap_or(0), 0),
+            None => (line, column),
+        }
+    }
+
     fn new(path: PathBuf) -> TabView {
         TabView {
             path,
@@ -52,17 +60,91 @@ impl TabView {
             diag_open: true,
             jump_waiting: None,
             map_key: None,
+            md_lines: None,
         }
     }
 }
 
+type Picked = (u64, Option<PathBuf>, ExportFormat);
+
 struct Export {
-    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
-    tx: Sender<(u64, Option<PathBuf>)>,
-    rx: Receiver<(u64, Option<PathBuf>)>,
+    tx: Sender<Picked>,
+    rx: Receiver<Picked>,
     dialog_open: bool,
-    waiting: Vec<(u64, PathBuf)>,
+    waiting: Vec<(u64, PathBuf, ExportFormat)>,
     sent: Vec<u64>,
+    form: Option<Form>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fmt {
+    Pdf,
+    Png,
+    Svg,
+    Html,
+    Markdown,
+    Text,
+}
+
+struct Form {
+    fmt: Fmt,
+    standard: Option<PdfStandardChoice>,
+    pages: String,
+    ppi: f32,
+    merged: bool,
+    error: Option<String>,
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        Form {
+            fmt: if cfg!(feature = "pdf") {
+                Fmt::Pdf
+            } else {
+                Fmt::Png
+            },
+            standard: None,
+            pages: String::new(),
+            ppi: 144.0,
+            merged: false,
+            error: None,
+        }
+    }
+}
+
+fn parse_pages(s: &str) -> Result<Option<(u32, u32)>, ()> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let (a, b) = s.split_once('-').unwrap_or((s, s));
+    let a: u32 = a.trim().parse().map_err(|_| ())?;
+    let b: u32 = b.trim().parse().map_err(|_| ())?;
+    (a >= 1 && a <= b).then_some(Some((a, b))).ok_or(())
+}
+
+impl Form {
+    fn format(&self) -> Result<ExportFormat, String> {
+        let pages = parse_pages(&self.pages)
+            .map_err(|_| tr("Pages: a number or a range like 2-5").to_string())?;
+        Ok(match self.fmt {
+            Fmt::Pdf => ExportFormat::Pdf {
+                standard: self.standard,
+                pages,
+            },
+            Fmt::Png => ExportFormat::Png {
+                ppi: self.ppi.clamp(18.0, 1200.0),
+                pages,
+            },
+            Fmt::Svg => ExportFormat::Svg {
+                merged: self.merged,
+                pages,
+            },
+            Fmt::Html => ExportFormat::Html,
+            Fmt::Markdown => ExportFormat::Markdown,
+            Fmt::Text => ExportFormat::Text,
+        })
+    }
 }
 
 impl Default for Export {
@@ -74,6 +156,7 @@ impl Default for Export {
             dialog_open: false,
             waiting: Vec::new(),
             sent: Vec::new(),
+            form: None,
         }
     }
 }
@@ -109,21 +192,90 @@ fn root_for(workspace: &iron_sheets_core::workspace::Workspace, path: &Path) -> 
         .or_else(|| path.parent().map(Path::to_path_buf))
 }
 
+pub struct MdSource<'a> {
+    pub index: &'a iron_sheets_core::index::Index,
+    pub math: iron_sheets_core::config::MathSyntax,
+}
+
 fn feed(
     engine: &Engine,
     view: &mut TabView,
     tab_id: u64,
     doc: &crate::docs::Doc,
     root: Option<PathBuf>,
+    md: Option<MdSource<'_>>,
 ) {
-    engine.set_document(
-        tab_id,
-        Some(doc.path.clone()),
-        root,
-        doc.text.clone(),
-        doc.version,
-    );
+    let text = match md {
+        Some(md) => {
+            let (source, lines) = markdown_source(&doc.text, &doc.path, root.as_deref(), &md);
+            view.md_lines = Some(lines);
+            source
+        }
+        None => {
+            view.md_lines = None;
+            doc.text.clone()
+        }
+    };
+    engine.set_document(tab_id, Some(doc.path.clone()), root, text, doc.version);
     view.fed_version = Some(doc.version);
+}
+
+pub fn markdown_source(
+    text: &str,
+    path: &Path,
+    root: Option<&Path>,
+    md: &MdSource<'_>,
+) -> (String, Vec<u32>) {
+    use iron_sheets_core::config::MathSyntax;
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let resolve = |target: &str| -> Option<String> {
+        let found = md
+            .index
+            .resolve(target, Some(path))
+            .and_then(|id| md.index.get(id))
+            .map(|m| m.path.clone())
+            .or_else(|| md.index.resolve_file(target, Some(path)))
+            .or_else(|| Some(dir.join(target)).filter(|p| p.is_file()))?;
+        let rel = std::path::absolute(&found).ok()?;
+        let rel = rel.strip_prefix(root?).ok()?;
+        let mut out = String::new();
+        for c in rel.components() {
+            let std::path::Component::Normal(c) = c else {
+                return None;
+            };
+            out.push('/');
+            out.push_str(&c.to_string_lossy());
+        }
+        Some(out)
+    };
+    let auto = md.math == MathSyntax::Auto;
+    let latex = |src: &str| -> Result<String, String> {
+        if auto && !iron_sheets_md::looks_like_latex(src) {
+            Ok(src.to_string())
+        } else {
+            iron_sheets_typst::latex_to_typst(src)
+        }
+    };
+    let out = iron_sheets_md::typst_out::to_typst(
+        text,
+        &iron_sheets_md::typst_out::Hooks {
+            resolve: &resolve,
+            latex_math: md.math != MathSyntax::Typst,
+            latex: &latex,
+        },
+    );
+    let mut lines = Vec::new();
+    let mut k = 0usize;
+    let mut at = 0usize;
+    for line in out.source.split_inclusive('\n') {
+        while k + 1 < out.lines.len() && out.lines[k + 1].1 <= at {
+            k += 1;
+        }
+        lines.push(out.lines.get(k).filter(|e| e.1 <= at).map_or(0, |e| e.0));
+        at += line.len();
+    }
+    lines.push(lines.last().copied().unwrap_or(0));
+    (out.source, lines)
 }
 
 impl TypstPreview {
@@ -144,6 +296,8 @@ impl TypstPreview {
             typst,
             workspace,
             status,
+            indexer,
+            config,
             ..
         } = state;
         let engine: &Arc<Engine> = typst;
@@ -167,7 +321,26 @@ impl TypstPreview {
         if view.fed_version != Some(doc.version) {
             let since = doc.last_edit.elapsed();
             if view.fed_version.is_none() || since >= DEBOUNCE {
-                feed(engine, view, tab_id, doc, root_for(workspace, &tab.path));
+                let index = indexer.index();
+                let guard = (doc.kind == iron_sheets_core::FileKind::Markdown)
+                    .then(|| index.try_read())
+                    .flatten();
+                let md = guard.as_deref().map(|index| MdSource {
+                    index,
+                    math: config.math_syntax,
+                });
+                if doc.kind != iron_sheets_core::FileKind::Markdown || md.is_some() {
+                    feed(
+                        engine,
+                        view,
+                        tab_id,
+                        doc,
+                        root_for(workspace, &tab.path),
+                        md,
+                    );
+                } else {
+                    ctx.request_repaint_after(DEBOUNCE);
+                }
             } else {
                 ctx.request_repaint_after(DEBOUNCE - since);
             }
@@ -239,6 +412,7 @@ fn take_jump(
 ) -> Option<Range<usize>> {
     let t0 = view.jump_waiting?;
     if let Some((line, col)) = engine.take_jump(tab_id) {
+        let (line, col) = view.to_src(line, col);
         let off = line_col_to_byte(text, line, col);
         view.jump_waiting = None;
         return Some(off..off);
@@ -354,7 +528,10 @@ fn diagnostics_strip(
                                 ui.visuals().warn_fg_color
                             };
                             let place = match &d.file {
-                                None => format!("{}:{}", d.line + 1, d.column + 1),
+                                None => {
+                                    let (l, c) = view.to_src(d.line, d.column);
+                                    format!("{}:{}", l + 1, c + 1)
+                                }
                                 Some(f) => format!(
                                     "{}:{}:{}",
                                     f.file_name()
@@ -396,7 +573,8 @@ fn diagnostics_strip(
                                 });
                             }
                             if resp.clicked() && d.file.is_none() {
-                                let off = line_col_to_byte(text, d.line, d.column);
+                                let (line, col) = view.to_src(d.line, d.column);
+                                let off = line_col_to_byte(text, line, col);
                                 *new_cursor = Some(off..off);
                             }
                             crate::anim::context_menu(
@@ -674,20 +852,34 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
         }
         keep
     });
-    while let Ok((id, path)) = me.export.rx.try_recv() {
+    while let Ok((id, path, format)) = me.export.rx.try_recv() {
         me.export.dialog_open = false;
         if let Some(p) = path {
-            me.export.waiting.push((id, p));
+            me.export.waiting.push((id, p, format));
         }
     }
     let mut waiting = std::mem::take(&mut me.export.waiting);
-    waiting.retain(|(id, path)| {
-        if engine.document(*id).is_some() {
-            engine.export_pdf(*id, path.clone());
-            me.export.sent.push(*id);
-            false
-        } else {
-            true
+    waiting.retain(|(id, path, format)| {
+        let fed = me.views.get(id).and_then(|v| v.fed_version);
+        let (Some(fed), true) = (fed, state.tabs.tabs.iter().any(|t| t.id == *id)) else {
+            state
+                .status
+                .error(tr("Export cancelled: the note was closed"));
+            return false;
+        };
+        match engine.document(*id) {
+            Some(snap) if snap.version >= fed && snap.ok => {
+                engine.export(*id, path.clone(), format.clone());
+                me.export.sent.push(*id);
+                false
+            }
+            Some(snap) if snap.version >= fed => {
+                state.status.error(tr(
+                    "Export stopped: the note has compile errors (see the preview)",
+                ));
+                false
+            }
+            _ => true,
         }
     });
     me.export.waiting = waiting;
@@ -695,7 +887,7 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     sent.retain(|id| match engine.take_export_result(*id) {
         Some(Ok(p)) => {
             state.status.info(fill(
-                tr("Exported PDF: {path}"),
+                tr("Exported: {path}"),
                 &[("path", &p.display().to_string())],
             ));
             false
@@ -703,7 +895,7 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
         Some(Err(e)) => {
             state
                 .status
-                .error(fill(tr("PDF export failed: {error}"), &[("error", &e)]));
+                .error(fill(tr("Export failed: {error}"), &[("error", &e)]));
             false
         }
         None => true,
@@ -712,27 +904,188 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     if !me.export.waiting.is_empty() || !me.export.sent.is_empty() {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
+    let go = me.export.form.as_mut().and_then(|f| export_form(ctx, f));
     state.ui.typst_preview = me;
+    match go {
+        Some(Some(format)) => {
+            state.ui.typst_preview.export.form = None;
+            let waker = state.waker.clone();
+            start_export(state, &waker, format);
+        }
+        Some(None) => state.ui.typst_preview.export.form = None,
+        None => {}
+    }
 }
 
-#[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+fn export_form(ctx: &egui::Context, f: &mut Form) -> Option<Option<ExportFormat>> {
+    let mut out = None;
+    let id = egui::Id::NULL.with("iron_sheets_export");
+    let resp = egui::Modal::new(id).show(ctx, |ui| {
+        ui.heading(tr("Export"));
+        ui.separator();
+        let fmts: &[(Fmt, &str)] = &[
+            #[cfg(feature = "pdf")]
+            (Fmt::Pdf, "PDF"),
+            (Fmt::Png, tr("PNG images")),
+            (Fmt::Svg, "SVG"),
+            (Fmt::Html, "HTML"),
+            (Fmt::Markdown, "Markdown"),
+            (Fmt::Text, tr("Plain text")),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            for (fmt, label) in fmts {
+                ui.radio_value(&mut f.fmt, *fmt, *label);
+            }
+        });
+        ui.add_space(6.0);
+        egui::Grid::new("export_opts")
+            .num_columns(2)
+            .show(ui, |ui| {
+                if f.fmt == Fmt::Pdf {
+                    ui.label(tr("Standard"));
+                    let name = |s: Option<PdfStandardChoice>| match s {
+                        None => tr("None"),
+                        Some(PdfStandardChoice::A1b) => "PDF/A-1b",
+                        Some(PdfStandardChoice::A2b) => "PDF/A-2b",
+                        Some(PdfStandardChoice::A2u) => "PDF/A-2u",
+                        Some(PdfStandardChoice::A3b) => "PDF/A-3b",
+                        Some(PdfStandardChoice::A3u) => "PDF/A-3u",
+                        Some(PdfStandardChoice::A4) => "PDF/A-4",
+                        Some(PdfStandardChoice::Ua1) => "PDF/UA-1",
+                    };
+                    egui::ComboBox::from_id_salt("export_std")
+                        .selected_text(name(f.standard))
+                        .show_ui(ui, |ui| {
+                            for s in [
+                                None,
+                                Some(PdfStandardChoice::A1b),
+                                Some(PdfStandardChoice::A2b),
+                                Some(PdfStandardChoice::A2u),
+                                Some(PdfStandardChoice::A3b),
+                                Some(PdfStandardChoice::A3u),
+                                Some(PdfStandardChoice::A4),
+                                Some(PdfStandardChoice::Ua1),
+                            ] {
+                                ui.selectable_value(&mut f.standard, s, name(s));
+                            }
+                        });
+                    ui.end_row();
+                }
+                if f.fmt == Fmt::Png {
+                    ui.label(tr("Resolution (ppi)"));
+                    ui.add(
+                        egui::DragValue::new(&mut f.ppi)
+                            .range(18.0..=1200.0)
+                            .speed(4.0),
+                    );
+                    ui.end_row();
+                }
+                if f.fmt == Fmt::Svg {
+                    ui.label(tr("Pages"));
+                    ui.checkbox(&mut f.merged, tr("One file with all pages"));
+                    ui.end_row();
+                }
+                if matches!(f.fmt, Fmt::Pdf | Fmt::Png | Fmt::Svg) {
+                    ui.label(tr("Page range"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut f.pages)
+                            .hint_text(tr("all, or e.g. 2-5"))
+                            .desired_width(120.0),
+                    );
+                    ui.end_row();
+                }
+            });
+        ui.add_space(4.0);
+        ui.weak(match f.fmt {
+            Fmt::Pdf => tr("The compiled document as PDF"),
+            Fmt::Png => tr("One image per page (name-1.png, name-2.png, ...)"),
+            Fmt::Svg => tr("Vector pages, one file per page unless merged"),
+            Fmt::Html => tr("Typst's HTML export (compiled again for HTML)"),
+            Fmt::Markdown => tr("Markdown from the HTML export; equations as SVG files next to it"),
+            Fmt::Text => tr("The document's text in reading order"),
+        });
+        if let Some(e) = &f.error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button(tr("Export...")).clicked() || enter {
+                match f.format() {
+                    Ok(fmt) => out = Some(Some(fmt)),
+                    Err(e) => f.error = Some(e),
+                }
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                out = Some(None);
+            }
+        });
+    });
+    if resp.should_close() && out.is_none() {
+        out = Some(None);
+    }
+    out
+}
+
+#[cfg(feature = "pdf")]
 pub fn export_pdf(state: &mut AppState, waker: &std::sync::Arc<dyn crate::platform::Waker>) {
-    let Some(i) = state.tabs.active else { return };
+    start_export(
+        state,
+        waker,
+        ExportFormat::Pdf {
+            standard: None,
+            pages: None,
+        },
+    );
+}
+
+pub fn export_dialog(state: &mut AppState) {
+    if exportable(state).is_some() {
+        state
+            .ui
+            .typst_preview
+            .export
+            .form
+            .get_or_insert_with(Form::default)
+            .error = None;
+    }
+}
+
+fn exportable(state: &mut AppState) -> Option<(u64, PathBuf)> {
+    let i = state.tabs.active?;
     let (tab_id, path) = (state.tabs.tabs[i].id, state.tabs.tabs[i].path.clone());
+    let kind = iron_sheets_core::FileKind::from_path(&path);
     if !matches!(
-        iron_sheets_core::FileKind::from_path(&path),
-        iron_sheets_core::FileKind::Typst
+        kind,
+        iron_sheets_core::FileKind::Typst | iron_sheets_core::FileKind::Markdown
     ) {
         state
             .status
-            .error(tr("Export PDF works on Typst notes (.typ)"));
-        return;
+            .error(tr("Export works on Typst and Markdown notes"));
+        return None;
     }
+    Some((tab_id, path))
+}
+
+fn start_export(
+    state: &mut AppState,
+    waker: &std::sync::Arc<dyn crate::platform::Waker>,
+    format: ExportFormat,
+) {
+    let Some((tab_id, path)) = exportable(state) else {
+        return;
+    };
     let Some(doc) = state.docs.get(&path) else {
         return;
     };
     let mut me = std::mem::take(&mut state.ui.typst_preview);
-    if me.export.dialog_open {
+    let busy = me.export.sent.contains(&tab_id) || me.export.waiting.iter().any(|w| w.0 == tab_id);
+    if me.export.dialog_open || busy {
+        if busy {
+            state
+                .status
+                .info(tr("An export of this note is still running"));
+        }
         state.ui.typst_preview = me;
         return;
     }
@@ -740,13 +1093,30 @@ pub fn export_pdf(state: &mut AppState, waker: &std::sync::Arc<dyn crate::platfo
         .views
         .entry(tab_id)
         .or_insert_with(|| TabView::new(path.clone()));
-    if view.fed_version != Some(doc.version) {
+    if view.fed_version != Some(doc.version)
+        || view.md_lines.is_some() != (doc.kind == iron_sheets_core::FileKind::Markdown)
+    {
+        let index = state.indexer.index();
+        let is_md = doc.kind == iron_sheets_core::FileKind::Markdown;
+        let guard = is_md.then(|| index.try_read()).flatten();
+        if is_md && guard.is_none() {
+            state
+                .status
+                .error(tr("The index is busy: export again in a moment"));
+            state.ui.typst_preview = me;
+            return;
+        }
+        let md = guard.as_deref().map(|index| MdSource {
+            index,
+            math: state.config.math_syntax,
+        });
         feed(
             &state.typst,
             view,
             tab_id,
             doc,
             root_for(&state.workspace, &path),
+            md,
         );
     }
     me.export.dialog_open = true;
@@ -756,24 +1126,29 @@ pub fn export_pdf(state: &mut AppState, waker: &std::sync::Arc<dyn crate::platfo
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document".into());
     let dir = path.parent().map(Path::to_path_buf);
-    let fallback = path.with_extension("pdf");
+    let ext = format.extension();
+    let fallback = free_path(&path, ext);
+    let name = fallback.as_deref().and_then(Path::file_name).map_or_else(
+        || format!("{stem}.{ext}"),
+        |n| n.to_string_lossy().into_owned(),
+    );
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-pdf-pick".into())
         .spawn(move || {
             let started = Instant::now();
             let mut d = rfd::FileDialog::new()
-                .set_title(tr("Export PDF"))
-                .set_file_name(format!("{stem}.pdf"))
-                .add_filter("PDF", &["pdf"]);
+                .set_title(tr("Export"))
+                .set_file_name(name)
+                .add_filter(ext.to_uppercase(), &[ext]);
             if let Some(dir) = dir {
                 d = d.set_directory(dir);
             }
             let picked = match d.save_file() {
                 Some(p) => Some(p),
-                None if started.elapsed().as_millis() < 150 => Some(fallback),
+                None if started.elapsed().as_millis() < 150 => fallback,
                 None => None,
             };
-            let _ = tx.send((tab_id, picked));
+            let _ = tx.send((tab_id, picked, format));
             ctx2.wake();
         });
     if spawned.is_err() {
@@ -783,9 +1158,41 @@ pub fn export_pdf(state: &mut AppState, waker: &std::sync::Arc<dyn crate::platfo
     state.ui.typst_preview = me;
 }
 
+fn free_path(note: &Path, ext: &str) -> Option<PathBuf> {
+    let stem = note.file_stem()?.to_string_lossy().into_owned();
+    (0..100)
+        .map(|i| match i {
+            0 => note.with_extension(ext),
+            1 => note.with_file_name(format!("{stem}-export.{ext}")),
+            n => note.with_file_name(format!("{stem}-export-{n}.{ext}")),
+        })
+        .find(|p| !p.exists())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::line_col_to_byte;
+    use super::{free_path, line_col_to_byte, parse_pages};
+
+    #[test]
+    fn the_fallback_export_path_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("is-free-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let note = dir.join("Note.md");
+        std::fs::write(&note, "x").expect("note");
+        assert_eq!(free_path(&note, "md"), Some(dir.join("Note-export.md")));
+        assert_eq!(free_path(&note, "pdf"), Some(dir.join("Note.pdf")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn page_ranges() {
+        assert_eq!(parse_pages(" "), Ok(None));
+        assert_eq!(parse_pages("3"), Ok(Some((3, 3))));
+        assert_eq!(parse_pages("2 - 5"), Ok(Some((2, 5))));
+        assert!(parse_pages("0").is_err());
+        assert!(parse_pages("5-2").is_err());
+        assert!(parse_pages("a").is_err());
+    }
 
     #[test]
     fn line_col() {

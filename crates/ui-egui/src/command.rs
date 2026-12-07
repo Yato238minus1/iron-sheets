@@ -38,6 +38,7 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
             dialogs::pick_save(&mut state.dialogs, &w, path, after, &name);
         }
         Command::ExportPdf => crate::preview::typst::export_pdf(state, &w),
+        Command::Export => crate::preview::typst::export_dialog(state),
         _ => {}
     }
 }

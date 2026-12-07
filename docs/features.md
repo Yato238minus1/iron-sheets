@@ -16,6 +16,8 @@ the egui frontend (default; required, the only frontend)
 
 Symbols of a display formula in the preview select one by one: the math worker keeps each glyph's ink box and source range with the cached bitmap; a drag highlights the glyphs it covers (in source order) and copy gives their source (Typst: the typed text from the first to the last selected glyph; LaTeX: the characters shown, e.g. `α`); the whole formula still copies as `$$source$$`. Inline math and Live preview select the formula as a whole. Frame cost with 6 formulas on screen (perf `preview_perf::display_math_frames`, median of 3 runs): idle 0.14 -> 0.14 ms, drag-select 0.14 -> 0.17 ms, with a selection 0.14 -> 0.19 ms.
 
+File > "Export..." (palette `file.export`, for `.typ` and `.md` notes; a Markdown note goes through the same Markdown-to-Typst conversion as the Typst preview engine) opens a window like Tinymist's export: PDF (standard None / PDF/A-1b..4 / PDF/UA-1, page range), PNG (one image per page, ppi), SVG (per page or merged), HTML (Typst's HTML target, compiled again on demand; normal compiles never build it), Markdown (converted from the HTML element tree; equations as SVG files in `<name>-assets/`) and plain text; Enter exports, Esc cancels, then the system save dialog. All run on the render worker from the last good compile (`Engine::export`). Release, 11 pages, embedded fonts: PDF 3-4.5 ms, PDF/A-2b 3.6 ms, PNG at 144 ppi 150 ms, SVG 10-14 ms, HTML 5.7 ms (0.5 ms cached), Markdown 6.5 ms, text 0.1 ms. No new crates: `typst-svg` and `typst-html` are already compiled into `typst`. Limits: [issues/typst-export-limits.md](issues/typst-export-limits.md).
+
 Without it: math stays source text
 
 ### `pdf`

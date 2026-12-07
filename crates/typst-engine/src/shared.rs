@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::RwLock;
 use typst::foundations::Bytes;
 use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
-use typst::{Library, LibraryExt};
+use typst::{Feature, Library, LibraryExt};
 use typst_kit::fonts::{FontPath, FontStore};
 use typst_kit::packages::SystemPackages;
 
@@ -29,6 +29,7 @@ impl Fonts {
 
 pub struct Shared {
     pub library: LazyHash<Library>,
+    html_library: OnceLock<LazyHash<Library>>,
     embedded: Vec<(Font, FontInfo)>,
     fonts: RwLock<Arc<Fonts>>,
     pub packages: SystemPackages,
@@ -86,6 +87,7 @@ impl Shared {
         let packages = SystemPackages::new(downloader());
         Shared {
             library,
+            html_library: OnceLock::new(),
             embedded,
             fonts: RwLock::new(Arc::new(Fonts {
                 store,
@@ -93,6 +95,16 @@ impl Shared {
             })),
             packages,
         }
+    }
+
+    pub fn html_library(&self) -> &LazyHash<Library> {
+        self.html_library.get_or_init(|| {
+            LazyHash::new(
+                Library::builder()
+                    .with_features([Feature::Html].into_iter().collect())
+                    .build(),
+            )
+        })
     }
 
     pub fn fonts(&self) -> Arc<Fonts> {
