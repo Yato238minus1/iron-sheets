@@ -103,6 +103,8 @@ fn main() {
             "c_reg_rot" => cfg.c_reg_rot = v.parse().unwrap(),
             "c_reg_shift" => cfg.c_reg_shift = v.parse().unwrap(),
             "c_weight" => cfg.c_weight = v.parse().unwrap(),
+            "rots" => cfg.rots = v.split(',').map(|x| x.parse().unwrap()).collect(),
+            "rot_pen" => cfg.rot_pen = v.parse().unwrap(),
             "aliases" => aliases = v == "1",
             _ => panic!("unknown key {k}"),
         }
@@ -126,6 +128,10 @@ fn main() {
         cfg
     );
     let mut tot = [0.0f32; 3];
+    let mut rtot = [[0.0f32; 2]; 3];
+    let mut ptot = [[0usize; 3]; 2];
+    let (mut rtime, mut rn, mut rmax) =
+        (std::time::Duration::ZERO, 0usize, std::time::Duration::ZERO);
     let mut cnt = 0.0;
     for qf in query_fonts() {
         let plain = evaluate(
@@ -139,6 +145,7 @@ fn main() {
                 trials: 1,
                 italic_greek_only: false,
                 seed: 1,
+                rot: None,
             },
         );
         let seeds = if full { 4 } else { 2 };
@@ -153,6 +160,7 @@ fn main() {
                 trials: seeds,
                 italic_greek_only: false,
                 seed: 7,
+                rot: None,
             },
         );
         let g = evaluate(
@@ -166,6 +174,7 @@ fn main() {
                 trials: seeds,
                 italic_greek_only: true,
                 seed: 7,
+                rot: None,
             },
         );
         let f = |s: &Score| {
@@ -191,6 +200,39 @@ fn main() {
             dist.rec_time / dist.n.max(1) as u32,
             dist.rec_max
         );
+        let mut line = String::new();
+        for (i, rot) in [5.0, 15.0, 25.0].into_iter().enumerate() {
+            let o = Opts {
+                distort: true,
+                trials: seeds,
+                italic_greek_only: false,
+                seed: 11,
+                rot: Some(rot),
+            };
+            let s = evaluate(&rec, &cfg, &qf.data, &syms, &acc, o);
+            let p = s.pct();
+            rtot[i][0] += p.0;
+            rtot[i][1] += p.1;
+            rtime += s.rec_time;
+            rn += s.n;
+            rmax = rmax.max(s.rec_max);
+            line += &format!(" rot{rot} {:5.1} {:5.1} |", p.0, p.1);
+        }
+        for (i, rot) in [None, Some(25.0)].into_iter().enumerate() {
+            let o = Opts {
+                distort: true,
+                trials: 4,
+                italic_greek_only: false,
+                seed: 13,
+                rot,
+            };
+            let (ok, t1, n) = pair_order(&rec, &cfg, &qf.data, &syms, o);
+            ptot[i][0] += ok;
+            ptot[i][1] += t1;
+            ptot[i][2] += n;
+            line += &format!(" pairs@{} {ok}/{n} top1 {t1}", rot.unwrap_or(0.0));
+        }
+        println!("  rotated top1 top5:{line}");
         let p = dist.pct();
         tot[0] += p.0;
         tot[1] += p.1;
@@ -213,6 +255,28 @@ fn main() {
             println!("  plain misses(top10): {}", m.join(" "));
         }
     }
+    for (i, r) in rtot.iter().enumerate() {
+        println!(
+            "MEAN rot{} top1/5: {:.1} {:.1}",
+            [5, 15, 25][i],
+            r[0] / cnt,
+            r[1] / cnt
+        );
+    }
+    for (i, p) in ptot.iter().enumerate() {
+        println!(
+            "PAIRS rot{}: ordered {}/{} top1 {}",
+            [0, 25][i],
+            p[0],
+            p[2],
+            p[1]
+        );
+    }
+    println!(
+        "rotated recognize avg {:?} max {:?}",
+        rtime / rn.max(1) as u32,
+        rmax
+    );
     println!(
         "MEAN dist top1/5/10: {:.1} {:.1} {:.1}",
         tot[0] / cnt,

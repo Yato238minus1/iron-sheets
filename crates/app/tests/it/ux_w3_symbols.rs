@@ -327,3 +327,49 @@ fn escape_clears_the_drawing() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_rotated_arrow_is_recognised_and_the_toolbar_is_one_row() {
+    let (_fx, mut h) = setup();
+    open_doc(&mut h);
+    let r = open_symbols(&mut h);
+    let c = r.center();
+    let s = r.width() * 0.3;
+    let (sin, cos) = 20f32.to_radians().sin_cos();
+    let at = |x: f32, y: f32| c + egui::vec2(x * cos - y * sin, x * sin + y * cos) * s;
+    let poly = |pts: &[(f32, f32)]| -> Vec<egui::Pos2> {
+        pts.windows(2)
+            .flat_map(|w| line(at(w[0].0, w[0].1), at(w[1].0, w[1].1), 8))
+            .collect()
+    };
+    drag(&mut h, &poly(&[(-1.0, 0.0), (1.0, 0.0)]));
+    drag(&mut h, &poly(&[(0.6, -0.4), (1.0, 0.0), (0.6, 0.4)]));
+    assert!(
+        wait(&mut h, 20, |h| !h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .symbols
+            .candidate_names()
+            .is_empty()),
+        "candidates for the arrow"
+    );
+    settle(&mut h);
+    let names = h.state_mut().app().state.ui.symbols.candidate_names();
+    assert!(
+        names.iter().take(5).any(|n| n == "arrow.r"),
+        "arrow.r in the top 5 for an arrow drawn 20 degrees off: {names:?}"
+    );
+    let rects: Vec<egui::Rect> = ["Clear", "Undo stroke", "Redo stroke"]
+        .iter()
+        .map(|l| h.get_by_label(l).rect())
+        .collect();
+    for w in rects.windows(2) {
+        assert!(
+            (w[0].center().y - w[1].center().y).abs() < 0.5,
+            "toolbar buttons share one row: {rects:?}"
+        );
+    }
+    shot(&mut h, "symbols_rotated_arrow_toolbar");
+}

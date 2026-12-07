@@ -30,6 +30,8 @@ pub struct Config {
     pub c_reg_shift: f32,
     pub c_weight: f32,
     pub min_score: f32,
+    pub rots: Vec<f32>,
+    pub rot_pen: f32,
 }
 
 impl Default for Config {
@@ -62,7 +64,9 @@ impl Default for Config {
             c_reg_rot: 0.05,
             c_reg_shift: 0.1,
             c_weight: 4.0,
-            min_score: 0.46,
+            min_score: 0.47,
+            rots: vec![0.0, -12.0, 12.0, -24.0, 24.0],
+            rot_pen: 0.15,
         }
     }
 }
@@ -92,10 +96,16 @@ fn path_len(v: &[[f64; 2]]) -> f64 {
         .sum()
 }
 
-pub fn normalise(cfg: &Config, strokes: &[Stroke]) -> Option<Vec<Vec<[f32; 2]>>> {
+pub fn normalise(cfg: &Config, strokes: &[Stroke], deg: f32) -> Option<Vec<Vec<[f32; 2]>>> {
     let mut st = clean(strokes);
     if st.is_empty() {
         return None;
+    }
+    if deg != 0.0 {
+        let (s, c) = (deg as f64).to_radians().sin_cos();
+        for p in st.iter_mut().flatten() {
+            *p = [p[0] * c - p[1] * s, p[0] * s + p[1] * c];
+        }
     }
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
     for p in st.iter().flatten() {
