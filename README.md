@@ -30,8 +30,8 @@ Cargo features of `iron-sheets` (on by default unless marked off; `--no-default-
 | Feature | What it adds |
 |---|---|
 | `ui-egui` | the egui frontend (required) |
-| `typst` | `.typ` notes, Typst math, symbol panel, embedded Typst fonts |
-| `pdf` | Typst PDF export |
+| `typst` | `.typ` notes, Typst math, symbol panel, embedded Typst fonts; Export... to PNG, SVG, HTML, Markdown and text (also for Markdown notes) |
+| `pdf` | Typst PDF export (PDF/A, PDF/UA, page range; also for Markdown notes) |
 | `typst-packages` | `@preview` Typst packages downloaded over HTTPS |
 | `mermaid` | ` ```mermaid ` blocks as diagrams |
 | `codehl` | syntax colours in fenced code blocks |

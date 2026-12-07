@@ -210,6 +210,7 @@ pub enum Command {
     Quit,
     OpenFileDialog,
     ExportPdf,
+    Export,
     About,
     OpenSettings,
     PromptSubmit(PromptAction, String),
@@ -272,7 +273,7 @@ fn table_cmd(s: &Tabs, op: TableOp) -> Option<Command> {
         .map(|_| Command::Table(op))
 }
 
-#[cfg(feature = "pdf")]
+#[cfg(feature = "typst")]
 fn active(s: &Tabs) -> Option<PathBuf> {
     s.active_path().map(Path::to_path_buf)
 }
@@ -383,9 +384,22 @@ static COMMANDS: &[CommandInfo] = &[
         |s| active(s)
             .filter(|p| matches!(
                 iron_sheets_core::FileKind::from_path(p),
-                iron_sheets_core::FileKind::Typst
+                iron_sheets_core::FileKind::Typst | iron_sheets_core::FileKind::Markdown
             ))
             .map(|_| Command::ExportPdf)
+    ),
+    #[cfg(feature = "typst")]
+    cmd!(
+        "file.export",
+        crate::tr_noop!("Export..."),
+        Some("File"),
+        None,
+        |s| active(s)
+            .filter(|p| matches!(
+                iron_sheets_core::FileKind::from_path(p),
+                iron_sheets_core::FileKind::Typst | iron_sheets_core::FileKind::Markdown
+            ))
+            .map(|_| Command::Export)
     ),
     cmd!(
         "file.save_as",
@@ -1171,6 +1185,7 @@ fn execute_inner(
         c @ (Command::AddRootDialog
         | Command::OpenFileDialog
         | Command::ExportPdf
+        | Command::Export
         | Command::SaveAsDialog { .. }) => Some(c),
         Command::SaveAs { path, after }
             if state.workspace.roots.is_empty()

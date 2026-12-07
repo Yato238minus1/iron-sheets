@@ -110,6 +110,7 @@ copy-path = Copy path
 cycle-view-mode = Cycle view mode
 delete-workspace = Delete workspace...
 editor-mode = Editor mode
+export = Export...
 export-pdf = Export PDF...
 find-in-note = Find in note
 focus-sidebar = Focus sidebar
@@ -1750,6 +1751,8 @@ restore = Restore
 
 ## crates/ui-egui/src/typst_ui/preview.rs
 
+all-or-e-g-2-5 = all, or e.g. 2-5
+an-export-of-this-note-is = An export of this note is still running
 cannot-open-the-save-dialog = Cannot open the save dialog
 compile-failed-n-errors =
     { $n ->
@@ -1758,10 +1761,14 @@ compile-failed-n-errors =
     }
 compiling = compiling...
 copy-message = Copy message
-export-pdf-2 = Export PDF
-export-pdf-works-on-typst-notes = Export PDF works on Typst notes (.typ)
-exported-pdf-path = Exported PDF: { $path }
+export-2 = Export
+export-cancelled-the-note-was-closed = Export cancelled: the note was closed
+export-failed-error = Export failed: { $error }
+export-stopped-the-note-has-compile = Export stopped: the note has compile errors (see the preview)
+export-works-on-typst-and-markdown = Export works on Typst and Markdown notes
+exported-path = Exported: { $path }
 fit-the-width-of-the-pane = Fit the width of the pane
+markdown-from-the-html-export-equations = Markdown from the HTML export; equations as SVG files next to it
 n-errors =
     { $n ->
         [one] { $n } error
@@ -1778,8 +1785,21 @@ n-warnings =
        *[other] { $n } warnings
     }
 no-source-location-at-that-position = No source location at that position
-pdf-export-failed-error = PDF export failed: { $error }
+none-3 = None
+one-file-with-all-pages = One file with all pages
+one-image-per-page-name-1 = One image per page (name-1.png, name-2.png, ...)
+page-range = Page range
+pages-a-number-or-a-range = Pages: a number or a range like 2-5
+plain-text = Plain text
+png-images = PNG images
+resolution-ppi = Resolution (ppi)
 showing-last-good-pages = {" "}(showing last good pages)
+standard = Standard
+the-compiled-document-as-pdf = The compiled document as PDF
+the-document-s-text-in-reading = The document's text in reading order
+the-index-is-busy-export-again = The index is busy: export again in a moment
+typst-s-html-export-compiled-again = Typst's HTML export (compiled again for HTML)
+vector-pages-one-file-per-page = Vector pages, one file per page unless merged
 
 ## crates/ui-egui/src/typst_ui/symbols.rs
 
