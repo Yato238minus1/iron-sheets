@@ -171,6 +171,7 @@ pub(super) struct Live {
     env: u64,
     pub source: bool,
     pub boxes: bool,
+    pub code_lines: bool,
     pub labels: Labels,
     pub stale: bool,
     grid: Vec<usize>,
@@ -220,6 +221,7 @@ pub(super) struct LookEnv<'a> {
     pub math_key: u64,
     pub source: bool,
     pub boxes: bool,
+    pub code_lines: bool,
     pub labels: Labels,
     pub mermaid: bool,
     pub mermaid_hold: bool,
@@ -889,6 +891,18 @@ impl Live {
                 rect,
                 0.0,
                 crate::theme::callout_color(*group).gamma_multiply(0.15),
+            );
+        }
+        if self.source
+            && self.code_lines
+            && self
+                .block_at(start)
+                .is_some_and(|(b, _)| matches!(b.kind, BlockKind::Code { .. }))
+        {
+            p.painter.rect_filled(
+                Rect::from_x_y_ranges(p.painter.clip_rect().x_range(), rect.y_range()),
+                0.0,
+                p.code_bg,
             );
         }
         let (b, key) = self.shown_block(start)?;

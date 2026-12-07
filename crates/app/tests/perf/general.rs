@@ -266,7 +266,13 @@ fn run_at(mode: ViewMode, text: String, label: &str, at: Option<usize>) {
     std::fs::write(&p, &text).expect("write");
     let small = fx.notes().join("Small.md");
     std::fs::write(&small, "# Small\n\nA short note with [[Ideas]].\n").expect("write");
-    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.sidebar_visible = std::env::var_os("PERF_NO_SIDEBAR").is_none();
+    if std::env::var_os("PERF_EDITOR_RENDER").is_some() {
+        o.config.editor_readable_width = true;
+        o.config.source_code_bg = iron_sheets_core::config::SourceCodeBg::Line;
+    }
+    let mut h = harness(o);
     h.state_mut()
         .app()
         .state

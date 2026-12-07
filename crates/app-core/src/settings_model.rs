@@ -145,6 +145,11 @@ pub const ATTACHMENT_MODES: &[(&str, &str)] = &[
     ("folder", crate::tr_noop!("Specific folder")),
 ];
 
+pub const SOURCE_CODE_BG: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Behind the text only")),
+    ("line", crate::tr_noop!("Whole line")),
+];
+
 pub const SYNC_ALIGN: &[(&str, &str)] = &[
     ("top", crate::tr_noop!("Top of viewport")),
     ("caret", crate::tr_noop!("Caret position")),
@@ -982,6 +987,24 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Off gives a horizontal scroll bar"),
         false,
         Kind::Bool(|c| &mut c.editor_wrap),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Readable line length in editor"),
+        crate::tr_noop!(
+            "Source, Live and the Split editor wrap in a centred 900 px column like the preview; Toggle preview full width turns it off for both"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.editor_readable_width),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Code block background in Source view"),
+        crate::tr_noop!(
+            "Whole line fills the row behind a fenced code block, as in Live; also in the Split editor"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.source_code_bg, SOURCE_CODE_BG),
     ),
     item(
         S::Editor,

@@ -120,6 +120,9 @@ choice!(
 choice!(
     SyncAlign { Top = "top", Caret = "caret" }
 );
+choice!(
+    SourceCodeBg { Text = "", Line = "line" }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -223,6 +226,8 @@ pub struct AppConfig {
     pub restore_session: bool,
     pub update_links: UpdateLinks,
     pub editor_wrap: bool,
+    pub editor_readable_width: bool,
+    pub source_code_bg: SourceCodeBg,
     pub show_line_numbers: bool,
     pub end_space: f32,
     pub top_space: f32,
@@ -401,6 +406,8 @@ impl Default for AppConfig {
             restore_session: true,
             update_links: UpdateLinks::default(),
             editor_wrap: true,
+            editor_readable_width: false,
+            source_code_bg: SourceCodeBg::Text,
             show_line_numbers: false,
             end_space: 0.0,
             top_space: 0.0,
@@ -1200,6 +1207,24 @@ mod tests {
         a.set_id("caret");
         assert_eq!(a, SyncAlign::Caret);
         assert_eq!(a.id(), "caret");
+    }
+
+    #[test]
+    fn editor_render_options_default_off_and_roundtrip() {
+        let d = AppConfig::default();
+        assert!(!d.editor_readable_width && d.source_code_bg == SourceCodeBg::Text);
+        let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
+        assert!(note.is_none() && !old.editor_readable_width);
+        assert_eq!(old.source_code_bg, SourceCodeBg::Text);
+        let c = AppConfig {
+            editor_readable_width: true,
+            source_code_bg: SourceCodeBg::Line,
+            ..Default::default()
+        };
+        let json = serde_json::to_vec(&c).unwrap();
+        let (back, note) = AppConfig::from_json(&json, "t");
+        assert!(note.is_none() && back.editor_readable_width);
+        assert_eq!(back.source_code_bg, SourceCodeBg::Line);
     }
 
     #[test]

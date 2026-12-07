@@ -459,7 +459,7 @@ fn tree_drop(ui: &mut egui::Ui, state: &mut AppState, ti: usize, f: &EditorFrame
     else {
         return;
     };
-    let (path, area) = (doc.path.clone(), f.viewport);
+    let (path, area) = (doc.path.clone(), f.response.rect);
     let ctx = ui.ctx().clone();
     if let Some(p) = ctx.pointer_latest_pos().filter(|p| area.contains(*p))
         && let Some(dragged) = state
