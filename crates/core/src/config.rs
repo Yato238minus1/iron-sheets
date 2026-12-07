@@ -83,6 +83,9 @@ macro_rules! choice {
 }
 
 choice!(
+    ProTheme { Light = "", System = "system", Unchanged = "keep" }
+);
+choice!(
     EmbedMode { Inline = "", Collapsed = "collapsed", Link = "link" }
 );
 choice!(
@@ -324,6 +327,12 @@ pub struct AppConfig {
     pub theme_file: String,
     pub snippets: Vec<String>,
     pub professional: bool,
+    pub pro_theme: ProTheme,
+    pub pro_fonts: bool,
+    pub pro_colors: bool,
+    pub pro_effects: bool,
+    pub pro_overlay: bool,
+    pub pro_newtab: bool,
     pub newtab_quotes: bool,
     pub newtab_quotes_file: String,
     pub newtab_image: String,
@@ -492,6 +501,12 @@ impl Default for AppConfig {
             theme_file: String::new(),
             snippets: Vec::new(),
             professional: false,
+            pro_theme: ProTheme::Light,
+            pro_fonts: true,
+            pro_colors: true,
+            pro_effects: true,
+            pro_overlay: true,
+            pro_newtab: true,
             newtab_quotes: true,
             newtab_quotes_file: String::new(),
             newtab_image: String::new(),
@@ -760,6 +775,9 @@ mod tests {
             c.theme_file.is_empty()
                 && c.snippets.is_empty()
                 && !c.professional
+                && c.pro_theme == ProTheme::Light
+                && c.pro_fonts
+                && c.pro_overlay
                 && c.newtab_quotes
                 && c.newtab_image.is_empty()
                 && c.language.is_empty()

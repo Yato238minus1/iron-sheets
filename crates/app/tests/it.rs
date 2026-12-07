@@ -162,6 +162,8 @@ mod preview_look;
 #[cfg(feature = "typst")]
 #[path = "it/preview_stable.rs"]
 mod preview_stable;
+#[path = "it/professional.rs"]
+mod professional;
 #[path = "it/render.rs"]
 mod render;
 #[path = "it/restore_prefetch.rs"]

@@ -1,4 +1,4 @@
-use iron_sheets_core::config::AppConfig;
+use iron_sheets_core::config::{AppConfig, ProTheme, ThemePref};
 use iron_sheets_core::themes::ThemeFile;
 use std::borrow::Cow;
 
@@ -7,11 +7,33 @@ pub fn effective<'a>(
     theme: Option<&ThemeFile>,
     snippets: &[ThemeFile],
 ) -> Cow<'a, AppConfig> {
-    if c.professional {
-        let d = AppConfig::default();
-        let mut e = c.clone();
-        e.theme = d.theme;
+    let strip = c.professional && c.pro_colors;
+    let (theme, snippets) = if strip {
+        (None, &[][..])
+    } else {
+        (theme, snippets)
+    };
+    if !c.professional && theme.is_none() && snippets.is_empty() {
+        return Cow::Borrowed(c);
+    }
+    let mut e = c.clone();
+    if theme.is_some() || !snippets.is_empty() {
+        stack(&mut e, theme, snippets);
+    }
+    if !c.professional {
+        return Cow::Owned(e);
+    }
+    let d = AppConfig::default();
+    match c.pro_theme {
+        ProTheme::Light => e.theme = ThemePref::Light,
+        ProTheme::System => e.theme = ThemePref::System,
+        ProTheme::Unchanged => {}
+    }
+    if c.pro_colors {
         e.theme_file = String::new();
+        (e.colors_dark, e.colors_light) = (d.colors_dark, d.colors_light);
+    }
+    if c.pro_fonts {
         (e.editor_font_size, e.preview_font_size, e.ui_font_size) =
             (d.editor_font_size, d.preview_font_size, d.ui_font_size);
         (
@@ -25,21 +47,23 @@ pub fn effective<'a>(
             d.editor_font_file,
             d.preview_font_file,
         );
-        (e.colors_dark, e.colors_light) = (d.colors_dark, d.colors_light);
+    }
+    if c.pro_effects {
         e.caret_trail = false;
+    }
+    if c.pro_newtab {
         (e.newtab_quotes, e.newtab_image) = (false, String::new());
-        return Cow::Owned(e);
     }
-    if theme.is_none() && snippets.is_empty() {
-        return Cow::Borrowed(c);
-    }
-    let mut e = c.clone();
+    Cow::Owned(e)
+}
+
+fn stack(e: &mut AppConfig, theme: Option<&ThemeFile>, snippets: &[ThemeFile]) {
     let forced = theme.filter(|t| !t.both).map(|t| t.dark);
     if let Some(dark) = forced {
         e.theme = if dark {
-            iron_sheets_core::config::ThemePref::Dark
+            ThemePref::Dark
         } else {
-            iron_sheets_core::config::ThemePref::Light
+            ThemePref::Light
         };
     }
     for dark in [true, false] {
@@ -57,7 +81,6 @@ pub fn effective<'a>(
             .chain([&mine]);
         *user = crate::theme_model::stack(layers);
     }
-    Cow::Owned(e)
 }
 
 #[derive(Default)]
@@ -88,7 +111,6 @@ impl EffCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iron_sheets_core::config::ThemePref;
 
     fn busy() -> AppConfig {
         let mut c = AppConfig {
@@ -121,7 +143,7 @@ mod tests {
                 e.caret_trail,
                 e.editor_font.as_str()
             ),
-            (d.theme, d.editor_font_size, false, "")
+            (ThemePref::Light, d.editor_font_size, false, "")
         );
         assert!(e.colors_dark.is_empty() && e.newtab_image.is_empty() && !e.newtab_quotes);
         assert_eq!(c, before);
@@ -187,5 +209,59 @@ mod tests {
         assert_eq!(only.theme, d.theme, "snippets never force a variant");
         c.professional = true;
         assert!(effective(&c, Some(&t), &[a]).colors_dark.is_empty());
+    }
+
+    #[test]
+    fn professional_theme_choice() {
+        let mut c = busy();
+        c.theme = ThemePref::Dark;
+        c.professional = true;
+        assert_eq!(effective(&c, None, &[]).theme, ThemePref::Light);
+        c.pro_theme = ProTheme::System;
+        assert_eq!(effective(&c, None, &[]).theme, ThemePref::System);
+        c.pro_theme = ProTheme::Unchanged;
+        assert_eq!(effective(&c, None, &[]).theme, ThemePref::Dark);
+    }
+
+    #[test]
+    fn each_professional_aspect_can_be_left_alone() {
+        let mut c = busy();
+        c.professional = true;
+        c.newtab_quotes = true;
+        c.pro_fonts = false;
+        let e = effective(&c, None, &[]);
+        assert_eq!((e.editor_font_size, e.editor_font.as_str()), (20.0, "hack"));
+        assert!(e.colors_dark.is_empty() && !e.caret_trail);
+        c.pro_fonts = true;
+        c.pro_colors = false;
+        let e = effective(&c, None, &[]);
+        assert_eq!(e.colors_dark["accent"], "#010203");
+        assert_eq!(e.editor_font_size, AppConfig::default().editor_font_size);
+        c.pro_colors = true;
+        c.pro_effects = false;
+        assert!(effective(&c, None, &[]).caret_trail);
+        c.pro_effects = true;
+        c.pro_newtab = false;
+        let e = effective(&c, None, &[]);
+        assert!(e.newtab_quotes && e.newtab_image == "a.png");
+    }
+
+    #[test]
+    fn professional_keeps_theme_files_when_colours_are_left_alone() {
+        let mut c = AppConfig {
+            professional: true,
+            pro_colors: false,
+            pro_theme: ProTheme::Unchanged,
+            theme_file: "t".into(),
+            ..Default::default()
+        };
+        let t = file("[colors]\ncode = \"#000001\"\n");
+        let e = effective(&c, Some(&t), &[]);
+        assert_eq!(e.colors_dark["code"], "#000001");
+        assert_eq!((e.theme, e.theme_file.as_str()), (ThemePref::Dark, "t"));
+        c.pro_theme = ProTheme::Light;
+        assert_eq!(effective(&c, Some(&t), &[]).theme, ThemePref::Light);
+        c.pro_colors = true;
+        assert!(effective(&c, Some(&t), &[]).colors_dark.is_empty());
     }
 }

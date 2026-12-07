@@ -639,7 +639,7 @@ impl App {
         pal.show(ctx, st);
         st.ui.palette = pal;
         crate::preview::popup::PagePopup::show(ctx, st);
-        if st.perf.overlay && !st.config.professional {
+        if st.perf.overlay && !(st.config.professional && st.config.pro_overlay) {
             crate::perf::collect_inflight(st);
             crate::perf::show_overlay(&st.perf, ctx);
         }
