@@ -168,6 +168,124 @@ fn caret_align_syncs_preview_to_caret_viewport_fraction() {
     let _ = shot(&mut h, "scroll-align-top");
 }
 
+fn filler(tag: &str, n: usize) -> String {
+    (0..n)
+        .map(|i| format!("{tag} filler paragraph {i} with a few words.\n\n"))
+        .collect()
+}
+
+fn block_box(h: &mut H, path: &std::path::Path, line: u32) -> (f32, f32, f32, f32) {
+    let m = &st(h).ui.md_preview;
+    let (_, doc) = m.parsed(path).expect("parsed");
+    let i = doc
+        .blocks
+        .iter()
+        .position(|b| b.lines.start == line)
+        .expect("block at line");
+    let lines = doc.blocks[i].lines.clone();
+    let top = m.tops_of(path).expect("tops")[i];
+    let ht = m
+        .block_rects
+        .iter()
+        .find(|(j, _)| *j == i)
+        .map_or(0.0, |(_, r)| r.height());
+    (top, ht, lines.start as f32, lines.end as f32)
+}
+
+#[test]
+fn split_view_keeps_tall_blocks_and_embeds_aligned() {
+    let fx = Fx::new();
+    let typ = fx.notes().join("x.typ");
+    std::fs::write(&typ, "= Title\n\nText\n").expect("typ");
+    std::fs::write(
+        fx.notes().join("Other.md"),
+        "# Other\n\nFirst line of other.\n\nSecond paragraph.\n\nThird paragraph.\n\n$$\nE = m c^2\n$$\n",
+    )
+    .expect("other");
+    let mut text = filler("A", 30);
+    let mut marks = Vec::new();
+    for (tag, block) in [
+        ("typ", "![[x.typ]]"),
+        (
+            "mermaid",
+            "```mermaid\nflowchart TD\n  A --> B\n  B --> C\n  C --> D\n  D --> E\n```",
+        ),
+        (
+            "math",
+            "$$\n\\sum_{i=0}^{n} \\frac{a_i}{b_i}\n\\int_0^1 x^2 \\, dx\n$$",
+        ),
+        ("note", "![[Other]]"),
+    ] {
+        marks.push((tag, text.lines().count() as u32));
+        text.push_str(block);
+        text.push_str("\n\n");
+        text.push_str(&filler(tag, 30));
+    }
+    let path = fx.notes().join("Align.md");
+    std::fs::write(&path, &text).expect("write");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.sidebar_visible = false;
+    let mut h = harness(o);
+    h.set_size(egui::vec2(1100.0, 720.0));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: path.clone(),
+        new_tab: true,
+        line: None,
+    });
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Split));
+    steps(&mut h, 700);
+    settle(&mut h);
+    let line_px = st(&mut h).config.preview_font_size * 1.5;
+    let mut report = Vec::new();
+    let mut worst = 0.0f32;
+    for (tag, line) in marks {
+        for frac in [0.0f32, 0.5] {
+            let mut off = (0.0, 0.0, 0.0);
+            for _ in 0..12 {
+                let (_, _, s, e) = block_box(&mut h, &path, line);
+                let t = st(&mut h).tabs.active_tab_mut().expect("tab");
+                let m = &t.editor_scroll.map;
+                let row = m.y_for_line(s) - m.y_for_line(s - 1.0);
+                let boxed = matches!(tag, "typ" | "note");
+                let ys = m.y_for_line(s) + if boxed { row } else { 0.0 };
+                let ye = m.y_for_line(e);
+                t.editor_scroll.force = Some(ys + frac * (ye - ys));
+                steps(&mut h, 100);
+                st(&mut h)
+                    .tabs
+                    .active_tab_mut()
+                    .expect("tab")
+                    .resync = true;
+                steps(&mut h, 400);
+                if tag == "typ" {
+                    for _ in 0..400 {
+                        if st(&mut h).ui.pdf_preview.typ_page_textures(&typ) > 0 {
+                            break;
+                        }
+                        steps(&mut h, 20);
+                    }
+                }
+                let (top, ht, _, _) = block_box(&mut h, &path, line);
+                let po = st(&mut h).tabs.active_tab().expect("tab").preview_scroll.offset;
+                off = (po - (top + frac * ht), top, ht);
+                if off.0.abs() < line_px {
+                    break;
+                }
+            }
+            report.push(format!(
+                "{tag} at {frac}: preview off by {:.1}px (box top {:.0}, height {:.0})",
+                off.0, off.1, off.2
+            ));
+            worst = worst.max(off.0.abs() / line_px);
+            let _ = shot(&mut h, &format!("scroll-align-{tag}-{}", (frac * 100.0) as u32));
+        }
+    }
+    eprintln!("{}", report.join("\n"));
+    assert!(worst < 1.0, "worst misalignment {worst} lines:\n{}", report.join("\n"));
+}
+
 #[test]
 fn caret_align_composes_with_typewriter_and_preview_wheel_scroll() {
     let (_fx, mut h, path) = open_split(&mixed_note(80), SyncAlign::Caret);

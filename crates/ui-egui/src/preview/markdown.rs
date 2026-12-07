@@ -87,7 +87,6 @@ const NEAR: usize = 64;
 const IDLE_BUDGET: Duration = Duration::from_millis(2);
 const TYPING_HOLD: Duration = Duration::from_millis(150);
 const MAX_DOCS: usize = 8;
-const BORROW: f32 = 0.35;
 const STALE_CUE_AFTER: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -2369,7 +2368,6 @@ impl MarkdownPreview {
         update_scroll_map(
             &mut dv,
             &docp,
-            style.body_size,
             scroll,
             sync,
             scrolling,
@@ -2990,7 +2988,6 @@ struct Painted {
 fn update_scroll_map(
     dv: &mut DocView,
     docp: &Document,
-    size: f32,
     tab: &mut PaneScroll,
     sync: bool,
     scrolling: bool,
@@ -3003,27 +3000,9 @@ fn update_scroll_map(
     if dv.map_dirty {
         let n = docp.blocks.len();
         let mut pts = Vec::with_capacity(n * 2 + 2);
-        let line_px = size * 1.5;
         for (i, b) in docp.blocks.iter().enumerate() {
-            let (s0, e0) = (b.lines.start as f32, b.lines.end as f32);
-            let h = dv.heights[i];
-            let (mut s1, mut e1) = (s0, e0);
-            if h > 3.0 * line_px * (e0 - s0).max(1.0) {
-                let prev_end = if i > 0 {
-                    docp.blocks[i - 1].lines.end as f32
-                } else {
-                    s0
-                };
-                let next_start = if i + 1 < n {
-                    docp.blocks[i + 1].lines.start as f32
-                } else {
-                    docp.line_count as f32
-                };
-                s1 = s0 - BORROW * (s0 - prev_end).max(0.0);
-                e1 = e0 + BORROW * (next_start - e0).max(0.0);
-            }
-            pts.push((s1, dv.tops[i]));
-            pts.push((e1, dv.tops[i] + h));
+            pts.push((b.lines.start as f32, dv.tops[i]));
+            pts.push((b.lines.end as f32, dv.tops[i] + dv.heights[i]));
         }
         pts.push((docp.line_count as f32, (dv.total - dv.end_pad).max(TOP_PAD)));
         tab.map = ScrollMap::from_points(pts);
