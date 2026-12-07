@@ -108,6 +108,12 @@ pub const MERMAID_RENDER: &[(&str, &str)] = &[
     ("save", crate::tr_noop!("On save")),
 ];
 
+#[cfg(all(feature = "pdf", feature = "pdf-view"))]
+pub const MD_PREVIEW_ENGINES: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Built-in")),
+    ("typst", crate::tr_noop!("Typst (PDF)")),
+];
+
 pub const VLINK_WORDS: &[(&str, &str)] = &[
     ("", crate::tr_noop!("Whole words")),
     ("start", crate::tr_noop!("Word starts")),
@@ -324,6 +330,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Preview full width",
                     "Line breaks as typed",
                     "Show cursor in preview",
+                    "Markdown preview engine",
                 ],
             ),
             (
@@ -1118,6 +1125,16 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Choice(|c| &mut c.mermaid_render, MERMAID_RENDER),
+    ),
+    #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+    item(
+        S::Preview,
+        crate::tr_noop!("Markdown preview engine"),
+        crate::tr_noop!(
+            "Built-in: the fast native preview. Typst (PDF): the note is converted to Typst and shown as pages, like its PDF export, with find, zoom and click-to-source"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.md_preview_engine, MD_PREVIEW_ENGINES),
     ),
     item(
         S::Preview,

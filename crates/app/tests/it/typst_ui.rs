@@ -49,7 +49,12 @@ fn snapshot_pages(h: &mut H) -> Option<(usize, bool, usize)> {
 }
 
 fn textures(h: &mut H) -> usize {
-    h.state_mut().app().state.ui.typst_preview.texture_count()
+    let st = &h.state_mut().app().state;
+    let pdf = st
+        .tabs
+        .active_tab()
+        .map_or(0, |t| st.ui.pdf_preview.cached_page_textures(&t.path));
+    st.ui.typst_preview.texture_count() + pdf
 }
 
 #[test]
@@ -337,7 +342,7 @@ fn compiling_indicator_shows_while_the_preview_is_behind() {
 }
 
 #[test]
-fn a_page_taller_than_the_texture_side_is_tiled_and_drawn_to_its_bottom() {
+fn a_page_taller_than_the_texture_side_is_drawn_to_its_bottom() {
     let fx = Fx::new();
     let doc = "#set page(width: 300pt, height: 4000pt, margin: 10pt)\nTop of the page\n#place(bottom, rect(width: 100%, height: 400pt, fill: rgb(\"#d02020\")))\n";
     std::fs::write(fx.notes().join("Doc.typ"), doc).expect("write doc");
@@ -354,8 +359,8 @@ fn a_page_taller_than_the_texture_side_is_tiled_and_drawn_to_its_bottom() {
     assert!(
         wait(&mut h, 60, |h| snapshot_pages(h)
             .is_some_and(|s| s.0 == 1 && s.1)
-            && textures(h) >= 2),
-        "the tall page is uploaded as several tiles"
+            && textures(h) >= 1),
+        "the tall page is uploaded"
     );
     let at = h.ctx.content_rect().center();
     h.event(egui::Event::PointerMoved(at));
@@ -369,7 +374,7 @@ fn a_page_taller_than_the_texture_side_is_tiled_and_drawn_to_its_bottom() {
         });
         h.step();
     }
-    assert!(wait(&mut h, 30, |h| textures(h) >= 2));
+    assert!(wait(&mut h, 30, |h| textures(h) >= 1));
     settle(&mut h);
     let img = {
         let _g = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -385,6 +390,206 @@ fn a_page_taller_than_the_texture_side_is_tiled_and_drawn_to_its_bottom() {
     );
     shot(&mut h, "typst_tall_page");
 }
+
+#[test]
+fn the_preview_is_the_pdf_viewer_with_find_jump_and_no_blank_frame() {
+    let (fx, mut h) = setup();
+    open_doc(&mut h);
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(
+            iron_sheets_core::config::ViewMode::Preview,
+        ));
+    assert!(wait(&mut h, 60, |h| textures(h) >= 3), "pages shown");
+    let path = fx.notes().join("Doc.typ");
+    let id = h.state_mut().app().state.tabs.active_tab().map(|t| t.id).expect("tab");
+    h.state_mut().app().state.commands.push(Command::FindInNote);
+    settle(&mut h);
+    h.event(egui::Event::Text("page".into()));
+    assert!(
+        wait(&mut h, 30, |h| h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .pdf_preview
+            .tab_find_state(id)
+            .is_some_and(|f| f.1 >= 3 && !f.2)),
+        "find runs over the compiled pages"
+    );
+    shot(&mut h, "typst-pdf-find");
+    h.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    settle(&mut h);
+    let page = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .pdf_preview
+        .tab_page_rect(id, 0)
+        .expect("page one on screen");
+    let at = page.min + egui::vec2(page.width() * 0.2, page.height() * 0.2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    assert!(
+        wait(&mut h, 30, |h| h
+            .state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab()
+            .and_then(|t| t.pending_cursor.clone().or(t.cursor.clone()))
+            .is_some_and(|c| c.start > 0 && c.start < DOC.find("#pagebreak").unwrap_or(0))),
+        "a click on page one moves the cursor into its source"
+    );
+    h.get_by_label("Copy link to page").click();
+    h.step();
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .status
+            .msgs
+            .iter()
+            .any(|m| m.text.contains("[[Doc.typ#page=")),
+        "the page link keeps the .typ extension"
+    );
+    h.state_mut().app().state.commands.push(Command::OpenLink {
+        note: "Doc.typ".into(),
+        heading: Some("page=2".into()),
+        from: None,
+        new_tab: false,
+    });
+    assert!(
+        wait(&mut h, 30, |h| h
+            .query_by_label("Page number")
+            .and_then(|n| n.value())
+            .as_deref()
+            == Some("2")),
+        "a page link to a .typ opens its preview at that page"
+    );
+    {
+        let st = &mut h.state_mut().app().state;
+        let end = st.docs.get(&path).expect("doc").text.len();
+        st.commands.push(Command::ApplyEdit {
+            path,
+            range: end..end,
+            insert: "\nOne more line.\n".into(),
+            select: None,
+        });
+    }
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(5) {
+        h.step();
+        assert!(textures(&mut h) >= 1, "an edit never blanks the preview");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    shot(&mut h, "typst-pdf-after-edit");
+}
+
+const MD: &str = "---\ntags: [x]\n---\n# Markdown via Typst\n\nSome *italic*, **bold**, ~~gone~~ and `code` with a [[Doc.typ|link]] and a [[Missing]] one.\nSpecial: # $5 @me <tag> a_b 1. x // not a comment /* nor this */ [x] ~ \\ end.\n\n> [!warning] Careful\n> Body of the callout.\n\n- one\n- two\n  1. nested\n- [x] done\n- [ ] open\n\n| A | B |\n|:-|-:|\n| 1 | 2 |\n\nInline $x^2$ and display:\n\n$$\n\\frac{a}{b} + \\sum_{i=1}^n i\n$$\n\n```rust\nfn main() {}\n```\n\nA note[^1].\n\n[^1]: The footnote.\n\n---\n\n![[picture.png]]\n";
+
+#[test]
+fn a_markdown_note_previews_through_typst_when_chosen() {
+    let (fx, mut h) = setup();
+    std::fs::write(fx.notes().join("Md.md"), MD).expect("write md");
+    {
+        let st = &mut h.state_mut().app().state;
+        st.config.md_preview_engine = iron_sheets_core::config::MdPreviewEngine::Typst;
+        st.indexer.wait_idle(Duration::from_secs(10));
+        st.commands.push(Command::OpenPath {
+            path: fx.notes().join("Md.md"),
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(
+            iron_sheets_core::config::ViewMode::Split,
+        ));
+    }
+    assert!(
+        wait(&mut h, 60, |h| snapshot_pages(h).is_some()),
+        "the note compiles"
+    );
+    let diags: Vec<String> = {
+        let st = &h.state_mut().app().state;
+        let id = st.tabs.active_tab().map(|t| t.id).expect("tab");
+        st.typst
+            .document(id)
+            .map(|s| s.diagnostics.iter().map(|d| d.message.clone()).collect())
+            .unwrap_or_default()
+    };
+    assert!(
+        snapshot_pages(&mut h).is_some_and(|s| s.1),
+        "the converted note compiles without errors: {diags:?}"
+    );
+    assert!(wait(&mut h, 60, |h| textures(h) >= 1), "pages shown");
+    let md = fx.notes().join("Md.md");
+    assert!(
+        wait(&mut h, 20, |h| h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .pdf_preview
+            .page_text(&md, 0)
+            .is_some_and(|t| ["done", "open", "nested", "Careful", "The footnote"]
+                .iter()
+                .all(|w| t.text.contains(w)))),
+        "every block reaches the page: {:?}",
+        h.state_mut().app().state.ui.pdf_preview.page_text(&md, 0).map(|t| t.text.clone())
+    );
+    settle(&mut h);
+    shot(&mut h, "md-via-typst");
+    let id = h.state_mut().app().state.tabs.active_tab().map(|t| t.id).expect("tab");
+    let page = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .pdf_preview
+        .tab_page_rect(id, 0)
+        .expect("page on screen");
+    let at = page.min + egui::vec2(page.width() * 0.2, page.height() * 0.3);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    let callout = MD.find("> [!warning]").unwrap_or(0);
+    assert!(
+        wait(&mut h, 30, |h| h
+            .state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab()
+            .and_then(|t| t.pending_cursor.clone().or(t.cursor.clone()))
+            .is_some_and(|c| c.start > callout)),
+        "a click on the page moves the cursor to that block of the Markdown source"
+    );
+}
+
 
 #[test]
 fn the_export_window_offers_every_format_with_its_options() {

@@ -95,6 +95,9 @@ choice!(
     MermaidRender { WhileTyping = "", OnSave = "save" }
 );
 choice!(
+    MdPreviewEngine { Builtin = "", Typst = "typst" }
+);
+choice!(
     SymbolInsertMode {
         Auto = "auto",
         Name = "name",
@@ -226,6 +229,7 @@ pub struct AppConfig {
     pub math_in_markdown: bool,
     pub render_mermaid: bool,
     pub mermaid_render: MermaidRender,
+    pub md_preview_engine: MdPreviewEngine,
     pub module_kanban: bool,
     pub module_codehl: bool,
     pub module_git: bool,
@@ -392,6 +396,7 @@ impl Default for AppConfig {
             math_in_markdown: true,
             render_mermaid: true,
             mermaid_render: MermaidRender::default(),
+            md_preview_engine: MdPreviewEngine::default(),
             module_kanban: true,
             module_codehl: true,
             module_git: true,

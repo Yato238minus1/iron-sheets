@@ -39,6 +39,8 @@ struct TabView {
     diag_open: bool,
     jump_waiting: Option<Instant>,
     map_key: Option<(u64, u32, u32)>,
+    #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+    sync: Option<(u64, crate::pdf::SyncIo)>,
     md_lines: Option<Vec<u32>>,
 }
 
@@ -60,6 +62,8 @@ impl TabView {
             diag_open: true,
             jump_waiting: None,
             map_key: None,
+            #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+            sync: None,
             md_lines: None,
         }
     }
@@ -350,7 +354,15 @@ impl TypstPreview {
         let mut new_cursor = take_jump(&ctx, engine, view, tab_id, &doc.text, status);
 
         let snap = engine.document(tab_id);
-        toolbar(ui, view, snap.as_deref(), fed);
+        #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+        let (pdf, own_pages) = match engine.pdf(tab_id).filter(|_| snap.is_some()) {
+            Some((v, Ok(bytes))) => (Some((v, bytes)), false),
+            Some((_, Err(_))) => (None, true),
+            None => (None, false),
+        };
+        #[cfg(not(all(feature = "pdf", feature = "pdf-view")))]
+        let own_pages = true;
+        toolbar(ui, view, snap.as_deref(), fed, own_pages);
 
         let frame = ui.ctx().cumulative_frame_nr();
         let rect = ui.max_rect();
@@ -376,6 +388,49 @@ impl TypstPreview {
             }
             return;
         };
+        #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+        if let Some(pdf) = pdf {
+            let mut io = match view.sync.take() {
+                Some((v, io)) if v == snap.version => io,
+                _ => {
+                    let anchors = snap
+                        .anchors
+                        .iter()
+                        .map(|a| (view.to_src(a.line, 0).0 as f32, a.page as usize, a.y_pt))
+                        .collect();
+                    let lines = doc.text.bytes().filter(|&b| b == b'\n').count() as f32 + 1.0;
+                    crate::pdf::SyncIo::new(Default::default(), anchors, lines)
+                }
+            };
+            std::mem::swap(&mut io.scroll, &mut tab.preview_scroll);
+            if let Some(c) = new_cursor {
+                tab.pending_cursor = Some(c);
+            }
+            let mut viewer = std::mem::take(&mut state.ui.pdf_preview);
+            viewer.show_memory(ui, state, tab_index, pdf, &mut io);
+            state.ui.pdf_preview = viewer;
+            if let Some(tab) = state.tabs.tabs.get_mut(tab_index) {
+                std::mem::swap(&mut io.scroll, &mut tab.preview_scroll);
+            }
+            if let Some((page, [x, y])) = io.click.take() {
+                state.typst.jump_from_click(tab_id, page as u32, x, y);
+                if let Some(v) = self.views.get_mut(&tab_id) {
+                    v.jump_waiting = Some(Instant::now());
+                }
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            if let Some(v) = self.views.get_mut(&tab_id) {
+                v.sync = Some((snap.version, io));
+            }
+            return;
+        }
+        if !own_pages {
+            page_skeleton(ui, state_animations);
+            if let Some(c) = new_cursor {
+                tab.pending_cursor = Some(c);
+            }
+            return;
+        }
         let mut click: Option<(u32, f32, f32)> = None;
         let mut map: Option<ScrollMap> = None;
         scroll_pane(ui, (tab_id, "typ_preview"), &mut tab.preview_scroll, |ui| {
@@ -426,38 +481,50 @@ fn take_jump(
     None
 }
 
-fn toolbar(ui: &mut egui::Ui, view: &mut TabView, snap: Option<&DocSnapshot>, fed: Option<u64>) {
+fn zoom_buttons(ui: &mut egui::Ui, view: &mut TabView) {
+    if crate::icons::toggle(
+        ui,
+        crate::icons::Icon::FitWidth,
+        tr("Fit width"),
+        view.zoom == Zoom::Fit,
+    )
+    .on_hover_text(tr("Fit the width of the pane"))
+    .clicked()
+    {
+        view.zoom = Zoom::Fit;
+    }
+    if crate::icons::toggle(
+        ui,
+        crate::icons::Icon::ActualSize,
+        "100%",
+        view.zoom == Zoom::Scale(ONE_HUNDRED),
+    )
+    .on_hover_text(tr("Actual size (100%)"))
+    .clicked()
+    {
+        view.zoom = Zoom::Scale(ONE_HUNDRED);
+    }
+    if crate::icons::button(ui, crate::icons::Icon::ZoomOut, tr("Zoom out")).clicked() {
+        view.zoom = Zoom::Scale((view.last_scale / 1.25).clamp(0.1, 8.0));
+    }
+    if crate::icons::button(ui, crate::icons::Icon::ZoomIn, tr("Zoom in")).clicked() {
+        view.zoom = Zoom::Scale((view.last_scale * 1.25).clamp(0.1, 8.0));
+    }
+    ui.weak(format!("{:.0}%", view.last_scale / ONE_HUNDRED * 100.0));
+}
+
+fn toolbar(
+    ui: &mut egui::Ui,
+    view: &mut TabView,
+    snap: Option<&DocSnapshot>,
+    fed: Option<u64>,
+    zoom: bool,
+) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if crate::icons::toggle(
-            ui,
-            crate::icons::Icon::FitWidth,
-            tr("Fit width"),
-            view.zoom == Zoom::Fit,
-        )
-        .on_hover_text(tr("Fit the width of the pane"))
-        .clicked()
-        {
-            view.zoom = Zoom::Fit;
+        if zoom {
+            zoom_buttons(ui, view);
         }
-        if crate::icons::toggle(
-            ui,
-            crate::icons::Icon::ActualSize,
-            "100%",
-            view.zoom == Zoom::Scale(ONE_HUNDRED),
-        )
-        .on_hover_text(tr("Actual size (100%)"))
-        .clicked()
-        {
-            view.zoom = Zoom::Scale(ONE_HUNDRED);
-        }
-        if crate::icons::button(ui, crate::icons::Icon::ZoomOut, tr("Zoom out")).clicked() {
-            view.zoom = Zoom::Scale((view.last_scale / 1.25).clamp(0.1, 8.0));
-        }
-        if crate::icons::button(ui, crate::icons::Icon::ZoomIn, tr("Zoom in")).clicked() {
-            view.zoom = Zoom::Scale((view.last_scale * 1.25).clamp(0.1, 8.0));
-        }
-        ui.weak(format!("{:.0}%", view.last_scale / ONE_HUNDRED * 100.0));
         if let Some(s) = snap {
             let errors = s.diagnostics.iter().filter(|d| d.error).count();
             ui.weak(trn("{n} page", "{n} pages", s.pages.len()));

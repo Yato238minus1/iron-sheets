@@ -1866,6 +1866,10 @@ indexing-n-notes-2 =
 scrollable-space-above-the-first-line = Scrollbarer Platz über der ersten Zeile in Editor und Vorschau, als Anteil der Fensterhöhe (0 = aus)
 top-space-fraction-of-viewport = Platz oben (Anteil der Fensterhöhe)
 export = Exportieren …
+built-in = Eingebaut
+built-in-the-fast-native-preview = Eingebaut: die schnelle native Vorschau. Typst (PDF): die Notiz wird nach Typst umgewandelt und als Seiten gezeigt, wie ihr PDF-Export, mit Suche, Zoom und Klick zur Quelle
+markdown-preview-engine = Markdown-Vorschau
+typst-pdf = Typst (PDF)
 all-or-e-g-2-5 = alle, oder z. B. 2-5
 export-2 = Exportieren
 export-failed-error = Export fehlgeschlagen: { $error }
