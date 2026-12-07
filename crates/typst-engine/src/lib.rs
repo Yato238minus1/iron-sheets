@@ -1,4 +1,5 @@
 mod doc;
+mod export;
 mod highlight;
 mod latex;
 mod lru;
@@ -90,6 +91,49 @@ impl fmt::Debug for MathImage {
 }
 
 pub type DocId = u64;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExportFormat {
+    Pdf {
+        standard: Option<PdfStandardChoice>,
+        pages: Option<(u32, u32)>,
+    },
+    Png {
+        ppi: f32,
+        pages: Option<(u32, u32)>,
+    },
+    Svg {
+        merged: bool,
+        pages: Option<(u32, u32)>,
+    },
+    Html,
+    Markdown,
+    Text,
+}
+
+impl ExportFormat {
+    pub fn extension(&self) -> &'static str {
+        match self {
+            ExportFormat::Pdf { .. } => "pdf",
+            ExportFormat::Png { .. } => "png",
+            ExportFormat::Svg { .. } => "svg",
+            ExportFormat::Html => "html",
+            ExportFormat::Markdown => "md",
+            ExportFormat::Text => "txt",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PdfStandardChoice {
+    A1b,
+    A2b,
+    A2u,
+    A3b,
+    A3u,
+    A4,
+    Ua1,
+}
 
 #[derive(Clone, Debug)]
 pub struct DocSnapshot {
@@ -225,8 +269,14 @@ enum Action {
     Export {
         id: DocId,
         out: PathBuf,
+        format: ExportFormat,
+    },
+    Pdf {
+        id: DocId,
     },
 }
+
+pub type PdfBytes = (u64, Result<Arc<Vec<u8>>, Arc<str>>);
 
 struct Docs {
     map: FxHashMap<DocId, DocEntry>,
@@ -240,6 +290,8 @@ struct Docs {
     actions: VecDeque<Action>,
     jumps: FxHashMap<DocId, (u32, u32)>,
     exports: FxHashMap<DocId, Result<PathBuf, String>>,
+    pdfs: FxHashMap<DocId, PdfBytes>,
+    pdf_pending: FxHashSet<DocId>,
 }
 
 enum MathEntry {
@@ -272,6 +324,7 @@ struct Inner {
     math: Mutex<MathQ>,
     cv_math: Condvar,
     evict_counter: AtomicUsize,
+    html_compiles: AtomicUsize,
 }
 
 impl Inner {
@@ -397,6 +450,8 @@ impl Engine {
                     actions: VecDeque::new(),
                     jumps: FxHashMap::default(),
                     exports: FxHashMap::default(),
+                    pdfs: FxHashMap::default(),
+                    pdf_pending: FxHashSet::default(),
                 }),
                 cv_compile: Condvar::new(),
                 cv_render: Condvar::new(),
@@ -407,6 +462,7 @@ impl Engine {
                 }),
                 cv_math: Condvar::new(),
                 evict_counter: AtomicUsize::new(0),
+                html_compiles: AtomicUsize::new(0),
             }),
         }
     }
@@ -561,10 +617,14 @@ impl Engine {
         docs.page_pending.retain(|k| k.0 != id);
         docs.page_failed.retain(|(k, _)| k.0 != id);
         docs.actions.retain(|a| match a {
-            Action::Jump { id: i, .. } | Action::Export { id: i, .. } => *i != id,
+            Action::Jump { id: i, .. } | Action::Export { id: i, .. } | Action::Pdf { id: i } => {
+                *i != id
+            }
         });
         docs.jumps.remove(&id);
         docs.exports.remove(&id);
+        docs.pdfs.remove(&id);
+        docs.pdf_pending.remove(&id);
     }
 
     pub fn document(&self, id: DocId) -> Option<Arc<DocSnapshot>> {
@@ -630,13 +690,42 @@ impl Engine {
     }
 
     pub fn export_pdf(&self, id: DocId, out: PathBuf) {
+        self.export(
+            id,
+            out,
+            ExportFormat::Pdf {
+                standard: None,
+                pages: None,
+            },
+        );
+    }
+
+    pub fn export(&self, id: DocId, out: PathBuf, format: ExportFormat) {
         self.inner
             .docs
             .lock()
             .actions
-            .push_back(Action::Export { id, out });
+            .push_back(Action::Export { id, out, format });
         self.start_render();
         self.inner.cv_render.notify_one();
+    }
+
+    #[doc(hidden)]
+    pub fn html_compiles(&self) -> usize {
+        self.inner.html_compiles.load(Ordering::Relaxed)
+    }
+
+    pub fn pdf(&self, id: DocId) -> Option<PdfBytes> {
+        let mut docs = self.inner.docs.lock();
+        let docs = &mut *docs;
+        let version = docs.map.get(&id)?.good.as_ref()?.version;
+        let current = docs.pdfs.get(&id).is_some_and(|p| p.0 == version);
+        if !current && docs.pdf_pending.insert(id) {
+            docs.actions.push_back(Action::Pdf { id });
+            self.start_render();
+            self.inner.cv_render.notify_one();
+        }
+        docs.pdfs.get(&id).cloned()
     }
 
     pub fn take_export_result(&self, id: DocId) -> Option<Result<PathBuf, String>> {

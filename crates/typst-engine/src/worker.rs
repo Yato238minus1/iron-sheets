@@ -7,7 +7,7 @@ use crate::doc::Good;
 use crate::math::MathJob;
 use crate::{
     Action, CachedPage, Diagnostic, DocSnapshot, FONT_WAIT, Inner, MATH_BATCH, MathEntry,
-    MathImage, PageImage, PageKey, doc, math, panic_message,
+    MathImage, PageImage, PageKey, doc, export, math, panic_message,
 };
 
 pub(crate) fn math_worker(inner: Arc<Inner>) {
@@ -201,14 +201,38 @@ pub(crate) fn render_worker(inner: Arc<Inner>) {
                     inner.notify();
                 }
             }
-            Task::Action(Action::Export { id, out }) => {
+            Task::Action(Action::Export { id, out, format }) => {
                 let good = inner.docs.lock().map.get(&id).and_then(|e| e.good.clone());
                 let result = match good {
                     None => Err("nothing to export: the document has not compiled yet".to_string()),
-                    Some(good) => catch_unwind(AssertUnwindSafe(|| export(&good, &out)))
-                        .unwrap_or_else(|p| Err(format!("internal error: {}", panic_message(&*p)))),
+                    Some(good) => catch_unwind(AssertUnwindSafe(|| {
+                        export::export(&inner, &good, &out, &format)
+                    }))
+                    .unwrap_or_else(|p| Err(format!("internal error: {}", panic_message(&*p)))),
                 };
-                inner.docs.lock().exports.insert(id, result.map(|()| out));
+                inner.docs.lock().exports.insert(id, result);
+                inner.notify();
+            }
+            Task::Action(Action::Pdf { id }) => {
+                let good = inner.docs.lock().map.get(&id).and_then(|e| e.good.clone());
+                let Some(good) = good else {
+                    inner.docs.lock().pdf_pending.remove(&id);
+                    continue;
+                };
+                let result = catch_unwind(AssertUnwindSafe(|| export::pdf_bytes(&good, None, None)))
+                    .unwrap_or_else(|p| Err(format!("internal error: {}", panic_message(&*p))));
+                let mut docs = inner.docs.lock();
+                docs.pdf_pending.remove(&id);
+                let same_doc = docs
+                    .map
+                    .get(&id)
+                    .and_then(|e| e.good.as_ref())
+                    .is_some_and(|g| Arc::ptr_eq(g, &good));
+                if same_doc {
+                    let result = result.map(Arc::new).map_err(Arc::from);
+                    docs.pdfs.insert(id, (good.version, result));
+                }
+                drop(docs);
                 inner.notify();
             }
         }
@@ -285,21 +309,4 @@ fn jump(good: &Good, page: u32, x: f32, y: f32) -> Option<(u32, u32)> {
         }
         _ => None,
     }
-}
-
-#[cfg(feature = "pdf")]
-fn export(good: &Good, out: &std::path::Path) -> Result<(), String> {
-    let options = typst_pdf::PdfOptions::default();
-    let bytes = typst_pdf::pdf(&good.doc, &options).map_err(|errors| {
-        errors
-            .first()
-            .map(|e| e.message.to_string())
-            .unwrap_or_else(|| "PDF export failed".to_string())
-    })?;
-    std::fs::write(out, bytes).map_err(|e| format!("cannot write {}: {e}", out.display()))
-}
-
-#[cfg(not(feature = "pdf"))]
-fn export(_: &Good, _: &std::path::Path) -> Result<(), String> {
-    Err("PDF export is not compiled in (enable the `pdf` feature)".to_string())
 }

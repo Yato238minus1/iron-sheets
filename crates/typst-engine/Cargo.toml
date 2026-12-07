@@ -22,6 +22,8 @@ typst = "=0.15.1"
 typst-syntax = "=0.15.1"
 typst-layout = "=0.15.1"
 typst-render = "=0.15.1"
+typst-svg = "=0.15.1"
+typst-html = "=0.15.1"
 typst-ide = "=0.15.1"
 typst-pdf = { version = "=0.15.1", optional = true }
 typst-kit = { version = "=0.15.1", features = [
