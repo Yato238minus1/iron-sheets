@@ -572,7 +572,7 @@ big-notes = Big notes
 block-quotes-in-the-editor = Block quotes in the editor
 bold-text-in-the-editor = Bold text in the editor
 calendar = Calendar
-calendar-file-name-without-md-yyyy = Calendar: file name without .md; YYYY, MM and DD stand for year, month and day (all three needed; / makes subfolders)
+calendar-file-name-without-md-yyyy-2 = Calendar: file name without .md; YYYY, MM, DD and the other Moment.js date tokens (dddd weekday, Do 1st, MMMM month, WW ISO week; [text] stays literal); the name must pin down one day; / makes subfolders
 calendar-folder-under-the-first-workspace = Calendar: folder under the first workspace folder; empty = the folder itself
 calendar-note-whose-text-starts-a = Calendar: note whose text starts a new daily note (path under the first workspace folder); empty = a heading with the date
 calendar-which-workspace-folder-holds-the = Calendar: which workspace folder holds the daily notes and the template; empty = the first

@@ -86,15 +86,205 @@ impl Ymd {
 
 pub const DEFAULT_FORMAT: &str = "YYYY-MM-DD";
 
-pub fn format_name(fmt: &str, d: Ymd) -> String {
-    let fmt = if ["YYYY", "MM", "DD"].iter().all(|t| fmt.contains(t)) {
-        fmt
-    } else {
-        DEFAULT_FORMAT
+const TOKENS: [&str; 33] = [
+    "YYYY", "YY", "Y", "Qo", "Q", "MMMM", "MMM", "Mo", "MM", "M", "DDDD", "DDDo", "DDD", "Do",
+    "DD", "D", "dddd", "ddd", "do", "dd", "d", "E", "e", "Wo", "WW", "W", "wo", "ww", "w", "GGGG",
+    "GG", "gggg", "gg",
+];
+
+struct Locale {
+    months: [&'static str; 12],
+    months_short: [&'static str; 12],
+    weekdays: [&'static str; 7],
+    weekdays_short: [&'static str; 7],
+    weekdays_min: [&'static str; 7],
+    dow: u32,
+    doy: u32,
+    english_ordinals: bool,
+}
+
+const EN: Locale = Locale {
+    months: [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ],
+    months_short: [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ],
+    weekdays: [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ],
+    weekdays_short: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+    weekdays_min: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+    dow: 0,
+    doy: 6,
+    english_ordinals: true,
+};
+
+const DE: Locale = Locale {
+    months: [
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
+    ],
+    months_short: [
+        "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sep.", "Okt.", "Nov.",
+        "Dez.",
+    ],
+    weekdays: [
+        "Sonntag",
+        "Montag",
+        "Dienstag",
+        "Mittwoch",
+        "Donnerstag",
+        "Freitag",
+        "Samstag",
+    ],
+    weekdays_short: ["So.", "Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa."],
+    weekdays_min: ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"],
+    dow: 1,
+    doy: 4,
+    english_ordinals: false,
+};
+
+fn locale(lang: crate::i18n::Lang) -> &'static Locale {
+    match lang {
+        crate::i18n::Lang::En => &EN,
+        crate::i18n::Lang::De => &DE,
+    }
+}
+
+fn nth(n: u32, loc: &Locale) -> String {
+    if !loc.english_ordinals {
+        return format!("{n}.");
+    }
+    let s = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
     };
-    fmt.replace("YYYY", &format!("{:04}", d.y))
-        .replace("MM", &format!("{:02}", d.m))
-        .replace("DD", &format!("{:02}", d.d))
+    format!("{n}{s}")
+}
+
+fn render(fmt: &str, d: Ymd, loc: &Locale) -> Option<String> {
+    use chrono::Datelike;
+    let n = chrono::NaiveDate::from_ymd_opt(d.y, d.m, d.d)?;
+    let sun = n.weekday().num_days_from_sunday();
+    let local = (sun + 7 - loc.dow) % 7;
+    let anchor =
+        (n - chrono::Days::new(u64::from(local))) + chrono::Days::new(u64::from(loc.doy - loc.dow));
+    let (lw, ly) = ((anchor.ordinal() - 1) / 7 + 1, anchor.year());
+    let iso = n.iso_week();
+    let (mut out, mut rest, mut has) = (String::new(), fmt, 0u16);
+    while let Some(c) = rest.chars().next() {
+        if c == '['
+            && let Some(end) = rest.find(']')
+        {
+            out.push_str(&rest[1..end]);
+            rest = &rest[end + 1..];
+            continue;
+        }
+        let Some(t) = TOKENS.iter().find(|t| rest.starts_with(**t)) else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        rest = &rest[t.len()..];
+        has |= match t.as_bytes()[0] {
+            b'Y' => 1,
+            b'M' => 2,
+            b'D' if t.starts_with("DDD") => 8,
+            b'D' => 4,
+            b'G' => 16,
+            b'W' => 32,
+            b'g' => 128,
+            b'w' => 256,
+            b'Q' => 0,
+            _ => 64,
+        };
+        let v = match *t {
+            "YYYY" => format!("{:04}", n.year()),
+            "YY" => format!("{:02}", n.year().rem_euclid(100)),
+            "Y" => n.year().to_string(),
+            "Qo" => nth(n.month0() / 3 + 1, loc),
+            "Q" => (n.month0() / 3 + 1).to_string(),
+            "MMMM" => loc.months[n.month0() as usize].to_string(),
+            "MMM" => loc.months_short[n.month0() as usize].to_string(),
+            "Mo" => nth(n.month(), loc),
+            "MM" => format!("{:02}", n.month()),
+            "M" => n.month().to_string(),
+            "DDDD" => format!("{:03}", n.ordinal()),
+            "DDDo" => nth(n.ordinal(), loc),
+            "DDD" => n.ordinal().to_string(),
+            "Do" => nth(n.day(), loc),
+            "DD" => format!("{:02}", n.day()),
+            "D" => n.day().to_string(),
+            "dddd" => loc.weekdays[sun as usize].to_string(),
+            "ddd" => loc.weekdays_short[sun as usize].to_string(),
+            "dd" => loc.weekdays_min[sun as usize].to_string(),
+            "do" => nth(sun, loc),
+            "d" => sun.to_string(),
+            "e" => local.to_string(),
+            "E" => n.weekday().number_from_monday().to_string(),
+            "Wo" => nth(iso.week(), loc),
+            "WW" => format!("{:02}", iso.week()),
+            "W" => iso.week().to_string(),
+            "wo" => nth(lw, loc),
+            "ww" => format!("{lw:02}"),
+            "w" => lw.to_string(),
+            "GGGG" => format!("{:04}", iso.year()),
+            "GG" => format!("{:02}", iso.year().rem_euclid(100)),
+            "gggg" => format!("{ly:04}"),
+            _ => format!("{:02}", ly.rem_euclid(100)),
+        };
+        out.push_str(&v);
+    }
+    let unique = has & 1 != 0 && (has & 6 == 6 || has & 8 != 0)
+        || has & 112 == 112
+        || has & (128 | 256 | 64) == 128 | 256 | 64;
+    unique.then_some(out)
+}
+
+pub fn format_name(fmt: &str, d: Ymd) -> String {
+    format_name_in(fmt, d, crate::i18n::current())
+}
+
+pub fn format_pins_one_day(fmt: &str) -> bool {
+    render(fmt, Ymd::today(), locale(crate::i18n::current())).is_some()
+}
+
+pub fn format_name_in(fmt: &str, d: Ymd, lang: crate::i18n::Lang) -> String {
+    let loc = locale(lang);
+    render(fmt, d, loc)
+        .or_else(|| render(DEFAULT_FORMAT, d, loc))
+        .unwrap_or_default()
 }
 
 fn push_rel(p: &mut PathBuf, setting: &str, v: &str, allow_empty: bool) -> Result<(), String> {
@@ -103,6 +293,11 @@ fn push_rel(p: &mut PathBuf, setting: &str, v: &str, allow_empty: bool) -> Resul
         return Ok(());
     }
     for c in v.split(['/', '\\']) {
+        let c = if c == "." || c == ".." {
+            c
+        } else {
+            c.trim_end_matches(['.', ' '])
+        };
         if c.is_empty() || c == "." || c == ".." || c.contains(':') {
             return Err(fill(
                 tr(
@@ -441,13 +636,51 @@ mod tests {
     #[test]
     fn names_and_paths() {
         let d = ymd(2026, 3, 7);
-        assert_eq!(format_name("YYYY-MM-DD", d), "2026-03-07");
-        assert_eq!(format_name("DD.MM.YYYY", d), "07.03.2026");
-        assert_eq!(format_name("YYYY/MM/YYYY-MM-DD", d), "2026/03/2026-03-07");
+        let en = |f: &str, d| format_name_in(f, d, crate::i18n::Lang::En);
+        let de = |f: &str, d| format_name_in(f, d, crate::i18n::Lang::De);
+        assert_eq!(en("YYYY-MM-DD", d), "2026-03-07");
+        assert_eq!(en("DD.MM.YYYY", d), "07.03.2026");
+        assert_eq!(en("YYYY/MM/YYYY-MM-DD", d), "2026/03/2026-03-07");
         assert_eq!(
-            format_name("daily", d),
+            en("[daily]", d),
             "2026-03-07",
             "a pattern without all tokens falls back"
+        );
+        assert_eq!(
+            en("YYYY-MM-DD dddd ddd dd d E", d),
+            "2026-03-07 Saturday Sat Sa 6 6"
+        );
+        assert_eq!(
+            en("[Day] Do MMMM YY, MMM Mo Qo DDD DDDD", d),
+            "Day 7th March 26, Mar 3rd 1st 66 066"
+        );
+        assert_eq!(en("GGGG-[W]WW-E", ymd(2027, 1, 1)), "2026-W53-5");
+        assert_eq!(en("gggg-ww-e", ymd(2026, 12, 31)), "2027-01-4");
+        assert_eq!(en("gggg [w]w d", ymd(2026, 1, 3)), "2026 w1 6");
+        assert_eq!(en("Y M D Do", ymd(2026, 3, 22)), "2026 3 22 22nd");
+        assert_eq!(
+            de("dddd, Do MMMM YYYY ddd dd MMM", d),
+            "Samstag, 7. März 2026 Sa. Sa März"
+        );
+        assert_eq!(de("dd D. MMM YYYY", ymd(2026, 10, 1)), "Do 1. Okt. 2026");
+        assert_eq!(de("gggg-[W]ww-e", ymd(2027, 1, 1)), "2026-W53-4");
+        assert_eq!(de("gggg-[W]ww-e", ymd(2026, 3, 9)), "2026-W11-0");
+        let d9 = ymd(2026, 3, 9);
+        assert_eq!(
+            en("GGGG-WW-Q", d9),
+            en("YYYY-MM-DD", d9),
+            "a quarter is no weekday"
+        );
+        assert_eq!(
+            en("gggg-WW-E", d9),
+            en("YYYY-MM-DD", d9),
+            "ISO week with locale year"
+        );
+        assert_eq!(en("gggg-[W]ww-e", ymd(2026, 3, 9)), "2026-W11-1");
+        assert_eq!(
+            format_name("YYYY-MM", d),
+            "2026-03-07",
+            "not one day per name"
         );
         let cfg = AppConfig {
             daily_folder: "Journal\\Sub/x".into(),
@@ -460,6 +693,21 @@ mod tests {
                 .join("Sub")
                 .join("x")
                 .join("2026-03-07.md"))
+        );
+        let cfg = AppConfig {
+            daily_folder: "Notes. /x".into(),
+            daily_format: "YYYY/MM [Jan.]/DD".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            daily_path(&cfg, Path::new("r"), d),
+            Ok(Path::new("r")
+                .join("Notes")
+                .join("x")
+                .join("2026")
+                .join("03 Jan")
+                .join("07.md")),
+            "Windows drops trailing dots and spaces, so they never reach a path"
         );
         let cfg = AppConfig {
             daily_folder: String::new(),

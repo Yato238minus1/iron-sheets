@@ -124,7 +124,7 @@ code blocks are colored for the languages that ship with syntect (Rust, Bash, Py
 
 ### Calendar
 
-Sidebar tab "Calendar" (module, Settings, Modules): a month grid with prev/next and Today; days that have a daily note carry a dot, today is outlined. Click a day or press Enter to open its note, creating it when missing; arrows move the day, Page Up/Down the month, Esc returns to the editor. Palette: 
+Sidebar tab "Calendar" (module, Settings, Modules): a month grid with prev/next and Today; days that have a daily note carry a dot, today is outlined. Click a day or press Enter to open its note, creating it when missing (name pattern with Obsidian's Moment.js tokens, e.g. `YYYY-MM-DD dddd`, [details](docs/features.md#calendar)); arrows move the day, Page Up/Down the month, Esc returns to the editor. Palette: 
 - "Open today's daily note" (`calendar.today`)
 - "Show calendar"
 Settings:
