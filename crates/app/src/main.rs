@@ -64,13 +64,16 @@ fn main() -> iron_sheets::RunResult {
         index_start_timeout: std::time::Duration::from_secs(1),
         config_error,
     };
-    iron_sheets::run(RunArgs {
+    let r = iron_sheets::run(RunArgs {
         opts,
         bench,
         bench_full,
         screenshot,
         open_settings,
-    })
+    });
+    #[cfg(feature = "updater")]
+    iron_sheets::core::update::restart_if_requested();
+    r
 }
 
 #[cfg(not(feature = "ui-egui"))]

@@ -201,6 +201,9 @@ mod spell;
 #[cfg(feature = "spell")]
 #[path = "it/spell_ui.rs"]
 mod spell_ui;
+#[cfg(feature = "updater")]
+#[path = "it/updater.rs"]
+mod updater;
 #[path = "it/startup_ux.rs"]
 mod startup_ux;
 #[path = "it/sync_enable.rs"]
@@ -213,12 +216,12 @@ mod title_bar;
 mod trash;
 #[path = "it/tree_dnd.rs"]
 mod tree_dnd;
+#[path = "it/tree_os_drop.rs"]
+mod tree_os_drop;
 #[path = "it/tree_link.rs"]
 mod tree_link;
 #[path = "it/tree_menu.rs"]
 mod tree_menu;
-#[path = "it/tree_os_drop.rs"]
-mod tree_os_drop;
 #[path = "it/tree_states.rs"]
 mod tree_states;
 #[path = "it/tree_ux.rs"]
@@ -233,6 +236,8 @@ mod typst_ui;
 mod typst_wait;
 #[path = "it/untitled.rs"]
 mod untitled;
+#[path = "it/viewmode_newtab.rs"]
+mod viewmode_newtab;
 #[path = "it/ux.rs"]
 mod ux;
 #[path = "it/ux_m2_dialogs_find.rs"]
@@ -254,8 +259,6 @@ mod uxfix;
 mod uxpolish;
 #[path = "it/viewmenu.rs"]
 mod viewmenu;
-#[path = "it/viewmode_newtab.rs"]
-mod viewmode_newtab;
 #[path = "it/viewports.rs"]
 mod viewports;
 #[path = "it/vlinks.rs"]

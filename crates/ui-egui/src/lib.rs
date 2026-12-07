@@ -38,6 +38,8 @@ pub mod tab_ui;
 pub mod theme;
 pub mod tiles;
 pub mod titlebar;
+#[cfg(feature = "updater")]
+pub mod update;
 pub mod viewer;
 #[cfg(feature = "webview")]
 pub mod webtab;

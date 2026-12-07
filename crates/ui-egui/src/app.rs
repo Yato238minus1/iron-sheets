@@ -373,6 +373,8 @@ impl App {
         }
         #[cfg(feature = "webview")]
         iron_sheets_app_core::webview::poll(st);
+        #[cfg(feature = "updater")]
+        iron_sheets_app_core::update::poll(st);
         #[cfg(feature = "collab")]
         if let Some(d) = iron_sheets_app_core::collab::session::poll(st) {
             ctx.request_repaint_after(d);
@@ -791,6 +793,8 @@ impl App {
         let n = self.frames;
         if n == 3 {
             self.state.indexer.start_now();
+            #[cfg(feature = "updater")]
+            iron_sheets_app_core::update::on_start(&mut self.state);
         }
         let failed = self.state.indexer.status().failed;
         if failed && !self.index_failed {
@@ -1021,6 +1025,11 @@ pub fn run(args: RunArgs) -> RunResult {
             app.bench_full = bench_full;
             app.screenshot = screenshot;
             app.state.settings.open |= open_settings;
+            #[cfg(feature = "updater")]
+            {
+                app.state.update.startup =
+                    iron_sheets_app_core::update::REPO_SET && !bench && app.screenshot.is_none();
+            }
             Ok(Box::new(app))
         }),
     )

@@ -94,6 +94,14 @@ Settings, Spell check, "Download dictionaries": a selector of 20 common language
 
 Without it: no download row and no `ureq` from this crate; dictionaries from the folders still work
 
+### `updater`
+
+Checks `https://api.github.com/repos/<REPO>/releases/latest` (`REPO` in `crates/app-core/src/update.rs`, a placeholder until the repository exists) and compares its tag with the build's version (semver; a pre-release is older than its release). Settings, General, "Automatic updates": Off, Check and notify (default), Download and install automatically. The startup check runs at most once a day (`update_checked` in the config), on frame 3 and on its own thread, only in the real binary (not in `--bench-startup`, `--screenshot` or the UI tests) and only once `REPO` is set; "Check for updates" in the command palette checks now. A notice above the right end of the status bar shows each state: Checking (palette only), Update available x.y.z with Download & install, Release notes, Later; Downloading N%; installed with Restart now and Later; failed with the reason and Retry. Up to date is a status bar message; a failed background check is a status bar error, not a notice.
+
+Install: downloads `SHA256SUMS` and the bare executable asset of this platform (`iron-sheets-x86_64-unknown-linux-gnu`, `iron-sheets-x86_64-pc-windows-msvc.exe`; other platforms get "Open release page"), refuses it unless its SHA-256 matches, writes `<exe>.new` next to the running executable with its permissions, renames the running file to `<exe>.old`, renames the new one into place (rolls back if that fails) and removes `.old` (on Windows a running exe cannot be deleted, so the next check removes it). Restart now quits through the normal Quit (unsaved notes are saved or asked about) and starts the new executable after the window has closed (a cancelled quit drops the restart). When the executable lives under `/usr`, `/nix`, `/snap`, `/app` or `/var/lib/flatpak` (a package manager's), when its folder is not writable or the release lacks the asset or the sums, the button is "Open release page" instead. HTTPS through ureq 2 with native-tls (already in the tree for `typst-packages`); SHA-256 from `sha2` 0.11 (pure Rust, MIT/Apache-2.0). Releases: [release.md](release.md)
+
+Without it: no update check, no Settings row, no `sha2`; the `update_mode` config field is ignored
+
 ### `wayland`, `x11`
 
 Linux windowing backends (Windows ignores them); a Linux build needs at least one

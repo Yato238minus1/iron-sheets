@@ -168,6 +168,13 @@ pub const SYNC_ALIGN: &[(&str, &str)] = &[
     ("caret", crate::tr_noop!("Caret position")),
 ];
 
+#[cfg(feature = "updater")]
+pub const UPDATE_MODES: &[(&str, &str)] = &[
+    ("off", crate::tr_noop!("Off")),
+    ("", crate::tr_noop!("Check and notify")),
+    ("auto", crate::tr_noop!("Download and install automatically")),
+];
+
 pub const UNTITLED_VIEWS: &[(&str, &str)] = &[
     ("live", crate::tr_noop!("Live")),
     ("source", crate::tr_noop!("Source")),
@@ -243,6 +250,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 crate::tr_noop!("Collaboration"),
                 &["Name shown to collaborators"],
             ),
+            (crate::tr_noop!("Updates"), &["Automatic updates"]),
         ],
     ),
     (
@@ -724,6 +732,16 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Choice(|c| &mut c.untitled_view, UNTITLED_VIEWS),
+    ),
+    #[cfg(feature = "updater")]
+    item(
+        S::General,
+        crate::tr_noop!("Automatic updates"),
+        crate::tr_noop!(
+            "Looks for a new release on GitHub at most once a day, after the window is shown; Check for updates in the command palette looks now"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.update_mode, UPDATE_MODES),
     ),
     item(
         S::General,
