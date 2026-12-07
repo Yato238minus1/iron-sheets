@@ -29,6 +29,7 @@ fn language_switches_live_in_settings_and_back() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     st(&mut h).settings.open = true;
     st(&mut h).settings.section = Section::Appearance;
+    st(&mut h).settings.jump = Some("Interface");
     settle(&mut h);
     assert_eq!(i18n::current(), Lang::En, "tests start in English");
     let gen0 = st(&mut h).settings_gen;
