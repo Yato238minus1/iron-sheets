@@ -1052,3 +1052,48 @@ fn pdf_copy_link_to_page_and_selection_roundtrip() {
     assert!(!wants_immediate_repaint(&h));
     shot(&mut h, "pdf-links-selection-roundtrip");
 }
+
+#[test]
+fn each_pdf_reopens_at_the_page_it_was_left_on() {
+    let fx = Fx::new();
+    let pages = [
+        ("One", (0.25, 0.55, 0.90)),
+        ("Two", (0.85, 0.35, 0.25)),
+        ("Three", (0.25, 0.75, 0.45)),
+        ("Four", (0.65, 0.40, 0.85)),
+    ];
+    let guide = fx.notes().join("Guide.pdf");
+    let other = fx.notes().join("Other.pdf");
+    std::fs::write(&guide, test_pdf_bytes(&pages, [612.0, 792.0])).expect("write guide");
+    std::fs::write(&other, test_pdf_bytes(&pages, [612.0, 792.0])).expect("write other");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    let open = |h: &mut egui_kittest::Harness<'static, Slot>, path: &std::path::Path| {
+        h.state_mut().app().state.commands.push(Command::OpenPath {
+            path: path.to_path_buf(),
+            new_tab: false,
+            line: None,
+        });
+        wait_until(h, "pdf shown", |h| {
+            h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+                && h.query_by_label("/ 4").is_some()
+        });
+        settle(h);
+    };
+    let page = |h: &mut egui_kittest::Harness<'static, Slot>| h.get_by_label("Page number").value();
+    open(&mut h, &guide);
+    h.get_by_label("Page number").click();
+    h.step();
+    h.key_press(egui::Key::Backspace);
+    h.get_by_label("Page number").type_text("3");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert_eq!(page(&mut h).as_deref(), Some("3"));
+    open(&mut h, &other);
+    assert_eq!(page(&mut h).as_deref(), Some("1"), "another PDF starts at its own top");
+    open(&mut h, &guide);
+    assert_eq!(page(&mut h).as_deref(), Some("3"), "reopened where it was left");
+    shot(&mut h, "pdf-reopened-at-page");
+    h.state_mut().app().state.commands.push(Command::HistoryBack);
+    settle(&mut h);
+    assert_eq!(page(&mut h).as_deref(), Some("1"));
+}

@@ -213,7 +213,12 @@ impl PdfFindState {
         }
     }
 
-    fn merge_page_matches(&mut self, page_idx: usize, ranges: Vec<std::ops::Range<usize>>, current_page: usize) {
+    fn merge_page_matches(
+        &mut self,
+        page_idx: usize,
+        ranges: Vec<std::ops::Range<usize>>,
+        current_page: usize,
+    ) {
         let active_key = self
             .matches
             .get(self.current)
@@ -271,6 +276,8 @@ pub struct PdfTabState {
     pub last_viewport: Option<Rect>,
     pub last_page_rects: Vec<(usize, Rect)>,
     pub find: PdfFindState,
+    pub shown: Option<PathBuf>,
+    pub pending_offset: Option<f32>,
 }
 
 impl Default for PdfTabState {
@@ -295,6 +302,8 @@ impl Default for PdfTabState {
             last_viewport: None,
             last_page_rects: Vec::new(),
             find: PdfFindState::default(),
+            shown: None,
+            pending_offset: None,
         }
     }
 }
@@ -310,6 +319,7 @@ pub struct PdfPreview {
     next_gen: u64,
     typ_wanted: rustc_hash::FxHashSet<PathBuf>,
     typ_failed: FxHashMap<PathBuf, String>,
+    spots: FxHashMap<PathBuf, (f32, ZoomMode)>,
 }
 
 pub fn page_label(page: usize, count: Option<usize>) -> String {
@@ -344,6 +354,24 @@ fn typ_key(path: &Path) -> PathBuf {
 }
 
 impl PdfPreview {
+    fn switch_file(&mut self, old: PdfTabState, path: &Path, restore: bool) -> PdfTabState {
+        if let (Some(p), Some(vp)) = (&old.shown, old.last_viewport) {
+            if self.spots.len() >= iron_sheets_app_core::tabs::SPOTS_MAX {
+                self.spots.clear();
+            }
+            self.spots.insert(p.clone(), (vp.min.y, old.zoom));
+        }
+        let spot = self.spots.get(path).copied();
+        PdfTabState {
+            zoom: spot.map_or(old.zoom, |s| s.1),
+            show_thumbs: old.show_thumbs,
+            dark_invert: old.dark_invert,
+            shown: Some(path.to_path_buf()),
+            pending_offset: restore.then(|| spot.map_or(0.0, |s| s.0)),
+            ..PdfTabState::default()
+        }
+    }
+
     pub fn take_typ_wanted(&mut self) -> Vec<PathBuf> {
         self.typ_wanted.drain().collect()
     }
@@ -413,6 +441,7 @@ impl PdfPreview {
             }
         }
     }
+
     fn ensure_worker(&mut self) -> Option<&PdfWorker> {
         if self.worker.is_none() && self.worker_error.is_none() {
             match PdfWorker::spawn() {
@@ -592,10 +621,17 @@ impl PdfPreview {
 
     pub fn prune_tabs(&mut self, open_tab_ids: &[u64], open_paths: &[&Path]) {
         let mut removed = Vec::new();
-        self.tabs.retain(|id, _| {
+        let spots = &mut self.spots;
+        self.tabs.retain(|id, st| {
             let keep = open_tab_ids.contains(id);
             if !keep {
                 removed.push(*id);
+                if let (Some(p), Some(vp)) = (st.shown.take(), st.last_viewport) {
+                    if spots.len() >= iron_sheets_app_core::tabs::SPOTS_MAX {
+                        spots.clear();
+                    }
+                    spots.insert(p, (vp.min.y, st.zoom));
+                }
             }
             keep
         });
@@ -640,7 +676,11 @@ impl PdfPreview {
         };
         for msg in w.drain() {
             match msg {
-                WorkerMsg::Meta { path, generation, res } => {
+                WorkerMsg::Meta {
+                    path,
+                    generation,
+                    res,
+                } => {
                     let Some(doc) = self.docs.get_mut(&path) else {
                         continue;
                     };
@@ -719,7 +759,9 @@ impl PdfPreview {
                         }
                         if tab_matches && let Some(tab_st) = self.tabs.get_mut(&tab_id) {
                             let cur_page = tab_st.current_page;
-                            tab_st.find.merge_page_matches(item.page_idx, item.matches, cur_page);
+                            tab_st
+                                .find
+                                .merge_page_matches(item.page_idx, item.matches, cur_page);
                         }
                     }
                     if tab_matches && let Some(tab_st) = self.tabs.get_mut(&tab_id) {
@@ -860,6 +902,9 @@ impl PdfPreview {
         self.poll(ui.ctx());
 
         let mut tab_st = self.tabs.remove(&tab_id).unwrap_or_default();
+        if tab_st.shown.as_ref() != Some(&path) {
+            tab_st = self.switch_file(tab_st, &path, pending_pdf.is_none() && memory.is_none());
+        }
         if let Some(target) = pending_pdf {
             tab_st.pending_target = Some(target);
         }
@@ -1093,27 +1138,20 @@ impl PdfPreview {
                 _ => target,
             };
             let link = if copy_sel_link {
-                tab_st
-                    .selection
-                    .filter(|s| !s.is_empty())
-                    .and_then(|sel| {
-                        let (a, b) = sel.ordered();
-                        let end_char = if b.page_idx == a.page_idx {
-                            b.char_idx
-                        } else {
-                            self.docs
-                                .get(&path)
-                                .and_then(|d| d.page_texts.peek(&a.page_idx))
-                                .map_or(a.char_idx, |pt| pt.chars.len())
-                        };
-                        (a.char_idx < end_char).then(|| {
-                            format_pdf_wikilink(
-                                &target,
-                                a.page_idx + 1,
-                                Some((a.char_idx, end_char)),
-                            )
-                        })
+                tab_st.selection.filter(|s| !s.is_empty()).and_then(|sel| {
+                    let (a, b) = sel.ordered();
+                    let end_char = if b.page_idx == a.page_idx {
+                        b.char_idx
+                    } else {
+                        self.docs
+                            .get(&path)
+                            .and_then(|d| d.page_texts.peek(&a.page_idx))
+                            .map_or(a.char_idx, |pt| pt.chars.len())
+                    };
+                    (a.char_idx < end_char).then(|| {
+                        format_pdf_wikilink(&target, a.page_idx + 1, Some((a.char_idx, end_char)))
                     })
+                })
             } else {
                 Some(format_pdf_wikilink(&target, tab_st.current_page + 1, None))
             };
@@ -1186,8 +1224,7 @@ fn toolbar(
         );
         crate::theme::name_field(&page_edit, tr("Page number"));
         tab_st.page_input_editing = page_edit.has_focus();
-        let enter_pressed =
-            page_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter_pressed = page_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if enter_pressed || (page_edit.lost_focus() && was_editing) {
             if let Ok(n) = tab_st.page_input.trim().parse::<usize>() {
                 if total > 0 {
@@ -1596,92 +1633,90 @@ fn show_ready_pdf(
                             }
                             let vis =
                                 visible_page_range(&thumb_layout.pages, vp.min.y, vp.max.y, 2);
-                        for i in vis {
-                            let span = thumb_layout.pages[i];
-                            let x = strip_rect.left()
-                                + ((strip_rect.width() - THUMB_WIDTH) * 0.5).max(0.0);
-                            let thumb_rect = Rect::from_min_size(
-                                pos2(x, strip_rect.top() + span.y),
-                                vec2(span.w, span.h),
-                            );
-                            let hit_rect = Rect::from_min_size(
-                                thumb_rect.min,
-                                vec2(span.w, span.h + THUMB_LABEL_H),
-                            );
-                            let page_label = fill(
-                                tr("Page {n}"),
-                                &[("n", &(i + 1).to_string())],
-                            );
-                            let resp = ui
-                                .interact(
-                                    hit_rect,
-                                    ui.scope_id().with(("pdf_thumb", tab_id, i)),
-                                    Sense::click(),
-                                )
-                                .on_hover_text(&page_label);
-                            resp.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::Button, true, &page_label)
-                            });
-                            let thumb_key = RenderKey {
-                                page_idx: i,
-                                zoom_bucket: thumb_bucket,
-                                invert: tab_st.dark_invert,
-                                is_thumb: true,
-                            };
-                            let bg = if tab_st.dark_invert {
-                                Color32::from_rgb(20, 20, 20)
-                            } else {
-                                Color32::WHITE
-                            };
-                            ui.painter().rect_filled(thumb_rect, 2.0, bg);
-                            if let Some(tex) = thumb_textures.get(&thumb_key) {
-                                ui.painter().image(
-                                    tex.id(),
-                                    thumb_rect,
-                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                    Color32::WHITE,
+                            for i in vis {
+                                let span = thumb_layout.pages[i];
+                                let x = strip_rect.left()
+                                    + ((strip_rect.width() - THUMB_WIDTH) * 0.5).max(0.0);
+                                let thumb_rect = Rect::from_min_size(
+                                    pos2(x, strip_rect.top() + span.y),
+                                    vec2(span.w, span.h),
                                 );
-                            } else {
-                                wanted.push(WantedRender {
-                                    key: thumb_key,
-                                    scale: bucket_scale(thumb_bucket),
-                                    priority: 2,
+                                let hit_rect = Rect::from_min_size(
+                                    thumb_rect.min,
+                                    vec2(span.w, span.h + THUMB_LABEL_H),
+                                );
+                                let page_label =
+                                    fill(tr("Page {n}"), &[("n", &(i + 1).to_string())]);
+                                let resp = ui
+                                    .interact(
+                                        hit_rect,
+                                        ui.scope_id().with(("pdf_thumb", tab_id, i)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_text(&page_label);
+                                resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Button, true, &page_label)
                                 });
-                            }
-                            let is_cur = i == tab_st.current_page;
-                            let stroke = if is_cur {
-                                ui.visuals().selection.stroke
-                            } else {
-                                ui.visuals().widgets.noninteractive.bg_stroke
-                            };
-                            ui.painter().rect_stroke(
-                                thumb_rect,
-                                2.0,
-                                stroke,
-                                egui::StrokeKind::Outside,
-                            );
-                            let label_pos = pos2(
-                                thumb_rect.center().x,
-                                thumb_rect.bottom() + THUMB_LABEL_H * 0.5,
-                            );
-                            ui.painter().text(
-                                label_pos,
-                                egui::Align2::CENTER_CENTER,
-                                format!("{}", i + 1),
-                                egui::FontId::monospace(11.0),
-                                if is_cur {
-                                    ui.visuals().strong_text_color()
+                                let thumb_key = RenderKey {
+                                    page_idx: i,
+                                    zoom_bucket: thumb_bucket,
+                                    invert: tab_st.dark_invert,
+                                    is_thumb: true,
+                                };
+                                let bg = if tab_st.dark_invert {
+                                    Color32::from_rgb(20, 20, 20)
                                 } else {
-                                    ui.visuals().weak_text_color()
-                                },
-                            );
-                            if resp.clicked() {
-                                tab_st.current_page = i;
-                                tab_st.page_input = (i + 1).to_string();
-                                tab_st.pending_scroll_page = Some(i);
+                                    Color32::WHITE
+                                };
+                                ui.painter().rect_filled(thumb_rect, 2.0, bg);
+                                if let Some(tex) = thumb_textures.get(&thumb_key) {
+                                    ui.painter().image(
+                                        tex.id(),
+                                        thumb_rect,
+                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                } else {
+                                    wanted.push(WantedRender {
+                                        key: thumb_key,
+                                        scale: bucket_scale(thumb_bucket),
+                                        priority: 2,
+                                    });
+                                }
+                                let is_cur = i == tab_st.current_page;
+                                let stroke = if is_cur {
+                                    ui.visuals().selection.stroke
+                                } else {
+                                    ui.visuals().widgets.noninteractive.bg_stroke
+                                };
+                                ui.painter().rect_stroke(
+                                    thumb_rect,
+                                    2.0,
+                                    stroke,
+                                    egui::StrokeKind::Outside,
+                                );
+                                let label_pos = pos2(
+                                    thumb_rect.center().x,
+                                    thumb_rect.bottom() + THUMB_LABEL_H * 0.5,
+                                );
+                                ui.painter().text(
+                                    label_pos,
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("{}", i + 1),
+                                    egui::FontId::monospace(11.0),
+                                    if is_cur {
+                                        ui.visuals().strong_text_color()
+                                    } else {
+                                        ui.visuals().weak_text_color()
+                                    },
+                                );
+                                if resp.clicked() {
+                                    tab_st.current_page = i;
+                                    tab_st.page_input = (i + 1).to_string();
+                                    tab_st.pending_scroll_page = Some(i);
+                                }
                             }
-                        }
-                    });
+                        });
                 },
             );
             ui.separator();
@@ -1760,10 +1795,7 @@ fn draw_main_pages(
     }
 
     let pane_w = ui.available_width().max(64.0);
-    let max_page_w = page_sizes
-        .iter()
-        .map(|s| s[0])
-        .fold(1.0f32, f32::max);
+    let max_page_w = page_sizes.iter().map(|s| s[0]).fold(1.0f32, f32::max);
     let eff_zoom = effective_zoom(tab_st.zoom, pane_w, max_page_w);
     tab_st.last_eff_zoom = eff_zoom;
 
@@ -1870,6 +1902,11 @@ fn draw_main_pages(
             tab_st.pending_thumb_scroll = Some(m.page_idx);
         }
     }
+    if let Some(off) = tab_st.pending_offset.take() {
+        forced = forced.or(Some(
+            off.min((layout.total_height - ui.available_height()).max(0.0)),
+        ));
+    }
 
     if let Some(s) = extra.sync.as_deref_mut() {
         let key = (extra.doc_gen, eff_zoom.to_bits());
@@ -1893,11 +1930,7 @@ fn draw_main_pages(
     let mut body = |ui: &mut egui::Ui, vp: Rect| {
         tab_st.last_viewport = Some(vp);
         tab_st.last_page_rects.clear();
-        let content_w = if horizontal {
-            layout.max_width
-        } else {
-            pane_w
-        };
+        let content_w = if horizontal { layout.max_width } else { pane_w };
         let (content_rect, _) =
             ui.allocate_exact_size(vec2(content_w, layout.total_height), Sense::hover());
         let bg = ui.interact(
@@ -1938,7 +1971,8 @@ fn draw_main_pages(
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
 
-        if ui.input(|i| i.pointer.primary_pressed()) && bg.contains_pointer()
+        if ui.input(|i| i.pointer.primary_pressed())
+            && bg.contains_pointer()
             && let Some(id) = ui.memory(|m| m.focused())
         {
             ui.memory_mut(|m| m.surrender_focus(id));
@@ -2149,10 +2183,8 @@ fn draw_main_pages(
                 *copy_sel_link = true;
             }
         });
-        let key_copy = is_active
-            && has_sel
-            && !ui.ctx().text_edit_focused()
-            && consume_copy_input(ui);
+        let key_copy =
+            is_active && has_sel && !ui.ctx().text_edit_focused() && consume_copy_input(ui);
         if (menu_copy || key_copy)
             && let Some(text) = collect_selected_text(tab_st.selection, page_texts)
         {
@@ -2345,7 +2377,10 @@ fn draw_loading_placeholder(ui: &mut egui::Ui, animations: bool) {
     let area = ui.available_rect_before_wrap();
     let w = (area.width() - 2.0 * PAGE_MARGIN).clamp(48.0, 720.0);
     let r = Rect::from_min_size(
-        pos2(area.left() + (area.width() - w) * 0.5, area.top() + PAGE_MARGIN),
+        pos2(
+            area.left() + (area.width() - w) * 0.5,
+            area.top() + PAGE_MARGIN,
+        ),
         vec2(w, w * 842.0 / 595.0),
     );
     ui.painter()
@@ -2416,7 +2451,9 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut preview = PdfPreview::default();
-        preview.docs.insert(pdf_path.clone(), PdfDoc::new((0, None), 1));
+        preview
+            .docs
+            .insert(pdf_path.clone(), PdfDoc::new((0, None), 1));
         let worker = preview.ensure_worker().expect("spawn worker");
         worker.request_meta(&pdf_path, 1, &ctx);
 
@@ -2444,8 +2481,12 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut preview = PdfPreview::default();
-        preview.docs.insert(enc_path.clone(), PdfDoc::new((0, None), 1));
-        preview.docs.insert(bad_path.clone(), PdfDoc::new((0, None), 2));
+        preview
+            .docs
+            .insert(enc_path.clone(), PdfDoc::new((0, None), 1));
+        preview
+            .docs
+            .insert(bad_path.clone(), PdfDoc::new((0, None), 2));
         let worker = preview.ensure_worker().expect("spawn worker");
         worker.request_meta(&enc_path, 1, &ctx);
         worker.request_meta(&bad_path, 2, &ctx);
