@@ -397,27 +397,22 @@ pub(super) fn show(
                                 .id_salt(("pdf_embed", id)),
                         );
                         child.set_clip_rect(pane.intersect(f.viewport));
-                        let tip = fill(
-                            tr("Click to open PDF at page {n}"),
-                            &[("n", &(page_idx + 1).to_string())],
-                        );
                         let resp = child
                             .interact(
                                 img_rect,
                                 egui::Id::NULL.with(("pdf_embed_click", id)),
                                 egui::Sense::click(),
                             )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(tip);
-                        if resp.clicked() || resp.middle_clicked() {
-                            let new_tab =
-                                ui.input(|i| i.modifiers.command) || resp.middle_clicked();
+                            .on_hover_text(tr("Ctrl+click to open"));
+                        if let Some(new_tab) = crate::preview::markdown::ctrl_open(ui, &resp) {
                             state.commands.push(Command::OpenPdf {
                                 path,
                                 page: Some(page_idx + 1),
                                 selection: frag.selection,
                                 new_tab,
                             });
+                        } else if resp.clicked() {
+                            back = Some(b.block.start..b.block.start);
                         }
                         2.0 * PAD + row_h + size.y
                     }
@@ -566,12 +561,16 @@ fn what_shows(
             )),
         );
     };
+    let source = crate::preview::markdown::embed::typ_source(
+        &path,
+        state.config.typst_embed == iron_sheets_core::config::TypstEmbed::Source,
+    );
     #[cfg(feature = "pdf-view")]
-    if FileKind::from_path(&path) == FileKind::Pdf {
+    if !source && crate::pdf::is_embedded_pdf(&path) {
         state.ui.editor.pdf_embeds.insert(id, (path.clone(), frame));
         return Shown::Pdf(path);
     }
-    if FileKind::from_path(&path) != FileKind::Markdown {
+    if FileKind::from_path(&path) != FileKind::Markdown && !source {
         return Shown::Line(
             tr("Not a Markdown note: Ctrl+click the title to open it").into(),
             false,
@@ -616,9 +615,10 @@ fn what_shows(
     let Some(doc) = state.docs.get(&path) else {
         return Shown::Loading;
     };
-    let read_only =
-        depth > state.config.embed_edit_depth.min(MAX_DEPTH) || doc.text.len() > MAX_EDIT_BYTES;
-    let Some(h) = heading else {
+    let read_only = source
+        || depth > state.config.embed_edit_depth.min(MAX_DEPTH)
+        || doc.text.len() > MAX_EDIT_BYTES;
+    let Some(h) = heading.filter(|_| !source) else {
         return Shown::View(
             path,
             Nested {

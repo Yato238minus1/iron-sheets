@@ -540,3 +540,213 @@ fn an_unreadable_embed_recovers_when_its_file_changes() {
     settle(&mut h);
     shot(&mut h, "embed_recovers");
 }
+
+#[test]
+fn the_caret_on_an_embed_line_is_one_text_row_tall() {
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("Target.md"), TARGET).expect("write");
+    let host_text = "top\n\n![[Target]]\n\nafter\n";
+    let at = host_text.find("Target").unwrap_or(0);
+    let mut h = open(&fx, "Host.md", host_text, true);
+    for mode in [ViewMode::Source, ViewMode::Live] {
+        st(&mut h).commands.push(Command::SetViewMode(mode));
+        if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+            t.pending_cursor = Some(at..at);
+        }
+        settle(&mut h);
+        assert!(until(&mut h, |h| view_of(h, "Target.md").is_some()), "{mode:?}: box shown");
+        settle(&mut h);
+        let id = st(&mut h).tabs.active_tab().map(|t| t.id).expect("tab");
+        let rect = |h: &mut H, b| st(h).ui.editor.caret_rect(id, b).expect("caret");
+        let (plain, embed) = (rect(&mut h, 1), rect(&mut h, at));
+        shot(&mut h, &format!("embed_caret_{mode:?}"));
+        assert!(
+            embed.height() <= plain.height() + 1.0,
+            "{mode:?}: embed caret {embed:?} vs plain {plain:?}"
+        );
+    }
+}
+
+#[test]
+fn an_embed_with_text_on_the_next_line_is_still_a_box_in_preview() {
+    let fx = Fx::new();
+    std::fs::write(
+        fx.notes().join("x.typ"),
+        "#set page(width: 10cm, height: 4cm, fill: rgb(\"#ffe0b0\"))\n= Typst page\n",
+    )
+    .expect("typ");
+    std::fs::write(fx.notes().join("Note.md"), TARGET).expect("note");
+    for (name, text) in [("Typ.md", "![[x.typ]]\ntest\n"), ("Md.md", "![[Note]]\ntext\n")] {
+        let p = fx.notes().join(name);
+        std::fs::write(&p, text).expect("write");
+        let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+        st(&mut h).commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        st(&mut h).commands.push(Command::SetViewMode(ViewMode::Preview));
+        settle(&mut h);
+        let typ = fx.notes().join("x.typ");
+        assert!(
+            until(&mut h, |h| name != "Typ.md"
+                || st(h).ui.pdf_preview.typ_page_textures(&typ) > 0),
+            "{name}: the page box renders"
+        );
+        settle(&mut h);
+        shot(&mut h, &format!("embed-then-text-{name}"));
+        let pv = &st(&mut h).ui.md_preview;
+        let rect = |i: usize| pv.block_rects.iter().find(|(k, _)| *k == i).map(|x| x.1);
+        let (Some(embed), Some(below)) = (rect(0), rect(1)) else {
+            panic!("{name}: two blocks painted: {:?}", pv.block_rects);
+        };
+        assert!(embed.height() > 40.0, "{name}: box {embed:?}");
+        assert!(below.min.y >= embed.max.y - 0.5, "{name}: {embed:?} {below:?}");
+    }
+}
+
+fn mod_click(h: &mut H, at: Pos2, button: egui::PointerButton, mods: Modifiers) {
+    h.event(Event::ModifiersChanged(mods));
+    h.event(Event::PointerMoved(at));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: mods,
+        });
+        h.step();
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    settle(h);
+}
+
+fn page_tip(h: &mut H, at: Pos2) -> bool {
+    h.event(Event::PointerMoved(at));
+    for _ in 0..8 {
+        h.step();
+    }
+    egui_kittest::kittest::Queryable::query_all_by_label_contains(&*h, "Ctrl+click to open")
+        .next()
+        .is_some()
+}
+
+fn active_ends(h: &mut H, name: &str) -> bool {
+    st(h).tabs.active_path().is_some_and(|p| p.ends_with(name))
+}
+
+#[test]
+fn a_plain_click_on_an_embedded_page_does_not_open_it_ctrl_click_does() {
+    let fx = Fx::new();
+    let typ = fx.notes().join("Doc.typ");
+    std::fs::write(
+        &typ,
+        "#set page(width: 10cm, height: 6cm, fill: rgb(\"#ffe0b0\"))\n= One\n#pagebreak()\n= Two\n",
+    )
+    .expect("typ");
+    let text = "# Host\n\n![[Doc.typ#page=2]]\n\nafter\n";
+    let at = text.find("![[").expect("embed");
+    let mut h = open(&fx, "Host.md", text, true);
+    let host = fx.notes().join("Host.md");
+    let primary = egui::PointerButton::Primary;
+    for mode in [ViewMode::Preview, ViewMode::Source, ViewMode::Live] {
+        st(&mut h).commands.push(Command::OpenPath {
+            path: host.clone(),
+            new_tab: false,
+            line: None,
+        });
+        st(&mut h).commands.push(Command::SetViewMode(mode));
+        settle(&mut h);
+        if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+            t.pending_cursor = Some(0..0);
+        }
+        settle(&mut h);
+        assert!(
+            until(&mut h, |h| st(h).ui.pdf_preview.typ_page_textures(&typ) > 0),
+            "{mode:?}: page renders"
+        );
+        settle(&mut h);
+        let page = match mode {
+            ViewMode::Preview => st(&mut h)
+                .ui
+                .md_preview
+                .hits
+                .iter()
+                .find(|(_, k)| k == "pdf-embed")
+                .map(|(r, _)| r.center())
+                .expect("pdf-embed hit"),
+            ViewMode::Source => {
+                let line = caret(&mut h, at);
+                egui::pos2(line.left() + 80.0, line.bottom() + 2.0 * line.height() + 40.0)
+            }
+            _ => {
+                let line = caret(&mut h, at);
+                egui::pos2(line.left() + 80.0, line.top() + 120.0)
+            }
+        };
+        let tip = page_tip(&mut h, page);
+        shot(&mut h, &format!("embed-page-tip-{mode:?}"));
+        assert!(tip, "{mode:?}: tooltip at {page:?}");
+        mod_click(&mut h, page, primary, Modifiers::NONE);
+        for _ in 0..10 {
+            h.step();
+        }
+        assert!(active_ends(&mut h, "Host.md"), "{mode:?}: a plain click stays");
+        shot(&mut h, &format!("embed-page-plain-click-{mode:?}"));
+        if mode != ViewMode::Preview {
+            assert_eq!(super::own_editor::sel(&mut h).0, at..at, "caret on the embed line");
+            if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+                t.pending_cursor = Some(0..0);
+            }
+            settle(&mut h);
+        }
+        let tabs = st(&mut h).tabs.tabs.len();
+        if mode == ViewMode::Preview {
+            mod_click(&mut h, page, egui::PointerButton::Middle, Modifiers::NONE);
+            assert!(
+                until(&mut h, |h| active_ends(h, "Doc.typ")),
+                "middle click opens"
+            );
+            assert_eq!(st(&mut h).tabs.tabs.len(), tabs + 1, "in a new tab");
+            continue;
+        }
+        mod_click(&mut h, page, primary, Modifiers::COMMAND);
+        assert!(
+            until(&mut h, |h| active_ends(h, "Doc.typ")),
+            "{mode:?}: Ctrl+click opens"
+        );
+        assert_eq!(st(&mut h).tabs.tabs.len(), tabs, "{mode:?}: in this tab");
+    }
+    let img = fx.notes().join("Img.md");
+    std::fs::write(&img, "# Img\n\n![](Doc.typ#page=2)\n\nafter\n").expect("write");
+    st(&mut h).commands.push(Command::OpenPath {
+        path: img,
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    st(&mut h).commands.push(Command::SetViewMode(ViewMode::Live));
+    settle(&mut h);
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.pending_cursor = Some(0..0);
+    }
+    settle(&mut h);
+    let page = {
+        let line = caret(&mut h, 7);
+        egui::pos2(line.left() + 80.0, line.top() + 120.0)
+    };
+    let tip = page_tip(&mut h, page);
+    shot(&mut h, "embed-page-tip-live-image");
+    assert!(tip, "live image page: tooltip at {page:?}");
+    mod_click(&mut h, page, primary, Modifiers::NONE);
+    assert!(active_ends(&mut h, "Img.md"), "live image page: a plain click stays");
+    assert_eq!(super::own_editor::sel(&mut h).0, 0..0, "and is inert like a formula");
+    let tabs = st(&mut h).tabs.tabs.len();
+    mod_click(&mut h, page, primary, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(
+        until(&mut h, |h| active_ends(h, "Doc.typ")),
+        "live image page: Ctrl+Shift+click opens"
+    );
+    assert_eq!(st(&mut h).tabs.tabs.len(), tabs + 1, "in one new tab");
+}

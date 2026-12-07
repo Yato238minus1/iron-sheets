@@ -6,7 +6,7 @@ use iron_sheets_core::FileKind;
 use iron_sheets_core::config::{ThemePref, ViewMode};
 use std::time::{Duration, Instant};
 
-fn test_pdf_bytes(pages: &[(&str, (f32, f32, f32))], size_pt: [f32; 2]) -> Vec<u8> {
+pub(crate) fn test_pdf_bytes(pages: &[(&str, (f32, f32, f32))], size_pt: [f32; 2]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"%PDF-1.4\n");
     let mut offsets = Vec::new();
@@ -784,16 +784,28 @@ fn pdf_link_fragment_opens_target_page_and_embeds_in_preview_and_live() {
 
     h.event(egui::Event::PointerMoved(embed_rect.center()));
     h.step();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton {
-            pos: embed_rect.center(),
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.step();
+    for mods in [egui::Modifiers::NONE, egui::Modifiers::COMMAND] {
+        h.event(egui::Event::ModifiersChanged(mods));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: embed_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: mods,
+            });
+            h.step();
+        }
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        settle(&mut h);
+        if mods.is_none() {
+            assert_eq!(
+                h.state_mut().app().state.tabs.active_path(),
+                Some(host_path.as_path()),
+                "a plain click on the embed does not open it"
+            );
+        }
     }
-    wait_until(&mut h, "clicking pdf embed opens page 2", |h| {
+    wait_until(&mut h, "ctrl+clicking pdf embed opens page 2", |h| {
         let ready = {
             let st = &h.state_mut().app().state;
             st.tabs.active_path() == Some(pdf_path.as_path()) && st.ui.pdf_preview.in_flight() == 0

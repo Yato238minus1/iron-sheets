@@ -114,6 +114,12 @@ pub const MD_PREVIEW_ENGINES: &[(&str, &str)] = &[
     ("typst", crate::tr_noop!("Typst (PDF)")),
 ];
 
+#[cfg(all(feature = "pdf", feature = "pdf-view"))]
+pub const TYPST_EMBEDS: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Pages")),
+    ("source", crate::tr_noop!("Source")),
+];
+
 pub const VLINK_WORDS: &[(&str, &str)] = &[
     ("", crate::tr_noop!("Whole words")),
     ("start", crate::tr_noop!("Word starts")),
@@ -335,7 +341,12 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
             ),
             (
                 crate::tr_noop!("Embeds & hover"),
-                &["Embeds", "Page preview on hover", "Maximum embed depth"],
+                &[
+                    "Embeds",
+                    "Typst embeds show",
+                    "Page preview on hover",
+                    "Maximum embed depth",
+                ],
             ),
             (
                 crate::tr_noop!("Math"),
@@ -1135,6 +1146,16 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Choice(|c| &mut c.md_preview_engine, MD_PREVIEW_ENGINES),
+    ),
+    #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+    item(
+        S::Preview,
+        crate::tr_noop!("Typst embeds show"),
+        crate::tr_noop!(
+            "Pages: embeds and hover previews of .typ files show the compiled pages. Source: they show the Typst code"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.typst_embed, TYPST_EMBEDS),
     ),
     item(
         S::Preview,

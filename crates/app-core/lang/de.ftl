@@ -37,6 +37,19 @@ stashed-your-changes-and-switched-to = Änderungen gestasht und zu { $branch } g
 stashed-your-changes-untracked-files-too = Änderungen samt unversionierter Dateien gestasht und zu { $branch } gewechselt
 the-switch-did-not-run = Der Wechsel lief nicht
 
+## crates/app-core/src/settings_model.rs (Typst embeds)
+
+typst-embeds-show = Typst-Einbettungen zeigen
+pages-embeds-and-hover-previews-of = Seiten: Einbettungen und Vorschauen beim Überfahren von .typ-Dateien zeigen die kompilierten Seiten. Quelltext: sie zeigen den Typst-Code
+
+## crates/ui-egui/src/preview/md/embed.rs
+
+n-more-lines-2 =
+    { $n ->
+        [one] … { $n } weitere Zeile
+       *[other] … { $n } weitere Zeilen
+    }
+
 ## crates/ui-egui/src/preview/md/layout.rs
 
 target-loading = » { $target } (wird geladen)
@@ -1408,10 +1421,10 @@ quick-switcher = Schnellwechsler
 actual-size-100 = Originalgröße (100 %)
 cannot-open-pdf-error = PDF kann nicht geöffnet werden: { $error }
 cannot-start-pdf-renderer-error = PDF-Renderer kann nicht starten: { $error }
-click-to-open-pdf-at-page = Klicken, um PDF auf Seite { $n } zu öffnen
 copied-link = { $link } kopiert
 copy-link-to-page = Link zur Seite kopieren
 copy-link-to-selection = Link zur Auswahl kopieren
+ctrl-click-to-open = Strg+Klick zum Öffnen
 encrypted-pdf = Verschlüsseltes PDF
 find-in-pdf = Im PDF suchen
 fit-page-width-to-pane = Seitenbreite in den Bereich einpassen
@@ -1888,6 +1901,7 @@ resolution-ppi = Auflösung (ppi)
 standard = Standard
 the-compiled-document-as-pdf = Das kompilierte Dokument als PDF
 the-document-s-text-in-reading = Der Text des Dokuments in Lesereihenfolge
+typst-error-error = Typst-Fehler: { $error }
 typst-s-html-export-compiled-again = Typsts HTML-Export (wird dafür erneut kompiliert)
 vector-pages-one-file-per-page = Vektorseiten, eine Datei pro Seite, außer zusammengefasst
 an-export-of-this-note-is = Ein Export dieser Notiz läuft noch

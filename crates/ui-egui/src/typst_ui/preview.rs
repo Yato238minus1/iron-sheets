@@ -169,6 +169,110 @@ impl Default for Export {
 pub struct TypstPreview {
     views: FxHashMap<u64, TabView>,
     export: Export,
+    #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+    embeds: FxHashMap<PathBuf, EmbedFeed>,
+}
+
+#[cfg(all(feature = "pdf", feature = "pdf-view"))]
+struct EmbedFeed {
+    id: u64,
+    used: u64,
+    fed: Option<u64>,
+    shown: Option<u64>,
+    disk: Option<(String, u64)>,
+    asked: bool,
+}
+
+#[cfg(all(feature = "pdf", feature = "pdf-view"))]
+const EMBED_KEEP_FRAMES: u64 = 600;
+
+#[cfg(all(feature = "pdf", feature = "pdf-view"))]
+fn feed_embeds(me: &mut TypstPreview, state: &mut AppState, ctx: &egui::Context) {
+    use std::hash::BuildHasher;
+    let frame = ctx.cumulative_frame_nr();
+    for path in state.ui.pdf_preview.take_typ_wanted() {
+        let id = rustc_hash::FxBuildHasher.hash_one(&path) | (1 << 62);
+        let e = me.embeds.entry(path).or_insert_with(|| {
+            ctx.request_repaint();
+            EmbedFeed {
+                id,
+                used: frame,
+                fed: None,
+                shown: None,
+                disk: None,
+                asked: false,
+            }
+        });
+        e.used = frame;
+    }
+    let engine = state.typst.clone();
+    me.embeds.retain(|path, e| {
+        if e.used + EMBED_KEEP_FRAMES < frame {
+            engine.close_document(e.id);
+            return false;
+        }
+        let text = match state.docs.get(path) {
+            Some(d) => Some((
+                d.version,
+                (e.fed != Some(d.version)).then(|| d.text.clone()),
+            )),
+            None => {
+                if e.disk.is_none() {
+                    if !e.asked {
+                        state.docs.prefetch.request(path);
+                        e.asked = true;
+                    }
+                    if let Some(l) = state.docs.prefetch.take(path) {
+                        let v = iron_sheets_app_core::prefetch::text_hash(&l.text);
+                        e.disk = Some((l.text, v));
+                    } else {
+                        ctx.request_repaint_after(Duration::from_millis(50));
+                    }
+                }
+                e.disk
+                    .as_ref()
+                    .map(|(t, v)| (*v, (e.fed != Some(*v)).then(|| t.clone())))
+            }
+        };
+        if let Some((version, Some(text))) = text {
+            engine.set_document(
+                e.id,
+                Some(path.clone()),
+                root_for(&state.workspace, path),
+                text,
+                version,
+            );
+            e.fed = Some(version);
+        }
+        match engine.pdf(e.id) {
+            Some((v, Ok(bytes))) => {
+                if e.shown != Some(v) {
+                    state.ui.pdf_preview.feed_typ(path, v, bytes, ctx);
+                    state.ui.pdf_preview.set_typ_failed(path, None);
+                    e.shown = Some(v);
+                }
+            }
+            Some((_, Err(err))) => state
+                .ui
+                .pdf_preview
+                .set_typ_failed(path, Some(err.to_string())),
+            None => {
+                if let Some(snap) = engine.document(e.id).filter(|s| !s.ok && e.shown.is_none()) {
+                    let msg = snap
+                        .diagnostics
+                        .iter()
+                        .find(|d| d.error)
+                        .map(|d| format!("{}:{} {}", d.line + 1, d.column + 1, d.message))
+                        .unwrap_or_default();
+                    state.ui.pdf_preview.set_typ_failed(
+                        path,
+                        Some(fill(tr("Typst error: {error}"), &[("error", &msg)])),
+                    );
+                }
+            }
+        }
+        true
+    });
 }
 
 pub fn line_col_to_byte(text: &str, line: u32, column: u32) -> usize {
@@ -971,6 +1075,8 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     if !me.export.waiting.is_empty() || !me.export.sent.is_empty() {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
+    #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+    feed_embeds(&mut me, state, ctx);
     let go = me.export.form.as_mut().and_then(|f| export_form(ctx, f));
     state.ui.typst_preview = me;
     match go {

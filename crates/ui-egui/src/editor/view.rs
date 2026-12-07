@@ -121,9 +121,19 @@ impl Canvas<'_> {
             ..CCursor::new(self.text[r.start..at].chars().count())
         };
         Some(
-            g.pos_from_cursor(cursor)
-                .translate(self.origin.to_vec2() + egui::Vec2::Y * y),
+            self.fit(
+                &r,
+                g.pos_from_cursor(cursor)
+                    .translate(self.origin.to_vec2() + egui::Vec2::Y * y),
+            ),
         )
+    }
+
+    fn fit(&self, r: &Range<usize>, mut c: Rect) -> Rect {
+        if let Some(h) = self.live.and_then(|l| l.caret_height(r.start, r.end)) {
+            c.max.y = c.max.y.min(c.min.y + h);
+        }
+        c
     }
 
     fn grid_caret(&self, at: usize) -> Option<Rect> {
@@ -149,8 +159,11 @@ impl Canvas<'_> {
             let c = c + self.text[b..at].chars().count();
             last = Some((i, at, c));
             Some(
-                g.pos_from_cursor(CCursor::new(c))
-                    .translate(self.origin.to_vec2() + egui::Vec2::Y * y),
+                self.fit(
+                    &r,
+                    g.pos_from_cursor(CCursor::new(c))
+                        .translate(self.origin.to_vec2() + egui::Vec2::Y * y),
+                ),
             )
         })
     }
@@ -3116,8 +3129,8 @@ fn paint_carets(
         text,
         origin,
     };
-    let cursor_rect = caret_content_rect(env, text, head, entry)
-        .map(|r| r.translate(origin.to_vec2()));
+    let cursor_rect =
+        caret_content_rect(env, text, head, entry).map(|r| r.translate(origin.to_vec2()));
     let row = cursor_rect
         .filter(|_| focused)
         .map(|r| r.translate(-origin.to_vec2()));
@@ -3494,7 +3507,10 @@ fn pointer(
             return Some(b);
         }
         let (at, prefer) = canvas.cursor_at(pos).unwrap_or((0, false));
-        if live.is_some_and(|l| l.click_inert(at)) && !shift && !alt {
+        if live.is_some_and(|l| l.click_inert(at, shift && m.command))
+            && (!shift || m.command)
+            && !alt
+        {
             vs.last_press = None;
             vs.gesture = None;
             vs.inert = true;
@@ -3771,7 +3787,13 @@ mod tests {
             (Some(458.0), None)
         );
         assert_eq!(
-            reveal_with(caret(600.0), (0.0, 458.0), (400.0, 300.0), 1000.0, Some(0.5)),
+            reveal_with(
+                caret(600.0),
+                (0.0, 458.0),
+                (400.0, 300.0),
+                1000.0,
+                Some(0.5)
+            ),
             (None, None)
         );
         assert_eq!(

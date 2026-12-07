@@ -43,7 +43,7 @@ pub(crate) fn text_rows(
     }
 }
 
-#[cfg(feature = "typst")]
+#[cfg(any(feature = "typst", feature = "pdf-view"))]
 pub(crate) fn page(ui: &mut egui::Ui, area: Rect, margin: f32, fill: Color32) {
     let w = (area.width() - 2.0 * margin).max(48.0);
     let r = Rect::from_min_size(

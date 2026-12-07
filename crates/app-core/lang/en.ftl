@@ -736,6 +736,8 @@ optional-ttf-or-otf-file-used = Optional TTF or OTF file used instead; read only
 order-and-visibility-of-the-views-2 = Order and visibility of the views in the sidebar header; hidden views stay in the palette and the View menu
 outline-the-file-of-the-link = Outline the file of the link under the caret, or its nearest shown folder
 page-preview-on-hover = Page preview on hover
+pages = Pages
+pages-embeds-and-hover-previews-of = Pages: embeds and hover previews of .typ files show the compiled pages. Source: they show the Typst code
 panes-views = Panes & views
 plain-text-in-the-editor = Plain text in the editor
 plugins = Plugins
@@ -847,6 +849,7 @@ typewriter-mode = Typewriter mode
 typing = Typing
 typing-or-adds-the-closing-one = Typing ( [ {"{"} " ' ` or $ adds the closing one
 typst = Typst
+typst-embeds-show = Typst embeds show
 typst-math-in-and = Typst math in $...$ and $$...$$
 typst-pdf = Typst (PDF)
 ubuntu-sans-serif = Ubuntu (sans-serif)
@@ -1151,7 +1154,7 @@ table = Table
 cannot-open-pdf-error = Cannot open PDF: { $error }
 cannot-read-the-note-error = Cannot read the note: { $error }
 click-edit-the-embed-line-ctrl = Click: edit the embed line; Ctrl+click: open the note
-click-to-open-pdf-at-page = Click to open PDF at page { $n }
+ctrl-click-to-open = Ctrl+click to open
 embed-cycle-this-note-is-already = Embed cycle: this note is already shown above
 embed-depth-limit-open-the-note = Embed depth limit: open the note to see it
 encrypted-pdf = Encrypted PDF
@@ -1390,6 +1393,14 @@ updating-preview = Updating preview…
 ## crates/ui-egui/src/preview/md/diagram.rs
 
 diagram = Diagram
+
+## crates/ui-egui/src/preview/md/embed.rs
+
+n-more-lines-2 =
+    { $n ->
+        [one] … { $n } more line
+       *[other] … { $n } more lines
+    }
 
 ## crates/ui-egui/src/preview/md/layout.rs
 
@@ -1802,6 +1813,7 @@ standard = Standard
 the-compiled-document-as-pdf = The compiled document as PDF
 the-document-s-text-in-reading = The document's text in reading order
 the-index-is-busy-export-again = The index is busy: export again in a moment
+typst-error-error = Typst error: { $error }
 typst-s-html-export-compiled-again = Typst's HTML export (compiled again for HTML)
 vector-pages-one-file-per-page = Vector pages, one file per page unless merged
 

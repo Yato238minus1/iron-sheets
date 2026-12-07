@@ -98,6 +98,9 @@ choice!(
     MdPreviewEngine { Builtin = "", Typst = "typst" }
 );
 choice!(
+    TypstEmbed { Pages = "", Source = "source" }
+);
+choice!(
     SymbolInsertMode {
         Auto = "auto",
         Name = "name",
@@ -230,6 +233,7 @@ pub struct AppConfig {
     pub render_mermaid: bool,
     pub mermaid_render: MermaidRender,
     pub md_preview_engine: MdPreviewEngine,
+    pub typst_embed: TypstEmbed,
     pub module_kanban: bool,
     pub module_codehl: bool,
     pub module_git: bool,
@@ -397,6 +401,7 @@ impl Default for AppConfig {
             render_mermaid: true,
             mermaid_render: MermaidRender::default(),
             md_preview_engine: MdPreviewEngine::default(),
+            typst_embed: TypstEmbed::default(),
             module_kanban: true,
             module_codehl: true,
             module_git: true,
@@ -669,6 +674,20 @@ mod tests {
             (c.caret_trail_ms, c.caret_trail_opacity, c.caret_trail_width),
             (110, 0.5, 0.3)
         );
+    }
+
+    #[test]
+    fn typst_embed_defaults_to_pages_and_roundtrips() {
+        let (c, note) = AppConfig::from_json(br#"{"embed_max_depth": 3}"#, "t");
+        assert!(note.is_none() && c.typst_embed == TypstEmbed::Pages);
+        let json = serde_json::to_vec(&AppConfig {
+            typst_embed: TypstEmbed::Source,
+            ..c
+        })
+        .unwrap_or_default();
+        assert!(String::from_utf8_lossy(&json).contains(r#""typst_embed":"source""#));
+        let (back, _) = AppConfig::from_json(&json, "t");
+        assert_eq!(back.typst_embed, TypstEmbed::Source);
     }
 
     #[test]

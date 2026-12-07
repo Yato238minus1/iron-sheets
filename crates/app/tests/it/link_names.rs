@@ -139,7 +139,7 @@ fn preview_resolves_names_with_spaces_digits_and_files() {
     let pdf = link_hit(&mut h, "doc file.pdf");
     hover_ctrl(&mut h, pdf.center());
     assert!(h.query_by_label_contains("Note not found").is_none());
-    h.get_by_label_contains("No preview for this file type");
+    assert!(h.query_by_label_contains("No preview for this file type").is_none());
 }
 
 fn caret_pos(h: &mut H, byte: usize) -> Pos2 {
