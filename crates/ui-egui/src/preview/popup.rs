@@ -260,12 +260,17 @@ impl PagePopup {
             c.path = Some(idx);
         }
         let Some(Some(path)) = &c.path else { return };
-        if FileKind::from_path(path) != FileKind::Markdown {
+        let source = typ_source(state, path);
+        if FileKind::from_path(path) != FileKind::Markdown && !source {
             return;
         }
+        let shown = |t: &str| match source {
+            true => super::markdown::embed::typ_source_md(t),
+            false => t.to_string(),
+        };
         if let Some(d) = state.docs.get(path) {
             if c.text.as_ref().is_none_or(|t| t.1 != d.version) {
-                c.text = Some((d.text.clone(), d.version));
+                c.text = Some((shown(&d.text), d.version));
             }
         } else if c.text.is_none() {
             if c.polled.is_none() {
@@ -275,7 +280,7 @@ impl PagePopup {
                 c.polled = Some(Instant::now());
                 if let Some(l) = state.docs.prefetch.take(path) {
                     let v = iron_sheets_app_core::prefetch::text_hash(&l.text);
-                    c.text = Some((l.text, v));
+                    c.text = Some((shown(&l.text), v));
                     return;
                 }
             }
@@ -314,7 +319,23 @@ impl PagePopup {
                     (Some(Some(p)), _) if FileKind::from_path(p) == FileKind::Image => {
                         super::show_image_file(ui, state, p);
                     }
-                    (Some(Some(p)), _) if FileKind::from_path(p) != FileKind::Markdown => {
+                    #[cfg(feature = "pdf-view")]
+                    (Some(Some(p)), _)
+                        if !typ_source(state, p) && crate::pdf::is_embedded_pdf(p) =>
+                    {
+                        let page = c
+                            .hover
+                            .heading
+                            .as_deref()
+                            .map(iron_sheets_core::links::parse_pdf_fragment)
+                            .and_then(|f| f.page)
+                            .unwrap_or(1);
+                        page_preview(ui, state, p, page, self.depth);
+                    }
+                    (Some(Some(p)), _)
+                        if FileKind::from_path(p) != FileKind::Markdown
+                            && !typ_source(state, p) =>
+                    {
                         ui.label(tr("No preview for this file type"));
                     }
                     (Some(Some(p)), Some((text, v))) => {
@@ -358,6 +379,13 @@ impl PagePopup {
     }
 }
 
+fn typ_source(state: &AppState, path: &std::path::Path) -> bool {
+    super::markdown::embed::typ_source(
+        path,
+        state.config.typst_embed == iron_sheets_core::config::TypstEmbed::Source,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +417,49 @@ mod tests {
             None
         );
         assert_eq!(internal_target(&Tag("t".into())), None);
+    }
+}
+
+#[cfg(feature = "pdf-view")]
+fn page_preview(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    path: &std::path::Path,
+    page: usize,
+    depth: u64,
+) {
+    use std::hash::BuildHasher;
+    let slot = rustc_hash::FxBuildHasher.hash_one(("hover_page", depth));
+    let invert = state.ui.pdf_preview.embed_invert(path);
+    let size = ui.available_size();
+    match state.ui.pdf_preview.request_embed(
+        slot,
+        path,
+        page,
+        Some(size.y),
+        size.x,
+        invert,
+        ui.ctx(),
+    ) {
+        crate::pdf::PdfEmbedStatus::Ready {
+            texture: Some(t),
+            size,
+            ..
+        } => {
+            ui.centered_and_justified(|ui| ui.image((t.id(), size)));
+        }
+        crate::pdf::PdfEmbedStatus::Ready { .. } | crate::pdf::PdfEmbedStatus::Loading => {
+            let fill = crate::skeleton::fill(ui, false);
+            let area = ui.available_rect_before_wrap();
+            crate::skeleton::page(ui, area, 12.0, fill);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        crate::pdf::PdfEmbedStatus::Encrypted => {
+            ui.colored_label(ui.visuals().error_fg_color, tr("Encrypted PDF"));
+        }
+        crate::pdf::PdfEmbedStatus::Failed(e) => {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
     }
 }

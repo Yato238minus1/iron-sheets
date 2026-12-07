@@ -308,9 +308,93 @@ pub struct PdfPreview {
     worker: Option<PdfWorker>,
     worker_error: Option<String>,
     next_gen: u64,
+    typ_wanted: rustc_hash::FxHashSet<PathBuf>,
+    typ_failed: FxHashMap<PathBuf, String>,
+}
+
+pub fn is_embedded_pdf(path: &Path) -> bool {
+    use iron_sheets_core::FileKind;
+    let kind = FileKind::from_path(path);
+    kind == FileKind::Pdf
+        || (kind == FileKind::Typst && cfg!(all(feature = "typst", feature = "pdf")))
+}
+
+fn typ_key(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push("\u{0}typst");
+    PathBuf::from(s)
 }
 
 impl PdfPreview {
+    pub fn take_typ_wanted(&mut self) -> Vec<PathBuf> {
+        self.typ_wanted.drain().collect()
+    }
+
+    pub fn set_typ_failed(&mut self, path: &Path, error: Option<String>) {
+        match error {
+            Some(e) => self.typ_failed.insert(path.to_path_buf(), e),
+            None => self.typ_failed.remove(path),
+        };
+    }
+
+    pub fn feed_typ(
+        &mut self,
+        path: &Path,
+        version: u64,
+        bytes: Arc<Vec<u8>>,
+        ctx: &egui::Context,
+    ) {
+        let key = typ_key(path);
+        self.feed_memory(&key, (version + 1, None), bytes, ctx);
+    }
+
+    fn feed_memory(
+        &mut self,
+        path: &Path,
+        version_key: (u64, Option<std::time::SystemTime>),
+        bytes: Arc<Vec<u8>>,
+        ctx: &egui::Context,
+    ) {
+        if self
+            .docs
+            .get(path)
+            .is_some_and(|d| d.version_key == version_key)
+        {
+            return;
+        }
+        if self.ensure_worker().is_none() {
+            return;
+        }
+        if let Some(w) = &self.worker {
+            w.set_bytes(path, Some(bytes));
+        }
+        self.next_gen = self.next_gen.wrapping_add(1);
+        let generation = self.next_gen;
+        match self.docs.get_mut(path) {
+            Some(doc) => {
+                doc.version_key = version_key;
+                doc.generation = generation;
+                if matches!(doc.state, PdfDocState::Ready(_)) {
+                    doc.keep_as_stale();
+                } else {
+                    doc.state = PdfDocState::Loading;
+                }
+                doc.meta_requested = true;
+                if let Some(w) = &self.worker {
+                    w.invalidate(path, generation);
+                    w.request_meta(path, generation, ctx);
+                }
+            }
+            None => {
+                let mut d = PdfDoc::new(version_key, generation);
+                d.meta_requested = true;
+                self.docs.insert(path.to_path_buf(), d);
+                if let Some(w) = &self.worker {
+                    w.request_meta(path, generation, ctx);
+                }
+            }
+        }
+    }
     fn ensure_worker(&mut self) -> Option<&PdfWorker> {
         if self.worker.is_none() && self.worker_error.is_none() {
             match PdfWorker::spawn() {
@@ -387,6 +471,21 @@ impl PdfPreview {
         if let Some(err) = &self.worker_error {
             return PdfEmbedStatus::Failed(err.clone());
         }
+        let typ;
+        let path =
+            if iron_sheets_core::FileKind::from_path(path) == iron_sheets_core::FileKind::Typst {
+                self.typ_wanted.insert(path.to_path_buf());
+                if let Some(e) = self.typ_failed.get(path) {
+                    return PdfEmbedStatus::Failed(e.clone());
+                }
+                typ = typ_key(path);
+                if !self.docs.contains_key(&typ) {
+                    return PdfEmbedStatus::Loading;
+                }
+                typ.as_path()
+            } else {
+                path
+            };
         if self.ensure_worker().is_none() {
             return PdfEmbedStatus::Failed(self.worker_error.clone().unwrap_or_default());
         }
@@ -629,6 +728,10 @@ impl PdfPreview {
         self.docs.get(path).map_or(0, |d| {
             d.page_textures.len() + d.thumb_textures.len() + d.stale.len()
         })
+    }
+
+    pub fn typ_page_textures(&self, path: &Path) -> usize {
+        self.cached_page_textures(&typ_key(path))
     }
 
     pub fn cached_page_texts(&self, path: &Path) -> usize {

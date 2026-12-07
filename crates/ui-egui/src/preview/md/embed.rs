@@ -65,6 +65,41 @@ pub fn slice(doc: &Document, part: &Part) -> Range<usize> {
 }
 
 pub use iron_sheets_core::config::EmbedMode as Mode;
+use iron_sheets_core::FileKind;
+
+const TYP_SOURCE_LINES: usize = 24;
+
+pub fn typ_source(path: &Path, source: bool) -> bool {
+    FileKind::from_path(path) == FileKind::Typst
+        && (source || !cfg!(all(feature = "typst", feature = "pdf", feature = "pdf-view")))
+}
+
+pub fn typ_source_md(text: &str) -> String {
+    let ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(ticks.max(2) + 1);
+    let mut lines = text.lines();
+    let shown: Vec<&str> = lines.by_ref().take(TYP_SOURCE_LINES).collect();
+    let rest = lines.count();
+    let mut md = format!("{fence}typst\n{}\n{fence}\n", shown.join("\n"));
+    if rest > 0 {
+        md.push('\n');
+        md.push_str(&iron_sheets_app_core::i18n::trn(
+            "\u{2026} {n} more line",
+            "\u{2026} {n} more lines",
+            rest,
+        ));
+        md.push('\n');
+    }
+    md
+}
+
+fn parse_for(path: &Path, text: &str) -> Arc<Document> {
+    Arc::new(if FileKind::from_path(path) == FileKind::Typst {
+        iron_sheets_md::parse(&typ_source_md(text))
+    } else {
+        iron_sheets_md::parse(text)
+    })
+}
 
 const RESCAN: Duration = Duration::from_millis(500);
 
@@ -107,14 +142,15 @@ fn run(job: Job) -> Reply {
             Reply::Stat(p, s)
         }
         Job::Parse(p, Some((s, text))) => {
-            Reply::Parsed(p, s, Some(Arc::new(iron_sheets_md::parse(&text))))
+            let d = parse_for(&p, &text);
+            Reply::Parsed(p, s, Some(d))
         }
         Job::Parse(p, None) => {
             let s = file_stamp(&p);
             let d = (s != 0)
                 .then(|| iron_sheets_core::textio::load_text(&p).ok())
                 .flatten()
-                .map(|t| Arc::new(iron_sheets_md::parse(&t.text)));
+                .map(|t| parse_for(&p, &t.text));
             Reply::Parsed(p, s, d)
         }
     }
@@ -144,6 +180,7 @@ pub struct EmbedCache {
     pub max_depth: u32,
     pub host: u64,
     pub on_save: bool,
+    pub typ_source: bool,
     pub expanded: FxHashSet<u64>,
     docs: FxHashMap<PathBuf, (u64, Option<Arc<Document>>, u64)>,
     tick: u64,
@@ -189,7 +226,9 @@ impl EmbedCache {
             Some(Some(p)) => self.watch.get(p).map_or(0, |w| w.1) << 1 | 1,
             _ => self.res_epoch << 1,
         };
-        let settings = (self.mode as u64) << 56 ^ (self.max_depth as u64) << 48;
+        let settings = (self.mode as u64) << 56
+            ^ (self.max_depth as u64) << 48
+            ^ (self.typ_source as u64) << 40;
         (b.hash ^ self.host.rotate_left(17) ^ settings ^ epoch.wrapping_mul(0x9E37_79B9_7F4A_7C15))
             ^ self.expanded.contains(&b.hash) as u64
     }
@@ -293,6 +332,10 @@ impl EmbedCache {
         }
     }
 
+    pub fn shows_source(&self, path: &Path) -> bool {
+        typ_source(path, self.typ_source)
+    }
+
     pub fn bump_resolution(&mut self) {
         self.res_epoch += 1;
     }
@@ -394,6 +437,21 @@ mod tests {
         assert_eq!(slice(&d, &Part::Heading("Nope".into())), 0..0);
         assert_eq!(slice(&d, &Part::Block("id1".into())), 7..8);
         assert_eq!(slice(&d, &Part::Block("zz".into())), 0..0);
+    }
+
+    #[test]
+    fn typst_source_is_one_fenced_block_cut_after_a_few_lines() {
+        let d = iron_sheets_md::parse(&typ_source_md("= Title\n```raw```\n#let x = 1\n"));
+        assert_eq!(d.blocks.len(), 1);
+        let BlockKind::Typst { source } = &d.blocks[0].kind else {
+            panic!("not a typst block: {:?}", d.blocks[0].kind);
+        };
+        assert_eq!(source.trim_end(), "= Title\n```raw```\n#let x = 1");
+        let long: String = (0..30).map(|i| format!("line {i}\n")).collect();
+        let d = iron_sheets_md::parse(&typ_source_md(&long));
+        assert_eq!(d.blocks.len(), 2);
+        assert!(matches!(&d.blocks[0].kind, BlockKind::Typst { source } if source.lines().count() == TYP_SOURCE_LINES));
+        assert!(matches!(&d.blocks[1].kind, BlockKind::Paragraph(i) if i.text.contains("6 more lines")));
     }
 
     #[test]

@@ -296,7 +296,7 @@ fn worker(rx: Receiver<Job>, inner: Weak<Mutex<Inner>>, waker: Arc<dyn Waker>, i
             a.lock().take(job.key);
             continue;
         }
-        if sets.core.is_none() && !is_bundled(&job.lang) {
+        if sets.core.is_none() && !is_bundled(&job.lang) && !is_typst(&job.lang) {
             let Some(a) = inner.upgrade() else { return };
             a.lock().loading = true;
             waker.wake();
@@ -335,6 +335,10 @@ struct Sets {
 
 impl Sets {
     fn highlight(&mut self, lang: &str, text: &str, budget: Duration) -> Option<Arc<[CodeRun]>> {
+        #[cfg(feature = "typst")]
+        if is_typst(lang) {
+            return typ_runs(text);
+        }
         let ss = self.set_for(lang)?;
         let syn = find_syntax(ss, lang)?;
         #[cfg(test)]
@@ -366,6 +370,47 @@ impl Sets {
         find_syntax(core, lang)?;
         Some(core)
     }
+}
+
+fn is_typst(lang: &str) -> bool {
+    cfg!(feature = "typst") && matches!(lang, "typst" | "typ")
+}
+
+#[cfg(feature = "typst")]
+fn typ_runs(text: &str) -> Option<Arc<[CodeRun]>> {
+    use CodeClass::*;
+    use iron_sheets_typst::TypTok as T;
+    let mut toks = Vec::new();
+    iron_sheets_typst::highlight(text, &mut toks);
+    let mut out: Vec<CodeRun> = Vec::new();
+    for (r, tok) in toks {
+        let class = match tok {
+            T::Comment => Comment,
+            T::String | T::Raw => Str,
+            T::Number => Num,
+            T::Keyword | T::Heading => Kw,
+            T::Function => Func,
+            T::Label | T::Ref | T::MathDelim | T::MathOp => Type,
+            _ => continue,
+        };
+        let mut at = r.start;
+        for part in text[r].split('\n') {
+            let (a, b) = (at, at + part.trim_end_matches('\r').len());
+            at += part.len() + 1;
+            if b == a {
+                continue;
+            }
+            match out.last_mut() {
+                Some(l) if l.end as usize == a && l.class == class => l.end = b as u32,
+                _ => out.push(CodeRun {
+                    start: a as u32,
+                    end: b as u32,
+                    class,
+                }),
+            }
+        }
+    }
+    (!out.is_empty()).then(|| out.into())
 }
 
 fn is_bundled(_lang: &str) -> bool {
@@ -539,6 +584,18 @@ mod tests {
             let sample = "x = \"s\"; // c\n# c\ny = 't';\n";
             assert!(!runs(t, sample).is_empty(), "{t}: no runs");
         }
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn typst_fences_use_the_typst_highlighter() {
+        let t = "= Head\n#let x = \"s\" // c\n/* a\nb */ 42";
+        let sp = spans(t, &runs("typst", t));
+        assert!(sp.contains(&(CodeClass::Kw, "#let")), "{sp:?}");
+        assert!(sp.contains(&(CodeClass::Str, "\"s\"")), "{sp:?}");
+        assert!(sp.contains(&(CodeClass::Comment, "// c")), "{sp:?}");
+        assert!(sp.iter().all(|(_, s)| !s.contains('\n')), "{sp:?}");
+        assert_eq!(runs("typ", t), runs("typst", t));
     }
 
     #[test]

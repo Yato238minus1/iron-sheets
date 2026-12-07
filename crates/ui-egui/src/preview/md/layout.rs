@@ -1448,18 +1448,8 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
             }
             (body, h)
         }
-        BlockKind::Code { lang, text } => {
-            let runs = match env.hl.get(lang, text) {
-                CodeHl::Runs(r) => Some(r),
-                CodeHl::Pending(prev) => {
-                    pending = true;
-                    prev
-                }
-                CodeHl::Plain => None,
-            };
-            code_body(env, text, lang, st.text, w, runs.as_deref())
-        }
-        BlockKind::Typst { source } => code_body(env, source, "typst", st.text, w, None),
+        BlockKind::Code { lang, text } => highlighted(env, lang, text, w, &mut pending),
+        BlockKind::Typst { source } => highlighted(env, "typst", source, w, &mut pending),
         BlockKind::Html { text } => code_body(env, text, "html", dim(st.text, st.dark), w, None),
         BlockKind::FrontMatter { text } => {
             code_body(env, text, "front matter", dim(st.text, st.dark), w, None)
@@ -1683,6 +1673,18 @@ fn mermaid_body(
             (body, h, Some(e))
         }
     }
+}
+
+fn highlighted(env: &Env, lang: &str, text: &str, w: f32, pending: &mut bool) -> (Body, f32) {
+    let runs = match env.hl.get(lang, text) {
+        CodeHl::Runs(r) => Some(r),
+        CodeHl::Pending(prev) => {
+            *pending = true;
+            prev
+        }
+        CodeHl::Plain => None,
+    };
+    code_body(env, text, lang, env.style.text, w, runs.as_deref())
 }
 
 fn code_body(
@@ -2222,7 +2224,7 @@ fn image_block(
     let want = if wiki { wiki_size(alt) } else { None };
     let alt = if want.is_some() { "" } else { alt };
     #[cfg(feature = "pdf-view")]
-    if let Some(p) = local.as_ref().filter(|p| FileKind::from_path(p) == FileKind::Pdf) {
+    if let Some(p) = local.as_ref().filter(|p| crate::pdf::is_embedded_pdf(p)) {
         let frag = frag_str
             .map(|f| iron_sheets_core::links::parse_pdf_fragment(&percent_decode(f)))
             .unwrap_or_default();
@@ -2378,6 +2380,15 @@ fn embed_body(
         let k = FileKind::from_path(&m.path);
         matches!(k, FileKind::Markdown | FileKind::Excalidraw).then(|| (m.path.clone(), k))
     });
+    let found = found.or_else(|| {
+        let ix = env.index.try_read()?;
+        let p = ix.resolve_file(&t.name, Some(env.note)).or_else(|| {
+            ix.resolve(&t.name, Some(env.note))
+                .and_then(|id| ix.get(id))
+                .map(|m| m.path.clone())
+        })?;
+        env.embeds.shows_source(&p).then_some((p, FileKind::Typst))
+    });
     if env.stack.is_empty() {
         env.embeds.register(
             b,
@@ -2397,8 +2408,14 @@ fn embed_body(
         && let Some(path) = env
             .index
             .try_read()
-            .and_then(|ix| ix.resolve_file(&t.name, Some(env.note)))
-            .filter(|p| FileKind::from_path(p) == FileKind::Pdf)
+            .and_then(|ix| {
+                ix.resolve_file(&t.name, Some(env.note)).or_else(|| {
+                    ix.resolve(&t.name, Some(env.note))
+                        .and_then(|id| ix.get(id))
+                        .map(|m| m.path.clone())
+                })
+            })
+            .filter(|p| crate::pdf::is_embedded_pdf(p))
     {
         let frag = match &t.part {
             Part::Heading(h) => iron_sheets_core::links::parse_pdf_fragment(h),
@@ -2434,7 +2451,11 @@ fn embed_body(
             return embed_row(env, &label, Some(wiki(&t)), base);
         }
     };
-    let range = slice(&edoc, &t.part);
+    let range = if env.embeds.shows_source(&path) {
+        0..edoc.blocks.len()
+    } else {
+        slice(&edoc, &t.part)
+    };
     if range.is_empty() {
         return embed_row(
             env,

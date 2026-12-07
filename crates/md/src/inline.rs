@@ -376,6 +376,17 @@ pub(crate) fn build<'a>(root: Node<'a>, paragraph: bool) -> Inlines {
     b.finish(paragraph)
 }
 
+pub(crate) fn build_nodes<'a>(nodes: &[Node<'a>]) -> Inlines {
+    let mut b = Builder::new();
+    for &n in nodes {
+        if enter(&mut b, n) {
+            walk(&mut b, n);
+            exit(&mut b, n);
+        }
+    }
+    b.finish(true)
+}
+
 pub(crate) fn walk<'a>(b: &mut Builder, root: Node<'a>) {
     let Some(mut node) = root.first_child() else {
         return;

@@ -434,3 +434,140 @@ fn click_link_in_nested_popup_closes_the_stack() {
     assert!(active_is(&mut h, "C.md"), "link in the child followed");
     assert!(!popup_open(&mut h), "whole stack closed");
 }
+
+#[test]
+fn typst_files_show_their_pages_as_embeds_and_on_hover() {
+    let fx = Fx::new();
+    let typ = fx.notes().join("Doc.typ");
+    std::fs::write(
+        &typ,
+        "#set page(width: 10cm, height: 6cm, fill: rgb(\"#ffe0b0\"))\n= Typst page one\n#pagebreak()\n= Page two\n",
+    )
+    .expect("typ");
+    let (mut h, _) = open(
+        &fx,
+        "Host.md",
+        "# Host\n\nSee [[Doc.typ]] here.\n\n![[Doc.typ#page=2]]\n",
+    );
+    step_until(&mut h, egui::Modifiers::NONE, "embed pages", |h| {
+        h.state_mut().app().state.ui.pdf_preview.typ_page_textures(&typ) > 0
+    });
+    settle(&mut h);
+    shot(&mut h, "typst-embed-preview");
+    let l = hit(&mut h, "link:");
+    h.event(Event::PointerMoved(l.center()));
+    step_until(&mut h, egui::Modifiers::COMMAND, "popup", popup_open);
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        h.query_by_label_contains("No preview for this file type").is_none(),
+        "a .typ link previews its pages"
+    );
+    shot(&mut h, "typst-hover-preview");
+    h.event(Event::PointerMoved(egui::pos2(900.0, 650.0)));
+    step_until(&mut h, egui::Modifiers::NONE, "close", |h| !popup_open(h));
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Source));
+    settle(&mut h);
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        h.query_by_label_contains("Not a Markdown note").is_none(),
+        "the source view's embed box shows the pages too"
+    );
+    shot(&mut h, "typst-embed-source");
+}
+
+#[test]
+fn typst_embeds_show_their_source_when_set() {
+    use iron_sheets_core::config::TypstEmbed;
+    let fx = Fx::new();
+    let typ = fx.notes().join("Doc.typ");
+    std::fs::write(
+        &typ,
+        "#set page(width: 10cm, height: 6cm)\n= Typst source heading\n#let x = \"text\" // note\n",
+    )
+    .expect("typ");
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, "# Host\n\nSee [[Doc.typ]] here.\n\n![[Doc.typ]]\n\nafter\n").expect("host");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    {
+        let st = &mut h.state_mut().app().state;
+        st.config.typst_embed = TypstEmbed::Source;
+        st.commands.push(Command::OpenPath {
+            path: host,
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    }
+    let pages = |h: &mut H| h.state_mut().app().state.ui.pdf_preview.typ_page_textures(&typ);
+    step_until(&mut h, egui::Modifiers::NONE, "embed box", |h| {
+        prev(h).block_rects.iter().any(|(k, r)| *k == 2 && r.height() > 60.0)
+    });
+    let r = block_rect(&mut h, 2);
+    h.event(Event::PointerMoved(r.center()));
+    step_until(&mut h, egui::Modifiers::NONE, "source code block", |h| {
+        prev(h).hits.iter().any(|(_, l)| l == "code-copy")
+    });
+    settle(&mut h);
+    assert!(
+        !prev(&mut h).hits.iter().any(|(_, l)| l == "pdf-embed"),
+        "no page in Source mode"
+    );
+    shot(&mut h, "typst-embed-source-preview");
+    let l = hit(&mut h, "link:");
+    h.event(Event::PointerMoved(l.center()));
+    step_until(&mut h, egui::Modifiers::COMMAND, "popup", popup_open);
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        h.query_by_label_contains("No preview for this file type").is_none(),
+        "the hover shows the source"
+    );
+    shot(&mut h, "typst-embed-source-hover");
+    h.event(Event::PointerMoved(egui::pos2(900.0, 650.0)));
+    step_until(&mut h, egui::Modifiers::NONE, "close", |h| !popup_open(h));
+    for mode in [ViewMode::Source, ViewMode::Live] {
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(Command::SetViewMode(mode));
+        step_until(&mut h, egui::Modifiers::NONE, "editor box", |h| {
+            h.state_mut()
+                .app()
+                .state
+                .ui
+                .editor
+                .embed_views()
+                .iter()
+                .any(|v| v.1 == typ)
+        });
+        settle(&mut h);
+        assert!(
+            h.query_by_label_contains("Not a Markdown note").is_none(),
+            "the {mode:?} box shows the source"
+        );
+        shot(&mut h, &format!("typst-embed-source-{mode:?}"));
+    }
+    assert_eq!(pages(&mut h), 0, "nothing compiled in Source mode");
+    h.state_mut().app().state.config.typst_embed = TypstEmbed::Pages;
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    step_until(&mut h, egui::Modifiers::NONE, "pages again", |h| pages(h) > 0);
+    settle(&mut h);
+    shot(&mut h, "typst-embed-back-to-pages");
+}

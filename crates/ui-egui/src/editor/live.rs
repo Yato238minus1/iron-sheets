@@ -381,9 +381,12 @@ impl Live {
         })
     }
 
-    pub(super) fn click_inert(&self, at: usize) -> bool {
-        self.shown_block(at)
-            .is_some_and(|(b, key)| b.kind != BlockKind::Table && self.has_edit_button(b, *key))
+    pub(super) fn click_inert(&self, at: usize, ctrl_shift: bool) -> bool {
+        self.shown_block(at).is_some_and(|(b, key)| {
+            b.kind != BlockKind::Table
+                && self.has_edit_button(b, *key)
+                && (!ctrl_shift || matches!(b.kind, BlockKind::Image { .. }))
+        })
     }
 
     fn has_edit_button(&self, b: &Block, key: u64) -> bool {
@@ -573,6 +576,10 @@ impl Live {
     fn block_at(&self, start: usize) -> Option<&(Block, u64)> {
         let i = self.blocks.partition_point(|b| b.0.range.end < start);
         self.blocks.get(i).filter(|(b, _)| b.range.start <= start)
+    }
+
+    pub(super) fn caret_height(&self, start: usize, end: usize) -> Option<f32> {
+        matches!(self.unit(start, end), UnitLook::Boxed(_)).then_some(self.row_h)
     }
 
     pub(super) fn unit(&self, start: usize, end: usize) -> UnitLook {
@@ -1050,15 +1057,10 @@ impl Live {
                     .interact(
                         r,
                         ui.scope_id().with(("live_pdf", *key)),
-                        egui::Sense::click(),
+                        egui::Sense::hover(),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(fill(
-                        tr("Click to open PDF at page {n}"),
-                        &[("n", &page_1based.to_string())],
-                    ));
-                if resp.clicked() || resp.middle_clicked() {
-                    let new_tab = ui.input(|i| i.modifiers.command) || resp.middle_clicked();
+                    .on_hover_text(tr("Ctrl+click to open"));
+                if let Some(new_tab) = crate::preview::markdown::ctrl_open(ui, &resp) {
                     p.open_pdf = Some(OpenPdf {
                         path: path.clone(),
                         page: *page_1based,
@@ -1680,7 +1682,7 @@ fn image_look(
     };
     drop(ix);
     #[cfg(feature = "pdf-view")]
-    if iron_sheets_core::FileKind::from_path(&path) == iron_sheets_core::FileKind::Pdf {
+    if crate::pdf::is_embedded_pdf(&path) {
         let frag = frag_str
             .map(|f| iron_sheets_core::links::parse_pdf_fragment(&percent_decode(f)))
             .unwrap_or_default();

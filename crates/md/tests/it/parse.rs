@@ -843,3 +843,43 @@ fn heading_slugs_join_soft_breaks_with_a_space_only() {
         .collect();
     assert_eq!(slugs, ["two-lines", "ab"]);
 }
+
+#[test]
+fn embed_lines_split_paragraphs() {
+    let d = parse_checked("![[x.typ]]\ntest\n");
+    assert_eq!(kinds(&d), ["embed", "p"]);
+    assert_eq!(d.blocks[0].lines, 0..1);
+    assert_eq!(d.blocks[1].lines, 1..2);
+    assert_eq!(para(&d, 1).text, "test");
+
+    let d = parse_checked("above\n![[Note]]\n\nnext\n");
+    assert_eq!(kinds(&d), ["p", "embed", "p"]);
+    assert_eq!(para(&d, 0).text, "above");
+    assert_eq!(d.blocks[1].lines, 1..2);
+
+    let d = parse_checked("a\nb\n![[Note#Head]]\n![[Other]]\nc **d**\n");
+    assert_eq!(kinds(&d), ["p", "embed", "embed", "p"]);
+    assert_eq!(para(&d, 0).text, "a\nb");
+    assert_eq!(d.blocks[0].lines, 0..2);
+    assert_eq!(d.blocks[2].lines, 3..4);
+    assert_eq!(d.blocks[3].lines, 4..5);
+    assert_eq!(styles_of(para(&d, 3), Style::BOLD), ["d"]);
+
+    let d = parse_checked("x ![[Note]]\ny ![[Other]] z\n");
+    assert_eq!(kinds(&d), ["p"]);
+
+    let d = parse_checked("![b](a.svg)\n![[c.png]]\ntext\n");
+    assert_eq!(kinds(&d), ["p"]);
+
+    let d = parse_checked("> ![[Note]]\n> quoted\n");
+    assert_eq!(kinds(&d), ["embed", "p"]);
+    assert_eq!(d.blocks[1].lines, 1..2);
+    let d = parse_checked("`a\nb`\n![[N]]\nc\n");
+    assert_eq!(kinds(&d), ["p", "embed", "p"]);
+    let lines: Vec<_> = d.blocks.iter().map(|b| b.lines.clone()).collect();
+    assert_eq!(lines, [0..2, 2..3, 3..4]);
+
+    let d = parse_checked("- a\n  ![[N]]\n  b\n");
+    let embed = d.blocks.iter().find(|b| matches!(b.kind, BlockKind::Embed { .. }));
+    assert_eq!(embed.map(|b| b.lines.clone()), Some(1..2));
+}

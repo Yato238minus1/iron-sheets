@@ -30,7 +30,7 @@ mod caret;
 #[path = "md/diagram.rs"]
 mod diagram;
 #[path = "md/embed.rs"]
-mod embed;
+pub(crate) mod embed;
 #[path = "md/images.rs"]
 pub(crate) mod images;
 #[path = "md/layout.rs"]
@@ -1927,16 +1927,10 @@ fn paint_pdf(ui: &mut egui::Ui, pc: &mut Pc, p: &PdfBody, at: Pos2, id: Id) {
         r
     };
     pc.hits.push((click_r, "pdf-embed".into()));
-    let tip = fill(
-        tr("Click to open PDF at page {n}"),
-        &[("n", &p.page_1based.to_string())],
-    );
     let resp = ui
-        .interact(click_r, id.with("pdf-embed"), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(tip);
-    if resp.clicked() || resp.middle_clicked() {
-        let new_tab = ui.input(|i| i.modifiers.command) || resp.middle_clicked();
+        .interact(click_r, id.with("pdf-embed"), Sense::hover())
+        .on_hover_text(tr("Ctrl+click to open"));
+    if let Some(new_tab) = ctrl_open(ui, &resp) {
         pc.cmds.push(Command::OpenPdf {
             path: p.path.clone(),
             page: Some(p.page_1based),
@@ -1944,6 +1938,28 @@ fn paint_pdf(ui: &mut egui::Ui, pc: &mut Pc, p: &PdfBody, at: Pos2, id: Id) {
             new_tab,
         });
     }
+}
+
+#[cfg(feature = "pdf-view")]
+pub(crate) fn ctrl_open(ui: &egui::Ui, resp: &egui::Response) -> Option<bool> {
+    let on_top = ui
+        .input(|i| i.pointer.interact_pos())
+        .is_some_and(|p| ui.ctx().layer_id_at(p) == Some(resp.layer_id));
+    if !resp.contains_pointer() || !on_top {
+        return None;
+    }
+    let (cmd, shift, click, middle) = ui.input(|i| {
+        (
+            i.modifiers.command,
+            i.modifiers.shift,
+            i.pointer.primary_clicked(),
+            i.pointer.button_clicked(egui::PointerButton::Middle),
+        )
+    });
+    if cmd {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    ((cmd && click) || middle).then_some(shift || middle)
 }
 
 fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id: Id) {
@@ -2438,6 +2454,7 @@ impl MarkdownPreview {
         e.max_depth = state.config.embed_max_depth;
         e.host = path_hash(path);
         e.on_save = state.config.mermaid_render == MermaidRender::OnSave;
+        e.typ_source = state.config.typst_embed == iron_sheets_core::config::TypstEmbed::Source;
         e.poll();
         if let Some(g) = index.try_read().map(|ix| ix.generation()) {
             if e.refresh(&state.docs, g) {
