@@ -17,6 +17,11 @@ pub(super) fn open_pdf(
         && let Some(tab) = state.tabs.tabs.get_mut(idx)
     {
         tab.pending_pdf = Some(crate::tabs::PdfTarget { page, selection });
+        if FileKind::from_path(&tab.path) == FileKind::Typst
+            && tab.view == iron_sheets_core::config::ViewMode::Source
+        {
+            tab.view = iron_sheets_core::config::ViewMode::Split;
+        }
     }
 }
 
@@ -342,7 +347,15 @@ pub(super) fn open_link(
     }
     match found {
         #[cfg(feature = "pdf-view")]
-        Some((path, _)) if FileKind::from_path(&path) == FileKind::Pdf => {
+        Some((path, _))
+            if FileKind::from_path(&path) == FileKind::Pdf
+                || (FileKind::from_path(&path) == FileKind::Typst
+                    && heading.is_some_and(|h| {
+                        iron_sheets_core::links::parse_pdf_fragment(h)
+                            .page
+                            .is_some()
+                    })) =>
+        {
             let target = heading.map(iron_sheets_core::links::parse_pdf_fragment);
             open_pdf(
                 state,

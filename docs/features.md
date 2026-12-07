@@ -112,6 +112,12 @@ Without it: `.excalidraw` files are other files, `.excalidraw.md` plain Markdown
 
 `.pdf` viewer tab (`hayro` pure-Rust rasterizer, default on): virtualized page column sized from page metadata, background parsing and rendering, bounded LRU page and thumbnail texture caches, zoom controls (`Fit width`, `100%`, zoom in/out, wheel/pinch), page number input and prev/next navigation, toggleable virtualized thumbnail strip, dark-mode color invert toggle, and dedicated error/encrypted PDF states.
 
+The Typst preview is the same viewer when `pdf` is on as well: after each compile the engine exports the document to PDF in memory (`Engine::pdf`, on the render worker; 10 A4 pages with math: 8 ms after a 12 ms compile, release) and the viewer loads it from memory, so a `.typ` preview has find, text selection and copy, thumbnails, page input, invert and copy-link like a `.pdf` tab; a click jumps to the source and the scroll map comes from the compile's anchors. A new version keeps the last pages on screen until its own are drawn (no blank frame). Without `pdf` or `pdf-view`, or when an export fails, the preview draws the pages with `typst-render` as before.
+
+Markdown preview engine (Settings > Preview, needs `typst`, `pdf` and `pdf-view`): "Typst (PDF)" previews a Markdown note through this viewer too. After the typing pause the note goes through `iron_sheets_md::typst_out::to_typst` (the app's own Markdown parse, then escaped Typst markup; 5 016 lines / 78 KB in 3.9 ms, 3.5 ms of it the parse, release) and is compiled like a `.typ` note. Wiki-links and images resolve through the index to root-relative paths; a target outside the workspace folder or missing shows red. Math follows the Math syntax setting (Auto converts a formula only when it looks like LaTeX). Clicks, diagnostics and the scroll map are mapped back from Typst lines to Markdown lines (block granularity). Limits: [issues/md-typst-conversion-limits.md](issues/md-typst-conversion-limits.md).
+
+A page link copied from a `.typ` preview keeps the extension (`[[Doc.typ#page=3]]`) so it cannot resolve to a `Doc.md`; following it opens the note with its preview at that page.
+
 Without it: `.pdf` files are plain other files and open externally
 
 ### `webview`

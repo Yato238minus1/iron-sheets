@@ -132,6 +132,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         .docs
         .get(&path)
         .map_or_else(|| FileKind::from_path(&path), |d| d.kind);
+    #[cfg(all(feature = "typst", feature = "pdf", feature = "pdf-view"))]
+    if kind == FileKind::Markdown
+        && state.config.md_preview_engine == iron_sheets_core::config::MdPreviewEngine::Typst
+    {
+        let mut p = std::mem::take(&mut state.ui.typst_preview);
+        p.show(ui, state, tab_index);
+        state.ui.typst_preview = p;
+        return;
+    }
     match kind {
         FileKind::Markdown => {
             let mut p = std::mem::take(&mut state.ui.md_preview);

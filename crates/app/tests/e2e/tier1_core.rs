@@ -1004,6 +1004,11 @@ fn t1_f4_tree_move_rewrites_links() {
 }
 
 #[cfg(feature = "typst")]
+fn viewer_ready(h: &H) -> bool {
+    !cfg!(all(feature = "pdf", feature = "pdf-view")) || has_label(h, "Invert")
+}
+
+#[cfg(feature = "typst")]
 #[test]
 fn t1_f5_typst_note_live_compile_and_zoom() {
     let _env = read_env_lock();
@@ -1016,8 +1021,8 @@ fn t1_f5_typst_note_live_compile_and_zoom() {
     wait_until(
         &mut h,
         Duration::from_secs(30),
-        "Typst 1 page compiled",
-        |h| has_label(h, "1 page") && !has_label(h, "compiling..."),
+        "Typst 1 page compiled and shown",
+        |h| has_label(h, "1 page") && !has_label(h, "compiling...") && viewer_ready(h),
     );
 
     click_label(&mut h, "100%");
@@ -1159,8 +1164,8 @@ fn t1_f5_typst_page_click_jumps_to_source() {
     wait_until(
         &mut h,
         Duration::from_secs(30),
-        "ClickJump.typ compiled",
-        |h| has_label_contains(h, " page") && !has_label(h, "compiling..."),
+        "ClickJump.typ compiled and shown",
+        |h| has_label_contains(h, " page") && !has_label(h, "compiling...") && viewer_ready(h),
     );
     settle(&mut h);
     let ed_top = editor_rect(&h).min + egui::vec2(6.0, 6.0);

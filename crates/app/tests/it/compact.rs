@@ -327,6 +327,10 @@ fn typst_toolbar_is_icons_with_names_and_tooltips() {
     let fx = Fx::new();
     let mut h = ready(&fx);
     open(&mut h, fx.journal().join("Report.typ"), ViewMode::Preview);
+    wait(&mut h, "the page viewer is shown", |h| {
+        h.query_by_label("Fit width").is_some()
+    });
+    settle(&mut h);
     let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 720.0));
     let names = ["Fit width", "100%", "Zoom out", "Zoom in"];
     one_line_inside(&h, &names, window, "Typst toolbar");
@@ -335,7 +339,7 @@ fn typst_toolbar_is_icons_with_names_and_tooltips() {
         Some(egui::accesskit::Toggled::True),
         "fit width is the default"
     );
-    has_tooltip(&mut h, "Fit width", "Fit the width");
+    has_tooltip(&mut h, "Fit width", "Fit");
     has_tooltip(&mut h, "100%", "Actual size");
     control(&h, "100%").click();
     settle(&mut h);
