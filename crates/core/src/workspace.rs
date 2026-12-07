@@ -111,6 +111,8 @@ pub struct DockLayout {
     pub windows: Vec<DockNode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub geoms: Vec<crate::config::AuxWindowGeom>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<DockNode>,
 }
 
 pub const DOCK_MAX_DEPTH: usize = 8;
@@ -189,7 +191,8 @@ impl DockLayout {
                 geoms.extend(self.geoms.get(i).copied());
             }
         }
-        if main.is_none() && windows.is_empty() {
+        let sidebar = self.sidebar.as_ref().and_then(|n| n.map(&mut f, 0));
+        if main.is_none() && windows.is_empty() && sidebar.is_none() {
             return None;
         }
         Some(DockLayout {
@@ -199,18 +202,23 @@ impl DockLayout {
             }),
             windows,
             geoms,
+            sidebar,
         })
     }
 
     pub fn hash_into(&self, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         self.main.hash_into(h);
+        (self.windows.len(), self.sidebar.is_some()).hash(h);
         for w in &self.windows {
             w.hash_into(h);
         }
         let pt = |v: f32| v.round() as i64;
         for g in &self.geoms {
             (pt(g.width), pt(g.height), g.x.map(pt), g.y.map(pt)).hash(h);
+        }
+        if let Some(s) = &self.sidebar {
+            s.hash_into(h);
         }
     }
 }
@@ -547,6 +555,7 @@ mod tests {
             main: split(0.3, leaf(&[0], 0), leaf(&[1], 0)),
             windows: vec![leaf(&[2], 0)],
             geoms: vec![],
+            sidebar: None,
         });
         let json = serde_json::to_string(&ws).unwrap();
         assert_eq!(serde_json::from_str::<Workspace>(&json).unwrap(), ws);
@@ -567,25 +576,60 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_layout_round_trips_maps_and_old_layouts_load_without_it() {
+        let l = DockLayout {
+            main: leaf(&[0, 9], 0),
+            windows: vec![],
+            geoms: vec![],
+            sidebar: Some(split(0.5, leaf(&[9, 8], 1), leaf(&[7], 0))),
+        };
+        let json = serde_json::to_string(&l).unwrap();
+        assert_eq!(serde_json::from_str::<DockLayout>(&json).unwrap(), l);
+        let old = r#"{"main":{"leaf":{"tabs":[0],"active":0}}}"#;
+        assert_eq!(
+            serde_json::from_str::<DockLayout>(old).unwrap().sidebar,
+            None
+        );
+        let mapped = l.map(Some).unwrap();
+        assert_eq!(
+            mapped.sidebar,
+            Some(split(0.5, leaf(&[8], 0), leaf(&[7], 0))),
+            "a view docked twice stays where the main area has it"
+        );
+        let only_side = DockLayout {
+            main: leaf(&[], 0),
+            sidebar: Some(leaf(&[7], 0)),
+            ..l
+        };
+        assert_eq!(
+            only_side.map(Some).and_then(|m| m.sidebar),
+            Some(leaf(&[7], 0))
+        );
+    }
+
+    #[test]
     fn dock_layout_map_drops_bad_tabs_and_prunes() {
         let in_range = |n: u64| (n < 3).then_some(n + 10);
         let l = DockLayout {
             main: leaf(&[0, 7, 1, 0], 2),
             windows: vec![],
             geoms: vec![],
+            sidebar: None,
         };
         assert_eq!(
             l.map(in_range),
             Some(DockLayout {
                 main: leaf(&[10, 11], 1),
                 windows: vec![],
-                geoms: vec![]
+                geoms: vec![],
+                sidebar: None,
             })
         );
         let l = DockLayout {
             main: split(0.5, leaf(&[9], 0), split(2.0, leaf(&[0], 0), leaf(&[1], 0))),
             windows: vec![],
             geoms: vec![],
+            sidebar: None,
         };
         assert_eq!(
             l.map(in_range).unwrap().main,
@@ -595,6 +639,7 @@ mod tests {
             main: split(f32::NAN, leaf(&[0], 5), leaf(&[1], 0)),
             windows: vec![],
             geoms: vec![],
+            sidebar: None,
         };
         assert_eq!(
             l.map(in_range).unwrap().main,
@@ -605,6 +650,7 @@ mod tests {
             main: leaf(&[0], 0),
             windows: vec![leaf(&[8], 0), leaf(&[0, 2], 0)],
             geoms: vec![],
+            sidebar: None,
         };
         assert_eq!(
             l.map(in_range).unwrap().windows,
@@ -615,20 +661,23 @@ mod tests {
             main: leaf(&[5], 0),
             windows: vec![leaf(&[1], 0)],
             geoms: vec![],
+            sidebar: None,
         };
         assert_eq!(
             l.map(in_range),
             Some(DockLayout {
                 main: leaf(&[], 0),
                 windows: vec![leaf(&[11], 0)],
-                geoms: vec![]
+                geoms: vec![],
+                sidebar: None,
             })
         );
         assert_eq!(
             DockLayout {
                 main: leaf(&[5], 0),
                 windows: vec![],
-                geoms: vec![]
+                geoms: vec![],
+                sidebar: None,
             }
             .map(in_range),
             None
@@ -641,6 +690,7 @@ mod tests {
             main: deep,
             windows: vec![],
             geoms: vec![],
+            sidebar: None,
         }
         .map(Some)
         .unwrap();
@@ -675,6 +725,7 @@ mod tests {
             main: leaf(&[0], 0),
             windows: vec![leaf(&[8], 0), leaf(&[1], 0), leaf(&[2], 0)],
             geoms: vec![g(400.0), g(500.0), g(600.0)],
+            sidebar: None,
         };
         let json = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<DockLayout>(&json).unwrap(), l);

@@ -189,6 +189,8 @@ mod sidebar_width;
 #[cfg(all(feature = "calendar", feature = "git", feature = "typst"))]
 #[path = "it/sidecollapse.rs"]
 mod sidecollapse;
+#[path = "it/sidepane_dock.rs"]
+mod sidepane_dock;
 #[cfg(feature = "spell")]
 #[path = "it/spell.rs"]
 mod spell;

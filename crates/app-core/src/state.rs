@@ -72,6 +72,24 @@ impl SidebarView {
             SidebarView::Plugins => "plugins",
         }
     }
+
+    pub const TAB_BASE: u64 = u64::MAX - 0xFF;
+    const STABLE: [&'static str; 8] = [
+        "files", "search", "outline", "links", "symbols", "git", "calendar", "plugins",
+    ];
+
+    pub fn tab_id(self) -> u64 {
+        let i = Self::STABLE
+            .iter()
+            .position(|s| *s == self.id())
+            .unwrap_or(0);
+        Self::TAB_BASE + i as u64
+    }
+
+    pub fn from_tab_id(id: u64) -> Option<SidebarView> {
+        let s = Self::STABLE.get(usize::try_from(id.checked_sub(Self::TAB_BASE)?).ok()?)?;
+        Self::ALL.iter().copied().find(|v| v.id() == *s)
+    }
 }
 
 pub struct StatusMsg {
@@ -871,7 +889,15 @@ fn session_parts(
         .map(|t| t.id)
         .collect();
     Session {
-        dock: dock.and_then(|l| l.map(|id| stored.iter().position(|s| *s == id).map(|i| i as u64))),
+        dock: dock.and_then(|l| {
+            l.map(|id| {
+                stored
+                    .iter()
+                    .position(|s| *s == id)
+                    .map(|i| i as u64)
+                    .or_else(|| SidebarView::from_tab_id(id).map(|_| id))
+            })
+        }),
         tabs: tabs
             .tabs
             .iter()
@@ -1068,6 +1094,7 @@ impl CoreMut<'_> {
             },
             windows: Vec::new(),
             geoms: Vec::new(),
+            sidebar: None,
         });
         self.tabs.recent = self
             .workspace
@@ -1105,10 +1132,13 @@ impl CoreMut<'_> {
             });
             ids.push(tab.id);
         }
-        *self.dock_layout = s
-            .dock
-            .as_ref()
-            .and_then(|l| l.map(|i| usize::try_from(i).ok().and_then(|i| ids.get(i).copied())));
+        *self.dock_layout = s.dock.as_ref().and_then(|l| {
+            l.map(|i| {
+                SidebarView::from_tab_id(i)
+                    .map(|_| i)
+                    .or_else(|| usize::try_from(i).ok().and_then(|i| ids.get(i).copied()))
+            })
+        });
         if let Some(l) = self.dock_layout.clone() {
             *self.dock_restore = Some(l);
         }
@@ -1497,6 +1527,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sidebar_views_have_stable_tab_ids_apart_from_note_tabs() {
+        for &v in SidebarView::ALL {
+            assert_eq!(SidebarView::from_tab_id(v.tab_id()), Some(v));
+            assert!(v.tab_id() >= SidebarView::TAB_BASE);
+        }
+        assert_eq!(SidebarView::Search.tab_id(), SidebarView::TAB_BASE + 1);
+        assert_eq!(SidebarView::from_tab_id(7), None);
+        assert_eq!(SidebarView::from_tab_id(u64::MAX), None);
+    }
+
+    #[test]
     fn async_persistence_coalesces_respects_sync_barrier_and_preserves_empty_invariant() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
@@ -1591,6 +1632,7 @@ mod tests {
             main: split(leaf(vec![c, blank]), leaf(vec![a, b])),
             windows: vec![],
             geoms: vec![],
+            sidebar: Some(leaf(vec![SidebarView::Outline.tab_id()])),
         });
         assert_ne!(
             st.compute_session_sig(),
@@ -1626,6 +1668,7 @@ mod tests {
             main: split(leaf(vec![c]), leaf(vec![a, b])),
             windows: vec![],
             geoms: vec![],
+            sidebar: Some(leaf(vec![SidebarView::Outline.tab_id()])),
         });
         assert_eq!((&st.dock_restore, &st.dock_layout), (&want, &want));
         st.load_workspace(Workspace::new("Other"));
@@ -1635,7 +1678,8 @@ mod tests {
                 Some(DockLayout {
                     main: leaf(vec![]),
                     windows: vec![],
-                    geoms: vec![]
+                    geoms: vec![],
+                    sidebar: None,
                 }),
                 None
             )

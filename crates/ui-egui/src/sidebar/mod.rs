@@ -201,17 +201,19 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
             let r = crate::icons::tab(ui, icon(v), tr(label), state.sidebar_view == v, None);
             ui.ctx()
                 .accesskit_node_builder(r.id, |b| b.set_description(tr(hint)));
-            if r.on_hover_ui(|ui| {
+            let r = r.on_hover_ui(|ui| {
                 ui.label(crate::tab_ui::tip_with_key(
                     &state.keymap,
                     tr(label),
                     &id(v),
                 ));
                 ui.weak(tr(hint));
-            })
-            .clicked()
-            {
+            });
+            if r.clicked() {
                 chosen = Some(v);
+            }
+            if r.interact(egui::Sense::drag()).dragged() {
+                state.ui.dock.strip_drag = Some(v.tab_id());
             }
         }
         if mask.count_ones() < views.len() as u32 {
@@ -253,10 +255,18 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
         state.commands.push(Command::SetSidebarView(v));
     }
     ui.separator();
-    if state.sidebar_view != SidebarView::Files {
-        files::finish_close(state);
-    }
-    match state.sidebar_view {
+    crate::dock::show_side(ui, state);
+}
+
+pub fn show_view(ui: &mut egui::Ui, state: &mut AppState, v: SidebarView) {
+    let other = state.focus_sidebar && v != state.sidebar_view;
+    state.focus_sidebar &= !other;
+    view(ui, state, v);
+    state.focus_sidebar |= other;
+}
+
+fn view(ui: &mut egui::Ui, state: &mut AppState, v: SidebarView) {
+    match v {
         SidebarView::Files => files::show(ui, state),
         SidebarView::Search => {
             let mut p = std::mem::take(&mut state.ui.search);
