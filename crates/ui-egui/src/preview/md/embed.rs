@@ -181,7 +181,11 @@ pub struct EmbedCache {
     pub host: u64,
     pub on_save: bool,
     pub typ_source: bool,
+    pub max_rows: u32,
+    pub page_w: u32,
+    pub page_h: u32,
     pub expanded: FxHashSet<u64>,
+    nested_gen: u64,
     docs: FxHashMap<PathBuf, (u64, Option<Arc<Document>>, u64)>,
     tick: u64,
     targets: FxHashMap<u64, Option<PathBuf>>,
@@ -211,7 +215,7 @@ fn has_image(b: &Block) -> bool {
 }
 
 impl EmbedCache {
-    fn slot(&self, b: &Block) -> u64 {
+    pub fn slot(&self, b: &Block) -> u64 {
         b.hash ^ self.host.rotate_left(17)
     }
 
@@ -226,11 +230,40 @@ impl EmbedCache {
             Some(Some(p)) => self.watch.get(p).map_or(0, |w| w.1) << 1 | 1,
             _ => self.res_epoch << 1,
         };
-        let settings = (self.mode as u64) << 56
-            ^ (self.max_depth as u64) << 48
-            ^ (self.typ_source as u64) << 40;
-        (b.hash ^ self.host.rotate_left(17) ^ settings ^ epoch.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-            ^ self.expanded.contains(&b.hash) as u64
+        let settings = std::hash::BuildHasher::hash_one(
+            &rustc_hash::FxBuildHasher,
+            (
+                self.mode as u8,
+                self.max_depth,
+                self.typ_source,
+                self.max_rows,
+                self.page_w,
+                self.page_h,
+                self.expanded.contains(&self.slot(b)),
+            ),
+        );
+        let nested = match b.kind {
+            BlockKind::Embed { .. } => self.nested_gen.wrapping_mul(0xA076_1D64_78BD_642F),
+            _ => 0,
+        };
+        b.hash
+            ^ self.host.rotate_left(17)
+            ^ settings
+            ^ nested
+            ^ epoch.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+
+    pub fn is_open(&self, key: u64) -> bool {
+        (self.mode == Mode::Collapsed) == self.expanded.contains(&key)
+    }
+
+    pub fn toggle(&mut self, key: u64, top_level: bool) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+        if !top_level {
+            self.nested_gen += 1;
+        }
     }
 
     fn send(&mut self, job: Job) {

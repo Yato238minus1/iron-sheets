@@ -750,3 +750,362 @@ fn a_plain_click_on_an_embedded_page_does_not_open_it_ctrl_click_does() {
     );
     assert_eq!(st(&mut h).tabs.tabs.len(), tabs + 1, "in one new tab");
 }
+
+fn span(h: &mut H, mode: ViewMode, after: usize) -> Option<(f32, f32)> {
+    if mode == ViewMode::Preview {
+        let pv = &st(h).ui.md_preview;
+        let rect = |i: usize| {
+            pv.block_rects
+                .iter()
+                .find(|(k, _)| *k == i)
+                .map(|(_, r)| *r)
+        };
+        return Some((rect(0)?.top(), rect(1)?.height()));
+    }
+    let id = super::own_editor::tab_id(h);
+    let e = &st(h).ui.editor;
+    let (first, below) = (e.caret_rect(id, 0)?, e.caret_rect(id, after)?);
+    Some((first.top(), below.top() - first.top()))
+}
+
+fn fold_rect(h: &H, label: &str) -> Option<egui::Rect> {
+    egui_kittest::kittest::Queryable::query_by_label(h, label).map(|n| n.rect())
+}
+
+fn show_host(h: &mut H, host: &Path, mode: ViewMode) {
+    st(h).commands.push(Command::OpenPath {
+        path: host.to_path_buf(),
+        new_tab: false,
+        line: None,
+    });
+    st(h).commands.push(Command::SetViewMode(mode));
+    settle(h);
+    if let Some(t) = st(h).tabs.active_tab_mut() {
+        t.pending_cursor = Some(0..0);
+    }
+    settle(h);
+}
+
+#[cfg(feature = "pdf-view")]
+const TYP: &str =
+    "#set page(width: 10cm, height: 6cm, fill: rgb(\"#ffe0b0\"))\n= One\n#pagebreak()\n= Two\n";
+
+#[cfg(feature = "pdf-view")]
+#[test]
+fn every_embed_folds_to_its_title_row_and_back_in_each_view() {
+    use iron_sheets_core::config::TypstEmbed;
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("Target.md"), TARGET).expect("write");
+    std::fs::write(fx.notes().join("Doc.typ"), TYP).expect("typ");
+    std::fs::write(
+        fx.notes().join("Paper.pdf"),
+        super::pdf::test_pdf_bytes(&[("Paper page", (0.3, 0.5, 0.9))], [300.0, 200.0]),
+    )
+    .expect("pdf");
+    let mut h = open(&fx, "Start.md", "start\n", true);
+    let cases = [
+        ("Target", "Target.md", TypstEmbed::Pages, "note"),
+        ("Doc.typ#page=2", "Doc.typ", TypstEmbed::Pages, "typst-page"),
+        ("Paper.pdf", "Paper.pdf", TypstEmbed::Pages, "pdf"),
+        ("Doc.typ", "Doc.typ", TypstEmbed::Source, "typst-source"),
+    ];
+    let (typ_path, pdf_path) = (fx.notes().join("Doc.typ"), fx.notes().join("Paper.pdf"));
+    for (link, file, typ, kind) in cases {
+        st(&mut h).config.typst_embed = typ;
+        let loaded = |h: &mut H| match kind {
+            "typst-page" => st(h).ui.pdf_preview.typ_page_textures(&typ_path) > 0,
+            "pdf" => st(h).ui.pdf_preview.cached_page_textures(&pdf_path) > 0,
+            _ => true,
+        };
+        let host = fx.notes().join(format!("Host-{kind}.md"));
+        let text = format!("top\n\n![[{link}]]\n\nafter\n");
+        std::fs::write(&host, &text).expect("host");
+        let after = text.find("after").unwrap_or(0);
+        let (collapse, expand) = (format!("Collapse {file}"), format!("Expand {file}"));
+        for mode in [ViewMode::Preview, ViewMode::Source, ViewMode::Live] {
+            show_host(&mut h, &host, mode);
+            let ready = until(&mut h, |h| {
+                loaded(h)
+                    && span(h, mode, after).is_some_and(|s| s.1 > 100.0)
+                    && fold_rect(h, &collapse).is_some()
+            });
+            settle(&mut h);
+            let open = span(&mut h, mode, after);
+            assert!(
+                ready,
+                "{kind} {mode:?}: expanded with a fold control: {open:?}"
+            );
+            let Some((top, open)) = open else { continue };
+            shot(&mut h, &format!("embed-fold-{kind}-{mode:?}-open"));
+            let r = fold_rect(&h, &collapse).expect("collapse control");
+            mod_click(
+                &mut h,
+                r.center(),
+                egui::PointerButton::Primary,
+                Modifiers::NONE,
+            );
+            let shut = until(&mut h, |h| fold_rect(h, &expand).is_some());
+            settle(&mut h);
+            shot(&mut h, &format!("embed-fold-{kind}-{mode:?}-closed"));
+            let (top2, closed) = span(&mut h, mode, after).expect("laid out");
+            assert!(shut, "{kind} {mode:?}: the control turns into Expand");
+            assert!(
+                closed + 50.0 < open,
+                "{kind} {mode:?}: collapsed to the title row: {closed} vs {open}"
+            );
+            assert!(
+                (top - top2).abs() < 0.5,
+                "{kind} {mode:?}: content above stays: {top} {top2}"
+            );
+            assert!(
+                active_ends(&mut h, &format!("Host-{kind}.md")),
+                "{kind} {mode:?}: the fold click opens nothing"
+            );
+            let r = fold_rect(&h, &expand).expect("expand control");
+            mod_click(
+                &mut h,
+                r.center(),
+                egui::PointerButton::Primary,
+                Modifiers::NONE,
+            );
+            let back = until(&mut h, |h| {
+                span(h, mode, after).is_some_and(|s| (s.1 - open).abs() < 1.0)
+            });
+            assert!(
+                back,
+                "{kind} {mode:?}: expands again: {:?} vs {open}",
+                span(&mut h, mode, after)
+            );
+        }
+    }
+}
+
+#[test]
+fn collapsed_mode_starts_every_pane_folded() {
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("Target.md"), TARGET).expect("write");
+    let text = "top\n\n![[Target]]\n\nafter\n";
+    let after = text.find("after").unwrap_or(0);
+    let mut h = open(&fx, "Start.md", "start\n", true);
+    st(&mut h).config.embed_mode = iron_sheets_core::config::EmbedMode::Collapsed;
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, text).expect("host");
+    for mode in [ViewMode::Preview, ViewMode::Source, ViewMode::Live] {
+        show_host(&mut h, &host, mode);
+        assert!(
+            until(&mut h, |h| fold_rect(h, "Expand Target.md").is_some()),
+            "{mode:?}: starts collapsed"
+        );
+        settle(&mut h);
+        let (_, closed) = span(&mut h, mode, after).expect("laid out");
+        shot(&mut h, &format!("embed-collapsed-mode-{mode:?}"));
+        let r = fold_rect(&h, "Expand Target.md").expect("expand control");
+        mod_click(
+            &mut h,
+            r.center(),
+            egui::PointerButton::Primary,
+            Modifiers::NONE,
+        );
+        assert!(
+            until(&mut h, |h| span(h, mode, after)
+                .is_some_and(|s| s.1 > closed + 50.0)),
+            "{mode:?}: started as the title row only: {closed} vs {:?}",
+            span(&mut h, mode, after)
+        );
+        let r = fold_rect(&h, "Collapse Target.md").expect("collapse control");
+        mod_click(
+            &mut h,
+            r.center(),
+            egui::PointerButton::Primary,
+            Modifiers::NONE,
+        );
+    }
+}
+
+#[cfg(feature = "pdf-view")]
+#[test]
+fn size_settings_change_the_embed_boxes() {
+    let fx = Fx::new();
+    let long: String = (0..60).map(|i| format!("line {i}\n\n")).collect();
+    std::fs::write(fx.notes().join("Long.md"), &long).expect("write");
+    std::fs::write(fx.notes().join("Doc.typ"), TYP).expect("typ");
+    let mut h = open(&fx, "Start.md", "start\n", true);
+    let host = fx.notes().join("Host.md");
+    let text = "top\n\n![[Long]]\n\nafter\n";
+    std::fs::write(&host, text).expect("host");
+    let after = text.find("after").unwrap_or(0);
+    let pages = fx.notes().join("Pages.md");
+    let ptext = "top\n\n![[Doc.typ]]\n\nafter\n";
+    std::fs::write(&pages, ptext).expect("pages");
+    let pafter = ptext.find("after").unwrap_or(0);
+    let measure = |h: &mut H, path: &Path, mode: ViewMode, at: usize| {
+        show_host(h, path, mode);
+        until(h, |h| span(h, mode, at).is_some_and(|s| s.1 > 100.0));
+        for _ in 0..3 {
+            settle(h);
+        }
+        span(h, mode, at).map_or(0.0, |s| s.1)
+    };
+    for mode in [ViewMode::Source, ViewMode::Preview] {
+        let tall = measure(&mut h, &host, mode, after);
+        st(&mut h).config.embed_max_rows = 8;
+        let short = measure(&mut h, &host, mode, after);
+        assert!(
+            short + 100.0 < tall,
+            "{mode:?}: max rows caps the box: {short} vs {tall}"
+        );
+        st(&mut h).config.embed_max_rows = 40;
+        let natural = measure(&mut h, &pages, mode, pafter);
+        st(&mut h).config.page_embed_height = 400;
+        let high = measure(&mut h, &pages, mode, pafter);
+        shot(&mut h, &format!("embed-page-height-400-{mode:?}"));
+        assert!(
+            high > natural + 100.0,
+            "{mode:?}: the default height grows the page: {high} vs {natural}"
+        );
+        st(&mut h).config.page_embed_width = 30;
+        let narrow = measure(&mut h, &pages, mode, pafter);
+        shot(&mut h, &format!("embed-page-width-30-{mode:?}"));
+        assert!(
+            narrow + 100.0 < high,
+            "{mode:?}: the width cap shrinks the page: {narrow} vs {high}"
+        );
+        st(&mut h).config.page_embed_width = 100;
+        st(&mut h).config.page_embed_height = 0;
+    }
+}
+
+#[cfg(feature = "pdf-view")]
+#[test]
+fn a_preview_page_embed_has_a_title_row_that_opens_on_ctrl_click() {
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("Doc.typ"), TYP).expect("typ");
+    let text = "top\n\n![[Doc.typ#page=2]]\n\nafter\n";
+    let mut h = open(&fx, "Start.md", "start\n", true);
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, text).expect("host");
+    show_host(&mut h, &host, ViewMode::Preview);
+    let title = |h: &mut H| {
+        st(h)
+            .ui
+            .md_preview
+            .hits
+            .iter()
+            .find(|(_, k)| k.starts_with("pdf-embed-title:"))
+            .cloned()
+    };
+    assert!(
+        until(&mut h, |h| title(h)
+            .is_some_and(|t| t.1.contains("Page 2 of 2"))),
+        "title: {:?}",
+        title(&mut h)
+    );
+    let (r, t) = title(&mut h).expect("title");
+    assert!(t.contains("\u{BB} Doc.typ \u{203A} Page 2 of 2"), "{t}");
+    shot(&mut h, "embed-page-title-preview");
+    let at = egui::pos2(r.center().x + 40.0, r.center().y);
+    mod_click(&mut h, at, egui::PointerButton::Primary, Modifiers::NONE);
+    assert!(
+        active_ends(&mut h, "Host.md"),
+        "a plain click on the title opens nothing"
+    );
+    mod_click(&mut h, at, egui::PointerButton::Primary, Modifiers::COMMAND);
+    assert!(
+        until(&mut h, |h| active_ends(h, "Doc.typ")),
+        "Ctrl+click on the title opens the file"
+    );
+}
+
+fn fold_rects(h: &H, label: &str) -> Vec<egui::Rect> {
+    let mut v: Vec<egui::Rect> = egui_kittest::kittest::Queryable::query_all_by_label(h, label)
+        .map(|n| n.rect())
+        .collect();
+    v.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    v
+}
+
+fn click_at(h: &mut H, at: Pos2) {
+    mod_click(h, at, egui::PointerButton::Primary, Modifiers::NONE);
+}
+
+#[test]
+fn two_identical_embeds_fold_one_at_a_time_and_settle() {
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("Target.md"), TARGET).expect("write");
+    let text = "top\n\n![[Target]]\n\n![[Target]]\n\nafter\n";
+    let first = text.find("![[").unwrap_or(0);
+    let second = text.rfind("![[").unwrap_or(0);
+    let after = text.find("after").unwrap_or(0);
+    let mut h = open(&fx, "Start.md", "start\n", true);
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, text).expect("host");
+    for mode in [ViewMode::Source, ViewMode::Live] {
+        show_host(&mut h, &host, mode);
+        assert!(
+            until(&mut h, |h| fold_rects(h, "Collapse Target.md").len() == 2),
+            "{mode:?}: two open boxes"
+        );
+        settle(&mut h);
+        let r = fold_rects(&h, "Collapse Target.md")[0];
+        click_at(&mut h, r.center());
+        settle(&mut h);
+        settle(&mut h);
+        shot(&mut h, &format!("embed-fold-twin-{mode:?}"));
+        assert!(
+            !wants_immediate_repaint(&h),
+            "{mode:?}: no repaint loop after folding one of two"
+        );
+        let folded = caret(&mut h, second).top() - caret(&mut h, first).top();
+        let open = caret(&mut h, after).top() - caret(&mut h, second).top();
+        assert!(
+            folded + 50.0 < open,
+            "{mode:?}: only the first folded: {folded} vs {open}"
+        );
+        assert_eq!(fold_rects(&h, "Expand Target.md").len(), 1, "{mode:?}");
+        let r = fold_rects(&h, "Expand Target.md")[0];
+        click_at(&mut h, r.center());
+    }
+}
+
+#[test]
+fn folding_an_embed_inside_an_embed_folds_only_that_one_in_preview() {
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("B.md"), "# B\n\nbody of b\n\nmore of b\n").expect("b");
+    std::fs::write(fx.notes().join("A.md"), "# A\n\n![[B]]\n").expect("a");
+    let text = "top\n\n![[B]]\n\n![[A]]\n\nafter\n";
+    let mut h = open(&fx, "Start.md", "start\n", true);
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, text).expect("host");
+    show_host(&mut h, &host, ViewMode::Preview);
+    assert!(
+        until(&mut h, |h| fold_rects(h, "Collapse B.md").len() == 2),
+        "top-level and nested B"
+    );
+    settle(&mut h);
+    let height = |h: &mut H, i: usize| {
+        st(h)
+            .ui
+            .md_preview
+            .block_rects
+            .iter()
+            .find(|(k, _)| *k == i)
+            .map(|(_, r)| r.height())
+            .unwrap_or(0.0)
+    };
+    let (b0, a0) = (height(&mut h, 1), height(&mut h, 2));
+    let nested = fold_rects(&h, "Collapse B.md")[1];
+    click_at(&mut h, nested.center());
+    settle(&mut h);
+    shot(&mut h, "embed-fold-nested-preview");
+    let (b1, a1) = (height(&mut h, 1), height(&mut h, 2));
+    assert!(
+        (b1 - b0).abs() < 0.5,
+        "top-level B stays open: {b0} -> {b1}"
+    );
+    assert!(a1 + 20.0 < a0, "A shrinks by its folded B: {a0} -> {a1}");
+    let shut = fold_rects(&h, "Expand B.md");
+    assert!(
+        shut.len() == 1 && shut[0].top() > nested.top() - 1.0,
+        "the nested one is folded: {shut:?}"
+    );
+}

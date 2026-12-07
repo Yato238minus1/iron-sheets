@@ -1870,7 +1870,34 @@ fn paint_excalidraw(ui: &mut egui::Ui, pc: &mut Pc, e: &ExcalidrawBody, at: Pos2
 }
 
 #[cfg(feature = "pdf-view")]
-fn paint_pdf(ui: &mut egui::Ui, pc: &mut Pc, p: &PdfBody, at: Pos2, id: Id) {
+fn paint_pdf(ui: &mut egui::Ui, pc: &mut Pc, p: &PdfBody, mut at: Pos2, id: Id) {
+    if let Some((title, key)) = &p.title {
+        let sel = pc.sel.take();
+        paint_tb(ui, pc, at, title, id.with("title"), 0);
+        pc.sel = sel;
+        let th = title.size().y;
+        let row = Rect::from_min_max(at + vec2(th * 1.2, 0.0), at + title.size());
+        pc.hits
+            .push((row, format!("pdf-embed-title:{}", title.galley.text())));
+        let resp = ui
+            .interact(row, id.with("pdf-title"), Sense::hover())
+            .on_hover_text(tr("Ctrl+click to open"));
+        if let Some(new_tab) = ctrl_open(ui, &resp) {
+            pc.cmds.push(Command::OpenPdf {
+                path: p.path.clone(),
+                page: Some(p.page_1based),
+                selection: p.selection,
+                new_tab,
+            });
+        }
+        let open = !(p.size.y == 0.0 && p.err.is_none());
+        let arrow = Rect::from_min_size(at, vec2(th * 1.2, th));
+        fold_toggle(ui, pc, arrow, id, (*key, &p.path, open));
+        at.y += th + 4.0;
+        if !open {
+            return;
+        }
+    }
     let (bx, by) = (at.x, at.y);
     let r = Rect::from_min_size(at, p.size);
     if p.size.y > 0.0 {
@@ -1962,6 +1989,32 @@ pub(crate) fn ctrl_open(ui: &egui::Ui, resp: &egui::Response) -> Option<bool> {
     ((cmd && click) || middle).then_some(shift || middle)
 }
 
+fn fold_toggle(
+    ui: &mut egui::Ui,
+    pc: &mut Pc,
+    arrow: Rect,
+    id: Id,
+    (key, file, open): (u64, &Path, bool),
+) {
+    pc.hits.push((arrow, "embed-fold".into()));
+    let rs = ui.interact(arrow, id.with("toggle"), Sense::click());
+    let name = file
+        .file_name()
+        .map(|f| f.to_string_lossy())
+        .unwrap_or_default();
+    let label = match open {
+        true => fill(tr("Collapse {name}"), &[("name", &name)]),
+        false => fill(tr("Expand {name}"), &[("name", &name)]),
+    };
+    rs.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    if rs.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if rs.clicked() {
+        pc.toggle = Some(key);
+    }
+}
+
 fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id: Id) {
     let st = pc.style;
     ui.painter().rect_filled(frame, 4.0, st.code_bg);
@@ -1978,13 +2031,7 @@ fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id:
     pc.sel = sel;
     if let Some(h) = e.toggle {
         let arrow = Rect::from_min_size(title_pos, vec2(e.title.size().y * 1.2, e.title.size().y));
-        let rs = ui.interact(arrow, id.with("toggle"), Sense::click());
-        if rs.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if rs.clicked() {
-            pc.toggle = Some(h);
-        }
+        fold_toggle(ui, pc, arrow, id, (h, &e.path, e.open));
     }
     let y0 = title_pos.y + e.title.size().y + 4.0;
     let mut n = base;
@@ -2355,9 +2402,12 @@ impl MarkdownPreview {
             self.show_viewers(&ctx, &mut out.cmds);
         }
         if let Some(h) = out.toggled {
-            if !self.core.embeds.expanded.remove(&h) {
-                self.core.embeds.expanded.insert(h);
-            }
+            let top = docp.blocks.iter().any(|b| {
+                callout_key(b) == h
+                    || (matches!(b.kind, BlockKind::Embed { .. })
+                        && self.core.embeds.slot(b) == h)
+            });
+            self.core.embeds.toggle(h, top);
             rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
             ctx.request_repaint();
         }
@@ -2455,6 +2505,9 @@ impl MarkdownPreview {
         e.host = path_hash(path);
         e.on_save = state.config.mermaid_render == MermaidRender::OnSave;
         e.typ_source = state.config.typst_embed == iron_sheets_core::config::TypstEmbed::Source;
+        e.max_rows = state.config.embed_max_rows;
+        e.page_w = state.config.page_embed_width;
+        e.page_h = state.config.page_embed_height;
         e.poll();
         if let Some(g) = index.try_read().map(|ix| ix.generation()) {
             if e.refresh(&state.docs, g) {

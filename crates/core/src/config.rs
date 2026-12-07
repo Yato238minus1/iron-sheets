@@ -206,6 +206,9 @@ pub struct AppConfig {
     pub embed_max_depth: u32,
     pub embed_edit_depth: u32,
     pub embed_in_source: bool,
+    pub embed_max_rows: u32,
+    pub page_embed_width: u32,
+    pub page_embed_height: u32,
     pub default_view: ViewMode,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
@@ -375,6 +378,9 @@ impl Default for AppConfig {
             embed_max_depth: 2,
             embed_edit_depth: 2,
             embed_in_source: true,
+            embed_max_rows: 40,
+            page_embed_width: 100,
+            page_embed_height: 0,
             default_view: ViewMode::Split,
             sidebar_visible: true,
             sidebar_width: 260.0,
@@ -705,6 +711,32 @@ mod tests {
         .unwrap_or_default();
         let (back, _) = AppConfig::from_json(&json, "t");
         assert!(back.embed_edit_depth == 4 && !back.embed_in_source);
+    }
+
+    #[test]
+    fn embed_size_options_default_and_roundtrip() {
+        let (c, note) = AppConfig::from_json(br#"{"embed_max_depth": 3}"#, "t");
+        assert!(
+            note.is_none()
+                && (c.embed_max_rows, c.page_embed_width, c.page_embed_height) == (40, 100, 0),
+            "an old config gets the defaults"
+        );
+        let json = serde_json::to_vec(&AppConfig {
+            embed_max_rows: 12,
+            page_embed_width: 50,
+            page_embed_height: 300,
+            ..c
+        })
+        .unwrap_or_default();
+        let (back, _) = AppConfig::from_json(&json, "t");
+        assert_eq!(
+            (
+                back.embed_max_rows,
+                back.page_embed_width,
+                back.page_embed_height
+            ),
+            (12, 50, 300)
+        );
     }
 
     #[test]

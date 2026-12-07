@@ -174,9 +174,7 @@ pub fn compute_embed_size(page_size_pt: [f32; 2], height: Option<f32>, max_w: f3
 }
 
 pub fn page_scroll_offset(pages: &[PageSpan], page_idx: usize, margin: f32) -> f32 {
-    pages
-        .get(page_idx)
-        .map_or(0.0, |p| (p.y - margin).max(0.0))
+    pages.get(page_idx).map_or(0.0, |p| (p.y - margin).max(0.0))
 }
 
 pub fn match_scroll_offset(
@@ -336,7 +334,14 @@ mod tests {
             h: 792.0,
         };
         assert_eq!(
-            match_scroll_offset(span, [50.0, 200.0, 120.0, 220.0], [612.0, 792.0], 1300.0, 1900.0, 4000.0),
+            match_scroll_offset(
+                span,
+                [50.0, 200.0, 120.0, 220.0],
+                [612.0, 792.0],
+                1300.0,
+                1900.0,
+                4000.0
+            ),
             None
         );
         let off = match_scroll_offset(
@@ -364,5 +369,13 @@ mod tests {
         let [w3, h3] = compute_embed_size([612.0, 792.0], Some(2000.0), 300.0);
         assert!((w3 - 300.0).abs() < 0.01);
         assert!((w3 / h3 - 612.0 / 792.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_loading_placeholder_has_the_size_of_a_letter_page() {
+        let p = super::super::placeholder_size(Some(4000.0), 300.0);
+        let [w, h] = compute_embed_size([612.0, 792.0], Some(4000.0), 300.0);
+        assert_eq!((p.x, p.y), (w, h));
+        assert!(p.y < 400.0, "capped by the width: {p:?}");
     }
 }

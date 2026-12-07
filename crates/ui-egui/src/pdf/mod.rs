@@ -312,6 +312,24 @@ pub struct PdfPreview {
     typ_failed: FxHashMap<PathBuf, String>,
 }
 
+pub fn page_label(page: usize, count: Option<usize>) -> String {
+    match count {
+        Some(m) => fill(
+            tr("Page {n} of {m}"),
+            &[
+                ("n", &page.clamp(1, m.max(1)).to_string()),
+                ("m", &m.to_string()),
+            ],
+        ),
+        None => fill(tr("Page {n}"), &[("n", &page.max(1).to_string())]),
+    }
+}
+
+pub fn placeholder_size(height: Option<f32>, max_w: f32) -> egui::Vec2 {
+    let [w, h] = state::compute_embed_size([612.0, 792.0], Some(height.unwrap_or(180.0)), max_w);
+    vec2(w, h)
+}
+
 pub fn is_embedded_pdf(path: &Path) -> bool {
     use iron_sheets_core::FileKind;
     let kind = FileKind::from_path(path);
@@ -721,6 +739,13 @@ impl PdfPreview {
         match self.docs.get(path).map(|d| &d.state) {
             Some(PdfDocState::Ready(m)) => Some(m.page_sizes_pt.len()),
             _ => None,
+        }
+    }
+
+    pub fn embed_page_count(&self, path: &Path) -> Option<usize> {
+        match iron_sheets_core::FileKind::from_path(path) {
+            iron_sheets_core::FileKind::Typst => self.page_count(&typ_key(path)),
+            _ => self.page_count(path),
         }
     }
 

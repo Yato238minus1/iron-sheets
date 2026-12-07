@@ -966,6 +966,12 @@ math-colour = Farbe für Formeln
 math-in-the-editor = Formeln im Editor
 math-syntax = Formelsyntax
 maximum-embed-depth = Maximale Einbettungstiefe
+maximum-embed-height-rows = Maximale Einbettungshöhe (Zeilen)
+note-embeds-show-at-most-this = ![[Notiz]]-Einbettungen zeigen höchstens so viele Zeilen: im Editor scrollt der Kasten, die Vorschau endet mit einem Link zur Notiz
+page-embed-width-of-pane = Breite eingebetteter Seiten (% des Bereichs)
+embedded-pdf-and-typst-pages-are = Eingebettete PDF- und Typst-Seiten sind höchstens so breit, im Editor wie in der Vorschau
+default-page-embed-height-px-0 = Standardhöhe eingebetteter Seiten (px, 0 = natürlich)
+height-of-embedded-pdf-and-typst = Höhe eingebetteter PDF- und Typst-Seiten ohne #height= oder |BxH-Größe; 0 behält die eigene Größe der Seite
 mermaid-blocks-as-images-off-shows = ```mermaid-Blöcke als Bilder; aus: der Code wird gezeigt
 middle-click-pastes-the-selection = Mittelklick fügt die Auswahl ein
 month-grid-in-the-sidebar-clicking = Monatsansicht in der Seitenleiste; ein Klick auf einen Tag öffnet oder erstellt seine Tagesnotiz (Befehl: Heutige Tagesnotiz öffnen)
@@ -1435,6 +1441,9 @@ next-page = Nächste Seite
 open-externally = Extern öffnen
 open-in-the-default-app = In der Standard-App öffnen
 page-n = Seite { $n }
+page-n-of-m = Seite { $n } von { $m }
+collapse-name = { $name } einklappen
+expand-name = { $name } ausklappen
 page-number = Seitennummer
 password-protected-pdf-files-are-not = Passwortgeschützte PDF-Dateien werden nicht unterstützt.
 pdf-has-no-pages = PDF hat keine Seiten
