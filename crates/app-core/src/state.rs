@@ -17,7 +17,9 @@ use iron_sheets_core::index::Indexer;
 use iron_sheets_core::paths::AppDirs;
 use iron_sheets_core::tree::{TreeCacheSnapshot, TreeModel};
 use iron_sheets_core::watch::{FsEvent, Watcher};
-use iron_sheets_core::workspace::{DockLayout, Session, TabState, Workspace, WorkspaceStore};
+use iron_sheets_core::workspace::{
+    DockLayout, PdfZoom, Session, TabState, Workspace, WorkspaceStore,
+};
 use parking_lot::{Condvar, Mutex};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -894,6 +896,16 @@ fn session_parts(
                     Vec::new()
                 },
                 hist_pos: if t.history.len() > 1 { t.hist_pos } else { 0 },
+                preview_line: (t.view == ViewMode::Preview)
+                    .then(|| t.spot().preview_line)
+                    .flatten(),
+                split_ratio: if t.split_ratio.is_finite() {
+                    t.split_ratio
+                } else {
+                    0.5
+                },
+                split_modes: t.split_modes,
+                pdf: t.pdf,
             })
             .collect(),
         active,
@@ -914,6 +926,16 @@ fn compute_session_sig_parts(
         t.path.hash(&mut h);
         (t.view as u8).hash(&mut h);
         t.web.as_ref().map(|w| &w.url).hash(&mut h);
+        t.split_ratio.to_bits().hash(&mut h);
+        (t.split_modes.0 as u8, t.split_modes.1 as u8).hash(&mut h);
+        if let Some(p) = t.pdf {
+            let zoom = match p.zoom {
+                PdfZoom::FitWidth => -1.0,
+                PdfZoom::FitHeight => -2.0,
+                PdfZoom::Scale(z) => z,
+            };
+            (zoom.to_bits(), p.invert, p.page as i32).hash(&mut h);
+        }
     }
     tabs.active
         .map(|a| {
@@ -1072,6 +1094,15 @@ impl CoreMut<'_> {
             if !t.history.is_empty() {
                 tab.set_history(t.history.clone(), Vec::new(), t.hist_pos);
             }
+            tab.split_ratio = t.split_ratio;
+            tab.split_modes = t.split_modes;
+            tab.pdf = t.pdf;
+            tab.restore = t.preview_line.map(|l| crate::tabs::Restore {
+                editor: None,
+                preview: Some(l),
+                frames: crate::tabs::RESTORE_FRAMES,
+                fresh: true,
+            });
             ids.push(tab.id);
         }
         *self.dock_layout = s
@@ -1609,6 +1640,57 @@ mod tests {
                 None
             )
         );
+    }
+
+    #[test]
+    fn pdf_view_split_and_preview_line_survive_a_restart() {
+        use iron_sheets_core::workspace::PdfView;
+        let dir = tempfile::tempdir().unwrap();
+        let (home, root) = (dir.path().join("home"), dir.path().join("vault"));
+        std::fs::create_dir_all(&root).unwrap();
+        let opts = || {
+            let mut o = AppOptions::new(AppDirs::at(&home));
+            o.paths = vec![root.clone()];
+            o.workspace = Some("Pdf".into());
+            o
+        };
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let (pdf, md) = (root.join("a.pdf"), root.join("b.md"));
+        std::fs::write(&pdf, "%PDF").unwrap();
+        std::fs::write(&md, "x").unwrap();
+        st.tabs.open(&pdf, true, false, ViewMode::Preview);
+        st.tabs.open(&md, true, false, ViewMode::Preview);
+        let sig = st.compute_session_sig();
+        let view = PdfView {
+            zoom: PdfZoom::FitHeight,
+            page: 2.5,
+            invert: true,
+        };
+        st.tabs.tabs[0].pdf = Some(view);
+        let sig2 = st.compute_session_sig();
+        assert_ne!(sig2, sig, "a pdf view change marks the session dirty");
+        st.tabs.tabs[1].split_ratio = 0.3;
+        st.tabs.tabs[1].split_modes = (ViewMode::Preview, ViewMode::Source);
+        assert_ne!(st.compute_session_sig(), sig2, "a split change too");
+        st.tabs.tabs[1].preview_scroll.map =
+            crate::scrollsync::ScrollMap::from_points(vec![(0.0, 0.0), (10.0, 1000.0)]);
+        st.tabs.tabs[1].preview_scroll.offset = 500.0;
+        st.tabs.tabs[0].split_ratio = f32::NAN;
+        st.flush_session();
+        drop(st);
+        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let t = |p: &Path| st.tabs.tabs.iter().find(|t| t.path == p).unwrap();
+        assert_eq!((t(&pdf).pdf, t(&pdf).split_ratio), (Some(view), 0.5));
+        assert!(
+            st.docs.get(&pdf).is_none(),
+            "the pdf is not loaded at startup"
+        );
+        let m = t(&md);
+        assert_eq!(
+            (m.split_ratio, m.split_modes, m.pdf),
+            (0.3, (ViewMode::Preview, ViewMode::Source), None)
+        );
+        assert_eq!(m.restore.and_then(|r| r.preview), Some(5.0));
     }
 
     #[test]

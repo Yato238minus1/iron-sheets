@@ -18,6 +18,29 @@ pub struct TabState {
     pub history: Vec<PathBuf>,
     #[serde(skip_serializing_if = "is_zero")]
     pub hist_pos: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_line: Option<f32>,
+    pub split_ratio: f32,
+    pub split_modes: (ViewMode, ViewMode),
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<PdfView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfZoom {
+    #[default]
+    FitWidth,
+    FitHeight,
+    Scale(f32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PdfView {
+    pub zoom: PdfZoom,
+    pub page: f32,
+    pub invert: bool,
 }
 
 #[allow(
@@ -38,6 +61,10 @@ impl Default for TabState {
             url: None,
             history: Vec::new(),
             hist_pos: 0,
+            preview_line: None,
+            split_ratio: 0.5,
+            split_modes: (ViewMode::Source, ViewMode::Preview),
+            pdf: None,
         }
     }
 }
@@ -460,6 +487,39 @@ mod tests {
                 .unwrap()
                 .contains("url"),
             "a note's tab writes no url"
+        );
+    }
+
+    #[test]
+    fn pdf_and_pane_state_round_trip_and_old_tabs_get_defaults() {
+        let old: TabState = serde_json::from_str(r#"{"path":"a.pdf"}"#).unwrap();
+        assert_eq!(
+            (old.pdf, old.preview_line, old.split_ratio),
+            (None, None, 0.5)
+        );
+        for zoom in [PdfZoom::FitWidth, PdfZoom::FitHeight, PdfZoom::Scale(1.5)] {
+            let t = TabState {
+                pdf: Some(PdfView {
+                    zoom,
+                    page: 3.25,
+                    invert: true,
+                }),
+                preview_line: Some(12.5),
+                split_ratio: 0.3,
+                split_modes: (ViewMode::Preview, ViewMode::Source),
+                ..TabState::default()
+            };
+            let json = serde_json::to_string(&t).unwrap();
+            assert_eq!(serde_json::from_str::<TabState>(&json).unwrap(), t);
+        }
+        let partial: TabState =
+            serde_json::from_str(r#"{"path":"a.pdf","pdf":{"invert":true}}"#).unwrap();
+        assert_eq!(
+            partial.pdf,
+            Some(PdfView {
+                invert: true,
+                ..PdfView::default()
+            })
         );
     }
 

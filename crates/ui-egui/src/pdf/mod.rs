@@ -15,7 +15,8 @@ use state::{
     LruCache, MAX_PAGE_TEXTS, MAX_PAGE_TEXTURES, MAX_THUMB_TEXTURES, MAX_ZOOM, MIN_ZOOM,
     PAGE_MARGIN, PageLayout, THUMB_LABEL_H, THUMB_STRIP_WIDTH, THUMB_WIDTH, ZOOM_DEBOUNCE_MS,
     ZoomMode, bucket_scale, compute_page_layout, compute_thumb_layout, current_page_index,
-    effective_zoom, match_scroll_offset, page_scroll_offset, visible_page_range, zoom_bucket,
+    effective_zoom, match_scroll_offset, page_position, page_scroll_offset, position_offset,
+    visible_page_range, zoom_bucket,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -278,6 +279,8 @@ pub struct PdfTabState {
     pub find: PdfFindState,
     pub shown: Option<PathBuf>,
     pub pending_offset: Option<f32>,
+    pub pos: Option<f32>,
+    pub pending_pos: Option<f32>,
 }
 
 impl Default for PdfTabState {
@@ -304,6 +307,8 @@ impl Default for PdfTabState {
             find: PdfFindState::default(),
             shown: None,
             pending_offset: None,
+            pos: None,
+            pending_pos: None,
         }
     }
 }
@@ -871,7 +876,7 @@ impl PdfPreview {
         tab_index: usize,
         mut memory: Option<(MemoryPdf, &mut SyncIo)>,
     ) {
-        let (tab_id, path, is_active, pending_pdf) = {
+        let (tab_id, path, is_active, pending_pdf, saved) = {
             let Some(tab) = state.tabs.tabs.get_mut(tab_index) else {
                 return;
             };
@@ -880,6 +885,7 @@ impl PdfPreview {
                 tab.path.clone(),
                 state.tabs.active == Some(tab_index),
                 tab.pending_pdf.take(),
+                tab.pdf,
             )
         };
         let modal_open =
@@ -901,9 +907,20 @@ impl PdfPreview {
 
         self.poll(ui.ctx());
 
-        let mut tab_st = self.tabs.remove(&tab_id).unwrap_or_default();
+        let existing = self.tabs.remove(&tab_id);
+        let restored = saved.filter(|_| existing.is_none());
+        let mut tab_st = existing.unwrap_or_default();
+        let restore = pending_pdf.is_none() && memory.is_none();
         if tab_st.shown.as_ref() != Some(&path) {
-            tab_st = self.switch_file(tab_st, &path, pending_pdf.is_none() && memory.is_none());
+            tab_st = self.switch_file(tab_st, &path, restore);
+        }
+        if let Some(v) = restored {
+            tab_st.zoom = v.zoom;
+            tab_st.dark_invert = v.invert;
+            if restore {
+                tab_st.pending_offset = None;
+                tab_st.pending_pos = Some(v.page);
+            }
         }
         if let Some(target) = pending_pdf {
             tab_st.pending_target = Some(target);
@@ -1163,6 +1180,17 @@ impl PdfPreview {
             }
         }
 
+        if let Some(tab) = state.tabs.tabs.get_mut(tab_index) {
+            tab.pdf = Some(iron_sheets_core::workspace::PdfView {
+                zoom: tab_st.zoom,
+                page: tab_st
+                    .pending_pos
+                    .or(tab_st.pos)
+                    .or(saved.map(|v| v.page))
+                    .unwrap_or(0.0),
+                invert: tab_st.dark_invert,
+            });
+        }
         self.tabs.insert(tab_id, tab_st);
         state.commands.extend(commands);
     }
@@ -1271,6 +1299,19 @@ fn toolbar(
         .clicked()
         {
             tab_st.zoom = ZoomMode::FitWidth;
+            tab_st.pending_zoom = None;
+        }
+
+        if crate::icons::toggle(
+            ui,
+            Icon::FitHeight,
+            tr("Fit height"),
+            tab_st.zoom == ZoomMode::FitHeight,
+        )
+        .on_hover_text(tr("Fit page height to pane"))
+        .clicked()
+        {
+            tab_st.zoom = ZoomMode::FitHeight;
             tab_st.pending_zoom = None;
         }
 
@@ -1795,8 +1836,14 @@ fn draw_main_pages(
     }
 
     let pane_w = ui.available_width().max(64.0);
-    let max_page_w = page_sizes.iter().map(|s| s[0]).fold(1.0f32, f32::max);
-    let eff_zoom = effective_zoom(tab_st.zoom, pane_w, max_page_w);
+    let max_page = page_sizes
+        .iter()
+        .fold([1.0f32; 2], |m, s| [m[0].max(s[0]), m[1].max(s[1])]);
+    let eff_zoom = effective_zoom(
+        tab_st.zoom,
+        vec2(pane_w, ui.available_height().max(64.0)),
+        max_page,
+    );
     tab_st.last_eff_zoom = eff_zoom;
 
     let target_bucket = zoom_bucket(eff_zoom, ppp);
@@ -1902,7 +1949,12 @@ fn draw_main_pages(
             tab_st.pending_thumb_scroll = Some(m.page_idx);
         }
     }
-    if let Some(off) = tab_st.pending_offset.take() {
+    if let Some(off) = tab_st.pending_offset.take().or_else(|| {
+        tab_st
+            .pending_pos
+            .take()
+            .map(|p| position_offset(&layout.pages, p))
+    }) {
         forced = forced.or(Some(
             off.min((layout.total_height - ui.available_height()).max(0.0)),
         ));
@@ -1929,6 +1981,7 @@ fn draw_main_pages(
     let mut click = None;
     let mut body = |ui: &mut egui::Ui, vp: Rect| {
         tab_st.last_viewport = Some(vp);
+        tab_st.pos = Some(page_position(&layout.pages, vp.min.y));
         tab_st.last_page_rects.clear();
         let content_w = if horizontal { layout.max_width } else { pane_w };
         let (content_rect, _) =

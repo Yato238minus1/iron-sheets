@@ -1097,3 +1097,66 @@ fn each_pdf_reopens_at_the_page_it_was_left_on() {
     settle(&mut h);
     assert_eq!(page(&mut h).as_deref(), Some("1"));
 }
+
+#[test]
+fn pdf_zoom_invert_and_page_survive_a_restart() {
+    use iron_sheets_core::workspace::{PdfView, PdfZoom};
+    let fx = Fx::new();
+    let pages = [
+        ("One", (0.25, 0.55, 0.90)),
+        ("Two", (0.85, 0.35, 0.25)),
+        ("Three", (0.25, 0.75, 0.45)),
+        ("Four", (0.65, 0.40, 0.85)),
+    ];
+    let guide = fx.notes().join("Guide.pdf");
+    std::fs::write(&guide, test_pdf_bytes(&pages, [612.0, 792.0])).expect("write guide");
+    let shown = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        wait_until(h, "pdf shown", |h| {
+            h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+                && h.query_by_label("/ 4").is_some()
+        });
+        settle(h);
+    };
+    let saved = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let st = &h.state_mut().app().state;
+        st.tabs.active_tab().and_then(|t| t.pdf)
+    };
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: guide.clone(),
+        new_tab: false,
+        line: None,
+    });
+    shown(&mut h);
+    h.get_by_label("Fit height").click();
+    shown(&mut h);
+    h.get_by_label("Invert").click();
+    shown(&mut h);
+    h.get_by_label("Next page").click();
+    shown(&mut h);
+    assert_eq!(h.get_by_label("Page number").value().as_deref(), Some("2"));
+    let before = saved(&mut h).expect("pdf view recorded");
+    assert_eq!((before.zoom, before.invert), (PdfZoom::FitHeight, true));
+    assert!((before.page - 1.0).abs() < 0.1, "{}", before.page);
+    shot(&mut h, "pdf-restart-before");
+    h.state_mut().app().state.flush_session();
+    drop(h);
+
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    shown(&mut h);
+    assert_eq!(h.get_by_label("Page number").value().as_deref(), Some("2"));
+    let after: Option<PdfView> = saved(&mut h);
+    assert_eq!(
+        after.map(|v| (v.zoom, v.invert)),
+        Some((PdfZoom::FitHeight, true))
+    );
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .ui
+            .pdf_preview
+            .embed_invert(&guide)
+    );
+    shot(&mut h, "pdf-restart-after");
+}

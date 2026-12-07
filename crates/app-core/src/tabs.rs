@@ -44,6 +44,7 @@ pub struct Tab {
     pub web: Option<Web>,
     pub split_modes: (ViewMode, ViewMode),
     pub restore: Option<Restore>,
+    pub pdf: Option<iron_sheets_core::workspace::PdfView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +102,7 @@ impl Tab {
             sel_version: 0,
             web: None,
             restore: None,
+            pdf: None,
         }
     }
 
@@ -169,6 +171,7 @@ impl Tab {
         self.sel = Selections::caret(0);
         self.composition = None;
         self.restore = None;
+        self.pdf = None;
     }
 
     pub fn spot(&self) -> Spot {
