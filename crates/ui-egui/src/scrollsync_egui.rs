@@ -38,17 +38,22 @@ pub fn scroll_pane_viewport<R>(
     if let Some(x) = force_x {
         area = area.horizontal_scroll_offset(x.max(0.0));
     }
+    let wheel = ui.input(|i| i.smooth_scroll_delta);
     let out = area.show_viewport(ui, |ui, _| add_contents(ui));
+    let input = (wheel != egui::Vec2::ZERO && ui.input(|i| i.smooth_scroll_delta) != wheel)
+        || ui.ctx().is_being_dragged(out.id.with(1usize));
     let off = out.state.clamped_offset().y;
     let (viewport_h, content_h) = (out.inner_rect.height(), out.content_size.y);
     let max = (content_h - viewport_h).max(0.0);
-    let clamped = scroll.last_offset > max && (off - max).abs() <= 0.01;
-    scroll.user_scrolled = forced.is_none() && !clamped && (off - scroll.last_offset).abs() > 0.01;
+    let expected = forced.unwrap_or(scroll.last_offset);
+    let clamped = expected > max && (off - max).abs() <= 0.01;
+    scroll.user_scrolled = (forced.is_none() || input) && !clamped && (off - expected).abs() > 0.01;
     scroll.last_offset = off;
     scroll.offset = off;
     scroll.viewport_h = viewport_h;
     scroll.content_h = content_h;
-    if let Some(f) = want.filter(|&f| f > off + 0.5 && max > off + 0.5) {
+    let cut_short = |f: f32| forced.is_some_and(|c| f > c + 0.5);
+    if let Some(f) = want.filter(|&f| cut_short(f) && !input && f > off + 0.5 && max > off + 0.5) {
         scroll.force = Some(f);
         ui.ctx().request_repaint();
     }

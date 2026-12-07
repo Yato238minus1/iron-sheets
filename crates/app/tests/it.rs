@@ -170,6 +170,8 @@ mod scroll_align;
 mod scroll_jump;
 #[path = "it/scroll_memory.rs"]
 mod scroll_memory;
+#[path = "it/scroll_up.rs"]
+mod scroll_up;
 #[path = "it/settings.rs"]
 mod settings;
 #[path = "it/settings_tree.rs"]
