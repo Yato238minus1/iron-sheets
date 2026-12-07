@@ -61,6 +61,8 @@ iron-sheets-symrec = { workspace = true, optional = true }
 eframe = { version = "=0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 egui = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
 rfd = "0.18"
+# "Copy as file" (file list on the clipboard); the same crate and features eframe's clipboard already pulls in.
+arboard = { version = "3.7", default-features = false }
 # Same version eframe's `system_fonts` feature would pull (that feature stays off: it installs its provider eagerly).
 egui_system_font_provider = { version = "=0.37.0", optional = true }
 unicode-script = { version = "0.5", optional = true }

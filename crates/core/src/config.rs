@@ -268,6 +268,8 @@ pub struct AppConfig {
     pub folder_notes: bool,
     pub folder_note_hide: bool,
     pub tree_highlight_link: bool,
+    pub tree_hide_exts: Vec<String>,
+    pub tree_ellipsis_pct: u32,
     pub exclude_globs: Vec<String>,
     #[serde(default = "no_excludes_rev")]
     pub excludes_rev: u32,
@@ -447,6 +449,8 @@ impl Default for AppConfig {
             folder_notes: true,
             folder_note_hide: true,
             tree_highlight_link: false,
+            tree_hide_exts: vec!["md".into(), "typ".into()],
+            tree_ellipsis_pct: 75,
             exclude_globs: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             excludes_rev: 1,
             links_new_tab: false,
@@ -893,6 +897,15 @@ mod tests {
         };
         let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
         assert!(back.tree_highlight_link);
+    }
+
+    #[test]
+    fn tree_label_options_default_for_old_configs() {
+        let c = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t").0;
+        assert_eq!(c.tree_hide_exts, ["md", "typ"]);
+        assert_eq!(c.tree_ellipsis_pct, 75);
+        let c = AppConfig::from_json(br#"{"tree_hide_exts": []}"#, "t").0;
+        assert!(c.tree_hide_exts.is_empty());
     }
 
     #[test]

@@ -220,6 +220,7 @@ pub struct AppState<U = ()> {
     pub trash_tx: Sender<(PathBuf, std::io::Result<()>)>,
     pub trash_rx: Receiver<(PathBuf, std::io::Result<()>)>,
     pub pending_trash: usize,
+    pub copies: crate::command::CopyJobs,
     #[cfg(feature = "calendar")]
     pub daily: crate::calendar::DailyJobs,
     pub pending_move: Option<crate::sidebar::moves::Pending>,
@@ -545,6 +546,7 @@ fn start_runtime(
         tree.set_expanded(r, true);
     }
     tree.restore_expanded(&ws.session.expanded);
+    tree.set_focus(ws.session.focus.clone());
     let _ = tree.seed_from_cache(&dirs_store.tree_cache_file(&ws.name));
     tree.prefetch_startup();
     let indexer = Indexer::spawn_after(
@@ -581,6 +583,7 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) trash_tx: &'a mut Sender<(PathBuf, std::io::Result<()>)>,
     pub(crate) trash_rx: &'a mut Receiver<(PathBuf, std::io::Result<()>)>,
     pub(crate) pending_trash: &'a mut usize,
+    pub(crate) copies: &'a mut crate::command::CopyJobs,
     #[cfg(feature = "calendar")]
     pub(crate) daily: &'a mut crate::calendar::DailyJobs,
     pub(crate) pending_move: &'a mut Option<crate::sidebar::moves::Pending>,
@@ -706,6 +709,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         trash_tx,
         trash_rx,
         pending_trash: 0,
+        copies: Default::default(),
         #[cfg(feature = "calendar")]
         daily: Default::default(),
         pending_move: None,
@@ -807,6 +811,7 @@ impl AppState<()> {
             trash_tx: self.trash_tx,
             trash_rx: self.trash_rx,
             pending_trash: self.pending_trash,
+            copies: self.copies,
             #[cfg(feature = "calendar")]
             daily: self.daily,
             pending_move: self.pending_move,
@@ -937,6 +942,7 @@ fn session_parts(
         active,
         expanded: tree.expanded(),
         recent: tabs.recent.clone(),
+        focus: tree.focus().map(Path::to_path_buf),
     }
 }
 
@@ -972,6 +978,7 @@ fn compute_session_sig_parts(
         })
         .hash(&mut h);
     tree.expanded_hash().hash(&mut h);
+    tree.focus().hash(&mut h);
     tabs.recent.first().hash(&mut h);
     if let Some(d) = dock {
         d.hash_into(&mut h);
@@ -1355,6 +1362,7 @@ impl<U> AppState<U> {
             trash_tx: &mut self.trash_tx,
             trash_rx: &mut self.trash_rx,
             pending_trash: &mut self.pending_trash,
+            copies: &mut self.copies,
             #[cfg(feature = "calendar")]
             daily: &mut self.daily,
             pending_move: &mut self.pending_move,
@@ -1428,6 +1436,10 @@ impl<U> AppState<U> {
 
     pub fn has_pending_trash(&self) -> bool {
         self.pending_trash > 0
+    }
+
+    pub fn has_pending_copies(&self) -> bool {
+        self.copies.busy()
     }
 
     fn restore_session(&mut self) {

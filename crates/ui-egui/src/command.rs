@@ -1,6 +1,7 @@
 use crate::dialogs;
 use crate::state::AppState;
 pub use iron_sheets_app_core::command::*;
+use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::platform::Platform;
 
 pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
@@ -48,10 +49,17 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
         Command::OpenFileDialog => dialogs::pick_files(&mut state.dialogs, &w),
         Command::SaveAsDialog { path, after } => {
             let name = suggested_name(state, &path);
-            dialogs::pick_save(&mut state.dialogs, &w, path, after, &name);
+            dialogs::pick_save(&mut state.dialogs, &w, path, after, &name, None);
         }
         Command::ExportPdf => crate::preview::typst::export_pdf(state, &w),
         Command::Export => crate::preview::typst::export_dialog(state),
+        Command::CopyAsFile(p) => match crate::os_clip::copy_files(&[p]) {
+            Ok(()) => state.status.info(tr("Copied as file")),
+            Err(e) => state.status.error(fill(
+                tr("Cannot copy to the clipboard: {error}"),
+                &[("error", &e)],
+            )),
+        },
         _ => {}
     }
 }

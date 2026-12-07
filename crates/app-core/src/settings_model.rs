@@ -1526,6 +1526,22 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Files,
+        crate::tr_noop!("Hide extensions in file tree"),
+        crate::tr_noop!("Names in the file tree are shown without these extensions: md, typ"),
+        false,
+        Kind::Lines(|c| &mut c.tree_hide_exts),
+    ),
+    item(
+        S::Files,
+        crate::tr_noop!("Ellipsis position (%)"),
+        crate::tr_noop!(
+            "Where a long name in the file tree is shortened: 0 at the start, 100 at the end"
+        ),
+        false,
+        Kind::U32(|c| &mut c.tree_ellipsis_pct, 0, 100),
+    ),
+    item(
+        S::Files,
         crate::tr_noop!("Exclude patterns"),
         crate::tr_noop!("One glob per line: node_modules, *.bak, drafts/**"),
         false,
