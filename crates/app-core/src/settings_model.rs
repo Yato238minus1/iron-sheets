@@ -6,6 +6,7 @@ use crate::state::{AppState, CoreMut, SidebarView};
 pub use iron_sheets_core::config::SymbolInsertMode as InsertMode;
 use iron_sheets_core::config::{AppConfig, ChoiceId, MathSyntax, SyncAlign};
 use iron_sheets_core::glob::ExcludeSet;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Section {
@@ -64,8 +65,8 @@ pub enum Kind {
     Snippets,
     View,
     MathSyntax,
-    Globs,
-    Lines(fn(&mut AppConfig) -> &mut Vec<String>),
+    Lines(fn(&mut AppConfig) -> &mut Vec<String>, Option<PathKind>),
+    Path(fn(&mut AppConfig) -> &mut String, PathKind),
     #[cfg(feature = "spell")]
     SpellLangs,
     #[cfg(feature = "plugins")]
@@ -77,6 +78,14 @@ pub enum Kind {
     ),
     Text(fn(&mut AppConfig) -> &mut String),
     Color(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum PathKind {
+    File,
+    Folder,
+    WsFile,
+    WsFolder,
 }
 
 pub const EDITOR_FONTS: &[(&str, &str)] = &[
@@ -285,6 +294,11 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Animations: file tree",
                     "Animations: zoom",
                     "Animations: caret",
+                    "Caret glide (ms)",
+                    "Caret trail",
+                    "Trail length (ms)",
+                    "Trail opacity",
+                    "Trail width (fraction of caret height)",
                 ],
             ),
             (
@@ -337,6 +351,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 &[
                     "Typewriter mode",
                     "Typewriter caret height (fraction of viewport)",
+                    "Animations: caret",
                     "Caret glide (ms)",
                     "Caret trail",
                     "Trail length (ms)",
@@ -430,6 +445,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Toolbar: back and forward buttons",
                 ],
             ),
+            (crate::tr_noop!("Title bar"), &["Custom title bar"]),
             (crate::tr_noop!("Sidebar"), &["Sidebar views"]),
             (
                 crate::tr_noop!("Status bar"),
@@ -785,14 +801,14 @@ pub static ITEMS: &[Item] = &[
             "Text file for the new-tab quotes, one per line, optional ' — author'; empty = built-in quotes"
         ),
         false,
-        Kind::Text(|c| &mut c.newtab_quotes_file),
+        Kind::Path(|c| &mut c.newtab_quotes_file, PathKind::File),
     ),
     item(
         S::Appearance,
         crate::tr_noop!("New-tab background image"),
         crate::tr_noop!("Image path shown dimmed behind an empty tab; empty = none"),
         false,
-        Kind::Text(|c| &mut c.newtab_image),
+        Kind::Path(|c| &mut c.newtab_image, PathKind::File),
     ),
     item(
         S::Appearance,
@@ -1046,7 +1062,7 @@ pub static ITEMS: &[Item] = &[
             "Optional TTF or OTF file used instead; read only when set. Bold and italic use the same file"
         ),
         false,
-        Kind::Text(|c| &mut c.editor_font_file),
+        Kind::Path(|c| &mut c.editor_font_file, PathKind::File),
     ),
     item(
         S::Editor,
@@ -1307,7 +1323,7 @@ pub static ITEMS: &[Item] = &[
             "Optional TTF or OTF file used instead; read only when set. Bold and italic use the same file"
         ),
         false,
-        Kind::Text(|c| &mut c.preview_font_file),
+        Kind::Path(|c| &mut c.preview_font_file, PathKind::File),
     ),
     item(
         S::Preview,
@@ -1552,7 +1568,7 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Attachment specific folder"),
         crate::tr_noop!("Used by \"Specific folder\": a path on disk"),
         false,
-        Kind::Text(|c| &mut c.attachment_folder),
+        Kind::Path(|c| &mut c.attachment_folder, PathKind::Folder),
     ),
     item(
         S::Files,
@@ -1596,7 +1612,7 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Hide extensions in file tree"),
         crate::tr_noop!("Names in the file tree are shown without these extensions: md, typ"),
         false,
-        Kind::Lines(|c| &mut c.tree_hide_exts),
+        Kind::Lines(|c| &mut c.tree_hide_exts, None),
     ),
     item(
         S::Files,
@@ -1610,9 +1626,9 @@ pub static ITEMS: &[Item] = &[
     item(
         S::Files,
         crate::tr_noop!("Exclude patterns"),
-        crate::tr_noop!("One glob per line: node_modules, *.bak, drafts/**"),
+        crate::tr_noop!("Globs such as node_modules, *.bak, drafts/**"),
         false,
-        Kind::Globs,
+        Kind::Lines(|c| &mut c.exclude_globs, None),
     ),
     #[cfg(feature = "kanban")]
     item(
@@ -1734,10 +1750,10 @@ pub static ITEMS: &[Item] = &[
         S::Extensions,
         crate::tr_noop!("    Dictionary folders"),
         crate::tr_noop!(
-            "Spell check: one folder per line, searched for xx_XX.dic + xx_XX.aff pairs (UTF-8, ISO8859-1 or ISO8859-15); ~ is your home folder; an earlier folder wins when a language is in several"
+            "Spell check: folders searched for xx_XX.dic + xx_XX.aff pairs (UTF-8, ISO8859-1 or ISO8859-15); ~ is your home folder; an earlier folder wins when a language is in several"
         ),
         false,
-        Kind::Lines(|c| &mut c.spell_dirs),
+        Kind::Lines(|c| &mut c.spell_dirs, Some(PathKind::Folder)),
     ),
     #[cfg(feature = "spell")]
     item(
@@ -1755,7 +1771,7 @@ pub static ITEMS: &[Item] = &[
             "Calendar: folder under the first workspace folder; empty = the folder itself"
         ),
         false,
-        Kind::Text(|c| &mut c.daily_folder),
+        Kind::Path(|c| &mut c.daily_folder, PathKind::WsFolder),
     ),
     #[cfg(feature = "calendar")]
     item(
@@ -1785,7 +1801,7 @@ pub static ITEMS: &[Item] = &[
             "Calendar: note whose text starts a new daily note (path under the first workspace folder); empty = a heading with the date"
         ),
         false,
-        Kind::Text(|c| &mut c.daily_template),
+        Kind::Path(|c| &mut c.daily_template, PathKind::WsFile),
     ),
     item(
         S::Extensions,
@@ -1840,29 +1856,27 @@ pub static ITEMS: &[Item] = &[
     item(
         S::Extensions,
         crate::tr_noop!("    Excluded words"),
-        crate::tr_noop!(
-            "Virtual links: one name per line that is never shown as a link (any case)"
-        ),
+        crate::tr_noop!("Virtual links: names that are never shown as a link (any case)"),
         false,
-        Kind::Lines(|c| &mut c.vlinks_exclude),
+        Kind::Lines(|c| &mut c.vlinks_exclude, None),
     ),
     item(
         S::Extensions,
         crate::tr_noop!("    Only these folders"),
         crate::tr_noop!(
-            "Virtual links: link only to notes in these folders, one per line, relative to their workspace folder; empty = all"
+            "Virtual links: link only to notes in these folders, relative to their workspace folder; empty = all"
         ),
         false,
-        Kind::Lines(|c| &mut c.vlinks_folders),
+        Kind::Lines(|c| &mut c.vlinks_folders, Some(PathKind::WsFolder)),
     ),
     item(
         S::Extensions,
         crate::tr_noop!("    Excluded folders"),
         crate::tr_noop!(
-            "Virtual links: never link to notes in these folders, one per line, relative to their workspace folder"
+            "Virtual links: never link to notes in these folders, relative to their workspace folder"
         ),
         false,
-        Kind::Lines(|c| &mut c.vlinks_exclude_folders),
+        Kind::Lines(|c| &mut c.vlinks_exclude_folders, Some(PathKind::WsFolder)),
     ),
 ];
 
@@ -2003,8 +2017,13 @@ pub struct SettingsUi {
     pub recording: Option<usize>,
     pub note: String,
     pub(crate) applied: Applied,
-    pub globs_text: Option<String>,
     pub lines_text: std::collections::HashMap<&'static str, String>,
+    pub path_states: std::collections::HashMap<(String, PathKind), PathState>,
+    pub folders: Option<(u64, Vec<String>)>,
+    pub browse: Option<(
+        &'static str,
+        crossbeam_channel::Receiver<crate::dialogs::Pick>,
+    )>,
     pub focus_request: bool,
     pub theme: Option<iron_sheets_core::themes::ThemeFile>,
     pub snippets: Vec<iron_sheets_core::themes::ThemeFile>,
@@ -2015,9 +2034,64 @@ pub struct SettingsUi {
     pub current: Option<&'static str>,
     pub flash: Option<(&'static str, f64)>,
     pub hold: bool,
+    pub back: Vec<Place>,
+    pub fwd: Vec<Place>,
 }
 
+pub type Place = (Section, Option<&'static str>);
+
 impl SettingsUi {
+    pub fn go(&mut self, section: Section, heading: Option<&'static str>, now: f64) {
+        let to = (
+            section,
+            heading.or_else(|| headings(section).first().copied()),
+        );
+        let here = (self.section, self.current);
+        if to != here {
+            self.back.push(here);
+            self.fwd.clear();
+        }
+        self.show(to, heading.map(|_| now));
+        self.hold = heading.is_some();
+    }
+
+    pub fn go_back(&mut self, now: f64) -> bool {
+        let Some(p) = self.back.pop() else {
+            return false;
+        };
+        self.fwd.push((self.section, self.current));
+        self.show(p, Some(now));
+        true
+    }
+
+    pub fn go_forward(&mut self, now: f64) -> bool {
+        let Some(p) = self.fwd.pop() else {
+            return false;
+        };
+        self.back.push((self.section, self.current));
+        self.show(p, Some(now));
+        true
+    }
+
+    fn show(&mut self, (section, heading): Place, flash: Option<f64>) {
+        let heading = heading.or_else(|| headings(section).first().copied());
+        self.section = section;
+        self.search.clear();
+        self.jump = heading;
+        self.current = heading;
+        self.hold = heading.is_some();
+        self.flash = heading.zip(flash);
+    }
+
+    pub fn start_browse(
+        &mut self,
+        label: &'static str,
+    ) -> crossbeam_channel::Sender<crate::dialogs::Pick> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.browse = Some((label, rx));
+        tx
+    }
+
     pub fn matches(&self, it: &Item) -> bool {
         self.matches_q(&self.search.trim().to_lowercase(), it)
     }
@@ -2036,6 +2110,153 @@ impl SettingsUi {
                 .any(|(s, h)| hit(s.title()) || hit(h))
             || keywords(it.label).contains(q)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathState {
+    Ok,
+    Missing,
+    Outside(Option<String>),
+}
+
+pub fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .unwrap_or_default();
+            Path::new(&home).join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(p),
+    }
+}
+
+pub fn note_folders<'a>(rels: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for rel in rels {
+        let rel = rel.replace('\\', "/");
+        let mut at = rel.as_str();
+        while let Some(i) = at.rfind('/') {
+            at = &at[..i];
+            if !out.insert(at.to_string()) {
+                break;
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+pub fn path_state(
+    entry: &str,
+    kind: PathKind,
+    base: &Path,
+    roots: &[PathBuf],
+    folders: &[String],
+) -> PathState {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return PathState::Ok;
+    }
+    let is = |p: &Path| match kind {
+        PathKind::File | PathKind::WsFile => p.is_file(),
+        PathKind::Folder | PathKind::WsFolder => p.is_dir(),
+    };
+    if matches!(kind, PathKind::File | PathKind::Folder) {
+        return if is(&base.join(expand_home(entry))) {
+            PathState::Ok
+        } else {
+            PathState::Missing
+        };
+    }
+    let slashed = entry.replace('\\', "/");
+    let rel = slashed.trim_matches('/');
+    let inside = !rel.is_empty()
+        && Path::new(rel).components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
+    if inside && roots.iter().any(|r| is(&r.join(rel))) {
+        return PathState::Ok;
+    }
+    if inside && kind == PathKind::WsFile {
+        return PathState::Missing;
+    }
+    let near = (kind == PathKind::WsFolder && !rel.is_empty())
+        .then(|| {
+            iron_sheets_core::fuzzy::fuzzy_rank_scores(
+                rel,
+                folders.iter().map(|f| (f, f.as_str())),
+                1,
+            )
+        })
+        .and_then(|v| v.into_iter().next())
+        .map(|(f, _)| f.clone());
+    PathState::Outside(near)
+}
+
+pub fn picked_value(p: &Path, kind: PathKind, roots: &[PathBuf]) -> String {
+    let rel = matches!(kind, PathKind::WsFile | PathKind::WsFolder)
+        .then(|| roots.iter().find_map(|r| p.strip_prefix(r).ok()))
+        .flatten();
+    match rel {
+        Some(r) => r
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        None => p.display().to_string(),
+    }
+}
+
+pub fn add_line(list: &mut Vec<String>, entry: &str) -> bool {
+    let e = entry.trim();
+    if e.is_empty() || list.iter().any(|l| l == e) {
+        return false;
+    }
+    list.push(e.to_string());
+    true
+}
+
+pub fn poll_browse(
+    s: &mut SettingsUi,
+    cfg: &mut AppConfig,
+    roots: &[PathBuf],
+) -> Result<bool, String> {
+    use crate::dialogs::Pick;
+    let Some((label, rx)) = &s.browse else {
+        return Ok(false);
+    };
+    let label = *label;
+    let pick = match rx.try_recv() {
+        Ok(p) => p,
+        Err(crossbeam_channel::TryRecvError::Empty) => return Ok(false),
+        Err(crossbeam_channel::TryRecvError::Disconnected) => Pick::Cancelled,
+    };
+    s.browse = None;
+    let p = match pick {
+        Pick::Folder(p) => p,
+        Pick::Files(v) => match v.into_iter().next() {
+            Some(p) => p,
+            None => return Ok(false),
+        },
+        Pick::Unavailable | Pick::FilesUnavailable => {
+            return Err(tr("No file dialog is available on this system: type the path").into());
+        }
+        Pick::Cancelled => return Ok(false),
+    };
+    s.path_states.clear();
+    Ok(
+        match ITEMS.iter().find(|i| i.label == label).map(|i| &i.kind) {
+            Some(Kind::Path(f, k)) => {
+                *f(cfg) = picked_value(&p, *k, roots);
+                true
+            }
+            Some(Kind::Lines(f, Some(k))) => add_line(f(cfg), &picked_value(&p, *k, roots)),
+            _ => false,
+        },
+    )
 }
 
 pub fn matching_items(query: &str) -> usize {
@@ -2553,6 +2774,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn path_rows_report_missing_outside_and_the_nearest_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("vault");
+        std::fs::create_dir_all(root.join("notes/sub")).expect("mkdir");
+        std::fs::write(root.join("notes/a.md"), "").expect("write");
+        let roots = [root.clone()];
+        let folders = note_folders(["notes/sub/x.md", "notes/a.md", "other\\y.md"].into_iter());
+        assert_eq!(folders, ["notes", "notes/sub", "other"]);
+        let ws = |e: &str| path_state(e, PathKind::WsFolder, &root, &roots, &folders);
+        assert_eq!(ws(""), PathState::Ok);
+        assert_eq!(ws("notes/"), PathState::Ok);
+        assert_eq!(ws("note"), PathState::Outside(Some("notes".into())));
+        assert_eq!(ws("zzz"), PathState::Outside(None));
+        assert_eq!(ws("/"), PathState::Outside(None));
+        assert_eq!(ws("/notes"), PathState::Ok, "vlinks trims the slashes too");
+        assert_eq!(ws("notes/.."), PathState::Outside(None));
+        std::fs::create_dir_all(dir.path().join("elsewhere")).expect("mkdir");
+        assert_eq!(ws("../elsewhere"), PathState::Outside(None));
+        assert_eq!(
+            path_state("notes/b.md", PathKind::WsFile, &root, &roots, &folders),
+            PathState::Missing
+        );
+        let abs = root.join("notes").display().to_string();
+        assert_eq!(ws(&abs), PathState::Outside(None));
+        assert_eq!(
+            path_state("notes/a.md", PathKind::WsFile, &root, &roots, &folders),
+            PathState::Ok
+        );
+        assert_eq!(
+            path_state(&abs, PathKind::Folder, &root, &roots, &folders),
+            PathState::Ok
+        );
+        assert_eq!(
+            path_state(&abs, PathKind::File, &root, &roots, &folders),
+            PathState::Missing
+        );
+        assert_eq!(
+            path_state("notes/a.md", PathKind::File, &root, &roots, &folders),
+            PathState::Ok,
+            "a relative file is looked up under the base folder"
+        );
+        assert_eq!(
+            picked_value(&root.join("notes").join("sub"), PathKind::WsFolder, &roots),
+            "notes/sub"
+        );
+        assert_eq!(
+            picked_value(&root, PathKind::WsFolder, &roots),
+            "",
+            "the workspace folder itself"
+        );
+        assert_eq!(
+            picked_value(&root.join("x"), PathKind::Folder, &roots),
+            root.join("x").display().to_string()
+        );
+    }
+
+    #[test]
+    fn browse_result_fills_the_row_it_was_started_for() {
+        use crate::dialogs::Pick;
+        let root = PathBuf::from("/w");
+        let mut cfg = AppConfig::default();
+        let mut s = SettingsUi::default();
+        let send = |s: &mut SettingsUi, label: &'static str, p: Pick| {
+            s.start_browse(label).send(p).expect("send");
+        };
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[root.clone()]), Ok(false));
+        send(
+            &mut s,
+            "    Only these folders",
+            Pick::Folder(root.join("a").join("b")),
+        );
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[root.clone()]), Ok(true));
+        assert_eq!(cfg.vlinks_folders, ["a/b"]);
+        assert!(s.browse.is_none());
+        send(
+            &mut s,
+            "    Only these folders",
+            Pick::Folder(root.join("a").join("b")),
+        );
+        assert_eq!(
+            poll_browse(&mut s, &mut cfg, &[root.clone()]),
+            Ok(false),
+            "no duplicate"
+        );
+        send(
+            &mut s,
+            "New-tab background image",
+            Pick::Files(vec![PathBuf::from("/i.png")]),
+        );
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[root.clone()]), Ok(true));
+        assert_eq!(
+            cfg.newtab_image,
+            PathBuf::from("/i.png").display().to_string()
+        );
+        send(&mut s, "New-tab background image", Pick::Cancelled);
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[root.clone()]), Ok(false));
+        send(&mut s, "New-tab background image", Pick::FilesUnavailable);
+        assert!(poll_browse(&mut s, &mut cfg, &[root.clone()]).is_err());
+        drop(s.start_browse("New-tab background image"));
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[root]), Ok(false));
+        assert!(s.browse.is_none(), "a dead picker thread frees the button");
+    }
+
+    #[test]
     fn every_option_is_placed_once_on_its_page() {
         for it in ITEMS {
             let pages: Vec<Section> = places(it.label).into_iter().map(|(s, _)| s).collect();
@@ -2584,6 +2909,59 @@ mod tests {
         );
     }
     use crate::keys::{Key, Mods};
+
+    #[test]
+    fn related_rows_share_a_heading() {
+        for l in [
+            "Animations: caret",
+            "Caret glide (ms)",
+            "Caret trail",
+            "Trail length (ms)",
+            "Trail opacity",
+            "Trail width (fraction of caret height)",
+        ] {
+            let p = places(l);
+            assert!(p.contains(&(Section::Appearance, "Animations")), "{l}");
+            assert!(p.contains(&(Section::Editor, "Caret")), "{l}");
+        }
+        assert!(places("Animations: file tree").contains(&(Section::Files, "File tree")));
+        assert!(places("Custom title bar").contains(&(Section::Toolbars, "Title bar")));
+    }
+
+    #[test]
+    fn settings_history_goes_back_and_forward() {
+        let mut s = SettingsUi::default();
+        s.go(Section::Appearance, Some("Animations"), 1.0);
+        assert_eq!(
+            (s.section, s.current, s.jump),
+            (Section::Appearance, Some("Animations"), Some("Animations"))
+        );
+        assert!(s.flash.is_some_and(|f| f == ("Animations", 1.0)));
+        s.go(Section::Editor, Some("Caret"), 2.0);
+        assert!(s.go_back(3.0));
+        assert_eq!(
+            (s.section, s.jump),
+            (Section::Appearance, Some("Animations"))
+        );
+        assert!(s.go_back(4.0));
+        assert_eq!(s.section, Section::General);
+        assert!(!s.go_back(5.0), "nothing before the start");
+        assert!(s.go_forward(6.0) && s.go_forward(6.0));
+        assert_eq!((s.section, s.current), (Section::Editor, Some("Caret")));
+        assert!(!s.go_forward(7.0));
+        assert!(s.go_back(8.0));
+        s.go(Section::Files, None, 9.0);
+        assert!(s.fwd.is_empty(), "a new place drops the forward list");
+        assert_eq!(s.current, headings(Section::Files).first().copied());
+        assert!(s.flash.is_none(), "a section change does not flash");
+        assert!(!s.hold, "nor holds the heading mark against scrolling");
+        let n = s.back.len();
+        s.go(Section::Files, None, 10.0);
+        assert_eq!(s.back.len(), n, "the same place adds no entry");
+        s.search = "font".into();
+        s.go(Section::Keyboard, None, 11.0);
+        assert!(s.search.is_empty() && s.current.is_none());
+    }
 
     #[test]
     fn rows_of_compiled_out_features_are_absent() {
