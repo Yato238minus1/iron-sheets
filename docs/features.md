@@ -432,7 +432,7 @@ The indexer no longer sleeps a fixed 30 ms before its first scan: it waits for `
 
 Reconciling non-notes when every note is unchanged (an offline bulk add of 20 000 images to a 200-note workspace, warm start) now writes in sections of 1024 instead of one write: longest stretch a reader could not get the index lock 7.9 / 8.8 / 8.0 -> 2.6 / 3.1 / 2.0 ms, which is the level of plain hydration of the same index (the next, unchanged start: 1.5-6.0 ms with this box's noise); the scan finishes later because of the gaps between sections, 14-16 -> 26-55 ms, off the UI thread (`cargo test -p iron-sheets-core --profile perf --test it -- offline_bulk --ignored --nocapture --test-threads 1`).
 
-Folder notes of folders that are not loaded come from the index (`Index::folder_note`, a `by_stem` lookup) instead of a background read of the hovered folder, so no folder is read just to find its note. The tree caches the answer per folder row and asks again only when the index generation changes.
+Folder notes of folders that are not loaded come from the index (`Index::folder_note`, a `by_stem` lookup) instead of a background read of the hovered folder, so no folder is read just to find its note. The tree caches the answer per folder row and asks again only when the index generation changes. A folder that has a folder note shows its name underlined, so it can be told apart from a plain folder.
 
 ### Workspace search, daily notes, saves and presence off the UI thread
 

@@ -26,6 +26,44 @@ pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: st
     }
 }
 
+pub(super) fn hide_folder(state: &mut CoreMut<'_>, dir: &Path) {
+    let Some(rel) = state
+        .workspace
+        .root_of(dir)
+        .and_then(|i| dir.strip_prefix(&state.workspace.roots[i]).ok())
+    else {
+        return;
+    };
+    let parts: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+    if parts.is_empty() {
+        return;
+    }
+    let pat = format!("/{}", parts.join("/"));
+    if parts
+        .iter()
+        .any(|p| p.contains(['*', '?']) || p.trim() != p.as_ref())
+    {
+        state.status.error(fill(
+            tr("Cannot hide {pattern}: add a pattern in Settings > Exclude patterns"),
+            &[("pattern", &pat)],
+        ));
+        return;
+    }
+    if state.config.exclude_globs.contains(&pat) {
+        return;
+    }
+    if state.tree.focus().is_some_and(|f| f.starts_with(dir)) {
+        state.tree.set_focus(None);
+    }
+    state.config.exclude_globs.push(pat.clone());
+    state.touch_config();
+    crate::settings_model::apply_inner(state, false);
+    state.status.info(fill(
+        tr("Hidden: {pattern} (Settings > Exclude patterns)"),
+        &[("pattern", &pat)],
+    ));
+}
+
 pub fn poll_trash<U>(state: &mut AppState<U>) {
     poll_trash_inner(&mut state.core_mut());
 }

@@ -18,6 +18,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod copy;
 mod edit;
 mod files;
 mod nav;
@@ -26,6 +27,7 @@ mod tabs;
 mod view;
 mod workspace;
 
+pub use copy::{CopyJobs, poll_copies};
 use edit::apply_transaction;
 pub use edit::nth_line_start;
 pub use files::poll_trash;
@@ -147,6 +149,11 @@ pub enum Command {
     Trash {
         path: PathBuf,
     },
+    CopyInto {
+        dir: PathBuf,
+        paths: Vec<PathBuf>,
+    },
+    CopyAsFile(PathBuf),
     RevealInFileManager(PathBuf),
     OpenExternal(PathBuf),
     CopyPath(PathBuf),
@@ -172,6 +179,7 @@ pub enum Command {
     UndoRemoveRoot,
     SetTreeSort(iron_sheets_core::tree::TreeSort),
     CollapseTree,
+    HideFolder(PathBuf),
     SwitchWorkspace(String),
     SwitchWorkspaceForce(String),
     NewWorkspace,
@@ -833,6 +841,13 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::SetSidebarView(SidebarView::Git))
     )
     .in_group(SIDEBAR),
+    cmd!(
+        "view.collapse_tree",
+        crate::tr_noop!("Collapse all folders in the file tree"),
+        None,
+        None,
+        |_| Some(Command::CollapseTree)
+    ),
     #[cfg(feature = "git")]
     cmd!("git.push", crate::tr_noop!("Git: push"), None, None, |s| {
         Some(git_cmd("git.push", s))
@@ -1214,6 +1229,7 @@ fn execute_inner(
         | Command::OpenFileDialog
         | Command::ExportPdf
         | Command::Export
+        | Command::CopyAsFile(_)
         | Command::SaveAsDialog { .. }) => Some(c),
         Command::SaveAs { path, after }
             if state.workspace.roots.is_empty()
@@ -1367,6 +1383,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             dnd,
         } => crate::sidebar::moves::mv_inner(state, from, to, links, dnd),
         Trash { path } => files::trash(state, path),
+        CopyInto { dir, paths } => copy::copy_into(state, dir, paths),
         SetConfirmTrash(on) => {
             state.config.confirm_trash = on;
             state.touch_config();
@@ -1389,6 +1406,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             state.flush_session_async();
         }
         CollapseTree => state.tree.collapse_all(),
+        HideFolder(dir) => files::hide_folder(state, &dir),
         SwitchWorkspace(n) => switch_workspace(state, &n, false),
         SwitchWorkspaceForce(n) => switch_workspace(state, &n, true),
         NewWorkspace => state.dialogs.prompt(

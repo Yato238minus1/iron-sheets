@@ -4048,6 +4048,7 @@ dependencies = [
 name = "iron-sheets-ui-egui"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "chrono",
  "crossbeam-channel",
  "eframe",

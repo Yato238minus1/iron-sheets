@@ -95,6 +95,8 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
             ("journal".into(), fx.journal()),
         ],
         dir_sel: 0,
+        dir_filter: String::new(),
+        dir_shown: vec![0, 1],
     });
     settle(&mut h);
     st(&mut h).dialogs.current = None;

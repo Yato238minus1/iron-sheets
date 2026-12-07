@@ -308,6 +308,62 @@ fn trash_confirmed_runs_in_background_and_polls_completion() {
     );
 }
 
+#[test]
+fn copy_into_copies_in_background_and_offers_retry_on_failure() {
+    let (d, mut state) = crate::test_support::state_with(&[("a.md", "hello")]);
+    let outside = d.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let src = outside.join("a.md");
+    std::fs::write(&src, "from outside").unwrap();
+    let dir = state.workspace.roots[0].clone();
+    let run = |state: &mut crate::state::AppState, paths: Vec<PathBuf>| {
+        assert!(
+            execute(
+                state,
+                &mut TestPlatform,
+                Command::CopyInto {
+                    dir: dir.clone(),
+                    paths,
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            state.has_pending_copies(),
+            "copy runs on a background thread"
+        );
+        let t0 = std::time::Instant::now();
+        while state.has_pending_copies() {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+            poll_copies(state);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    run(&mut state, vec![src.clone(), outside.join("gone.md")]);
+    assert_eq!(
+        std::fs::read_to_string(state.vault_path("a (2).md")).unwrap(),
+        "from outside"
+    );
+    assert_eq!(
+        std::fs::read_to_string(state.vault_path("a.md")).unwrap(),
+        "hello"
+    );
+    assert!(src.exists());
+    assert!(
+        state
+            .status
+            .current()
+            .is_some_and(|m| m.error && m.text.contains("gone.md"))
+    );
+    let retry = state.notice.as_ref().and_then(|n| n.action.clone());
+    assert!(
+        matches!(&retry, Some((_, Command::CopyInto { paths, .. })) if paths == &[outside.join("gone.md")])
+    );
+    run(&mut state, vec![src]);
+    assert!(state.vault_path("a (3).md").exists());
+    assert!(state.status.current().is_some_and(|m| !m.error));
+}
+
 fn wait_saves(state: &mut crate::state::AppState, p: &Path) {
     let t0 = std::time::Instant::now();
     while state.docs.is_saving(p) {
@@ -1236,6 +1292,127 @@ fn reopening_a_note_without_a_target_restores_where_it_was_left() {
         t.restore.is_none() && t.editor_scroll.force.is_none(),
         "a line target wins"
     );
+}
+
+#[test]
+fn hide_folder_excludes_just_that_folder_once() {
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("a/sub/x.md", "x"), ("b/sub/y.md", "y")]);
+    let dir = state.vault_path("a/sub");
+    state.tree.set_focus(Some(dir.clone()));
+    let before = state.config.exclude_globs.len();
+    for _ in 0..2 {
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::HideFolder(dir.clone()),
+        );
+    }
+    assert_eq!(state.config.exclude_globs.len(), before + 1);
+    assert_eq!(
+        state.config.exclude_globs.last().map(String::as_str),
+        Some("/a/sub")
+    );
+    assert_eq!(state.tree.focus(), None);
+    let set = iron_sheets_core::glob::ExcludeSet::new(&state.config.exclude_globs);
+    assert!(set.matches("a/sub", "sub"));
+    assert!(!set.matches("b/sub", "sub"));
+    let root = state.workspace.roots[0].clone();
+    let _ = execute(&mut state, &mut TestPlatform, Command::HideFolder(root));
+    assert_eq!(state.config.exclude_globs.len(), before + 1, "a root stays");
+    let wild = state.vault_path("draft?");
+    let _ = execute(&mut state, &mut TestPlatform, Command::HideFolder(wild));
+    assert_eq!(
+        state.config.exclude_globs.len(),
+        before + 1,
+        "a glob character is refused"
+    );
+}
+
+#[test]
+fn collapse_tree_is_in_the_palette() {
+    assert!(all_commands().iter().any(|c| c.id == "view.collapse_tree"));
+}
+
+#[test]
+fn save_folders_list_roots_and_every_ancestor_once_in_order() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, b) = (t.path().join("notes"), t.path().join("journal"));
+    let ws = Workspace {
+        roots: vec![a.clone(), b.clone()],
+        ..Default::default()
+    };
+    let dirs = save::save_folders(
+        &ws,
+        [
+            a.join("Projects").join("Archive"),
+            a.join("Projects 2"),
+            a.join("Projects"),
+            b.join("2024"),
+            t.path().join("outside"),
+        ]
+        .iter()
+        .map(PathBuf::as_path),
+    );
+    let labels: Vec<&str> = dirs.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "notes",
+            "notes/Projects",
+            "notes/Projects/Archive",
+            "notes/Projects 2",
+            "journal",
+            "journal/2024"
+        ]
+    );
+    assert_eq!(dirs[2].1, a.join("Projects").join("Archive"));
+    assert_eq!(dirs[5].1, b.join("2024"));
+}
+
+#[test]
+fn save_as_prompt_lists_subfolders_and_preselects_the_active_notes_folder() {
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("top.md", "x"), ("Projects/Archive/old.md", "y")]);
+    let p = iron_sheets_core::untitled::path_for(&state.tabs.untitled_dir, 1);
+    state.docs.open(&p).unwrap().apply_edit(0..0, "draft");
+    state.tabs.push_tab(p.clone(), ViewMode::Source, true);
+    crate::test_support::activate_tab(&mut state, "Projects/Archive/old.md");
+    let _ = execute(
+        &mut state,
+        &mut TestPlatform,
+        Command::SaveAs {
+            path: p.clone(),
+            after: AfterSave::Nothing,
+        },
+    );
+    let Some(Dialog::Prompt { dirs, dir_sel, .. }) = &state.dialogs.current else {
+        panic!("no prompt");
+    };
+    assert!(
+        dirs[*dir_sel]
+            .1
+            .ends_with(Path::new("Projects").join("Archive")),
+        "{dirs:?} {dir_sel}"
+    );
+    assert!(dirs.iter().any(|(l, _)| l.ends_with("/Projects")));
+    assert_eq!(state.tabs.active_path(), Some(p.as_path()));
+}
+
+#[test]
+fn folder_filter_ranks_fuzzy_matches_and_empty_shows_all() {
+    let dirs: Vec<(String, PathBuf)> = [
+        "notes",
+        "notes/Projects",
+        "notes/Projects/Archive",
+        "journal",
+    ]
+    .iter()
+    .map(|l| (l.to_string(), PathBuf::from(l)))
+    .collect();
+    assert_eq!(crate::dialogs::filter_dirs(&dirs, " "), vec![0, 1, 2, 3]);
+    assert_eq!(crate::dialogs::filter_dirs(&dirs, "Arch"), vec![2]);
+    assert!(crate::dialogs::filter_dirs(&dirs, "zzz").is_empty());
 }
 
 #[test]

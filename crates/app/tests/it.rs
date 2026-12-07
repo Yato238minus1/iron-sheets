@@ -208,6 +208,10 @@ mod trash;
 mod tree_dnd;
 #[path = "it/tree_link.rs"]
 mod tree_link;
+#[path = "it/tree_menu.rs"]
+mod tree_menu;
+#[path = "it/tree_os_drop.rs"]
+mod tree_os_drop;
 #[path = "it/tree_states.rs"]
 mod tree_states;
 #[path = "it/tree_ux.rs"]

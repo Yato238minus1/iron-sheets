@@ -20,6 +20,7 @@ pub mod kanban;
 pub mod keys_egui;
 pub mod menu;
 pub mod newtab;
+pub mod os_clip;
 pub mod palette;
 #[cfg(feature = "pdf-view")]
 pub mod pdf;

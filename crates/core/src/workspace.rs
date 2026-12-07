@@ -82,6 +82,8 @@ pub struct Session {
     pub dock: Option<DockLayout>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<PathBuf>,
 }
 
 fn lenient_dock<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DockLayout>, D::Error> {
@@ -604,6 +606,23 @@ mod tests {
         assert_eq!(
             only_side.map(Some).and_then(|m| m.sidebar),
             Some(leaf(&[7], 0))
+        );
+    }
+
+    #[test]
+    fn session_focus_roundtrips_and_old_sessions_load() {
+        let old = r#"{"tabs":[],"active":null,"expanded":[]}"#;
+        assert_eq!(serde_json::from_str::<Session>(old).unwrap().focus, None);
+        let s = Session {
+            focus: Some(PathBuf::from("r/a")),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), s);
+        assert!(
+            !serde_json::to_string(&Session::default())
+                .unwrap()
+                .contains("focus")
         );
     }
 

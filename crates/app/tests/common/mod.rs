@@ -157,6 +157,7 @@ pub fn settle(h: &mut Harness<'static, Slot>) {
                 || a.state.is_active_tab_loading()
                 || a.state.dialogs.is_folder_browser_loading()
                 || a.state.has_pending_trash()
+                || a.state.has_pending_copies()
         }) || iron_sheets_app_core::editor::find_model::busy();
         if pending && start.elapsed() < std::time::Duration::from_secs(10) {
             settled = 0;

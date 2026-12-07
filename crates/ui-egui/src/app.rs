@@ -364,6 +364,7 @@ impl App {
         st.poll_persist();
         iron_sheets_app_core::sidebar::moves::poll(st);
         command::poll_trash(st);
+        command::poll_copies(st);
         #[cfg(feature = "calendar")]
         iron_sheets_app_core::calendar::poll(st);
         command::poll_saves(st);
@@ -423,6 +424,7 @@ impl App {
     fn window_input(&mut self, ctx: &egui::Context) -> bool {
         let st = &mut self.state;
         let zoom = ctx.zoom_factor();
+        let tree_drop = st.ui.files.takes_os_drop(ctx);
         let (close_req, focused, dropped, geom) = ctx.input(|i| {
             let v = i.viewport();
             let g = Some(v.inner_rect.unwrap_or_else(|| i.viewport_rect()) * zoom)
@@ -439,6 +441,7 @@ impl App {
                 i.raw
                     .dropped_files
                     .iter()
+                    .filter(|_| !tree_drop)
                     .map(|f| f.path().to_path_buf())
                     .collect::<Vec<_>>(),
                 g,

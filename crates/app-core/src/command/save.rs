@@ -275,6 +275,12 @@ pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, 
             return;
         }
     }
+    if matches!(
+        &state.dialogs.current,
+        Some(Dialog::Prompt { action: PromptAction::SaveUntitled { path, .. }, .. }) if path == from
+    ) {
+        state.dialogs.current = None;
+    }
     state.docs.rename(from, to);
     state.tabs.rename_path(from, to);
     if let Some(d) = state.docs.get_mut(to) {
@@ -334,6 +340,13 @@ pub(super) fn prompt_save_as(
     if !state.tabs.is_untitled(&path) {
         return;
     }
+    let want = state
+        .tabs
+        .active_path()
+        .filter(|p| state.workspace.root_of(p).is_some())
+        .and_then(Path::parent)
+        .or(state.tree.focus())
+        .map(Path::to_path_buf);
     if let Some(i) = state.tabs.find(&path) {
         execute_core(state, platform, Command::ActivateTab(i));
     }
@@ -341,23 +354,73 @@ pub(super) fn prompt_save_as(
     let dirs: Vec<(String, PathBuf)> = if state.workspace.roots.is_empty() {
         save_as_dirs(std::env::current_dir())
     } else {
-        (0..state.workspace.roots.len())
-            .map(|i| {
-                (
-                    state.workspace.root_label(i),
-                    state.workspace.roots[i].clone(),
-                )
-            })
-            .collect()
+        let index = state.indexer.index();
+        let ix = index.try_read_for(std::time::Duration::from_millis(20));
+        let mut known: rustc_hash::FxHashSet<&Path> = state
+            .tree
+            .rows()
+            .iter()
+            .filter(|r| r.entry.is_dir && !r.skeleton)
+            .map(|r| r.entry.path.as_path())
+            .chain(want.as_deref())
+            .collect();
+        if let Some(ix) = &ix {
+            known.extend(ix.files().filter_map(|f| f.path.parent()));
+        }
+        save_folders(state.workspace, known.into_iter())
     };
-    let dir = dirs.first().map(|d| d.1.clone()).unwrap_or_default();
+    let sel = want
+        .and_then(|w| dirs.iter().position(|(_, p)| *p == w))
+        .unwrap_or(0);
+    let dir = dirs.get(sel).map(|d| d.1.clone()).unwrap_or_default();
     state.dialogs.prompt_in_folders(
         tr("Save note as"),
         tr("Name (add .typ for a Typst note)"),
         &name,
         PromptAction::SaveUntitled { path, dir, after },
         dirs,
+        sel,
     );
+}
+
+pub(super) fn save_folders<'a>(
+    ws: &Workspace,
+    dirs: impl Iterator<Item = &'a Path>,
+) -> Vec<(String, PathBuf)> {
+    let mut seen: std::collections::BTreeMap<(usize, Vec<String>), PathBuf> = ws
+        .roots
+        .iter()
+        .enumerate()
+        .map(|(i, r)| ((i, Vec::new()), r.clone()))
+        .collect();
+    for d in dirs {
+        let Some(i) = ws.root_of(d) else { continue };
+        let root = &ws.roots[i];
+        for a in d.ancestors().take_while(|a| *a != root.as_path()) {
+            let Ok(rel) = a.strip_prefix(root) else { break };
+            let key = (
+                i,
+                rel.components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect(),
+            );
+            if seen.contains_key(&key) {
+                break;
+            }
+            seen.insert(key, a.to_path_buf());
+        }
+    }
+    let labels: Vec<String> = (0..ws.roots.len()).map(|i| ws.root_label(i)).collect();
+    seen.into_iter()
+        .map(|((i, rel), p)| {
+            let label = if rel.is_empty() {
+                labels[i].clone()
+            } else {
+                format!("{}/{}", labels[i], rel.join("/"))
+            };
+            (label, p)
+        })
+        .collect()
 }
 
 pub(super) fn save_as_dirs(cwd: std::io::Result<PathBuf>) -> Vec<(String, PathBuf)> {

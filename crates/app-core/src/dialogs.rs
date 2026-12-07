@@ -42,6 +42,8 @@ pub enum Dialog {
         focus: bool,
         dirs: Vec<(String, PathBuf)>,
         dir_sel: usize,
+        dir_filter: String,
+        dir_shown: Vec<usize>,
     },
     Confirm {
         title: String,
@@ -301,6 +303,8 @@ impl Dialogs {
             focus: true,
             dirs: Vec::new(),
             dir_sel: 0,
+            dir_filter: String::new(),
+            dir_shown: Vec::new(),
         });
     }
 
@@ -311,6 +315,7 @@ impl Dialogs {
         value: &str,
         action: PromptAction,
         dirs: Vec<(String, PathBuf)>,
+        sel: usize,
     ) {
         self.current = Some(Dialog::Prompt {
             title: title.into(),
@@ -319,8 +324,10 @@ impl Dialogs {
             action,
             error: None,
             focus: true,
+            dir_sel: sel.min(dirs.len().saturating_sub(1)),
+            dir_shown: (0..dirs.len()).collect(),
             dirs,
-            dir_sel: 0,
+            dir_filter: String::new(),
         });
     }
 
@@ -420,6 +427,20 @@ impl Dialogs {
             self.dir_loader.shared.wake.notify_all();
         }
     }
+}
+
+pub fn filter_dirs(dirs: &[(String, PathBuf)], query: &str) -> Vec<usize> {
+    if query.trim().is_empty() {
+        return (0..dirs.len()).collect();
+    }
+    iron_sheets_core::fuzzy::fuzzy_rank_scores(
+        query.trim(),
+        dirs.iter().enumerate().map(|(i, (l, _))| (i, l.as_str())),
+        dirs.len(),
+    )
+    .into_iter()
+    .map(|(i, _)| i)
+    .collect()
 }
 
 #[cfg(test)]

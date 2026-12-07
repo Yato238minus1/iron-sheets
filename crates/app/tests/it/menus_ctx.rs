@@ -51,10 +51,10 @@ fn second_right_click_keeps_the_new_menu_open() {
     let editor = egui::pos2(500.0, 200.0);
 
     right_click(&mut h, empty(420.0));
-    assert!(has(&h, "Collapse all"), "tree menu opens");
+    assert!(h.query_by_label("Collapse all").is_some(), "tree menu opens");
     right_click(&mut h, empty(650.0));
     assert!(
-        has(&h, "Collapse all"),
+        h.query_by_label("Collapse all").is_some(),
         "tree menu stays open after a second right-click on empty space"
     );
     right_click(&mut h, row);
@@ -62,9 +62,9 @@ fn second_right_click_keeps_the_new_menu_open() {
         has(&h, "Copy path"),
         "row menu opens over the empty-space menu"
     );
-    assert!(!has(&h, "Collapse all"));
+    assert!(!h.query_by_label("Collapse all").is_some());
     right_click(&mut h, empty(650.0));
-    assert!(has(&h, "Collapse all"), "tree menu opens over the row menu");
+    assert!(h.query_by_label("Collapse all").is_some(), "tree menu opens over the row menu");
     right_click(&mut h, editor);
     assert!(
         has(&h, "Select all"),
@@ -77,7 +77,7 @@ fn second_right_click_keeps_the_new_menu_open() {
     );
     right_click(&mut h, empty(650.0));
     assert!(
-        has(&h, "Collapse all"),
+        h.query_by_label("Collapse all").is_some(),
         "tree menu opens over the editor menu"
     );
     assert!(!has(&h, "Select all"));

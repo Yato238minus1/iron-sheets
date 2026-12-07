@@ -223,3 +223,33 @@ fn an_unloaded_folder_knows_its_note_from_the_index() {
     settle(&mut h);
     shot(&mut h, "folder_note_unloaded");
 }
+
+#[test]
+fn a_folder_with_a_note_is_underlined_and_a_plain_folder_is_not() {
+    let (_fx, mut h) = setup(true);
+    let img = shot(&mut h, "folder_notes_underlined");
+    let img = image::open(img).expect("png").to_rgba8();
+    let ppp = h.ctx.pixels_per_point();
+    let longest_run = |label: &str| {
+        let r = row_rect(&h, label);
+        let bg = *img.get_pixel((r.right() * ppp) as u32 - 2, (r.top() * ppp) as u32 + 1);
+        let x0 = ((r.left() + PAD + INDENT + CHEVRON_W) * ppp) as u32;
+        let x1 = (r.right() * ppp) as u32 - 2;
+        let mut best = 0;
+        for y in (r.top() * ppp) as u32..(r.bottom() * ppp) as u32 {
+            let mut run = 0;
+            for x in x0..x1 {
+                let p = img.get_pixel(x, y);
+                let ink = p.0[..3]
+                    .iter()
+                    .zip(&bg.0[..3])
+                    .any(|(a, b)| a.abs_diff(*b) > 40);
+                run = if ink { run + 1 } else { 0 };
+                best = best.max(run);
+            }
+        }
+        best as f32 / ppp
+    };
+    assert!(longest_run("Foo") >= 14.0, "folder note row is underlined");
+    assert!(longest_run("Projects") < 10.0, "plain folder is not");
+}

@@ -433,8 +433,10 @@ fn save_as_picks_the_target_folder_and_accepts_a_subfolder_path() {
         ..
     }) = &mut st(&mut h).dialogs.current
     {
-        assert_eq!(dirs.len(), 2);
-        *dir_sel = 1;
+        *dir_sel = dirs
+            .iter()
+            .position(|(_, p)| *p == fx.journal())
+            .expect("journal root listed");
         *value = "Projects2/entry.typ".into();
     } else {
         panic!("no prompt");
@@ -448,6 +450,130 @@ fn save_as_picks_the_target_folder_and_accepts_a_subfolder_path() {
         "journal entry"
     );
     assert!(st(&mut h).tabs.active_path().is_some_and(|p| p == target));
+}
+
+fn open_save_prompt_indexed(fx: &Fx, text: &str) -> H {
+    let mut h = start(fx, vec![fx.notes(), fx.journal()], 50);
+    for _ in 0..800 {
+        h.step();
+        let s = st(&mut h);
+        if !s.indexer.partial() && !s.indexer.status().scanning {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    type_text(&mut h, text);
+    key_with(&mut h, Modifiers::COMMAND, Key::S);
+    assert!(dialog_is_save_prompt(&mut h));
+    h
+}
+
+#[test]
+fn save_as_filters_the_folder_list_to_a_subfolder_and_enter_saves_there() {
+    let fx = Fx::new();
+    let mut h = open_save_prompt_indexed(&fx, "archived thought");
+    h.get_by_label("notes/Projects/Archive");
+    h.get_by_role_and_label(Role::Button, "Browse…");
+    shot(&mut h, "save_as_folder_list");
+    h.get_by_label("Filter folders").click();
+    settle(&mut h);
+    type_text(&mut h, "Arch");
+    let Some(Dialog::Prompt {
+        dirs, dir_shown, ..
+    }) = &st(&mut h).dialogs.current
+    else {
+        panic!("no prompt");
+    };
+    let shown: Vec<&str> = dir_shown.iter().map(|&i| dirs[i].0.as_str()).collect();
+    assert_eq!(shown, ["notes/Projects/Archive"]);
+    shot(&mut h, "save_as_folder_filtered");
+    key_with(&mut h, Modifiers::NONE, Key::Enter);
+    let target = fx
+        .notes()
+        .join("Projects")
+        .join("Archive")
+        .join("archived thought.md");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("saved in the subfolder"),
+        "archived thought"
+    );
+    assert!(st(&mut h).dialogs.current.is_none());
+}
+
+#[test]
+fn save_as_arrow_keys_pick_a_folder_and_a_filter_without_match_blocks_ok() {
+    let fx = Fx::new();
+    let mut h = open_save_prompt_indexed(&fx, "keyed");
+    h.get_by_label("Filter folders").click();
+    settle(&mut h);
+    type_text(&mut h, "zzzz");
+    h.get_by_label("No folder matches the filter");
+    key_with(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(dialog_is_save_prompt(&mut h), "nothing to save into");
+    h.get_by_label("Filter folders").click();
+    settle(&mut h);
+    for _ in 0..4 {
+        key_with(&mut h, Modifiers::NONE, Key::Backspace);
+    }
+    type_text(&mut h, "Projects");
+    let sel = |h: &mut H| {
+        let Some(Dialog::Prompt {
+            dirs,
+            dir_sel,
+            dir_shown,
+            ..
+        }) = &st(h).dialogs.current
+        else {
+            panic!("no prompt");
+        };
+        (
+            dir_shown.iter().position(|i| i == dir_sel),
+            dirs[*dir_sel].1.clone(),
+        )
+    };
+    assert_eq!(sel(&mut h).0, Some(0), "first match preselected");
+    key_with(&mut h, Modifiers::NONE, Key::ArrowDown);
+    let (pos, second) = sel(&mut h);
+    assert_eq!(pos, Some(1));
+    key_with(&mut h, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(sel(&mut h).0, Some(0));
+    key_with(&mut h, Modifiers::NONE, Key::ArrowDown);
+    key_with(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(
+        std::fs::read_to_string(second.join("keyed.md")).expect("saved"),
+        "keyed"
+    );
+}
+
+#[test]
+fn save_as_browse_result_saves_and_closes_the_prompt_or_reports_no_dialog() {
+    let fx = Fx::new();
+    let mut h = open_save_prompt_indexed(&fx, "browsed");
+    let from = st(&mut h).tabs.tabs[0].path.clone();
+    let tx = st(&mut h).dialogs.save_tx.clone();
+    tx.send(iron_sheets::dialogs::SavePick::Unavailable {
+        from: from.clone(),
+        after: iron_sheets::dialogs::AfterSave::Nothing,
+    })
+    .expect("send");
+    settle(&mut h);
+    assert!(dialog_is_save_prompt(&mut h), "the prompt stays");
+    h.get_by_label("No native file dialog available; pick a folder from the list");
+    assert!(
+        h.query_by_label("Browse…").is_none(),
+        "no Browse… once the dialog failed"
+    );
+    shot(&mut h, "save_as_no_native_dialog");
+    let to = fx.journal().join("picked.md");
+    tx.send(iron_sheets::dialogs::SavePick::To {
+        from,
+        to: to.clone(),
+        after: iron_sheets::dialogs::AfterSave::Nothing,
+    })
+    .expect("send");
+    settle(&mut h);
+    assert!(st(&mut h).dialogs.current.is_none());
+    assert_eq!(std::fs::read_to_string(&to).expect("saved"), "browsed");
 }
 
 #[test]

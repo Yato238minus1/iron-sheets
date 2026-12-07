@@ -28,6 +28,7 @@ pub struct FilesPanel {
     press: Option<egui::Pos2>,
     released: Option<(PathBuf, egui::Pos2, u64)>,
     accepted: u64,
+    os_rect: Option<(egui::Rect, u64)>,
     root_labels_roots: Vec<PathBuf>,
     root_labels: Vec<(String, String)>,
     link: LinkMark,
@@ -63,6 +64,14 @@ impl FilesPanel {
             .as_ref()
             .filter(|d| !d.is_dir && !d.cancelled && d.frame == ctx.cumulative_frame_nr())
             .map(|d| d.path.as_path())
+    }
+
+    pub fn takes_os_drop(&self, ctx: &egui::Context) -> bool {
+        let frame = ctx.cumulative_frame_nr();
+        matches!(
+            (self.os_rect, ctx.pointer_latest_pos()),
+            (Some((r, f)), Some(p)) if f + 1 >= frame && r.contains(p)
+        )
     }
 
     pub fn accept_drop(&mut self, ctx: &egui::Context) {
@@ -169,9 +178,13 @@ struct TreeFrame {
     has_focus_dir: bool,
     tree_rect: egui::Rect,
     drag_ptr: Option<egui::Pos2>,
+    os_ptr: Option<egui::Pos2>,
+    os_drop: Vec<PathBuf>,
     sort: TreeSort,
     link_row: Option<PathBuf>,
     new_dir: Option<PathBuf>,
+    hide_exts: Vec<String>,
+    ellipsis: f32,
     #[cfg(feature = "git")]
     git_snap: Option<std::sync::Arc<iron_sheets_app_core::git::GitSnapshot>>,
 }
@@ -223,6 +236,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .as_ref()
         .filter(|d| !d.cancelled)
         .and_then(|_| ctx.pointer_latest_pos());
+    let os_take = state.ui.files.takes_os_drop(&ctx);
+    let (os_hover, os_drop) = ctx.input(|i| {
+        (
+            !i.raw.hovered_files.is_empty(),
+            i.raw
+                .dropped_files
+                .iter()
+                .filter(|_| os_take)
+                .map(|f| f.path().to_path_buf())
+                .collect::<Vec<_>>(),
+        )
+    });
+    let os_ptr = ctx
+        .pointer_latest_pos()
+        .filter(|_| os_hover || !os_drop.is_empty());
     crate::theme::clear_rows(&ctx, "files");
     let active_dir = state.ui.files.clicked_dir.clone().or_else(|| {
         active
@@ -285,8 +313,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         has_focus_dir: state.tree.focus().is_some(),
         tree_rect: ui.available_rect_before_wrap(),
         drag_ptr,
+        os_ptr,
+        os_drop,
         sort: state.workspace.tree_sort,
         link_row: link_mark(state, &ctx),
+        hide_exts: state.config.tree_hide_exts.clone(),
+        ellipsis: state.config.tree_ellipsis_pct.min(100) as f32 / 100.0,
         #[cfg(feature = "git")]
         git_snap: iron_sheets_app_core::git::GitModule::of(state)
             .map(|g| std::sync::Arc::clone(g.snapshot())),
@@ -302,6 +334,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         })
         .inner;
     state.ui.files.visible = vis;
+    state.ui.files.os_rect = Some((f.tree_rect, frame));
     drag_end(
         &mut state.ui.files,
         &ctx,
@@ -526,22 +559,31 @@ fn viewport_ui(
     };
     let first = (row_at(viewport.min.y).floor().max(0.0) as usize).min(n);
     let range = first..((row_at(viewport.max.y).ceil().max(0.0) as usize + 1).min(n)).max(first);
-    if let (Some(p), Some(d)) = (
-        f.drag_ptr.filter(|p| f.tree_rect.contains(*p)),
-        state.ui.files.drag.as_ref(),
-    ) {
+    let drag = state.ui.files.drag.as_ref().zip(f.drag_ptr);
+    let ptr = drag
+        .map(|(_, p)| p)
+        .or(f.os_ptr)
+        .filter(|p| f.tree_rect.contains(*p) || (drag.is_none() && !f.os_drop.is_empty()));
+    if let Some(p) = ptr {
         let rows = state.tree.rows();
         let under = row_at(p.y - ui.max_rect().top()).floor().max(0.0) as usize;
-        let dir = rows.get(under).filter(|r| !r.skeleton).and_then(|r| {
-            if r.entry.is_dir {
-                Some(r.entry.path.clone())
-            } else {
-                r.entry.path.parent().map(PathBuf::from)
-            }
+        let dir = match rows.get(under) {
+            Some(r) if r.skeleton => None,
+            Some(r) if r.entry.is_dir => Some(r.entry.path.clone()),
+            Some(r) => r.entry.path.parent().map(PathBuf::from),
+            None => None,
+        }
+        .or_else(|| f.new_dir.clone().filter(|_| drag.is_none()));
+        let dir = dir.filter(|dir| {
+            drag.is_none_or(|(d, _)| iron_sheets_app_core::sidebar::moves::can_drop(&d.path, dir))
         });
-        if let Some(dir) =
-            dir.filter(|dir| iron_sheets_app_core::sidebar::moves::can_drop(&d.path, dir))
-        {
+        if let Some(dir) = dir {
+            if drag.is_none() && !f.os_drop.is_empty() {
+                o.out.push(Command::CopyInto {
+                    dir: dir.clone(),
+                    paths: f.os_drop.clone(),
+                });
+            }
             let block = block_of(rows, &dir).map_or(0..0, |(i, k)| i..i + k + 1);
             o.drop_target = Some((dir, block));
         }
@@ -798,9 +840,18 @@ fn item_row(
     }
     let label = match root_idx {
         Some(idx) => &f.root_labels[idx].1,
-        None => name,
+        None if e.is_dir => name,
+        None => shown_name(name, &f.hide_exts),
     };
-    paint_name(ui, rect, x, label, f.font_gen, color, (git_badge, git_dot));
+    paint_name(
+        ui,
+        rect,
+        x,
+        (label, f.ellipsis, e.is_dir && row.folder_note.is_some()),
+        f.font_gen,
+        color,
+        (git_badge, git_dot),
+    );
     row_click(ui, o, files, &resp, row, rect, root_idx.is_some());
     f.row_menu(&resp, e, root_idx, o);
 }
@@ -893,11 +944,25 @@ fn hover_prefetch(
     }
 }
 
+fn shown_name<'a>(name: &'a str, hide: &[String]) -> &'a str {
+    match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && hide
+                    .iter()
+                    .any(|h| h.trim().trim_start_matches('.').eq_ignore_ascii_case(ext)) =>
+        {
+            stem
+        }
+        _ => name,
+    }
+}
+
 fn paint_name(
     ui: &egui::Ui,
     rect: egui::Rect,
     x: f32,
-    name: &str,
+    (name, ellipsis, underline): (&str, f32, bool),
     font_gen: u64,
     color: egui::Color32,
     (git_badge, git_dot): (Option<(&str, egui::Color32)>, Option<egui::Color32>),
@@ -914,15 +979,23 @@ fn paint_name(
             .size()
             .x
     };
-    let label = crate::elide::elide_cached(name, max_w, font_gen, measure);
+    let label = crate::elide::elide_cached(name, max_w, ellipsis, font_gen, measure);
     let painter = ui.painter().with_clip_rect(rect);
-    painter.text(
+    let r = painter.text(
         pos2(x + CHEVRON_W, cy),
         egui::Align2::LEFT_CENTER,
         &*label,
         font.clone(),
         color,
     );
+    if underline {
+        let y = painter.round_to_pixel_center(r.bottom() - 1.0);
+        painter.hline(
+            r.x_range(),
+            y,
+            egui::Stroke::new(1.0, color.gamma_multiply(0.7)),
+        );
+    }
     if let Some((sym, col)) = git_badge {
         painter.text(
             pos2(rect.right() - 6.0, cy),
@@ -1214,6 +1287,15 @@ fn header(ui: &mut egui::Ui, state: &mut AppState) -> Option<Option<PathBuf>> {
         .on_hover_ui(|ui| {
             ui.label(fill(tr("Sort: {order}"), &[("order", sort_label(sort))]));
         });
+        if crate::icons::button(
+            ui,
+            crate::icons::Icon::Minus,
+            tr("Collapse all folders in the file tree"),
+        )
+        .clicked()
+        {
+            state.commands.push(Command::CollapseTree);
+        }
         let ix = state.indexer.status();
         if ix.scanning {
             ui.weak(trn(
@@ -1302,6 +1384,17 @@ impl TreeFrame {
                     ui.close();
                 }
             };
+            if !e.is_dir {
+                item(
+                    ui,
+                    tr("Open in new tab"),
+                    Command::OpenPath {
+                        path: e.path.clone(),
+                        new_tab: true,
+                        line: None,
+                    },
+                );
+            }
             item(
                 ui,
                 tr("New note"),
@@ -1319,6 +1412,9 @@ impl TreeFrame {
             if e.is_dir && root_idx.is_none() && ui.button(tr("Show only this folder")).clicked() {
                 o.go = Some(Some(e.path.clone()));
                 ui.close();
+            }
+            if e.is_dir && root_idx.is_none() {
+                item(ui, tr("Hide folder"), Command::HideFolder(e.path.clone()));
             }
             if root_idx.is_none() {
                 item(
@@ -1359,6 +1455,7 @@ impl TreeFrame {
                 );
             }
             item(ui, tr("Copy path"), Command::CopyPath(e.path.clone()));
+            item(ui, tr("Copy as file"), Command::CopyAsFile(e.path.clone()));
             if let Some(i) = root_idx {
                 item(
                     ui,
@@ -1431,6 +1528,17 @@ mod tests {
             note: None,
             folder_note: None,
         }
+    }
+
+    #[test]
+    fn shown_name_drops_listed_extensions_only() {
+        let hide = ["md".to_string(), " .TYP ".to_string()];
+        assert_eq!(shown_name("note.md", &hide), "note");
+        assert_eq!(shown_name("a.b.typ", &hide), "a.b");
+        assert_eq!(shown_name("pic.png", &hide), "pic.png");
+        assert_eq!(shown_name(".md", &hide), ".md");
+        assert_eq!(shown_name("README", &hide), "README");
+        assert_eq!(shown_name("note.md", &[]), "note.md");
     }
 
     #[test]
