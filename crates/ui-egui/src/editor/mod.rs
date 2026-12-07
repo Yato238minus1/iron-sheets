@@ -460,18 +460,44 @@ fn tree_drop(ui: &mut egui::Ui, state: &mut AppState, ti: usize, f: &EditorFrame
     };
     let (path, area) = (doc.path.clone(), f.viewport);
     let ctx = ui.ctx().clone();
-    if let Some(p) = ctx
-        .pointer_latest_pos()
-        .filter(|p| area.contains(*p) && state.ui.files.dragged_file(&ctx))
+    if let Some(p) = ctx.pointer_latest_pos().filter(|p| area.contains(*p))
+        && let Some(dragged) = state
+            .ui
+            .files
+            .dragged_path(&ctx)
+            .map(std::path::Path::to_path_buf)
     {
         state.ui.files.accept_drop(&ctx);
         let Some(r) = f.at.caret_rect_near(p, &doc.text) else {
             return;
         };
+        let stroke = ui.visuals().selection.stroke.color;
         ui.painter().line_segment(
             [r.center_top(), r.center_bottom()],
-            egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+            egui::Stroke::new(2.0, stroke),
         );
+        let link = state
+            .indexer
+            .index()
+            .try_read()
+            .and_then(|ix| wiki_model::dropped_link(&ix, &dragged));
+        if let Some(link) = link {
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let galley = ui
+                .painter()
+                .layout_no_wrap(link, font, ui.visuals().text_color());
+            let at = r.right_top() + egui::vec2(4.0, -galley.size().y - 2.0);
+            let bg = egui::Rect::from_min_size(at, galley.size()).expand(3.0);
+            let painter = ui.painter().with_clip_rect(area);
+            painter.rect_filled(bg, 3.0, ui.visuals().extreme_bg_color);
+            painter.rect_stroke(
+                bg,
+                3.0,
+                egui::Stroke::new(1.0, stroke),
+                egui::StrokeKind::Outside,
+            );
+            painter.galley(at, galley, ui.visuals().text_color());
+        }
     }
     let Some(p) = ctx.pointer_latest_pos() else {
         return;

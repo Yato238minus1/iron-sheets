@@ -1,7 +1,7 @@
 use crate::command::all_commands;
 use crate::i18n::{fill, tr};
 use crate::keymap::{Captured, Keymap};
-use crate::keys::{bindable, format_shortcut, Shortcut};
+use crate::keys::{Shortcut, bindable, format_shortcut};
 use crate::state::{AppState, CoreMut, SidebarView};
 pub use iron_sheets_core::config::SymbolInsertMode as InsertMode;
 use iron_sheets_core::config::{AppConfig, ChoiceId, MathSyntax, SyncAlign};
@@ -314,7 +314,12 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
             ),
             (
                 crate::tr_noop!("Embeds"),
-                &["Editable embed depth", "Show embeds in Source"],
+                &[
+                    "Editable embed depth",
+                    "Show embeds in Source",
+                    "Maximum embed height (rows)",
+                    "Typst embeds show",
+                ],
             ),
         ],
     ),
@@ -424,10 +429,21 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
     ),
     (
         S::Typst,
-        &[(
-            crate::tr_noop!("Symbols & fonts"),
-            &["Symbol panel insert mode", "Use system fonts"],
-        )],
+        &[
+            (
+                crate::tr_noop!("Typst in Markdown notes"),
+                &[
+                    "Markdown preview engine",
+                    "Typst embeds show",
+                    "Render math in Markdown",
+                    "Math syntax",
+                ],
+            ),
+            (
+                crate::tr_noop!("Symbols & fonts"),
+                &["Symbol panel insert mode", "Use system fonts"],
+            ),
+        ],
     ),
     (
         S::Extensions,
@@ -1836,7 +1852,14 @@ impl SettingsUi {
             let t = tr(s);
             s.to_lowercase().contains(q) || (!std::ptr::eq(s, t) && t.to_lowercase().contains(q))
         };
-        q.is_empty() || hit(it.label) || hit(it.help) || hit(it.section.title())
+        q.is_empty()
+            || hit(it.label)
+            || hit(it.help)
+            || hit(it.section.title())
+            || places(it.label)
+                .iter()
+                .any(|(s, h)| hit(s.title()) || hit(h))
+            || keywords(it.label).contains(q)
     }
 }
 
@@ -2176,17 +2199,49 @@ pub fn matching_commands(query: &str) -> usize {
         .count()
 }
 
+fn keywords(label: &str) -> &'static str {
+    match label {
+        "Markdown preview engine" | "Typst embeds show" => "typst pdf compile",
+        "Render math in Markdown" | "Math syntax" | "Lenient inline math" => {
+            "typst latex formula equation"
+        }
+        "Embeds" | "Maximum embed depth" | "Maximum embed height (rows)" => {
+            "transclusion embed note"
+        }
+        "Page embed width (% of pane)" | "Default page embed height (px, 0 = natural)" => {
+            "pdf typst page embed size"
+        }
+        "Use system fonts" | "Symbol panel insert mode" => "typst",
+        _ => "",
+    }
+}
+
+pub fn places(label: &str) -> Vec<(Section, &'static str)> {
+    LAYOUT
+        .iter()
+        .flat_map(|(s, heads)| {
+            heads
+                .iter()
+                .filter(|(_, labels)| labels.contains(&label))
+                .map(move |(h, _)| (*s, *h))
+        })
+        .collect()
+}
+
 pub fn visible_items(search: &SettingsUi, section: Section) -> Vec<(&'static str, &'static Item)> {
     let q = search.search.trim().to_lowercase();
     let searching = !q.is_empty();
     LAYOUT
         .iter()
         .filter(|(s, _)| searching || *s == section)
-        .flat_map(|(_, heads)| {
-            heads.iter().flat_map(|(h, labels)| {
-                labels
-                    .iter()
-                    .filter_map(move |l| ITEMS.iter().find(|i| i.label == *l).map(|i| (*h, i)))
+        .flat_map(|(s, heads)| {
+            heads.iter().flat_map(move |(h, labels)| {
+                labels.iter().filter_map(move |l| {
+                    ITEMS
+                        .iter()
+                        .find(|i| i.label == *l && (!searching || i.section == *s))
+                        .map(|i| (*h, i))
+                })
             })
         })
         .filter(|(h, i)| {
@@ -2238,29 +2293,72 @@ pub fn toggle_recording(ui: &mut SettingsUi, entry: usize) {
     ui.note.clear();
 }
 
+pub fn example(label: &str, cfg: &AppConfig) -> Option<String> {
+    #[cfg(feature = "calendar")]
+    if matches!(label.trim(), "Daily note name" | "Daily notes folder") {
+        let today = crate::calendar::Ymd::today();
+        let name = crate::calendar::format_name(&cfg.daily_format, today);
+        let folder = cfg.daily_folder.trim().trim_matches(['/', '\\']);
+        let p = if folder.is_empty() {
+            format!("{name}.md")
+        } else {
+            format!("{folder}/{name}.md")
+        };
+        let note = if !crate::calendar::format_pins_one_day(&cfg.daily_format) {
+            tr("Today: {path} (the name does not pin down one day, so the default is used)")
+        } else {
+            tr("Today: {path}")
+        };
+        return Some(fill(note, &[("path", &p)]));
+    }
+    let _ = (label, cfg);
+    None
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "calendar")]
+    #[test]
+    fn daily_name_settings_show_todays_path() {
+        let today = crate::calendar::format_name("YYYY-MM-DD", crate::calendar::Ymd::today());
+        let mut cfg = AppConfig {
+            daily_folder: "journal/".into(),
+            daily_format: "YYYY-MM-DD".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            example("    Daily note name", &cfg).as_deref(),
+            Some(format!("Today: journal/{today}.md").as_str())
+        );
+        cfg.daily_format = "MMMM".into();
+        assert!(
+            example("    Daily notes folder", &cfg)
+                .is_some_and(|e| e.contains(&today) && e.contains("default"))
+        );
+        assert_eq!(example("Show line numbers", &cfg), None);
+    }
+
     use super::*;
 
     #[test]
     fn every_option_is_placed_once_on_its_page() {
         for it in ITEMS {
-            let places: Vec<Section> = LAYOUT
-                .iter()
-                .filter(|(_, heads)| heads.iter().any(|(_, l)| l.contains(&it.label)))
-                .map(|(s, _)| *s)
-                .collect();
-            assert_eq!(places, vec![it.section], "{:?}", it.label);
+            let pages: Vec<Section> = places(it.label).into_iter().map(|(s, _)| s).collect();
+            assert_eq!(
+                pages.iter().filter(|s| **s == it.section).count(),
+                1,
+                "{:?} once on its own page",
+                it.label
+            );
+            for p in &pages {
+                assert_eq!(
+                    pages.iter().filter(|s| *s == p).count(),
+                    1,
+                    "{:?} twice on a page",
+                    it.label
+                );
+            }
         }
-        let all: Vec<&str> = LAYOUT
-            .iter()
-            .flat_map(|(_, h)| h.iter().flat_map(|(_, l)| l.iter().copied()))
-            .collect();
-        let mut seen = std::collections::HashSet::new();
-        assert!(
-            all.iter().all(|l| seen.insert(*l)),
-            "a label twice in LAYOUT"
-        );
         assert!(headings(Section::Appearance).contains(&"Colors"));
         let s = SettingsUi {
             search: "caret".into(),
@@ -2353,6 +2451,36 @@ mod tests {
         assert!(matching_items("") >= 18);
         assert!(matching_items("autosave") >= 2);
         assert!(matching_items("Typst") >= 2);
+    }
+
+    #[test]
+    fn typst_rows_are_on_the_typst_page_too_and_search_lists_each_once() {
+        let page: Vec<&str> = visible_items(&SettingsUi::default(), Section::Typst)
+            .iter()
+            .map(|(_, i)| i.label)
+            .collect();
+        assert!(page.contains(&"Render math in Markdown"), "{page:?}");
+        assert!(page.contains(&"Math syntax"), "{page:?}");
+        let s = SettingsUi {
+            search: "typst".into(),
+            ..Default::default()
+        };
+        let found: Vec<&str> = visible_items(&s, Section::General)
+            .iter()
+            .map(|(_, i)| i.label)
+            .collect();
+        assert!(found.contains(&"Render math in Markdown"), "{found:?}");
+        let mut seen = std::collections::HashSet::new();
+        assert!(found.iter().all(|l| seen.insert(*l)), "{found:?}");
+        let latex = SettingsUi {
+            search: "latex".into(),
+            ..Default::default()
+        };
+        assert!(
+            visible_items(&latex, Section::General)
+                .iter()
+                .any(|(_, i)| i.label == "Math syntax")
+        );
     }
 
     #[test]

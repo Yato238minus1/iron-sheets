@@ -3,7 +3,7 @@ pub(crate) mod ctxmenu;
 #[path = "find.rs"]
 mod find;
 #[path = "paste_image.rs"]
-mod paste_image;
+pub(crate) mod paste_image;
 #[path = "wiki.rs"]
 mod wiki;
 
@@ -71,7 +71,11 @@ fn finish_paste(state: &mut AppState, d: paste_image::Done) {
     };
     state.tree.invalidate(&d.dir);
     state.indexer.file_changed(d.dir.join(&name));
-    state.ui.md_preview.images_mut().note_created(d.dir.join(&name));
+    state
+        .ui
+        .md_preview
+        .images_mut()
+        .note_created(d.dir.join(&name));
     let insert = format!("![[{name}]]");
     let Some(doc) = state.docs.get_mut(&d.note).filter(|doc| !doc.read_only) else {
         return state.status.error(fill(
@@ -249,9 +253,9 @@ impl EditorFeatures {
         if doc.kind == FileKind::Markdown && ui.ctx().cumulative_frame_nr() > 0 {
             let hint = ui.memory(|m| m.has_focus(id))
                 && ui.input(|i| {
-                    i.events.iter().any(|e| {
-                        matches!(e, egui::Event::Text(t) if t.contains('[') || t.contains('#'))
-                    })
+                    i.events.iter().any(
+                        |e| matches!(e, egui::Event::Text(t) if t.contains('[') || t.contains('#')),
+                    )
                 });
             self.wiki.prefetch(state, hint);
         }

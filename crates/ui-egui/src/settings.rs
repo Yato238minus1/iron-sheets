@@ -337,6 +337,8 @@ fn content(
                     }
                     shown += 1;
                     *changed |= item_row(ui, state, ui_state, it);
+                    let here = (if searching { it.section } else { sel_section }, head);
+                    also_links(ui, ui_state, it.label, here);
                 }
                 if ui.rect_contains_pointer(ui.clip_rect())
                     && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO)
@@ -530,6 +532,36 @@ fn combo_icon(
         );
         crate::anim::arrow(ui.painter(), rect.center(), t, visuals.fg_stroke.color);
     }
+}
+
+fn also_links(
+    ui: &mut egui::Ui,
+    ui_state: &mut SettingsUi,
+    label: &'static str,
+    here: (iron_sheets_app_core::settings_model::Section, &'static str),
+) {
+    let others: Vec<_> = iron_sheets_app_core::settings_model::places(label)
+        .into_iter()
+        .filter(|p| *p != here)
+        .collect();
+    if others.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(20.0);
+        for (s, h) in others {
+            let place = format!("{} › {}", tr(s.title()), tr(h));
+            let text = fill(tr("Also in {place}"), &[("place", &place)]);
+            if ui.link(RichText::new(text).small()).clicked() {
+                ui_state.section = s;
+                ui_state.search.clear();
+                ui_state.jump = Some(h);
+                ui_state.current = Some(h);
+                ui_state.hold = true;
+                ui_state.flash = Some((h, ui.input(|i| i.time)));
+            }
+        }
+    });
 }
 
 fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, it: &Item) -> bool {
@@ -948,8 +980,46 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
     if !it.help.is_empty() {
         ui.label(RichText::new(tr(it.help)).small().weak());
     }
+    if let Some(ex) = iron_sheets_app_core::settings_model::example(it.label, &state.config)
+        .or_else(|| attachment_example(it.label, state))
+    {
+        ui.label(RichText::new(ex).small());
+    }
     ui.add_space(4.0);
     changed
+}
+
+fn attachment_example(label: &str, state: &AppState) -> Option<String> {
+    if !label.starts_with("Attachment") {
+        return None;
+    }
+    let note = state.tabs.active_path().filter(|p| {
+        iron_sheets_core::FileKind::from_path(p) == iron_sheets_core::FileKind::Markdown
+    })?;
+    let roots = &state.workspace.roots;
+    let (dir, warn) =
+        crate::editor::features::paste_image::attachment_dir(&state.config, note, roots);
+    let rel = |p: &std::path::Path| {
+        roots
+            .iter()
+            .find_map(|r| p.strip_prefix(r).ok())
+            .unwrap_or(p)
+            .display()
+            .to_string()
+    };
+    let mut out = fill(
+        tr("Pasting into {note} saves {path}"),
+        &[
+            ("note", &rel(note)),
+            ("path", &rel(&dir.join("Pasted image 20261206120000.png"))),
+        ],
+    );
+    if let Some(w) = warn {
+        out.push_str(" (");
+        out.push_str(w);
+        out.push(')');
+    }
+    Some(out)
 }
 
 #[cfg(feature = "plugins")]

@@ -1885,13 +1885,16 @@ indexing-n-notes-2 =
         [one] Indizierung … { $n } Notiz
        *[other] Indizierung … { $n } Notizen
     }
-scrollable-space-above-the-first-line = Scrollbarer Platz über der ersten Zeile in Editor und Vorschau, als Anteil der Fensterhöhe (0 = aus)
-top-space-fraction-of-viewport = Platz oben (Anteil der Fensterhöhe)
 export = Exportieren …
 built-in = Eingebaut
 built-in-the-fast-native-preview = Eingebaut: die schnelle native Vorschau. Typst (PDF): die Notiz wird nach Typst umgewandelt und als Seiten gezeigt, wie ihr PDF-Export, mit Suche, Zoom und Klick zur Quelle
 markdown-preview-engine = Markdown-Vorschau
+scrollable-space-above-the-first-line = Scrollbarer Platz über der ersten Zeile in Editor und Vorschau, als Anteil der Fensterhöhe (0 = aus)
+today-path = Heute: { $path }
+today-path-the-name-does-not = Heute: { $path } (der Name legt keinen einzelnen Tag fest, daher gilt das Standardformat)
+top-space-fraction-of-viewport = Platz oben (Anteil der Fensterhöhe)
 typst-pdf = Typst (PDF)
+pasting-into-note-saves-path = Einfügen in { $note } speichert { $path }
 all-or-e-g-2-5 = alle, oder z. B. 2-5
 export-2 = Exportieren
 export-failed-error = Export fehlgeschlagen: { $error }
@@ -1917,3 +1920,5 @@ an-export-of-this-note-is = Ein Export dieser Notiz läuft noch
 export-cancelled-the-note-was-closed = Export abgebrochen: die Notiz wurde geschlossen
 export-stopped-the-note-has-compile = Export angehalten: die Notiz hat Kompilierfehler (siehe Vorschau)
 the-index-is-busy-export-again = Der Index ist beschäftigt: gleich noch einmal exportieren
+also-in-place = Auch in { $place }
+typst-in-markdown-notes = Typst in Markdown-Notizen
