@@ -620,3 +620,129 @@ fn typst_settings_are_on_the_typst_page_and_link_to_their_home() {
     assert_eq!(st.settings.current, Some("Math"));
     shot(&mut h, "settings_typst_jumped_home");
 }
+
+#[test]
+fn settings_history_breadcrumb_and_grouped_caret_rows() {
+    fn st(h: &mut H) -> &mut iron_sheets::state::AppState {
+        &mut h.state_mut().app().state
+    }
+    fn at(h: &mut H) -> (Section, Option<&'static str>) {
+        let s = &st(h).settings;
+        (s.section, s.current)
+    }
+    let fx = Fx::new();
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    st(&mut h).settings.open = true;
+    settle(&mut h);
+    h.get_by_label("Appearance").click();
+    settle(&mut h);
+    h.get_by_label("Jump to Animations").click();
+    settle(&mut h);
+    assert_eq!(at(&mut h), (Section::Appearance, Some("Animations")));
+    h.get_by_label("Appearance › Animations");
+    h.get_by_label("Caret trail");
+    h.get_by_label("Caret glide (ms)");
+    shot(&mut h, "settings_nav_animations");
+    h.get_all_by_label("Also in Editor › Caret")
+        .next()
+        .expect("caret rows link to the Editor page")
+        .click();
+    settle(&mut h);
+    assert_eq!(at(&mut h), (Section::Editor, Some("Caret")));
+    h.get_by_label("Editor › Caret");
+    shot(&mut h, "settings_nav_link");
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+    settle(&mut h);
+    assert_eq!(
+        at(&mut h),
+        (Section::Appearance, Some("Animations")),
+        "Alt+Left goes back"
+    );
+    assert!(
+        st(&mut h)
+            .tabs
+            .active_tab()
+            .is_none_or(|t| !t.can_forward()),
+        "the note history is left alone"
+    );
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+    settle(&mut h);
+    assert_eq!(at(&mut h), (Section::Editor, Some("Caret")), "Alt+Right");
+    h.get_by_label("Back").click();
+    settle(&mut h);
+    assert_eq!(
+        at(&mut h),
+        (Section::Appearance, Some("Animations")),
+        "Back button"
+    );
+    shot(&mut h, "settings_nav_back");
+    let over = h.get_by_label("Animation speed").rect().center();
+    h.event(Event::PointerMoved(over));
+    for _ in 0..10 {
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 400.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.step();
+    }
+    settle(&mut h);
+    assert_eq!(at(&mut h), (Section::Appearance, Some("Theme")));
+    h.get_by_label("Appearance › Theme");
+    shot(&mut h, "settings_nav_scrolled");
+    st(&mut h).settings.search = "caret".into();
+    settle(&mut h);
+    h.get_by_label("Search settings").focus();
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).settings.search,
+        "caret",
+        "Alt+Left in a typed search stays in the field"
+    );
+    st(&mut h).settings.search.clear();
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+    settle(&mut h);
+    assert_eq!(
+        at(&mut h),
+        (Section::Editor, Some("Caret")),
+        "an empty search field lets Alt+Right through"
+    );
+    let side = |h: &mut H, button| {
+        for pressed in [true, false] {
+            h.event(Event::PointerButton {
+                pos: egui::pos2(300.0, 300.0),
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        settle(h);
+    };
+    side(&mut h, egui::PointerButton::Extra1);
+    assert_eq!(
+        at(&mut h),
+        (Section::Appearance, Some("Theme")),
+        "mouse back button"
+    );
+    side(&mut h, egui::PointerButton::Extra2);
+    assert_eq!(
+        at(&mut h),
+        (Section::Editor, Some("Caret")),
+        "mouse forward button"
+    );
+    st(&mut h).config.mouse_nav_buttons = false;
+    side(&mut h, egui::PointerButton::Extra1);
+    assert_eq!(
+        at(&mut h),
+        (Section::Editor, Some("Caret")),
+        "the mouse buttons setting turns it off"
+    );
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(!st(&mut h).settings.open, "Esc closes");
+}

@@ -8,6 +8,9 @@ pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     if crate::settings::handle_recording(state, ctx) {
         return;
     }
+    if state.settings.open && ctx.embed_viewports() {
+        crate::settings::nav_keys(ctx, &mut state.settings, state.config.mouse_nav_buttons);
+    }
     state.ui.editor_features.consume_wiki_nav(ctx);
     for idx in crate::keys_egui::dispatch(&state.keymap, ctx) {
         if let Some(c) = (all_commands()[idx].make)(&state.tabs) {

@@ -78,6 +78,7 @@ fn sync_open(state: &mut AppState, open: bool) {
 
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
     if !state.settings.open {
+        state.settings.browse = None;
         sync_open(state, false);
         crate::aux_window::reset(ctx, &SPEC);
         if ctx.data(|d| d.get_temp::<bool>(opened_key())).is_some() {
@@ -137,6 +138,16 @@ fn content(
     focus_search: bool,
 ) {
     ui.visuals_mut().text_cursor.blink = false;
+    if !ui.ctx().embed_viewports() {
+        nav_keys(ui.ctx(), ui_state, state.config.mouse_nav_buttons);
+    }
+    if focus_search {
+        ui_state.path_states.clear();
+    }
+    match poll_browse(ui_state, &mut state.config, &state.workspace.roots) {
+        Ok(c) => *changed |= c,
+        Err(e) => state.status.error(e),
+    }
     let clear_on_esc = !ui_state.search.is_empty()
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     if clear_on_esc {
@@ -154,6 +165,7 @@ fn content(
         let l = ui.label(tr("Search settings"));
         let r = ui.add(
             egui::TextEdit::singleline(&mut ui_state.search)
+                .id(search_id())
                 .hint_text(tr("Search all settings"))
                 .desired_width(260.0),
         );
@@ -175,7 +187,6 @@ fn content(
                 .clicked()
             {
                 reset_all(state);
-                ui_state.globs_text = None;
                 ui_state.lines_text.clear();
                 *changed = true;
             }
@@ -208,8 +219,7 @@ fn content(
                     });
                 }
                 if resp.clicked() {
-                    ui_state.section = s;
-                    ui_state.search.clear();
+                    ui_state.go(s, None, ui.input(|i| i.time));
                     resp.request_focus();
                 }
                 if sel && s != Section::Keyboard {
@@ -230,10 +240,7 @@ fn content(
                                 )
                             });
                             if r.clicked() {
-                                ui_state.jump = Some(h);
-                                ui_state.current = Some(h);
-                                ui_state.hold = true;
-                                ui_state.flash = Some((h, ui.input(|i| i.time)));
+                                ui_state.go(s, Some(h), ui.input(|i| i.time));
                             }
                         });
                     }
@@ -270,6 +277,7 @@ fn content(
         });
     egui::CentralPanel::default().show(ui, |ui| {
         let searching = !ui_state.search.trim().is_empty();
+        nav_bar(ui, ui_state, searching);
         if (searching || ui_state.section != Section::Keyboard) && kb_search(ui.ctx()).waiting {
             set_kb_search(ui.ctx(), KbSearch::default());
         }
@@ -363,8 +371,7 @@ fn content(
                             .clicked()
                     {
                         ui_state.kb_filter = ui_state.search.trim().to_string();
-                        ui_state.section = Section::Keyboard;
-                        ui_state.search.clear();
+                        ui_state.go(Section::Keyboard, None, ui.input(|i| i.time));
                     }
                 }
             });
@@ -372,6 +379,77 @@ fn content(
 }
 
 const FLASH_SECS: f64 = 1.0;
+
+fn search_id() -> egui::Id {
+    egui::Id::unique("settings_search")
+}
+
+pub fn nav_keys(ctx: &egui::Context, ui_state: &mut SettingsUi, mouse: bool) {
+    let (side_back, side_fwd) = ctx.input(|i| {
+        (
+            mouse && i.pointer.button_pressed(egui::PointerButton::Extra1),
+            mouse && i.pointer.button_pressed(egui::PointerButton::Extra2),
+        )
+    });
+    let typing = ctx.text_edit_focused()
+        && !(ui_state.search.is_empty() && ctx.memory(|m| m.focused()) == Some(search_id()));
+    if ui_state.recording.is_some() || kb_search(ctx).waiting {
+        return;
+    }
+    let (back, fwd, now) = ctx.input_mut(|i| {
+        (
+            side_back || !typing && i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft),
+            side_fwd || !typing && i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight),
+            i.time,
+        )
+    });
+    if back {
+        ui_state.go_back(now);
+    } else if fwd {
+        ui_state.go_forward(now);
+    }
+}
+
+fn nav_bar(ui: &mut egui::Ui, ui_state: &mut SettingsUi, searching: bool) {
+    ui.horizontal(|ui| {
+        let now = ui.input(|i| i.time);
+        let arrow = |ui: &mut egui::Ui, on: bool, icon, name, hint| {
+            ui.add_enabled_ui(on, |ui| {
+                crate::icons::icon_button(ui, icon, tr(name)).on_hover_text(tr(hint))
+            })
+            .inner
+            .clicked()
+        };
+        let (b, f) = (!ui_state.back.is_empty(), !ui_state.fwd.is_empty());
+        if arrow(
+            ui,
+            b,
+            crate::icons::Icon::Left,
+            tr_noop!("Back"),
+            tr_noop!("Back (Alt+Left)"),
+        ) {
+            ui_state.go_back(now);
+        }
+        if arrow(
+            ui,
+            f,
+            crate::icons::Icon::Right,
+            tr_noop!("Forward"),
+            tr_noop!("Forward (Alt+Right)"),
+        ) {
+            ui_state.go_forward(now);
+        }
+        if !searching {
+            let place = match ui_state.current {
+                Some(h) if ui_state.section != Section::Keyboard => {
+                    format!("{} › {}", tr(ui_state.section.title()), tr(h))
+                }
+                _ => tr(ui_state.section.title()).to_string(),
+            };
+            ui.label(RichText::new(place).strong());
+        }
+    });
+}
 
 const ZOOM_LABEL: &str = "UI zoom";
 
@@ -553,12 +631,7 @@ fn also_links(
             let place = format!("{} › {}", tr(s.title()), tr(h));
             let text = fill(tr("Also in {place}"), &[("place", &place)]);
             if ui.link(RichText::new(text).small()).clicked() {
-                ui_state.section = s;
-                ui_state.search.clear();
-                ui_state.jump = Some(h);
-                ui_state.current = Some(h);
-                ui_state.hold = true;
-                ui_state.flash = Some((h, ui.input(|i| i.time)));
+                ui_state.go(s, Some(h), ui.input(|i| i.time));
             }
         }
     });
@@ -826,6 +899,39 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
                     changed = true;
                 }
             }
+            Kind::Path(f, k) => {
+                let r = ui
+                    .add(
+                        egui::TextEdit::singleline(f(cfg))
+                            .hint_text(tr("none"))
+                            .desired_width(260.0),
+                    )
+                    .labelled_by(lab.id);
+                if r.lost_focus() {
+                    changed = true;
+                }
+                browse_button(
+                    ui,
+                    ui_state,
+                    it.label,
+                    *k,
+                    &state.workspace.roots,
+                    &mut state.status,
+                );
+                let cur = f(cfg).clone();
+                let at = Places {
+                    base: &state.dirs.config,
+                    roots: &state.workspace.roots,
+                    index: &state.indexer,
+                };
+                if let Some(n) = (!r.has_focus())
+                    .then(|| path_hint(ui, ui_state, &at, &cur, *k))
+                    .flatten()
+                {
+                    *f(cfg) = n;
+                    changed = true;
+                }
+            }
             Kind::Color(key) => {
                 changed |= color_row(ui, cfg, key);
             }
@@ -876,29 +982,66 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
                     }
                 });
             }
-            Kind::Lines(f) => {
-                let text = ui_state
-                    .lines_text
-                    .entry(it.label)
-                    .or_insert_with(|| f(cfg).join("\n"));
-                let r = ui
-                    .add(
-                        egui::TextEdit::multiline(text)
-                            .desired_rows(3)
-                            .desired_width(260.0),
-                    )
-                    .labelled_by(lab.id);
-                if r.changed() {
-                    *f(cfg) = text
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(String::from)
-                        .collect();
-                }
-                if r.lost_focus() {
-                    changed = true;
-                }
+            Kind::Lines(f, pk) => {
+                let at = Places {
+                    base: &state.dirs.config,
+                    roots: &state.workspace.roots,
+                    index: &state.indexer,
+                };
+                ui.vertical(|ui| {
+                    let mut edit = None;
+                    for (i, e) in f(cfg).iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(e);
+                            let tip = fill(tr("Remove {item}"), &[("item", e)]);
+                            if crate::icons::button(ui, crate::icons::Icon::Close, &tip).clicked() {
+                                edit = Some((i, None));
+                            }
+                            if let Some(n) = pk.and_then(|k| path_hint(ui, ui_state, &at, e, k)) {
+                                edit = Some((i, Some(n)));
+                            }
+                        });
+                    }
+                    match edit {
+                        Some((i, None)) => {
+                            f(cfg).remove(i);
+                            changed = true;
+                        }
+                        Some((i, Some(n))) => {
+                            f(cfg)[i] = n;
+                            changed = true;
+                        }
+                        None => {}
+                    }
+                    ui.horizontal(|ui| {
+                        let text = ui_state.lines_text.entry(it.label).or_default();
+                        let r = ui
+                            .add(
+                                egui::TextEdit::singleline(text)
+                                    .hint_text(tr("Add, then press Enter"))
+                                    .desired_width(220.0),
+                            )
+                            .labelled_by(lab.id);
+                        if r.lost_focus() {
+                            let text = std::mem::take(text);
+                            let (enter, esc) = ui.input(|i| {
+                                (
+                                    i.key_pressed(egui::Key::Enter),
+                                    i.key_pressed(egui::Key::Escape),
+                                )
+                            });
+                            if !esc {
+                                changed |= add_line(f(cfg), &text);
+                            }
+                            if enter {
+                                r.request_focus();
+                            }
+                        }
+                        if let Some(k) = pk {
+                            browse_button(ui, ui_state, it.label, *k, at.roots, &mut state.status);
+                        }
+                    });
+                });
             }
             #[cfg(feature = "spell")]
             Kind::SpellLangs => {
@@ -952,29 +1095,6 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
                     &mut state.status,
                 );
             }
-            Kind::Globs => {
-                let text = ui_state
-                    .globs_text
-                    .get_or_insert_with(|| cfg.exclude_globs.join("\n"));
-                let r = ui
-                    .add(
-                        egui::TextEdit::multiline(text)
-                            .desired_rows(3)
-                            .desired_width(260.0),
-                    )
-                    .labelled_by(lab.id);
-                if r.changed() {
-                    cfg.exclude_globs = text
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(String::from)
-                        .collect();
-                }
-                if r.lost_focus() {
-                    changed = true;
-                }
-            }
         }
     });
     if !it.help.is_empty() {
@@ -987,6 +1107,89 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
     }
     ui.add_space(4.0);
     changed
+}
+
+fn browse_button(
+    ui: &mut egui::Ui,
+    ui_state: &mut SettingsUi,
+    label: &'static str,
+    kind: PathKind,
+    roots: &[std::path::PathBuf],
+    status: &mut iron_sheets_app_core::state::Status,
+) {
+    let r = ui
+        .add_enabled(ui_state.browse.is_none(), egui::Button::new(tr("Browse…")))
+        .on_hover_text(tr("Choose with the system file dialog"));
+    if !r.clicked() {
+        return;
+    }
+    let start = matches!(kind, PathKind::WsFile | PathKind::WsFolder)
+        .then(|| roots.first().cloned())
+        .flatten();
+    let folder = matches!(kind, PathKind::Folder | PathKind::WsFolder);
+    let tx = ui_state.start_browse(label);
+    let title = tr(label).trim().to_string();
+    if let Err(e) = crate::dialogs::pick_path(folder, title, start, ui.ctx().clone(), tx) {
+        ui_state.browse = None;
+        status.error(fill(
+            tr("Cannot open the file dialog: {error}"),
+            &[("error", &e.to_string())],
+        ));
+    }
+}
+
+struct Places<'a> {
+    base: &'a std::path::Path,
+    roots: &'a [std::path::PathBuf],
+    index: &'a iron_sheets_core::index::Indexer,
+}
+
+fn refresh_folders(ui_state: &mut SettingsUi, index: &iron_sheets_core::index::Indexer) {
+    let index = index.index();
+    let Some(ix) = index.try_read() else { return };
+    let g = ix.generation();
+    if ui_state.folders.as_ref().is_some_and(|(old, _)| *old == g) {
+        return;
+    }
+    ui_state.folders = Some((g, note_folders(ix.notes().map(|m| m.rel.as_str()))));
+    ui_state.path_states.clear();
+}
+
+fn path_hint(
+    ui: &mut egui::Ui,
+    ui_state: &mut SettingsUi,
+    at: &Places<'_>,
+    entry: &str,
+    kind: PathKind,
+) -> Option<String> {
+    if kind == PathKind::WsFolder {
+        refresh_folders(ui_state, at.index);
+    }
+    let folders = ui_state
+        .folders
+        .as_ref()
+        .map_or(&[][..], |(_, f)| f.as_slice());
+    let st = ui_state
+        .path_states
+        .entry((entry.to_string(), kind))
+        .or_insert_with(|| path_state(entry, kind, at.base, at.roots, folders))
+        .clone();
+    let warn = ui.visuals().warn_fg_color;
+    match st {
+        PathState::Ok => None,
+        PathState::Missing => {
+            ui.colored_label(warn, RichText::new(tr("does not exist")).small());
+            None
+        }
+        PathState::Outside(near) => {
+            ui.colored_label(warn, RichText::new(tr("not in this workspace")).small());
+            let near = near?;
+            let text = fill(tr("Did you mean {folder}?"), &[("folder", &near)]);
+            ui.link(RichText::new(text).small())
+                .clicked()
+                .then_some(near)
+        }
+    }
 }
 
 fn attachment_example(label: &str, state: &AppState) -> Option<String> {
