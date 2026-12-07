@@ -1,9 +1,10 @@
-pub use crate::theme_model::{contrast_pairs, contrast_ratio, contrast_report};
 use crate::theme_model::{EditorColors, PreviewColors, Rgba, ThemeModel, UiColors};
+pub use crate::theme_model::{contrast_pairs, contrast_ratio, contrast_report};
 use egui::{Color32, FontFamily, FontId};
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::config::{AppConfig, ThemePref};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod tokens {
     pub const RADIUS: f32 = 4.0;
@@ -405,6 +406,13 @@ pub fn families() -> Families {
     }
 }
 
+static PREVIEW_ITALIC: AtomicBool = AtomicBool::new(false);
+static MONO_ITALIC: AtomicBool = AtomicBool::new(false);
+
+pub fn has_italic_face(mono: bool) -> bool {
+    if mono { &MONO_ITALIC } else { &PREVIEW_ITALIC }.load(Ordering::Relaxed)
+}
+
 const MAX_FONT_FILE: u64 = 64 * 1024 * 1024;
 
 fn font_err(p: &std::path::Path, why: &str) -> String {
@@ -556,6 +564,7 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
     } else {
         faces(ed_first, "-", "-", "-", &defs, &defaults_mono)
     };
+    MONO_ITALIC.store(ed[2].first() != ed[0].first(), Ordering::Relaxed);
     for (name, list) in ["editor", "mono-bold", "mono-italic", "mono-bold-italic"]
         .into_iter()
         .zip(ed.iter().cloned())
@@ -582,6 +591,7 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
             _ => faces(&["Ubuntu-Light"], "-", "-", "-", &defs, &defaults_prop),
         }
     };
+    PREVIEW_ITALIC.store(pv[2].first() != pv[0].first(), Ordering::Relaxed);
     for (name, list) in [
         "preview",
         "preview-bold",
@@ -956,5 +966,17 @@ mod tests {
     #[ignore]
     fn report() {
         eprintln!("{}", contrast_report(true, false));
+    }
+}
+
+pub fn callout_color(group: u8) -> Color32 {
+    match group {
+        1 => Color32::from_rgb(0, 191, 188),
+        2 => Color32::from_rgb(8, 185, 78),
+        3 => Color32::from_rgb(236, 117, 0),
+        4 => Color32::from_rgb(233, 49, 71),
+        5 => Color32::from_rgb(120, 82, 238),
+        6 => Color32::from_rgb(158, 158, 158),
+        _ => Color32::from_rgb(8, 109, 221),
     }
 }

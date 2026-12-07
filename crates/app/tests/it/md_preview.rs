@@ -1159,3 +1159,47 @@ fn an_edit_made_while_a_change_on_disk_is_read_is_kept() {
     assert_eq!(d.text, "mine alpha\nbeta\n", "the user's edit is kept");
     assert!(d.is_dirty());
 }
+
+#[test]
+fn callouts_have_colours_fold_and_italic_slants() {
+    let fx = Fx::new();
+    let kinds = [
+        "note", "abstract", "info", "todo", "tip", "success", "question", "warning", "failure",
+        "danger", "bug", "example", "quote",
+    ];
+    let mut text = String::from(
+        "Plain *italic* and **bold *both***.\n\n> [!faq]- Closed\n> hidden one\n>\n> hidden two\n\n> [!info]+ Open\n> shown\n\n",
+    );
+    for k in kinds {
+        text.push_str(&format!("> [!{k}]\n> Body of {k}\n\n"));
+    }
+    write(&fx, "Callouts.md", &text);
+    let mut h = open(&fx, "Callouts.md", ViewMode::Preview);
+    laid(&mut h);
+    shot(&mut h, "callouts_preview");
+    let rects = prev(&mut h).block_rects.clone();
+    let n = rects.iter().map(|r| r.0).max().unwrap_or(0);
+    let height = |rects: &[(usize, egui::Rect)], i: usize| {
+        rects.iter().find(|r| r.0 == i).map(|r| r.1.height())
+    };
+    let closed = 1;
+    assert_eq!(height(&rects, closed + 1), Some(0.0), "the folded body takes no room");
+    let title = rects.iter().find(|r| r.0 == closed).map(|r| r.1).expect("closed callout");
+    click(&mut h, title.left_top() + vec2(30.0, 8.0), Modifiers::NONE);
+    laid(&mut h);
+    shot(&mut h, "callouts_preview_unfolded");
+    let rects = prev(&mut h).block_rects.clone();
+    assert!(height(&rects, closed + 1).is_some_and(|y| y > 0.0), "unfolded: {rects:?}");
+    assert!(n > 2, "later blocks still paint");
+}
+
+fn laid(h: &mut Harness<'static, Slot>) {
+    let t = Instant::now();
+    settle(h);
+    while t.elapsed() < Duration::from_secs(5)
+        && (prev(h).block_rects.is_empty() || prev(h).unlaid > 0)
+    {
+        h.step();
+    }
+    settle(h);
+}

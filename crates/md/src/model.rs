@@ -85,6 +85,7 @@ pub enum ContainerKind {
     Alert {
         kind: AlertKind,
         title: Option<String>,
+        folded: Option<bool>,
     },
     ListItem {
         ordered: Option<u32>,

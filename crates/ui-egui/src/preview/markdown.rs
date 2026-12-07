@@ -282,6 +282,7 @@ struct DocView {
     geom: Geom,
     heights: Vec<f32>,
     exact: Vec<bool>,
+    folds: Vec<Option<usize>>,
     tops: Vec<f32>,
     total: f32,
     end_pad: f32,
@@ -395,10 +396,25 @@ fn dir_hash(p: &Path) -> u64 {
 }
 
 fn key(e: &EmbedCache, dv: &DocView, doc: &Document, i: usize) -> Key {
-    block_key(e, dv.hold, dv.geom, doc, i)
+    block_key(e, dv.hold, dv.geom, &dv.folds, doc, i)
 }
 
-fn block_key(e: &EmbedCache, hold: bool, g: Geom, doc: &Document, i: usize) -> Key {
+fn block_key(
+    e: &EmbedCache,
+    hold: bool,
+    g: Geom,
+    folds: &[Option<usize>],
+    doc: &Document,
+    i: usize,
+) -> Key {
+    let mut k = block_key_unfolded(e, hold, g, doc, i);
+    if let Some(Some(f)) = folds.get(i) {
+        k.hash ^= (*f as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407);
+    }
+    k
+}
+
+fn block_key_unfolded(e: &EmbedCache, hold: bool, g: Geom, doc: &Document, i: usize) -> Key {
     let b = &doc.blocks[i];
     if !matches!(&b.kind, BlockKind::Code { lang, .. } if lang.eq_ignore_ascii_case("mermaid")) {
         return Key { hash: e.hash(b), g };
@@ -414,7 +430,9 @@ fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
     let mut y = TOP_PAD;
     dv.tops.clear();
     for i in 0..doc.blocks.len() {
-        y += gap_at(doc, i, size);
+        if !fold_hidden(&doc.blocks[i], dv.folds.get(i).copied().flatten()) {
+            y += gap_at(doc, i, size);
+        }
         dv.tops.push(y);
         y += dv.heights[i];
     }
@@ -462,6 +480,9 @@ fn rebuild_heights(
     let old_exact = std::mem::take(&mut dv.exact);
     let old_hashes = std::mem::take(&mut dv.hashes);
     dv.hashes = doc.blocks.iter().map(|b| b.hash).collect();
+    let folds = folds(doc, &c.embeds.expanded);
+    let reuse = reuse && folds == dv.folds;
+    dv.folds = folds;
     let (p, suf) = if reuse && old.len() == old_hashes.len() && old.len() == old_exact.len() {
         common_ends(&old_hashes, &dv.hashes)
     } else {
@@ -482,7 +503,9 @@ fn rebuild_heights(
                 dv.exact.push(true);
             }
             None => {
-                let h = if keep_old && old.len() == n {
+                let h = if fold_hidden(&doc.blocks[i], dv.folds[i]) {
+                    0.0
+                } else if keep_old && old.len() == n {
                     old[i]
                 } else {
                     estimate(&doc.blocks[i], width, size, st.soft_breaks)
@@ -673,7 +696,13 @@ fn get_layout(
             vlinks,
         };
         *laid += 1;
-        Arc::new(layout_block(&mut env, &doc.blocks[i], dv.geom.width as f32))
+        let fold = dv.folds.get(i).copied().flatten();
+        Arc::new(layout_block(
+            &mut env,
+            &doc.blocks[i],
+            dv.geom.width as f32,
+            fold,
+        ))
     });
     if (dv.heights[i] - l.height).abs() > 0.01 {
         dv.heights[i] = l.height;
@@ -1317,6 +1346,9 @@ fn paint_block(
     col_w: f32,
     l: &BlockLayout,
 ) {
+    if l.height <= 0.0 {
+        return;
+    }
     let st = pc.style;
     let b = &doc.blocks[i];
     let bottom = top + l.height;
@@ -1327,6 +1359,26 @@ fn paint_block(
     let mut ty = top;
     for (k, g, col) in &l.titles {
         let x = lxs.get(*k).map_or(x0 + l.indent, |x| x + 12.0);
+        if let Some(Container {
+            kind: ContainerKind::Alert {
+                folded: Some(_), ..
+            },
+            ..
+        }) = b.containers.get(*k)
+        {
+            let r = Rect::from_min_size(pos2(x, ty), g.size());
+            let rs = ui.interact(
+                r,
+                ui.scope_id().with(("md-fold", tab_id, i, *k)),
+                Sense::click(),
+            );
+            if rs.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if rs.clicked() {
+                pc.toggle = Some(callout_key(b));
+            }
+        }
         ui.painter().galley(pos2(x, ty), g.clone(), *col);
         ty += g.size().y + 4.0;
     }
@@ -2277,6 +2329,7 @@ impl MarkdownPreview {
             if !self.core.embeds.expanded.remove(&h) {
                 self.core.embeds.expanded.insert(h);
             }
+            rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
             ctx.request_repaint();
         }
         if out.missing {
@@ -2534,7 +2587,7 @@ impl MarkdownPreview {
         let hoff = &mut tv.hoff;
         let mut painted = 0usize;
         let diagram_open = self.diagram_full.is_some();
-        let (hold, geom) = (dv.hold, dv.geom);
+        let (hold, geom, folds) = (dv.hold, dv.geom, &dv.folds);
         let Painted {
             cmds,
             hover,
@@ -2566,7 +2619,7 @@ impl MarkdownPreview {
                 hoff: &*hoff,
             };
             let mut layout_of = |i: usize| {
-                let e = lcache.get_mut(&block_key(embeds, hold, geom, docp, i))?;
+                let e = lcache.get_mut(&block_key(embeds, hold, geom, folds, docp, i))?;
                 e.used = frame;
                 Some(e.layout.clone())
             };
@@ -2662,7 +2715,7 @@ impl MarkdownPreview {
                 |s| {
                     select::selected_text(docp, s, |i| {
                         lcache
-                            .get(&block_key(embeds, hold, geom, docp, i))
+                            .get(&block_key(embeds, hold, geom, folds, docp, i))
                             .map(|e| e.layout.clone())
                     })
                 },

@@ -855,8 +855,11 @@ impl Live {
             _,
         )) = self.block_at(start).filter(|_| !self.source)
         {
-            p.painter
-                .rect_filled(rect, 0.0, callout_color(*group).gamma_multiply(0.15));
+            p.painter.rect_filled(
+                rect,
+                0.0,
+                crate::theme::callout_color(*group).gamma_multiply(0.15),
+            );
         }
         let (b, key) = self.shown_block(start)?;
         if start == b.range.start
@@ -1361,18 +1364,6 @@ fn paint_keycaps(
             egui::Stroke::new(1.0, border.gamma_multiply(0.5)),
             egui::StrokeKind::Inside,
         );
-    }
-}
-
-pub(super) fn callout_color(group: u8) -> Color32 {
-    match group {
-        1 => Color32::from_rgb(0, 191, 188),
-        2 => Color32::from_rgb(8, 185, 78),
-        3 => Color32::from_rgb(236, 117, 0),
-        4 => Color32::from_rgb(233, 49, 71),
-        5 => Color32::from_rgb(120, 82, 238),
-        6 => Color32::from_rgb(158, 158, 158),
-        _ => Color32::from_rgb(8, 109, 221),
     }
 }
 

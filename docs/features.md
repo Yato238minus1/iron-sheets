@@ -471,3 +471,7 @@ Windows takes the icon from the `.exe` resource (`crates/app/build.rs`). On Linu
 `assets/icon.{png,svg}` are installed via `scripts/install-linux.sh` (or a distro package) into
 `<prefix>/share/applications/` and `<prefix>/share/icons/hicolor/`; the window sets `app_id = "iron-sheets"` so
 Wayland task bars and launchers match that entry without the binary writing desktop files at runtime.
+
+### Callouts
+
+Obsidian callouts `> [!type]` in the preview: every type has a colour group shared with the editor's Live view (`theme::callout_color`; note/info/todo blue, abstract/tip cyan, success green, question/warning orange, failure/danger/bug red, example purple, quote grey). `> [!type]-` starts folded and `> [!type]+` open; a click on the title (with its ▸/▾ arrow) folds or opens it. Folding is one pass over the blocks when the document or a fold changes (`layout::folds`), folded blocks take no height and are not laid out. Limits: [issues/ui-preview-callout-fold-limits.md](issues/ui-preview-callout-fold-limits.md).
