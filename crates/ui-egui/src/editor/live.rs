@@ -1,9 +1,9 @@
 use crate::preview::markdown::images::{ImageCache, ImgInfo};
+#[cfg(feature = "pdf-view")]
+use crate::preview::markdown::layout::percent_decode;
 use crate::preview::markdown::layout::{
     color_rgba, image_size, math_pending_height, resolve_image_with, wiki_size,
 };
-#[cfg(feature = "pdf-view")]
-use crate::preview::markdown::layout::percent_decode;
 use crate::preview::markdown::mermaid;
 use crate::services::{MathBitmap, MathRenderer, MathResult};
 use crate::theme::EditorStyle;
@@ -163,6 +163,7 @@ pub(super) struct Live {
     touched: Vec<u64>,
     gc_at: usize,
     looks: FxHashMap<u64, Look>,
+    folded: FxHashMap<(u64, usize), f32>,
     image_gen: FxHashMap<u64, u64>,
     index_gen: u64,
     row_h: f32,
@@ -603,7 +604,7 @@ impl Live {
         };
         let first = start == b.range.start;
         if self.source {
-            let h = self.looks.get(key).and_then(Look::height).unwrap_or(0.0);
+            let h = self.look_height(b, *key).unwrap_or(0.0);
             return if first {
                 UnitLook::Boxed(self.row_h + h)
             } else {
@@ -625,7 +626,7 @@ impl Live {
             BlockKind::FrontMatter => UnitLook::Props,
             _ => match self.looks.get(key) {
                 Some(Look::Failed(_)) => UnitLook::Failed,
-                l => match l.and_then(Look::height) {
+                _ => match self.look_height(b, *key) {
                     Some(h) => UnitLook::Hidden(if first { h } else { 0.0 }),
                     None => UnitLook::Text { revealed: false },
                 },
@@ -633,11 +634,37 @@ impl Live {
         }
     }
 
-    pub(super) fn set_embed_height(&mut self, key: u64, h: f32) -> bool {
-        let old = self.looks.insert(key, Look::Embed(h));
-        let changed = !matches!(old, Some(Look::Embed(o)) if (o - h).abs() < 0.5);
+    pub(super) fn set_embed_height(&mut self, key: u64, nth: usize, h: f32, open: bool) -> bool {
+        let changed = if open {
+            let was_folded = self.folded.remove(&(key, nth)).is_some();
+            let old = self.looks.insert(key, Look::Embed(h));
+            was_folded || !matches!(old, Some(Look::Embed(o)) if (o - h).abs() < 0.5)
+        } else {
+            let old = self.folded.insert((key, nth), h);
+            !matches!(old, Some(o) if (o - h).abs() < 0.5)
+        };
         self.stale |= changed;
         changed
+    }
+
+    fn nth(&self, b: &Block, key: u64) -> usize {
+        self.blocks
+            .iter()
+            .take_while(|x| x.0.range.start < b.range.start)
+            .filter(|x| x.1 == key)
+            .count()
+    }
+
+    fn embed_folded(&self, b: &Block, key: u64) -> Option<f32> {
+        if self.folded.is_empty() || !self.folded.keys().any(|k| k.0 == key) {
+            return None;
+        }
+        self.folded.get(&(key, self.nth(b, key))).copied()
+    }
+
+    fn look_height(&self, b: &Block, key: u64) -> Option<f32> {
+        let h = self.looks.get(&key).and_then(Look::height)?;
+        Some(self.embed_folded(b, key).map_or(h, |f| f + 2.0 * PAD))
     }
 
     pub(super) fn embed_entered(
@@ -731,16 +758,12 @@ impl Live {
                 continue;
             }
             let image = matches!(b.kind, BlockKind::Image { .. });
-            if self
-                .looks
-                .get(key)
-                .is_some_and(|l| {
-                    let busy = matches!(l, Look::Waiting(_) | Look::Diagram(_, _, true));
-                    #[cfg(feature = "pdf-view")]
-                    let busy = busy || matches!(l, Look::Pdf { pending: true, .. });
-                    !busy
-                })
-                && !(image && self.image_gen.get(key) != Some(&self.index_gen))
+            if self.looks.get(key).is_some_and(|l| {
+                let busy = matches!(l, Look::Waiting(_) | Look::Diagram(_, _, true));
+                #[cfg(feature = "pdf-view")]
+                let busy = busy || matches!(l, Look::Pdf { pending: true, .. });
+                !busy
+            }) && !(image && self.image_gen.get(key) != Some(&self.index_gen))
             {
                 continue;
             }
@@ -920,12 +943,8 @@ impl Live {
         if let BlockKind::Embed { name, heading } = &b.kind {
             if let (Some(Look::Embed(h)), true) = (self.looks.get(key), start == b.range.start) {
                 let top = rect.top() + PAD + if self.source { self.row_h } else { 0.0 };
-                let nth = self
-                    .blocks
-                    .iter()
-                    .take_while(|x| x.0.range.start < b.range.start)
-                    .filter(|x| x.1 == *key)
-                    .count();
+                let nth = self.nth(b, *key);
+                let h = &self.folded.get(&(*key, nth)).copied().unwrap_or(*h);
                 p.embeds.push(super::embed::EmbedBox {
                     rect: Rect::from_min_size(
                         egui::pos2(rect.left(), top),
@@ -1656,13 +1675,7 @@ fn math_look(source: &str, display: bool, scale: f32, env: &LookEnv<'_>) -> Look
     }
 }
 
-fn image_look(
-    src: &str,
-    alt: &str,
-    wiki: bool,
-    key: u64,
-    env: &mut LookEnv<'_>,
-) -> Option<Look> {
+fn image_look(src: &str, alt: &str, wiki: bool, key: u64, env: &mut LookEnv<'_>) -> Option<Look> {
     let (path_src, frag_str) = match src.split_once('#') {
         Some((p, f)) => (p, Some(f)),
         None => (src, None),
@@ -1702,10 +1715,13 @@ fn image_look(
                     let h = frag.height.unwrap_or(180.0).clamp(48.0, 480.0);
                     Look::Waiting(egui::vec2(env.width.min(h * 612.0 / 792.0).max(120.0), h))
                 }
-                crate::pdf::PdfEmbedStatus::Encrypted => Look::Failed(Arc::from(tr("Encrypted PDF"))),
-                crate::pdf::PdfEmbedStatus::Failed(e) => {
-                    Look::Failed(Arc::from(fill(tr("Cannot open PDF: {error}"), &[("error", &e)])))
+                crate::pdf::PdfEmbedStatus::Encrypted => {
+                    Look::Failed(Arc::from(tr("Encrypted PDF")))
                 }
+                crate::pdf::PdfEmbedStatus::Failed(e) => Look::Failed(Arc::from(fill(
+                    tr("Cannot open PDF: {error}"),
+                    &[("error", &e)],
+                ))),
                 crate::pdf::PdfEmbedStatus::Ready {
                     page_idx,
                     size,

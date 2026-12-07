@@ -1,10 +1,12 @@
 use super::view::{self, Nested};
 use crate::command::Command;
+#[cfg(feature = "pdf-view")]
+use crate::preview::markdown::layout::wiki_size;
 use crate::state::AppState;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::tabs::Tab;
 use iron_sheets_core::FileKind;
-use iron_sheets_core::config::ViewMode;
+use iron_sheets_core::config::{EmbedMode, ViewMode};
 #[cfg(feature = "pdf-view")]
 use iron_sheets_core::links::parse_pdf_fragment;
 use std::ops::Range;
@@ -13,7 +15,6 @@ use std::path::{Path, PathBuf};
 pub const MAX_DEPTH: u32 = 4;
 pub const MAX_EDIT_BYTES: usize = 300 * 1024;
 const PAD: f32 = 6.0;
-const MAX_ROWS: f32 = 40.0;
 const DEFAULT_ROWS: f32 = 4.0;
 const SLOT_BIT: u64 = 1 << 63;
 const KEEP_FRAMES: u64 = 600;
@@ -156,12 +157,14 @@ pub(super) fn show(
             heading.as_deref(),
         );
         #[cfg(feature = "pdf-view")]
-        let label = if matches!(shown, Shown::Pdf(_)) {
-            let frag = parse_pdf_fragment(heading.as_deref().unwrap_or(""));
-            format!(
-                "\u{BB} {name} \u{203A} {}",
-                fill(tr("Page {n}"), &[("n", &frag.page.unwrap_or(1).to_string())])
-            )
+        let label = if let Shown::Pdf(path) = &shown {
+            let page = crate::pdf::page_label(
+                parse_pdf_fragment(heading.as_deref().unwrap_or(""))
+                    .page
+                    .unwrap_or(1),
+                state.ui.pdf_preview.embed_page_count(path),
+            );
+            format!("\u{BB} {name} \u{203A} {page}")
         } else {
             match &heading {
                 Some(h) => format!("\u{BB} {name} \u{203A} {h}"),
@@ -182,9 +185,17 @@ pub(super) fn show(
             visuals.widgets.noninteractive.bg_stroke,
             egui::StrokeKind::Inside,
         );
+        let file = match &shown {
+            Shown::View(p, _) => p.file_name(),
+            #[cfg(feature = "pdf-view")]
+            Shown::Pdf(p) => p.file_name(),
+            _ => None,
+        }
+        .map_or_else(|| name.clone(), |f| f.to_string_lossy().into_owned());
+        let open = fold(ui, &painter, &state.config, id, b.rect, row_h, &file);
         let title = egui::Rect::from_min_size(
-            b.rect.min + egui::vec2(PAD, PAD),
-            egui::vec2(b.rect.width() - 2.0 * PAD, row_h),
+            b.rect.min + egui::vec2(PAD + row_h, PAD),
+            egui::vec2(b.rect.width() - 2.0 * PAD - row_h, row_h),
         );
         let font = state.ui.theme.editor.font_id.clone();
         let link = ui
@@ -228,6 +239,7 @@ pub(super) fn show(
             .filter(|e| e.0 == b.block.start)
             .map(|e| e.1);
         let h = match shown {
+            _ if !open => 2.0 * PAD + row_h,
             Shown::Line(text, error, button) => {
                 let color = if error {
                     visuals.error_fg_color
@@ -263,22 +275,34 @@ pub(super) fn show(
             }
             #[cfg(feature = "pdf-view")]
             Shown::Pdf(path) => {
-                let frag = parse_pdf_fragment(heading.as_deref().unwrap_or(""));
+                let mut frag = parse_pdf_fragment(heading.as_deref().unwrap_or(""));
+                let sized = state
+                    .docs
+                    .get(host)
+                    .and_then(|d| d.text.get(b.block.clone()))
+                    .and_then(|t| t.split_once('|'))
+                    .and_then(|(_, a)| wiki_size(a.trim_end().trim_end_matches(']')))
+                    .is_some();
+                if state.config.page_embed_height > 0 && !sized {
+                    frag.height = frag.height.or(Some(state.config.page_embed_height as f32));
+                }
                 let page_1based = frag.page.unwrap_or(1);
                 let invert = state.ui.pdf_preview.embed_invert(&path);
+                let page_w =
+                    pane.width() * state.config.page_embed_width.clamp(10, 100) as f32 / 100.0;
                 let status = state.ui.pdf_preview.request_embed(
                     id,
                     &path,
                     page_1based,
                     frag.height,
-                    pane.width().max(48.0),
+                    page_w.max(48.0),
                     invert,
                     ui.ctx(),
                 );
                 match status {
                     crate::pdf::PdfEmbedStatus::Loading => {
-                        let ph = frag.height.unwrap_or(180.0).clamp(48.0, 480.0);
-                        let pw = pane.width().min(ph * 612.0 / 792.0).max(120.0);
+                        let egui::Vec2 { x: pw, y: ph } =
+                            crate::pdf::placeholder_size(frag.height, page_w.max(48.0));
                         let ph_rect = egui::Rect::from_min_size(pane.min, egui::vec2(pw, ph));
                         let fill_c = crate::skeleton::fill(ui, false);
                         painter.rect_filled(ph_rect, 2.0, visuals.faint_bg_color);
@@ -295,10 +319,8 @@ pub(super) fn show(
                         2.0 * PAD + row_h + ph
                     }
                     crate::pdf::PdfEmbedStatus::Encrypted => {
-                        let line = egui::Rect::from_min_size(
-                            pane.min,
-                            egui::vec2(pane.width(), row_h),
-                        );
+                        let line =
+                            egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), row_h));
                         let g = painter.layout_no_wrap(
                             tr("Encrypted PDF").into(),
                             font,
@@ -323,10 +345,8 @@ pub(super) fn show(
                         2.0 * PAD + 2.0 * row_h
                     }
                     crate::pdf::PdfEmbedStatus::Failed(msg) => {
-                        let line = egui::Rect::from_min_size(
-                            pane.min,
-                            egui::vec2(pane.width(), row_h),
-                        );
+                        let line =
+                            egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), row_h));
                         let txt = fill(tr("Cannot open PDF: {error}"), &[("error", &msg)]);
                         let g = painter.layout_no_wrap(txt, font, visuals.error_fg_color);
                         let w = g.size().x;
@@ -339,10 +359,7 @@ pub(super) fn show(
                             line.min + egui::vec2(w + 12.0, 0.0),
                             egui::vec2(70.0, row_h),
                         );
-                        if ui
-                            .put(r, egui::Button::new(tr("Retry")).small())
-                            .clicked()
-                        {
+                        if ui.put(r, egui::Button::new(tr("Retry")).small()).clicked() {
                             state.ui.pdf_preview.invalidate(&path);
                         }
                         2.0 * PAD + 2.0 * row_h
@@ -482,7 +499,7 @@ pub(super) fn show(
                     }
                 }
                 state.ui.editor.embeds.insert(id, slot);
-                2.0 * PAD + row_h + span.min(MAX_ROWS * row_h)
+                2.0 * PAD + row_h + span.min(state.config.embed_max_rows.max(1) as f32 * row_h)
             }
         };
         if state
@@ -491,7 +508,7 @@ pub(super) fn show(
             .cache
             .get_mut(&parent.id)
             .and_then(|e| e.live.as_mut())
-            .is_some_and(|l| l.set_embed_height(b.key, h))
+            .is_some_and(|l| l.set_embed_height(b.key, b.nth, h, open))
         {
             ui.ctx().request_repaint();
         }
@@ -500,6 +517,46 @@ pub(super) fn show(
         Some((_, _, sel)) if !entered => Some(sel.head..sel.head),
         _ => back,
     }
+}
+
+fn fold(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    config: &iron_sheets_core::config::AppConfig,
+    id: u64,
+    rect: egui::Rect,
+    row_h: f32,
+    file: &str,
+) -> bool {
+    let key = egui::Id::NULL.with(("embed_fold", id));
+    let toggled = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let open = (config.embed_mode != EmbedMode::Collapsed) != toggled;
+    let r = egui::Rect::from_min_size(rect.min + egui::vec2(PAD, PAD), egui::vec2(row_h, row_h));
+    let label = match open {
+        true => fill(tr("Collapse {name}"), &[("name", file)]),
+        false => fill(tr("Expand {name}"), &[("name", file)]),
+    };
+    let resp = ui
+        .interact(r, key.with(0), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let color = ui.style().interact(&resp).fg_stroke.color;
+    let rot = if open {
+        0.0
+    } else {
+        -std::f32::consts::FRAC_PI_2
+    };
+    painter.add(egui::Shape::rotated_triangle(
+        egui::Rect::from_center_size(r.center(), egui::vec2(row_h, row_h) * 0.45),
+        rot,
+        color,
+    ));
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(key, !toggled));
+        ui.ctx().request_repaint();
+        return !open;
+    }
+    open
 }
 
 fn slot_id(parent: u64, key: u64, nth: usize) -> u64 {

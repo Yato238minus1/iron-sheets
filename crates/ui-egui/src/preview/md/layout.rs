@@ -215,6 +215,7 @@ pub struct PdfBody {
     pub size: Vec2,
     pub texture: Option<egui::TextureHandle>,
     pub err: Option<Arc<Galley>>,
+    pub title: Option<(TextBox, u64)>,
 }
 
 #[cfg(feature = "excalidraw")]
@@ -248,7 +249,6 @@ pub fn mermaid_ordinal(doc: &Document, i: usize) -> u32 {
 }
 
 pub const EMBED_PAD: f32 = 8.0;
-const EMBED_MAX_H: f32 = 420.0;
 const EMBED_MAX_BLOCKS: u32 = 64;
 
 pub struct EmbedLayout {
@@ -259,6 +259,7 @@ pub struct EmbedLayout {
     pub more: Option<TextBox>,
     pub more_y: f32,
     pub toggle: Option<u64>,
+    pub open: bool,
 }
 
 pub struct BlockLayout {
@@ -288,6 +289,7 @@ impl BlockLayout {
         match &self.body {
             Body::Pdf(p) => {
                 p.err.is_some()
+                    || p.size.y == 0.0
                     || pdf.embed_is_current(&p.path, p.doc_gen, p.page_idx, p.zoom_bucket, p.invert)
             }
             Body::Embed(e) => e.items.iter().all(|(_, _, l)| l.pdfs_current(pdf)),
@@ -2111,8 +2113,7 @@ fn pdf_body(
     ) {
         PdfEmbedStatus::Loading => {
             *pending = true;
-            let h = height_opt.unwrap_or(180.0).clamp(48.0, 480.0);
-            let size = Vec2::new(max_w.min(h * (612.0 / 792.0)).max(120.0), h);
+            let size = crate::pdf::placeholder_size(height_opt, max_w);
             (
                 Body::Pdf(Box::new(PdfBody {
                     path: target_path,
@@ -2125,6 +2126,7 @@ fn pdf_body(
                     size,
                     texture: None,
                     err: None,
+                    title: None,
                 })),
                 size.y,
             )
@@ -2144,6 +2146,7 @@ fn pdf_body(
                     size: Vec2::new(max_w.min(320.0), 0.0),
                     texture: None,
                     err: Some(g),
+                    title: None,
                 })),
                 h,
             )
@@ -2163,6 +2166,7 @@ fn pdf_body(
                     size: Vec2::new(max_w.min(320.0), 0.0),
                     texture: None,
                     err: Some(g),
+                    title: None,
                 })),
                 h,
             )
@@ -2191,6 +2195,7 @@ fn pdf_body(
                     size,
                     texture,
                     err: None,
+                    title: None,
                 })),
                 size.y,
             )
@@ -2422,7 +2427,7 @@ fn embed_body(
             Part::Whole | Part::Block(_) => Default::default(),
         };
         let want = target.split_once('|').and_then(|(_, a)| wiki_size(a));
-        return pdf_body(env, b, path, frag, want, w, pending);
+        return page_embed(env, b, (&t.name, path), frag, want, w, base, pending);
     }
     let Some((path, _)) = found else {
         let file = env
@@ -2464,19 +2469,12 @@ fn embed_body(
             base,
         );
     }
-    let collapsible = env.embeds.mode == Mode::Collapsed;
-    let expanded = !collapsible || env.embeds.expanded.contains(&b.hash);
-    let arrow = if !collapsible {
-        '\u{BB}'
-    } else if expanded {
-        '-'
-    } else {
-        '+'
-    };
+    let fold = fold_key(env, b);
+    let expanded = env.embeds.is_open(fold);
     let inner_w = (w - 2.0 * EMBED_PAD).max(60.0);
     let mut title = plain_text(
         env,
-        &format!("{arrow} {target}"),
+        &format!("{} \u{BB} {target}", fold_mark(expanded)),
         &TextOpts {
             color: env.style.link,
             width: inner_w,
@@ -2484,7 +2482,7 @@ fn embed_body(
         },
     );
     title.links.push(LinkSpan {
-        chars: 2..target.chars().count() + 2,
+        chars: 4..target.chars().count() + 4,
         action: LinkAction::Target(wiki(&t)),
         tip: target.to_string(),
     });
@@ -2492,6 +2490,7 @@ fn embed_body(
     let (mut y, mut more) = (0.0f32, None);
     let mut more_y = 0.0;
     if expanded {
+        let max_h = env.embeds.max_rows.max(1) as f32 * env.style.body_size * 1.25;
         let mut sub_stack = env.stack.clone();
         sub_stack.push(env.note.to_path_buf());
         let mut sub = Env {
@@ -2516,7 +2515,7 @@ fn embed_body(
             vlinks: env.vlinks,
         };
         for k in range.clone() {
-            if y > EMBED_MAX_H || *sub.budget == 0 {
+            if y > max_h || *sub.budget == 0 {
                 break;
             }
             *sub.budget -= 1;
@@ -2540,7 +2539,7 @@ fn embed_body(
     let title_h = title.size().y;
     let body = if expanded { 4.0 + y } else { 0.0 };
     let height = 2.0 * EMBED_PAD + title_h + body;
-    let toggle = collapsible.then_some(b.hash);
+    let toggle = Some(fold);
     (
         Body::Embed(Box::new(EmbedLayout {
             doc: edoc,
@@ -2550,9 +2549,81 @@ fn embed_body(
             more,
             more_y,
             toggle,
+            open: expanded,
         })),
         height,
     )
+}
+
+fn fold_key(env: &Env, b: &Block) -> u64 {
+    use std::hash::BuildHasher;
+    match env.stack.is_empty() {
+        true => env.embeds.slot(b),
+        false => {
+            env.embeds.slot(b) ^ rustc_hash::FxBuildHasher.hash_one((env.note, env.stack.len()))
+        }
+    }
+}
+
+fn fold_mark(open: bool) -> char {
+    if open { '\u{25BE}' } else { '\u{25B8}' }
+}
+
+#[cfg(feature = "pdf-view")]
+#[allow(clippy::too_many_arguments)]
+fn page_embed(
+    env: &mut Env,
+    b: &Block,
+    (name, path): (&str, PathBuf),
+    mut frag: iron_sheets_core::links::PdfFragment,
+    want: Option<(f32, Option<f32>)>,
+    w: f32,
+    base: &TextOpts,
+    pending: &mut bool,
+) -> (Body, f32) {
+    let key = fold_key(env, b);
+    let open = env.embeds.is_open(key);
+    if frag.height.is_none() && want.is_none() && env.embeds.page_h > 0 {
+        frag.height = Some(env.embeds.page_h as f32);
+    }
+    let page_w = w * env.embeds.page_w.clamp(10, 100) as f32 / 100.0;
+    let page = frag.page.unwrap_or(1);
+    let (body, h) = if open {
+        pdf_body(env, b, path.clone(), frag, want, page_w, pending)
+    } else {
+        (
+            Body::Pdf(Box::new(PdfBody {
+                path: path.clone(),
+                page_idx: page.saturating_sub(1),
+                page_1based: page,
+                selection: frag.selection,
+                zoom_bucket: 0,
+                invert: false,
+                doc_gen: 0,
+                size: Vec2::ZERO,
+                texture: None,
+                err: None,
+                title: None,
+            })),
+            0.0,
+        )
+    };
+    let Body::Pdf(mut p) = body else {
+        return (body, h);
+    };
+    let label = crate::pdf::page_label(page, env.pdf.embed_page_count(&path));
+    let title = plain_text(
+        env,
+        &format!("{} \u{BB} {name} \u{203A} {label}", fold_mark(open)),
+        &TextOpts {
+            color: env.style.link,
+            width: w,
+            ..*base
+        },
+    );
+    let th = title.size().y;
+    p.title = Some((title, key));
+    (Body::Pdf(p), th + if open { 4.0 + h } else { 0.0 })
 }
 
 pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {

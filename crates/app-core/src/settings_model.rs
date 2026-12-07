@@ -346,6 +346,9 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Typst embeds show",
                     "Page preview on hover",
                     "Maximum embed depth",
+                    "Maximum embed height (rows)",
+                    "Page embed width (% of pane)",
+                    "Default page embed height (px, 0 = natural)",
                 ],
             ),
             (
@@ -1095,6 +1098,35 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Embeds inside embeds are drawn down to this depth"),
         false,
         Kind::U32(|c| &mut c.embed_max_depth, 1, 8),
+    ),
+    item(
+        S::Preview,
+        crate::tr_noop!("Maximum embed height (rows)"),
+        crate::tr_noop!(
+            "![[Note]] embeds show at most this many rows: the editor box scrolls, the preview ends with a link to the note"
+        ),
+        false,
+        Kind::U32(|c| &mut c.embed_max_rows, 4, 400),
+    ),
+    #[cfg(feature = "pdf-view")]
+    item(
+        S::Preview,
+        crate::tr_noop!("Page embed width (% of pane)"),
+        crate::tr_noop!(
+            "Embedded PDF and Typst pages are at most this wide, in both the editor and the preview"
+        ),
+        false,
+        Kind::U32(|c| &mut c.page_embed_width, 10, 100),
+    ),
+    #[cfg(feature = "pdf-view")]
+    item(
+        S::Preview,
+        crate::tr_noop!("Default page embed height (px, 0 = natural)"),
+        crate::tr_noop!(
+            "Height of embedded PDF and Typst pages without a #height= or |WxH size; 0 keeps the page's own size"
+        ),
+        false,
+        Kind::U32(|c| &mut c.page_embed_height, 0, 4000),
     ),
     item(
         S::Preview,
