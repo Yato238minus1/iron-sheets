@@ -2827,13 +2827,14 @@ fn peers<'a>(
         .sessions
         .iter()
         .filter(|s| s.path == note)
-        .filter_map(|s| {
-            let r = s.remote.as_ref()?;
+        .flat_map(|s| s.peers.iter().map(move |r| (s, r)))
+        .filter_map(|(s, r)| {
             let (a, h) = r.sel?;
             let sel = *doc
                 .map_selections(r.version, &Selections::new(vec![Sel::new(a, h)], 0))?
                 .primary();
-            let [cr, cg, cb] = iron_sheets_app_core::collab::wire::peer_color(r.id, collab.me);
+            let ids = s.peers.iter().map(|q| q.id);
+            let [cr, cg, cb] = iron_sheets_app_core::collab::wire::peer_color(r.id, collab.me, ids);
             Some((Color32::from_rgb(cr, cg, cb), r.name.as_str(), sel))
         })
         .collect()

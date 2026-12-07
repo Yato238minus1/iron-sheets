@@ -32,10 +32,12 @@ impl Events {
 
 pub type PresenceSlot = Arc<Mutex<Option<Presence>>>;
 
+const MAX_PRESENCE_SLOTS: usize = 64;
+
 struct Inbound {
     peer: u64,
     events: Events,
-    presence: Option<PresenceSlot>,
+    presence: HashMap<u64, PresenceSlot>,
 }
 
 impl Inbound {
@@ -43,23 +45,27 @@ impl Inbound {
         Inbound {
             peer,
             events,
-            presence: None,
+            presence: HashMap::new(),
         }
     }
 
     fn push(&mut self, i: Incoming) {
         let Incoming::Presence(p) = i else {
-            self.presence = None;
+            self.presence.clear();
             return self.events.send(NetEvent::Frame(self.peer, i));
         };
-        if let Some(slot) = &self.presence
+        if let Some(slot) = self.presence.get(&p.id)
             && let Some(waiting) = slot.lock().as_mut()
         {
             *waiting = p;
             return;
         }
+        if self.presence.len() >= MAX_PRESENCE_SLOTS {
+            self.presence.clear();
+        }
+        let id = p.id;
         let slot = Arc::new(Mutex::new(Some(p)));
-        self.presence = Some(slot.clone());
+        self.presence.insert(id, slot.clone());
         self.events.send(NetEvent::Presence(self.peer, slot));
     }
 }

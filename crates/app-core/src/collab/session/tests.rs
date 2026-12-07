@@ -132,18 +132,11 @@ fn share_join_edit_both_ways_reconnect_and_leave() {
     g2.collab.transport = h.collab.transport.clone();
     run(&mut g2, Op::Join(ticket.clone()));
     assert!(pump(&mut h, &mut g2, 10, |_, g2| conn(g2) == Conn::Connected));
-    assert!(pump(
-        &mut h,
-        &mut g,
-        10,
-        |_, g| matches!(conn(g), Conn::Failed(ref w) if w.contains("joined again"))
-    ));
-    drop(g2);
-    run(&mut g, Op::Retry(id));
     assert!(
-        pump(&mut h, &mut g, 10, |_, g| conn(g) == Conn::Connected),
-        "back in once the other guest is gone"
+        !pump(&mut h, &mut g, 1, |_, g| conn(g) != Conn::Connected),
+        "a second guest does not push the first one out"
     );
+    drop(g2);
 
     let hid = h.collab.sessions[0].id;
     run(&mut h, Op::Stop(hid));
@@ -162,8 +155,8 @@ fn share_join_edit_both_ways_reconnect_and_leave() {
 
 fn remote(st: &AppState) -> Option<(String, Option<(usize, usize)>)> {
     st.collab.sessions[0]
-        .remote
-        .as_ref()
+        .peers
+        .first()
         .map(|r| (r.name.clone(), r.sel))
 }
 
@@ -201,13 +194,13 @@ fn presence_shows_the_peers_caret_and_follows_edits() {
         "no name set: Guest, never the OS user name"
     );
     assert_ne!(h.collab.me, g.collab.me);
-    let before = g.collab.sessions[0].remote.as_ref().map(|r| r.version);
+    let before = g.collab.sessions[0].peers.first().map(|r| r.version);
     let sent = h.collab.sessions[0].sent.as_ref().map(|s| s.at);
     type_in(&mut g, &gp, 0, "ZZ");
     poll(&mut g);
     assert_eq!(remote(&g).and_then(|r| r.1), Some((9, 9)));
     assert_ne!(
-        g.collab.sessions[0].remote.as_ref().map(|r| r.version),
+        g.collab.sessions[0].peers.first().map(|r| r.version),
         before
     );
     assert!(pump(&mut h, &mut g, 10, |h, g| text(h, &hp) == text(g, &gp)));
@@ -273,13 +266,28 @@ fn presence_is_taken_from_the_sessions_peer_only_and_coalesced() {
     a.send(0, &presence("3"));
     assert!(pump(&mut h, &mut g, 5, |h, _| h.collab.sessions[0]
         .inbox
-        .as_ref()
-        .is_some_and(|p| p.name == "3")));
+        .iter()
+        .any(|p| p.name == "3")));
     assert!(poll(&mut h).is_some_and(|d| d > Duration::ZERO));
     assert_eq!(remote(&h).map(|r| r.0).as_deref(), Some("1"));
     h.collab.sessions[0].taken = None;
     poll(&mut h);
     assert_eq!(remote(&h).map(|r| r.0).as_deref(), Some("3"));
+    a.send(
+        0,
+        &Frame::Presence(wire::Presence {
+            id: 99,
+            name: "spoof".into(),
+            sel: None,
+        }),
+    );
+    assert!(
+        !pump(&mut h, &mut g, 1, |h, _| h.collab.sessions[0]
+            .peers
+            .iter()
+            .any(|p| p.id == 99)),
+        "one presence id per connection"
+    );
     let (b, _brx) = raw_peer(&net, &t.addr);
     b.send(
         0,
@@ -290,15 +298,24 @@ fn presence_is_taken_from_the_sessions_peer_only_and_coalesced() {
         },
     );
     assert!(
+        !pump(&mut h, &mut g, 1, |h, _| remote(h).is_none()),
+        "a second guest keeps the first one's presence"
+    );
+    drop(a);
+    assert!(
         pump(&mut h, &mut g, 5, |h, _| remote(h).is_none()),
         "forgotten with its connection"
     );
-    a.send(0, &presence("old"));
-    b.send(0, &presence("new"));
+    b.send(
+        0,
+        &Frame::Presence(wire::Presence {
+            id: 8,
+            name: "new".into(),
+            sel: None,
+        }),
+    );
     assert!(pump(&mut h, &mut g, 5, |h, _| remote(h)
         .is_some_and(|r| r.0 == "new")));
-    assert!(!pump(&mut h, &mut g, 1, |h, _| remote(h)
-        .is_some_and(|r| r.0 == "old")));
 }
 
 #[test]
@@ -459,4 +476,167 @@ fn only_ticket_holders_reach_the_session_and_a_state_vector_is_answered_once() {
         .filter(|e| matches!(e, NetEvent::Frame(_, Incoming::Update(_))))
         .count();
     assert_eq!(updates, 1);
+}
+
+fn pump_all(sts: &mut [&mut AppState], secs: u64, done: impl Fn(&[&mut AppState]) -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        for s in sts.iter_mut() {
+            poll(s);
+        }
+        if done(sts) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+fn joined(net: &Arc<dyn Transport>, ticket: &str, name: &str) -> (tempfile::TempDir, AppState) {
+    let (d, mut g) = state_with(&[]);
+    g.collab.transport = Some(net.clone());
+    g.config.collab_name = name.into();
+    run(&mut g, Op::Join(ticket.into()));
+    assert_eq!(g.collab.join_error, None);
+    (d, g)
+}
+
+fn own(st: &AppState) -> String {
+    text(st, &st.collab.sessions[0].path)
+}
+
+fn names(st: &AppState) -> Vec<String> {
+    let mut n: Vec<String> = st.collab.sessions[0]
+        .peers
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    n.sort();
+    n
+}
+
+#[test]
+fn guests_converge_through_the_host_and_one_leaving_spares_the_others() {
+    let net: Arc<dyn Transport> = Arc::new(Memory::default());
+    let ((_hd, mut h), (_gd, _unused), hp, ticket) = host_and_guest(net.clone());
+    h.config.collab_name = "Host".into();
+    let (_ad, mut a) = joined(&net, &ticket, "Ann");
+    let (_bd, mut b) = joined(&net, &ticket, "Ben");
+    let all_equal = |s: &[&mut AppState]| s.iter().all(|x| own(x) == own(s[0]));
+    assert!(pump_all(&mut [&mut h, &mut a, &mut b], 10, |s| s
+        .iter()
+        .all(|x| conn(x) == Conn::Connected)
+        && all_equal(s)));
+
+    let ap = a.collab.sessions[0].path.clone();
+    let bp = b.collab.sessions[0].path.clone();
+    type_in(&mut a, &ap, 0, "A");
+    let end = text(&b, &bp).len();
+    type_in(&mut b, &bp, end, "B");
+    type_in(&mut h, &hp, 1, "H");
+    assert!(
+        pump_all(&mut [&mut h, &mut a, &mut b], 10, |s| all_equal(s)
+            && ["A", "B", "H"].iter().all(|c| own(s[0]).contains(c))),
+        "{:?} {:?} {:?}",
+        own(&h),
+        own(&a),
+        own(&b)
+    );
+    assert!(
+        pump_all(&mut [&mut h, &mut a, &mut b], 10, |s| names(s[0])
+            == ["Ann", "Ben"]
+            && names(s[1]) == ["Ben", "Host"]
+            && names(s[2]) == ["Ann", "Host"]),
+        "everyone sees everyone: {:?} {:?} {:?}",
+        names(&h),
+        names(&a),
+        names(&b)
+    );
+
+    let dir = b.dirs.config.join("shared");
+    assert!(
+        matches!(&b.commands[..], [.., Command::AddRoot(d), _] if *d == dir),
+        "the shared folder was added by this join"
+    );
+    b.workspace.add_root(&dir);
+    for _ in 0..2 {
+        b.tabs
+            .push_tab(bp.clone(), iron_sheets_core::config::ViewMode::Source, true);
+    }
+    b.commands.clear();
+    type_in(&mut b, &bp, 0, "bye ");
+    poll(&mut b);
+    let bid = b.collab.sessions[0].id;
+    run(&mut b, Op::Stop(bid));
+    assert!(
+        !bp.exists() && !dir.exists(),
+        "the copy and the empty folder are gone"
+    );
+    assert!(b.docs.get(&bp).is_none());
+    let i = b
+        .workspace
+        .roots
+        .iter()
+        .position(|r| *r == dir)
+        .expect("root");
+    assert!(
+        matches!(&b.commands[..], [Command::CloseTabByPath { path, discard: true }, Command::CloseTabByPath { .. }, Command::RemoveRoot(j)] if *path == bp && *j == i),
+        "{:?}",
+        b.commands
+    );
+    drop(b);
+
+    assert!(
+        pump_all(&mut [&mut h, &mut a], 10, |s| names(s[0]) == ["Ann"]
+            && names(s[1]) == ["Host"]),
+        "the leaver's presence is gone: {:?} {:?}",
+        names(&h),
+        names(&a)
+    );
+    assert_eq!(conn(&a), Conn::Connected);
+    assert!(
+        pump_all(&mut [&mut h, &mut a], 10, |s| own(s[1]).starts_with("bye ")
+            && all_equal(s)),
+        "the leaver's last edit was relayed: {:?}",
+        own(&a)
+    );
+    type_in(&mut a, &ap, 0, "still ");
+    assert!(pump_all(&mut [&mut h, &mut a], 10, |s| own(s[0])
+        .starts_with("still ")
+        && all_equal(s)));
+
+    let (_cd, mut c) = joined(&net, &ticket, "Cid");
+    assert!(
+        pump_all(&mut [&mut h, &mut a, &mut c], 10, |s| conn(s[2])
+            == Conn::Connected
+            && all_equal(s)
+            && names(s[2]) == ["Ann", "Host"]),
+        "a late guest gets the whole note and who is there: {:?} {:?}",
+        own(&c),
+        names(&c)
+    );
+}
+
+#[test]
+fn leaving_keeps_files_the_user_put_in_the_shared_folder() {
+    let ((_hd, mut h), (_gd, mut g), _hp, ticket) = host_and_guest(Arc::new(Memory::default()));
+    run(&mut g, Op::Join(ticket));
+    let gp = g.collab.sessions[0].path.clone();
+    let dir = gp.parent().expect("dir").to_path_buf();
+    let mine = dir.join("mine.md");
+    std::fs::write(&mine, "keep").expect("write");
+    assert!(pump(&mut h, &mut g, 10, |_, g| conn(g) == Conn::Connected));
+    let id = g.collab.sessions[0].id;
+    run(&mut g, Op::Stop(id));
+    assert!(!gp.exists() && mine.exists());
+    assert!(
+        !g.commands
+            .iter()
+            .any(|c| matches!(c, Command::RemoveRoot(_)))
+    );
+    assert!(
+        pump(&mut h, &mut g, 10, |h, _| conn(h) == Conn::Waiting),
+        "the host sees the guest go"
+    );
+    assert!(h.collab.sessions[0].peers.is_empty());
 }
