@@ -841,7 +841,7 @@ big-notes = Große Notizen
 block-quotes-in-the-editor = Blockzitate im Editor
 bold-text-in-the-editor = Fetter Text im Editor
 calendar = Kalender
-calendar-file-name-without-md-yyyy = Kalender: Dateiname ohne .md; YYYY, MM und DD stehen für Jahr, Monat und Tag (alle drei nötig; / legt Unterordner an)
+calendar-file-name-without-md-yyyy-2 = Kalender: Dateiname ohne .md; YYYY, MM, DD und die übrigen Moment.js-Datumsplatzhalter (dddd Wochentag, Do 1st, MMMM Monat, WW ISO-Woche; [Text] bleibt wörtlich); der Name muss genau einen Tag bestimmen; / legt Unterordner an
 calendar-folder-under-the-first-workspace = Kalender: Ordner im ersten Arbeitsbereichsordner; leer = dieser Ordner selbst
 calendar-note-whose-text-starts-a = Kalender: Notiz, deren Text eine neue Tagesnotiz beginnt (Pfad im ersten Arbeitsbereichsordner); leer = eine Überschrift mit dem Datum
 calendar-which-workspace-folder-holds-the = Kalender: welcher Arbeitsbereichsordner die Tagesnotizen und die Vorlage enthält; leer = der erste

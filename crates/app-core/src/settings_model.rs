@@ -1521,7 +1521,7 @@ pub static ITEMS: &[Item] = &[
         S::Extensions,
         crate::tr_noop!("    Daily note name"),
         crate::tr_noop!(
-            "Calendar: file name without .md; YYYY, MM and DD stand for year, month and day (all three needed; / makes subfolders)"
+            "Calendar: file name without .md; YYYY, MM, DD and the other Moment.js date tokens (dddd weekday, Do 1st, MMMM month, WW ISO week; [text] stays literal); the name must pin down one day; / makes subfolders"
         ),
         false,
         Kind::Text(|c| &mut c.daily_format),
