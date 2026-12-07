@@ -55,9 +55,14 @@ impl FilesPanel {
     }
 
     pub fn dragged_file(&self, ctx: &egui::Context) -> bool {
+        self.dragged_path(ctx).is_some()
+    }
+
+    pub fn dragged_path(&self, ctx: &egui::Context) -> Option<&Path> {
         self.drag
             .as_ref()
-            .is_some_and(|d| !d.is_dir && !d.cancelled && d.frame == ctx.cumulative_frame_nr())
+            .filter(|d| !d.is_dir && !d.cancelled && d.frame == ctx.cumulative_frame_nr())
+            .map(|d| d.path.as_path())
     }
 
     pub fn accept_drop(&mut self, ctx: &egui::Context) {
