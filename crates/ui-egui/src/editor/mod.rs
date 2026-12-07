@@ -1,6 +1,7 @@
 mod codehl;
 mod embed;
 pub mod features;
+pub(crate) mod fold;
 mod gutter;
 pub mod highlight;
 mod live;

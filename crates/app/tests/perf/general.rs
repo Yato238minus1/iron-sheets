@@ -286,6 +286,14 @@ fn run_at(mode: ViewMode, text: String, label: &str, at: Option<usize>) {
         t_big.as_secs_f64() * 1e3
     );
     quiet(&mut h);
+    if std::env::var_os("PERF_FOLD_ALL").is_some() {
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(Command::Fold(iron_sheets_app_core::fold::FoldOp::All));
+        quiet(&mut h);
+    }
 
     let mid = text.len() / 2;
     let mid = at.unwrap_or_else(|| {

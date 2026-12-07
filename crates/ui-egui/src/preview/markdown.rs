@@ -282,6 +282,8 @@ struct DocView {
     heights: Vec<f32>,
     exact: Vec<bool>,
     folds: Vec<Option<usize>>,
+    hidden: Vec<bool>,
+    fold_key: (u64, u64, u64),
     tops: Vec<f32>,
     total: f32,
     end_pad: f32,
@@ -430,7 +432,7 @@ fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
     let mut y = TOP_PAD + dv.top_pad;
     dv.tops.clear();
     for i in 0..doc.blocks.len() {
-        if !fold_hidden(&doc.blocks[i], dv.folds.get(i).copied().flatten()) {
+        if !fold_hidden(&doc.blocks[i], dv.folds.get(i).copied().flatten()) && !is_hidden(dv, i) {
             y += gap_at(doc, i, size);
         }
         dv.tops.push(y);
@@ -440,6 +442,38 @@ fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
     dv.map_dirty = true;
     dv.tops_dirty = false;
     dv.urgent = false;
+}
+
+fn is_hidden(dv: &DocView, i: usize) -> bool {
+    dv.hidden.get(i).is_some_and(|h| *h)
+}
+
+fn hidden_blocks(
+    doc: &Document,
+    li: &iron_sheets_app_core::editor::buffer::LineIndex,
+    ranges: &[Range<usize>],
+    len: usize,
+) -> Vec<bool> {
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let lines: Vec<Range<u32>> = ranges
+        .iter()
+        .map(|r| {
+            li.line_of(r.start) as u32..if r.end > len {
+                u32::MAX
+            } else {
+                li.line_of(r.end) as u32
+            }
+        })
+        .collect();
+    doc.blocks
+        .iter()
+        .map(|b| {
+            let k = lines.partition_point(|l| l.end <= b.lines.start);
+            lines.get(k).is_some_and(|l| l.start <= b.lines.start)
+        })
+        .collect()
 }
 
 fn find_range(dv: &DocView, y0: f32, y1: f32) -> Range<usize> {
@@ -479,7 +513,12 @@ fn rebuild_heights(
     let old = std::mem::take(&mut dv.heights);
     let old_exact = std::mem::take(&mut dv.exact);
     let old_hashes = std::mem::take(&mut dv.hashes);
-    dv.hashes = doc.blocks.iter().map(|b| b.hash).collect();
+    dv.hashes = doc
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b.hash ^ (is_hidden(dv, i) as u64).wrapping_mul(0x5851_F42D_4C95_7F2D))
+        .collect();
     let folds = folds(doc, &c.embeds.expanded);
     let reuse = reuse && folds == dv.folds;
     dv.folds = folds;
@@ -497,6 +536,11 @@ fn rebuild_heights(
     dv.heights.extend_from_slice(&old[..p]);
     dv.exact.extend_from_slice(&old_exact[..p]);
     for i in p..n - suf {
+        if is_hidden(dv, i) {
+            dv.heights.push(0.0);
+            dv.exact.push(true);
+            continue;
+        }
         match c.hcache.get(&key(&c.embeds, dv, doc, i)) {
             Some(h) => {
                 dv.heights.push(*h);
@@ -505,7 +549,7 @@ fn rebuild_heights(
             None => {
                 let h = if fold_hidden(&doc.blocks[i], dv.folds[i]) {
                     0.0
-                } else if keep_old && old.len() == n {
+                } else if keep_old && old.len() == n && old[i] > 0.0 {
                     old[i]
                 } else {
                     estimate(&doc.blocks[i], width, size, st.soft_breaks)
@@ -1988,6 +2032,83 @@ pub(crate) fn ctrl_open(ui: &egui::Ui, resp: &egui::Response) -> Option<bool> {
     ((cmd && click) || middle).then_some(shift || middle)
 }
 
+fn heading_fold(
+    ui: &egui::Ui,
+    pc: &mut Pc,
+    d: &iron_sheets_app_core::docs::Doc,
+    b: &Block,
+    l: &BlockLayout,
+    (top, x0, col_w): (f32, f32, f32),
+) {
+    use crate::editor::fold::{FOLD_W, arrow, clicked, ellipsis};
+    use iron_sheets_app_core::fold::{FoldOp, has_body, heading_level};
+    let (BlockKind::Heading { .. }, true, Body::Text { tb, .. }) =
+        (&b.kind, b.containers.is_empty(), &l.body)
+    else {
+        return;
+    };
+    let Some(li) = d.current_lines() else {
+        return;
+    };
+    let text = d.text.as_str();
+    let head = li.start_of(b.lines.start as usize).min(text.len());
+    let eol = text[head..].find('\n').map_or(text.len(), |k| head + k);
+    let (Some(row), Some(last)) = (tb.galley.rows.first(), tb.galley.rows.last()) else {
+        return;
+    };
+    if heading_level(&text[head..eol]).is_none() {
+        return;
+    }
+    let by = top + l.head_h;
+    let toggle = Rect::from_min_size(
+        pos2(x0 - FOLD_W - 4.0, by + row.min_y()),
+        vec2(FOLD_W, row.height()),
+    );
+    let block = Rect::from_min_max(pos2(toggle.left(), top), pos2(x0 + col_w, top + l.height));
+    let folded = d.folds.shows_folded(text, d.version, head);
+    if !folded
+        && !(ui.rect_contains_pointer(block)
+            && has_body(text, head)
+            && d.folds.is_heading(text, d.version, head))
+    {
+        return;
+    }
+    let painter = ui.painter();
+    let weak = ui.visuals().weak_text_color();
+    let hot = ui.rect_contains_pointer(toggle);
+    arrow(
+        painter,
+        toggle,
+        !folded,
+        if hot {
+            ui.visuals().strong_text_color()
+        } else {
+            weak
+        },
+    );
+    let id = ui.scope_id().with(("md-heading-fold", head));
+    let mut hit = clicked(ui, toggle, id, folded);
+    pc.hits.push((toggle, "heading-fold".into()));
+    if folded {
+        let at = pos2(
+            x0 + l.indent + last.pos.x + last.size.x + 6.0,
+            by + last.min_y(),
+        );
+        let r = ellipsis(
+            painter,
+            at,
+            last.height(),
+            weak,
+            ui.visuals().faint_bg_color,
+        );
+        hit |= clicked(ui, r, id.with("more"), true);
+    }
+    if hit {
+        pc.cmds
+            .push(Command::Fold(FoldOp::At(pc.path.to_path_buf(), head)));
+    }
+}
+
 fn fold_toggle(
     ui: &mut egui::Ui,
     pc: &mut Pc,
@@ -2120,6 +2241,12 @@ impl MarkdownPreview {
             tab.id,
             tab.view == iron_sheets_core::config::ViewMode::Split,
         );
+        let at = tab.pending_cursor.as_ref().map(|c| c.start);
+        if let (Some(at), Some(d)) = (at, state.docs.get_mut(&path))
+            && !d.folds.is_empty()
+        {
+            d.folds.reveal(&d.text, d.version, at);
+        }
         let mut scroll = std::mem::take(&mut state.tabs.tabs[tab_index].preview_scroll);
         let hover = self.show_doc(
             ui,
@@ -2153,7 +2280,14 @@ impl MarkdownPreview {
     ) -> Option<popup::LinkHover> {
         let ctx = ui.ctx().clone();
         let path = path.to_path_buf();
-        if state.config.preview_show_caret && popup.is_none() {
+        let own = text.is_none() && popup.is_none();
+        if (state.config.preview_show_caret && popup.is_none())
+            || (own
+                && state
+                    .docs
+                    .get(&path)
+                    .is_some_and(|d| d.kind == iron_sheets_core::FileKind::Markdown))
+        {
             if let Some(d) = state.docs.get_mut(&path) {
                 d.line_index();
             }
@@ -2268,7 +2402,27 @@ impl MarkdownPreview {
             dv.top_pad = top_pad;
             dv.map_dirty = true;
         }
+        let mut refold = false;
+        if let Some(d) = state.docs.get(&path).filter(|_| own) {
+            let key = if d.folds.is_empty() {
+                (0, 0, 0)
+            } else {
+                (dv.parsed_version, d.version, d.folds.generation())
+            };
+            if key != dv.fold_key {
+                dv.fold_key = key;
+                let ranges = d.folds.hidden(&d.text, d.version);
+                let hidden = d.current_lines().map_or_else(Vec::new, |li| {
+                    hidden_blocks(&docp, li, &ranges, d.text.len())
+                });
+                refold = hidden != dv.hidden;
+                dv.hidden = hidden;
+            }
+        }
         let regeom = dv.geom != geom;
+        if refold && !doc_changed && dv.heights.len() == docp.blocks.len() && dv.geom == geom {
+            rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, true);
+        }
         if doc_changed || dv.heights.len() != docp.blocks.len() {
             let same = dv.geom == geom;
             dv.geom = geom;
@@ -2391,6 +2545,7 @@ impl MarkdownPreview {
             off,
             kinds,
             config.preview_full_width,
+            own,
         );
         if popup.is_none() {
             stale_badge(ui, &ctx, &dv, pane_rect);
@@ -2402,8 +2557,7 @@ impl MarkdownPreview {
         if let Some(h) = out.toggled {
             let top = docp.blocks.iter().any(|b| {
                 callout_key(b) == h
-                    || (matches!(b.kind, BlockKind::Embed { .. })
-                        && self.core.embeds.slot(b) == h)
+                    || (matches!(b.kind, BlockKind::Embed { .. }) && self.core.embeds.slot(b) == h)
             });
             self.core.embeds.toggle(h, top);
             rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
@@ -2545,6 +2699,9 @@ impl MarkdownPreview {
         let t0 = Instant::now();
         let mut laid = 0usize;
         for i in r.clone() {
+            if is_hidden(dv, i) {
+                continue;
+            }
             get_layout(
                 &mut self.core,
                 #[cfg(feature = "pdf-view")]
@@ -2637,6 +2794,7 @@ impl MarkdownPreview {
         off: f32,
         math: MathKind,
         full_width: bool,
+        own: bool,
     ) -> Painted {
         let (col_w, left) = col;
         let caret_at = self.caret.clone();
@@ -2665,6 +2823,11 @@ impl MarkdownPreview {
         let mut sel_active = tv.sel_active;
         let sel_color = ui.visuals().selection.bg_fill;
         let tops = &dv.tops;
+        let hidden = &dv.hidden;
+        let fold_doc = lc
+            .docs
+            .get(lc.note)
+            .filter(|d| own && text_ok && d.kind == iron_sheets_core::FileKind::Markdown);
         let hoff = &mut tv.hoff;
         let mut painted = 0usize;
         let diagram_open = self.diagram_full.is_some();
@@ -2752,6 +2915,9 @@ impl MarkdownPreview {
                 hoff,
             };
             for (i, &t) in tops.iter().enumerate().take(b).skip(a) {
+                if hidden.get(i).is_some_and(|h| *h) {
+                    continue;
+                }
                 let Some(l) = layout_of(i) else {
                     *missing = true;
                     continue;
@@ -2763,6 +2929,9 @@ impl MarkdownPreview {
                 block_rects.push((i, Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height))));
                 pc.cur = i;
                 paint_block(ui, &mut pc, docp, i, top, x0, col_w, &l);
+                if let Some(d) = fold_doc {
+                    heading_fold(ui, &mut pc, d, &docp.blocks[i], &l, (top, x0, col_w));
+                }
                 if let Some((_, src, at)) = caret_at.as_ref().filter(|c| c.0 == i) {
                     let dx = pc.hoff.get(&i).copied().unwrap_or(0.0);
                     if let Some(r) = paint_caret(
@@ -2935,6 +3104,9 @@ impl MarkdownPreview {
         let pr = find_range(dv, off - vh, off + 2.0 * vh);
         let t1 = Instant::now();
         for i in (r.end..pr.end).chain((pr.start..r.start).rev()) {
+            if is_hidden(dv, i) {
+                continue;
+            }
             if t1.elapsed() > IDLE_BUDGET {
                 lc.ctx.request_repaint();
                 break;

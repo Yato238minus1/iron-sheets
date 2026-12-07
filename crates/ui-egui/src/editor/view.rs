@@ -309,13 +309,25 @@ impl Canvas<'_> {
                     .is_some_and(|(a, b)| a.end == b.start);
                 let top = self.origin.y + y;
                 let n = g.rows.len();
-                Some(g.rows.iter().enumerate().map(move |(k, r)| gutter::Row {
-                    min_y: top + r.min_y(),
-                    max_y: top + r.max_y(),
-                    ends_with_newline: r.ends_with_newline
-                        || (k + 1 == n && i != last_unit && !continues),
-                    last: i == last_unit && k + 1 == n,
-                }))
+                let folded = (n == 0).then_some(gutter::Row {
+                    min_y: top,
+                    max_y: top,
+                    ends_with_newline: i != last_unit && !continues,
+                    last: i == last_unit,
+                });
+                Some(
+                    g.rows
+                        .iter()
+                        .enumerate()
+                        .map(move |(k, r)| gutter::Row {
+                            min_y: top + r.min_y(),
+                            max_y: top + r.max_y(),
+                            ends_with_newline: r.ends_with_newline
+                                || (k + 1 == n && i != last_unit && !continues),
+                            last: i == last_unit && k + 1 == n,
+                        })
+                        .chain(folded),
+                )
             })
             .flatten()
     }
@@ -1323,6 +1335,7 @@ struct Env<'a> {
     numbers_w: f32,
     diff_marks: Arc<[gutter::DiffMark]>,
     gutter_w: f32,
+    fold_w: f32,
     avail_w: f32,
     wrap: f32,
     view_w: f32,
@@ -1383,6 +1396,7 @@ struct Painted {
     hunk_click: Option<gutter::DiffMark>,
     embeds: Vec<super::embed::EmbedBox>,
     toggle: Option<usize>,
+    fold: Option<usize>,
     new_sel: Option<Selections>,
     autoscroll: Option<f32>,
     live_painted: usize,
@@ -1440,7 +1454,13 @@ pub(super) fn show_tab(
     };
     #[cfg(not(feature = "git"))]
     let diff_marks: Arc<[gutter::DiffMark]> = Arc::from([]);
+    let fold_w = if kind == FileKind::Markdown && nested.is_none() {
+        super::fold::FOLD_W
+    } else {
+        0.0
+    };
     let gutter_w = numbers_w
+        + fold_w
         + if diff_marks.is_empty() {
             0.0
         } else {
@@ -1528,6 +1548,7 @@ pub(super) fn show_tab(
         numbers_w,
         diff_marks,
         gutter_w,
+        fold_w,
         avail_w,
         wrap,
         view_w,
@@ -1553,6 +1574,13 @@ pub(super) fn show_tab(
         status: &mut state.status,
     };
     let typed = run_input(&mut pass, pending.is_some());
+    if !pass.doc.folds.is_empty()
+        && nested.is_none()
+        && (pending.is_some() || typed.moved || typed.edited())
+    {
+        let d = &mut *pass.doc;
+        d.folds.reveal(&d.text, d.version, pass.sel.primary().head);
+    }
     tab.sel_version = pass.doc.version;
     if pass
         .composition
@@ -1577,7 +1605,7 @@ pub(super) fn show_tab(
     let (mut p, content_h, inner) = pane(
         ui,
         &env,
-        &doc.text,
+        doc,
         entry,
         (&mut editor.live_tex, ustate.md_preview.images_mut()),
         tab,
@@ -1627,6 +1655,13 @@ pub(super) fn show_tab(
         state
             .commands
             .push(iron_sheets_app_core::command::Command::Table(op));
+    }
+    if let Some(h) = p.fold {
+        state
+            .commands
+            .push(iron_sheets_app_core::command::Command::Fold(
+                iron_sheets_app_core::fold::FoldOp::At(tab.path.clone(), h),
+            ));
     }
     tab.editor_scroll = scroll;
     let pointer_sel = p.new_sel.is_some();
@@ -2485,6 +2520,11 @@ fn lay_out(
     let before_h = entry.lines.content_height();
     let mut shift = 0.0;
     let relaid = entry.ver != Some(ver);
+    if kind == FileKind::Markdown && env.nested.is_none() {
+        entry
+            .lines
+            .set_hidden(doc.folds.hidden(&doc.text, doc.version));
+    }
     if relaid {
         shift = relayout(
             entry,
@@ -2502,6 +2542,7 @@ fn lay_out(
         .unwrap_or_default();
         entry.ver = Some(ver);
     }
+    shift += entry.lines.refold(&view).map_or(0.0, |l| l.shift);
     let labels = env.labels.block || env.labels.inline;
     let index = (env.live_mode || env.source_boxes || labels).then(|| env.indexer.index());
     let live = index.as_ref().filter(|_| entry.path == 3).map(|index| {
@@ -2779,7 +2820,7 @@ fn peers<'a>(
 fn pane(
     ui: &mut Ui,
     env: &Env<'_>,
-    text: &str,
+    doc: &Doc,
     entry: &mut Cached,
     (live_tex, images): (
         &mut rustc_hash::FxHashMap<u64, egui::TextureHandle>,
@@ -2808,6 +2849,7 @@ fn pane(
         hunk_click: None,
         embeds: Vec::new(),
         toggle: None,
+        fold: None,
         new_sel: None,
         autoscroll: None,
         live_painted: 0,
@@ -2828,7 +2870,7 @@ fn pane(
             paint(
                 ui,
                 env,
-                text,
+                doc,
                 entry,
                 (live_tex, images),
                 &tab.sel,
@@ -2848,7 +2890,7 @@ fn pane(
 fn paint(
     ui: &mut Ui,
     env: &Env<'_>,
-    text: &str,
+    doc: &Doc,
     entry: &mut Cached,
     (live_tex, images): (
         &mut rustc_hash::FxHashMap<u64, egui::TextureHandle>,
@@ -2859,6 +2901,7 @@ fn paint(
     peers: &[(Color32, &str, Sel)],
     out: &mut Painted,
 ) {
+    let text = doc.text.as_str();
     let (id, style, gutter_w) = (env.id, &env.style, env.gutter_w);
     #[cfg(not(feature = "collab"))]
     let _ = peers;
@@ -2930,8 +2973,8 @@ fn paint(
     });
     for i in visible.clone() {
         let (y, _) = match lines.paragraph(i) {
-            Some(p) => p,
-            None => continue,
+            Some(p) if !lines.hidden(i) => p,
+            _ => continue,
         };
         let at = origin + egui::Vec2::Y * y;
         let Some(g) = canvas.unit_galley(i, &painted, &visuals, (&memo, &mut sel_galleys)) else {
@@ -3008,6 +3051,19 @@ fn paint(
             env.show_numbers
                 .then_some((right, &style.font_id, visuals.weak_text_color())),
             (!env.diff_marks.is_empty()).then_some((diff_x, &env.diff_marks)),
+        );
+    }
+    if env.fold_w > 0.0 {
+        out.fold = super::fold::paint(
+            ui,
+            &canvas,
+            visible.clone(),
+            doc,
+            (
+                pane.left() + gutter_w - env.fold_w,
+                pane.with_max_x(clip.right()),
+            ),
+            id,
         );
     }
     if ui

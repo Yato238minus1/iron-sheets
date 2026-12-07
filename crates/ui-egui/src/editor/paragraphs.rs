@@ -61,6 +61,7 @@ struct Para {
     state: u64,
     replaced: bool,
     stale: bool,
+    hidden: bool,
 }
 
 struct Prog {
@@ -74,6 +75,7 @@ struct Prog {
     sweep: usize,
     stale: bool,
     cont: Arc<Vec<u32>>,
+    hidden_n: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -140,6 +142,9 @@ pub struct LineCache {
     hint: Option<(usize, usize)>,
     patches: (usize, usize),
     top: f32,
+    hidden: Arc<[Range<usize>]>,
+    hidden_dirty: bool,
+    empty: Option<Arc<Galley>>,
 }
 
 struct UnitLines {
@@ -568,7 +573,8 @@ impl LineCache {
     ) -> (bool, bool) {
         let n = prog.paras.len();
         let keep = Self::kept(prog, view);
-        let far = n - prog.missing > keep.1.saturating_sub(keep.0) + 512;
+        let far =
+            (n - prog.missing).saturating_sub(prog.hidden_n) > keep.1.saturating_sub(keep.0) + 512;
         if !far && !prog.stale {
             prog.sweep = 0;
             return (false, false);
@@ -576,7 +582,7 @@ impl LineCache {
         let mut i = prog.sweep.min(n);
         let mut any = false;
         while i < n {
-            if far && prog.paras[i].real && !Self::is_kept(&keep, i) {
+            if far && prog.paras[i].real && !prog.paras[i].hidden && !Self::is_kept(&keep, i) {
                 self.demote(prog, i);
                 any = true;
             } else if prog.paras[i].stale {
@@ -594,6 +600,9 @@ impl LineCache {
     }
 
     fn demote(&mut self, prog: &mut Prog, i: usize) {
+        if prog.paras[i].hidden {
+            return;
+        }
         self.map.remove(&prog.paras[i].key);
         prog.paras[i].real = false;
         prog.missing += 1;
@@ -601,6 +610,9 @@ impl LineCache {
     }
 
     fn estimate(&mut self, prog: &mut Prog, i: usize) {
+        if prog.paras[i].hidden {
+            return self.hide(prog, i);
+        }
         let (start, end) = (prog.paras[i].start, prog.paras[i].end);
         let h = self.holder(&prog.job.text[start..end], prog.job.wrap.max_width);
         prog.info[i] = info_of(&h);
@@ -610,6 +622,74 @@ impl LineCache {
         if !self.w_max.get().is_nan() {
             self.w_max.set(self.w_max.get().max(prog.info[i].w));
         }
+    }
+
+    pub fn set_hidden(&mut self, ranges: Arc<[Range<usize>]>) {
+        if *self.hidden != *ranges {
+            self.hidden_dirty = true;
+        }
+        self.hidden = ranges;
+    }
+
+    pub fn refold(&mut self, view: &View) -> Option<Layout> {
+        if !self.hidden_dirty {
+            return None;
+        }
+        let mut prog = self.prog.take()?;
+        let anchor = Self::anchor(&prog, view);
+        self.apply_hidden(&mut prog);
+        self.compute_ys(&mut prog);
+        self.finish(&mut prog);
+        let shift = Self::shift_of(&prog, view, anchor);
+        self.prog = Some(prog);
+        Some(Layout { shift })
+    }
+
+    pub fn hidden(&self, i: usize) -> bool {
+        self.prog
+            .as_ref()
+            .and_then(|p| p.paras.get(i))
+            .is_some_and(|q| q.hidden)
+    }
+
+    fn apply_hidden(&mut self, prog: &mut Prog) {
+        self.hidden_dirty = false;
+        let ranges = Arc::clone(&self.hidden);
+        let (mut k, mut n) = (0, 0);
+        for i in 0..prog.paras.len() {
+            let s = prog.paras[i].start;
+            while ranges.get(k).is_some_and(|r| r.end <= s) {
+                k += 1;
+            }
+            let want = ranges.get(k).is_some_and(|r| r.start <= s);
+            n += want as usize;
+            if want != prog.paras[i].hidden {
+                prog.paras[i].hidden = want;
+                if want {
+                    self.hide(prog, i);
+                } else if prog.paras[i].real {
+                    self.demote(prog, i);
+                } else {
+                    self.estimate(prog, i);
+                }
+            }
+        }
+        prog.hidden_n = n;
+    }
+
+    fn hide(&mut self, prog: &mut Prog, i: usize) {
+        let q = &mut prog.paras[i];
+        if !q.real {
+            q.real = true;
+            prog.missing -= 1;
+        }
+        (q.key, q.stale, q.pending, q.replaced) = (0, false, false, false);
+        let g = Arc::clone(self.empty.get_or_insert_with(|| {
+            Arc::new(Galley::concat(Arc::new(LayoutJob::default()), &[], 1.0))
+        }));
+        prog.info[i] = info_of(&g);
+        prog.children[i] = g;
+        prog.mark(i);
     }
 
     pub fn restyle(&mut self) {
@@ -630,6 +710,7 @@ impl LineCache {
         let stale: Vec<usize> = (0..prog.paras.len())
             .filter(|&i| {
                 prog.paras[i].real
+                    && !prog.paras[i].hidden
                     && prog.paras[i].state != src.state(prog.paras[i].start, prog.paras[i].end)
             })
             .collect();
@@ -1013,6 +1094,9 @@ impl LineCache {
         generation: u32,
         src: &dyn Sections,
     ) {
+        if prog.paras[i].hidden {
+            return self.hide(prog, i);
+        }
         let mut secs = Vec::new();
         let (start, end) = (prog.paras[i].start, prog.paras[i].end);
         let (shown, min_h, key) = style_unit(
@@ -1121,6 +1205,9 @@ impl LineCache {
             }
             _ => self.build(text, wrap, fresh_job()),
         };
+        if self.hidden_dirty || !self.hidden.is_empty() {
+            self.apply_hidden(&mut prog);
+        }
         self.compute_ys(&mut prog);
         if let (false, Some((r0, _, fresh_n))) = (dirty.is_empty(), replaced) {
             self.demote_dirty(&mut prog, text, wrap, src, dirty, r0..r0 + fresh_n, view);
@@ -1169,14 +1256,14 @@ impl LineCache {
 
     fn rewrap(&mut self, o: &mut Prog, wrap: f32) {
         Arc::make_mut(&mut o.job).wrap.max_width = wrap;
-        for q in &mut o.paras {
+        for q in o.paras.iter_mut().filter(|q| !q.hidden) {
             if q.real {
                 self.map.remove(&q.key);
                 q.real = false;
             }
             q.stale = true;
         }
-        (o.missing, o.stale, o.sweep) = (o.paras.len(), true, 0);
+        (o.missing, o.stale, o.sweep) = (o.paras.len() - o.hidden_n, true, 0);
     }
 
     fn build(&mut self, text: &str, wrap: f32, job: Arc<LayoutJob>) -> Prog {
@@ -1197,6 +1284,7 @@ impl LineCache {
                 state: 0,
                 replaced: false,
                 stale: false,
+                hidden: false,
             });
         }
         let missing = paras.len();
@@ -1212,6 +1300,7 @@ impl LineCache {
             sweep: 0,
             stale: false,
             cont: Arc::new(cont),
+            hidden_n: 0,
         }
     }
 
@@ -1272,6 +1361,7 @@ impl LineCache {
                 state: 0,
                 replaced: false,
                 stale: false,
+                hidden: false,
             })
             .collect();
         let fresh_n = fresh.len();
@@ -1351,7 +1441,7 @@ impl LineCache {
             if prog.paras[j].start >= dirty.end {
                 break;
             }
-            if fresh.contains(&j) || !prog.paras[j].real {
+            if fresh.contains(&j) || !prog.paras[j].real || prog.paras[j].hidden {
                 continue;
             }
             let (start, end) = (prog.paras[j].start, prog.paras[j].end);
@@ -1429,6 +1519,39 @@ mod tests {
             let new = edit(&text, 4, 1, "Z");
             hinted.layout_big(ui, &new, 300.0, &Plain, 0..0, &View::all());
             assert_eq!(hinted.text(), Some(new.as_str()));
+        });
+    }
+
+    #[test]
+    fn folded_units_take_no_height_or_layout_and_come_back_when_unfolded() {
+        run(|ui| {
+            let text = "a\nb\nc\nd\n";
+            let mut c = LineCache::default();
+            c.layout_big(ui, text, 300.0, &Plain, 0..0, &View::all());
+            let (full, ys) = (c.content_height(), c.ys());
+            let row = ys[1] - ys[0];
+            c.set_hidden(std::iter::once(2..6).collect());
+            assert!(c.refold(&View::all()).is_some());
+            assert!(c.hidden(1) && c.hidden(2) && !c.hidden(3));
+            assert!((c.content_height() - (full - 2.0 * row)).abs() < 0.5);
+            assert_eq!(c.ys()[1], c.ys()[3]);
+            assert_eq!(c.paragraph(2).map(|p| p.1.rows.len()), Some(0));
+            assert!(c.refold(&View::all()).is_none(), "nothing changed");
+            let edited = format!("x\n{text}");
+            c.set_hidden(std::iter::once(4..8).collect());
+            c.layout_big(ui, &edited, 300.0, &Plain, 0..0, &View::all());
+            assert!(!c.hidden(1) && c.hidden(2) && c.hidden(3) && !c.hidden(4));
+            c.layout_big(ui, &edited, 200.0, &Plain, 0..0, &View::all());
+            assert!(c.hidden(2) && c.paragraph(2).is_some_and(|p| p.1.rows.is_empty()));
+            c.set_hidden(Arc::from([]));
+            c.refold(&View::all());
+            assert!(c.placeholders() <= c.len(), "a rewrapped fold counts once");
+            c.layout_big(ui, &edited, 300.0, &Plain, 0..0, &View::all());
+            c.refocus_with(ui, &View::all(), Some(&Plain));
+            let mut fresh = LineCache::default();
+            fresh.layout_big(ui, &edited, 300.0, &Plain, 0..0, &View::all());
+            assert_eq!(c.ys(), fresh.ys());
+            assert_eq!(c.placeholders(), fresh.placeholders());
         });
     }
 
