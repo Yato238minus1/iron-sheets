@@ -17,20 +17,16 @@ pub(crate) const MAX_THUMB_TEXTURES: usize = 64;
 pub(crate) const MAX_PAGE_TEXTS: usize = 256;
 pub(crate) const ZOOM_DEBOUNCE_MS: u64 = 120;
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub enum ZoomMode {
-    #[default]
-    FitWidth,
-    Scale(f32),
-}
+pub use iron_sheets_core::workspace::PdfZoom as ZoomMode;
 
-pub fn effective_zoom(mode: ZoomMode, pane_width: f32, max_page_w_pt: f32) -> f32 {
+pub fn effective_zoom(mode: ZoomMode, pane: egui::Vec2, max_page_pt: [f32; 2]) -> f32 {
+    let fit = |pane: f32, page: f32| {
+        let avail = (pane - 2.0 * PAGE_MARGIN).max(48.0);
+        (avail / (page * BASE_DPI_SCALE).max(1.0)).clamp(MIN_ZOOM, MAX_ZOOM)
+    };
     match mode {
-        ZoomMode::FitWidth => {
-            let avail = (pane_width - 2.0 * PAGE_MARGIN).max(48.0);
-            let base_w = (max_page_w_pt * BASE_DPI_SCALE).max(1.0);
-            (avail / base_w).clamp(MIN_ZOOM, MAX_ZOOM)
-        }
+        ZoomMode::FitWidth => fit(pane.x, max_page_pt[0]),
+        ZoomMode::FitHeight => fit(pane.y, max_page_pt[1]),
         ZoomMode::Scale(z) => z.clamp(MIN_ZOOM, MAX_ZOOM),
     }
 }
@@ -173,6 +169,22 @@ pub fn compute_embed_size(page_size_pt: [f32; 2], height: Option<f32>, max_w: f3
     [sw.max(1.0), sh.max(1.0)]
 }
 
+pub fn page_position(pages: &[PageSpan], y: f32) -> f32 {
+    let i = pages
+        .partition_point(|p| p.y + p.h <= y)
+        .min(pages.len().saturating_sub(1));
+    pages.get(i).map_or(0.0, |p| {
+        i as f32 + ((y - p.y) / p.h.max(1.0)).clamp(0.0, 0.999)
+    })
+}
+
+pub fn position_offset(pages: &[PageSpan], pos: f32) -> f32 {
+    let i = (pos.max(0.0) as usize).min(pages.len().saturating_sub(1));
+    pages
+        .get(i)
+        .map_or(0.0, |p| p.y + (pos - i as f32).clamp(0.0, 1.0) * p.h)
+}
+
 pub fn page_scroll_offset(pages: &[PageSpan], page_idx: usize, margin: f32) -> f32 {
     pages.get(page_idx).map_or(0.0, |p| (p.y - margin).max(0.0))
 }
@@ -270,6 +282,34 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_height_makes_the_tallest_page_fill_the_pane_height() {
+        let page = [612.0, 792.0];
+        let pane = egui::vec2(2000.0, 800.0);
+        let z = effective_zoom(ZoomMode::FitHeight, pane, page);
+        let h = page[1] * BASE_DPI_SCALE * z;
+        assert!((h - (pane.y - 2.0 * PAGE_MARGIN)).abs() < 0.01, "{h}");
+        assert!(z < effective_zoom(ZoomMode::FitWidth, pane, page));
+    }
+
+    #[test]
+    fn page_position_survives_a_zoom_change() {
+        let sizes = vec![[612.0, 792.0]; 50];
+        let small = compute_page_layout(&sizes, 0.5);
+        let big = compute_page_layout(&sizes, 1.5);
+        let y = small.pages[39].y + 0.25 * small.pages[39].h;
+        let pos = page_position(&small.pages, y);
+        assert!((pos - 39.25).abs() < 1e-3, "{pos}");
+        let back = position_offset(&big.pages, pos);
+        assert!((back - (big.pages[39].y + 0.25 * big.pages[39].h)).abs() < 0.5);
+        assert_eq!(page_position(&[], 10.0), 0.0);
+        assert_eq!(position_offset(&[], 3.5), 0.0);
+        assert_eq!(
+            position_offset(&big.pages, 999.0),
+            big.pages[49].y + big.pages[49].h
+        );
+    }
 
     #[test]
     fn zoom_bucket_quantization_absorbs_small_jitter() {
