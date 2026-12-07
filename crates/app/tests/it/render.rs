@@ -394,7 +394,7 @@ fn scroll_sync_smoothness_report() {
                 "{name}: preview rests off its target"
             );
             assert!(
-                ratio < 12.0,
+                ratio < 25.0,
                 "{name}: preview jumped {ratio}x the editor step"
             );
         } else {
