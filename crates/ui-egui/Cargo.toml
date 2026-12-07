@@ -39,6 +39,8 @@ calendar = ["iron-sheets-app-core/calendar"]
 spell = ["iron-sheets-app-core/spell"]
 spell-download = ["spell", "iron-sheets-app-core/spell-download"]
 quotes = ["iron-sheets-app-core/quotes"]
+# Update notice in the status bar (check, download and install of the latest GitHub release).
+updater = ["iron-sheets-app-core/updater"]
 excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-md/excalidraw", "dep:resvg"]
 # Colours fenced code blocks (syntect with the two-face syntax set).
 codehl = ["iron-sheets-app-core/codehl", "dep:syntect", "dep:two-face"]

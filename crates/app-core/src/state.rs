@@ -267,6 +267,8 @@ pub struct AppState<U = ()> {
     pub web: crate::webview::Browser,
     #[cfg(feature = "collab")]
     pub collab: crate::collab::session::Collab,
+    #[cfg(feature = "updater")]
+    pub update: crate::update::Updater,
 }
 
 const WORKSPACE_LIST_TTL: Duration = Duration::from_secs(2);
@@ -759,6 +761,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         web: crate::webview::Browser::new(dirs_cache_webview),
         #[cfg(feature = "collab")]
         collab: Default::default(),
+        #[cfg(feature = "updater")]
+        update: Default::default(),
     };
     st.restore_session();
     st.tabs.ensure_one();
@@ -858,6 +862,8 @@ impl AppState<()> {
             web: self.web,
             #[cfg(feature = "collab")]
             collab: self.collab,
+            #[cfg(feature = "updater")]
+            update: self.update,
         }
     }
 }

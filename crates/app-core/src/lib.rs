@@ -38,6 +38,8 @@ pub mod tabs;
 pub(crate) mod test_support;
 pub mod theme_load;
 pub mod theme_model;
+#[cfg(feature = "updater")]
+pub mod update;
 pub mod vlinks;
 #[cfg(feature = "webview")]
 pub mod webview;

@@ -124,6 +124,9 @@ choice!(
     SourceCodeBg { Text = "", Line = "line" }
 );
 choice!(
+    UpdateMode { Notify = "", Off = "off", Auto = "auto" }
+);
+choice!(
     UntitledView { Live = "live", Source = "source", Split = "split" }
 );
 
@@ -376,6 +379,8 @@ pub struct AppConfig {
     pub cycle_skips_hidden: bool,
     pub untitled_view: UntitledView,
     pub newtab_random_note: bool,
+    pub update_mode: UpdateMode,
+    pub update_checked: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -560,6 +565,8 @@ impl Default for AppConfig {
             cycle_skips_hidden: true,
             untitled_view: UntitledView::Live,
             newtab_random_note: true,
+            update_mode: UpdateMode::Notify,
+            update_checked: 0,
         }
     }
 }
@@ -871,6 +878,15 @@ mod tests {
         };
         c.save(&dirs).unwrap();
         assert_eq!(AppConfig::load(&dirs), c);
+    }
+
+    #[test]
+    fn update_mode_defaults_to_notify_and_unknown_values_fall_back() {
+        let (c, _) = AppConfig::from_json(br#"{"update_mode":"auto","update_checked":5}"#, "t");
+        assert_eq!((c.update_mode, c.update_checked), (UpdateMode::Auto, 5));
+        let (c, _) = AppConfig::from_json(br#"{"update_mode":"weekly"}"#, "t");
+        assert_eq!(c.update_mode, UpdateMode::Notify);
+        assert_eq!(AppConfig::default().update_mode, UpdateMode::Notify);
     }
 
     #[test]

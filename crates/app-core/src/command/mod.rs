@@ -95,6 +95,8 @@ pub enum Command {
     },
     #[cfg(feature = "collab")]
     Collab(crate::collab::session::Op),
+    #[cfg(feature = "updater")]
+    Update(crate::update::Op),
     #[cfg(feature = "webview")]
     Web {
         tab: u64,
@@ -1176,6 +1178,14 @@ static COMMANDS: &[CommandInfo] = &[
             })
         }
     ),
+    #[cfg(feature = "updater")]
+    cmd!(
+        "help.check_updates",
+        crate::tr_noop!("Check for updates"),
+        Some("Help"),
+        None,
+        |_| Some(Command::Update(crate::update::Op::Check))
+    ),
     cmd!(
         "help.about",
         crate::tr_noop!("About iron sheets"),
@@ -1255,6 +1265,8 @@ pub fn execute<U>(
     let cmd = crate::webview::execute(state, cmd)?;
     #[cfg(feature = "collab")]
     let cmd = crate::collab::session::execute(state, cmd)?;
+    #[cfg(feature = "updater")]
+    let cmd = crate::update::execute(state, cmd)?;
     execute_inner(&mut state.core_mut(), platform, cmd)
 }
 

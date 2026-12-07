@@ -633,6 +633,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     );
     ui.advance_cursor_after_rect(bar);
     toast(ui, state, &mut out);
+    #[cfg(feature = "updater")]
+    crate::update::notice(ui, state, &mut out);
     state.commands.extend(out);
 }
 
