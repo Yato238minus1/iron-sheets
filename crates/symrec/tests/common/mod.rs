@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use iron_sheets_symrec::sim::{self, Distortion, Rng};
-use iron_sheets_symrec::{Config, Recognizer, handwriting_aliases};
+use iron_sheets_symrec::{Config, Recognizer, Stroke, handwriting_aliases};
 use std::collections::{HashMap, HashSet};
 
 pub const MATH_FONT: &[u8] =
@@ -134,6 +134,107 @@ pub struct Opts {
     pub trials: usize,
     pub italic_greek_only: bool,
     pub seed: u64,
+    pub rot: Option<f32>,
+}
+
+pub fn rotate(strokes: &[Stroke], deg: f32) -> Vec<Stroke> {
+    let (s, c) = deg.to_radians().sin_cos();
+    let n = strokes.iter().map(|v| v.len()).sum::<usize>().max(1) as f32;
+    let m = strokes
+        .iter()
+        .flatten()
+        .fold([0.0f32; 2], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+    strokes
+        .iter()
+        .map(|v| {
+            v.iter()
+                .map(|p| {
+                    let (x, y) = (p[0] - m[0], p[1] - m[1]);
+                    [m[0] + x * c - y * s, m[1] + x * s + y * c]
+                })
+                .collect()
+        })
+        .collect()
+}
+
+pub fn query(strokes: &[Stroke], id: u32, t: usize, o: &Opts) -> Vec<Stroke> {
+    let mut rng = Rng::new(o.seed ^ ((id as u64) << 8) ^ t as u64);
+    let q = if o.distort {
+        let d = Distortion {
+            rot_deg: if o.rot.is_some() {
+                0.0
+            } else {
+                Distortion::default().rot_deg
+            },
+            ..Distortion::default()
+        };
+        sim::distort(strokes, &mut rng, &d)
+    } else {
+        sim::plain(strokes)
+    };
+    match o.rot {
+        Some(a) => rotate(&q, if rng.f32() < 0.5 { -a } else { a }),
+        None => q,
+    }
+}
+
+pub const PAIRS: &[(char, char)] = &[
+    ('→', '↑'),
+    ('↑', '→'),
+    ('←', '↓'),
+    ('→', '←'),
+    ('∪', '⊂'),
+    ('⊂', '∪'),
+    ('∩', '⊃'),
+    ('⊃', '∩'),
+    ('⊂', '⊃'),
+    ('≤', '≥'),
+    ('≥', '≤'),
+    ('<', '>'),
+    ('>', '<'),
+    ('∧', '∨'),
+    ('∨', '∧'),
+    ('∧', '<'),
+    ('⊥', '⊤'),
+    ('⊤', '⊥'),
+    ('∈', '∋'),
+];
+
+pub fn pair_order(
+    rec: &Recognizer,
+    cfg: &Config,
+    qdata: &[u8],
+    syms: &[(u32, char)],
+    o: Opts,
+) -> (usize, usize, usize) {
+    let Ok(qface) = ttf_parser::Face::parse(qdata, 0) else {
+        return (0, 0, 0);
+    };
+    let id_of = |c: char| syms.iter().find(|s| s.1 == c).map(|s| s.0);
+    let ch = |id: u32| syms.iter().find(|s| s.0 == id).map(|s| s.1);
+    let (mut ok, mut top1, mut n) = (0, 0, 0);
+    for &(a, b) in PAIRS {
+        let Some(ia) = id_of(a) else {
+            continue;
+        };
+        let Some(strokes) = sim::glyph_strokes(&qface, a, cfg) else {
+            continue;
+        };
+        let trials = if o.distort { o.trials } else { 1 };
+        for t in 0..trials {
+            let hits = rec.recognize(&query(&strokes, ia, t, &o), 50);
+            let rank = |c| {
+                hits.iter()
+                    .position(|m| ch(m.id) == Some(c))
+                    .unwrap_or(usize::MAX)
+            };
+            let (ra, rb) = (rank(a), rank(b));
+            n += 1;
+            ok += (ra < rb) as usize;
+            top1 += (ra == 0) as usize;
+        }
+    }
+    (ok, top1, n)
 }
 
 pub fn evaluate(
@@ -170,12 +271,7 @@ pub fn evaluate(
         let ok = accept.get(&id).cloned().unwrap_or_else(|| vec![id]);
         let trials = if o.distort { o.trials } else { 1 };
         for t in 0..trials {
-            let q = if o.distort {
-                let mut rng = Rng::new(o.seed ^ ((id as u64) << 8) ^ t as u64);
-                sim::distort(&strokes, &mut rng, &Distortion::default())
-            } else {
-                sim::plain(&strokes)
-            };
+            let q = query(&strokes, id, t, &o);
             let t0 = std::time::Instant::now();
             let hits = rec.recognize(&q, 50);
             let dt = t0.elapsed();

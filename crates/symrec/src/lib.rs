@@ -42,6 +42,18 @@ pub(crate) fn glyph_skeleton(
     if st.is_empty() { None } else { Some(st) }
 }
 
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = [0f32; 8];
+    let ((ca, ra), (cb, rb)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let tail: f32 = ra.iter().zip(rb).map(|(x, y)| x * y).sum();
+    for (x, y) in ca.iter().zip(cb) {
+        for i in 0..8 {
+            acc[i] += x[i] * y[i];
+        }
+    }
+    acc.iter().sum::<f32>() + tail
+}
+
 pub fn find_math_font<'a>(fonts: &[&'a [u8]]) -> Option<&'a [u8]> {
     let mut best: Option<(i32, &'a [u8])> = None;
     for &data in fonts {
@@ -118,7 +130,7 @@ impl Recognizer {
             let Some(st) = faces.iter().find_map(|f| glyph_skeleton(f, ch, &cfg)) else {
                 continue;
             };
-            let Some(norm) = feat::normalise(&cfg, &st) else {
+            let Some(norm) = feat::normalise(&cfg, &st, 0.0) else {
                 continue;
             };
             let f = feat::features(&cfg, &norm);
@@ -160,14 +172,30 @@ impl Recognizer {
         if k == 0 || self.is_empty() {
             return Vec::new();
         }
-        let Some(norm) = feat::normalise(&self.cfg, strokes) else {
+        let views: Vec<_> = self
+            .cfg
+            .rots
+            .iter()
+            .filter_map(|&deg| {
+                let norm = feat::normalise(&self.cfg, strokes, deg)?;
+                let q = feat::features(&self.cfg, &norm);
+                Some((self.cfg.rot_pen * deg.to_radians().abs(), norm, q))
+            })
+            .collect();
+        if views.is_empty() {
             return Vec::new();
-        };
-        let q = feat::features(&self.cfg, &norm);
+        }
         let nt = self.slot.len();
-        let mut cos = vec![0f32; nt];
+        let mut cos = vec![f32::MIN; nt];
+        let mut view = vec![0usize; nt];
         for (t, f) in self.feats.chunks_exact(self.dim).enumerate() {
-            cos[t] = f.iter().zip(&q).map(|(a, b)| a * b).sum();
+            for (v, (pen, _, q)) in views.iter().enumerate() {
+                let c = dot(f, q) - pen;
+                if c > cos[t] {
+                    cos[t] = c;
+                    view[t] = v;
+                }
+            }
         }
         let mut final_score = cos.clone();
         let mut excess_len_pen = 0.0f32;
@@ -186,49 +214,43 @@ impl Recognizer {
                     }
                 }
             }
-            let qp = chamfer::points(&feat::samples(&self.cfg, &norm, self.cfg.c_step));
-            if qp.len() > 200 {
-                excess_len_pen = (qp.len() - 200) as f32 * 0.002;
-            }
-            let qmaps = chamfer::build_maps(&qp, self.cfg.c_pen);
-            let msz = (chamfer::K + 1) * chamfer::G * chamfer::G;
             let cfg = &self.cfg;
+            let query = |v: usize| {
+                let qp = chamfer::points(&feat::samples(cfg, &views[v].1, cfg.c_step));
+                let qm = chamfer::build_maps(&qp, cfg.c_pen);
+                (qp, qm)
+            };
+            let qv: Vec<(Vec<chamfer::Pt>, Vec<u8>)> = (0..views.len()).map(query).collect();
+            let n0 = qv[0].0.len();
+            if n0 > 200 {
+                excess_len_pen = (n0 - 200) as f32 * 0.002;
+            }
+            let msz = (chamfer::K + 1) * chamfer::G * chamfer::G;
+            let tq = |t: usize| {
+                let (qp, qm) = &qv[view[t]];
+                (
+                    qp.as_slice(),
+                    qm.as_slice(),
+                    &self.pts[self.pt_off[t]..self.pt_off[t + 1]],
+                    &self.maps[t * msz..(t + 1) * msz],
+                )
+            };
             let mut st: Vec<(usize, chamfer::Align)> = cand
                 .iter()
                 .map(|&t| {
-                    let tp = &self.pts[self.pt_off[t]..self.pt_off[t + 1]];
-                    let tm = &self.maps[t * msz..(t + 1) * msz];
-                    let mut al = chamfer::Align::start(cfg, &qp, &qmaps, tp, tm);
-                    al.run(cfg, cfg.c_rounds_a, &qp, &qmaps, tp, tm);
+                    let (qp, qm, tp, tm) = tq(t);
+                    let mut al = chamfer::Align::start(cfg, qp, qm, tp, tm);
+                    al.run(cfg, cfg.c_rounds_a, qp, qm, tp, tm);
                     (t, al)
                 })
                 .collect();
             let sc = |t: usize, al: &chamfer::Align| 1.0 + cos[t] - cfg.c_weight * al.cost;
             if cfg.c_refine < st.len() {
                 st.sort_by(|a, b| sc(b.0, &b.1).total_cmp(&sc(a.0, &a.1)));
-                for (t, al) in st.iter_mut().take(cfg.c_refine) {
-                    let tp = &self.pts[self.pt_off[*t]..self.pt_off[*t + 1]];
-                    al.run(
-                        cfg,
-                        cfg.c_rounds,
-                        &qp,
-                        &qmaps,
-                        tp,
-                        &self.maps[*t * msz..(*t + 1) * msz],
-                    );
-                }
-            } else {
-                for (t, al) in st.iter_mut() {
-                    let tp = &self.pts[self.pt_off[*t]..self.pt_off[*t + 1]];
-                    al.run(
-                        cfg,
-                        cfg.c_rounds,
-                        &qp,
-                        &qmaps,
-                        tp,
-                        &self.maps[*t * msz..(*t + 1) * msz],
-                    );
-                }
+            }
+            for (t, al) in st.iter_mut().take(cfg.c_refine) {
+                let (qp, qm, tp, tm) = tq(*t);
+                al.run(cfg, cfg.c_rounds, qp, qm, tp, tm);
             }
             for (i, (t, al)) in st.iter().enumerate() {
                 let bonus = if cfg.c_refine < st.len() && i >= cfg.c_refine {

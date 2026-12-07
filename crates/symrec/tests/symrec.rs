@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use iron_sheets_symrec::{Config, Recognizer, find_math_font, handwriting_aliases};
+use iron_sheets_symrec::{Config, Recognizer, find_math_font, handwriting_aliases, sim};
 
 fn rec_all() -> (Recognizer, Vec<(u32, char)>) {
     let syms = symbols();
@@ -83,6 +83,7 @@ fn accuracy_floors() {
             trials: 1,
             italic_greek_only: false,
             seed: 7,
+            rot: None,
         };
         let p = evaluate(&r, &cfg, &qf.data, &syms, &acc, o(false)).pct();
         let d = evaluate(&r, &cfg, &qf.data, &syms, &acc, o(true)).pct();
@@ -131,4 +132,75 @@ fn chaotic_scribble_returns_empty_and_real_symbols_pass() {
         r.recognize(&dense, 5).is_empty(),
         "dense criss-cross scribble should return empty"
     );
+}
+
+#[test]
+fn rotated_drawings_are_found_and_orientation_pairs_stay_apart() {
+    let (r, syms) = rec_all();
+    let cfg = Config::default();
+    let face = ttf_parser::Face::parse(math_font(), 0).expect("math font");
+    let id = |c: char| {
+        syms.iter()
+            .find(|s| s.1 == c)
+            .unwrap_or_else(|| panic!("{c} in sym"))
+            .0
+    };
+    let ch = |i: u32| syms.iter().find(|s| s.0 == i).expect("id").1;
+    let drawn = |c: char, deg: f32| {
+        let st = sim::glyph_strokes(&face, c, &cfg).expect("strokes");
+        r.recognize(&rotate(&sim::plain(&st), deg), 50)
+    };
+    for c in ['∫', '→', '∑', '∞', '∀', '≤', 'α', '∂'] {
+        for deg in [-25.0, -15.0, 15.0, 25.0] {
+            let hits = drawn(c, deg);
+            let got: String = hits.iter().take(5).map(|m| ch(m.id)).collect();
+            assert!(
+                hits.iter().take(5).any(|m| m.id == id(c)),
+                "{c} at {deg} degrees not in top 5: {got}"
+            );
+        }
+    }
+    for &(a, b) in PAIRS {
+        for deg in [-25.0, 0.0, 25.0] {
+            let hits = drawn(a, deg);
+            let rank = |c| {
+                hits.iter()
+                    .position(|m| ch(m.id) == c)
+                    .unwrap_or(usize::MAX)
+            };
+            assert!(rank(a) < rank(b), "{a} at {deg} degrees ranks below {b}");
+        }
+    }
+}
+
+#[test]
+fn random_scribbles_are_rejected_as_often_as_without_rotations() {
+    let syms = with_aliases(&symbols());
+    let upright = Config {
+        rots: vec![0.0],
+        min_score: 0.46,
+        ..Config::default()
+    };
+    let r0 = Recognizer::build_with(&[math_font()], syms.iter().copied(), upright);
+    let r = Recognizer::build(&[math_font()], syms);
+    let mut rng = sim::Rng::new(3);
+    let (mut empty0, mut empty) = (0, 0);
+    for _ in 0..60 {
+        let mut p = [50.0f32, 50.0];
+        let mut a = rng.sym(3.2);
+        let walk: Vec<[f32; 2]> = (0..60)
+            .map(|_| {
+                a += rng.sym(1.2);
+                p = [
+                    (p[0] + 6.0 * a.cos()).clamp(0.0, 100.0),
+                    (p[1] + 6.0 * a.sin()).clamp(0.0, 100.0),
+                ];
+                p
+            })
+            .collect();
+        empty0 += r0.recognize(std::slice::from_ref(&walk), 5).is_empty() as usize;
+        empty += r.recognize(&[walk], 5).is_empty() as usize;
+    }
+    eprintln!("scribbles rejected: upright only {empty0}/60, with rotations {empty}/60");
+    assert!(empty >= empty0, "{empty} vs {empty0}");
 }
