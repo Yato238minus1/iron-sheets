@@ -117,7 +117,7 @@ fn in_scope(rel: &str, o: &Opts) -> bool {
         let f = folder(f);
         !f.is_empty() && rel.strip_prefix(&f).is_some_and(|r| r.starts_with('/'))
     };
-    (o.folders.iter().all(|f| folder(f).is_empty()) || o.folders.iter().any(under))
+    (o.folders.iter().all(|f| f.trim().is_empty()) || o.folders.iter().any(under))
         && !o.exclude_folders.iter().any(under)
 }
 
