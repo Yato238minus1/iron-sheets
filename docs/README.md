@@ -6,7 +6,7 @@
 | `issues/` | known limits and unstated contracts of the code, one file per root cause | yes: a fixed issue is deleted |
 | `adr/` | decisions and why (`Status: accepted`) | yes: changed with the decision |
 | `notes/` | dated research, measurements, reviews | never updated; open TODOs move to `issues/` |
-| `features.md`, `extensions.md`, `optional-syntaxes.md` | how things work today | yes |
+| `guide.md`, `features.md`, `extensions.md`, `optional-syntaxes.md` | how things work today | yes |
 
 ## Status vocabulary
 
