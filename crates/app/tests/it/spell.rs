@@ -200,6 +200,30 @@ fn a_latin1_dictionary_and_hyphenated_words_are_checked() {
 }
 
 #[test]
+fn an_abbreviation_the_dictionary_lists_with_its_dot_is_not_underlined() {
+    let (_fx, mut h, _p) = setup_dicts(
+        "bzw. usw. quikc z. B. bzwx.\n",
+        None,
+        true,
+        &[
+            ("de_A.aff", b"SET UTF-8\n"),
+            ("de_A.dic", b"2\nbzw.\nusw.\n"),
+        ],
+    );
+    until(&mut h, "the squiggles", |h| {
+        spell(h).in_flight() == 0
+            && spell(h).word_menu("quikc") != WordMenu::Fine
+            && spell(h).word_menu("bzwx") != WordMenu::Fine
+    });
+    settle(&mut h);
+    for w in ["bzw", "usw"] {
+        assert_eq!(spell(&mut h).word_menu(w), WordMenu::Fine, "{w}. is right");
+    }
+    let n = red_pixels(&mut h, "spell_abbreviation");
+    assert!(n >= 16, "quikc and bzwx are underlined: {n} red pixels");
+}
+
+#[test]
 fn choosing_a_suggestion_replaces_the_word() {
     let (_fx, mut h, p) = setup(NOTE);
     until(&mut h, "the squiggle", |h| {

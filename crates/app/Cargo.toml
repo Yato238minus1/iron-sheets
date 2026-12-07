@@ -20,7 +20,7 @@ name = "iron-sheets"
 path = "src/main.rs"
 
 [features]
-default = ["typst", "pdf", "typst-packages", "ui-egui", "font-lilex", "calendar", "spell", "mermaid", "codehl", "wayland", "x11", "accesskit", "image-extra", "system-fonts", "i18n", "pdf-view"]
+default = ["typst", "pdf", "typst-packages", "ui-egui", "font-lilex", "calendar", "spell", "spell-download", "mermaid", "codehl", "wayland", "x11", "accesskit", "image-extra", "system-fonts", "i18n", "pdf-view"]
 # The egui frontend, the only one; required (see `lib.rs`). Kept as a feature so the minimal build stays
 # `--no-default-features --features ui-egui,...`.
 ui-egui = ["dep:iron-sheets-ui-egui"]
@@ -54,6 +54,8 @@ kanban = ["iron-sheets-app-core/kanban", "iron-sheets-ui-egui?/kanban"]
 git = ["iron-sheets-app-core/git", "iron-sheets-ui-egui?/git"]
 calendar = ["iron-sheets-app-core/calendar", "iron-sheets-ui-egui?/calendar"]
 spell = ["iron-sheets-app-core/spell", "iron-sheets-ui-egui?/spell"]
+# Download Hunspell dictionaries in Settings (HTTPS through ureq, already in the tree with typst-packages).
+spell-download = ["spell", "iron-sheets-app-core/spell-download", "iron-sheets-ui-egui?/spell-download"]
 # New-tab quotes (niche; off by default).
 quotes = ["iron-sheets-app-core/quotes", "iron-sheets-ui-egui?/quotes"]
 excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-ui-egui?/excalidraw"]

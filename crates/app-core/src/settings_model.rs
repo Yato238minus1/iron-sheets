@@ -69,6 +69,10 @@ pub enum Kind {
     Path(fn(&mut AppConfig) -> &mut String, PathKind),
     #[cfg(feature = "spell")]
     SpellLangs,
+    #[cfg(feature = "spell-download")]
+    SpellDownload,
+    #[cfg(feature = "spell")]
+    SpellWords,
     #[cfg(feature = "plugins")]
     Plugins,
     SidebarViews,
@@ -543,6 +547,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Spell check",
                     "    Dictionary folders",
                     "    Spell check languages",
+                    "    Download dictionaries",
+                    "    Personal word list",
                 ],
             ),
             (
@@ -1762,6 +1768,26 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Spell check: a word is right if any checked dictionary accepts it"),
         false,
         Kind::SpellLangs,
+    ),
+    #[cfg(feature = "spell-download")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Download dictionaries"),
+        crate::tr_noop!(
+            "Spell check: downloads the LibreOffice Hunspell dictionary of a language into the dictionaries folder of the settings folder, which is searched before the folders above"
+        ),
+        false,
+        Kind::SpellDownload,
+    ),
+    #[cfg(feature = "spell")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Personal word list"),
+        crate::tr_noop!(
+            "Spell check: words you added with Add to dictionary; they are right in every language. One word per line in this file"
+        ),
+        false,
+        Kind::SpellWords,
     ),
     #[cfg(feature = "calendar")]
     item(

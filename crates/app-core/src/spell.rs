@@ -19,6 +19,11 @@ const DEBOUNCE: Duration = Duration::from_millis(400);
 const HOLD: Duration = Duration::from_millis(60);
 const MAX_CACHED: usize = 8192;
 const MAX_SUGGESTIONS: usize = 5;
+const MAX_VERDICTS: usize = 65_536;
+const MAX_VERDICT_LEN: usize = 64;
+
+#[cfg(feature = "spell-download")]
+pub mod download;
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -210,6 +215,11 @@ pub enum LangState {
 pub struct LangInfo {
     pub id: String,
     pub state: LangState,
+    pub dic: PathBuf,
+}
+
+pub fn dict_dir(personal: &Path) -> PathBuf {
+    personal.parent().unwrap_or(Path::new("")).join("hunspell")
 }
 
 fn expand_home(dir: &str) -> PathBuf {
@@ -231,6 +241,7 @@ struct Engine {
     personal: FxHashSet<String>,
     personal_path: Option<PathBuf>,
     notices: Vec<String>,
+    verdicts: FxHashMap<String, bool>,
 }
 
 fn aff_encoding(aff: &[u8]) -> String {
@@ -319,9 +330,11 @@ impl Engine {
             })
             .unwrap_or_default();
         self.personal_path = Some(personal);
+        self.verdicts.clear();
         let mut found: Vec<(String, PathBuf)> = Vec::new();
-        for d in dirs {
-            let Ok(rd) = std::fs::read_dir(expand_home(d)) else {
+        let own = self.personal_path.as_deref().map(dict_dir);
+        for d in own.into_iter().chain(dirs.iter().map(|d| expand_home(d))) {
+            let Ok(rd) = std::fs::read_dir(d) else {
                 continue;
             };
             for e in rd.flatten() {
@@ -352,14 +365,14 @@ impl Engine {
             let state = if off.contains(&id) {
                 LangState::Off
             } else if self.pool.contains_key(&path) {
-                self.active.push((id.clone(), path));
+                self.active.push((id.clone(), path.clone()));
                 LangState::Loaded { ms: 0 }
             } else {
                 let t = Instant::now();
                 match load_dictionary(&path) {
                     Ok(d) => {
                         self.pool.insert(path.clone(), d);
-                        self.active.push((id.clone(), path));
+                        self.active.push((id.clone(), path.clone()));
                         LangState::Loaded {
                             ms: t.elapsed().as_millis() as u32,
                         }
@@ -373,7 +386,11 @@ impl Engine {
                     }
                 }
             };
-            langs.push(LangInfo { id, state });
+            langs.push(LangInfo {
+                id,
+                state,
+                dic: path,
+            });
         }
         langs
     }
@@ -381,6 +398,7 @@ impl Engine {
     fn fail(&mut self, i: usize) {
         let (id, path) = self.active.remove(i);
         self.pool.remove(&path);
+        self.verdicts.clear();
         self.notices.push(fill(
             tr("Spell check: dictionary {id} failed and is switched off"),
             &[("id", &id)],
@@ -389,13 +407,28 @@ impl Engine {
 
     fn accepted(&mut self, word: &str) -> bool {
         let word = word.replace('\u{2019}', "'");
-        if self.personal.contains(&word) || self.personal.contains(&word.to_lowercase()) {
+        if let Some(&ok) = self.verdicts.get(&word) {
+            return ok;
+        }
+        let langs = self.active.len();
+        let ok = self.lookup(&word);
+        if langs == self.active.len() && word.len() <= MAX_VERDICT_LEN {
+            if self.verdicts.len() >= MAX_VERDICTS {
+                self.verdicts.clear();
+            }
+            self.verdicts.insert(word, ok);
+        }
+        ok
+    }
+
+    fn lookup(&mut self, word: &str) -> bool {
+        if self.personal.contains(word) || self.personal.contains(&word.to_lowercase()) {
             return true;
         }
         let mut crashed = Vec::new();
         let mut ok = self.active.is_empty();
         for (i, (_, p)) in self.active.iter().enumerate() {
-            match catch_unwind(AssertUnwindSafe(|| self.pool[p].check(&word))) {
+            match catch_unwind(AssertUnwindSafe(|| self.pool[p].check(word))) {
                 Ok(true) => {
                     ok = true;
                     break;
@@ -424,7 +457,10 @@ impl Engine {
                     continue;
                 }
             }
-            if !self.accepted(&text[r.clone()]) {
+            let w = &text[r.clone()];
+            if !self.accepted(w)
+                && !(text[r.end..].starts_with('.') && self.accepted(&format!("{w}.")))
+            {
                 out.push(r.clone());
             }
         }
@@ -455,10 +491,47 @@ impl Engine {
         Some(out)
     }
 
+    fn words(&self) -> Vec<String> {
+        let mut w: Vec<String> = self.personal.iter().cloned().collect();
+        w.sort();
+        w
+    }
+
+    fn remove_word(&mut self, word: &str) {
+        if !self.personal.remove(word) {
+            return;
+        }
+        self.verdicts.clear();
+        let Some(path) = &self.personal_path else {
+            return;
+        };
+        let part = path.with_extension("txt.part");
+        let r = std::fs::read_to_string(path).and_then(|text| {
+            let kept: String = text
+                .lines()
+                .filter(|l| l.trim() != word)
+                .flat_map(|l| [l, "\n"])
+                .collect();
+            std::fs::write(&part, kept)?;
+            std::fs::rename(&part, path)
+        });
+        if let Err(e) = r {
+            self.notices.push(fill(
+                tr("Spell check: cannot remove \"{word}\" from {path}: {error}"),
+                &[
+                    ("word", word),
+                    ("path", &path.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ));
+        }
+    }
+
     fn add_word(&mut self, word: &str) {
         if !self.personal.insert(word.to_string()) {
             return;
         }
+        self.verdicts.clear();
         let Some(path) = &self.personal_path else {
             return;
         };
@@ -512,6 +585,10 @@ enum Job {
         era: u64,
         word: String,
     },
+    Remove {
+        era: u64,
+        word: String,
+    },
     Typing,
 }
 
@@ -527,6 +604,7 @@ enum Msg {
         list: Option<Vec<String>>,
     },
     Langs(Vec<LangInfo>),
+    Words(Vec<String>),
     Notice(String),
 }
 
@@ -568,10 +646,17 @@ fn worker(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>) {
                     era = g;
                     let langs = eng.configure(&dirs, &off, personal);
                     sent |= tx.send(Msg::Langs(langs)).is_ok();
+                    sent |= tx.send(Msg::Words(eng.words())).is_ok();
                 }
                 Job::Add { era: g, word } => {
                     era = g;
                     eng.add_word(&word);
+                    sent |= tx.send(Msg::Words(eng.words())).is_ok();
+                }
+                Job::Remove { era: g, word } => {
+                    era = g;
+                    eng.remove_word(&word);
+                    sent |= tx.send(Msg::Words(eng.words())).is_ok();
                 }
                 Job::Suggest { era: g, word } => {
                     let list = eng.suggestions(&word);
@@ -631,8 +716,30 @@ pub struct SpellModule {
     epoch: u64,
     last_doc: Option<(PathBuf, u64)>,
     langs: Option<Vec<LangInfo>>,
+    words: Option<Vec<String>>,
     notices: VecDeque<String>,
     waker: Option<Arc<dyn Waker>>,
+    #[cfg(feature = "spell-download")]
+    dl: Downloads,
+}
+
+#[cfg(feature = "spell-download")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fetching {
+    Running,
+    Removing,
+    Failed(String),
+}
+
+#[cfg(feature = "spell-download")]
+type Done = (String, bool, Result<(), String>);
+
+#[cfg(feature = "spell-download")]
+struct Downloads {
+    fetch: download::Fetch,
+    jobs: Vec<(String, Fetching)>,
+    tx: Sender<Done>,
+    rx: Receiver<Done>,
 }
 
 impl Default for SpellModule {
@@ -656,8 +763,19 @@ impl SpellModule {
             epoch: 0,
             last_doc: None,
             langs: None,
+            words: None,
             notices: VecDeque::new(),
             waker: None,
+            #[cfg(feature = "spell-download")]
+            dl: {
+                let (tx, rx) = unbounded();
+                Downloads {
+                    fetch: download::http(),
+                    jobs: Vec::new(),
+                    tx,
+                    rx,
+                }
+            },
         }
     }
 
@@ -728,6 +846,122 @@ impl SpellModule {
         }
         self.reset();
     }
+
+    pub fn remove_word(&mut self, word: &str) {
+        let era = self.era + 1;
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Job::Remove {
+                era,
+                word: word.to_string(),
+            });
+        }
+        self.reset();
+    }
+
+    pub fn words(&self) -> Option<&[String]> {
+        self.words.as_deref()
+    }
+
+    pub fn words_path(&self) -> Option<&Path> {
+        self.cfg.as_ref().map(|c| c.2.as_path())
+    }
+
+    pub fn dict_dir(&self) -> Option<PathBuf> {
+        self.words_path().map(dict_dir)
+    }
+
+    #[cfg(feature = "spell-download")]
+    pub fn set_fetch(&mut self, fetch: download::Fetch) {
+        self.dl.fetch = fetch;
+    }
+
+    #[cfg(feature = "spell-download")]
+    pub fn fetches(&self) -> &[(String, Fetching)] {
+        &self.dl.jobs
+    }
+
+    #[cfg(feature = "spell-download")]
+    pub fn install(&mut self, id: &str) {
+        let (Some(e), Some(dir)) = (download::entry(id), self.dict_dir()) else {
+            return;
+        };
+        if self
+            .dl
+            .jobs
+            .iter()
+            .any(|(i, f)| i == id && !matches!(f, Fetching::Failed(_)))
+        {
+            return;
+        }
+        self.dl.jobs.retain(|(i, _)| i != id);
+        self.dl.jobs.push((id.to_string(), Fetching::Running));
+        let fetch = self.dl.fetch.clone();
+        self.spawn(id, true, move || download::install(&*fetch, e, &dir));
+    }
+
+    #[cfg(feature = "spell-download")]
+    pub fn uninstall(&mut self, id: &str) {
+        let Some(dir) = self.dict_dir() else { return };
+        if self.dl.jobs.iter().any(|(i, _)| i == id) {
+            return;
+        }
+        self.dl.jobs.push((id.to_string(), Fetching::Removing));
+        let owned = id.to_string();
+        self.spawn(id, false, move || download::remove(&dir, &owned));
+    }
+
+    #[cfg(feature = "spell-download")]
+    fn spawn(
+        &mut self,
+        id: &str,
+        install: bool,
+        job: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) {
+        let tx = self.dl.tx.clone();
+        let waker = self.waker.clone();
+        let owned = id.to_string();
+        let r = std::thread::Builder::new()
+            .name("iron-sheets-spell-download".into())
+            .spawn(move || {
+                let _ = tx.send((owned, install, job()));
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            });
+        if let Err(e) = r {
+            let _ = self
+                .dl
+                .tx
+                .send((id.to_string(), install, Err(e.to_string())));
+        }
+    }
+
+    #[cfg(feature = "spell-download")]
+    fn poll_downloads(&mut self) -> bool {
+        let done: Vec<Done> = self.dl.rx.try_iter().collect();
+        for (id, install, r) in &done {
+            match r {
+                Ok(()) => {}
+                Err(e) if *install => {
+                    if let Some(j) = self.dl.jobs.iter_mut().find(|(i, _)| i == id) {
+                        j.1 = Fetching::Failed(e.clone());
+                    }
+                }
+                Err(e) => {
+                    self.dl.jobs.retain(|(i, _)| i != id);
+                    self.notices.push_back(fill(
+                        tr("Spell check: cannot remove dictionary {id}: {error}"),
+                        &[("id", id), ("error", e)],
+                    ));
+                }
+            }
+        }
+        if done.iter().any(|(_, _, r)| r.is_ok()) {
+            self.reset();
+            self.send_config();
+        }
+        !done.is_empty()
+    }
 }
 
 impl Module for SpellModule {
@@ -777,9 +1011,15 @@ impl Module for SpellModule {
     }
 
     fn poll(&mut self) -> bool {
-        let Some(rx) = &self.rx else { return false };
+        #[cfg(feature = "spell-download")]
+        let downloaded = self.poll_downloads();
+        #[cfg(not(feature = "spell-download"))]
+        let downloaded = false;
+        let Some(rx) = &self.rx else {
+            return downloaded;
+        };
         let msgs: Vec<Msg> = rx.try_iter().collect();
-        let mut any = false;
+        let mut any = downloaded;
         let mut results = false;
         for m in msgs {
             any = true;
@@ -792,7 +1032,22 @@ impl Module for SpellModule {
                 Msg::Suggested { era, word, list } if era == self.era => {
                     self.suggestions.get_mut().insert(word, list);
                 }
-                Msg::Langs(l) => self.langs = Some(l),
+                Msg::Langs(l) => {
+                    #[cfg(feature = "spell-download")]
+                    if let Some(dir) = self.dict_dir() {
+                        let own = |id: &str| {
+                            l.iter()
+                                .any(|x| x.id == id && x.dic.parent() == Some(dir.as_path()))
+                        };
+                        self.dl.jobs.retain(|(i, f)| match f {
+                            Fetching::Running => !own(i),
+                            Fetching::Removing => own(i),
+                            Fetching::Failed(_) => true,
+                        });
+                    }
+                    self.langs = Some(l);
+                }
+                Msg::Words(w) => self.words = Some(w),
                 Msg::Notice(n) => self.notices.push_back(n),
                 _ => {}
             }
@@ -1120,6 +1375,40 @@ mod tests {
     }
 
     #[test]
+    fn an_abbreviation_with_its_dot_is_right_when_the_dictionary_lists_it_with_the_dot() {
+        let d = folder(&[("de_X.dic", "4\nbzw.\nusw.\nund\nso\n"), ("de_X.aff", AFF)]);
+        let (mut e, _) = engine(&d, &[]);
+        assert_eq!(
+            bad(&mut e, "so bzw. und usw. bzw usw, bzwx."),
+            ["bzw", "usw", "bzwx"]
+        );
+        std::fs::write(d.path().join("words.txt"), "etc.\n").expect("words");
+        let (mut e, _) = engine(&d, &[]);
+        assert_eq!(bad(&mut e, "und etc. etc"), ["etc"]);
+    }
+
+    #[test]
+    fn verdicts_are_cached_per_word_and_forgotten_when_the_words_change() {
+        let d = dicts();
+        let (mut e, _) = engine(&d, &[]);
+        assert_eq!(bad(&mut e, "hello wrld hello"), ["wrld"]);
+        assert_eq!(e.verdicts.len(), 2);
+        e.add_word("wrld");
+        assert!(e.verdicts.is_empty());
+        assert!(bad(&mut e, "hello wrld").is_empty());
+        engine_reconfigure(&mut e, &d);
+        assert!(e.verdicts.is_empty());
+    }
+
+    fn engine_reconfigure(e: &mut Engine, d: &tempfile::TempDir) {
+        e.configure(
+            &[d.path().to_string_lossy().into_owned()],
+            &[],
+            d.path().join("words.txt"),
+        );
+    }
+
+    #[test]
     fn no_dictionary_means_no_squiggles() {
         let d = folder(&[]);
         let (mut e, langs) = engine(&d, &[]);
@@ -1322,6 +1611,65 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn bench_recheck_after_one_edit() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let vocab: Vec<String> = (0..50_000)
+            .map(|_| {
+                let n = 4 + next() % 8;
+                (0..n)
+                    .map(|_| char::from(b'a' + (next() % 26) as u8))
+                    .collect()
+            })
+            .collect();
+        let mut dic = format!("{}\n", vocab.len());
+        for w in &vocab {
+            dic.push_str(w);
+            dic.push_str("/S\n");
+        }
+        let d = folder(&[("xx_B.dic", &dic), ("xx_B.aff", AFF)]);
+        let (mut e, _) = engine(&d, &[]);
+        let words: Vec<String> = (0..2000)
+            .map(|i| {
+                let w = &vocab[next() as usize % vocab.len()];
+                if i % 40 == 0 {
+                    format!("{w}qz")
+                } else {
+                    w.clone()
+                }
+            })
+            .collect();
+        let para = words.join(" ");
+        let edited = format!("{para}x");
+        let run = |e: &mut Engine, t: &str| {
+            let s = Instant::now();
+            let n = e.misspelled(t, &candidates(t, &[])).len();
+            (s.elapsed().as_secs_f64() * 1000.0, n)
+        };
+        let (mut colds, mut warms, mut n, mut m) = (Vec::new(), Vec::new(), 0, 0);
+        for _ in 0..20 {
+            e.verdicts.clear();
+            let c = run(&mut e, &para);
+            let w = run(&mut e, &edited);
+            colds.push(c.0);
+            warms.push(w.0);
+            (n, m) = (c.1, w.1);
+        }
+        colds.sort_by(f64::total_cmp);
+        warms.sort_by(f64::total_cmp);
+        let (cold, warm) = (colds[10], warms[10]);
+        eprintln!(
+            "2000-word paragraph: first check {cold:.3} ms ({n} bad), after a one-char edit {warm:.3} ms ({m} bad), median of 20"
+        );
+    }
+
+    #[test]
+    #[ignore]
     fn bench_spell() {
         fn ms(t: Instant) -> f64 {
             t.elapsed().as_secs_f64() * 1000.0
@@ -1402,5 +1750,49 @@ mod tests {
             let s = e.suggestions("recieve");
             eprintln!("suggest recieve: {:.2} ms {s:?}", ms(t));
         }
+    }
+
+    #[test]
+    fn the_dictionary_folder_next_to_the_word_list_is_searched_first() {
+        let d = dicts();
+        let own = d.path().join("hunspell");
+        std::fs::create_dir_all(&own).expect("own folder");
+        std::fs::write(own.join("en_X.aff"), AFF).expect("aff");
+        std::fs::write(own.join("en_X.dic"), "1\nzebra\n").expect("dic");
+        let (mut e, langs) = engine(&d, &[]);
+        let en = langs.iter().find(|l| l.id == "en_X").expect("en_X");
+        assert_eq!(en.dic, own.join("en_X.dic"));
+        assert_eq!(bad(&mut e, "zebra quick"), ["quick"]);
+    }
+
+    #[test]
+    fn removing_a_personal_word_rewrites_the_list_and_flags_it_again() {
+        let d = dicts();
+        let list = d.path().join("words.txt");
+        std::fs::write(&list, "Zork\nqwzx\nFrob").expect("words");
+        let (mut e, _) = engine(&d, &[]);
+        assert_eq!(e.words(), ["Frob", "Zork", "qwzx"]);
+        assert!(bad(&mut e, "qwzx Zork").is_empty());
+        e.remove_word("qwzx");
+        assert_eq!(bad(&mut e, "qwzx Zork"), ["qwzx"]);
+        assert_eq!(
+            std::fs::read_to_string(&list).expect("list"),
+            "Zork\nFrob\n"
+        );
+        e.add_word("blorp");
+        assert_eq!(e.words(), ["Frob", "Zork", "blorp"]);
+        assert!(e.notices.is_empty(), "{:?}", e.notices);
+    }
+
+    #[test]
+    fn an_unreadable_word_list_is_not_overwritten_by_a_removal() {
+        let d = dicts();
+        let list = d.path().join("words.txt");
+        std::fs::write(&list, "Zork\n").expect("words");
+        let (mut e, _) = engine(&d, &[]);
+        std::fs::write(&list, b"Zork\n\xFF\n").expect("not UTF-8");
+        e.remove_word("Zork");
+        assert_eq!(std::fs::read(&list).expect("list"), b"Zork\n\xFF\n");
+        assert_eq!(e.notices.len(), 1);
     }
 }

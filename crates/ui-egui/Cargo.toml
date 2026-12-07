@@ -37,6 +37,7 @@ kanban = ["iron-sheets-app-core/kanban", "iron-sheets-md/kanban"]
 git = ["iron-sheets-app-core/git"]
 calendar = ["iron-sheets-app-core/calendar"]
 spell = ["iron-sheets-app-core/spell"]
+spell-download = ["spell", "iron-sheets-app-core/spell-download"]
 quotes = ["iron-sheets-app-core/quotes"]
 excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-md/excalidraw", "dep:resvg"]
 # Colours fenced code blocks (syntect with the two-face syntax set).

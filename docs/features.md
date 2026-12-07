@@ -82,9 +82,17 @@ Without it: no quote code, no Settings rows (the background image stays)
 
 ### `spell`
 
-spell check in the Markdown source editor (Settings toggle, off by default): red underline under unknown words outside code, math, links, tags, front matter and HTML; right-click for suggestions or "Add to dictionary"; dictionaries in UTF-8, ISO8859-1 or ISO8859-15 (the `.aff` `SET` line; another encoding switches only that language off, with a notice); a hyphenated word is right as a whole or when each part is (only wrong parts are underlined; `teh-2` still checks `teh`). The paragraph cache (8192 paragraphs) drops the least recently used half when full; measured with `bench_paragraph_cache` (dev profile, 3 runs each, LRU vs the earlier FIFO): hit 5.0-5.3 vs 5.2-5.4 ns, hash + miss of a 60-byte paragraph 12-16 vs 14-16 ns, insert 31-37 vs 27-31 ns (the eviction pass, amortised)
+spell check in the Markdown source editor (Settings toggle, off by default): red underline under unknown words outside code, math, links, tags, front matter and HTML; right-click for suggestions or "Add to dictionary"; dictionaries in UTF-8, ISO8859-1 or ISO8859-15 (the `.aff` `SET` line; another encoding switches only that language off, with a notice); a hyphenated word is right as a whole or when each part is (only wrong parts are underlined; `teh-2` still checks `teh`). The paragraph cache (8192 paragraphs) drops the least recently used half when full; measured with `bench_paragraph_cache` (dev profile, 3 runs each, LRU vs the earlier FIFO): hit 5.0-5.3 vs 5.2-5.4 ns, hash + miss of a 60-byte paragraph 12-16 vs 14-16 ns, insert 31-37 vs 27-31 ns (the eviction pass, amortised). An abbreviation is right when the dictionary or the personal list has it with its dot (`bzw.`, `usw.`). The worker also caches each word's verdict (65536 words, cleared when full, on a dictionary or personal word change and on a language change), so an edited paragraph rechecks only new words; `bench_recheck_after_one_edit` (release, 50 000-word synthetic dictionary, 2000-word paragraph, median of 20): recheck after a one-char edit 0.82-0.86 ms without the word cache (`MAX_VERDICT_LEN` set to 0), 0.29-0.46 ms with it (4 runs each, shared machine)
 
 Without it: no spell code, no `spellbook`
+
+Dictionaries are searched in `<config>/hunspell` first, then in "Dictionary folders" (docs/spell.md). Settings, "Personal word list" shows `spell-words.txt` with its path, Open file / Reveal in file manager, × per word and an add field; adding and removing run on the spell worker (removal rewrites the file through a `.part` file and a rename) and clear the word-verdict cache. The list is a virtualized scroll area (8 rows high)
+
+### `spell-download`
+
+Settings, Spell check, "Download dictionaries": a selector of 20 common languages (LibreOffice Hunspell dictionaries at tag `libreoffice-24.8.4.2`, raw GitHub URLs in `crates/app-core/src/spell/download.rs`); the download runs on its own thread (Downloading with a spinner, Failed with the reason and Retry), checks that the `.dic` starts with a word count and that the engine can decode the pair, writes `<id>.aff` then `<id>.dic` into `<config>/hunspell` through `.part` files and reloads the spell worker, so the language shows up switched on. Downloaded languages have Remove. HTTPS through ureq 2 with native-tls, the client typst-kit already uses for `@preview` packages (no new crate in Cargo.lock)
+
+Without it: no download row and no `ureq` from this crate; dictionaries from the folders still work
 
 ### `wayland`, `x11`
 
