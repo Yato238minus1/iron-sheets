@@ -90,6 +90,12 @@ pub const PREVIEW_FONTS: &[(&str, &str)] = &[
     ("mono", "Hack"),
 ];
 
+pub const PRO_THEMES: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Light")),
+    ("system", crate::tr_noop!("Follow the system")),
+    ("keep", crate::tr_noop!("Unchanged")),
+];
+
 pub const EMBED_MODES: &[(&str, &str)] = &[
     ("", crate::tr_noop!("Inline")),
     ("collapsed", crate::tr_noop!("Collapsed")),
@@ -216,7 +222,18 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
         &[
             (
                 crate::tr_noop!("Theme"),
-                &["Theme", "Snippets", "Professional mode", "High contrast"],
+                &[
+                    "Theme",
+                    "Snippets",
+                    "Professional mode",
+                    "    Professional theme",
+                    "    Default fonts and sizes",
+                    "    No colour overrides, themes or snippets",
+                    "    No caret trail",
+                    "    No performance overlay",
+                    "    No new-tab image or quotes",
+                    "High contrast",
+                ],
             ),
             (
                 crate::tr_noop!("Interface"),
@@ -541,10 +558,52 @@ pub static ITEMS: &[Item] = &[
         S::Appearance,
         crate::tr_noop!("Professional mode"),
         crate::tr_noop!(
-            "Present the app clean: default theme, fonts, font sizes, no caret trail, perf overlay or new-tab extras. Your settings stay saved; UI zoom and high contrast (accessibility) are kept"
+            "Present the app clean: light theme, default fonts and sizes, no caret trail, perf overlay or new-tab extras (each can be left alone below). Your settings stay saved; UI zoom and high contrast (accessibility) are kept"
         ),
         false,
         Kind::Bool(|c| &mut c.professional),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("    Professional theme"),
+        crate::tr_noop!("Theme while professional mode is on"),
+        false,
+        Kind::Choice(|c| &mut c.pro_theme, PRO_THEMES),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("    Default fonts and sizes"),
+        crate::tr_noop!("Professional mode uses the default fonts and font sizes"),
+        false,
+        Kind::Bool(|c| &mut c.pro_fonts),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("    No colour overrides, themes or snippets"),
+        crate::tr_noop!("Professional mode ignores your colours, theme file and snippets"),
+        false,
+        Kind::Bool(|c| &mut c.pro_colors),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("    No caret trail"),
+        crate::tr_noop!("Professional mode turns the caret trail off"),
+        false,
+        Kind::Bool(|c| &mut c.pro_effects),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("    No performance overlay"),
+        crate::tr_noop!("Professional mode hides the F12 performance overlay"),
+        false,
+        Kind::Bool(|c| &mut c.pro_overlay),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("    No new-tab image or quotes"),
+        crate::tr_noop!("Professional mode hides the new-tab background image and quote"),
+        false,
+        Kind::Bool(|c| &mut c.pro_newtab),
     ),
     item(
         S::Appearance,
@@ -1756,7 +1815,7 @@ pub(crate) struct Applied {
     colors: [std::collections::BTreeMap<String, String>; 2],
     theme_file: String,
     snippets: Vec<String>,
-    professional: bool,
+    professional: (bool, iron_sheets_core::config::ProTheme, [bool; 5]),
     language: String,
 }
 
@@ -1813,7 +1872,17 @@ impl Applied {
             colors: [c.colors_dark.clone(), c.colors_light.clone()],
             theme_file: c.theme_file.clone(),
             snippets: c.snippets.clone(),
-            professional: c.professional,
+            professional: (
+                c.professional,
+                c.pro_theme,
+                [
+                    c.pro_fonts,
+                    c.pro_colors,
+                    c.pro_effects,
+                    c.pro_overlay,
+                    c.pro_newtab,
+                ],
+            ),
             language: c.language.clone(),
         }
     }

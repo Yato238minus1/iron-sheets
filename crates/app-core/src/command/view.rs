@@ -58,9 +58,13 @@ pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
             state.touch_config();
             crate::settings_model::apply_inner(state, false);
         }
-        ZoomReset | FontZoom(_) | SetPreviewFont(_) if state.config.professional => state
-            .status
-            .info(tr("Appearance is fixed while professional mode is on")),
+        ZoomReset | FontZoom(_) | SetPreviewFont(_)
+            if state.config.professional && state.config.pro_fonts =>
+        {
+            state
+                .status
+                .info(tr("Appearance is fixed while professional mode is on"))
+        }
         ZoomIn => zoom(state, Some(0.1)),
         ZoomOut => zoom(state, Some(-0.1)),
         ZoomReset => zoom(state, None),

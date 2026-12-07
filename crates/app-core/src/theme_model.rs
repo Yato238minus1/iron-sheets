@@ -148,14 +148,9 @@ impl UiColors {
             u.focus_ring_width = width;
             u.hyperlink = rgb(110, 180, 255);
             u.error = rgb(255, 100, 100);
-        } else {
-            let (text, weak) = if high_contrast {
-                (g(10), g(55))
-            } else {
-                (g(60), g(95))
-            };
-            u.text = text;
-            u.weak_text = weak;
+        } else if high_contrast {
+            u.text = g(10);
+            u.weak_text = g(55);
             u.inactive_bg = g(240);
             u.hovered_bg = g(228);
             u.focus_ring = rgb(0, 60, 120);
@@ -163,6 +158,26 @@ impl UiColors {
             u.hyperlink = rgb(0, 75, 160);
             u.warn = rgb(150, 75, 0);
             u.error = rgb(180, 0, 0);
+        } else {
+            let accent = rgb(0x2f, 0x5a, 0x82);
+            u = UiColors {
+                text: rgb(0x2b, 0x27, 0x22),
+                weak_text: rgb(0x65, 0x5d, 0x52),
+                strong_text: rgb(0x14, 0x11, 0x0d),
+                hyperlink: accent,
+                warn: rgb(0x8f, 0x50, 0x00),
+                error: rgb(0xa8, 0x29, 0x1f),
+                panel_fill: rgb(0xf4, 0xf1, 0xea),
+                edit_bg: rgb(0xf8, 0xf6, 0xf1),
+                inactive_bg: rgb(0xef, 0xea, 0xdf),
+                inactive_text: rgb(0x2b, 0x27, 0x22),
+                hovered_bg: rgb(0xe9, 0xe3, 0xd6),
+                hovered_text: rgb(0x14, 0x11, 0x0d),
+                selection_bg: rgb(0xe6, 0xdc, 0xc8),
+                focus_ring: accent,
+                focus_ring_width: width,
+                separator: rgb(0xde, 0xd7, 0xc8),
+            };
         }
         u
     }
@@ -551,22 +566,22 @@ pub fn editor_colors(dark: bool, size: f32) -> EditorColors {
     };
     EditorColors {
         font_size: size,
-        text: c([30, 30, 30], [210, 210, 210]),
-        heading: c([0, 70, 150], [110, 170, 240]),
-        emphasis: c([120, 60, 120], [200, 150, 210]),
-        strong: c([150, 60, 0], [235, 170, 110]),
-        code: c([160, 40, 70], [235, 130, 150]),
-        code_bg: c([238, 238, 238], [50, 50, 54]),
-        link: c([0, 100, 200], [100, 170, 255]),
-        quote: c([90, 110, 90], [150, 180, 150]),
-        marker: c([140, 140, 140], [120, 120, 125]),
-        comment: c([85, 105, 85], [120, 150, 120]),
-        keyword: c([150, 30, 150], [200, 130, 220]),
-        string: c([20, 120, 40], [130, 200, 140]),
-        number: c([175, 85, 0], [230, 170, 90]),
-        tag: c([0, 120, 120], [100, 200, 200]),
-        math: c([140, 80, 0], [225, 180, 100]),
-        selection_bg: c([180, 205, 240], [50, 80, 120]),
+        text: c([0x2b, 0x27, 0x22], [210, 210, 210]),
+        heading: c([0x4a, 0x35, 0x23], [110, 170, 240]),
+        emphasis: c([0x6e, 0x4a, 0x6a], [200, 150, 210]),
+        strong: c([0x7a, 0x3f, 0x14], [235, 170, 110]),
+        code: c([0x9a, 0x3b, 0x2f], [235, 130, 150]),
+        code_bg: c([0xec, 0xe7, 0xdc], [50, 50, 54]),
+        link: c([0x2f, 0x5a, 0x82], [100, 170, 255]),
+        quote: c([0x6e, 0x67, 0x5a], [150, 180, 150]),
+        marker: c([0x8a, 0x83, 0x75], [120, 120, 125]),
+        comment: c([0x71, 0x6a, 0x5d], [120, 150, 120]),
+        keyword: c([0x9a, 0x3b, 0x2f], [200, 130, 220]),
+        string: c([0x55, 0x6b, 0x2a], [130, 200, 140]),
+        number: c([0x8a, 0x53, 0x1c], [230, 170, 90]),
+        tag: c([0x6a, 0x4f, 0x86], [100, 200, 200]),
+        math: c([0x6a, 0x4f, 0x86], [225, 180, 100]),
+        selection_bg: c([0xe6, 0xdc, 0xc8], [50, 80, 120]),
         line_height: size * 1.4,
     }
 }
@@ -578,13 +593,13 @@ pub fn preview_colors(dark: bool, size: f32) -> PreviewColors {
     };
     PreviewColors {
         body_size: size,
-        text: c([30, 30, 30], [215, 215, 215]),
-        heading: c([20, 20, 20], [240, 240, 240]),
-        link: c([0, 100, 200], [100, 170, 255]),
-        quote_bar: c([190, 190, 190], [90, 90, 95]),
-        code_bg: c([240, 240, 240], [45, 45, 50]),
-        rule: c([200, 200, 200], [80, 80, 85]),
-        table_border: c([200, 200, 200], [80, 80, 85]),
+        text: c([0x2b, 0x27, 0x22], [215, 215, 215]),
+        heading: c([0x1d, 0x1a, 0x16], [240, 240, 240]),
+        link: c([0x2f, 0x5a, 0x82], [100, 170, 255]),
+        quote_bar: c([0xcf, 0xc8, 0xb8], [90, 90, 95]),
+        code_bg: c([0xec, 0xe7, 0xdc], [45, 45, 50]),
+        rule: c([0xde, 0xd7, 0xc8], [80, 80, 85]),
+        table_border: c([0xde, 0xd7, 0xc8], [80, 80, 85]),
         dark,
     }
 }
@@ -727,6 +742,21 @@ mod tests {
                 }
             }
             assert!(fails.is_empty(), "contrast below WCAG AA:\n{fails}");
+        }
+    }
+
+    #[test]
+    fn light_text_is_aaa_and_weak_text_aa() {
+        let m = ThemeModel::build(false, false, 14.0, 15.0, true);
+        let (u, e, p) = (&m.ui, &m.editor, &m.preview);
+        assert_eq!(u.panel_fill, Rgba::rgb(0xf4, 0xf1, 0xea));
+        for bg in [u.panel_fill, u.edit_bg] {
+            for fg in [u.text, e.text, p.text] {
+                assert!(contrast_ratio(fg, bg) >= 7.0, "{fg:?} on {bg:?}");
+            }
+        }
+        for bg in [u.panel_fill, u.edit_bg, u.hovered_bg] {
+            assert!(contrast_ratio(u.weak_text, bg) >= 4.5, "weak on {bg:?}");
         }
     }
 

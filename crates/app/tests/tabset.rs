@@ -334,6 +334,7 @@ fn colour_rows_in_settings_show_both_variants_and_reset_one() {
     changed(&mut h);
     st(&mut h).settings.open = true;
     st(&mut h).settings.section = Section::Appearance;
+    st(&mut h).settings.jump = Some("Colors");
     settle(&mut h);
     h.get_by_label("Accent");
     h.get_by_label("Editor background");

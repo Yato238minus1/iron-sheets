@@ -235,7 +235,8 @@ fn newest_matching(
 fn rewatch<U>(st: &mut AppState<U>) {
     let live = &mut st.settings.theme_live;
     live.watcher = None;
-    if st.config.professional || (st.config.theme_file.is_empty() && st.config.snippets.is_empty())
+    if (st.config.professional && st.config.pro_colors)
+        || (st.config.theme_file.is_empty() && st.config.snippets.is_empty())
     {
         return;
     }

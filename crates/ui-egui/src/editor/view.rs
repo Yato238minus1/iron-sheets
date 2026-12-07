@@ -3195,7 +3195,7 @@ fn paint_carets(
     let cfg = env.config;
     let look = crate::caret::Look {
         glide_ms: if smooth { cfg.caret_glide_ms } else { 0 },
-        trail_ms: if smooth && !cfg.professional && cfg.caret_trail {
+        trail_ms: if smooth && !(cfg.professional && cfg.pro_effects) && cfg.caret_trail {
             cfg.caret_trail_ms
         } else {
             0
