@@ -679,43 +679,60 @@ impl<'t> Cx<'t> {
             && only.next_sibling().is_none()
         {
             let special = match &only.data().value {
-                NodeValue::Image(l) => Some(BlockKind::Image {
-                    src: l.url.clone(),
-                    alt: plain_text(only),
-                    title: (!l.title.is_empty()).then(|| l.title.clone()),
-                    wiki: false,
-                }),
-                NodeValue::WikiLink(w) if w.embed => {
-                    if is_image_target(&w.url) {
-                        let (src, _, _) = split_wiki(&w.url);
-                        let alias = plain_text(only);
-                        Some(BlockKind::Image {
-                            src,
-                            alt: if alias == w.url { String::new() } else { alias },
-                            title: None,
-                            wiki: true,
-                        })
-                    } else {
-                        Some(BlockKind::Embed {
-                            target: w.url.clone(),
-                        })
-                    }
-                }
                 NodeValue::Math(m) if m.dollar_math && m.display_math => Some(BlockKind::Math {
                     source: crate::math::unmask(&m.literal).trim().to_owned(),
                 }),
-                _ => None,
+                _ => embed_kind(only),
             };
             if let Some(k) = special {
                 self.emit(k, lines);
                 return;
             }
         }
+        let is_break = |n: Option<Node<'a>>| {
+            n.is_none_or(|n| {
+                matches!(n.data().value, NodeValue::SoftBreak | NodeValue::LineBreak)
+            })
+        };
+        let embed_line = |n: Node<'a>| {
+            matches!(&n.data().value, NodeValue::WikiLink(w) if w.embed && !is_image_target(&w.url))
+                && is_break(n.previous_sibling())
+                && is_break(n.next_sibling())
+        };
+        if node.children().any(embed_line) {
+            let kids: Vec<Node<'a>> = node.children().collect();
+            let (mut start, mut line) = (0, lines.start);
+            for (i, &n) in kids.iter().enumerate() {
+                let Some(k) = Some(n).filter(|&n| embed_line(n)).and_then(embed_kind) else {
+                    continue;
+                };
+                let l = lines_of(n.data().sourcepos)
+                    .start
+                    .max(line)
+                    .min(lines.end - 1);
+                if start + 1 < i {
+                    self.emit_run(&kids[start..i - 1], line..l.max(line + 1));
+                }
+                self.emit(k, l..l + 1);
+                (start, line) = (i + 2, l + 1);
+            }
+            if start < kids.len() {
+                self.emit_run(&kids[start..], line..lines.end);
+            }
+            return;
+        }
         let inl = build(node, true);
         if inl.is_empty() {
             return;
         }
         self.emit(BlockKind::Paragraph(inl), lines);
+    }
+
+    fn emit_run<'a>(&mut self, nodes: &[Node<'a>], lines: std::ops::Range<u32>) {
+        let inl = inline::build_nodes(nodes);
+        if !inl.is_empty() {
+            self.emit(BlockKind::Paragraph(inl), lines);
+        }
     }
 
     fn html_block(&mut self, literal: &str, sp: Sourcepos) {
@@ -773,6 +790,34 @@ impl<'t> Cx<'t> {
                 }
             }
         }
+    }
+}
+
+fn embed_kind(node: Node<'_>) -> Option<BlockKind> {
+    match &node.data().value {
+        NodeValue::Image(l) => Some(BlockKind::Image {
+            src: l.url.clone(),
+            alt: plain_text(node),
+            title: (!l.title.is_empty()).then(|| l.title.clone()),
+            wiki: false,
+        }),
+        NodeValue::WikiLink(w) if w.embed => {
+            if is_image_target(&w.url) {
+                let (src, _, _) = split_wiki(&w.url);
+                let alias = plain_text(node);
+                Some(BlockKind::Image {
+                    src,
+                    alt: if alias == w.url { String::new() } else { alias },
+                    title: None,
+                    wiki: true,
+                })
+            } else {
+                Some(BlockKind::Embed {
+                    target: w.url.clone(),
+                })
+            }
+        }
+        _ => None,
     }
 }
 

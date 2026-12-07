@@ -716,7 +716,7 @@ fn image(b: &[u8], r: Range<usize>) -> Option<BlockKind> {
             .unwrap_or(name)
             .trim_end()
             .to_ascii_lowercase();
-        if [".excalidraw", ".excalidraw.md", ".typ"]
+        if [".excalidraw", ".excalidraw.md"]
             .iter()
             .any(|e| lower.ends_with(e))
         {
@@ -1253,11 +1253,12 @@ mod tests {
                 ),
                 ("![[A#]]", "embed A".to_string()),
                 ("![[c.png]]", "c.png| wiki".to_string()),
+                ("![[d.typ]]", "embed d.typ".to_string()),
                 ("![[e.PDF]]", "embed e.PDF".to_string()),
                 ("![[g.pdf#page=2]]", "embed g.pdf#page=2".to_string()),
                 ("```\n![[InFence]]\n```", "code".to_string()),
             ],
-            "block references, Typst, drawings, embeds after text, in quotes and fences are no embed blocks"
+            "block references, drawings, embeds after text, in quotes and fences are no embed blocks"
         );
     }
 
