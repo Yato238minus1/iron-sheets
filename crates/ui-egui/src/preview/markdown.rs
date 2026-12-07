@@ -286,6 +286,7 @@ struct DocView {
     tops: Vec<f32>,
     total: f32,
     end_pad: f32,
+    top_pad: f32,
     map_dirty: bool,
     tops_dirty: bool,
     urgent: bool,
@@ -427,7 +428,7 @@ fn block_key_unfolded(e: &EmbedCache, hold: bool, g: Geom, doc: &Document, i: us
 }
 
 fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
-    let mut y = TOP_PAD;
+    let mut y = TOP_PAD + dv.top_pad;
     dv.tops.clear();
     for i in 0..doc.blocks.len() {
         if !fold_hidden(&doc.blocks[i], dv.folds.get(i).copied().flatten()) {
@@ -2192,6 +2193,18 @@ impl MarkdownPreview {
         if (dv.end_pad - end_pad).abs() > 0.5 {
             dv.total = (dv.total - dv.end_pad).max(0.0) + end_pad;
             dv.end_pad = end_pad;
+        }
+        let top_pad = if popup.is_none() && state.config.top_space.is_finite() {
+            (vh * state.config.top_space.clamp(0.0, 0.9)).round()
+        } else {
+            0.0
+        };
+        if (dv.top_pad - top_pad).abs() > 0.5 {
+            let d = top_pad - dv.top_pad;
+            dv.tops.iter_mut().for_each(|t| *t += d);
+            dv.total = (dv.total + d).max(0.0);
+            dv.top_pad = top_pad;
+            dv.map_dirty = true;
         }
         let regeom = dv.geom != geom;
         if doc_changed || dv.heights.len() != docp.blocks.len() {

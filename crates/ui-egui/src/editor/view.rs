@@ -1441,16 +1441,15 @@ pub(super) fn show_tab(
     } else {
         ui.available_height()
     };
-    let end_pad = if nested.is_none() {
-        let f = config.end_space;
-        if f.is_finite() {
+    let pad = |f: f32| {
+        if nested.is_none() && f.is_finite() {
             view_h * f.clamp(0.0, 0.9)
         } else {
             0.0
         }
-    } else {
-        0.0
     };
+    let end_pad = pad(config.end_space);
+    entry.lines.set_top(pad(config.top_space).round());
     let env = Env {
         id,
         tab_id: tab.id,

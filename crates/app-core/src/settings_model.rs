@@ -262,6 +262,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Wrap long lines",
                     "Show line numbers",
                     "End space (fraction of viewport)",
+                    "Top space (fraction of viewport)",
                 ],
             ),
             (
@@ -917,6 +918,15 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::F32(|c| &mut c.end_space, 0.0, 0.9),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Top space (fraction of viewport)"),
+        crate::tr_noop!(
+            "Scrollable space above the first line in the editor and preview, as a fraction of viewport height (0 = off)"
+        ),
+        false,
+        Kind::F32(|c| &mut c.top_space, 0.0, 0.9),
     ),
     item(
         S::Editor,

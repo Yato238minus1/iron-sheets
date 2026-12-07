@@ -213,6 +213,7 @@ pub struct AppConfig {
     pub editor_wrap: bool,
     pub show_line_numbers: bool,
     pub end_space: f32,
+    pub top_space: f32,
     pub typewriter: bool,
     #[serde(default = "default_typewriter_height")]
     pub typewriter_height: f32,
@@ -379,6 +380,7 @@ impl Default for AppConfig {
             editor_wrap: true,
             show_line_numbers: false,
             end_space: 0.0,
+            top_space: 0.0,
             typewriter: false,
             typewriter_height: default_typewriter_height(),
             auto_close_brackets: true,
@@ -1085,10 +1087,12 @@ mod tests {
         let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
         assert!(note.is_none());
         assert_eq!(old.end_space, 0.0);
+        assert_eq!(old.top_space, 0.0);
         assert!(!old.typewriter);
         assert_eq!(old.typewriter_height, 0.5);
         let c = AppConfig {
             end_space: 0.5,
+            top_space: 0.25,
             typewriter: true,
             typewriter_height: 0.35,
             ..Default::default()
@@ -1097,6 +1101,7 @@ mod tests {
         let (back, note) = AppConfig::from_json(&json, "t");
         assert!(note.is_none());
         assert_eq!(back.end_space, 0.5);
+        assert_eq!(back.top_space, 0.25);
         assert!(back.typewriter);
         assert_eq!(back.typewriter_height, 0.35);
     }

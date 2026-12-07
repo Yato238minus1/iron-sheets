@@ -139,6 +139,7 @@ pub struct LineCache {
     w_max: std::cell::Cell<f32>,
     hint: Option<(usize, usize)>,
     patches: (usize, usize),
+    top: f32,
 }
 
 struct UnitLines {
@@ -261,6 +262,24 @@ fn big_key(text: &str, wrap: f32, min_h: Option<f32>, secs: &[LayoutSection]) ->
 }
 
 impl LineCache {
+    pub fn set_top(&mut self, top: f32) {
+        if (self.top - top).abs() < 0.5 {
+            return;
+        }
+        self.top = top;
+        if let Some(mut prog) = self.prog.take() {
+            Arc::make_mut(&mut prog.ys).clear();
+            prog.span = None;
+            self.compute_ys(&mut prog);
+            self.finish(&mut prog);
+            self.prog = Some(prog);
+        }
+    }
+
+    pub fn top(&self) -> f32 {
+        self.top
+    }
+
     fn finish(&self, prog: &mut Prog) {
         self.bump();
         prog.span = None;
@@ -907,7 +926,7 @@ impl LineCache {
         };
         let ppp = self.ppp_f32();
         let mut y = if lo == 0 {
-            0.0
+            self.top
         } else {
             prog.info[lo - 1].next(ys[lo - 1], ppp)
         };
