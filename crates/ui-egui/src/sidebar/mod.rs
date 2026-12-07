@@ -175,6 +175,7 @@ pub fn fit_views(avail: f32, widths: &[f32], gap: f32, more: f32, cur: usize) ->
 
 fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
     let mut chosen = None;
+    let mut hide = None;
     let views = views(ui, state);
     let views = &views[..];
     let cur = views
@@ -215,6 +216,9 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
             if r.interact(egui::Sense::drag()).dragged() {
                 state.ui.dock.strip_drag = Some(v.tab_id());
             }
+            if crate::tab_ui::hide_menu(&r) {
+                hide = Some((v, label));
+            }
         }
         if mask.count_ones() < views.len() as u32 {
             crate::anim::icon_menu(
@@ -253,6 +257,13 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
     });
     if let Some(v) = chosen {
         state.commands.push(Command::SetSidebarView(v));
+    }
+    if let Some((v, label)) = hide {
+        let gen0 = state.config_gen;
+        iron_sheets_app_core::settings_model::hide_sidebar_view(state, v, tr(label));
+        if state.config_gen != gen0 {
+            state.ui.dock.close_side(v);
+        }
     }
     ui.separator();
     crate::dock::show_side(ui, state);

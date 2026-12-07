@@ -155,6 +155,12 @@ pub const SYNC_ALIGN: &[(&str, &str)] = &[
     ("caret", crate::tr_noop!("Caret position")),
 ];
 
+pub const UNTITLED_VIEWS: &[(&str, &str)] = &[
+    ("live", crate::tr_noop!("Live")),
+    ("source", crate::tr_noop!("Source")),
+    ("split", crate::tr_noop!("Split")),
+];
+
 pub struct Item {
     pub section: Section,
     pub label: &'static str,
@@ -188,7 +194,11 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
         &[
             (
                 crate::tr_noop!("Startup & session"),
-                &["Restore session", "Default view mode"],
+                &[
+                    "Restore session",
+                    "Default view mode",
+                    "Untitled notes when the default view is Preview",
+                ],
             ),
             (
                 crate::tr_noop!("Saving"),
@@ -279,7 +289,12 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
             ),
             (
                 crate::tr_noop!("New-tab page"),
-                &["New-tab quotes", "Quotes file", "New-tab background image"],
+                &[
+                    "New-tab quotes",
+                    "Quotes file",
+                    "New-tab background image",
+                    "Show 'Open random note'",
+                ],
             ),
         ],
     ),
@@ -294,6 +309,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 crate::tr_noop!("Layout"),
                 &[
                     "Wrap long lines",
+                    "Readable line length in editor",
+                    "Code block background in Source view",
                     "Show line numbers",
                     "End space (fraction of viewport)",
                     "Top space (fraction of viewport)",
@@ -407,14 +424,17 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "    Live button",
                     "    Split button",
                     "    Preview button",
+                    "Ctrl+E skips hidden view buttons",
                     "Toolbar: sync button",
                     "Toolbar: new tab button",
+                    "Toolbar: back and forward buttons",
                 ],
             ),
             (crate::tr_noop!("Sidebar"), &["Sidebar views"]),
             (
                 crate::tr_noop!("Status bar"),
                 &[
+                    "Status bar: sidebar button",
                     "Status bar: word and character count",
                     "Status bar: cursor position",
                     "Status bar: save state",
@@ -432,10 +452,18 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 &[
                     "Show hidden files",
                     "Show non-note files",
+                    "Exclude patterns",
                     "Folder notes",
                     "Hide folder notes",
+                ],
+            ),
+            (
+                crate::tr_noop!("File tree"),
+                &[
                     "Highlight the link target in the tree",
-                    "Exclude patterns",
+                    "Hide extensions in file tree",
+                    "Ellipsis position (%)",
+                    "Animations: file tree",
                 ],
             ),
             (crate::tr_noop!("Links"), &["Update links on rename"]),
@@ -668,6 +696,15 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::General,
+        crate::tr_noop!("Untitled notes when the default view is Preview"),
+        crate::tr_noop!(
+            "View for a new untitled note while the default view mode is Preview, so you can type into it; Live without the Live preview extension is Source"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.untitled_view, UNTITLED_VIEWS),
+    ),
+    item(
+        S::General,
         crate::tr_noop!("Split view: a mode for each half"),
         crate::tr_noop!(
             "Each half of Split view gets its own switch (Source, Live or Preview), e.g. Live | Preview or Source | Live; off, Split is Source | Preview"
@@ -756,6 +793,13 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Image path shown dimmed behind an empty tab; empty = none"),
         false,
         Kind::Text(|c| &mut c.newtab_image),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("Show 'Open random note'"),
+        crate::tr_noop!("A row in an empty tab and an entry in the command palette"),
+        false,
+        Kind::Bool(|c| &mut c.newtab_random_note),
     ),
     item(
         S::Appearance,
@@ -937,6 +981,15 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Toolbars,
+        crate::tr_noop!("Ctrl+E skips hidden view buttons"),
+        crate::tr_noop!(
+            "Cycle view mode leaves out the modes whose button is turned off; off, it visits all modes"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.cycle_skips_hidden),
+    ),
+    item(
+        S::Toolbars,
         crate::tr_noop!("Toolbar: sync button"),
         crate::tr_noop!("Synchronized scrolling; the View menu and the palette stay"),
         false,
@@ -957,6 +1010,20 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("The + next to the tabs; Ctrl+T stays"),
         false,
         Kind::Bool(|c| &mut c.toolbar_new_tab),
+    ),
+    item(
+        S::Toolbars,
+        crate::tr_noop!("Toolbar: back and forward buttons"),
+        crate::tr_noop!("The arrows left of the tabs; Alt+Left and Alt+Right stay"),
+        false,
+        Kind::Bool(|c| &mut c.toolbar_nav_buttons),
+    ),
+    item(
+        S::Toolbars,
+        crate::tr_noop!("Status bar: sidebar button"),
+        crate::tr_noop!("Shows and hides the sidebar; Ctrl+B and the View menu stay"),
+        false,
+        Kind::Bool(|c| &mut c.status_sidebar_button),
     ),
     item(
         S::Editor,
@@ -2209,6 +2276,43 @@ pub fn set_sidebar_view_shown(list: &mut Vec<String>, v: SidebarView, shown: boo
     *list = store_layout(&l);
 }
 
+const HIDDEN: &str = crate::tr_noop!("{name} hidden. Show it again in Settings > {section}");
+
+fn hidden_note(status: &mut crate::state::Status, name: &str) {
+    status.info(fill(
+        tr(HIDDEN),
+        &[("name", name), ("section", tr(Section::Toolbars.title()))],
+    ));
+}
+
+pub(crate) fn hide_button(state: &mut CoreMut<'_>, label: &str) {
+    let Some((label, f)) = ITEMS.iter().find_map(|it| match it.kind {
+        Kind::Bool(f) if it.label == label => Some((it.label, f)),
+        _ => None,
+    }) else {
+        return;
+    };
+    *f(state.config) = false;
+    state.touch_config();
+    hidden_note(state.status, tr(label).trim());
+}
+
+pub fn hide_sidebar_view<U>(state: &mut AppState<U>, v: SidebarView, name: &str) {
+    let shown = sidebar_layout(&state.config.sidebar_views)
+        .iter()
+        .filter(|o| o.1 && o.0 != v)
+        .count();
+    if shown == 0 {
+        return;
+    }
+    set_sidebar_view_shown(&mut state.config.sidebar_views, v, false);
+    if state.sidebar_view == v {
+        state.sidebar_view = state.first_sidebar_view();
+    }
+    state.touch_config();
+    hidden_note(&mut state.status, name);
+}
+
 pub fn reset_all<U>(state: &mut AppState<U>) {
     reset_all_inner(&mut state.core_mut());
 }
@@ -2529,6 +2633,69 @@ mod tests {
             apply(&mut state, true);
             assert_eq!(state.first_sidebar_view(), SidebarView::Search);
         }
+    }
+
+    #[test]
+    fn hide_button_turns_the_row_off_and_says_where_to_restore_it() {
+        let (_d, mut state) = crate::test_support::state_with(&[]);
+        let g = state.config_gen;
+        hide_button(&mut state.core_mut(), "    Split button");
+        assert!(!state.config.toolbar_mode_split);
+        assert!(state.config_gen > g, "saved");
+        let msg = &state.status.current().map(|m| m.text.clone());
+        assert!(
+            msg.as_deref()
+                .is_some_and(|m| m.starts_with("Split button hidden") && m.contains("Toolbars")),
+            "{msg:?}"
+        );
+        for label in [
+            "Toolbar: back and forward buttons",
+            "Toolbar: new tab button",
+            "Toolbar: view mode buttons",
+            "Toolbar: sync button",
+            "    Source button",
+            "    Live button",
+            "    Split button",
+            "    Preview button",
+            "Status bar: sidebar button",
+            "Status bar: workspace name",
+            "Status bar: note count",
+            "Status bar: save state",
+            "Status bar: word and character count",
+            "Status bar: cursor position",
+        ] {
+            assert!(
+                ITEMS
+                    .iter()
+                    .any(|it| it.label == label && matches!(it.kind, Kind::Bool(_))),
+                "{label:?} is a switch in Settings"
+            );
+        }
+    }
+
+    #[test]
+    fn hiding_the_current_sidebar_view_moves_to_the_first_shown_one() {
+        let (_d, mut state) = crate::test_support::state_with(&[]);
+        state.sidebar_view = SidebarView::Files;
+        hide_sidebar_view(&mut state, SidebarView::Files, "Files");
+        assert!(sidebar_layout(&state.config.sidebar_views).contains(&(SidebarView::Files, false)));
+        assert_eq!(state.sidebar_view, SidebarView::Search);
+        state.config.sidebar_views = SidebarView::ALL
+            .iter()
+            .filter(|&&v| v != SidebarView::Links)
+            .map(|v| format!("-{}", v.id()))
+            .collect();
+        hide_sidebar_view(&mut state, SidebarView::Links, "Links");
+        assert!(
+            sidebar_layout(&state.config.sidebar_views).contains(&(SidebarView::Links, true)),
+            "the last shown view stays"
+        );
+        assert!(
+            state
+                .status
+                .current()
+                .is_some_and(|m| m.text.starts_with("Files hidden"))
+        );
     }
 
     #[test]

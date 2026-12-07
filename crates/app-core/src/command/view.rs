@@ -124,18 +124,31 @@ fn set_view_mode(state: &mut CoreMut<'_>, m: ViewMode) {
 }
 
 fn cycle_view_mode(state: &mut CoreMut<'_>) {
-    let config = &*state.config;
+    let c = &*state.config;
     if let Some(t) = state.tabs.active_tab_mut() {
-        let live = config.view_allowed(
-            iron_sheets_core::FileKind::from_path(&t.path),
+        let kind = iron_sheets_core::FileKind::from_path(&t.path);
+        const ORDER: [ViewMode; 4] = [
+            ViewMode::Source,
             ViewMode::Live,
-        );
-        t.view = match t.view {
-            ViewMode::Source if live => ViewMode::Live,
-            ViewMode::Source | ViewMode::Live => ViewMode::Split,
-            ViewMode::Split => ViewMode::Preview,
-            ViewMode::Preview => ViewMode::Source,
+            ViewMode::Split,
+            ViewMode::Preview,
+        ];
+        let shown = [
+            c.toolbar_mode_source,
+            c.toolbar_mode_live,
+            c.toolbar_mode_split,
+            c.toolbar_mode_preview,
+        ];
+        let at = ORDER.iter().position(|&m| m == t.view).unwrap_or(0);
+        let next = |skip: bool| {
+            (1..=4)
+                .map(|k| (at + k) % 4)
+                .find(|&i| c.view_allowed(kind, ORDER[i]) && (!skip || shown[i]))
+                .map(|i| ORDER[i])
         };
+        t.view = next(c.cycle_skips_hidden)
+            .or_else(|| next(false))
+            .unwrap_or(t.view);
     }
 }
 

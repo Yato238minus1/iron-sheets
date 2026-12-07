@@ -29,6 +29,31 @@ pub(crate) fn tip_with_key(keymap: &crate::keymap::Keymap, title: &str, id: &str
 
 pub(crate) const SYNC_GAP: f32 = 2.0;
 
+pub(crate) fn hide_menu(r: &egui::Response) -> bool {
+    let mut hide = false;
+    let close = if r.secondary_clicked() {
+        egui::PopupCloseBehavior::IgnoreClicks
+    } else {
+        egui::PopupCloseBehavior::CloseOnClick
+    };
+    egui::Popup::context_menu(r)
+        .id(r.id.with("hide_menu"))
+        .close_behavior(close)
+        .show(|ui| {
+            if ui.button(tr("Hide button")).clicked() {
+                hide = true;
+                ui.close();
+            }
+        });
+    hide
+}
+
+pub(crate) fn hide_button_menu(r: &egui::Response, label: &'static str, out: &mut Vec<Command>) {
+    if hide_menu(r) {
+        out.push(Command::HideButton(label));
+    }
+}
+
 pub fn tab_title<'a>(
     tabs: &iron_sheets_app_core::tabs::Tabs,
     t: &'a iron_sheets_app_core::tabs::Tab,
@@ -67,6 +92,9 @@ pub(crate) fn nav_arrows(ui: &mut egui::Ui, state: &AppState, i: usize, out: &mu
         .tabs
         .get(i)
         .map_or((false, false), |t| (t.can_back(), t.can_forward()));
+    if !state.config.toolbar_nav_buttons {
+        return;
+    }
     let controls = state.ui.theme.controls;
     for (left, enabled, cmd, title, id) in [
         (true, can_back, Command::HistoryBack, tr("Back"), "nav.back"),
@@ -78,9 +106,11 @@ pub(crate) fn nav_arrows(ui: &mut egui::Ui, state: &AppState, i: usize, out: &mu
             "nav.forward",
         ),
     ] {
-        if nav_button(ui, &controls, left, enabled, title, id, &state.keymap) {
+        let r = nav_button(ui, &controls, left, enabled, title, id, &state.keymap);
+        if r.clicked() && enabled {
             out.push(cmd);
         }
+        hide_button_menu(&r, "Toolbar: back and forward buttons", out);
     }
 }
 
@@ -92,6 +122,7 @@ pub(crate) fn new_tab_button(ui: &mut egui::Ui, state: &AppState, out: &mut Vec<
         if plus.clicked() {
             out.push(Command::NewTab);
         }
+        hide_button_menu(&plus, "Toolbar: new tab button", out);
     }
 }
 
@@ -200,27 +231,38 @@ pub(crate) fn view_controls(
                 }
             },
         );
+        if hide_menu(&vm) {
+            if show_modes {
+                out.push(Command::HideButton("Toolbar: view mode buttons"));
+            }
+            if show_sync {
+                out.push(Command::HideButton("Toolbar: sync button"));
+            }
+        }
         vm.on_hover_text(tip_with_key(&state.keymap, tr("View mode"), "view.cycle"));
     } else {
         if show_modes {
-            if let Some(m) = segmented(ui, modes, view, controls.seg_hover_fill, &state.keymap) {
+            if let Some(m) = segmented(ui, modes, view, controls.seg_hover_fill, &state.keymap, out)
+            {
                 out.push(Command::SetViewMode(m));
             }
         }
         if show_sync {
             ui.add_space(SYNC_GAP);
         }
-        if show_sync
-            && toggle_icon(
+        if show_sync {
+            let r = toggle_icon(
                 ui,
                 &controls,
                 Icon::Sync,
                 tr("Sync"),
                 tr("Synchronized scrolling"),
                 state.config.sync_scroll,
-            )
-        {
-            out.push(Command::ToggleSyncScroll);
+            );
+            if r.clicked() {
+                out.push(Command::ToggleSyncScroll);
+            }
+            hide_button_menu(&r, "Toolbar: sync button", out);
         }
     }
 }
@@ -302,7 +344,7 @@ fn nav_button(
     title: &str,
     id: &str,
     keymap: &crate::keymap::Keymap,
-) -> bool {
+) -> egui::Response {
     let size = vec2(ui.spacing().interact_size.y, ui.spacing().interact_size.y);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     if enabled && r.hovered() {
@@ -327,7 +369,7 @@ fn nav_button(
     r.widget_info(|| {
         WidgetInfo::labeled(egui::Role::Button, enabled, tip_with_key(keymap, title, id))
     });
-    r.clicked() && enabled
+    r
 }
 
 fn segmented(
@@ -336,6 +378,7 @@ fn segmented(
     current: ViewMode,
     seg_hover: Color32,
     keymap: &crate::keymap::Keymap,
+    out: &mut Vec<Command>,
 ) -> Option<ViewMode> {
     let mut clicked = None;
     let mut span: Option<Rect> = None;
@@ -355,6 +398,16 @@ fn segmented(
         if r.clicked() {
             clicked = Some(m);
         }
+        hide_button_menu(
+            &r,
+            match m {
+                ViewMode::Source => "    Source button",
+                ViewMode::Live => "    Live button",
+                ViewMode::Split => "    Split button",
+                ViewMode::Preview => "    Preview button",
+            },
+            out,
+        );
     }
     ui.spacing_mut().item_spacing.x = item_gap;
     if let Some(span) = span {
@@ -375,7 +428,7 @@ fn toggle_icon(
     label: &str,
     tip: &str,
     on: bool,
-) -> bool {
+) -> egui::Response {
     let side = crate::icons::tab_width(ui);
     let (rect, r) =
         ui.allocate_exact_size(vec2(side, ui.spacing().interact_size.y), Sense::click());
@@ -398,7 +451,7 @@ fn toggle_icon(
     let r = r.on_hover_text(tip);
     r.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
     focus_ring(ui, rect, &r);
-    r.clicked()
+    r
 }
 
 fn hint_of<'a>(state: &'a AppState, id: &str) -> &'a str {
@@ -481,11 +534,19 @@ fn empty_page(ui: &mut egui::Ui, state: &mut AppState) {
             Command::QuickOpen,
         ),
         (
+            tr("Open random note"),
+            hint_of(state, "file.random_note"),
+            Command::OpenRandomNote,
+        ),
+        (
             tr("Command palette"),
             hint_of(state, "edit.palette"),
             Command::CommandPalette,
         ),
     ];
+    if !state.config.newtab_random_note || no_roots {
+        rows.retain(|r| !matches!(r.2, Command::OpenRandomNote));
+    }
     #[cfg(feature = "webview")]
     rows.push((
         tr("Browser tab"),

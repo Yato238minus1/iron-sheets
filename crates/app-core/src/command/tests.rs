@@ -48,6 +48,95 @@ fn cycle_view_mode_visits_live_only_for_markdown() {
 }
 
 #[test]
+fn cycle_view_mode_skips_hidden_toolbar_modes_unless_turned_off() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
+    crate::test_support::activate_tab(&mut state, "a.md");
+    state.config.toolbar_mode_live = false;
+    state.config.toolbar_mode_preview = false;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let _ = execute(&mut state, &mut TestPlatform, Command::CycleViewMode);
+        seen.push(state.tabs.active_tab().map(|t| t.view));
+    }
+    assert_eq!(
+        seen,
+        [ViewMode::Split, ViewMode::Source, ViewMode::Split].map(Some)
+    );
+    state.config.cycle_skips_hidden = false;
+    let _ = execute(&mut state, &mut TestPlatform, Command::CycleViewMode);
+    assert_eq!(
+        state.tabs.active_tab().map(|t| t.view),
+        Some(ViewMode::Preview)
+    );
+}
+
+#[test]
+fn untitled_note_gets_an_editor_when_the_default_view_is_preview() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
+    state.config.default_view = ViewMode::Preview;
+    let _ = execute(
+        &mut state,
+        &mut TestPlatform,
+        Command::StartUntitled { text: "h".into() },
+    );
+    assert_eq!(
+        state.tabs.active_tab().map(|t| t.view),
+        Some(ViewMode::Live)
+    );
+    let _ = execute(&mut state, &mut TestPlatform, Command::CloseActiveTab);
+    let _ = execute(&mut state, &mut TestPlatform, Command::ReopenClosedTab);
+    assert_eq!(
+        state.tabs.active_tab().map(|t| t.view),
+        Some(ViewMode::Live),
+        "a reopened untitled note keeps an editor"
+    );
+    state.config.untitled_view = iron_sheets_core::config::UntitledView::Split;
+    let _ = execute(&mut state, &mut TestPlatform, Command::NewTab);
+    let _ = execute(
+        &mut state,
+        &mut TestPlatform,
+        Command::StartUntitled { text: "h".into() },
+    );
+    assert_eq!(
+        state.tabs.active_tab().map(|t| t.view),
+        Some(ViewMode::Split)
+    );
+    state.config.default_view = ViewMode::Source;
+    let _ = execute(
+        &mut state,
+        &mut TestPlatform,
+        Command::StartUntitled { text: "h".into() },
+    );
+    assert_eq!(
+        state.tabs.active_tab().map(|t| t.view),
+        Some(ViewMode::Source)
+    );
+}
+
+#[test]
+fn open_random_note_opens_an_indexed_note_and_hides_with_its_setting() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x"), ("b.typ", "x")]);
+    let _ = execute(&mut state, &mut TestPlatform, Command::OpenRandomNote);
+    let cmds = std::mem::take(&mut state.commands);
+    assert!(
+        matches!(&cmds[..], [Command::OpenPath { path, .. }]
+            if *path == state.vault_path("a.md") || *path == state.vault_path("b.typ")),
+        "{cmds:?}"
+    );
+    assert!(!crate::command::hidden(&state.config, "file.random_note"));
+    state.config.newtab_random_note = false;
+    assert!(crate::command::hidden(&state.config, "file.random_note"));
+}
+
+#[test]
+fn open_random_note_without_notes_says_so() {
+    let (_d, mut state) = crate::test_support::state_with(&[]);
+    let _ = execute(&mut state, &mut TestPlatform, Command::OpenRandomNote);
+    assert!(state.commands.is_empty());
+    assert!(!state.status.msgs.is_empty());
+}
+
+#[test]
 fn save_target_names() {
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir(t.path().join("sub")).unwrap();
