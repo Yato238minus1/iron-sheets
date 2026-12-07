@@ -313,15 +313,12 @@ fn nav_button(
     } else {
         ui.visuals().weak_text_color()
     };
-    let (m, d) = (rect.center(), if left { -1.0 } else { 1.0 });
-    let w = Stroke::new(1.5, color);
-    let (tip_x, tail_x, h) = (m.x + 5.0 * d, m.x - 5.0 * d, 4.5);
-    ui.painter()
-        .line_segment([pos2(tail_x, m.y), pos2(tip_x, m.y)], w);
-    ui.painter()
-        .line_segment([pos2(tip_x - h * d, m.y - h), pos2(tip_x, m.y)], w);
-    ui.painter()
-        .line_segment([pos2(tip_x - h * d, m.y + h), pos2(tip_x, m.y)], w);
+    let icon = if left {
+        crate::icons::Icon::Back
+    } else {
+        crate::icons::Icon::Forward
+    };
+    crate::icons::paint(ui.painter(), rect, icon, color);
     let r = if r.hovered() {
         r.on_hover_text(tip_with_key(keymap, title, id))
     } else {

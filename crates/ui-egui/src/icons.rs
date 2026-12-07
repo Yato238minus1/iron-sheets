@@ -1,4 +1,4 @@
-use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, WidgetInfo, vec2};
+use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, WidgetInfo, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
@@ -29,6 +29,8 @@ pub enum Icon {
     Minus,
     Left,
     Right,
+    Back,
+    Forward,
     Undo,
     Redo,
     Trash,
@@ -42,6 +44,7 @@ pub enum Icon {
     Sort,
     Fit,
     FitWidth,
+    FitHeight,
     ActualSize,
     Contrast,
     Case,
@@ -59,396 +62,397 @@ pub enum Icon {
     Stage,
 }
 
+struct Pen<'a> {
+    p: &'a Painter,
+    c: Pos2,
+    h: f32,
+    ppp: f32,
+    off: f32,
+    s: Stroke,
+}
+
+impl Pen<'_> {
+    fn snap(&self, x: f32) -> f32 {
+        ((x * self.ppp - self.off).round() + self.off) / self.ppp
+    }
+
+    fn at(&self, x: f32, y: f32) -> Pos2 {
+        let q = self.c + vec2(x, y) * self.h;
+        Pos2::new(self.snap(q.x), self.snap(q.y))
+    }
+
+    fn raw(&self, x: f32, y: f32) -> Pos2 {
+        self.c + vec2(x, y) * self.h
+    }
+
+    fn joints(&self, pts: &[Pos2]) {
+        if self.s.width * self.ppp >= 2.0 {
+            for &q in pts {
+                self.p.circle_filled(q, self.s.width * 0.5, self.s.color);
+            }
+        }
+    }
+
+    fn polyline(&self, pts: Vec<Pos2>) {
+        self.joints(&pts);
+        self.p.add(egui::Shape::line(pts, self.s));
+    }
+
+    fn path(&self, pts: &[(f32, f32)]) {
+        self.polyline(pts.iter().map(|&(x, y)| self.at(x, y)).collect());
+    }
+
+    fn closed(&self, pts: &[(f32, f32)]) {
+        let pts: Vec<Pos2> = pts.iter().map(|&(x, y)| self.at(x, y)).collect();
+        self.joints(&pts);
+        self.p.add(egui::Shape::closed_line(pts, self.s));
+    }
+
+    fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32, round: f32) {
+        self.p.rect_stroke(
+            Rect::from_min_max(self.at(x0, y0), self.at(x1, y1)),
+            round * self.h,
+            self.s,
+            egui::StrokeKind::Middle,
+        );
+    }
+
+    fn circle(&self, x: f32, y: f32, r: f32) {
+        self.p.circle_stroke(self.raw(x, y), r * self.h, self.s);
+    }
+
+    fn dot(&self, x: f32, y: f32, r: f32) {
+        self.p
+            .circle_filled(self.raw(x, y), r * self.h, self.s.color);
+    }
+
+    fn arc(&self, x: f32, y: f32, r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
+        let n = ((a1 - a0).abs() * 6.0).ceil().max(2.0) as usize;
+        (0..=n)
+            .map(|i| {
+                let a = a0 + (a1 - a0) * i as f32 / n as f32;
+                self.raw(x + r * a.cos(), y + r * a.sin())
+            })
+            .collect()
+    }
+
+    fn head(&self, tip: (f32, f32), dir: (f32, f32)) {
+        let (dx, dy) = dir;
+        let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+        let (ux, uy) = (dx / len * 0.5, dy / len * 0.5);
+        self.path(&[
+            (tip.0 - ux - uy, tip.1 - uy + ux),
+            tip,
+            (tip.0 - ux + uy, tip.1 - uy - ux),
+        ]);
+    }
+
+    fn arrow(&self, from: (f32, f32), to: (f32, f32)) {
+        self.path(&[from, to]);
+        self.head(to, (to.0 - from.0, to.1 - from.1));
+    }
+}
+
 pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
-    let s = Stroke::new(1.5, color);
-    let c = r.center();
-    let h = r.width().min(r.height()) * 0.28;
-    let line = |a: Vec2, b: Vec2| p.line_segment([c + a * h, c + b * h], s);
-    let v = |x: f32, y: f32| vec2(x, y);
+    let ppp = p.pixels_per_point();
+    let side = r.width().min(r.height());
+    let w = (side * ppp / 15.0).round().max(1.0);
+    let off = if w as i32 % 2 == 1 { 0.5 } else { 0.0 };
+    let mut pen = Pen {
+        p,
+        c: r.center(),
+        h: side * 0.24,
+        ppp,
+        off: 0.0,
+        s: Stroke::new(w / ppp, color),
+    };
+    pen.c = pen.at(0.0, 0.0);
+    pen.off = off;
+    let pen = pen;
+    let pi = std::f32::consts::PI;
     match icon {
         Icon::Close => {
-            line(v(-1.0, -1.0), v(1.0, 1.0));
-            line(v(-1.0, 1.0), v(1.0, -1.0));
+            pen.path(&[(-1.0, -1.0), (1.0, 1.0)]);
+            pen.path(&[(-1.0, 1.0), (1.0, -1.0)]);
         }
-        Icon::Minimize => {
-            line(v(-1.2, 0.8), v(1.2, 0.8));
-        }
-        Icon::Maximize => {
-            p.rect_stroke(
-                Rect::from_center_size(c, v(2.4, 2.4) * h),
-                0.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-        }
-        Icon::Up | Icon::Down => {
-            let d = if icon == Icon::Up { 1.0 } else { -1.0 };
-            line(v(-1.2, 0.6 * d), v(0.0, -0.6 * d));
-            line(v(0.0, -0.6 * d), v(1.2, 0.6 * d));
-        }
+        Icon::Minimize => pen.path(&[(-1.1, 0.8), (1.1, 0.8)]),
+        Icon::Maximize => pen.rect(-1.1, -1.1, 1.1, 1.1, 0.15),
+        Icon::Up => pen.path(&[(-1.1, 0.55), (0.0, -0.55), (1.1, 0.55)]),
+        Icon::Down => pen.path(&[(-1.1, -0.55), (0.0, 0.55), (1.1, -0.55)]),
         Icon::ZoomIn | Icon::ZoomOut => {
-            line(v(-1.2, 0.0), v(1.2, 0.0));
+            pen.circle(-0.25, -0.25, 1.05);
+            pen.path(&[(0.55, 0.55), (1.3, 1.3)]);
+            pen.path(&[(-0.75, -0.25), (0.25, -0.25)]);
             if icon == Icon::ZoomIn {
-                line(v(0.0, -1.2), v(0.0, 1.2));
+                pen.path(&[(-0.25, -0.75), (-0.25, 0.25)]);
             }
         }
-        Icon::Folder => {
-            p.rect_stroke(
-                Rect::from_min_max(c + v(-1.4, -0.5) * h, c + v(1.4, 1.0) * h),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-            for (a, b) in [
-                (v(-1.4, -0.5), v(-1.4, -1.0)),
-                (v(-1.4, -1.0), v(-0.4, -1.0)),
-                (v(-0.4, -1.0), v(-0.1, -0.5)),
-            ] {
-                line(a, b);
-            }
-        }
+        Icon::Folder => pen.closed(&[
+            (-1.35, 1.1),
+            (-1.35, -1.0),
+            (-0.45, -1.0),
+            (-0.05, -0.55),
+            (1.35, -0.55),
+            (1.35, 1.1),
+        ]),
         Icon::Search => {
-            p.circle_stroke(c + v(-0.3, -0.3) * h, 0.9 * h, s);
-            line(v(0.35, 0.35), v(1.35, 1.35));
+            pen.circle(-0.25, -0.25, 0.95);
+            pen.path(&[(0.45, 0.45), (1.25, 1.25)]);
         }
         Icon::List => {
             for y in [-0.9, 0.0, 0.9] {
-                p.circle_filled(c + v(-1.1, y) * h, 0.2 * h, color);
-                line(v(-0.4, y), v(1.3, y));
+                pen.dot(-1.15, y, 0.2);
+                pen.path(&[(-0.45, y), (1.3, y)]);
             }
         }
         Icon::Link => {
-            for x in [-0.6, 0.6] {
-                p.rect_stroke(
-                    Rect::from_center_size(c + v(x, 0.0) * h, v(1.9, 1.1) * h),
-                    0.55 * h,
-                    s,
-                    egui::StrokeKind::Middle,
-                );
+            for d in [-1.0f32, 1.0] {
+                let mut pts = vec![pen.at(0.25 * d, -0.6)];
+                pts.extend(pen.arc(
+                    0.75 * d,
+                    0.0,
+                    0.6,
+                    -0.5 * pi,
+                    if d > 0.0 { 0.5 * pi } else { -1.5 * pi },
+                ));
+                pts.push(pen.at(0.25 * d, 0.6));
+                pen.polyline(pts);
+            }
+            pen.path(&[(-0.5, 0.0), (0.5, 0.0)]);
+        }
+        Icon::Sigma => pen.path(&[
+            (1.1, -1.2),
+            (-1.1, -1.2),
+            (0.15, 0.0),
+            (-1.1, 1.2),
+            (1.1, 1.2),
+        ]),
+        Icon::Calendar | Icon::Today => {
+            pen.rect(-1.3, -0.95, 1.3, 1.3, 0.2);
+            pen.path(&[(-1.3, -0.2), (1.3, -0.2)]);
+            pen.path(&[(-0.6, -1.4), (-0.6, -0.6)]);
+            pen.path(&[(0.6, -1.4), (0.6, -0.6)]);
+            if icon == Icon::Today {
+                pen.dot(0.0, 0.55, 0.35);
             }
         }
-        Icon::Sigma => {
-            line(v(1.1, -1.2), v(-1.1, -1.2));
-            line(v(-1.1, -1.2), v(0.1, 0.0));
-            line(v(0.1, 0.0), v(-1.1, 1.2));
-            line(v(-1.1, 1.2), v(1.1, 1.2));
-        }
-        Icon::Calendar => {
-            p.rect_stroke(
-                Rect::from_min_max(c + v(-1.3, -1.0) * h, c + v(1.3, 1.3) * h),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-            line(v(-1.3, -0.2), v(1.3, -0.2));
-            line(v(-0.6, -1.5), v(-0.6, -0.6));
-            line(v(0.6, -1.5), v(0.6, -0.6));
-        }
-        Icon::Check => {
-            line(v(-1.2, 0.1), v(-0.4, 0.9));
-            line(v(-0.4, 0.9), v(1.3, -0.9));
-        }
+        Icon::Check => pen.path(&[(-1.2, 0.05), (-0.4, 0.85), (1.2, -0.85)]),
         Icon::Copy => {
-            let (a, b) = (
-                Rect::from_min_size(c + v(-0.4, -0.4) * h, v(1.5, 1.7) * h),
-                c + v(-1.3, -1.3) * h,
-            );
-            p.rect_stroke(a, 1.0, s, egui::StrokeKind::Middle);
-            p.line_segment([b + v(0.0, 1.7) * h, b], s);
-            p.line_segment([b, b + v(1.7, 0.0) * h], s);
+            pen.rect(-0.5, -0.5, 1.3, 1.3, 0.2);
+            pen.path(&[(-1.3, 0.5), (-1.3, -1.3), (0.5, -1.3)]);
         }
         Icon::Window => {
-            let w = Rect::from_center_size(c, v(2.6, 2.2) * h);
-            p.rect_stroke(w, 1.0, s, egui::StrokeKind::Middle);
-            p.line_segment(
-                [
-                    w.left_top() + v(0.0, 0.7) * h,
-                    w.right_top() + v(0.0, 0.7) * h,
-                ],
-                s,
-            );
+            pen.rect(-1.3, -1.1, 1.3, 1.1, 0.2);
+            pen.path(&[(-1.3, -0.4), (1.3, -0.4)]);
         }
         Icon::Fullscreen => {
             for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let k = c + v(sx, sy) * 1.3 * h;
-                p.line_segment([k, k + v(-sx, 0.0) * 0.8 * h], s);
-                p.line_segment([k, k + v(0.0, -sy) * 0.8 * h], s);
+                pen.path(&[
+                    (sx * 1.3, sy * 0.5),
+                    (sx * 1.3, sy * 1.3),
+                    (sx * 0.5, sy * 1.3),
+                ]);
             }
         }
         Icon::Reset => {
-            let rad = 1.3 * h;
-            let at = |t: f32| c + rad * v(t.cos(), t.sin());
-            let pts: Vec<Pos2> = (0..=20).map(|i| at(-1.2 + 5.2 * i as f32 / 20.0)).collect();
-            p.add(egui::Shape::line(pts, s));
-            let tip = at(-1.2);
-            p.line_segment([tip, tip + v(0.9, 0.2) * h], s);
-            p.line_segment([tip, tip + v(0.1, 0.95) * h], s);
+            let a0 = -0.5 * pi;
+            let mut pts = pen.arc(0.0, 0.15, 1.15, a0, a0 + 1.6 * pi);
+            pts.reverse();
+            pen.polyline(pts);
+            pen.head((0.0, -1.0), (-1.0, 0.0));
         }
         Icon::More => {
-            for x in [-1.2, 0.0, 1.2] {
-                p.circle_filled(c + v(x, 0.0) * h, 0.3 * h, color);
+            for x in [-1.1, 0.0, 1.1] {
+                pen.dot(x, 0.0, 0.25);
             }
         }
         Icon::Grip | Icon::GripH => {
-            for a in [-1.2, 0.0, 1.2] {
-                for b in [-0.55, 0.55] {
+            for a in [-1.1, 0.0, 1.1] {
+                for b in [-0.5, 0.5] {
                     let (x, y) = if icon == Icon::Grip { (b, a) } else { (a, b) };
-                    p.circle_filled(c + v(x, y) * h, 0.28 * h, color);
+                    pen.dot(x, y, 0.24);
                 }
             }
         }
         Icon::Plus | Icon::Minus => {
-            line(v(-1.1, 0.0), v(1.1, 0.0));
+            pen.path(&[(-1.1, 0.0), (1.1, 0.0)]);
             if icon == Icon::Plus {
-                line(v(0.0, -1.1), v(0.0, 1.1));
+                pen.path(&[(0.0, -1.1), (0.0, 1.1)]);
             }
         }
-        Icon::Left | Icon::Right => {
-            let d = if icon == Icon::Right { 1.0 } else { -1.0 };
-            line(v(-0.6 * d, -1.2), v(0.6 * d, 0.0));
-            line(v(0.6 * d, 0.0), v(-0.6 * d, 1.2));
-        }
+        Icon::Left => pen.path(&[(0.5, -1.1), (-0.6, 0.0), (0.5, 1.1)]),
+        Icon::Right => pen.path(&[(-0.5, -1.1), (0.6, 0.0), (-0.5, 1.1)]),
+        Icon::Back => pen.arrow((1.2, 0.0), (-1.2, 0.0)),
+        Icon::Forward => pen.arrow((-1.2, 0.0), (1.2, 0.0)),
         Icon::Undo | Icon::Redo => {
             let d = if icon == Icon::Redo { -1.0 } else { 1.0 };
-            let (ac, tip) = (c + v(0.0, 0.1) * h, c + v(-1.1 * d, 0.1) * h);
-            let at = |i: i32| {
-                ac + h * v(
-                    1.1 * d * (std::f32::consts::PI * i as f32 / 16.0).cos(),
-                    -0.9 * (std::f32::consts::PI * i as f32 / 16.0).sin(),
-                )
+            let mut pts = vec![pen.at(-1.1 * d, -0.45)];
+            let arc = if d > 0.0 {
+                pen.arc(0.35, 0.3, 0.75, -0.5 * pi, 0.5 * pi)
+            } else {
+                pen.arc(-0.35, 0.3, 0.75, -0.5 * pi, -1.5 * pi)
             };
-            for i in 0..16 {
-                p.line_segment([at(i), at(i + 1)], s);
-            }
-            p.line_segment([tip, tip + v(0.55 * d, -0.55) * h], s);
-            p.line_segment([tip, tip + v(0.55 * d, 0.55) * h], s);
+            pts.extend(arc);
+            pts.push(pen.at(-0.5 * d, 1.05));
+            pen.polyline(pts);
+            pen.head((-1.1 * d, -0.45), (-d, 0.0));
         }
         Icon::Trash => {
-            line(v(-1.3, -0.7), v(1.3, -0.7));
-            line(v(-0.35, -1.1), v(0.35, -1.1));
-            p.rect_stroke(
-                Rect::from_min_max(c + v(-0.95, -0.7) * h, c + v(0.95, 1.25) * h),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-            line(v(-0.35, -0.2), v(-0.35, 0.8));
-            line(v(0.35, -0.2), v(0.35, 0.8));
+            pen.path(&[(-1.3, -0.75), (1.3, -0.75)]);
+            pen.path(&[(-0.45, -0.75), (-0.45, -1.2), (0.45, -1.2), (0.45, -0.75)]);
+            pen.path(&[(-0.95, -0.75), (-0.8, 1.25), (0.8, 1.25), (0.95, -0.75)]);
+            pen.path(&[(-0.3, -0.2), (-0.3, 0.7)]);
+            pen.path(&[(0.3, -0.2), (0.3, 0.7)]);
         }
         Icon::Edit => {
-            for (a, b) in [
-                (v(-1.07, 0.43), v(0.43, -1.07)),
-                (v(-0.43, 1.07), v(1.07, -0.43)),
-                (v(0.43, -1.07), v(1.07, -0.43)),
-                (v(-1.07, 0.43), v(-1.2, 1.2)),
-                (v(-1.2, 1.2), v(-0.43, 1.07)),
-            ] {
-                line(a, b);
-            }
+            pen.closed(&[
+                (0.45, -1.25),
+                (1.25, -0.45),
+                (-0.55, 1.35),
+                (-1.35, 1.35),
+                (-1.35, 0.55),
+            ]);
+            pen.path(&[(0.0, -0.8), (0.8, 0.0)]);
         }
         Icon::External => {
-            for (a, b) in [
-                (v(0.3, -0.7), v(-1.3, -0.7)),
-                (v(-1.3, -0.7), v(-1.3, 1.3)),
-                (v(-1.3, 1.3), v(1.3, 1.3)),
-                (v(1.3, 1.3), v(1.3, 0.3)),
-                (v(0.0, 1.1), v(1.3, -0.6)),
-                (v(1.3, -0.6), v(0.5, -0.6)),
-                (v(1.3, -0.6), v(1.3, 0.2)),
-            ] {
-                line(a, b);
-            }
+            pen.path(&[
+                (-0.1, -1.1),
+                (-1.2, -1.1),
+                (-1.2, 1.2),
+                (1.1, 1.2),
+                (1.1, 0.1),
+            ]);
+            pen.path(&[(-0.2, 0.2), (1.3, -1.3)]);
+            pen.path(&[(0.3, -1.3), (1.3, -1.3), (1.3, -0.3)]);
         }
         Icon::Source => {
-            line(v(-0.65, -0.9), v(-1.4, 0.0));
-            line(v(-1.4, 0.0), v(-0.65, 0.9));
-            line(v(0.65, -0.9), v(1.4, 0.0));
-            line(v(1.4, 0.0), v(0.65, 0.9));
-            line(v(0.35, -1.15), v(-0.35, 1.15));
+            pen.path(&[(-0.65, -0.9), (-1.4, 0.0), (-0.65, 0.9)]);
+            pen.path(&[(0.65, -0.9), (1.4, 0.0), (0.65, 0.9)]);
+            pen.path(&[(0.35, -1.15), (-0.35, 1.15)]);
         }
         Icon::Live => {
-            for sign in [-1.0, 1.0] {
-                let lid = |i: i32| {
-                    c + h * v(
-                        -1.2 + 2.4 * i as f32 / 8.0,
-                        -0.6 + sign
-                            * 0.7
-                            * (1.0 - (2.0 * i as f32 / 8.0 - 1.0) * (2.0 * i as f32 / 8.0 - 1.0)),
-                    )
-                };
-                for i in 0..8 {
-                    p.line_segment([lid(i), lid(i + 1)], s);
-                }
-            }
-            p.circle_stroke(c + h * v(0.0, -0.6), 0.3 * h, s);
-            line(v(-1.4, 0.8), v(1.4, 0.8));
-            line(v(-1.4, 1.4), v(0.4, 1.4));
+            let lid = |sign: f32| -> Vec<Pos2> {
+                (0..=10)
+                    .map(|i| {
+                        let t = 2.0 * i as f32 / 10.0 - 1.0;
+                        pen.raw(1.2 * t, -0.55 + sign * 0.65 * (1.0 - t * t))
+                    })
+                    .collect()
+            };
+            let mut eye = lid(-1.0);
+            eye.extend(lid(1.0).into_iter().rev().skip(1));
+            pen.polyline(eye);
+            pen.dot(0.0, -0.55, 0.25);
+            pen.path(&[(-1.3, 0.75), (1.3, 0.75)]);
+            pen.path(&[(-1.3, 1.35), (0.3, 1.35)]);
         }
         Icon::Split => {
-            p.rect_stroke(
-                Rect::from_center_size(c, v(2.7, 2.1) * h),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-            line(v(0.0, -1.05), v(0.0, 1.05));
+            pen.rect(-1.35, -1.05, 1.35, 1.05, 0.2);
+            pen.path(&[(0.0, -1.05), (0.0, 1.05)]);
         }
         Icon::Preview => {
-            for sign in [-1.0, 1.0] {
-                let lid = |i: i32| {
-                    c + h * v(
-                        -1.45 + 2.9 * i as f32 / 12.0,
-                        sign * 1.05
-                            * (1.0 - (2.0 * i as f32 / 12.0 - 1.0) * (2.0 * i as f32 / 12.0 - 1.0)),
-                    )
-                };
-                for i in 0..12 {
-                    p.line_segment([lid(i), lid(i + 1)], s);
-                }
-            }
-            p.circle_stroke(c, 0.5 * h, s);
+            let lid = |sign: f32| -> Vec<Pos2> {
+                (0..=14)
+                    .map(|i| {
+                        let t = 2.0 * i as f32 / 14.0 - 1.0;
+                        pen.raw(1.4 * t, sign * 0.95 * (1.0 - t * t))
+                    })
+                    .collect()
+            };
+            let mut eye = lid(-1.0);
+            eye.extend(lid(1.0).into_iter().rev().skip(1));
+            pen.polyline(eye);
+            pen.circle(0.0, 0.0, 0.42);
         }
         Icon::Sync => {
-            for x in [-0.7, 0.7] {
-                line(v(x, -1.15), v(x, 1.0));
-                line(v(x, 1.0), v(x - 0.45, 0.55));
-                line(v(x, 1.0), v(x + 0.45, 0.55));
+            for x in [-0.6, 0.6] {
+                pen.arrow((x, -1.2), (x, 1.15));
             }
         }
         Icon::Sort => {
-            line(v(-1.25, -0.85), v(1.25, -0.85));
-            line(v(-1.25, 0.0), v(0.35, 0.0));
-            line(v(-1.25, 0.85), v(-0.55, 0.85));
+            pen.path(&[(-1.25, -0.85), (1.25, -0.85)]);
+            pen.path(&[(-1.25, 0.0), (0.35, 0.0)]);
+            pen.path(&[(-1.25, 0.85), (-0.55, 0.85)]);
         }
         Icon::Fit => {
-            p.rect_stroke(
-                Rect::from_center_size(c, v(1.2, 1.6) * h),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
+            pen.rect(-0.55, -0.75, 0.55, 0.75, 0.1);
             for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let k = c + v(sx, sy) * 1.4 * h;
-                p.line_segment([k, k + v(-sx, 0.0) * 0.6 * h], s);
-                p.line_segment([k, k + v(0.0, -sy) * 0.6 * h], s);
+                pen.path(&[
+                    (sx * 1.35, sy * 0.75),
+                    (sx * 1.35, sy * 1.35),
+                    (sx * 0.75, sy * 1.35),
+                ]);
             }
         }
         Icon::FitWidth => {
-            p.rect_stroke(
-                Rect::from_center_size(c, v(1.0, 2.5) * h),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-            for d in [-1.0, 1.0] {
-                line(v(d * 1.45, 0.0), v(d * 0.85, 0.0));
-                line(v(d * 0.85, 0.0), v(d * 1.1, -0.25));
-                line(v(d * 0.85, 0.0), v(d * 1.1, 0.25));
-            }
+            pen.rect(-0.35, -1.25, 0.35, 1.25, 0.1);
+            pen.arrow((-0.75, 0.0), (-1.4, 0.0));
+            pen.arrow((0.75, 0.0), (1.4, 0.0));
+        }
+        Icon::FitHeight => {
+            pen.rect(-1.25, -0.35, 1.25, 0.35, 0.1);
+            pen.arrow((0.0, -0.75), (0.0, -1.4));
+            pen.arrow((0.0, 0.75), (0.0, 1.4));
         }
         Icon::ActualSize => {
             for x in [-0.8, 0.8] {
-                line(v(x, -1.0), v(x, 1.0));
-                line(v(x, -1.0), v(x - 0.35, -0.65));
+                pen.path(&[(x - 0.4, -0.6), (x, -1.0), (x, 1.0)]);
             }
-            p.circle_filled(c + v(0.0, -0.45) * h, 0.16 * h, color);
-            p.circle_filled(c + v(0.0, 0.45) * h, 0.16 * h, color);
+            pen.dot(0.0, -0.4, 0.17);
+            pen.dot(0.0, 0.45, 0.17);
         }
         Icon::Contrast => {
-            let rad = 1.2 * h;
-            p.circle_stroke(c, rad, s);
-            let pts: Vec<Pos2> = (0..=12)
-                .map(|i| {
-                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / 12.0);
-                    c + vec2(a.cos(), a.sin()) * rad
-                })
-                .collect();
+            pen.circle(0.0, 0.0, 1.2);
+            let pts = pen.arc(0.0, 0.0, 1.2, -0.5 * pi, 0.5 * pi);
             p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         Icon::Case => {
-            for (a, b) in [
-                (v(-0.7, -1.1), v(-1.4, 1.1)),
-                (v(-0.7, -1.1), v(0.0, 1.1)),
-                (v(-1.13, 0.35), v(-0.27, 0.35)),
-                (v(1.35, 0.15), v(1.35, 1.15)),
-            ] {
-                line(a, b);
-            }
-            p.circle_stroke(c + v(0.85, 0.65) * h, 0.5 * h, s);
+            pen.path(&[(-1.45, 1.1), (-0.75, -1.1), (-0.05, 1.1)]);
+            pen.path(&[(-1.2, 0.35), (-0.3, 0.35)]);
+            pen.circle(0.8, 0.6, 0.5);
+            pen.path(&[(1.3, 0.1), (1.3, 1.1)]);
         }
         Icon::Word => {
-            line(v(-1.2, 1.2), v(1.2, 1.2));
-            line(v(-0.25, -0.1), v(-0.25, 0.9));
-            p.circle_stroke(c + v(-0.7, 0.45) * h, 0.45 * h, s);
-            line(v(0.35, -1.1), v(0.35, 0.9));
-            p.circle_stroke(c + v(0.75, 0.5) * h, 0.4 * h, s);
-        }
-        Icon::Today => {
-            p.rect_stroke(
-                Rect::from_min_max(c + v(-1.3, -1.0) * h, c + v(1.3, 1.3) * h),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-            line(v(-1.3, -0.2), v(1.3, -0.2));
-            line(v(-0.6, -1.5), v(-0.6, -0.6));
-            line(v(0.6, -1.5), v(0.6, -0.6));
-            p.circle_filled(c + v(0.0, 0.55) * h, 0.38 * h, color);
+            pen.path(&[(-1.3, 1.3), (1.3, 1.3)]);
+            pen.circle(-0.65, 0.35, 0.45);
+            pen.path(&[(-0.2, -0.1), (-0.2, 0.8)]);
+            pen.path(&[(0.3, -1.1), (0.3, 0.8)]);
+            pen.circle(0.75, 0.35, 0.45);
         }
         #[cfg(feature = "git")]
         Icon::Push | Icon::Pull | Icon::Fetch => {
-            let down = icon != Icon::Push;
-            let (tip, tail) = if down {
-                (v(0.0, 1.2), v(0.0, -0.55))
+            pen.path(&[(-1.2, -1.25), (1.2, -1.25)]);
+            if icon == Icon::Push {
+                pen.arrow((0.0, 1.2), (0.0, -0.55));
             } else {
-                (v(0.0, -0.55), v(0.0, 1.2))
-            };
-            line(v(-1.2, -1.25), v(1.2, -1.25));
-            line(tail, tip);
-            let y = tip.y - 0.65 * if down { 1.0 } else { -1.0 };
-            line(tip, v(-0.6, y));
-            line(tip, v(0.6, y));
+                pen.arrow((0.0, -0.55), (0.0, 1.2));
+            }
             if icon == Icon::Fetch {
-                for (a, b) in [
-                    (v(-1.1, 0.55), v(-1.1, 1.3)),
-                    (v(-1.1, 1.3), v(1.1, 1.3)),
-                    (v(1.1, 1.3), v(1.1, 0.55)),
-                ] {
-                    line(a, b);
-                }
+                pen.path(&[(-1.1, 0.55), (-1.1, 1.3), (1.1, 1.3), (1.1, 0.55)]);
             }
         }
         #[cfg(feature = "git")]
         Icon::Remotes => {
             for y in [-0.85, 0.0, 0.85] {
-                p.rect_stroke(
-                    Rect::from_center_size(c + v(0.0, y) * h, v(2.6, 0.62) * h),
-                    2.0,
-                    s,
-                    egui::StrokeKind::Middle,
-                );
+                pen.rect(-1.3, y - 0.3, 1.3, y + 0.3, 0.15);
             }
-            p.circle_filled(c + v(-0.8, -0.85) * h, 0.13 * h, color);
+            pen.dot(-0.8, -0.85, 0.13);
         }
         #[cfg(feature = "git")]
         Icon::Stage => {
             for y in [-0.9, 0.0, 0.9] {
-                line(v(-1.3, y), v(0.1, y));
+                pen.path(&[(-1.3, y), (0.1, y)]);
             }
-            line(v(0.4, 0.0), v(1.4, 0.0));
-            line(v(0.9, -0.5), v(0.9, 0.5));
+            pen.path(&[(0.4, 0.0), (1.4, 0.0)]);
+            pen.path(&[(0.9, -0.5), (0.9, 0.5)]);
         }
         #[cfg(feature = "git")]
         Icon::GitBranch => {
-            let trunk_x = -0.65;
-            let branch_x = 0.65;
-            line(v(trunk_x, -1.0), v(trunk_x, 1.0));
-            line(v(trunk_x, 0.45), v(branch_x, -0.15));
-            line(v(branch_x, -0.15), v(branch_x, -0.9));
-            let r_dot = 0.36 * h;
-            p.circle_filled(c + v(trunk_x, -1.05) * h, r_dot, color);
-            p.circle_filled(c + v(trunk_x, 1.05) * h, r_dot, color);
-            p.circle_filled(c + v(branch_x, -0.95) * h, r_dot, color);
+            pen.path(&[(-0.65, -1.0), (-0.65, 1.0)]);
+            pen.path(&[(-0.65, 0.45), (0.65, -0.15), (0.65, -0.9)]);
+            for (x, y) in [(-0.65, -1.05), (-0.65, 1.05), (0.65, -0.95)] {
+                pen.dot(x, y, 0.36);
+            }
         }
     }
 }
