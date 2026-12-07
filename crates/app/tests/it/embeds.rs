@@ -1109,3 +1109,42 @@ fn folding_an_embed_inside_an_embed_folds_only_that_one_in_preview() {
         "the nested one is folded: {shut:?}"
     );
 }
+
+#[test]
+fn a_selection_on_the_embed_line_stays_on_that_line() {
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("Target.md"), TARGET).expect("write");
+    let host_text = "top\n\n![[Target]]\n\nafter\n";
+    let mut h = open(&fx, "Host.md", host_text, true);
+    let at = host_text.find("Target").unwrap_or(0);
+    st(&mut h).commands.push(Command::SetViewMode(ViewMode::Source));
+    settle(&mut h);
+    assert!(
+        until(&mut h, |h| view_of(h, "Target.md").is_some()),
+        "the box shows a view of the note"
+    );
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.pending_cursor = Some(at..at + "Target".len());
+    }
+    settle(&mut h);
+    until(&mut h, |_| false);
+    shot(&mut h, "embed_line_selection");
+    let line = caret(&mut h, at + 3);
+    let want = h.ctx.global_style().visuals.selection.bg_fill;
+    let ppp = h.ctx.pixels_per_point();
+    let img = h.render().expect("render");
+    let x = (line.center().x * ppp) as u32;
+    let near = |y: f32| {
+        let p = img.get_pixel(x, (y * ppp) as u32).0;
+        (p[0] as i32 - want.r() as i32).abs()
+            + (p[1] as i32 - want.g() as i32).abs()
+            + (p[2] as i32 - want.b() as i32).abs()
+            <= 24
+    };
+    assert!(near(line.center().y), "the selected word is highlighted");
+    let below = (1..=4)
+        .map(|k| line.max.y + k as f32 * line.height())
+        .filter(|&y| near(y))
+        .count();
+    assert_eq!(below, 0, "no selection colour inside the embed box");
+}

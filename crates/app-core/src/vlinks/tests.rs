@@ -162,6 +162,24 @@ fn options_change_what_matches() {
 }
 
 #[test]
+fn only_these_folders_that_match_no_folder_link_to_nothing() {
+    let n = notes();
+    let with = |folders: &[&str]| Opts {
+        folders: folders.iter().map(|s| s.to_string()).collect(),
+        ..opts()
+    };
+    for f in [&["nomatch"][..], &["/"], &["\\", " "], &["nomatch", ""]] {
+        assert!(Dict::build(n.iter(), &with(f), 1).is_empty(), "{f:?}");
+    }
+    for f in [&[][..], &["", "  "]] {
+        assert!(
+            !Dict::build(n.iter(), &with(f), 1).is_empty(),
+            "{f:?} = all"
+        );
+    }
+}
+
+#[test]
 fn folder_scope_limits_the_targets_and_skip_ranges_are_respected() {
     let n = notes();
     let only = Opts {

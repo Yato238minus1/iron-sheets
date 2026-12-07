@@ -243,8 +243,10 @@ impl Canvas<'_> {
             next.push(m.clone());
             return Some(Arc::clone(&m.painted));
         }
+        let cap = self.live.and_then(|l| l.caret_height(r.start, r.end));
         let t = &self.text[r];
         let mut painted = Arc::clone(g);
+        let tall = cap.and_then(|h| first_row_height(&mut painted, h));
         let mut done = (0, 0);
         let mut chars = |b: usize| {
             done = (b, done.1 + t[done.0..b].chars().count());
@@ -253,6 +255,9 @@ impl Canvas<'_> {
         for &(a, b) in &cut {
             let range = CCursorRange::two(CCursor::new(chars(a)), CCursor::new(chars(b)));
             paint_text_selection(&mut painted, visuals, &range, None);
+        }
+        if let Some(h) = tall {
+            first_row_height(&mut painted, h);
         }
         next.push(SelGalley {
             unit: Arc::clone(g),
@@ -273,14 +278,22 @@ impl Canvas<'_> {
             return None;
         }
         let row = self.lines.paragraph(i)?.1.rows.last()?;
-        Some(Rect::from_min_max(
-            egui::pos2(row.pos.x + row.size.x, row.pos.y),
-            egui::pos2(
-                row.pos.x + row.size.x + row.size.y * 0.5,
-                row.pos.y + row.size.y,
+        Some(self.fit(
+            &r,
+            Rect::from_min_max(
+                egui::pos2(row.pos.x + row.size.x, row.pos.y),
+                egui::pos2(
+                    row.pos.x + row.size.x + row.size.y * 0.5,
+                    row.pos.y + row.size.y,
+                ),
             ),
         ))
     }
+}
+
+fn first_row_height(g: &mut Arc<Galley>, h: f32) -> Option<f32> {
+    let row = Arc::make_mut(&mut Arc::make_mut(g).rows.first_mut()?.row);
+    Some(std::mem::replace(&mut row.size.y, h))
 }
 
 impl Canvas<'_> {
@@ -813,6 +826,7 @@ enum Input {
     Do(EditAction),
     Nav(Nav, bool),
     Copy,
+    Clip { cut: bool },
     SelectAll,
     Preedit(String, Option<Range<usize>>),
     ImeOff,
@@ -836,7 +850,9 @@ fn take_input(
     use egui::{Event, ImeEvent};
     ui.input_mut(|i| {
         let mut out = Vec::new();
+        let mut alt_text = false;
         for e in std::mem::take(&mut i.events) {
+            let drop_text = std::mem::take(&mut alt_text);
             if let Event::Key {
                 key,
                 pressed: true,
@@ -844,8 +860,10 @@ fn take_input(
                 ..
             } = &e
             {
+                let alt_only = modifiers.alt && !modifiers.ctrl && !modifiers.command;
                 if let Some(a) = bound_key(km, *key, *modifiers, markdown) {
                     out.push(Input::Do(a));
+                    alt_text = alt_only;
                     continue;
                 }
                 let caret = if bound(km, "editor.caret_above", *key, *modifiers) {
@@ -858,12 +876,17 @@ fn take_input(
                     Some(Input::SelectOccurrences)
                 } else if bound(km, "editor.undo_caret", *key, *modifiers) {
                     Some(Input::UndoCaret)
+                } else if bound(km, "editor.cut", *key, *modifiers) {
+                    Some(Input::Clip { cut: true })
+                } else if bound(km, "editor.copy", *key, *modifiers) {
+                    Some(Input::Clip { cut: false })
                 } else {
                     (multi && *key == egui::Key::Escape && modifiers.is_none())
                         .then_some(Input::Collapse)
                 };
                 if let Some(c) = caret {
                     out.push(c);
+                    alt_text = alt_only;
                     continue;
                 }
                 if let Some(v) = key_input(*key, *modifiers) {
@@ -872,6 +895,7 @@ fn take_input(
                 }
             }
             match e {
+                Event::Text(_) if drop_text => {}
                 Event::Text(t) if !t.is_empty() && t != "\n" && t != "\r" => {
                     out.push(Input::Do(EditAction::Insert(t)))
                 }
@@ -1922,6 +1946,7 @@ fn run_queue(p: &mut Pass<'_>, out: &mut Typed, inputs: Vec<Input>, in_cell0: bo
             &input,
             Input::Break
                 | Input::Collapse
+                | Input::Clip { .. }
                 | Input::Do(
                     EditAction::Tab { .. }
                         | EditAction::Newline
@@ -1942,6 +1967,36 @@ fn run_queue(p: &mut Pass<'_>, out: &mut Typed, inputs: Vec<Input>, in_cell0: bo
                 let s = block.unwrap_or_else(|| action::selected_text(&p.doc.text, p.sel));
                 if !s.is_empty() {
                     ui.ctx().copy_text(s);
+                }
+            }
+            Input::Clip { cut } => {
+                let in_cell = grid_cell(p.entry.live.as_ref().filter(|_| fresh), p.sel).is_some();
+                let Some(lines) = action::whole_lines(&p.doc.text, p.sel).filter(|_| !in_cell)
+                else {
+                    if cut {
+                        queue.push_front(Input::Do(EditAction::Cut));
+                    }
+                    queue.push_front(Input::Copy);
+                    continue;
+                };
+                let lines = match &*p.range {
+                    Some(r) => clamp_sel(&lines, r),
+                    None => lines,
+                };
+                let mut s: String = lines
+                    .ranges()
+                    .iter()
+                    .filter_map(|s| p.doc.text.get(s.range()))
+                    .collect();
+                if !s.is_empty() {
+                    if !s.ends_with('\n') {
+                        s.push('\n');
+                    }
+                    ui.ctx().copy_text(s);
+                }
+                if cut && !env.read_only {
+                    *p.sel = lines;
+                    queue.push_front(Input::Do(EditAction::Cut));
                 }
             }
             Input::Collapse if p.sel.ranges().len() == 1 => {
