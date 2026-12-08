@@ -64,14 +64,19 @@ pub fn slice(doc: &Document, part: &Part) -> Range<usize> {
     }
 }
 
-pub use iron_sheets_core::config::EmbedMode as Mode;
 use iron_sheets_core::FileKind;
+pub use iron_sheets_core::config::EmbedMode as Mode;
 
 const TYP_SOURCE_LINES: usize = 24;
 
 pub fn typ_source(path: &Path, source: bool) -> bool {
     FileKind::from_path(path) == FileKind::Typst
-        && (source || !cfg!(all(feature = "typst", feature = "pdf", feature = "pdf-view")))
+        && (source
+            || !cfg!(all(
+                feature = "typst",
+                feature = "pdf",
+                feature = "pdf-view"
+            )))
 }
 
 pub fn typ_source_md(text: &str) -> String {
@@ -483,8 +488,12 @@ mod tests {
         let long: String = (0..30).map(|i| format!("line {i}\n")).collect();
         let d = iron_sheets_md::parse(&typ_source_md(&long));
         assert_eq!(d.blocks.len(), 2);
-        assert!(matches!(&d.blocks[0].kind, BlockKind::Typst { source } if source.lines().count() == TYP_SOURCE_LINES));
-        assert!(matches!(&d.blocks[1].kind, BlockKind::Paragraph(i) if i.text.contains("6 more lines")));
+        assert!(
+            matches!(&d.blocks[0].kind, BlockKind::Typst { source } if source.lines().count() == TYP_SOURCE_LINES)
+        );
+        assert!(
+            matches!(&d.blocks[1].kind, BlockKind::Paragraph(i) if i.text.contains("6 more lines"))
+        );
     }
 
     #[test]
