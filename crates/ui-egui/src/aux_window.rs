@@ -304,7 +304,12 @@ mod tests {
         ctx.set_zoom_factor(1.25);
         let inner = egui::Rect::from_min_size(egui::pos2(40.0, 30.0), egui::vec2(600.0, 400.0));
         let saved = super::unzoom(&ctx, inner);
-        let b = super::rezoom(&ctx, egui::ViewportBuilder::default(), saved.size(), Some(saved.min));
+        let b = super::rezoom(
+            &ctx,
+            egui::ViewportBuilder::default(),
+            saved.size(),
+            Some(saved.min),
+        );
         assert_eq!(b.inner_size, Some(inner.size()));
         assert_eq!(b.position, Some(inner.min));
     }
