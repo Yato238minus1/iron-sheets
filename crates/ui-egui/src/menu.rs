@@ -82,7 +82,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     if menu == "View" {
                         ui.separator();
                         ui.menu_button(tr("Preview font"), |ui| {
-                            let cur = if state.config.professional {
+                            let cur = if state.config.professional && state.config.pro_fonts {
                                 ""
                             } else {
                                 state.config.preview_font.as_str()
