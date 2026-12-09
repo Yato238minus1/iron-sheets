@@ -510,3 +510,52 @@ fn editing_one_of_two_identical_diagrams_never_blanks_the_other() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+fn edge_mid(h: &mut H, line: u32) -> Option<Pos2> {
+    let label = format!("diagram-edge:{line}");
+    hit(h, &label).map(|r| r.center())
+}
+
+fn caret_line(h: &mut H, p: &std::path::Path) -> Option<usize> {
+    let st = &mut h.state_mut().app().state;
+    let text = st.docs.get(p)?.text.clone();
+    let c = st.tabs.active_tab()?.cursor.clone()?;
+    Some(text[..c.start.min(text.len())].matches('\n').count())
+}
+
+#[test]
+fn edges_are_hoverable_clickable_and_carry_the_preview_caret() {
+    let (_fx, mut h, p) = open(false);
+    {
+        let st = &mut h.state_mut().app().state;
+        st.config.preview_show_caret = true;
+        st.commands.push(Command::SetViewMode(ViewMode::Split));
+    }
+    wait(&mut h, "edges mapped", |h| {
+        edge_mid(h, 4).is_some() && edge_mid(h, 5).is_some()
+    });
+    let m = edge_mid(&mut h, 4).expect("edge A->B");
+    hover(&mut h, m);
+    assert_eq!(
+        h.output().platform_output.cursor_icon,
+        CursorIcon::PointingHand,
+        "an edge under the pointer is clickable"
+    );
+    shot(&mut h, "mermaid-edge-hover");
+    click(&mut h, m);
+    wait(&mut h, "caret on the edge line", |h| {
+        caret_line(h, &p) == Some(4)
+    });
+    wait(&mut h, "preview caret on the edge", |h| {
+        hit(h, "preview-caret").is_some_and(|r| r.expand(2.0).contains(m))
+    });
+    shot(&mut h, "mermaid-edge-caret");
+    let m5 = edge_mid(&mut h, 5).expect("edge B->C");
+    click(&mut h, m5);
+    wait(&mut h, "caret on the second edge line", |h| {
+        caret_line(h, &p) == Some(5)
+    });
+    wait(&mut h, "preview caret follows", |h| {
+        hit(h, "preview-caret").is_some_and(|r| r.expand(2.0).contains(m5))
+    });
+}

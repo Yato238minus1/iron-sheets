@@ -1,4 +1,4 @@
-use super::mermaid::{DiagramText, Fail, Job, Label, Link, Rendered, fail};
+use super::mermaid::{DiagramText, Edge, Fail, Job, Label, Link, Rendered, fail};
 use super::svgfonts::fonts;
 use egui::ColorImage;
 use resvg::tiny_skia::{Pixmap, Transform};
@@ -181,11 +181,24 @@ fn content_bounds(tree: &resvg::usvg::Tree) -> Option<resvg::usvg::Rect> {
     }))
 }
 
+fn edges(layout: &mermaid_rs_renderer::layout::Layout) -> Vec<Edge> {
+    layout
+        .edges
+        .iter()
+        .filter(|e| e.points.len() >= 2)
+        .map(|e| Edge {
+            from: e.from.clone(),
+            to: e.to.clone(),
+            points: e.points.iter().map(|&(x, y)| egui::pos2(x, y)).collect(),
+        })
+        .collect()
+}
+
 fn rasterise(
     svg: &str,
     fonts: Arc<resvg::usvg::fontdb::Database>,
     job: &Job,
-    nodes: &[NodeBox],
+    (nodes, mut edges): (&[NodeBox], Vec<Edge>),
 ) -> Result<Rendered, String> {
     let opts = usvg_options(fonts);
     let tree = resvg::usvg::Tree::from_str(svg, &opts).map_err(|e| e.to_string())?;
@@ -230,9 +243,13 @@ fn rasterise(
         l.rect = l.rect.translate(d);
         l.shape = l.shape.map(|r| r.translate(d));
     }
+    for e in &mut edges {
+        e.points.iter_mut().for_each(|p| *p += d);
+    }
     let text = Arc::new(DiagramText {
         size: [nw, nh],
         labels,
+        edges,
     });
     Ok(Rendered {
         dims: [nw.ceil() as u32, nh.ceil() as u32],
@@ -255,7 +272,12 @@ fn render_now(job: &Job, fonts: Arc<resvg::usvg::fontdb::Database>) -> Result<Re
         mermaid_rs_renderer::parse_mermaid_strict(&job.source).map_err(|e| e.to_string())?;
     let layout = mermaid_rs_renderer::compute_layout(&parsed.graph, &opts.theme, &opts.layout);
     let svg = mermaid_rs_renderer::render_svg(&layout, &opts.theme, &opts.layout);
-    rasterise(&svg, fonts, job, &node_boxes(&parsed.graph, &layout))
+    rasterise(
+        &svg,
+        fonts,
+        job,
+        (&node_boxes(&parsed.graph, &layout), edges(&layout)),
+    )
 }
 
 pub fn render(job: &Job) -> Result<Rendered, Fail> {
@@ -365,6 +387,40 @@ mod tests {
             t.labels
                 .iter()
                 .all(|l| l.rect.width() > 0.0 && l.rect.max.x <= t.size[0] + 1.0)
+        );
+    }
+
+    #[test]
+    fn edges_carry_their_ends_and_a_path_inside_the_diagram() {
+        let src = "flowchart TD\n  A[Start] --> B[Docs]\n  B -->|yes| C[End]\n";
+        let t = render(&job(src)).unwrap().text;
+        let ends: Vec<_> = t
+            .edges
+            .iter()
+            .map(|e| (e.from.as_str(), e.to.as_str()))
+            .collect();
+        assert_eq!(ends, [("A", "B"), ("B", "C")]);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(t.size[0], t.size[1]));
+        for e in &t.edges {
+            assert!(
+                e.points.iter().all(|p| area.expand(1.0).contains(*p)),
+                "{e:?} in {area:?}"
+            );
+        }
+        let at = |name: &str| {
+            t.labels
+                .iter()
+                .find(|l| l.text == name)
+                .unwrap()
+                .rect
+                .center()
+        };
+        let first = &t.edges[0].points;
+        let (top, bottom) = (first[0], first[first.len() - 1]);
+        assert!(
+            top.distance(at("Start")) < bottom.distance(at("Start"))
+                && bottom.distance(at("Docs")) < top.distance(at("Docs")),
+            "A -> B runs from Start to Docs: {first:?}"
         );
     }
 
@@ -479,7 +535,7 @@ mod tests {
                 .children()
                 .is_empty()
         );
-        assert!(rasterise(&svg, fonts(), &job(""), &[]).is_ok());
+        assert!(rasterise(&svg, fonts(), &job(""), (&[], vec![])).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 

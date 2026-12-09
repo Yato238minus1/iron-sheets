@@ -31,6 +31,14 @@ pub struct Label {
 pub struct DiagramText {
     pub size: [f32; 2],
     pub labels: Vec<Label>,
+    pub edges: Vec<Edge>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    pub points: Vec<egui::Pos2>,
 }
 
 #[derive(Debug)]

@@ -1479,6 +1479,11 @@ fn paint_caret(
             );
             Some(r)
         }
+        caret::Mark::Path(points) => {
+            let r = Rect::from_points(&points);
+            painter.add(egui::Shape::line(points, egui::Stroke::new(2.5, color)));
+            Some(r)
+        }
     }
 }
 
@@ -1635,7 +1640,7 @@ fn paint_block(
             );
             (pc.tab_id, pc.text_ok, pc.embed) = (tid, ok, outer);
         }
-        Body::Diagram(d) => paint_diagram(ui, pc, d, pos2(bx, by), id),
+        Body::Diagram(d) => paint_diagram(ui, pc, d, (pos2(bx, by), b.lines.start + 1), id),
         #[cfg(feature = "excalidraw")]
         Body::Excalidraw(e) => paint_excalidraw(ui, pc, e, pos2(bx, by), id),
         #[cfg(feature = "pdf-view")]
@@ -1922,7 +1927,13 @@ fn paint_code(
     }
 }
 
-fn paint_diagram(ui: &mut egui::Ui, pc: &mut Pc, d: &DiagramBody, at: Pos2, id: Id) {
+fn paint_diagram(
+    ui: &mut egui::Ui,
+    pc: &mut Pc,
+    d: &DiagramBody,
+    (at, first_line): (Pos2, u32),
+    id: Id,
+) {
     let r = Rect::from_min_size(at, d.size);
     match pc.images.texture(&d.path) {
         Some(t) => {
@@ -1965,6 +1976,9 @@ fn paint_diagram(ui: &mut egui::Ui, pc: &mut Pc, d: &DiagramBody, at: Pos2, id: 
         paint_tb(ui, pc, r.min + *p, tb, id.with(("diagram", k)), k);
     }
     pc.sel_color = sel_color;
+    if pc.text_ok && pc.embed.is_none() {
+        diagram_edges(ui, pc, d, r, first_line);
+    }
     if let Some(g) = &d.err {
         ui.painter().galley(
             pos2(at.x, at.y + d.size.y + 4.0),
@@ -1974,6 +1988,49 @@ fn paint_diagram(ui: &mut egui::Ui, pc: &mut Pc, d: &DiagramBody, at: Pos2, id: 
     }
     if let Some(w) = view_buttons(ui, pc, r, id) {
         pc.open_diagram = Some((d.slot, w));
+    }
+}
+
+fn diagram_edges(ui: &egui::Ui, pc: &mut Pc, d: &DiagramBody, r: Rect, first_line: u32) {
+    const NEAR: f32 = 6.0;
+    let path =
+        |e: &DiagramEdge| -> Vec<Pos2> { e.points.iter().map(|p| r.min + p.to_vec2()).collect() };
+    for e in &d.edges {
+        if let Some(m) = diagram::path_middle(&path(e)) {
+            pc.hits.push((
+                Rect::from_center_size(m, vec2(2.0, 2.0)),
+                format!("diagram-edge:{}", first_line + e.line),
+            ));
+        }
+    }
+    let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| {
+        ui.rect_contains_pointer(r) && ui.ctx().dragged_id().is_none() && r.contains(*p)
+    }) else {
+        return;
+    };
+    let on_text = d
+        .shapes
+        .iter()
+        .any(|(s, _)| s.translate(r.min.to_vec2()).contains(p))
+        || d.texts
+            .iter()
+            .any(|(o, tb)| Rect::from_min_size(r.min + *o, tb.size()).contains(p));
+    let hit = d
+        .edges
+        .iter()
+        .map(|e| (diagram::near_path(&path(e), p), e))
+        .filter(|(dist, _)| *dist <= NEAR)
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let Some((_, e)) = hit.filter(|_| !on_text) else {
+        return;
+    };
+    ui.painter().add(egui::Shape::line(
+        path(e),
+        Stroke::new(3.0, pc.style.link.gamma_multiply(0.8)),
+    ));
+    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    if ui.input(|i| i.pointer.primary_clicked() && !i.modifiers.any()) {
+        pc.cmds.push(Command::ScrollToLine(first_line + e.line));
     }
 }
 

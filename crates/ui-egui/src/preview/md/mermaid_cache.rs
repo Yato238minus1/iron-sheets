@@ -1,10 +1,10 @@
-use super::mermaid::{DiagramText, Job, Label, Link, Rendered};
+use super::mermaid::{DiagramText, Edge, Job, Label, Link, Rendered};
 use egui::{ColorImage, Rect, pos2};
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-const VERSION: &str = "iron-sheets-mermaid-2 mermaid-rs-renderer-0.3.1";
+const VERSION: &str = "iron-sheets-mermaid-3 mermaid-rs-renderer-0.3.1";
 const MAX_FILES: usize = 400;
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -80,6 +80,17 @@ fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
             node,
         });
     }
+    let n = r.u32()? as usize;
+    let mut edges = Vec::with_capacity(n.min(1024));
+    for _ in 0..n {
+        let (from, to) = (r.str()?, r.str()?);
+        let k = r.u32()? as usize;
+        let mut points = Vec::with_capacity(k.min(1024));
+        for _ in 0..k {
+            points.push(pos2(r.f32()?, r.f32()?));
+        }
+        edges.push(Edge { from, to, points });
+    }
     let png = image::load_from_memory_with_format(r.0, image::ImageFormat::Png)
         .ok()?
         .into_rgba8();
@@ -90,7 +101,11 @@ fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
     Some(Rendered {
         dims,
         image,
-        text: Arc::new(DiagramText { size, labels }),
+        text: Arc::new(DiagramText {
+            size,
+            labels,
+            edges,
+        }),
     })
 }
 
@@ -139,6 +154,16 @@ fn store_to(dir: &Path, job: &Job, r: &Rendered) -> Option<()> {
                 put_str(&mut b, n);
             }
             None => b.push(0),
+        }
+    }
+    b.extend_from_slice(&(r.text.edges.len() as u32).to_le_bytes());
+    for e in &r.text.edges {
+        put_str(&mut b, &e.from);
+        put_str(&mut b, &e.to);
+        b.extend_from_slice(&(e.points.len() as u32).to_le_bytes());
+        for p in &e.points {
+            put_f32(&mut b, p.x);
+            put_f32(&mut b, p.y);
         }
     }
     let [w, h] = r.image.resolution();
@@ -257,6 +282,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(key(&c.text), key(&r.text));
+        assert!(!r.text.edges.is_empty() && c.text.edges == r.text.edges);
         assert!(
             c.text.labels.iter().any(|l| l.link.is_some())
                 && c.text.labels.iter().any(|l| l.node.is_some()),

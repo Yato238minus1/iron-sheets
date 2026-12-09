@@ -40,6 +40,8 @@ Without it: only packages already on disk (`@local`, the Typst cache) resolve; a
 
 Rendered diagrams are cached on disk (`<cache>/mermaid`, one file per diagram, theme, width and scale: labels + PNG, ~100 KB, the 400 newest kept), so a note opened again, also after a restart, skips the font load and the layout. Measured on an 8-node flowchart (perf profile): render 52 ms warm, 69 ms with the first font load (system fonts ~100 ms when not in the OS page cache), of which the layout is ~40 ms; a cache hit is 3.7 ms (read + PNG decode), the background write 4 ms.
 
+Arrows: the renderer's edge paths (`EdgeLayout::points`) are kept with the labels (`DiagramText::edges`, also in the disk cache, format `iron-sheets-mermaid-3`) and matched to the source line that declares each edge by its node ids (`diagram::edge_lines`: `from`, an arrow token, then `to` on one line, `%%` comments skipped, the n-th equal edge to the n-th such line). In the preview a pointer within 6 px of an arrow (not over a node or label) highlights it with a hand cursor, a click sends `ScrollToLine` for its line, and the preview caret (`caret::Mark::Path`) is drawn along the arrow when the editor caret is on that line outside a label's text. Tests: `diagram::tests::*`, `mermaid_render::tests::edges_carry_their_ends_and_a_path_inside_the_diagram`, the cache round trip, kittest `mermaid_ux::edges_are_hoverable_clickable_and_carry_the_preview_caret` (screenshots `mermaid-edge-hover`, `mermaid-edge-caret`). Limits: [issues/uiegui-mermaid-edge-limits.md](issues/uiegui-mermaid-edge-limits.md).
+
 Without it: a mermaid block is a plain code block (also in Live preview), no Settings rows for it
 
 ### `codehl`
