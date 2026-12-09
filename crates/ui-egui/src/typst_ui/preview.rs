@@ -42,6 +42,8 @@ struct TabView {
     #[cfg(all(feature = "pdf", feature = "pdf-view"))]
     sync: Option<(u64, crate::pdf::SyncIo)>,
     md_lines: Option<Vec<u32>>,
+    x: f32,
+    force_x: Option<f32>,
 }
 
 impl TabView {
@@ -65,6 +67,8 @@ impl TabView {
             #[cfg(all(feature = "pdf", feature = "pdf-view"))]
             sync: None,
             md_lines: None,
+            x: 0.0,
+            force_x: None,
         }
     }
 }
@@ -537,9 +541,13 @@ impl TypstPreview {
         }
         let mut click: Option<(u32, f32, f32)> = None;
         let mut map: Option<ScrollMap> = None;
+        if let Some(x) = tab.preview_scroll.force_x.take() {
+            view.force_x = Some(x);
+        }
         scroll_pane(ui, (tab_id, "typ_preview"), &mut tab.preview_scroll, |ui| {
             map = draw_pages(ui, &ctx, engine, view, &snap, tab_id, &doc.text, &mut click);
         });
+        tab.preview_scroll.x = view.x;
         if let Some(m) = map {
             tab.preview_scroll.map = m;
         }
@@ -827,14 +835,25 @@ fn draw_pages(
         ppp,
     };
     if content_w > avail_w + 0.5 {
-        egui::ScrollArea::horizontal()
+        let mut area = egui::ScrollArea::horizontal()
             .id_salt(("typ_hz", tab_id))
-            .auto_shrink([false, true])
+            .auto_shrink([false, true]);
+        if let Some(x) = view.force_x.take() {
+            area = area.horizontal_scroll_offset(x);
+        }
+        view.x = area
             .show(ui, |ui| {
-                paint_pages(ui, ctx, engine, view, snap, tab_id, &geo, click)
-            });
+                paint_pages(ui, ctx, engine, view, snap, tab_id, &geo, click);
+            })
+            .state
+            .clamped_offset()
+            .x;
     } else {
         paint_pages(ui, ctx, engine, view, snap, tab_id, &geo, click);
+        view.x = 0.0;
+        if !snap.pages.is_empty() {
+            view.force_x = None;
+        }
     }
 
     let key = (snap.version, scale.to_bits(), total_h.to_bits());

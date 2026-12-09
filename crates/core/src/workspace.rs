@@ -12,6 +12,12 @@ pub struct TabState {
     pub view: ViewMode,
     pub cursor: u32,
     pub scroll: f32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub scroll_x: f32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub preview_x: f32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocks_x: Vec<(u32, f32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -41,6 +47,7 @@ pub struct PdfView {
     pub zoom: PdfZoom,
     pub page: f32,
     pub invert: bool,
+    pub x: f32,
 }
 
 #[allow(
@@ -51,6 +58,14 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_zero_f32(n: &f32) -> bool {
+    *n == 0.0
+}
+
 impl Default for TabState {
     fn default() -> Self {
         TabState {
@@ -58,6 +73,9 @@ impl Default for TabState {
             view: ViewMode::Split,
             cursor: 0,
             scroll: 0.0,
+            scroll_x: 0.0,
+            preview_x: 0.0,
+            blocks_x: Vec::new(),
             url: None,
             history: Vec::new(),
             hist_pos: 0,
@@ -507,14 +525,27 @@ mod tests {
             (old.pdf, old.preview_line, old.split_ratio),
             (None, None, 0.5)
         );
+        assert_eq!(
+            (old.scroll_x, old.preview_x, old.blocks_x.len()),
+            (0.0, 0.0, 0)
+        );
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(
+            !json.contains("_x"),
+            "no sideways scroll, nothing written: {json}"
+        );
         for zoom in [PdfZoom::FitWidth, PdfZoom::FitHeight, PdfZoom::Scale(1.5)] {
             let t = TabState {
                 pdf: Some(PdfView {
                     zoom,
                     page: 3.25,
                     invert: true,
+                    x: 40.5,
                 }),
                 preview_line: Some(12.5),
+                scroll_x: 7.5,
+                preview_x: 9.0,
+                blocks_x: vec![(2, 30.0)],
                 split_ratio: 0.3,
                 split_modes: (ViewMode::Preview, ViewMode::Source),
                 ..TabState::default()

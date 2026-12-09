@@ -14,6 +14,9 @@ pub struct PaneScroll {
     pub follow: Option<Follow>,
     pub anchor: Option<f32>,
     pub anchor_moved: bool,
+    pub x: f32,
+    pub force_x: Option<f32>,
+    pub blocks_x: Vec<(u32, f32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

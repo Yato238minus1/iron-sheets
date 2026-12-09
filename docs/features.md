@@ -276,6 +276,22 @@ code-block scroll, copy target and drag auto-scroll (kittest `md_preview::two_le
 
 ### Tabs and split leaves
 
+Per-leaf tab bar controls (`dock.rs`: `shift` / `unshift`, `Dock::pads`): each leaf's tabs start right after its own
+controls instead of after the widest controls of any leaf (an "Open tabs" menu in one leaf, or a sidebar view docked in
+the main area with no controls, used to push every other leaf's tabs right). While a tab is dragged over a tab bar a
+line marks where it will land (`drop_slot`, egui_dock's own insert rule; `Dock::drop_marker`). Kittests
+`tabs_dock::*`. Idle frame with 3 leaves and 60 tabs (perf profile, `dock_perf::dock_idle_frame_three_leaves_sixty_tabs`,
+300 frames, three interleaved runs, before -> after): median 0.39 / 0.38 / 0.43 -> 0.41 / 0.45 / 0.42 ms; 100 KB note in
+Split (`general::perf_typing_100k_split_view`, two runs): keystroke 1.07 / 1.01 -> 1.00 / 1.11 ms, idle 0.22 / 0.34 ->
+0.26 / 0.26 ms: within this machine's noise.
+
+Sideways scroll per tab (`PaneScroll::x` / `force_x` / `blocks_x`, `PdfView::x`, session `TabState::scroll_x`,
+`preview_x`, `blocks_x`): the editor without wrapping, the PDF viewer and the Typst preview (zoomed), and wide tables and
+code blocks in the Markdown preview keep their sideways position when switching tabs and after a restart. Kittests
+`tabs_dock::a_zoomed_pdf_keeps_its_sideways_scroll_across_tab_switches_and_a_restart`,
+`tabs_dock::unwrapped_editor_and_wide_preview_table_keep_their_sideways_scroll_after_a_restart`; limits
+[issues/ui-hscroll-restore-limits.md](issues/ui-hscroll-restore-limits.md).
+
 Dock layout export only on change (`Dock::layout_sig`, a hash of the dock's nodes and window geometry, replaces the
 per-frame `Dock::export`): split of two leaves and a window, unit test `dock::tests::layout_sig_moves_with_every_exported_change` (test profile, mean of 20 000): export 106 ns -> sig 26 ns per frame, plus no `DockLayout` allocation; idle frame (perf profile, `general::perf_typing_100k_source_only` / `_split_view`, three interleaved runs, before -> after) Source 0.21 / 0.18 / 0.18 -> 0.17 / 0.21 / 0.21 ms, Split 0.24 / 0.24 / 0.21 -> 0.24 / 0.23 / 0.21 ms: below this machine's noise.
 

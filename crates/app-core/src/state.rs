@@ -934,6 +934,9 @@ fn session_parts(
                     .force
                     .filter(|_| t.editor_scroll.offset == 0.0)
                     .unwrap_or(t.editor_scroll.offset),
+                scroll_x: t.editor_scroll.force_x.unwrap_or(t.editor_scroll.x),
+                preview_x: t.preview_scroll.force_x.unwrap_or(t.preview_scroll.x),
+                blocks_x: t.preview_scroll.blocks_x.clone(),
                 url: t.web.as_ref().map(|w| w.url.clone()),
                 history: if t.history.len() > 1 {
                     t.history.clone()
@@ -1139,6 +1142,9 @@ impl CoreMut<'_> {
             let tab = &mut self.tabs.tabs[i];
             tab.pending_cursor = Some(t.cursor as usize..t.cursor as usize);
             tab.editor_scroll.force = Some(t.scroll);
+            tab.editor_scroll.force_x = (t.scroll_x > 0.0).then_some(t.scroll_x);
+            tab.preview_scroll.force_x = (t.preview_x > 0.0).then_some(t.preview_x);
+            tab.preview_scroll.blocks_x.clone_from(&t.blocks_x);
             tab.web = t.url.clone().map(|url| crate::tabs::Web {
                 url,
                 title: String::new(),
@@ -1739,6 +1745,7 @@ mod tests {
             zoom: PdfZoom::FitHeight,
             page: 2.5,
             invert: true,
+            x: 0.0,
         };
         st.tabs.tabs[0].pdf = Some(view);
         let sig2 = st.compute_session_sig();
@@ -1862,4 +1869,55 @@ mod tests {
         st.wait_persist_idle();
         assert!(!st.store.tree_cache_file("Other").exists());
     }
+
+    #[test]
+    fn horizontal_scroll_of_editor_preview_blocks_and_pdf_survives_a_restart() {
+        use iron_sheets_core::workspace::PdfView;
+        let dir = tempfile::tempdir().unwrap();
+        let (home, root) = (dir.path().join("home"), dir.path().join("vault"));
+        std::fs::create_dir_all(&root).unwrap();
+        let opts = || {
+            let mut o = AppOptions::new(AppDirs::at(&home));
+            o.paths = vec![root.clone()];
+            o.workspace = Some("Hx".into());
+            o
+        };
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let (pdf, md, plain) = (root.join("a.pdf"), root.join("b.md"), root.join("c.md"));
+        std::fs::write(&pdf, "%PDF").unwrap();
+        std::fs::write(&md, "x").unwrap();
+        std::fs::write(&plain, "x").unwrap();
+        st.tabs.open(&pdf, true, false, ViewMode::Preview);
+        st.tabs.open(&md, true, false, ViewMode::Split);
+        st.tabs.open(&plain, true, false, ViewMode::Split);
+        st.tabs.tabs[0].pdf = Some(PdfView {
+            x: 120.0,
+            ..PdfView::default()
+        });
+        st.tabs.tabs[1].editor_scroll.x = 33.0;
+        st.tabs.tabs[1].preview_scroll.x = 44.0;
+        st.tabs.tabs[1].preview_scroll.blocks_x = vec![(3, 55.0), (7, 66.0)];
+        st.flush_session();
+        drop(st);
+        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let t = |p: &Path| st.tabs.tabs.iter().find(|t| t.path == p).unwrap();
+        assert_eq!(t(&pdf).pdf.map(|v| v.x), Some(120.0));
+        let m = t(&md);
+        assert_eq!(
+            (m.editor_scroll.force_x, m.preview_scroll.force_x),
+            (Some(33.0), Some(44.0))
+        );
+        assert_eq!(m.preview_scroll.blocks_x, vec![(3, 55.0), (7, 66.0)]);
+        let c = t(&plain);
+        assert_eq!(
+            (
+                c.editor_scroll.force_x,
+                c.preview_scroll.force_x,
+                c.preview_scroll.blocks_x.len()
+            ),
+            (None, None, 0),
+            "a tab never scrolled sideways restores nothing"
+        );
+    }
+
 }

@@ -308,6 +308,7 @@ struct TabView {
     sel_active: bool,
     autoscroll: bool,
     hoff: FxHashMap<usize, f32>,
+    pending_x: Option<FxHashMap<usize, f32>>,
 }
 
 struct Cached {
@@ -330,8 +331,6 @@ struct Core {
 
 #[derive(Default)]
 pub struct MarkdownPreview {
-    pub(crate) find: Option<crate::editor::features::PreviewFind>,
-    find_cache: FindCache,
     docs: FxHashMap<PathBuf, DocView>,
     caret: Option<(usize, std::ops::Range<usize>, usize)>,
     inline_html: Option<(bool, bool)>,
@@ -353,6 +352,8 @@ pub struct MarkdownPreview {
     pub image_win: Option<ImageWin>,
     pub diagram_full: Option<diagram::DiagramView>,
     pub diagram_win: Option<diagram::DiagramView>,
+    pub(crate) find: Option<crate::editor::features::PreviewFind>,
+    find_cache: FindCache,
 }
 
 pub struct ImageWin {
@@ -809,6 +810,7 @@ struct Pc<'a> {
     copied: &'a mut Option<(Id, Instant)>,
     hover: &'a mut Option<popup::LinkHover>,
     hoff: &'a mut FxHashMap<usize, f32>,
+    pending_x: &'a mut FxHashMap<usize, f32>,
     find: Option<&'a crate::editor::features::PreviewFind>,
     find_seen: (usize, usize),
     find_cache: &'a mut FindCache,
@@ -995,8 +997,7 @@ fn open_url(pc: &mut Pc, u: &str, new_tab: bool) {
 
 fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
     let lower = u.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
-    {
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
         return Some(Command::OpenUrl(u.to_string()));
     }
     let (p, frag) = match u.split_once('#') {
@@ -1560,7 +1561,7 @@ fn paint_block(
                 let r = Rect::from_min_size(pos2(bx, by), vec2(bw, l.body_h));
                 let mut child =
                     ui.new_child(UiBuilder::new().id_salt(("md-tbl", tab_id, i)).max_rect(r));
-                let min = egui::ScrollArea::horizontal()
+                let min = restore_x(pc, i, egui::ScrollArea::horizontal())
                     .id_salt(("md-tbl-sa", tab_id, i))
                     .auto_shrink([false, false])
                     .show(&mut child, |ui| {
@@ -1801,6 +1802,16 @@ fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task) {
     }
 }
 
+fn restore_x(pc: &mut Pc, i: usize, area: egui::ScrollArea) -> egui::ScrollArea {
+    if pc.embed.is_some() {
+        return area;
+    }
+    match pc.pending_x.remove(&i) {
+        Some(x) => area.horizontal_scroll_offset(x),
+        None => area,
+    }
+}
+
 fn set_hoff(pc: &mut Pc, i: usize, dx: f32) {
     if pc.embed.is_some() {
         return;
@@ -1865,7 +1876,7 @@ fn paint_code(
     let mut dx = 0.0;
     if text_w + 2.0 * CODE_PAD > bw {
         let mut child = ui.new_child(UiBuilder::new().id_salt(("md-code", tab_id, i)).max_rect(r));
-        let min = egui::ScrollArea::horizontal()
+        let min = restore_x(pc, i, egui::ScrollArea::horizontal())
             .id_salt(("md-code-sa", tab_id, i))
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
@@ -1873,8 +1884,8 @@ fn paint_code(
                     ui.allocate_exact_size(vec2(text_w + 2.0 * CODE_PAD, body_h), Sense::hover());
                 let at = rr.min + vec2(CODE_PAD, CODE_PAD);
                 highlight(ui, pc, at, galley, 0);
-                find_marks(ui, pc, at, galley);
                 paint_code_text(ui, at, galley, lines);
+                find_marks(ui, pc, at, galley);
                 rr.min
             })
             .inner;
@@ -1882,8 +1893,8 @@ fn paint_code(
     } else {
         let at = r.min + vec2(CODE_PAD, CODE_PAD);
         highlight(ui, pc, at, galley, 0);
-        find_marks(ui, pc, at, galley);
         paint_code_text(ui, at, galley, lines);
+        find_marks(ui, pc, at, galley);
     }
     set_hoff(pc, i, dx);
     let copy_id = ui.scope_id().with(("md-code-copy", pc.tab_id, i));
@@ -2314,15 +2325,16 @@ impl MarkdownPreview {
         self.core.images.started()
     }
 
-    pub(crate) fn parsed_arc(&self, path: &Path) -> Option<(u64, Arc<Document>)> {
-        let v = self.docs.get(path)?;
-        Some((v.parsed_version, v.doc.clone()?))
-    }
-
     pub fn parsed(&self, path: &Path) -> Option<(u64, &Document)> {
         self.docs
             .get(path)
             .and_then(|d| Some((d.parsed_version, d.doc.as_deref()?)))
+    }
+
+    pub(crate) fn parsed_arc(&self, path: &Path) -> Option<(u64, Arc<Document>)> {
+        self.docs
+            .get(path)
+            .and_then(|d| Some((d.parsed_version, d.doc.clone()?)))
     }
 
     pub fn tops_of(&self, path: &Path) -> Option<&[f32]> {
@@ -2948,6 +2960,13 @@ impl MarkdownPreview {
             .docs
             .get(lc.note)
             .filter(|d| own && text_ok && d.kind == iron_sheets_core::FileKind::Markdown);
+        let pending_x = tv.pending_x.get_or_insert_with(|| {
+            scroll
+                .blocks_x
+                .iter()
+                .map(|&(i, x)| (i as usize, x))
+                .collect()
+        });
         let hoff = &mut tv.hoff;
         let mut painted = 0usize;
         let diagram_open = self.diagram_full.is_some();
@@ -3033,6 +3052,7 @@ impl MarkdownPreview {
                 copied,
                 hover,
                 hoff,
+                pending_x,
                 find,
                 find_seen: (usize::MAX, 0),
                 find_cache,
@@ -3095,6 +3115,18 @@ impl MarkdownPreview {
             );
         });
         let tv = dv.tabs.entry(tab_id).or_default();
+        let mut blocks: Vec<(u32, f32)> = tv
+            .pending_x
+            .iter()
+            .flatten()
+            .chain(&tv.hoff)
+            .map(|(i, x)| (*i as u32, *x))
+            .collect();
+        blocks.sort_by_key(|b| b.0);
+        blocks.dedup_by_key(|b| b.0);
+        if blocks != scroll.blocks_x {
+            scroll.blocks_x = blocks;
+        }
         if tv.sel != sel {
             tv.sel = sel;
             tv.sel_version = dv.parsed_version;
