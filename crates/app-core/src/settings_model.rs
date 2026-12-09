@@ -345,6 +345,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Readable line length in editor",
                     "Code block background in Source view",
                     "Show line numbers",
+                    "Indent guides",
                     "End space (fraction of viewport)",
                     "Top space (fraction of viewport)",
                 ],
@@ -1152,6 +1153,13 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("A gutter left of the source editor"),
         false,
         Kind::Bool(|c| &mut c.show_line_numbers),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Indent guides"),
+        crate::tr_noop!("Draw a thin vertical line at each indentation level in Source and Live"),
+        false,
+        Kind::Bool(|c| &mut c.indent_guides),
     ),
     item(
         S::Editor,

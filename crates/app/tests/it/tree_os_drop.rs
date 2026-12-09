@@ -91,3 +91,121 @@ fn os_files_dropped_on_a_tree_folder_are_copied_there() {
     );
     assert!(!fx.journal().join("Dropped (3).md").exists());
 }
+
+#[test]
+fn an_os_file_from_the_workspace_dropped_on_the_editor_is_linked_with_a_ghost_first() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
+    let welcome = fx.notes().join("Welcome.md");
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(iron_sheets::command::Command::OpenPath {
+            path: welcome.clone(),
+            new_tab: false,
+            line: None,
+        });
+    settle(&mut h);
+    let tabs = h.state_mut().app().state.tabs.tabs.len();
+    let at = "# Welcome\n\nStart".len();
+    let st = &mut h.state_mut().app().state;
+    let tab = st.tabs.active_tab().expect("tab").id;
+    let target = st.ui.editor.caret_rect(tab, at).expect("caret").center();
+    let pic = fx.journal().join("picture.png");
+    hover(&mut h, target, &pic);
+    let ghost = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .editor
+        .drop_ghost()
+        .map(|g| (g.1, g.2.to_string()));
+    assert_eq!(ghost, Some((at, "![[picture.png]]".to_string())));
+    shot(&mut h, "editor_os_drop_ghost");
+    drop_at(&mut h, target, &pic);
+    let st = &mut h.state_mut().app().state;
+    assert!(
+        st.docs
+            .get(&welcome)
+            .is_some_and(|d| d.text.starts_with("# Welcome\n\nStart![[picture.png]] with")),
+        "linked at the ghost"
+    );
+    assert_eq!(st.tabs.tabs.len(), tabs, "not opened as a tab");
+    let outside = fx.dir.path().join("outside.md");
+    std::fs::write(&outside, "# Outside\n").expect("write");
+    hover(&mut h, target, &outside);
+    assert!(h.state_mut().app().state.ui.editor.drop_ghost().is_none());
+    drop_at(&mut h, target, &outside);
+    assert_eq!(
+        h.state_mut().app().state.active_path(),
+        Some(outside),
+        "a file outside the workspace still opens"
+    );
+}
+
+#[test]
+fn several_os_files_on_the_editor_link_the_workspace_ones_and_open_the_rest() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
+    let welcome = fx.notes().join("Welcome.md");
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(iron_sheets::command::Command::OpenPath {
+            path: welcome.clone(),
+            new_tab: false,
+            line: None,
+        });
+    settle(&mut h);
+    let at = "# Welcome\n\nStart".len();
+    let st = &mut h.state_mut().app().state;
+    let tab = st.tabs.active_tab().expect("tab").id;
+    let target = st.ui.editor.caret_rect(tab, at).expect("caret").center();
+    let outside = fx.dir.path().join("outside.md");
+    std::fs::write(&outside, "# Outside\n").expect("write");
+    let files = [
+        fx.journal().join("picture.png"),
+        outside.clone(),
+        fx.notes().join("Ideas.md"),
+    ];
+    h.event(Event::PointerMoved(target));
+    h.input_mut().hovered_files = files
+        .iter()
+        .map(|p| egui::HoveredFile {
+            path: Some(p.clone()),
+            ..Default::default()
+        })
+        .collect();
+    h.step();
+    h.step();
+    let ghost = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .editor
+        .drop_ghost()
+        .map(|g| g.2.to_string());
+    assert_eq!(ghost.as_deref(), Some("![[picture.png]] [[Ideas]]"));
+    h.input_mut().hovered_files.clear();
+    h.input_mut().dropped_files = files
+        .iter()
+        .map(|p| std::sync::Arc::new(OsFile(p.clone())) as std::sync::Arc<dyn egui::DroppedFile + Send + Sync>)
+        .collect();
+    h.step();
+    settle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    assert!(
+        st.docs.get(&welcome).is_some_and(|d| d
+            .text
+            .starts_with("# Welcome\n\nStart![[picture.png]] [[Ideas]] with")),
+        "both workspace files linked in one edit: {:?}", st.docs.get(&welcome).map(|d| d.text.clone())
+    );
+    assert!(
+        st.tabs.tabs.iter().any(|t| t.path == outside),
+        "the outside file opens"
+    );
+}
