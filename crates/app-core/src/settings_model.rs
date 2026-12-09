@@ -184,6 +184,15 @@ pub const SOURCE_CODE_BG: &[(&str, &str)] = &[
     ("line", crate::tr_noop!("Whole line")),
 ];
 
+#[cfg(feature = "updater")]
+pub const SEARCH_ENGINES: &[(&str, &str)] = &[
+    ("", "Brave"),
+    ("duckduckgo", "DuckDuckGo"),
+    ("google", "Google"),
+    ("startpage", "Startpage"),
+    ("custom", crate::tr_noop!("Custom")),
+];
+
 pub const SYNC_ALIGN: &[(&str, &str)] = &[
     ("top", crate::tr_noop!("Top of viewport")),
     ("caret", crate::tr_noop!("Caret position")),
@@ -264,6 +273,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 &[
                     "Open links in a new tab",
                     "Open web links in a browser tab",
+                    "Search engine",
+                    "    Custom search address",
                     "iron-sheets links",
                     "Mouse back/forward buttons",
                 ],
@@ -844,6 +855,26 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Bool(|c| &mut c.web_links_in_tab),
+    ),
+    #[cfg(feature = "webview")]
+    item(
+        S::General,
+        crate::tr_noop!("Search engine"),
+        crate::tr_noop!(
+            "Words typed in a browser tab's address bar that are not a web address are searched here"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.web_search, SEARCH_ENGINES),
+    ),
+    #[cfg(feature = "webview")]
+    item(
+        S::General,
+        crate::tr_noop!("    Custom search address"),
+        crate::tr_noop!(
+            "Used when the search engine is Custom; %s stands for the search words, e.g. https://example.org/search?q=%s"
+        ),
+        false,
+        Kind::Text(|c| &mut c.web_search_url),
     ),
     item(
         S::General,

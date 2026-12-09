@@ -278,7 +278,7 @@ fn page_view(
                         t.parts[i].1.set_partial(at, part, nearest);
                     }
                 }
-                _ if img.size == size => {
+                _ if img.resolution() == size => {
                     tex = Some(tiles::split(img, side).load(ui.ctx(), "web-page", nearest))
                 }
                 _ => {}
@@ -705,5 +705,51 @@ fn page_view(
     }
     for m in msgs {
         state.web.send(tab, m);
+    }
+}
+
+pub fn child_bounds(
+    rect: egui::Rect,
+    to_global: Option<egui::emath::TSTransform>,
+    pixels_per_point: f32,
+) -> (i32, i32, u32, u32) {
+    let r = to_global.map_or(rect, |t| t.mul_rect(rect)) * pixels_per_point;
+    let (x0, y0) = (r.min.x.round() as i32, r.min.y.round() as i32);
+    let (x1, y1) = (r.max.x.round() as i32, r.max.y.round() as i32);
+    (
+        x0,
+        y0,
+        x1.saturating_sub(x0).max(1) as u32,
+        y1.saturating_sub(y0).max(1) as u32,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::child_bounds;
+    use egui::emath::TSTransform;
+    use egui::{Rect, pos2, vec2};
+
+    #[test]
+    fn the_child_window_covers_the_tab_in_physical_pixels() {
+        let tab = Rect::from_min_max(pos2(200.0, 64.5), pos2(900.0, 700.0));
+        assert_eq!(child_bounds(tab, None, 1.0), (200, 65, 700, 635));
+        assert_eq!(
+            child_bounds(tab, None, 1.5 * 1.25),
+            (375, 121, 1313, 1192),
+            "display scale times the app's zoom, not the display scale alone"
+        );
+        let a = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.3, 50.0));
+        let b = Rect::from_min_max(pos2(100.3, 0.0), pos2(200.0, 50.0));
+        let (ax, _, aw, _) = child_bounds(a, None, 1.5);
+        let (bx, _, bw, _) = child_bounds(b, None, 1.5);
+        assert_eq!(ax + aw as i32, bx, "neighbours share an edge without gap");
+        assert_eq!(bx + bw as i32, 300);
+        let moved = TSTransform::from_translation(vec2(10.0, 20.0));
+        assert_eq!(child_bounds(tab, Some(moved), 1.0), (210, 85, 700, 635));
+        assert_eq!(
+            child_bounds(Rect::from_min_size(pos2(5.0, 5.0), vec2(0.0, 0.0)), None, 2.0),
+            (10, 10, 1, 1)
+        );
     }
 }

@@ -307,9 +307,7 @@ impl Win {
         let take_focus =
             (focus_in_egui && !self.egui_focus) || ctx.input(|i| i.pointer.any_pressed());
         self.egui_focus = focus_in_egui;
-        let native = ctx
-            .input(|i| i.viewport().native_pixels_per_point)
-            .unwrap_or_else(|| ctx.pixels_per_point() / ctx.zoom_factor());
+        let ppp = ctx.pixels_per_point();
         for v in &mut self.views {
             let Ok(wv) = &v.wv else { continue };
             let mine = wants.iter().find(|w| w.rg == v.rg && w.tab == v.tab);
@@ -332,11 +330,10 @@ impl Win {
             }
             let show = mine.is_some_and(|w| !covered(ctx, w));
             if let Some(w) = mine.filter(|_| show) {
-                let r = w.rect * native;
-                let (x, y) = (r.min.x.round() as i32, r.min.y.round() as i32);
-                let (cw, ch) = (
-                    r.width().round().max(1.0) as u32,
-                    r.height().round().max(1.0) as u32,
+                let (x, y, cw, ch) = crate::webtab::child_bounds(
+                    w.rect,
+                    ctx.layer_transform_to_global(w.layer),
+                    ppp,
                 );
                 if v.bounds != Some((x, y, cw, ch)) {
                     v.bounds = Some((x, y, cw, ch));
