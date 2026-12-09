@@ -658,3 +658,21 @@ message. `--open-link` as the first argument takes exactly one iron-sheets link 
 paths: a launcher that does not encode `"` cannot inject `--screenshot`, `--workspace` or folder arguments;
 `iron_sheets_core::applink::link_argument`); a link given among ordinary arguments is opened after the workspace loads. Windows registration is
 type-checked only. Limits: [issues/appcore-applink-limits.md](issues/appcore-applink-limits.md).
+
+### Scroll sync in the same frame
+
+Cause of the trailing pane in Split view: egui applies wheel input at the end of `ScrollArea::show`, after the content
+was laid out, so the pane under the pointer painted last frame's offset while its `PaneScroll.offset` already held the
+new one, and `sync` forced the other pane to the new one: the two panes showed positions one wheel step apart in
+every frame of a scroll. `PaneScroll.shown` now holds the offset the pane painted (`scroll_pane_viewport`, the
+viewport's top); `sync` drives the other pane from `shown`, and a change of `shown` without a force counts as a user
+scroll, so both panes paint matching positions in the same frame (the wheel step still shows one frame after the
+event, in both panes). The scroll trace (`render::scroll_sync_smoothness_report`) now records painted offsets;
+position error of the follower against the driver while scrolling 6 px per frame (before -> after): editor drives
+preview max 6.0 / mean 6.0 -> 0.0 / 0.0 px (warm and cold 800-section note, tall blocks), preview drives editor
+max 8.5 / mean 6.0 -> 2.5 / 0.0 px, tall blocks 6.0 / 6.0 -> 0.0 / 0.0 px; at rest 0.0 px in both. Typing at the
+bottom of the editor (`render::typing_sync_report`, 60 keystrokes, the editor scrolls 292 px; sync Top and Caret):
+0.0 px before and after (the editor's own caret scroll is a force, painted in its frame). Frame cost, perf profile,
+1 MB note in Split (`BIGNOTE_SPLIT=1 ... bignote_perf::bignote_1m`, two runs each, before -> after): wheel frame
+median 3.27 / 3.05 -> 3.37 / 3.07 ms, idle 2.80 / 2.64 -> 2.94 / 2.61 ms (noise). A big note's preview still
+re-renders 150 ms after the last keystroke (debounce, by design; small notes parse in the frame).

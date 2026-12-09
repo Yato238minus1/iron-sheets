@@ -1,5 +1,6 @@
 use crate::common::*;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
 use iron_sheets::state::AppState;
 use iron_sheets_core::config::{ThemePref, ViewMode};
@@ -164,7 +165,7 @@ struct Trace {
 
 fn tab_scrolls(h: &mut H) -> (f32, f32) {
     let t = st(h).tabs.active_tab().expect("tab");
-    (t.editor_scroll.offset, t.preview_scroll.offset)
+    (t.editor_scroll.shown, t.preview_scroll.shown)
 }
 
 fn tab_maps(
@@ -440,5 +441,136 @@ fn scroll_sync_smoothness_report() {
                 eprintln!("{i} {:.1} {:.1}", f.0, f.1);
             }
         }
+    }
+}
+
+fn caret_y(h: &mut H) -> (f32, f32, f32) {
+    let t = st(h).tabs.active_tab().expect("tab");
+    let e = &t.editor_scroll;
+    (
+        e.offset + e.anchor.unwrap_or(0.0),
+        e.viewport_h,
+        t.preview_scroll.viewport_h,
+    )
+}
+
+fn typing_trace(align: iron_sheets_core::config::SyncAlign) -> (Trace, Vec<(f32, f32, f32)>) {
+    let fx = Fx::new();
+    std::fs::copy(fx.journal().join("picture.png"), fx.notes().join("pic.png"))
+        .expect("copy image");
+    let p = fx.notes().join("Typing.md");
+    std::fs::write(&p, mixed_note(60)).expect("write");
+    let mut h = ready(&fx, ThemePref::Light, 1.0);
+    st(&mut h).config.sync_align = align;
+    open_split_wait(&mut h, p.clone(), 0);
+    let t0 = Instant::now();
+    while tab_maps(&mut h).1.is_empty() || !background_work(&mut h).is_empty() {
+        h.step();
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "preview never got ready"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let text = st(&mut h).docs.get(&p).expect("doc").text.clone();
+    let at = text.find("## Section 20").expect("section") - 2;
+    st(&mut h)
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(at..at);
+    for _ in 0..30 {
+        h.step();
+    }
+    let (e, vh) = {
+        let t = st(&mut h).tabs.active_tab().expect("tab");
+        (
+            t.editor_scroll
+                .map
+                .y_for_line(text[..at].matches('\n').count() as f32),
+            t.editor_scroll.viewport_h,
+        )
+    };
+    st(&mut h)
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .editor_scroll
+        .force = Some(e - vh * 0.9);
+    for _ in 0..30 {
+        h.step();
+    }
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.step();
+    let (mut frames, mut maps, mut carets) = (Vec::new(), Vec::new(), Vec::new());
+    for k in 0..90 {
+        if k < 60 {
+            if k % 3 == 0 {
+                h.key_press(egui::Key::Enter);
+            }
+            h.event(egui::Event::Text(format!("typed {k} ")));
+        }
+        h.step();
+        frames.push(tab_scrolls(&mut h));
+        maps.push(tab_maps(&mut h));
+        carets.push(caret_y(&mut h));
+    }
+    let (em, pm) = tab_maps(&mut h);
+    (
+        Trace {
+            frames,
+            maps,
+            driven: 60,
+            editor_map: em,
+            preview_map: pm,
+        },
+        carets,
+    )
+}
+
+fn caret_error(t: &Trace, carets: &[(f32, f32, f32)], range: std::ops::Range<usize>) -> (f32, f32) {
+    let mut v = Vec::new();
+    for k in range {
+        let ((e, p), (em, pm), (cy, evh, pvh)) = (t.frames[k], &t.maps[k], carets[k]);
+        let line = em.line_for_y(cy);
+        let want = (cy - e) / evh;
+        let got = (pm.y_for_line(line) - p) / pvh;
+        v.push(((want - got) * pvh).abs());
+    }
+    let max = v.iter().copied().fold(0.0, f32::max);
+    (max, v.iter().sum::<f32>() / v.len().max(1) as f32)
+}
+
+#[test]
+fn typing_sync_report() {
+    use iron_sheets_core::config::SyncAlign;
+    for align in [SyncAlign::Top, SyncAlign::Caret] {
+        let (t, carets) = typing_trace(align);
+        let (e0, e1) = (t.frames[0].0, t.frames[t.driven - 1].0);
+        let n = t.frames.len();
+        let ((lmax, lmean), rest) = match align {
+            SyncAlign::Top => (lag(&t, true), rest_error(&t, true)),
+            SyncAlign::Caret => (
+                caret_error(&t, &carets, 3..t.driven),
+                caret_error(&t, &carets, n - 1..n).0,
+            ),
+        };
+        eprintln!(
+            "typing, sync {align:?}: editor moved {:.0} px; preview position error max {lmax:.1} px, mean {lmean:.1} px, at rest {rest:.1} px",
+            e1 - e0
+        );
+        if std::env::var_os("SOFT").is_some() {
+            continue;
+        }
+        assert!(
+            e1 - e0 > 100.0,
+            "{align:?}: typing at the bottom scrolls the editor"
+        );
+        assert!(
+            lmax <= 1.0,
+            "{align:?}: preview lags the editor by {lmax} px while typing"
+        );
+        assert!(rest < 1.0, "{align:?}: preview rests off its target");
     }
 }
