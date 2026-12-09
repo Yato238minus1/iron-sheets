@@ -46,3 +46,9 @@ pub mod vlinks;
 pub mod webview;
 
 pub use state::{AppOptions, AppState};
+
+pub const REPO: &str = "Yato238minus1/iron-sheets";
+
+pub fn readme_url() -> String {
+    format!("https://github.com/{REPO}/blob/main/README.md")
+}

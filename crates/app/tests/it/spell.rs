@@ -597,3 +597,39 @@ fn editing_a_callout_header_rechecks_its_body() {
     }
 }
 
+#[test]
+fn the_new_spell_and_math_rows_are_in_settings() {
+    let (_fx, mut h, _p) = setup("the fox\n");
+    let st = &mut h.state_mut().app().state;
+    st.settings.open = true;
+    st.settings.search = "Check spelling".into();
+    settle(&mut h);
+    shot(&mut h, "settings_spell_quotes");
+    for label in [
+        "Check spelling inside quotation marks",
+        "Check spelling in quote callouts",
+    ] {
+        h.query_all_by(|n| {
+            n.role() == Role::CheckBox && n.label().is_some_and(|l| l.trim() == label)
+        })
+        .next()
+        .unwrap_or_else(|| panic!("{label} row"))
+        .click();
+        settle(&mut h);
+    }
+    let c = &h.state_mut().app().state.config;
+    assert!(
+        c.spell_quotes && c.spell_quote_callouts,
+        "both were off by default"
+    );
+    h.state_mut().app().state.settings.search = "Fallback math".into();
+    settle(&mut h);
+    shot(&mut h, "settings_math_fallback");
+    assert!(
+        h.query_all_by(|n| n
+            .label()
+            .is_some_and(|l| l.contains("Fallback math syntax for empty blocks")))
+            .next()
+            .is_some()
+    );
+}

@@ -2,7 +2,7 @@
 
 ## Before the first release
 
-Set the GitHub repository in one place: `REPO` in `crates/app-core/src/update.rs` (now the placeholder `OWNER/iron-sheets`). The in-app updater asks `https://api.github.com/repos/<REPO>/releases/latest`; with the placeholder the daily startup check is skipped and "Check for updates" fails with a 404.
+The GitHub repository is set in one place: `REPO` in `crates/app-core/src/lib.rs` (`Yato238minus1/iron-sheets`). The in-app updater asks `https://api.github.com/repos/<REPO>/releases/latest`; until the first release exists there, the API answers 404: the daily startup check stays silent, while "Check for updates" shows "no release is published yet" with Retry.
 
 ## Cutting a release
 

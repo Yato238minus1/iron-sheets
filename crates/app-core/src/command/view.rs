@@ -106,9 +106,11 @@ pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
         OpenSettings => {
             state.settings.open = true;
         }
-        About => state
-            .status
-            .info(format!("iron sheets {}", env!("CARGO_PKG_VERSION"))),
+        About => state.notify(
+            format!("iron sheets {}", env!("CARGO_PKG_VERSION")),
+            Some((tr("README"), Command::OpenUrl(crate::readme_url()))),
+            10,
+        ),
         _ => {}
     }
 }

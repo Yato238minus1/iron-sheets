@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const REPO: &str = "OWNER/iron-sheets";
-pub const REPO_SET: bool = !matches!(REPO.as_bytes(), [b'O', b'W', b'N', b'E', b'R', b'/', ..]);
+pub use crate::REPO;
+pub const NO_RELEASE: &str = crate::tr_noop!("no release is published yet");
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub const SUMS: &str = "SHA256SUMS";
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -250,6 +250,9 @@ pub fn poll<U>(st: &mut AppState<U>) {
             }
             Msg::Checked(Err(e)) if !u.manual => {
                 u.phase = Phase::Idle;
+                if e == tr(NO_RELEASE) {
+                    continue;
+                }
                 st.status.error(fill(
                     tr("Update check failed: {error}"),
                     &[("error", &e)],
@@ -289,7 +292,10 @@ pub fn http() -> Fetch {
         if url.starts_with("https://api.github.com/") {
             req = req.set("Accept", "application/vnd.github+json");
         }
-        let resp = req.call().map_err(|e| e.to_string())?;
+        let resp = req.call().map_err(|e| match e {
+            ureq::Error::Status(404, _) if url == api_url() => tr(NO_RELEASE).to_string(),
+            e => e.to_string(),
+        })?;
         let total = resp
             .header("Content-Length")
             .and_then(|v| v.parse().ok());

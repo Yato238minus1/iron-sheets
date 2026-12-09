@@ -202,7 +202,10 @@ pub const SYNC_ALIGN: &[(&str, &str)] = &[
 pub const UPDATE_MODES: &[(&str, &str)] = &[
     ("off", crate::tr_noop!("Off")),
     ("", crate::tr_noop!("Check and notify")),
-    ("auto", crate::tr_noop!("Download and install automatically")),
+    (
+        "auto",
+        crate::tr_noop!("Download and install automatically"),
+    ),
 ];
 
 pub const UNTITLED_VIEWS: &[(&str, &str)] = &[
@@ -276,8 +279,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Open web links in a browser tab",
                     "Search engine",
                     "    Custom search address",
-                    "iron-sheets links",
                     "Mouse back/forward buttons",
+                    "iron-sheets links",
                 ],
             ),
             (
@@ -468,6 +471,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 &[
                     "Render math in Markdown",
                     "Math syntax",
+                    "Fallback math syntax for empty blocks",
                     "Lenient inline math",
                     "Label display math with its syntax",
                     "Label inline math with its syntax",
@@ -567,7 +571,11 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
             ),
             (
                 crate::tr_noop!("Symbols & fonts"),
-                &["Symbol panel insert mode", "Use system fonts"],
+                &[
+                    "Symbol panel insert mode",
+                    "Fallback math syntax for empty blocks",
+                    "Use system fonts",
+                ],
             ),
         ],
     ),
@@ -779,9 +787,7 @@ pub static ITEMS: &[Item] = &[
     item(
         S::General,
         crate::tr_noop!("Keep the tab of a deleted note"),
-        crate::tr_noop!(
-            "A note deleted while open leaves its tab showing the new-tab page instead of closing it"
-        ),
+        crate::tr_noop!("A note deleted while open leaves its tab showing the new-tab page instead of closing it"),
         false,
         Kind::Bool(|c| &mut c.keep_tab_on_delete),
     ),
@@ -1183,7 +1189,7 @@ pub static ITEMS: &[Item] = &[
         S::Toolbars,
         crate::tr_noop!("Menu bar: sidebar button"),
         crate::tr_noop!(
-            "Shows the sidebar from the top-left corner while hidden, and hides it from the sidebar; Ctrl+B and the View menu stay"
+            "Shows and hides the sidebar, left of the File menu; Ctrl+B and the View menu stay"
         ),
         false,
         Kind::Bool(|c| &mut c.status_sidebar_button),
@@ -1262,7 +1268,9 @@ pub static ITEMS: &[Item] = &[
     item(
         S::Editor,
         crate::tr_noop!("Indent guides"),
-        crate::tr_noop!("Draw a thin vertical line at each indentation level in Source and Live"),
+        crate::tr_noop!(
+            "Thin vertical lines at each indentation level (tab width) in the Source and Live editor"
+        ),
         false,
         Kind::Bool(|c| &mut c.indent_guides),
     ),
@@ -1544,6 +1552,15 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Preview,
+        crate::tr_noop!("Fallback math syntax for empty blocks"),
+        crate::tr_noop!(
+            "With Math syntax Auto, a symbol inserted into an empty formula ($$ $$) has nothing to detect the syntax from; it is written in this one"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.math_empty_syntax, MATH_FALLBACKS),
+    ),
+    item(
+        S::Preview,
         crate::tr_noop!("Lenient inline math"),
         crate::tr_noop!(
             "$NN dot $ is a formula too (plain words with a space before the closing $, as Typst symbol names are); off, such text stays text, as $PATH are $ should. Markdown itself never takes a $ after a space as a closer"
@@ -1813,7 +1830,9 @@ pub static ITEMS: &[Item] = &[
     item(
         S::Files,
         crate::tr_noop!("Exclude patterns"),
-        crate::tr_noop!("Globs such as node_modules, *.bak, drafts/**"),
+        crate::tr_noop!(
+            "Left out of everything: tree, quick open, index, links and search. Globs such as node_modules, *.bak, drafts/**"
+        ),
         false,
         Kind::Lines(|c| &mut c.exclude_globs, None),
     ),
@@ -2001,7 +2020,7 @@ pub static ITEMS: &[Item] = &[
         S::Extensions,
         crate::tr_noop!("    Personal word list"),
         crate::tr_noop!(
-            "Spell check: words you added with Add to dictionary; they are right in every language. One word per line in this file"
+            "Spell check: words you added with Add to dictionary; they are right in every language. One entry per line in this file; a word with its forms is the word, a slash and the endings: zeilenbasiert/e,es,en,er,em"
         ),
         false,
         Kind::SpellWords,
@@ -2134,6 +2153,8 @@ pub fn highlight_limit() -> usize {
 pub fn set_highlight_limit(bytes: usize) {
     HIGHLIGHT_LIMIT.store(bytes, std::sync::atomic::Ordering::Relaxed);
 }
+
+pub const MATH_FALLBACKS: &[(&str, &str)] = &[("latex", "LaTeX"), ("typst", "Typst")];
 
 pub const SYMBOL_MODES: &[(&str, &str)] = &[
     ("auto", crate::tr_noop!("Auto")),
@@ -2991,9 +3012,10 @@ pub fn matching_commands(query: &str) -> usize {
 fn keywords(label: &str) -> &'static str {
     match label {
         "Markdown preview engine" | "Typst embeds show" => "typst pdf compile",
-        "Render math in Markdown" | "Math syntax" | "Lenient inline math" => {
-            "typst latex formula equation"
-        }
+        "Render math in Markdown"
+        | "Math syntax"
+        | "Lenient inline math"
+        | "Fallback math syntax for empty blocks" => "typst latex formula equation",
         "Embeds" | "Maximum embed depth" | "Maximum embed height (rows)" => {
             "transclusion embed note"
         }
@@ -3131,6 +3153,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn caret_colours_parse_like_the_colour_picker_writes_them() {
+        assert_eq!(parse_rgb("#ff8000"), Some([255, 128, 0]));
+        assert_eq!(parse_rgb(" #FF8000 "), Some([255, 128, 0]));
+        assert_eq!(parse_rgb("#f80"), Some([255, 136, 0]));
+        for bad in [
+            "", "ff8000", "#ff80", "#ff80001", "#gg0000", "#ffé00", "#+f+f+f", "#+ff",
+        ] {
+            assert_eq!(parse_rgb(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn path_rows_report_missing_outside_and_the_nearest_folder() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("vault");
@@ -3188,6 +3222,74 @@ mod tests {
     }
 
     #[test]
+    fn a_list_item_is_edited_in_place() {
+        let mut l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        assert!(edit_line(&mut l, 1, "  bb "));
+        assert_eq!(l, ["a", "bb", "c"]);
+        assert!(!edit_line(&mut l, 1, "bb"), "unchanged");
+        assert!(!edit_line(&mut l, 1, "c"), "no duplicate");
+        assert_eq!(l, ["a", "bb", "c"]);
+        assert!(edit_line(&mut l, 0, "  "), "empty removes the item");
+        assert_eq!(l, ["bb", "c"]);
+        assert!(!edit_line(&mut l, 9, "x"), "stale index");
+        assert_eq!(l, ["bb", "c"]);
+    }
+
+    #[test]
+    fn edits_find_their_item_by_its_text_and_a_new_edit_keeps_the_old_one() {
+        let mut l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let mut s = SettingsUi::default();
+        s.start_edit("L", "c");
+        s.editing.as_mut().expect("editing").text = "c2".into();
+        s.start_edit("L", "a");
+        assert!(s.editing.as_ref().is_some_and(|e| e.is("L", "a")));
+        assert!(remove_line(&mut l, "b"), "another action in the same frame");
+        for e in s.take_done("L") {
+            assert!(commit_line(&mut l, &e));
+        }
+        assert_eq!(l, ["a", "c2"]);
+        assert!(s.edits_done.is_empty());
+        let gone = LineEdit {
+            text: "x".into(),
+            ..LineEdit::new("L", "zzz")
+        };
+        assert!(!commit_line(&mut l, &gone), "its item is gone");
+        assert_eq!(l, ["a", "c2"]);
+    }
+
+    #[test]
+    fn a_cancelled_browse_gives_the_focus_back_to_the_edit() {
+        use crate::dialogs::Pick;
+        let mut cfg = AppConfig::default();
+        let mut s = SettingsUi::default();
+        s.start_edit("    Only these folders", "a");
+        s.editing.as_mut().expect("editing").fresh = false;
+        let tx = s.start_browse("    Only these folders");
+        tx.send(Pick::Cancelled).expect("send");
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[]), Ok(false));
+        assert!(s.editing.as_ref().is_some_and(|e| e.fresh));
+    }
+
+    #[test]
+    fn browse_while_editing_a_path_item_replaces_that_item() {
+        use crate::dialogs::Pick;
+        let root = PathBuf::from("/w");
+        let mut cfg = AppConfig {
+            vlinks_folders: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        let mut s = SettingsUi {
+            editing: Some(LineEdit::new("    Only these folders", "a")),
+            ..Default::default()
+        };
+        let tx = s.start_browse("    Only these folders");
+        tx.send(Pick::Folder(root.join("c"))).expect("send");
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[root]), Ok(true));
+        assert_eq!(cfg.vlinks_folders, ["c", "b"]);
+        assert!(s.editing.is_none(), "the edit is done");
+    }
+
+    #[test]
     fn browse_result_fills_the_row_it_was_started_for() {
         use crate::dialogs::Pick;
         let root = PathBuf::from("/w");
@@ -3196,13 +3298,13 @@ mod tests {
         let send = |s: &mut SettingsUi, label: &'static str, p: Pick| {
             s.start_browse(label).send(p).expect("send");
         };
-        assert_eq!(poll_browse(&mut s, &mut cfg, &[root.clone()]), Ok(false));
+        assert_eq!(poll_browse(&mut s, &mut cfg, std::slice::from_ref(&root)), Ok(false));
         send(
             &mut s,
             "    Only these folders",
             Pick::Folder(root.join("a").join("b")),
         );
-        assert_eq!(poll_browse(&mut s, &mut cfg, &[root.clone()]), Ok(true));
+        assert_eq!(poll_browse(&mut s, &mut cfg, std::slice::from_ref(&root)), Ok(true));
         assert_eq!(cfg.vlinks_folders, ["a/b"]);
         assert!(s.browse.is_none());
         send(
@@ -3211,25 +3313,25 @@ mod tests {
             Pick::Folder(root.join("a").join("b")),
         );
         assert_eq!(
-            poll_browse(&mut s, &mut cfg, &[root.clone()]),
+            poll_browse(&mut s, &mut cfg, std::slice::from_ref(&root)),
             Ok(false),
             "no duplicate"
         );
         send(
             &mut s,
-            "New-tab background image",
+            "New-tab background images",
             Pick::Files(vec![PathBuf::from("/i.png")]),
         );
-        assert_eq!(poll_browse(&mut s, &mut cfg, &[root.clone()]), Ok(true));
+        assert_eq!(poll_browse(&mut s, &mut cfg, std::slice::from_ref(&root)), Ok(true));
         assert_eq!(
-            cfg.newtab_image,
-            PathBuf::from("/i.png").display().to_string()
+            cfg.newtab_images,
+            [PathBuf::from("/i.png").display().to_string()]
         );
-        send(&mut s, "New-tab background image", Pick::Cancelled);
-        assert_eq!(poll_browse(&mut s, &mut cfg, &[root.clone()]), Ok(false));
-        send(&mut s, "New-tab background image", Pick::FilesUnavailable);
-        assert!(poll_browse(&mut s, &mut cfg, &[root.clone()]).is_err());
-        drop(s.start_browse("New-tab background image"));
+        send(&mut s, "New-tab background images", Pick::Cancelled);
+        assert_eq!(poll_browse(&mut s, &mut cfg, std::slice::from_ref(&root)), Ok(false));
+        send(&mut s, "New-tab background images", Pick::FilesUnavailable);
+        assert!(poll_browse(&mut s, &mut cfg, std::slice::from_ref(&root)).is_err());
+        drop(s.start_browse("New-tab background images"));
         assert_eq!(poll_browse(&mut s, &mut cfg, &[root]), Ok(false));
         assert!(s.browse.is_none(), "a dead picker thread frees the button");
     }
@@ -3351,74 +3453,6 @@ mod tests {
     }
 
     #[test]
-    fn a_list_item_is_edited_in_place() {
-        let mut l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
-        assert!(edit_line(&mut l, 1, "  bb "));
-        assert_eq!(l, ["a", "bb", "c"]);
-        assert!(!edit_line(&mut l, 1, "bb"), "unchanged");
-        assert!(!edit_line(&mut l, 1, "c"), "no duplicate");
-        assert_eq!(l, ["a", "bb", "c"]);
-        assert!(edit_line(&mut l, 0, "  "), "empty removes the item");
-        assert_eq!(l, ["bb", "c"]);
-        assert!(!edit_line(&mut l, 9, "x"), "stale index");
-        assert_eq!(l, ["bb", "c"]);
-    }
-
-    #[test]
-    fn edits_find_their_item_by_its_text_and_a_new_edit_keeps_the_old_one() {
-        let mut l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
-        let mut s = SettingsUi::default();
-        s.start_edit("L", "c");
-        s.editing.as_mut().expect("editing").text = "c2".into();
-        s.start_edit("L", "a");
-        assert!(s.editing.as_ref().is_some_and(|e| e.is("L", "a")));
-        assert!(remove_line(&mut l, "b"), "another action in the same frame");
-        for e in s.take_done("L") {
-            assert!(commit_line(&mut l, &e));
-        }
-        assert_eq!(l, ["a", "c2"]);
-        assert!(s.edits_done.is_empty());
-        let gone = LineEdit {
-            text: "x".into(),
-            ..LineEdit::new("L", "zzz")
-        };
-        assert!(!commit_line(&mut l, &gone), "its item is gone");
-        assert_eq!(l, ["a", "c2"]);
-    }
-
-    #[test]
-    fn a_cancelled_browse_gives_the_focus_back_to_the_edit() {
-        use crate::dialogs::Pick;
-        let mut cfg = AppConfig::default();
-        let mut s = SettingsUi::default();
-        s.start_edit("    Only these folders", "a");
-        s.editing.as_mut().expect("editing").fresh = false;
-        let tx = s.start_browse("    Only these folders");
-        tx.send(Pick::Cancelled).expect("send");
-        assert_eq!(poll_browse(&mut s, &mut cfg, &[]), Ok(false));
-        assert!(s.editing.as_ref().is_some_and(|e| e.fresh));
-    }
-
-    #[test]
-    fn browse_while_editing_a_path_item_replaces_that_item() {
-        use crate::dialogs::Pick;
-        let root = PathBuf::from("/w");
-        let mut cfg = AppConfig {
-            vlinks_folders: vec!["a".into(), "b".into()],
-            ..Default::default()
-        };
-        let mut s = SettingsUi {
-            editing: Some(LineEdit::new("    Only these folders", "a")),
-            ..Default::default()
-        };
-        let tx = s.start_browse("    Only these folders");
-        tx.send(Pick::Folder(root.join("c"))).expect("send");
-        assert_eq!(poll_browse(&mut s, &mut cfg, &[root]), Ok(true));
-        assert_eq!(cfg.vlinks_folders, ["c", "b"]);
-        assert!(s.editing.is_none(), "the edit is done");
-    }
-
-    #[test]
     fn choosing_a_theme_or_mode_ends_a_pending_theme_migration() {
         let (_d, mut state) = crate::test_support::state_with(&[]);
         state.config.themes_rev = 0;
@@ -3475,7 +3509,7 @@ mod tests {
             "    Live button",
             "    Split button",
             "    Preview button",
-            "Status bar: sidebar button",
+            "Menu bar: sidebar button",
             "Status bar: workspace name",
             "Status bar: note count",
             "Status bar: save state",

@@ -373,3 +373,71 @@ fn a_rotated_arrow_is_recognised_and_the_toolbar_is_one_row() {
     }
     shot(&mut h, "symbols_rotated_arrow_toolbar");
 }
+
+#[test]
+fn a_symbol_in_an_empty_formula_uses_the_fallback_syntax() {
+    use iron_sheets_core::config::MathFallback;
+    let fx = Fx::new();
+    let src = "Some text.\n\n$$\n\n$$\n";
+    let path = fx.notes().join("Empty.md");
+    std::fs::write(&path, src).expect("write note");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.get_all_by_label("Empty.md")
+        .next()
+        .expect("Empty.md in tree")
+        .click();
+    settle(&mut h);
+    open_symbols(&mut h);
+    let at = src.find("$$\n\n").expect("block") + 3;
+    let insert = |h: &mut H| -> String {
+        let text = |h: &mut H| {
+            h.state_mut()
+                .app()
+                .state
+                .docs
+                .get(&path)
+                .expect("doc")
+                .text
+                .clone()
+        };
+        let before = text(h);
+        if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+            t.cursor = Some(at..at);
+        }
+        h.get_by_label("Search symbols by name").click();
+        settle(h);
+        h.get_by_label("Search symbols by name").type_text("alpha");
+        settle(h);
+        h.key_press(egui::Key::ArrowDown);
+        settle(h);
+        h.key_press(egui::Key::Enter);
+        settle(h);
+        let after = text(h);
+        h.state_mut().app().state.ui.symbols.query.clear();
+        h.state_mut()
+            .app()
+            .state
+            .docs
+            .get_mut(&path)
+            .expect("doc")
+            .apply_edit(0..after.len(), &before);
+        settle(h);
+        after[at..after.len() - (before.len() - at)].to_string()
+    };
+    let got = insert(&mut h);
+    assert!(got.starts_with('\\'), "LaTeX by default: {got:?}");
+    shot(&mut h, "symbols_empty_formula_latex");
+    h.state_mut().app().state.config.math_empty_syntax = MathFallback::Typst;
+    let got = insert(&mut h);
+    assert!(
+        got.to_lowercase().starts_with("alpha") && !got.contains('#'),
+        "Typst when chosen: {got:?}"
+    );
+}

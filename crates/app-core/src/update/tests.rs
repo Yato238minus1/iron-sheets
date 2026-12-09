@@ -252,3 +252,19 @@ fn a_failed_background_check_is_only_a_status_error() {
     assert!(!st.update.visible);
     assert!(st.status.current().is_some_and(|m| m.error && m.text.contains("offline")));
 }
+
+#[test]
+fn no_release_yet_is_silent_at_startup_and_reported_when_asked() {
+    let no_release: Fetch = Arc::new(|_: &str, _: Progress| Err(tr(NO_RELEASE).to_string()));
+    let (_dir, mut st) = state_with(&[]);
+    st.update.startup = true;
+    st.update.set_fetch(no_release.clone());
+    on_start(&mut st);
+    wait(&mut st, |p| *p == Phase::Idle);
+    assert!(!st.update.visible);
+    assert!(st.status.current().is_none(), "startup stays silent");
+    run(&mut st, Op::Check);
+    wait(&mut st, |p| matches!(p, Phase::Failed(_)));
+    assert!(st.update.visible, "a manual check reports it");
+    assert_eq!(st.update.phase, Phase::Failed(tr(NO_RELEASE).to_string()));
+}

@@ -60,6 +60,9 @@ pub fn notice(ui: &Ui, state: &AppState, out: &mut Vec<Command>) {
                             out.push(Command::Update(op));
                         }
                     }
+                    if crate::statusbar::close_toast(ui) {
+                        out.push(Command::Update(Op::Later));
+                    }
                 });
             });
         });

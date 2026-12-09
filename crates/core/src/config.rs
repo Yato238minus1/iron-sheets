@@ -138,6 +138,9 @@ choice!(
     SyncAlign { Top = "top", Caret = "caret" }
 );
 choice!(
+    MathFallback { Latex = "latex", Typst = "typst" }
+);
+choice!(
     SourceCodeBg { Text = "", Line = "line" }
 );
 choice!(
@@ -393,6 +396,7 @@ pub struct AppConfig {
     pub tab_width: u8,
     pub tab_spaces: bool,
     pub math_syntax: MathSyntax,
+    pub math_empty_syntax: MathFallback,
     pub math_lenient_inline: bool,
     pub math_badge_block: bool,
     pub math_badge_inline: bool,
@@ -603,6 +607,7 @@ impl Default for AppConfig {
             tab_width: 2,
             tab_spaces: true,
             math_syntax: MathSyntax::Auto,
+            math_empty_syntax: MathFallback::Latex,
             math_lenient_inline: false,
             math_badge_block: false,
             math_badge_inline: false,
@@ -936,6 +941,28 @@ mod tests {
     }
 
     #[test]
+    fn old_config_without_caret_colour_options_gets_their_defaults() {
+        let (c, note) = AppConfig::from_json(br#"{"collab_name": "Ann"}"#, "t");
+        assert!(note.is_none());
+        assert_eq!(
+            (
+                c.collab_name.as_str(),
+                c.collab_color.as_str(),
+                c.collab_caret_anim
+            ),
+            ("Ann", "", true)
+        );
+        let (c, _) = AppConfig::from_json(
+            br##"{"collab_color": "#ff8000", "collab_caret_anim": false}"##,
+            "t",
+        );
+        assert_eq!(
+            (c.collab_color.as_str(), c.collab_caret_anim),
+            ("#ff8000", false)
+        );
+    }
+
+    #[test]
     fn typst_embed_defaults_to_pages_and_roundtrips() {
         let (c, note) = AppConfig::from_json(br#"{"embed_max_depth": 3}"#, "t");
         assert!(note.is_none() && c.typst_embed == TypstEmbed::Pages);
@@ -1025,6 +1052,93 @@ mod tests {
     }
 
     #[test]
+    fn dark_mode_has_choice_ids() {
+        let mut t = ThemePref::Dark;
+        assert_eq!(t.id(), "dark");
+        t.set_id("light");
+        assert_eq!((t, t.id()), (ThemePref::Light, "light"));
+        t.set_id("");
+        assert_eq!(t, ThemePref::System);
+        t.set_id("nonsense");
+        assert_eq!(t, ThemePref::System);
+    }
+
+    #[test]
+    fn old_one_variant_theme_keeps_its_look_as_the_dark_mode() {
+        let old = |j: &str| AppConfig::from_json(j.as_bytes(), "t").0;
+        let c = old(r#"{"theme": "Dark", "theme_file": "sepia"}"#);
+        assert_eq!(
+            (c.theme, c.theme_file.as_str(), c.themes_rev),
+            (ThemePref::Light, "sepia", 1)
+        );
+        assert_eq!(
+            old(r#"{"theme": "System", "theme_file": "fjord"}"#).theme,
+            ThemePref::Dark
+        );
+        assert_eq!(old(r#"{"theme": "Light"}"#).theme, ThemePref::Light);
+        let gone = old(r#"{"theme": "Light", "theme_file": "gone"}"#);
+        assert_eq!(
+            (gone.theme, gone.themes_rev),
+            (ThemePref::Light, 0),
+            "an unreadable theme retries the migration next start"
+        );
+        assert_eq!(old(r#"{"theme": "Dark"}"#).themes_rev, 1);
+        assert_eq!(
+            old(r#"{"theme": "Dark", "theme_file": "sepia", "themes_rev": 1}"#).theme,
+            ThemePref::Dark,
+            "new configs keep the chosen mode"
+        );
+        let saved = serde_json::to_string(&old(r#"{"theme_file": "sepia"}"#)).unwrap();
+        assert_eq!(
+            AppConfig::from_json(saved.as_bytes(), "t").0.theme,
+            ThemePref::Light
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(tmp.path());
+        let themes = crate::themes::themes_dir(&dirs);
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("paper.toml"), "base = \"light\"").unwrap();
+        std::fs::write(themes.join("duo.toml"), "[colors.dark]\n[colors.light]\n").unwrap();
+        std::fs::write(themes.join("later.toml"), "= =").unwrap();
+        std::fs::write(
+            AppConfig::file(&dirs),
+            r#"{"theme": "Dark", "theme_file": "later"}"#,
+        )
+        .unwrap();
+        assert_eq!(AppConfig::load(&dirs).themes_rev, 0, "a broken file retries");
+        std::fs::write(themes.join("later.toml"), "base = \"light\"").unwrap();
+        assert_eq!(AppConfig::load(&dirs).theme, ThemePref::Light, "and migrates once it loads");
+        for (id, want) in [("paper", ThemePref::Light), ("duo", ThemePref::Dark)] {
+            std::fs::write(
+                AppConfig::file(&dirs),
+                format!(r#"{{"theme": "Dark", "theme_file": "{id}"}}"#),
+            )
+            .unwrap();
+            assert_eq!(AppConfig::load(&dirs).theme, want, "{id}");
+        }
+    }
+
+    #[test]
+    fn note_exts_and_newtab_images_default_and_old_single_image_migrates() {
+        let (c, _) = AppConfig::from_json(br#"{"theme": "Dark"}"#, "t");
+        assert_eq!(c.note_exts, ["md", "typ", "txt"]);
+        assert_eq!(c.note_ext, "md");
+        assert!(c.newtab_images.is_empty() && c.newtab_image.is_empty());
+        let (c, _) = AppConfig::from_json(
+            br#"{"newtab_image": "a.png", "newtab_images": ["b.png"]}"#,
+            "t",
+        );
+        assert_eq!(c.newtab_images, ["b.png", "a.png"]);
+        assert!(c.newtab_image.is_empty());
+        let (c, _) = AppConfig::from_json(
+            br#"{"newtab_image": "a.png", "newtab_images": ["a.png"]}"#,
+            "t",
+        );
+        assert_eq!(c.newtab_images, ["a.png"]);
+    }
+
+    #[test]
     fn plugin_grants_default_roundtrip_and_tolerate_bad_entries() {
         let (c, note) = AppConfig::from_json(br#"{"theme": "Dark"}"#, "t");
         assert!(note.is_none() && c.module_plugins && c.plugins.is_empty());
@@ -1069,6 +1183,25 @@ mod tests {
     }
 
     #[test]
+    fn search_spell_and_math_fallback_fields_default_and_roundtrip() {
+        let (c, _) = AppConfig::from_json(b"{}", "t");
+        assert!(!c.find_regex && !c.search_regex);
+        assert!(!c.spell_quotes && !c.spell_quote_callouts);
+        assert_eq!(c.math_empty_syntax, MathFallback::Latex);
+        let (c, _) = AppConfig::from_json(
+            br#"{"find_regex":true,"search_regex":true,"spell_quotes":true,"spell_quote_callouts":true,"math_empty_syntax":"typst"}"#,
+            "t",
+        );
+        assert!(c.find_regex && c.search_regex);
+        assert!(c.spell_quotes && c.spell_quote_callouts);
+        assert_eq!(c.math_empty_syntax, MathFallback::Typst);
+        let json = serde_json::to_string(&c).expect("json");
+        assert!(json.contains(r#""math_empty_syntax":"typst""#), "{json}");
+        let (c, _) = AppConfig::from_json(br#"{"math_empty_syntax":"Auto"}"#, "t");
+        assert_eq!(c.math_empty_syntax, MathFallback::Latex);
+    }
+
+    #[test]
     fn update_mode_defaults_to_notify_and_unknown_values_fall_back() {
         let (c, _) = AppConfig::from_json(br#"{"update_mode":"auto","update_checked":5}"#, "t");
         assert_eq!((c.update_mode, c.update_checked), (UpdateMode::Auto, 5));
@@ -1104,6 +1237,35 @@ mod tests {
     }
 
     #[test]
+    fn web_search_defaults_to_brave_and_roundtrips() {
+        let d = AppConfig::default();
+        assert_eq!(
+            d.web_search.template(&d.web_search_url),
+            "https://search.brave.com/search?q=%s"
+        );
+        let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
+        assert!(note.is_none() && old.web_search == SearchEngine::Brave);
+        let c = AppConfig {
+            web_search: SearchEngine::Custom,
+            web_search_url: " https://s.example/?q=%s ".into(),
+            ..Default::default()
+        };
+        let (back, note) = AppConfig::from_json(&serde_json::to_vec(&c).unwrap(), "t");
+        assert!(note.is_none());
+        assert_eq!(
+            back.web_search.template(&back.web_search_url),
+            "https://s.example/?q=%s"
+        );
+        for (e, host) in [
+            (SearchEngine::DuckDuckGo, "duckduckgo.com"),
+            (SearchEngine::Google, "google.com"),
+            (SearchEngine::Startpage, "startpage.com"),
+        ] {
+            assert!(e.template("").contains(host) && e.template("").ends_with("=%s"));
+        }
+    }
+
+    #[test]
     fn old_ligatures_key_loads_into_the_module() {
         let d = AppConfig::default();
         assert!(d.module_ligatures && d.ligatures_in_preview && !d.ligatures_in_code);
@@ -1133,6 +1295,21 @@ mod tests {
         };
         let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
         assert!(back.tree_highlight_link);
+    }
+
+    #[test]
+    fn hide_globs_and_folder_search_default_for_old_configs() {
+        let c = AppConfig::from_json(br#"{"exclude_globs": ["assets"]}"#, "t").0;
+        assert_eq!(c.exclude_globs, ["assets"]);
+        assert!(c.tree_hide_globs.is_empty());
+        assert!(c.quick_open_folders);
+        let c = AppConfig::from_json(
+            br#"{"tree_hide_globs": ["assets"], "quick_open_folders": false}"#,
+            "t",
+        )
+        .0;
+        assert_eq!(c.tree_hide_globs, ["assets"]);
+        assert!(!c.quick_open_folders);
     }
 
     #[test]
@@ -1176,6 +1353,122 @@ mod tests {
         };
         let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
         assert!(!back.confirm_trash);
+    }
+
+    #[test]
+    fn keep_tab_on_delete_defaults_true_for_old_configs_and_roundtrips() {
+        assert!(AppConfig::default().keep_tab_on_delete);
+        assert!(
+            AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t")
+                .0
+                .keep_tab_on_delete
+        );
+        let c = AppConfig {
+            keep_tab_on_delete: false,
+            ..Default::default()
+        };
+        let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
+        assert!(!back.keep_tab_on_delete);
+    }
+
+    fn geom(x: f32, y: f32, width: f32, height: f32) -> AuxWindowGeom {
+        AuxWindowGeom {
+            width,
+            height,
+            x: Some(x),
+            y: Some(y),
+            open: true,
+        }
+    }
+
+    const MAIN: ScreenRect = ScreenRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1920.0,
+        h: 1040.0,
+    };
+    const FHD: Option<(f32, f32)> = Some((1920.0, 1080.0));
+
+    #[test]
+    fn a_saved_window_between_monitors_is_centred_over_the_main_window() {
+        let saved = geom(2998.0002, 380.00003, 1336.0, 792.0);
+        let p = saved.place(Some(MAIN), FHD);
+        assert_eq!((p.x, p.y), (Some(292.0), Some(124.0)));
+        assert_eq!((p.width, p.height, p.open), (1336.0, 792.0, true));
+        let straddling = geom(1500.0, 100.0, 800.0, 600.0);
+        assert_eq!(straddling.place(Some(MAIN), FHD).x, Some(560.0));
+    }
+
+    #[test]
+    fn a_saved_window_on_the_main_windows_monitor_keeps_its_place() {
+        let on_main = geom(100.0, 50.0, 760.0, 560.0);
+        assert_eq!(on_main.place(Some(MAIN), FHD), on_main);
+        let border = geom(-7.0, -7.0, 760.0, 560.0);
+        assert_eq!(border.place(Some(MAIN), FHD), border, "invisible borders");
+        let right = ScreenRect { x: 1920.0, ..MAIN };
+        let there = geom(2100.0, 100.0, 760.0, 560.0);
+        assert_eq!(there.place(Some(right), FHD), there);
+        assert_eq!(on_main.place(Some(right), FHD).x, Some(2500.0));
+    }
+
+    #[test]
+    fn broken_or_unknown_places_are_not_restored() {
+        for (x, y) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (-32000.0, -32000.0)] {
+            let p = geom(x, y, 760.0, 560.0).place(Some(MAIN), FHD);
+            assert_eq!((p.x, p.y), (Some(580.0), Some(240.0)), "{x} {y}");
+        }
+        let p = geom(100.0, 100.0, 760.0, 560.0).place(None, None);
+        assert_eq!(
+            (p.x, p.y),
+            (None, None),
+            "no main window yet: the OS places it"
+        );
+        let p = geom(100.0, 100.0, f32::NAN, -5.0).place(Some(MAIN), FHD);
+        assert_eq!((p.width, p.height), (760.0, 560.0));
+    }
+
+    #[test]
+    fn a_window_larger_than_the_monitor_shrinks_and_keeps_its_title_bar_visible() {
+        let small = ScreenRect {
+            x: 0.0,
+            y: 300.0,
+            w: 800.0,
+            h: 400.0,
+        };
+        let p = geom(5000.0, 0.0, 3000.0, 1500.0).place(Some(small), FHD);
+        assert_eq!((p.width, p.height), (1920.0, 1080.0));
+        assert_eq!(
+            (p.x, p.y),
+            (Some(0.0), Some(300.0)),
+            "left and top edge stay on the main window's monitor"
+        );
+    }
+
+    #[test]
+    fn a_place_away_from_a_small_main_window_is_not_trusted() {
+        let main = ScreenRect {
+            x: 1100.0,
+            y: 100.0,
+            w: 800.0,
+            h: 700.0,
+        };
+        for x in [2000.0, -1000.0] {
+            let p = geom(x, 100.0, 760.0, 560.0).place(Some(main), FHD);
+            assert_eq!((p.x, p.y), (Some(1120.0), Some(170.0)), "saved x {x}");
+        }
+        let touching = geom(1500.0, 120.0, 760.0, 560.0);
+        assert_eq!(touching.place(Some(main), FHD), touching);
+        let beside = geom(1100.0 - 760.0 - 20.0, 120.0, 760.0, 560.0);
+        assert_eq!(beside.place(Some(main), FHD), beside, "a small gap is fine");
+    }
+
+    #[test]
+    fn sub_pixel_jitter_is_not_a_move() {
+        let a = geom(2998.0, 380.0, 1336.0, 792.0);
+        assert!(!a.moved_from(&geom(2998.0002, 380.00003, 1336.0, 792.0004)));
+        assert!(a.moved_from(&geom(3000.0, 380.0, 1336.0, 792.0)));
+        assert!(a.moved_from(&geom(2998.0, 380.0, 1300.0, 792.0)));
+        assert!(a.moved_from(&AuxWindowGeom { x: None, ..a }));
     }
 
     #[test]
@@ -1499,264 +1792,5 @@ mod tests {
             json.len(),
             t.elapsed().as_secs_f64() * 1e6 / n as f64
         );
-    }
-
-    #[test]
-    fn old_one_variant_theme_keeps_its_look_as_the_dark_mode() {
-        let old = |j: &str| AppConfig::from_json(j.as_bytes(), "t").0;
-        let c = old(r#"{"theme": "Dark", "theme_file": "sepia"}"#);
-        assert_eq!(
-            (c.theme, c.theme_file.as_str(), c.themes_rev),
-            (ThemePref::Light, "sepia", 1)
-        );
-        assert_eq!(
-            old(r#"{"theme": "System", "theme_file": "fjord"}"#).theme,
-            ThemePref::Dark
-        );
-        assert_eq!(old(r#"{"theme": "Light"}"#).theme, ThemePref::Light);
-        let gone = old(r#"{"theme": "Light", "theme_file": "gone"}"#);
-        assert_eq!(
-            (gone.theme, gone.themes_rev),
-            (ThemePref::Light, 0),
-            "an unreadable theme retries the migration next start"
-        );
-        assert_eq!(old(r#"{"theme": "Dark"}"#).themes_rev, 1);
-        assert_eq!(
-            old(r#"{"theme": "Dark", "theme_file": "sepia", "themes_rev": 1}"#).theme,
-            ThemePref::Dark,
-            "new configs keep the chosen mode"
-        );
-        let saved = serde_json::to_string(&old(r#"{"theme_file": "sepia"}"#)).unwrap();
-        assert_eq!(
-            AppConfig::from_json(saved.as_bytes(), "t").0.theme,
-            ThemePref::Light
-        );
-
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = AppDirs::at(tmp.path());
-        let themes = crate::themes::themes_dir(&dirs);
-        std::fs::create_dir_all(&themes).unwrap();
-        std::fs::write(themes.join("paper.toml"), "base = \"light\"").unwrap();
-        std::fs::write(themes.join("duo.toml"), "[colors.dark]\n[colors.light]\n").unwrap();
-        std::fs::write(themes.join("later.toml"), "= =").unwrap();
-        std::fs::write(
-            AppConfig::file(&dirs),
-            r#"{"theme": "Dark", "theme_file": "later"}"#,
-        )
-        .unwrap();
-        assert_eq!(AppConfig::load(&dirs).themes_rev, 0, "a broken file retries");
-        std::fs::write(themes.join("later.toml"), "base = \"light\"").unwrap();
-        assert_eq!(AppConfig::load(&dirs).theme, ThemePref::Light, "and migrates once it loads");
-        for (id, want) in [("paper", ThemePref::Light), ("duo", ThemePref::Dark)] {
-            std::fs::write(
-                AppConfig::file(&dirs),
-                format!(r#"{{"theme": "Dark", "theme_file": "{id}"}}"#),
-            )
-            .unwrap();
-            assert_eq!(AppConfig::load(&dirs).theme, want, "{id}");
-        }
-    }
-
-    #[test]
-    fn hide_globs_and_folder_search_default_for_old_configs() {
-        let c = AppConfig::from_json(br#"{"exclude_globs": ["assets"]}"#, "t").0;
-        assert_eq!(c.exclude_globs, ["assets"]);
-        assert!(c.tree_hide_globs.is_empty());
-        assert!(c.quick_open_folders);
-        let c = AppConfig::from_json(
-            br#"{"tree_hide_globs": ["assets"], "quick_open_folders": false}"#,
-            "t",
-        )
-        .0;
-        assert_eq!(c.tree_hide_globs, ["assets"]);
-        assert!(!c.quick_open_folders);
-    }
-
-
-    #[test]
-    fn old_config_without_caret_colour_options_gets_their_defaults() {
-        let (c, note) = AppConfig::from_json(br#"{"collab_name": "Ann"}"#, "t");
-        assert!(note.is_none());
-        assert_eq!(
-            (
-                c.collab_name.as_str(),
-                c.collab_color.as_str(),
-                c.collab_caret_anim
-            ),
-            ("Ann", "", true)
-        );
-        let (c, _) = AppConfig::from_json(
-            br##"{"collab_color": "#ff8000", "collab_caret_anim": false}"##,
-            "t",
-        );
-        assert_eq!(
-            (c.collab_color.as_str(), c.collab_caret_anim),
-            ("#ff8000", false)
-        );
-    }
-
-    #[test]
-    fn web_search_defaults_to_brave_and_roundtrips() {
-        let d = AppConfig::default();
-        assert_eq!(
-            d.web_search.template(&d.web_search_url),
-            "https://search.brave.com/search?q=%s"
-        );
-        let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
-        assert!(note.is_none() && old.web_search == SearchEngine::Brave);
-        let c = AppConfig {
-            web_search: SearchEngine::Custom,
-            web_search_url: " https://s.example/?q=%s ".into(),
-            ..Default::default()
-        };
-        let (back, note) = AppConfig::from_json(&serde_json::to_vec(&c).unwrap(), "t");
-        assert!(note.is_none());
-        assert_eq!(
-            back.web_search.template(&back.web_search_url),
-            "https://s.example/?q=%s"
-        );
-        for (e, host) in [
-            (SearchEngine::DuckDuckGo, "duckduckgo.com"),
-            (SearchEngine::Google, "google.com"),
-            (SearchEngine::Startpage, "startpage.com"),
-        ] {
-            assert!(e.template("").contains(host) && e.template("").ends_with("=%s"));
-        }
-    }
-
-    fn geom(x: f32, y: f32, width: f32, height: f32) -> AuxWindowGeom {
-        AuxWindowGeom {
-            width,
-            height,
-            x: Some(x),
-            y: Some(y),
-            open: true,
-        }
-    }
-
-    const MAIN: ScreenRect = ScreenRect {
-        x: 0.0,
-        y: 0.0,
-        w: 1920.0,
-        h: 1040.0,
-    };
-    const FHD: Option<(f32, f32)> = Some((1920.0, 1080.0));
-
-    #[test]
-    fn a_saved_window_between_monitors_is_centred_over_the_main_window() {
-        let saved = geom(2998.0002, 380.00003, 1336.0, 792.0);
-        let p = saved.place(Some(MAIN), FHD);
-        assert_eq!((p.x, p.y), (Some(292.0), Some(124.0)));
-        assert_eq!((p.width, p.height, p.open), (1336.0, 792.0, true));
-        let straddling = geom(1500.0, 100.0, 800.0, 600.0);
-        assert_eq!(straddling.place(Some(MAIN), FHD).x, Some(560.0));
-    }
-
-    #[test]
-    fn a_saved_window_on_the_main_windows_monitor_keeps_its_place() {
-        let on_main = geom(100.0, 50.0, 760.0, 560.0);
-        assert_eq!(on_main.place(Some(MAIN), FHD), on_main);
-        let border = geom(-7.0, -7.0, 760.0, 560.0);
-        assert_eq!(border.place(Some(MAIN), FHD), border, "invisible borders");
-        let right = ScreenRect { x: 1920.0, ..MAIN };
-        let there = geom(2100.0, 100.0, 760.0, 560.0);
-        assert_eq!(there.place(Some(right), FHD), there);
-        assert_eq!(on_main.place(Some(right), FHD).x, Some(2500.0));
-    }
-
-    #[test]
-    fn broken_or_unknown_places_are_not_restored() {
-        for (x, y) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (-32000.0, -32000.0)] {
-            let p = geom(x, y, 760.0, 560.0).place(Some(MAIN), FHD);
-            assert_eq!((p.x, p.y), (Some(580.0), Some(240.0)), "{x} {y}");
-        }
-        let p = geom(100.0, 100.0, 760.0, 560.0).place(None, None);
-        assert_eq!(
-            (p.x, p.y),
-            (None, None),
-            "no main window yet: the OS places it"
-        );
-        let p = geom(100.0, 100.0, f32::NAN, -5.0).place(Some(MAIN), FHD);
-        assert_eq!((p.width, p.height), (760.0, 560.0));
-    }
-
-    #[test]
-    fn a_window_larger_than_the_monitor_shrinks_and_keeps_its_title_bar_visible() {
-        let small = ScreenRect {
-            x: 0.0,
-            y: 300.0,
-            w: 800.0,
-            h: 400.0,
-        };
-        let p = geom(5000.0, 0.0, 3000.0, 1500.0).place(Some(small), FHD);
-        assert_eq!((p.width, p.height), (1920.0, 1080.0));
-        assert_eq!(
-            (p.x, p.y),
-            (Some(0.0), Some(300.0)),
-            "left and top edge stay on the main window's monitor"
-        );
-    }
-
-    #[test]
-    fn a_place_away_from_a_small_main_window_is_not_trusted() {
-        let main = ScreenRect {
-            x: 1100.0,
-            y: 100.0,
-            w: 800.0,
-            h: 700.0,
-        };
-        for x in [2000.0, -1000.0] {
-            let p = geom(x, 100.0, 760.0, 560.0).place(Some(main), FHD);
-            assert_eq!((p.x, p.y), (Some(1120.0), Some(170.0)), "saved x {x}");
-        }
-        let touching = geom(1500.0, 120.0, 760.0, 560.0);
-        assert_eq!(touching.place(Some(main), FHD), touching);
-        let beside = geom(1100.0 - 760.0 - 20.0, 120.0, 760.0, 560.0);
-        assert_eq!(beside.place(Some(main), FHD), beside, "a small gap is fine");
-    }
-
-    #[test]
-    fn sub_pixel_jitter_is_not_a_move() {
-        let a = geom(2998.0, 380.0, 1336.0, 792.0);
-        assert!(!a.moved_from(&geom(2998.0002, 380.00003, 1336.0, 792.0004)));
-        assert!(a.moved_from(&geom(3000.0, 380.0, 1336.0, 792.0)));
-        assert!(a.moved_from(&geom(2998.0, 380.0, 1300.0, 792.0)));
-        assert!(a.moved_from(&AuxWindowGeom { x: None, ..a }));
-    }
-
-
-    #[test]
-    fn note_exts_and_newtab_images_default_and_old_single_image_migrates() {
-        let (c, _) = AppConfig::from_json(br#"{"theme": "Dark"}"#, "t");
-        assert_eq!(c.note_exts, ["md", "typ", "txt"]);
-        assert_eq!(c.note_ext, "md");
-        assert!(c.newtab_images.is_empty() && c.newtab_image.is_empty());
-        let (c, _) = AppConfig::from_json(
-            br#"{"newtab_image": "a.png", "newtab_images": ["b.png"]}"#,
-            "t",
-        );
-        assert_eq!(c.newtab_images, ["b.png", "a.png"]);
-        assert!(c.newtab_image.is_empty());
-        let (c, _) = AppConfig::from_json(
-            br#"{"newtab_image": "a.png", "newtab_images": ["a.png"]}"#,
-            "t",
-        );
-        assert_eq!(c.newtab_images, ["a.png"]);
-    }
-
-    #[test]
-    fn keep_tab_on_delete_defaults_true_for_old_configs_and_roundtrips() {
-        assert!(AppConfig::default().keep_tab_on_delete);
-        assert!(
-            AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t")
-                .0
-                .keep_tab_on_delete
-        );
-        let c = AppConfig {
-            keep_tab_on_delete: false,
-            ..Default::default()
-        };
-        let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
-        assert!(!back.keep_tab_on_delete);
     }
 }

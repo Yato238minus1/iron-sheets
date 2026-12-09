@@ -640,12 +640,20 @@ fn toast(ui: &Ui, state: &mut AppState, out: &mut Vec<Command>) {
                             clicked = true;
                         }
                     }
+                    clicked |= close_toast(ui);
                 });
             });
         });
     if clicked {
         state.notice = None;
     }
+}
+
+pub fn close_toast(ui: &mut Ui) -> bool {
+    let tip = tr("Close notification");
+    crate::icons::flat_button(ui, crate::icons::Icon::Close, tip)
+        .on_hover_text(tip)
+        .clicked()
 }
 
 #[cfg(feature = "git")]
