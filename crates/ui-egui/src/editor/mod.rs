@@ -32,6 +32,8 @@ struct Cached {
     deco_gen: u64,
     view: view::TabView,
     live: Option<live::Live>,
+    lang: Option<String>,
+    chunks: (usize, Vec<usize>),
 }
 
 fn empty_entry() -> Cached {
@@ -45,6 +47,8 @@ fn empty_entry() -> Cached {
         deco_gen: 0,
         view: Default::default(),
         live: None,
+        lang: None,
+        chunks: (usize::MAX, Vec::new()),
     }
 }
 
@@ -130,6 +134,21 @@ impl EditorState {
         self.cache.get(&tab_id)?.lines.text()
     }
 
+    #[doc(hidden)]
+    pub fn unit_colors(&self, tab_id: u64, byte: usize) -> Vec<egui::Color32> {
+        let Some(c) = self.cache.get(&tab_id) else {
+            return Vec::new();
+        };
+        let i = c.lines.unit_of_byte(byte);
+        let mut v: Vec<egui::Color32> = c
+            .lines
+            .paragraph(i)
+            .map(|(_, g)| g.job.sections.iter().map(|s| s.format.color).collect())
+            .unwrap_or_default();
+        v.dedup();
+        v
+    }
+
     pub fn hint_patches(&self, tab_id: u64) -> Option<(usize, usize)> {
         Some(self.cache.get(&tab_id)?.lines.hint_patches())
     }
@@ -198,6 +217,7 @@ impl paragraphs::Sections for LazySections<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lazy_sections<'a>(
     path: u8,
     big: Option<&'a WindowHighlighter>,
@@ -206,6 +226,7 @@ fn lazy_sections<'a>(
     code: Option<&'a dyn crate::services::CodeHighlighter>,
     decos: Option<highlight::Decos<'a>>,
     live: Option<&'a live::Live>,
+    (lang, chunks): (Option<&'a str>, Option<&'a (usize, Vec<usize>)>),
 ) -> Option<LazySections<'a>> {
     match path {
         1 | 2 => Some(LazySections::Big(
@@ -216,7 +237,8 @@ fn lazy_sections<'a>(
         3 => Some(LazySections::Inc(
             highlight::incremental_source_lazy(kind, style, code)
                 .with_decos(decos)
-                .with_live(live),
+                .with_live(live)
+                .with_lang(lang, chunks),
         )),
         _ => None,
     }
@@ -294,11 +316,24 @@ fn relayout(
     let known = hint.map(|h| (h.prefix, h.suffix));
     let l = if path == 3 {
         entry.big = None;
-        let (src, dirty) = highlight::incremental_source(text, kind, style, code_hl);
+        let (src, mut dirty) = highlight::incremental_source(text, kind, style, code_hl);
+        if kind == FileKind::Other && entry.lang.is_some() && code_hl.is_some() {
+            let (p, sfx) = known.unwrap_or_else(|| {
+                iron_sheets_md::diff_texts(entry.lines.text().unwrap_or(""), text)
+            });
+            entry.chunks = (text.len(), codehl::chunk_starts(text));
+            let starts = &entry.chunks.1;
+            let end = text.len().saturating_sub(sfx).max(p);
+            dirty = codehl::chunk_at(starts, text.len(), p).start
+                ..codehl::chunk_at(starts, text.len(), end).end;
+        }
         if let Some(l) = entry.live.as_mut() {
             src.find_blocks(text, l, ui.fonts_mut(|f| f.row_height(&style.font_id)));
         }
-        let src = src.with_decos(decos).with_live(entry.live.as_ref());
+        let src = src
+            .with_decos(decos)
+            .with_live(entry.live.as_ref())
+            .with_lang(entry.lang.as_deref(), Some(&entry.chunks));
         entry.lines.layout_big(ui, text, wrap, &src, dirty, view)
     } else {
         let dirty = if path == 2 {
@@ -571,6 +606,7 @@ mod boundary_tests {
             Some(&Waiting),
             None,
             None,
+            (None, None),
         )
         .expect("source");
         src.sections(text, line, line + "fn a() {}".len(), &mut out);

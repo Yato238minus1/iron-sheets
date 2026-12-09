@@ -164,3 +164,127 @@ fn editor_colours_rust_and_python_fences() {
         "plain {plain} colours, then {coloured}"
     );
 }
+
+fn open_file(name: &str, text: &str, on: bool, view: ViewMode) -> (Fx, H) {
+    let fx = Fx::new();
+    let p = fx.notes().join(name);
+    std::fs::write(&p, text).expect("write");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_codehl = on;
+    let mut h = harness_dt(o, 0.05);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(view));
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    (fx, h)
+}
+
+const RS: &str = "use std::fmt;\n\n/// A point.\nstruct Point {\n    x: i32,\n}\n\nfn main() {\n    let s = \"hi\"; // greet\n    println!(\"{} {}\", s, 42);\n}\n";
+
+#[test]
+fn code_files_open_highlighted_in_the_source_view() {
+    let (_fx, mut on) = open_file("main.rs", RS, true, ViewMode::Source);
+    let a = colors(&shot(&mut on, "codehl-file-rs"));
+    let (_fx2, mut off) = open_file("main.rs", RS, false, ViewMode::Source);
+    let b = colors(&shot(&mut off, "codehl-file-rs-off"));
+    assert!(a > b + 50, "on {a} colours vs off {b}");
+    let st = &mut on.state_mut().app().state;
+    let t = st.tabs.active_tab().expect("tab");
+    assert!(st.docs.get(&t.path).is_some_and(|d| !d.read_only));
+    for (name, text) in [
+        ("conf.toml", "[package]\nname = \"x\" # c\nversion = 1\n"),
+        ("run.py", "def f(x):\n    # c\n    return \"s\" + str(42)\n"),
+        ("tool", "#!/bin/sh\nif [ -n \"$X\" ]; then echo \"x\"; fi # c\n"),
+    ] {
+        let (_fx, mut h) = open_file(name, text, true, ViewMode::Live);
+        let (_fx2, mut p) = open_file(name, text, false, ViewMode::Live);
+        let a = colors(&shot(&mut h, &format!("codehl-file-{name}")));
+        let b = colors(&shot(&mut p, &format!("codehl-file-{name}-off")));
+        assert!(a > b + 20, "{name}: on {a} colours vs off {b}");
+    }
+}
+
+#[test]
+fn typing_in_a_code_file_keeps_its_colours() {
+    let (_fx, mut h) = open_file("main.rs", RS, true, ViewMode::Source);
+    let before = colors(&shot(&mut h, "codehl-file-type-before"));
+    let st = &mut h.state_mut().app().state;
+    let path = st.tabs.active_tab().expect("tab").path.clone();
+    let at = RS.find("42").expect("42");
+    st.commands.push(Command::ApplyEdit {
+        path: path.clone(),
+        range: at..at,
+        insert: "1 + ".into(),
+        select: None,
+    });
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let after = colors(&shot(&mut h, "codehl-file-type-after"));
+    let (_fx2, mut off) = open_file("main.rs", RS, false, ViewMode::Source);
+    let plain = colors(&shot(&mut off, "codehl-file-type-off"));
+    assert!(
+        before > plain + 50 && after > plain + 50,
+        "before {before}, after {after}, plain {plain}"
+    );
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .docs
+            .get(&path)
+            .is_some_and(|d| d.text.contains("1 + 42"))
+    );
+}
+
+fn unit_colors(h: &mut H, byte: usize) -> Vec<egui::Color32> {
+    let st = &mut h.state_mut().app().state;
+    let tab = st.tabs.active_tab().expect("tab").id;
+    st.ui.editor.unit_colors(tab, byte)
+}
+
+fn edit_and_wait(h: &mut H, at: usize, insert: &str) {
+    let st = &mut h.state_mut().app().state;
+    let path = st.tabs.active_tab().expect("tab").path.clone();
+    st.commands.push(Command::ApplyEdit {
+        path,
+        range: at..at,
+        insert: insert.into(),
+        select: None,
+    });
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn an_edit_recolours_the_following_lines_of_its_block() {
+    let (_fx, mut h) = open_file("main.rs", RS, true, ViewMode::Source);
+    let println = RS.find("println").expect("println");
+    let before = unit_colors(&mut h, println);
+    assert!(before.len() > 2, "coloured: {before:?}");
+    edit_and_wait(&mut h, RS.find("    let s").expect("let"), "/*");
+    let after = unit_colors(&mut h, println + 2);
+    shot(&mut h, "codehl-file-block-comment");
+    assert_eq!(after.len(), 1, "the line below is all comment now: {after:?}");
+}
+
+#[test]
+fn adding_a_shebang_recolours_every_line() {
+    let text = "x = 1 # c\nif [ -n \"$X\" ]; then echo \"x\"; fi\n";
+    let (_fx, mut h) = open_file("tool", text, true, ViewMode::Source);
+    let line2 = text.find("if").expect("if");
+    assert!(unit_colors(&mut h, line2).len() <= 1, "no language yet");
+    edit_and_wait(&mut h, 0, "#!/bin/sh\n");
+    let c = unit_colors(&mut h, line2 + "#!/bin/sh\n".len());
+    assert!(c.len() > 2, "coloured after the shebang: {c:?}");
+}

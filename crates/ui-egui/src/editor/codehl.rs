@@ -103,6 +103,45 @@ pub fn block_spans(
     out
 }
 
+const CHUNK_LINES: usize = 300;
+const CHUNK_BYTES: usize = 32 * 1024;
+
+pub fn chunk_starts(text: &str) -> Vec<usize> {
+    let mut out = vec![0];
+    let (mut at, mut lines, mut bytes, mut prev_blank) = (0usize, 0usize, 0usize, false);
+    for line in text.split_inclusive('\n') {
+        let blank = line.trim().is_empty();
+        let top = !blank && !line.starts_with(|c: char| c.is_whitespace() || ")]}".contains(c));
+        if lines > 0 && ((prev_blank && top) || lines >= CHUNK_LINES || bytes >= CHUNK_BYTES) {
+            out.push(at);
+            (lines, bytes) = (0, 0);
+        }
+        lines += 1;
+        bytes += line.len();
+        prev_blank = blank;
+        at += line.len();
+    }
+    out
+}
+
+pub fn chunk_at(starts: &[usize], len: usize, at: usize) -> Range<usize> {
+    let i = starts.partition_point(|&s| s <= at).saturating_sub(1);
+    starts.get(i).copied().unwrap_or(0)..starts.get(i + 1).copied().unwrap_or(len)
+}
+
+pub fn file_spans(
+    text: &str,
+    chunk: Range<usize>,
+    get: impl FnOnce(&str) -> CodeHl,
+) -> Vec<(usize, usize, Option<CodeClass>)> {
+    let body = &text[chunk.clone()];
+    let mut out = Vec::new();
+    if !body.trim().is_empty() {
+        tile(chunk.start, body, &get(body), &mut out);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +175,33 @@ mod tests {
 
     fn texts<'a>(text: &'a str, sp: &[(usize, usize, Option<CodeClass>)]) -> Vec<&'a str> {
         sp.iter().map(|&(a, b, _)| &text[a..b]).collect()
+    }
+
+    #[test]
+    fn code_files_split_into_chunks_at_top_level_items() {
+        let t = "use a;\n\nfn b() {\n\n    x\n}\n\n// c\nfn d() {}\n";
+        let s = chunk_starts(t);
+        let parts: Vec<&str> = s
+            .iter()
+            .map(|&a| &t[chunk_at(&s, t.len(), a)])
+            .collect();
+        assert_eq!(parts, ["use a;\n\n", "fn b() {\n\n    x\n}\n\n", "// c\nfn d() {}\n"]);
+        assert_eq!(chunk_at(&s, t.len(), t.find('x').unwrap()), s[1]..s[2]);
+        assert_eq!(chunk_at(&s, t.len(), t.len()), s[2]..t.len());
+        let long = "a\n".repeat(CHUNK_LINES * 2 + 1);
+        assert_eq!(chunk_starts(&long), [0, CHUNK_LINES * 2, CHUNK_LINES * 4]);
+        assert_eq!(chunk_starts(""), [0]);
+        let edited = t.replace("x", "x + 1");
+        let e = chunk_starts(&edited);
+        assert_eq!(&edited[e[2]..], &t[s[2]..], "an edit keeps the other chunks");
+    }
+
+    #[test]
+    fn file_spans_are_absolute_and_tile_the_chunk() {
+        let t = "zz\nfn a\n";
+        let sp = file_spans(t, 3..t.len(), |b| kw_first_word("rs", b));
+        assert_eq!(texts(t, &sp), ["fn", " ", "a\n"]);
+        assert!(file_spans(t, 0..0, |_| unreachable!()).is_empty());
     }
 
     #[test]

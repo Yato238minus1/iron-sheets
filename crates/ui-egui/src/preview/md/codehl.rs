@@ -339,8 +339,8 @@ impl Sets {
         if is_typst(lang) {
             return typ_runs(text);
         }
-        let ss = self.set_for(lang)?;
-        let syn = find_syntax(ss, lang)?;
+        let (ss, bundled) = self.set_for(lang)?;
+        let syn = find_syntax(ss, lang).or_else(|| ss.syntaxes().first().filter(|_| bundled))?;
         #[cfg(test)]
         assert!(!text.contains("PANIC_NOW"), "injected");
         let (mut runs, mut cut) = run(ss, syn, text, budget);
@@ -351,24 +351,25 @@ impl Sets {
         (!runs.is_empty()).then(|| runs.into())
     }
 
-    fn set_for<'a>(&'a mut self, lang: &str) -> Option<&'a SyntaxSet> {
+    fn set_for<'a>(&'a mut self, lang: &str) -> Option<(&'a SyntaxSet, bool)> {
         #[cfg(bundled_syntaxes)]
         {
-            if let Some(i) = BUNDLED_SYNTAXES.iter().position(|(t, _)| *t == lang) {
+            if let Some(i) = BUNDLED_SYNTAXES.iter().position(|(t, _)| t.contains(&lang)) {
                 let slots = self
                     .bundled
                     .get_or_insert_with(|| vec![None; BUNDLED_SYNTAXES.len()]);
                 let dump = BUNDLED_SYNTAXES[i].1;
                 return slots[i]
                     .get_or_insert_with(|| syntect::dumps::from_uncompressed_data(dump).ok())
-                    .as_ref();
+                    .as_ref()
+                    .map(|s| (s, true));
             }
         }
         let core = self
             .core
             .get_or_insert_with(two_face::syntax::extra_no_newlines);
         find_syntax(core, lang)?;
-        Some(core)
+        Some((core, false))
     }
 }
 
@@ -416,10 +417,31 @@ fn typ_runs(text: &str) -> Option<Arc<[CodeRun]>> {
 fn is_bundled(_lang: &str) -> bool {
     #[cfg(bundled_syntaxes)]
     {
-        return BUNDLED_SYNTAXES.iter().any(|(t, _)| *t == _lang);
+        return BUNDLED_SYNTAXES.iter().any(|(t, _)| t.contains(&_lang));
     }
     #[allow(unreachable_code)]
     false
+}
+
+pub fn syntax_tokens(arg: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in arg
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+    {
+        if t.contains(['/', '\\', '.']) {
+            return Err(format!(
+                "{t:?} is not a plain name (the fenced-block language)"
+            ));
+        }
+        if !out.iter().any(|o| o == t) {
+            out.push(t.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("no token given".into());
+    }
+    Ok(out)
 }
 
 fn find_syntax<'a>(ss: &'a SyntaxSet, lang: &str) -> Option<&'a SyntaxReference> {
@@ -517,6 +539,19 @@ fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_syntax_dump_takes_several_tokens() {
+        let t = super::syntax_tokens;
+        assert_eq!(t("abap"), Ok(vec!["abap".to_string()]));
+        assert_eq!(
+            t("abap, ab  sap,abap"),
+            Ok(["abap", "ab", "sap"].map(String::from).to_vec())
+        );
+        assert!(t(" , ").is_err());
+        assert!(t("abap,x.y").is_err());
+        assert!(t("a/b").is_err());
+    }
+
     use super::*;
     use std::time::Duration;
 
@@ -575,14 +610,16 @@ mod tests {
             sp.contains(&(CodeClass::Kw, "if")) && sp.iter().any(|(c, _)| *c == CodeClass::Comment),
             "{sp:?}"
         );
-        for (t, dump) in BUNDLED_SYNTAXES {
+        for (tokens, dump) in BUNDLED_SYNTAXES {
             let set = syntect::dumps::from_uncompressed_data(dump).expect("dump loads");
             assert!(
-                find_syntax(&set, t).is_some(),
-                "{t}: grammar not found by its own token"
+                find_syntax(&set, tokens[0]).is_some(),
+                "{tokens:?}: grammar not found by its own token"
             );
-            let sample = "x = \"s\"; // c\n# c\ny = 't';\n";
-            assert!(!runs(t, sample).is_empty(), "{t}: no runs");
+            for t in *tokens {
+                let sample = "x = \"s\"; // c\n# c\ny = 't';\n";
+                assert!(!runs(t, sample).is_empty(), "{t}: no runs");
+            }
         }
     }
 
@@ -821,7 +858,7 @@ mod tests {
             .collect();
         #[cfg(bundled_syntaxes)]
         for (t, _) in BUNDLED_SYNTAXES {
-            samples.push((t, format!("sample.{t}")));
+            samples.push((t[0], format!("sample.{}", t[0])));
         }
         let mut sets = Sets::default();
         for (lang, f) in samples {

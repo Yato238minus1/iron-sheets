@@ -890,13 +890,29 @@ fn emit_code_sections(
     fmts: &Formats,
     out: &mut Vec<LayoutSection>,
 ) {
+    emit_spans(
+        start,
+        end,
+        code_spans,
+        (F::Code, F::CodePlain, code_slot),
+        fmts,
+        out,
+    )
+}
+
+fn emit_spans(
+    start: usize,
+    end: usize,
+    code_spans: &[CodeSpan],
+    (gap, plain, slot_of): (F, F, fn(CodeClass) -> F),
+    fmts: &Formats,
+    out: &mut Vec<LayoutSection>,
+) {
     if start == end {
         let idx = code_spans.partition_point(|s| s.1 <= start);
         let slot = match code_spans.get(idx) {
-            Some(&(a, b, class)) if a <= start && start < b => {
-                class.map_or(F::CodePlain, code_slot)
-            }
-            _ => F::Code,
+            Some(&(a, b, class)) if a <= start && start < b => class.map_or(plain, slot_of),
+            _ => gap,
         };
         out.push(LayoutSection {
             leading_space: 0.0,
@@ -913,7 +929,7 @@ fn emit_code_sections(
         match code_spans.get(si) {
             Some(&(a, b, class)) if a < end => {
                 if a > p {
-                    push_section(out, &mut last, p - start, a - start, F::Code, fmts);
+                    push_section(out, &mut last, p - start, a - start, gap, fmts);
                     p = a;
                 }
                 let e = b.min(end);
@@ -922,7 +938,7 @@ fn emit_code_sections(
                     &mut last,
                     p - start,
                     e - start,
-                    class.map_or(F::CodePlain, code_slot),
+                    class.map_or(plain, slot_of),
                     fmts,
                 );
                 p = e;
@@ -931,7 +947,7 @@ fn emit_code_sections(
                 }
             }
             _ => {
-                push_section(out, &mut last, p - start, end - start, F::Code, fmts);
+                push_section(out, &mut last, p - start, end - start, gap, fmts);
                 p = end;
             }
         }
@@ -986,6 +1002,9 @@ pub(super) struct IncrementalSource<'a> {
     decos: Option<Decos<'a>>,
     live: Option<&'a super::live::Live>,
     glyphs: RefCell<Vec<(Range<usize>, char)>>,
+    lang: Option<&'a str>,
+    known: Option<&'a (usize, Vec<usize>)>,
+    chunks: RefCell<Option<Vec<usize>>>,
 }
 
 pub(super) fn incremental_source<'a>(
@@ -1026,13 +1045,16 @@ pub(super) fn incremental_source_lazy<'a>(
         kind,
         fmts: formats(style),
         plain: TextFormat::simple(style.font_id.clone(), style.text),
-        code: code.filter(|_| kind == FileKind::Markdown),
+        code: code.filter(|_| matches!(kind, FileKind::Markdown | FileKind::Other)),
         memo: Default::default(),
         pending: Default::default(),
         slot: std::cell::Cell::new(None),
         decos: None,
         live: None,
         glyphs: RefCell::default(),
+        lang: None,
+        known: None,
+        chunks: RefCell::default(),
     }
 }
 
@@ -1150,6 +1172,16 @@ pub(super) fn task_box_at(text: &str, at: usize) -> Option<usize> {
 impl<'a> IncrementalSource<'a> {
     pub(super) fn with_decos(mut self, decos: Option<Decos<'a>>) -> Self {
         self.decos = decos.filter(|_| self.kind == FileKind::Markdown);
+        self
+    }
+
+    pub(super) fn with_lang(
+        mut self,
+        lang: Option<&'a str>,
+        known: Option<&'a (usize, Vec<usize>)>,
+    ) -> Self {
+        self.lang = lang.filter(|_| self.kind == FileKind::Other);
+        self.known = known;
         self
     }
 
@@ -1530,6 +1562,9 @@ impl IncrementalSource<'_> {
                     line_start, start, end, line_spans, typ_slot, &self.fmts, out,
                 );
             }),
+            FileKind::Other if self.code.is_some() && self.lang.is_some() => {
+                self.file_sections(text, start, end, out)
+            }
             _ => out.push(LayoutSection {
                 leading_space: 0.0,
                 wrap_indent: 0.0,
@@ -1537,6 +1572,51 @@ impl IncrementalSource<'_> {
                 format: self.plain.clone(),
             }),
         }
+    }
+
+    fn file_sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<LayoutSection>) {
+        let (Some(code), Some(lang)) = (self.code, self.lang) else {
+            return;
+        };
+        let mut memo = self.memo.borrow_mut();
+        if !memo.as_ref().is_some_and(|(r, ..)| r.contains(&start)) {
+            let mut chunks = self.chunks.borrow_mut();
+            let starts = match self.known.filter(|k| k.0 == text.len()) {
+                Some(k) => &k.1,
+                None => chunks.get_or_insert_with(|| super::codehl::chunk_starts(text)),
+            };
+            let chunk = super::codehl::chunk_at(starts, text.len(), start);
+            let pending = std::cell::Cell::new(false);
+            let spans = super::codehl::file_spans(text, chunk.clone(), |body| {
+                let r = code.get(lang, body);
+                pending.set(matches!(r, CodeHl::Pending(_)));
+                r
+            });
+            *memo = Some((chunk, spans, pending.get()));
+        }
+        let Some((_, spans, pending)) = memo.as_ref() else {
+            return;
+        };
+        self.pending.set(self.pending.get() || *pending);
+        emit_spans(
+            start,
+            end,
+            spans,
+            (F::Text, F::Text, file_slot),
+            &self.fmts,
+            out,
+        );
+    }
+}
+
+fn file_slot(c: CodeClass) -> F {
+    match c {
+        CodeClass::Comment => F::Comment,
+        CodeClass::Str => F::Str,
+        CodeClass::Num => F::Number,
+        CodeClass::Kw => F::Keyword,
+        CodeClass::Func => F::Func,
+        CodeClass::Type => F::Tag,
     }
 }
 
