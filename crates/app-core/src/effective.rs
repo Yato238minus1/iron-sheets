@@ -58,14 +58,6 @@ pub fn effective<'a>(
 }
 
 fn stack(e: &mut AppConfig, theme: Option<&ThemeFile>, snippets: &[ThemeFile]) {
-    let forced = theme.filter(|t| !t.both).map(|t| t.dark);
-    if let Some(dark) = forced {
-        e.theme = if dark {
-            ThemePref::Dark
-        } else {
-            ThemePref::Light
-        };
-    }
     for dark in [true, false] {
         let user = if dark {
             &mut e.colors_dark
@@ -73,11 +65,10 @@ fn stack(e: &mut AppConfig, theme: Option<&ThemeFile>, snippets: &[ThemeFile]) {
             &mut e.colors_light
         };
         let mine = std::mem::take(user);
-        let own = theme.filter(|_| forced.is_none_or(|f| f == dark));
-        let layers = own
+        let layers = theme
             .into_iter()
-            .chain(snippets)
-            .flat_map(|t| t.layers(dark))
+            .flat_map(|t| t.theme_layers(dark))
+            .chain(snippets.iter().flat_map(|t| t.layers(dark)))
             .chain([&mine]);
         *user = crate::theme_model::stack(layers);
     }
@@ -156,8 +147,11 @@ mod tests {
     }
 
     #[test]
-    fn theme_file_sets_base_and_user_overrides_win() {
-        let mut c = AppConfig::default();
+    fn a_one_variant_theme_keeps_the_dark_mode_and_user_overrides_win() {
+        let mut c = AppConfig {
+            theme: ThemePref::Dark,
+            ..Default::default()
+        };
         c.colors_light.insert("accent".into(), "#111111".into());
         let t = iron_sheets_core::themes::load(
             &iron_sheets_core::paths::AppDirs::at(std::path::Path::new("/nonexistent")),
@@ -165,10 +159,10 @@ mod tests {
         )
         .unwrap();
         let e = effective(&c, Some(&t), &[]);
-        assert_eq!(e.theme, ThemePref::Light);
+        assert_eq!(e.theme, ThemePref::Dark, "the theme never forces a mode");
         assert_eq!(e.colors_light["ui_selection"], "#111111");
         assert_eq!(e.colors_light["editor_bg"], "#f4ecd8");
-        assert!(e.colors_dark.is_empty());
+        assert_eq!(e.colors_dark["editor_bg"], "#191307", "derived dark variant");
     }
 
     fn file(text: &str) -> ThemeFile {
@@ -258,7 +252,7 @@ mod tests {
         let t = file("[colors]\ncode = \"#000001\"\n");
         let e = effective(&c, Some(&t), &[]);
         assert_eq!(e.colors_dark["code"], "#000001");
-        assert_eq!((e.theme, e.theme_file.as_str()), (ThemePref::Dark, "t"));
+        assert_eq!((e.theme, e.theme_file.as_str()), (ThemePref::System, "t"));
         c.pro_theme = ProTheme::Light;
         assert_eq!(effective(&c, Some(&t), &[]).theme, ThemePref::Light);
         c.pro_colors = true;

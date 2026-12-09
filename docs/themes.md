@@ -1,5 +1,9 @@
 # Themes and snippets
 
+Two settings decide the colours: **Theme** (Settings > Appearance > Theme: Default, a built-in theme or a theme file)
+and **Dark mode** (Settings > Appearance > Dark mode: Follow the system, Light or Dark; palette "Dark mode: ..."
+commands, View > Dark mode). Every theme has a light and a dark variant, so the two are chosen independently.
+
 A theme is a small TOML file that sets colours; a snippet is a theme without a name that you switch on next to any
 theme (the analogue of an Obsidian CSS snippet). Both only set colours: fonts, sizes and layout stay in Settings.
 
@@ -10,8 +14,10 @@ theme (the analogue of an Obsidian CSS snippet). Both only set colours: fonts, s
 | Themes | `<config folder>/themes/<id>.toml` | Settings > Appearance > Theme (button "Themes" opens the folder, palette `view.themes_folder`) |
 | Snippets | `<config folder>/snippets/<id>.toml` | Settings > Appearance > Snippets (one checkbox per file, "Snippets" opens the folder, palette `view.snippets_folder`) |
 
-The id is the file name without `.toml`. The choice is stored in the config as `theme_file` (one id) and `snippets`
-(the enabled ids). A theme file with the id of a built-in replaces the built-in.
+The id is the file name without `.toml`. The choice is stored in the config as `theme_file` (one id, empty for
+Default) and `snippets` (the enabled ids); the dark mode is `theme` (`System`, `Light` or `Dark`).
+Configs written before the split (no `themes_rev` key) that chose a one-variant theme load with the dark mode set to
+that theme's `base`, so they look as before. A theme file with the id of a built-in replaces the built-in.
 
 Built-in themes: `high-contrast-dark`, `sepia` and `fjord` (a dark theme that sets every key below; read it with
 `iron_sheets_core::themes::BUILTIN` as a starting point).
@@ -20,7 +26,7 @@ Built-in themes: `high-contrast-dark`, `sepia` and `fjord` (a dark theme that se
 
 ```toml
 name = "Solarized-ish"   # shown in the list; default: the file name
-base = "light"           # "dark" (default) or "light"
+base = "light"           # the variant this file describes: "dark" (default) or "light"
 
 [colors]                 # every key is optional; keys are listed below
 accent = "#eee8d5"
@@ -36,8 +42,13 @@ that is not a colour or not a string is skipped, and the status bar names it onc
 (`Theme Solarized-ish: unknown key foo`). A file that does not parse falls back to the base theme and the status
 bar names the file and line.
 
-A theme with only `[colors]` (and at most one of the tables below) is a dark or a light theme: choosing it switches
-the app to its `base`. Its table for the other variant is never shown, so the status bar names it as ignored.
+A theme with only `[colors]` (and at most one of the tables below) describes its `base` variant. The other variant
+is derived from it: every colour keeps its hue and saturation and its HSL lightness is mirrored (L -> 1 - L), with a
+slight push (gamma 1.2) that moves backgrounds (`accent`, `*_bg`, `*selection`) further toward the new background
+side and every other colour further away from it, so text keeps its contrast. Sepia in Dark mode is a dark brown,
+Fjord in Light mode a light blue-grey. A table for the other variant in such a file is ignored and the status bar
+says so; write both tables to choose the other variant's colours yourself. The contrast check below covers the
+derived variant too.
 
 ### Dark and light in one file
 
@@ -54,9 +65,7 @@ editor_bg = "#1b1b1b"
 editor_bg = "#fbfaf6"
 ```
 
-A theme with both `[colors.dark]` and `[colors.light]` follows the System / Light / Dark preference instead of
-forcing `base` (the preference is the one that was chosen before the theme; the palette commands for Light and Dark
-choose a plain theme).
+A theme with both `[colors.dark]` and `[colors.light]` uses them for the two variants and ignores `base`.
 
 ## Snippets
 
@@ -93,7 +102,8 @@ The group keys set several tokens: `accent` = `ui_selection` + `editor_selection
 `ui_link` + `editor_link` + `preview_link`, `heading` = `editor_heading` + `preview_heading`. A specific key in the
 same layer (for example `preview_link`) wins over its group key, whatever their order in the file.
 
-Professional mode ignores all of these: the theme, the snippets and your own colours.
+Professional mode ignores all of these: the theme, the snippets and your own colours (unless "No colour overrides,
+themes or snippets" is off); its "Professional theme" row sets the dark mode while it is on.
 
 ## Contrast
 

@@ -12,6 +12,23 @@ pub enum ThemePref {
     Dark,
 }
 
+impl ChoiceId for ThemePref {
+    fn id(&self) -> &str {
+        match self {
+            ThemePref::System => "",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+        }
+    }
+    fn set_id(&mut self, id: &str) {
+        *self = match id {
+            "light" => ThemePref::Light,
+            "dark" => ThemePref::Dark,
+            _ => ThemePref::System,
+        };
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ViewMode {
     Source,
@@ -202,6 +219,10 @@ fn no_excludes_rev() -> u32 {
     0
 }
 
+fn no_themes_rev() -> u32 {
+    0
+}
+
 fn default_typewriter_height() -> f32 {
     0.5
 }
@@ -351,6 +372,8 @@ pub struct AppConfig {
     pub colors_dark: BTreeMap<String, String>,
     pub colors_light: BTreeMap<String, String>,
     pub theme_file: String,
+    #[serde(default = "no_themes_rev")]
+    pub themes_rev: u32,
     pub snippets: Vec<String>,
     pub professional: bool,
     pub pro_theme: ProTheme,
@@ -537,6 +560,7 @@ impl Default for AppConfig {
             colors_dark: BTreeMap::new(),
             colors_light: BTreeMap::new(),
             theme_file: String::new(),
+            themes_rev: 1,
             snippets: Vec::new(),
             professional: false,
             pro_theme: ProTheme::Light,
@@ -595,11 +619,41 @@ impl AppConfig {
                 );
             }
         };
-        Self::from_json(&bytes, &file.display().to_string())
+        Self::from_json_with(&bytes, &file.display().to_string(), |id| {
+            crate::themes::load(dirs, id).ok()
+        })
     }
 
     pub fn from_json(bytes: &[u8], what: &str) -> (Self, Option<String>) {
+        Self::from_json_with(bytes, what, |id| {
+            let (id, text) = crate::themes::BUILTIN.iter().find(|(b, _)| *b == id)?;
+            crate::themes::parse(id, text).ok()
+        })
+    }
+
+    fn from_json_with(
+        bytes: &[u8],
+        what: &str,
+        theme: impl Fn(&str) -> Option<crate::themes::ThemeFile>,
+    ) -> (Self, Option<String>) {
         let (mut c, note) = Self::parse_json(bytes, what);
+        if c.themes_rev == 0 {
+            let loaded = Some(c.theme_file.as_str())
+                .filter(|id| !id.is_empty())
+                .map(&theme);
+            if let Some(Some(t)) = &loaded
+                && !t.both
+            {
+                c.theme = if t.dark {
+                    ThemePref::Dark
+                } else {
+                    ThemePref::Light
+                };
+            }
+            if !matches!(loaded, Some(None)) {
+                c.themes_rev = 1;
+            }
+        }
         c.animations &= !std::mem::take(&mut c.reduce_motion);
         if !matches!(c.editor_engine.as_str(), "own" | "legacy") {
             c.editor_engine = "auto".into();
@@ -1309,5 +1363,61 @@ mod tests {
             json.len(),
             t.elapsed().as_secs_f64() * 1e6 / n as f64
         );
+    }
+
+    #[test]
+    fn old_one_variant_theme_keeps_its_look_as_the_dark_mode() {
+        let old = |j: &str| AppConfig::from_json(j.as_bytes(), "t").0;
+        let c = old(r#"{"theme": "Dark", "theme_file": "sepia"}"#);
+        assert_eq!(
+            (c.theme, c.theme_file.as_str(), c.themes_rev),
+            (ThemePref::Light, "sepia", 1)
+        );
+        assert_eq!(
+            old(r#"{"theme": "System", "theme_file": "fjord"}"#).theme,
+            ThemePref::Dark
+        );
+        assert_eq!(old(r#"{"theme": "Light"}"#).theme, ThemePref::Light);
+        let gone = old(r#"{"theme": "Light", "theme_file": "gone"}"#);
+        assert_eq!(
+            (gone.theme, gone.themes_rev),
+            (ThemePref::Light, 0),
+            "an unreadable theme retries the migration next start"
+        );
+        assert_eq!(old(r#"{"theme": "Dark"}"#).themes_rev, 1);
+        assert_eq!(
+            old(r#"{"theme": "Dark", "theme_file": "sepia", "themes_rev": 1}"#).theme,
+            ThemePref::Dark,
+            "new configs keep the chosen mode"
+        );
+        let saved = serde_json::to_string(&old(r#"{"theme_file": "sepia"}"#)).unwrap();
+        assert_eq!(
+            AppConfig::from_json(saved.as_bytes(), "t").0.theme,
+            ThemePref::Light
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(tmp.path());
+        let themes = crate::themes::themes_dir(&dirs);
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("paper.toml"), "base = \"light\"").unwrap();
+        std::fs::write(themes.join("duo.toml"), "[colors.dark]\n[colors.light]\n").unwrap();
+        std::fs::write(themes.join("later.toml"), "= =").unwrap();
+        std::fs::write(
+            AppConfig::file(&dirs),
+            r#"{"theme": "Dark", "theme_file": "later"}"#,
+        )
+        .unwrap();
+        assert_eq!(AppConfig::load(&dirs).themes_rev, 0, "a broken file retries");
+        std::fs::write(themes.join("later.toml"), "base = \"light\"").unwrap();
+        assert_eq!(AppConfig::load(&dirs).theme, ThemePref::Light, "and migrates once it loads");
+        for (id, want) in [("paper", ThemePref::Light), ("duo", ThemePref::Dark)] {
+            std::fs::write(
+                AppConfig::file(&dirs),
+                format!(r#"{{"theme": "Dark", "theme_file": "{id}"}}"#),
+            )
+            .unwrap();
+            assert_eq!(AppConfig::load(&dirs).theme, want, "{id}");
+        }
     }
 }

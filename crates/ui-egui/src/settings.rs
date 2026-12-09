@@ -7,7 +7,7 @@ use crate::theme_model::{Rgba, contrast_ratio, format_hex};
 use egui::{Color32, RichText};
 use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tr_noop;
-use iron_sheets_core::config::{AppConfig, MathSyntax, ThemePref, ViewMode};
+use iron_sheets_core::config::{AppConfig, MathSyntax, ViewMode};
 
 pub fn handle_recording(state: &mut AppState, ctx: &egui::Context) -> bool {
     let waiting = kb_search(ctx).waiting;
@@ -506,14 +506,6 @@ fn zoom_value(
     changed
 }
 
-fn theme_pref_label(t: ThemePref) -> &'static str {
-    match t {
-        ThemePref::System => tr("System"),
-        ThemePref::Light => tr("Light"),
-        ThemePref::Dark => tr("Dark"),
-    }
-}
-
 fn view_label(v: ViewMode) -> &'static str {
     match v {
         ViewMode::Source => tr("Source"),
@@ -727,7 +719,7 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
             }
             Kind::Theme => {
                 let cur = if cfg.theme_file.is_empty() {
-                    theme_pref_label(cfg.theme).to_string()
+                    tr("Default").to_string()
                 } else {
                     ui_state
                         .theme
@@ -741,17 +733,12 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
                         let list = ui_state
                             .theme_list
                             .get_or_insert_with(|| iron_sheets_core::themes::list(&state.dirs));
-                        for t in [ThemePref::System, ThemePref::Light, ThemePref::Dark] {
-                            if ui
-                                .selectable_label(
-                                    cfg.theme_file.is_empty() && cfg.theme == t,
-                                    theme_pref_label(t),
-                                )
-                                .clicked()
-                            {
-                                (cfg.theme, cfg.theme_file) = (t, String::new());
-                                changed = true;
-                            }
+                        if ui
+                            .selectable_label(cfg.theme_file.is_empty(), tr("Default"))
+                            .clicked()
+                        {
+                            cfg.theme_file.clear();
+                            changed = true;
                         }
                         for (id, name) in list.iter() {
                             if ui.selectable_label(cfg.theme_file == *id, name).clicked() {

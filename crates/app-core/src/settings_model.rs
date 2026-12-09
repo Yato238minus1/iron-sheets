@@ -103,6 +103,12 @@ pub const PREVIEW_FONTS: &[(&str, &str)] = &[
     ("mono", "Hack"),
 ];
 
+pub const DARK_MODES: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Follow the system")),
+    ("light", crate::tr_noop!("Light")),
+    ("dark", crate::tr_noop!("Dark")),
+];
+
 pub const PRO_THEMES: &[(&str, &str)] = &[
     ("", crate::tr_noop!("Light")),
     ("system", crate::tr_noop!("Follow the system")),
@@ -260,6 +266,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 crate::tr_noop!("Theme"),
                 &[
                     "Theme",
+                    "Dark mode",
                     "Snippets",
                     "Professional mode",
                     "    Professional theme",
@@ -604,9 +611,18 @@ pub static ITEMS: &[Item] = &[
     item(
         S::Appearance,
         crate::tr_noop!("Theme"),
-        crate::tr_noop!("Dark, light, or follow the system"),
+        crate::tr_noop!(
+            "Colours of the app: Default, a built-in theme or a file from the themes folder; every theme has a light and a dark variant"
+        ),
         false,
         Kind::Theme,
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("Dark mode"),
+        crate::tr_noop!("Light or dark variant of the theme, or follow the system"),
+        false,
+        Kind::Choice(|c| &mut c.theme, DARK_MODES),
     ),
     item(
         S::Appearance,
@@ -629,7 +645,7 @@ pub static ITEMS: &[Item] = &[
     item(
         S::Appearance,
         crate::tr_noop!("    Professional theme"),
-        crate::tr_noop!("Theme while professional mode is on"),
+        crate::tr_noop!("Dark mode while professional mode is on"),
         false,
         Kind::Choice(|c| &mut c.pro_theme, PRO_THEMES),
     ),
@@ -1978,6 +1994,7 @@ pub(crate) struct Applied {
     soft_breaks: bool,
     colors: [std::collections::BTreeMap<String, String>; 2],
     theme_file: String,
+    dark: iron_sheets_core::config::ThemePref,
     snippets: Vec<String>,
     professional: (bool, iron_sheets_core::config::ProTheme, [bool; 5]),
     language: String,
@@ -2035,6 +2052,7 @@ impl Applied {
             soft_breaks: c.preview_soft_breaks,
             colors: [c.colors_dark.clone(), c.colors_light.clone()],
             theme_file: c.theme_file.clone(),
+            dark: c.theme,
             snippets: c.snippets.clone(),
             professional: (
                 c.professional,
@@ -2321,6 +2339,9 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
     let old = std::mem::replace(&mut state.settings.applied, now.clone());
     if !force && old == now {
         return;
+    }
+    if !force && (old.theme_file != now.theme_file || old.dark != now.dark) {
+        state.config.themes_rev = 1;
     }
     if force
         || old.ui_font_size != now.ui_font_size
@@ -3036,6 +3057,21 @@ mod tests {
         assert_eq!(l[2], (SidebarView::Files, false), "Files can be hidden");
         assert_eq!(l.len(), all.len(), "the missing views are appended");
         assert!(l[3..].iter().all(|o| o.1));
+    }
+
+    #[test]
+    fn choosing_a_theme_or_mode_ends_a_pending_theme_migration() {
+        let (_d, mut state) = crate::test_support::state_with(&[]);
+        state.config.themes_rev = 0;
+        apply(&mut state, true);
+        assert_eq!(state.config.themes_rev, 0, "startup keeps the retry");
+        state.config.theme = iron_sheets_core::config::ThemePref::Dark;
+        apply(&mut state, false);
+        assert_eq!(state.config.themes_rev, 1);
+        state.config.themes_rev = 0;
+        state.config.theme_file = "sepia".into();
+        apply(&mut state, false);
+        assert_eq!(state.config.themes_rev, 1);
     }
 
     #[test]

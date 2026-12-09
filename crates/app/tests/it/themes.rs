@@ -1,6 +1,7 @@
 use crate::common::*;
 use egui::vec2;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
 use iron_sheets::state::AppState;
 use iron_sheets::theme_model::Rgba;
@@ -182,4 +183,60 @@ fn theme_rebuild_and_startup_timing() {
         "STARTUP no theme (harness + settle): best {:.1} ms",
         best.as_secs_f64() * 1000.0
     );
+}
+
+#[test]
+fn every_theme_has_a_light_and_a_dark_variant() {
+    let cases = [
+        ("", ThemePref::Light, None),
+        ("", ThemePref::Dark, None),
+        ("sepia", ThemePref::Light, Some(Rgba::rgb(0xf4, 0xec, 0xd8))),
+        ("sepia", ThemePref::Dark, Some(Rgba::rgb(0x19, 0x13, 0x07))),
+        ("fjord", ThemePref::Dark, Some(Rgba::rgb(0x1f, 0x23, 0x2b))),
+        ("fjord", ThemePref::Light, None),
+    ];
+    for (id, mode, bg) in cases {
+        let fx = Fx::new();
+        let mut h = ready(&fx, |c| {
+            c.theme_file = id.into();
+            c.theme = mode;
+        });
+        st(&mut h).commands.push(Command::OpenPath {
+            path: fx.notes().join("Welcome.md"),
+            new_tab: true,
+            line: None,
+        });
+        settle(&mut h);
+        let dark = mode == ThemePref::Dark;
+        assert_eq!(st(&mut h).ui.theme.dark, dark, "{id} {mode:?}");
+        let got = editor_bg(&mut h);
+        if let Some(want) = bg {
+            assert_eq!(got, want, "{id} {mode:?}");
+        }
+        let lum = u32::from(got.r()) + u32::from(got.g()) + u32::from(got.b());
+        assert_eq!(lum < 3 * 128, dark, "{id} {mode:?}: background {got:?}");
+        let name = if id.is_empty() { "default" } else { id };
+        let _ = shot(&mut h, &format!("theme_{name}_{}", if dark { "dark" } else { "light" }));
+    }
+}
+
+#[test]
+fn settings_split_theme_and_dark_mode_and_commands_keep_the_theme() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, |c| c.theme_file = "sepia".into());
+    assert!(st(&mut h).ui.theme.dark, "sepia follows the dark mode");
+    st(&mut h).settings.open = true;
+    st(&mut h).settings.section = iron_sheets::settings_model::Section::Appearance;
+    settle(&mut h);
+    h.get_by_label("Theme");
+    h.get_by_label("Dark mode");
+    let _ = shot(&mut h, "settings_theme_and_dark_mode");
+    st(&mut h).settings.open = false;
+    st(&mut h)
+        .commands
+        .push(Command::SetTheme(ThemePref::Light));
+    settle(&mut h);
+    assert_eq!(st(&mut h).config.theme_file, "sepia", "the mode keeps the theme");
+    assert!(!st(&mut h).ui.theme.dark);
+    assert_eq!(editor_bg(&mut h), Rgba::rgb(0xf4, 0xec, 0xd8));
 }

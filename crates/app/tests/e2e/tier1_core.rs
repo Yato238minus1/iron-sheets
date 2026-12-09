@@ -1759,13 +1759,13 @@ fn t1_f12_theme_light_dark_high_contrast_switch() {
     click_tree_item(&mut h, "Welcome.md");
 
     press_shortcut(&mut h, Modifiers::COMMAND, Key::P);
-    type_text(&mut h, "Theme: light");
+    type_text(&mut h, "Dark mode: light");
     press_key(&mut h, Key::Enter);
     let light_img = render_pixels(&mut h);
     let light_px = light_img.get_pixel(500, 100).0;
 
     press_shortcut(&mut h, Modifiers::COMMAND, Key::P);
-    type_text(&mut h, "Theme: dark");
+    type_text(&mut h, "Dark mode: dark");
     press_key(&mut h, Key::Enter);
     let dark_img = render_pixels(&mut h);
     let dark_px = dark_img.get_pixel(500, 100).0;

@@ -932,13 +932,15 @@ mod tests {
             let mut out = t.problems.clone();
             problems(&t.colors, "", &mut out);
             assert!(out.is_empty(), "{id}: {out:?}");
-            let mut m = ThemeModel::build(t.dark, false, 14.0, 15.0, true);
-            m.apply_overrides(&stack(t.layers(t.dark)));
-            assert!(
-                contrast_failures(&m).is_empty(),
-                "{id}: {:?}",
-                contrast_failures(&m)
-            );
+            for dark in [true, false] {
+                let mut m = ThemeModel::build(dark, false, 14.0, 15.0, true);
+                m.apply_overrides(&stack(t.theme_layers(dark)));
+                assert!(
+                    contrast_failures(&m).is_empty(),
+                    "{id} dark={dark}: {:?}",
+                    contrast_failures(&m)
+                );
+            }
         }
         let mut m = ThemeModel::build(true, false, 14.0, 15.0, true);
         m.apply_overrides(&map(&[("editor_bg", "#000"), ("editor_text", "#111")]));

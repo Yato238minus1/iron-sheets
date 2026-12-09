@@ -105,7 +105,10 @@ fn a_bad_background_image_reports_once() {
 #[test]
 fn builtin_theme_is_applied_and_a_bad_theme_file_falls_back_with_an_error() {
     let fx = Fx::new();
-    let mut h = ready(&fx, |c| c.theme_file = "sepia".into());
+    let mut h = ready(&fx, |c| {
+        c.theme_file = "sepia".into();
+        c.theme = iron_sheets_core::config::ThemePref::Light;
+    });
     assert_eq!(
         st(&mut h).ui.theme.model.ui.edit_bg,
         iron_sheets::theme_model::Rgba::rgb(0xf4, 0xec, 0xd8)
