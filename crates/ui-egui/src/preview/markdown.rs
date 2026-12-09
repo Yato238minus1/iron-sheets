@@ -45,6 +45,7 @@ pub(crate) mod mermaid_cache;
 mod mermaid_render;
 #[path = "md/select.rs"]
 mod select;
+pub(crate) use select::{find_text, match_block};
 #[cfg(any(feature = "mermaid", feature = "excalidraw"))]
 #[path = "md/svgfonts.rs"]
 pub(crate) mod svgfonts;
@@ -329,6 +330,8 @@ struct Core {
 
 #[derive(Default)]
 pub struct MarkdownPreview {
+    pub(crate) find: Option<crate::editor::features::PreviewFind>,
+    find_cache: FindCache,
     docs: FxHashMap<PathBuf, DocView>,
     caret: Option<(usize, std::ops::Range<usize>, usize)>,
     inline_html: Option<(bool, bool)>,
@@ -806,6 +809,9 @@ struct Pc<'a> {
     copied: &'a mut Option<(Id, Instant)>,
     hover: &'a mut Option<popup::LinkHover>,
     hoff: &'a mut FxHashMap<usize, f32>,
+    find: Option<&'a crate::editor::features::PreviewFind>,
+    find_seen: (usize, usize),
+    find_cache: &'a mut FindCache,
 }
 
 fn slot_rect(galley: &Galley, s: &layout::Slot, pos: Pos2) -> Option<Rect> {
@@ -1085,6 +1091,103 @@ fn highlight(ui: &egui::Ui, pc: &Pc, pos: Pos2, g: &Galley, seg: usize) {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct FindCache {
+    key: u64,
+    map: FxHashMap<usize, (Arc<Galley>, Arc<FindMarks>)>,
+}
+
+pub(crate) struct FindMarks {
+    ranges: Vec<std::ops::Range<usize>>,
+    row_chars: Vec<usize>,
+}
+
+const FIND_CACHE_MAX: usize = 512;
+
+impl FindCache {
+    fn marks(&mut self, hl: &iron_sheets_app_core::editor::find_model::Highlighter, g: &Arc<Galley>) -> Arc<FindMarks> {
+        let key = hl.key();
+        if self.key != key || self.map.len() > FIND_CACHE_MAX {
+            self.key = key;
+            self.map.clear();
+        }
+        let id = Arc::as_ptr(g) as usize;
+        if let Some((_, m)) = self.map.get(&id) {
+            return m.clone();
+        }
+        let mut row_chars = Vec::with_capacity(g.rows.len());
+        let mut at = 0;
+        for row in &g.rows {
+            row_chars.push(at);
+            at += row.char_count_including_newline().0;
+        }
+        let m = Arc::new(FindMarks {
+            ranges: hl.chars(g.text()),
+            row_chars,
+        });
+        self.map.insert(id, (g.clone(), m.clone()));
+        m
+    }
+}
+
+fn find_marks(ui: &egui::Ui, pc: &mut Pc, pos: Pos2, g: &Arc<Galley>) {
+    let Some(f) = pc.find.filter(|_| pc.embed.is_none()) else {
+        return;
+    };
+    if pc.find_seen.0 != pc.cur {
+        pc.find_seen = (pc.cur, 0);
+    }
+    let marks = pc.find_cache.marks(&f.hl, g);
+    let first = pc.find_seen.1;
+    pc.find_seen.1 += marks.ranges.len();
+    if marks.ranges.is_empty() {
+        return;
+    }
+    let current = f
+        .current
+        .filter(|c| c.0 == pc.cur)
+        .and_then(|c| c.1.checked_sub(first));
+    let clip = ui.clip_rect();
+    let (y0, y1) = (clip.top() - pos.y, clip.bottom() - pos.y);
+    let r0 = g.rows.partition_point(|r| r.pos.y + r.size.y < y0);
+    let r1 = g.rows.partition_point(|r| r.pos.y <= y1);
+    let painter = ui.painter();
+    let (mut any, mut cur_rect) = (false, None);
+    for ri in r0..r1.max(r0) {
+        let row = &g.rows[ri];
+        let start = marks.row_chars[ri];
+        let end = start + row.char_count_including_newline().0;
+        let mi = marks.ranges.partition_point(|m| m.end <= start);
+        for (k, m) in marks.ranges[mi..].iter().enumerate() {
+            if m.start >= end {
+                break;
+            }
+            let x = |c: usize| row.pos.x + row.glyphs.get(c - start).map_or(row.size.x, |gl| gl.pos.x);
+            let rect = Rect::from_min_max(
+                pos2(x(m.start.max(start)), row.pos.y),
+                pos2(x(m.end.min(end)), row.pos.y + row.size.y),
+            )
+            .translate(pos.to_vec2());
+            let is_cur = current == Some(mi + k);
+            let col = if is_cur {
+                Color32::from_rgba_unmultiplied(255, 140, 0, 110)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 210, 0, 80)
+            };
+            painter.rect_filled(rect, 2.0, col);
+            any = true;
+            if is_cur {
+                cur_rect.get_or_insert(rect);
+            }
+        }
+    }
+    if let Some(r) = cur_rect {
+        pc.hits.push((r, "find-current".into()));
+    } else if any {
+        pc.hits.push((Rect::from_min_size(pos, g.size()), "find".into()));
+    }
+}
+
 fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg: usize) {
     let ctx = ui.ctx().clone();
     for k in &tb.kbds {
@@ -1328,14 +1431,9 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
         let mut x = origin.x;
         for c in 0..ncols {
             let tb = &t.cells[r * ncols + c];
-            paint_tb(
-                ui,
-                pc,
-                pos2(x + TABLE_PAD_X + cell_dx(t, c, tb), y + TABLE_PAD_Y),
-                tb,
-                id.with((r, c)),
-                r * ncols + c,
-            );
+            let at = pos2(x + TABLE_PAD_X + cell_dx(t, c, tb), y + TABLE_PAD_Y);
+            paint_tb(ui, pc, at, tb, id.with((r, c)), r * ncols + c);
+            find_marks(ui, pc, at, &tb.galley);
             x += t.cols[c];
         }
         y += rh;
@@ -1433,6 +1531,7 @@ fn paint_block(
     match &l.body {
         Body::Text { tb, rule_below } => {
             paint_tb(ui, pc, pos2(bx, by), tb, id, 0);
+            find_marks(ui, pc, pos2(bx, by), &tb.galley);
             if *rule_below {
                 let y = by + tb.size().y + 5.0;
                 ui.painter().hline(bx..=right, y, Stroke::new(1.0, st.rule));
@@ -1774,6 +1873,7 @@ fn paint_code(
                     ui.allocate_exact_size(vec2(text_w + 2.0 * CODE_PAD, body_h), Sense::hover());
                 let at = rr.min + vec2(CODE_PAD, CODE_PAD);
                 highlight(ui, pc, at, galley, 0);
+                find_marks(ui, pc, at, galley);
                 paint_code_text(ui, at, galley, lines);
                 rr.min
             })
@@ -1782,6 +1882,7 @@ fn paint_code(
     } else {
         let at = r.min + vec2(CODE_PAD, CODE_PAD);
         highlight(ui, pc, at, galley, 0);
+        find_marks(ui, pc, at, galley);
         paint_code_text(ui, at, galley, lines);
     }
     set_hoff(pc, i, dx);
@@ -2213,6 +2314,11 @@ impl MarkdownPreview {
         self.core.images.started()
     }
 
+    pub(crate) fn parsed_arc(&self, path: &Path) -> Option<(u64, Arc<Document>)> {
+        let v = self.docs.get(path)?;
+        Some((v.parsed_version, v.doc.clone()?))
+    }
+
     pub fn parsed(&self, path: &Path) -> Option<(u64, &Document)> {
         self.docs
             .get(path)
@@ -2504,6 +2610,18 @@ impl MarkdownPreview {
             vlinks: vdict.as_deref(),
         };
 
+        if let Some(blk) = self
+            .find
+            .as_mut()
+            .filter(|_| own)
+            .and_then(|f| f.reveal.take())
+            && let Some(&t) = dv.tops.get(blk)
+        {
+            let h = dv.heights.get(blk).copied().unwrap_or(0.0).min(vh / 2.0);
+            if t < scroll.offset || t + h > scroll.offset + vh {
+                scroll.force = Some((t - vh / 3.0).max(0.0));
+            }
+        }
         let off = scroll.force.unwrap_or(scroll.offset);
         let scrolling = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
         let (r, anchor_force) = self.lay_out(
@@ -2798,6 +2916,8 @@ impl MarkdownPreview {
     ) -> Painted {
         let (col_w, left) = col;
         let caret_at = self.caret.clone();
+        let find = self.find.as_ref().filter(|_| own);
+        let find_cache = &mut self.find_cache;
         let mut out = Painted::default();
         let mut alt_line: Option<u32> = None;
         let mut toggle_width = false;
@@ -2913,6 +3033,9 @@ impl MarkdownPreview {
                 copied,
                 hover,
                 hoff,
+                find,
+                find_seen: (usize::MAX, 0),
+                find_cache,
             };
             for (i, &t) in tops.iter().enumerate().take(b).skip(a) {
                 if hidden.get(i).is_some_and(|h| *h) {

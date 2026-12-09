@@ -404,6 +404,8 @@ pub struct AppConfig {
     pub newtab_random_note: bool,
     pub update_mode: UpdateMode,
     pub update_checked: u64,
+    pub find_regex: bool,
+    pub search_regex: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,6 +593,8 @@ impl Default for AppConfig {
             newtab_random_note: true,
             update_mode: UpdateMode::Notify,
             update_checked: 0,
+            find_regex: false,
+            search_regex: false,
         }
     }
 }

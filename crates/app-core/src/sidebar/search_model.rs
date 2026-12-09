@@ -4,7 +4,7 @@ use crate::i18n::{fill, tr, trn};
 use crate::platform::Waker;
 use crate::state::AppState;
 use iron_sheets_core::index::{IndexHandle, Indexer};
-use iron_sheets_core::search::{OpenTexts, SearchHit, SearchJob, SearchQuery};
+use iron_sheets_core::search::{JobError, OpenTexts, SearchHit, SearchJob, SearchQuery};
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,6 +49,8 @@ pub struct SearchModel {
     pub query: String,
     pub case_sensitive: bool,
     pub whole_word: bool,
+    pub regex: bool,
+    error: Option<String>,
     job: Option<SearchJob>,
     pending_since: Option<Instant>,
     pending_after_scan: bool,
@@ -63,6 +65,19 @@ pub struct SearchModel {
 }
 
 impl SearchModel {
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    fn search_query(&self) -> SearchQuery {
+        SearchQuery {
+            text: self.query.clone(),
+            case_sensitive: self.case_sensitive,
+            whole_word: self.whole_word,
+            regex: self.regex,
+        }
+    }
+
     pub fn counts(&self) -> (usize, usize) {
         (self.total, self.groups.len())
     }
@@ -166,15 +181,17 @@ impl SearchModel {
         self.pending_since = None;
         self.pending_after_scan = false;
         self.pending_handle = None;
+        self.error = None;
         if self.query.is_empty() {
             return;
         }
-        let q = SearchQuery {
-            text: self.query.clone(),
-            case_sensitive: self.case_sensitive,
-            whole_word: self.whole_word,
-        };
-        self.job = Some(SearchJob::start(paths, open, q, MAX_HITS, notify));
+        self.job = Some(SearchJob::start(
+            paths,
+            open,
+            self.search_query(),
+            MAX_HITS,
+            notify,
+        ));
     }
 
     pub fn query_edited(&mut self, now: Instant) {
@@ -183,6 +200,7 @@ impl SearchModel {
         self.pending_handle = None;
         if self.query.is_empty() {
             self.clear();
+            self.error = None;
             self.pending_since = None;
         } else {
             self.pending_since = Some(now);
@@ -244,6 +262,14 @@ impl SearchModel {
         }
         let Some(job) = &self.job else { return };
         let done = job.finished();
+        if let Some(e) = job.failed().filter(|_| done) {
+            self.error = Some(match e {
+                JobError::Regex(e) => {
+                    fill(tr("Invalid regular expression: {error}"), &[("error", &e)])
+                }
+                JobError::Crashed(e) => fill(tr("Search failed: {error}"), &[("error", &e)]),
+            });
+        }
         let new = job.poll();
         let changed = !new.is_empty();
         let first_rows = changed && self.rows.is_empty();
@@ -376,6 +402,8 @@ impl SearchModel {
     pub fn status_text(&self) -> String {
         if self.query.is_empty() {
             tr("Type to search all notes").into()
+        } else if let Some(e) = &self.error {
+            e.clone()
         } else if self.pending_since.is_some() {
             "...".into()
         } else if self.pending_after_scan {
@@ -505,6 +533,39 @@ mod tests {
         m.set_selected(Some(3));
         assert_eq!(m.step_sel(-1), Some(4), "from a header: last hit");
         assert_eq!(m.selected(), Some(4));
+    }
+
+    #[test]
+    fn regex_search_and_inline_error() {
+        let d = vault();
+        let mut m = SearchModel {
+            query: "^al.*a$".into(),
+            regex: true,
+            ..Default::default()
+        };
+        run(&mut m, &d);
+        assert_eq!(m.counts(), (1, 1), "only the whole line 'alpha'");
+        assert_eq!(m.error(), None);
+        let mut m = SearchModel {
+            query: "alpha|one".into(),
+            regex: true,
+            case_sensitive: true,
+            ..Default::default()
+        };
+        run(&mut m, &d);
+        assert_eq!(m.counts(), (3, 2));
+        let mut m = SearchModel {
+            query: "(alpha".into(),
+            regex: true,
+            ..Default::default()
+        };
+        run(&mut m, &d);
+        assert_eq!(m.counts(), (0, 0));
+        let e = m.error().expect("error").to_string();
+        assert!(m.status_text().contains(&e), "{}", m.status_text());
+        m.regex = false;
+        run(&mut m, &d);
+        assert_eq!(m.error(), None, "plain text: no error");
     }
 
     #[test]

@@ -143,7 +143,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
     }
     match kind {
         FileKind::Markdown => {
+            let mut feats = std::mem::take(&mut state.ui.editor_features);
+            let find = feats.preview_find(ui, state, tab_index);
+            state.ui.editor_features = feats;
             let mut p = std::mem::take(&mut state.ui.md_preview);
+            p.find = find;
             p.show(ui, state, tab_index);
             state.ui.md_preview = p;
         }

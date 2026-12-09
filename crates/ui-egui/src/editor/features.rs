@@ -2,6 +2,7 @@
 pub(crate) mod ctxmenu;
 #[path = "find.rs"]
 mod find;
+pub(crate) use find::PreviewFind;
 #[path = "paste_image.rs"]
 pub(crate) mod paste_image;
 #[path = "wiki.rs"]
@@ -207,6 +208,34 @@ pub fn note_link_at(text: &str, at: usize) -> Option<String> {
 }
 
 impl EditorFeatures {
+    pub(crate) fn preview_find(
+        &mut self,
+        ui: &mut Ui,
+        state: &mut AppState,
+        ti: usize,
+    ) -> Option<PreviewFind> {
+        let tab = state.tabs.tabs.get(ti)?;
+        let (tab_id, path) = (tab.id, tab.path.clone());
+        let preview_only = tab.view == iron_sheets_core::config::ViewMode::Preview;
+        let offset = tab.preview_scroll.offset;
+        if preview_only && state.find_request && state.tabs.active == Some(ti) {
+            state.find_request = false;
+            self.find.open_for(tab_id, None, state.config.find_regex);
+        }
+        if !self.find.shown_for(tab_id) {
+            return None;
+        }
+        if preview_only && let Some(doc) = state.ui.md_preview.parsed_arc(&path) {
+            let from = state
+                .ui
+                .md_preview
+                .tops_of(&path)
+                .map_or(0, |t| t.partition_point(|y| *y < offset));
+            self.find.preview_bar(ui, state, ti, (doc.0, &doc.1), from);
+        }
+        self.find.preview_paint(preview_only)
+    }
+
     pub fn consume_wiki_nav(&mut self, ctx: &egui::Context) {
         self.wiki.consume_nav_keys(ctx);
     }
@@ -259,11 +288,11 @@ impl EditorFeatures {
         if state.find_request && state.tabs.active == Some(ti) {
             state.find_request = false;
             let sel = tab.cursor.as_ref().and_then(|r| doc.text.get(r.clone()));
-            self.find.open_for(tab_id, sel);
+            self.find.open_for(tab_id, sel, state.config.find_regex);
         }
         if ui.input_mut(|i| crate::keys_egui::editor_pressed(&state.keymap, i, "editor.replace")) {
             let sel = tab.cursor.as_ref().and_then(|r| doc.text.get(r.clone()));
-            self.find.open_replace(tab_id, sel);
+            self.find.open_replace(tab_id, sel, state.config.find_regex);
         }
         if self.find.shown_for(tab_id) {
             self.find.bar(ui, state, ti, id);

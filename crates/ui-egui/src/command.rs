@@ -54,6 +54,7 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
             let name = suggested_name(state, &path);
             dialogs::pick_save(&mut state.dialogs, &w, path, after, &name, None);
         }
+        Command::RegexHelp => state.ui.regex_help = true,
         Command::ExportPdf => crate::preview::typst::export_pdf(state, &w),
         Command::Export => crate::preview::typst::export_dialog(state),
         Command::CopyAsFile(p) => match crate::os_clip::copy_files(&[p]) {

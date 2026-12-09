@@ -49,6 +49,7 @@ pub enum Icon {
     Contrast,
     Case,
     Word,
+    Regex,
     Today,
     #[cfg(feature = "git")]
     Push,
@@ -411,6 +412,12 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             pen.path(&[(-1.2, 0.35), (-0.3, 0.35)]);
             pen.circle(0.8, 0.6, 0.5);
             pen.path(&[(1.3, 0.1), (1.3, 1.1)]);
+        }
+        Icon::Regex => {
+            pen.dot(-0.9, 0.95, 0.25);
+            pen.path(&[(0.55, -1.2), (0.55, 0.4)]);
+            pen.path(&[(-0.15, -0.8), (1.25, -0.0)]);
+            pen.path(&[(-0.15, -0.0), (1.25, -0.8)]);
         }
         Icon::Word => {
             pen.path(&[(-1.3, 1.3), (1.3, 1.3)]);

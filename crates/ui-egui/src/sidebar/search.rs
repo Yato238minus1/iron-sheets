@@ -57,6 +57,9 @@ impl SearchPanel {
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
         let ctx = ui.ctx().clone();
         let frame = ctx.cumulative_frame_nr();
+        if self.last_frame == 0 {
+            self.model.regex = state.config.search_regex;
+        }
         let mut focus = self.last_frame + 1 < frame || std::mem::take(&mut state.focus_sidebar);
         self.last_frame = frame;
         let mut run_now = false;
@@ -85,7 +88,11 @@ impl SearchPanel {
         }
         self.model.poll(&state.workspace.roots);
 
-        ui.weak(self.model.status_text());
+        if self.model.error().is_some() {
+            ui.colored_label(ui.visuals().error_fg_color, self.model.status_text());
+        } else {
+            ui.weak(self.model.status_text());
+        }
         ui.separator();
 
         let n = self.model.rows().len();
@@ -135,13 +142,21 @@ impl SearchPanel {
                 ui.spacing().interact_size.y + gap
             };
             let w =
-                ui.available_width() - (2.0 * (crate::icons::tab_width(ui) + gap) + clear_reserve);
+                ui.available_width() - (3.0 * (crate::icons::tab_width(ui) + gap) + clear_reserve);
             let te = egui::TextEdit::singleline(&mut self.model.query)
                 .id(input_id)
                 .hint_text(tr("Search in workspace"))
                 .desired_width(w.max(40.0));
             let r = ui.add(te);
             crate::theme::name_field(&r, tr("Search in workspace"));
+            if self.model.error().is_some() {
+                ui.painter().rect_stroke(
+                    r.rect,
+                    2.0,
+                    egui::Stroke::new(1.5, ui.visuals().error_fg_color),
+                    egui::StrokeKind::Inside,
+                );
+            }
             if focus {
                 r.request_focus();
                 if run_now {
@@ -193,6 +208,18 @@ impl SearchPanel {
                 .accesskit_node_builder(word.id, |b| b.set_description(tr("Whole word")));
             qchanged |= word.on_hover_text(tr("Whole word")).clicked() && {
                 self.model.whole_word = !self.model.whole_word;
+                true
+            };
+            let rx = crate::icons::toggle(
+                ui,
+                crate::icons::Icon::Regex,
+                tr("Regular expression"),
+                self.model.regex,
+            );
+            qchanged |= rx.on_hover_text(tr("Regular expression")).clicked() && {
+                self.model.regex = !self.model.regex;
+                state.config.search_regex = self.model.regex;
+                state.touch_config();
                 true
             };
         });

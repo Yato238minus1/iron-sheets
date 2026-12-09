@@ -49,6 +49,7 @@ const ALL: &[Icon] = &[
     Icon::Contrast,
     Icon::Case,
     Icon::Word,
+    Icon::Regex,
     Icon::Today,
     #[cfg(feature = "git")]
     Icon::Push,

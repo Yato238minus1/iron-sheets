@@ -147,6 +147,7 @@ fn bench_2000_notes() {
         text: "markdown".into(),
         case_sensitive: false,
         whole_word: false,
+        regex: false,
     };
     let no = AtomicBool::new(false);
     let _ = search_files(&paths, &q, &no, 1000);
@@ -204,6 +205,7 @@ fn bench_search_20k_notes() {
             text: text.into(),
             case_sensitive: false,
             whole_word: false,
+            regex: false,
         };
         let _ = search_files(&paths, &q, &no, max);
         let mut best = f64::MAX;

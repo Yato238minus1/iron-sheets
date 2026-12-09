@@ -636,6 +636,7 @@ impl App {
             crate::git_hunk::show(ctx, st);
         }
         dialogs::show(ctx, &mut st.dialogs, &mut st.commands);
+        crate::regex_help::show(ctx, &mut st.ui.regex_help);
         #[cfg(feature = "collab")]
         crate::collab::show(ctx, st);
         if self.frames > 3 || !crate::aux_window::is_native(ctx) {

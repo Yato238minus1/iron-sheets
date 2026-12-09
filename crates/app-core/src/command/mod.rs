@@ -225,6 +225,7 @@ pub enum Command {
     ExportPdf,
     Export,
     About,
+    RegexHelp,
     OpenSettings,
     PromptSubmit(PromptAction, String),
     TrashConfirmed(PathBuf),
@@ -1187,6 +1188,13 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::Update(crate::update::Op::Check))
     ),
     cmd!(
+        "help.regex",
+        crate::tr_noop!("Regex help"),
+        Some("Help"),
+        None,
+        |_| Some(Command::RegexHelp)
+    ),
+    cmd!(
         "help.about",
         crate::tr_noop!("About iron sheets"),
         Some("Help"),
@@ -1281,6 +1289,7 @@ fn execute_inner(
         | Command::ExportPdf
         | Command::Export
         | Command::CopyAsFile(_)
+        | Command::RegexHelp
         | Command::SaveAsDialog { .. }) => Some(c),
         Command::SaveAs { path, after }
             if state.workspace.roots.is_empty()
