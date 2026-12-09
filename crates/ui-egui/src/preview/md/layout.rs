@@ -39,6 +39,7 @@ pub struct Env<'a> {
     pub mermaid: bool,
     pub mermaid_hold: bool,
     pub mermaid_ordinal: u32,
+    pub block_index: usize,
     pub nbsp_ratio: f32,
     pub ppp: f32,
     pub embeds: &'a mut EmbedCache,
@@ -64,8 +65,14 @@ pub struct LinkSpan {
 }
 
 #[derive(Debug, Clone)]
+pub struct MathErr {
+    pub line: Arc<Galley>,
+    pub full: Arc<str>,
+}
+
+#[derive(Debug, Clone)]
 pub enum SlotContent {
-    Math(Arc<MathBitmap>),
+    Math(Arc<MathBitmap>, Option<Arc<str>>),
     Image(PathBuf),
     #[cfg(feature = "excalidraw")]
     Excalidraw {
@@ -190,6 +197,7 @@ pub enum Body {
         bm: Arc<MathBitmap>,
         w: f32,
         h: f32,
+        err: Option<MathErr>,
     },
     Image {
         path: PathBuf,
@@ -238,6 +246,13 @@ pub struct DiagramBody {
     pub shapes: Vec<(Rect, usize)>,
     pub edges: Vec<DiagramEdge>,
     pub err: Option<Arc<Galley>>,
+}
+
+pub const ERROR_RED: Color32 = Color32::from_rgb(220, 70, 70);
+
+fn math_slot(env: &Env, nth: usize) -> u64 {
+    use std::hash::BuildHasher;
+    rustc_hash::FxBuildHasher.hash_one(("md-math", env.note, env.stack.len(), env.block_index, nth))
 }
 
 pub struct DiagramEdge {
@@ -885,9 +900,16 @@ fn build_text_with(
                 slots: &mut slots,
             };
             match &ob.kind {
-                ObjectKind::Math { source } => {
-                    push_math(env, &mut out, &mut links, ob, source, &fmt, o, pending)
-                }
+                ObjectKind::Math { source } => push_math(
+                    env,
+                    &mut out,
+                    &mut links,
+                    (ob, oi),
+                    source,
+                    &fmt,
+                    o,
+                    pending,
+                ),
                 ObjectKind::Image {
                     src,
                     alt,
@@ -1112,20 +1134,23 @@ fn push_math(
     env: &Env,
     out: &mut Out,
     links: &mut Vec<LinkSpan>,
-    ob: &InlineObject,
+    (ob, nth): (&InlineObject, usize),
     source: &str,
     fmt: &TextFormat,
     o: &TextOpts,
     pending: &mut bool,
 ) {
     let pt = o.size * 0.75;
-    match env.math.math(
+    let held = env.math.math_in_slot(
+        math_slot(env, nth),
         source,
         false,
         pt,
         color_rgba(fmt.color),
         env.ppp * 4.0 / 3.0,
-    ) {
+    );
+    *pending |= held.pending;
+    match held.result {
         MathResult::Ready(bm) => {
             let (w, h, b) = (
                 bm.size_pt[0] * 4.0 / 3.0,
@@ -1141,7 +1166,7 @@ fn push_math(
                 baseline: b,
                 row_l: l,
                 row_a: a,
-                content: SlotContent::Math(bm),
+                content: SlotContent::Math(bm, held.error),
                 text: obj_text(&ob.kind),
             });
         }
@@ -1486,13 +1511,31 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
         }
         BlockKind::Math { source } => {
             let pt = size * 0.75 * 1.2;
-            match env
-                .math
-                .math(source, true, pt, color_rgba(st.text), env.ppp * 4.0 / 3.0)
-            {
+            let held = env.math.math_in_slot(
+                math_slot(env, usize::MAX),
+                source,
+                true,
+                pt,
+                color_rgba(st.text),
+                env.ppp * 4.0 / 3.0,
+            );
+            pending |= held.pending;
+            match held.result {
                 MathResult::Ready(bm) => {
                     let (mw, mh) = (bm.size_pt[0] * 4.0 / 3.0, bm.size_pt[1] * 4.0 / 3.0);
-                    (Body::Math { bm, w: mw, h: mh }, mh + 8.0)
+                    let err = held.error.map(|full| {
+                        let o = TextOpts {
+                            size: st.body_size * 0.85,
+                            color: ERROR_RED,
+                            width: w,
+                            ..base
+                        };
+                        let first = full.lines().next().unwrap_or_default();
+                        let line = plain_text(env, &format!("! {first}"), &o).galley;
+                        MathErr { line, full }
+                    });
+                    let eh = err.as_ref().map_or(0.0, |e| e.line.size().y + 4.0);
+                    (Body::Math { bm, w: mw, h: mh, err }, mh + 8.0 + eh)
                 }
                 MathResult::Error(e) => {
                     let o = TextOpts {
@@ -2549,6 +2592,7 @@ fn embed_body(
             mermaid: env.mermaid,
             mermaid_hold: env.embeds.on_save && env.open.get(&path).is_some_and(|d| d.is_dirty()),
             mermaid_ordinal: 0,
+            block_index: 0,
             nbsp_ratio: env.nbsp_ratio,
             ppp: env.ppp,
             embeds: &mut *env.embeds,
@@ -2568,6 +2612,7 @@ fn embed_body(
                 y += gap_at(&edoc, k, env.style.body_size);
             }
             sub.mermaid_ordinal = mermaid_ordinal(&edoc, k);
+            sub.block_index = k;
             let l = layout_block(&mut sub, &edoc.blocks[k], inner_w, None);
             *pending |= l.pending;
             let h = l.height;

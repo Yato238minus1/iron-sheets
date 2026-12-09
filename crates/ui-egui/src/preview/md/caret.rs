@@ -287,7 +287,7 @@ fn in_inline(
                 .iter()
                 .filter(|s| matches!(s.content, SlotContent::Math(..)))
                 .nth(n)?;
-            let SlotContent::Math(bm) = &slot.content else {
+            let SlotContent::Math(bm, _) = &slot.content else {
                 return None;
             };
             let r = super::slot_rect(seg.galley, slot, seg.pos)?;

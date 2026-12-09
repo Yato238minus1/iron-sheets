@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use typst::WorldExt;
 use typst::diag::{Severity, SourceDiagnostic, Warned};
-use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
+use typst::layout::{Abs, Frame, FrameItem, Point, Size, Transform};
 use typst::syntax::Span;
 use typst::text::{Glyph, TextItem};
 use typst::utils::Scalar;
@@ -164,34 +164,74 @@ fn each_glyph(frame: &Frame, ts: Transform, f: &mut impl FnMut(&TextItem, &Glyph
         let ts = ts.pre_concat(Transform::translate(pos.x, pos.y));
         match item {
             FrameItem::Group(g) => each_glyph(&g.frame, ts.pre_concat(g.transform), f),
-            FrameItem::Text(t) => {
-                let s = t.size.to_pt() / t.font.units_per_em();
-                let (mut x, mut y) = (Abs::zero(), Abs::zero());
-                for g in &t.glyphs {
-                    let (gx, gy) = (
-                        (x + g.x_offset.at(t.size)).to_pt(),
-                        -(y + g.y_offset.at(t.size)).to_pt(),
-                    );
-                    if let Some(b) = t.font.ttf().glyph_bounding_box(ttf_parser::GlyphId(g.id)) {
-                        let (x0, x1) = (gx + f64::from(b.x_min) * s, gx + f64::from(b.x_max) * s);
-                        let (y0, y1) = (gy - f64::from(b.y_max) * s, gy - f64::from(b.y_min) * s);
-                        let mut r = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-                        for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-                            let p = Point::new(Abs::pt(cx), Abs::pt(cy)).transform(ts);
-                            r = [
-                                r[0].min(p.x.to_pt()),
-                                r[1].min(p.y.to_pt()),
-                                r[2].max(p.x.to_pt()),
-                                r[3].max(p.y.to_pt()),
-                            ];
-                        }
-                        f(t, g, r);
-                    }
-                    x += g.x_advance.at(t.size);
-                    y += g.y_advance.at(t.size);
+            FrameItem::Text(t) => text_glyphs(t, ts, f),
+            _ => {}
+        }
+    }
+}
+
+fn text_glyphs(t: &TextItem, ts: Transform, f: &mut impl FnMut(&TextItem, &Glyph, [f64; 4])) {
+    let s = t.size.to_pt() / t.font.units_per_em();
+    let (mut x, mut y) = (Abs::zero(), Abs::zero());
+    for g in &t.glyphs {
+        let (gx, gy) = (
+            (x + g.x_offset.at(t.size)).to_pt(),
+            -(y + g.y_offset.at(t.size)).to_pt(),
+        );
+        if let Some(b) = t.font.ttf().glyph_bounding_box(ttf_parser::GlyphId(g.id)) {
+            let (x0, x1) = (gx + f64::from(b.x_min) * s, gx + f64::from(b.x_max) * s);
+            let (y0, y1) = (gy - f64::from(b.y_max) * s, gy - f64::from(b.y_min) * s);
+            let mut r = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            grow(&mut r, ts, x0, y0, x1, y1);
+            f(t, g, r);
+        }
+        x += g.x_advance.at(t.size);
+        y += g.y_advance.at(t.size);
+    }
+}
+
+fn grow(r: &mut [f64; 4], ts: Transform, x0: f64, y0: f64, x1: f64, y1: f64) {
+    for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let p = Point::new(Abs::pt(cx), Abs::pt(cy)).transform(ts);
+        *r = [
+            r[0].min(p.x.to_pt()),
+            r[1].min(p.y.to_pt()),
+            r[2].max(p.x.to_pt()),
+            r[3].max(p.y.to_pt()),
+        ];
+    }
+}
+
+fn ink_extent(frame: &Frame, ts: Transform, r: &mut [f64; 4]) {
+    for (pos, item) in frame.items() {
+        let ts = ts.pre_concat(Transform::translate(pos.x, pos.y));
+        match item {
+            FrameItem::Group(g) => {
+                let inner = ts.pre_concat(g.transform);
+                let mut sub = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+                ink_extent(&g.frame, Transform::identity(), &mut sub);
+                if let Some(clip) = &g.clip {
+                    let c = clip.bbox(None);
+                    sub = [
+                        sub[0].max(c.min.x.to_pt()),
+                        sub[1].max(c.min.y.to_pt()),
+                        sub[2].min(c.max.x.to_pt()),
+                        sub[3].min(c.max.y.to_pt()),
+                    ];
+                }
+                if sub[0] < sub[2] && sub[1] < sub[3] {
+                    grow(r, inner, sub[0], sub[1], sub[2], sub[3]);
                 }
             }
-            _ => {}
+            FrameItem::Shape(shape, _) => {
+                let b = shape.bbox(true);
+                grow(r, ts, b.min.x.to_pt(), b.min.y.to_pt(), b.max.x.to_pt(), b.max.y.to_pt());
+            }
+            FrameItem::Image(_, size, _) => grow(r, ts, 0.0, 0.0, size.x.to_pt(), size.y.to_pt()),
+            FrameItem::Text(t) => text_glyphs(t, ts, &mut |_, _, g| {
+                *r = [r[0].min(g[0]), r[1].min(g[1]), r[2].max(g[2]), r[3].max(g[3])];
+            }),
+            FrameItem::Link(..) | FrameItem::Tag(_) => {}
         }
     }
 }
@@ -283,7 +323,26 @@ fn render_page(
     world: &MathWorld,
     body_at: usize,
 ) -> Option<MathImage> {
-    let page = doc.pages().get(index)?;
+    let src = doc.pages().get(index)?;
+    let logical = src.frame.size();
+    let mut ext = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    ink_extent(&src.frame, Transform::identity(), &mut ext);
+    let over = |d: f64| if d > 0.0 { d.ceil() + 1.0 } else { 0.0 };
+    let (left, top) = (over(-ext[0]), over(-ext[1]));
+    let (right, bottom) = (over(ext[2] - logical.x.to_pt()), over(ext[3] - logical.y.to_pt()));
+    let grown;
+    let page = if left + top + right + bottom > 0.0 {
+        let mut p = src.clone();
+        p.frame.translate(Point::new(Abs::pt(left), Abs::pt(top)));
+        p.frame.set_size(Size::new(
+            logical.x + Abs::pt(left + right),
+            logical.y + Abs::pt(top + bottom),
+        ));
+        grown = p;
+        &grown
+    } else {
+        src
+    };
     let size = page.frame.size();
     let ppp = job
         .ppp()
@@ -296,10 +355,10 @@ fn render_page(
     let pixmap = typst_render::render(page, &opts);
     let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
     let pad = f64::from(job.pad());
-    let lx0 = (pad * ppp).floor().max(0.0) as usize;
-    let lx1 = (((size.x.to_pt() - pad) * ppp).ceil().max(0.0) as usize).min(w);
-    let ly0 = (pad * ppp).floor().max(0.0) as usize;
-    let ly1 = (((size.y.to_pt() - pad) * ppp).ceil().max(0.0) as usize).min(h);
+    let lx0 = ((pad + left) * ppp).floor().max(0.0) as usize;
+    let lx1 = (((logical.x.to_pt() - pad + left) * ppp).ceil().max(0.0) as usize).min(w);
+    let ly0 = ((pad + top) * ppp).floor().max(0.0) as usize;
+    let ly1 = (((logical.y.to_pt() - pad + top) * ppp).ceil().max(0.0) as usize).min(h);
     let (mut x0, mut y0, mut x1, mut y1) = (
         lx0.min(w),
         ly0.min(h),
@@ -323,7 +382,7 @@ fn render_page(
     for y in y0..y1 {
         rgba.extend_from_slice(&pixmap.data()[(y * w + x0) * 4..(y * w + x1) * 4]);
     }
-    let baseline_abs = find_marker(&page.frame, 0.0).unwrap_or(size.y.to_pt() - pad);
+    let baseline_abs = find_marker(&page.frame, 0.0).unwrap_or(logical.y.to_pt() - pad + top);
     let (glyphs, glyph_text) = page_glyphs(
         &page.frame,
         world,
