@@ -576,7 +576,55 @@ pub(crate) fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> 
 }
 
 fn checked<U>(st: &mut AppState<U>, url: &str) -> Option<String> {
-    normalize(url).map_err(|e| st.status.error(e)).ok()
+    let template = st.config.web_search.template(&st.config.web_search_url);
+    address(url, template).map_err(|e| st.status.error(e)).ok()
+}
+
+pub fn address(input: &str, search: &str) -> Result<String, String> {
+    let s = input.trim();
+    if let Ok(u) = normalize(s) {
+        return Ok(u);
+    }
+    if s.is_empty() || has_scheme(s) {
+        return normalize(s);
+    }
+    let Some((head, tail)) = search.split_once("%s").filter(|_| {
+        protocol::is_web_url(search) && !search.contains(char::is_whitespace)
+    }) else {
+        return Err(tr(
+            "Set a search address with %s for the search words in Settings, General",
+        )
+        .into());
+    };
+    Ok(format!("{head}{}{tail}", encode_query(s)))
+}
+
+fn has_scheme(s: &str) -> bool {
+    const KNOWN: [&str; 8] = [
+        "javascript", "data", "file", "mailto", "ftp", "about", "blob", "view-source",
+    ];
+    !s.contains(char::is_whitespace)
+        && s.split_once(':').is_some_and(|(scheme, rest)| {
+            scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                && (rest.starts_with("//") || KNOWN.iter().any(|k| scheme.eq_ignore_ascii_case(k)))
+        })
+}
+
+fn encode_query(q: &str) -> String {
+    let mut out = String::with_capacity(q.len() * 3);
+    for b in q.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn open_tab<U>(st: &mut AppState<U>, url: &str, new_tab: bool) {
@@ -715,6 +763,84 @@ mod tests {
         ] {
             assert!(normalize(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn words_go_to_the_search_engine_and_addresses_stay() {
+        let brave = "https://search.brave.com/search?q=%s";
+        let a = |s: &str| address(s, brave);
+        assert_eq!(a("example.org").as_deref(), Ok("https://example.org"));
+        assert_eq!(a("localhost:3000").as_deref(), Ok("http://localhost:3000"));
+        assert_eq!(a("10.0.0.1/x").as_deref(), Ok("https://10.0.0.1/x"));
+        assert_eq!(
+            a("notes").as_deref(),
+            Ok("https://search.brave.com/search?q=notes")
+        );
+        assert_eq!(
+            a("  rust egui & wry 100% ").as_deref(),
+            Ok("https://search.brave.com/search?q=rust+egui+%26+wry+100%25")
+        );
+        assert_eq!(
+            a("two words.org").as_deref(),
+            Ok("https://search.brave.com/search?q=two+words.org")
+        );
+        assert_eq!(
+            a("c++: größe?").as_deref(),
+            Ok("https://search.brave.com/search?q=c%2B%2B%3A+gr%C3%B6%C3%9Fe%3F")
+        );
+        assert_eq!(
+            a("a/b#c").as_deref(),
+            Ok("https://search.brave.com/search?q=a%2Fb%23c")
+        );
+        for refused in [
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "mailto:a@b.c",
+            "ftp://x.org",
+            "gopher://x.org",
+            "About:blank",
+            "view-source:https://x.org",
+            "blob:https://x.org/1",
+        ] {
+            assert!(a(refused).is_err(), "{refused}");
+        }
+        assert_eq!(
+            a("std::mem::take").as_deref(),
+            Ok("https://search.brave.com/search?q=std%3A%3Amem%3A%3Atake")
+        );
+        assert_eq!(
+            a("foo:bar").as_deref(),
+            Ok("https://search.brave.com/search?q=foo%3Abar")
+        );
+        assert_eq!(
+            address("x y", "https://s.example/find?q=%s&lang=de").as_deref(),
+            Ok("https://s.example/find?q=x+y&lang=de")
+        );
+        for bad in ["", "https://s.example/?q=", "file:///%s", "s.example/?q=%s"] {
+            assert!(address("x", bad).is_err(), "template {bad}");
+        }
+        assert_eq!(address("example.org", "").as_deref(), Ok("https://example.org"));
+    }
+
+    #[test]
+    fn the_address_bar_uses_the_configured_engine() {
+        let (_d, mut st) = crate::test_support::state_with(&[]);
+        st.config.web_search = iron_sheets_core::config::SearchEngine::DuckDuckGo;
+        assert_eq!(
+            checked(&mut st, "hello world").as_deref(),
+            Some("https://duckduckgo.com/?q=hello+world")
+        );
+        st.config.web_search = iron_sheets_core::config::SearchEngine::Custom;
+        st.config.web_search_url = "no placeholder".into();
+        assert_eq!(checked(&mut st, "hello"), None);
+        assert!(st.status.current().is_some_and(|m| m.error));
+        assert_eq!(
+            checked(&mut st, "example.org").as_deref(),
+            Some("https://example.org")
+        );
     }
 
     #[test]

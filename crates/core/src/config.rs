@@ -144,6 +144,28 @@ choice!(
     UpdateMode { Notify = "", Off = "off", Auto = "auto" }
 );
 choice!(
+    SearchEngine {
+        Brave = "",
+        DuckDuckGo = "duckduckgo",
+        Google = "google",
+        Startpage = "startpage",
+        Custom = "custom",
+    }
+);
+
+impl SearchEngine {
+    pub fn template(self, custom: &str) -> &str {
+        match self {
+            SearchEngine::Brave => "https://search.brave.com/search?q=%s",
+            SearchEngine::DuckDuckGo => "https://duckduckgo.com/?q=%s",
+            SearchEngine::Google => "https://www.google.com/search?q=%s",
+            SearchEngine::Startpage => "https://www.startpage.com/do/search?q=%s",
+            SearchEngine::Custom => custom.trim(),
+        }
+    }
+}
+
+choice!(
     UntitledView { Live = "live", Source = "source", Split = "split" }
 );
 
@@ -322,6 +344,8 @@ pub struct AppConfig {
     pub mouse_nav_buttons: bool,
     pub web_links_in_tab: bool,
     pub web_recent: Vec<String>,
+    pub web_search: SearchEngine,
+    pub web_search_url: String,
     pub confirm_trash: bool,
     pub symbol_insert_mode: SymbolInsertMode,
     pub high_contrast: bool,
@@ -525,6 +549,8 @@ impl Default for AppConfig {
             mouse_nav_buttons: true,
             web_links_in_tab: false,
             web_recent: Vec::new(),
+            web_search: SearchEngine::default(),
+            web_search_url: String::new(),
             confirm_trash: true,
             symbol_insert_mode: SymbolInsertMode::default(),
             high_contrast: false,
@@ -1485,5 +1511,34 @@ mod tests {
             (c.collab_color.as_str(), c.collab_caret_anim),
             ("#ff8000", false)
         );
+    }
+
+    #[test]
+    fn web_search_defaults_to_brave_and_roundtrips() {
+        let d = AppConfig::default();
+        assert_eq!(
+            d.web_search.template(&d.web_search_url),
+            "https://search.brave.com/search?q=%s"
+        );
+        let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
+        assert!(note.is_none() && old.web_search == SearchEngine::Brave);
+        let c = AppConfig {
+            web_search: SearchEngine::Custom,
+            web_search_url: " https://s.example/?q=%s ".into(),
+            ..Default::default()
+        };
+        let (back, note) = AppConfig::from_json(&serde_json::to_vec(&c).unwrap(), "t");
+        assert!(note.is_none());
+        assert_eq!(
+            back.web_search.template(&back.web_search_url),
+            "https://s.example/?q=%s"
+        );
+        for (e, host) in [
+            (SearchEngine::DuckDuckGo, "duckduckgo.com"),
+            (SearchEngine::Google, "google.com"),
+            (SearchEngine::Startpage, "startpage.com"),
+        ] {
+            assert!(e.template("").contains(host) && e.template("").ends_with("=%s"));
+        }
     }
 }
