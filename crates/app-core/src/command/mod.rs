@@ -511,15 +511,57 @@ static COMMANDS: &[CommandInfo] = &[
     cmd!(
         "collab.share",
         crate::tr_noop!("Share note"),
-        Some("File"),
+        Some("Collaboration"),
         None,
         |s| { active_real(s).map(|_| Command::Collab(crate::collab::session::Op::Share)) }
     ),
     #[cfg(feature = "collab")]
     cmd!(
+        "collab.share_note_folder",
+        crate::tr_noop!("Share this note's folder"),
+        Some("Collaboration"),
+        None,
+        |s| {
+            active_real(s).map(|_| Command::Collab(crate::collab::session::Op::ShareActiveFolder))
+        }
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
+        "collab.share_folder",
+        crate::tr_noop!("Share folder..."),
+        Some("Collaboration"),
+        None,
+        |_| Some(Command::Collab(crate::collab::session::Op::PickFolder))
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
         "collab.join",
         crate::tr_noop!("Join shared note..."),
-        Some("File"),
+        Some("Collaboration"),
+        None,
+        |_| Some(Command::Collab(crate::collab::session::Op::OpenPanel))
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
+        "collab.copy_ticket",
+        crate::tr_noop!("Copy ticket"),
+        Some("Collaboration"),
+        None,
+        |_| Some(Command::Collab(crate::collab::session::Op::CopyTicket))
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
+        "collab.stop",
+        crate::tr_noop!("Stop sharing or leave this note"),
+        Some("Collaboration"),
+        None,
+        |s| { active_real(s).map(|_| Command::Collab(crate::collab::session::Op::StopActive)) }
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
+        "collab.window",
+        crate::tr_noop!("Live collaboration window"),
+        Some("Collaboration"),
         None,
         |_| Some(Command::Collab(crate::collab::session::Op::OpenPanel))
     ),
@@ -1308,6 +1350,8 @@ fn execute_inner(
         | Command::CopyAsFile(_)
         | Command::RegexHelp
         | Command::SaveAsDialog { .. }) => Some(c),
+        #[cfg(feature = "collab")]
+        c @ Command::Collab(_) => Some(c),
         Command::SaveAs { path, after }
             if state.workspace.roots.is_empty()
                 && state.dialogs.native_ok

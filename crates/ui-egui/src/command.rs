@@ -49,6 +49,8 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
     let w = platform.waker();
     match cmd {
         Command::AddRootDialog => dialogs::pick_folder(&mut state.dialogs, &w),
+        #[cfg(feature = "collab")]
+        Command::Collab(op) => crate::collab::frontend(state, platform, &w, op),
         Command::OpenFileDialog => dialogs::pick_files(&mut state.dialogs, &w),
         Command::SaveAsDialog { path, after } => {
             let name = suggested_name(state, &path);

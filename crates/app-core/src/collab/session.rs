@@ -1,7 +1,8 @@
-use super::MAX_UPDATE_BYTES;
 use super::net::{self, Events, Link, NetEvent, Transport};
 use super::wire::{self, Frame, Incoming, Presence, Ticket};
+use super::{CollabError, MAX_SHARED_BYTES, MAX_UPDATE_BYTES};
 use crate::command::Command;
+use crate::docs::DocStore;
 use crate::i18n::{fill, tr};
 use crate::state::AppState;
 use crossbeam_channel::Receiver;
@@ -11,11 +12,23 @@ use std::time::{Duration, Instant};
 use yrs::updates::encoder::Encode;
 
 pub const PRESENCE_EVERY: Duration = Duration::from_millis(50);
+pub const MAX_FOLDER_FILES: usize = 500;
+const PACE: Duration = Duration::from_millis(20);
+const SV_BUDGET: usize = net::MAX_QUEUED - wire::MAX_FRAME;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: u32,
+    pub rel: String,
+    pub path: PathBuf,
+}
 
 #[derive(Debug)]
 pub struct Peer {
     pub id: u64,
     pub name: String,
+    pub color: [u8; 3],
+    pub item: Option<u32>,
     pub sel: Option<(usize, usize)>,
     pub version: u64,
     sticky: Option<(yrs::StickyIndex, yrs::StickyIndex)>,
@@ -24,10 +37,16 @@ pub struct Peer {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     Share,
+    ShareFile(PathBuf),
+    ShareFolder(PathBuf),
+    ShareActiveFolder,
+    PickFolder,
     OpenPanel,
     Join(String),
     Retry(u64),
     Stop(u64),
+    StopActive,
+    CopyTicket,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +62,10 @@ pub struct Session {
     pub id: u64,
     pub path: PathBuf,
     pub host: bool,
+    pub folder: bool,
+    pub items: Vec<Item>,
+    pub skipped: usize,
+    pub truncated: bool,
     pub conn: Conn,
     pub ticket: Option<String>,
     note: [u8; 16],
@@ -57,19 +80,24 @@ pub struct Session {
     taken: Option<Instant>,
     sent: Option<Sent>,
     files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+    next_item: u32,
 }
 
 struct Remote {
     link: u64,
-    sv_answered: bool,
+    answered: Vec<u32>,
+    wanted: std::collections::VecDeque<(u32, Vec<u8>)>,
     id: Option<u64>,
 }
 
 struct Sent {
     at: Instant,
+    item: Option<u32>,
     sel: Option<(usize, usize)>,
     version: u64,
     name: String,
+    color: [u8; 3],
 }
 
 #[derive(Default)]
@@ -81,12 +109,29 @@ pub struct Collab {
     pub join_focus: bool,
     pub transport: Option<Arc<dyn Transport>>,
     pub me: u64,
+    pub picking: Option<Receiver<Option<PathBuf>>>,
     next_id: u64,
     added_root: Option<(String, PathBuf)>,
 }
 
 pub fn my_name(config: &iron_sheets_core::config::AppConfig) -> String {
     wire::clean_name(&config.collab_name)
+}
+
+pub fn my_color(config: &iron_sheets_core::config::AppConfig) -> [u8; 3] {
+    crate::settings_model::parse_rgb(&config.collab_color).unwrap_or_else(|| auto_color(config))
+}
+
+pub fn auto_color(config: &iron_sheets_core::config::AppConfig) -> [u8; 3] {
+    wire::color_of(config.collab_seed)
+}
+
+pub fn ensure_seed(config: &mut iron_sheets_core::config::AppConfig) -> bool {
+    if config.collab_seed != 0 {
+        return false;
+    }
+    config.collab_seed = wire::random().map(u64::from_le_bytes).unwrap_or(1).max(1);
+    true
 }
 
 impl Session {
@@ -111,11 +156,15 @@ impl Session {
         self.rx = Some(rx);
     }
 
-    fn new(path: PathBuf, host: bool) -> Session {
+    fn new(path: PathBuf, host: bool, folder: bool) -> Session {
         Session {
             id: 0,
             path,
             host,
+            folder,
+            items: Vec::new(),
+            skipped: 0,
+            truncated: false,
             conn: Conn::Connecting,
             ticket: None,
             note: [0; 16],
@@ -130,7 +179,32 @@ impl Session {
             taken: None,
             sent: None,
             files: Vec::new(),
+            dirs: Vec::new(),
+            next_item: 0,
         }
+    }
+
+    pub fn item_of(&self, path: &Path) -> Option<&Item> {
+        self.items.iter().find(|i| i.path == path)
+    }
+
+    fn item(&self, id: u32) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    pub fn peers_in(&self, item: u32) -> impl Iterator<Item = &Peer> {
+        self.peers.iter().filter(move |p| p.item == Some(item))
+    }
+
+    pub fn name(&self) -> String {
+        name(&self.path)
+    }
+
+    fn push_item(&mut self, rel: String, path: PathBuf) -> u32 {
+        let id = self.next_item;
+        self.next_item += 1;
+        self.items.push(Item { id, rel, path });
+        id
     }
 
     fn send_to(&self, link: u64, frame: &Frame) {
@@ -196,6 +270,10 @@ impl Session {
         self.inbox.clear();
         (self.taken, self.sent) = (None, None);
     }
+
+    fn manifest(&self) -> Frame {
+        Frame::Files(self.items.iter().map(|i| (i.id, i.rel.clone())).collect())
+    }
 }
 
 fn transport(c: &mut Collab) -> Result<Arc<dyn Transport>, String> {
@@ -221,7 +299,23 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
             st.collab.panel = true;
             st.collab.join_focus = true;
         }
-        Op::Share => share(st),
+        Op::Share => match active_real(st) {
+            Some(p) => share_file(st, p),
+            None => st
+                .status
+                .error(tr("Cannot share: save the note as a file first")),
+        },
+        Op::ShareFile(p) => share_file(st, p),
+        Op::ShareFolder(p) => share_folder(st, p),
+        Op::ShareActiveFolder => {
+            match active_real(st).and_then(|p| p.parent().map(Path::to_path_buf)) {
+                Some(p) => share_folder(st, p),
+                None => st
+                    .status
+                    .error(tr("Cannot share: save the note as a file first")),
+            }
+        }
+        op @ (Op::PickFolder | Op::CopyTicket) => return Some(Command::Collab(op)),
         Op::Join(ticket) => {
             st.collab.panel = true;
             match join(st, &ticket) {
@@ -233,19 +327,54 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
             }
         }
         Op::Retry(id) => retry(st, id),
-        Op::Stop(id) => {
-            if let Some(i) = st.collab.sessions.iter().position(|s| s.id == id) {
-                let s = st.collab.sessions.remove(i);
-                leave(st, s);
-            }
-        }
+        Op::Stop(id) => stop(st, id),
+        Op::StopActive => match active_session(st).map(|s| s.id) {
+            Some(id) => stop(st, id),
+            None => st.status.error(tr("The active note is not shared")),
+        },
     }
     None
 }
 
+fn active_real<U>(st: &AppState<U>) -> Option<PathBuf> {
+    st.tabs
+        .active_path()
+        .filter(|p| !st.tabs.is_untitled(p))
+        .map(PathBuf::from)
+}
+
+pub fn session_of<'a>(c: &'a Collab, path: &Path) -> Option<&'a Session> {
+    c.sessions.iter().find(|s| s.item_of(path).is_some())
+}
+
+fn active_session<U>(st: &AppState<U>) -> Option<&Session> {
+    session_of(&st.collab, st.tabs.active_path()?)
+}
+
+pub fn ticket_to_copy<U>(st: &AppState<U>) -> Option<String> {
+    let live = |s: &&Session| s.host && matches!(s.conn, Conn::Waiting | Conn::Connected);
+    active_session(st)
+        .filter(live)
+        .or_else(|| st.collab.sessions.iter().rev().find(live))
+        .and_then(|s| s.ticket.clone())
+}
+
+pub fn stop<U>(st: &mut AppState<U>, id: u64) {
+    if let Some(i) = st.collab.sessions.iter().position(|s| s.id == id) {
+        let s = st.collab.sessions.remove(i);
+        leave(st, s);
+    }
+}
+
 fn leave<U>(st: &mut AppState<U>, s: Session) {
-    if let Some(d) = st.docs.get_mut(&s.path) {
-        d.unshare();
+    for it in &s.items {
+        if let Some(d) = st.docs.get_mut(&it.path) {
+            d.unshare();
+        }
+        if s.host {
+            let tabs = &st.tabs;
+            st.docs.close_if_unused(&it.path, |p| tabs.is_open(p));
+        }
     }
     if s.host {
         return;
@@ -270,6 +399,9 @@ fn leave<U>(st: &mut AppState<U>, s: Session) {
             ));
         }
     }
+    for d in s.dirs.iter().rev() {
+        let _ = std::fs::remove_dir(d);
+    }
     let Some((workspace, dir)) = st.collab.added_root.clone() else {
         return;
     };
@@ -281,52 +413,220 @@ fn leave<U>(st: &mut AppState<U>, s: Session) {
     }
 }
 
-fn share<U>(st: &mut AppState<U>) {
-    let Some(path) = st
-        .tabs
-        .active_path()
-        .filter(|p| !st.tabs.is_untitled(p))
-        .map(PathBuf::from)
-    else {
-        return st
-            .status
-            .error(tr("Cannot share: save the note as a file first"));
+fn open_shared(docs: &mut DocStore, tabs: &crate::tabs::Tabs, path: &Path) -> Result<(), String> {
+    let was_open = docs.get(path).is_some();
+    if !was_open && !fits(path) {
+        return Err(CollabError::TooLarge.to_string());
+    }
+    let doc = match docs.get_mut(path) {
+        Some(d) => d,
+        None => docs.open(path).map_err(|e| e.to_string())?,
     };
+    if doc.is_shared() {
+        return Ok(());
+    }
+    let r = doc.share().map_err(|e| e.to_string());
+    if r.is_err() && !was_open {
+        docs.close_if_unused(path, |p| tabs.is_open(p));
+    }
+    r
+}
+
+fn fits(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_SHARED_BYTES as u64)
+}
+
+fn share_file<U>(st: &mut AppState<U>, path: PathBuf) {
     st.collab.panel = true;
-    if st.collab.sessions.iter().any(|s| s.path == path) {
+    if session_of(&st.collab, &path).is_some() {
         return;
     }
-    let Some(doc) = st.docs.get_mut(&path) else {
+    if !shareable(&path) {
         return st
             .status
-            .error(tr("Cannot share: the note is still loading"));
-    };
-    if let Err(e) = doc.share() {
-        return st.status.error(cannot_share(&e.to_string()));
+            .error(cannot_share(tr("only text notes can be shared")));
     }
-    let started = (|| -> Result<Session, String> {
-        let t = transport(&mut st.collab)?;
-        let mut s = Session::new(path.clone(), true);
-        (s.note, s.token, s.key) = (wire::random()?, wire::random()?, wire::random()?);
-        s.start(&*t, st.waker.clone());
-        Ok(s)
-    })();
-    match started {
-        Ok(s) => add(&mut st.collab, s),
+    if let Err(e) = open_shared(&mut st.docs, &st.tabs, &path) {
+        return st.status.error(cannot_share(&e));
+    }
+    let mut s = Session::new(path.clone(), true, false);
+    s.push_item(name(&path), path);
+    host(st, s);
+}
+
+fn host<U>(st: &mut AppState<U>, mut s: Session) {
+    let ids = transport(&mut st.collab)
+        .and_then(|t| Ok((t, wire::random()?, wire::random()?, wire::random()?)));
+    match ids {
+        Ok((t, note, token, key)) => {
+            (s.note, s.token, s.key) = (note, token, key);
+            s.start(&*t, st.waker.clone());
+            add(st, s);
+        }
         Err(e) => {
-            if let Some(d) = st.docs.get_mut(&path) {
-                d.unshare();
+            for it in &s.items {
+                if let Some(d) = st.docs.get_mut(&it.path) {
+                    d.unshare();
+                }
+                let tabs = &st.tabs;
+                st.docs.close_if_unused(&it.path, |p| tabs.is_open(p));
             }
             st.status.error(cannot_share(&e));
         }
     }
 }
 
+pub struct Scan {
+    pub found: Vec<(String, PathBuf)>,
+    pub skipped: usize,
+    pub truncated: bool,
+}
+
+fn scan_folder(root: &Path, limit: usize) -> Scan {
+    let mut scan = Scan {
+        found: Vec::new(),
+        skipped: 0,
+        truncated: false,
+    };
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<(PathBuf, std::fs::Metadata)> = rd
+            .flatten()
+            .filter_map(|e| Some((e.path(), e.metadata().ok()?)))
+            .collect();
+        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        for (p, m) in entries {
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_none_or(|n| n.starts_with('.'))
+            {
+                continue;
+            }
+            if m.is_dir() {
+                stack.push(p);
+            } else if m.is_file() && shareable(&p) {
+                match wire::rel_of(root, &p) {
+                    Some(_) if m.len() > MAX_SHARED_BYTES as u64 => scan.skipped += 1,
+                    Some(rel) => scan.found.push((rel, p)),
+                    None => scan.skipped += 1,
+                }
+                if scan.found.len() >= limit {
+                    scan.truncated = true;
+                    scan.found.sort();
+                    return scan;
+                }
+            }
+        }
+    }
+    scan.found.sort();
+    scan
+}
+
+pub fn shareable(p: &Path) -> bool {
+    !matches!(
+        iron_sheets_core::FileKind::from_path(p),
+        iron_sheets_core::FileKind::Image | iron_sheets_core::FileKind::Pdf
+    )
+}
+
+fn share_folder<U>(st: &mut AppState<U>, dir: PathBuf) {
+    st.collab.panel = true;
+    if st
+        .collab
+        .sessions
+        .iter()
+        .any(|s| s.host && s.folder && s.path == dir)
+    {
+        return;
+    }
+    let scan = scan_folder(&dir, MAX_FOLDER_FILES);
+    let mut s = Session::new(dir.clone(), true, true);
+    (s.skipped, s.truncated) = (scan.skipped, scan.truncated);
+    for (rel, path) in scan.found {
+        if session_of(&st.collab, &path).is_some()
+            || open_shared(&mut st.docs, &st.tabs, &path).is_err()
+        {
+            s.skipped += 1;
+        } else {
+            s.push_item(rel, path);
+        }
+    }
+    if s.items.is_empty() {
+        return st.status.error(cannot_share(&fill(
+            tr("no text files in {folder}"),
+            &[("folder", &name(&dir))],
+        )));
+    }
+    if s.skipped > 0 || s.truncated {
+        st.status.info(fill(
+            tr("{name}: some files are not shared (binary, too large, already shared, unsafe name or over the limit of {max})"),
+            &[("name", &name(&dir)), ("max", &MAX_FOLDER_FILES.to_string())],
+        ));
+    }
+    host(st, s);
+}
+
+fn scratch_name(path: &Path) -> bool {
+    let n = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let lower = n.to_ascii_lowercase();
+    n.ends_with('~')
+        || n == "4913"
+        || (n.starts_with('#') && n.ends_with('#'))
+        || [
+            ".swp",
+            ".swx",
+            ".swo",
+            ".tmp",
+            ".bak",
+            ".part",
+            ".crdownload",
+        ]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
+pub fn fs_changed<U>(st: &mut AppState<U>, path: &Path) {
+    let Some(i) =
+        st.collab.sessions.iter().position(|s| {
+            s.host && s.folder && path.starts_with(&s.path) && s.item_of(path).is_none()
+        })
+    else {
+        return;
+    };
+    let s = &st.collab.sessions[i];
+    if s.items.len() >= MAX_FOLDER_FILES
+        || scratch_name(path)
+        || !shareable(path)
+        || !fits(path)
+        || session_of(&st.collab, path).is_some()
+    {
+        return;
+    }
+    let Some(rel) =
+        wire::rel_of(&s.path, path).filter(|r| !r.split('/').any(|c| c.starts_with('.')))
+    else {
+        return;
+    };
+    if open_shared(&mut st.docs, &st.tabs, path).is_err() {
+        return;
+    }
+    let s = &mut st.collab.sessions[i];
+    let id = s.push_item(rel.clone(), path.to_path_buf());
+    s.send(Frame::Files(vec![(id, rel)]));
+}
+
 fn cannot_share(error: &str) -> String {
     fill(tr("Cannot share: {error}"), &[("error", error)])
 }
 
-fn add(c: &mut Collab, mut s: Session) {
+fn add<U>(st: &mut AppState<U>, mut s: Session) {
+    if ensure_seed(&mut st.config) {
+        st.touch_config();
+    }
+    let c = &mut st.collab;
     if c.me == 0 {
         c.me = wire::random().map(u64::from_le_bytes).unwrap_or(1);
     }
@@ -347,34 +647,40 @@ fn join<U>(st: &mut AppState<U>, ticket: &str) -> Result<(), String> {
     }
     let net = transport(&mut st.collab)?;
     let dir = st.dirs.config.join("shared");
-    let failed = |template: &str, p: &std::path::Path, e: &dyn std::fmt::Display| {
-        fill(
-            template,
-            &[
-                ("path", &p.display().to_string()),
-                ("error", &e.to_string()),
-            ],
-        )
-    };
     std::fs::create_dir_all(&dir)
         .map_err(|e| failed(tr("cannot create {path}: {error}"), &dir, &e))?;
-    let path = wire::create_guest_file(&dir, &t.name)
-        .map_err(|e| failed(tr("cannot create a file in {path}: {error}"), &dir, &e))?;
-    let joined = match st.docs.open(&path) {
-        Ok(doc) => doc.join().map_err(|e| e.to_string()),
-        Err(e) => Err(failed(tr("cannot open {path}: {error}"), &path, &e)),
+    let mut s = if t.folder {
+        let root = wire::create_guest_dir(&dir, &t.name)
+            .map_err(|e| failed(tr("cannot create a folder in {path}: {error}"), &dir, &e))?;
+        let mut s = Session::new(root.clone(), false, true);
+        s.dirs.push(root);
+        s
+    } else {
+        let path = wire::create_guest_file(&dir, &t.name)
+            .map_err(|e| failed(tr("cannot create a file in {path}: {error}"), &dir, &e))?;
+        let joined = match st.docs.open(&path) {
+            Ok(doc) => doc.join().map_err(|e| e.to_string()),
+            Err(e) => Err(failed(tr("cannot open {path}: {error}"), &path, &e)),
+        };
+        if let Err(e) = joined {
+            st.docs.remove(&path);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        let mut s = Session::new(path.clone(), false, false);
+        s.push_item(t.name.clone(), path.clone());
+        s.files.push(path.clone());
+        st.commands.push(Command::OpenPath {
+            path,
+            new_tab: true,
+            line: None,
+        });
+        s
     };
-    if let Err(e) = joined {
-        st.docs.remove(&path);
-        let _ = std::fs::remove_file(&path);
-        return Err(e);
-    }
-    let mut s = Session::new(path.clone(), false);
     (s.ticket, s.note, s.token, s.addr) =
         (Some(ticket.trim().to_string()), t.note, t.token, t.addr);
-    s.files.push(path.clone());
     s.start(&*net, st.waker.clone());
-    add(&mut st.collab, s);
+    add(st, s);
     if !st
         .workspace
         .roots
@@ -382,12 +688,52 @@ fn join<U>(st: &mut AppState<U>, ticket: &str) -> Result<(), String> {
         .any(|r| dir.starts_with(r) || r.starts_with(&dir))
     {
         st.collab.added_root = Some((st.workspace.name.clone(), dir.clone()));
-        st.commands.push(Command::AddRoot(dir));
+        let at = st.commands.len() - usize::from(!t.folder);
+        st.commands.insert(at, Command::AddRoot(dir));
     }
-    st.commands.push(Command::OpenPath {
+    Ok(())
+}
+
+fn failed(template: &str, p: &Path, e: &dyn std::fmt::Display) -> String {
+    fill(
+        template,
+        &[
+            ("path", &p.display().to_string()),
+            ("error", &e.to_string()),
+        ],
+    )
+}
+
+fn guest_file(s: &mut Session, docs: &mut DocStore, id: u32, rel: &str) -> Result<(), String> {
+    let path = wire::guest_path(&s.path, rel).ok_or_else(|| format!("bad path {rel:?}"))?;
+    let mut dir = s.path.clone();
+    let parents: Vec<_> = path
+        .strip_prefix(&s.path)
+        .map_err(|e| e.to_string())?
+        .components()
+        .collect();
+    for c in &parents[..parents.len().saturating_sub(1)] {
+        dir.push(c);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => s.dirs.push(dir.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    s.files.push(path.clone());
+    docs.open(&path)
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|e| e.to_string())?;
+    s.items.push(Item {
+        id,
+        rel: rel.to_string(),
         path,
-        new_tab: true,
-        line: None,
     });
     Ok(())
 }
@@ -405,13 +751,19 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
         }
     };
     let s = &mut st.collab.sessions[i];
-    if st.docs.get(&s.path).is_some_and(|d| d.is_shared()) {
+    if s.items
+        .iter()
+        .all(|it| st.docs.get(&it.path).is_some_and(|d| d.is_shared()))
+    {
         return s.start(&*t, st.waker.clone());
     }
     if s.host {
         let fresh = (|| Ok::<_, String>((wire::random()?, wire::random()?)))().and_then(|ids| {
-            let d = st.docs.get_mut(&s.path).ok_or(tr("the note is not open"))?;
-            d.share().map_err(|e| e.to_string()).map(|()| ids)
+            for it in &s.items {
+                open_shared(&mut st.docs, &st.tabs, &it.path)
+                    .map_err(|e| format!("{}: {e}", name(&it.path)))?;
+            }
+            Ok(ids)
         });
         match fresh {
             Ok((note, token)) => {
@@ -426,6 +778,7 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
                 let old = st.collab.sessions.remove(i);
                 if let Some(n) = st.collab.sessions.last_mut() {
                     n.files.extend(old.files);
+                    n.dirs.splice(0..0, old.dirs);
                 }
             }
             Err(e) => st.collab.sessions[i].fail(e),
@@ -434,12 +787,24 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
 }
 
 pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
+    if let Some(rx) = &st.collab.picking
+        && let Ok(picked) = rx.try_recv()
+    {
+        st.collab.picking = None;
+        if let Some(dir) = picked {
+            share_folder(st, dir);
+        }
+    }
     let mut notices: Vec<(String, u64)> = Vec::new();
-    let me = (st.collab.me, &st.config, &st.tabs);
+    let me = Me {
+        id: st.collab.me,
+        config: &st.config,
+        tabs: &st.tabs,
+    };
     let mut next: Option<Duration> = None;
     for s in &mut st.collab.sessions {
         let before = s.conn.clone();
-        if let Some(d) = poll_one(s, &mut st.docs, &mut st.status, me) {
+        if let Some(d) = poll_one(s, &mut st.docs, &mut st.status, &me) {
             next = Some(next.map_or(d, |n| n.min(d)));
         }
         if s.conn != before {
@@ -484,49 +849,62 @@ pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
     next
 }
 
-type Me<'a> = (
-    u64,
-    &'a iron_sheets_core::config::AppConfig,
-    &'a crate::tabs::Tabs,
-);
+struct Me<'a> {
+    id: u64,
+    config: &'a iron_sheets_core::config::AppConfig,
+    tabs: &'a crate::tabs::Tabs,
+}
+
+fn ended(s: &Session, docs: &DocStore) -> Option<String> {
+    s.items.iter().find_map(|it| {
+        match docs.get(&it.path) {
+            Some(d) if d.is_shared() => None,
+            None => Some(tr("the note was closed").to_string()),
+            Some(d) => Some(
+                d.collab_ended()
+                    .map_or(tr("sharing ended").to_string(), |e| e.to_string()),
+            ),
+        }
+        .map(|why| {
+            if s.folder {
+                format!("{}: {why}", it.rel)
+            } else {
+                why
+            }
+        })
+    })
+}
 
 fn poll_one(
     s: &mut Session,
-    docs: &mut crate::docs::DocStore,
+    docs: &mut DocStore,
     status: &mut crate::state::Status,
-    me: Me<'_>,
+    me: &Me<'_>,
 ) -> Option<Duration> {
-    let mut updates = Vec::new();
+    let mut updates: Vec<(u64, u32, yrs::Update)> = Vec::new();
     let events: Vec<NetEvent> =
         s.rx.as_ref()
             .map(|rx| rx.try_iter().collect())
             .unwrap_or_default();
-    if !docs.get(&s.path).is_some_and(|d| d.is_shared()) {
+    if let Some(why) = ended(s, docs) {
         if !matches!(s.conn, Conn::Failed(_)) {
-            let why = match docs.get(&s.path) {
-                None => tr("the note was closed").to_string(),
-                Some(d) => d
-                    .collab_ended()
-                    .map_or(tr("sharing ended").to_string(), |e| e.to_string()),
-            };
             s.fail(why);
         }
         return None;
     }
-    let doc = docs.get_mut(&s.path)?;
+    let sv_of = |docs: &DocStore, it: &Item| {
+        docs.get(&it.path)
+            .and_then(|d| d.collab_state_vector().ok())
+    };
     for ev in events {
         match ev {
             NetEvent::Listening(addr) => {
-                let name = s
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 s.ticket = Some(
                     Ticket {
                         note: s.note,
                         token: s.token,
-                        name,
+                        folder: s.folder,
+                        name: name(&s.path),
                         addr,
                     }
                     .encode(),
@@ -537,7 +915,8 @@ fn poll_one(
                 s.forget_peer();
                 s.remotes.push(Remote {
                     link: p,
-                    sv_answered: false,
+                    answered: Vec::new(),
+                    wanted: Default::default(),
                     id: None,
                 });
                 s.send(Frame::Hello {
@@ -545,14 +924,17 @@ fn poll_one(
                     note: s.note,
                     token: s.token,
                 });
-                if let Ok(sv) = doc.collab_state_vector() {
-                    s.send(Frame::Sv(sv));
+                for it in &s.items {
+                    if let Some(sv) = sv_of(docs, it) {
+                        s.send(Frame::Sv(it.id, sv));
+                    }
                 }
             }
             NetEvent::Connected(p) => {
                 s.remotes.push(Remote {
                     link: p,
-                    sv_answered: false,
+                    answered: Vec::new(),
+                    wanted: Default::default(),
                     id: None,
                 });
                 s.conn = Conn::Connected;
@@ -561,12 +943,17 @@ fn poll_one(
                     tr("{name}: a peer joined"),
                     &[("name", &name(&s.path))],
                 ));
-                if let Ok(sv) = doc.collab_state_vector() {
-                    s.send_to(p, &Frame::Sv(sv));
+                s.send_to(p, &s.manifest());
+                for it in &s.items {
+                    if let Some(sv) = sv_of(docs, it) {
+                        s.send_to(p, &Frame::Sv(it.id, sv));
+                    }
                 }
                 let known = s.peers.iter().map(|q| Presence {
                     id: q.id,
                     name: q.name.clone(),
+                    color: q.color,
+                    item: q.item,
                     sel: q.sticky.clone(),
                 });
                 for q in known.chain(s.inbox.iter().cloned()) {
@@ -574,23 +961,14 @@ fn poll_one(
                 }
             }
             NetEvent::Frame(p, f) if s.remotes.iter().any(|r| r.link == p) => match f {
-                Incoming::Sv(_) if s.remote(p).is_some_and(|r| r.sv_answered) => {}
-                Incoming::Sv(sv) => {
-                    if let Some(r) = s.remote(p) {
-                        r.sv_answered = true;
+                Incoming::Sv(i, _) if s.remote(p).is_some_and(|r| r.answered.contains(&i)) => {}
+                Incoming::Sv(i, sv) => {
+                    if s.item(i).is_none() {
+                        continue;
                     }
-                    match doc.collab_diff(&sv) {
-                        Ok(d) if d.len() > MAX_UPDATE_BYTES => {
-                            let why = crate::tr_noop!(
-                                "the note with its edit history is too large to send"
-                            );
-                            if s.host {
-                                s.send_to(p, &Frame::Refused(why.into()));
-                            }
-                            status.error(format!("{}: {}", name(&s.path), tr(why)));
-                        }
-                        Ok(d) => s.send_to(p, &Frame::Update(d)),
-                        Err(e) => status.error(format!("{}: {e}", name(&s.path))),
+                    if let Some(r) = s.remote(p) {
+                        r.answered.push(i);
+                        r.wanted.push_back((i, sv));
                     }
                     if !s.host && s.conn != Conn::Connected {
                         s.conn = Conn::Connected;
@@ -600,16 +978,57 @@ fn poll_one(
                         ));
                     }
                 }
-                Incoming::Update(u) => updates.push((p, u)),
+                Incoming::Files(list) if !s.host && s.folder => {
+                    let mut bad: Option<(usize, String)> = None;
+                    for (i, rel) in list {
+                        if s.item(i).is_some() || s.items.len() >= MAX_FOLDER_FILES {
+                            continue;
+                        }
+                        match guest_file(s, docs, i, &rel) {
+                            Ok(()) => {
+                                if let Some(sv) = s.item(i).and_then(|it| sv_of(docs, it)) {
+                                    s.send(Frame::Sv(i, sv));
+                                }
+                            }
+                            Err(e) => {
+                                s.skipped += 1;
+                                match &mut bad {
+                                    Some((n, _)) => *n += 1,
+                                    None => bad = Some((1, format!("{rel}: {e}"))),
+                                }
+                            }
+                        }
+                    }
+                    if let Some((n, first)) = bad {
+                        status.error(fill(
+                            tr("{name}: {n} files not taken in, first: {first}"),
+                            &[
+                                ("name", &name(&s.path)),
+                                ("n", &n.to_string()),
+                                ("first", &first),
+                            ],
+                        ));
+                    }
+                    if s.conn != Conn::Connected {
+                        s.conn = Conn::Connected;
+                        status.info(fill(
+                            tr("{name}: connected to the host"),
+                            &[("name", &name(&s.path))],
+                        ));
+                    }
+                }
+                Incoming::Update(i, u) if s.item(i).is_some() => updates.push((p, i, u)),
                 Incoming::Refused(why) if !s.host => {
                     s.fail(fill(tr("the host refused: {reason}"), &[("reason", &why)]))
                 }
-                Incoming::Presence(q) if s.conn == Conn::Connected => s.take_presence(p, q, me.0),
+                Incoming::Presence(q) if s.conn == Conn::Connected => s.take_presence(p, q, me.id),
                 Incoming::Left(id) if !s.host => {
                     s.peers.retain(|q| q.id != id);
                     s.inbox.retain(|q| q.id != id);
                 }
                 Incoming::Hello { .. }
+                | Incoming::Update(..)
+                | Incoming::Files(_)
                 | Incoming::Refused(_)
                 | Incoming::Presence(_)
                 | Incoming::Left(_) => {}
@@ -620,7 +1039,7 @@ fn poll_one(
                 if let Some(q) = newest
                     .filter(|_| s.conn == Conn::Connected && s.remotes.iter().any(|r| r.link == p))
                 {
-                    s.take_presence(p, q, me.0);
+                    s.take_presence(p, q, me.id);
                 }
             }
             NetEvent::Closed(p, why) if s.remotes.iter().any(|r| r.link == p) => {
@@ -645,41 +1064,59 @@ fn poll_one(
             NetEvent::Failed(why) => s.fail(why),
         }
     }
-    let remote_edit = !updates.is_empty();
-    if remote_edit {
-        let relay: Vec<(u64, Vec<u8>)> = updates
+    let mut edited: Vec<u32> = Vec::new();
+    while let Some(&(_, i, _)) = updates.first() {
+        let (mine, rest): (Vec<_>, Vec<_>) = updates.into_iter().partition(|u| u.1 == i);
+        updates = rest;
+        edited.push(i);
+        let relay: Vec<(u64, Vec<u8>)> = mine
             .iter()
-            .filter(|(p, _)| s.host && s.remotes.iter().any(|r| r.link != *p))
-            .map(|(p, u)| (*p, u.encode_v1()))
+            .filter(|(p, ..)| s.host && s.remotes.iter().any(|r| r.link != *p))
+            .map(|(p, _, u)| (*p, u.encode_v1()))
             .collect();
-        let mut updates: Vec<yrs::Update> = updates.into_iter().map(|(_, u)| u).collect();
-        let u = if updates.len() == 1 {
-            updates.remove(0)
+        let mut mine: Vec<yrs::Update> = mine.into_iter().map(|(.., u)| u).collect();
+        let u = if mine.len() == 1 {
+            mine.remove(0)
         } else {
-            yrs::Update::merge_updates(updates)
+            yrs::Update::merge_updates(mine)
+        };
+        let Some(path) = s.item(i).map(|it| it.path.clone()) else {
+            continue;
+        };
+        let Some(doc) = docs.get_mut(&path) else {
+            continue;
         };
         match doc.collab_apply(u) {
             Err(e) if !doc.is_shared() => {
                 s.fail(e.to_string());
                 return None;
             }
-            Err(e) => status.error(format!("{}: {e}", name(&s.path))),
+            Err(e) => status.error(format!("{}: {e}", name(&path))),
             Ok(()) => {
                 for (from, b) in relay {
-                    s.send_except(Some(from), &Frame::Update(b));
+                    s.send_except(Some(from), &Frame::Update(i, b));
                 }
             }
         }
     }
-    let own = doc.collab_take_updates();
-    if s.conn != Conn::Connected {
-        return None;
+    let waiting = answer(s, docs, status);
+    let connected = s.conn == Conn::Connected;
+    for it in &s.items {
+        let own = docs
+            .get_mut(&it.path)
+            .map(|d| d.collab_take_updates())
+            .unwrap_or_default();
+        if connected {
+            for u in own {
+                s.send(Frame::Update(it.id, u));
+            }
+        }
     }
-    for u in own {
-        s.send(Frame::Update(u));
+    if !connected {
+        return waiting.then_some(PACE);
     }
     let now = Instant::now();
-    let mut next = None;
+    let mut next = waiting.then_some(PACE);
     if !s.inbox.is_empty() {
         match s.taken.map(|t| t + PRESENCE_EVERY).filter(|&d| d > now) {
             Some(d) => next = Some(d - now),
@@ -689,6 +1126,8 @@ fn poll_one(
                     let peer = Peer {
                         id: p.id,
                         name: p.name,
+                        color: p.color,
+                        item: p.item.filter(|&i| s.items.iter().any(|it| it.id == i)),
                         sel: None,
                         version: u64::MAX,
                         sticky: p.sel,
@@ -701,8 +1140,17 @@ fn poll_one(
             }
         }
     }
-    for r in s.peers.iter_mut().filter(|r| r.version != doc.version) {
-        let mapped = (!remote_edit).then(|| map(doc, r.sel, r.version)).flatten();
+    for r in s.peers.iter_mut() {
+        let Some(doc) = r
+            .item
+            .and_then(|i| s.items.iter().find(|it| it.id == i))
+            .and_then(|it| docs.get(&it.path))
+            .filter(|d| d.version != r.version)
+        else {
+            continue;
+        };
+        let fresh = r.item.is_some_and(|i| edited.contains(&i));
+        let mapped = (!fresh).then(|| map(doc, r.sel, r.version)).flatten();
         r.sel = mapped.or_else(|| {
             r.sticky
                 .as_ref()
@@ -710,33 +1158,86 @@ fn poll_one(
         });
         r.version = doc.version;
     }
-    let (id, config, tabs) = me;
-    let sel = local_sel(tabs, &s.path, doc);
+    let mine = local_sel(me.tabs, &s.items, docs);
+    let color = my_color(me.config);
+    let item = mine.map(|m| m.0);
+    let doc = mine
+        .and_then(|(i, _)| s.item(i))
+        .and_then(|it| docs.get(&it.path));
+    let sel = mine.and_then(|m| m.1);
     let due = match &s.sent {
         None => Some(now),
-        Some(l) => (map(doc, l.sel, l.version) != sel || l.name != config.collab_name)
-            .then_some(l.at + PRESENCE_EVERY),
+        Some(l) => {
+            let moved = l.item != item
+                || doc.is_some_and(|d| map(d, l.sel, l.version) != sel)
+                || l.name != me.config.collab_name
+                || l.color != color;
+            moved.then_some(l.at + PRESENCE_EVERY)
+        }
     };
     match due {
         Some(d) if d <= now => {
-            let sticky =
-                sel.and_then(|(a, h)| Some((doc.collab_sticky(a)?, doc.collab_sticky(h)?)));
+            let sticky = doc
+                .zip(sel)
+                .and_then(|(doc, (a, h))| Some((doc.collab_sticky(a)?, doc.collab_sticky(h)?)));
             s.send(Frame::Presence(Presence {
-                id,
-                name: my_name(config),
+                id: me.id,
+                name: my_name(me.config),
+                color,
+                item,
                 sel: sticky,
             }));
             s.sent = Some(Sent {
                 at: now,
+                item,
                 sel,
-                version: doc.version,
-                name: config.collab_name.clone(),
+                version: doc.map_or(0, |d| d.version),
+                name: me.config.collab_name.clone(),
+                color,
             });
         }
         Some(d) => next = Some(next.map_or(d - now, |n: Duration| n.min(d - now))),
         None => {}
     }
     next
+}
+
+fn answer(s: &mut Session, docs: &DocStore, status: &mut crate::state::Status) -> bool {
+    let mut waiting = false;
+    for ri in 0..s.remotes.len() {
+        let link = s.remotes[ri].link;
+        while !s.remotes[ri].wanted.is_empty() {
+            if s.link.as_ref().map_or(0, |l| l.queued(link)) > SV_BUDGET {
+                waiting = true;
+                break;
+            }
+            let Some((i, sv)) = s.remotes[ri].wanted.pop_front() else {
+                break;
+            };
+            let Some(it) = s.item(i) else { continue };
+            let label = if s.folder {
+                it.rel.clone()
+            } else {
+                name(&s.path)
+            };
+            let Some(doc) = docs.get(&it.path) else {
+                continue;
+            };
+            match doc.collab_diff(&sv) {
+                Ok(d) if d.len() > MAX_UPDATE_BYTES => {
+                    let why =
+                        crate::tr_noop!("the note with its edit history is too large to send");
+                    if s.host {
+                        s.send_to(link, &Frame::Refused(why.into()));
+                    }
+                    status.error(format!("{label}: {}", tr(why)));
+                }
+                Ok(d) => s.send_to(link, &Frame::Update(i, d)),
+                Err(e) => status.error(format!("{label}: {e}")),
+            }
+        }
+    }
+    waiting
 }
 
 fn map(doc: &crate::docs::Doc, sel: Option<(usize, usize)>, since: u64) -> Option<(usize, usize)> {
@@ -753,15 +1254,20 @@ fn map(doc: &crate::docs::Doc, sel: Option<(usize, usize)>, since: u64) -> Optio
 
 fn local_sel(
     tabs: &crate::tabs::Tabs,
-    path: &Path,
-    doc: &crate::docs::Doc,
-) -> Option<(usize, usize)> {
+    items: &[Item],
+    docs: &DocStore,
+) -> Option<(u32, Option<(usize, usize)>)> {
+    let item = |p: &Path| items.iter().find(|it| it.path == p).map(|it| it.id);
     let t = tabs
         .active_tab()
-        .filter(|t| t.path == path)
-        .or_else(|| tabs.tabs.iter().find(|t| t.path == path))?;
-    let p = *doc.map_selections(t.sel_version, &t.sel)?.primary();
-    Some((p.anchor, p.head))
+        .filter(|t| item(&t.path).is_some())
+        .or_else(|| tabs.tabs.iter().find(|t| item(&t.path).is_some()))?;
+    let id = item(&t.path)?;
+    let sel = docs
+        .get(&t.path)
+        .and_then(|d| d.map_selections(t.sel_version, &t.sel))
+        .map(|s| (s.primary().anchor, s.primary().head));
+    Some((id, sel))
 }
 
 fn name(p: &std::path::Path) -> String {

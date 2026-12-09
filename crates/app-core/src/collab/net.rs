@@ -72,6 +72,7 @@ impl Inbound {
 
 pub trait Link: Send {
     fn send(&self, peer: u64, frame: &Frame);
+    fn queued(&self, peer: u64) -> usize;
 }
 
 pub trait Transport: Send + Sync {
@@ -80,19 +81,30 @@ pub trait Transport: Send + Sync {
 }
 
 type Peers<S> = Arc<Mutex<HashMap<u64, S>>>;
-type MemPeers = Peers<Sender<Vec<u8>>>;
+type Pipe = (Sender<Vec<u8>>, Arc<AtomicUsize>);
+type MemPeers = Peers<Pipe>;
 type QuicPeers = Peers<(
     tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
     Arc<AtomicUsize>,
 )>;
 type Listeners = Arc<Mutex<HashMap<Vec<u8>, (Events, MemPeers, u64, wire::Auth)>>>;
-const MAX_QUEUED: usize = 4 * wire::MAX_FRAME;
+pub const MAX_QUEUED: usize = 4 * wire::MAX_FRAME;
 const MAX_PENDING: usize = 8;
 const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Clone, Default)]
 pub struct Memory {
     listeners: Listeners,
+    bytes_per_sec: Option<usize>,
+}
+
+impl Memory {
+    pub fn throttled(bytes_per_sec: usize) -> Memory {
+        Memory {
+            bytes_per_sec: Some(bytes_per_sec.max(1)),
+            ..Memory::default()
+        }
+    }
 }
 
 struct MemLink {
@@ -102,9 +114,23 @@ struct MemLink {
 
 impl Link for MemLink {
     fn send(&self, peer: u64, frame: &Frame) {
-        if let Some(tx) = self.peers.lock().get(&peer) {
-            let _ = tx.send(frame.encode());
+        let mut peers = self.peers.lock();
+        let Some((tx, queued)) = peers.get(&peer) else {
+            return;
+        };
+        let b = frame.encode();
+        if queued.fetch_add(b.len(), Ordering::Relaxed) + b.len() > MAX_QUEUED {
+            peers.remove(&peer);
+            return;
         }
+        let _ = tx.send(b);
+    }
+
+    fn queued(&self, peer: u64) -> usize {
+        self.peers
+            .lock()
+            .get(&peer)
+            .map_or(0, |(_, q)| q.load(Ordering::Relaxed))
     }
 }
 
@@ -119,10 +145,19 @@ impl Drop for MemLink {
 
 type Gate = Box<dyn FnOnce(&[u8]) -> bool + Send>;
 
-fn mem_pipe(to: Events, peer: u64, gate: Option<Gate>) -> Sender<Vec<u8>> {
+fn mem_pipe(to: Events, peer: u64, gate: Option<Gate>, rate: Option<usize>) -> Pipe {
     let (tx, rx) = crossbeam_channel::unbounded::<Vec<u8>>();
+    let queued: Arc<AtomicUsize> = Arc::default();
+    let q = queued.clone();
     std::thread::spawn(move || {
-        let mut rx = rx.into_iter();
+        let mut rx = rx.into_iter().inspect(|b| {
+            if let Some(r) = rate {
+                std::thread::sleep(std::time::Duration::from_secs_f64(
+                    b.len() as f64 / r as f64,
+                ));
+            }
+            q.fetch_sub(b.len(), Ordering::Relaxed);
+        });
         if let Some(gate) = gate {
             match rx.next() {
                 Some(first) if gate(&first) => {}
@@ -143,7 +178,7 @@ fn mem_pipe(to: Events, peer: u64, gate: Option<Gate>) -> Sender<Vec<u8>> {
         }
         to.send(NetEvent::Closed(peer, tr("the peer left").into()));
     });
-    tx
+    (tx, queued)
 }
 
 impl Transport for Memory {
@@ -171,7 +206,7 @@ impl Transport for Memory {
         };
         *count += 1;
         let id = *count;
-        let to_guest = mem_pipe(events.clone(), 0, None);
+        let to_guest = mem_pipe(events.clone(), 0, None, self.bytes_per_sec);
         let (h, hp, auth) = (host.clone(), host_peers.clone(), *auth);
         let gate: Gate = Box::new(move |first: &[u8]| match wire::check_hello(first, &auth) {
             Ok(()) => {
@@ -180,13 +215,14 @@ impl Transport for Memory {
                 true
             }
             Err(why) => {
-                let _ = to_guest.send(Frame::Refused(why.into()).encode());
+                let _ = to_guest.0.send(Frame::Refused(why.into()).encode());
                 false
             }
         });
-        peers
-            .lock()
-            .insert(0, mem_pipe(host.clone(), id, Some(gate)));
+        peers.lock().insert(
+            0,
+            mem_pipe(host.clone(), id, Some(gate), self.bytes_per_sec),
+        );
         events.send(NetEvent::Connected(0));
         Box::new(MemLink { peers, addr: None })
     }
@@ -264,6 +300,13 @@ impl Link for IrohLink {
             return;
         }
         let _ = tx.send(b);
+    }
+
+    fn queued(&self, peer: u64) -> usize {
+        self.peers
+            .lock()
+            .get(&peer)
+            .map_or(0, |(_, q)| q.load(Ordering::Relaxed))
     }
 }
 
@@ -489,13 +532,15 @@ mod tests {
             Frame::Presence(Presence {
                 id: 9,
                 name: format!("p{n}"),
+                color: [0; 3],
+                item: None,
                 sel: None,
             })
         };
         for n in 0..200 {
             guest.send(0, &presence(n));
         }
-        guest.send(0, &Frame::Sv(vec![0]));
+        guest.send(0, &Frame::Sv(0, vec![0]));
         guest.send(0, &presence(500));
         let mut got = Vec::new();
         let t0 = std::time::Instant::now();
@@ -508,7 +553,7 @@ mod tests {
         assert_eq!(got.len(), 5);
         assert!(matches!(got[0], NetEvent::Listening(_)));
         assert!(matches!(got[1], NetEvent::Connected(_)));
-        assert!(matches!(got[3], NetEvent::Frame(_, Incoming::Sv(_))));
+        assert!(matches!(got[3], NetEvent::Frame(_, Incoming::Sv(..))));
         let names: Vec<String> = got
             .iter()
             .filter_map(|e| match e {

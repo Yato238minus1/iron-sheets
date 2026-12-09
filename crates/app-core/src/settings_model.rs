@@ -82,6 +82,7 @@ pub enum Kind {
     ),
     Text(fn(&mut AppConfig) -> &mut String),
     Action(&'static str, fn() -> crate::command::Command),
+    Rgb(fn(&mut AppConfig) -> &mut String),
     Color(&'static str),
 }
 
@@ -91,6 +92,19 @@ pub enum PathKind {
     Folder,
     WsFile,
     WsFolder,
+}
+
+pub fn parse_rgb(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().strip_prefix('#')?;
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let d = |i: usize| u8::from_str_radix(&h[i..=i], 16).ok();
+    match h.len() {
+        3 => Some([d(0)? * 17, d(1)? * 17, d(2)? * 17]),
+        6 => Some([d(0)? * 16 + d(1)?, d(2)? * 16 + d(3)?, d(4)? * 16 + d(5)?]),
+        _ => None,
+    }
 }
 
 pub const EDITOR_FONTS: &[(&str, &str)] = &[
@@ -256,7 +270,11 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
             ),
             (
                 crate::tr_noop!("Collaboration"),
-                &["Name shown to collaborators"],
+                &[
+                    "Name shown to collaborators",
+                    "Your caret colour",
+                    "Animate other people's carets",
+                ],
             ),
             (crate::tr_noop!("Updates"), &["Automatic updates"]),
         ],
@@ -843,6 +861,26 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Shown at your caret in shared notes; empty = \"Guest\""),
         false,
         Kind::Text(|c| &mut c.collab_name),
+    ),
+    #[cfg(feature = "collab")]
+    item(
+        S::General,
+        crate::tr_noop!("Your caret colour"),
+        crate::tr_noop!(
+            "Everyone in a shared note sees your caret and name flag in this colour; empty = a colour picked for you"
+        ),
+        false,
+        Kind::Rgb(|c| &mut c.collab_color),
+    ),
+    #[cfg(feature = "collab")]
+    item(
+        S::General,
+        crate::tr_noop!("Animate other people's carets"),
+        crate::tr_noop!(
+            "Off: collaborators' carets do not glide or blink; your own caret keeps its animation"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.collab_caret_anim),
     ),
     #[cfg(feature = "quotes")]
     item(

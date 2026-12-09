@@ -11,6 +11,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             tr_noop!("Edit"),
             tr_noop!("View"),
             tr_noop!("Workspace"),
+            #[cfg(feature = "collab")]
+            tr_noop!("Collaboration"),
             tr_noop!("Help"),
         ] {
             crate::anim::menu_button(

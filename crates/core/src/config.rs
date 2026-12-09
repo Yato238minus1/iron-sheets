@@ -393,6 +393,9 @@ pub struct AppConfig {
     pub newtab_image: String,
     pub editor_engine: String,
     pub collab_name: String,
+    pub collab_color: String,
+    pub collab_caret_anim: bool,
+    pub collab_seed: u64,
     pub language: String,
     pub module_plugins: bool,
     pub plugins: BTreeMap<String, PluginGrant>,
@@ -588,6 +591,9 @@ impl Default for AppConfig {
             newtab_image: String::new(),
             editor_engine: "auto".into(),
             collab_name: String::new(),
+            collab_color: String::new(),
+            collab_caret_anim: true,
+            collab_seed: 0,
             language: String::new(),
             module_plugins: true,
             plugins: BTreeMap::new(),
@@ -1454,4 +1460,26 @@ mod tests {
         assert!(!c.quick_open_folders);
     }
 
+
+    #[test]
+    fn old_config_without_caret_colour_options_gets_their_defaults() {
+        let (c, note) = AppConfig::from_json(br#"{"collab_name": "Ann"}"#, "t");
+        assert!(note.is_none());
+        assert_eq!(
+            (
+                c.collab_name.as_str(),
+                c.collab_color.as_str(),
+                c.collab_caret_anim
+            ),
+            ("Ann", "", true)
+        );
+        let (c, _) = AppConfig::from_json(
+            br##"{"collab_color": "#ff8000", "collab_caret_anim": false}"##,
+            "t",
+        );
+        assert_eq!(
+            (c.collab_color.as_str(), c.collab_caret_anim),
+            ("#ff8000", false)
+        );
+    }
 }

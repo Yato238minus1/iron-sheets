@@ -1617,6 +1617,22 @@ impl TreeFrame {
                     },
                 );
             }
+            #[cfg(feature = "collab")]
+            if e.is_dir || iron_sheets_app_core::collab::session::shareable(&e.path) {
+                item(
+                    ui,
+                    if e.is_dir {
+                        tr("Share folder live")
+                    } else {
+                        tr("Share note live")
+                    },
+                    Command::Collab(if e.is_dir {
+                        iron_sheets_app_core::collab::session::Op::ShareFolder(e.path.clone())
+                    } else {
+                        iron_sheets_app_core::collab::session::Op::ShareFile(e.path.clone())
+                    }),
+                );
+            }
             item(ui, tr("Copy path"), Command::CopyPath(e.path.clone()));
             if !e.is_dir {
                 item(
