@@ -6,10 +6,11 @@ use egui::{Pos2, Rect, pos2, vec2};
 use iron_sheets_md::model::{Block, BlockKind};
 use std::ops::Range;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Mark {
     Caret(Rect),
     Outline(Rect),
+    Path(Vec<Pos2>),
 }
 
 fn align_seg(src: &str, shown: &str, slots: &[Slot]) -> usize {
@@ -154,7 +155,31 @@ pub fn locate(
                 d.texts.iter().enumerate().map(|(k, (_, tb))| {
                     (tb.galley.text(), d.nodes.get(k).and_then(|n| n.as_deref()))
                 });
-            let Some((k, s, e)) = diagram_label(line, at - ls, labels) else {
+            let col = at - ls;
+            let label = diagram_label(line, col, labels);
+            if label.is_none_or(|(_, s, e)| col < s || col > e) {
+                let body = text
+                    .get(src.clone())?
+                    .find('\n')
+                    .map_or(src.end, |n| src.start + n + 1);
+                let n = text.get(body.min(ls)..ls)?.matches('\n').count() as u32;
+                let dist =
+                    |r: &Range<usize>| r.start.saturating_sub(col) + col.saturating_sub(r.end);
+                if let Some(edge) = d
+                    .edges
+                    .iter()
+                    .filter(|e| ls >= body && e.line == n)
+                    .min_by_key(|e| dist(&e.span))
+                {
+                    return Some(Mark::Path(
+                        edge.points
+                            .iter()
+                            .map(|p| pos2(bx + p.x, by + p.y))
+                            .collect(),
+                    ));
+                }
+            }
+            let Some((k, s, e)) = label else {
                 return Some(Mark::Outline(Rect::from_min_size(pos2(bx, by), d.size)));
             };
             let (p, tb) = &d.texts[k];
@@ -260,7 +285,7 @@ fn in_inline(
             let slot = seg
                 .slots
                 .iter()
-                .filter(|s| matches!(s.content, SlotContent::Math(_)))
+                .filter(|s| matches!(s.content, SlotContent::Math(..)))
                 .nth(n)?;
             let SlotContent::Math(bm) = &slot.content else {
                 return None;
@@ -282,7 +307,7 @@ fn in_inline(
 fn with_formulas(seg: &super::select::Seg<'_>) -> String {
     let mut t: Vec<char> = seg.galley.text().chars().collect();
     for s in seg.slots {
-        if let (SlotContent::Math(_), Some(c)) = (&s.content, t.get_mut(s.ch)) {
+        if let (SlotContent::Math(..), Some(c)) = (&s.content, t.get_mut(s.ch)) {
             *c = OBJ;
         }
     }

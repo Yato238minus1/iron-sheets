@@ -995,6 +995,7 @@ mod tests {
         let text = Some(Arc::new(mermaid::DiagramText {
             size: [94.9, 163.2],
             labels: vec![],
+            edges: vec![],
         }));
         let _ = c.tx.send(Msg::Done(
             "mermaid:a".into(),
@@ -1217,6 +1218,7 @@ mod tests {
             Some(Arc::new(mermaid::DiagramText {
                 size: [94.9, 163.2],
                 labels: vec![],
+                edges: vec![],
             }))
         };
         for _ in 0..2 {

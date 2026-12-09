@@ -405,3 +405,110 @@ fn link_command(t: &LinkTarget, note: &std::path::Path, new_tab: bool) -> Option
         _ => None,
     }
 }
+
+fn token_at(line: &str, name: &str, from: usize) -> Option<usize> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    line.get(from..)?
+        .match_indices(name)
+        .map(|(o, _)| from + o)
+        .find(|&o| {
+            !line[..o].chars().next_back().is_some_and(word)
+                && !line[o + name.len()..].chars().next().is_some_and(word)
+        })
+}
+
+pub fn edge_lines<'a>(
+    src: &str,
+    edges: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Vec<Option<(u32, std::ops::Range<usize>)>> {
+    let lines: Vec<&str> = src
+        .lines()
+        .map(|l| l.split("%%").next().unwrap_or(""))
+        .collect();
+    let mut used: Vec<(usize, &str, &str)> = Vec::new();
+    edges
+        .map(|(from, to)| {
+            let hit = (0..lines.len()).find_map(|n| {
+                let l = lines[n];
+                if used.contains(&(n, from, to)) {
+                    return None;
+                }
+                let a = token_at(l, from, 0)?;
+                let b = token_at(l, to, a + from.len())?;
+                let mid = &l[a + from.len()..b];
+                ["--", "==", "-.", "~~"]
+                    .iter()
+                    .any(|t| mid.contains(t))
+                    .then_some((n, a..b + to.len()))
+            });
+            if let Some((n, _)) = &hit {
+                used.push((*n, from, to));
+            }
+            hit.map(|(n, r)| (n as u32, r))
+        })
+        .collect()
+}
+
+pub fn near_path(points: &[Pos2], p: Pos2) -> f32 {
+    points
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            p.distance(a + ab * t)
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+pub fn path_middle(points: &[Pos2]) -> Option<Pos2> {
+    let total: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let mut left = total / 2.0;
+    for w in points.windows(2) {
+        let d = w[0].distance(w[1]);
+        if d >= left && d > 0.0 {
+            return Some(w[0] + (w[1] - w[0]) * (left / d));
+        }
+        left -= d;
+    }
+    points.first().copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::pos2;
+
+    #[test]
+    fn each_edge_maps_to_the_line_that_declares_it() {
+        let src = "flowchart TD\n  A[Start] --> B\n  %% A --> C\n  B -->|yes| C & D\n  A2 --> AB\n  A --> B\n  C -.-> D\n";
+        let edges = [
+            ("A", "B"),
+            ("B", "C"),
+            ("B", "D"),
+            ("A2", "AB"),
+            ("A", "B"),
+            ("C", "D"),
+            ("X", "Y"),
+        ];
+        let got: Vec<_> = edge_lines(src, edges.iter().copied())
+            .into_iter()
+            .map(|e| e.map(|(n, _)| n))
+            .collect();
+        assert_eq!(
+            got,
+            [Some(1), Some(3), Some(3), Some(4), Some(5), Some(6), None]
+        );
+        let spans = edge_lines(src, edges[..3].iter().copied());
+        assert_eq!(spans[0], Some((1, 2..16)));
+        assert_eq!(spans[2], Some((3, 2..18)));
+    }
+
+    #[test]
+    fn paths_give_their_distance_and_middle() {
+        let p = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 30.0)];
+        assert_eq!(near_path(&p, pos2(5.0, 3.0)), 3.0);
+        assert_eq!(near_path(&p, pos2(14.0, 20.0)), 4.0);
+        assert_eq!(path_middle(&p), Some(pos2(10.0, 10.0)));
+    }
+}

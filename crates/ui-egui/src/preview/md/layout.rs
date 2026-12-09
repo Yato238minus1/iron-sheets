@@ -10,7 +10,7 @@ use crate::services::{CodeHighlighter, CodeHl, CodeRun, MathBitmap, MathRenderer
 use crate::theme::{PreviewLigatureMode, PreviewStyle, families};
 use egui::epaint::text::Galley;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Color32, Context, FontFamily, FontId, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{Align, Color32, Context, FontFamily, FontId, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use iron_sheets_app_core::docs::DocStore;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::FileKind;
@@ -236,7 +236,14 @@ pub struct DiagramBody {
     pub texts: Vec<(Vec2, TextBox)>,
     pub nodes: Vec<Option<String>>,
     pub shapes: Vec<(Rect, usize)>,
+    pub edges: Vec<DiagramEdge>,
     pub err: Option<Arc<Galley>>,
+}
+
+pub struct DiagramEdge {
+    pub points: Vec<Pos2>,
+    pub line: u32,
+    pub span: std::ops::Range<usize>,
 }
 
 pub fn mermaid_ordinal(doc: &Document, i: usize) -> u32 {
@@ -1612,10 +1619,24 @@ fn mermaid_body(
         ImgInfo::Known(dims) => {
             let size = mermaid::shown_size(dims, w, scale);
             let (mut texts, mut shapes, mut h) = (Vec::new(), Vec::new(), size.y);
-            let mut nodes = Vec::new();
+            let (mut nodes, mut edges) = (Vec::new(), Vec::new());
             if let Some(t) = env.images.texts(&m.path) {
                 nodes = t.labels.iter().map(|l| l.node.clone()).collect();
                 let sc = size.x / t.size[0].max(1.0);
+                let lines = diagram::edge_lines(src, t.edges.iter().map(|e| (&*e.from, &*e.to)));
+                edges = t
+                    .edges
+                    .iter()
+                    .zip(lines)
+                    .filter_map(|(e, l)| {
+                        let (line, span) = l?;
+                        Some(DiagramEdge {
+                            points: e.points.iter().map(|p| pos2(p.x * sc, p.y * sc)).collect(),
+                            line,
+                            span,
+                        })
+                    })
+                    .collect();
                 texts = diagram::label_boxes(env.ctx, &t, sc)
                     .into_iter()
                     .map(|(p, tb)| (p.to_vec2(), tb))
@@ -1654,6 +1675,7 @@ fn mermaid_body(
                     texts,
                     nodes,
                     shapes,
+                    edges,
                     err,
                 })),
                 h,
