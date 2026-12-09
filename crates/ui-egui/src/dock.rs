@@ -11,10 +11,13 @@ use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tabs::Tabs;
 use iron_sheets_core::config::AuxWindowGeom;
 use iron_sheets_core::workspace::{DockLayout, DockNode};
+use rustc_hash::FxHashMap;
 
 pub struct Dock {
     pub state: DockState<u64>,
     bar: Bar,
+    pads: FxHashMap<u64, Bar>,
+    pub drop_marker: Option<egui::Pos2>,
     drop: Option<(std::path::PathBuf, u64, bool)>,
     shown: Option<u64>,
     scroll: Option<(u64, f32)>,
@@ -41,6 +44,8 @@ impl Default for Dock {
         Dock {
             state: DockState::new(Vec::new()),
             bar: Bar::default(),
+            pads: FxHashMap::default(),
+            drop_marker: None,
             drop: None,
             shown: None,
             scroll: None,
@@ -770,12 +775,49 @@ fn drop_anchor(leaf: &[u64], slot: usize) -> Option<(u64, bool)> {
         .or_else(|| leaf.last().map(|id| (*id, true)))
 }
 
-fn style(ui: &egui::Ui, bar: Bar, high_contrast: bool) -> egui_dock::Style {
+fn shift(d: &mut DockState<u64>, pads: &FxHashMap<u64, Bar>, typical: Bar) -> FxHashMap<u64, f32> {
+    let mut before = FxHashMap::default();
+    for (_, l) in d.iter_leaves_mut() {
+        if let Some(&id) = l.tabs.get(l.active.0).filter(|id| !is_side(**id)) {
+            before.extend(l.tabs.iter().map(|t| (*t, l.scroll)));
+            l.scroll += pads.get(&id).unwrap_or(&typical).left - BAR_INSET;
+        }
+    }
+    before
+}
+
+fn unshift(d: &mut DockState<u64>, before: &FxHashMap<u64, f32>, seen: &[LeafPad]) {
+    for (_, l) in d.iter_leaves_mut() {
+        if let Some(p) = seen.iter().find(|p| l.tabs.contains(&p.id)) {
+            l.scroll = p.scroll;
+        } else if let Some(s) = l.tabs.iter().find_map(|t| before.get(t)) {
+            l.scroll = *s;
+        }
+    }
+}
+
+fn drop_slot(
+    bar: Rect,
+    pointer: Option<egui::Pos2>,
+    leaf: &[(u64, Rect)],
+    drag_at: Option<usize>,
+) -> Option<f32> {
+    let p = pointer.filter(|p| bar.shrink2(egui::vec2(BAR_INSET, 0.0)).contains(*p))?;
+    match leaf.iter().position(|(_, r)| r.contains(p)) {
+        Some(j) if drag_at.is_some_and(|d| d <= j) => Some(leaf[j].1.right() + 1.0),
+        Some(j) => Some(leaf[j].1.left() - 1.0),
+        None => Some(
+            leaf.last()
+                .map_or(bar.left() + BAR_INSET, |(_, r)| r.right() + 1.0),
+        ),
+    }
+}
+
+fn style(ui: &egui::Ui, high_contrast: bool) -> egui_dock::Style {
     let mut s = egui_dock::Style::from_egui(ui.style());
-    let m = |w: f32| w.ceil().clamp(0.0, MARGIN_MAX) as i8;
     s.tab_bar.inner_margin = egui::Margin {
-        left: m(bar.left),
-        right: m(bar.right),
+        left: BAR_INSET as i8,
+        right: BAR_INSET as i8,
         top: 0,
         bottom: 0,
     };
@@ -830,7 +872,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     dock.begin(state, ui.ctx().cumulative_pass_nr());
     let active = state.tabs.active_tab().map(|t| t.id);
     let reveal = active.filter(|_| active != dock.shown);
-    let style = style(ui, dock.bar, state.ui.theme.high_contrast);
+    let style = style(ui, state.ui.theme.high_contrast);
     let last_leaf: Vec<u64> = dock
         .order()
         .last()
@@ -858,17 +900,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .iter_leaves()
         .filter_map(|(_, l)| l.tabs.get(l.active.0).copied())
         .collect();
+    let before = shift(&mut dock.state, &dock.pads, dock.bar);
     let mut viewer = Viewer::new(
         ui,
         state,
         &style,
-        dock.bar,
+        (dock.pads.clone(), dock.bar),
         last_leaf.clone(),
         reveal,
         None,
         false,
     );
+    viewer.before = before;
     viewer.drag_targets = dock.dragging.is_some_and(|d| !is_side(d.0));
+    viewer.drag_tab = dock.dragging.map(|d| d.0);
     DockArea::new(&mut dock.state)
         .id(egui::Id::NULL.with("central_dock"))
         .style(style.clone())
@@ -878,7 +923,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .tab_context_menus(false)
         .show_inside(ui, &mut viewer);
     let to_side = std::mem::take(&mut viewer.to_side);
+    let before = std::mem::take(&mut viewer.before);
     let mut acc = viewer.done();
+    unshift(&mut dock.state, &before, &acc.pads);
     dock.main_rect = ui.max_rect();
     let main_focus = dock.state.focused_leaf();
     let held = dock.dragging.filter(|d| is_side(d.0));
@@ -1045,7 +1092,7 @@ impl Dock {
             .map(|m| m * ctx.zoom_factor());
         let main_up = ctx.embed_viewports()
             || ctx.input(|i| i.viewport().focused == Some(true) || i.time > 1.0);
-        let bar = self.bar;
+        let pads = (self.pads.clone(), self.bar);
         for (s, tree, _) in lent {
             let Some(n) = self.natives.iter_mut().find(|n| n.surface == *s) else {
                 continue;
@@ -1089,16 +1136,19 @@ impl Dock {
                     }
                     egui::CentralPanel::default().show(ui, |ui| {
                         cancel_on_escape(ui, &mut n.dragging);
+                        let before = shift(&mut tmp, &pads.0, pads.1);
                         let mut v = Viewer::new(
                             ui,
                             state,
                             pass.style,
-                            bar,
+                            pads.clone(),
                             pass.last_leaf.to_vec(),
                             pass.reveal,
                             Some(vid),
                             tmp.main_surface().num_tabs() == 1,
                         );
+                        v.before = before;
+                        v.drag_tab = n.dragging.map(|d| d.0);
                         DockArea::new(&mut tmp)
                             .id(egui::Id::NULL.with(("dock_window", vid)))
                             .style(pass.style.clone())
@@ -1107,7 +1157,9 @@ impl Dock {
                             .show_leaf_collapse_buttons(false)
                             .tab_context_menus(false)
                             .show_inside(ui, &mut v);
+                        let before = std::mem::take(&mut v.before);
                         let mut out = v.done();
+                        unshift(&mut tmp, &before, &out.pads);
                         if close {
                             out.closing.extend(tmp.iter_all_tabs().map(|(_, id)| *id));
                             let asked = tmp
@@ -1217,11 +1269,13 @@ impl Dock {
     ) {
         let Out {
             closing,
-            seen,
+            pads,
             drop,
             scroll,
+            marker,
             ..
         } = acc;
+        self.drop_marker = marker;
         self.drop = drop.or(self.drop.take());
         if scroll.is_some() && self.reveal_tries < 3 {
             self.scroll = scroll;
@@ -1231,12 +1285,21 @@ impl Dock {
             self.shown = active;
             self.reveal_tries = 0;
         }
-        if seen.right > 0.0
-            && (seen.left - self.bar.left).abs() + (seen.right - self.bar.right).abs() > 0.5
-        {
-            self.bar = seen;
-            ui.ctx().request_repaint();
+        let moved = |a: Bar, b: Bar| (a.left - b.left).abs() + (a.right - b.right).abs() > 0.5;
+        let mut map = FxHashMap::default();
+        for p in &pads {
+            let old = self.pads.get(&p.id).copied().unwrap_or(self.bar);
+            if moved(old, p.pad) {
+                ui.ctx().request_repaint();
+            }
+            for t in p.tabs.iter().chain([&p.id]) {
+                map.insert(*t, p.pad);
+            }
         }
+        if let Some(p) = pads.first() {
+            self.bar = p.pad;
+        }
+        self.pads = map;
         let mut out = Vec::new();
         let kept = self.sync_from(&state.tabs, &closing, |id| asks(state, id), &mut out);
         if kept > 0 {
@@ -1314,16 +1377,21 @@ struct Viewer<'a> {
     st: &'a mut AppState,
     closing: Vec<u64>,
     leaf_tabs: Vec<(u64, Rect)>,
+    leaf_drag_at: Option<usize>,
     last_leaf: Vec<u64>,
-    last: Bar,
-    seen: Bar,
+    pads: FxHashMap<u64, Bar>,
+    typical: Bar,
+    before: FxHashMap<u64, f32>,
+    seen: Vec<LeafPad>,
+    drag_tab: Option<u64>,
+    marker: Option<egui::Pos2>,
+    bar_fill: egui::Color32,
     full_w: f32,
     drop: Option<(std::path::PathBuf, u64, bool)>,
     painter: egui::Painter,
     font: egui::FontId,
     max_title_w: f32,
     bar_h: f32,
-    bar_margin: egui::Margin,
     body_margin: egui::Margin,
     reveal: Option<u64>,
     scroll: Option<(u64, f32)>,
@@ -1336,9 +1404,17 @@ struct Viewer<'a> {
     to_side: Vec<u64>,
 }
 
+struct LeafPad {
+    id: u64,
+    tabs: Vec<u64>,
+    pad: Bar,
+    scroll: f32,
+}
+
 struct Out {
     closing: Vec<u64>,
-    seen: Bar,
+    pads: Vec<LeafPad>,
+    marker: Option<egui::Pos2>,
     drop: Option<(std::path::PathBuf, u64, bool)>,
     scroll: Option<(u64, f32)>,
     dragging: Option<u64>,
@@ -1349,10 +1425,8 @@ struct Out {
 impl Out {
     fn merge(&mut self, o: Out) {
         self.closing.extend(o.closing);
-        self.seen = Bar {
-            left: self.seen.left.max(o.seen.left),
-            right: self.seen.right.max(o.seen.right),
-        };
+        self.pads.extend(o.pads);
+        self.marker = self.marker.or(o.marker);
         self.drop = self.drop.take().or(o.drop);
         self.scroll = self.scroll.or(o.scroll);
         self.moves.extend(o.moves);
@@ -1365,7 +1439,7 @@ impl<'a> Viewer<'a> {
         ui: &egui::Ui,
         st: &'a mut AppState,
         style: &egui_dock::Style,
-        last: Bar,
+        (pads, typical): (FxHashMap<u64, Bar>, Bar),
         last_leaf: Vec<u64>,
         reveal: Option<u64>,
         window: Option<egui::ViewportId>,
@@ -1379,16 +1453,18 @@ impl<'a> Viewer<'a> {
             st,
             closing: Vec::new(),
             leaf_tabs: Vec::new(),
+            leaf_drag_at: None,
             last_leaf,
-            last,
-            seen: Bar {
-                left: 0.0,
-                right: 0.0,
-            },
+            pads,
+            typical,
+            before: FxHashMap::default(),
+            seen: Vec::new(),
+            drag_tab: None,
+            marker: None,
+            bar_fill: style.tab_bar.bg_fill,
             full_w: full_cluster_w(ui),
             drop: None,
             bar_h: style.tab_bar.height,
-            bar_margin: style.tab_bar.inner_margin,
             body_margin: style.tab.tab_body.inner_margin,
             reveal,
             scroll: None,
@@ -1405,7 +1481,8 @@ impl<'a> Viewer<'a> {
     fn done(self) -> Out {
         Out {
             closing: self.closing,
-            seen: self.seen,
+            pads: self.seen,
+            marker: self.marker,
             drop: self.drop,
             scroll: self.scroll,
             dragging: self.dragging,
@@ -1416,19 +1493,63 @@ impl<'a> Viewer<'a> {
 }
 
 impl Viewer<'_> {
-    fn bar_controls(&mut self, ui: &mut egui::Ui, i: usize, body: Rect, leaf: &[(u64, Rect)]) {
+    #[allow(clippy::too_many_lines)]
+    fn bar_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        (id, i): (u64, usize),
+        body: Rect,
+        (leaf, drag_at): (&[(u64, Rect)], Option<usize>),
+    ) {
         use egui::{Align, Layout, UiBuilder, pos2};
-        let st = &mut *self.st;
         let m = self.body_margin;
         let top = body.top() - f32::from(m.top);
         let bar = Rect::from_min_max(
             pos2(body.left() - f32::from(m.left), top - self.bar_h),
             pos2(body.right() + f32::from(m.right), top),
         );
-        let (tabs_l, tabs_r) = (
-            bar.left() + f32::from(self.bar_margin.left),
-            bar.right() - f32::from(self.bar_margin.right),
-        );
+        let pad = self.pads.get(&id).copied().unwrap_or(self.typical);
+        let (tabs_l, tabs_r) = (bar.left() + pad.left, bar.right() - pad.right);
+        let span = leaf
+            .first()
+            .zip(leaf.last())
+            .map_or(0.0, |(a, b)| b.1.right() - a.1.left());
+        let over = (span - (tabs_r - tabs_l)).max(0.0);
+        let pointer = ui.ctx().pointer_latest_pos();
+        let wheel = if over > 1.0 && pointer.is_some_and(|p| bar.contains(p)) {
+            ui.input(|i| i.smooth_scroll_delta.x + i.smooth_scroll_delta.y)
+        } else {
+            0.0
+        };
+        let scroll = (self.before.get(&id).copied().unwrap_or(0.0) + wheel).clamp(-over, 0.0);
+        if over > 0.0 {
+            let r = crate::theme::tokens::RADIUS as u8;
+            let p = bar_painter(ui, bar);
+            for (cover, round) in [
+                (
+                    bar.with_max_x(tabs_l),
+                    egui::CornerRadius {
+                        nw: r,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    bar.with_min_x(tabs_r),
+                    egui::CornerRadius {
+                        ne: r,
+                        ..Default::default()
+                    },
+                ),
+            ] {
+                p.rect_filled(cover, round, self.bar_fill);
+                ui.interact(
+                    cover,
+                    ui.scope_id().with(("dock_cover", cover.left() as i32)),
+                    Sense::click(),
+                );
+            }
+        }
+        let st = &mut *self.st;
         let side = (self.bar_h - 4.0).min(ui.spacing().interact_size.y);
         let child = |ui: &mut egui::Ui, r: Rect| {
             let mut c = ui.new_child(
@@ -1443,7 +1564,7 @@ impl Viewer<'_> {
         let mut out = Vec::new();
         let mut left = child(
             ui,
-            bar.with_max_x(bar.left() + self.last.left)
+            bar.with_max_x(bar.left() + pad.left)
                 .with_min_x(bar.left() + BAR_INSET),
         );
         crate::tab_ui::nav_arrows(&mut left, st, i, &mut out);
@@ -1469,14 +1590,12 @@ impl Viewer<'_> {
                 self.scroll = Some((*id, dx));
             }
         }
-        self.seen.left = self
-            .seen
-            .left
-            .max(BAR_INSET + left.min_rect().width() + 4.0);
+        let left_w = BAR_INSET + left.min_rect().width() + 4.0;
         let key = ui.scope_id().with("dock_cluster_w");
-        let own: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(self.last.right);
-        let compact =
-            self.full_w > MARGIN_MAX || bar.width() < self.last.left + self.full_w + 200.0;
+        let own: f32 = ui
+            .data(|d| d.get_temp(key))
+            .unwrap_or(pad.right - BAR_INSET);
+        let compact = self.full_w > MARGIN_MAX || bar.width() < pad.left + self.full_w + 200.0;
         let x0 = bar.right() - BAR_INSET - own;
         let mut right = child(ui, Rect::from_min_max(pos2(x0, bar.top()), bar.max));
         right.spacing_mut().item_spacing.x = CLUSTER_GAP;
@@ -1486,7 +1605,15 @@ impl Viewer<'_> {
             ui.data_mut(|d| d.insert_temp(key, w));
             ui.ctx().request_repaint();
         }
-        self.seen.right = self.seen.right.max(w + BAR_INSET);
+        self.seen.push(LeafPad {
+            id,
+            tabs: leaf.iter().map(|(t, _)| *t).collect(),
+            pad: Bar {
+                left: left_w,
+                right: w + BAR_INSET,
+            },
+            scroll,
+        });
         if self.drag_targets && self.window.is_none() {
             let zone = Rect::from_min_max(pos2(x0, bar.top()), bar.max).shrink(2.0);
             let v = ui.visuals();
@@ -1510,6 +1637,22 @@ impl Viewer<'_> {
                 text,
             );
             self.zones.push(zone);
+        }
+        let slot_area = if self.drag_targets && self.window.is_none() {
+            bar.with_max_x(x0)
+        } else {
+            bar
+        };
+        if let Some(x) = self
+            .drag_tab
+            .and_then(|_| drop_slot(slot_area, pointer, leaf, drag_at))
+        {
+            let stroke = egui::Stroke::new(2.5, ui.visuals().selection.stroke.color);
+            bar_painter(ui, bar).line_segment(
+                [pos2(x, bar.top() + 3.0), pos2(x, bar.bottom() - 3.0)],
+                stroke,
+            );
+            self.marker = Some(pos2(x, bar.center().y));
         }
         let tabs_end = leaf.iter().map(|(_, r)| r.right()).fold(tabs_l, f32::max);
         if tabs_end < x0 {
@@ -1596,6 +1739,7 @@ impl TabViewer for Viewer<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut u64) {
         let leaf = std::mem::take(&mut self.leaf_tabs);
+        let drag_at = self.leaf_drag_at.take();
         if let Some(v) = SidebarView::from_tab_id(*tab) {
             return crate::sidebar::show_view(ui, self.st, v);
         }
@@ -1608,7 +1752,7 @@ impl TabViewer for Viewer<'_> {
         } else {
             crate::tab_ui::show_passive(ui, self.st, i);
         }
-        self.bar_controls(ui, i, body, &leaf);
+        self.bar_controls(ui, (*tab, i), body, (&leaf, drag_at));
     }
 
     fn on_tab_button(&mut self, tab: &mut u64, resp: &egui::Response) {
@@ -1618,6 +1762,7 @@ impl TabViewer for Viewer<'_> {
             .is_some_and(|d| d.with("dragged") == resp.id)
         {
             self.dragging = Some(*tab);
+            self.leaf_drag_at = Some(self.leaf_tabs.len());
         } else {
             self.leaf_tabs.push((*tab, resp.rect));
         }
@@ -2401,18 +2546,49 @@ mod tests {
     }
 
     #[test]
+    fn drop_slot_follows_where_egui_dock_inserts() {
+        let bar = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 24.0));
+        let r = |x: f32| Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(80.0, 24.0));
+        let leaf = [(1, r(40.0)), (2, r(120.0)), (3, r(200.0))];
+        let at = |x: f32| Some(egui::pos2(x, 12.0));
+        assert_eq!(
+            drop_slot(bar, at(150.0), &leaf, None),
+            Some(119.0),
+            "from elsewhere: before the hovered tab"
+        );
+        assert_eq!(
+            drop_slot(bar, at(150.0), &leaf, Some(3)),
+            Some(119.0),
+            "moving left: before it"
+        );
+        assert_eq!(
+            drop_slot(bar, at(150.0), &leaf, Some(1)),
+            Some(201.0),
+            "moving right: after it"
+        );
+        assert_eq!(
+            drop_slot(bar, at(350.0), &leaf, None),
+            Some(281.0),
+            "free bar space appends"
+        );
+        assert_eq!(
+            drop_slot(bar, at(2.0), &leaf, None),
+            None,
+            "the inset is not the bar"
+        );
+        assert_eq!(
+            drop_slot(bar, Some(egui::pos2(150.0, 40.0)), &leaf, None),
+            None,
+            "below the bar"
+        );
+    }
+
+    #[test]
     fn style_rounds_all_four_corners_of_every_tab_state() {
         let ctx = egui::Context::default();
         let mut got = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            got = Some(style(
-                ui,
-                Bar {
-                    left: 32.0,
-                    right: 64.0,
-                },
-                false,
-            ));
+            got = Some(style(ui, false));
         })
         .textures_delta
         .clear();
@@ -2441,7 +2617,7 @@ mod tests {
         });
         let mut got = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            got = Some(style(ui, Bar::default(), false));
+            got = Some(style(ui, false));
         })
         .textures_delta
         .clear();

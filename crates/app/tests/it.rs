@@ -105,6 +105,8 @@ mod link_names;
 mod links_dnd;
 #[path = "it/tables_batch.rs"]
 mod tables_batch;
+#[path = "it/tabs_dock.rs"]
+mod tabs_dock;
 #[path = "it/lists_big.rs"]
 mod lists_big;
 #[path = "it/live.rs"]

@@ -281,6 +281,7 @@ pub struct PdfTabState {
     pub pending_offset: Option<f32>,
     pub pos: Option<f32>,
     pub pending_pos: Option<f32>,
+    pub pending_x: Option<f32>,
 }
 
 impl Default for PdfTabState {
@@ -309,6 +310,7 @@ impl Default for PdfTabState {
             pending_offset: None,
             pos: None,
             pending_pos: None,
+            pending_x: None,
         }
     }
 }
@@ -324,7 +326,7 @@ pub struct PdfPreview {
     next_gen: u64,
     typ_wanted: rustc_hash::FxHashSet<PathBuf>,
     typ_failed: FxHashMap<PathBuf, String>,
-    spots: FxHashMap<PathBuf, (f32, ZoomMode)>,
+    spots: FxHashMap<PathBuf, (egui::Pos2, ZoomMode)>,
 }
 
 pub fn page_label(page: usize, count: Option<usize>) -> String {
@@ -364,7 +366,7 @@ impl PdfPreview {
             if self.spots.len() >= iron_sheets_app_core::tabs::SPOTS_MAX {
                 self.spots.clear();
             }
-            self.spots.insert(p.clone(), (vp.min.y, old.zoom));
+            self.spots.insert(p.clone(), (vp.min, old.zoom));
         }
         let spot = self.spots.get(path).copied();
         PdfTabState {
@@ -372,7 +374,8 @@ impl PdfPreview {
             show_thumbs: old.show_thumbs,
             dark_invert: old.dark_invert,
             shown: Some(path.to_path_buf()),
-            pending_offset: restore.then(|| spot.map_or(0.0, |s| s.0)),
+            pending_offset: restore.then(|| spot.map_or(0.0, |s| s.0.y)),
+            pending_x: restore.then(|| spot.map_or(0.0, |s| s.0.x)),
             ..PdfTabState::default()
         }
     }
@@ -479,6 +482,10 @@ impl PdfPreview {
                 w.invalidate(path, doc.generation);
             }
         }
+    }
+
+    pub fn last_viewport(&self, tab: u64) -> Option<Rect> {
+        self.tabs.get(&tab).and_then(|t| t.last_viewport)
     }
 
     pub fn embed_invert(&self, path: &Path) -> bool {
@@ -635,7 +642,7 @@ impl PdfPreview {
                     if spots.len() >= iron_sheets_app_core::tabs::SPOTS_MAX {
                         spots.clear();
                     }
-                    spots.insert(p, (vp.min.y, st.zoom));
+                    spots.insert(p, (vp.min, st.zoom));
                 }
             }
             keep
@@ -920,6 +927,7 @@ impl PdfPreview {
             if restore {
                 tab_st.pending_offset = None;
                 tab_st.pending_pos = Some(v.page);
+                tab_st.pending_x = Some(v.x);
             }
         }
         if let Some(target) = pending_pdf {
@@ -1189,6 +1197,11 @@ impl PdfPreview {
                     .or(saved.map(|v| v.page))
                     .unwrap_or(0.0),
                 invert: tab_st.dark_invert,
+                x: tab_st
+                    .pending_x
+                    .or(tab_st.last_viewport.map(|v| v.min.x))
+                    .or(saved.map(|v| v.x))
+                    .unwrap_or(0.0),
             });
         }
         self.tabs.insert(tab_id, tab_st);
@@ -1979,6 +1992,7 @@ fn draw_main_pages(
     }
     let stale = extra.stale;
     let mut click = None;
+    let force_x = tab_st.pending_x.take();
     let mut body = |ui: &mut egui::Ui, vp: Rect| {
         tab_st.last_viewport = Some(vp);
         tab_st.pos = Some(page_position(&layout.pages, vp.min.y));
@@ -2282,7 +2296,7 @@ fn draw_main_pages(
                 (tab_id, "pdf_pages"),
                 &mut s.scroll,
                 true,
-                None,
+                force_x,
                 |ui| {
                     let vp = ui.clip_rect().translate(-ui.min_rect().min.to_vec2());
                     body(ui, vp)
@@ -2293,6 +2307,9 @@ fn draw_main_pages(
         None => {
             if let Some(off) = forced {
                 scroll = scroll.vertical_scroll_offset(off);
+            }
+            if let Some(x) = force_x {
+                scroll = scroll.horizontal_scroll_offset(x);
             }
             scroll.show_viewport(ui, body);
         }
