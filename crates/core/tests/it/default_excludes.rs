@@ -2,9 +2,8 @@ use iron_sheets_core::config::DEFAULT_EXCLUDES;
 use iron_sheets_core::glob::ExcludeSet;
 use iron_sheets_core::index::Indexer;
 use iron_sheets_core::tree::{TreeSort, read_dir_sorted_filtered};
-use iron_sheets_core::watch::{FsEvent, Watcher};
-use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 fn ws() -> (tempfile::TempDir, std::path::PathBuf) {
     let t = tempfile::tempdir().unwrap();
@@ -74,6 +73,9 @@ fn indexer_skips_default_junk() {
 #[cfg(target_os = "linux")]
 #[test]
 fn watcher_ignores_default_junk() {
+    use iron_sheets_core::watch::{FsEvent, Watcher};
+    use std::sync::mpsc;
+    use std::time::Instant;
     let (_t, root) = ws();
     let (tx, rx) = mpsc::channel();
     let tx = parking_lot::Mutex::new(tx);

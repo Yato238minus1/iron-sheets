@@ -122,7 +122,16 @@ fn text(h: &mut H, note: &Path) -> String {
 fn bar_at(h: &mut H, line: u32) -> egui::Pos2 {
     let r = h.get_by_role(Role::MultilineTextInput).rect();
     let lh = st(h).ui.theme.editor.line_height;
-    egui::pos2(r.left() - 5.5, r.top() + (line as f32 + 0.5) * lh)
+    let y = r.top() + (line as f32 + 0.5) * lh;
+    for dx in 0..80 {
+        let p = egui::pos2(r.left() - dx as f32 - 0.5, y);
+        h.hover_at(p);
+        h.step();
+        if h.output().platform_output.cursor_icon == egui::CursorIcon::PointingHand {
+            return p;
+        }
+    }
+    panic!("no change bar left of the text at line {line}");
 }
 
 fn click(h: &mut H, pos: egui::Pos2) {

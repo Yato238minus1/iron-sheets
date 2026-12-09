@@ -127,9 +127,12 @@ fn animations_off_switches_open_the_folder_in_one_frame() {
             "master" => c.animations = false,
             _ => c.anim_tree = false,
         });
+        wait_background_idle(&mut h);
         let y0 = row_y(&h, "Welcome.md");
         click_row(&mut h, "Projects");
-        run(&mut h, 2);
+        h.step();
+        st(&mut h).tree.wait_idle();
+        h.step();
         let y1 = row_y(&h, "Welcome.md");
         run(&mut h, 2);
         assert_eq!(
@@ -138,6 +141,7 @@ fn animations_off_switches_open_the_folder_in_one_frame() {
             "{off}: already at its final place"
         );
         assert!(y1 > y0 + 40.0, "{off}");
+        run(&mut h, 3);
         assert!(!wants_immediate_repaint(&h), "{off}: quiet");
     }
 }
@@ -293,7 +297,6 @@ fn a_second_click_mid_animation_reverses_from_where_it_is() {
     let rows0 = st(&mut h).tree.rows().len();
     let y0 = row_y(&h, "Welcome.md");
     click_row(&mut h, "Projects");
-    h.step();
     h.step();
     click_row(&mut h, "Projects");
     let mut ys = vec![];

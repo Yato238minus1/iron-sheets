@@ -247,7 +247,7 @@ fn in_inline(
     let b = text.as_bytes();
     let (mut i, mut n) = (src.start, 0);
     while i < at {
-        let m = (b[i] == b'$' && (i == 0 || b[i - 1] != b'\\'))
+        let m = (b[i] == b'$' && !iron_sheets_md::math::escaped(b, src.start, i))
             .then(|| iron_sheets_md::math::inline_end(b, i, src.end))
             .flatten();
         let Some(m) = m else {
@@ -297,7 +297,7 @@ fn slotted(text: &str, src: Range<usize>, at: usize, shown: &str) -> Option<Stri
     let b = text.as_bytes();
     let (mut out, mut i, mut last) = (String::new(), src.start, src.start);
     while i < at {
-        let m = (b[i] == b'$' && (i == 0 || b[i - 1] != b'\\'))
+        let m = (b[i] == b'$' && !iron_sheets_md::math::escaped(b, src.start, i))
             .then(|| iron_sheets_md::math::inline_end(b, i, src.end))
             .flatten();
         let Some(m) = m else {

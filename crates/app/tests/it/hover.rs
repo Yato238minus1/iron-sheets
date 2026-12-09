@@ -435,6 +435,7 @@ fn click_link_in_nested_popup_closes_the_stack() {
     assert!(!popup_open(&mut h), "whole stack closed");
 }
 
+#[cfg(feature = "pdf-view")]
 #[test]
 fn typst_files_show_their_pages_as_embeds_and_on_hover() {
     let fx = Fx::new();
@@ -485,6 +486,7 @@ fn typst_files_show_their_pages_as_embeds_and_on_hover() {
     shot(&mut h, "typst-embed-source");
 }
 
+#[cfg(feature = "pdf-view")]
 #[test]
 fn typst_embeds_show_their_source_when_set() {
     use iron_sheets_core::config::TypstEmbed;

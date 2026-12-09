@@ -820,15 +820,13 @@ fn worker_loop(
                 outcome,
             });
         }
-        {
-            let mut q = shared.lock.lock();
-            q.active -= 1;
-            if q.active == 0 && q.queues_empty() {
-                shared.idle_cv.notify_all();
-            }
-        }
         if still_valid {
             (waker)();
+        }
+        let mut q = shared.lock.lock();
+        q.active -= 1;
+        if q.active == 0 && q.queues_empty() {
+            shared.idle_cv.notify_all();
         }
     }
 }
@@ -1419,17 +1417,19 @@ impl TreeModel {
             if self.dirty {
                 let _ = self.rows();
             }
-            if !self.has_pending_loads() && !self.dirty {
+            let Some(loader) = &self.async_loader else {
+                break;
+            };
+            let mut q = loader.shared.lock.lock();
+            let busy = q.active > 0 || (!q.paused && !q.queues_empty());
+            if !busy && !self.has_pending_loads() && !self.dirty {
                 break;
             }
-            if let Some(loader) = &self.async_loader {
-                let mut q = loader.shared.lock.lock();
-                if q.active > 0 || !q.queues_empty() {
-                    loader
-                        .shared
-                        .idle_cv
-                        .wait_for(&mut q, Duration::from_millis(50));
-                }
+            if busy || self.has_pending_loads() {
+                loader
+                    .shared
+                    .idle_cv
+                    .wait_for(&mut q, Duration::from_millis(50));
             }
         }
     }
@@ -2627,6 +2627,26 @@ mod tests {
         assert!(woken.load(AtomicOrdering::Relaxed) >= 1);
         assert_eq!(names(m.rows()), vec!["root", " sub", " a.md"]);
         assert_eq!(m.dir_reads(), 1, "collapsed sub must not be read");
+    }
+
+    #[test]
+    fn wait_idle_returns_only_after_the_loader_woke_the_ui() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path().join("root");
+        std::fs::create_dir_all(&r).unwrap();
+        std::fs::write(r.join("a.md"), "").unwrap();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let w = woken.clone();
+        let mut m = TreeModel::new(vec![r.clone()], false);
+        m.enable_async(Arc::new(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            w.fetch_add(1, AtomicOrdering::Relaxed);
+        }));
+        m.set_expanded(&r, true);
+        let _ = m.rows();
+        m.wait_idle();
+        assert_eq!(woken.load(AtomicOrdering::Relaxed), 1);
+        assert_eq!(names(m.rows()), vec!["root", " a.md"]);
     }
 
     #[test]

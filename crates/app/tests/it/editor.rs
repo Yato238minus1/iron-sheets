@@ -131,7 +131,7 @@ fn wikilink_autocomplete_offers_files_and_replaces_the_whole_target() {
     std::fs::create_dir_all(img.parent().expect("parent")).expect("mkdir");
     std::fs::write(&img, b"png").expect("write image");
     let indexed = |h: &mut H| {
-        let idx = h.state_mut().app().state.indexer.index().clone();
+        let idx = h.state_mut().app().state.indexer.index();
         idx.read().files().any(|f| f.path == img)
     };
     for _ in 0..1600 {
@@ -269,6 +269,26 @@ fn tag_popup_needs_an_arrow_key_before_enter_accepts() {
         "#meeting\n",
         "Enter is a newline, not the fuzzy match"
     );
+    let t0 = std::time::Instant::now();
+    while !h
+        .state_mut()
+        .app()
+        .state
+        .indexer
+        .index()
+        .read()
+        .all_tags()
+        .iter()
+        .any(|(t, _)| t == "meeting")
+    {
+        assert!(
+            t0.elapsed() < Duration::from_secs(20),
+            "T.md never reindexed"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    settle(&mut h);
     h.get_by_role(Role::MultilineTextInput).type_text("#meeti");
     settle(&mut h);
     key(&mut h, Key::ArrowDown);

@@ -87,7 +87,7 @@ fn inline_end_with(b: &[u8], i: usize, limit: usize, lenient: bool) -> Option<In
             return None;
         }
         let prev = b[q - 1];
-        if prev == b'\\' {
+        if escaped(b, j, q) {
             from = q + 1;
             continue;
         }
@@ -131,6 +131,10 @@ fn inline_end_with(b: &[u8], i: usize, limit: usize, lenient: bool) -> Option<In
             close_blank: before_ws.then_some(q - 1),
         });
     }
+}
+
+pub fn escaped(b: &[u8], from: usize, q: usize) -> bool {
+    b[from..q].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
 }
 
 fn word_or_symbolic(content: &[u8]) -> bool {
@@ -227,6 +231,10 @@ fn skip_display(b: &[u8], from: usize, run: usize) -> Option<usize> {
     let mut k = from;
     while let Some(p) = memchr::memchr(b'$', &b[k..]) {
         let s = k + p;
+        if escaped(b, from, s) {
+            k = s + 1;
+            continue;
+        }
         let n = b[s..].iter().take_while(|&&c| c == b'$').count();
         if has_blank_line(&b[from..s]) {
             return None;

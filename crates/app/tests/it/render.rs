@@ -153,6 +153,10 @@ fn mixed_note(sections: usize) -> String {
 
 struct Trace {
     frames: Vec<(f32, f32)>,
+    maps: Vec<(
+        iron_sheets::scrollsync::ScrollMap,
+        iron_sheets::scrollsync::ScrollMap,
+    )>,
     driven: usize,
     editor_map: iron_sheets::scrollsync::ScrollMap,
     preview_map: iron_sheets::scrollsync::ScrollMap,
@@ -161,6 +165,16 @@ struct Trace {
 fn tab_scrolls(h: &mut H) -> (f32, f32) {
     let t = st(h).tabs.active_tab().expect("tab");
     (t.editor_scroll.offset, t.preview_scroll.offset)
+}
+
+fn tab_maps(
+    h: &mut H,
+) -> (
+    iron_sheets::scrollsync::ScrollMap,
+    iron_sheets::scrollsync::ScrollMap,
+) {
+    let t = st(h).tabs.active_tab().expect("tab");
+    (t.editor_scroll.map.clone(), t.preview_scroll.map.clone())
 }
 
 fn tall_note(sections: usize) -> String {
@@ -190,10 +204,29 @@ fn scroll_trace_note(
     let p = fx.notes().join("Mixed.md");
     std::fs::write(&p, note).expect("write");
     let mut h = ready(&fx, ThemePref::Light, 1.0);
-    open_split_wait(&mut h, p, if warm { 20 } else { 2 });
-    for _ in 0..if warm { 60 } else { 0 } {
+    open_split_wait(&mut h, p, 0);
+    let t0 = Instant::now();
+    loop {
         h.step();
-        std::thread::sleep(Duration::from_millis(5));
+        let shown = !tab_maps(&mut h).1.is_empty();
+        let m = &st(&mut h).ui.md_preview;
+        let (parsed, laid) = (shown && m.in_flight_parses() == 0, m.unlaid == 0);
+        if parsed && (!warm || (laid && background_work(&mut h).is_empty())) {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(30) {
+            let bw = background_work(&mut h);
+            let m = &st(&mut h).ui.md_preview;
+            panic!(
+                "preview never got ready: in flight {}, unlaid {}, busy {bw:?}",
+                m.in_flight_parses(),
+                m.unlaid
+            );
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for _ in 0..2 {
+        h.step();
     }
     let pos = if over_editor {
         egui::pos2(450.0, 300.0)
@@ -221,6 +254,7 @@ fn scroll_trace_note(
         }
     }
     let mut frames_v = Vec::new();
+    let mut maps = Vec::new();
     for _ in 0..frames {
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -231,17 +265,17 @@ fn scroll_trace_note(
         });
         h.step();
         frames_v.push(tab_scrolls(&mut h));
+        maps.push(tab_maps(&mut h));
     }
     for _ in 0..30 {
         h.step();
         frames_v.push(tab_scrolls(&mut h));
+        maps.push(tab_maps(&mut h));
     }
-    let (em, pm) = {
-        let t = st(&mut h).tabs.active_tab().expect("tab");
-        (t.editor_scroll.map.clone(), t.preview_scroll.map.clone())
-    };
+    let (em, pm) = tab_maps(&mut h);
     Trace {
         frames: frames_v,
+        maps,
         driven: frames,
         editor_map: em,
         preview_map: pm,
@@ -249,22 +283,20 @@ fn scroll_trace_note(
 }
 
 fn analyse(t: &Trace, driver_is_editor: bool) -> (f32, f32, f32) {
-    let off = |f: &(f32, f32)| {
-        if driver_is_editor {
-            (f.0, f.1)
-        } else {
-            (f.1, f.0)
-        }
-    };
     let mut max_ratio = 0.0f32;
     let mut max_step = 0.0f32;
     let mut max_d2 = 0.0f32;
     let mut prev_follow_step = 0.0f32;
     let mut d2s = Vec::new();
-    for w in t.frames[3.min(t.frames.len())..].windows(2) {
-        let (d0, f0) = off(&w[0]);
-        let (d1, f1) = off(&w[1]);
-        let (dd, df) = (d1 - d0, f1 - f0);
+    let moved = |m0: &iron_sheets::scrollsync::ScrollMap,
+                 m1: &iron_sheets::scrollsync::ScrollMap,
+                 o0: f32,
+                 o1: f32| o1 - m1.y_for_line(m0.line_for_y(o0));
+    let start = 3.min(t.frames.len());
+    for (w, m) in t.frames[start..].windows(2).zip(t.maps[start..].windows(2)) {
+        let ((e0, p0), (e1, p1)) = (&m[0], &m[1]);
+        let (em, pm) = (moved(e0, e1, w[0].0, w[1].0), moved(p0, p1, w[0].1, w[1].1));
+        let (dd, df) = if driver_is_editor { (em, pm) } else { (pm, em) };
         max_step = max_step.max(df.abs());
         if dd.abs() > 0.5 {
             max_ratio = max_ratio.max((df / dd).abs());
@@ -284,15 +316,11 @@ fn analyse(t: &Trace, driver_is_editor: bool) -> (f32, f32, f32) {
 }
 
 fn lag(t: &Trace, driver_is_editor: bool) -> (f32, f32) {
-    let (dm, fm) = if driver_is_editor {
-        (&t.editor_map, &t.preview_map)
-    } else {
-        (&t.preview_map, &t.editor_map)
-    };
     let mut max = 0.0f32;
     let mut sum = 0.0f32;
     let mut n = 0;
-    for f in &t.frames[3..t.driven] {
+    for (f, (em, pm)) in t.frames[3..t.driven].iter().zip(&t.maps[3..]) {
+        let (dm, fm) = if driver_is_editor { (em, pm) } else { (pm, em) };
         let (d, fo) = if driver_is_editor {
             (f.0, f.1)
         } else {

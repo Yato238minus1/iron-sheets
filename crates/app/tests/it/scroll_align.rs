@@ -168,12 +168,14 @@ fn caret_align_syncs_preview_to_caret_viewport_fraction() {
     let _ = shot(&mut h, "scroll-align-top");
 }
 
+#[cfg(feature = "pdf-view")]
 fn filler(tag: &str, n: usize) -> String {
     (0..n)
         .map(|i| format!("{tag} filler paragraph {i} with a few words.\n\n"))
         .collect()
 }
 
+#[cfg(feature = "pdf-view")]
 fn block_box(h: &mut H, path: &std::path::Path, line: u32) -> (f32, f32, f32, f32) {
     let m = &st(h).ui.md_preview;
     let (_, doc) = m.parsed(path).expect("parsed");
@@ -192,6 +194,7 @@ fn block_box(h: &mut H, path: &std::path::Path, line: u32) -> (f32, f32, f32, f3
     (top, ht, lines.start as f32, lines.end as f32)
 }
 
+#[cfg(feature = "pdf-view")]
 #[test]
 fn split_view_keeps_tall_blocks_and_embeds_aligned() {
     let fx = Fx::new();
