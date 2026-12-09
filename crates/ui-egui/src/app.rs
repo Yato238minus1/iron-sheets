@@ -512,7 +512,10 @@ impl App {
         crate::preview::typst::poll(st, ctx);
         iron_sheets_app_core::applink::poll(st);
         #[cfg(feature = "pdf-view")]
-        st.ui.pdf_preview.poll(ctx);
+        {
+            st.ui.pdf_preview.professional = st.config.professional;
+            st.ui.pdf_preview.poll(ctx);
+        }
         if st.modules.any() {
             iron_sheets_app_core::vlinks::feed(st);
             let doc = st

@@ -1160,3 +1160,250 @@ fn pdf_zoom_invert_and_page_survive_a_restart() {
     );
     shot(&mut h, "pdf-restart-after");
 }
+
+#[test]
+fn professional_mode_shows_pdfs_in_their_own_colours() {
+    let fx = Fx::new();
+    let guide = fx.notes().join("Guide.pdf");
+    std::fs::write(
+        &guide,
+        test_pdf_bytes(&[("Light pages", (0.25, 0.55, 0.90))], [612.0, 792.0]),
+    )
+    .expect("write guide");
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.theme = ThemePref::Dark;
+    let mut h = harness_dt(opts, 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: guide.clone(),
+        new_tab: false,
+        line: None,
+    });
+    let shown = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        wait_until(h, "pdf shown", |h| {
+            h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+                && h.query_by_label("/ 1").is_some()
+        });
+        settle(h);
+    };
+    shown(&mut h);
+    h.get_by_label("Invert").click();
+    shown(&mut h);
+    assert!(h.state_mut().app().state.ui.pdf_preview.embed_invert(&guide));
+
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::ToggleProfessional);
+    shown(&mut h);
+    assert!(h.state_mut().app().state.config.professional);
+    {
+        let st = &h.state_mut().app().state;
+        assert!(!st.ui.theme.dark, "professional mode is light");
+        assert!(
+            !st.ui.pdf_preview.embed_invert(&guide),
+            "pages and embeds are not inverted"
+        );
+        assert_eq!(
+            st.tabs.active_tab().and_then(|t| t.pdf).map(|v| v.invert),
+            Some(true),
+            "the tab keeps the user's choice for later"
+        );
+    }
+    assert!(
+        h.query_by_label("Invert").is_none(),
+        "no invert toggle in professional mode"
+    );
+    shot(&mut h, "pdf-professional-light");
+
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::ToggleProfessional);
+    shown(&mut h);
+    assert!(h.state_mut().app().state.ui.pdf_preview.embed_invert(&guide));
+    assert!(h.query_by_label("Invert").is_some());
+}
+
+type Opened = (
+    Fx,
+    egui_kittest::Harness<'static, Slot>,
+    std::path::PathBuf,
+    u64,
+);
+
+fn open_pdf(name: &str, pages: &[(&str, &str, (f32, f32, f32))]) -> Opened {
+    let fx = Fx::new();
+    let pdf_path = fx.notes().join(name);
+    std::fs::write(&pdf_path, custom_pdf_bytes(pages, [612.0, 792.0])).expect("write pdf");
+    let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.theme = ThemePref::Light;
+    let mut h = harness_dt(opts, 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: pdf_path.clone(),
+        new_tab: true,
+        line: None,
+    });
+    let mut tab_id = 0u64;
+    let n = pages.len();
+    wait_until(&mut h, "pdf loaded", |h| {
+        let st = &h.state_mut().app().state;
+        tab_id = st.tabs.active_tab().map_or(0, |t| t.id);
+        st.ui.pdf_preview.page_count(&pdf_path) == Some(n)
+            && st.ui.pdf_preview.in_flight() == 0
+            && st.ui.pdf_preview.cached_page_textures(&pdf_path) > 0
+    });
+    settle(&mut h);
+    (fx, h, pdf_path, tab_id)
+}
+
+#[test]
+fn pdf_find_without_a_text_layer_says_so() {
+    let grey = (0.9, 0.9, 0.9);
+    let (_fx, mut h, _p, _tab) = open_pdf("Scan.pdf", &[("", "", grey), ("", "", grey)]);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut h);
+    h.event(egui::Event::Text("needle".into()));
+    wait_until(&mut h, "no text state", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label("No text in this PDF").is_some()
+    });
+    settle(&mut h);
+    shot(&mut h, "pdf-find-no-text");
+    let (_fx, mut h, _p, _tab) = open_pdf(
+        "Text.pdf",
+        &[("Alpha", "body", grey), ("Beta", "body", grey)],
+    );
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut h);
+    h.event(egui::Event::Text("needle".into()));
+    wait_until(&mut h, "zero matches", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label("0 / 0").is_some()
+    });
+    assert!(h.query_by_label("No text in this PDF").is_none());
+}
+
+#[test]
+fn closing_pdf_find_keeps_the_page_of_the_match() {
+    let grey = (0.9, 0.9, 0.9);
+    let (_fx, mut h, _p, tab_id) = open_pdf(
+        "Keep.pdf",
+        &[
+            ("One", "needle", grey),
+            ("Two", "body", grey),
+            ("Three", "body", grey),
+            ("Four", "needle", grey),
+        ],
+    );
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut h);
+    h.event(egui::Event::Text("needle".into()));
+    wait_until(&mut h, "both found", |h| {
+        let pdf = &h.state_mut().app().state.ui.pdf_preview;
+        pdf.in_flight() == 0 && pdf.tab_find_state(tab_id) == Some((1, 2, false))
+    });
+    h.key_press(egui::Key::Enter);
+    wait_until(&mut h, "on page 4", |h| {
+        h.get_by_label("Page number").value().as_deref() == Some("4")
+    });
+    settle(&mut h);
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label("Find in PDF").is_none());
+    assert_eq!(h.get_by_label("Page number").value().as_deref(), Some("4"));
+}
+
+#[test]
+fn pdf_find_in_a_pdf_that_broke_never_claims_it_has_no_text() {
+    let grey = (0.9, 0.9, 0.9);
+    let (_fx, mut h, path, _tab) = open_pdf(
+        "Gone.pdf",
+        &[("Alpha", "body", grey), ("Beta", "body", grey)],
+    );
+    std::fs::write(&path, b"%PDF-1.4\nnot a pdf any more\n").expect("break the pdf");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut h);
+    h.event(egui::Event::Text("needle".into()));
+    wait_until(&mut h, "failed state", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+            && h.query_by_label_contains("Cannot open PDF").is_some()
+    });
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shot(&mut h, "pdf-find-broken");
+    assert!(h.query_by_label("No text in this PDF").is_none());
+    assert!(h.query_by_label("Retry").is_some());
+}
+
+#[test]
+fn pdf_arrow_keys_scroll_and_turn_pages_unless_typing() {
+    let grey = (0.9, 0.9, 0.9);
+    let (_fx, mut h, _p, tab_id) = open_pdf(
+        "Keys.pdf",
+        &[
+            ("One", "body", grey),
+            ("Two", "body", grey),
+            ("Three", "body", grey),
+            ("Four", "body", grey),
+        ],
+    );
+    let page = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        h.get_by_label("Page number").value().unwrap_or_default()
+    };
+    let top = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let pdf = &h.state_mut().app().state.ui.pdf_preview;
+        pdf.last_viewport(tab_id).map_or(-1.0, |v| v.min.y)
+    };
+    let press = |h: &mut egui_kittest::Harness<'static, Slot>, k| {
+        h.key_press(k);
+        settle(h);
+    };
+    assert_eq!(page(&mut h), "1");
+    let t0 = top(&mut h);
+    press(&mut h, egui::Key::ArrowDown);
+    let t1 = top(&mut h);
+    assert!(t1 > t0 + 30.0, "down scrolls a line: {t0} -> {t1}");
+    press(&mut h, egui::Key::ArrowUp);
+    assert!((top(&mut h) - t0).abs() < 1.0, "up scrolls back");
+    press(&mut h, egui::Key::PageDown);
+    assert_eq!(page(&mut h), "2");
+    press(&mut h, egui::Key::ArrowRight);
+    assert_eq!(page(&mut h), "3", "right turns the page when it fits");
+    shot(&mut h, "pdf-keys-page-3");
+    press(&mut h, egui::Key::ArrowLeft);
+    assert_eq!(page(&mut h), "2");
+    press(&mut h, egui::Key::PageUp);
+    assert_eq!(page(&mut h), "1");
+    press(&mut h, egui::Key::End);
+    assert_eq!(page(&mut h), "4");
+    press(&mut h, egui::Key::Home);
+    assert_eq!(page(&mut h), "1");
+    for m in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        h.key_press_modifiers(m, egui::Key::End);
+        h.key_press_modifiers(m, egui::Key::PageDown);
+        settle(&mut h);
+        assert_eq!(page(&mut h), "1", "{m:?} variants are left to others");
+    }
+
+    h.state_mut().app().state.settings.open = true;
+    settle(&mut h);
+    let t = top(&mut h);
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::End);
+    h.state_mut().app().state.settings.open = false;
+    settle(&mut h);
+    assert_eq!(page(&mut h), "1", "keys go to the open settings, not the PDF");
+    assert!((top(&mut h) - t).abs() < 1.0, "no scroll while settings are open");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    settle(&mut h);
+    h.event(egui::Event::Text("body".into()));
+    press(&mut h, egui::Key::End);
+    press(&mut h, egui::Key::PageDown);
+    assert!(h.query_by_label("Find in PDF").is_some());
+    assert_eq!(page(&mut h), "1", "keys stay with the find field while typing");
+}

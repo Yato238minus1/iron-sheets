@@ -48,6 +48,7 @@ pub struct SearchPageResult {
     pub page_idx: usize,
     pub text: Option<Arc<PageText>>,
     pub matches: Vec<Range<usize>>,
+    pub has_text: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -86,6 +87,7 @@ pub enum WorkerMsg {
         generation: u64,
         search_id: u64,
         items: Vec<SearchPageResult>,
+        failed: usize,
         scanned: usize,
         total: usize,
         done: bool,
@@ -697,7 +699,8 @@ fn worker_loop(shared: Arc<Shared>) {
                 cache_text,
                 ctx,
             } => {
-                let mut items = Vec::with_capacity(pages.len());
+                let asked = pages.len();
+                let mut items = Vec::with_capacity(asked);
                 if let Ok(pdf) = get_or_load_doc(&mut doc_cache, &shared, &path, generation) {
                     let cache = InterpreterCache::new();
                     let doc_pages = pdf.pages();
@@ -706,12 +709,14 @@ fn worker_loop(shared: Arc<Shared>) {
                             && let Ok(pt) = extract_page_text(page, &cache)
                         {
                             let matches = search_page_text(&pt, &query, case_sensitive);
+                            let has_text = pt.has_text();
                             let keep_text = cache_text || !matches.is_empty();
                             let text = keep_text.then(|| Arc::new(pt));
                             items.push(SearchPageResult {
                                 page_idx,
                                 text,
                                 matches,
+                                has_text,
                             });
                         }
                     }
@@ -719,12 +724,14 @@ fn worker_loop(shared: Arc<Shared>) {
                 {
                     let mut q = shared.queue.lock();
                     q.in_flight_search = None;
+                    let failed = asked - items.len();
                     q.results.push(WorkerMsg::SearchChunk {
                         tab_id,
                         path,
                         generation,
                         search_id,
                         items,
+                        failed,
                         scanned,
                         total,
                         done,
