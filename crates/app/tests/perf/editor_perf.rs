@@ -548,7 +548,7 @@ fn typing_typing_end(mb: usize) {
         frame(&mut h, vec![]);
     }
     h.state_mut().app().state.commands.push(Command::OpenPath {
-        path: p.clone(),
+        path: p,
         new_tab: true,
         line: None,
     });
@@ -695,14 +695,12 @@ fn link_open_cost(text: &str, prefetched: bool) -> (usize, Duration, Duration) {
         line: None,
     });
     let t0 = Instant::now();
-    let mut loading = 0;
     let mut ui = Duration::ZERO;
-    for _ in 0..200 {
+    for loading in 0..200 {
         ui += frame(&mut h, vec![]);
         if h.state_mut().app().state.docs.get(&p).is_some() {
             return (loading, ui, t0.elapsed());
         }
-        loading += 1;
         std::thread::sleep(Duration::from_millis(1));
     }
     panic!("never opened");
@@ -728,10 +726,91 @@ fn link_open(tag: &str, text: &str) {
 
 #[test]
 fn link_open_20kb() {
-    link_open("20 KB", &big_note(1)[..20_000].to_string());
+    link_open("20 KB", &big_note(1)[..20_000]);
 }
 
 #[test]
 fn link_open_1mb() {
     link_open("1 MB", &big_note(1));
+}
+
+fn rust_file(kb: usize) -> String {
+    let mut s = String::from("use std::collections::HashMap;\n\n");
+    let mut i = 0;
+    while s.len() < kb << 10 {
+        s.push_str(&format!(
+            "/// Item {i}.\npub fn item_{i}(map: &mut HashMap<String, u32>) -> u32 {{\n    let key = \"k{i}\".to_string(); // key\n    *map.entry(key).or_insert({i}) + 42\n}}\n\n"
+        ));
+        i += 1;
+    }
+    s
+}
+
+fn typing_in_code(codehl: bool) -> (String, String, String) {
+    let fx = Fx::new();
+    let text = rust_file(250);
+    let p = fx.notes().join("big.rs");
+    std::fs::write(&p, &text).expect("write");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.module_codehl = codehl;
+    let mut h = harness(o);
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    for _ in 0..10 {
+        frame(&mut h, vec![]);
+    }
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    let t = Instant::now();
+    let mut first = Vec::new();
+    for _ in 0..3 {
+        first.push(frame(&mut h, vec![]));
+    }
+    let opened = t.elapsed();
+    for _ in 0..60 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mid = text[text.len() / 2..]
+        .find("+ 42")
+        .map_or(text.len() / 2, |i| text.len() / 2 + i);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
+    for _ in 0..20 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (mut typed, mut after) = (Vec::new(), Vec::new());
+    for _ in 0..40 {
+        typed.push(frame(&mut h, vec![Event::Text("1".into())]));
+        after.push(frame(&mut h, vec![]));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (
+        format!("open 3 frames {:.2} ms", ms(opened)),
+        med(typed),
+        med(after),
+    )
+}
+
+#[test]
+fn code_file_250kb_typing() {
+    for on in [false, true] {
+        let (open, key, next) = typing_in_code(on);
+        eprintln!(
+            "[250 KB .rs, codehl {}] {open}; key frame {key}; next frame {next}",
+            if on { "on" } else { "off" }
+        );
+    }
 }

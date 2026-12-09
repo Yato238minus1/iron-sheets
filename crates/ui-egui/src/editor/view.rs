@@ -501,6 +501,7 @@ fn compose(
         env.code_hl(),
         decos,
         entry.live.as_ref(),
+        (entry.lang.as_deref(), Some(&entry.chunks)),
     );
     let Some((unit, galley)) = src
         .as_ref()
@@ -1170,6 +1171,7 @@ fn refocus(
         code,
         decos,
         entry.live.as_ref(),
+        (entry.lang.as_deref(), Some(&entry.chunks)),
     );
     let src = src.as_ref().map(|s| s as &dyn Sections);
     entry.lines.refocus_with(ui, view, src).map(|l| l.shift)
@@ -1298,6 +1300,7 @@ fn restate(
         code,
         decos,
         entry.live.as_ref(),
+        (entry.lang.as_deref(), Some(&entry.chunks)),
     )?;
     entry.lines.restate(ui, view, &src).map(|l| l.shift)
 }
@@ -1479,6 +1482,17 @@ pub(super) fn show_tab(
         .cache
         .entry(tab.id)
         .or_insert_with(super::empty_entry);
+    if kind == FileKind::Other {
+        let first = doc.text.lines().next().unwrap_or("");
+        let lang = iron_sheets_core::kind::code_lang(&tab.path, first);
+        if entry.lang != lang {
+            entry.lang = lang;
+            entry.lines.clear();
+            entry.ver = None;
+            entry.key.2 = u64::MAX;
+        }
+    }
+    let coloured = kind == FileKind::Markdown || entry.lang.is_some();
     note_context_menu(ui, &tab.cursor, entry, doc);
     let passive = editor.passive && nested.is_none();
     let pending = jump(
@@ -1539,7 +1553,7 @@ pub(super) fn show_tab(
             &crate::services::NoMath
         },
         indexer: &state.indexer,
-        code: code.as_deref().filter(|_| kind == FileKind::Markdown),
+        code: code.as_deref().filter(|_| coloured),
         nested,
         read_only,
         wrap_on: config.editor_wrap,
@@ -2683,6 +2697,7 @@ fn lay_out(
             code_hl,
             decos,
             entry.live.as_ref(),
+            (entry.lang.as_deref(), Some(&entry.chunks)),
         );
         let src = src.as_ref().map(|s| s as &dyn Sections);
         let (l, more) = entry

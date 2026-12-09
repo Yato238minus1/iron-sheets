@@ -77,9 +77,54 @@ impl FileKind {
     }
 }
 
+pub fn code_lang(path: &Path, first_line: &str) -> Option<String> {
+    if FileKind::from_path(path) != FileKind::Other {
+        return None;
+    }
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let ext = ext.to_ascii_lowercase();
+        return (!matches!(ext.as_str(), "txt" | "text" | "log")).then_some(ext);
+    }
+    if let Some(cmd) = first_line.strip_prefix("#!") {
+        let mut words = cmd.split_whitespace();
+        let mut prog = words.next()?.rsplit(['/', '\\']).next()?;
+        if prog == "env" {
+            prog = words.find(|w| !w.starts_with('-'))?;
+        }
+        let prog = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        return Some(if prog == "node" { "js" } else { prog }.to_string());
+    }
+    let name = path.file_name()?.to_str()?.trim_start_matches('.');
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_files_name_their_language() {
+        let l = |p: &str, first: &str| code_lang(Path::new(p), first);
+        for (p, want) in [
+            ("src/main.rs", "rs"),
+            ("a.PY", "py"),
+            ("x.json", "json"),
+            ("Cargo.toml", "toml"),
+            ("run.sh", "sh"),
+            ("app.js", "js"),
+            ("m.c", "c"),
+        ] {
+            assert_eq!(l(p, "").as_deref(), Some(want), "{p}");
+        }
+        assert_eq!(l("bin/tool", "#!/usr/bin/env python3").as_deref(), Some("python"));
+        assert_eq!(l("bin/tool", "#!/bin/bash -e").as_deref(), Some("bash"));
+        assert_eq!(l("bin/tool", "#!/usr/bin/env -S node --x").as_deref(), Some("js"));
+        assert_eq!(l("Makefile", "all:").as_deref(), Some("Makefile"));
+        assert_eq!(l(".bashrc", "").as_deref(), Some("bashrc"));
+        for p in ["a.md", "b.typ", "c.png", "notes.txt", "x.log"] {
+            assert_eq!(l(p, "#!/bin/sh"), None, "{p}");
+        }
+    }
 
     #[test]
     fn kinds() {

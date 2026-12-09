@@ -48,6 +48,8 @@ syntax colours in fenced code blocks (syntect, two-face; Settings toggle; free w
 
 Without it: code blocks are plain text, no Settings row
 
+Code files (any extension the tree shows that is not a note, image or PDF; else the `#!` line or the file name) are coloured in the source view with the same highlighter: the file is cut into blocks at top-level items after a blank line (at most 300 lines / 32 KB each), each block is one cached job keyed by its text, so an edit re-highlights only its block on the `codehl` worker while the old colours stay. Limits: [issues/uiegui-code-file-highlighting.md](issues/uiegui-code-file-highlighting.md). 250 KB `.rs` file, typing in the middle, perf profile, three runs, codehl off (= before: plain) -> on: key frame median 0.57 / 0.38 / 0.70 -> 0.86 / 1.11 / 0.95 ms (rerun after the review fixes: 0.31 / 0.72 / 0.82 -> 0.86 / 1.05 / 1.25 ms), next frame 0.28 / 0.29 / 0.36 -> 0.28 / 0.38 / 0.37 ms, first 3 frames after open 0.45 / 0.57 / 0.75 -> 0.50 / 0.47 / 0.47 ms. `cargo test -p iron-sheets --profile perf --test perf -- editor_perf::code_file_250kb_typing --nocapture --test-threads 1`.
+
 ### `font-lilex`
 
 the embedded Lilex editor font

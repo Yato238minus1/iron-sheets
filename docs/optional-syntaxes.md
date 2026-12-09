@@ -21,8 +21,11 @@ locally, and only for yourself.
    ```
 
    `<token>` is the language string you use in fenced blocks, so ```` ```token ```` — it becomes both the dump
-   filename (`crates/ui-egui/assets/syntax/<token>.packdump`) and the lookup key. Pick the obvious one (`abap`,
-   `plsql`, …).
+   filename (`crates/ui-egui/assets/syntax/<token>.packdump`) and the lookup key. A file whose extension is the
+   token (`report.abap`) is coloured with it in the editor too. Pick the obvious one (`abap`,
+   `plsql`, …). Several tokens for one grammar go in one argument, separated by commas or spaces
+   (`abap,ab` or `"abap ab"`): the dump is then `abap,ab.packdump` and ```` ```abap ```` and ```` ```ab ```` both use
+   it. To add a token later, rename the dump (`abap.packdump` to `abap,ab.packdump`) or build it again.
 3. Rebuild; cargo notices the new dump on its own:
 
    ```sh
@@ -33,8 +36,8 @@ That is all. ```` ```token ```` blocks (and only those) are now coloured.
 
 ## What happens under the hood
 
-`build.rs` embeds every `*.packdump` in `crates/ui-egui/assets/syntax/` into the binary; the highlighter picks
-a set by exact token match. Each dump loads lazily on the worker thread when its language is first used (about
+`build.rs` embeds every `*.packdump` in `crates/ui-egui/assets/syntax/` into the binary, once per file, with the
+comma-separated tokens of its name; the highlighter picks a set by exact token match. Each dump loads lazily on the worker thread when its language is first used (about
 0.02 ms — that is why dumps are precompiled; parsing the YAML at runtime would cost about 90 ms). With no dumps
 in the folder the whole lookup is compiled out: a normal build pays nothing for this feature. Everything here needs the cargo feature `codehl` (on by default).
 
@@ -59,5 +62,5 @@ loads.
 - Errors about a stale `bundled_syntaxes.rs` (usually an editor caching an older build-script run):
   `cargo clean -p iron-sheets-ui-egui`, then rebuild. If rust-analyzer keeps showing old errors, restart the
   server.
-- A block stays plain although the dump is there: check the token — the fenced info string must match the dump
-  filename exactly.
+- A block stays plain although the dump is there: check the token — the fenced info string must match one of the
+  dump filename's comma-separated tokens exactly.
