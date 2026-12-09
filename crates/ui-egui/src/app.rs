@@ -506,6 +506,7 @@ impl App {
 
     fn poll_modules(st: &mut AppState, ctx: &egui::Context) {
         crate::preview::typst::poll(st, ctx);
+        iron_sheets_app_core::applink::poll(st);
         #[cfg(feature = "pdf-view")]
         st.ui.pdf_preview.poll(ctx);
         if st.modules.any() {

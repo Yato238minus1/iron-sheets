@@ -1618,6 +1618,16 @@ impl TreeFrame {
                 );
             }
             item(ui, tr("Copy path"), Command::CopyPath(e.path.clone()));
+            if !e.is_dir {
+                item(
+                    ui,
+                    tr("Copy iron-sheets link"),
+                    Command::CopyAppLink {
+                        path: e.path.clone(),
+                        at_caret: false,
+                    },
+                );
+            }
             item(ui, tr("Copy as file"), Command::CopyAsFile(e.path.clone()));
             if let Some(i) = root_idx {
                 item(

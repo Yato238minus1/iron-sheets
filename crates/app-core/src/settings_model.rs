@@ -81,6 +81,7 @@ pub enum Kind {
         &'static [(&'static str, &'static str)],
     ),
     Text(fn(&mut AppConfig) -> &mut String),
+    Action(&'static str, fn() -> crate::command::Command),
     Color(&'static str),
 }
 
@@ -249,6 +250,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 &[
                     "Open links in a new tab",
                     "Open web links in a browser tab",
+                    "iron-sheets links",
                     "Mouse back/forward buttons",
                 ],
             ),
@@ -822,6 +824,17 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Bool(|c| &mut c.web_links_in_tab),
+    ),
+    item(
+        S::General,
+        crate::tr_noop!("iron-sheets links"),
+        crate::tr_noop!(
+            "Lets the system open links like iron-sheets://open?root=Notes&path=a.md in this program. Windows: writes HKCU\\Software\\Classes\\iron-sheets; Linux: writes ~/.local/share/applications/iron-sheets-links.desktop and runs xdg-mime. Nothing is written until you press the button"
+        ),
+        false,
+        Kind::Action(crate::tr_noop!("Register iron-sheets links"), || {
+            crate::command::Command::RegisterAppLinks
+        }),
     ),
     #[cfg(feature = "collab")]
     item(

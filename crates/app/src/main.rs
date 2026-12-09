@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 #[cfg(feature = "ui-egui")]
-const HELP: &str = "iron sheets - Markdown and Typst notes\n\nUSAGE: iron-sheets [PATH...] [--workspace NAME] [--bench-startup[=full]] [--screenshot FILE] [--settings] [--help] [--version]\n\n  PATH            folder: open as workspace roots; file: open as tab\n  --workspace N   workspace name to open or create\n  --bench-startup print startup milestones and exit after frame 3; =full: wait until index, tree and watcher are done\n  --screenshot F  save a PNG after a few frames and exit\n  --settings      open the Settings window at start\n";
+const HELP: &str = "iron sheets - Markdown and Typst notes\n\nUSAGE: iron-sheets [PATH...] [--workspace NAME] [--bench-startup[=full]] [--screenshot FILE] [--settings] [--help] [--version]\n\n  PATH            folder: open as workspace roots; file: open as tab\n  --workspace N   workspace name to open or create\n  --bench-startup print startup milestones and exit after frame 3; =full: wait until index, tree and watcher are done\n  --screenshot F  save a PNG after a few frames and exit\n  --settings      open the Settings window at start\n  --open-link URL open one iron-sheets:// link (what the system registration runs; takes no other argument)\n";
 
 #[cfg(feature = "ui-egui")]
 fn main() -> iron_sheets::RunResult {
@@ -22,7 +22,19 @@ fn main() -> iron_sheets::RunResult {
     let mut paths: Vec<PathBuf> = Vec::new();
     let (mut workspace, mut bench, mut bench_full, mut screenshot) = (None, false, false, None);
     let mut open_settings = false;
-    let mut args = std::env::args().skip(1);
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv = match iron_sheets_core::applink::link_argument(&argv).map(|r| r.map(PathBuf::from)) {
+        Some(Ok(link)) => {
+            paths.push(link);
+            Vec::new()
+        }
+        Some(Err(e)) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        None => argv,
+    };
+    let mut args = argv.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--help" | "-h" => {

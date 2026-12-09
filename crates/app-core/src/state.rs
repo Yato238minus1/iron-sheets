@@ -219,6 +219,7 @@ pub struct AppState<U = ()> {
     pub relink_rx: Receiver<crate::sidebar::moves::Done>,
     pub trash_tx: Sender<(PathBuf, std::io::Result<()>)>,
     pub trash_rx: Receiver<(PathBuf, std::io::Result<()>)>,
+    pub link_registration: Option<Receiver<Result<(), String>>>,
     pub pending_trash: usize,
     pub copies: crate::command::CopyJobs,
     #[cfg(feature = "calendar")]
@@ -643,8 +644,15 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         config_error,
     } = opts;
     let store = WorkspaceStore::new(&dirs);
-    let (mut dirs_arg, mut files_arg) = (Vec::new(), Vec::new());
+    let (mut dirs_arg, mut files_arg, mut links_arg) = (Vec::new(), Vec::new(), Vec::new());
     for p in paths {
+        if let Some(l) = p
+            .to_str()
+            .filter(|s| iron_sheets_core::applink::is_app_link(s))
+        {
+            links_arg.push(l.to_string());
+            continue;
+        }
         let abs = std::path::absolute(&p).unwrap_or(p);
         if abs.is_dir() {
             dirs_arg.push(abs)
@@ -718,6 +726,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         relink_rx,
         trash_tx,
         trash_rx,
+        link_registration: None,
         pending_trash: 0,
         copies: Default::default(),
         #[cfg(feature = "calendar")]
@@ -798,6 +807,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
             line: None,
         });
     }
+    st.commands
+        .extend(links_arg.into_iter().map(Command::OpenUrl));
     st.session_sig = st.compute_session_sig();
     st.perf.milestone("state built");
     st
@@ -822,6 +833,7 @@ impl AppState<()> {
             relink_rx: self.relink_rx,
             trash_tx: self.trash_tx,
             trash_rx: self.trash_rx,
+            link_registration: self.link_registration,
             pending_trash: self.pending_trash,
             copies: self.copies,
             #[cfg(feature = "calendar")]
@@ -1775,6 +1787,56 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_scroll_of_editor_preview_blocks_and_pdf_survives_a_restart() {
+        use iron_sheets_core::workspace::PdfView;
+        let dir = tempfile::tempdir().unwrap();
+        let (home, root) = (dir.path().join("home"), dir.path().join("vault"));
+        std::fs::create_dir_all(&root).unwrap();
+        let opts = || {
+            let mut o = AppOptions::new(AppDirs::at(&home));
+            o.paths = vec![root.clone()];
+            o.workspace = Some("Hx".into());
+            o
+        };
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let (pdf, md, plain) = (root.join("a.pdf"), root.join("b.md"), root.join("c.md"));
+        std::fs::write(&pdf, "%PDF").unwrap();
+        std::fs::write(&md, "x").unwrap();
+        std::fs::write(&plain, "x").unwrap();
+        st.tabs.open(&pdf, true, false, ViewMode::Preview);
+        st.tabs.open(&md, true, false, ViewMode::Split);
+        st.tabs.open(&plain, true, false, ViewMode::Split);
+        st.tabs.tabs[0].pdf = Some(PdfView {
+            x: 120.0,
+            ..PdfView::default()
+        });
+        st.tabs.tabs[1].editor_scroll.x = 33.0;
+        st.tabs.tabs[1].preview_scroll.x = 44.0;
+        st.tabs.tabs[1].preview_scroll.blocks_x = vec![(3, 55.0), (7, 66.0)];
+        st.flush_session();
+        drop(st);
+        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let t = |p: &Path| st.tabs.tabs.iter().find(|t| t.path == p).unwrap();
+        assert_eq!(t(&pdf).pdf.map(|v| v.x), Some(120.0));
+        let m = t(&md);
+        assert_eq!(
+            (m.editor_scroll.force_x, m.preview_scroll.force_x),
+            (Some(33.0), Some(44.0))
+        );
+        assert_eq!(m.preview_scroll.blocks_x, vec![(3, 55.0), (7, 66.0)]);
+        let c = t(&plain);
+        assert_eq!(
+            (
+                c.editor_scroll.force_x,
+                c.preview_scroll.force_x,
+                c.preview_scroll.blocks_x.len()
+            ),
+            (None, None, 0),
+            "a tab never scrolled sideways restores nothing"
+        );
+    }
+
+    #[test]
     fn tab_history_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let (home, root) = (dir.path().join("home"), dir.path().join("vault"));
@@ -1869,55 +1931,4 @@ mod tests {
         st.wait_persist_idle();
         assert!(!st.store.tree_cache_file("Other").exists());
     }
-
-    #[test]
-    fn horizontal_scroll_of_editor_preview_blocks_and_pdf_survives_a_restart() {
-        use iron_sheets_core::workspace::PdfView;
-        let dir = tempfile::tempdir().unwrap();
-        let (home, root) = (dir.path().join("home"), dir.path().join("vault"));
-        std::fs::create_dir_all(&root).unwrap();
-        let opts = || {
-            let mut o = AppOptions::new(AppDirs::at(&home));
-            o.paths = vec![root.clone()];
-            o.workspace = Some("Hx".into());
-            o
-        };
-        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
-        let (pdf, md, plain) = (root.join("a.pdf"), root.join("b.md"), root.join("c.md"));
-        std::fs::write(&pdf, "%PDF").unwrap();
-        std::fs::write(&md, "x").unwrap();
-        std::fs::write(&plain, "x").unwrap();
-        st.tabs.open(&pdf, true, false, ViewMode::Preview);
-        st.tabs.open(&md, true, false, ViewMode::Split);
-        st.tabs.open(&plain, true, false, ViewMode::Split);
-        st.tabs.tabs[0].pdf = Some(PdfView {
-            x: 120.0,
-            ..PdfView::default()
-        });
-        st.tabs.tabs[1].editor_scroll.x = 33.0;
-        st.tabs.tabs[1].preview_scroll.x = 44.0;
-        st.tabs.tabs[1].preview_scroll.blocks_x = vec![(3, 55.0), (7, 66.0)];
-        st.flush_session();
-        drop(st);
-        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
-        let t = |p: &Path| st.tabs.tabs.iter().find(|t| t.path == p).unwrap();
-        assert_eq!(t(&pdf).pdf.map(|v| v.x), Some(120.0));
-        let m = t(&md);
-        assert_eq!(
-            (m.editor_scroll.force_x, m.preview_scroll.force_x),
-            (Some(33.0), Some(44.0))
-        );
-        assert_eq!(m.preview_scroll.blocks_x, vec![(3, 55.0), (7, 66.0)]);
-        let c = t(&plain);
-        assert_eq!(
-            (
-                c.editor_scroll.force_x,
-                c.preview_scroll.force_x,
-                c.preview_scroll.blocks_x.len()
-            ),
-            (None, None, 0),
-            "a tab never scrolled sideways restores nothing"
-        );
-    }
-
 }

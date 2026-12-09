@@ -919,6 +919,15 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
                     changed = true;
                 }
             }
+            Kind::Action(button, cmd) => {
+                if ui
+                    .button(tr(button))
+                    .labelled_by(lab.id)
+                    .clicked()
+                {
+                    state.commands.push(cmd());
+                }
+            }
             Kind::Color(key) => {
                 changed |= color_row(ui, cfg, key);
             }

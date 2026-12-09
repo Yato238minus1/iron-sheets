@@ -638,3 +638,23 @@ Nothing on the frame path changed beyond one config read per frame, so no timing
   - Notes not indexed yet were already covered (tree-loaded notes, hint "not indexed"); the result cap was not a cause on its own (top-100 by score), only together with the length penalty above.
 - Not fixed (symlinked folders and dot folders are not indexed, empty folders are not folder results, non-note files are not offered): [issues/appcore-quick-open-coverage.md](issues/appcore-quick-open-coverage.md).
 - Cost, release build, 50 000 notes in 500 folders with non-ASCII names, HEAD and this change as two test binaries run alternately three times on the same (loaded) machine (`cargo test -p iron-sheets-app-core --release palette_rebuild_time_at_50k quick_open_while_scanning -- --ignored --nocapture --test-threads 1`): candidate build 16.7-17.8 -> 24.9-26.2 ms with folder search (500 folder rows), 18.1-18.9 ms without; first query 27.3-28.9 -> 29.8-32.4 ms; keystrokes "no", "not", "note" 5.9-7.7 -> 7.9-10.3 ms; "note 1", "note 12", "note 123" 4.9-5.7 / 2.1-2.5 / 0.4-0.5 -> 7.6-7.9 / 5.5-5.9 / 1.5-1.6 ms (two words are two matches per candidate, and the word "1" alone keeps almost every candidate). Folding is a lookup table for U+0080-U+058F (built once). Ranking still runs on the UI thread: [issues/appcore-palette-ranking-on-ui-thread.md](issues/appcore-palette-ranking-on-ui-thread.md).
+
+### iron-sheets links
+
+`iron-sheets://open?root=<folder name>&path=<path inside it>[&line=<n>][#<heading>]`, modelled on Eclipse's workspace
+resource links: the folder is found by name among the workspace folders (of several with that name, the one holding the
+file), so a link works for anyone with the same folder layout. Parse, format and resolve live in
+`iron_sheets_core::applink` (no GUI): every byte outside `A-Z a-z 0-9 - _ . ~` is percent-encoded, `/` separates the
+path on every OS; refused in any segment: empty, `.`, `..`, `:` (drive letters, `C:x` relative joins and NTFS streams on
+Windows), a trailing `.` or space, the Windows device names CON, PRN, AUX, NUL, COM0-9, LPT0-9 (any case, with any
+extension), plus `\` and NUL anywhere; `resolve` also requires the joined path to start with the root and to be a file.
+Unknown query keys are ignored, the scheme is case-insensitive. `crates/app-core/src/applink.rs` hooks into `command::execute` before the core
+commands: `Command::OpenUrl` of such a link becomes `OpenPath` (line) or `OpenLink` (heading), `CopyAppLink` copies one
+(caret line from the tab's cursor), `RegisterAppLinks` writes the OS registration on its own thread (Windows: three
+`reg add` under `HKCU\Software\Classes\iron-sheets` running `"exe" --open-link "%1"`, `CREATE_NO_WINDOW`; Linux:
+`iron-sheets-links.desktop` with `Exec="exe" --open-link %u`,
+`MimeType=x-scheme-handler/iron-sheets;` and `NoDisplay=true`, then `xdg-mime default`); the result is a status bar
+message. `--open-link` as the first argument takes exactly one iron-sheets link and nothing else (no options, no
+paths: a launcher that does not encode `"` cannot inject `--screenshot`, `--workspace` or folder arguments;
+`iron_sheets_core::applink::link_argument`); a link given among ordinary arguments is opened after the workspace loads. Windows registration is
+type-checked only. Limits: [issues/appcore-applink-limits.md](issues/appcore-applink-limits.md).

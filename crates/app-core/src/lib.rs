@@ -1,3 +1,4 @@
+pub mod applink;
 #[cfg(feature = "calendar")]
 pub mod calendar;
 #[cfg(feature = "collab")]
