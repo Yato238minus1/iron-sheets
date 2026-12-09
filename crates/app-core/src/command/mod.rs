@@ -260,7 +260,7 @@ impl CommandInfo {
 
 const SIDEBAR: &str = crate::tr_noop!("Sidebar");
 const EDITOR_MODE: &str = crate::tr_noop!("Editor mode");
-const THEME: &str = crate::tr_noop!("Theme");
+const THEME: &str = crate::tr_noop!("Dark mode");
 const ZOOM: &str = crate::tr_noop!("Zoom");
 pub const MENU_GROUPS: &[&str] = &[SIDEBAR, EDITOR_MODE, THEME, ZOOM];
 
@@ -1009,7 +1009,7 @@ static COMMANDS: &[CommandInfo] = &[
     .in_group(EDITOR_MODE),
     cmd!(
         "view.theme_system",
-        crate::tr_noop!("Theme: system"),
+        crate::tr_noop!("Dark mode: follow the system"),
         Some("View"),
         None,
         |_| Some(Command::SetTheme(ThemePref::System))
@@ -1017,7 +1017,7 @@ static COMMANDS: &[CommandInfo] = &[
     .in_group(THEME),
     cmd!(
         "view.theme_light",
-        crate::tr_noop!("Theme: light"),
+        crate::tr_noop!("Dark mode: light"),
         Some("View"),
         None,
         |_| Some(Command::SetTheme(ThemePref::Light))
@@ -1025,7 +1025,7 @@ static COMMANDS: &[CommandInfo] = &[
     .in_group(THEME),
     cmd!(
         "view.theme_dark",
-        crate::tr_noop!("Theme: dark"),
+        crate::tr_noop!("Dark mode: dark"),
         Some("View"),
         None,
         |_| { Some(Command::SetTheme(ThemePref::Dark)) }

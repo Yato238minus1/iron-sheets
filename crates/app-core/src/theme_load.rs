@@ -98,21 +98,16 @@ fn contrast_warning(theme: Option<&ThemeFile>, snippets: &[ThemeFile]) -> Option
     if theme.is_none() && snippets.is_empty() {
         return None;
     }
-    let variants: &[bool] = match theme {
-        Some(t) if !t.both && t.dark => &[true],
-        Some(t) if !t.both => &[false],
-        _ => &[true, false],
-    };
     let who = theme.map_or_else(
         || tr("Snippets").to_string(),
         |t| fill(tr("Theme {name}"), &[("name", &t.name)]),
     );
-    variants.iter().find_map(|&dark| {
+    [true, false].into_iter().find_map(|dark| {
         let mut m = ThemeModel::build(dark, false, 14.0, 15.0, true);
         let layers = theme
             .into_iter()
-            .chain(snippets)
-            .flat_map(|t| t.layers(dark));
+            .flat_map(|t| t.theme_layers(dark))
+            .chain(snippets.iter().flat_map(|t| t.layers(dark)));
         m.apply_overrides(&stack(layers));
         let fails = contrast_failures(&m);
         let (name, ratio, min) = fails.first()?;
@@ -270,6 +265,19 @@ mod tests {
     fn write(dir: std::path::PathBuf, name: &str, text: &str) {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(name), text).unwrap();
+    }
+
+    #[test]
+    fn the_derived_variant_of_a_one_variant_theme_is_contrast_checked() {
+        let t = iron_sheets_core::themes::parse(
+            "blue",
+            "base = \"light\"\n[colors]\nlink = \"#0000ff\"\n",
+        )
+        .unwrap();
+        let w = contrast_warning(Some(&t), &[]).unwrap_or_default();
+        assert!(w.contains("(dark)"), "{w}");
+        let fine = iron_sheets_core::themes::parse("s", "base = \"light\"\n").unwrap();
+        assert_eq!(contrast_warning(Some(&fine), &[]), None);
     }
 
     #[test]

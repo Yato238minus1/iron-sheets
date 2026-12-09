@@ -54,7 +54,6 @@ pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
         FindInNote => *state.find_request = true,
         SetTheme(p) => {
             state.config.theme = p;
-            state.config.theme_file.clear();
             state.touch_config();
             crate::settings_model::apply_inner(state, false);
         }

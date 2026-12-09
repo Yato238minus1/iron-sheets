@@ -441,16 +441,12 @@ pub fn load_font_file(path: &str) -> Result<Arc<egui::FontData>, String> {
 pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
     let mut errors = Vec::new();
     let mut defs = egui::FontDefinitions::default();
-    let mut defaults_prop = defs
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-    let mut defaults_mono = defs
-        .families
-        .get(&FontFamily::Monospace)
-        .cloned()
-        .unwrap_or_default();
+    let defaults = |f: FontFamily| defs.families.get(&f).cloned().unwrap_or_default();
+    #[cfg_attr(not(feature = "typst"), allow(unused_mut))]
+    let (mut defaults_prop, mut defaults_mono) = (
+        defaults(FontFamily::Proportional),
+        defaults(FontFamily::Monospace),
+    );
     #[cfg(feature = "typst")]
     {
         if let Some(&bytes) = iron_sheets_typst::EMBEDDED_FONTS.first() {
@@ -780,6 +776,18 @@ pub fn recorded_rows(ctx: &egui::Context, key: &'static str) -> Vec<(String, Col
         .unwrap_or_default()
 }
 
+pub fn callout_color(group: u8) -> Color32 {
+    match group {
+        1 => Color32::from_rgb(0, 191, 188),
+        2 => Color32::from_rgb(8, 185, 78),
+        3 => Color32::from_rgb(236, 117, 0),
+        4 => Color32::from_rgb(233, 49, 71),
+        5 => Color32::from_rgb(120, 82, 238),
+        6 => Color32::from_rgb(158, 158, 158),
+        _ => Color32::from_rgb(8, 109, 221),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1018,17 +1026,5 @@ mod tests {
     #[ignore]
     fn report() {
         eprintln!("{}", contrast_report(true, false));
-    }
-}
-
-pub fn callout_color(group: u8) -> Color32 {
-    match group {
-        1 => Color32::from_rgb(0, 191, 188),
-        2 => Color32::from_rgb(8, 185, 78),
-        3 => Color32::from_rgb(236, 117, 0),
-        4 => Color32::from_rgb(233, 49, 71),
-        5 => Color32::from_rgb(120, 82, 238),
-        6 => Color32::from_rgb(158, 158, 158),
-        _ => Color32::from_rgb(8, 109, 221),
     }
 }

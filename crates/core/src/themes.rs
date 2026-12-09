@@ -12,10 +12,20 @@ pub struct ThemeFile {
     pub colors: BTreeMap<String, String>,
     pub colors_dark: BTreeMap<String, String>,
     pub colors_light: BTreeMap<String, String>,
+    pub derived: BTreeMap<String, String>,
     pub problems: Vec<String>,
 }
 
+static NONE: BTreeMap<String, String> = BTreeMap::new();
+
 impl ThemeFile {
+    pub fn theme_layers(&self, dark: bool) -> [&BTreeMap<String, String>; 2] {
+        if !self.both && dark != self.dark {
+            return [&self.derived, &NONE];
+        }
+        self.layers(dark)
+    }
+
     pub fn layers(&self, dark: bool) -> [&BTreeMap<String, String>; 2] {
         let variant = if dark {
             &self.colors_dark
@@ -152,6 +162,19 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeFile, String> {
         }
     }
     t.both = seen == [true, true];
+    if !t.both {
+        let [common, own] = t.layers(t.dark);
+        let derived = common
+            .iter()
+            .chain(own)
+            .map(|(k, v)| {
+                let bg = k == "accent" || k.ends_with("_bg") || k.ends_with("selection");
+                let flipped = flip_lightness(v, !t.dark, bg);
+                (k.clone(), flipped.unwrap_or_else(|| v.clone()))
+            })
+            .collect();
+        t.derived = derived;
+    }
     if !t.both && seen[usize::from(!t.dark)] {
         let (other, base) = if t.dark {
             ("light", "dark")
@@ -162,6 +185,62 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeFile, String> {
             .push(format!("[colors.{other}] is ignored: base is {base}"));
     }
     Ok(t)
+}
+
+const FLIP_GAMMA: f32 = 1.2;
+
+pub fn flip_lightness(hex: &str, to_dark: bool, bg: bool) -> Option<String> {
+    let h = hex.trim();
+    let h = h.strip_prefix('#').unwrap_or(h);
+    if !h.is_ascii() || !matches!(h.len(), 3 | 6 | 8) {
+        return None;
+    }
+    let wide: String = if h.len() == 3 {
+        h.chars().flat_map(|c| [c, c]).collect()
+    } else {
+        h.to_string()
+    };
+    let byte = |i: usize| u8::from_str_radix(wide.get(i..i + 2)?, 16).ok();
+    let [r, g, b] = [byte(0)?, byte(2)?, byte(4)?].map(|v| f32::from(v) / 255.0);
+    let alpha = if wide.len() == 8 { Some(byte(6)?) } else { None };
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    let (hue, sat) = if d == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let s = d / (1.0 - (2.0 * l - 1.0).abs());
+        let h = if max == r {
+            ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        };
+        (h * 60.0, s)
+    };
+    let l = if to_dark != bg {
+        1.0 - l.powf(FLIP_GAMMA)
+    } else {
+        (1.0 - l).powf(FLIP_GAMMA)
+    };
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * sat;
+    let x = c * (1.0 - ((hue / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match (hue / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let to = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut out = format!("#{:02x}{:02x}{:02x}", to(r), to(g), to(b));
+    if let Some(a) = alpha {
+        out.push_str(&format!("{a:02x}"));
+    }
+    Some(out)
 }
 
 fn read(dir: PathBuf, id: &str) -> Option<Result<ThemeFile, String>> {
@@ -310,6 +389,48 @@ mod tests {
         assert!(!one.both && one.problems == ["x is not a string"]);
         let off = parse("l", "base = \"light\"\n[colors.dark]\nlink = \"#333333\"\n").unwrap();
         assert_eq!(off.problems, ["[colors.dark] is ignored: base is light"]);
+    }
+
+    #[test]
+    fn flip_lightness_keeps_hue_and_alpha() {
+        let f = |h: &str, to_dark| flip_lightness(h, to_dark, false);
+        assert_eq!(f("#ffffff", true).as_deref(), Some("#000000"));
+        assert_eq!(f("#000", false).as_deref(), Some("#ffffff"));
+        assert_eq!(f("#80808040", true).as_deref(), Some("#8f8f8f40"));
+        assert_eq!(f("#80808040", false).as_deref(), Some("#6e6e6e40"));
+        assert_eq!(f("#f4ecd8", true).as_deref(), Some("#2e250d"));
+        assert_eq!(
+            flip_lightness("#f4ecd8", true, true).as_deref(),
+            Some("#191307")
+        );
+        assert_eq!(f("ffffff", true).as_deref(), Some("#000000"));
+        assert_eq!(f("blue", true), None);
+        assert_eq!(f("#12345", true), None);
+    }
+
+    #[test]
+    fn a_one_variant_theme_derives_the_other_variant() {
+        let t = parse(
+            "s",
+            "base = \"light\"\n[colors]\neditor_bg = \"#ffffff\"\nx = \"warm\"\n[colors.light]\nlink = \"#000000\"\n",
+        )
+        .unwrap();
+        assert!(!t.both && !t.dark);
+        assert_eq!(t.theme_layers(false)[1]["link"], "#000000");
+        assert_eq!(t.layers(true)[0]["editor_bg"], "#ffffff", "snippets never derive");
+        let [derived, rest] = t.theme_layers(true);
+        assert!(rest.is_empty());
+        assert_eq!(
+            (
+                derived["editor_bg"].as_str(),
+                derived["link"].as_str(),
+                derived["x"].as_str()
+            ),
+            ("#000000", "#ffffff", "warm")
+        );
+        let both = parse("b", "[colors.dark]\nlink = \"#111111\"\n[colors.light]\nlink = \"#eeeeee\"\n")
+            .unwrap();
+        assert!(both.derived.is_empty() && both.theme_layers(false)[1]["link"] == "#eeeeee");
     }
 
     #[test]
