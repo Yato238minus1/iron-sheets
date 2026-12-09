@@ -40,7 +40,11 @@ pub fn scroll_pane_viewport<R>(
         area = area.horizontal_scroll_offset(x.max(0.0));
     }
     let wheel = ui.input(|i| i.smooth_scroll_delta);
-    let out = area.show_viewport(ui, |ui, _| add_contents(ui));
+    let mut shown = 0.0;
+    let out = area.show_viewport(ui, |ui, vp| {
+        shown = vp.min.y;
+        add_contents(ui)
+    });
     let input = (wheel != egui::Vec2::ZERO && ui.input(|i| i.smooth_scroll_delta) != wheel)
         || ui.ctx().is_being_dragged(out.id.with(1usize));
     let off = out.state.clamped_offset().y;
@@ -48,7 +52,13 @@ pub fn scroll_pane_viewport<R>(
     let max = (content_h - viewport_h).max(0.0);
     let expected = forced.unwrap_or(scroll.last_offset);
     let clamped = expected > max && (off - max).abs() <= 0.01;
-    scroll.user_scrolled = (forced.is_none() || input) && !clamped && (off - expected).abs() > 0.01;
+    let shown_clamped = (scroll.shown > max && (shown - max).abs() <= 0.01)
+        || (scroll.clamped && (shown - scroll.last_offset).abs() <= 0.01);
+    let shown_moved = forced.is_none() && !shown_clamped && (shown - scroll.shown).abs() > 0.01;
+    scroll.user_scrolled =
+        shown_moved || (forced.is_none() || input) && !clamped && (off - expected).abs() > 0.01;
+    scroll.clamped = clamped && !input;
+    scroll.shown = shown;
     scroll.last_offset = off;
     scroll.offset = off;
     scroll.viewport_h = viewport_h;
@@ -65,4 +75,46 @@ pub fn scroll_pane_viewport<R>(
         ui.ctx().request_repaint();
     }
     (out.inner, out.inner_rect, x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, s: &mut PaneScroll, h: f32) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            scroll_pane(ui, "pane", s, |ui| {
+                ui.allocate_space(egui::vec2(100.0, h));
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_clamp_that_shows_a_frame_later_is_not_a_user_scroll() {
+        let ctx = egui::Context::default();
+        let mut s = PaneScroll::default();
+        frame(&ctx, &mut s, 2000.0);
+        s.force = Some(1500.0);
+        frame(&ctx, &mut s, 2000.0);
+        assert!(
+            (s.shown - 1500.0).abs() < 1.0,
+            "forced to 1500: {}",
+            s.shown
+        );
+        frame(&ctx, &mut s, 1000.0);
+        assert!(!s.user_scrolled, "the content shrank");
+        frame(&ctx, &mut s, 2000.0);
+        assert!(s.shown < 1000.0, "the clamp shows now: {}", s.shown);
+        assert!(!s.user_scrolled, "a clamp is not a user scroll");
+        frame(&ctx, &mut s, 2000.0);
+        assert!(!s.user_scrolled);
+    }
 }
