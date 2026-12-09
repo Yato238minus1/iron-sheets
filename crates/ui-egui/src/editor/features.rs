@@ -170,7 +170,11 @@ pub fn link_at(text: &str, at: usize) -> Option<Link> {
     }
     let tok = line[s..e].trim_end_matches(['.', ',', ';', ':', '!', '?']);
     let l = tok.to_ascii_lowercase();
-    if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") {
+    if l.starts_with("http://")
+        || l.starts_with("https://")
+        || l.starts_with("mailto:")
+        || iron_sheets_core::applink::is_app_link(&l)
+    {
         return Some(Link::Url(tok.to_string()));
     }
     None

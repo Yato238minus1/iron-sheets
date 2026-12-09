@@ -1,3 +1,4 @@
+pub mod applink;
 pub mod config;
 pub mod fuzzy;
 pub mod glob;

@@ -997,7 +997,11 @@ fn open_url(pc: &mut Pc, u: &str, new_tab: bool) {
 
 fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
     let lower = u.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || iron_sheets_core::applink::is_app_link(&lower)
+    {
         return Some(Command::OpenUrl(u.to_string()));
     }
     let (p, frag) = match u.split_once('#') {

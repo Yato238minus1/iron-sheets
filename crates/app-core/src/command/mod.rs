@@ -160,6 +160,8 @@ pub enum Command {
     RevealInFileManager(PathBuf),
     OpenExternal(PathBuf),
     CopyPath(PathBuf),
+    CopyAppLink { path: PathBuf, at_caret: bool },
+    RegisterAppLinks,
     ToggleSidebar,
     FocusSidebar,
     ToggleWrap,
@@ -474,6 +476,18 @@ static COMMANDS: &[CommandInfo] = &[
         Some("File"),
         None,
         |s| { active_real(s).map(Command::CopyPath) }
+    ),
+    cmd!(
+        "file.copy_app_link",
+        crate::tr_noop!("Copy iron-sheets link"),
+        None,
+        None,
+        |s| {
+            active_real(s).map(|path| Command::CopyAppLink {
+                path,
+                at_caret: true,
+            })
+        }
     ),
     cmd!(
         "tab.new",
@@ -1277,6 +1291,7 @@ pub fn execute<U>(
     let cmd = crate::collab::session::execute(state, cmd)?;
     #[cfg(feature = "updater")]
     let cmd = crate::update::execute(state, cmd)?;
+    let cmd = crate::applink::execute(state, platform, cmd)?;
     execute_inner(&mut state.core_mut(), platform, cmd)
 }
 
