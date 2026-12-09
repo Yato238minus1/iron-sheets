@@ -312,6 +312,8 @@ impl PaletteModel {
         self.query.clear();
         self.sel = 0;
         self.last = None;
+        self.rebind = None;
+        self.note = None;
     }
 
     pub fn close(&mut self) {
@@ -369,6 +371,44 @@ impl PaletteModel {
         })
     }
 
+    pub fn selected_cmd(&self) -> Option<usize> {
+        match self.rows.get(self.sel).map(|r| &r.kind) {
+            Some(RowKind::Cmd(c)) => Some(*c),
+            _ => None,
+        }
+    }
+
+    pub fn start_rebind<U>(&mut self, cmd: usize, state: &mut AppState<U>) {
+        state.settings.recording = Some(cmd);
+        state.settings.record_replaces = true;
+        state.settings.note.clear();
+        self.rebind = Some(cmd);
+        self.note = None;
+    }
+
+    pub fn poll_rebind<U>(&mut self, state: &AppState<U>) {
+        if self.rebind.is_some() && state.settings.recording != self.rebind {
+            self.rebind = None;
+            self.note = Some(state.settings.note.clone()).filter(|n| !n.is_empty());
+            self.last = None;
+        }
+    }
+
+    pub fn clear_shortcuts<U>(&mut self, cmd: usize, state: &mut AppState<U>) {
+        crate::settings_model::set_bindings(state, cmd, &[]);
+        self.done(cmd, tr("Shortcuts of {command} removed"));
+    }
+
+    pub fn reset_shortcuts<U>(&mut self, cmd: usize, state: &mut AppState<U>) {
+        crate::settings_model::reset_binding(state, cmd);
+        self.done(cmd, tr("{command} uses its default shortcut again"));
+    }
+
+    fn done(&mut self, cmd: usize, text: &str) {
+        self.note = Some(fill(text, &[("command", tr(all_commands()[cmd].title))]));
+        self.last = None;
+    }
+
     pub fn throttled(&self) -> bool {
         self.throttled
     }
@@ -390,6 +430,7 @@ impl PaletteModel {
 
     pub fn query_changed(&mut self) {
         self.sel = 0;
+        self.note = None;
     }
 
     pub fn nav(&mut self, nav: Nav) -> bool {
@@ -824,6 +865,93 @@ mod tests {
     use crate::i18n::tr;
     use crate::test_support::{activate_tab, state_with, state_with_many};
     use std::time::Duration;
+
+    fn cmd_index(id: &str) -> usize {
+        all_commands()
+            .iter()
+            .position(|c| c.id == id)
+            .expect("command")
+    }
+
+    #[test]
+    fn a_command_row_is_rebound_from_the_palette() {
+        use crate::keymap::Captured;
+        use crate::keys::parse_shortcut;
+        let (_d, mut state) = state_with(&[]);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Commands);
+        let c = cmd_index("view.cycle");
+        m.start_rebind(c, &mut state);
+        assert_eq!(state.settings.recording, Some(c));
+        assert!(
+            m.status().is_some_and(|s| s.contains("Esc")),
+            "{:?}",
+            m.status()
+        );
+        let sc = parse_shortcut("Ctrl+J").expect("shortcut");
+        crate::settings_model::handle_captured(&mut state, Captured::Key(sc));
+        m.poll_rebind(&state);
+        assert_eq!(m.rebind, None);
+        assert!(
+            m.status().is_some_and(|s| s.contains("Ctrl+J")),
+            "{:?}",
+            m.status()
+        );
+        assert!(state.keymap.bindings[c].contains(&sc));
+        assert!(
+            state.config.keybindings.contains_key("view.cycle"),
+            "persisted"
+        );
+        m.query = ">cycle".into();
+        m.refresh(&state);
+        let row = m
+            .rows()
+            .iter()
+            .find(|r| r.kind == RowKind::Cmd(c))
+            .expect("row");
+        assert!(row.hint.contains("Ctrl+J"), "{:?}", row.hint);
+    }
+
+    #[test]
+    fn a_shortcut_taken_by_another_command_is_reported() {
+        use crate::keymap::Captured;
+        let (_d, mut state) = state_with(&[]);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Commands);
+        let c = cmd_index("view.sync");
+        let taken = state.keymap.bindings[cmd_index("view.cycle")][0];
+        m.start_rebind(c, &mut state);
+        crate::settings_model::handle_captured(&mut state, Captured::Key(taken));
+        m.poll_rebind(&state);
+        assert!(
+            m.status().is_some_and(|s| s.starts_with("Conflict")),
+            "{:?}",
+            m.status()
+        );
+        m.start_rebind(c, &mut state);
+        crate::settings_model::handle_captured(&mut state, Captured::Cancelled);
+        m.poll_rebind(&state);
+        assert!(
+            m.status().is_some_and(|s| s.contains("cancelled")),
+            "{:?}",
+            m.status()
+        );
+    }
+
+    #[test]
+    fn shortcuts_are_cleared_and_reset_from_the_palette() {
+        let (_d, mut state) = state_with(&[]);
+        let mut m = PaletteModel::default();
+        let c = cmd_index("view.cycle");
+        assert!(!state.keymap.bindings[c].is_empty());
+        m.clear_shortcuts(c, &mut state);
+        assert!(state.keymap.bindings[c].is_empty());
+        assert_eq!(state.config.keybindings["view.cycle"], Vec::<String>::new());
+        assert!(m.status().is_some());
+        m.reset_shortcuts(c, &mut state);
+        assert!(state.keymap.is_default(c));
+        assert!(!state.config.keybindings.contains_key("view.cycle"));
+    }
 
     #[test]
     #[ignore = "perf measurement"]

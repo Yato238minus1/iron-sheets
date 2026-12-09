@@ -80,6 +80,10 @@ fn job(text: &str, pos: &[u32], base: Color32, hi: Color32, font: egui::FontId) 
 impl Palette {
     pub fn show(&mut self, ctx: &egui::Context, state: &mut AppState) {
         if !state.palette.open {
+            if state.palette.rebind.take().is_some() {
+                state.settings.recording = None;
+                state.settings.record_replaces = false;
+            }
             return;
         }
         let mut model = std::mem::take(&mut state.palette);
@@ -98,6 +102,13 @@ impl Palette {
             self.focus = true;
             self.scroll_to = Some(0.0);
         }
+        model.poll_rebind(state);
+        if model.rebind.is_some() {
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Text(_) | egui::Event::Paste(_)))
+            });
+        }
         model.refresh(state);
         if model.throttled() {
             ctx.request_repaint_after(std::time::Duration::from_millis(160));
@@ -107,6 +118,11 @@ impl Palette {
         let list_h = LIST_H.min((screen_h - top_gap - 80.0).max(ROW_H * 2.0));
         let mut enter: Option<bool> = None;
         let mut moved = false;
+        let rebind = ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::Enter));
+        if let Some(c) = model.selected_cmd().filter(|_| rebind) {
+            crate::keys_egui::reset_capture(ctx);
+            model.start_rebind(c, state);
+        }
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND, Key::Enter) {
                 enter = Some(true);
@@ -159,6 +175,7 @@ impl Palette {
         let area = egui::Modal::default_area(egui::Id::NULL.with("iron_sheets_palette"))
             .anchor(Align2::CENTER_TOP, vec2(0.0, top_gap));
         let mut clicked: Option<(usize, bool)> = None;
+        let mut menu: Option<(usize, KeyAct)> = None;
         let resp = egui::Modal::new(egui::Id::NULL.with("iron_sheets_palette"))
             .area(area)
             .show(ctx, |ui| {
@@ -181,7 +198,13 @@ impl Palette {
                 ui.add_space(4.0);
                 let n = model.rows().len();
                 if let Some(status) = model.status() {
-                    ui.weak(status);
+                    match crate::keys_egui::capture_pending(ctx).filter(|_| model.rebind.is_some())
+                    {
+                        Some(sc) => {
+                            ui.label(format!("{status}  {}…", crate::keys::format_shortcut(&sc)))
+                        }
+                        None => ui.weak(status),
+                    };
                 }
                 if n == 0 {
                     if model.status().is_none() {
@@ -305,8 +328,11 @@ impl Palette {
                         }
                         let mid = resp.middle_clicked()
                             && matches!(row.kind, RowKind::File(_) | RowKind::Create(_));
-                        if resp.clicked() || mid {
+                        if (resp.clicked() || mid) && model.rebind.is_none() {
                             clicked = Some((i, mid || ui.input(|i| i.modifiers.command)));
+                        }
+                        if let RowKind::Cmd(c) = row.kind {
+                            shortcut_menu(&resp, c, &state.keymap, &mut menu);
                         }
                     }
                 });
@@ -314,12 +340,51 @@ impl Palette {
                 ui.add_space(4.0);
                 ui.weak(egui::RichText::new(model.footer()).small());
             });
+        match menu {
+            Some((c, KeyAct::Set)) => {
+                crate::keys_egui::reset_capture(ctx);
+                model.start_rebind(c, state);
+            }
+            Some((c, KeyAct::Clear)) => model.clear_shortcuts(c, state),
+            Some((c, KeyAct::Reset)) => model.reset_shortcuts(c, state),
+            None => {}
+        }
         if let Some((i, nt)) = clicked {
             model.activate(i, nt, state);
         } else if resp.should_close() {
             model.close();
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum KeyAct {
+    Set,
+    Clear,
+    Reset,
+}
+
+fn shortcut_menu(
+    resp: &egui::Response,
+    c: usize,
+    keymap: &crate::keymap::Keymap,
+    out: &mut Option<(usize, KeyAct)>,
+) {
+    resp.context_menu(|ui| {
+        let mut item = |ui: &mut egui::Ui, text: &str, act: KeyAct| {
+            if ui.button(text).clicked() {
+                *out = Some((c, act));
+                ui.close();
+            }
+        };
+        item(ui, tr("Set shortcut… (Alt+Enter)"), KeyAct::Set);
+        if !keymap.bindings[c].is_empty() {
+            item(ui, tr("Remove shortcuts"), KeyAct::Clear);
+        }
+        if !keymap.is_default(c) {
+            item(ui, tr("Reset shortcut to default"), KeyAct::Reset);
+        }
+    });
 }
 
 #[cfg(test)]

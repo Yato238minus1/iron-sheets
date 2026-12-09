@@ -220,6 +220,7 @@ pub enum Command {
     FontZoom(i32),
     SetPreviewFont(String),
     TogglePerfOverlay,
+    ToggleFullscreen,
     ToggleProfessional,
     OpenThemesFolder,
     OpenSnippetsFolder,
@@ -1130,6 +1131,13 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::FontZoom(-1))
     ),
     cmd!(
+        "view.fullscreen",
+        crate::tr_noop!("Toggle fullscreen"),
+        Some("View"),
+        sc(Mods::NONE, Key::F11),
+        |_| Some(Command::ToggleFullscreen)
+    ),
+    cmd!(
         "view.perf",
         crate::tr_noop!("Toggle performance overlay"),
         Some("View"),
@@ -1513,6 +1521,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         TrashConfirmed(path) => files::trash_confirmed(state, path),
         RevealInFileManager(p) => files::reveal(state, p),
         OpenExternal(p) => files::open_external(state, &p),
+        ToggleFullscreen => platform.toggle_fullscreen(),
         CopyPath(p) => {
             platform.clipboard_set(&p.display().to_string());
             state.status.info(tr("Path copied"));

@@ -221,6 +221,76 @@ impl Default for AuxWindowGeom {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+const PLACE_SLACK: f32 = 16.0;
+const PLACE_MARGIN: f32 = 32.0;
+
+impl AuxWindowGeom {
+    pub fn place(&self, main: Option<ScreenRect>, monitor: Option<(f32, f32)>) -> AuxWindowGeom {
+        let base = AuxWindowGeom::default();
+        let ok = |v: f32| v.is_finite() && v > 0.0;
+        let mut g = AuxWindowGeom {
+            width: if ok(self.width) {
+                self.width
+            } else {
+                base.width
+            },
+            height: if ok(self.height) {
+                self.height
+            } else {
+                base.height
+            },
+            ..*self
+        };
+        let Some(m) = main.filter(|m| m.x.is_finite() && m.y.is_finite() && ok(m.w) && ok(m.h))
+        else {
+            (g.x, g.y) = (None, None);
+            return g;
+        };
+        let (sw, sh) = monitor
+            .filter(|&(w, h)| ok(w) && ok(h))
+            .map_or((m.w, m.h), |(w, h)| (w.max(m.w), h.max(m.h)));
+        g.width = g.width.min(sw);
+        g.height = g.height.min(sh);
+        let fits = |lo: f32, len: f32, at: f32, size: f32, span: f32| {
+            at >= lo + len - span - PLACE_SLACK && at + size <= lo + span + PLACE_SLACK
+        };
+        let near = |lo: f32, len: f32, at: f32, size: f32| {
+            at < lo + len + PLACE_MARGIN && at + size > lo - PLACE_MARGIN
+        };
+        let keep = g.x.zip(g.y).is_some_and(|(x, y)| {
+            fits(m.x, m.w, x, g.width, sw)
+                && fits(m.y, m.h, y, g.height, sh)
+                && near(m.x, m.w, x, g.width)
+                && near(m.y, m.h, y, g.height)
+        });
+        if !keep {
+            g.x = Some((m.x + (m.w - g.width) / 2.0).max(m.x));
+            g.y = Some((m.y + (m.h - g.height) / 2.0).max(m.y));
+        }
+        g
+    }
+
+    pub fn moved_from(&self, old: &AuxWindowGeom) -> bool {
+        let far = |a: f32, b: f32| (a - b).abs() > 0.5;
+        let far_opt = |a: Option<f32>, b: Option<f32>| match (a, b) {
+            (Some(a), Some(b)) => far(a, b),
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        far(self.width, old.width)
+            || far(self.height, old.height)
+            || far_opt(self.x, old.x)
+            || far_opt(self.y, old.y)
+    }
+}
+
 pub const DEFAULT_EXCLUDES: [&str; 2] = ["node_modules", "__pycache__"];
 
 fn default_spell_dirs() -> Vec<String> {
@@ -1541,4 +1611,105 @@ mod tests {
             assert!(e.template("").contains(host) && e.template("").ends_with("=%s"));
         }
     }
+
+    fn geom(x: f32, y: f32, width: f32, height: f32) -> AuxWindowGeom {
+        AuxWindowGeom {
+            width,
+            height,
+            x: Some(x),
+            y: Some(y),
+            open: true,
+        }
+    }
+
+    const MAIN: ScreenRect = ScreenRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1920.0,
+        h: 1040.0,
+    };
+    const FHD: Option<(f32, f32)> = Some((1920.0, 1080.0));
+
+    #[test]
+    fn a_saved_window_between_monitors_is_centred_over_the_main_window() {
+        let saved = geom(2998.0002, 380.00003, 1336.0, 792.0);
+        let p = saved.place(Some(MAIN), FHD);
+        assert_eq!((p.x, p.y), (Some(292.0), Some(124.0)));
+        assert_eq!((p.width, p.height, p.open), (1336.0, 792.0, true));
+        let straddling = geom(1500.0, 100.0, 800.0, 600.0);
+        assert_eq!(straddling.place(Some(MAIN), FHD).x, Some(560.0));
+    }
+
+    #[test]
+    fn a_saved_window_on_the_main_windows_monitor_keeps_its_place() {
+        let on_main = geom(100.0, 50.0, 760.0, 560.0);
+        assert_eq!(on_main.place(Some(MAIN), FHD), on_main);
+        let border = geom(-7.0, -7.0, 760.0, 560.0);
+        assert_eq!(border.place(Some(MAIN), FHD), border, "invisible borders");
+        let right = ScreenRect { x: 1920.0, ..MAIN };
+        let there = geom(2100.0, 100.0, 760.0, 560.0);
+        assert_eq!(there.place(Some(right), FHD), there);
+        assert_eq!(on_main.place(Some(right), FHD).x, Some(2500.0));
+    }
+
+    #[test]
+    fn broken_or_unknown_places_are_not_restored() {
+        for (x, y) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (-32000.0, -32000.0)] {
+            let p = geom(x, y, 760.0, 560.0).place(Some(MAIN), FHD);
+            assert_eq!((p.x, p.y), (Some(580.0), Some(240.0)), "{x} {y}");
+        }
+        let p = geom(100.0, 100.0, 760.0, 560.0).place(None, None);
+        assert_eq!(
+            (p.x, p.y),
+            (None, None),
+            "no main window yet: the OS places it"
+        );
+        let p = geom(100.0, 100.0, f32::NAN, -5.0).place(Some(MAIN), FHD);
+        assert_eq!((p.width, p.height), (760.0, 560.0));
+    }
+
+    #[test]
+    fn a_window_larger_than_the_monitor_shrinks_and_keeps_its_title_bar_visible() {
+        let small = ScreenRect {
+            x: 0.0,
+            y: 300.0,
+            w: 800.0,
+            h: 400.0,
+        };
+        let p = geom(5000.0, 0.0, 3000.0, 1500.0).place(Some(small), FHD);
+        assert_eq!((p.width, p.height), (1920.0, 1080.0));
+        assert_eq!(
+            (p.x, p.y),
+            (Some(0.0), Some(300.0)),
+            "left and top edge stay on the main window's monitor"
+        );
+    }
+
+    #[test]
+    fn a_place_away_from_a_small_main_window_is_not_trusted() {
+        let main = ScreenRect {
+            x: 1100.0,
+            y: 100.0,
+            w: 800.0,
+            h: 700.0,
+        };
+        for x in [2000.0, -1000.0] {
+            let p = geom(x, 100.0, 760.0, 560.0).place(Some(main), FHD);
+            assert_eq!((p.x, p.y), (Some(1120.0), Some(170.0)), "saved x {x}");
+        }
+        let touching = geom(1500.0, 120.0, 760.0, 560.0);
+        assert_eq!(touching.place(Some(main), FHD), touching);
+        let beside = geom(1100.0 - 760.0 - 20.0, 120.0, 760.0, 560.0);
+        assert_eq!(beside.place(Some(main), FHD), beside, "a small gap is fine");
+    }
+
+    #[test]
+    fn sub_pixel_jitter_is_not_a_move() {
+        let a = geom(2998.0, 380.0, 1336.0, 792.0);
+        assert!(!a.moved_from(&geom(2998.0002, 380.00003, 1336.0, 792.0004)));
+        assert!(a.moved_from(&geom(3000.0, 380.0, 1336.0, 792.0)));
+        assert!(a.moved_from(&geom(2998.0, 380.0, 1300.0, 792.0)));
+        assert!(a.moved_from(&AuxWindowGeom { x: None, ..a }));
+    }
+
 }

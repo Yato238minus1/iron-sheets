@@ -17,7 +17,10 @@ pub fn handle_recording(state: &mut AppState, ctx: &egui::Context) -> bool {
         }
         return false;
     }
-    if crate::aux_window::is_native(ctx) && ctx.viewport_id() == egui::ViewportId::ROOT {
+    let from_palette = state.palette.rebind.is_some();
+    if crate::aux_window::is_native(ctx)
+        && (ctx.viewport_id() == egui::ViewportId::ROOT) != from_palette
+    {
         return false;
     }
     if waiting {
@@ -79,6 +82,8 @@ fn sync_open(state: &mut AppState, open: bool) {
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
     if !state.settings.open {
         state.settings.browse = None;
+        state.settings.editing = None;
+        state.settings.edits_done.clear();
         sync_open(state, false);
         crate::aux_window::reset(ctx, &SPEC);
         if ctx.data(|d| d.get_temp::<bool>(opened_key())).is_some() {
@@ -122,7 +127,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     state.settings = ui_state;
     if shown.geom_changed {
         state.config.settings_window = Some(geom);
-        state.touch_config();
+        state.config_dirty_at = Some(std::time::Instant::now());
     }
     if changed {
         state.touch_config();
@@ -147,6 +152,11 @@ fn content(
     match poll_browse(ui_state, &mut state.config, &state.workspace.roots) {
         Ok(c) => *changed |= c,
         Err(e) => state.status.error(e),
+    }
+    if ui_state.editing.is_some()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        ui_state.editing = None;
     }
     let clear_on_esc = !ui_state.search.is_empty()
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -197,83 +207,10 @@ fn content(
         .resizable(false)
         .exact_size(120.0)
         .show(ui, |ui| {
-            let sec_focus_id = egui::Id::NULL.with("settings_pending_sec_focus");
-            let pending_focus: Option<usize> = ui.data_mut(|d| d.remove_temp(sec_focus_id));
-            let mut any_focused = None;
-            for (idx, s) in Section::ALL.iter().copied().enumerate() {
-                let sel = ui_state.search.trim().is_empty() && ui_state.section == s;
-                let resp = ui.selectable_label(sel, tr(s.title()));
-                if pending_focus == Some(idx) {
-                    resp.request_focus();
-                }
-                if resp.has_focus() {
-                    any_focused = Some(idx);
-                    ui.memory_mut(|m| {
-                        m.set_focus_lock_filter(
-                            resp.id,
-                            egui::EventFilter {
-                                vertical_arrows: true,
-                                ..Default::default()
-                            },
-                        );
-                    });
-                }
-                if resp.clicked() {
-                    ui_state.go(s, None, ui.input(|i| i.time));
-                    resp.request_focus();
-                }
-                if sel && s != Section::Keyboard {
-                    for h in iron_sheets_app_core::settings_model::headings(s) {
-                        ui.horizontal(|ui| {
-                            ui.add_space(10.0);
-                            let here = ui_state.current == Some(h);
-                            let r = ui.add(
-                                egui::Button::selectable(here, egui::RichText::new(tr(h)).small())
-                                    .frame_when_inactive(false)
-                                    .wrap(),
-                            );
-                            r.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Link,
-                                    true,
-                                    fill(tr("Jump to {heading}"), &[("heading", tr(h))]),
-                                )
-                            });
-                            if r.clicked() {
-                                ui_state.go(s, Some(h), ui.input(|i| i.time));
-                            }
-                        });
-                    }
-                }
-            }
-            if let Some(cur) = any_focused {
-                let n = Section::ALL.len();
-                let (down, up, home, end) = ui.input_mut(|i| {
-                    let mut k = |key| i.consume_key(egui::Modifiers::NONE, key);
-                    (
-                        k(egui::Key::ArrowDown),
-                        k(egui::Key::ArrowUp),
-                        k(egui::Key::Home),
-                        k(egui::Key::End),
-                    )
-                });
-                let next = if down {
-                    Some((cur + 1).min(n - 1))
-                } else if up {
-                    Some(cur.saturating_sub(1))
-                } else if home {
-                    Some(0)
-                } else if end {
-                    Some(n - 1)
-                } else {
-                    None
-                };
-                if let Some(target) = next {
-                    ui_state.section = Section::ALL[target];
-                    ui_state.search.clear();
-                    ui.data_mut(|d| d.insert_temp(sec_focus_id, target));
-                }
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("settings_sections_scroll")
+                .auto_shrink(false)
+                .show(ui, |ui| sections_list(ui, ui_state));
         });
     egui::CentralPanel::default().show(ui, |ui| {
         let searching = !ui_state.search.trim().is_empty();
@@ -376,6 +313,87 @@ fn content(
                 }
             });
     });
+    ui_state.edits_done.clear();
+}
+
+fn sections_list(ui: &mut egui::Ui, ui_state: &mut SettingsUi) {
+    let sec_focus_id = egui::Id::NULL.with("settings_pending_sec_focus");
+    let pending_focus: Option<usize> = ui.data_mut(|d| d.remove_temp(sec_focus_id));
+    let mut any_focused = None;
+    for (idx, s) in Section::ALL.iter().copied().enumerate() {
+        let sel = ui_state.search.trim().is_empty() && ui_state.section == s;
+        let resp = ui.selectable_label(sel, tr(s.title()));
+        if pending_focus == Some(idx) {
+            resp.request_focus();
+        }
+        if resp.has_focus() {
+            any_focused = Some(idx);
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    resp.id,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+        }
+        if resp.clicked() {
+            ui_state.go(s, None, ui.input(|i| i.time));
+            resp.request_focus();
+        }
+        if sel && s != Section::Keyboard {
+            for h in iron_sheets_app_core::settings_model::headings(s) {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    let here = ui_state.current == Some(h);
+                    let r = ui.add(
+                        egui::Button::selectable(here, egui::RichText::new(tr(h)).small())
+                            .frame_when_inactive(false)
+                            .wrap(),
+                    );
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Link,
+                            true,
+                            fill(tr("Jump to {heading}"), &[("heading", tr(h))]),
+                        )
+                    });
+                    if r.clicked() {
+                        ui_state.go(s, Some(h), ui.input(|i| i.time));
+                    }
+                });
+            }
+        }
+    }
+    if let Some(cur) = any_focused {
+        let n = Section::ALL.len();
+        let (down, up, home, end) = ui.input_mut(|i| {
+            let mut k = |key| i.consume_key(egui::Modifiers::NONE, key);
+            (
+                k(egui::Key::ArrowDown),
+                k(egui::Key::ArrowUp),
+                k(egui::Key::Home),
+                k(egui::Key::End),
+            )
+        });
+        let next = if down {
+            Some((cur + 1).min(n - 1))
+        } else if up {
+            Some(cur.saturating_sub(1))
+        } else if home {
+            Some(0)
+        } else if end {
+            Some(n - 1)
+        } else {
+            None
+        };
+        if let Some(target) = next {
+            ui_state.section = Section::ALL[target];
+            ui_state.search.clear();
+            ui.data_mut(|d| d.insert_temp(sec_focus_id, target));
+        }
+    }
 }
 
 const FLASH_SECS: f64 = 1.0;
@@ -1021,29 +1039,47 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
                     index: &state.indexer,
                 };
                 ui.vertical(|ui| {
-                    let mut edit = None;
-                    for (i, e) in f(cfg).iter().enumerate() {
+                    let (mut remove, mut hint) = (None, None);
+                    for e in f(cfg).iter() {
                         ui.horizontal(|ui| {
-                            ui.label(e);
+                            if ui_state.editing.as_ref().is_some_and(|x| x.is(it.label, e)) {
+                                let lost = edit_text(ui, &mut ui_state.editing, e);
+                                let browsed = pk.is_some_and(|k| {
+                                    browse_button(
+                                        ui,
+                                        ui_state,
+                                        it.label,
+                                        k,
+                                        at.roots,
+                                        &mut state.status,
+                                    )
+                                });
+                                if lost && !browsed && ui_state.browse.is_none() {
+                                    ui_state.finish_edit();
+                                }
+                                return;
+                            }
+                            if item_text(ui, e) {
+                                ui_state.start_edit(it.label, e);
+                            }
                             let tip = fill(tr("Remove {item}"), &[("item", e)]);
                             if crate::icons::button(ui, crate::icons::Icon::Close, &tip).clicked() {
-                                edit = Some((i, None));
+                                remove = Some(e.clone());
                             }
                             if let Some(n) = pk.and_then(|k| path_hint(ui, ui_state, &at, e, k)) {
-                                edit = Some((i, Some(n)));
+                                hint = Some(LineEdit {
+                                    text: n,
+                                    ..LineEdit::new(it.label, e)
+                                });
                             }
                         });
                     }
-                    match edit {
-                        Some((i, None)) => {
-                            f(cfg).remove(i);
-                            changed = true;
-                        }
-                        Some((i, Some(n))) => {
-                            f(cfg)[i] = n;
-                            changed = true;
-                        }
-                        None => {}
+                    let list = f(cfg);
+                    for e in ui_state.take_done(it.label).iter().chain(&hint) {
+                        changed |= commit_line(list, e);
+                    }
+                    if let Some(r) = remove {
+                        changed |= remove_line(list, &r);
                     }
                     ui.horizontal(|ui| {
                         let text = ui_state.lines_text.entry(it.label).or_default();
@@ -1128,8 +1164,13 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
             }
             #[cfg(feature = "spell")]
             Kind::SpellWords => {
-                let text = ui_state.lines_text.entry(it.label).or_default();
-                spell_words_row(ui, &mut state.modules, &mut state.commands, text, lab.id);
+                spell_words_row(
+                    ui,
+                    &mut state.modules,
+                    &mut state.commands,
+                    (ui_state, it.label),
+                    lab.id,
+                );
             }
             #[cfg(feature = "plugins")]
             Kind::Plugins => {
@@ -1156,6 +1197,33 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
     changed
 }
 
+fn item_text(ui: &mut egui::Ui, text: &str) -> bool {
+    let r = ui
+        .add(egui::Label::new(text).sense(egui::Sense::click()))
+        .on_hover_text(tr("Click to edit"));
+    let tip = fill(tr("Edit {item}"), &[("item", text)]);
+    r.clicked() || crate::icons::button(ui, crate::icons::Icon::Edit, &tip).clicked()
+}
+
+fn edit_text(ui: &mut egui::Ui, editing: &mut Option<LineEdit>, old: &str) -> bool {
+    let Some(e) = editing.as_mut() else {
+        return false;
+    };
+    let r = ui.add(egui::TextEdit::singleline(&mut e.text).desired_width(260.0));
+    r.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::TextInput,
+            true,
+            fill(tr("Edit {item}"), &[("item", old)]),
+        )
+    });
+    if e.fresh {
+        r.request_focus();
+        e.fresh = false;
+    }
+    r.lost_focus()
+}
+
 fn browse_button(
     ui: &mut egui::Ui,
     ui_state: &mut SettingsUi,
@@ -1163,12 +1231,12 @@ fn browse_button(
     kind: PathKind,
     roots: &[std::path::PathBuf],
     status: &mut iron_sheets_app_core::state::Status,
-) {
+) -> bool {
     let r = ui
         .add_enabled(ui_state.browse.is_none(), egui::Button::new(tr("Browse…")))
         .on_hover_text(tr("Choose with the system file dialog"));
     if !r.clicked() {
-        return;
+        return false;
     }
     let start = matches!(kind, PathKind::WsFile | PathKind::WsFolder)
         .then(|| roots.first().cloned())
@@ -1183,6 +1251,7 @@ fn browse_button(
             &[("error", &e.to_string())],
         ));
     }
+    true
 }
 
 struct Places<'a> {
@@ -1411,7 +1480,7 @@ fn spell_words_row(
     ui: &mut egui::Ui,
     modules: &mut iron_sheets_app_core::modules::Registry,
     commands: &mut Vec<crate::command::Command>,
-    text: &mut String,
+    (ui_state, item): (&mut SettingsUi, &'static str),
     label: egui::Id,
 ) {
     ui.vertical(|ui| {
@@ -1423,7 +1492,7 @@ fn spell_words_row(
             let exists = sp.words().is_some_and(|w| !w.is_empty());
             path_actions(ui, commands, p, exists);
         }
-        let mut remove = None;
+        let mut remove: Option<String> = None;
         match sp.words() {
             None => {
                 ui.weak(tr("Reading the word list..."));
@@ -1439,7 +1508,15 @@ fn spell_words_row(
                     .show_rows(ui, row_h, words.len(), |ui, rows| {
                         for w in &words[rows] {
                             ui.horizontal(|ui| {
-                                ui.label(w);
+                                if ui_state.editing.as_ref().is_some_and(|x| x.is(item, w)) {
+                                    if edit_text(ui, &mut ui_state.editing, w) {
+                                        ui_state.finish_edit();
+                                    }
+                                    return;
+                                }
+                                if item_text(ui, w) {
+                                    ui_state.start_edit(item, w);
+                                }
                                 let tip = fill(tr("Remove {item}"), &[("item", w)]);
                                 if crate::icons::button(ui, crate::icons::Icon::Close, &tip)
                                     .clicked()
@@ -1451,9 +1528,18 @@ fn spell_words_row(
                     });
             }
         }
+        for e in ui_state.take_done(item) {
+            if e.orig != e.text.trim() {
+                sp.remove_word(&e.orig);
+                for w in e.text.split_whitespace() {
+                    sp.add_word(w);
+                }
+            }
+        }
         if let Some(w) = remove {
             sp.remove_word(&w);
         }
+        let text = ui_state.lines_text.entry(item).or_default();
         let r = ui
             .add(
                 egui::TextEdit::singleline(text)
