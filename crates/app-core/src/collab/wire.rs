@@ -5,9 +5,10 @@ use yrs::StickyIndex;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 pub const MAX_FRAME: usize = MAX_UPDATE_BYTES + 64;
-const TICKET_PREFIX: &str = "iron-sheets-share-1-";
+const TICKET_PREFIX: &str = "iron-sheets-share-2-";
+const OLD_TICKET_PREFIX: &str = "iron-sheets-share-1-";
 
 const HELLO: u8 = 1;
 const SV: u8 = 2;
@@ -15,13 +16,19 @@ const UPDATE: u8 = 3;
 const REFUSED: u8 = 4;
 const PRESENCE: u8 = 5;
 const LEFT: u8 = 6;
+const FILES: u8 = 7;
 pub const MAX_PRESENCE: usize = 1024;
 pub const MAX_NAME: usize = 40;
+pub const MAX_FILES: usize = 2000;
+pub const MAX_REL: usize = 1024;
+const NO_ITEM: u32 = u32::MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Presence {
     pub id: u64,
     pub name: String,
+    pub color: [u8; 3],
+    pub item: Option<u32>,
     pub sel: Option<(StickyIndex, StickyIndex)>,
 }
 
@@ -52,29 +59,7 @@ const PALETTE: [[u8; 3]; 8] = [
 ];
 
 pub fn color_of(id: u64) -> [u8; 3] {
-    PALETTE[color_index(id)]
-}
-
-fn color_index(id: u64) -> usize {
-    (id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as usize
-}
-
-pub fn peer_color(id: u64, me: u64, peers: impl IntoIterator<Item = u64>) -> [u8; 3] {
-    let mut ids: Vec<u64> = peers.into_iter().chain([id]).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let mut used = vec![color_index(me)];
-    for p in ids {
-        let mut i = color_index(p);
-        while used.contains(&i) && used.len() < PALETTE.len() {
-            i = (i + 1) % PALETTE.len();
-        }
-        if p == id {
-            return PALETTE[i];
-        }
-        used.push(i);
-    }
-    color_of(id)
+    PALETTE[(id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as usize]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,8 +69,9 @@ pub enum Frame {
         note: [u8; 16],
         token: [u8; 16],
     },
-    Sv(Vec<u8>),
-    Update(Vec<u8>),
+    Sv(u32, Vec<u8>),
+    Update(u32, Vec<u8>),
+    Files(Vec<(u32, String)>),
     Refused(String),
     Presence(Presence),
     Left(u64),
@@ -98,11 +84,16 @@ pub enum Incoming {
         note: [u8; 16],
         token: [u8; 16],
     },
-    Sv(Vec<u8>),
-    Update(yrs::Update),
+    Sv(u32, Vec<u8>),
+    Update(u32, yrs::Update),
+    Files(Vec<(u32, String)>),
     Refused(String),
     Presence(Presence),
     Left(u64),
+}
+
+fn with_item(item: u32, b: &[u8]) -> std::borrow::Cow<'static, [u8]> {
+    [&item.to_le_bytes()[..], b].concat().into()
 }
 
 impl Frame {
@@ -113,8 +104,9 @@ impl Frame {
                 note,
                 token,
             } => (HELLO, [&[*version][..], note, token].concat().into()),
-            Frame::Sv(b) => (SV, b.as_slice().into()),
-            Frame::Update(b) => (UPDATE, b.as_slice().into()),
+            Frame::Sv(i, b) => (SV, with_item(*i, b)),
+            Frame::Update(i, b) => (UPDATE, with_item(*i, b)),
+            Frame::Files(f) => (FILES, encode_files(f).into()),
             Frame::Refused(r) => (REFUSED, r.as_bytes().into()),
             Frame::Presence(p) => (PRESENCE, encode_presence(p).into()),
             Frame::Left(id) => (LEFT, id.to_le_bytes().to_vec().into()),
@@ -135,6 +127,13 @@ pub fn frame_len(head: [u8; 4]) -> Result<usize, String> {
     Ok(n)
 }
 
+fn split_item(p: &[u8]) -> Result<(u32, &[u8]), String> {
+    let (i, rest) = p
+        .split_first_chunk::<4>()
+        .ok_or_else(|| format!("no file id ({} bytes)", p.len()))?;
+    Ok((u32::from_le_bytes(*i), rest))
+}
+
 pub fn decode(body: &[u8]) -> Result<Incoming, String> {
     let (&kind, p) = body.split_first().ok_or("empty frame")?;
     Ok(match kind {
@@ -150,8 +149,15 @@ pub fn decode(body: &[u8]) -> Result<Incoming, String> {
             }
         }
         HELLO => return Err(format!("bad hello ({} bytes)", p.len())),
-        SV => Incoming::Sv(p.to_vec()),
-        UPDATE => Incoming::Update(decode_update(p).map_err(|e: CollabError| e.to_string())?),
+        SV => {
+            let (i, b) = split_item(p)?;
+            Incoming::Sv(i, b.to_vec())
+        }
+        UPDATE => {
+            let (i, b) = split_item(p)?;
+            Incoming::Update(i, decode_update(b).map_err(|e: CollabError| e.to_string())?)
+        }
+        FILES => Incoming::Files(decode_files(p)?),
         REFUSED => Incoming::Refused(
             String::from_utf8_lossy(p)
                 .chars()
@@ -168,10 +174,40 @@ pub fn decode(body: &[u8]) -> Result<Incoming, String> {
     })
 }
 
+fn encode_files(f: &[(u32, String)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (id, rel) in f.iter().filter(|(_, r)| r.len() <= MAX_REL).take(MAX_FILES) {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(rel.len() as u16).to_le_bytes());
+        out.extend_from_slice(rel.as_bytes());
+    }
+    out
+}
+
+fn decode_files(mut p: &[u8]) -> Result<Vec<(u32, String)>, String> {
+    let bad = || "bad file list".to_string();
+    let mut out = Vec::new();
+    while !p.is_empty() {
+        if out.len() >= MAX_FILES {
+            return Err(bad());
+        }
+        let (id, rest) = p.split_first_chunk::<4>().ok_or_else(bad)?;
+        let (n, rest) = rest.split_first_chunk::<2>().ok_or_else(bad)?;
+        let n = u16::from_le_bytes(*n) as usize;
+        let rel = rest.get(..n).filter(|_| n <= MAX_REL).ok_or_else(bad)?;
+        let rel = std::str::from_utf8(rel).map_err(|_| bad())?;
+        out.push((u32::from_le_bytes(*id), rel.to_string()));
+        p = &rest[n..];
+    }
+    Ok(out)
+}
+
 fn encode_presence(p: &Presence) -> Vec<u8> {
     let name = clean_name(&p.name);
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(&p.id.to_le_bytes());
+    out.extend_from_slice(&p.color);
+    out.extend_from_slice(&p.item.unwrap_or(NO_ITEM).to_le_bytes());
     out.push(name.len() as u8);
     out.extend_from_slice(name.as_bytes());
     if let Some((a, h)) = &p.sel {
@@ -191,8 +227,10 @@ fn decode_presence(p: &[u8]) -> Result<Presence, String> {
         return Err(format!("presence of {} bytes", p.len()));
     }
     let bad = || "bad presence".to_string();
-    let id = u64::from_le_bytes(p.get(..8).ok_or_else(bad)?.try_into().map_err(|_| bad())?);
-    let (&n, rest) = p[8..].split_first().ok_or_else(bad)?;
+    let (id, p) = p.split_first_chunk::<8>().ok_or_else(bad)?;
+    let (color, p) = p.split_first_chunk::<3>().ok_or_else(bad)?;
+    let (item, p) = p.split_first_chunk::<4>().ok_or_else(bad)?;
+    let (&n, rest) = p.split_first().ok_or_else(bad)?;
     let name = clean_name(&String::from_utf8_lossy(
         rest.get(..n as usize).ok_or_else(bad)?,
     ));
@@ -205,7 +243,14 @@ fn decode_presence(p: &[u8]) -> Result<Presence, String> {
     if !rest.is_empty() {
         return Err(bad());
     }
-    Ok(Presence { id, name, sel })
+    let item = Some(u32::from_le_bytes(*item)).filter(|&i| i != NO_ITEM);
+    Ok(Presence {
+        id: u64::from_le_bytes(*id),
+        name,
+        color: *color,
+        item,
+        sel: sel.filter(|_| item.is_some()),
+    })
 }
 
 fn take_pos(rest: &mut &[u8]) -> Result<StickyIndex, String> {
@@ -222,6 +267,7 @@ fn take_pos(rest: &mut &[u8]) -> Result<StickyIndex, String> {
 pub struct Ticket {
     pub note: [u8; 16],
     pub token: [u8; 16],
+    pub folder: bool,
     pub name: String,
     pub addr: Vec<u8>,
 }
@@ -229,9 +275,10 @@ pub struct Ticket {
 impl Ticket {
     pub fn encode(&self) -> String {
         let name = &self.name.as_bytes()[..self.name.len().min(255)];
-        let mut b = Vec::with_capacity(34 + name.len() + self.addr.len());
+        let mut b = Vec::with_capacity(35 + name.len() + self.addr.len());
         b.extend_from_slice(&self.note);
         b.extend_from_slice(&self.token);
+        b.push(u8::from(self.folder));
         b.push(name.len() as u8);
         b.extend_from_slice(name);
         b.extend_from_slice(&self.addr);
@@ -243,8 +290,11 @@ impl Ticket {
     }
 
     pub fn parse(s: &str) -> Result<Ticket, String> {
+        let s = s.trim();
+        if s.starts_with(OLD_TICKET_PREFIX) {
+            return Err(tr("the ticket is from an older version of iron sheets").into());
+        }
         let hex = s
-            .trim()
             .strip_prefix(TICKET_PREFIX)
             .ok_or(tr("not an iron sheets share ticket"))?;
         if hex.len() % 2 != 0 || hex.len() > 8192 {
@@ -255,20 +305,22 @@ impl Ticket {
             .map(|i| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("zz"), 16))
             .collect::<Result<_, _>>()
             .map_err(|_| tr("the ticket is damaged"))?;
-        let n = *b.get(32).ok_or(tr("the ticket is cut"))? as usize;
-        if b.len() < 33 + n + 1 {
+        let flags = *b.get(32).ok_or(tr("the ticket is cut"))?;
+        let n = *b.get(33).ok_or(tr("the ticket is cut"))? as usize;
+        if b.len() < 34 + n + 1 || flags > 1 {
             return Err(tr("the ticket is cut").into());
         }
         let mut note = [0; 16];
         let mut token = [0; 16];
         note.copy_from_slice(&b[..16]);
         token.copy_from_slice(&b[16..32]);
-        let name = String::from_utf8_lossy(&b[33..33 + n]).into_owned();
+        let name = String::from_utf8_lossy(&b[34..34 + n]).into_owned();
         Ok(Ticket {
             note,
             token,
+            folder: flags == 1,
             name,
-            addr: b[33 + n..].to_vec(),
+            addr: b[34 + n..].to_vec(),
         })
     }
 }
@@ -279,40 +331,100 @@ pub fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(b)
 }
 
-pub fn create_guest_file(dir: &std::path::Path, name: &str) -> std::io::Result<std::path::PathBuf> {
+const TEXT_EXT: &[&str] = &[
+    "adoc",
+    "asciidoc",
+    "bib",
+    "cfg",
+    "conf",
+    "csv",
+    "excalidraw",
+    "ini",
+    "json",
+    "log",
+    "markdown",
+    "md",
+    "mdown",
+    "org",
+    "rst",
+    "tex",
+    "text",
+    "toml",
+    "tsv",
+    "txt",
+    "typ",
+    "yaml",
+    "yml",
+];
+pub const MAX_DEPTH: usize = 16;
+
+fn strip_name(name: &str) -> String {
     let clean: String = name
         .chars()
         .filter(|c| !c.is_control() && !r#"/\:*?"<>|"#.contains(*c))
         .collect();
-    let clean = clean.trim().trim_end_matches('.').trim();
-    let p = std::path::Path::new(clean);
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .filter(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ"));
-    let stem = match ext {
-        Some(_) => p.file_stem().and_then(|s| s.to_str()).unwrap_or(""),
-        None => clean,
-    };
-    let stem = if stem.is_empty() || is_device_name(stem) || stem.starts_with('.') {
-        "Shared note"
-    } else {
-        stem
-    };
-    let stem: String = stem.chars().take(100).collect();
-    let ext = ext.unwrap_or("md");
-    for i in 1..1000 {
-        let p = dir.join(if i == 1 {
-            format!("{stem}.{ext}")
+    clean.trim().trim_end_matches('.').trim().to_string()
+}
+
+fn split_ext(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext)),
+        _ => (name, None),
+    }
+}
+
+fn safe_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && !is_device_name(stem)
+        && !stem.starts_with('.')
+        && stem.chars().count() <= 100
+}
+
+pub fn inert_name(name: &str) -> std::borrow::Cow<'_, str> {
+    match split_ext(name).1 {
+        Some(e) if !TEXT_EXT.contains(&e.to_ascii_lowercase().as_str()) => {
+            format!("{name}.txt").into()
+        }
+        _ => name.into(),
+    }
+}
+
+fn create_unique(
+    dir: &std::path::Path,
+    name: &str,
+    fallback: &str,
+    make: impl Fn(&std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<std::path::PathBuf> {
+    let clean = strip_name(name);
+    let file = !fallback.is_empty();
+    let full = if !safe_stem(split_ext(&clean).0) {
+        if file {
+            format!("Shared note.{fallback}")
         } else {
-            format!("{stem} {i}.{ext}")
+            "Shared folder".into()
+        }
+    } else if file {
+        inert_name(&clean).into_owned()
+    } else {
+        clean
+    };
+    let (stem, ext) = if file {
+        split_ext(&full)
+    } else {
+        (full.as_str(), None)
+    };
+    for i in 1..1000 {
+        let base = if i == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem} {i}")
+        };
+        let p = dir.join(match ext {
+            Some(e) => format!("{base}.{e}"),
+            None => base,
         });
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&p)
-        {
-            Ok(_) => return Ok(p),
+        match make(&p) {
+            Ok(()) => return Ok(p),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -321,6 +433,58 @@ pub fn create_guest_file(dir: &std::path::Path, name: &str) -> std::io::Result<s
         std::io::ErrorKind::AlreadyExists,
         "no free file name",
     ))
+}
+
+fn create_new_file(p: &std::path::Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p)
+        .map(drop)
+}
+
+pub fn create_guest_file(dir: &std::path::Path, name: &str) -> std::io::Result<std::path::PathBuf> {
+    create_unique(dir, name, "md", create_new_file)
+}
+
+pub fn create_guest_dir(dir: &std::path::Path, name: &str) -> std::io::Result<std::path::PathBuf> {
+    create_unique(dir, name, "", |p| std::fs::create_dir(p))
+}
+
+pub fn guest_path(root: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+    if rel.is_empty() || rel.len() > MAX_REL {
+        return None;
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.len() > MAX_DEPTH {
+        return None;
+    }
+    let mut p = root.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        if strip_name(part) != *part || !safe_stem(split_ext(part).0) || part.len() > 255 {
+            return None;
+        }
+        if i + 1 == parts.len() {
+            p.push(&*inert_name(part));
+        } else {
+            p.push(part);
+        }
+    }
+    Some(p)
+}
+
+pub fn rel_of(root: &std::path::Path, path: &std::path::Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = path
+        .strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(n) => n.to_str(),
+            _ => None,
+        })
+        .collect();
+    let rel = parts?.join("/");
+    guest_path(root, &rel).map(|_| rel)
 }
 
 fn is_device_name(stem: &str) -> bool {
@@ -382,27 +546,34 @@ mod tests {
         assert!(
             matches!(decode(&b[4..]), Ok(Incoming::Hello { version: VERSION, note, token }) if note == [1; 16] && token == [2; 16])
         );
-        let sv = Frame::Sv(vec![0]).encode();
-        assert!(matches!(decode(&sv[4..]), Ok(Incoming::Sv(v)) if v == [0]));
+        let sv = Frame::Sv(7, vec![0]).encode();
+        assert!(matches!(decode(&sv[4..]), Ok(Incoming::Sv(7, v)) if v == [0]));
         let r = Frame::Refused("no\u{7}pe".into()).encode();
         assert!(matches!(decode(&r[4..]), Ok(Incoming::Refused(s)) if s == "nope"));
         let l = Frame::Left(7).encode();
         assert!(matches!(decode(&l[4..]), Ok(Incoming::Left(7))));
+        let files = vec![(0, "a.md".to_string()), (9, "sub/b.typ".into())];
+        let f = Frame::Files(files.clone()).encode();
+        assert!(matches!(decode(&f[4..]), Ok(Incoming::Files(g)) if g == files));
         assert!(frame_len(u32::MAX.to_le_bytes()).is_err());
         assert!(frame_len([0; 4]).is_err());
         for body in [
             &[][..],
             &[9, 1, 2],
             &[HELLO, 1],
-            &[UPDATE, 0xff, 0xff, 0xff],
+            &[SV, 1, 2],
+            &[UPDATE, 0, 0, 0, 0, 0xff, 0xff, 0xff],
             &[LEFT, 1, 2, 3],
+            &[FILES, 0, 0, 0, 0, 5, 0, b'a'],
+            &[FILES, 0, 0, 0, 0, 1, 0, 0xff],
+            &[FILES, 0, 0],
         ] {
             assert!(decode(body).is_err(), "{body:?}");
         }
     }
 
     #[test]
-    fn presence_round_trips_and_hostile_bodies_are_errors() {
+    fn presence_with_colour_and_file_round_trips_and_hostile_bodies_are_errors() {
         let mut d = crate::docs::Doc::scratch("héllo");
         d.share().expect("share");
         let (a, h) = (
@@ -412,6 +583,8 @@ mod tests {
         let p = Presence {
             id: 42,
             name: "Ann\u{7}e".into(),
+            color: [1, 200, 30],
+            item: Some(3),
             sel: Some((a, h)),
         };
         let b = Frame::Presence(p.clone()).encode();
@@ -428,6 +601,8 @@ mod tests {
         let none = Frame::Presence(Presence {
             id: 1,
             name: "x".repeat(100),
+            color: [0; 3],
+            item: None,
             sel: None,
         })
         .encode();
@@ -435,40 +610,21 @@ mod tests {
             panic!("presence")
         };
         assert_eq!(
-            (q.name.chars().count(), q.sel),
-            (MAX_NAME, None),
+            (q.name.chars().count(), q.item, q.sel),
+            (MAX_NAME, None, None),
             "names are cut"
         );
         assert_eq!(clean_name(" \u{1b}\n "), "Guest");
         assert_eq!(clean_name("\u{202E}evE\u{200B}\u{FEFF}\u{2066}"), "evE");
         assert_eq!(clean_name("\u{200F}\u{2060}"), "Guest");
-        for me in 0..64u64 {
-            for id in 0..64u64 {
-                assert_ne!(peer_color(id, me, []), color_of(me), "{id} {me}");
-            }
-        }
-        let peers: Vec<u64> = (1..=7).map(|i| i * 8).collect();
-        let mut seen: Vec<[u8; 3]> = peers
-            .iter()
-            .map(|&p| peer_color(p, 0, peers.iter().copied()))
-            .collect();
-        seen.push(color_of(0));
-        seen.sort_unstable();
-        seen.dedup();
-        assert_eq!(seen.len(), 8, "up to eight people get eight colours");
-        assert_eq!(
-            peer_color(8, 0, peers.iter().copied()),
-            peer_color(8, 0, peers[..2].iter().copied()),
-            "stable as others come and go above"
-        );
         let mut big = vec![PRESENCE];
-        big.extend([0; 8]);
+        big.extend([0; 15]);
         big.push(0);
         big.extend(vec![0; MAX_PRESENCE]);
         let mut trailing = b[4..].to_vec();
         trailing.push(0);
         let mut garbage = vec![PRESENCE];
-        garbage.extend([0; 8]);
+        garbage.extend([0; 15]);
         garbage.extend([0, 5, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0]);
         for body in [
             &big[..],
@@ -486,10 +642,16 @@ mod tests {
         let t = Ticket {
             note: [7; 16],
             token: [9; 16],
+            folder: false,
             name: "Plan ü.md".into(),
             addr: vec![1, 2, 3],
         };
         assert_eq!(Ticket::parse(&format!("  {}\n", t.encode())), Ok(t.clone()));
+        let f = Ticket {
+            folder: true,
+            ..t.clone()
+        };
+        assert_eq!(Ticket::parse(&f.encode()), Ok(f));
         let s = t.encode();
         for bad in [
             "",
@@ -500,6 +662,10 @@ mod tests {
         ] {
             assert!(Ticket::parse(bad).is_err(), "{bad}");
         }
+        assert!(
+            Ticket::parse(&format!("{OLD_TICKET_PREFIX}00"))
+                .is_err_and(|e| e.contains("older version"))
+        );
     }
 
     #[test]
@@ -524,14 +690,14 @@ mod tests {
             check_hello(&hello(VERSION + 1, 1, 2), &auth),
             Err("another version of iron sheets")
         );
-        let mut sv = Frame::Sv(vec![0; 33]).encode();
+        let mut sv = Frame::Sv(0, vec![0; 29]).encode();
         assert!(check_hello(&sv, &auth).is_err());
         sv.truncate(10);
         assert!(check_hello(&sv, &auth).is_err());
     }
 
     #[test]
-    fn guest_paths_stay_in_the_folder_and_never_overwrite() {
+    fn guest_paths_keep_their_extension_stay_in_the_folder_and_never_overwrite() {
         let dir = tempfile::tempdir().expect("tempdir");
         let d = dir.path();
         for (name, want) in [
@@ -548,9 +714,23 @@ mod tests {
             ("console.md", "console.md"),
             ("", "Shared note.md"),
             (".hidden", "Shared note.md"),
-            ("draft.txt", "draft.txt.md"),
-            ("a\u{0}b. ", "ab.md"),
-            ("a€", "a€.md"),
+            ("draft.txt", "draft.txt"),
+            ("main.typ", "main.typ"),
+            ("data.csv", "data.csv"),
+            ("Makefile", "Makefile"),
+            ("run.SH", "run.SH.txt"),
+            ("setup.exe", "setup.exe.txt"),
+            ("x.settingcontent-ms", "x.settingcontent-ms.txt"),
+            ("y.appref-ms", "y.appref-ms.txt"),
+            ("page.html", "page.html.txt"),
+            ("tool.py", "tool.py.txt"),
+            ("pkg.msix", "pkg.msix.txt"),
+            ("help.chm", "help.chm.txt"),
+            ("Data.JSON", "Data.JSON"),
+            ("notes.org", "notes.org"),
+            ("v1.2 draft", "v1.2 draft.txt"),
+            ("a\u{0}b. ", "ab"),
+            ("a€", "a€"),
             ("a€.md", "a€.md"),
         ] {
             let p = create_guest_file(d, name).expect("created");
@@ -568,5 +748,59 @@ mod tests {
             "x",
             "never written into"
         );
+        assert_eq!(create_guest_dir(d, "Notes").expect("dir"), d.join("Notes"));
+        assert_eq!(
+            create_guest_dir(d, "Notes").expect("dir"),
+            d.join("Notes 2")
+        );
+        assert_eq!(
+            create_guest_dir(d, "..").expect("dir"),
+            d.join("Shared folder")
+        );
+        assert!(d.join("Notes 2").is_dir());
+    }
+
+    #[test]
+    fn folder_paths_from_peers_are_checked_part_by_part() {
+        let root = std::path::Path::new("root");
+        for (rel, want) in [
+            ("a.md", Some("a.md")),
+            ("sub/deeper/b.typ", Some("sub/deeper/b.typ")),
+            ("notes.txt", Some("notes.txt")),
+            ("tools/run.sh", Some("tools/run.sh.txt")),
+            ("a.b/c.md", Some("a.b/c.md")),
+            ("x.library-ms", Some("x.library-ms.txt")),
+            ("o.mht", Some("o.mht.txt")),
+            ("", None),
+            ("/abs.md", None),
+            ("../up.md", None),
+            ("a/../b.md", None),
+            ("./a.md", None),
+            ("a//b.md", None),
+            ("a\\b.md", None),
+            ("C:/x.md", None),
+            ("con/x.md", None),
+            ("x/NUL.md", None),
+            (".git/config", None),
+            ("a/.hidden", None),
+            ("trail. /x.md", None),
+            ("sp /x.md", None),
+            ("a\u{0}.md", None),
+        ] {
+            let got = guest_path(root, rel);
+            let want = want.map(|w| w.split('/').fold(root.to_path_buf(), |p, c| p.join(c)));
+            assert_eq!(got, want, "{rel:?}");
+        }
+        assert_eq!(guest_path(root, &"a/".repeat(600)), None, "too long");
+        let deep = |n: usize| format!("{}x.md", "d/".repeat(n - 1));
+        assert!(guest_path(root, &deep(MAX_DEPTH)).is_some());
+        assert_eq!(guest_path(root, &deep(MAX_DEPTH + 1)), None, "too deep");
+        let host = std::path::Path::new("host");
+        assert_eq!(
+            rel_of(host, &host.join("sub").join("x.md")).as_deref(),
+            Some("sub/x.md")
+        );
+        assert_eq!(rel_of(host, &host.join(".git").join("x")), None);
+        assert_eq!(rel_of(host, std::path::Path::new("elsewhere/x.md")), None);
     }
 }

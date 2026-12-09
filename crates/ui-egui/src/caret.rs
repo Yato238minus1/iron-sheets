@@ -36,6 +36,7 @@ pub fn tail(from: Pos2, to: Pos2, t0: f64, now: f64, dur: f32) -> Pos2 {
 
 pub const TRAIL_MAX_MS: u32 = 300;
 pub const TRAIL_ROWS: f32 = 3.0;
+pub const TRAIL_GAP: f32 = 2.0;
 
 pub fn trail_lag(ms: u32, anim_time: f32) -> f32 {
     ms.min(TRAIL_MAX_MS) as f32 / 1000.0 * anim_time / crate::anim::DURATION
@@ -70,6 +71,8 @@ pub struct Look {
     pub trail_ms: u32,
     pub trail_opacity: f32,
     pub trail_width: f32,
+    pub color: Option<egui::Color32>,
+    pub blink: bool,
 }
 
 #[derive(Default)]
@@ -145,7 +148,11 @@ impl Caret {
             self.hide();
             return;
         };
-        let style = ui.visuals().text_cursor.clone();
+        let mut style = ui.visuals().text_cursor;
+        style.blink &= look.blink;
+        if let Some(c) = look.color {
+            style.stroke.color = c;
+        }
         let now = ui.input(|i| i.time);
         let dur = duration(look.glide_ms, ui.style().animation_time);
         let lag = trail_lag(look.trail_ms, ui.style().animation_time);
@@ -167,7 +174,9 @@ impl Caret {
         let moving = lag > 0.0 && self.tail != self.to && now < self.t0 + (dur + lag) as f64;
         let t = tail(self.tail, self.to, self.t0, now, dur + lag) + origin.to_vec2();
         let h = r.height();
-        let trailing = moving && trail_fits(self.to.y - self.tail.y, h);
+        let gap = style.stroke.width / 2.0 + TRAIL_GAP;
+        let dx = t.x - top.x;
+        let trailing = moving && trail_fits(self.to.y - self.tail.y, h) && dx.abs() > gap + 1.0;
         if trailing {
             self.trail_len = (top - t).length();
             let half = look.trail_width.clamp(0.0, 1.0) * h / 2.0;
@@ -175,9 +184,10 @@ impl Caret {
             let col = |a: f32| style.stroke.color.gamma_multiply(a);
             let head =
                 col(look.trail_opacity.clamp(0.1, 1.0) * ((top.y - t.y) / h).abs().clamp(0.6, 1.0));
+            let edge = top + egui::vec2(gap * dx.signum(), 0.0);
             let mut m = egui::Mesh::default();
-            m.colored_vertex(top, head);
-            m.colored_vertex(top + egui::vec2(0.0, h), head);
+            m.colored_vertex(edge, head);
+            m.colored_vertex(edge + egui::vec2(0.0, h), head);
             m.colored_vertex(egui::pos2(t.x, cy + half), col(0.0));
             m.colored_vertex(egui::pos2(t.x, cy - half), col(0.0));
             m.add_triangle(0, 1, 2);

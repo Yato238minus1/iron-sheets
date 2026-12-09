@@ -515,6 +515,31 @@ fn view_label(v: ViewMode) -> &'static str {
     }
 }
 
+pub fn rgb_row(ui: &mut egui::Ui, value: &mut String, auto: Color32, label: egui::Id) -> bool {
+    let set = iron_sheets_app_core::settings_model::parse_rgb(value)
+        .map(|[r, g, b]| Color32::from_rgb(r, g, b));
+    let mut c = set.unwrap_or(auto);
+    let r =
+        egui::color_picker::color_edit_button_srgba(ui, &mut c, egui::color_picker::Alpha::Opaque)
+            .labelled_by(label);
+    let mut changed = false;
+    if r.changed() {
+        *value = format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+        changed = true;
+    }
+    if set.is_none() {
+        ui.weak(tr("automatic"));
+    } else if ui
+        .small_button(tr("Automatic"))
+        .on_hover_text(tr("Use a colour picked for you"))
+        .clicked()
+    {
+        value.clear();
+        changed = true;
+    }
+    changed
+}
+
 fn color_row(ui: &mut egui::Ui, cfg: &mut AppConfig, key: &'static str) -> bool {
     let mut changed = false;
     let hc = cfg.high_contrast;
@@ -927,6 +952,17 @@ fn item_row(ui: &mut egui::Ui, state: &mut AppState, ui_state: &mut SettingsUi, 
                 {
                     state.commands.push(cmd());
                 }
+            }
+            Kind::Rgb(f) => {
+                #[cfg(feature = "collab")]
+                let auto = {
+                    changed |= iron_sheets_app_core::collab::session::ensure_seed(cfg);
+                    let [r, g, b] = iron_sheets_app_core::collab::session::auto_color(cfg);
+                    Color32::from_rgb(r, g, b)
+                };
+                #[cfg(not(feature = "collab"))]
+                let auto = Color32::GRAY;
+                changed |= rgb_row(ui, f(cfg), auto, lab.id);
             }
             Kind::Color(key) => {
                 changed |= color_row(ui, cfg, key);

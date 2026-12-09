@@ -546,13 +546,15 @@ pub struct TabView {
     sel_galleys: Vec<SelGalley>,
     last_frame: u64,
     pref: Option<(usize, bool)>,
-    source_table: Option<usize>,
-    append_line: bool,
     deferred: Vec<Input>,
     closers: Closers,
     self_scrolled: bool,
     live_note: bool,
     table: Option<(usize, u64, u64, bool)>,
+    source_table: Option<usize>,
+    append_line: bool,
+    #[cfg(feature = "collab")]
+    peer_carets: Vec<(u64, crate::caret::Caret)>,
 }
 
 struct CompGalley {
@@ -3032,25 +3034,38 @@ fn keep_place(
     follow.is_none() && at_bottom && !jumped && !typewriter_active
 }
 
+#[cfg_attr(not(feature = "collab"), allow(dead_code))]
+pub(super) struct RemoteCaret<'a> {
+    id: u64,
+    color: Color32,
+    name: &'a str,
+    sel: Sel,
+}
+
 #[cfg(feature = "collab")]
 fn peers<'a>(
     collab: &'a iron_sheets_app_core::collab::session::Collab,
     note: &std::path::Path,
     doc: &Doc,
-) -> Vec<(Color32, &'a str, Sel)> {
-    collab
-        .sessions
-        .iter()
-        .filter(|s| s.path == note)
-        .flat_map(|s| s.peers.iter().map(move |r| (s, r)))
-        .filter_map(|(s, r)| {
+) -> Vec<RemoteCaret<'a>> {
+    let Some(s) = iron_sheets_app_core::collab::session::session_of(collab, note) else {
+        return Vec::new();
+    };
+    let Some(item) = s.item_of(note).map(|i| i.id) else {
+        return Vec::new();
+    };
+    s.peers_in(item)
+        .filter_map(|r| {
             let (a, h) = r.sel?;
             let sel = *doc
                 .map_selections(r.version, &Selections::new(vec![Sel::new(a, h)], 0))?
                 .primary();
-            let ids = s.peers.iter().map(|q| q.id);
-            let [cr, cg, cb] = iron_sheets_app_core::collab::wire::peer_color(r.id, collab.me, ids);
-            Some((Color32::from_rgb(cr, cg, cb), r.name.as_str(), sel))
+            Some(RemoteCaret {
+                id: r.id,
+                color: crate::collab::color32(r.color),
+                name: r.name.as_str(),
+                sel,
+            })
         })
         .collect()
 }
@@ -3067,7 +3082,7 @@ fn pane(
     ),
     tab: &Tab,
     scroll: &mut PaneScroll,
-    peers: &[(Color32, &str, Sel)],
+    peers: &[RemoteCaret<'_>],
 ) -> (Painted, f32, (f32, f32)) {
     let base_h = if entry.lines.len() == 0 {
         env.style.line_height.max(1.0)
@@ -3137,7 +3152,7 @@ fn paint(
     ),
     sel: &Selections,
     content_h: f32,
-    peers: &[(Color32, &str, Sel)],
+    peers: &[RemoteCaret<'_>],
     out: &mut Painted,
 ) {
     let text = doc.text.as_str();
@@ -3293,12 +3308,12 @@ fn paint(
     #[cfg(feature = "collab")]
     paint_peers(
         ui,
+        env,
         &canvas,
         visible.clone(),
         peers,
         pane.with_max_x(clip.right()),
-        gutter_w,
-        id,
+        &mut vs.peer_carets,
     );
     if gutter_w > 0.0 {
         let (right, diff_x) = (
@@ -3557,6 +3572,8 @@ fn paint_carets(
         },
         trail_opacity: cfg.caret_trail_opacity,
         trail_width: cfg.caret_trail_width,
+        color: None,
+        blink: true,
     };
     caret.paint_row(
         ui,
@@ -3609,18 +3626,25 @@ fn paint_carets(
 #[cfg(feature = "collab")]
 fn paint_peers(
     ui: &Ui,
+    env: &Env<'_>,
     canvas: &Canvas<'_>,
     visible: Range<usize>,
-    peers: &[(Color32, &str, Sel)],
+    peers: &[RemoteCaret<'_>],
     pane: Rect,
-    gutter_w: f32,
-    id: egui::Id,
+    carets: &mut Vec<(u64, crate::caret::Caret)>,
 ) {
     use egui::{pos2, vec2};
+    let gutter_w = env.gutter_w;
+    carets.retain(|(id, _)| peers.iter().any(|p| p.id == *id));
     let mut clip = pane;
     clip.min.x += gutter_w;
     let painter = ui.painter_at(clip);
-    for (k, (color, name, sel)) in peers.iter().enumerate() {
+    let cfg = env.config;
+    let anim = cfg.collab_caret_anim
+        && crate::anim::enabled(crate::anim::Group::Caret)
+        && ui.style().animation_time > 0.0;
+    for p in peers {
+        let (color, sel) = (p.color, p.sel);
         let r = sel.range();
         for i in visible.clone().filter(|_| !r.is_empty()) {
             let (Some(u), Some((y, g))) = (canvas.lines.range(i), canvas.lines.paragraph(i)) else {
@@ -3666,38 +3690,95 @@ fn paint_peers(
                 painter.rect_filled(rect, 0.0, color.gamma_multiply(0.25));
             }
         }
+        let i = match carets.iter().position(|(id, _)| *id == p.id) {
+            Some(i) => i,
+            None => {
+                carets.push((p.id, crate::caret::Caret::default()));
+                carets.len() - 1
+            }
+        };
+        let caret = &mut carets[i].1;
         let Some(c) = canvas
             .caret_rect(sel.head)
             .filter(|c| c.bottom() >= pane.top() && c.top() <= pane.bottom())
         else {
+            caret.hide();
             continue;
         };
-        painter.rect_filled(
-            Rect::from_min_size(c.min - vec2(1.0, 0.0), vec2(2.0, c.height())),
-            0.0,
-            *color,
+        let look = crate::caret::Look {
+            glide_ms: if anim { cfg.caret_glide_ms } else { 0 },
+            trail_ms: if anim && cfg.caret_trail && !(cfg.professional && cfg.pro_effects) {
+                cfg.caret_trail_ms
+            } else {
+                0
+            },
+            trail_opacity: cfg.caret_trail_opacity,
+            trail_width: cfg.caret_trail_width,
+            color: Some(color),
+            blink: anim && ui.input(|i| i.focused),
+        };
+        caret.paint_row(
+            ui,
+            Some(c.translate(-canvas.origin.to_vec2())),
+            ((env.tab_id, p.id), sel.head),
+            false,
+            env.view_h,
+            clip,
+            look,
+            canvas.origin,
         );
-        painter.rect_filled(
-            Rect::from_min_size(c.min - vec2(1.0, 0.0), vec2(6.0, 4.0)),
-            0.0,
-            *color,
-        );
+        let top = caret.painted + canvas.origin.to_vec2();
+        let flag = Rect::from_min_size(top, vec2(5.0, 4.0));
+        painter.rect_filled(flag, 0.0, color);
         if gutter_w > 0.0 {
             ui.painter_at(pane).rect_filled(
                 Rect::from_min_max(
-                    pos2(pane.left() + gutter_w - 3.0, c.top()),
-                    pos2(pane.left() + gutter_w, c.bottom()),
+                    pos2(pane.left() + gutter_w - 3.0, top.y),
+                    pos2(pane.left() + gutter_w, top.y + c.height()),
                 ),
                 0.0,
-                *color,
+                color,
             );
         }
-        let hover = Rect::from_min_max(c.min - vec2(3.0, 0.0), c.max + vec2(6.0, 0.0));
+        let hover = Rect::from_min_max(top - vec2(3.0, 0.0), top + vec2(6.0, c.height()));
         if ui.rect_contains_pointer(hover) {
-            ui.interact(hover, id.with(("peer", k)), Sense::hover())
-                .on_hover_text(*name);
+            name_flag(
+                ui,
+                env.id.with(("peer", p.id)),
+                top,
+                c.height(),
+                pane,
+                color,
+                p.name,
+            );
         }
     }
+}
+
+#[cfg(feature = "collab")]
+fn name_flag(ui: &Ui, id: egui::Id, top: Pos2, h: f32, pane: Rect, color: Color32, name: &str) {
+    let font = egui::FontId::proportional((h * 0.7).clamp(9.0, 13.0));
+    let [r, g, b, _] = color.to_array();
+    let light = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32 > 150.0;
+    let fg = if light {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    let galley = ui.painter().layout_no_wrap(name.to_string(), font, fg);
+    let size = galley.size() + egui::vec2(8.0, 2.0);
+    let above = top.y - size.y >= pane.top();
+    let min = if above {
+        egui::pos2(top.x, top.y - size.y)
+    } else {
+        egui::pos2(top.x, top.y + h)
+    };
+    let rect = Rect::from_min_size(min, size);
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
+    painter.rect_filled(rect, 2.0, color);
+    painter.galley(rect.min + egui::vec2(4.0, 1.0), galley, fg);
 }
 
 fn grid_cell(live: Option<&Live>, sel: &Selections) -> Option<Range<usize>> {

@@ -272,3 +272,207 @@ fn two_guests_edit_together_and_one_leaves_cleanly() {
     assert_eq!(conn(&mut a), Some(Conn::Connected));
     shot(&mut h, "collab_host_one_left");
 }
+
+#[test]
+fn collaboration_menu_shares_the_note_and_opens_the_window() {
+    let net = Arc::new(Memory::default());
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.set_size(egui::vec2(1100.0, 760.0));
+    st(&mut h).collab.transport = Some(net);
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Ideas.md"),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    h.get_by_label("Collaboration").click();
+    settle(&mut h);
+    for item in [
+        "Share note",
+        "Share this note's folder",
+        "Share folder...",
+        "Join shared note...",
+        "Copy ticket",
+        "Stop sharing or leave this note",
+        "Live collaboration window",
+    ] {
+        assert!(h.query_by_label(item).is_some(), "menu item {item}");
+    }
+    assert!(
+        h.query_by_label("File").is_some(),
+        "its own menu next to File"
+    );
+    shot(&mut h, "collab_menu");
+    h.get_by_label("Share note").click();
+    let end = Instant::now() + Duration::from_secs(20);
+    while conn(&mut h) != Some(Conn::Waiting) {
+        assert!(Instant::now() < end, "listening");
+        h.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    settle(&mut h);
+    assert!(st(&mut h).collab.panel, "the window opens with the share");
+    for label in [
+        "You",
+        "Share",
+        "Active shares",
+        "Join a share",
+        "Copy ticket",
+        "Stop sharing",
+    ] {
+        assert!(h.query_by_label(label).is_some(), "window shows {label}");
+    }
+    assert!(
+        h.query_by_label_contains("Hosting: you share this note")
+            .is_some()
+    );
+    shot(&mut h, "collab_window_host");
+
+    st(&mut h).collab.panel = false;
+    settle(&mut h);
+    h.get_by_label("Collaboration").click();
+    settle(&mut h);
+    h.get_by_label("Copy ticket").click();
+    let ticket = st(&mut h).collab.sessions[0].ticket.clone();
+    let mut copied = false;
+    for _ in 0..6 {
+        h.step();
+        copied |=
+            h.output().platform_output.commands.iter().any(
+                |c| matches!(c, egui::OutputCommand::CopyText(t) if Some(t) == ticket.as_ref()),
+            );
+    }
+    assert!(copied, "the ticket is on the clipboard");
+    settle(&mut h);
+
+    h.get_by_label("Collaboration").click();
+    settle(&mut h);
+    h.get_by_label("Stop sharing or leave this note").click();
+    settle(&mut h);
+    assert!(st(&mut h).collab.sessions.is_empty());
+    h.get_by_label("Collaboration").click();
+    settle(&mut h);
+    h.get_by_label("Live collaboration window").click();
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Nothing is shared").is_some());
+    shot(&mut h, "collab_window_empty");
+}
+
+fn find_color(h: &mut H, c: [u8; 3]) -> Option<egui::Pos2> {
+    let img = {
+        let _g = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        h.render().expect("render")
+    };
+    let ppp = h.ctx.pixels_per_point();
+    img.enumerate_pixels()
+        .find(|(_, _, p)| p.0[..3] == c)
+        .map(|(x, y, _)| egui::pos2(x as f32 / ppp, y as f32 / ppp))
+}
+
+#[test]
+fn a_shared_folder_arrives_with_its_paths_and_remote_carets_wear_their_owners_colour() {
+    let net = Arc::new(Memory::default());
+    let (fh, fg) = (Fx::new(), Fx::new());
+    std::fs::write(
+        fh.notes().join("Projects").join("main.typ"),
+        "= Typst\n\nhello\n",
+    )
+    .expect("write");
+    let mut h = harness(fh.opts(vec![fh.notes()]));
+    let mut g = harness(fg.opts(vec![fg.notes()]));
+    h.set_size(egui::vec2(1100.0, 760.0));
+    g.set_size(egui::vec2(1100.0, 760.0));
+    for (x, name, color) in [(&mut h, "Hana", "#ff00aa"), (&mut g, "Gus", "#00b4ff")] {
+        st(x).collab.transport = Some(net.clone());
+        st(x).config.collab_name = name.into();
+        st(x).config.collab_color = color.into();
+    }
+    let dir = fh.notes().join("Projects");
+    st(&mut h).commands.push(Command::OpenPath {
+        path: dir.join("main.typ"),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    st(&mut h)
+        .commands
+        .push(Command::Collab(Op::ShareFolder(dir.clone())));
+    until(&mut h, &mut g, "the ticket", |h, _| {
+        conn(h) == Some(Conn::Waiting)
+    });
+    let ticket = st(&mut h).collab.sessions[0]
+        .ticket
+        .clone()
+        .expect("ticket");
+    st(&mut g).commands.push(Command::Collab(Op::Join(ticket)));
+    until(&mut h, &mut g, "the folder", |_, g| {
+        conn(g) == Some(Conn::Connected) && st(g).collab.sessions[0].items.len() == 5
+    });
+    let root = st(&mut g).collab.sessions[0].path.clone();
+    let typ = root.join("main.typ");
+    assert!(typ.is_file() && root.join("Plan.md").is_file() && root.join("Tasks.md").is_file());
+    assert!(
+        root.join("Archive").join("Old.md").is_file(),
+        "subfolders too"
+    );
+    assert!(!root.join("main.typ.md").exists(), "the extension is kept");
+    st(&mut g).commands.push(Command::OpenPath {
+        path: typ,
+        new_tab: false,
+        line: None,
+    });
+    let hp = dir.join("main.typ");
+    let hs = st(&mut h);
+    let v = hs.docs.get(&hp).expect("doc").version;
+    let t = hs.tabs.active_tab_mut().expect("tab");
+    t.set_sel(Selections::caret(10));
+    t.sel_version = v;
+    until(
+        &mut h,
+        &mut g,
+        "the host's caret in the typst file",
+        |_, g| {
+            st(g).collab.sessions[0]
+                .peers
+                .first()
+                .is_some_and(|p| p.sel == Some((10, 10)) && p.color == [0xff, 0x00, 0xaa])
+        },
+    );
+    until(&mut h, &mut g, "the guest seen by the host", |h, _| {
+        st(h).collab.sessions[0]
+            .peers
+            .first()
+            .is_some_and(|p| p.name == "Gus" && p.color == [0x00, 0xb4, 0xff])
+    });
+    st(&mut g).collab.panel = true;
+    settle(&mut g);
+    assert!(
+        g.query_by_label_contains("Joined: a copy of someone else's folder")
+            .is_some()
+    );
+    assert!(
+        g.query_by_label_contains("main.typ, line 3").is_some(),
+        "where the host is"
+    );
+    shot(&mut g, "collab_window_guest_folder");
+    st(&mut g).collab.panel = false;
+    settle(&mut g);
+    let at = find_color(&mut g, [0xff, 0x00, 0xaa]).expect("the remote caret in the host's colour");
+    g.event(egui::Event::PointerMoved(at + egui::vec2(1.0, 4.0)));
+    settle(&mut g);
+    shot(&mut g, "collab_remote_caret_flag");
+    let flagged = find_color(&mut g, [0xff, 0x00, 0xaa]).expect("still there");
+    assert!(flagged.y < at.y, "the name flag sits above the caret");
+
+    st(&mut g).config.collab_caret_anim = false;
+    settle(&mut g);
+    assert!(
+        !wants_immediate_repaint(&g),
+        "no animation for other people's carets: idle"
+    );
+    let id = st(&mut g).collab.sessions[0].id;
+    st(&mut g).commands.push(Command::Collab(Op::Stop(id)));
+    settle(&mut g);
+    assert!(!root.exists(), "leaving removes the copied folder");
+}

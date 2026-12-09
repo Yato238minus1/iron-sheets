@@ -958,6 +958,10 @@ impl DocStore {
         if used(path) {
             return;
         }
+        #[cfg(feature = "collab")]
+        if self.docs.get(path).is_some_and(|d| d.is_shared()) {
+            return;
+        }
         if self.docs.get(path).is_some_and(|d| !d.is_dirty()) {
             self.docs.remove(path);
         }

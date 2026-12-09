@@ -221,6 +221,10 @@ impl App {
                     if removed && !p.exists() {
                         state.tabs.forget(&p);
                     }
+                    #[cfg(feature = "collab")]
+                    if !removed {
+                        iron_sheets_app_core::collab::session::fs_changed(state, &p);
+                    }
                     if !removed && state.docs.changed_on_disk(&p) {
                         if let Some(d) = state.docs.get_mut(&p).filter(|d| d.is_dirty()) {
                             d.external_change = true;

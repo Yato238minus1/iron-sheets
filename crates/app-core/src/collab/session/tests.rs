@@ -243,6 +243,8 @@ fn presence_is_taken_from_the_sessions_peer_only_and_coalesced() {
         Frame::Presence(wire::Presence {
             id: 7,
             name: name.into(),
+            color: [9, 9, 9],
+            item: None,
             sel: None,
         })
     };
@@ -278,6 +280,8 @@ fn presence_is_taken_from_the_sessions_peer_only_and_coalesced() {
         &Frame::Presence(wire::Presence {
             id: 99,
             name: "spoof".into(),
+            color: [9, 9, 9],
+            item: None,
             sel: None,
         }),
     );
@@ -311,6 +315,8 @@ fn presence_is_taken_from_the_sessions_peer_only_and_coalesced() {
         &Frame::Presence(wire::Presence {
             id: 8,
             name: "new".into(),
+            color: [9, 9, 9],
+            item: None,
             sel: None,
         }),
     );
@@ -440,7 +446,7 @@ fn only_ticket_holders_reach_the_session_and_a_state_vector_is_answered_once() {
     };
 
     let (a, arx) = raw_peer(&net, &t.addr);
-    a.send(0, &Frame::Sv(vec![0]));
+    a.send(0, &Frame::Sv(0, vec![0]));
     let (b, brx) = raw_peer(&net, &t.addr);
     b.send(
         0,
@@ -467,13 +473,13 @@ fn only_ticket_holders_reach_the_session_and_a_state_vector_is_answered_once() {
         },
     );
     for _ in 0..3 {
-        c.send(0, &Frame::Sv(vec![0]));
+        c.send(0, &Frame::Sv(0, vec![0]));
     }
     assert!(pump(&mut h, &mut g, 5, |h, _| conn(h) == Conn::Connected));
     assert!(!pump(&mut h, &mut g, 1, |_, _| false));
     let updates = crx
         .try_iter()
-        .filter(|e| matches!(e, NetEvent::Frame(_, Incoming::Update(_))))
+        .filter(|e| matches!(e, NetEvent::Frame(_, Incoming::Update(..))))
         .count();
     assert_eq!(updates, 1);
 }
@@ -639,4 +645,337 @@ fn leaving_keeps_files_the_user_put_in_the_shared_folder() {
         "the host sees the guest go"
     );
     assert!(h.collab.sessions[0].peers.is_empty());
+}
+
+fn host_folder(
+    net: Arc<dyn Transport>,
+    files: &[(&str, &str)],
+) -> ((tempfile::TempDir, AppState), PathBuf, String) {
+    let (hd, mut h) = state_with(files);
+    h.collab.transport = Some(net);
+    let dir = h.vault_path("Project");
+    run(&mut h, Op::ShareFolder(dir.clone()));
+    let mut idle = state_with(&[]).1;
+    assert!(
+        pump(&mut h, &mut idle, 20, |h, _| conn(h) == Conn::Waiting),
+        "host listening"
+    );
+    let ticket = h.collab.sessions[0].ticket.clone().expect("ticket");
+    ((hd, h), dir, ticket)
+}
+
+fn said(st: &AppState) -> String {
+    st.status
+        .msgs
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn rels(st: &AppState) -> Vec<String> {
+    let mut r: Vec<String> = st.collab.sessions[0]
+        .items
+        .iter()
+        .map(|i| i.rel.clone())
+        .collect();
+    r.sort();
+    r
+}
+
+#[test]
+fn a_shared_folder_arrives_as_a_folder_with_paths_and_extensions_and_grows() {
+    let net: Arc<dyn Transport> = Arc::new(Memory::default());
+    let ((_hd, mut h), dir, ticket) = host_folder(
+        net.clone(),
+        &[
+            ("Project/Plan.md", "# Plan\n"),
+            ("Project/sub/main.typ", "= Title\n"),
+            ("Project/sub/deep/notes.txt", "plain\n"),
+            ("Project/.git/config", "secret\n"),
+            ("Project/pic.png", "not text"),
+            ("Outside.md", "not shared\n"),
+        ],
+    );
+    let hs = &h.collab.sessions[0];
+    assert!(hs.host && hs.folder && hs.path == dir);
+    assert_eq!(
+        rels(&h),
+        ["Plan.md", "sub/deep/notes.txt", "sub/main.typ"],
+        "recursive, no hidden folders, no images"
+    );
+    assert!(Ticket::parse(&ticket).is_ok_and(|t| t.folder && t.name == "Project"));
+    let (_gd, mut g) = state_with(&[]);
+    g.collab.transport = Some(net.clone());
+    run(&mut g, Op::Join(ticket));
+    assert_eq!(g.collab.join_error, None);
+    let root = g.collab.sessions[0].path.clone();
+    assert_eq!(root, g.dirs.config.join("shared").join("Project"));
+    assert!(root.is_dir());
+    assert!(
+        pump(&mut h, &mut g, 10, |_, g| conn(g) == Conn::Connected
+            && rels(g).len() == 3
+            && text(g, &root.join("sub").join("main.typ")) == "= Title\n"),
+        "{:?}",
+        said(&g)
+    );
+    assert_eq!(rels(&g), rels(&h));
+    let typ = root.join("sub").join("main.typ");
+    let txt = root.join("sub").join("deep").join("notes.txt");
+    assert_eq!(text(&g, &txt), "plain\n", "a .txt stays a .txt");
+    assert!(!root.join("sub").join("main.typ.md").exists());
+
+    let hp = dir.join("Plan.md");
+    type_in(&mut h, &hp, 0, "H");
+    type_in(&mut g, &typ, 0, "G");
+    assert!(pump(&mut h, &mut g, 10, |h, g| {
+        text(g, &root.join("Plan.md")) == "H# Plan\n"
+            && text(h, &dir.join("sub").join("main.typ")) == "G= Title\n"
+    }));
+
+    let later = dir.join("sub").join("later.md");
+    std::fs::write(&later, "made later\n").expect("write");
+    fs_changed(&mut h, &later);
+    fs_changed(&mut h, &later);
+    let hidden = dir.join(".obsidian").join("x.md");
+    std::fs::create_dir_all(hidden.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&hidden, "no").expect("write");
+    fs_changed(&mut h, &hidden);
+    let outside = h.vault_path("Outside.md");
+    fs_changed(&mut h, &outside);
+    assert_eq!(h.collab.sessions[0].items.len(), 4, "only the new note");
+    let gl = root.join("sub").join("later.md");
+    assert!(pump(&mut h, &mut g, 10, |_, g| text(g, &gl) == "made later\n"));
+    type_in(&mut g, &gl, 0, "edited ");
+    assert!(pump(&mut h, &mut g, 10, |h, _| text(h, &later)
+        == "edited made later\n"));
+
+    let id = g.collab.sessions[0].id;
+    run(&mut g, Op::Stop(id));
+    assert!(!root.exists(), "the copied folder is gone after leaving");
+    assert!(g.docs.get(&gl).is_none());
+    assert!(pump(&mut h, &mut g, 10, |h, _| conn(h) == Conn::Waiting));
+    let hid = h.collab.sessions[0].id;
+    run(&mut h, Op::Stop(hid));
+    assert!(h.docs.iter().all(|d| !d.is_shared()));
+    assert!(
+        h.docs
+            .get(&dir.join("sub").join("deep").join("notes.txt"))
+            .is_none(),
+        "unchanged notes opened only for sharing are released"
+    );
+    assert!(
+        h.docs.get(&later).is_some_and(|d| d.is_dirty()),
+        "edited ones wait for their save"
+    );
+}
+
+#[test]
+fn guests_never_write_outside_their_folder() {
+    let net = Memory::default();
+    let ((_hd, mut h), _dir, ticket) =
+        host_folder(Arc::new(net.clone()), &[("Project/a.md", "a\n")]);
+    let (_gd, mut g) = state_with(&[]);
+    g.collab.transport = Some(Arc::new(net));
+    run(&mut g, Op::Join(ticket));
+    let root = g.collab.sessions[0].path.clone();
+    assert!(pump(&mut h, &mut g, 10, |_, g| rels(g) == ["a.md"]));
+    h.collab.sessions[0].send(Frame::Files(vec![
+        (50, "../escape.md".into()),
+        (51, "sub/../../x.md".into()),
+        (52, "C:/win.md".into()),
+        (53, "ok/run.sh".into()),
+        (0, "a.md".into()),
+    ]));
+    assert!(pump(&mut h, &mut g, 10, |_, g| rels(g).len() == 2));
+    assert_eq!(rels(&g), ["a.md", "ok/run.sh"]);
+    assert!(
+        root.join("ok").join("run.sh.txt").is_file(),
+        "never executable"
+    );
+    assert!(!root.parent().expect("p").join("escape.md").exists());
+    assert!(said(&g).contains("bad path"));
+}
+
+#[test]
+fn a_typ_note_keeps_its_extension_and_closing_its_tab_keeps_sharing() {
+    let (hd, mut h) = state_with(&[("main.typ", "= Hi\n")]);
+    let net: Arc<dyn Transport> = Arc::new(Memory::default());
+    h.collab.transport = Some(net.clone());
+    crate::test_support::activate_tab(&mut h, "main.typ");
+    let hp = h.vault_path("main.typ");
+    run(&mut h, Op::Share);
+    let (_gd, mut g) = state_with(&[]);
+    g.collab.transport = Some(net);
+    assert!(pump(&mut h, &mut g, 10, |h, _| conn(h) == Conn::Waiting));
+    run(
+        &mut g,
+        Op::Join(h.collab.sessions[0].ticket.clone().expect("ticket")),
+    );
+    let gp = g.collab.sessions[0].path.clone();
+    assert_eq!(gp.file_name().and_then(|n| n.to_str()), Some("main.typ"));
+    assert!(pump(&mut h, &mut g, 10, |_, g| text(g, &gp) == "= Hi\n"));
+    h.docs.close_if_unused(&hp, |_| false);
+    assert!(h.docs.get(&hp).is_some_and(|d| d.is_shared()));
+    type_in(&mut h, &hp, 0, "x");
+    assert!(pump(&mut h, &mut g, 10, |_, g| text(g, &gp) == "x= Hi\n"));
+    drop(hd);
+}
+
+#[test]
+fn caret_colour_and_file_travel_with_presence_and_menu_ops_find_the_session() {
+    let ((_hd, mut h), (_gd, mut g), hp, ticket) = host_and_guest(Arc::new(Memory::default()));
+    h.config.collab_color = "#123456".into();
+    put_caret(&mut h, &hp, 3);
+    run(&mut g, Op::Join(ticket.clone()));
+    assert!(pump(&mut h, &mut g, 10, |_, g| g.collab.sessions[0]
+        .peers
+        .first()
+        .is_some_and(|p| p.color == [0x12, 0x34, 0x56]
+            && p.item == Some(0)
+            && p.sel == Some((3, 3)))));
+    assert!(pump(&mut h, &mut g, 10, |h, g| h.collab.sessions[0]
+        .peers
+        .first()
+        .is_some_and(
+            |p| p.color == auto_color(&g.config) && p.item.is_none()
+        )));
+    assert_eq!(my_color(&h.config), [0x12, 0x34, 0x56]);
+    let seed = g.config.collab_seed;
+    assert!(
+        seed != 0 && !ensure_seed(&mut g.config),
+        "made once, kept in the config"
+    );
+    assert_eq!(g.config.collab_seed, seed);
+    h.config.collab_color = "#abcdef".into();
+    assert!(pump(&mut h, &mut g, 10, |_, g| g.collab.sessions[0]
+        .peers
+        .first()
+        .is_some_and(|p| p.color == [0xab, 0xcd, 0xef])));
+    assert_eq!(ticket_to_copy(&h).as_deref(), Some(ticket.as_str()));
+    assert_eq!(
+        ticket_to_copy(&g),
+        None,
+        "guests have no ticket to hand out"
+    );
+    assert!(
+        matches!(
+            execute(&mut h, Command::Collab(Op::CopyTicket)),
+            Some(Command::Collab(Op::CopyTicket))
+        ),
+        "the clipboard is the frontend's"
+    );
+    run(&mut h, Op::StopActive);
+    assert!(h.collab.sessions.is_empty() && !h.docs.get(&hp).expect("doc").is_shared());
+    run(&mut h, Op::StopActive);
+    assert!(said(&h).contains("not shared"));
+}
+
+#[test]
+#[ignore = "timing; run with --ignored --nocapture"]
+fn sharing_a_folder_of_500_notes_timing() {
+    let files: Vec<(String, String)> = (0..500)
+        .map(|i| {
+            (
+                format!("Project/d{}/note {i}.md", i % 20),
+                format!("# Note {i}\n\n{}\n", "word ".repeat(400)),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let (_hd, mut h) = state_with(&refs);
+    h.collab.transport = Some(Arc::new(Memory::default()));
+    let dir = h.vault_path("Project");
+    let t0 = Instant::now();
+    run(&mut h, Op::ShareFolder(dir));
+    let share = t0.elapsed();
+    assert_eq!(h.collab.sessions[0].items.len(), 500);
+    let later = h.vault_path("Project/d0/new.md");
+    std::fs::write(&later, "new\n").expect("write");
+    let t0 = Instant::now();
+    fs_changed(&mut h, &later);
+    let added = t0.elapsed();
+    let other = h.vault_path("Project/d0/note 0.md");
+    let t0 = Instant::now();
+    for _ in 0..1000 {
+        fs_changed(&mut h, &other);
+    }
+    let known = t0.elapsed() / 1000;
+    println!(
+        "share folder: 500 notes of 2 KB in {share:?}; a new note added in {added:?}; an event for a shared note {known:?}"
+    );
+}
+
+#[test]
+fn a_folder_bigger_than_the_send_queue_is_answered_in_paced_steps() {
+    let note = "x".repeat(4 * 1024 * 1024);
+    let files: Vec<(String, &str)> = (0..10)
+        .map(|i| (format!("Project/n{i}.md"), note.as_str()))
+        .collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), *b)).collect();
+    let net: Arc<dyn Transport> = Arc::new(Memory::throttled(50 * 1024 * 1024));
+    let ((_hd, mut h), _dir, ticket) = host_folder(net.clone(), &refs);
+    assert!(10 * note.len() > crate::collab::net::MAX_QUEUED);
+    let (_gd, mut g) = state_with(&[]);
+    g.collab.transport = Some(net);
+    run(&mut g, Op::Join(ticket));
+    let root = g.collab.sessions[0].path.clone();
+    assert!(
+        pump(&mut h, &mut g, 60, |_, g| conn(g) == Conn::Connected
+            && rels(g).len() == 10
+            && (0..10).all(|i| text(g, &root.join(format!("n{i}.md")))
+                .len()
+                == note.len())),
+        "{:?} {:?}",
+        conn(&g),
+        said(&g)
+    );
+    assert_eq!(conn(&h), Conn::Connected, "the guest was never dropped");
+}
+
+#[test]
+fn the_memory_transport_drops_a_peer_past_the_queue_cap_like_iroh() {
+    let net = Memory::throttled(1024 * 1024);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let ev = || Events {
+        tx: tx.clone(),
+        waker: Arc::new(crate::test_support::NoopWaker),
+    };
+    let auth = wire::Auth {
+        note: [1; 16],
+        token: [2; 16],
+    };
+    let host = net.listen([5; 32], auth, ev());
+    let (gtx, grx) = crossbeam_channel::unbounded();
+    let guest = net.dial(
+        &[5; 32],
+        Events {
+            tx: gtx,
+            waker: Arc::new(crate::test_support::NoopWaker),
+        },
+    );
+    guest.send(
+        0,
+        &Frame::Hello {
+            version: wire::VERSION,
+            note: auth.note,
+            token: auth.token,
+        },
+    );
+    let end = Instant::now() + Duration::from_secs(5);
+    while !rx.try_iter().any(|e| matches!(e, NetEvent::Connected(1))) {
+        assert!(Instant::now() < end, "connected");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let big = Frame::Update(0, vec![0; crate::collab::MAX_UPDATE_BYTES]);
+    for _ in 0..5 {
+        host.send(1, &big);
+    }
+    assert_eq!(host.queued(1), 0, "dropped once past the cap");
+    host.send(1, &Frame::Left(1));
+    assert_eq!(host.queued(1), 0, "and stays gone");
+    drop(grx);
 }
