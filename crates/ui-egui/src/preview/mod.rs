@@ -48,7 +48,7 @@ impl PerTab<ImagePreview, PathBuf> {
     pub fn texture_sizes(&self) -> Vec<[usize; 2]> {
         self.values()
             .filter_map(|p| p.texture.as_ref())
-            .flat_map(|t| t.parts.iter().map(|(_, h)| h.size()))
+            .flat_map(|t| t.parts.iter().map(|(_, h)| h.resolution()))
             .collect()
     }
 }

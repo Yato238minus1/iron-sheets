@@ -393,11 +393,11 @@ impl<'t> Cx<'t> {
                 }
                 NodeValue::Alert(a) => {
                     let kind = match a.alert_type {
-                        AlertType::Note => AlertKind::Note,
                         AlertType::Tip => AlertKind::Tip,
                         AlertType::Important => AlertKind::Important,
                         AlertType::Warning => AlertKind::Warning,
                         AlertType::Caution => AlertKind::Caution,
+                        _ => AlertKind::Note,
                     };
                     self.push_frame(
                         ContainerKind::Alert {
@@ -564,7 +564,7 @@ impl<'t> Cx<'t> {
                     self.html_block(&lit, sp);
                     Act::Leaf
                 }
-                NodeValue::ThematicBreak => {
+                NodeValue::ThematicBreak(_) => {
                     self.emit(BlockKind::Rule, lines_of(sp));
                     Act::Leaf
                 }
@@ -583,7 +583,8 @@ impl<'t> Cx<'t> {
                     let mut header = Vec::new();
                     let mut rows = Vec::new();
                     for row in node.children() {
-                        let is_header = matches!(row.data().value, NodeValue::TableRow(true));
+                        let is_header =
+                            matches!(row.data().value, NodeValue::TableRow(ref r) if r.header);
                         let cells: Vec<Inlines> = row.children().map(|c| build(c, false)).collect();
                         if is_header {
                             header = cells;

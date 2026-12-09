@@ -100,8 +100,8 @@ webkit2gtk = { version = "3.0.0", features = ["v2_38"], optional = true }
 memmap2 = { version = "0.9", optional = true }
 
 [dev-dependencies]
-egui_kittest = { version = "=0.37.0", features = ["wgpu"] }
-egui = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
+egui_kittest = { version = "=0.38.0", features = ["wgpu"] }
+egui = { version = "=0.38.0", default-features = false, features = ["default_fonts"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 tempfile = "3"
 criterion = { workspace = true }

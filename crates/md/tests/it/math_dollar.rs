@@ -67,7 +67,7 @@ fn highlighter_agrees_with_preview() {
 #[test]
 fn soft_line_break_inside_formula() {
     let t = "first $x +\ny $ rest\n";
-    assert_eq!(inline_math(t), ["x + y"]);
+    assert_eq!(inline_math(t), ["x +\ny"]);
     assert!(inline_math("first $x +\n\ny $ rest\n").is_empty());
 }
 

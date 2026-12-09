@@ -18,7 +18,7 @@ kanban = []
 excalidraw = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
-comrak = { version = "0.59", default-features = false, features = ["shortcodes"] }
+comrak = { version = "1.4", default-features = false, features = ["shortcodes"] }
 smallvec = { workspace = true }
 rustc-hash = { workspace = true }
 memchr = { workspace = true }

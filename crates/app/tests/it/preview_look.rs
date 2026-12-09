@@ -79,7 +79,7 @@ fn images(h: &mut H) -> Vec<(Rect, [usize; 2])> {
     let tm = h.ctx.tex_manager();
     let tm = tm.read();
     v.into_iter()
-        .filter_map(|(r, id)| Some((r, tm.meta(id)?.size)))
+        .filter_map(|(r, id)| Some((r, tm.meta(id)?.resolution)))
         .collect()
 }
 

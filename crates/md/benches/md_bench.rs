@@ -1,7 +1,8 @@
-use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use iron_sheets_md::{
     IncrementalHighlighter, IncrementalParser, WindowHighlighter, highlight, parse,
 };
+use std::hint::black_box;
 use std::time::Duration;
 
 const CHUNKS: &[&str] = &[

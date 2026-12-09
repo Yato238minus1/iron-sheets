@@ -64,7 +64,7 @@ pub fn show(
                     .error(format!("New-tab background image {image}: {e}"));
             }
         } else if let Some(tex) = state.ui.newtab.images.texture(&path) {
-            let [w, h] = tex.size();
+            let [w, h] = tex.resolution();
             let k = (full.width() / w as f32).max(full.height() / h as f32);
             let (fu, fv) = (
                 full.width() / (w as f32 * k),

@@ -80,7 +80,7 @@ iroh = { version = "1.5.0", default-features = false, features = ["tls-ring"], o
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"], optional = true }
 # The share ticket's endpoint address (iroh's serde types) and its random note id and token.
 postcard = { workspace = true, optional = true }
-getrandom = { version = "0.3", optional = true }
+getrandom = { version = "0.4", optional = true }
 wasmi = { workspace = true, optional = true }
 
 # Project Fluent (Mozilla): the German catalogue is parsed once, on the first switch to German. Apache-2.0 / MIT.

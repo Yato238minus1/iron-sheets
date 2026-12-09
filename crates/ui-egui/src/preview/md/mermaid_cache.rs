@@ -141,8 +141,8 @@ fn store_to(dir: &Path, job: &Job, r: &Rendered) -> Option<()> {
             None => b.push(0),
         }
     }
-    let [w, h] = r.image.size;
-    let rgba: Vec<u8> = r.image.pixels.iter().flat_map(|c| c.to_array()).collect();
+    let [w, h] = r.image.resolution();
+    let rgba: Vec<u8> = r.image.pixels().iter().flat_map(|c| c.to_array()).collect();
     let enc = image::codecs::png::PngEncoder::new_with_quality(
         &mut b,
         image::codecs::png::CompressionType::Fast,
@@ -237,8 +237,8 @@ mod tests {
         store_to(&dir, &job, &r).expect("stored");
         let c = load_from(&dir, &job).expect("cached");
         assert_eq!(
-            (c.dims, c.image.size, &c.image.pixels),
-            (r.dims, r.image.size, &r.image.pixels)
+            (c.dims, c.image.resolution(), &c.image.pixels()),
+            (r.dims, r.image.resolution(), &r.image.pixels())
         );
         assert_eq!(c.text.size, r.text.size);
         let key = |t: &DiagramText| {

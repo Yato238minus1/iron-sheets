@@ -1,8 +1,9 @@
-use criterion::{BatchSize, Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use iron_sheets_core::fuzzy::fuzzy_rank;
 use iron_sheets_core::index::Indexer;
 use iron_sheets_core::search::{SearchQuery, search_files};
 use iron_sheets_core::tree::TreeModel;
+use std::hint::black_box;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

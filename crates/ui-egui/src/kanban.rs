@@ -116,7 +116,7 @@ fn inline_job(
                     o + e + 1,
                     TextFormat {
                         font_id: FontId::monospace(13.0),
-                        background: v.code_bg_color,
+                        background: v.code.bg_color,
                         ..fmt(base)
                     },
                     None,

@@ -111,7 +111,7 @@ color 0.3.3  MIT  [218fc8c155]
 color_quant 1.1.0  MIT  [70a3eec542]
 comemo 0.5.1  MIT  [218fc8c155]
 comemo-macros 0.5.1  MIT  [std:MIT]
-comrak 0.59.0  BSD-2-Clause  [067e103a44]
+comrak 1.4.0  BSD-2-Clause  [067e103a44]
 concurrent-queue 2.5.0  MIT  [ce3a260309]
 const-oid 0.10.3  MIT  [b902d13846]
 constant_time_eq 0.6.2  MIT-0  [71ff9ae3da]
@@ -157,19 +157,19 @@ downcast-rs 1.2.1  MIT  [2b8224e60a]
 dpi 0.1.2  Apache-2.0 AND MIT  [92a74693f0, 10a23e8db0]
 dunce 1.0.5  MIT-0  [std:MIT-0]
 duplicate 2.0.1  MIT  [02f3485ab1]
-ecolor 0.37.0  MIT  [std:MIT]
+ecolor 0.38.0  MIT  [std:MIT]
 ecow 0.2.6  MIT  [218fc8c155]
 ed25519 3.0.0  MIT  [6fb77a7b4f]
 ed25519-dalek 3.0.0  BSD-3-Clause  [772a266067]
-eframe 0.37.0  MIT  [std:MIT]
-egui 0.37.0  MIT  [std:MIT]
-egui-wgpu 0.37.0  MIT  [std:MIT]
-egui-winit 0.37.0  MIT  [std:MIT]
-egui_dock 0.22.0  MIT  [3d5c57ca5b]
-egui_glow 0.37.0  MIT  [std:MIT]
-egui_system_font_provider 0.37.0  MIT  [std:MIT]
+eframe 0.38.0  MIT  [std:MIT]
+egui 0.38.0  MIT  [std:MIT]
+egui-wgpu 0.38.0  MIT  [std:MIT]
+egui-winit 0.38.0  MIT  [std:MIT]
+egui_dock 0.23.0  MIT  [3d5c57ca5b]
+egui_glow 0.38.0  MIT  [std:MIT]
+egui_system_font_provider 0.38.0  MIT  [std:MIT]
 either 1.19.0  MIT  [3a86cfdfa5]
-emath 0.37.0  MIT  [std:MIT]
+emath 0.38.0  MIT  [std:MIT]
 embedded-io 0.4.0  MIT  [22fe2c96dd]
 embedded-io 0.6.1  MIT  [af141fdffa]
 emojis 0.9.1  MIT AND Unicode-3.0  [43c5faf310, 30281f9e52]
@@ -181,8 +181,8 @@ enum-ordinalize-derive 4.4.2  MIT  [e6d0d8a6fc]
 enumflags2 0.7.12  MIT  [a2e7dc468f]
 enumflags2_derive 0.7.12  MIT  [8aa7ac03b1]
 env_proxy 0.4.1  MIT  [2bf5cac862]
-epaint 0.37.0  MIT  [std:MIT]
-epaint_default_fonts 0.37.0  MIT AND OFL-1.1 AND Ubuntu-font-1.0  [std:MIT, std:OFL-1.1, std:Ubuntu-font-1.0]
+epaint 0.38.0  MIT  [std:MIT]
+epaint_default_fonts 0.38.0  MIT AND OFL-1.1 AND Ubuntu-font-1.0  [std:MIT, std:OFL-1.1, std:Ubuntu-font-1.0]
 equivalent 1.0.3  MIT  [c371f0a7cb]
 errno 0.3.15  MIT  [7a842f34e1]
 error-code 3.4.0  BSL-1.0  [3cba29011b]
@@ -213,7 +213,7 @@ font-types 0.11.3  MIT  [bf2e8d8653]
 font-types 0.12.7  MIT  [a14737d831]
 fontconfig-parser 0.5.8  MIT  [8a6f1b5c10]
 fontdb 0.23.0  MIT  [304e10e637]
-fontique 0.11.1  MIT  [c222bc85d1]
+fontique 0.13.0  MIT  [c222bc85d1]
 foreign-types 0.3.2  MIT  [bee2850669]
 foreign-types-shared 0.1.1  MIT  [bee2850669]
 form_urlencoded 1.2.2  MIT  [738188f5fe]
@@ -249,7 +249,7 @@ glib-macros 0.22.11  MIT  [954d187b36, 43c5faf310]
 glib-sys 0.22.11  MIT  [43c5faf310]
 glidesort 0.1.2  MIT  [std:MIT]
 glifo 0.1.1  MIT  [66aca94184]
-glifo 0.3.0  MIT  [66aca94184]
+glifo 0.5.0  MIT  [66aca94184]
 glow 0.17.0  MIT  [ce3a260309]
 glutin 0.32.3  Apache-2.0  [7e6c1147aa]
 glutin-winit 0.5.0  MIT  [ca4874c942]
@@ -263,7 +263,7 @@ gtk-sys 0.19.0  MIT  [43c5faf310]
 gtk3-macros 0.19.0  MIT  [954d187b36, 43c5faf310]
 guillotiere 0.7.0  MIT  [27d16cb5d3]
 half 2.7.1  MIT  [218fc8c155]
-harfrust 0.12.0  MIT  [01386f3fe3]
+harfrust 0.15.0  MIT  [01386f3fe3]
 hashbrown 0.14.5  MIT  [c9c1c33aee]
 hashbrown 0.15.5  MIT  [c9c1c33aee]
 hashbrown 0.16.1  MIT  [c9c1c33aee]
@@ -389,8 +389,8 @@ nom 8.0.0  MIT  [27ea6989d4]
 noq 1.5.0  MIT  [fca0048d6c]
 noq-proto 1.5.0  MIT  [fca0048d6c]
 noq-udp 1.5.0  MIT  [fca0048d6c]
-notify 8.2.2  CC0-1.0  [da1f013055]
-notify-types 2.3.0  MIT  [1404004339]
+notify 9.0.0  CC0-1.0  [da1f013055]
+notify-types 2.3.1  MIT  [1404004339]
 num-bigint 0.4.8  MIT  [9f3c36d2b7]
 num-conv 0.2.2  MIT  [fb9bac1798]
 num-integer 0.1.47  MIT  [9f3c36d2b7]
@@ -484,7 +484,7 @@ raw-window-handle 0.6.2  MIT  [e05a8cb786]
 rayon 1.12.0  MIT  [2bf5cac862]
 rayon-core 1.13.0  MIT  [2bf5cac862]
 read-fonts 0.39.2  MIT  [bf2e8d8653]
-read-fonts 0.41.0  MIT  [a14737d831]
+read-fonts 0.46.0  MIT  [a14737d831]
 regex 1.13.1  MIT  [9f3c36d2b7]
 regex-automata 0.4.18  MIT  [9f3c36d2b7]
 regex-syntax 0.8.11  MIT  [9f3c36d2b7]
@@ -540,7 +540,7 @@ simple-dns 0.13.1  MIT  [3b409ab4be]
 simplecss 0.2.2  MIT  [8c861dd282]
 siphasher 1.0.4  MIT  [43c5faf310]
 skrifa 0.42.1  MIT  [bf2e8d8653]
-skrifa 0.44.0  MIT  [a14737d831]
+skrifa 0.49.0  MIT  [a14737d831]
 slab 0.4.12  MIT  [96f019e8ab]
 slotmap 1.1.1  Zlib  [ecf1536e34]
 smallstr 0.3.1  MIT  [26c7bcef21]
@@ -675,9 +675,9 @@ uuid 1.29.2  MIT  [459ceba57b]
 vcpkg 0.2.15  MIT  [ea64987275]
 vello_common 0.0.8  MIT  [006e1704b0]
 vello_common 0.0.9  MIT  [006e1704b0]
-vello_common 0.2.0  MIT  [006e1704b0]
+vello_common 0.4.0  MIT  [006e1704b0]
 vello_cpu 0.0.8  MIT  [006e1704b0]
-vello_cpu 0.2.0  MIT  [006e1704b0]
+vello_cpu 0.4.0  MIT  [006e1704b0]
 version-compare 0.2.1  MIT  [9da3c3aca5]
 version_check 0.9.5  MIT  [cfcb552ef0]
 walkdir 2.5.0  MIT  [dd445710e6, 4c8990add9]
@@ -751,6 +751,7 @@ xkeysym 0.2.1  MIT  [6f606a6773]
 xml-rs 0.8.29  MIT  [8318ca6678]
 xmlwriter 0.1.0  MIT  [3b742ee731]
 xmp-writer 0.3.3  MIT  [218fc8c155]
+xxhash-rust 0.8.21  BSL-1.0  [3cba29011b]
 yaml-rust 0.4.5  MIT  [c1cda7c65e]
 yeslogic-fontconfig-sys 6.0.1  MIT  [6ad52ea8fe]
 yoke 0.8.4  Unicode-3.0  [22a4bc7551]
@@ -783,7 +784,7 @@ zvariant_utils 4.2.0  MIT  [ce3a260309]
 License texts
 -------------
 
-=== [std:MIT] used by: accesskit 0.25.2 (Copyright The AccessKit contributors), accesskit_atspi_common 0.21.1 (Copyright The AccessKit contributors), accesskit_consumer 0.39.2 (Copyright The AccessKit contributors), accesskit_unix 0.24.1 (Copyright The AccessKit contributors), accesskit_windows 0.35.2 (Copyright The AccessKit contributors), comemo-macros 0.5.1 (Copyright Laurenz <laurmaedje@gmail.com>), ecolor 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Andreas Reich <reichandreas@gmx.de>), eframe 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui-wgpu 0.37.0 (Copyright Nils Hasenbanck <nils@hasenbanck.de>, embotech <opensource@embotech.com>, Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui-winit 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui_glow 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui_system_font_provider 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), emath 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), enum-assoc 1.4.2 (Copyright Griffin O'Neill <gsoneill1003@gmail.com>), epaint 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), epaint_default_fonts 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), fluent-langneg 0.13.1 (Copyright Zibi Braniecki <gandalf@mozilla.com>), glidesort 0.1.2 (Copyright Orson Peters <orsonpeters@gmail.com>), intl_pluralrules 7.0.2 (Copyright Kekoa Riggin <kekoariggin@gmail.com>, Zibi Braniecki <zbraniecki@mozilla.com>), iroh 1.5.0 (Copyright dignifiedquire <me@dignifiedquire.com>, n0 team), iroh-base 1.5.0 (Copyright n0 team), iroh-dns 1.5.0 (Copyright n0 team), iroh-metrics-derive 1.0.1 (Copyright Frando <franz@n0.computer>, n0 team), iroh-relay 1.5.0 (Copyright n0 team), krilla 0.8.2 (Copyright Laurenz Stampfl <laurenz.stampfl@gmail.com>), krilla-svg 0.8.1 (Copyright Laurenz Stampfl <laurenz.stampfl@gmail.com>), n0-error-macros 1.0.3 (Copyright Frando <franz@n0.computer>, n0 team), netwatch 0.20.2 (Copyright n0 team), profiling 1.0.18 (Copyright Philip Degarmo <aclysma@gmail.com>), wasmi 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_collections 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_core 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_ir 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmparser 0.239.0 (Copyright Yury Delendik <ydelendik@mozilla.com>), webview2-com 0.39.1 (Copyright the webview2-com authors), webview2-com-macros 0.8.1 (Copyright the webview2-com-macros authors), webview2-com-sys 0.39.1 (Copyright the webview2-com-sys authors), yrs 0.28.2 (Copyright Kevin Jahns <kevin.jahns@pm.me>, Bartosz Sypytkowski <b.sypytkowski@gmail.com>)
+=== [std:MIT] used by: accesskit 0.25.2 (Copyright The AccessKit contributors), accesskit_atspi_common 0.21.1 (Copyright The AccessKit contributors), accesskit_consumer 0.39.2 (Copyright The AccessKit contributors), accesskit_unix 0.24.1 (Copyright The AccessKit contributors), accesskit_windows 0.35.2 (Copyright The AccessKit contributors), comemo-macros 0.5.1 (Copyright Laurenz <laurmaedje@gmail.com>), ecolor 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Andreas Reich <reichandreas@gmx.de>), eframe 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui-wgpu 0.38.0 (Copyright Nils Hasenbanck <nils@hasenbanck.de>, embotech <opensource@embotech.com>, Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui-winit 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui_glow 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui_system_font_provider 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), emath 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), enum-assoc 1.4.2 (Copyright Griffin O'Neill <gsoneill1003@gmail.com>), epaint 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), epaint_default_fonts 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), fluent-langneg 0.13.1 (Copyright Zibi Braniecki <gandalf@mozilla.com>), glidesort 0.1.2 (Copyright Orson Peters <orsonpeters@gmail.com>), intl_pluralrules 7.0.2 (Copyright Kekoa Riggin <kekoariggin@gmail.com>, Zibi Braniecki <zbraniecki@mozilla.com>), iroh 1.5.0 (Copyright dignifiedquire <me@dignifiedquire.com>, n0 team), iroh-base 1.5.0 (Copyright n0 team), iroh-dns 1.5.0 (Copyright n0 team), iroh-metrics-derive 1.0.1 (Copyright Frando <franz@n0.computer>, n0 team), iroh-relay 1.5.0 (Copyright n0 team), krilla 0.8.2 (Copyright Laurenz Stampfl <laurenz.stampfl@gmail.com>), krilla-svg 0.8.1 (Copyright Laurenz Stampfl <laurenz.stampfl@gmail.com>), n0-error-macros 1.0.3 (Copyright Frando <franz@n0.computer>, n0 team), netwatch 0.20.2 (Copyright n0 team), profiling 1.0.18 (Copyright Philip Degarmo <aclysma@gmail.com>), wasmi 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_collections 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_core 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_ir 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmparser 0.239.0 (Copyright Yury Delendik <ydelendik@mozilla.com>), webview2-com 0.39.1 (Copyright the webview2-com authors), webview2-com-macros 0.8.1 (Copyright the webview2-com-macros authors), webview2-com-sys 0.39.1 (Copyright the webview2-com-sys authors), yrs 0.28.2 (Copyright Kevin Jahns <kevin.jahns@pm.me>, Bartosz Sypytkowski <b.sypytkowski@gmail.com>)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -3361,7 +3362,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [067e103a44] used by: comrak 0.59.0
+=== [067e103a44] used by: comrak 1.4.0
 
 Copyright (c) 2017–2025, Comrak contributors
 
@@ -5200,7 +5201,7 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-=== [3d5c57ca5b] used by: egui_dock 0.22.0
+=== [3d5c57ca5b] used by: egui_dock 0.23.0
 
 MIT License
 
@@ -5479,11 +5480,11 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [std:OFL-1.1] used by: epaint_default_fonts 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>)
+=== [std:OFL-1.1] used by: epaint_default_fonts 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>)
 
 Font license; the full text is in the bundled fonts section below.
 
-=== [std:Ubuntu-font-1.0] used by: epaint_default_fonts 0.37.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>)
+=== [std:Ubuntu-font-1.0] used by: epaint_default_fonts 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>)
 
 Font license; the full text is in the bundled fonts section below.
 
@@ -5543,7 +5544,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [3cba29011b] used by: error-code 3.4.0, ryu 1.0.23
+=== [3cba29011b] used by: error-code 3.4.0, ryu 1.0.23, xxhash-rust 0.8.21
 
 Boost Software License - Version 1.0 - August 17th, 2003
 
@@ -5925,7 +5926,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [a14737d831] used by: font-types 0.12.7, read-fonts 0.41.0, skrifa 0.44.0
+=== [a14737d831] used by: font-types 0.12.7, read-fonts 0.46.0, skrifa 0.49.0
 
 Copyright (c) 2019 Fontations Developers
 
@@ -6001,7 +6002,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [c222bc85d1] used by: fontique 0.11.1
+=== [c222bc85d1] used by: fontique 0.13.0
 
 Copyright 2024 the Parley Authors
 
@@ -6499,7 +6500,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [66aca94184] used by: glifo 0.1.1, glifo 0.3.0
+=== [66aca94184] used by: glifo 0.1.1, glifo 0.5.0
 
 Copyright 2025 the Vello Authors
 
@@ -6786,7 +6787,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== [01386f3fe3] used by: harfrust 0.12.0, rustybuzz 0.20.1
+=== [01386f3fe3] used by: harfrust 0.15.0, rustybuzz 0.20.1
 
 The MIT License (MIT)
 
@@ -8454,7 +8455,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== [da1f013055] used by: notify 8.2.2
+=== [da1f013055] used by: notify 9.0.0
 
 Creative Commons CC0 1.0 Universal
 
@@ -8498,7 +8499,7 @@ For these and/or other purposes and motivations, and without any expectation of 
 
      d. Affirmer understands and acknowledges that Creative Commons is not a party to this document and has no duty or obligation with respect to this CC0 or use of the Work.
 
-=== [1404004339] used by: notify-types 2.3.0
+=== [1404004339] used by: notify-types 2.3.1
 
 Copyright (c) 2023 Notify Contributors
 
@@ -15843,7 +15844,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [006e1704b0] used by: vello_common 0.0.8, vello_common 0.0.9, vello_common 0.2.0, vello_cpu 0.0.8, vello_cpu 0.2.0
+=== [006e1704b0] used by: vello_common 0.0.8, vello_common 0.0.9, vello_common 0.4.0, vello_cpu 0.0.8, vello_cpu 0.4.0
 
 Copyright 2020 the Vello Authors
 

@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn flowchart_renders_and_scales() {
         let r = render(&job("flowchart LR\n A-->B")).unwrap();
-        assert!(r.dims[0] > 20 && r.image.size[0] as u32 >= r.dims[0]);
+        assert!(r.dims[0] > 20 && r.image.resolution()[0] as u32 >= r.dims[0]);
     }
 
     #[test]
@@ -340,7 +340,7 @@ mod tests {
         j.w_pts = 100.0;
         j.ppp = 1.0;
         let r = render(&j).unwrap();
-        assert!(r.dims[0] > 100 && r.image.size[0] <= 101);
+        assert!(r.dims[0] > 100 && r.image.resolution()[0] <= 101);
     }
 
     #[test]
@@ -413,12 +413,12 @@ mod tests {
     fn zoomed_raster_is_sharper_and_capped() {
         let mut j = job("flowchart LR\n A-->B");
         let base = render(&j).unwrap();
-        j.px_w = Some(base.image.size[0] as f32 * 3.0);
+        j.px_w = Some(base.image.resolution()[0] as f32 * 3.0);
         let z = render(&j).unwrap();
-        assert!(z.image.size[0] > base.image.size[0] * 2 && z.dims == base.dims);
+        assert!(z.image.resolution()[0] > base.image.resolution()[0] * 2 && z.dims == base.dims);
         j.px_w = Some(1e6);
         let big = render(&j).unwrap();
-        let [w, h] = big.image.size;
+        let [w, h] = big.image.resolution();
         assert!(w as f32 <= ZOOM_SIDE && h as f32 <= ZOOM_SIDE);
         assert!(w * h <= ZOOM_PIXELS as usize + w + h, "{w}x{h}");
     }
@@ -431,12 +431,12 @@ mod tests {
             "flowchart TD\n  A[Start] --> B[Docs]",
         ] {
             let img = render(&job(src)).unwrap().image;
-            let [w, h] = img.size;
-            let bg = img.pixels[0];
-            let used = |x: usize| (0..h).any(|y| img.pixels[y * w + x] != bg);
+            let [w, h] = img.resolution();
+            let bg = img.pixels()[0];
+            let used = |x: usize| (0..h).any(|y| img.pixels()[y * w + x] != bg);
             let left = (0..w).find(|&x| used(x)).unwrap();
             let right = w - 1 - (0..w).rev().find(|&x| used(x)).unwrap();
-            let rows = |y: usize| (0..w).any(|x| img.pixels[y * w + x] != bg);
+            let rows = |y: usize| (0..w).any(|x| img.pixels()[y * w + x] != bg);
             let top = (0..h).find(|&y| rows(y)).unwrap();
             let bottom = h - 1 - (0..h).rev().find(|&y| rows(y)).unwrap();
             assert!(
@@ -494,19 +494,19 @@ mod tests {
             j.ppp = 1.0;
             let r = render(&j).unwrap();
             let (sx, sy) = (
-                r.image.size[0] as f32 / r.text.size[0],
-                r.image.size[1] as f32 / r.text.size[1],
+                r.image.resolution()[0] as f32 / r.text.size[0],
+                r.image.resolution()[1] as f32 / r.text.size[1],
             );
             assert!(!r.text.labels.is_empty());
             for l in &r.text.labels {
                 let (mut n, mut cx, mut cy) = (0.0, 0.0, 0.0);
                 for y in (l.rect.min.y * sy) as usize
-                    ..=((l.rect.max.y * sy) as usize).min(r.image.size[1] - 1)
+                    ..=((l.rect.max.y * sy) as usize).min(r.image.resolution()[1] - 1)
                 {
                     for x in (l.rect.min.x * sx) as usize
-                        ..=((l.rect.max.x * sx) as usize).min(r.image.size[0] - 1)
+                        ..=((l.rect.max.x * sx) as usize).min(r.image.resolution()[0] - 1)
                     {
-                        let c = r.image.pixels[y * r.image.size[0] + x];
+                        let c = r.image.pixels()[y * r.image.resolution()[0] + x];
                         if c.r() > 180 && c.g() > 180 {
                             (n, cx, cy) = (n + 1.0, cx + x as f32, cy + y as f32);
                         }

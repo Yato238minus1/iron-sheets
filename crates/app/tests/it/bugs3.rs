@@ -63,7 +63,7 @@ fn sidebar_grows_back_after_window_shrink() {
 }
 
 fn pixel(img: &egui::ColorImage, p: egui::Pos2) -> egui::Color32 {
-    img.pixels[(p.y as usize) * img.width() + p.x as usize]
+    img.pixels()[(p.y as usize) * img.width() + p.x as usize]
 }
 
 #[test]

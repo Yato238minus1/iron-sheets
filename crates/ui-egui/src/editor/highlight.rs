@@ -262,6 +262,7 @@ fn overlay(secs: &mut Vec<LayoutSection>, decos: &mut [Deco], fmts: &Formats) {
             }
             secs.push(LayoutSection {
                 leading_space: if at == a { s.leading_space } else { 0.0 },
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(at)..ByteIndex(end),
                 format,
             });
@@ -494,6 +495,7 @@ fn build_job(
             }
             _ => job.sections.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(at)..ByteIndex(end),
                 format: fmts.slots[slot as usize].clone(),
             }),
@@ -811,6 +813,7 @@ fn push_section(
         }
         _ => out.push(LayoutSection {
             leading_space: 0.0,
+            wrap_indent: 0.0,
             byte_range: ByteIndex(a)..ByteIndex(b),
             format: fmts.slots[slot as usize].clone(),
         }),
@@ -850,6 +853,7 @@ fn emit_line_sections<T: Copy>(
             if span_end > start {
                 out.push(LayoutSection {
                     leading_space: 0.0,
+                    wrap_indent: 0.0,
                     byte_range: ByteIndex(0)..ByteIndex(0),
                     format: fmts.slots[slot_of(tok) as usize].clone(),
                 });
@@ -896,6 +900,7 @@ fn emit_code_sections(
         };
         out.push(LayoutSection {
             leading_space: 0.0,
+            wrap_indent: 0.0,
             byte_range: ByteIndex(0)..ByteIndex(0),
             format: fmts.slots[slot as usize].clone(),
         });
@@ -1178,6 +1183,7 @@ impl<'a> IncrementalSource<'a> {
                     .filter(|s| s.byte_range.end.0 > a && s.byte_range.start.0 < z)
                     .map(|s| LayoutSection {
                         leading_space: 0.0,
+                        wrap_indent: 0.0,
                         byte_range: ByteIndex(s.byte_range.start.0.max(a) - a)
                             ..ByteIndex(s.byte_range.end.0.min(z) - a),
                         format: s.format.clone(),
@@ -1186,6 +1192,7 @@ impl<'a> IncrementalSource<'a> {
                 if secs.is_empty() {
                     secs.push(LayoutSection {
                         leading_space: 0.0,
+                        wrap_indent: 0.0,
                         byte_range: ByteIndex(0)..ByteIndex(z - a),
                         format: self.plain.clone(),
                     });
@@ -1230,6 +1237,7 @@ fn restyle_range(secs: &mut Vec<LayoutSection>, r: &Range<usize>, f: impl Fn(&mu
         }
         let mut mid = LayoutSection {
             leading_space: if a < x { 0.0 } else { s.leading_space },
+            wrap_indent: 0.0,
             byte_range: ByteIndex(x)..ByteIndex(y),
             format: s.format.clone(),
         };
@@ -1238,6 +1246,7 @@ fn restyle_range(secs: &mut Vec<LayoutSection>, r: &Range<usize>, f: impl Fn(&mu
         if y < b {
             secs.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(y)..ByteIndex(b),
                 format: s.format,
             });
@@ -1426,6 +1435,7 @@ impl super::paragraphs::Sections for IncrementalSource<'_> {
                     if out.is_empty() {
                         out.push(LayoutSection {
                             leading_space: 0.0,
+                            wrap_indent: 0.0,
                             byte_range: ByteIndex(0)..ByteIndex(0),
                             format: self.plain.clone(),
                         });
@@ -1522,6 +1532,7 @@ impl IncrementalSource<'_> {
             }),
             _ => out.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(0)..ByteIndex(end - start),
                 format: self.plain.clone(),
             }),
@@ -1564,6 +1575,7 @@ impl BigSource<'_> {
         let Some(hl) = self.hl else {
             out.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(0)..ByteIndex(end - start),
                 format: self.plain.clone(),
             });
@@ -1577,6 +1589,7 @@ impl BigSource<'_> {
             if let Some(&(_, tok)) = toks.first() {
                 out.push(LayoutSection {
                     leading_space: 0.0,
+                    wrap_indent: 0.0,
                     byte_range: ByteIndex(0)..ByteIndex(0),
                     format: self.fmts.slots[md_slot(tok) as usize].clone(),
                 });
@@ -1601,6 +1614,7 @@ impl BigSource<'_> {
                 }
                 _ => out.push(LayoutSection {
                     leading_space: 0.0,
+                    wrap_indent: 0.0,
                     byte_range: ByteIndex(at - start)..ByteIndex(e - start),
                     format: self.fmts.slots[slot as usize].clone(),
                 }),
@@ -1856,6 +1870,7 @@ mod tests {
         let f = TextFormat::default();
         let sec = |a: usize, b: usize| LayoutSection {
             leading_space: 0.0,
+            wrap_indent: 0.0,
             byte_range: ByteIndex(a)..ByteIndex(b),
             format: f.clone(),
         };
@@ -2317,6 +2332,7 @@ mod tests {
         let f = TextFormat::simple(FontId::monospace(12.0), Color32::WHITE);
         let sec = |a: usize, b: usize| LayoutSection {
             leading_space: 0.0,
+            wrap_indent: 0.0,
             byte_range: ByteIndex(a)..ByteIndex(b),
             format: f.clone(),
         };
@@ -2360,6 +2376,7 @@ mod tests {
         let f = TextFormat::simple(FontId::monospace(12.0), Color32::WHITE);
         let mut secs = vec![LayoutSection {
             leading_space: 0.0,
+            wrap_indent: 0.0,
             byte_range: ByteIndex(0)..ByteIndex(10),
             format: f,
         }];
@@ -2839,6 +2856,7 @@ mod tests {
         for (a, b) in [(0, 3), (3, 4), (4, 6)] {
             split.sections.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(a)..ByteIndex(b),
                 format: fmt.clone(),
             });

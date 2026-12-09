@@ -665,7 +665,7 @@ pub fn apply_ui_colors(v: &mut egui::Visuals, u: &UiColors) {
         v.widgets.open.weak_bg_fill = color32(u.hovered_bg);
         v.widgets.open.bg_fill = color32(u.hovered_bg);
         v.widgets.open.fg_stroke.color = color32(u.hovered_text);
-        v.code_bg_color = color32(u.inactive_bg);
+        v.code.bg_color = color32(u.inactive_bg);
     }
 }
 

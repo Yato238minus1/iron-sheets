@@ -765,7 +765,7 @@ impl DrawingView {
         }
         let r = self.view.rect(area, size, 1.0);
         let need_px = (r.width() * ppp).ceil();
-        if need_px > base.size()[0] as f32 * 1.15 {
+        if need_px > base.resolution()[0] as f32 * 1.15 {
             let bucket = tiles::zoom_bucket(need_px, size.into());
             let have_tex = self.zoom_tex.as_ref().is_some_and(|(b, _)| *b == bucket);
             let have_job = self.zoom_rx.as_ref().is_some_and(|(b, _)| *b == bucket);
@@ -883,7 +883,7 @@ mod tests {
         };
         let out = rasterise_job(&job).unwrap_or_else(|_| panic!("expected valid raster"));
         assert!(out.dims[0] >= 100 && out.dims[1] >= 60);
-        assert!(out.image.size[0] >= 100);
+        assert!(out.image.resolution()[0] >= 100);
 
         let empty_job = RasterJob {
             source: Some(r#"{"type":"excalidraw","elements":[]}"#.into()),
@@ -908,9 +908,10 @@ mod tests {
         };
         let out = rasterise_job(&job).unwrap_or_else(|_| panic!("expected a raster"));
         assert!(
-            out.image.size[0] as f32 <= MAX_SIDE && out.image.size[1] as f32 <= MAX_SIDE,
+            out.image.resolution()[0] as f32 <= MAX_SIDE
+                && out.image.resolution()[1] as f32 <= MAX_SIDE,
             "{:?}",
-            out.image.size
+            out.image.resolution()
         );
         let zoom = rasterise_job(&RasterJob {
             px_w: Some(8192.0),
@@ -918,7 +919,7 @@ mod tests {
         })
         .unwrap_or_else(|_| panic!("expected a raster"));
         assert!(
-            zoom.image.size[0] * zoom.image.size[1]
+            zoom.image.resolution()[0] * zoom.image.resolution()[1]
                 <= ZOOM_PIXELS as usize + 2 * ZOOM_SIDE as usize
         );
     }

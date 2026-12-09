@@ -105,9 +105,9 @@ fn now_stamp() -> String {
 
 fn write_png(dir: &Path, img: &ColorImage, stamp: &str) -> Result<String, String> {
     let mut png = Vec::new();
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let rgba: Vec<u8> = img
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|c| c.to_srgba_unmultiplied())
         .collect();

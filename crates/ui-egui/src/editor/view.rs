@@ -3790,6 +3790,7 @@ mod tests {
             out.clear();
             out.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: egui::text::ByteIndex(0)..egui::text::ByteIndex(end - start),
                 format: self.base_format(),
             });

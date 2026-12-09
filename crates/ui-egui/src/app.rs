@@ -839,8 +839,8 @@ impl App {
                 self.shot_requested = true;
                 let done = self.shot_done.clone();
                 ctx.request_screenshot(move |img| {
-                    let [w, h] = img.size;
-                    let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    let [w, h] = img.resolution();
+                    let bytes: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
                     match image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
                         Some(i) => match i.save(&path) {
                             Ok(()) => eprintln!("screenshot saved: {}", path.display()),
@@ -1049,7 +1049,10 @@ mod atlas_tests {
             ui.label("x");
         });
         out.textures_delta.clear();
-        assert_eq!(ctx.fonts(|f| f.font_image_size())[0], super::ATLAS_SIDE);
+        assert_eq!(
+            ctx.fonts(|f| f.font_image_resolution())[0],
+            super::ATLAS_SIDE
+        );
         assert_eq!(ctx.input(|i| i.max_texture_side), super::ATLAS_SIDE);
     }
 }

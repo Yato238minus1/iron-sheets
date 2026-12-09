@@ -421,9 +421,9 @@ fn emphasis_matches_comrak() {
         let (mut st, mut em, mut sg) = (false, false, false);
         for n in root.descendants() {
             match n.data().value {
-                NodeValue::Strikethrough => st = true,
-                NodeValue::Emph => em = true,
-                NodeValue::Strong => sg = true,
+                NodeValue::Strikethrough(_) => st = true,
+                NodeValue::Emph(_) => em = true,
+                NodeValue::Strong(_) => sg = true,
                 _ => {}
             }
         }

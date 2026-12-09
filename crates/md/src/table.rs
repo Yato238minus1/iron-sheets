@@ -40,11 +40,18 @@ pub enum Move {
     Edit(Edits),
 }
 
+fn pipes(b: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let mut escaped = false;
+    b.iter().enumerate().filter_map(move |(i, &c)| {
+        let hit = c == b'|' && !escaped;
+        escaped = c == b'\\' && !escaped;
+        hit.then_some(i)
+    })
+}
+
 fn split(line: &str, off: usize) -> Vec<Cell> {
     let b = line.as_bytes();
-    let pipes: Vec<usize> = memchr::memchr_iter(b'|', b)
-        .filter(|&i| i == 0 || b[i - 1] != b'\\')
-        .collect();
+    let pipes: Vec<usize> = pipes(b).collect();
     let lead = line.len() - line.trim_start_matches([' ', '\t']).len();
     let end = line.trim_end_matches([' ', '\t']).len();
     let opens = pipes.first() == Some(&lead);
@@ -79,11 +86,7 @@ fn split(line: &str, off: usize) -> Vec<Cell> {
 pub fn columns(line: &str) -> usize {
     let b = line.as_bytes();
     let (mut n, mut first, mut last) = (0, 0, 0);
-    for (i, _) in b
-        .iter()
-        .enumerate()
-        .filter(|&(i, &c)| c == b'|' && (i == 0 || b[i - 1] != b'\\'))
-    {
+    for i in pipes(b) {
         if n == 0 {
             first = i;
         }
