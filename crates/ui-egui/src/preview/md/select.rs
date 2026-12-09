@@ -231,6 +231,40 @@ fn inl_text(inl: &Inlines) -> String {
     out
 }
 
+pub fn find_text(doc: &Document) -> (String, Vec<usize>) {
+    let mut s = String::new();
+    let mut starts = Vec::with_capacity(doc.blocks.len());
+    for b in &doc.blocks {
+        starts.push(s.len());
+        match &b.kind {
+            BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => s.push_str(&i.text),
+            BlockKind::Code { text, .. } => s.push_str(text.trim_end_matches('\n')),
+            BlockKind::Table { header, rows, .. } => {
+                for (k, c) in header.iter().chain(rows.iter().flatten()).enumerate() {
+                    if k > 0 {
+                        s.push('\t');
+                    }
+                    s.push_str(&c.text);
+                }
+            }
+            _ => {}
+        }
+        s.push('\n');
+    }
+    (s, starts)
+}
+
+pub fn match_block(
+    starts: &[usize],
+    matches: &[iron_sheets_app_core::editor::find_model::Match],
+    cur: usize,
+) -> Option<(usize, usize)> {
+    let m = matches.get(cur)?;
+    let blk = starts.partition_point(|&s| s <= m.b.start).checked_sub(1)?;
+    let first = matches.partition_point(|x| x.b.start < starts[blk]);
+    Some((blk, cur - first))
+}
+
 pub fn block_text(b: &Block) -> String {
     match &b.kind {
         BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => inl_text(i),
@@ -453,6 +487,22 @@ pub fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_text_holds_the_rendered_text_of_each_block() {
+        let doc = iron_sheets_md::parse(
+            "# Head *x*\n\nSome **bold** text\n\n```rs\nfn a()\n```\n\n| a | b |\n|-|-|\n| c | d |\n\n$$x$$\n",
+        );
+        let (t, starts) = find_text(&doc);
+        assert_eq!(t, "Head x\nSome bold text\nfn a()\na\tb\tc\td\n\n");
+        assert_eq!(starts, [0, 7, 22, 29, 37]);
+        let m = |a: usize| iron_sheets_app_core::editor::find_model::Match { b: a..a + 1, c: a..a + 1 };
+        let ms = [m(1), m(8), m(12), m(31), m(35)];
+        assert_eq!(match_block(&starts, &ms, 0), Some((0, 0)));
+        assert_eq!(match_block(&starts, &ms, 2), Some((1, 1)));
+        assert_eq!(match_block(&starts, &ms, 4), Some((3, 1)));
+        assert_eq!(match_block(&starts, &ms, 5), None);
+    }
 
     fn p(blk: usize, seg: usize, ch: usize) -> Pos {
         Pos { blk, seg, ch }

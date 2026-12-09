@@ -316,16 +316,19 @@ fn bench_search(c: &mut Criterion) {
         text: "markdown".into(),
         case_sensitive: false,
         whole_word: false,
+        regex: false,
     };
     let q_ascii_cs = SearchQuery {
         text: "markdown".into(),
         case_sensitive: true,
         whole_word: false,
+        regex: false,
     };
     let q_utf8_ci = SearchQuery {
         text: "äpfel".into(),
         case_sensitive: false,
         whole_word: false,
+        regex: false,
     };
 
     let _ = search_files(&ascii_paths, &q_ascii_ci, &cancel, 5000);

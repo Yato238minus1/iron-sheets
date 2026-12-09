@@ -32,6 +32,7 @@ pub mod settings;
 pub mod sidebar;
 pub(crate) mod skeleton;
 pub mod state;
+pub mod regex_help;
 pub mod statusbar;
 pub mod sysfont;
 pub mod tab_ui;

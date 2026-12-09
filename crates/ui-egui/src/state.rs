@@ -45,6 +45,7 @@ pub struct EguiUi {
     #[cfg(feature = "kanban")]
     pub kanban: crate::kanban::Boards,
     pub split_shadows: rustc_hash::FxHashMap<u64, iron_sheets_app_core::tabs::Tab>,
+    pub regex_help: bool,
 }
 
 pub type AppState = iron_sheets_app_core::state::AppState<EguiUi>;

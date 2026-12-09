@@ -592,3 +592,66 @@ fn preview_long_literal_code() {
         );
     }
 }
+
+#[test]
+fn find_in_preview_5000_line_code_block() {
+    let fx = Fx::new();
+    let mut text = String::from("# Code\n\n```rs\n");
+    for i in 0..5000 {
+        text.push_str(&format!("let value_{i} = sample(e, here) + 1; // the line\n"));
+    }
+    text.push_str("```\n");
+    let p = fx.notes().join("Code.md");
+    std::fs::write(&p, &text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let st = &mut h.state_mut().app().state;
+    st.indexer.wait_idle(Duration::from_secs(10));
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    settle_laid(&mut h);
+    let base: Vec<Duration> = (0..30).map(|_| frame(&mut h, vec![], 1100.0)).collect();
+    h.state_mut().app().state.commands.push(Command::FindInNote);
+    for _ in 0..5 {
+        frame(&mut h, vec![], 1100.0);
+    }
+    frame(&mut h, vec![Event::Text("e".into())], 1100.0);
+    for _ in 0..50 {
+        frame(&mut h, vec![], 1100.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let idle: Vec<Duration> = (0..30).map(|_| frame(&mut h, vec![], 1100.0)).collect();
+    let wheel = || Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    let mut scroll = Vec::new();
+    for _ in 0..30 {
+        h.event(Event::PointerMoved(egui::pos2(700.0, 400.0)));
+        scroll.push(frame(&mut h, vec![Event::PointerMoved(egui::pos2(700.0, 400.0)), wheel()], 1100.0));
+    }
+    let hits = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .md_preview
+        .hits
+        .iter()
+        .filter(|(_, k)| k.starts_with("find"))
+        .count();
+    eprintln!(
+        "[find in preview, 5000-line code block, query e] no find {}; find idle {}; find scrolling {}; find hits {hits}",
+        med(base),
+        med(idle),
+        med(scroll)
+    );
+}

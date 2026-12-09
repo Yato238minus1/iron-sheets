@@ -232,3 +232,39 @@ fn files_panel_initial_focus_and_escape_returns_to_editor() {
         "Esc in FilesPanel returns focus to editor"
     );
 }
+
+#[test]
+fn search_regex_toggle_finds_patterns_and_shows_bad_ones_inline() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
+    wait(&mut h, "index", |s| s.indexer.index().read().len() >= 8);
+    st(&mut h)
+        .commands
+        .push(Command::SetSidebarView(SidebarView::Search));
+    settle(&mut h);
+    h.get_by_label("Regular expression").click();
+    settle(&mut h);
+    assert!(st(&mut h).ui.search.regex);
+    h.get_by_label("Search in workspace").click();
+    h.event(Event::Text(r"\[\[(Ideas|Reading)".into()));
+    wait(&mut h, "regex search", |s| s.ui.search.status_finished());
+    settle(&mut h);
+    shot(&mut h, "search_regex_hits");
+    let (hits, _) = st(&mut h).ui.search.counts();
+    assert!(hits >= 3, "{hits} links to Ideas or Reading");
+    assert_eq!(st(&mut h).ui.search.error(), None);
+    h.get_by_label("Search in workspace").click();
+    h.event(Event::Text("(".into()));
+    wait(&mut h, "error", |s| s.ui.search.error().is_some());
+    settle(&mut h);
+    shot(&mut h, "search_regex_error");
+    assert_eq!(st(&mut h).ui.search.counts(), (0, 0));
+    assert!(
+        h.query_by_label_contains("Invalid regular expression").is_some(),
+        "the error is shown inline"
+    );
+    h.get_by_label("Regular expression").click();
+    wait(&mut h, "plain search", |s| {
+        s.ui.search.error().is_none() && s.ui.search.status_finished()
+    });
+}

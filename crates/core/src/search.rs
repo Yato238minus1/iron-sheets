@@ -1,5 +1,6 @@
 use memchr::memmem;
 use parking_lot::Mutex;
+use regex::{Regex, RegexBuilder};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -12,6 +13,7 @@ pub struct SearchQuery {
     pub text: String,
     pub case_sensitive: bool,
     pub whole_word: bool,
+    pub regex: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +51,29 @@ struct Matcher<'q> {
     needle: String,
     finder: memmem::Finder<'static>,
     needle_ascii: bool,
+    re: Option<Regex>,
+}
+
+fn compile(query: &SearchQuery) -> Result<Regex, String> {
+    RegexBuilder::new(&query.text)
+        .case_insensitive(!query.case_sensitive)
+        .multi_line(true)
+        .crlf(true)
+        .size_limit(1 << 20)
+        .dfa_size_limit(1 << 20)
+        .build()
+        .map_err(|e| {
+            let full = e.to_string();
+            let last = full.lines().last().unwrap_or(&full);
+            last.strip_prefix("error: ").unwrap_or(last).to_string()
+        })
+}
+
+pub fn check(query: &SearchQuery) -> Result<(), String> {
+    if query.regex && !query.text.is_empty() {
+        compile(query)?;
+    }
+    Ok(())
 }
 
 impl<'q> Matcher<'q> {
@@ -56,6 +81,11 @@ impl<'q> Matcher<'q> {
         if query.text.is_empty() {
             return None;
         }
+        let re = if query.regex {
+            Some(compile(query).ok()?)
+        } else {
+            None
+        };
         let needle: String = if query.case_sensitive {
             query.text.clone()
         } else {
@@ -68,6 +98,7 @@ impl<'q> Matcher<'q> {
             needle,
             finder,
             needle_ascii,
+            re,
         })
     }
 
@@ -92,6 +123,16 @@ impl<'q> Matcher<'q> {
         fold: &mut FoldScratch,
         mut f: impl FnMut(usize, usize) -> bool,
     ) {
+        if let Some(re) = &self.re {
+            for m in re.find_iter(text) {
+                let lead = m.as_str().bytes().take_while(|b| matches!(b, b'\r' | b'\n'));
+                let st = m.start() + lead.count();
+                if st < m.end() && self.word_ok(text, st, m.end()) && !f(st, m.end()) {
+                    return;
+                }
+            }
+            return;
+        }
         if self.query.case_sensitive {
             for s in self.finder.find_iter(text.as_bytes()) {
                 let e = s + self.needle.len();
@@ -192,7 +233,8 @@ fn make_hit(
     if let Some(l) = line.strip_suffix('\r') {
         line = l;
     }
-    let (ms, me) = (s - line_start, (e - line_start).min(line.len()));
+    let ms = (s - line_start).min(line.len());
+    let me = (e - line_start).clamp(ms, line.len());
     let col = line[..ms].chars().count() as u32;
     let (mut ws, mut we) = (0, line.len());
     if line.chars().count() > WINDOW_TOTAL {
@@ -256,9 +298,16 @@ fn search_one(
         if memchr::memchr(0, &scratch.bytes[..scratch.bytes.len().min(8192)]).is_some() {
             return hits;
         }
-        String::from_utf8_lossy(&scratch.bytes)
+        let t = String::from_utf8_lossy(&scratch.bytes);
+        if m.re.is_some() && t.contains("\r\n") {
+            std::borrow::Cow::Owned(t.replace("\r\n", "\n"))
+        } else {
+            t
+        }
     };
     let t: &str = &text;
+    #[cfg(test)]
+    assert!(!t.contains("PANIC_SEARCH"), "injected");
     let (mut line_no, mut line_start, mut pos) = (0u32, 0usize, 0usize);
     let mut shared: Option<Arc<Path>> = None;
     m.find_all(t, &mut scratch.fold, |s, e| {
@@ -338,8 +387,15 @@ fn search_chunks(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobError {
+    Regex(String),
+    Crashed(String),
+}
+
 pub struct SearchJob {
     hits: Arc<Mutex<Vec<SearchHit>>>,
+    failed: Arc<Mutex<Option<JobError>>>,
     done: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
 }
@@ -355,25 +411,52 @@ impl SearchJob {
         let hits = Arc::new(Mutex::new(Vec::new()));
         let done = Arc::new(AtomicBool::new(false));
         let cancel = Arc::new(AtomicBool::new(false));
-        let (h, d, c) = (hits.clone(), done.clone(), cancel.clone());
+        let failed = Arc::new(Mutex::new(None));
+        let (h, d, c, fl) = (hits.clone(), done.clone(), cancel.clone(), failed.clone());
         let spawned = std::thread::Builder::new()
             .name("iron-sheets-search".into())
             .spawn(move || {
-                search_chunks(&paths, &open, &query, &c, max_hits, |batch| {
-                    h.lock().extend(batch);
+                if let Err(e) = check(&query) {
+                    *fl.lock() = Some(JobError::Regex(e));
+                    d.store(true, Ordering::Release);
                     notify();
-                });
+                    return;
+                }
+                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    search_chunks(&paths, &open, &query, &c, max_hits, |batch| {
+                        h.lock().extend(batch);
+                        notify();
+                    })
+                }));
+                if let Err(e) = run {
+                    let msg = e
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| e.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "internal error".into());
+                    *fl.lock() = Some(JobError::Crashed(msg));
+                }
                 d.store(true, Ordering::Release);
                 notify();
             });
-        if spawned.is_err() {
+        if let Err(e) = spawned {
+            *failed.lock() = Some(JobError::Crashed(e.to_string()));
             done.store(true, Ordering::Release);
         }
-        SearchJob { hits, done, cancel }
+        SearchJob {
+            hits,
+            failed,
+            done,
+            cancel,
+        }
     }
 
     pub fn poll(&self) -> Vec<SearchHit> {
         std::mem::take(&mut *self.hits.lock())
+    }
+
+    pub fn failed(&self) -> Option<JobError> {
+        self.failed.lock().clone()
     }
 
     pub fn finished(&self) -> bool {
@@ -396,7 +479,93 @@ mod tests {
             text: t.into(),
             case_sensitive: cs,
             whole_word: ww,
+            regex: false,
         }
+    }
+
+    fn rx(t: &str, cs: bool, ww: bool) -> SearchQuery {
+        SearchQuery {
+            regex: true,
+            ..q(t, cs, ww)
+        }
+    }
+
+    fn matched(h: &SearchHit) -> &str {
+        &h.line_text[h.match_range.start as usize..h.match_range.end as usize]
+    }
+
+    #[test]
+    fn regex_finds_patterns_with_case_and_word_toggles() {
+        let (_t, v) = setup();
+        let no = AtomicBool::new(false);
+        let h = search_files(&v, &rx("hel+o_?\\w*", false, false), &no, 100);
+        let got: Vec<_> = h.iter().map(matched).collect();
+        assert_eq!(
+            got,
+            [
+                "Hello", "hello", "HELLO", "hello", "Hello", "helloworld", "hello_x", "hello"
+            ]
+        );
+        assert_eq!(
+            search_files(&v, &rx("^Hello", true, false), &no, 100).len(),
+            1,
+            "case-sensitive, ^ anchors at each line start"
+        );
+        assert_eq!(
+            search_files(&v, &rx("hel+o", false, true), &no, 100).len(),
+            6
+        );
+        let u = search_files(&v, &rx("ä\\w+", false, false), &no, 100);
+        assert_eq!(u.iter().map(matched).collect::<Vec<_>>(), ["Äpfel", "äpfel"]);
+        assert!(search_files(&v, &rx("z*", false, false), &no, 100).is_empty());
+    }
+
+    #[test]
+    fn regex_matches_on_crlf_line_breaks_never_panic() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("c.md");
+        std::fs::write(&p, "a\r\nb c\r\n\r\nd\n").unwrap();
+        let no = AtomicBool::new(false);
+        for (re, want) in [
+            ("\\s", vec![(1, " ")]),
+            ("\\n", vec![]),
+            ("\\W", vec![(1, " ")]),
+            ("\\s+d", vec![(3, "d")]),
+            ("c\\s+", vec![(1, "c")]),
+        ] {
+            let h = search_files(std::slice::from_ref(&p), &rx(re, false, false), &no, 100);
+            let got: Vec<(u32, &str)> = h.iter().map(|x| (x.line, matched(x))).collect();
+            assert_eq!(got, want, "{re}");
+        }
+    }
+
+    #[test]
+    fn regex_line_ends_and_line_breaks_match_crlf_files_like_lf_ones() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("c.md");
+        std::fs::write(&p, "foo\r\nbar\r\nfox\r\n").unwrap();
+        let no = AtomicBool::new(false);
+        for (re, want) in [
+            ("foo$", vec![(0, "foo")]),
+            ("foo\\nbar", vec![(0, "foo")]),
+            ("o.$", vec![(0, "oo"), (2, "ox")]),
+            ("r$", vec![(1, "r")]),
+        ] {
+            let h = search_files(std::slice::from_ref(&p), &rx(re, true, false), &no, 100);
+            let got: Vec<(u32, &str)> = h.iter().map(|x| (x.line, matched(x))).collect();
+            assert_eq!(got, want, "{re}");
+        }
+    }
+
+    #[test]
+    fn bad_or_huge_regex_is_an_error_not_a_panic() {
+        assert!(check(&rx("(unclosed", false, false)).is_err());
+        assert!(check(&rx("a{1000}{1000}{1000}", false, false)).is_err());
+        assert!(check(&rx("ok+", false, false)).is_ok());
+        assert!(check(&q("(unclosed", false, false)).is_ok());
+        let (_t, v) = setup();
+        let no = AtomicBool::new(false);
+        assert!(search_files(&v, &rx("(unclosed", false, false), &no, 100).is_empty());
     }
 
     fn setup() -> (tempfile::TempDir, Vec<PathBuf>) {
@@ -539,6 +708,42 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_panic_in_the_search_thread_finishes_the_job_with_an_error() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("p.md");
+        std::fs::write(&p, "PANIC_SEARCH hello").unwrap();
+        let job = SearchJob::start(
+            vec![p],
+            OpenTexts::new(),
+            q("hello", false, false),
+            100,
+            Arc::new(|| {}),
+        );
+        for _ in 0..500 {
+            if job.finished() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(job.finished());
+        assert!(matches!(job.failed(), Some(JobError::Crashed(e)) if e.contains("injected")));
+        let job = SearchJob::start(
+            vec![],
+            OpenTexts::new(),
+            rx("(", false, false),
+            100,
+            Arc::new(|| {}),
+        );
+        for _ in 0..500 {
+            if job.finished() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(job.failed(), Some(JobError::Regex(_))));
     }
 
     #[test]

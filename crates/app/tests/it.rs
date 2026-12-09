@@ -53,6 +53,10 @@ mod embeds;
 #[cfg(feature = "excalidraw")]
 #[path = "it/excalidraw.rs"]
 mod excalidraw;
+#[path = "it/find_keep.rs"]
+mod find_keep;
+#[path = "it/find_preview.rs"]
+mod find_preview;
 #[path = "it/find_regex.rs"]
 mod find_regex;
 #[path = "it/fixes.rs"]

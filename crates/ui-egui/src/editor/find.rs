@@ -11,6 +11,37 @@ pub struct Find {
     focus_replace: bool,
     stale: bool,
     pub refocus: Option<Id>,
+    preview: Option<Rendered>,
+    reveal: bool,
+}
+
+struct Rendered {
+    path: std::path::PathBuf,
+    version: u64,
+    text: String,
+    starts: Vec<usize>,
+}
+
+const PREVIEW_VERSION: u64 = 1 << 63;
+
+pub struct PreviewFind {
+    pub hl: iron_sheets_app_core::editor::find_model::Highlighter,
+    pub current: Option<(usize, usize)>,
+    pub reveal: Option<usize>,
+}
+
+fn source<'a>(
+    rendered: &'a Option<Rendered>,
+    state: &'a AppState,
+    ti: usize,
+    preview: bool,
+) -> Option<(&'a str, u64, bool)> {
+    if preview {
+        let r = rendered.as_ref()?;
+        return Some((r.text.as_str(), r.version | PREVIEW_VERSION, false));
+    }
+    let d = state.docs.get(&state.tabs.tabs.get(ti)?.path)?;
+    Some((d.text.as_str(), d.version, !d.read_only))
 }
 
 fn field_id() -> Id {
@@ -31,6 +62,8 @@ struct Actions {
     lost_enter: bool,
     from_replace: bool,
     bar_had_focus: bool,
+    changed: bool,
+    regex: bool,
 }
 
 impl Actions {
@@ -40,13 +73,15 @@ impl Actions {
 }
 
 impl Find {
-    pub fn open_for(&mut self, tab_id: u64, selection: Option<&str>) {
+    pub fn open_for(&mut self, tab_id: u64, selection: Option<&str>, regex: bool) {
         self.model.open_for(tab_id, selection);
+        self.model.regex = regex;
         self.focus_field = true;
     }
 
-    pub fn open_replace(&mut self, tab_id: u64, selection: Option<&str>) {
+    pub fn open_replace(&mut self, tab_id: u64, selection: Option<&str>, regex: bool) {
         self.model.open_replace_for(tab_id, selection);
+        self.model.regex = regex;
         self.focus_field = false;
         self.focus_replace = true;
     }
@@ -55,8 +90,9 @@ impl Find {
         self.model.shown_for(tab_id)
     }
 
-    fn select_current(&mut self, ui: &Ui, state: &mut AppState, ti: usize) {
-        if self.model.select_current(state, ti) {
+    fn select_current(&mut self, ui: &Ui, state: &mut AppState, ti: usize, preview: bool) {
+        self.reveal |= preview;
+        if preview || self.model.select_current(state, ti) {
             let id = if ui.memory(|m| m.has_focus(replace_id())) {
                 replace_id()
             } else {
@@ -67,27 +103,104 @@ impl Find {
     }
 
     pub fn bar(&mut self, ui: &mut Ui, state: &mut AppState, ti: usize, editor_id: Id) {
+        self.bar_in(ui, state, ti, Some(editor_id), 0);
+    }
+
+    pub fn preview_bar(
+        &mut self,
+        ui: &mut Ui,
+        state: &mut AppState,
+        ti: usize,
+        doc: (u64, &iron_sheets_md::model::Document),
+        from_blk: usize,
+    ) {
+        let path = state.tabs.tabs.get(ti).map(|t| t.path.clone());
+        let Some(path) = path else {
+            return;
+        };
+        let (version, d) = doc;
+        if !self
+            .preview
+            .as_ref()
+            .is_some_and(|r| r.path == path && r.version == version)
+        {
+            let (text, starts) = crate::preview::markdown::find_text(d);
+            self.preview = Some(Rendered {
+                path,
+                version,
+                text,
+                starts,
+            });
+        }
+        let from = self
+            .preview
+            .as_ref()
+            .and_then(|r| r.starts.get(from_blk).copied())
+            .unwrap_or(0);
+        self.bar_in(ui, state, ti, None, from);
+        if let Some(id) = self.refocus.take().filter(|_| self.model.open) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+    }
+
+    pub fn preview_paint(&mut self, preview_only: bool) -> Option<PreviewFind> {
+        let hl = self.model.highlighter()?;
+        let current = self
+            .preview
+            .as_ref()
+            .filter(|_| preview_only)
+            .and_then(|r| crate::preview::markdown::match_block(&r.starts, self.model.matches(), self.model.current_index()));
+        let reveal = current
+            .map(|c| c.0)
+            .filter(|_| std::mem::take(&mut self.reveal));
+        Some(PreviewFind {
+            hl,
+            current,
+            reveal,
+        })
+    }
+
+    fn bar_in(
+        &mut self,
+        ui: &mut Ui,
+        state: &mut AppState,
+        ti: usize,
+        editor_id: Option<Id>,
+        preview_from: usize,
+    ) {
+        let preview = editor_id.is_none();
         let Some(tab) = state.tabs.tabs.get(ti) else {
             return;
         };
-        let from = tab.cursor.as_ref().map_or(0, |r| r.start);
-        let Some(doc) = state.docs.get(&tab.path) else {
+        let from = if preview {
+            preview_from
+        } else {
+            tab.cursor.as_ref().map_or(0, |r| r.start)
+        };
+        let Some((text, version, can_edit)) = source(&self.preview, state, ti, preview) else {
             return;
         };
-        let select = self
-            .model
-            .refresh(&doc.text, doc.version, from, &state.waker);
-        self.stale = self.model.stale(doc.version);
-        let can_edit = !doc.read_only;
+        let select = self.model.refresh(text, version, from, &state.waker);
+        self.stale = self.model.stale(version);
         if select && ui.memory(|m| m.has_focus(field_id()) || m.has_focus(replace_id())) {
-            self.select_current(ui, state, ti);
+            self.select_current(ui, state, ti, preview);
         }
         let mut a = Actions {
             shift: ui.input(|i| i.modifiers.shift),
             ..Actions::default()
         };
-        ui.horizontal_wrapped(|ui| self.controls(ui, state, ti, can_edit, &mut a));
-        let esc_pressed = (a.bar_had_focus || ui.memory(|m| m.has_focus(editor_id)))
+        ui.horizontal_wrapped(|ui| self.controls(ui, can_edit, &mut a));
+        if a.changed {
+            let select = source(&self.preview, state, ti, preview).is_some_and(|(text, version, _)| {
+                self.model.search_from(from, version);
+                self.model.refresh(text, version, from, &state.waker)
+            });
+            if select && ui.memory(|m| m.has_focus(field_id()) || m.has_focus(replace_id())) {
+                self.select_current(ui, state, ti, preview);
+            }
+        }
+        let esc_pressed = (a.bar_had_focus
+            || editor_id.is_some_and(|id| ui.memory(|m| m.has_focus(id))))
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         ui.separator();
         let km = &state.keymap;
@@ -101,13 +214,13 @@ impl Find {
         });
         if a.nav != 0 {
             if self.model.go(a.nav).is_some() {
-                self.select_current(ui, state, ti);
+                self.select_current(ui, state, ti, preview);
             }
             if a.lost_enter {
                 self.refocus.get_or_insert(field_id());
             }
         }
-        if a.do_replace {
+        if a.do_replace && can_edit {
             if self.model.replace_and_select_next(state, ti) {
                 self.refocus.get_or_insert(field_id());
             }
@@ -120,22 +233,21 @@ impl Find {
         if a.from_replace {
             self.refocus = Some(replace_id());
         }
+        if a.regex {
+            state.config.find_regex = self.model.regex;
+            state.touch_config();
+        }
         if a.close || esc_pressed {
             self.model.close();
             self.refocus = None;
-            ui.memory_mut(|m| m.request_focus(editor_id));
+            if let Some(id) = editor_id {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
         }
     }
 
-    fn controls(
-        &mut self,
-        ui: &mut Ui,
-        state: &mut AppState,
-        ti: usize,
-        can_edit: bool,
-        a: &mut Actions,
-    ) {
-        let field = self.query_field(ui, state, ti, a);
+    fn controls(&mut self, ui: &mut Ui, can_edit: bool, a: &mut Actions) {
+        let field = self.query_field(ui, a);
         let aa = ui
             .selectable_label(self.model.case, "Aa")
             .on_hover_text(tr("Match case"));
@@ -152,6 +264,7 @@ impl Find {
         a.touch(&rx);
         if rx.clicked() {
             self.model.toggle_regex();
+            a.regex = true;
             rx.request_focus();
             ui.ctx().request_repaint();
         }
@@ -206,13 +319,7 @@ impl Find {
         }
     }
 
-    fn query_field(
-        &mut self,
-        ui: &mut Ui,
-        state: &mut AppState,
-        ti: usize,
-        a: &mut Actions,
-    ) -> Rect {
+    fn query_field(&mut self, ui: &mut Ui, a: &mut Actions) -> Rect {
         let r = egui::TextEdit::singleline(&mut self.model.query)
             .id(field_id())
             .hint_text(tr("Find"))
@@ -231,21 +338,7 @@ impl Find {
                 st.store(ui.ctx(), field_id());
             }
         }
-        if r.response.changed() {
-            let from = state
-                .tabs
-                .tabs
-                .get(ti)
-                .and_then(|t| t.cursor.as_ref().map(|c| c.start))
-                .unwrap_or(0);
-            let select = state.docs.get(&state.tabs.tabs[ti].path).is_some_and(|d| {
-                self.model.search_from(from, d.version);
-                self.model.refresh(&d.text, d.version, from, &state.waker)
-            });
-            if select && ui.memory(|m| m.has_focus(field_id()) || m.has_focus(replace_id())) {
-                self.select_current(ui, state, ti);
-            }
-        }
+        a.changed |= r.response.changed();
         if r.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             a.lost_enter = true;
             a.nav = if a.shift { -1 } else { 1 };

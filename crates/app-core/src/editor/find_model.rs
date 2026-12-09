@@ -6,6 +6,7 @@ use crate::tabs::Tabs;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;
+use std::hash::BuildHasher;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -185,6 +186,27 @@ fn start(waker: Arc<dyn Waker>) -> Option<Worker> {
     Some(Worker { tx, rx })
 }
 
+#[derive(Clone)]
+pub struct Highlighter {
+    query: String,
+    case: bool,
+    re: Option<Regex>,
+}
+
+impl Highlighter {
+    pub fn key(&self) -> u64 {
+        rustc_hash::FxBuildHasher.hash_one((&self.query, self.case, self.re.is_some()))
+    }
+
+    pub fn chars(&self, text: &str) -> Vec<Range<usize>> {
+        let found = match &self.re {
+            Some(re) => scan_regex(text, re),
+            None => scan(text, &self.query, self.case),
+        };
+        found.into_iter().map(|m| m.c).collect()
+    }
+}
+
 #[derive(Default)]
 pub struct FindModel {
     pub open: bool,
@@ -276,6 +298,26 @@ impl FindModel {
 
     fn regex_ref(&self) -> Option<&Regex> {
         self.compiled.as_ref()?.2.as_ref().ok()
+    }
+
+    pub fn highlighter(&self) -> Option<Highlighter> {
+        if !self.open || self.query.is_empty() {
+            return None;
+        }
+        let re = if self.regex {
+            let (q, case, re) = self.compiled.as_ref()?;
+            if *q != self.query || *case != self.case {
+                return None;
+            }
+            Some(re.as_ref().ok()?.clone())
+        } else {
+            None
+        };
+        Some(Highlighter {
+            query: self.query.clone(),
+            case: self.case,
+            re,
+        })
     }
 
     pub fn matches(&self) -> &[Match] {
@@ -573,6 +615,32 @@ mod tests {
             selected |= f.refresh(text, version, from, &w);
         }
         selected
+    }
+
+    #[test]
+    fn the_highlighter_finds_the_same_text_in_any_string() {
+        let mut f = FindModel {
+            query: "Ab".into(),
+            open: true,
+            ..Default::default()
+        };
+        let h = f.highlighter().expect("plain");
+        assert_eq!(h.chars("xé ab AB"), [3..5, 6..8]);
+        f.case = true;
+        assert_eq!(f.highlighter().expect("case").chars("ab AB Ab"), vec![6..8]);
+        f.regex = true;
+        f.case = false;
+        f.query = "a+b".into();
+        assert!(f.highlighter().is_none(), "no compiled regex yet");
+        sync(&mut f, "aab", 1, 0);
+        assert_eq!(f.highlighter().expect("regex").chars("é AAB b"), vec![2..5]);
+        f.query = "(".into();
+        sync(&mut f, "aab", 2, 0);
+        assert!(f.highlighter().is_none(), "bad regex");
+        f.close();
+        f.query = "ab".into();
+        f.regex = false;
+        assert!(f.highlighter().is_none(), "closed");
     }
 
     #[test]
