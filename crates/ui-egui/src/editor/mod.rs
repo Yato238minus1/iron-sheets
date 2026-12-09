@@ -75,6 +75,17 @@ pub struct EditorState {
     pdf_embeds: FxHashMap<u64, (std::path::PathBuf, u64)>,
     focused_embed: Option<std::path::PathBuf>,
     pub clip_html: Option<fn() -> Option<String>>,
+    ghost: Option<Ghost>,
+}
+
+struct Ghost {
+    frame: u64,
+    tab: u64,
+    at: usize,
+    text: String,
+    paths: Vec<std::path::PathBuf>,
+    os: bool,
+    doc: std::path::PathBuf,
 }
 
 impl EditorState {
@@ -87,6 +98,34 @@ impl EditorState {
             self.cache
                 .retain(|id, _| tab_ids.contains(id) || embed::is_slot(*id));
         }
+    }
+
+    pub fn take_os_drop(
+        &mut self,
+        ctx: &egui::Context,
+        dropped: &[std::path::PathBuf],
+    ) -> Option<(Vec<std::path::PathBuf>, Command)> {
+        let frame = ctx.cumulative_frame_nr();
+        let g = self.ghost.take_if(|g| {
+            g.os && g.frame + 1 >= frame && g.paths.iter().any(|p| dropped.contains(p))
+        })?;
+        let edit = Command::ApplyEdit {
+            path: g.doc,
+            range: g.at..g.at,
+            insert: g.text,
+            select: None,
+        };
+        Some((g.paths, edit))
+    }
+
+    pub fn drop_ghost(&self) -> Option<(u64, usize, &str)> {
+        self.ghost.as_ref().map(|g| (g.tab, g.at, g.text.as_str()))
+    }
+
+    fn live_ghost(&self, tab: u64, frame: u64) -> Option<&Ghost> {
+        self.ghost
+            .as_ref()
+            .filter(|g| g.tab == tab && g.frame + 1 >= frame)
     }
 
     pub fn focused_embed(&self) -> Option<&std::path::Path> {
@@ -474,7 +513,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
             embeds,
         };
         feats.after(ui, state, tab_index, &frame, &canvas, f.visible.clone());
-        tree_drop(ui, state, tab_index, &frame);
+        tree_drop(ui, state, tab_index, &frame, &canvas);
         #[cfg(feature = "git")]
         crate::git_hunk::after_editor(state, tab_index, &frame);
         drop(frame);
@@ -486,7 +525,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
     state.ui.editor_features = feats;
 }
 
-fn tree_drop(ui: &mut egui::Ui, state: &mut AppState, ti: usize, f: &EditorFrame<'_>) {
+fn tree_drop(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    ti: usize,
+    f: &EditorFrame<'_>,
+    canvas: &view::Canvas<'_>,
+) {
+    let Some(tab_id) = state.tabs.tabs.get(ti).map(|t| t.id) else {
+        return;
+    };
+    let old = state.ui.editor.ghost.take_if(|g| g.tab == tab_id);
     let Some(doc) = state
         .tabs
         .tabs
@@ -498,51 +547,87 @@ fn tree_drop(ui: &mut egui::Ui, state: &mut AppState, ti: usize, f: &EditorFrame
     };
     let (path, area) = (doc.path.clone(), f.response.rect);
     let ctx = ui.ctx().clone();
-    if let Some(p) = ctx.pointer_latest_pos().filter(|p| area.contains(*p))
-        && let Some(dragged) = state
-            .ui
-            .files
-            .dragged_path(&ctx)
-            .map(std::path::Path::to_path_buf)
-    {
-        state.ui.files.accept_drop(&ctx);
-        let Some(r) = f.at.caret_rect_near(p, &doc.text) else {
-            return;
+    let tree = state
+        .ui
+        .files
+        .dragged_path(&ctx)
+        .map(std::path::Path::to_path_buf);
+    let roots = &state.workspace.roots;
+    let os = ctx.input(|i| {
+        i.raw
+            .hovered_files
+            .iter()
+            .filter_map(|h| h.path.clone())
+            .filter(|p| roots.iter().any(|r| p.starts_with(r)))
+            .collect::<Vec<_>>()
+    });
+    let dragged = match &tree {
+        Some(t) => vec![t.clone()],
+        None => os,
+    };
+    let pointer = ctx.pointer_latest_pos().filter(|p| area.contains(*p));
+    let mut ghost = None;
+    if let (Some(p), false) = (pointer, dragged.is_empty()) {
+        if tree.is_some() {
+            state.ui.files.accept_drop(&ctx);
+        }
+        let links = match old.as_ref().filter(|g| g.paths == dragged) {
+            Some(g) => Some((g.paths.clone(), g.text.clone())),
+            None => state.indexer.index().try_read().map(|ix| {
+                let (mut paths, mut links) = (Vec::new(), Vec::new());
+                for d in &dragged {
+                    if let Some(l) = wiki_model::dropped_link(&ix, d) {
+                        paths.push(d.clone());
+                        links.push(l);
+                    }
+                }
+                (paths, links.join(" "))
+            }),
         };
-        let stroke = ui.visuals().selection.stroke.color;
-        ui.painter().line_segment(
-            [r.center_top(), r.center_bottom()],
-            egui::Stroke::new(2.0, stroke),
-        );
-        let link = state
-            .indexer
-            .index()
-            .try_read()
-            .and_then(|ix| wiki_model::dropped_link(&ix, &dragged));
-        if let Some(link) = link {
-            let font = egui::TextStyle::Monospace.resolve(ui.style());
-            let galley = ui
-                .painter()
-                .layout_no_wrap(link, font, ui.visuals().text_color());
-            let at = r.right_top() + egui::vec2(4.0, -galley.size().y - 2.0);
-            let bg = egui::Rect::from_min_size(at, galley.size()).expand(3.0);
-            let painter = ui.painter().with_clip_rect(area);
-            painter.rect_filled(bg, 3.0, ui.visuals().extreme_bg_color);
-            painter.rect_stroke(
-                bg,
-                3.0,
-                egui::Stroke::new(1.0, stroke),
-                egui::StrokeKind::Outside,
-            );
-            painter.galley(at, galley, ui.visuals().text_color());
+        let shown = old.as_ref().map(|g| (g.at, g.text.as_str()));
+        if let (Some((paths, text)), Some(at)) = (
+            links.filter(|l| !l.0.is_empty()),
+            canvas
+                .drop_byte(p, shown)
+                .map(|b| floor_boundary(&doc.text, b).min(doc.text.len())),
+        ) {
+            if let Some(r) = canvas.caret_rect(at) {
+                ui.painter().with_clip_rect(area).line_segment(
+                    [r.center_top(), r.center_bottom()],
+                    egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                );
+            }
+            ghost = Some(Ghost {
+                frame: ctx.cumulative_frame_nr(),
+                tab: tab_id,
+                at,
+                text,
+                paths,
+                os: tree.is_none(),
+                doc: path.clone(),
+            });
         }
     }
-    let Some(p) = ctx.pointer_latest_pos() else {
-        return;
-    };
+    let shown = |g: &Option<Ghost>| g.as_ref().map(|g| (g.at, g.text.clone()));
+    if shown(&ghost) != shown(&old) {
+        ctx.request_repaint();
+    }
+    if ghost.is_some() || old.is_some() {
+        state.ui.editor.ghost = ghost;
+    }
     let Some(dropped) = state.ui.files.take_drop(&ctx, area) else {
         return;
     };
+    if let Some(g) = old.filter(|g| g.paths.contains(&dropped)) {
+        state.ui.editor.ghost = None;
+        state.commands.push(Command::ApplyEdit {
+            path,
+            range: g.at..g.at,
+            insert: g.text,
+            select: None,
+        });
+        return;
+    }
     let link = state
         .indexer
         .index()
@@ -564,6 +649,9 @@ fn tree_drop(ui: &mut egui::Ui, state: &mut AppState, ti: usize, f: &EditorFrame
         ));
     };
     let Some(d) = state.docs.get(&path) else {
+        return;
+    };
+    let Some(p) = ctx.pointer_latest_pos() else {
         return;
     };
     let Some(b) =

@@ -740,6 +740,7 @@ impl LineCache {
         src: &dyn Sections,
         at: usize,
         parts: &[(&str, f32)],
+        faint: bool,
     ) -> Option<(usize, Arc<Galley>)> {
         let i = self.unit_of_byte(at);
         let prog = self.prog.as_ref()?;
@@ -773,9 +774,16 @@ impl LineCache {
                 leading_space: 0.0,
                 wrap_indent: 0.0,
                 byte_range: ByteIndex(text.len())..ByteIndex(text.len() + t.len()),
-                format: egui::text::TextFormat {
-                    underline: egui::Stroke::new(w, base.color),
-                    ..base.clone()
+                format: if faint {
+                    egui::text::TextFormat {
+                        color: base.color.gamma_multiply(0.45),
+                        ..base.clone()
+                    }
+                } else {
+                    egui::text::TextFormat {
+                        underline: egui::Stroke::new(w, base.color),
+                        ..base.clone()
+                    }
                 },
             });
             text.push_str(t);
@@ -801,7 +809,7 @@ impl LineCache {
         let job = LayoutJob {
             text,
             sections: out,
-            wrap: prog.job.wrap.clone(),
+            wrap: prog.job.wrap,
             break_on_newline: prog.job.break_on_newline,
             halign: prog.job.halign,
             justify: prog.job.justify,
@@ -1123,7 +1131,7 @@ impl LineCache {
             None => {
                 let pj = LayoutJob {
                     text: unit.to_owned(),
-                    wrap: prog.job.wrap.clone(),
+                    wrap: prog.job.wrap,
                     sections: secs,
                     break_on_newline: prog.job.break_on_newline,
                     halign: prog.job.halign,
@@ -1450,7 +1458,8 @@ impl LineCache {
             }
             let (start, end) = (prog.paras[j].start, prog.paras[j].end);
             let stale = !Self::is_kept(&keep, j)
-                || style_unit(src, text, start, end, wrap, &mut secs).2 != prog.paras[j].key;
+                || style_unit(src, text, start, end, wrap, &mut secs).2 != prog.paras[j].key
+                || src.pending();
             if stale {
                 self.demote(prog, j);
                 changed = true;
@@ -1966,7 +1975,7 @@ mod tests {
             let top = |c: &LineCache| c.ys()[2];
             let before = top(&cache);
             let (i, g) = cache
-                .compose(ui, &Plain, 9, &[("a long preedit that wraps", 1.0)])
+                .compose(ui, &Plain, 9, &[("a long preedit that wraps", 1.0)], false)
                 .expect("composed");
             assert_eq!(i, 1);
             assert!(g.rows.len() > 1, "the preedit wraps");

@@ -2,6 +2,7 @@ use crate::common::*;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::kittest::Queryable;
 use iron_sheets_app_core::command::Command;
+use iron_sheets_core::config::ViewMode;
 use std::time::Duration;
 
 type H = egui_kittest::Harness<'static, Slot>;
@@ -297,4 +298,144 @@ fn the_empty_space_below_the_rows_is_no_drop_target() {
         fx.notes().join("Projects/Plan.md").exists()
             && h.query_by_label("Update links in 1 note?").is_none()
     );
+}
+
+#[test]
+fn dragging_a_note_over_the_editor_shows_the_link_as_ghost_text_and_drop_inserts_it() {
+    for view in [ViewMode::Source, ViewMode::Live] {
+        let (fx, mut h) = setup();
+        h.ctx
+            .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let welcome = fx.notes().join("Welcome.md");
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: welcome.clone(),
+            new_tab: false,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(view));
+        settle(&mut h);
+        let at = "# Welcome\n\nStart".len();
+        let tab = h.state_mut().app().state.tabs.active_tab().expect("tab").id;
+        let target = h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .editor
+            .caret_rect(tab, at)
+            .expect("caret")
+            .center();
+        let src = center(&h, "Reading.md");
+        drag_to(&mut h, src, target);
+        for _ in 0..3 {
+            h.event(Event::PointerMoved(target));
+            h.step();
+        }
+        let ghost = h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .editor
+            .drop_ghost()
+            .map(|(t, a, s)| (t, a, s.to_string()));
+        assert_eq!(ghost, Some((tab, at, "[[Reading]]".to_string())), "{view:?}");
+        shot(&mut h, &format!("links_dnd_ghost_{view:?}"));
+        let ghost_at = |h: &mut H| h.state_mut().app().state.ui.editor.drop_ghost().map(|g| g.1);
+        for _ in 0..3 {
+            h.event(Event::PointerMoved(target + egui::vec2(30.0, 0.0)));
+            h.step();
+        }
+        assert_eq!(ghost_at(&mut h), Some(at), "over the ghost: it stays");
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            h.event(Event::PointerMoved(target + egui::vec2(160.0, 0.0)));
+            h.step();
+            seen.push(ghost_at(&mut h));
+        }
+        assert!(
+            seen[0] != Some(at) && seen.windows(2).all(|w| w[0] == w[1]),
+            "it follows the pointer and holds still: {seen:?}"
+        );
+        for _ in 0..3 {
+            h.event(Event::PointerMoved(target));
+            h.step();
+        }
+        assert_eq!(ghost_at(&mut h), Some(at));
+        let text = |h: &mut H| {
+            h.state_mut()
+                .app()
+                .state
+                .docs
+                .get(&welcome)
+                .map(|d| d.text.clone())
+                .unwrap_or_default()
+        };
+        assert!(!text(&mut h).contains("[[Reading]]"), "nothing inserted while dragging");
+        button(&mut h, target, false);
+        settle(&mut h);
+        assert_eq!(
+            text(&mut h),
+            "# Welcome\n\nStart[[Reading]] with [[Projects/Plan]] and [[Ideas]].\n\n- [ ] task one\n- [x] task two\n",
+            "{view:?}"
+        );
+        assert!(h.state_mut().app().state.ui.editor.drop_ghost().is_none());
+    }
+}
+
+#[test]
+fn the_ghost_shows_in_either_editor_of_a_split_view() {
+    let (fx, mut h) = setup();
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let st = &mut h.state_mut().app().state;
+    st.config.split_each_half = true;
+    st.commands.push(Command::OpenPath {
+        path: fx.notes().join("Welcome.md"),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    let t = st.tabs.active_tab_mut().expect("tab");
+    t.split_modes = (ViewMode::Source, ViewMode::Source);
+    let tab = t.id;
+    st.commands.push(Command::SetViewMode(ViewMode::Split));
+    settle(&mut h);
+    let at = "# ".len();
+    for (pane, n) in [(tab, 1), (tab | 1 << 62, 2)] {
+        let target = h
+            .state_mut()
+            .app()
+            .state
+            .ui
+            .editor
+            .caret_rect(pane, at)
+            .expect("both editors are shown")
+            .center();
+        let src = center(&h, "Reading.md");
+        drag_to(&mut h, src, target);
+        for _ in 0..3 {
+            h.event(Event::PointerMoved(target));
+            h.step();
+        }
+        let ghost = h.state_mut().app().state.ui.editor.drop_ghost().map(|g| (g.0, g.1));
+        assert_eq!(ghost, Some((pane, at)), "pane {n}");
+        shot(&mut h, &format!("links_dnd_ghost_split_{n}"));
+        button(&mut h, target, false);
+        settle(&mut h);
+        let text = h
+            .state_mut()
+            .app()
+            .state
+            .docs
+            .get(&fx.notes().join("Welcome.md"))
+            .map(|d| d.text.clone())
+            .unwrap_or_default();
+        assert!(
+            text.starts_with(&format!("# {}Welcome", "[[Reading]]".repeat(n))),
+            "{text}"
+        );
+    }
 }

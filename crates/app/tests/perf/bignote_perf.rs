@@ -300,9 +300,18 @@ fn run(kb: usize) {
 }
 
 fn open_for_typing(fx: &Fx, text: &str) -> H {
+    open_for_typing_with(fx, text, |_| {})
+}
+
+fn open_for_typing_with(
+    fx: &Fx,
+    text: &str,
+    f: impl FnOnce(&mut iron_sheets_core::config::AppConfig),
+) -> H {
     let mut opts = fx.opts(vec![fx.notes()]);
     opts.config.restore_session = false;
     opts.config.show_line_numbers = std::env::var_os("BIGNOTE_NUMBERS").is_some();
+    f(&mut opts.config);
     let p = fx.notes().join("Big.md");
     std::fs::write(&p, text).expect("write");
     let mut h = harness(opts);
@@ -355,9 +364,16 @@ fn median(v: &[Duration]) -> f64 {
 type Series = (Vec<Duration>, Vec<Duration>, Vec<Duration>);
 
 fn keystrokes(kb: usize, n: usize) -> Series {
-    let text = note_of(kb);
+    keystrokes_in(&note_of(kb), n, |_| {})
+}
+
+fn keystrokes_in(
+    text: &str,
+    n: usize,
+    f: impl FnOnce(&mut iron_sheets_core::config::AppConfig),
+) -> Series {
     let fx = Fx::new();
-    let mut h = open_for_typing(&fx, &text);
+    let mut h = open_for_typing_with(&fx, text, f);
     let mut out = (Vec::new(), Vec::new(), Vec::new());
     for k in 0..n {
         let c = if k % 6 == 5 { " " } else { "a" };
@@ -395,6 +411,30 @@ fn keystroke_100k() {
             "100 KB keystroke median {:.2} ms is above 2 ms",
             median(&o.0)
         );
+    }
+}
+
+#[test]
+fn keystroke_indent_guides_100k() {
+    let mut text = String::new();
+    let mut i = 0;
+    while text.len() < 100 * 1024 {
+        text.push_str(&format!(
+            "- item {i}\n  - child {i} with a few more words\n    - grandchild {i}\n      continuation of the grandchild {i}\n\t- tab child {i}\n\n```rust\nfn f{i}() {{\n    if x {{\n        y({i});\n    }}\n}}\n```\n\n"
+        ));
+        i += 1;
+    }
+    for round in 0..3 {
+        for on in [false, true] {
+            let o = keystrokes_in(&text, 120, |c| c.indent_guides = on);
+            eprintln!(
+                "KEYSTROKE 100 KB indented, guides {}, round {round}: keystroke {:.2} ms, following {:.2} ms, idle {:.2} ms",
+                if on { "on " } else { "off" },
+                median(&o.0),
+                median(&o.1),
+                median(&o.2)
+            );
+        }
     }
 }
 

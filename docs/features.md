@@ -584,6 +584,10 @@ Cost, perf profile, 100 KB note (one heading per section), keystroke / caret-dow
 
 Tests: `fold::tests` (app-core), `folding_moves_a_caret_out_of_the_hidden_section_and_toggles_at_the_caret`, `folded_units_take_no_height_or_layout_and_come_back_when_unfolded` (paragraphs), kittest `heading_fold::*` (screenshots `heading_fold_Source`, `heading_fold_Live`, `heading_fold_preview`, `heading_fold_split_sync`). Limits: [issues/ui-heading-fold-limits.md](issues/ui-heading-fold-limits.md).
 
+### Indent guides
+
+Settings > Editor > "Indent guides" (`indent_guides`, off by default): while painting a visible line, the editor reads the leading spaces and tabs of that line's already laid-out galley (so Live mode's substitutions are respected) and draws one 1 px line per full indentation level (tab width) at the glyph x of that level's first column, the height of the line including wrapped rows. No per-keystroke whole-document work: only the lines in view are looked at. Keystroke frame, perf profile, 100 KB note of nested lists and code fences, caret in the middle (`bignote_perf::keystroke_indent_guides_100k`, median of 120, three off/on rounds in one run): before the painting code existed (flag on but inert, loaded machine) off 0.59 / 0.61 / 0.60 vs on 0.58 / 0.60 / 0.60 ms; with the painting off 0.32 / 0.35 / 0.33 vs on 0.34 / 0.37 / 0.33 ms, within noise. `keystroke_100k` (guides off): 0.71 -> 0.40 ms (different machine load; the off path is one bool test per visible line). Screenshots: `indent_guides::indent_guides_paint_in_source_and_live_only_when_on`. Limits: [issues/ui-editor-indent-guides-limits.md](issues/ui-editor-indent-guides-limits.md).
+
 ### Readable line length in the editor, whole-line code background
 
 Settings > Editor > Layout:

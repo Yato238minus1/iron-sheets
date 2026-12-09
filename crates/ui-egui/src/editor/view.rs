@@ -172,6 +172,28 @@ impl Canvas<'_> {
         self.cursor_at(pos).map(|c| c.0)
     }
 
+    pub fn drop_byte(&self, pos: Pos2, ghost: Option<(usize, &str)>) -> Option<usize> {
+        let local = pos - self.origin;
+        let i = self.lines.paragraph_at_y(local.y)?;
+        let r = self.lines.range(i)?;
+        let (y, g) = self.lines.paragraph(i)?;
+        let Some((at, t)) = ghost.filter(|&(at, t)| {
+            r.contains(&at) && g.job.text.len() == r.len() + t.len()
+        }) else {
+            return self.byte_at(pos);
+        };
+        let c = g.cursor_from_pos(local - egui::Vec2::Y * y).index.0;
+        let k = self.text[r.start..at].chars().count();
+        let n = t.chars().count();
+        Some(if c <= k {
+            r.start + byte_of(&self.text[r], c)
+        } else if c < k + n {
+            at
+        } else {
+            r.start + byte_of(&self.text[r], c - n)
+        })
+    }
+
     pub fn cursor_at(&self, pos: Pos2) -> Option<(usize, bool)> {
         let local = pos - self.origin;
         let i = self.lines.paragraph_at_y(local.y)?;
@@ -560,9 +582,11 @@ fn compose(
     let Some(r) = entry.lines.range(unit) else {
         return;
     };
+    let faint = env.ghost.as_ref().is_some_and(|g| std::ptr::eq(g, c));
     let key = rustc_hash::FxBuildHasher.hash_one((
         text.get(r.clone()),
         entry.ver,
+        faint,
         c.at,
         &c.text,
         &c.cursor,
@@ -601,7 +625,7 @@ fn compose(
     );
     let Some((unit, galley)) = src
         .as_ref()
-        .and_then(|src| entry.lines.compose(ui, src, c.at, &parts))
+        .and_then(|src| entry.lines.compose(ui, src, c.at, &parts, faint))
     else {
         return;
     };
@@ -1460,6 +1484,7 @@ struct Env<'a> {
     view_h: f32,
     end_pad: f32,
     block_w: f32,
+    ghost: Option<Composition>,
 }
 
 impl Env<'_> {
@@ -1594,6 +1619,18 @@ pub(super) fn show_tab(
         };
     let mut scroll = std::mem::take(&mut tab.editor_scroll);
     scroll.map = ScrollMap::default();
+    let ghost = editor
+        .live_ghost(tab.id, ui.ctx().cumulative_frame_nr())
+        .filter(|g| {
+            nested.is_none()
+                && tab.composition.is_none()
+                && doc.text.is_char_boundary(g.at)
+        })
+        .map(|g| Composition {
+            at: g.at,
+            text: g.text.clone(),
+            cursor: Some(0..0),
+        });
     let entry = editor
         .cache
         .entry(tab.id)
@@ -1706,6 +1743,7 @@ pub(super) fn show_tab(
         view_h,
         end_pad,
         block_w: if wrap.is_finite() { wrap } else { view_w },
+        ghost,
     };
     let decos = (kind == FileKind::Markdown && modules.decorates()).then_some(Decos {
         reg: &*modules,
@@ -2764,7 +2802,14 @@ fn lay_out(
         entry, ui, &view, kind, style, code_hl, decos, &doc.text, live, relaid,
     )
     .unwrap_or_default();
-    compose(ui, env, decos, p.composition.as_ref(), &doc.text, entry);
+    compose(
+        ui,
+        env,
+        decos,
+        p.composition.as_ref().or(env.ghost.as_ref()),
+        &doc.text,
+        entry,
+    );
     if entry.lines.needs_focus(&view) {
         shift += refocus(entry, ui, &view, kind, style, code_hl, decos).unwrap_or_default();
     }
@@ -3137,7 +3182,7 @@ fn paint(
         clip.y_range(),
     );
     let r = ui.interact(hit, id, Sense::click());
-    if r.hovered() {
+    if r.hovered() || vs.dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     }
     r.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, tr("Note editor")));
@@ -3205,6 +3250,17 @@ fn paint(
             l.paint_labels(ui, canvas.text, r, at, &g, p);
         }
         painter.galley(at, Arc::clone(&g), Color32::PLACEHOLDER);
+        if env.config.indent_guides
+            && !lines.replaced(i)
+            && let Some(r) = lines.range(i)
+            && (r.start == 0 || text.as_bytes().get(r.start - 1) == Some(&b'\n'))
+        {
+            let h = lines
+                .paragraph(i + 1)
+                .map_or(g.rect.height(), |(ny, _)| ny - y);
+            let stroke = egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color);
+            indent_guides(&painter, at, &g, h, env.config.tab_width, stroke);
+        }
         squiggles(&painter, at, &g);
         if let Some(m) = canvas.newline_marker(i, &painted) {
             painter.rect_filled(m.translate(at.to_vec2()), 0.0, visuals.selection.bg_fill);
@@ -3432,6 +3488,34 @@ fn report_scroll(
         || (laid.busy && entry.lines.prefetch_pending(&now, PREFETCH_SCREENS) > 0)
     {
         ui.ctx().request_repaint();
+    }
+}
+
+fn indent_guides(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    g: &Galley,
+    h: f32,
+    tab_width: u8,
+    stroke: egui::Stroke,
+) {
+    let w = usize::from(tab_width.max(1));
+    let (mut col, mut starts) = (0, [0usize; 16]);
+    let mut n = 0;
+    for (ci, c) in g.text().chars().enumerate() {
+        if col % w == 0 && n < starts.len() {
+            starts[n] = ci;
+            n += 1;
+        }
+        col = match c {
+            ' ' => col + 1,
+            '\t' => (col / w + 1) * w,
+            _ => break,
+        };
+    }
+    for &ci in &starts[..n.min(col / w)] {
+        let x = at.x + g.pos_from_cursor(egui::text::CCursor::new(ci)).min.x + 0.5;
+        painter.vline(x, at.y..=at.y + h, stroke);
     }
 }
 

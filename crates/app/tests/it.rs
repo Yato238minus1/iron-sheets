@@ -53,6 +53,8 @@ mod embeds;
 #[cfg(feature = "excalidraw")]
 #[path = "it/excalidraw.rs"]
 mod excalidraw;
+#[path = "it/drag_cursor.rs"]
+mod drag_cursor;
 #[path = "it/find_keep.rs"]
 mod find_keep;
 #[path = "it/find_preview.rs"]
@@ -83,6 +85,8 @@ mod hover;
 mod i18n;
 #[path = "it/icons.rs"]
 mod icons;
+#[path = "it/indent_guides.rs"]
+mod indent_guides;
 #[path = "it/images.rs"]
 mod images;
 #[cfg(feature = "kanban")]

@@ -427,7 +427,7 @@ impl App {
         let st = &mut self.state;
         let zoom = ctx.zoom_factor();
         let tree_drop = st.ui.files.takes_os_drop(ctx);
-        let (close_req, focused, dropped, geom) = ctx.input(|i| {
+        let (close_req, focused, mut dropped, geom) = ctx.input(|i| {
             let v = i.viewport();
             let g = Some(v.inner_rect.unwrap_or_else(|| i.viewport_rect()) * zoom)
                 .filter(|r| r.width() > 0.0)
@@ -455,6 +455,10 @@ impl App {
         if close_req && !st.quit_ok {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             st.commands.push(Command::Quit);
+        }
+        if let Some((linked, edit)) = st.ui.editor.take_os_drop(ctx, &dropped) {
+            st.commands.push(edit);
+            dropped.retain(|p| !linked.contains(p));
         }
         for p in dropped {
             if p.is_dir() {
