@@ -576,6 +576,28 @@ pub fn paste(text: &str, t: &Table, at: usize, clip: &str) -> Edits {
     )
 }
 
+pub fn tsv_of_gfm(clip: &str) -> Option<String> {
+    let clip = clip.trim_matches(['\n', '\r']);
+    let t = parse(clip, 0..clip.len())?;
+    if t.rows.iter().any(|r| !clip[r.line.clone()].contains('|')) {
+        return None;
+    }
+    let rows: Vec<String> = t
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != t.delim)
+        .map(|(_, r)| {
+            r.cells
+                .iter()
+                .map(|c| clip[c.content.clone()].replace("\\|", "|"))
+                .collect::<Vec<_>>()
+                .join("\t")
+        })
+        .collect();
+    Some(rows.join("\n"))
+}
+
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev = '\0';

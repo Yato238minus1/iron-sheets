@@ -423,7 +423,7 @@ impl Live {
             #[cfg(feature = "pdf-view")]
             Look::Pdf { size, .. } => Some(right_of(rect.left() + size.x)),
             Look::Table(t) => Some(egui::pos2(
-                rect.left() + t.width() + 4.0 + side + 2.0,
+                controls_x(t, rect, side) + side + 2.0,
                 rect.center().y - side / 2.0,
             )),
             _ => None,
@@ -671,13 +671,19 @@ impl Live {
 
     pub(super) fn embed_entered(
         &self,
+        text: &str,
         old: usize,
         new: usize,
         down: bool,
     ) -> Option<(usize, bool)> {
         let embed = |at: usize| {
             self.shown_block(at)
-                .filter(|(b, _)| matches!(b.kind, BlockKind::Embed { .. }) && b.range.end >= at)
+                .filter(|(b, _)| {
+                    let end = text
+                        .get(..b.range.end)
+                        .map_or(b.range.end, |t| t.trim_end_matches(['\n', '\r']).len());
+                    matches!(b.kind, BlockKind::Embed { .. }) && end >= at
+                })
                 .map(|(b, _)| b.range.clone())
         };
         if !self.source {
@@ -1313,6 +1319,14 @@ impl Live {
         (at <= end).then_some((b.range.start..end, *k))
     }
 
+    pub(super) fn widget_line(&self, at: usize) -> bool {
+        self.grid_table(at).is_some()
+            || self.shown_block(at).is_some_and(|(b, key)| {
+                matches!(b.kind, BlockKind::Embed { .. })
+                    && matches!(self.looks.get(key), Some(Look::Embed(_)))
+            })
+    }
+
     pub(super) fn grid_table(&self, at: usize) -> Option<Range<usize>> {
         self.grid_at(at).map(|(b, _)| b.range.clone())
     }
@@ -1367,7 +1381,9 @@ fn table_look(
             Some(Look::Table(t)) => Some(t.as_ref()),
             _ => taken.as_deref(),
         };
-        let t = super::live_table::TableLook::new(text, block.clone(), row_h, env.width, donor);
+        let side = env.ctx.global_style().spacing.interact_size.y;
+        let avail = env.width - controls_w(side);
+        let t = super::live_table::TableLook::new(text, block.clone(), row_h, avail, donor);
         looks.insert(key, t.map_or(Look::Source, |t| Look::Table(Box::new(t))));
     }
     if let Some(Look::Table(t)) = looks.get_mut(&key) {
@@ -1536,6 +1552,14 @@ fn grip(
         .and_then(|r| r.inner)
 }
 
+fn controls_w(side: f32) -> f32 {
+    2.0 * side + 8.0
+}
+
+fn controls_x(t: &super::live_table::TableLook, rect: Rect, side: f32) -> f32 {
+    (rect.left() + t.width() + 4.0).min(rect.right() - controls_w(side) + 4.0)
+}
+
 fn table_controls(
     ui: &egui::Ui,
     t: &super::live_table::TableLook,
@@ -1550,7 +1574,7 @@ fn table_controls(
         return None;
     }
     let side = ui.spacing().interact_size.y;
-    let right = rect.left() + t.width() + 4.0;
+    let right = controls_x(t, rect, side);
     let id = |what: &str, n: usize| ui.scope_id().with(("live_table", s, what, n));
     let cell = |k: usize| t.cell_start(i, k).map(|c| s + c);
     let open = |id: egui::Id| egui::Popup::is_id_open(ui.ctx(), id.with("popup"));

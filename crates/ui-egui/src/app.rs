@@ -1022,6 +1022,7 @@ pub fn run(args: RunArgs) -> RunResult {
         options,
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx, opts);
+            app.state.ui.editor.clip_html = Some(crate::os_clip::html);
             app.bench = bench;
             app.bench_full = bench_full;
             app.screenshot = screenshot;

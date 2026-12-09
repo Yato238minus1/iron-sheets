@@ -544,3 +544,21 @@ fn rows_and_columns_move() {
         "| b   |   c | a   |\n| --- | --: | :-- |\n| 2   |   3 | 1   |\n| 5   |   6 | 4   |\n| 8   |   9 | 7   |\n"
     );
 }
+
+#[test]
+fn a_pasted_gfm_table_turns_into_tab_separated_cells() {
+    assert_eq!(
+        tsv_of_gfm("| a | b \\| c |\n|---|:-:|\n| 1 |  |\n").as_deref(),
+        Some("a\tb | c\n1\t")
+    );
+    assert_eq!(tsv_of_gfm("x | y\n--|--\n1 | 2").as_deref(), Some("x\ty\n1\t2"));
+    assert_eq!(tsv_of_gfm("| a |\n|---|\nplain line"), None, "text after the table");
+    assert_eq!(tsv_of_gfm("just | a pipe"), None);
+    let s = "| h | i |\n|---|---|\n| 1 | 2 |\n";
+    let t = tab(s);
+    let clip = tsv_of_gfm("| x | y |\n|---|---|\n| p\\|q | r |").unwrap_or_default();
+    assert_eq!(
+        apply(s, &paste(s, &t, s.find('1').unwrap_or(0), &clip)),
+        "| h    | i   |\n| ---- | --- |\n| x    | y   |\n| p\\|q | r   |\n"
+    );
+}

@@ -99,6 +99,7 @@ struct Picked {
     table_op: Option<TableOp>,
     select_all: bool,
     paste: bool,
+    paste_plain: bool,
     copy: bool,
     cut: bool,
     open: Option<bool>,
@@ -210,7 +211,7 @@ pub fn show(
             p.cut = item(ui, editable && has_sel, tr("Cut"), "Ctrl+X".into());
             p.copy = item(ui, has_sel, tr("Copy"), "Ctrl+C".into());
             p.paste = item(ui, editable, tr("Paste"), "Ctrl+V".into());
-            p.paste |= item(
+            p.paste_plain = item(
                 ui,
                 editable,
                 tr("Paste as plain text"),
@@ -262,7 +263,7 @@ pub fn show(
         });
     }
     let acted =
-        p.cut || p.copy || p.paste || p.select_all || p.op.is_some() || p.table_op.is_some();
+        p.cut || p.copy || p.paste || p.paste_plain || p.select_all || p.op.is_some() || p.table_op.is_some();
     if let Some(o) = p.table_op {
         state.commands.push(Command::Table(o));
     }
@@ -275,6 +276,9 @@ pub fn show(
     if p.paste {
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+    if p.paste_plain {
+        crate::editor::request_plain_paste(ui.ctx());
     }
     if let (Some(new_tab), Some(link)) = (p.open, link) {
         state.commands.push(match link {
