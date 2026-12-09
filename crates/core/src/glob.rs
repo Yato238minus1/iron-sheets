@@ -33,6 +33,21 @@ impl ExcludeSet {
         self.name_pats.iter().any(|p| glob_match(p, name))
             || self.path_pats.iter().any(|p| glob_match(p, rel))
     }
+
+    pub fn matches_within(&self, rel: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let mut end = 0;
+        for name in rel.split('/') {
+            end += name.len();
+            if self.matches(&rel[..end], name) {
+                return true;
+            }
+            end += 1;
+        }
+        false
+    }
 }
 
 pub fn glob_match(pat: &str, text: &str) -> bool {
@@ -268,5 +283,16 @@ mod tests {
         assert!(s.matches("build/out/a/b", "b"));
         assert!(!s.matches("src/a.md", "a.md"));
         assert!(ExcludeSet::new::<&str>(&[]).is_empty());
+    }
+
+    #[test]
+    fn matches_within_checks_every_ancestor() {
+        let s = ExcludeSet::new(&["assets", "/Archive/old"]);
+        assert!(s.matches_within("assets/pic.png"));
+        assert!(s.matches_within("a/b/assets/c/d.md"));
+        assert!(s.matches_within("Archive/old/x.md"));
+        assert!(!s.matches_within("x/Archive/old/x.md"));
+        assert!(!s.matches_within("my assets/x.md"));
+        assert!(!ExcludeSet::default().matches_within("assets/x"));
     }
 }

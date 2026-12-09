@@ -26,7 +26,7 @@ pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: st
     }
 }
 
-pub(super) fn hide_folder(state: &mut CoreMut<'_>, dir: &Path) {
+pub(super) fn hide_folder(state: &mut CoreMut<'_>, dir: &Path, exclude: bool) {
     let Some(rel) = state
         .workspace
         .root_of(dir)
@@ -43,25 +43,34 @@ pub(super) fn hide_folder(state: &mut CoreMut<'_>, dir: &Path) {
         .iter()
         .any(|p| p.contains(['*', '?']) || p.trim() != p.as_ref())
     {
-        state.status.error(fill(
-            tr("Cannot hide {pattern}: add a pattern in Settings > Exclude patterns"),
-            &[("pattern", &pat)],
-        ));
+        let msg = if exclude {
+            tr("Cannot exclude {pattern}: add a pattern in Settings > Exclude patterns")
+        } else {
+            tr("Cannot hide {pattern}: add a pattern in Settings > Hidden folders")
+        };
+        state.status.error(fill(msg, &[("pattern", &pat)]));
         return;
     }
-    if state.config.exclude_globs.contains(&pat) {
+    let list = if exclude {
+        &mut state.config.exclude_globs
+    } else {
+        &mut state.config.tree_hide_globs
+    };
+    if list.contains(&pat) {
         return;
     }
+    list.push(pat.clone());
     if state.tree.focus().is_some_and(|f| f.starts_with(dir)) {
         state.tree.set_focus(None);
     }
-    state.config.exclude_globs.push(pat.clone());
     state.touch_config();
     crate::settings_model::apply_inner(state, false);
-    state.status.info(fill(
-        tr("Hidden: {pattern} (Settings > Exclude patterns)"),
-        &[("pattern", &pat)],
-    ));
+    let msg = if exclude {
+        tr("Excluded: {pattern} (Settings > Exclude patterns)")
+    } else {
+        tr("Hidden: {pattern} (Settings > Hidden folders)")
+    };
+    state.status.info(fill(msg, &[("pattern", &pat)]));
 }
 
 pub fn poll_trash<U>(state: &mut AppState<U>) {
@@ -166,13 +175,99 @@ pub(super) fn trash_confirmed(state: &mut CoreMut<'_>, path: PathBuf) {
 }
 
 pub(super) fn reveal(state: &mut CoreMut<'_>, p: PathBuf) {
-    let dir = if p.is_dir() { p } else { parent_of(&p) };
-    if let Err(e) = open::that_detached(dir) {
+    if let Err(e) = select_in_file_manager(p) {
         state.status.error(fill(
             tr("Cannot open file manager: {error}"),
             &[("error", &e.to_string())],
         ));
     }
+}
+
+#[cfg(windows)]
+fn select_in_file_manager(p: PathBuf) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("explorer");
+    if p.parent().is_some() {
+        let mut arg = std::ffi::OsString::from("/select,\"");
+        arg.push(p.as_os_str());
+        arg.push("\"");
+        cmd.raw_arg(arg);
+    } else {
+        cmd.arg(p.as_os_str());
+    }
+    cmd.spawn().map(drop)
+}
+
+#[cfg(target_os = "linux")]
+fn select_in_file_manager(p: PathBuf) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("iron-sheets-reveal".into())
+        .spawn(move || {
+            if !show_items(&p) {
+                let _ = open::that_detached(parent_of(&p));
+            }
+        })
+        .map(drop)
+}
+
+#[cfg(target_os = "linux")]
+fn show_items(p: &Path) -> bool {
+    use std::process::{Command, Stdio};
+    const FM: &str = "org.freedesktop.FileManager1";
+    const OBJ: &str = "/org/freedesktop/FileManager1";
+    const METHOD: &str = "org.freedesktop.FileManager1.ShowItems";
+    let uri = file_uri(p);
+    let run = |c: &mut Command| {
+        c.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+    };
+    let dbus_send = run(Command::new("dbus-send").args([
+        "--session",
+        "--print-reply",
+        &format!("--dest={FM}"),
+        OBJ,
+        METHOD,
+        &format!("array:string:{uri}"),
+        "string:",
+    ]));
+    match dbus_send {
+        Ok(ok) => ok,
+        Err(_) => run(Command::new("gdbus").args([
+            "call",
+            "--session",
+            "--dest",
+            FM,
+            "--object-path",
+            OBJ,
+            "--method",
+            METHOD,
+            &format!("['{uri}']"),
+            "",
+        ]))
+        .unwrap_or(false),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn select_in_file_manager(p: PathBuf) -> std::io::Result<()> {
+    open::that_detached(parent_of(&p))
+}
+
+#[cfg(unix)]
+pub(super) fn file_uri(p: &Path) -> String {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut s = String::from("file://");
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            s.push(b as char);
+        } else {
+            let _ = write!(s, "%{b:02X}");
+        }
+    }
+    s
 }
 
 pub(super) fn open_external(state: &mut CoreMut<'_>, p: &Path) {

@@ -1384,7 +1384,7 @@ fn reopening_a_note_without_a_target_restores_where_it_was_left() {
 }
 
 #[test]
-fn hide_folder_excludes_just_that_folder_once() {
+fn exclude_folder_excludes_just_that_folder_once() {
     let (_d, mut state) =
         crate::test_support::state_with(&[("a/sub/x.md", "x"), ("b/sub/y.md", "y")]);
     let dir = state.vault_path("a/sub");
@@ -1394,7 +1394,7 @@ fn hide_folder_excludes_just_that_folder_once() {
         let _ = execute(
             &mut state,
             &mut TestPlatform,
-            Command::HideFolder(dir.clone()),
+            Command::ExcludeFolder(dir.clone()),
         );
     }
     assert_eq!(state.config.exclude_globs.len(), before + 1);
@@ -1402,19 +1402,52 @@ fn hide_folder_excludes_just_that_folder_once() {
         state.config.exclude_globs.last().map(String::as_str),
         Some("/a/sub")
     );
+    assert!(state.config.tree_hide_globs.is_empty());
     assert_eq!(state.tree.focus(), None);
     let set = iron_sheets_core::glob::ExcludeSet::new(&state.config.exclude_globs);
     assert!(set.matches("a/sub", "sub"));
     assert!(!set.matches("b/sub", "sub"));
     let root = state.workspace.roots[0].clone();
-    let _ = execute(&mut state, &mut TestPlatform, Command::HideFolder(root));
+    let _ = execute(&mut state, &mut TestPlatform, Command::ExcludeFolder(root));
     assert_eq!(state.config.exclude_globs.len(), before + 1, "a root stays");
     let wild = state.vault_path("draft?");
-    let _ = execute(&mut state, &mut TestPlatform, Command::HideFolder(wild));
+    let _ = execute(&mut state, &mut TestPlatform, Command::ExcludeFolder(wild));
     assert_eq!(
         state.config.exclude_globs.len(),
         before + 1,
         "a glob character is refused"
+    );
+}
+
+#[test]
+fn hide_folder_hides_it_in_the_tree_but_keeps_it_indexed() {
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("assets/pic.md", "x"), ("Note.md", "![[pic]]")]);
+    let dir = state.vault_path("assets");
+    let excludes = state.config.exclude_globs.clone();
+    for _ in 0..2 {
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::HideFolder(dir.clone()),
+        );
+    }
+    assert_eq!(state.config.tree_hide_globs, ["/assets"]);
+    assert_eq!(state.config.exclude_globs, excludes, "not excluded");
+    state.tree.wait_idle();
+    let names: Vec<String> = state
+        .tree
+        .rows()
+        .iter()
+        .map(|r| r.entry.name.clone())
+        .collect();
+    assert!(!names.iter().any(|n| n == "assets"), "{names:?}");
+    assert!(names.iter().any(|n| n == "Note.md"), "{names:?}");
+    assert!(state.indexer.wait_idle(std::time::Duration::from_secs(10)));
+    let ix = state.indexer.index();
+    assert!(
+        ix.read().resolve("pic", None).is_some(),
+        "links still resolve"
     );
 }
 
@@ -1533,3 +1566,12 @@ fn folding_moves_a_caret_out_of_the_hidden_section_and_toggles_at_the_caret() {
     fold(&mut state, crate::fold::FoldOp::None);
     assert!(heads(&state).is_empty());
 }
+
+#[test]
+fn file_uri_percent_encodes_everything_but_path_characters() {
+    assert_eq!(
+        super::files::file_uri(Path::new("/home/a b/Ü#1.md")),
+        "file:///home/a%20b/%C3%9C%231.md"
+    );
+}
+

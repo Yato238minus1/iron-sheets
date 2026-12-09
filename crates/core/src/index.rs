@@ -1326,18 +1326,6 @@ fn plausible_rel(rel: &str) -> bool {
             .all(|c| !c.is_empty() && c != "." && c != ".." && !bad_char(c))
 }
 
-fn rel_excluded(excludes: &ExcludeSet, rel: &str) -> bool {
-    let mut end = 0;
-    for name in rel.split('/') {
-        end += name.len();
-        if excludes.matches(&rel[..end], name) {
-            return true;
-        }
-        end += 1;
-    }
-    false
-}
-
 fn pipeline<I: Send, T: Send>(
     pool: &rayon::ThreadPool,
     inputs: Vec<I>,
@@ -1469,7 +1457,7 @@ fn walk(start: Vec<DirJob>, excludes: &ExcludeSet, progress: Option<&Progress<'_
                 for e in rd.flatten() {
                     let name = e.file_name();
                     let name = name.to_string_lossy();
-                    if name.starts_with('.') {
+                    if name.starts_with('.') || crate::tree::os_hidden_entry(&e) {
                         continue;
                     }
                     let Ok(ft) = e.file_type() else { continue };
@@ -1808,7 +1796,7 @@ impl Worker {
                 let Some(Some(root)) = root_map.get(it.root as usize).copied() else {
                     continue;
                 };
-                if !excludes.is_empty() && rel_excluded(&excludes, &it.rel) {
+                if excludes.matches_within(&it.rel) {
                     continue;
                 }
                 h.prepared.push(Prepared::new(
@@ -2271,11 +2259,13 @@ impl Worker {
         };
         let was_override = self.overrides.remove(path);
         let md = std::fs::symlink_metadata(path);
-        let is_dir = md.as_ref().is_ok_and(|m| m.is_dir());
+        let hidden = !is_root && md.as_ref().is_ok_and(crate::tree::os_hidden);
+        let is_dir = !hidden && md.as_ref().is_ok_and(|m| m.is_dir());
         if is_dir {
             return self.rescan_subtree(path);
         }
         let is_file = match &md {
+            _ if hidden => false,
             Ok(m) if m.is_file() => true,
             Ok(m) if m.file_type().is_symlink() => {
                 std::fs::metadata(path).is_ok_and(|m| m.is_file())
@@ -2537,7 +2527,7 @@ mod tests {
         assert_eq!(ix.resolve("Lead", None), Some(root_lead));
         assert!(ix.remove(Path::new("/r1/Trail .md")));
         assert_eq!(ix.resolve("Trail", None), None);
-        assert!(ix.by_stem.get("trail").is_none());
+        assert!(!ix.by_stem.contains_key("trail"));
     }
 
     #[test]

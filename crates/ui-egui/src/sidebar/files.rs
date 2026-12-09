@@ -22,6 +22,7 @@ pub struct FilesPanel {
     pending_reveal: Option<PathBuf>,
     visible: std::ops::Range<usize>,
     hover: Option<(PathBuf, std::time::Instant)>,
+    dates: RowDates,
     scroll_top: bool,
     anim: Option<TreeAnim>,
     drag: Option<Drag>,
@@ -93,6 +94,7 @@ struct Drag {
     is_dir: bool,
     cancelled: bool,
     frame: u64,
+    hinted: bool,
 }
 
 struct TreeAnim {
@@ -185,6 +187,7 @@ struct TreeFrame {
     new_dir: Option<PathBuf>,
     hide_exts: Vec<String>,
     ellipsis: f32,
+    indent: f32,
     #[cfg(feature = "git")]
     git_snap: Option<std::sync::Arc<iron_sheets_app_core::git::GitSnapshot>>,
 }
@@ -229,6 +232,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     let frame = ctx.cumulative_frame_nr();
     drag_upkeep(&mut state.ui.files, &ctx, frame);
+    drag_out(state, &ctx);
     let drag_ptr = state
         .ui
         .files
@@ -319,6 +323,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         link_row: link_mark(state, &ctx),
         hide_exts: state.config.tree_hide_exts.clone(),
         ellipsis: state.config.tree_ellipsis_pct.min(100) as f32 / 100.0,
+        indent: state.config.tree_indent.clamp(4, 40) as f32,
         #[cfg(feature = "git")]
         git_snap: iron_sheets_app_core::git::GitModule::of(state)
             .map(|g| std::sync::Arc::clone(g.snapshot())),
@@ -440,6 +445,15 @@ fn take_reveal(state: &mut AppState, row_h: f32) -> Option<f32> {
     let p = state.ui.files.pending_reveal.clone()?;
     if let Some(r) = state.tree.reveal(&p) {
         state.ui.files.pending_reveal = None;
+        if state
+            .tree
+            .rows()
+            .get(r)
+            .is_some_and(|row| row.entry.is_dir && row.entry.path == p)
+        {
+            state.ui.files.clicked_dir = Some(p.clone());
+            state.ui.files.pending_focus = Some((p, 4));
+        }
         if r < state.ui.files.visible.start || r + 1 >= state.ui.files.visible.end {
             return Some((r as f32 - 3.0).max(0.0) * row_h);
         }
@@ -463,6 +477,38 @@ fn drag_upkeep(files: &mut FilesPanel, ctx: &egui::Context, frame: u64) {
     if let Some(d) = files.drag.as_mut() {
         d.frame = frame;
         d.cancelled |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
+}
+
+fn drag_out(state: &mut AppState, ctx: &egui::Context) {
+    let Some(d) = state
+        .ui
+        .files
+        .drag
+        .as_mut()
+        .filter(|d| !d.cancelled && !d.hinted)
+    else {
+        return;
+    };
+    if !ctx.input(|i| i.pointer.primary_down()) || !crate::os_drag::outside(ctx) {
+        return;
+    }
+    d.hinted = true;
+    let (path, name) = (d.path.clone(), d.name.clone());
+    match crate::os_drag::drag_out(&path) {
+        Some(r) => {
+            d.cancelled = true;
+            ctx.stop_dragging();
+            if let Err(e) = r {
+                state.status.error(fill(
+                    tr("Could not drag {name} out: {error}"),
+                    &[("name", &name), ("error", &e)],
+                ));
+            }
+        }
+        None => state.status.info(tr(
+            "Dragging out of the window is not supported here: use Copy as file in the item's menu and paste in the file manager",
+        )),
     }
 }
 
@@ -610,10 +656,10 @@ fn viewport_ui(
             ))
         }));
         if let Some(note) = &row.note {
-            note_row(ui, rect, row.depth, note);
+            note_row(ui, rect, (row.depth, f.indent), note);
         } else if row.skeleton {
             let fill = *skel_fill.get_or_insert_with(|| skeleton_fill(ui, f));
-            skeleton_row(ui, rect, all_rows, i, f.row_h, fill);
+            skeleton_row(ui, rect, all_rows, i, (f.row_h, f.indent), fill);
         } else {
             item_row(ui, f, o, &mut state.ui.files, &mut state.docs, row, i, rect);
         }
@@ -651,11 +697,11 @@ fn viewport_ui(
     range
 }
 
-fn guides(ui: &egui::Ui, rect: egui::Rect, depth: u16) {
+fn guides(ui: &egui::Ui, rect: egui::Rect, depth: u16, indent: f32) {
     let guide = ui.visuals().widgets.noninteractive.bg_stroke;
     let gap_y = ui.spacing().item_spacing.y / 2.0;
     for level in 0..depth {
-        let gx = rect.left() + PAD + level as f32 * INDENT + PAD;
+        let gx = rect.left() + PAD + level as f32 * indent + PAD;
         ui.painter().line_segment(
             [
                 pos2(gx, rect.top() - gap_y),
@@ -666,8 +712,13 @@ fn guides(ui: &egui::Ui, rect: egui::Rect, depth: u16) {
     }
 }
 
-fn note_row(ui: &egui::Ui, rect: egui::Rect, depth: u16, note: &iron_sheets_core::tree::RowNote) {
-    guides(ui, rect, depth);
+fn note_row(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    (depth, indent): (u16, f32),
+    note: &iron_sheets_core::tree::RowNote,
+) {
+    guides(ui, rect, depth, indent);
     let text = match note {
         iron_sheets_core::tree::RowNote::Empty => tr("(empty)").to_string(),
         iron_sheets_core::tree::RowNote::Unreadable(e) => fill(
@@ -678,7 +729,7 @@ fn note_row(ui: &egui::Ui, rect: egui::Rect, depth: u16, note: &iron_sheets_core
     let font = egui::TextStyle::Body.resolve(ui.style());
     ui.painter().text(
         pos2(
-            rect.left() + PAD + depth as f32 * INDENT + CHEVRON_W,
+            rect.left() + PAD + depth as f32 * indent + CHEVRON_W,
             rect.center().y,
         ),
         egui::Align2::LEFT_CENTER,
@@ -704,19 +755,19 @@ fn skeleton_row(
     rect: egui::Rect,
     all_rows: &[TreeRow],
     i: usize,
-    row_h: f32,
+    (row_h, indent): (f32, f32),
     fill: egui::Color32,
 ) {
     const SKEL_WIDTHS: [f32; 3] = [0.58, 0.74, 0.46];
     let depth = all_rows[i].depth;
-    guides(ui, rect, depth);
+    guides(ui, rect, depth, indent);
     let skel_slot = all_rows[..i]
         .iter()
         .rev()
         .take_while(|r| r.skeleton && r.depth == depth)
         .count()
         % SKEL_WIDTHS.len();
-    let bar_left = rect.left() + PAD + depth as f32 * INDENT + CHEVRON_W;
+    let bar_left = rect.left() + PAD + depth as f32 * indent + CHEVRON_W;
     let bar_right_limit = (rect.right() - 8.0).max(bar_left + 16.0);
     let avail_w = (bar_right_limit - bar_left).max(16.0);
     let bar_w = (avail_w * SKEL_WIDTHS[skel_slot]).max(16.0).min(avail_w);
@@ -796,19 +847,31 @@ fn item_row(
             egui::StrokeKind::Inside,
         );
     }
-    guides(ui, rect, row.depth);
+    guides(ui, rect, row.depth, f.indent);
     focus_ring(ui, rect, &resp);
     if resp.has_focus() {
         let key = row_keys(ui, resp.id, f.has_focus_dir, o);
+        if root_idx.is_none()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+        {
+            o.out.push(Command::Trash {
+                path: e.path.clone(),
+            });
+        }
         o.focused = Some((i, e.path.clone(), row.depth, e.is_dir, row.expanded, key));
     }
     if resp.hovered() {
-        resp.clone().on_hover_text(e.path.display().to_string());
+        resp.clone().on_hover_ui(|ui| {
+            ui.label(e.path.display().to_string());
+            if let Some(d) = files.dates.hover(ui.ctx(), &e.path).filter(|d| !d.is_empty()) {
+                ui.label(d);
+            }
+        });
         if !e.is_dir {
             hover_prefetch(ui.ctx(), &mut files.hover, docs, &e.path);
         }
     }
-    let x = rect.left() + PAD + row.depth as f32 * INDENT;
+    let x = rect.left() + PAD + row.depth as f32 * f.indent;
     let kind = if selected || is_active_dir {
         RowKind::Active
     } else if is_ignored {
@@ -852,7 +915,15 @@ fn item_row(
         color,
         (git_badge, git_dot),
     );
-    row_click(ui, o, files, &resp, row, rect, root_idx.is_some());
+    row_click(
+        ui,
+        o,
+        files,
+        &resp,
+        row,
+        (rect, f.indent),
+        root_idx.is_some(),
+    );
     f.row_menu(&resp, e, root_idx, o);
 }
 
@@ -877,6 +948,7 @@ fn start_drag(
                 is_dir: e.is_dir,
                 cancelled: false,
                 frame: ctx.cumulative_frame_nr(),
+                hinted: false,
             });
         }
     }
@@ -919,6 +991,79 @@ fn row_keys(ui: &egui::Ui, id: Id, has_focus_dir: bool, o: &mut TreeOut) -> Nav 
             Nav::None
         }
     })
+}
+
+const DATES_CACHED: usize = 64;
+
+type DatesMsg = (PathBuf, String);
+
+#[derive(Default)]
+struct RowDates {
+    cache: std::collections::VecDeque<DatesMsg>,
+    hovered: Option<(PathBuf, u64)>,
+    chan: Option<(std::sync::mpsc::Sender<DatesMsg>, std::sync::mpsc::Receiver<DatesMsg>)>,
+}
+
+impl RowDates {
+    fn hover(&mut self, ctx: &egui::Context, path: &Path) -> Option<&str> {
+        let (tx, rx) = self.chan.get_or_insert_with(std::sync::mpsc::channel);
+        while let Ok((p, text)) = rx.try_recv() {
+            self.cache.retain(|(q, _)| *q != p);
+            if self.cache.len() >= DATES_CACHED {
+                self.cache.pop_front();
+            }
+            self.cache.push_back((p, text));
+        }
+        let frame = ctx.cumulative_frame_nr();
+        let entered = !self
+            .hovered
+            .as_ref()
+            .is_some_and(|(p, f)| p == path && frame <= f + 1);
+        self.hovered = Some((path.to_path_buf(), frame));
+        if entered {
+            let (tx, p) = (tx.clone(), path.to_path_buf());
+            let _ = std::thread::Builder::new()
+                .name("iron-sheets-row-dates".into())
+                .spawn(move || {
+                    let meta = std::fs::metadata(&p).ok();
+                    let text = dates_text(
+                        meta.as_ref().and_then(|m| m.created().ok()),
+                        meta.as_ref().and_then(|m| m.modified().ok()),
+                        &chrono::Local,
+                    );
+                    let _ = tx.send((p, text));
+                });
+        }
+        let found = self.cache.iter().find(|(p, _)| p == path);
+        if found.is_none() || entered {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        found.map(|(_, t)| t.as_str())
+    }
+}
+
+fn dates_text<Tz: chrono::TimeZone>(
+    created: Option<std::time::SystemTime>,
+    modified: Option<std::time::SystemTime>,
+    tz: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let stamp = |t: std::time::SystemTime| {
+        chrono::DateTime::<chrono::Utc>::from(t)
+            .with_timezone(tz)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    };
+    [
+        (created, tr("Created: {date}")),
+        (modified, tr("Modified: {date}")),
+    ]
+    .into_iter()
+    .filter_map(|(t, label)| t.map(|t| fill(label, &[("date", &stamp(t))])))
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 fn hover_prefetch(
@@ -1015,11 +1160,11 @@ fn row_click(
     files: &mut FilesPanel,
     resp: &egui::Response,
     row: &TreeRow,
-    rect: egui::Rect,
+    (rect, indent): (egui::Rect, f32),
     is_root: bool,
 ) {
     let (e, ctx) = (&row.entry, ui.ctx());
-    let x = rect.left() + PAD + row.depth as f32 * INDENT;
+    let x = rect.left() + PAD + row.depth as f32 * indent;
     let new_tab = ui.input(|i| i.modifiers.command) || resp.middle_clicked();
     let released_here = || {
         let (press, p) = (files.press, ctx.input(|i| i.pointer.latest_pos()));
@@ -1030,6 +1175,9 @@ fn row_click(
     };
     let clicked =
         resp.clicked() || (resp.drag_stopped_by(egui::PointerButton::Primary) && released_here());
+    if clicked {
+        resp.request_focus();
+    }
     if clicked || resp.middle_clicked() {
         let enter = resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
         let on_name = resp
@@ -1379,10 +1527,12 @@ impl TreeFrame {
         };
         crate::anim::context_menu(resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             let mut item = |ui: &mut egui::Ui, text: &str, c: Command| {
-                if ui.button(text).clicked() {
+                let r = ui.button(text);
+                if r.clicked() {
                     o.out.push(c);
                     ui.close();
                 }
+                r
             };
             if !e.is_dir {
                 item(
@@ -1395,6 +1545,11 @@ impl TreeFrame {
                     },
                 );
             }
+            item(
+                ui,
+                tr("Open in default app"),
+                Command::OpenExternal(e.path.clone()),
+            );
             item(
                 ui,
                 tr("New note"),
@@ -1414,7 +1569,15 @@ impl TreeFrame {
                 ui.close();
             }
             if e.is_dir && root_idx.is_none() {
-                item(ui, tr("Hide folder"), Command::HideFolder(e.path.clone()));
+                item(ui, tr("Hide folder"), Command::HideFolder(e.path.clone())).on_hover_text(tr(
+                    "Not shown in the tree or quick open; links into it still work",
+                ));
+                item(
+                    ui,
+                    tr("Exclude folder"),
+                    Command::ExcludeFolder(e.path.clone()),
+                )
+                .on_hover_text(tr("Left out of the tree, the index, links and search"));
             }
             if root_idx.is_none() {
                 item(
@@ -1528,6 +1691,46 @@ mod tests {
             note: None,
             folder_note: None,
         }
+    }
+
+    #[test]
+    fn row_dates_are_read_off_the_ui_thread_and_cached_per_path() {
+        let a = std::env::current_exe().unwrap();
+        let ctx = egui::Context::default();
+        let mut d = RowDates::default();
+        let wait = |d: &mut RowDates, done: &dyn Fn(&RowDates) -> bool| {
+            let t0 = std::time::Instant::now();
+            while !done(d) {
+                assert!(t0.elapsed().as_secs() < 5);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                let _ = d.hover(&ctx, &a);
+            }
+        };
+        assert_eq!(d.hover(&ctx, &a), None, "the path alone until the dates arrive");
+        wait(&mut d, &|d| !d.cache.is_empty());
+        assert!(d.hover(&ctx, &a).is_some_and(|t| t.contains("Modified: ")));
+        for i in 0..DATES_CACHED + 5 {
+            let _ = d.hover(&ctx, &a.with_file_name(format!("missing-{i}")));
+        }
+        wait(&mut d, &|d| d.cache.len() == DATES_CACHED);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let _ = d.hover(&ctx, &a);
+        assert_eq!(d.cache.len(), DATES_CACHED, "bounded");
+    }
+
+    #[test]
+    fn dates_show_created_and_modified_or_only_what_exists() {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let later = t + std::time::Duration::from_secs(3600);
+        assert_eq!(
+            dates_text(Some(t), Some(later), &chrono::Utc),
+            "Created: 2023-11-14 22:13\nModified: 2023-11-14 23:13"
+        );
+        assert_eq!(
+            dates_text(None, Some(later), &chrono::Utc),
+            "Modified: 2023-11-14 23:13"
+        );
+        assert_eq!(dates_text(None, None, &chrono::Utc), "");
     }
 
     #[test]

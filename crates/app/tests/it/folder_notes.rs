@@ -8,11 +8,16 @@ use std::path::PathBuf;
 type H = Harness<'static, Slot>;
 
 fn setup(hide: bool) -> (Fx, H) {
+    setup_with(true, hide)
+}
+
+fn setup_with(on: bool, hide: bool) -> (Fx, H) {
     let fx = Fx::new();
     std::fs::create_dir_all(fx.notes().join("Foo")).expect("mkdir");
     std::fs::write(fx.notes().join("Foo/Foo.md"), "# Foo note\n").expect("write");
     std::fs::write(fx.notes().join("Foo/Other.md"), "# Other\n").expect("write");
     let mut opts = fx.opts(vec![fx.notes()]);
+    opts.config.folder_notes = on;
     opts.config.folder_note_hide = hide;
     let mut h = harness(opts);
     h.state_mut()
@@ -252,4 +257,29 @@ fn a_folder_with_a_note_is_underlined_and_a_plain_folder_is_not() {
     };
     assert!(longest_run("Foo") >= 14.0, "folder note row is underlined");
     assert!(longest_run("Projects") < 10.0, "plain folder is not");
+}
+
+#[test]
+fn switched_off_a_folder_is_a_plain_folder_and_its_note_a_plain_row() {
+    let (fx, mut h) = setup_with(false, true);
+    let node = h.get_all_by_label("Foo").next().expect("Foo row");
+    assert_eq!(
+        node.accesskit_node().description(),
+        None,
+        "no folder note mark"
+    );
+    let p = name(&h, "Foo");
+    click_at(&mut h, p, PointerButton::Primary);
+    assert_ne!(active(&mut h), Some(fx.notes().join("Foo/Foo.md")));
+    assert!(expanded(&mut h, fx.notes().join("Foo")), "the name toggles");
+    assert!(has_row(&mut h, "Foo.md"), "the note is a row of its folder");
+    shot(&mut h, "folder_notes_off");
+    h.state_mut().app().state.reveal_request = Some(fx.notes().join("Foo/Foo.md"));
+    settle(&mut h);
+    let rows = h.state_mut().app().state.tree.rows();
+    assert!(
+        rows.iter()
+            .any(|r| r.entry.name == "Foo.md" && r.folder_note.is_none())
+    );
+    assert!(rows.iter().all(|r| r.folder_note.is_none()));
 }

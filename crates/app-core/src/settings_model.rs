@@ -488,8 +488,11 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 crate::tr_noop!("Files"),
                 &[
                     "Show hidden files",
+                    "Hide files hidden by the OS",
                     "Show non-note files",
                     "Exclude patterns",
+                    "Hidden folders",
+                    "Search folders",
                     "Folder notes",
                     "Hide folder notes",
                 ],
@@ -500,6 +503,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Highlight the link target in the tree",
                     "Hide extensions in file tree",
                     "Ellipsis position (%)",
+                    "Folder indent (px)",
                     "Animations: file tree",
                 ],
             ),
@@ -1635,6 +1639,14 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.show_hidden_files),
     ),
+    #[cfg(windows)]
+    item(
+        S::Files,
+        crate::tr_noop!("Hide files hidden by the OS"),
+        crate::tr_noop!("Files and folders with the hidden or system attribute, such as desktop.ini"),
+        false,
+        Kind::Bool(|c| &mut c.hide_os_hidden_files),
+    ),
     item(
         S::Files,
         crate::tr_noop!("Show non-note files"),
@@ -1683,10 +1695,33 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Files,
+        crate::tr_noop!("Folder indent (px)"),
+        crate::tr_noop!("How far each folder level is indented in the file tree"),
+        false,
+        Kind::U32(|c| &mut c.tree_indent, 4, 40),
+    ),
+    item(
+        S::Files,
         crate::tr_noop!("Exclude patterns"),
         crate::tr_noop!("Globs such as node_modules, *.bak, drafts/**"),
         false,
         Kind::Lines(|c| &mut c.exclude_globs, None),
+    ),
+    item(
+        S::Files,
+        crate::tr_noop!("Hidden folders"),
+        crate::tr_noop!(
+            "Not shown in the tree or quick open, but still indexed, so links and embeds into them work (e.g. assets). Same globs as Exclude patterns"
+        ),
+        false,
+        Kind::Lines(|c| &mut c.tree_hide_globs, None),
+    ),
+    item(
+        S::Files,
+        crate::tr_noop!("Search folders"),
+        crate::tr_noop!("Quick open also lists folders; opening one shows it in the file tree"),
+        false,
+        Kind::Bool(|c| &mut c.quick_open_folders),
     ),
     #[cfg(feature = "kanban")]
     item(
@@ -1980,10 +2015,12 @@ pub const SYMBOL_MODES: &[(&str, &str)] = &[
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Applied {
     show_hidden: bool,
+    hide_os: bool,
     show_other: bool,
     folder_notes: bool,
     folder_note_hide: bool,
     excludes: Vec<String>,
+    hidden: Vec<String>,
     symbol_mode: InsertMode,
     sync_align: SyncAlign,
     highlight_limit_kb: u32,
@@ -2022,10 +2059,12 @@ impl Applied {
     fn of(c: &AppConfig) -> Applied {
         Applied {
             show_hidden: c.show_hidden_files,
+            hide_os: c.hide_os_hidden_files,
             show_other: c.show_other_files,
             folder_notes: c.folder_notes,
             folder_note_hide: c.folder_note_hide,
             excludes: c.exclude_globs.clone(),
+            hidden: c.tree_hide_globs.clone(),
             symbol_mode: c.symbol_insert_mode,
             sync_align: c.sync_align,
             highlight_limit_kb: c.highlight_limit_kb,
@@ -2466,6 +2505,7 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         }
     }
     state.tree.set_show_hidden(now.show_hidden);
+    state.tree.set_hide_os_hidden(now.hide_os);
     state
         .tree
         .set_folder_notes(now.folder_notes, now.folder_note_hide);
@@ -2478,20 +2518,24 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
             g.set_excludes(&now.excludes);
         }
     }
-    if force || old.show_other != now.show_other || old.excludes != now.excludes {
-        let excludes = ExcludeSet::new(&now.excludes);
-        state.tree.set_filter(now.show_other, excludes.clone());
-        if force || old.excludes != now.excludes {
-            state
-                .tree
-                .set_filter_sig(crate::state::globs_sig(&now.excludes));
+    let tree_changed = old.excludes != now.excludes || old.hidden != now.hidden;
+    if force || old.show_other != now.show_other || tree_changed {
+        let shown = crate::state::tree_globs(state.config);
+        state
+            .tree
+            .set_filter(now.show_other, ExcludeSet::new(&shown));
+        if force || tree_changed {
+            state.tree.set_filter_sig(crate::state::globs_sig(&shown));
+        }
+        if !force && tree_changed {
+            state.flush_tree_cache_async();
         }
         if !force && old.excludes != now.excludes {
+            let excludes = ExcludeSet::new(&now.excludes);
             if let Some(w) = state.watcher.as_mut() {
                 w.set_excludes(excludes.clone());
             }
             state.restart_indexer(excludes);
-            state.flush_tree_cache_async();
         }
     }
     *state.symbol_mode = now.symbol_mode;

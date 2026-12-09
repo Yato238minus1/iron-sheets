@@ -101,3 +101,5 @@ required-features = ["codehl"]
 # Windows browser tabs: the page is a WebView2 child window of the app window (src/webtab_win.rs); no helper process there.
 [target.'cfg(windows)'.dependencies]
 wry = { version = "0.58.2", optional = true }
+# Explorer drops (cursor position while an OLE drag hovers) and dragging a tree item out to Explorer (src/os_drag.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }

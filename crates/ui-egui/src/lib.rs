@@ -21,6 +21,7 @@ pub mod keys_egui;
 pub mod menu;
 pub mod newtab;
 pub mod os_clip;
+pub mod os_drag;
 pub mod palette;
 #[cfg(feature = "pdf-view")]
 pub mod pdf;
