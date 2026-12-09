@@ -184,7 +184,7 @@ pub const SOURCE_CODE_BG: &[(&str, &str)] = &[
     ("line", crate::tr_noop!("Whole line")),
 ];
 
-#[cfg(feature = "updater")]
+#[cfg(feature = "webview")]
 pub const SEARCH_ENGINES: &[(&str, &str)] = &[
     ("", "Brave"),
     ("duckduckgo", "DuckDuckGo"),
@@ -497,12 +497,14 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Toolbar: back and forward buttons",
                 ],
             ),
-            (crate::tr_noop!("Title bar"), &["Custom title bar"]),
+            (
+                crate::tr_noop!("Title bar"),
+                &["Custom title bar", "Menu bar: sidebar button"],
+            ),
             (crate::tr_noop!("Sidebar"), &["Sidebar views"]),
             (
                 crate::tr_noop!("Status bar"),
                 &[
-                    "Status bar: sidebar button",
                     "Status bar: word and character count",
                     "Status bar: cursor position",
                     "Status bar: save state",
@@ -1166,8 +1168,10 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Toolbars,
-        crate::tr_noop!("Status bar: sidebar button"),
-        crate::tr_noop!("Shows and hides the sidebar; Ctrl+B and the View menu stay"),
+        crate::tr_noop!("Menu bar: sidebar button"),
+        crate::tr_noop!(
+            "Shows the sidebar from the top-left corner while hidden, and hides it from the sidebar; Ctrl+B and the View menu stay"
+        ),
         false,
         Kind::Bool(|c| &mut c.status_sidebar_button),
     ),
@@ -2240,6 +2244,7 @@ pub struct SettingsUi {
     pub search: String,
     pub kb_filter: String,
     pub recording: Option<usize>,
+    pub record_replaces: bool,
     pub note: String,
     pub(crate) applied: Applied,
     pub lines_text: std::collections::HashMap<&'static str, String>,
@@ -2261,6 +2266,53 @@ pub struct SettingsUi {
     pub hold: bool,
     pub back: Vec<Place>,
     pub fwd: Vec<Place>,
+    pub editing: Option<LineEdit>,
+    pub edits_done: Vec<LineEdit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineEdit {
+    pub label: &'static str,
+    pub orig: String,
+    pub text: String,
+    pub fresh: bool,
+}
+
+impl LineEdit {
+    pub fn new(label: &'static str, text: &str) -> LineEdit {
+        LineEdit {
+            label,
+            orig: text.to_string(),
+            text: text.to_string(),
+            fresh: true,
+        }
+    }
+
+    pub fn is(&self, label: &str, value: &str) -> bool {
+        self.label == label && self.orig == value
+    }
+}
+
+impl SettingsUi {
+    pub fn start_edit(&mut self, label: &'static str, value: &str) {
+        if let Some(prev) = self.editing.replace(LineEdit::new(label, value)) {
+            self.edits_done.push(prev);
+        }
+    }
+
+    pub fn finish_edit(&mut self) {
+        if let Some(e) = self.editing.take() {
+            self.edits_done.push(e);
+        }
+    }
+
+    pub fn take_done(&mut self, label: &str) -> Vec<LineEdit> {
+        let (mine, rest) = std::mem::take(&mut self.edits_done)
+            .into_iter()
+            .partition(|e| e.label == label);
+        self.edits_done = rest;
+        mine
+    }
 }
 
 pub type Place = (Section, Option<&'static str>);
@@ -2444,6 +2496,31 @@ pub fn add_line(list: &mut Vec<String>, entry: &str) -> bool {
     true
 }
 
+pub fn edit_line(list: &mut Vec<String>, i: usize, entry: &str) -> bool {
+    let e = entry.trim();
+    if i >= list.len() || list[i] == e || list.iter().enumerate().any(|(j, l)| j != i && l == e) {
+        return false;
+    }
+    if e.is_empty() {
+        list.remove(i);
+    } else {
+        list[i] = e.to_string();
+    }
+    true
+}
+
+pub fn commit_line(list: &mut Vec<String>, e: &LineEdit) -> bool {
+    list.iter()
+        .position(|l| *l == e.orig)
+        .is_some_and(|i| edit_line(list, i, &e.text))
+}
+
+pub fn remove_line(list: &mut Vec<String>, value: &str) -> bool {
+    let n = list.len();
+    list.retain(|l| l != value);
+    list.len() != n
+}
+
 pub fn poll_browse(
     s: &mut SettingsUi,
     cfg: &mut AppConfig,
@@ -2469,7 +2546,12 @@ pub fn poll_browse(
         Pick::Unavailable | Pick::FilesUnavailable => {
             return Err(tr("No file dialog is available on this system: type the path").into());
         }
-        Pick::Cancelled => return Ok(false),
+        Pick::Cancelled => {
+            if let Some(e) = s.editing.as_mut().filter(|e| e.label == label) {
+                e.fresh = true;
+            }
+            return Ok(false);
+        }
     };
     s.path_states.clear();
     Ok(
@@ -2478,7 +2560,13 @@ pub fn poll_browse(
                 *f(cfg) = picked_value(&p, *k, roots);
                 true
             }
-            Some(Kind::Lines(f, Some(k))) => add_line(f(cfg), &picked_value(&p, *k, roots)),
+            Some(Kind::Lines(f, Some(k))) => {
+                let v = picked_value(&p, *k, roots);
+                match s.editing.take_if(|e| e.label == label) {
+                    Some(e) => commit_line(f(cfg), &LineEdit { text: v, ..e }),
+                    None => add_line(f(cfg), &v),
+                }
+            }
             _ => false,
         },
     )
@@ -2805,10 +2893,12 @@ fn handle_captured_inner(state: &mut CoreMut<'_>, captured: Captured) -> bool {
         Captured::Nothing => {}
         Captured::Cancelled => {
             state.settings.recording = None;
+            state.settings.record_replaces = false;
             state.settings.note = tr("Recording cancelled").into();
         }
         Captured::Key(sc) => {
             state.settings.recording = None;
+            let replace = std::mem::take(&mut state.settings.record_replaces);
             match bindable(&sc) {
                 Err(m) => {
                     state.settings.note = fill(
@@ -2818,6 +2908,9 @@ fn handle_captured_inner(state: &mut CoreMut<'_>, captured: Captured) -> bool {
                 }
                 Ok(()) => {
                     let mut v = state.keymap.bindings[entry].clone();
+                    if replace {
+                        v.clear();
+                    }
                     if !v.contains(&sc) {
                         v.push(sc);
                     }
@@ -2959,6 +3052,7 @@ fn reset_binding_inner(state: &mut CoreMut<'_>, entry: usize) {
 }
 
 pub fn toggle_recording(ui: &mut SettingsUi, entry: usize) {
+    ui.record_replaces = false;
     ui.recording = if ui.recording == Some(entry) {
         None
     } else {
@@ -3232,6 +3326,74 @@ mod tests {
         assert_eq!(l[2], (SidebarView::Files, false), "Files can be hidden");
         assert_eq!(l.len(), all.len(), "the missing views are appended");
         assert!(l[3..].iter().all(|o| o.1));
+    }
+
+    #[test]
+    fn a_list_item_is_edited_in_place() {
+        let mut l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        assert!(edit_line(&mut l, 1, "  bb "));
+        assert_eq!(l, ["a", "bb", "c"]);
+        assert!(!edit_line(&mut l, 1, "bb"), "unchanged");
+        assert!(!edit_line(&mut l, 1, "c"), "no duplicate");
+        assert_eq!(l, ["a", "bb", "c"]);
+        assert!(edit_line(&mut l, 0, "  "), "empty removes the item");
+        assert_eq!(l, ["bb", "c"]);
+        assert!(!edit_line(&mut l, 9, "x"), "stale index");
+        assert_eq!(l, ["bb", "c"]);
+    }
+
+    #[test]
+    fn edits_find_their_item_by_its_text_and_a_new_edit_keeps_the_old_one() {
+        let mut l: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let mut s = SettingsUi::default();
+        s.start_edit("L", "c");
+        s.editing.as_mut().expect("editing").text = "c2".into();
+        s.start_edit("L", "a");
+        assert!(s.editing.as_ref().is_some_and(|e| e.is("L", "a")));
+        assert!(remove_line(&mut l, "b"), "another action in the same frame");
+        for e in s.take_done("L") {
+            assert!(commit_line(&mut l, &e));
+        }
+        assert_eq!(l, ["a", "c2"]);
+        assert!(s.edits_done.is_empty());
+        let gone = LineEdit {
+            text: "x".into(),
+            ..LineEdit::new("L", "zzz")
+        };
+        assert!(!commit_line(&mut l, &gone), "its item is gone");
+        assert_eq!(l, ["a", "c2"]);
+    }
+
+    #[test]
+    fn a_cancelled_browse_gives_the_focus_back_to_the_edit() {
+        use crate::dialogs::Pick;
+        let mut cfg = AppConfig::default();
+        let mut s = SettingsUi::default();
+        s.start_edit("    Only these folders", "a");
+        s.editing.as_mut().expect("editing").fresh = false;
+        let tx = s.start_browse("    Only these folders");
+        tx.send(Pick::Cancelled).expect("send");
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[]), Ok(false));
+        assert!(s.editing.as_ref().is_some_and(|e| e.fresh));
+    }
+
+    #[test]
+    fn browse_while_editing_a_path_item_replaces_that_item() {
+        use crate::dialogs::Pick;
+        let root = PathBuf::from("/w");
+        let mut cfg = AppConfig {
+            vlinks_folders: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        let mut s = SettingsUi {
+            editing: Some(LineEdit::new("    Only these folders", "a")),
+            ..Default::default()
+        };
+        let tx = s.start_browse("    Only these folders");
+        tx.send(Pick::Folder(root.join("c"))).expect("send");
+        assert_eq!(poll_browse(&mut s, &mut cfg, &[root]), Ok(true));
+        assert_eq!(cfg.vlinks_folders, ["c", "b"]);
+        assert!(s.editing.is_none(), "the edit is done");
     }
 
     #[test]

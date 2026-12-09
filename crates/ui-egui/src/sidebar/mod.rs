@@ -183,8 +183,9 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
         .position(|v| v.2 == state.sidebar_view)
         .unwrap_or(0);
     let (w, gap) = (crate::icons::tab_width(ui), TAB_GAP);
+    let button = state.config.status_sidebar_button;
     let mask = fit_views(
-        ui.available_width(),
+        ui.available_width() - if button { w + gap } else { 0.0 },
         &[w; ALL_VIEWS.len()][..views.len()],
         gap,
         w,
@@ -253,6 +254,13 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
             )
             .0
             .on_hover_text(tr(MORE));
+        }
+        if button {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut out = Vec::new();
+                crate::menu::sidebar_button(ui, state, &mut out);
+                state.commands.extend(out);
+            });
         }
     });
     if let Some(v) = chosen {

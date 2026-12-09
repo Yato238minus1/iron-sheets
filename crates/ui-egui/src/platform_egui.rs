@@ -34,4 +34,14 @@ impl Platform for EguiPlatform<'_> {
         self.ctx
             .send_viewport_cmd(egui::ViewportCommand::Title(title.to_owned()));
     }
+    fn toggle_fullscreen(&mut self) {
+        let full = self
+            .ctx
+            .input_for(egui::ViewportId::ROOT, |i| i.viewport().fullscreen)
+            .unwrap_or(false);
+        self.ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Fullscreen(!full),
+        );
+    }
 }

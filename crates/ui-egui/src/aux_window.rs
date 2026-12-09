@@ -3,7 +3,7 @@ use egui::{
     ViewportId,
 };
 use iron_sheets_app_core::i18n::tr;
-use iron_sheets_core::config::AuxWindowGeom;
+use iron_sheets_core::config::{AuxWindowGeom, ScreenRect};
 
 pub struct AuxSpec<'a> {
     pub id: &'a str,
@@ -32,11 +32,70 @@ pub fn viewport_id(spec_id: &str) -> ViewportId {
     ViewportId::from_hash_of(("aux_window", spec_id))
 }
 
+fn main_key(spec: &AuxSpec) -> Id {
+    Id::unique(("aux_window_main", spec.id))
+}
+
 pub fn reset(ctx: &Context, spec: &AuxSpec) {
     let key = initial_key(spec);
     if ctx.data(|d| d.get_temp::<Initial>(key)).is_some() {
         ctx.data_mut(|d| d.remove::<Initial>(key));
     }
+    let key = main_key(spec);
+    if ctx.data(|d| d.get_temp::<MainSeen>(key)).is_some() {
+        ctx.data_mut(|d| d.remove::<MainSeen>(key));
+    }
+}
+
+fn main_rect(ctx: &Context) -> Option<egui::Rect> {
+    ctx.input(|i| {
+        i.viewport()
+            .outer_rect
+            .filter(|_| i.viewport().minimized != Some(true))
+    })
+    .filter(|_| ctx.viewport_id() == ViewportId::ROOT)
+    .map(|r| unzoom(ctx, r))
+    .filter(|r| r.is_finite() && r.width() > 0.0)
+}
+
+#[derive(Clone, Copy)]
+struct MainSeen {
+    rect: egui::Rect,
+    scale: Option<f32>,
+}
+
+fn screen(r: egui::Rect) -> ScreenRect {
+    ScreenRect {
+        x: r.min.x,
+        y: r.min.y,
+        w: r.width(),
+        h: r.height(),
+    }
+}
+
+fn follow(
+    prev: egui::Rect,
+    now: egui::Rect,
+    aux: egui::Rect,
+    monitor: Option<Vec2>,
+) -> Option<egui::Pos2> {
+    if prev.intersects(now) {
+        return None;
+    }
+    let m = monitor.unwrap_or(prev.size()).max(prev.size());
+    if !egui::Rect::from_min_max(prev.max - m, prev.min + m).intersects(aux) {
+        return None;
+    }
+    let to = aux.min + (now.min - prev.min);
+    let g = AuxWindowGeom {
+        width: aux.width(),
+        height: aux.height(),
+        x: Some(to.x),
+        y: Some(to.y),
+        open: true,
+    }
+    .place(Some(screen(now)), monitor.map(|m| (m.x, m.y)));
+    Some(egui::pos2(g.x?, g.y?))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,17 +227,28 @@ pub fn show(
         ctx.data_mut(|d| d.insert_temp(akey, Activation { id, end, stage }));
         ctx.request_repaint();
     }
+    let main = main_rect(ctx);
+    let monitor = ctx
+        .input(|i| i.viewport().monitor_size)
+        .map(|m| m * ctx.zoom_factor());
     let initial = first.unwrap_or_else(|| {
-        let size = Vec2::new(geom.width, geom.height).max(spec.min_size);
-        let pos = geom
-            .x
-            .zip(geom.y)
-            .filter(|&(x, y)| sane_pos(x, y))
-            .map(|(x, y)| egui::pos2(x, y));
+        let g = geom.place(main.map(screen), monitor.map(|m| (m.x, m.y)));
+        let size = Vec2::new(g.width, g.height).max(spec.min_size);
+        let pos = g.x.zip(g.y).map(|(x, y)| egui::pos2(x, y));
         let i = Initial { size, pos };
         ctx.data_mut(|d| d.insert_temp(key, i));
         i
     });
+    let mkey = main_key(spec);
+    let scale = ctx.input(|i| i.viewport().native_pixels_per_point);
+    let jump = ctx
+        .data(|d| d.get_temp::<MainSeen>(mkey))
+        .filter(|p| p.scale == scale)
+        .zip(main)
+        .map(|(prev, now)| (prev.rect, now));
+    if let Some(rect) = main {
+        ctx.data_mut(|d| d.insert_temp(mkey, MainSeen { rect, scale }));
+    }
     let builder = rezoom(
         ctx,
         ViewportBuilder::default()
@@ -219,11 +289,14 @@ pub fn show(
                     g.x = Some(o.min.x);
                     g.y = Some(o.min.y);
                 }
-                let moved = (g.width - geom.width).abs() > 0.5
-                    || (g.height - geom.height).abs() > 0.5
-                    || g.x != geom.x
-                    || g.y != geom.y;
-                if moved {
+                if let Some(to) = jump
+                    .zip(outer)
+                    .and_then(|((prev, now), o)| follow(prev, now, o, monitor))
+                {
+                    let to = to / ctx.zoom_factor();
+                    ctx.send_viewport_cmd_to(vid, ViewportCommand::OuterPosition(to));
+                }
+                if g.moved_from(geom) {
                     *geom = g;
                     out.geom_changed = true;
                 }
@@ -239,7 +312,9 @@ pub fn show(
                         }
                     });
                 }
-                add(ui);
+                if !minimized {
+                    add(ui);
+                }
             });
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 out.close = true;
@@ -296,7 +371,39 @@ fn show_embedded(
 
 #[cfg(test)]
 mod tests {
-    use super::{Activation, Stage, step};
+    use super::{Activation, Stage, follow, step};
+
+    #[test]
+    fn the_window_follows_the_main_window_only_when_it_jumps_to_another_place() {
+        let main =
+            |x: f32| egui::Rect::from_min_size(egui::pos2(x, 10.0), egui::vec2(1200.0, 800.0));
+        let aux =
+            |x: f32| egui::Rect::from_min_size(egui::pos2(x, 100.0), egui::vec2(760.0, 560.0));
+        let fhd = Some(egui::vec2(1920.0, 1080.0));
+        assert_eq!(
+            follow(main(0.0), main(1920.0), aux(100.0), fhd),
+            Some(egui::pos2(2020.0, 100.0))
+        );
+        assert_eq!(
+            follow(main(1920.0), main(0.0), aux(2020.0), fhd),
+            Some(egui::pos2(100.0, 100.0))
+        );
+        assert_eq!(
+            follow(main(0.0), main(1920.0), aux(2500.0), fhd),
+            None,
+            "a window on the other monitor stays"
+        );
+        assert_eq!(
+            follow(main(0.0), main(30.0), aux(100.0), fhd),
+            None,
+            "a drag"
+        );
+        assert_eq!(
+            follow(main(0.0), main(600.0), aux(100.0), fhd),
+            None,
+            "a snap"
+        );
+    }
 
     #[test]
     fn a_saved_window_reopens_at_its_saved_size_and_place_under_zoom() {

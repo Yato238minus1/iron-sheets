@@ -198,6 +198,8 @@ mod scroll_up;
 mod settings;
 #[path = "it/settings_inputs.rs"]
 mod settings_inputs;
+#[path = "it/settings_window.rs"]
+mod settings_window;
 #[path = "it/settings_tree.rs"]
 mod settings_tree;
 #[path = "it/sidebar_width.rs"]
