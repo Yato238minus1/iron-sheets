@@ -333,6 +333,18 @@ fn apply_commands_respect_read_only_and_bad_ranges_and_set_the_caret() {
 }
 
 #[test]
+fn about_shows_the_version_with_a_readme_link() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
+    let _ = execute(&mut state, &mut TestPlatform, Command::About);
+    let n = state.notice.as_ref().expect("about notice");
+    assert!(n.text.contains(env!("CARGO_PKG_VERSION")));
+    assert!(matches!(
+        &n.action,
+        Some((_, Command::OpenUrl(u))) if u == "https://github.com/Yato238minus1/iron-sheets/blob/main/README.md"
+    ));
+}
+
+#[test]
 fn trash_asks_unless_disabled() {
     let (_d, mut state) = crate::test_support::state_with(&[("a.md", "hello")]);
     let p = state.vault_path("missing.md");

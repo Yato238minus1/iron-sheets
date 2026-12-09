@@ -5,7 +5,7 @@ use egui::{Event, FontId, RichText, Sense, Stroke as PaintStroke, pos2, vec2};
 use iron_sheets_app_core::i18n::tr;
 use iron_sheets_app_core::tr_noop;
 use iron_sheets_core::FileKind;
-use iron_sheets_core::config::MathSyntax;
+use iron_sheets_core::config::{MathFallback, MathSyntax};
 use iron_sheets_symrec::{Recognizer, Stroke, find_math_font, handwriting_aliases};
 use iron_sheets_typst::{SymbolInfo, symbols};
 
@@ -76,13 +76,49 @@ pub fn insertion_text(
                 }
             }
             _ => {
-                if iron_sheets_md::edit::in_math(text, cursor) {
+                if iron_sheets_md::edit::in_math(text, cursor) || empty_inline(text, cursor) {
                     name()
                 } else {
                     chr()
                 }
             }
         },
+    }
+}
+
+fn empty_inline(text: &str, cursor: usize) -> bool {
+    let b = text.as_bytes();
+    let c = cursor.min(b.len());
+    let open = b[..c].iter().rposition(|&x| x != b' ' && x != b'\t');
+    let close = b[c..].iter().position(|&x| x != b' ' && x != b'\t').map(|i| c + i);
+    let (Some(o), Some(e)) = (open, close) else {
+        return false;
+    };
+    let escaped = |q: usize| b[..q].iter().rev().take_while(|&&x| x == b'\\').count() % 2 == 1;
+    let line = b[..o].iter().rposition(|&x| x == b'\n').map_or(0, |i| i + 1);
+    let before = (line..o).filter(|&q| b[q] == b'$' && !escaped(q)).count();
+    before % 2 == 0
+        && b[o] == b'$'
+        && b[e] == b'$'
+        && !escaped(o)
+        && (o == 0 || b[o - 1] != b'$')
+        && b.get(e + 1) != Some(&b'$')
+}
+
+pub fn for_insert(
+    syntax: MathSyntax,
+    empty: MathFallback,
+    text: &str,
+    cursor: usize,
+) -> MathSyntax {
+    let empty_here = empty_inline(text, cursor)
+        || iron_sheets_md::math_at(text, cursor).is_some_and(|src| src.trim().is_empty());
+    if !(empty_here && syntax == MathSyntax::Auto) {
+        return syntax;
+    }
+    match empty {
+        MathFallback::Latex => MathSyntax::Latex,
+        MathFallback::Typst => MathSyntax::Typst,
     }
 }
 
@@ -683,7 +719,12 @@ impl SymbolsPanel {
             doc.kind,
             &doc.text,
             cursor,
-            state.config.math_syntax,
+            for_insert(
+                state.config.math_syntax,
+                state.config.math_empty_syntax,
+                &doc.text,
+                cursor,
+            ),
         );
         state.commands.push(Command::InsertText(text));
     }
@@ -945,5 +986,38 @@ mod tests {
         assert_eq!(ins(&alpha, t, 6), "\\alpha");
         assert_eq!(ins(&alpha, t, t.find("$x$").unwrap() + 1), "alpha");
         assert_eq!(ins(&alpha, t, 0), "\u{3b1}");
+    }
+
+    #[test]
+    fn an_empty_block_in_auto_mode_uses_the_fallback_syntax() {
+        let alpha = sym("alpha", '\u{3b1}');
+        let ins = |t: &str, c, fb| {
+            let syntax = for_insert(MathSyntax::Auto, fb, t, c);
+            insertion_text(&alpha, InsertMode::Auto, FileKind::Markdown, t, c, syntax)
+        };
+        for (t, c) in [
+            ("a $$ $$ b", 4),
+            ("a $$\n\n$$ b", 5),
+            ("$$\n$$", 3),
+            ("a $$ b", 3),
+            ("$$", 1),
+            ("a $ $ b", 4),
+        ] {
+            assert_eq!(ins(t, c, MathFallback::Latex), "\\alpha", "{t:?}");
+            assert_eq!(ins(t, c, MathFallback::Typst), "alpha", "{t:?}");
+        }
+        assert_eq!(
+            ins("a $x$ b", 3, MathFallback::Latex),
+            "alpha",
+            "not empty: detected"
+        );
+        assert_eq!(ins("a $\\frac{1}{2}$ b", 3, MathFallback::Typst), "\\alpha");
+        assert_eq!(ins("a \\$$ b", 4, MathFallback::Latex), "\u{3b1}", "escaped dollar");
+        assert_eq!(ins("a $x$ $y$ b", 5, MathFallback::Latex), "\u{3b1}", "between formulas");
+        assert_eq!(
+            for_insert(MathSyntax::Typst, MathFallback::Latex, "$$ $$", 2),
+            MathSyntax::Typst,
+            "an explicit syntax wins"
+        );
     }
 }

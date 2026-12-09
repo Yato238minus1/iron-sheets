@@ -1043,8 +1043,7 @@ pub fn run(args: RunArgs) -> RunResult {
             app.state.settings.open |= open_settings;
             #[cfg(feature = "updater")]
             {
-                app.state.update.startup =
-                    iron_sheets_app_core::update::REPO_SET && !bench && app.screenshot.is_none();
+                app.state.update.startup = !bench && app.screenshot.is_none();
             }
             Ok(Box::new(app))
         }),

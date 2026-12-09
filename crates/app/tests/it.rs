@@ -53,14 +53,14 @@ mod embeds;
 #[cfg(feature = "excalidraw")]
 #[path = "it/excalidraw.rs"]
 mod excalidraw;
+#[path = "it/find_regex.rs"]
+mod find_regex;
+#[path = "it/find_preview.rs"]
+mod find_preview;
 #[path = "it/drag_cursor.rs"]
 mod drag_cursor;
 #[path = "it/find_keep.rs"]
 mod find_keep;
-#[path = "it/find_preview.rs"]
-mod find_preview;
-#[path = "it/find_regex.rs"]
-mod find_regex;
 #[path = "it/fixes.rs"]
 mod fixes;
 #[path = "it/folder_notes.rs"]
@@ -85,10 +85,10 @@ mod hover;
 mod i18n;
 #[path = "it/icons.rs"]
 mod icons;
-#[path = "it/indent_guides.rs"]
-mod indent_guides;
 #[path = "it/images.rs"]
 mod images;
+#[path = "it/indent_guides.rs"]
+mod indent_guides;
 #[cfg(feature = "kanban")]
 #[path = "it/kanban.rs"]
 mod kanban;
@@ -103,12 +103,12 @@ mod ligatures_preview;
 mod link_names;
 #[path = "it/links_dnd.rs"]
 mod links_dnd;
+#[path = "it/lists_big.rs"]
+mod lists_big;
 #[path = "it/tables_batch.rs"]
 mod tables_batch;
 #[path = "it/tabs_dock.rs"]
 mod tabs_dock;
-#[path = "it/lists_big.rs"]
-mod lists_big;
 #[path = "it/live.rs"]
 mod live;
 #[cfg(feature = "typst")]
@@ -138,10 +138,10 @@ mod mermaid_off;
 #[cfg(feature = "mermaid")]
 #[path = "it/mermaid_ux.rs"]
 mod mermaid_ux;
-#[path = "it/newnote.rs"]
-mod newnote;
 #[path = "it/middle_click.rs"]
 mod middle_click;
+#[path = "it/newnote.rs"]
+mod newnote;
 #[path = "it/newtab.rs"]
 mod newtab;
 #[path = "it/open_big.rs"]
@@ -200,12 +200,14 @@ mod scroll_up;
 mod settings;
 #[path = "it/settings_inputs.rs"]
 mod settings_inputs;
-#[path = "it/settings_window.rs"]
-mod settings_window;
 #[path = "it/settings_tree.rs"]
 mod settings_tree;
+#[path = "it/settings_window.rs"]
+mod settings_window;
 #[path = "it/sidebar_width.rs"]
 mod sidebar_width;
+#[path = "it/small_ux.rs"]
+mod small_ux;
 #[cfg(all(feature = "calendar", feature = "git", feature = "typst"))]
 #[path = "it/sidecollapse.rs"]
 mod sidecollapse;
