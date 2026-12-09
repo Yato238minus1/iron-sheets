@@ -1694,6 +1694,7 @@ pub(super) fn show_tab(
     };
     let end_pad = pad(config.end_space);
     entry.lines.set_top(pad(config.top_space).round());
+    super::highlight::set_math_syntax(config.math_in_markdown.then_some(config.math_syntax));
     let env = Env {
         id,
         tab_id: tab.id,

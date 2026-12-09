@@ -1144,6 +1144,14 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("surd", "sqrt(\"\")"),
 ];
 
+pub(crate) fn latex_names() -> impl Iterator<Item = &'static str> {
+    SYMBOLS
+        .iter()
+        .chain(crate_symbols())
+        .map(|e| e.0)
+        .filter(|n| n.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
 fn symbol(name: &str) -> Option<&'static str> {
     static MAP: OnceLock<FxHashMap<&str, &str>> = OnceLock::new();
     MAP.get_or_init(|| SYMBOLS.iter().rev().copied().collect())

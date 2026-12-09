@@ -44,7 +44,7 @@ pub fn spans(
             &if info.is_empty() {
                 CodeHl::Plain
             } else {
-                get(info, body)
+                super::highlight::math_fence(info, body).unwrap_or_else(|| get(info, body))
             },
             &mut out,
         );
@@ -95,7 +95,7 @@ pub fn block_spans(
             &if info.is_empty() {
                 CodeHl::Plain
             } else {
-                get(info, b)
+                super::highlight::math_fence(info, b).unwrap_or_else(|| get(info, b))
             },
             &mut out,
         );
