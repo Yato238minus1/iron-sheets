@@ -424,3 +424,176 @@ fn the_squiggle_is_wavy() {
         "the squiggle goes up and down over a few pixel rows: {rows:?}"
     );
 }
+
+#[test]
+fn typing_in_a_paragraph_keeps_its_squiggles() {
+    let text = "quikc the brown fox\n";
+    let (_fx, mut h, p) = setup(text);
+    until(&mut h, "the squiggle", |h| {
+        spell(h).word_menu("quikc") != WordMenu::Fine
+    });
+    settle(&mut h);
+    let end = text.trim_end().len();
+    if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+        t.pending_cursor = Some(end..end);
+    }
+    settle(&mut h);
+    let mut missing = Vec::new();
+    for (k, c) in " jumps".chars().enumerate() {
+        h.event(egui::Event::Text(c.to_string()));
+        h.step();
+        if red_pixels(&mut h, &format!("spell_typing_{k}")) < 8 {
+            missing.push(k);
+        }
+    }
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .docs
+            .get(&p)
+            .expect("doc")
+            .text
+            .starts_with("quikc the brown fox jumps"),
+        "the keys reached the editor"
+    );
+    assert!(
+        missing.is_empty(),
+        "the squiggle under quikc vanished on keystrokes {missing:?}"
+    );
+}
+
+fn checked(h: &mut H) {
+    until(h, "the check", |h| {
+        spell(h).cached() > 0 && spell(h).in_flight() == 0
+    });
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    settle(h);
+}
+
+fn scope(h: &mut H, on: bool) {
+    let st = &mut h.state_mut().app().state;
+    st.config.spell_quotes = on;
+    st.config.spell_quote_callouts = on;
+    iron_sheets_app_core::settings_model::apply(st, false);
+}
+
+#[test]
+fn quotations_and_quote_callouts_are_not_underlined_unless_switched_on() {
+    use iron_sheets_core::config::ViewMode;
+    for (i, (note, view)) in [
+        ("the fox\n\nthe \"quikc and the\" fox\n", ViewMode::Source),
+        (
+            "the fox\n\nthe \u{201c}quikc\u{201d} fox\n",
+            ViewMode::Source,
+        ),
+        (
+            "the fox\n\n> [!QUOTE] The fox\n> the quikc fox\n",
+            ViewMode::Source,
+        ),
+        ("the fox\n\nthe \"quikc and the\" fox\n", ViewMode::Live),
+        (
+            "the fox\n\n> [!QUOTE] The fox\n> the quikc fox\n",
+            ViewMode::Live,
+        ),
+        ("the fox\n\n> [!quote]\n> the quikc fox\n", ViewMode::Live),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_fx, mut h, _p) = setup(note);
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(iron_sheets::command::Command::SetViewMode(view));
+        settle(&mut h);
+        checked(&mut h);
+        let n = red_pixels(&mut h, &format!("spell_quoted_default_{i}"));
+        assert_eq!(n, 0, "{note:?} {view:?}: not underlined by default");
+        scope(&mut h, true);
+        until(&mut h, &format!("{note:?} {view:?} flagged"), |h| {
+            spell(h).word_menu("quikc") != WordMenu::Fine
+        });
+        checked(&mut h);
+        let n = red_pixels(&mut h, &format!("spell_quoted_on_{i}"));
+        assert!(
+            n >= 8,
+            "{note:?} {view:?}: underlined when on, {n} red pixels"
+        );
+    }
+}
+
+#[test]
+fn the_callout_type_word_is_not_underlined() {
+    let (_fx, mut h, _p) = setup("the fox\n\n> [!QUOTE] The fox\n> the fox\n");
+    scope(&mut h, true);
+    checked(&mut h);
+    assert_eq!(red_pixels(&mut h, "spell_callout_type"), 0);
+}
+
+fn type_over(h: &mut H, path: &std::path::Path, what: &str, with: &str) {
+    let text = h
+        .state_mut()
+        .app()
+        .state
+        .docs
+        .get(path)
+        .expect("doc")
+        .text
+        .clone();
+    let at = text.find(what).expect("text");
+    if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+        t.pending_cursor = Some(at..at + what.len());
+    }
+    settle(h);
+    h.event(egui::Event::Text(with.into()));
+    settle(h);
+}
+
+#[test]
+fn editing_a_callout_header_rechecks_its_body() {
+    use iron_sheets_core::config::ViewMode;
+    for view in [ViewMode::Source, ViewMode::Live] {
+        let (_fx, mut h, p) =
+            setup("the fox\n\n> [!note] The fox\n> the quikc fox\n> the brwn fox\n\nthe fox\n");
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(iron_sheets::command::Command::SetViewMode(view));
+        settle(&mut h);
+        checked(&mut h);
+        assert!(
+            red_pixels(&mut h, "spell_callout_note") >= 16,
+            "{view:?}: a note callout is checked"
+        );
+        type_over(&mut h, &p, "[!note]", "[!quote]");
+        checked(&mut h);
+        assert_eq!(
+            red_pixels(&mut h, &format!("spell_callout_to_quote_{view:?}")),
+            0,
+            "{view:?}: the body of the new quote callout is skipped"
+        );
+        type_over(&mut h, &p, "[!quote]", "[!note]");
+        checked(&mut h);
+        assert!(
+            red_pixels(&mut h, &format!("spell_callout_back_{view:?}")) >= 16,
+            "{view:?}: back to note, the body is checked again"
+        );
+        type_over(&mut h, &p, "[!note] The fox", "[!quote] The fox");
+        checked(&mut h);
+        assert_eq!(red_pixels(&mut h, "spell_callout_quote_again"), 0);
+        type_over(&mut h, &p, "> the brwn", "\n> the brwn");
+        checked(&mut h);
+        let red = red_pixels(&mut h, &format!("spell_callout_split_{view:?}"));
+        assert!(
+            red >= 8,
+            "{view:?}: a blank line ends the callout, the quote below it is checked: {red}"
+        );
+    }
+}
+

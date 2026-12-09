@@ -586,6 +586,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 crate::tr_noop!("Spell check"),
                 &[
                     "Spell check",
+                    "    Check spelling inside quotation marks",
+                    "    Check spelling in quote callouts",
                     "    Dictionary folders",
                     "    Spell check languages",
                     "    Download dictionaries",
@@ -1892,6 +1894,26 @@ pub static ITEMS: &[Item] = &[
     #[cfg(feature = "spell")]
     item(
         S::Extensions,
+        crate::tr_noop!("    Check spelling inside quotation marks"),
+        crate::tr_noop!(
+            "Spell check: also check words between double quotes (\"…\", “…”, „…“); off (the default), quoted text is not underlined"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.spell_quotes),
+    ),
+    #[cfg(feature = "spell")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Check spelling in quote callouts"),
+        crate::tr_noop!(
+            "Spell check: also check > [!quote] and > [!cite] callouts; off (the default), they are not underlined"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.spell_quote_callouts),
+    ),
+    #[cfg(feature = "spell")]
+    item(
+        S::Extensions,
         crate::tr_noop!("    Dictionary folders"),
         crate::tr_noop!(
             "Spell check: folders searched for xx_XX.dic + xx_XX.aff pairs (UTF-8, ISO8859-1 or ISO8859-15); ~ is your home folder; an earlier folder wins when a language is in several"
@@ -2084,6 +2106,7 @@ pub(crate) struct Applied {
     module_spell: bool,
     spell_dirs: Vec<String>,
     spell_langs_off: Vec<String>,
+    spell_scope: (bool, bool),
     module_plugins: bool,
     plugins: std::collections::BTreeMap<String, iron_sheets_core::config::PluginGrant>,
     module_vlinks: bool,
@@ -2128,6 +2151,7 @@ impl Applied {
             module_spell: c.module_spell,
             spell_dirs: c.spell_dirs.clone(),
             spell_langs_off: c.spell_langs_off.clone(),
+            spell_scope: (c.spell_quotes, c.spell_quote_callouts),
             module_plugins: c.module_plugins,
             plugins: c.plugins.clone(),
             module_vlinks: c.module_vlinks,
@@ -2534,6 +2558,13 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
                 state.dirs.config.join("spell-words.txt"),
             );
         }
+    }
+    #[cfg(feature = "spell")]
+    if let Some(sp) = state
+        .modules
+        .get_mut::<crate::spell::SpellModule>(crate::modules::SPELL)
+    {
+        sp.set_scope(now.spell_scope.0, now.spell_scope.1);
     }
     #[cfg(feature = "plugins")]
     if force || old.module_plugins != now.module_plugins || old.plugins != now.plugins {
