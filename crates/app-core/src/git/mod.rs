@@ -1941,6 +1941,125 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn background_git_never_writes_the_repository_and_names_an_old_git() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(real) = isolated_git(tmp.path()) else {
+            return;
+        };
+        let repo = tmp.path().join("repo");
+        new_repo(&real, &repo, true);
+        std::fs::write(repo.join("a.md"), "one\n").unwrap();
+        std::fs::write(repo.join("b.md"), "two\n").unwrap();
+        commit_all(&real, &repo, "base");
+        std::fs::write(repo.join("b.md"), "changed\n").unwrap();
+        std::fs::write(repo.join("new.md"), "new\n").unwrap();
+        let a = std::fs::File::options()
+            .write(true)
+            .open(repo.join("a.md"))
+            .unwrap();
+        a.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        drop(a);
+        let index = || std::fs::read(repo.join(".git").join("index")).unwrap();
+        let before = index();
+        let log = tmp.path().join("calls.log");
+        let fake = tmp.path().join("git-logged");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s|%s\\n' \"${{GIT_OPTIONAL_LOCKS-unset}}\" \"$*\" >> '{}'\n\
+                 if [ \"$1\" = --version ]; then echo 'git version 2.20.1.windows.1'; exit 0; fi\n\
+                 exec '{real}' \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..100 {
+            match Command::new(&fake).arg("--version").output() {
+                Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                _ => break,
+            }
+        }
+        let _ = std::fs::remove_file(&log);
+        let waker: Arc<dyn Waker> = Arc::new(NoWake);
+        let mut cmds = Vec::new();
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
+        let mut m = GitModule::new();
+        m.set_git_bin_override(Some(fake.to_string_lossy().into_owned()));
+        m.on_workspace_roots(std::slice::from_ref(&repo));
+        m.start(&mut cx);
+        wait_for(&mut m, &|m| {
+            m.snapshot().availability == GitAvailability::Ready
+        });
+        assert_eq!(m.snapshot().old_git.as_deref(), Some("2.20"));
+        m.on_save(&repo.join("b.md"));
+        m.on_focus_gained();
+        let text = "changed\nmore\n";
+        let _ = m.diff_marks(
+            &repo.join("b.md"),
+            1,
+            text.len(),
+            false,
+            Instant::now() - Duration::from_secs(5),
+            || text.to_string(),
+        );
+        wait_for(&mut m, &|m| !m.scanning() && m.in_flight() == 0);
+        m.on_command("git.branches", &repo, "", &mut cx);
+        m.on_command("git.stashes", &repo, "", &mut cx);
+        wait_for(&mut m, &|m| {
+            m.branches(&repo).is_some() && m.stash_list(&repo).is_some()
+        });
+        drop(m);
+        assert!(index() == before, "the index was rewritten");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(
+            calls.iter().filter(|c| c.ends_with("|--version")).count(),
+            1,
+            "the version is asked once: {calls:#?}"
+        );
+        let runs: Vec<&&str> = calls.iter().filter(|c| !c.ends_with("|--version")).collect();
+        assert!(runs.len() >= 4, "{calls:#?}");
+        for c in runs {
+            assert!(c.starts_with("0|"), "GIT_OPTIONAL_LOCKS=0: {c}");
+            for flag in ["--no-optional-locks", "-c gc.auto=0", "-c maintenance.auto=false"] {
+                assert!(c.contains(flag), "{flag} missing: {c}");
+            }
+            let mut words = c.split(' ').skip_while(|w| *w != "maintenance.auto=false").skip(1);
+            let mut sub = Vec::new();
+            while let Some(w) = words.next() {
+                match w {
+                    "-c" => drop(words.next()),
+                    w if w.starts_with('-') => {}
+                    w => {
+                        sub.push(w);
+                        sub.extend(words.next());
+                        break;
+                    }
+                }
+            }
+            let read_only = match sub[..] {
+                ["stash", next] => next == "list",
+                [first, ..] => matches!(
+                    first,
+                    "status" | "rev-parse" | "show" | "diff" | "log" | "config" | "for-each-ref"
+                        | "branch" | "remote" | "ls-files" | "cat-file" | "rev-list"
+                ),
+                [] => false,
+            };
+            assert!(read_only, "a background call may write: {c}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn module_initialises_only_workspace_folders_and_the_snapshot_follows() {
         let tmp = tempfile::tempdir().unwrap();
         let Some(bin) = isolated_git(tmp.path()) else {

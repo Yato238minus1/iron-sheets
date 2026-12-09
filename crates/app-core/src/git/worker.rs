@@ -207,6 +207,7 @@ struct Worker {
     excludes: ExcludeSet,
     nested: Option<Vec<PathBuf>>,
     git_bin: String,
+    old_git: Option<Option<String>>,
     last_snap: GitSnapshot,
     meta_sigs: Vec<Vec<MetaSig>>,
     unavailable_latched: bool,
@@ -251,6 +252,7 @@ pub(super) fn worker_loop(
         excludes: initial_excludes,
         nested: None,
         git_bin: initial_bin.unwrap_or_else(|| "git".into()),
+        old_git: None,
         last_snap: GitSnapshot::default(),
         meta_sigs: Vec::new(),
         unavailable_latched: false,
@@ -326,6 +328,10 @@ impl Worker {
                 &mut self.unavailable_latched,
             );
         }
+        snap.old_git = self
+            .old_git
+            .get_or_insert_with(|| super::process::old_git(&self.git_bin))
+            .clone();
         self.scanning_flag.store(false, Ordering::Release);
         self.meta_sigs = collect_all_meta_sigs(&snap.repos);
         if snap != self.last_snap {
@@ -395,6 +401,7 @@ impl Worker {
             WorkerCmd::SetGitBin { bin, scan_gen } => {
                 self.latest_gen = self.latest_gen.max(scan_gen);
                 self.git_bin = bin.unwrap_or_else(|| "git".into());
+                self.old_git = None;
                 self.unavailable_latched = false;
                 self.pending_immediate = true;
             }

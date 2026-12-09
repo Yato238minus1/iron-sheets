@@ -534,6 +534,52 @@ fn git_large_note_over_2mb_diff_gutter_cap() {
     assert!(repaint_after.is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn an_old_git_gets_a_hint_in_the_panel() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_git_repo(&notes);
+    run_git(&notes, &["add", "."]);
+    run_git(&notes, &["commit", "-m", "init"]);
+    let bin = tempfile::tempdir().expect("tempdir");
+    let fake = bin.path().join("git");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'git version 2.17.1'; exit 0; fi\nexec git \"$@\"\n",
+    )
+    .expect("write fake git");
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    for _ in 0..100 {
+        match SysCommand::new(&fake).arg("--version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            _ => break,
+        }
+    }
+    let mut h = harness(fx.opts(vec![notes]));
+    wait_git_ready(&mut h);
+    GitModule::of_mut(st(&mut h))
+        .expect("git module")
+        .set_git_bin_override(Some(fake.to_string_lossy().into_owned()));
+    st(&mut h)
+        .commands
+        .push(Command::SetSidebarView(SidebarView::Git));
+    let hint = "Your git 2.17 is old; update it yourself if you see problems.";
+    assert!(
+        wait(&mut h, 10, |h| h.query_by_label(hint).is_some()),
+        "the hint shows"
+    );
+    assert!(st(&mut h).dialogs.current.is_none(), "it does not block");
+    settle(&mut h);
+    shot(&mut h, "git-old-version-hint");
+}
+
 #[test]
 fn git_missing_binary_degrades_gracefully() {
     if !has_git() {

@@ -18,8 +18,13 @@ pub(super) fn git_cmd(git_bin: &str, cwd: &Path) -> Command {
             "core.fsmonitor=false",
             "-c",
             "log.showSignature=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
         ])
         .stdin(Stdio::null())
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
@@ -30,6 +35,29 @@ pub(super) fn git_cmd(git_bin: &str, cwd: &Path) -> Command {
         cmd.creation_flags(0x0800_0000);
     }
     cmd
+}
+
+pub const MIN_GIT: (u32, u32) = (2, 30);
+
+pub(super) fn parse_version(out: &str) -> Option<(u32, u32, String)> {
+    let v = out.trim().strip_prefix("git version ")?;
+    let v = v.split_whitespace().next()?;
+    let mut parts = v.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor, format!("{major}.{minor}")))
+}
+
+pub(super) fn old_git(git_bin: &str) -> Option<String> {
+    let mut cmd = Command::new(git_bin);
+    cmd.arg("--version").stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = capture(&mut cmd, GIT_TIMEOUT).ok()?;
+    parse_version(&out).and_then(|(major, minor, text)| ((major, minor) < MIN_GIT).then_some(text))
 }
 
 pub(super) const GIT_TIMEOUT: Duration = if cfg!(test) {
@@ -183,6 +211,52 @@ pub(super) fn capture_with(
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(tr("git was not found").into()),
         Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(tr("git timed out").into()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn versions_parse_and_old_ones_are_named() {
+        assert_eq!(
+            parse_version("git version 2.43.0.windows.1\n"),
+            Some((2, 43, "2.43".into()))
+        );
+        assert_eq!(
+            parse_version("git version 2.39.3 (Apple Git-146)"),
+            Some((2, 39, "2.39".into()))
+        );
+        assert_eq!(parse_version("git version 1.9"), Some((1, 9, "1.9".into())));
+        assert_eq!(parse_version("hub version 2.14.2"), None);
+        assert_eq!(parse_version("git version x.y"), None);
+        assert!((2, 29) < MIN_GIT && (2, 30) >= MIN_GIT && (3, 0) > MIN_GIT);
+    }
+
+    #[test]
+    fn every_command_turns_off_optional_locks_and_automatic_maintenance() {
+        let c = git_cmd("git", Path::new("/r"));
+        let args: Vec<String> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for want in ["--no-optional-locks", "gc.auto=0", "maintenance.auto=false"] {
+            assert!(args.iter().any(|a| a == want), "{want} in {args:?}");
+        }
+        let env: Vec<(String, String)> = c
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))
+            })
+            .collect();
+        for (k, v) in [
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GCM_INTERACTIVE", "never"),
+        ] {
+            assert!(env.contains(&(k.into(), v.into())), "{k}={v} in {env:?}");
+        }
     }
 }
 
