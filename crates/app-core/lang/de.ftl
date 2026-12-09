@@ -228,7 +228,6 @@ cannot-open-path-error = { $path } kann nicht geöffnet werden: { $error }
 cannot-retry-error = Erneuter Versuch nicht möglich: { $error }
 cannot-share-error = Teilen nicht möglich: { $error }
 cannot-share-save-the-note-as = Teilen nicht möglich: speichere die Notiz zuerst als Datei
-cannot-share-the-note-is-still = Teilen nicht möglich: die Notiz wird noch geladen
 name-a-peer-joined = { $name }: jemand ist beigetreten
 name-connected-to-the-host = { $name }: mit dem Host verbunden
 name-could-not-sync-reason = { $name } konnte nicht synchronisieren: { $reason }
@@ -237,7 +236,6 @@ name-the-peer-left-reason = { $name }: die Gegenseite hat die Sitzung verlassen 
 sharing-ended = Teilen beendet
 show = Anzeigen
 the-host-refused-reason = der Host hat abgelehnt: { $reason }
-the-note-is-not-open = die Notiz ist nicht geöffnet
 the-note-was-closed = die Notiz wurde geschlossen
 the-note-with-its-edit-history = die Notiz ist mit ihrem Bearbeitungsverlauf zu groß zum Senden
 this-note-is-already-joined = dieser Notiz bist du bereits beigetreten
@@ -276,6 +274,7 @@ move-name-to-the-trash = „{ $name }“ in den Papierkorb verschieben?
 move-to-trash = In den Papierkorb verschieben
 moved-name-to-trash = { $name } in den Papierkorb verschoben
 name-add-typ-for-a-typst = Name (mit .typ für eine Typst-Notiz)
+not-a-file-extension-ext = Keine Dateiendung: { $ext }
 new-folder = Neuer Ordner
 new-name = Neuer Name
 new-note = Neue Notiz
@@ -373,11 +372,13 @@ table-insert-column-right = Tabelle: Spalte rechts einfügen
 table-insert-row-above = Tabelle: Zeile darüber einfügen
 table-insert-row-below = Tabelle: Zeile darunter einfügen
 table-remove-column-alignment = Tabelle: Spaltenausrichtung entfernen
-theme-dark = Farbschema: Dunkel
-theme-light = Farbschema: Hell
-theme-system = Farbschema: System
+dark-mode = Dunkelmodus
+dark-mode-dark = Dunkelmodus: dunkel
+dark-mode-follow-the-system = Dunkelmodus: wie das System
+dark-mode-light = Dunkelmodus: hell
 toggle-fold-at-caret = Überschrift an der Schreibmarke ein-/ausklappen
 toggle-line-wrap = Zeilenumbruch ein/aus
+toggle-fullscreen = Vollbild ein/aus
 toggle-performance-overlay = Leistungsanzeige ein/aus
 toggle-preview-full-width = Vorschau in voller Breite ein/aus
 toggle-professional-mode = Profimodus ein/aus
@@ -667,7 +668,10 @@ what-we-think-we-become = Was wir denken, das werden wir.
 closed = geschlossen
 create-note-name = Notiz „{ $name }“ erstellen
 enter-open-ctrl-enter-new-tab = Eingabe: öffnen  |  Strg+Eingabe: neuer Tab  |  Esc: schließen
-enter-run-esc-close = Eingabe: ausführen  |  Esc: schließen
+enter-run-alt-enter-set-shortcut = Eingabe: ausführen  |  Alt+Eingabe: Tastenkürzel setzen  |  Rechtsklick: mehr  |  Esc: schließen
+command-uses-its-default-shortcut-again = { $command } nutzt wieder sein Standard-Tastenkürzel
+press-the-new-shortcut-for-command = Neues Tastenkürzel für { $command } drücken (Esc bricht ab)
+shortcuts-of-command-removed = Tastenkürzel von { $command } entfernt
 enter-search-esc-close = Eingabe: suchen  |  Esc: schließen
 indexing-n-notes =
     { $n ->
@@ -745,6 +749,8 @@ updated-links-in-notes = { $links } in { $notes } aktualisiert
 
 hits-in-files = { $hits } in { $files }
 indexing-workspace-2 = Arbeitsbereich wird indiziert …
+invalid-regular-expression-error = Ungültiger regulärer Ausdruck: { $error }
+search-failed-error = Suche fehlgeschlagen: { $error }
 limit-of-n-reached = {" "}(Grenze von { $n } erreicht)
 n-files =
     { $n ->
@@ -914,10 +920,15 @@ daily-note-name-2 = {"    "}Name der Tagesnotiz
 daily-note-template-2 = {"    "}Vorlage für Tagesnotizen
 daily-notes-folder-2 = {"    "}Ordner für Tagesnotizen
 daily-notes-workspace-folder = {"    "}Arbeitsbereichsordner für Tagesnotizen
-dark-light-or-follow-the-system = Dunkel, hell oder wie das System
+colours-of-the-app-default-a = Farben der App: Standard, ein eingebautes Farbschema oder eine Datei aus dem Farbschema-Ordner; jedes Farbschema hat eine helle und eine dunkle Variante
+light-or-dark-variant-of-the = Helle oder dunkle Variante des Farbschemas, oder wie das System
 default-view-mode = Standard-Ansichtsmodus
 diagrams = Diagramme
 dictionary-folders = {"    "}Wörterbuchordner
+check-spelling-inside-quotation-marks = {"    "}Rechtschreibung in Anführungszeichen prüfen
+check-spelling-in-quote-callouts = {"    "}Rechtschreibung in Zitat-Callouts prüfen
+spell-check-also-check-words-between = Rechtschreibprüfung: auch Wörter zwischen doppelten Anführungszeichen ("…", “…”, „…“) prüfen; aus (Standard), wird zitierter Text nicht unterstrichen
+spell-check-also-check-quote-and = Rechtschreibprüfung: auch > [!quote]- und > [!cite]-Callouts prüfen; aus (Standard), werden sie nicht unterstrichen
 dot-files-and-folders-in-the = Dateien und Ordner mit führendem Punkt im Dateibaum
 dropdown-arrows-and-the-fade-in = Aufklapppfeile und das Einblenden von Menüs
 each-half-of-split-view-gets = Jede Hälfte der geteilten Ansicht bekommt einen eigenen Schalter (Quelltext, Live oder Vorschau), z. B. Live | Vorschau oder Quelltext | Live; aus: Geteilt ist Quelltext | Vorschau
@@ -933,6 +944,11 @@ embeds-inside-embeds-are-drawn-down = Einbettungen in Einbettungen werden bis zu
 emphasis-colour = Farbe für Hervorhebung
 end-space-fraction-of-viewport = Platz unten (Anteil der Ansichtshöhe)
 exclude-patterns = Ausschlussmuster
+hidden-folders = Ausgeblendete Ordner
+left-out-of-everything-tree-quick = Überall ausgelassen: Dateibaum, Schnellöffnen, Index, Links und Suche. Glob-Muster wie node_modules, *.bak, drafts/**
+not-shown-in-the-tree-or = Nicht im Dateibaum und beim Schnellöffnen gezeigt, aber weiter indiziert, sodass Links und Einbettungen dorthin funktionieren (z. B. assets). Glob-Muster wie bei den Ausschlussmustern
+search-folders = Ordner suchen
+quick-open-also-lists-folders-opening = Schnellöffnen zeigt auch Ordner; ein gewählter Ordner wird im Dateibaum gezeigt
 families-that-ship-with-the-app = Mitgelieferte Schriftfamilien
 files = Dateien
 files-that-are-not-markdown-typst = Dateien außer Markdown, Typst und Bildern
@@ -959,7 +975,8 @@ how-long-the-smear-s-tail = Wie lange die Spur der Schreibmarke nachläuft (0 = 
 how-note-shows-inline-collapsed-to = Wie ![[Notiz]] erscheint: eingebettet, eingeklappt auf ihre Titelzeile (Klick klappt auf) oder nur als Link
 how-solid-the-smear-is-next = Wie deckend die Spur direkt an der Schreibmarke ist
 idle-time-before-a-note-is = Wartezeit ohne Eingabe, bevor eine Notiz gespeichert wird
-image-path-shown-dimmed-behind-an = Pfad eines Bildes, das abgeblendet hinter einem leeren Tab erscheint; leer = keines
+images-shown-dimmed-behind-an-empty = Bilder, die abgeblendet hinter einem leeren Tab erscheinen; jeder neue Tab wählt eines zufällig und behält es
+extensions-offered-next-to-the-name = Dateiendungen, die beim Anlegen einer Notiz neben dem Namen angeboten werden; die zuletzt benutzte ist vorausgewählt
 inline = Eingebettet
 inline-code-and-fences-in-the = Inline-Code und Codeblöcke im Editor
 inline-html = Inline-HTML
@@ -990,6 +1007,8 @@ link-colour = Linkfarbe
 link-only = Nur Link
 links = Links
 links-in-the-editor-the-preview = Links im Editor, in der Vorschau und in der Oberfläche
+double-click-on-a-table-opens = Doppelklick auf eine Tabelle öffnet ihren Quelltext
+live-a-double-click-in-a = Live: ein Doppelklick in eine Tabellenzelle zeigt das Markdown der Tabelle. Aus: er markiert das Wort in der Zelle
 linux-a-middle-click-pastes-the = Linux: ein Mittelklick fügt den zuletzt irgendwo auf dem Desktop markierten Text ein (die primäre Auswahl). Aus: er fügt nichts ein
 live-button = {"    "}Live-Schaltfläche
 live-preview = Live-Vorschau
@@ -1001,6 +1020,8 @@ math = Mathematik
 math-colour = Farbe für Formeln
 math-in-the-editor = Formeln im Editor
 math-syntax = Formelsyntax
+fallback-math-syntax-for-empty-blocks = Formelsyntax für leere Formeln
+with-math-syntax-auto-a-symbol = Bei Formelsyntax Auto lässt sich in einer leeren Formel ($$ $$) keine Syntax erkennen; ein dort eingefügtes Symbol wird in dieser geschrieben
 maximum-embed-depth = Maximale Einbettungstiefe
 maximum-embed-height-rows = Maximale Einbettungshöhe (Zeilen)
 note-embeds-show-at-most-this = ![[Notiz]]-Einbettungen zeigen höchstens so viele Zeilen: im Editor scrollt der Kasten, die Vorschau endet mit einem Link zur Notiz
@@ -1015,9 +1036,13 @@ mouse-back-forward-buttons = Maustasten Zurück/Vor
 mouse-buttons-4-and-5-go = Maustasten 4 und 5 gehen im Verlauf des Tabs zurück und vor
 mouse-wheel-scrolling-in-all-panes = Scrollen mit dem Mausrad in allen Bereichen (1 = Standard)
 name = Name
+add-this-extension-to-the-list = Diese Endung zur Liste hinzufügen
+file-extension = Dateiendung
+other-extension = Andere Endung
 name-shown-to-collaborators = Dein Name beim gemeinsamen Bearbeiten
 never = Nie
-new-tab-background-image = Hintergrundbild für neue Tabs
+new-tab-background-images = Hintergrundbilder für neue Tabs
+new-note-extensions = Endungen für neue Notizen
 new-tab-page = Seite für neue Tabs
 new-tab-quotes = Zitate in neuen Tabs
 nn-dot-is-a-formula-too = $NN dot $ ist auch eine Formel (einfache Wörter mit einem Leerzeichen vor dem schließenden $, wie Typst-Symbolnamen); aus: solcher Text bleibt Text, so wie „$PATH are $“. Markdown selbst wertet ein $ nach einem Leerzeichen nie als Ende
@@ -1032,7 +1057,6 @@ off-gives-a-horizontal-scroll-bar = Aus: waagerechte Bildlaufleiste
 off-the-system-browser-on-a = Aus: der Systembrowser. An: ein Browser-Tab, dessen Seite in einem eigenen Fenster erscheint
 on-save = Beim Speichern
 on-tab-types-spaces-off-tab = An: Tab schreibt Leerzeichen. Aus: Tab schreibt ein Tabulatorzeichen
-globs-such-as-node-modules-bak = Glob-Muster wie node_modules, *.bak, drafts/**
 open-links-in-a-new-tab = Links in einem neuen Tab öffnen
 open-the-completion-popup-automatically-when = Das Vervollständigungsmenü automatisch beim Tippen von [[ oder # öffnen; Strg+Leertaste öffnet es immer an der Schreibmarke
 open-web-links-in-a-browser = Weblinks in einem Browser-Tab öffnen
@@ -1052,7 +1076,7 @@ preview-full-width = Vorschau in voller Breite
 preview-prose-uses-the-editor-font = Vorschautext nutzt dieselbe Schriftfamilie wie der Editor statt der Vorschauschrift
 professional-mode = Profimodus
 professional-theme = {"    "}Farbschema im Profimodus
-theme-while-professional-mode-is-on = Farbschema, solange der Profimodus an ist
+dark-mode-while-professional-mode-is = Dunkelmodus, solange der Profimodus an ist
 follow-the-system = Wie das System
 unchanged = Unverändert
 default-fonts-and-sizes = {"    "}Standardschriften und -größen
@@ -1092,14 +1116,20 @@ show-a-random-quote-at-the = Ein zufälliges Zitat unten in einem leeren Tab zei
 show-cursor-in-preview = Schreibmarke in der Vorschau zeigen
 show-embeds-in-source = Einbettungen im Quelltext zeigen
 show-hidden-files = Versteckte Dateien zeigen
+hide-files-hidden-by-the-os = Vom System versteckte Dateien ausblenden
+files-and-folders-with-the-hidden = Dateien und Ordner mit dem Attribut „versteckt“ oder „System“, etwa desktop.ini
+folder-indent-px = Ordner-Einrückung (px)
+how-far-each-folder-level-is = Wie weit jede Ordnerebene im Dateibaum eingerückt wird
 show-kbd-ctrl-kbd-as-a = <kbd>Strg</kbd> als Taste und <sup>, <sub>, <mark>, <u>, <s>, <b>, <i>, <code> als Formatierung in Vorschau und Live-Vorschau zeigen; aus: die Tags erscheinen wie geschrieben
 show-line-numbers = Zeilennummern zeigen
+indent-guides = Einrückungslinien
+thin-vertical-lines-at-each-indentation = Dünne senkrechte Linien auf jeder Einrückungsebene (Tabulatorbreite) im Quelltext- und Live-Editor
 show-non-note-files = Dateien zeigen, die keine Notizen sind
 show-the-active-branch-and-dirty = Den aktiven Branch und die Zahl der Änderungen in der Statusleiste zeigen, Dateistatus im Dateibaum und Änderungsmarken in der Editor-Spalte (nutzt das System-git)
 shown-at-your-caret-in-shared = Erscheint an deiner Schreibmarke in geteilten Notizen; leer = „Guest“
 shown-for-the-active-note = Für die aktive Notiz gezeigt
 sidebar-views = Ansichten der Seitenleiste
-shows-and-hides-the-sidebar-ctrl = Blendet die Seitenleiste ein und aus; Strg+B und das Menü „Ansicht“ bleiben
+shows-and-hides-the-sidebar-left = Blendet die Seitenleiste ein und aus, links vom Menü „Datei“; Strg+B und das Menü „Ansicht“ bleiben
 the-arrows-left-of-the-tabs = Die Pfeile links der Tabs; Alt+Links und Alt+Rechts bleiben
 name-hidden-show-it-again-in = { $name } ausgeblendet. Wieder einblenden unter Einstellungen > { $section }
 snippets = Snippets
@@ -1115,16 +1145,16 @@ spell-check-languages = {"    "}Sprachen der Rechtschreibprüfung
 download-dictionaries = {"    "}Wörterbücher herunterladen
 personal-word-list = {"    "}Persönliche Wortliste
 spell-check-downloads-the-libreoffice-hunspell = Rechtschreibprüfung: Lädt das Hunspell-Wörterbuch von LibreOffice für eine Sprache in den Wörterbuchordner des Konfigurationsordners, der vor den Ordnern oben durchsucht wird
-spell-check-words-you-added-with = Rechtschreibprüfung: Wörter, die du mit „Zum Wörterbuch hinzufügen“ aufgenommen hast; sie gelten in jeder Sprache als richtig. Ein Wort pro Zeile
+spell-check-words-you-added-with-2 = Rechtschreibprüfung: Wörter, die du mit „Zum Wörterbuch hinzufügen“ aufgenommen hast; sie gelten in jeder Sprache als richtig. Ein Eintrag pro Zeile in dieser Datei; ein Wort mit seinen Formen ist das Wort, ein Schrägstrich und die Endungen: zeilenbasiert/e,es,en,er,em
 spell-check-folders-searched-for-xx = Rechtschreibprüfung: Ordner, die nach Paaren xx_XX.dic + xx_XX.aff durchsucht werden (UTF-8, ISO8859-1 oder ISO8859-15); ~ ist dein persönlicher Ordner; liegt eine Sprache in mehreren Ordnern, gewinnt der frühere
 split-button = {"    "}Geteilt-Schaltfläche
 split-view-a-mode-for-each = Geteilte Ansicht: ein Modus je Hälfte
 startup-session = Start & Sitzung
 status-bar = Statusleiste
+menu-bar-sidebar-button = Menüleiste: Schaltfläche „Seitenleiste“
 status-bar-cursor-position = Statusleiste: Position der Schreibmarke
 status-bar-note-count = Statusleiste: Anzahl der Notizen
 status-bar-save-state = Statusleiste: Speicherstatus
-status-bar-sidebar-button = Statusleiste: Schaltfläche „Seitenleiste“
 status-bar-word-and-character-count = Statusleiste: Wörter und Zeichen
 status-bar-workspace-name = Statusleiste: Name des Arbeitsbereichs
 string-colour = Farbe für Zeichenketten
@@ -1144,7 +1174,7 @@ tab-bar = Tableiste
 tab-width = Tabbreite
 tag-colour = Farbe für Tags
 tags-in-the-editor = Tags im Editor
-text-file-for-the-new-tab = Textdatei mit den Zitaten für neue Tabs, eines pro Zeile, optional „ — Autor“; leer = eingebaute Zitate
+text-file-for-the-new-tab-2 = Textdatei mit den Zitaten für neue Tabs, eines pro Zeile, optional „ - Autor“; leer = eingebaute Zitate
 text-size-of-the-interface-in = Textgröße der Oberfläche in Punkten; der UI-Zoom skaliert alles zusätzlich
 the-editor-s-caret-is-drawn = Die Schreibmarke des Editors erscheint auch in der Vorschau: im Text, in einer Tabellenzelle, neben dem Symbol einer Formel; ein Mermaid-Diagramm umrahmt die Beschriftung auf der Zeile der Schreibmarke
 the-interface-growing-or-shrinking-to = Die Oberfläche wächst oder schrumpft fließend auf den neuen Zoom
@@ -1225,7 +1255,6 @@ hosting-you-share-this-note = Gastgeber: Du teilst diese Notiz
 joined-a-copy-of-someone-else = Beigetreten: eine Kopie der Notiz von jemand anderem
 joined-live = Live beigetreten
 nobody-has-joined-yet = noch niemand beigetreten
-people = Personen:
 role-with-names = { $role }, mit { $names }
 send-it-to-the-people-you = Schicke es den Personen, mit denen du bearbeiten willst
 shared-live-by-you = Von dir live geteilt
@@ -1233,10 +1262,7 @@ the-others-have-not-said-who = (die anderen haben ihren Namen noch nicht genannt
 the-ticket-is-a-password-everyone = Das Ticket ist ein Passwort: Alle, die es haben, können beitreten und diese Notiz bearbeiten, solange du sie teilst. Es enthält deine IP-Adressen. Nur „Teilen beenden“ macht es ungültig; „Erneut versuchen“ lässt es gültig.
 failed-why = Fehlgeschlagen: { $why }
 join = Beitreten
-join-a-shared-note-paste-its = Einer geteilten Notiz beitreten: Ticket einfügen
 leave = Verlassen
-no-shared-notes-share-note-file = Keine geteilten Notizen. „Notiz teilen“ (Menü Datei) teilt die offene Notiz; füge unten ein Ticket ein, um einer beizutreten.
-shared-notes = Geteilte Notizen
 starting-the-network = Netzwerk wird gestartet …
 stop-sharing = Teilen beenden
 the-host-left-why-edits-made = Der Host ist gegangen ({ $why }). Jetzt gemachte Änderungen werden beim Wiederverbinden zusammengeführt.
@@ -1513,9 +1539,20 @@ workspace = Arbeitsbereich
 ## crates/ui-egui/src/palette.rs
 
 no-matches = Keine Treffer
+remove-shortcuts = Tastenkürzel entfernen
+reset-shortcut-to-default = Tastenkürzel auf Standard zurücksetzen
+set-shortcut-alt-enter = Tastenkürzel setzen… (Alt+Eingabe)
 quick-switcher = Schnellwechsler
 
 ## crates/ui-egui/src/pdf/mod.rs
+
+no-text-in-this-pdf = Kein Text in diesem PDF
+n-pages-unreadable =
+    { $n ->
+        [one] { $n } Seite nicht lesbar
+       *[other] { $n } Seiten nicht lesbar
+    }
+this-pdf-has-no-text-layer = Dieses PDF hat keine Textebene (zum Beispiel ein Scan), daher gibt es nichts zu durchsuchen
 
 actual-size-100 = Originalgröße (100 %)
 cannot-open-pdf-error = PDF kann nicht geöffnet werden: { $error }
@@ -1606,6 +1643,8 @@ typst-support-is-not-built-in = Typst-Unterstützung ist nicht eingebaut (Cargo-
 
 ## crates/ui-egui/src/settings.rs
 
+edit-item = { $item } bearbeiten
+
 all-shortcuts-reset-to-their-defaults = Alle Tastenkürzel auf den Standard zurückgesetzt
 back-to-the-theme-theme-s = Zurück zur eigenen Farbe des Farbschemas { $theme }
 clear = Leeren
@@ -1647,6 +1686,7 @@ themes = Farbschemas
 turn-spell-check-on-to-see = Schalte die Rechtschreibprüfung ein, um die Wörterbücher zu sehen.
 turn-spell-check-on-to-download = Schalte die Rechtschreibprüfung ein, um Wörterbücher herunterzuladen.
 turn-spell-check-on-to-edit = Schalte die Rechtschreibprüfung ein, um die Wortliste zu bearbeiten.
+with-forms-the-word-a-slash = Mit Formen: das Wort, ein Schrägstrich und die Endungen, z. B. zeilenbasiert/e,es,en,er,em
 choose-a-language = Sprache wählen …
 download-of-id-failed-error = Herunterladen von { $id } fehlgeschlagen: { $error }
 downloading-id = { $id } wird heruntergeladen …
@@ -1692,9 +1732,11 @@ can-t-read-folder-error = Ordner kann nicht gelesen werden: { $error }
 collapse-all = Alle einklappen
 collapse-all-folders-in-the-file = Alle Ordner im Dateibaum einklappen
 copy-as-file = Als Datei kopieren
+could-not-drag-name-out-error = { $name } konnte nicht herausgezogen werden: { $error }
 date-created = Erstellungsdatum
 date-modified = Änderungsdatum
 descending = Absteigend
+dragging-out-of-the-window-is = Herausziehen aus dem Fenster wird hier nicht unterstützt: im Menü des Eintrags „Als Datei kopieren“ wählen und im Dateimanager einfügen
 empty = (leer)
 no-folders-in-this-workspace-yet = Noch keine Ordner in diesem Arbeitsbereich.
 order = Reihenfolge
@@ -1702,11 +1744,16 @@ remove-folder-from-workspace = Ordner aus dem Arbeitsbereich entfernen
 reveal-active-note = Aktive Notiz zeigen
 show-only-this-folder = Nur diesen Ordner zeigen
 hide-folder = Ordner ausblenden
+exclude-folder = Ordner ausschließen
+not-shown-in-the-tree-or-2 = Nicht im Dateibaum und beim Schnellöffnen gezeigt; Links dorthin funktionieren weiter
+left-out-of-the-tree-the = Aus Dateibaum, Index, Links und Suche ausgelassen
+cannot-exclude-pattern-add-a-pattern = { $pattern } lässt sich nicht ausschließen: Muster unter Einstellungen > Ausschlussmuster eintragen
+cannot-hide-pattern-add-a-pattern-2 = { $pattern } lässt sich nicht ausblenden: Muster unter Einstellungen > Ausgeblendete Ordner eintragen
+excluded-pattern-settings-exclude-patterns = Ausgeschlossen: { $pattern } (Einstellungen > Ausschlussmuster)
+hidden-pattern-settings-hidden-folders = Ausgeblendet: { $pattern } (Einstellungen > Ausgeblendete Ordner)
 hide-button = Schaltfläche ausblenden
 hide-sidebar = Seitenleiste ausblenden
 show-sidebar = Seitenleiste einblenden
-cannot-hide-pattern-add-a-pattern = { $pattern } lässt sich nicht ausblenden: Muster unter Einstellungen > Ausschlussmuster eintragen
-hidden-pattern-settings-exclude-patterns = Ausgeblendet: { $pattern } (Einstellungen > Ausschlussmuster)
 show-the-whole-tree-esc = Ganzen Baum zeigen (Esc)
 sort = Sortieren
 sort-by = Sortieren nach
@@ -1970,7 +2017,7 @@ type-a-web-address-and-press-2 = Gib eine Webadresse ein und drücke die Eingabe
 
 ## crates/ui-egui/src/settings.rs (display of core values)
 
-system = System
+default = Standard
 
 ## crates/ui-egui/src/sidebar/files.rs (tree sort)
 
@@ -2074,3 +2121,144 @@ restart-now = Jetzt neu starten
 update-available-version = Update verfügbar: { $version }
 update-failed-error = Update fehlgeschlagen: { $error }
 update-version-is-installed = Update { $version } ist installiert
+
+## collab: Ordner teilen, Fenster, Caret-Farben
+
+cannot-create-a-folder-in-path = Ordner in { $path } kann nicht angelegt werden: { $error }
+no-text-files-in-folder = keine Textdateien in { $folder }
+the-active-note-is-not-shared = Die aktive Notiz ist nicht geteilt
+the-ticket-is-from-an-older = das Ticket stammt aus einer älteren Version von iron sheets
+live-collaboration-window = Fenster „Live-Zusammenarbeit“
+share-folder = Ordner teilen …
+share-this-note-s-folder = Ordner dieser Notiz teilen
+stop-sharing-or-leave-this-note = Teilen beenden oder diese Notiz verlassen
+animate-other-people-s-carets = Cursor anderer Personen animieren
+everyone-in-a-shared-note-sees = Alle in einer geteilten Notiz sehen deinen Cursor und dein Namensfähnchen in dieser Farbe; leer = eine für dich gewählte Farbe
+off-collaborators-carets-do-not-glide = Aus: die Cursor der anderen gleiten und blinken nicht; dein eigener Cursor behält seine Animation
+your-caret-colour = Deine Cursorfarbe
+active-shares = Aktive Freigaben
+and-n-more-2 =
+    { $n ->
+        [one] und { $n } weitere
+       *[other] und { $n } weitere
+    }
+cannot-open-the-folder-dialog-error = Der Ordnerdialog lässt sich nicht öffnen: { $error }
+choose-the-folder-in-the-system = Wähle den Ordner im Dateidialog des Systems
+closes-the-copies-and-deletes-the = Schließt die Kopien und löscht den Ordner aus dem geteilten Ordner
+file-line-line = { $file }, Zeile { $line }
+go-to = Hingehen
+hosting-you-share-this-folder = Host: du teilst diesen Ordner
+join-a-share = Einer Freigabe beitreten
+join-a-shared-note-or-folder = Einer geteilten Notiz oder einem Ordner beitreten: Ticket einfügen
+joined-a-copy-of-someone-else-2 = Beigetreten: eine Kopie des Ordners einer anderen Person
+live-collaboration = Live-Zusammenarbeit
+n-here =
+    { $n ->
+        [one] { $n } hier
+       *[other] { $n } hier
+    }
+n-skipped =
+    { $n ->
+        [one] { $n } übersprungen
+       *[other] { $n } übersprungen
+    }
+no-shared-note-open = keine geteilte Notiz offen
+notes-in-this-share = Notizen in dieser Freigabe
+nothing-is-shared-share-a-note = Nichts ist geteilt. Teile oben eine Notiz oder einen Ordner oder füge unten ein Ticket ein, um beizutreten.
+nothing-is-shared-yet-share-a = Noch nichts geteilt: teile zuerst eine Notiz oder einen Ordner
+share = Teilen
+share-folder-2 = Ordner teilen
+share-this-note = Diese Notiz teilen
+show-name-s-caret = Den Cursor von { $name } zeigen
+ticket-copied-send-it-to-the = Ticket kopiert: schicke es den Personen, mit denen du bearbeiten willst
+you = Du
+automatic-2 = automatisch
+use-a-colour-picked-for-you = Eine für dich gewählte Farbe verwenden
+share-folder-live = Ordner live teilen
+share-note-live = Notiz live teilen
+name-n-files-not-taken-in = { $name }: { $n } Dateien nicht übernommen, die erste: { $first }
+name-some-files-are-not-shared-2 = { $name }: einige Dateien werden nicht geteilt (binär, zu groß, schon geteilt, unsicherer Name oder über der Grenze von { $max })
+only-text-notes-can-be-shared = nur Textnotizen lassen sich teilen
+stopped-at-the-limit-of-max = bei der Grenze von { $max } angehalten
+cannot-open-the-iron-sheets-link = Der iron-sheets-Link lässt sich nicht öffnen: { $error }
+could-not-register-iron-sheets-links = iron-sheets-Links konnten nicht registriert werden: { $error }
+iron-sheets-links-now-open-in = iron-sheets-Links öffnen sich jetzt in diesem Programm
+it-does-not-start-with-iron = er beginnt nicht mit iron-sheets://open?
+it-is-not-correctly-encoded = er ist nicht richtig kodiert
+it-names-no-file-path = er nennt keine Datei (path=)
+it-names-no-workspace-folder-root = er nennt keinen Arbeitsbereichsordner (root=)
+its-line-is-not-a-number = seine Zeile ist keine Zahl ab 1
+its-path-leaves-the-workspace-folder = sein Pfad verlässt den Arbeitsbereichsordner
+no-home-folder = kein Home-Ordner
+not-supported-on-this-system = auf diesem System nicht unterstützt
+path-is-not-in-a-workspace = { $path } liegt in keinem Arbeitsbereichsordner
+show-folder = Ordner zeigen
+the-link-needs-a-workspace-folder = Der Link braucht einen Arbeitsbereichsordner namens { $root }: füge ihn hinzu und öffne den Link dann erneut
+the-linked-file-does-not-exist = Die verlinkte Datei gibt es hier nicht: { $path }
+the-worker-stopped = der Hintergrundprozess wurde beendet
+copy-iron-sheets-link = iron-sheets-Link kopieren
+custom = Eigene
+custom-search-address = {"    "}Eigene Suchadresse
+iron-sheets-links = iron-sheets-Links
+lets-the-system-open-links-like = Lässt das System Links wie iron-sheets://open?root=Notes&path=a.md in diesem Programm öffnen. Windows: schreibt HKCU\Software\Classes\iron-sheets; Linux: schreibt ~/.local/share/applications/iron-sheets-links.desktop und ruft xdg-mime auf. Erst der Knopf schreibt etwas
+register-iron-sheets-links = iron-sheets-Links registrieren
+search-engine = Suchmaschine
+used-when-the-search-engine-is = Gilt, wenn die Suchmaschine „Eigene“ ist; %s steht für die Suchwörter, z. B. https://example.org/search?q=%s
+words-typed-in-a-browser-tab = Wörter in der Adresszeile eines Browser-Tabs, die keine Webadresse sind, werden hier gesucht
+set-a-search-address-with-s = Lege unter Einstellungen, Allgemein eine Suchadresse mit %s für die Suchwörter fest
+your-git-version-is-old-update = Dein git { $version } ist alt; aktualisiere es selbst, falls Probleme auftreten.
+the-link-names-a-heading-and = Der Link nennt eine Überschrift und eine Zeile: er öffnet bei der Überschrift
+the-program-s-path-cannot-be = der Pfad des Programms lässt sich nicht in einen Desktop-Eintrag schreiben
+
+## crates/app-core/src/command/mod.rs, view.rs (Help menu)
+
+regex-help = Hilfe zu regulären Ausdrücken
+readme = README
+
+## crates/app-core/src/settings_model.rs (deleted notes)
+
+keep-the-tab-of-a-deleted = Tab einer gelöschten Notiz behalten
+a-note-deleted-while-open-leaves = Wird eine geöffnete Notiz gelöscht, bleibt ihr Tab mit der Neuer-Tab-Seite offen, statt sich zu schließen
+
+## crates/ui-egui/src/regex_help.rs
+
+a-literal = ein wörtliches $
+a-or-b = a oder b
+a-special-character-as-plain-text = ein Sonderzeichen als normaler Text
+any-character-except-a-line-break = ein beliebiges Zeichen außer einem Zeilenumbruch
+as-few-as-possible = so wenige wie möglich
+backreference-rejected-as-an-error = Rückverweis: wird als Fehler abgelehnt
+capture-group-1-2 = Gruppe 1, 2, ... (wird gemerkt)
+digit-word-character-whitespace = Ziffer, Wortzeichen, Leerraum
+exactly-3-2-to-5-at = genau 3, 2 bis 5, mindestens 2
+group-1-followed-by-x-1x = Gruppe 1 gefolgt von x; $1x hieße eine Gruppe namens 1x
+group-without-capture = Gruppe, die nicht gemerkt wird
+ignore-case-from-here-on = ab hier Groß-/Kleinschreibung ignorieren
+in-the-replacement-find-and-replace = Im Ersetzungstext (Suchen und Ersetzen)
+instead-write-the-text-or-the = stattdessen: den Text oder die Gruppe noch einmal schreiben
+line-break-a-match-may-span = Zeilenumbruch (ein Treffer darf über Zeilen gehen)
+lookahead-match-x-as-well-keep = Lookahead: x mit suchen und im Ersetzungstext mit $1 behalten
+lookbehind-match-x-as-well-keep = Lookbehind: x mit suchen und im Ersetzungstext mit $1 behalten
+m-0-or-more-1-or-more = 0 oder mehr, 1 oder mehr, 0 oder 1
+named-capture-group = benannte Gruppe
+not-a-digit-word-character-whitespace = keine Ziffer, kein Wortzeichen, kein Leerraum
+not-supported = Nicht unterstützt
+one-of-none-of-range = eines davon, keines davon, Bereich
+start-and-end-of-a-line = Anfang und Ende einer Zeile
+syntax = Syntax
+text-of-group-1-or-of = Text von Gruppe 1 oder einer benannten Gruppe
+word-boundary = Wortgrenze
+workspace-search-and-find-in-the = Die Suche im Arbeitsbereich und das Suchen in der Notiz verwenden diese Syntax, wenn Regulärer Ausdruck (.*) an ist.
+
+## crates/ui-egui/src/sidebar/files.rs (row dates)
+
+created-date = Erstellt: { $date }
+modified-date = Geändert: { $date }
+
+## crates/ui-egui/src/statusbar.rs (toasts)
+
+close-notification = Benachrichtigung schließen
+
+## crates/app-core/src/update.rs (no release)
+
+no-release-is-published-yet = es ist noch keine Version veröffentlicht
