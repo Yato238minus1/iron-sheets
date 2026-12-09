@@ -149,6 +149,22 @@ fn the_personal_word_list_is_shown_and_edited_in_settings() {
         "the file path is shown"
     );
     assert!(h.query_by_label("No words added yet.").is_some());
+    shot(&mut h, "spell_words_empty");
+    assert!(
+        h.query_by_label_contains("With forms: the word, a slash and the endings")
+            .is_some(),
+        "the entry syntax for a word with its forms is explained"
+    );
+    let field = h
+        .query_all_by_role(Role::TextInput)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.contains("Personal word list"))
+        })
+        .expect("add field of the word list");
+    field.scroll_to_me();
+    settle(&mut h);
     let field = h
         .query_all_by_role(Role::TextInput)
         .find(|n| {
@@ -159,20 +175,20 @@ fn the_personal_word_list_is_shown_and_edited_in_settings() {
         .expect("add field of the word list");
     field.click();
     settle(&mut h);
-    h.event(egui::Event::Text("quikc".into()));
+    h.event(egui::Event::Text("quikc/s,er".into()));
     h.key_press(egui::Key::Enter);
     settle(&mut h);
     until(&mut h, "word saved", |_| {
-        std::fs::read_to_string(&list).is_ok_and(|t| t.lines().any(|l| l == "quikc"))
+        std::fs::read_to_string(&list).is_ok_and(|t| t.lines().any(|l| l == "quikc/s,er"))
     });
     checked_again(&mut h, "recheck with the word list");
     assert!(!flagged(&mut h, "quikc"));
     until(&mut h, "word listed", |h| {
-        spell(h).words().is_some_and(|w| w == ["quikc"])
+        spell(h).words().is_some_and(|w| w == ["quikc/s,er"])
     });
     settle(&mut h);
     shot(&mut h, "spell_words_added");
-    h.get_by_label("Remove quikc").click();
+    h.get_by_label("Remove quikc/s,er").click();
     settle(&mut h);
     until(&mut h, "word removed from file", |_| {
         std::fs::read_to_string(&list).is_ok_and(|t| !t.contains("quikc"))

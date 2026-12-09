@@ -94,6 +94,16 @@ pub trait Module: Send {
     ) -> bool {
         false
     }
+    fn decorate_in(
+        &self,
+        path: &Path,
+        text: &str,
+        skip: &[Range<usize>],
+        _quote_callout: &dyn Fn() -> bool,
+        out: &mut Vec<Deco>,
+    ) -> bool {
+        self.decorate(path, text, skip, out)
+    }
     fn epoch(&self) -> u64 {
         0
     }
@@ -337,11 +347,12 @@ impl Registry {
         path: &Path,
         text: &str,
         skip: &[Range<usize>],
+        quote_callout: &dyn Fn() -> bool,
         out: &mut Vec<Deco>,
     ) -> bool {
-        self.mods
-            .iter()
-            .fold(false, |p, m| m.decorate(path, text, skip, out) | p)
+        self.mods.iter().fold(false, |p, m| {
+            m.decorate_in(path, text, skip, quote_callout, out) | p
+        })
     }
 
     pub fn epoch(&self) -> u64 {
@@ -477,13 +488,17 @@ mod tests {
         let mut r = Registry::default();
         let mut out = Vec::new();
         assert!(
-            !r.decorate_all(Path::new(A), "ab", &[], &mut out) && out.is_empty() && r.epoch() == 0,
+            !r.decorate_all(Path::new(A), "ab", &[], &|| false, &mut out)
+                && out.is_empty()
+                && r.epoch() == 0,
             "no module: nothing, no cost"
         );
         r.enable(Box::new(Deco1("d1", 2)), &mut cx);
         r.enable(Box::new(Deco1("d2", 5)), &mut cx);
         assert!(
-            r.decorate_all(Path::new(A), "ab", &[], &mut out) && out.len() == 2 && r.epoch() == 7
+            r.decorate_all(Path::new(A), "ab", &[], &|| false, &mut out)
+                && out.len() == 2
+                && r.epoch() == 7
         );
         r.disable("d1");
         assert_eq!(r.epoch(), 5);

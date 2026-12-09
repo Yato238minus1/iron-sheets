@@ -273,13 +273,17 @@ fn overlay(secs: &mut Vec<LayoutSection>, decos: &mut [Deco], fmts: &Formats) {
 
 fn decorate_para(
     d: Decos,
-    para: &str,
+    text: &str,
+    para: Range<usize>,
     skip: &[Range<usize>],
     secs: &mut Vec<LayoutSection>,
     fmts: &Formats,
 ) -> bool {
     let mut decos = Vec::new();
-    let pending = d.reg.decorate_all(d.path, para, skip, &mut decos);
+    let callout = || iron_sheets_md::live::in_quote_callout(text, para.start);
+    let pending = d
+        .reg
+        .decorate_all(d.path, &text[para.clone()], skip, &callout, &mut decos);
     overlay(secs, &mut decos, fmts);
     pending
 }
@@ -306,7 +310,8 @@ fn decorate_job(
             k += 1;
         }
         let from = all.len();
-        d.reg.decorate_all(d.path, line, &rel, &mut all);
+        let callout = || iron_sheets_md::live::in_quote_callout(text, at);
+        d.reg.decorate_all(d.path, line, &rel, &callout, &mut all);
         for x in &mut all[from..] {
             x.range = at + x.range.start..at + x.range.end;
         }
@@ -557,6 +562,13 @@ fn common_prefix_boundary(a: &str, b: &str) -> usize {
     p
 }
 
+fn callout_kind_at(text: &str, at: usize) -> Option<&str> {
+    let at = text.floor_char_boundary(at.min(text.len()));
+    let ls = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let le = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    iron_sheets_md::live::callout_kind(&text[ls..le])
+}
+
 fn leading_fm_end(toks: &[(u32, Tok)]) -> usize {
     let mut end = 0usize;
     for &(len, tok) in toks {
@@ -592,6 +604,8 @@ impl MdEntry {
             return 0..0;
         }
         let a0 = self.lines[1..].partition_point(|&(end, _)| (end as usize) <= p);
+        let old_kind = callout_kind_at(old, p).map(str::to_owned);
+        let old_lines = self.lines.len();
         let old_fm = self.fm_end;
         self.hl.update(text);
         let redone = self.hl.lines_redone();
@@ -628,6 +642,19 @@ impl MdEntry {
                 end_line += 1;
             }
             if end_line < last_idx && line_has(end_line, Tok::CodeFence) {
+                end_line += 1;
+            }
+        }
+        let line = |idx: usize| {
+            text.get(self.lines[idx].0 as usize..self.lines[idx + 1].0 as usize)
+                .unwrap_or("")
+                .trim_start()
+        };
+        let kind_changed = old_kind.as_deref() != callout_kind_at(text, p);
+        let joined_or_split = old_lines != self.lines.len()
+            && (start_line..end_line).any(|i| matches!(line(i).bytes().next(), None | Some(b'>')));
+        if kind_changed || joined_or_split {
+            while end_line < last_idx && line(end_line).starts_with('>') {
                 end_line += 1;
             }
         }
@@ -1438,7 +1465,7 @@ impl super::paragraphs::Sections for IncrementalSource<'_> {
         );
         literalize(&text[start..end], out, &self.fmts);
         if let Some(d) = self.decos.filter(|_| start < end) {
-            if decorate_para(d, &text[start..end], &skip, out, &self.fmts) {
+            if decorate_para(d, text, start..end, &skip, out, &self.fmts) {
                 self.pending.set(true);
             }
         }
@@ -1636,7 +1663,7 @@ impl super::paragraphs::Sections for BigSource<'_> {
         if let Some(d) = self.decos.filter(|_| start < end) {
             let mut skip = Vec::new();
             iron_sheets_app_core::modules::skip_ranges(&toks, start, start, end, &mut skip);
-            if decorate_para(d, &text[start..end], &skip, out, &self.fmts) {
+            if decorate_para(d, text, start..end, &skip, out, &self.fmts) {
                 self.pending.set(true);
             }
         }

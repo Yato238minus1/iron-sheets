@@ -1478,6 +1478,9 @@ fn spell_words_row(
                 r.request_focus();
             }
         }
+        ui.weak(tr(
+            "With forms: the word, a slash and the endings, e.g. zeilenbasiert/e,es,en,er,em",
+        ));
     });
 }
 

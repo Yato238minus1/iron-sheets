@@ -55,6 +55,51 @@ fn callout(b: &[u8]) -> Option<(usize, Range<usize>, usize)> {
     Some((q, kind, end))
 }
 
+fn quote_depth(b: &[u8]) -> usize {
+    let mut depth = 0;
+    for &c in b {
+        match c {
+            b'>' => depth += 1,
+            b' ' | b'\t' => {}
+            _ => break,
+        }
+    }
+    depth
+}
+
+pub fn callout_kind(line: &str) -> Option<&str> {
+    callout(line.as_bytes()).map(|(_, kind, _)| &line[kind])
+}
+
+pub fn callout_marker(line: &str) -> Option<Range<usize>> {
+    callout(line.as_bytes()).map(|(q, _, end)| q..end)
+}
+
+pub fn in_quote_callout(text: &str, at: usize) -> bool {
+    let mut ls = text[..at.min(text.len())].rfind('\n').map_or(0, |i| i + 1);
+    let mut depth = usize::MAX;
+    for _ in 0..QUOTE_CALLOUT_LOOKBACK {
+        let le = text[ls..].find('\n').map_or(text.len(), |i| ls + i);
+        let line = &text[ls..le];
+        let d = quote_depth(line.as_bytes());
+        if d == 0 {
+            return false;
+        }
+        match callout(line.as_bytes()) {
+            Some((_, kind, _)) if d <= depth => return callout_group(&line[kind]) == 6,
+            Some(_) => {}
+            None => depth = depth.min(d),
+        }
+        if ls == 0 {
+            return false;
+        }
+        ls = text[..ls - 1].rfind('\n').map_or(0, |i| i + 1);
+    }
+    false
+}
+
+const QUOTE_CALLOUT_LOOKBACK: usize = 64;
+
 pub fn marks(line: &str, toks: &[(u32, Tok)], out: &mut Vec<(Range<usize>, Mark)>) {
     marks_with(line, toks, crate::html::inline_html(), out);
 }
@@ -832,6 +877,26 @@ pub fn heading_section(text: &str, name: &str, at: Option<usize>) -> Option<Rang
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lines_of_quote_and_cite_callouts_are_found() {
+        let t = "p\n> [!QUOTE] Title\n> body\n>\n> more\n\n> [!note]\n> n\n> plain\n> [!cite]-\n> c\nafter\n";
+        let at = |s: &str| super::in_quote_callout(t, t.find(s).expect("line"));
+        assert!(at("[!QUOTE]") && at("body") && at("more"));
+        assert!(!at("p\n") && !at("n\n> plain") && !at("plain") && !at("after"));
+        assert!(at("> c") && at("[!cite]"));
+        let t = "> [!note]\n> > [!quote]\n> > inner\n> outer\n\n> [!quote]\n> > nested\n";
+        let at = |s: &str| super::in_quote_callout(t, t.find(s).expect("line"));
+        assert!(at("> > [!quote]") && at("inner") && at("nested"));
+        assert!(!at("[!note]") && !at("outer"), "the outer note callout");
+        assert_eq!(super::callout_marker("> [!QUOTE]- Title"), Some(2..11));
+        assert_eq!(super::callout_marker("> plain"), None);
+        assert_eq!(super::callout_kind("> > [!Quote] x"), Some("Quote"));
+        assert!(
+            !super::in_quote_callout("> [!quote]\n", 99),
+            "past the end: last line"
+        );
+    }
+
     use super::*;
 
     fn shown(line: &str) -> String {

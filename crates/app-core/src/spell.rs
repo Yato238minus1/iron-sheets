@@ -80,6 +80,62 @@ pub fn candidates(text: &str, skip: &[Range<usize>]) -> Vec<Range<usize>> {
     out
 }
 
+fn quoted(text: &str, skip: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, char)> = None;
+    let mut si = 0;
+    for (i, c) in text.char_indices() {
+        while si < skip.len() && skip[si].end <= i {
+            si += 1;
+        }
+        if skip.get(si).is_some_and(|r| r.start <= i) {
+            continue;
+        }
+        match open {
+            None if matches!(c, '"' | '\u{201c}' | '\u{201e}') => {
+                open = Some((i + c.len_utf8(), c))
+            }
+            None => {}
+            Some((s, o)) => {
+                let close = match o {
+                    '"' => c == '"',
+                    '\u{201c}' => c == '\u{201d}',
+                    _ => matches!(c, '\u{201c}' | '\u{201d}'),
+                };
+                if close {
+                    out.push(s..i);
+                    open = None;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn widened(
+    text: &str,
+    skip: &[Range<usize>],
+    quotes: bool,
+    marker: Option<Range<usize>>,
+) -> Vec<Range<usize>> {
+    let mut all = if quotes {
+        Vec::new()
+    } else {
+        quoted(text, skip)
+    };
+    all.extend_from_slice(skip);
+    all.extend(marker);
+    all.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(all.len());
+    for r in all {
+        match out.last_mut() {
+            Some(l) if r.start <= l.end => l.end = l.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
 fn is_prose(text: &str, start: usize, end: usize) -> bool {
     let tok = &text[start..end];
     if tok.chars().count() < 2 || tok.chars().any(|c| c.is_numeric() || c == '_') {
@@ -158,6 +214,35 @@ pub fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
     }
     let s = start + (w.len() - w.trim_start_matches(is_apostrophe).len());
     Some(s..s + trimmed.len())
+}
+
+fn joined(compound: &str) -> Option<String> {
+    let mut out = String::with_capacity(compound.len());
+    for (i, part) in compound.split('-').filter(|p| !p.is_empty()).enumerate() {
+        let mut cs = part.chars();
+        match cs.next() {
+            Some(c) if i > 0 && c.is_uppercase() => out.extend(c.to_lowercase().chain(cs)),
+            Some(_) if i > 0 => return None,
+            _ => out.push_str(part),
+        }
+    }
+    Some(out)
+}
+
+fn forms(entry: &str) -> Vec<String> {
+    let (stem, ends) = entry.split_once('/').unwrap_or((entry, ""));
+    let stem = stem.trim();
+    if stem.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(stem.to_string())
+        .chain(
+            ends.split(',')
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+                .map(|e| format!("{stem}{e}")),
+        )
+        .collect()
 }
 
 fn key_of(text: &str, skip: &[Range<usize>]) -> u64 {
@@ -239,6 +324,7 @@ struct Engine {
     pool: FxHashMap<PathBuf, Dictionary>,
     active: Vec<(String, PathBuf)>,
     personal: FxHashSet<String>,
+    entries: Vec<String>,
     personal_path: Option<PathBuf>,
     notices: Vec<String>,
     verdicts: FxHashMap<String, bool>,
@@ -320,7 +406,7 @@ fn load_dictionary(dic: &Path) -> Result<Dictionary, String> {
 
 impl Engine {
     fn configure(&mut self, dirs: &[String], off: &[String], personal: PathBuf) -> Vec<LangInfo> {
-        self.personal = std::fs::read_to_string(&personal)
+        self.entries = std::fs::read_to_string(&personal)
             .map(|t| {
                 t.lines()
                     .map(str::trim)
@@ -329,6 +415,7 @@ impl Engine {
                     .collect()
             })
             .unwrap_or_default();
+        self.expand_entries();
         self.personal_path = Some(personal);
         self.verdicts.clear();
         let mut found: Vec<(String, PathBuf)> = Vec::new();
@@ -395,6 +482,10 @@ impl Engine {
         langs
     }
 
+    fn expand_entries(&mut self) {
+        self.personal = self.entries.iter().flat_map(|e| forms(e)).collect();
+    }
+
     fn fail(&mut self, i: usize) {
         let (id, path) = self.active.remove(i);
         self.pool.remove(&path);
@@ -447,17 +538,26 @@ impl Engine {
         let mut out = Vec::new();
         let mut whole: Option<(Range<usize>, bool)> = None;
         for r in words {
-            if text[..r.start].ends_with('-') || text[r.end..].starts_with('-') {
+            let w = &text[r.clone()];
+            let (before, after) = (
+                text[..r.start].ends_with('-'),
+                text[r.end..].starts_with('-'),
+            );
+            if before || after {
                 if whole.as_ref().is_none_or(|(c, _)| c.end <= r.start) {
                     let c = compound(text, r.clone());
-                    let ok = c != *r && self.accepted(&text[c.clone()]);
+                    let ok = c != *r
+                        && (self.accepted(&text[c.clone()])
+                            || joined(&text[c.clone()]).is_some_and(|j| self.accepted(&j)));
                     whole = Some((c, ok));
                 }
-                if whole.as_ref().is_some_and(|(_, ok)| *ok) {
+                if whole.as_ref().is_some_and(|(_, ok)| *ok)
+                    || (after && self.accepted(&format!("{w}-")))
+                    || (before && self.accepted(&format!("-{w}")))
+                {
                     continue;
                 }
             }
-            let w = &text[r.clone()];
             if !self.accepted(w)
                 && !(text[r.end..].starts_with('.') && self.accepted(&format!("{w}.")))
             {
@@ -480,7 +580,7 @@ impl Engine {
                 crashed.push(i);
             }
             for s in got {
-                if out.len() < MAX_SUGGESTIONS && !out.contains(&s) {
+                if !out.contains(&s) {
                     out.push(s);
                 }
             }
@@ -488,19 +588,30 @@ impl Engine {
         for i in crashed.into_iter().rev() {
             self.fail(i);
         }
-        Some(out)
+        let mut fine = Vec::new();
+        for s in out {
+            if fine.len() < MAX_SUGGESTIONS && self.misspelled(&s, &candidates(&s, &[])).is_empty()
+            {
+                fine.push(s);
+            }
+        }
+        Some(fine)
     }
 
     fn words(&self) -> Vec<String> {
-        let mut w: Vec<String> = self.personal.iter().cloned().collect();
+        let mut w = self.entries.clone();
         w.sort();
+        w.dedup();
         w
     }
 
     fn remove_word(&mut self, word: &str) {
-        if !self.personal.remove(word) {
+        let n = self.entries.len();
+        self.entries.retain(|e| e != word);
+        if self.entries.len() == n {
             return;
         }
+        self.expand_entries();
         self.verdicts.clear();
         let Some(path) = &self.personal_path else {
             return;
@@ -528,9 +639,12 @@ impl Engine {
     }
 
     fn add_word(&mut self, word: &str) {
-        if !self.personal.insert(word.to_string()) {
+        let word = word.trim();
+        if word.is_empty() || self.entries.iter().any(|e| e == word) {
             return;
         }
+        self.entries.push(word.to_string());
+        self.personal.extend(forms(word));
         self.verdicts.clear();
         let Some(path) = &self.personal_path else {
             return;
@@ -714,6 +828,9 @@ pub struct SpellModule {
     suggestions: RefCell<FxHashMap<String, Option<Vec<String>>>>,
     asked: RefCell<FxHashSet<String>>,
     epoch: u64,
+    quotes: bool,
+    callouts: bool,
+    scope_gen: u64,
     last_doc: Option<(PathBuf, u64)>,
     langs: Option<Vec<LangInfo>>,
     words: Option<Vec<String>>,
@@ -761,6 +878,9 @@ impl SpellModule {
             suggestions: RefCell::default(),
             asked: RefCell::default(),
             epoch: 0,
+            quotes: false,
+            callouts: false,
+            scope_gen: 0,
             last_doc: None,
             langs: None,
             words: None,
@@ -783,6 +903,15 @@ impl SpellModule {
         self.cfg = Some((dirs.to_vec(), off.to_vec(), personal));
         self.reset();
         self.send_config();
+    }
+
+    pub fn set_scope(&mut self, quotes: bool, callouts: bool) {
+        if (self.quotes, self.callouts) != (quotes, callouts) {
+            (self.quotes, self.callouts) = (quotes, callouts);
+            self.flagged.get_mut().clear();
+            self.scope_gen += 1;
+            self.epoch += 1;
+        }
     }
 
     fn send_config(&self) {
@@ -1064,11 +1193,33 @@ impl Module for SpellModule {
 
     fn decorate(
         &self,
-        _path: &Path,
+        path: &Path,
         text: &str,
         skip: &[Range<usize>],
         out: &mut Vec<Deco>,
     ) -> bool {
+        self.decorate_in(path, text, skip, &|| false, out)
+    }
+
+    fn decorate_in(
+        &self,
+        _path: &Path,
+        text: &str,
+        skip: &[Range<usize>],
+        quote_callout: &dyn Fn() -> bool,
+        out: &mut Vec<Deco>,
+    ) -> bool {
+        if !self.callouts && quote_callout() {
+            return false;
+        }
+        let marker = iron_sheets_md::live::callout_marker(text);
+        let wide;
+        let skip = if self.quotes && marker.is_none() {
+            skip
+        } else {
+            wide = widened(text, skip, self.quotes, marker);
+            &wide
+        };
         if self.tx.is_none()
             || self.langs.as_ref().is_some_and(|l| {
                 !l.iter()
@@ -1095,6 +1246,22 @@ impl Module for SpellModule {
         if words.is_empty() {
             return false;
         }
+        let flagged = self.flagged.borrow();
+        for r in words.iter().filter(|_| !flagged.is_empty()) {
+            let w = &text[r.clone()];
+            let known = if w.contains('\u{2019}') {
+                flagged.contains(&w.replace('\u{2019}', "'"))
+            } else {
+                flagged.contains(w)
+            };
+            if known {
+                out.push(Deco {
+                    range: r.clone(),
+                    style: DecoStyle::Squiggle,
+                });
+            }
+        }
+        drop(flagged);
         if self.queued.borrow_mut().insert(key) {
             if let Some(tx) = &self.tx {
                 let _ = tx.send(Job::Check {
@@ -1114,7 +1281,7 @@ impl Module for SpellModule {
     }
 
     fn generation(&self) -> u64 {
-        self.era
+        self.era + self.scope_gen
     }
 
     fn take_notice(&mut self) -> Option<String> {
@@ -1280,6 +1447,87 @@ mod tests {
             t.elapsed() < Duration::from_secs(2),
             "took {:?}",
             t.elapsed()
+        );
+    }
+
+    const DE_AFF: &str = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwzADKTZ-\nCOMPOUNDBEGIN x\nCOMPOUNDEND z\nONLYINCOMPOUND o\nNEEDAFFIX h\nCOMPOUNDMIN 2\nSFX j Y 2\nSFX j 0 0/xo .\nSFX j 0 -/z .\n";
+    const DE_DIC: &str = "7\nAdress/hj\nDaten\ndaten/zo\nKunden/xo\nTelefon\nNummer\nund\n";
+
+    #[test]
+    fn a_hyphenated_compound_is_right_when_its_first_part_exists_only_with_the_hyphen_or_in_compounds()
+     {
+        let d = folder(&[("de_X.dic", DE_DIC), ("de_X.aff", DE_AFF)]);
+        let (mut e, _) = engine(&d, &[]);
+        assert_eq!(
+            bad(
+                &mut e,
+                "Adress-Daten Adress- und Telefon-Nummer Kunden-Daten Kundendaten"
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            bad(
+                &mut e,
+                "Adress Kunden Adress-Datn Adresss-Daten Kunden-Datn Telefon-nummer Kunden-daten"
+            ),
+            [
+                "Adress", "Kunden", "Datn", "Adresss", "Kunden", "Datn", "nummer", "Kunden",
+                "daten"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_suggestion_is_right_when_inserted() {
+        let d = folder(&[("de_X.dic", DE_DIC), ("de_X.aff", DE_AFF)]);
+        let (mut e, _) = engine(&d, &[]);
+        let mut seen = 0;
+        for w in ["Adress", "Adresss", "Adres", "Datn", "Kunden", "Telefom"] {
+            for s in e.suggestions(w).unwrap_or_default() {
+                seen += 1;
+                assert!(
+                    bad(&mut e, &s).is_empty(),
+                    "{w}: suggestion {s:?} is flagged"
+                );
+            }
+        }
+        assert!(seen > 0);
+        assert!(
+            e.suggestions("Adress")
+                .is_some_and(|s| s.contains(&"Adress-".to_string())),
+            "{:?}",
+            e.suggestions("Adress")
+        );
+    }
+
+    #[test]
+    fn a_personal_entry_with_endings_accepts_every_form() {
+        let d = dicts();
+        std::fs::write(
+            d.path().join("words.txt"),
+            "Yato\nzeilenbasiert/e, es,en,,er\n",
+        )
+        .expect("words");
+        let (mut e, _) = engine(&d, &[]);
+        assert!(
+            bad(
+                &mut e,
+                "Yato zeilenbasiert Zeilenbasierte zeilenbasiertes zeilenbasierten Zeilenbasierter"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            bad(&mut e, "zeilenbasiertem zeilenbasiertee"),
+            ["zeilenbasiertem", "zeilenbasiertee"]
+        );
+        assert_eq!(e.words(), ["Yato", "zeilenbasiert/e, es,en,,er"]);
+        e.add_word("Gitarre/n");
+        assert!(bad(&mut e, "Gitarren").is_empty());
+        e.remove_word("zeilenbasiert/e, es,en,,er");
+        assert_eq!(bad(&mut e, "zeilenbasierte"), ["zeilenbasierte"]);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("words.txt")).expect("words"),
+            "Yato\nGitarre/n\n"
         );
     }
 
@@ -1537,6 +1785,90 @@ mod tests {
         assert_eq!(m.in_flight(), 0);
     }
 
+    fn ask_in(m: &SpellModule, text: &str, callout: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        m.decorate_in(Path::new("a.md"), text, &[], &|| callout, &mut out);
+        out.iter()
+            .map(|d| text[d.range.clone()].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn quoted_words_and_quote_callouts_are_skipped_unless_switched_on() {
+        let d = dicts();
+        let mut m = module(&d);
+        let t = "the \"wrld\" \u{201c}dogz\u{201d} \u{201e}quikc\u{201c} helo";
+        ask_in(&m, t, false);
+        ask_in(&m, "the wrld", false);
+        wait(&mut m, |m| m.in_flight() == 0);
+        assert_eq!(ask_in(&m, t, false), ["helo"]);
+        assert!(ask_in(&m, "the wrld", true).is_empty());
+        assert_eq!(ask_in(&m, "the wrld", false), ["wrld"]);
+        let g0 = m.generation();
+        m.set_scope(true, true);
+        assert!(m.generation() > g0, "the editor lays out again");
+        ask_in(&m, t, false);
+        wait(&mut m, |m| m.in_flight() == 0);
+        assert_eq!(ask_in(&m, t, false), ["wrld", "dogz", "quikc", "helo"]);
+        assert_eq!(ask_in(&m, "the wrld", true), ["wrld"]);
+    }
+
+    #[test]
+    fn the_callout_type_is_never_a_spelling_mistake() {
+        let d = dicts();
+        let mut m = module(&d);
+        m.set_scope(true, true);
+        let t = "> [!QUOTE]- Hello wrld";
+        ask_in(&m, t, true);
+        wait(&mut m, |m| m.in_flight() == 0);
+        assert_eq!(ask_in(&m, t, true), ["wrld"]);
+    }
+
+    #[test]
+    fn quoted_ranges_pair_straight_and_typographic_quotes() {
+        let t = "a \"b c\" d \u{201c}e\u{201d} \u{201e}f\u{201c} \"open";
+        let q: Vec<&str> = quoted(t, &[]).into_iter().map(|r| &t[r]).collect();
+        assert_eq!(q, ["b c", "e", "f"]);
+        let code = 6..9;
+        let merged = widened("x \"y\" `z`", std::slice::from_ref(&code), false, None);
+        assert_eq!(merged, [3..4, code]);
+        let all = 0..5;
+        let merged = widened("`\"a\"`", std::slice::from_ref(&all), false, None);
+        assert_eq!(merged, std::slice::from_ref(&all));
+        let t = "Type `\"` then the \"wrld\" word";
+        let code = t.find('`').expect("code")..t.find("` ").expect("code end") + 1;
+        let q: Vec<&str> = quoted(t, std::slice::from_ref(&code))
+            .into_iter()
+            .map(|r| &t[r])
+            .collect();
+        assert_eq!(q, ["wrld"], "a quote in a code span opens nothing");
+    }
+
+    #[test]
+    fn an_edited_paragraph_keeps_its_known_squiggles_until_the_new_check_arrives() {
+        let d = dicts();
+        let mut m = module(&d);
+        assert!(ask(&m, "hello wrld the quikc").1);
+        wait(&mut m, |m| m.in_flight() == 0);
+        assert_eq!(ask(&m, "hello wrld the quikc").0, ["wrld", "quikc"]);
+        m.on_doc_changed(Path::new("a.md"), 1);
+        m.on_doc_changed(Path::new("a.md"), 2);
+        let (shown, pending) = ask(&m, "hello wrld the quikc qq");
+        assert!(pending, "the new text is still checked");
+        assert_eq!(
+            shown,
+            ["wrld", "quikc"],
+            "known squiggles stay while typing"
+        );
+        assert_eq!(ask(&m, "helo wrld").0, ["wrld"], "an unknown word waits");
+        wait(&mut m, |m| m.in_flight() == 0);
+        assert_eq!(
+            ask(&m, "hello wrld the quikc qq").0,
+            ["wrld", "quikc", "qq"]
+        );
+        assert_eq!(ask(&m, "helo wrld").0, ["helo", "wrld"]);
+    }
+
     #[test]
     fn without_a_dictionary_nothing_is_asked_of_the_worker() {
         let d = folder(&[]);
@@ -1607,6 +1939,43 @@ mod tests {
             "paragraph cache: insert {insert:.1} ns, hit {get:.1} ns, hash + miss of a 60-byte paragraph {keyed:.1} ns ({hits} hits, {} kept)",
             c.len()
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_decorate_an_edited_paragraph() {
+        let d = dicts();
+        let mut m = module(&d);
+        let para: String = (0..60)
+            .map(|i| if i % 10 == 0 { "wrld " } else { "hello " })
+            .collect();
+        let rounds = 20_000;
+        for known in [0usize, 1000] {
+            m.flagged.get_mut().clear();
+            m.flagged.get_mut().extend(
+                (0..known)
+                    .map(|i| format!("bad{i}"))
+                    .chain((known > 0).then(|| "wrld".to_string())),
+            );
+            let mut out = Vec::new();
+            let t = Instant::now();
+            for i in 0..rounds {
+                out.clear();
+                let text = format!("{para}{i}x");
+                m.decorate(
+                    Path::new("a.md"),
+                    std::hint::black_box(&text),
+                    &[],
+                    &mut out,
+                );
+            }
+            let ns = t.elapsed().as_secs_f64() * 1e9 / rounds as f64;
+            eprintln!(
+                "decorate, cache miss on a 60-word paragraph, {known} known bad words: {ns:.0} ns ({} squiggles kept)",
+                out.len()
+            );
+            m.queued.get_mut().clear();
+        }
     }
 
     #[test]
