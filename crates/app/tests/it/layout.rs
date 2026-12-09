@@ -538,6 +538,7 @@ fn dialogs_and_palette_fit_tiny_windows() {
     shot(&mut h, "layout_folder_dialog_400x300");
     h.key_press(Key::Escape);
     settle(&mut h);
+    open(&mut h, fx.notes().join("Welcome.md"));
     key_with(&mut h, Modifiers::COMMAND, Key::O);
     let bad = outside(&h);
     assert!(bad.is_empty(), "{bad:#?}");

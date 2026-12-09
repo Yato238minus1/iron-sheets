@@ -763,14 +763,24 @@ fn stash_count(h: &mut H, root: &Path) -> Option<usize> {
 }
 
 fn open_stashes(h: &mut H, root: &Path, count: usize) {
+    let want: Vec<String> = git(root, &["stash", "list", "--format=%H"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(want.len(), count);
     st(h).commands.push(Command::Module {
         id: "git.stashes",
         path: root.to_path_buf(),
         arg: String::new(),
     });
+    let fresh = |h: &mut H| {
+        GitModule::of(st(h))
+            .and_then(|g| g.stash_list(root))
+            .and_then(|l| l.ok())
+            .is_some_and(|l| l.iter().map(|s| s.oid.as_str()).eq(want.iter().map(String::as_str)))
+    };
     assert!(
-        wait(h, 10, |h| stash_count(h, root) == Some(count)
-            && picker_open(h)),
+        wait(h, 10, |h| fresh(h) && picker_open(h)),
         "stash list loaded"
     );
     settle(h);

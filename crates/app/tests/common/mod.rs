@@ -190,3 +190,40 @@ pub fn wants_immediate_repaint<S>(h: &Harness<'_, S>) -> bool {
         .values()
         .any(|v| v.repaint_delay == std::time::Duration::ZERO)
 }
+
+pub fn background_work(h: &mut Harness<'static, Slot>) -> Vec<(&'static str, usize)> {
+    let st = &mut h.state_mut().app().state;
+    iron_sheets::perf::collect_inflight(st);
+    let tree = usize::from(st.tree.has_pending_loads());
+    let mut busy: Vec<_> = st
+        .perf
+        .inflight
+        .iter()
+        .copied()
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    if tree > 0 {
+        busy.push(("tree loads", tree));
+    }
+    busy
+}
+
+pub fn wait_background_idle(h: &mut Harness<'static, Slot>) {
+    let start = std::time::Instant::now();
+    let mut quiet = 0;
+    while quiet < 3 {
+        h.step();
+        let busy = background_work(h);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "background work did not finish: {busy:?}, immediate repaint: {}",
+            wants_immediate_repaint(h)
+        );
+        if busy.is_empty() && !wants_immediate_repaint(h) {
+            quiet += 1;
+        } else {
+            quiet = 0;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}

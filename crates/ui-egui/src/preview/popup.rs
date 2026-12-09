@@ -386,40 +386,6 @@ fn typ_source(state: &AppState, path: &std::path::Path) -> bool {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use LinkTarget::{Tag, Url, Wiki};
-
-    #[test]
-    fn internal_targets() {
-        let t = |u: &str| internal_target(&Url(u.into()));
-        assert_eq!(t("https://x.org"), None);
-        assert_eq!(t("#h"), None);
-        assert_eq!(
-            t("Notes/My%20Note.md#Part"),
-            Some(("Notes/My Note".into(), Some("Part".into())))
-        );
-        assert_eq!(
-            internal_target(&Wiki {
-                note: "A".into(),
-                heading: None,
-                block: None
-            }),
-            Some(("A".into(), None))
-        );
-        assert_eq!(
-            internal_target(&Wiki {
-                note: String::new(),
-                heading: Some("H".into()),
-                block: None
-            }),
-            None
-        );
-        assert_eq!(internal_target(&Tag("t".into())), None);
-    }
-}
-
 #[cfg(feature = "pdf-view")]
 fn page_preview(
     ui: &mut egui::Ui,
@@ -461,5 +427,39 @@ fn page_preview(
         crate::pdf::PdfEmbedStatus::Failed(e) => {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use LinkTarget::{Tag, Url, Wiki};
+
+    #[test]
+    fn internal_targets() {
+        let t = |u: &str| internal_target(&Url(u.into()));
+        assert_eq!(t("https://x.org"), None);
+        assert_eq!(t("#h"), None);
+        assert_eq!(
+            t("Notes/My%20Note.md#Part"),
+            Some(("Notes/My Note".into(), Some("Part".into())))
+        );
+        assert_eq!(
+            internal_target(&Wiki {
+                note: "A".into(),
+                heading: None,
+                block: None
+            }),
+            Some(("A".into(), None))
+        );
+        assert_eq!(
+            internal_target(&Wiki {
+                note: String::new(),
+                heading: Some("H".into()),
+                block: None
+            }),
+            None
+        );
+        assert_eq!(internal_target(&Tag("t".into())), None);
     }
 }

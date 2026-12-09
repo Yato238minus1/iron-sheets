@@ -567,6 +567,7 @@ fn the_caret_on_an_embed_line_is_one_text_row_tall() {
     }
 }
 
+#[cfg(feature = "pdf-view")]
 #[test]
 fn an_embed_with_text_on_the_next_line_is_still_a_box_in_preview() {
     let fx = Fx::new();
@@ -622,6 +623,7 @@ fn mod_click(h: &mut H, at: Pos2, button: egui::PointerButton, mods: Modifiers) 
     settle(h);
 }
 
+#[cfg(feature = "pdf-view")]
 fn page_tip(h: &mut H, at: Pos2) -> bool {
     h.event(Event::PointerMoved(at));
     for _ in 0..8 {
@@ -632,10 +634,12 @@ fn page_tip(h: &mut H, at: Pos2) -> bool {
         .is_some()
 }
 
+#[cfg(feature = "pdf-view")]
 fn active_ends(h: &mut H, name: &str) -> bool {
     st(h).tabs.active_path().is_some_and(|p| p.ends_with(name))
 }
 
+#[cfg(feature = "pdf-view")]
 #[test]
 fn a_plain_click_on_an_embedded_page_does_not_open_it_ctrl_click_does() {
     let fx = Fx::new();

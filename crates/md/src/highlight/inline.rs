@@ -314,14 +314,18 @@ impl Hl<'_, '_> {
     fn math(&mut self, i: usize, e: usize, base: Tok) -> usize {
         let b = self.b;
         if i + 1 < e && b[i + 1] == b'$' {
-            match memchr::memmem::find(&b[i + 2..e], b"$$") {
-                Some(p) => {
-                    self.emit(i, base);
-                    self.emit(i + 2 + p + 2, Tok::Math);
-                    i + 2 + p + 2
+            let mut k = i + 2;
+            while let Some(p) = memchr::memmem::find(&b[k..e], b"$$") {
+                let q = k + p;
+                if crate::math::escaped(b, i + 2, q) {
+                    k = q + 1;
+                    continue;
                 }
-                None => i + 2,
+                self.emit(i, base);
+                self.emit(q + 2, Tok::Math);
+                return q + 2;
             }
+            i + 2
         } else {
             match crate::math::inline_end(b, i, e) {
                 Some(m) => {

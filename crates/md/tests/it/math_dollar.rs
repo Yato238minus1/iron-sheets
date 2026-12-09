@@ -44,6 +44,9 @@ const CASES: &[(&str, &[&str])] = &[
     ("two $a + b $ and $ c + d $ end", &["a + b", "c + d"]),
     ("after failure $5 and $ x + y $", &["x + y"]),
     ("$$ x + y $$ display inline", &["x + y"]),
+    ("$a\\\\$ b$", &["a\\\\"]),
+    ("$a\\$ b$", &["a\\$ b"]),
+    ("$$ a \\$$ b $$ end", &["a \\$$ b"]),
 ];
 
 #[test]
