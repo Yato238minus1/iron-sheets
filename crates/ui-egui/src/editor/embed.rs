@@ -495,6 +495,15 @@ pub(super) fn show(
                         } else {
                             b.block.start.saturating_sub(1)
                         };
+                        if down
+                            && b.block.end >= len
+                            && state
+                                .docs
+                                .get(host)
+                                .is_some_and(|d| !d.read_only && !d.text.ends_with('\n'))
+                        {
+                            state.commands.push(view::append_line(host, len));
+                        }
                         back = Some(at..at);
                     }
                 }

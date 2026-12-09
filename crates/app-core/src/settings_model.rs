@@ -356,6 +356,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Insert spaces for Tab",
                     "Auto-close brackets and quotes",
                     "Middle-click pastes the selection",
+                    "Double-click on a table opens its source",
                 ],
             ),
             (
@@ -1237,6 +1238,15 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Bool(|c| &mut c.middle_click_paste),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Double-click on a table opens its source"),
+        crate::tr_noop!(
+            "Live: a double click in a table cell shows the table's Markdown. Off: it selects the word in the cell"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.table_dblclick_source),
     ),
     item(
         S::Editor,

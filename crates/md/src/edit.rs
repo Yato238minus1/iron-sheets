@@ -512,6 +512,78 @@ pub fn toggle_wrap(text: &str, sel: Range<usize>, marker: &str) -> EditOp {
     op
 }
 
+fn block_start(paste: &str) -> bool {
+    let first = paste.lines().next().unwrap_or("");
+    let hashes = first.len() - first.trim_start_matches('#').len();
+    (1..=6).contains(&hashes) && first[hashes..].starts_with(' ')
+        || first.starts_with("```")
+        || first.starts_with("~~~")
+        || table_start(paste)
+}
+
+fn table_start(paste: &str) -> bool {
+    let mut lines = paste.lines();
+    let (Some(a), Some(b)) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let text = format!("{a}\n{b}");
+    crate::table::parse(&text, 0..text.len()).is_some()
+}
+
+fn block_end(paste: &str) -> bool {
+    let last = paste.lines().last().unwrap_or("").trim();
+    !paste.ends_with('\n')
+        && (last.starts_with('|') && last.ends_with('|') && table_start(paste)
+            || block_start(paste) && (last.starts_with("```") || last.starts_with("~~~"))
+            || paste.lines().count() == 1 && block_start(paste))
+}
+
+pub fn paste_as_text(text: &str, at: usize, table_rows: bool) -> bool {
+    let at = clamp(text, at.min(text.len()));
+    let start = line_start(text, at);
+    let mut fence: Option<&str> = None;
+    for l in text[..start].lines() {
+        let t = l.trim_start();
+        let mark = if t.starts_with("```") {
+            "```"
+        } else if t.starts_with("~~~") {
+            "~~~"
+        } else {
+            continue;
+        };
+        match fence {
+            Some(f) if f == mark => fence = None,
+            None if l.len() - t.len() < 4 => fence = Some(mark),
+            _ => {}
+        }
+    }
+    let line = &text[start..line_end(text, at)];
+    fence.is_some()
+        || text[start..at].matches('`').count() % 2 == 1
+        || table_rows && line.trim_start().starts_with('|')
+}
+
+pub fn paste_on_line(text: &str, sel: Range<usize>, paste: &str) -> Option<String> {
+    if !block_start(paste) {
+        return None;
+    }
+    let before = text.get(line_start(text, sel.start)..sel.start)?;
+    let after = text.get(sel.end..line_end(text, sel.end))?;
+    let lead = !before.trim().is_empty();
+    let trail = !after.trim().is_empty() && block_end(paste);
+    (lead || trail).then(|| {
+        let mut s = String::with_capacity(paste.len() + 2);
+        if lead {
+            s.push('\n');
+        }
+        s.push_str(paste);
+        if trail {
+            s.push('\n');
+        }
+        s
+    })
+}
+
 pub fn toggle_task(text: &str, offset: usize) -> Option<EditOp> {
     if offset == 0 || !text.is_char_boundary(offset) {
         return None;
@@ -640,7 +712,7 @@ fn opens_inline(b: &[u8], q: usize) -> bool {
         let c = k + p;
         if c > q + 1
             && !is_space(b[c - 1])
-            && b[c - 1] != b'\\'
+            && !crate::math::escaped(b, q + 1, c)
             && !b.get(c + 1).is_some_and(u8::is_ascii_digit)
         {
             return true;

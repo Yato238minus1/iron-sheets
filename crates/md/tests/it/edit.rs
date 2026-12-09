@@ -493,3 +493,41 @@ fn tab_width_sets_the_indent() {
     let op = on_tab_width("   - a", 6..6, true, 2, true).unwrap();
     assert_eq!(op.insert, " - a");
 }
+
+#[test]
+fn block_markdown_pasted_after_text_starts_its_own_line() {
+    let t = "abc def\n";
+    assert_eq!(paste_on_line(t, 3..3, "## Head").as_deref(), Some("\n## Head\n"));
+    assert_eq!(paste_on_line(t, 7..7, "## Head").as_deref(), Some("\n## Head"));
+    assert_eq!(
+        paste_on_line(t, 7..7, "| a | b |\n|---|---|\n| 1 | 2 |").as_deref(),
+        Some("\n| a | b |\n|---|---|\n| 1 | 2 |")
+    );
+    assert_eq!(
+        paste_on_line(t, 0..0, "| a | b |\n|---|---|\n| 1 | 2 |\n").as_deref(),
+        None,
+        "at a line start with a line break already"
+    );
+    assert_eq!(
+        paste_on_line(t, 0..0, "| a | b |\n|---|---|\n| 1 | 2 |").as_deref(),
+        Some("| a | b |\n|---|---|\n| 1 | 2 |\n"),
+        "text after the table goes to the next line"
+    );
+    assert_eq!(paste_on_line(t, 3..3, "plain words"), None);
+    assert_eq!(paste_on_line(t, 3..3, "#hashtag"), None, "a tag, not a heading");
+    assert_eq!(paste_on_line("  \n", 2..2, "# H"), None, "only blanks before");
+    assert_eq!(paste_on_line(t, 3..3, "```\ncode\n```").as_deref(), Some("\n```\ncode\n```\n"));
+}
+
+#[test]
+fn code_and_table_rows_take_pasted_text_as_is() {
+    let t = "a `co de` b\n```rust\nfn x\n```\n| c | d |\n~~~\n";
+    let at = |s: &str| t.find(s).unwrap_or(0);
+    assert!(paste_as_text(t, at("de"), false), "inline code");
+    assert!(!paste_as_text(t, at(" b"), false), "after the code span");
+    assert!(paste_as_text(t, at("fn x"), false), "fenced code");
+    assert!(!paste_as_text(t, at("| c") + 2, false), "a table row in Live");
+    assert!(paste_as_text(t, at("| c") + 2, true), "a table row in Source");
+    assert!(paste_as_text(t, t.len(), false), "an unclosed fence");
+    assert!(!paste_as_text("a\n", 1, false));
+}

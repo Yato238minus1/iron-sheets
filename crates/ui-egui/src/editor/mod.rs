@@ -9,6 +9,7 @@ mod live_table;
 pub use iron_sheets_app_core::editor::{find_model, floor_boundary, wiki_model};
 mod paragraphs;
 mod view;
+pub(crate) use view::request_plain_paste;
 
 use crate::command::Command;
 use crate::state::AppState;
@@ -73,6 +74,7 @@ pub struct EditorState {
     #[cfg(feature = "pdf-view")]
     pdf_embeds: FxHashMap<u64, (std::path::PathBuf, u64)>,
     focused_embed: Option<std::path::PathBuf>,
+    pub clip_html: Option<fn() -> Option<String>>,
 }
 
 impl EditorState {

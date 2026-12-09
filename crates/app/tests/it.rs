@@ -99,6 +99,8 @@ mod ligatures_preview;
 mod link_names;
 #[path = "it/links_dnd.rs"]
 mod links_dnd;
+#[path = "it/tables_batch.rs"]
+mod tables_batch;
 #[path = "it/lists_big.rs"]
 mod lists_big;
 #[path = "it/live.rs"]

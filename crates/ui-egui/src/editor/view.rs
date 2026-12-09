@@ -232,7 +232,7 @@ impl Canvas<'_> {
             })
             .filter(|(a, b)| a < b)
             .collect();
-        if cut.is_empty() {
+        if cut.is_empty() || self.hidden(&r) {
             return Some(Arc::clone(g));
         }
         let colors = (visuals.selection.bg_fill, visuals.selection.stroke.color);
@@ -274,7 +274,7 @@ impl Canvas<'_> {
         let over = rs
             .get(rs.partition_point(|s| s.range().end <= r.end))
             .is_some_and(|s| s.range().start <= r.end);
-        if r.end >= self.text.len() || !over {
+        if r.end >= self.text.len() || !over || self.hidden(&r) {
             return None;
         }
         let row = self.lines.paragraph(i)?.1.rows.last()?;
@@ -289,6 +289,100 @@ impl Canvas<'_> {
             ),
         ))
     }
+}
+
+impl Canvas<'_> {
+    fn below_end_widget(&self, pos: Pos2) -> bool {
+        let n = self.lines.len();
+        !self.text.ends_with('\n')
+            && n > 0
+            && pos.y - self.origin.y > self.lines.content_height()
+            && self
+                .lines
+                .range(n - 1)
+                .zip(self.live)
+                .is_some_and(|(r, l)| l.widget_line(r.start))
+    }
+
+    fn hidden(&self, r: &Range<usize>) -> bool {
+        self.live.is_some_and(|l| {
+            matches!(
+                l.unit(r.start, r.end),
+                super::live::UnitLook::Hidden(_)
+            )
+        })
+    }
+}
+
+pub(super) fn append_line(path: &std::path::Path, len: usize) -> iron_sheets_app_core::command::Command {
+    iron_sheets_app_core::command::Command::Apply(
+        path.to_path_buf(),
+        Transaction {
+            edits: vec![iron_sheets_app_core::editor::transaction::Edit {
+                range: len..len,
+                insert: "\n".into(),
+            }],
+            select: Some(Selections::caret(len + 1)),
+            origin: Origin::Command,
+        },
+    )
+}
+
+fn plain_paste_id() -> egui::Id {
+    egui::Id::NULL.with("iron_sheets_plain_paste")
+}
+
+pub(crate) fn request_plain_paste(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(plain_paste_id(), frame));
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+}
+
+fn rich_paste(
+    ui: &Ui,
+    id: egui::Id,
+    html: Option<fn() -> Option<String>>,
+    as_text: impl FnOnce() -> bool,
+) {
+    if !ui.memory(|m| m.has_focus(id)) {
+        return;
+    }
+    let plain_key = ui.input_mut(|i| {
+        i.consume_key(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::V,
+        )
+    });
+    if plain_key {
+        request_plain_paste(ui.ctx());
+    }
+    let Some(pasted) = ui.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::Paste(t) => Some(t.clone()),
+            _ => None,
+        })
+    }) else {
+        return;
+    };
+    let now = ui.ctx().cumulative_frame_nr();
+    let plain = ui
+        .data_mut(|d| d.remove_temp::<u64>(plain_paste_id()))
+        .is_some_and(|f| now <= f + 10);
+    let Some(md) = html
+        .filter(|_| !plain && !as_text())
+        .and_then(|f| f())
+        .filter(|h| iron_sheets_md::html_matches_text(h, &pasted))
+        .and_then(|h| iron_sheets_md::html_to_markdown(&h))
+    else {
+        return;
+    };
+    ui.input_mut(|i| {
+        for e in &mut i.events {
+            if let egui::Event::Paste(t) = e {
+                t.clone_from(&md);
+            }
+        }
+    });
 }
 
 fn first_row_height(g: &mut Arc<Galley>, h: f32) -> Option<f32> {
@@ -430,6 +524,8 @@ pub struct TabView {
     sel_galleys: Vec<SelGalley>,
     last_frame: u64,
     pref: Option<(usize, bool)>,
+    source_table: Option<usize>,
+    append_line: bool,
     deferred: Vec<Input>,
     closers: Closers,
     self_scrolled: bool,
@@ -594,6 +690,18 @@ fn word_at(text: &str, c: usize) -> Range<usize> {
 }
 
 fn clicked(canvas: &Canvas<'_>, granularity: Granularity, at: usize) -> Range<usize> {
+    let unit = unit_at(canvas, granularity, at);
+    match canvas.live.and_then(|l| l.grid_cell(at)) {
+        Some(c) if granularity == Granularity::Line => c,
+        Some(c) if unit.start <= c.end && c.start <= unit.end => {
+            unit.start.max(c.start)..unit.end.min(c.end)
+        }
+        Some(_) => at..at,
+        None => unit,
+    }
+}
+
+fn unit_at(canvas: &Canvas<'_>, granularity: Granularity, at: usize) -> Range<usize> {
     let i = canvas.lines.unit_of_byte(at);
     let Some(r) = canvas.lines.range(i) else {
         return at..at;
@@ -1450,6 +1558,14 @@ pub(super) fn show_tab(
     sync_sel(tab, doc);
     let id = focus_id(tab.id, tab.nav_gen);
     let kind: FileKind = doc.kind;
+    if kind == FileKind::Markdown && !read_only {
+        let source = tab.view != ViewMode::Live;
+        let at = tab.sel.primary().head;
+        let text = &doc.text;
+        rich_paste(ui, id, editor.clip_html, || {
+            iron_sheets_md::paste_as_text(text, at, source)
+        });
+    }
     let show_numbers = state.config.show_line_numbers && nested.is_none();
     let numbers_w = if show_numbers {
         gutter::width(ui, &theme.editor.font_id, doc.line_index().lines())
@@ -1678,6 +1794,14 @@ pub(super) fn show_tab(
                 tab.path.clone(),
                 tx,
             ));
+    }
+    if std::mem::take(&mut entry.view.append_line) {
+        state.commands.push(append_line(&tab.path, doc.text.len()));
+    }
+    if let Some(t) = entry.view.source_table.take()
+        && let Some(l) = entry.live.as_mut()
+    {
+        l.show_table_source(t);
     }
     if let Some((at, table)) = p.live_edit {
         if table && let Some(l) = entry.live.as_mut() {
@@ -2218,9 +2342,14 @@ fn key_nav(p: &mut Pass<'_>, out: &mut Typed, nav: Nav, extend: bool, fresh: boo
         })
         .caret_rect_at(b, next)
     };
-    let cell = (!extend)
-        .then(|| grid_cell(entry.live.as_ref(), p.sel))
-        .flatten();
+    let cell = match extend {
+        false => grid_cell(entry.live.as_ref(), p.sel),
+        true => entry
+            .live
+            .as_ref()
+            .and_then(|l| l.grid_cell(cur.head))
+            .filter(|_| p.sel.ranges().len() == 1 && matches!(nav, Nav::Up | Nav::Down)),
+    };
     if let (Some(c), Some(l)) = (cell, entry.live.as_ref()) {
         let x = || {
             cur.goal_x
@@ -2237,10 +2366,27 @@ fn key_nav(p: &mut Pass<'_>, out: &mut Typed, nav: Nav, extend: bool, fresh: boo
             Nav::RowEnd => Some((c.end, None)),
             _ => None,
         };
+        if to.is_some_and(|(b, _)| b == cur.head)
+            && nav == Nav::Down
+            && !extend
+            && env.nested.is_none()
+            && !doc.text[cur.head..].contains('\n')
+        {
+            let n = doc.text.len();
+            let grow = EditAction::Edits(
+                table::Edits {
+                    caret: n + 1,
+                    edits: vec![(n..n, "\n".into())],
+                },
+                Origin::Command,
+            );
+            key_edit(p, out, grow, fresh, history_now(ui));
+            return;
+        }
         if let Some((b, goal_x)) = to {
             *p.sel = Selections::new(
                 vec![Sel {
-                    anchor: b,
+                    anchor: if extend { cur.anchor } else { b },
                     head: b,
                     goal_x,
                     goal_col: None,
@@ -2307,7 +2453,7 @@ fn key_nav(p: &mut Pass<'_>, out: &mut Typed, nav: Nav, extend: bool, fresh: boo
             Nav::Up | Nav::Down => entry
                 .live
                 .as_ref()
-                .and_then(|l| l.embed_entered(cur.head, sel.head, nav == Nav::Down)),
+                .and_then(|l| l.embed_entered(&doc.text, cur.head, sel.head, nav == Nav::Down)),
             _ => None,
         };
         if let Some((b, at_end)) = into {
@@ -2367,6 +2513,7 @@ fn key_edit(
         return;
     }
     entry.view.closers.observe(doc);
+    let cell = grid_cell(entry.live.as_ref().filter(|_| fresh), p.sel).is_some();
     let a = match in_cell(entry.live.as_ref().filter(|_| fresh), &doc.text, p.sel, &a) {
         Some(Ok(c)) => {
             *p.sel = Selections::caret(c);
@@ -2383,6 +2530,14 @@ fn key_edit(
         entry.view.closers.forget();
     }
     let single = p.sel.ranges().len() == 1;
+    let a = match a {
+        EditAction::Paste(t) if env.live_mode && single && !cell => {
+            let t = action::normalize_paste(&t).into_owned();
+            let fit = iron_sheets_md::paste_on_line(&doc.text, p.sel.primary_range(), &t);
+            EditAction::Paste(fit.unwrap_or(t))
+        }
+        a => a,
+    };
     let auto_close = config.auto_close_brackets;
     let a = match a {
         EditAction::Insert(t) if auto_close && single => {
@@ -3149,6 +3304,7 @@ fn paint(
         &mut out.autoscroll,
         &r,
         clip,
+        (env.nested.is_none(), env.config.table_dblclick_source),
     );
 }
 
@@ -3493,6 +3649,17 @@ fn in_cell(
     }
     let c = grid_cell(live, sel)?;
     let s = sel.primary().range();
+    let gfm = match a {
+        EditAction::Paste(p) => table::tsv_of_gfm(&action::normalize_paste(p)),
+        _ => None,
+    };
+    if let Some(tsv) = gfm {
+        let t = table::parse(text, live?.grid_table(c.start)?)?;
+        return Some(Err(EditAction::Edits(
+            table::paste(text, &t, s.start, &tsv),
+            Origin::Paste,
+        )));
+    }
     match a {
         EditAction::Insert(x) => return Some(Err(EditAction::Insert(table::escape(x)))),
         EditAction::Delete { forward, .. } if s.is_empty() => {
@@ -3562,7 +3729,9 @@ fn on_cell_block(
         EditAction::Insert(x) => table::clear_typing(text, &t, blk, head, x),
         EditAction::Paste(p) => {
             let at = t.rows.get(blk.0)?.cells.get(blk.2)?.content.start;
-            table::paste(text, &t, at, &action::normalize_paste(p))
+            let p = action::normalize_paste(p);
+            let tsv = table::tsv_of_gfm(&p);
+            table::paste(text, &t, at, tsv.as_deref().unwrap_or(&p))
         }
         EditAction::Tab { .. } | EditAction::Newline => return Some(Ok(head)),
         _ => return None,
@@ -3652,6 +3821,7 @@ fn pointer(
     autoscroll: &mut Option<f32>,
     r: &Response,
     pane: Rect,
+    (top, dbl_source): (bool, bool),
 ) -> Option<usize> {
     let current = sel.primary();
     let (pressed, down, m, pos, now, dt) = ui.input(|i| {
@@ -3668,6 +3838,12 @@ fn pointer(
     let pos = pos?;
     if pressed && r.hovered() {
         r.request_focus();
+        if top && !read_only && !shift && !alt && !m.command && canvas.below_end_widget(pos) {
+            vs.last_press = None;
+            vs.gesture = None;
+            vs.append_line = true;
+            return None;
+        }
         if let Some(b) = live
             .filter(|_| !read_only && !shift && !alt && !m.command)
             .and_then(|l| task_box(canvas, l, pos))
@@ -3732,6 +3908,9 @@ fn pointer(
                 .click_byte(pos, canvas.text)
                 .or_else(|| canvas.byte_at(pos))
                 .unwrap_or(0);
+            if dbl_source && let Some(l) = live.filter(|l| l.grid_cell(at).is_some()) {
+                vs.source_table = l.grid_table(at).map(|t| t.start);
+            }
             *new_sel = Some(Selections::single(clicked(
                 canvas,
                 if triple {

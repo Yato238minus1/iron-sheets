@@ -94,7 +94,7 @@ pub(crate) fn click(h: &mut H, pos: Pos2) {
     h.step();
 }
 
-fn drag(h: &mut H, from: Pos2, to: Pos2) {
+pub(crate) fn drag(h: &mut H, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.step();
     press(h, from, true);
