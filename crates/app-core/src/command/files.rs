@@ -1,4 +1,5 @@
 use super::*;
+use crate::dialogs::ExtPick;
 
 pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: std::io::Result<()>) {
     match res {
@@ -85,16 +86,71 @@ pub(super) fn poll_trash_inner(state: &mut CoreMut<'_>) {
 }
 
 pub(super) fn new_note_prompt(state: &mut CoreMut<'_>, dir: Option<PathBuf>) {
-    match dir.or_else(|| state.default_note_dir()) {
-        Some(dir) => state.dialogs.prompt(
-            tr("New note"),
-            tr("Name (add .typ for a Typst note)"),
-            "Untitled",
-            PromptAction::NewNote { dir },
-        ),
-        None => state
+    let Some(dir) = dir.or_else(|| state.default_note_dir()) else {
+        state
             .status
-            .error(tr("Add a folder to the workspace first")),
+            .error(tr("Add a folder to the workspace first"));
+        return;
+    };
+    state.dialogs.prompt(
+        tr("New note"),
+        tr("Name"),
+        "",
+        PromptAction::NewNote { dir },
+    );
+    let mut list: Vec<String> = Vec::new();
+    for e in &state.config.note_exts {
+        if let Some(e) = clean_ext(e).filter(|e| !list.contains(e)) {
+            list.push(e);
+        }
+    }
+    if list.is_empty() {
+        list.push("md".into());
+    }
+    let last = clean_ext(&state.config.note_ext);
+    let sel = list.iter().position(|e| Some(e) == last.as_ref()).unwrap_or(0);
+    if let Some(Dialog::Prompt { hint, ext, .. }) = &mut state.dialogs.current {
+        *hint = "Untitled".into();
+        *ext = Some(ExtPick {
+            list,
+            sel,
+            custom: String::new(),
+        });
+    }
+}
+
+pub fn clean_ext(e: &str) -> Option<String> {
+    let e = e.trim().trim_start_matches('.');
+    (!e.is_empty()
+        && !e.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        && !e.ends_with('.')
+        && e.chars().count() <= 32)
+    .then(|| e.to_string())
+}
+
+pub(super) fn note_ext(state: &mut CoreMut<'_>, ext: &str, remember: bool) {
+    let Some(e) = clean_ext(ext) else {
+        state.status.error(fill(
+            tr("Not a file extension: {ext}"),
+            &[("ext", ext.trim())],
+        ));
+        return;
+    };
+    let mut changed = false;
+    if !remember && !state.config.note_exts.iter().any(|x| clean_ext(x).as_ref() == Some(&e)) {
+        state.config.note_exts.push(e.clone());
+        changed = true;
+    }
+    if remember && state.config.note_ext != e {
+        state.config.note_ext = e;
+        changed = true;
+    }
+    if changed {
+        state.touch_config();
     }
 }
 
@@ -152,10 +208,15 @@ pub(super) fn trash_confirmed(state: &mut CoreMut<'_>, path: PathBuf) {
     for j in (0..state.tabs.tabs.len()).rev() {
         if state.tabs.tabs[j].path.starts_with(&path) {
             let p = state.tabs.tabs[j].path.clone();
-            do_close(state, j, true);
+            if state.config.keep_tab_on_delete {
+                state.tabs.blank(j);
+            } else {
+                do_close(state, j, true);
+            }
             state.docs.remove(&p);
         }
     }
+    state.tabs.forget(&path);
     *state.pending_trash += 1;
     let tx = state.trash_tx.clone();
     let waker = state.waker.clone();
@@ -278,14 +339,25 @@ pub(super) fn open_external(state: &mut CoreMut<'_>, p: &Path) {
 
 pub(super) fn create_note(state: &mut CoreMut<'_>, dir: &Path, value: &str) {
     let p = Path::new(value);
-    let (stem, ext) = match p.extension().and_then(|e| e.to_str()) {
-        Some(e) if matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ") => (
-            p.file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            e.to_string(),
+    let known = |e: &str| {
+        matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ")
+            || state
+                .config
+                .note_exts
+                .iter()
+                .any(|x| clean_ext(x).is_some_and(|x| x.eq_ignore_ascii_case(e)))
+    };
+    let typed = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| known(e))
+        .and_then(|e| Some((value.strip_suffix(e)?.strip_suffix('.')?, e)));
+    let (stem, ext) = match typed {
+        Some((stem, e)) => (stem.to_string(), e.to_string()),
+        _ => (
+            value.to_string(),
+            clean_ext(&state.config.note_ext).unwrap_or_else(|| "md".into()),
         ),
-        _ => (value.to_string(), "md".to_string()),
     };
     let init = if ext == "typ" { "= Title\n\n" } else { "" };
     match ops::create_note(dir, &stem, &ext, init) {

@@ -49,13 +49,12 @@ fn newtab_shows_the_background_image_and_quote_and_professional_mode_hides_them(
         {
             c.newtab_quotes_file = q;
         }
-        c.newtab_image = img.clone();
+        c.newtab_images = vec![img.clone()];
     });
     wait_frames(&mut h, 40);
     #[cfg(feature = "quotes")]
     {
-        h.get_by_role_and_label(Role::Label, "Only quote here");
-        h.get_by_role_and_label(Role::Label, "— Tester");
+        h.get_by_role_and_label(Role::Label, "Only quote here - Tester");
     }
     let _ = shot(&mut h, "newtab_quote_image");
     assert!(
@@ -67,12 +66,12 @@ fn newtab_shows_the_background_image_and_quote_and_professional_mode_hides_them(
     wait_frames(&mut h, 4);
     #[cfg(feature = "quotes")]
     assert!(
-        h.query_by_label("Only quote here").is_none(),
+        h.query_by_label("Only quote here - Tester").is_none(),
         "professional mode hides the quote"
     );
     assert_eq!(
-        st(&mut h).config.newtab_image,
-        img,
+        st(&mut h).config.newtab_images,
+        [img],
         "the stored setting is untouched"
     );
     h.get_by_role_and_label(Role::Button, "Professional mode");
@@ -89,14 +88,14 @@ fn newtab_shows_the_background_image_and_quote_and_professional_mode_hides_them(
     st(&mut h).commands.push(Command::ToggleProfessional);
     wait_frames(&mut h, 4);
     #[cfg(feature = "quotes")]
-    h.get_by_role_and_label(Role::Label, "Only quote here");
+    h.get_by_role_and_label(Role::Label, "Only quote here - Tester");
     assert!(!st(&mut h).config.professional);
 }
 
 #[test]
 fn a_bad_background_image_reports_once() {
     let fx = Fx::new();
-    let mut h = ready(&fx, |c| c.newtab_image = "/no/such/image.png".into());
+    let mut h = ready(&fx, |c| c.newtab_images = vec!["/no/such/image.png".into()]);
     wait_frames(&mut h, 10);
     let n = st(&mut h).status.msgs.iter().filter(|m| m.error).count();
     assert_eq!(n, 1);

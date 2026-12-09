@@ -256,6 +256,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Autosave",
                     "Autosave delay (ms)",
                     "Confirm before moving to trash",
+                    "Keep the tab of a deleted note",
                 ],
             ),
             (
@@ -356,7 +357,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 &[
                     "New-tab quotes",
                     "Quotes file",
-                    "New-tab background image",
+                    "New-tab background images",
                     "Show 'Open random note'",
                 ],
             ),
@@ -526,6 +527,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Exclude patterns",
                     "Hidden folders",
                     "Search folders",
+                    "New note extensions",
                     "Folder notes",
                     "Hide folder notes",
                 ],
@@ -776,6 +778,15 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::General,
+        crate::tr_noop!("Keep the tab of a deleted note"),
+        crate::tr_noop!(
+            "A note deleted while open leaves its tab showing the new-tab page instead of closing it"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.keep_tab_on_delete),
+    ),
+    item(
+        S::General,
         crate::tr_noop!("Default view mode"),
         crate::tr_noop!("View used when a note is opened"),
         false,
@@ -930,17 +941,19 @@ pub static ITEMS: &[Item] = &[
         S::Appearance,
         crate::tr_noop!("Quotes file"),
         crate::tr_noop!(
-            "Text file for the new-tab quotes, one per line, optional ' — author'; empty = built-in quotes"
+            "Text file for the new-tab quotes, one per line, optional ' - author'; empty = built-in quotes"
         ),
         false,
         Kind::Path(|c| &mut c.newtab_quotes_file, PathKind::File),
     ),
     item(
         S::Appearance,
-        crate::tr_noop!("New-tab background image"),
-        crate::tr_noop!("Image path shown dimmed behind an empty tab; empty = none"),
+        crate::tr_noop!("New-tab background images"),
+        crate::tr_noop!(
+            "Images shown dimmed behind an empty tab; each new tab picks one at random and keeps it"
+        ),
         false,
-        Kind::Path(|c| &mut c.newtab_image, PathKind::File),
+        Kind::Lines(|c| &mut c.newtab_images, Some(PathKind::File)),
     ),
     item(
         S::Appearance,
@@ -1787,6 +1800,15 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("How far each folder level is indented in the file tree"),
         false,
         Kind::U32(|c| &mut c.tree_indent, 4, 40),
+    ),
+    item(
+        S::Files,
+        crate::tr_noop!("New note extensions"),
+        crate::tr_noop!(
+            "Extensions offered next to the name when you create a note; the last one used is preselected"
+        ),
+        false,
+        Kind::Lines(|c| &mut c.note_exts, None),
     ),
     item(
         S::Files,

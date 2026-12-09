@@ -45,6 +45,7 @@ pub struct Tab {
     pub split_modes: (ViewMode, ViewMode),
     pub restore: Option<Restore>,
     pub pdf: Option<iron_sheets_core::workspace::PdfView>,
+    pub seed: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +66,23 @@ pub struct Restore {
 }
 
 pub const RESTORE_FRAMES: u16 = 120;
+
+fn clock() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+pub fn pick(seed: u64, salt: u64, len: usize) -> Option<usize> {
+    (len > 0).then(|| (mix(seed ^ salt) % len as u64) as usize)
+}
+
+fn mix(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
 
 impl Tab {
     pub fn new(id: u64, path: PathBuf) -> Tab {
@@ -103,7 +121,12 @@ impl Tab {
             web: None,
             restore: None,
             pdf: None,
+            seed: mix(id ^ clock()),
         }
+    }
+
+    pub fn pick(&self, salt: u64, len: usize) -> Option<usize> {
+        pick(self.seed, salt, len)
     }
 
     pub fn set_sel(&mut self, sel: Selections) {
@@ -365,6 +388,12 @@ impl Tabs {
         let i = self.push_tab(PathBuf::new(), ViewMode::Split, false);
         self.active = Some(i);
         i
+    }
+
+    pub fn blank(&mut self, i: usize) {
+        if let Some(t) = self.tabs.get_mut(i) {
+            *t = Tab::new(t.id, PathBuf::new());
+        }
     }
 
     pub fn ensure_one(&mut self) -> bool {
@@ -792,6 +821,33 @@ mod tests {
         t.close(0);
         assert!(t.closed.is_empty());
         assert_eq!((t.open_web("https://c", false), t.tabs.len()), (2, 3));
+    }
+
+    #[test]
+    fn every_tab_gets_its_own_lasting_pick_seed() {
+        let mut t = Tabs::default();
+        let a = t.new_empty();
+        let seed = t.tabs[a].seed;
+        t.open(&p("x"), false, true, ViewMode::Split);
+        t.open(&p("y"), false, true, ViewMode::Split);
+        let a = t.tabs.iter().position(|x| x.path == p("y")).unwrap();
+        assert_eq!(t.tabs[a].seed, seed, "navigating keeps the tab's seed");
+        let seeds: std::collections::HashSet<u64> =
+            (0..20)
+                .map(|_| {
+                    let i = t.new_empty();
+                    t.tabs[i].seed
+                })
+                .collect();
+        assert!(seeds.len() > 15, "new tabs get different seeds");
+        assert_eq!(t.tabs[a].pick(0, 0), None);
+        let picks: std::collections::HashSet<usize> = t
+            .tabs
+            .iter()
+            .filter_map(|x| x.pick(1, 10))
+            .collect();
+        assert!(picks.len() > 3 && picks.iter().all(|&i| i < 10));
+        assert_eq!(t.tabs[a].pick(1, 10), t.tabs[a].pick(1, 10));
     }
 
     #[test]

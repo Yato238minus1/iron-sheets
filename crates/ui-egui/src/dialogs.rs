@@ -1,6 +1,6 @@
 use iron_sheets_app_core::command::Command;
 pub use iron_sheets_app_core::dialogs::*;
-use iron_sheets_app_core::i18n::tr;
+use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::platform::Waker;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -287,6 +287,8 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
             Dialog::Prompt {
                 label,
                 value,
+                hint,
+                ext,
                 action,
                 error,
                 focus,
@@ -302,7 +304,7 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
                     ui,
                     (field_w, list_h),
                     label,
-                    value,
+                    (value, hint, ext),
                     action,
                     error,
                     focus,
@@ -402,7 +404,7 @@ fn prompt(
     ui: &mut egui::Ui,
     (field_w, list_h): (f32, f32),
     label: &str,
-    value: &mut String,
+    (value, hint, ext): (&mut String, &str, &mut Option<ExtPick>),
     action: &mut PromptAction,
     error: &mut Option<String>,
     focus: &mut bool,
@@ -510,11 +512,21 @@ fn prompt(
         }
     }
     ui.label(label);
-    let r = ui.add(
-        egui::TextEdit::singleline(value)
-            .id(name_id)
-            .desired_width(field_w.min(320.0)),
-    );
+    let r = ui
+        .horizontal(|ui| {
+            let ext_w = if ext.is_some() { 80.0 } else { 0.0 };
+            let r = ui.add(
+                egui::TextEdit::singleline(value)
+                    .id(name_id)
+                    .hint_text(hint)
+                    .desired_width((field_w - ext_w).clamp(60.0, 320.0)),
+            );
+            if let Some(x) = ext {
+                ext_picker(ui, x, error, out);
+            }
+            r
+        })
+        .inner;
     crate::theme::name_field(&r, label);
     if *focus {
         r.request_focus();
@@ -528,7 +540,7 @@ fn prompt(
         if ui.button("OK").clicked() || enter {
             if blocked {
                 *error = Some(tr("Finish or cancel the system file dialog first").into());
-            } else if value.trim().is_empty() {
+            } else if value.trim().is_empty() && hint.is_empty() {
                 *error = Some(tr("Name must not be empty").into());
             } else if !dirs.is_empty() && !dir_shown.contains(dir_sel) {
                 *error = Some(tr("No folder matches the filter").into());
@@ -538,10 +550,14 @@ fn prompt(
                 {
                     *dir = chosen.clone();
                 }
-                out.push(Command::PromptSubmit(
-                    action.clone(),
-                    value.trim().to_string(),
-                ));
+                if let Some(e) = ext.as_ref().and_then(|x| x.list.get(x.sel)) {
+                    out.push(Command::NoteExt(e.clone()));
+                }
+                let name = match value.trim() {
+                    "" => hint,
+                    v => v,
+                };
+                out.push(Command::PromptSubmit(action.clone(), name.to_string()));
                 close = true;
             }
         }
@@ -550,6 +566,63 @@ fn prompt(
         }
     });
     close
+}
+
+fn ext_picker(
+    ui: &mut egui::Ui,
+    x: &mut ExtPick,
+    error: &mut Option<String>,
+    out: &mut Vec<Command>,
+) {
+    let shown = x.list.get(x.sel).map_or(String::new(), |e| format!(".{e}"));
+    let r = egui::ComboBox::from_id_salt("iron_sheets_note_ext")
+        .selected_text(shown)
+        .width(64.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            for (i, e) in x.list.iter().enumerate() {
+                if ui.selectable_label(i == x.sel, format!(".{e}")).clicked() {
+                    x.sel = i;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let label = tr("Other extension");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut x.custom)
+                        .hint_text(label)
+                        .desired_width(110.0),
+                );
+                crate::theme::name_field(&r, label);
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let add = ui
+                    .add_enabled(!x.custom.trim().is_empty(), egui::Button::new("+"))
+                    .on_hover_text(tr("Add this extension to the list"));
+                if add.clicked() || enter {
+                    match iron_sheets_app_core::command::clean_ext(&x.custom) {
+                        Some(e) => {
+                            x.sel = x.list.iter().position(|l| *l == e).unwrap_or_else(|| {
+                                x.list.push(e.clone());
+                                x.list.len() - 1
+                            });
+                            out.push(Command::AddNoteExt(e));
+                            x.custom.clear();
+                            ui.close();
+                        }
+                        None => {
+                            *error = Some(fill(
+                                tr("Not a file extension: {ext}"),
+                                &[("ext", x.custom.trim())],
+                            ))
+                        }
+                    }
+                }
+            });
+        });
+    r.response
+        .on_hover_text(tr("File extension"))
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, tr("File extension")));
 }
 
 #[allow(clippy::too_many_arguments)]

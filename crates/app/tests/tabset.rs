@@ -103,7 +103,7 @@ fn fresh_start_is_one_empty_tab_without_editor_preview_or_view_buttons() {
 }
 
 #[test]
-fn closing_the_last_tab_leaves_one_empty_tab_and_the_only_empty_tab_stays() {
+fn closing_the_last_tab_leaves_one_empty_tab_and_the_only_empty_tab_is_replaced() {
     let fx = Fx::new();
     let mut h = start(&fx);
     open_note(&mut h, "Welcome.md");
@@ -117,11 +117,12 @@ fn closing_the_last_tab_leaves_one_empty_tab_and_the_only_empty_tab_stays() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::W);
     settle(&mut h);
     assert_eq!(st(&mut h).tabs.tabs.len(), 1, "there is always a tab");
-    assert_eq!(
+    assert_ne!(
         st(&mut h).tabs.tabs[0].id,
         id,
-        "and the only empty tab is not replaced by a new one"
+        "the only empty tab really closes and a fresh one takes its place"
     );
+    assert!(st(&mut h).tabs.active_is_empty());
 }
 
 #[test]
