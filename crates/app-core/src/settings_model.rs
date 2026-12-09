@@ -400,6 +400,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 &[
                     "Complete links and tags while typing",
                     "Arrow keys navigate completion popup",
+                    "Math autocomplete",
                 ],
             ),
             (

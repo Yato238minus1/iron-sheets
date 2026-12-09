@@ -1,9 +1,11 @@
+mod complete;
 mod doc;
 mod export;
 mod highlight;
 mod latex;
 mod lru;
 mod math;
+mod math_hl;
 mod shared;
 mod symbols;
 mod worker;
@@ -29,6 +31,8 @@ use crate::shared::Shared;
 use crate::world::DocFiles;
 
 pub use crate::highlight::{IncrementalTypstHighlighter, highlight, in_math};
+pub use crate::complete::{MathCompletion, math_completions};
+pub use crate::math_hl::math_tokens;
 pub use crate::latex::{latex_command, latex_for, latex_symbol_char, latex_to_typst};
 pub use crate::shared::EMBEDDED_FONTS;
 pub use crate::symbols::symbols;

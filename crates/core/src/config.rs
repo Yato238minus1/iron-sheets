@@ -371,6 +371,7 @@ pub struct AppConfig {
     pub auto_close_brackets: bool,
     pub completion_on_type: bool,
     pub completion_arrow_keys: bool,
+    pub math_autocomplete: bool,
     pub middle_click_paste: bool,
     pub table_dblclick_source: bool,
     pub highlight_limit_kb: u32,
@@ -582,6 +583,7 @@ impl Default for AppConfig {
             auto_close_brackets: true,
             completion_on_type: true,
             completion_arrow_keys: true,
+            math_autocomplete: true,
             middle_click_paste: false,
             table_dblclick_source: false,
             highlight_limit_kb: 300,
@@ -1690,17 +1692,20 @@ mod tests {
     #[test]
     fn completion_options_default_true_and_roundtrip() {
         let d = AppConfig::default();
-        assert!(d.completion_on_type && d.completion_arrow_keys);
+        assert!(d.completion_on_type && d.completion_arrow_keys && d.math_autocomplete);
         let (old, note) = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t");
         assert!(note.is_none() && old.completion_on_type && old.completion_arrow_keys);
+        assert!(old.math_autocomplete, "old configs get math autocomplete on");
         let c = AppConfig {
             completion_on_type: false,
             completion_arrow_keys: false,
+            math_autocomplete: false,
             ..Default::default()
         };
         let json = serde_json::to_vec(&c).unwrap();
         let (back, note) = AppConfig::from_json(&json, "t");
         assert!(note.is_none() && !back.completion_on_type && !back.completion_arrow_keys);
+        assert!(!back.math_autocomplete);
     }
 
     #[test]

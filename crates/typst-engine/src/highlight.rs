@@ -31,7 +31,7 @@ fn map(tag: Tag) -> TypTok {
     }
 }
 
-fn push(out: &mut Vec<(Range<usize>, TypTok)>, range: Range<usize>, tok: TypTok) {
+pub(crate) fn push(out: &mut Vec<(Range<usize>, TypTok)>, range: Range<usize>, tok: TypTok) {
     if range.is_empty() {
         return;
     }
@@ -45,7 +45,7 @@ fn push(out: &mut Vec<(Range<usize>, TypTok)>, range: Range<usize>, tok: TypTok)
     out.push((range, tok));
 }
 
-fn walk(node: &LinkedNode, inherited: TypTok, out: &mut Vec<(Range<usize>, TypTok)>) {
+pub(crate) fn walk(node: &LinkedNode, inherited: TypTok, out: &mut Vec<(Range<usize>, TypTok)>) {
     let tok = tag_of(node).map(map).unwrap_or(inherited);
     let mut any = false;
     for child in node.children() {
@@ -97,12 +97,16 @@ pub fn highlight(text: &str, out: &mut Vec<(Range<usize>, TypTok)>) {
     }
     let root = parse(text);
     walk(&LinkedNode::new(&root), TypTok::Text, out);
+    fill_gaps(text.len(), out);
+}
+
+pub(crate) fn fill_gaps(len: usize, out: &mut Vec<(Range<usize>, TypTok)>) {
     let mut pos = 0;
     if out.iter().all(|(r, _)| {
         let ok = r.start == pos;
         pos = r.end;
         ok
-    }) && pos == text.len()
+    }) && pos == len
     {
         return;
     }
@@ -115,8 +119,8 @@ pub fn highlight(text: &str, out: &mut Vec<(Range<usize>, TypTok)>) {
         pos = range.end;
         push(&mut fixed, range, tok);
     }
-    if pos < text.len() {
-        push(&mut fixed, pos..text.len(), TypTok::Text);
+    if pos < len {
+        push(&mut fixed, pos..len, TypTok::Text);
     }
     *out = fixed;
 }

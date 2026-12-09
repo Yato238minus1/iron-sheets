@@ -3,6 +3,8 @@ pub(crate) mod ctxmenu;
 #[path = "find.rs"]
 mod find;
 pub(crate) use find::PreviewFind;
+#[path = "math_popup.rs"]
+mod math_popup;
 #[path = "paste_image.rs"]
 pub(crate) mod paste_image;
 #[path = "wiki.rs"]
@@ -24,6 +26,7 @@ use std::ops::Range;
 pub struct EditorFeatures {
     find: find::Find,
     wiki: wiki::Wiki,
+    math: math_popup::MathPopup,
     pasting: paste_image::Pasting,
     menu_at: usize,
     probe: Option<(std::path::PathBuf, u64, usize, Option<Link>, egui::Vec2)>,
@@ -278,6 +281,7 @@ impl EditorFeatures {
         });
         if doc.read_only {
             self.wiki.close();
+            self.math.close();
             return;
         }
         if doc.kind == FileKind::Markdown && ui.ctx().cumulative_frame_nr() > 0 {
@@ -303,6 +307,7 @@ impl EditorFeatures {
         }
         if !ui.memory(|m| m.has_focus(id)) {
             self.wiki.close();
+            self.math.close();
             return;
         }
         let Some(tab) = state.tabs.tabs.get(ti) else {
@@ -315,6 +320,7 @@ impl EditorFeatures {
         let path = tab.path.clone();
         if doc.kind != FileKind::Markdown {
             self.wiki.close();
+            self.math.close();
             return;
         }
         let pasted = ui.input_mut(|i| {

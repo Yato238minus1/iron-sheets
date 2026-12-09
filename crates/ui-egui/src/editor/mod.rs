@@ -291,6 +291,7 @@ fn style_epoch(
 ) -> u64 {
     code.map_or(0, |c| c.epoch())
         .wrapping_add(decos.map_or(0, |d| d.reg.epoch()))
+        .wrapping_add(highlight::math_epoch())
 }
 
 fn deco_generation(decos: Option<highlight::Decos>) -> u64 {

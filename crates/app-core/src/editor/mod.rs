@@ -3,6 +3,7 @@ pub mod autoclose;
 pub mod buffer;
 pub mod find_model;
 pub mod history;
+pub mod math_complete;
 pub mod ime;
 #[cfg(test)]
 mod model_tests;

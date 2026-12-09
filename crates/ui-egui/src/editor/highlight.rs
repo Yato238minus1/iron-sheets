@@ -100,7 +100,146 @@ thread_local! {
     static MD_LENIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[cfg(feature = "typst")]
     static TYP_CACHE: RefCell<Cache<TypEntry>> = const { RefCell::new(Cache::new()) };
+    #[cfg(all(test, feature = "typst"))]
+    static MATH_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    #[cfg(feature = "typst")]
+    static MATH_TOKS: RefCell<rustc_hash::FxHashMap<u64, MathToks>> = RefCell::default();
+    static MATH_SYNTAX: std::cell::Cell<Option<iron_sheets_core::config::MathSyntax>> = const { std::cell::Cell::new(None) };
 }
+
+pub fn set_math_syntax(syntax: Option<iron_sheets_core::config::MathSyntax>) {
+    MATH_SYNTAX.with(|c| c.set(syntax));
+}
+
+pub fn math_epoch() -> u64 {
+    MATH_SYNTAX.with(|c| c.get()).map_or(0, |s| s as u64 + 1) << 56
+}
+
+#[cfg(feature = "typst")]
+type MathToks = std::rc::Rc<[(u32, F)]>;
+
+#[cfg(feature = "typst")]
+fn math_slot(tok: iron_sheets_typst::TypTok) -> F {
+    use iron_sheets_typst::TypTok as T;
+    match tok {
+        T::MathDelim | T::Escape => F::Marker,
+        T::MathOp | T::Keyword => F::Keyword,
+        T::Function => F::Func,
+        T::Interpolated => F::Tag,
+        T::Number => F::Number,
+        T::String => F::Str,
+        T::Comment => F::Comment,
+        _ => F::Math,
+    }
+}
+
+#[cfg(feature = "typst")]
+fn math_toks(body: &str, latex: bool) -> MathToks {
+    use std::hash::BuildHasher;
+    let key = rustc_hash::FxBuildHasher.hash_one((body, latex));
+    MATH_TOKS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(t) = c.get(&key) {
+            return t.clone();
+        }
+        if c.len() >= 4096 {
+            c.clear();
+        }
+        #[cfg(test)]
+        MATH_MISSES.with(|m| m.set(m.get() + 1));
+        let mut out = Vec::new();
+        iron_sheets_typst::math_tokens(body, latex, &mut out);
+        let t: MathToks = out
+            .into_iter()
+            .map(|(r, t)| (r.len() as u32, math_slot(t)))
+            .collect();
+        c.insert(key, t.clone());
+        t
+    })
+}
+
+#[cfg(feature = "typst")]
+fn refine_math(text: &str, out: &mut Vec<LayoutSection>, fmts: &Formats) {
+    use iron_sheets_core::config::MathSyntax;
+    let Some(syntax) = MATH_SYNTAX.with(|c| c.get()) else {
+        return;
+    };
+    if !out
+        .iter()
+        .any(|s| s.format.expand_bg == MATH_MARK && s.byte_range.start.0 < s.byte_range.end.0)
+    {
+        return;
+    }
+    let old = std::mem::take(out);
+    for sec in old {
+        let (a, b) = (sec.byte_range.start.0, sec.byte_range.end.0);
+        let Some(seg) = text.get(a..b).filter(|_| sec.format.expand_bg == MATH_MARK && a < b)
+        else {
+            out.push(sec);
+            continue;
+        };
+        let lead = seg.len() - seg.trim_start_matches('$').len();
+        let body_end = seg
+            .trim_end_matches(['\n', '\r'])
+            .trim_end_matches('$')
+            .len()
+            .max(lead);
+        let body = &seg[lead..body_end];
+        let latex = match syntax {
+            MathSyntax::Auto => iron_sheets_md::looks_like_latex(body),
+            s => s == MathSyntax::Latex,
+        };
+        let mut last = None;
+        push_section(out, &mut last, a, a + lead, F::Marker, fmts);
+        let mut at = a + lead;
+        for &(len, slot) in math_toks(body, latex).iter() {
+            push_section(out, &mut last, at, at + len as usize, slot, fmts);
+            at += len as usize;
+        }
+        push_section(out, &mut last, a + body_end, b, F::Marker, fmts);
+    }
+}
+
+#[cfg(feature = "typst")]
+pub(super) fn math_fence(info: &str, body: &str) -> Option<CodeHl> {
+    use iron_sheets_app_core::services::CodeRun;
+    use iron_sheets_core::config::MathSyntax;
+    let syntax = MATH_SYNTAX.with(|c| c.get()).filter(|_| info.eq_ignore_ascii_case("math"))?;
+    let latex = match syntax {
+        MathSyntax::Auto => iron_sheets_md::looks_like_latex(body),
+        s => s == MathSyntax::Latex,
+    };
+    let mut runs = Vec::new();
+    let mut at = 0u32;
+    for &(len, slot) in math_toks(body, latex).iter() {
+        let class = match slot {
+            F::Func => Some(CodeClass::Func),
+            F::Keyword => Some(CodeClass::Kw),
+            F::Tag => Some(CodeClass::Type),
+            F::Number => Some(CodeClass::Num),
+            F::Str => Some(CodeClass::Str),
+            F::Comment => Some(CodeClass::Comment),
+            _ => None,
+        };
+        if let Some(class) = class {
+            runs.push(CodeRun {
+                start: at,
+                end: at + len,
+                class,
+            });
+        }
+        at += len;
+    }
+    Some(CodeHl::Runs(runs.into()))
+}
+
+#[cfg(not(feature = "typst"))]
+pub(super) fn math_fence(_info: &str, _body: &str) -> Option<CodeHl> {
+    None
+}
+
+#[cfg(not(feature = "typst"))]
+fn refine_math(_text: &str, _out: &mut Vec<LayoutSection>, _fmts: &Formats) {}
 
 #[derive(Clone, Copy)]
 enum F {
@@ -161,6 +300,7 @@ struct Formats {
 }
 
 const CODE_MARK: f32 = 0.0;
+const MATH_MARK: f32 = 0.25;
 
 const LIGA: &[u8] = b"-<>=!:|/*&+.~#?_%^$\\@;()[]{}";
 
@@ -372,7 +512,9 @@ impl Formats {
         set(F::Quote, plain(style.quote));
         set(F::Comment, plain(style.comment));
         set(F::CommentItalic, with(fam.mono_italic, style.comment));
-        set(F::Math, plain(style.math));
+        let mut math = plain(style.math);
+        math.expand_bg = MATH_MARK;
+        set(F::Math, math);
         set(F::Tag, plain(style.tag));
         let mut hl = plain(style.text);
         hl.background = style.selection_bg;
@@ -1463,6 +1605,9 @@ impl super::paragraphs::Sections for IncrementalSource<'_> {
                 .is_some()
                 .then_some(&mut marks),
         );
+        if self.kind == FileKind::Markdown {
+            refine_math(&text[start..end], out, &self.fmts);
+        }
         literalize(&text[start..end], out, &self.fmts);
         if let Some(d) = self.decos.filter(|_| start < end) {
             if decorate_para(d, text, start..end, &skip, out, &self.fmts) {
@@ -1659,6 +1804,7 @@ impl super::paragraphs::Sections for BigSource<'_> {
     fn sections(&self, text: &str, start: usize, end: usize, out: &mut Vec<LayoutSection>) {
         self.pending.set(false);
         let toks = self.raw_sections(text, start, end, out);
+        refine_math(&text[start..end], out, &self.fmts);
         literalize(&text[start..end], out, &self.fmts);
         if let Some(d) = self.decos.filter(|_| start < end) {
             let mut skip = Vec::new();
@@ -1824,6 +1970,9 @@ pub fn layout_decorated(
         return plain_job(text, style, wrap_width);
     }
     let mut job = job;
+    if kind == FileKind::Markdown {
+        refine_math(&job.text, &mut job.sections, &formats(style));
+    }
     literalize(&job.text, &mut job.sections, &formats(style));
     if let Some(d) = decos.filter(|_| kind == FileKind::Markdown) {
         decorate_job(d, &job.text, &skips, &mut job.sections, &formats(style));
@@ -1970,6 +2119,64 @@ mod tests {
             };
             assert!(col(x) == col(y), "{ctx}: row {i} colours differ");
         }
+    }
+
+    #[cfg(feature = "typst")]
+    fn colour_at(job: &LayoutJob, text: &str, needle: &str) -> Color32 {
+        let at = text.find(needle).expect("needle");
+        per_byte(job)[at].color
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn math_is_highlighted_by_its_syntax() {
+        use iron_sheets_core::config::MathSyntax;
+        let st = style();
+        let text = "A $frac(a, 2) + alpha_i$ b\n\n$$\n\\sum_{k} \\frac{x}{2}\n$$\n";
+        set_math_syntax(Some(MathSyntax::Auto));
+        let job = layout(text, FileKind::Markdown, &st, 500.0);
+        check_job(&job, text);
+        assert_eq!(colour_at(&job, text, "$frac"), st.marker, "delimiter");
+        assert_eq!(colour_at(&job, text, "frac"), st.link, "Typst function");
+        assert_eq!(colour_at(&job, text, "alpha"), st.tag, "Typst symbol");
+        assert_eq!(colour_at(&job, text, "_i"), st.keyword, "attachment");
+        assert_eq!(colour_at(&job, text, "\\frac"), st.link, "LaTeX command");
+        assert_eq!(colour_at(&job, text, "{k}"), st.marker, "LaTeX group");
+        let fence = "```math\n\\frac{a}{2}\n```\n";
+        let spans = super::super::codehl::spans(fence, &{
+            let mut v = Vec::new();
+            iron_sheets_md::highlight(fence, &mut v);
+            v.iter().map(|s| (s.range.len() as u32, s.tok)).collect::<Vec<_>>()
+        }, |_, _| CodeHl::Plain);
+        assert!(
+            spans.iter().any(|&(a, b, c)| &fence[a..b] == "\\frac" && c == Some(CodeClass::Func)),
+            "a math fence is highlighted as math: {spans:?}"
+        );
+        set_math_syntax(Some(MathSyntax::Typst));
+        let job = layout(text, FileKind::Markdown, &st, 500.0);
+        assert_ne!(colour_at(&job, text, "\\frac"), st.link, "forced Typst: no LaTeX command");
+        set_math_syntax(None);
+        let job = layout(text, FileKind::Markdown, &st, 500.0);
+        assert_eq!(colour_at(&job, text, "frac"), st.math, "math off: one colour");
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn math_tokens_are_cached_per_formula() {
+        use iron_sheets_core::config::MathSyntax;
+        let st = style();
+        set_math_syntax(Some(MathSyntax::Typst));
+        let misses = || MATH_MISSES.with(|m| m.get());
+        let mut text = String::from("x $a + b$ y $c + d$ z\n");
+        layout(&text, FileKind::Markdown, &st, 500.0);
+        let before = misses();
+        text.insert_str(text.find("d$").expect("d"), "e + ");
+        layout(&text, FileKind::Markdown, &st, 500.0);
+        assert_eq!(misses() - before, 1, "only the edited formula is tokenized again");
+        text.insert(0, 'w');
+        layout(&text, FileKind::Markdown, &st, 500.0);
+        assert_eq!(misses() - before, 1, "typing outside formulas tokenizes nothing");
+        set_math_syntax(None);
     }
 
     #[test]
