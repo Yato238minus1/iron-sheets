@@ -466,6 +466,7 @@ pub(super) fn scan_roots(
         availability,
         repos,
         root_to_repo,
+        old_git: None,
     }
 }
 

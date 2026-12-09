@@ -250,6 +250,16 @@ impl GitPanel {
         };
         let snap = Arc::clone(git.snapshot());
         let last = git.last_outcome().cloned();
+        if let Some(v) = &snap.old_git {
+            ui.label(
+                egui::RichText::new(fill(
+                    tr("Your git {version} is old; update it yourself if you see problems."),
+                    &[("version", v)],
+                ))
+                .small()
+                .weak(),
+            );
+        }
         match snap.availability {
             GitAvailability::Unavailable => {
                 ui.add_space(8.0);
@@ -1135,6 +1145,7 @@ mod tests {
                 ],
             )],
             root_to_repo: at_root(&[0]),
+            old_git: None,
         };
         let rows = build_rows(&one);
         assert_eq!(
