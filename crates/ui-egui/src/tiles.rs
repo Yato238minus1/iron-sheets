@@ -39,7 +39,7 @@ pub fn cut(
     at: [usize; 2],
     tiles: impl IntoIterator<Item = [usize; 4]>,
 ) -> Vec<(usize, [usize; 2], ColorImage)> {
-    let [w, h] = img.size;
+    let [w, h] = img.resolution();
     let hits: Vec<_> = tiles
         .into_iter()
         .enumerate()
@@ -64,7 +64,7 @@ pub fn cut(
         .map(|(i, pos, [x, y, cw, ch])| {
             let mut px = Vec::with_capacity(cw * ch);
             for r in y..y + ch {
-                px.extend_from_slice(&img.pixels[r * w + x..r * w + x + cw]);
+                px.extend_from_slice(&img.pixels()[r * w + x..r * w + x + cw]);
             }
             (i, pos, ColorImage::new([cw, ch], px))
         })
@@ -72,7 +72,7 @@ pub fn cut(
 }
 
 pub fn split(img: ColorImage, side: usize) -> Tiled<ColorImage> {
-    let size = img.size;
+    let size = img.resolution();
     let rects = grid(size[0], size[1], side);
     let parts = cut(img, [0, 0], rects.iter().copied())
         .into_iter()
@@ -152,17 +152,17 @@ mod tests {
         let one = split(img(10, 4), 16);
         assert_eq!(one.parts.len(), 1);
         assert_eq!(one.parts[0].0, [0, 0, 10, 4]);
-        assert_eq!(one.parts[0].1.pixels, img(10, 4).pixels);
+        assert_eq!(one.parts[0].1.pixels(), img(10, 4).pixels());
 
         let src = img(5, 3);
         let t = split(src.clone(), 2);
         assert_eq!(t.size, [5, 3]);
         assert_eq!(t.parts.len(), 6);
         for ([x, y, w, h], part) in &t.parts {
-            assert_eq!(part.size, [*w, *h]);
+            assert_eq!(part.resolution(), [*w, *h]);
             for r in 0..*h {
                 for c in 0..*w {
-                    assert_eq!(part.pixels[r * w + c], src.pixels[(y + r) * 5 + x + c]);
+                    assert_eq!(part.pixels()[r * w + c], src.pixels()[(y + r) * 5 + x + c]);
                 }
             }
         }
@@ -174,7 +174,7 @@ mod tests {
         let out = cut(img(2, 2), [5, 1], tiles);
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].0, out[0].1), (1, [1, 1]));
-        assert_eq!(out[0].2.pixels, img(2, 2).pixels);
+        assert_eq!(out[0].2.pixels(), img(2, 2).pixels());
     }
 
     #[test]
@@ -182,7 +182,10 @@ mod tests {
         let tiles = grid(8, 8, 4);
         let patch = img(3, 3);
         let out = cut(patch.clone(), [3, 3], tiles);
-        let got: Vec<_> = out.iter().map(|(i, p, c)| (*i, *p, c.size)).collect();
+        let got: Vec<_> = out
+            .iter()
+            .map(|(i, p, c)| (*i, *p, c.resolution()))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -192,8 +195,8 @@ mod tests {
                 (3, [0, 0], [2, 2])
             ]
         );
-        assert_eq!(out[3].2.pixels[0], patch.pixels[3 + 1]);
-        assert_eq!(out[1].2.pixels, patch.pixels[1..3].to_vec());
+        assert_eq!(out[3].2.pixels()[0], patch.pixels()[3 + 1]);
+        assert_eq!(out[1].2.pixels(), patch.pixels()[1..3].to_vec());
     }
 
     #[test]
@@ -201,7 +204,10 @@ mod tests {
         let tiles = grid(5, 5, 4);
         let out = cut(img(3, 1), [4, 4], tiles.iter().copied());
         assert_eq!(out.len(), 1);
-        assert_eq!((out[0].0, out[0].1, out[0].2.size), (3, [0, 0], [1, 1]));
+        assert_eq!(
+            (out[0].0, out[0].1, out[0].2.resolution()),
+            (3, [0, 0], [1, 1])
+        );
         assert!(cut(img(2, 2), [9, 9], tiles).is_empty());
     }
 

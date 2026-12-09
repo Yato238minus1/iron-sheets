@@ -1,4 +1,4 @@
-use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use egui::{Context, Event, Key, Modifiers, Pos2, RawInput, Rect, vec2};
 use iron_sheets::command::Command;
 use iron_sheets::editor::highlight;
@@ -8,6 +8,7 @@ use iron_sheets::{App, AppOptions};
 use iron_sheets_core::FileKind;
 use iron_sheets_core::config::{AppConfig, ViewMode};
 use iron_sheets_core::paths::AppDirs;
+use std::hint::black_box;
 use std::time::Duration;
 use tempfile::TempDir;
 

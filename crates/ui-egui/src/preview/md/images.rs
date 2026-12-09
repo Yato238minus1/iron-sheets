@@ -1186,7 +1186,7 @@ mod tests {
         let img = ColorImage::example();
         assert_eq!(
             c.bytes,
-            img.size[0] * img.size[1] * 4,
+            img.resolution()[0] * img.resolution()[1] * 4,
             "old 4 bytes subtracted"
         );
     }

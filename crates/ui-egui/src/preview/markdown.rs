@@ -363,7 +363,7 @@ pub struct ImageWin {
 fn image_size(images: &mut ImageCache, p: &Path, ppp: f32) -> egui::Vec2 {
     images
         .texture(p)
-        .map_or(vec2(120.0, 40.0), |t| t.size_vec2() / ppp)
+        .map_or(vec2(120.0, 40.0), |t| t.resolution_vec2() / ppp)
 }
 
 fn paint_image(ui: &egui::Ui, images: &mut ImageCache, p: &Path, r: Rect) {

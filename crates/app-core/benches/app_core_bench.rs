@@ -1,9 +1,10 @@
-use criterion::{BatchSize, Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use iron_sheets_app_core::palette_model::{PaletteMode, PaletteModel};
 use iron_sheets_app_core::platform::Waker;
 use iron_sheets_app_core::state::{AppOptions, AppState};
 use iron_sheets_core::config::ViewMode;
 use iron_sheets_core::paths::AppDirs;
+use std::hint::black_box;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;

@@ -610,6 +610,7 @@ pub(crate) fn append_code(job: &mut LayoutJob, text: &str, fmt: &TextFormat, lit
         job.text.push_str(&text[at..p]);
         job.sections.push(egui::text::LayoutSection {
             leading_space: 0.0,
+            wrap_indent: 0.0,
             byte_range: egui::text::ByteIndex(start)..egui::text::ByteIndex(job.text.len()),
             format: fmt.clone(),
         });

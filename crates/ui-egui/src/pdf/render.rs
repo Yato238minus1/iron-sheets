@@ -989,15 +989,19 @@ mod tests {
         assert_eq!(meta.page_sizes_pt, vec![[612.0, 792.0]; 3]);
 
         let img = render_page_image(&pdf, 0, 1.0, false, 4096).expect("render page 0");
-        assert_eq!(img.size, [612, 792]);
-        let bg = img.pixels[0];
+        assert_eq!(img.resolution(), [612, 792]);
+        let bg = img.pixels()[0];
         assert_eq!(bg.r(), 255);
         assert_eq!(bg.g(), 255);
         assert_eq!(bg.b(), 255);
-        assert!(img.pixels.iter().any(|p| p.b() > p.r().saturating_add(80)));
+        assert!(
+            img.pixels()
+                .iter()
+                .any(|p| p.b() > p.r().saturating_add(80))
+        );
 
         let inv = render_page_image(&pdf, 0, 1.0, true, 4096).expect("render inverted page 0");
-        let inv_bg = inv.pixels[0];
+        let inv_bg = inv.pixels()[0];
         assert_eq!(inv_bg.r(), 0);
         assert_eq!(inv_bg.g(), 0);
         assert_eq!(inv_bg.b(), 0);

@@ -500,15 +500,15 @@ fn enter<'a>(b: &mut Builder, node: Node<'a>) -> bool {
             b.push_link(LinkTarget::Url(l.url.clone()), nonempty(&l.title));
             return true;
         }
-        NodeValue::Emph => {
+        NodeValue::Emph(_) => {
             b.node_open(Style::ITALIC);
             return true;
         }
-        NodeValue::Strong => {
+        NodeValue::Strong(_) => {
             b.node_open(Style::BOLD);
             return true;
         }
-        NodeValue::Strikethrough => {
+        NodeValue::Strikethrough(_) => {
             b.node_open(Style::STRIKE);
             return true;
         }
@@ -537,9 +537,9 @@ fn enter<'a>(b: &mut Builder, node: Node<'a>) -> bool {
 fn exit<'a>(b: &mut Builder, node: Node<'a>) {
     match &node.data().value {
         NodeValue::Link(_) => b.pop_link(),
-        NodeValue::Emph => b.node_close(Style::ITALIC),
-        NodeValue::Strong => b.node_close(Style::BOLD),
-        NodeValue::Strikethrough => b.node_close(Style::STRIKE),
+        NodeValue::Emph(_) => b.node_close(Style::ITALIC),
+        NodeValue::Strong(_) => b.node_close(Style::BOLD),
+        NodeValue::Strikethrough(_) => b.node_close(Style::STRIKE),
         NodeValue::Highlight => b.node_close(Style::HIGHLIGHT),
         NodeValue::Underline | NodeValue::Insert => b.node_close(Style::UNDERLINE),
         NodeValue::Superscript => b.node_close(Style::SUP),

@@ -237,6 +237,7 @@ fn style_unit(
     if secs.is_empty() {
         secs.push(LayoutSection {
             leading_space: 0.0,
+            wrap_indent: 0.0,
             byte_range: ByteIndex(0)..ByteIndex(0),
             format: src.base_format(),
         });
@@ -770,6 +771,7 @@ impl LineCache {
         for &(t, w) in parts.iter().filter(|p| !p.0.is_empty()) {
             out.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(text.len())..ByteIndex(text.len() + t.len()),
                 format: egui::text::TextFormat {
                     underline: egui::Stroke::new(w, base.color),
@@ -791,6 +793,7 @@ impl LineCache {
         if out.is_empty() {
             out.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(0)..ByteIndex(text.len()),
                 format: base,
             });
@@ -1176,6 +1179,7 @@ impl LineCache {
             job.text = text.to_owned();
             job.sections.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(0)..ByteIndex(n),
                 format: base.clone(),
             });
@@ -1598,6 +1602,7 @@ mod tests {
             out.clear();
             out.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(0)..ByteIndex(end - start),
                 format: self.base_format(),
             });
