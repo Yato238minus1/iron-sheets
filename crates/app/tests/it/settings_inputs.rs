@@ -128,7 +128,8 @@ fn folder_lists_are_items_with_remove_buttons_and_folder_hints() {
     assert!(st(&mut h).settings.browse.is_none());
     shot(&mut h, "settings_inputs_browsed");
 
-    st(&mut h).config.newtab_image = fx.dir.path().join("missing.png").display().to_string();
+    st(&mut h).config.newtab_images =
+        vec![fx.dir.path().join("missing.png").display().to_string()];
     st(&mut h).settings.search = "background image".into();
     settle(&mut h);
     h.get_by_label("does not exist");

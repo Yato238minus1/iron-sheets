@@ -30,7 +30,7 @@ mod workspace;
 pub use copy::{CopyJobs, poll_copies};
 use edit::apply_transaction;
 pub use edit::nth_line_start;
-pub use files::poll_trash;
+pub use files::{clean_ext, poll_trash};
 pub(crate) use nav::open_created;
 pub use nav::{
     LinkPrefetch, PendingLink, poll_open, prefetch_link_targets, prefetch_restored_tabs,
@@ -158,9 +158,13 @@ pub enum Command {
     },
     CopyAsFile(PathBuf),
     RevealInFileManager(PathBuf),
+    RevealInTree(PathBuf),
     OpenExternal(PathBuf),
     CopyPath(PathBuf),
-    CopyAppLink { path: PathBuf, at_caret: bool },
+    CopyAppLink {
+        path: PathBuf,
+        at_caret: bool,
+    },
     RegisterAppLinks,
     ToggleSidebar,
     FocusSidebar,
@@ -186,7 +190,6 @@ pub enum Command {
     CollapseTree,
     HideFolder(PathBuf),
     ExcludeFolder(PathBuf),
-    RevealInTree(PathBuf),
     HideButton(&'static str),
     SwitchWorkspace(String),
     SwitchWorkspaceForce(String),
@@ -235,6 +238,8 @@ pub enum Command {
     PromptSubmit(PromptAction, String),
     TrashConfirmed(PathBuf),
     SetConfirmTrash(bool),
+    NoteExt(String),
+    AddNoteExt(String),
     DeleteWorkspaceConfirmed(String),
     DeleteWorkspaceForce(String),
     CloseTabByPath {
@@ -481,7 +486,7 @@ static COMMANDS: &[CommandInfo] = &[
     cmd!(
         "file.copy_app_link",
         crate::tr_noop!("Copy iron-sheets link"),
-        None,
+        Some("File"),
         None,
         |s| {
             active_real(s).map(|path| Command::CopyAppLink {
@@ -1454,6 +1459,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         OpenUrl(url) => nav::open_url(state, &url),
         #[cfg(feature = "webview")]
         OpenWeb { .. } | Web { .. } => {}
+        CopyAppLink { .. } | RegisterAppLinks => {}
         ReopenClosedTab => {
             if let Some(c) = state.tabs.closed.pop() {
                 open_path(state, c.path.clone(), true, None);
@@ -1518,6 +1524,8 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             state.config.confirm_trash = on;
             state.touch_config();
         }
+        NoteExt(ext) => files::note_ext(state, &ext, true),
+        AddNoteExt(ext) => files::note_ext(state, &ext, false),
         TrashConfirmed(path) => files::trash_confirmed(state, path),
         RevealInFileManager(p) => files::reveal(state, p),
         OpenExternal(p) => files::open_external(state, &p),

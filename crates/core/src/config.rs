@@ -417,6 +417,7 @@ pub struct AppConfig {
     pub web_search: SearchEngine,
     pub web_search_url: String,
     pub confirm_trash: bool,
+    pub keep_tab_on_delete: bool,
     pub symbol_insert_mode: SymbolInsertMode,
     pub high_contrast: bool,
     pub custom_title_bar: bool,
@@ -487,6 +488,9 @@ pub struct AppConfig {
     pub newtab_quotes: bool,
     pub newtab_quotes_file: String,
     pub newtab_image: String,
+    pub newtab_images: Vec<String>,
+    pub note_exts: Vec<String>,
+    pub note_ext: String,
     pub editor_engine: String,
     pub collab_name: String,
     pub collab_color: String,
@@ -622,6 +626,7 @@ impl Default for AppConfig {
             web_search: SearchEngine::default(),
             web_search_url: String::new(),
             confirm_trash: true,
+            keep_tab_on_delete: true,
             symbol_insert_mode: SymbolInsertMode::default(),
             high_contrast: false,
             custom_title_bar: false,
@@ -689,6 +694,9 @@ impl Default for AppConfig {
             newtab_quotes: true,
             newtab_quotes_file: String::new(),
             newtab_image: String::new(),
+            newtab_images: Vec::new(),
+            note_exts: vec!["md".into(), "typ".into(), "txt".into()],
+            note_ext: "md".into(),
             editor_engine: "auto".into(),
             collab_name: String::new(),
             collab_color: String::new(),
@@ -785,6 +793,10 @@ impl AppConfig {
                 c.exclude_globs = Self::default().exclude_globs;
             }
             c.excludes_rev = 1;
+        }
+        let old = std::mem::take(&mut c.newtab_image);
+        if !old.trim().is_empty() && !c.newtab_images.contains(&old) {
+            c.newtab_images.push(old);
         }
         (c, note)
     }
@@ -1712,4 +1724,39 @@ mod tests {
         assert!(a.moved_from(&AuxWindowGeom { x: None, ..a }));
     }
 
+
+    #[test]
+    fn note_exts_and_newtab_images_default_and_old_single_image_migrates() {
+        let (c, _) = AppConfig::from_json(br#"{"theme": "Dark"}"#, "t");
+        assert_eq!(c.note_exts, ["md", "typ", "txt"]);
+        assert_eq!(c.note_ext, "md");
+        assert!(c.newtab_images.is_empty() && c.newtab_image.is_empty());
+        let (c, _) = AppConfig::from_json(
+            br#"{"newtab_image": "a.png", "newtab_images": ["b.png"]}"#,
+            "t",
+        );
+        assert_eq!(c.newtab_images, ["b.png", "a.png"]);
+        assert!(c.newtab_image.is_empty());
+        let (c, _) = AppConfig::from_json(
+            br#"{"newtab_image": "a.png", "newtab_images": ["a.png"]}"#,
+            "t",
+        );
+        assert_eq!(c.newtab_images, ["a.png"]);
+    }
+
+    #[test]
+    fn keep_tab_on_delete_defaults_true_for_old_configs_and_roundtrips() {
+        assert!(AppConfig::default().keep_tab_on_delete);
+        assert!(
+            AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t")
+                .0
+                .keep_tab_on_delete
+        );
+        let c = AppConfig {
+            keep_tab_on_delete: false,
+            ..Default::default()
+        };
+        let back = AppConfig::from_json(serde_json::to_string(&c).unwrap().as_bytes(), "t").0;
+        assert!(!back.keep_tab_on_delete);
+    }
 }

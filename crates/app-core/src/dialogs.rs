@@ -32,11 +32,20 @@ pub enum PromptAction {
     RenameWorkspace,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtPick {
+    pub list: Vec<String>,
+    pub sel: usize,
+    pub custom: String,
+}
+
 pub enum Dialog {
     Prompt {
         title: String,
         label: String,
         value: String,
+        hint: String,
+        ext: Option<ExtPick>,
         action: PromptAction,
         error: Option<String>,
         focus: bool,
@@ -298,6 +307,8 @@ impl Dialogs {
             title: title.into(),
             label: label.into(),
             value: value.into(),
+            hint: String::new(),
+            ext: None,
             action,
             error: None,
             focus: true,
@@ -321,6 +332,8 @@ impl Dialogs {
             title: title.into(),
             label: label.into(),
             value: value.into(),
+            hint: String::new(),
+            ext: None,
             action,
             error: None,
             focus: true,

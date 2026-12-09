@@ -78,9 +78,9 @@ Without it: no calendar code
 
 ### `quotes`
 
-a random quote at the bottom of the empty-tab page, picked on a worker thread once per tab (the quotes file is never read on the UI thread), Settings rows "New-tab quotes" and "Quotes file" (off by default: enable with `--features quotes`)
+a random quote at the bottom of the empty-tab page (laid out below the page's rows and recent notes, so a small window scrolls instead of overlapping) as `quote - author` (in a quotes file the last ` - `, ` — ` or ` -- ` on a line separates the author); the quotes file is read once on a worker thread (never on the UI thread) and each tab picks its quote from its own seed (`Tab::seed`, set at creation), so a tab keeps its quote and new tabs pick again; Settings rows "New-tab quotes" and "Quotes file" (off by default: enable with `--features quotes`)
 
-Without it: no quote code, no Settings rows (the background image stays)
+Without it: no quote code, no Settings rows (the background images stay)
 
 ### `spell`
 

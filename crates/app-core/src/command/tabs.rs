@@ -81,9 +81,7 @@ pub(super) fn request_close(state: &mut CoreMut<'_>, i: usize) {
         return;
     };
     if path.as_os_str().is_empty() {
-        if state.tabs.tabs.len() > 1 || state.tabs.tabs[i].web.is_some() {
-            do_close(state, i, false);
-        }
+        do_close(state, i, false);
         return;
     }
     if state.tabs.is_untitled(&path) {
@@ -145,7 +143,11 @@ pub fn untitled_title(path: &Path) -> String {
 }
 
 pub(super) fn do_close(state: &mut CoreMut<'_>, i: usize, discard: bool) {
-    if let Some(path) = state.tabs.close(i).filter(|p| !p.as_os_str().is_empty()) {
+    let closed = state.tabs.close(i);
+    if state.tabs.ensure_one() {
+        *state.focus_empty_page = true;
+    }
+    if let Some(path) = closed.filter(|p| !p.as_os_str().is_empty()) {
         if state.tabs.is_untitled(&path) {
             drop_untitled(state, &path);
             return;

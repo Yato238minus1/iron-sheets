@@ -52,8 +52,11 @@ pub fn parse_quotes(text: &str) -> Vec<Quote> {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(
-            |l| match l.rsplit_once(" — ").or_else(|| l.rsplit_once(" -- ")) {
+        .map(|l| {
+            match [" — ", " -- ", " - "]
+                .iter()
+                .find_map(|sep| l.rsplit_once(sep))
+            {
                 Some((q, a)) if !q.trim().is_empty() && !a.trim().is_empty() => Quote {
                     text: q.trim().into(),
                     author: Some(a.trim().into()),
@@ -62,12 +65,24 @@ pub fn parse_quotes(text: &str) -> Vec<Quote> {
                     text: l.into(),
                     author: None,
                 },
-            },
-        )
+            }
+        })
         .collect()
 }
 
-pub fn pick(file: &str, seed: u64) -> (Option<Quote>, Option<String>) {
+pub fn line(q: &Quote) -> String {
+    let author = q
+        .author
+        .as_deref()
+        .map(|a| a.trim_start_matches(['—', '–', '-', ' ']).trim())
+        .filter(|a| !a.is_empty());
+    match author {
+        Some(a) => format!("{} - {a}", q.text.trim()),
+        None => q.text.trim().to_string(),
+    }
+}
+
+pub fn load(file: &str) -> (Vec<Quote>, Option<String>) {
     let mut err = None;
     let mut list = Vec::new();
     if !file.trim().is_empty() {
@@ -96,14 +111,7 @@ pub fn pick(file: &str, seed: u64) -> (Option<Quote>, Option<String>) {
             })
             .collect();
     }
-    let i = (seed % list.len() as u64) as usize;
-    (Some(list.swap_remove(i)), err)
-}
-
-pub fn seed() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64 / 7)
+    (list, err)
 }
 
 #[cfg(test)]
@@ -112,8 +120,9 @@ mod tests {
 
     #[test]
     fn parses_lines_authors_and_skips_junk() {
-        let q = parse_quotes("# c\n\nPlain one\nWise words — Someone\n — \nA -- B\n");
-        assert_eq!(q.len(), 4);
+        let q = parse_quotes("# c\n\nPlain one\nWise words — Someone\n — \nA -- B\nC - D\n");
+        assert_eq!(q.len(), 5);
+        assert_eq!(q[4].author.as_deref(), Some("D"));
         assert_eq!(
             parse_quotes("\u{feff}First — A")[0].text,
             "First",
@@ -138,16 +147,31 @@ mod tests {
     }
 
     #[test]
-    fn pick_uses_file_else_builtins_and_reports_problems() {
+    fn a_quote_reads_quote_dash_author() {
+        let q = |t: &str, a: Option<&str>| Quote {
+            text: t.into(),
+            author: a.map(Into::into),
+        };
+        assert_eq!(line(&q("Be kind.", Some("Me"))), "Be kind. - Me");
+        assert_eq!(line(&q(" Be kind. ", Some("— Me"))), "Be kind. - Me");
+        assert_eq!(line(&q("Be kind.", None)), "Be kind.");
+        assert_eq!(line(&q("Be kind.", Some(" "))), "Be kind.");
+        for (t, a) in BUILTIN_QUOTES {
+            assert!(!t.contains(" - ") && !a.is_empty());
+        }
+    }
+
+    #[test]
+    fn load_uses_file_else_builtins_and_reports_problems() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("q.txt");
         std::fs::write(&f, "Only — Me\n").unwrap();
-        let (q, e) = pick(f.to_str().unwrap(), 5);
-        assert_eq!((q.unwrap().text, e), ("Only".into(), None));
-        let (q, e) = pick("/no/such/file", 3);
-        assert!(q.is_some() && e.unwrap().contains("/no/such/file"));
+        let (q, e) = load(f.to_str().unwrap());
+        assert_eq!((q[0].text.as_str(), q.len(), e), ("Only", 1, None));
+        let (q, e) = load("/no/such/file");
+        assert!(q.len() == BUILTIN_QUOTES.len() && e.unwrap().contains("/no/such/file"));
         std::fs::write(&f, "\n#x\n").unwrap();
-        assert!(pick(f.to_str().unwrap(), 1).1.is_some());
-        assert!(pick("", 99).1.is_none());
+        assert!(load(f.to_str().unwrap()).1.is_some());
+        assert!(load("").1.is_none());
     }
 }

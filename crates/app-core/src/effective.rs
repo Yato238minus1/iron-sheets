@@ -52,7 +52,7 @@ pub fn effective<'a>(
         e.caret_trail = false;
     }
     if c.pro_newtab {
-        (e.newtab_quotes, e.newtab_image) = (false, String::new());
+        (e.newtab_quotes, e.newtab_images) = (false, Vec::new());
     }
     Cow::Owned(e)
 }
@@ -108,7 +108,7 @@ mod tests {
             theme: ThemePref::Light,
             editor_font_size: 20.0,
             caret_trail: true,
-            newtab_image: "a.png".into(),
+            newtab_images: vec!["a.png".into()],
             editor_font: "hack".into(),
             ..Default::default()
         };
@@ -136,7 +136,7 @@ mod tests {
             ),
             (ThemePref::Light, d.editor_font_size, false, "")
         );
-        assert!(e.colors_dark.is_empty() && e.newtab_image.is_empty() && !e.newtab_quotes);
+        assert!(e.colors_dark.is_empty() && e.newtab_images.is_empty() && !e.newtab_quotes);
         assert_eq!(c, before);
         c.professional = false;
         assert_eq!(
@@ -237,7 +237,7 @@ mod tests {
         c.pro_effects = true;
         c.pro_newtab = false;
         let e = effective(&c, None, &[]);
-        assert!(e.newtab_quotes && e.newtab_image == "a.png");
+        assert!(e.newtab_quotes && e.newtab_images == ["a.png"]);
     }
 
     #[test]

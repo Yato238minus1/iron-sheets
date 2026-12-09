@@ -87,6 +87,8 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
         title: "New note".into(),
         label: "Note name".into(),
         value: String::new(),
+        hint: String::new(),
+        ext: None,
         action: PromptAction::NewNote { dir: fx.notes() },
         error: None,
         focus: true,

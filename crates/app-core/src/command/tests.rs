@@ -369,6 +369,7 @@ fn trash_asks_unless_disabled() {
 fn trash_confirmed_runs_in_background_and_polls_completion() {
     let (_d, mut state) = crate::test_support::state_with(&[("a.md", "hello")]);
     let missing = state.vault_path("missing.md");
+    state.config.keep_tab_on_delete = false;
     state.tabs.push_tab(missing.clone(), ViewMode::Source, true);
     let _ = execute(
         &mut state,
@@ -395,6 +396,31 @@ fn trash_confirmed_runs_in_background_and_polls_completion() {
             .current()
             .is_some_and(|m| m.error && m.text.contains("Cannot move to trash"))
     );
+}
+
+#[test]
+fn trashing_an_open_note_keeps_its_tab_as_an_empty_tab_when_set() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "hello"), ("b.md", "x")]);
+    let a = state.vault_path("a.md");
+    let b = state.vault_path("b.md");
+    state.tabs.push_tab(b.clone(), ViewMode::Source, true);
+    state.tabs.push_tab(a.clone(), ViewMode::Source, true);
+    state.tabs.active = Some(1);
+    let _ = state.docs.open(&a);
+    state.tabs.recent.push(a.clone());
+    let (n, id) = (state.tabs.tabs.len(), state.tabs.tabs[1].id);
+    assert!(state.config.keep_tab_on_delete);
+    let _ = execute(&mut state, &mut TestPlatform, Command::TrashConfirmed(a.clone()));
+    assert_eq!(state.tabs.tabs.len(), n, "no tab closes");
+    assert_eq!(state.tabs.tabs[1].id, id, "the same tab stays");
+    assert!(state.tabs.tabs[1].is_blank() && !state.tabs.is_open(&a));
+    assert_eq!(state.tabs.active, Some(1));
+    assert!(state.docs.get(&a).is_none());
+    assert!(
+        !state.tabs.recent.contains(&a),
+        "the blank tab's Recent notes do not offer the trashed note"
+    );
+    assert!(state.tabs.is_open(&b));
 }
 
 #[test]
@@ -1567,6 +1593,7 @@ fn folding_moves_a_caret_out_of_the_hidden_section_and_toggles_at_the_caret() {
     assert!(heads(&state).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn file_uri_percent_encodes_everything_but_path_characters() {
     assert_eq!(
@@ -1575,3 +1602,115 @@ fn file_uri_percent_encodes_everything_but_path_characters() {
     );
 }
 
+#[test]
+fn closing_the_last_tab_closes_it_and_leaves_one_fresh_new_tab() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a")]);
+    state.config.autosave = false;
+    let _ = execute(&mut state, &mut TestPlatform, Command::NewTab);
+    let old = state.tabs.tabs[0].id;
+    let _ = execute(&mut state, &mut TestPlatform, Command::CloseTab(0));
+    assert_eq!(state.tabs.tabs.len(), 1);
+    assert!(state.tabs.tabs[0].is_blank() && state.tabs.tabs[0].id != old);
+    assert_eq!(state.tabs.active, Some(0));
+
+    crate::test_support::activate_tab(&mut state, "a.md");
+    let _ = execute(&mut state, &mut TestPlatform, Command::CloseTab(0));
+    let _ = execute(&mut state, &mut TestPlatform, Command::CloseActiveTab);
+    assert_eq!(state.tabs.tabs.len(), 1);
+    assert!(state.tabs.tabs[0].is_blank());
+}
+
+#[test]
+fn new_note_prompt_starts_empty_with_a_hint_and_the_last_extension() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a")]);
+    state.config.note_exts = vec!["md".into(), "txt".into()];
+    state.config.note_ext = "txt".into();
+    let _ = execute(&mut state, &mut TestPlatform, Command::NewNote { dir: None });
+    let Some(Dialog::Prompt {
+        value, hint, ext, ..
+    }) = &state.dialogs.current
+    else {
+        panic!("a prompt opens");
+    };
+    assert!(value.is_empty());
+    assert_eq!(hint, "Untitled");
+    let ext = ext.as_ref().expect("an extension picker");
+    assert_eq!((ext.list.clone(), ext.sel), (vec!["md".into(), "txt".into()], 1));
+}
+
+#[test]
+fn notes_are_created_with_the_chosen_extension_which_is_remembered() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a")]);
+    let dir = state.vault_path("");
+    let submit = |state: &mut crate::state::AppState, ext: &str, name: &str| {
+        let _ = execute(state, &mut TestPlatform, Command::NoteExt(ext.into()));
+        let _ = execute(
+            state,
+            &mut TestPlatform,
+            Command::PromptSubmit(PromptAction::NewNote { dir: dir.clone() }, name.into()),
+        );
+    };
+    submit(&mut state, "txt", "Untitled");
+    assert!(state.vault_path("Untitled.txt").exists());
+    assert_eq!(state.config.note_ext, "txt");
+    let _ = execute(&mut state, &mut TestPlatform, Command::AddNoteExt(".log".into()));
+    submit(&mut state, ".log", "x");
+    assert!(state.vault_path("x.log").exists());
+    assert_eq!(state.config.note_ext, "log");
+    assert_eq!(state.config.note_exts, ["md", "typ", "txt", "log"]);
+    submit(&mut state, "txt", "y.typ");
+    assert!(state.vault_path("y.typ").exists(), "a typed known extension wins");
+    submit(&mut state, "md", "v1.2");
+    assert!(state.vault_path("v1.2.md").exists());
+    let _ = execute(&mut state, &mut TestPlatform, Command::AddNoteExt("csv".into()));
+    assert_eq!(state.config.note_exts.last().map(String::as_str), Some("csv"));
+    assert_eq!(state.config.note_ext, "md", "adding does not choose");
+    let before = state.config.note_exts.clone();
+    let _ = execute(&mut state, &mut TestPlatform, Command::AddNoteExt(" a/b ".into()));
+    assert_eq!(state.config.note_exts, before, "a bad extension is refused");
+    assert!(state.status.current().is_some_and(|m| m.error));
+}
+
+#[test]
+fn clean_ext_refuses_trailing_dots_and_long_names() {
+    assert_eq!(clean_ext(".md"), Some("md".into()));
+    assert_eq!(clean_ext("md."), None);
+    assert_eq!(clean_ext(&"x".repeat(32)), Some("x".repeat(32)));
+    assert_eq!(clean_ext(&"x".repeat(33)), None);
+}
+
+#[test]
+fn an_extension_removed_from_the_list_does_not_come_back() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a")]);
+    state.config.note_exts = vec!["typ".into(), "txt".into()];
+    state.config.note_ext = "md".into();
+    let _ = execute(&mut state, &mut TestPlatform, Command::NewNote { dir: None });
+    let Some(Dialog::Prompt { ext: Some(x), .. }) = &state.dialogs.current else {
+        panic!("a prompt with an extension picker");
+    };
+    assert_eq!((x.list.clone(), x.sel), (vec!["typ".into(), "txt".into()], 0));
+}
+
+#[test]
+fn a_typed_extension_does_not_hide_folder_parts_in_the_name() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a")]);
+    let dir = state.vault_path("");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let _ = execute(
+        &mut state,
+        &mut TestPlatform,
+        Command::PromptSubmit(PromptAction::NewNote { dir: dir.clone() }, "sub/x.md".into()),
+    );
+    assert!(!dir.join("x.md").exists() && !dir.join("sub").join("x.md").exists());
+    assert!(state.status.current().is_some_and(|m| m.error));
+}
+
+#[test]
+fn closing_the_last_tab_focuses_the_fresh_empty_page() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "a")]);
+    state.config.autosave = false;
+    crate::test_support::activate_tab(&mut state, "a.md");
+    state.focus_empty_page = false;
+    let _ = execute(&mut state, &mut TestPlatform, Command::CloseActiveTab);
+    assert!(state.tabs.active_is_empty() && state.focus_empty_page);
+}

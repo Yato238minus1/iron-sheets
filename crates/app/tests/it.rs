@@ -138,6 +138,8 @@ mod mermaid_off;
 #[cfg(feature = "mermaid")]
 #[path = "it/mermaid_ux.rs"]
 mod mermaid_ux;
+#[path = "it/newnote.rs"]
+mod newnote;
 #[path = "it/middle_click.rs"]
 mod middle_click;
 #[path = "it/newtab.rs"]

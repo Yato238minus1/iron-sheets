@@ -486,7 +486,8 @@ fn typed_text(ctx: &egui::Context) -> Option<String> {
 fn empty_page(ui: &mut egui::Ui, state: &mut AppState) {
     let mut out: Vec<Command> = Vec::new();
     let ctx = ui.ctx().clone();
-    crate::newtab::show(ui, state, state.tabs.active_tab().map_or(0, |t| t.id));
+    let (full, tab_id) = (ui.max_rect(), state.tabs.active_tab().map_or(0, |t| t.id));
+    crate::newtab::show(ui, state, tab_id);
     let keyboard_free = !ctx.text_edit_focused()
         && state.dialogs.current.is_none()
         && !state.palette.open
@@ -613,6 +614,10 @@ fn empty_page(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
     });
+    #[cfg(feature = "quotes")]
+    crate::newtab::quote(ui, state, tab_id, full);
+    #[cfg(not(feature = "quotes"))]
+    let _ = full;
     state.commands.extend(out);
 }
 
@@ -633,7 +638,9 @@ pub fn show_content(ui: &mut egui::Ui, state: &mut AppState) {
         .active
         .filter(|&i| i < state.tabs.tabs.len() && !state.tabs.tabs[i].is_empty())
     else {
-        empty_page(ui, state);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| empty_page(ui, state));
         return;
     };
     let path = state.tabs.tabs[i].path.clone();
