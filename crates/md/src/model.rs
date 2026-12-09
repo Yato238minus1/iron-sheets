@@ -147,6 +147,7 @@ pub enum BlockKind {
         alt: String,
         title: Option<String>,
         wiki: bool,
+        size: Option<crate::ImageSize>,
     },
     Embed {
         target: String,
@@ -222,6 +223,7 @@ pub enum ObjectKind {
         alt: String,
         title: Option<String>,
         wiki: bool,
+        size: Option<crate::ImageSize>,
     },
 }
 

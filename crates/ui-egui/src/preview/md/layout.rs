@@ -888,7 +888,13 @@ fn build_text_with(
                 ObjectKind::Math { source } => {
                     push_math(env, &mut out, &mut links, ob, source, &fmt, o, pending)
                 }
-                ObjectKind::Image { src, alt, wiki, .. } => {
+                ObjectKind::Image {
+                    src,
+                    alt,
+                    wiki,
+                    size,
+                    ..
+                } => {
                     let local = resolve_image(env, src, *wiki);
                     #[cfg(feature = "excalidraw")]
                     let is_exc = local.as_ref().is_some_and(|p| {
@@ -912,7 +918,16 @@ fn build_text_with(
                         continue;
                     }
                     push_image(
-                        env, &mut out, &mut links, ob, local, src, alt, &fmt, o, pending,
+                        env,
+                        &mut out,
+                        &mut links,
+                        ob,
+                        (local, want_size(*size)),
+                        src,
+                        alt,
+                        &fmt,
+                        o,
+                        pending,
                     );
                 }
             }
@@ -1171,7 +1186,7 @@ fn push_image(
     out: &mut Out,
     links: &mut Vec<LinkSpan>,
     ob: &InlineObject,
-    local: Option<PathBuf>,
+    (local, want): (Option<PathBuf>, Option<(f32, Option<f32>)>),
     src: &str,
     alt: &str,
     fmt: &TextFormat,
@@ -1182,8 +1197,13 @@ fn push_image(
     match (local, info) {
         (Some(p), Some(ImgInfo::Known([iw, ih]))) => {
             let maxw = o.width.clamp(20.0, 900.0);
-            let k = (maxw / iw as f32).min(400.0 / ih as f32).min(1.0);
-            let (w, h) = (iw as f32 * k, ih as f32 * k);
+            let (w, h) = match want {
+                Some(_) => image_size([iw, ih], want, maxw).into(),
+                None => {
+                    let k = (maxw / iw as f32).min(400.0 / ih as f32).min(1.0);
+                    (iw as f32 * k, ih as f32 * k)
+                }
+            };
             let at = *out.chars;
             let (l, a) = probe(env, o.size);
             let b = (h - l) / 2.0 + a;
@@ -1541,13 +1561,20 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
             rows,
         } => table_body(env, aligns, header, rows, &base, &mut pending),
         BlockKind::Rule => (Body::Rule, 10.0),
-        BlockKind::Image { src, alt, wiki, .. } => image_block(
+        BlockKind::Image {
+            src,
+            alt,
+            wiki,
+            size,
+            ..
+        } => image_block(
             env,
             b,
             ImageRef {
                 src,
                 alt,
                 wiki: *wiki,
+                size: want_size(*size),
             },
             w,
             &base,
@@ -1560,6 +1587,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
                 src: target,
                 alt: target,
                 wiki: true,
+                size: None,
             },
             w,
             &base,
@@ -2231,6 +2259,11 @@ struct ImageRef<'a> {
     src: &'a str,
     alt: &'a str,
     wiki: bool,
+    size: Option<(f32, Option<f32>)>,
+}
+
+pub(crate) fn want_size(s: Option<iron_sheets_md::ImageSize>) -> Option<(f32, Option<f32>)> {
+    s.map(|s| (s.width as f32, s.height.map(|h| h as f32)))
 }
 
 #[cfg_attr(not(feature = "excalidraw"), allow(unused_variables))]
@@ -2242,15 +2275,13 @@ fn image_block(
     base: &TextOpts,
     pending: &mut bool,
 ) -> (Body, f32) {
-    let (src, alt, wiki) = (img.src, img.alt, img.wiki);
+    let (src, alt, wiki, want) = (img.src, img.alt, img.wiki, img.size);
     let st = env.style;
     let (path_src, frag_str) = match src.split_once('#') {
         Some((p, f)) => (p, Some(f)),
         None => (src, None),
     };
     let local = resolve_image(env, path_src, wiki).or_else(|| resolve_image(env, src, wiki));
-    let want = if wiki { wiki_size(alt) } else { None };
-    let alt = if want.is_some() { "" } else { alt };
     #[cfg(feature = "pdf-view")]
     if let Some(p) = local.as_ref().filter(|p| crate::pdf::is_embedded_pdf(p)) {
         let frag = frag_str
@@ -2333,16 +2364,7 @@ pub(crate) fn image_size([iw, ih]: [u32; 2], want: Option<(f32, Option<f32>)>, w
 }
 
 pub(crate) fn wiki_size(alt: &str) -> Option<(f32, Option<f32>)> {
-    let (w, h) = match alt.trim().split_once('x') {
-        Some((w, h)) => (w, Some(h)),
-        None => (alt.trim(), None),
-    };
-    let w: f32 = w.parse().ok().filter(|w| *w > 0.0)?;
-    let h = match h {
-        Some(h) => Some(h.parse::<f32>().ok().filter(|h| *h > 0.0)?),
-        None => None,
-    };
-    Some((w, h))
+    want_size(iron_sheets_md::imgsize::parse(alt))
 }
 
 fn row_tb(env: &mut Env, label: &str, action: Option<LinkTarget>, base: &TextOpts) -> TextBox {

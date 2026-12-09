@@ -173,6 +173,7 @@ impl Builder {
                 if !tag.closing
                     && let Some(src) = tag.attr("src")
                 {
+                    let px = |k: &str| tag.attr(k).and_then(crate::imgsize::html_px);
                     self.push_object(ObjectKind::Image {
                         src: src.to_owned(),
                         alt: tag.attr("alt").unwrap_or("").to_owned(),
@@ -181,6 +182,10 @@ impl Builder {
                             .filter(|t| !t.is_empty())
                             .map(str::to_owned),
                         wiki: false,
+                        size: px("width").map(|width| crate::ImageSize {
+                            width,
+                            height: px("height"),
+                        }),
                     });
                 }
             }
@@ -442,12 +447,13 @@ fn enter<'a>(b: &mut Builder, node: Node<'a>) -> bool {
             source: crate::math::unmask(&m.literal).trim().to_owned(),
         }),
         NodeValue::Image(l) => {
-            let alt = plain_text(node);
+            let (alt, size) = crate::imgsize::strip(&plain_text(node), false);
             b.push_object(ObjectKind::Image {
                 src: l.url.clone(),
                 alt,
                 title: nonempty(&l.title),
                 wiki: false,
+                size,
             });
         }
         NodeValue::FootnoteReference(f) => {
@@ -465,11 +471,17 @@ fn enter<'a>(b: &mut Builder, node: Node<'a>) -> bool {
             if w.embed && is_image_target(&w.url) {
                 let (src, _, _) = split_wiki(&w.url);
                 let src = src.split('|').next().unwrap_or("").to_owned();
+                let (alt, size) = if alias == w.url {
+                    (String::new(), None)
+                } else {
+                    crate::imgsize::strip(&alias, true)
+                };
                 b.push_object(ObjectKind::Image {
                     src,
-                    alt: if alias == w.url { String::new() } else { alias },
+                    alt,
                     title: None,
                     wiki: true,
+                    size,
                 });
             } else {
                 let (note, heading, block) = split_wiki(&w.url);

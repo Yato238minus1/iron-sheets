@@ -570,3 +570,192 @@ fn an_image_wider_than_the_texture_side_is_drawn_whole_in_tiles() {
         "an idle tiled image must not request repaints"
     );
 }
+
+fn wide_png(fx: &Fx) {
+    let mut img = image::RgbaImage::new(400, 200);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = image::Rgba([(x / 2) as u8, (y + 40) as u8, 160, 255]);
+    }
+    img.save(fx.notes().join("wide.png")).expect("png");
+}
+
+fn text_of(h: &mut H, fx: &Fx) -> String {
+    let p = fx.notes().join("Host.md");
+    h.state_mut()
+        .app()
+        .state
+        .docs
+        .get(&p)
+        .expect("doc")
+        .text
+        .clone()
+}
+
+fn drag(h: &mut H, from: Pos2, to: Pos2) {
+    h.event(Event::PointerMoved(from));
+    h.step();
+    h.event(Event::PointerButton {
+        pos: from,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+    for k in 1..=6 {
+        h.event(Event::PointerMoved(from + (to - from) * (k as f32 / 6.0)));
+        h.step();
+    }
+    h.event(Event::PointerButton {
+        pos: to,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+}
+
+fn resize_handle(h: &mut H) -> egui::Rect {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_label("Resize image").rect()
+}
+
+#[test]
+fn dragging_the_resize_handle_rewrites_the_size_in_one_undo_step() {
+    for mode in [ViewMode::Live, ViewMode::Preview] {
+        for (src, want) in [
+            ("![[wide.png|200]]", "![[wide.png|260]]"),
+            ("![[wide.png]]", "![[wide.png|260]]"),
+            ("![a cat|200x100](wide.png)", "![a cat|260x130](wide.png)"),
+        ] {
+            let fx = Fx::new();
+            wide_png(&fx);
+            let note = format!("# T\n\nabove\n\n{src}\n\nbelow\n");
+            let mut h = open_note(&fx, &note, mode);
+            wait(&mut h, "image texture", |h| {
+                h.state_mut().app().state.ui.editor.live_painted > 0 || image_rect(h).is_some()
+            });
+            let start = resize_handle(&mut h).center();
+            let before = if src.contains("200") { 200.0 } else { 400.0 };
+            drag(&mut h, start, start + egui::vec2(260.0 - before, 0.0));
+            settle(&mut h);
+            shot(&mut h, &format!("image-resize-{mode:?}"));
+            let text = text_of(&mut h, &fx);
+            assert!(text.contains(want), "{mode:?} {src}: {text}");
+            h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+            settle(&mut h);
+            if mode == ViewMode::Live {
+                assert_eq!(text_of(&mut h, &fx), note, "one undo restores {src}");
+            }
+        }
+    }
+}
+
+#[test]
+fn image_sizes_apply_in_preview_and_live() {
+    let fx = Fx::new();
+    wide_png(&fx);
+    let note = "# T\n\n![[wide.png|120]]\n\n![b|150x50](wide.png)\n\n<img src=\"wide.png\" width=\"90\">\n\ntext ![|60](wide.png) inline\n";
+    let mut h = open_note(&fx, note, ViewMode::Preview);
+    wait(&mut h, "images", |h| {
+        prev(h)
+            .hits
+            .iter()
+            .filter(|(_, l)| l == "image" || l == "slot")
+            .count()
+            >= 4
+    });
+    settle(&mut h);
+    shot(&mut h, "image-sizes-preview");
+    let mut ws: Vec<(f32, f32)> = prev(&mut h)
+        .hits
+        .iter()
+        .filter(|(_, l)| l == "image" || l == "slot")
+        .map(|(r, _)| (r.width().round(), r.height().round()))
+        .collect();
+    ws.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        ws,
+        [(60.0, 30.0), (90.0, 45.0), (120.0, 60.0), (150.0, 50.0)],
+        "{ws:?}"
+    );
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Live));
+    settle(&mut h);
+    wait(&mut h, "live images", |h| {
+        h.state_mut().app().state.ui.editor.live_painted >= 2
+    });
+    shot(&mut h, "image-sizes-live");
+}
+
+#[test]
+fn a_big_image_shown_small_is_decoded_at_its_shown_size() {
+    let fx = Fx::new();
+    let mut img = image::RgbaImage::new(1600, 800);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = image::Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255]);
+    }
+    img.save(fx.notes().join("big.png")).expect("png");
+    let mut h = open_note(&fx, "# T\n\n![[big.png|200]]\n", ViewMode::Preview);
+    wait(&mut h, "image", |h| image_rect(h).is_some());
+    let p = fx.notes().join("big.png");
+    let tex = prev(&mut h).texture_size(&p).expect("texture");
+    assert!(
+        tex[0] <= 256 && tex[0] >= 200,
+        "texture {tex:?} for 200 pt at 1 ppp"
+    );
+    let r = image_rect(&mut h).expect("rect");
+    press_button(&mut h, r, "view-fullscreen");
+    wait(&mut h, "full decode", |h| {
+        prev(h).texture_size(&p).is_some_and(|t| t[0] >= 1600)
+    });
+}
+
+#[test]
+fn preview_resize_works_in_quotes_lists_and_img_tags_and_keeps_the_caret() {
+    for (src, want) in [
+        ("> ![a|200](wide.png)", "> ![a|260](wide.png)"),
+        ("- ![a](wide.png)", "- ![a|260](wide.png)"),
+        (
+            "<img src=\"wide.png\" width=\"200\" height=\"100\">",
+            "<img src=\"wide.png\" width=\"260\" height=\"130\">",
+        ),
+    ] {
+        let fx = Fx::new();
+        wide_png(&fx);
+        let note = format!("# T\n\nabove\n\n{src}\n\nbelow\n");
+        let mut h = open_note(&fx, &note, ViewMode::Split);
+        let caret = note.find("below").expect("below") + 2;
+        h.state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab_mut()
+            .expect("tab")
+            .pending_cursor = Some(caret..caret);
+        wait(&mut h, "image texture", |h| image_rect(h).is_some());
+        settle(&mut h);
+        let r = image_rect(&mut h).expect("image");
+        let before = r.width();
+        let start = r.right_bottom() - egui::vec2(4.0, 4.0);
+        drag(&mut h, start, start + egui::vec2(260.0 - before, 0.0));
+        settle(&mut h);
+        let text = text_of(&mut h, &fx);
+        assert!(text.contains(want), "{src}: {text}");
+        let cur = h
+            .state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab()
+            .and_then(|t| t.cursor.clone());
+        let kept = text.find("below").expect("below") + 2;
+        assert_eq!(
+            cur,
+            Some(kept..kept),
+            "{src}: the editor caret stays in 'below'"
+        );
+    }
+}

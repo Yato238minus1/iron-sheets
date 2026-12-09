@@ -771,6 +771,7 @@ impl<'t> Cx<'t> {
                                     alt,
                                     title,
                                     wiki,
+                                    size,
                                 } = inlines.objects[0].kind.clone()
                                 {
                                     self.emit(
@@ -779,6 +780,7 @@ impl<'t> Cx<'t> {
                                             alt,
                                             title,
                                             wiki,
+                                            size,
                                         },
                                         r,
                                     );
@@ -796,21 +798,31 @@ impl<'t> Cx<'t> {
 
 fn embed_kind(node: Node<'_>) -> Option<BlockKind> {
     match &node.data().value {
-        NodeValue::Image(l) => Some(BlockKind::Image {
-            src: l.url.clone(),
-            alt: plain_text(node),
-            title: (!l.title.is_empty()).then(|| l.title.clone()),
-            wiki: false,
-        }),
+        NodeValue::Image(l) => {
+            let (alt, size) = crate::imgsize::strip(&plain_text(node), false);
+            Some(BlockKind::Image {
+                src: l.url.clone(),
+                alt,
+                title: (!l.title.is_empty()).then(|| l.title.clone()),
+                wiki: false,
+                size,
+            })
+        }
         NodeValue::WikiLink(w) if w.embed => {
             if is_image_target(&w.url) {
                 let (src, _, _) = split_wiki(&w.url);
                 let alias = plain_text(node);
+                let (alt, size) = if alias == w.url {
+                    (String::new(), None)
+                } else {
+                    crate::imgsize::strip(&alias, true)
+                };
                 Some(BlockKind::Image {
                     src,
-                    alt: if alias == w.url { String::new() } else { alias },
+                    alt,
                     title: None,
                     wiki: true,
+                    size,
                 })
             } else {
                 Some(BlockKind::Embed {

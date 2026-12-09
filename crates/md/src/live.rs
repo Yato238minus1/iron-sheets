@@ -748,6 +748,104 @@ pub fn property(line: &str) -> Option<(Range<usize>, Range<usize>)> {
     Some((0..c + 1, trimmed(b, c + 1..b.len())))
 }
 
+fn strip_containers(b: &[u8], mut r: Range<usize>) -> Range<usize> {
+    loop {
+        let s = r.start;
+        while r.start < r.end && matches!(b[r.start], b' ' | b'\t') {
+            r.start += 1;
+        }
+        let t = &b[r.start..r.end];
+        let gap = |k: usize| t.get(k).is_some_and(|c| matches!(c, b' ' | b'\t'));
+        let digits = t.iter().take_while(|c| c.is_ascii_digit()).count();
+        if t.first() == Some(&b'>') {
+            r.start += 1;
+        } else if matches!(t.first(), Some(b'-' | b'*' | b'+')) && gap(1) {
+            r.start += 2;
+        } else if (1..10).contains(&digits)
+            && matches!(t.get(digits), Some(b'.' | b')'))
+            && gap(digits + 1)
+        {
+            r.start += digits + 2;
+        } else if [b"[ ]", b"[x]", b"[X]"].iter().any(|m| t.starts_with(*m)) && gap(3) {
+            r.start += 4;
+        }
+        if r.start == s {
+            return r;
+        }
+    }
+}
+
+fn attr_value(tag: &str, name: &str) -> Option<Range<usize>> {
+    let b = tag.as_bytes();
+    let n = name.len();
+    (1..b.len().saturating_sub(n)).find_map(|i| {
+        if !b[i - 1].is_ascii_whitespace() || !b[i..i + n].eq_ignore_ascii_case(name.as_bytes()) {
+            return None;
+        }
+        let mut k = i + n;
+        while b.get(k).is_some_and(u8::is_ascii_whitespace) {
+            k += 1;
+        }
+        if b.get(k) != Some(&b'=') {
+            return None;
+        }
+        k += 1;
+        while b.get(k).is_some_and(u8::is_ascii_whitespace) {
+            k += 1;
+        }
+        match b.get(k) {
+            Some(&q @ (b'"' | b'\'')) => {
+                let end = memchr::memchr(q, &b[k + 1..])?;
+                Some(k + 1..k + 1 + end)
+            }
+            Some(_) => {
+                let end = b[k..]
+                    .iter()
+                    .position(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'))
+                    .unwrap_or(b.len() - k);
+                Some(k..k + end)
+            }
+            None => None,
+        }
+    })
+}
+
+pub fn image_resize_at(
+    text: &str,
+    line: Range<usize>,
+    w: u32,
+    h: u32,
+) -> Option<(Range<usize>, String)> {
+    let b = text.as_bytes();
+    let r = trimmed(b, line.start.min(b.len())..line.end.min(b.len()));
+    let r = strip_containers(b, r);
+    if let Some(BlockKind::Image { alt, wiki, .. }) = b[r.clone()]
+        .starts_with(b"![")
+        .then(|| image(b, r.clone()))
+        .flatten()
+    {
+        return Some(crate::imgsize::resize(text, alt, wiki, w, h));
+    }
+    let tag = text.get(r.clone())?;
+    if !(tag.len() > 4 && tag[..4].eq_ignore_ascii_case("<img") && tag.ends_with('>')) {
+        return None;
+    }
+    let mut edits = Vec::new();
+    match attr_value(tag, "width") {
+        Some(v) => edits.push((v, w.to_string())),
+        None => edits.push((4..4, format!(" width=\"{w}\""))),
+    }
+    if let Some(v) = attr_value(tag, "height") {
+        edits.push((v, h.to_string()));
+    }
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0.start));
+    let mut new = tag.to_owned();
+    for (range, s) in edits {
+        new.replace_range(range, &s);
+    }
+    Some((r, new))
+}
+
 fn image(b: &[u8], r: Range<usize>) -> Option<BlockKind> {
     let t = &b[r.clone()];
     if t.starts_with(b"![[") && t.ends_with(b"]]") {
@@ -1039,6 +1137,39 @@ mod tests {
         assert!(
             line_marks(text, "# not").is_empty(),
             "a fenced code line is shown as it is"
+        );
+    }
+
+    #[test]
+    fn image_resize_rewrites_quoted_listed_and_html_images() {
+        let apply = |t: &str, w: u32, h: u32| {
+            let (r, new) = super::image_resize_at(t, 0..t.len(), w, h).expect(t);
+            let mut t = t.to_owned();
+            t.replace_range(r, &new);
+            t
+        };
+        assert_eq!(apply("> ![a|300](x.png)\n", 120, 60), "> ![a|120](x.png)\n");
+        assert_eq!(apply("- ![a](x.png)\n", 120, 60), "- ![a|120](x.png)\n");
+        assert_eq!(
+            apply("> - [ ] ![[x.png|9x9]]", 120, 60),
+            "> - [ ] ![[x.png|120x60]]"
+        );
+        assert_eq!(apply("1. ![[x.png]]", 120, 60), "1. ![[x.png|120]]");
+        assert_eq!(
+            apply("<img src=\"x.png\" width=\"300\" height='150'>", 120, 60),
+            "<img src=\"x.png\" width=\"120\" height='60'>"
+        );
+        assert_eq!(
+            apply("> <IMG SRC=x.png WIDTH=300px/>", 120, 60),
+            "> <IMG SRC=x.png WIDTH=120/>"
+        );
+        assert_eq!(
+            apply("<img src=\"x.png\">", 120, 60),
+            "<img width=\"120\" src=\"x.png\">"
+        );
+        assert_eq!(
+            super::image_resize_at("text ![a](x.png)", 0..16, 1, 1),
+            None
         );
     }
 
