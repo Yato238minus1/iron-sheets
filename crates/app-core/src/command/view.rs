@@ -25,6 +25,17 @@ pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
             *state.focus_sidebar = true;
             state.touch_config();
         }
+        RevealInTree(p) => {
+            *state.sidebar_view = SidebarView::Files;
+            state.config.sidebar_visible = true;
+            *state.focus_sidebar = true;
+            state.touch_config();
+            if state.tree.focus().is_some_and(|f| !p.starts_with(f)) {
+                state.tree.set_focus(None);
+            }
+            state.tree.set_expanded(&p, true);
+            *state.reveal_request = Some(p);
+        }
         SetSidebarView(v) => {
             *state.sidebar_view = v;
             state.config.sidebar_visible = true;

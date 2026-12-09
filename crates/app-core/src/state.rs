@@ -508,6 +508,12 @@ impl PersistWorker {
     }
 }
 
+pub(crate) fn tree_globs(config: &AppConfig) -> Vec<String> {
+    let mut v = config.exclude_globs.clone();
+    v.extend(config.tree_hide_globs.iter().cloned());
+    v
+}
+
 pub(crate) fn globs_sig(globs: &[String]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |bytes: &[u8]| {
@@ -537,9 +543,11 @@ fn start_runtime(
 ) -> (TreeModel, Indexer, Option<Watcher>, Receiver<Vec<FsEvent>>) {
     let excludes = ExcludeSet::new(&config.exclude_globs);
     let mut tree = TreeModel::new(ws.roots.clone(), config.show_hidden_files);
-    tree.set_filter(config.show_other_files, excludes.clone());
+    tree.set_hide_os_hidden(config.hide_os_hidden_files);
+    let shown = tree_globs(config);
+    tree.set_filter(config.show_other_files, ExcludeSet::new(&shown));
     tree.set_folder_notes(config.folder_notes, config.folder_note_hide);
-    tree.set_filter_sig(globs_sig(&config.exclude_globs));
+    tree.set_filter_sig(globs_sig(&shown));
     tree.set_sort(ws.tree_sort);
     let w = waker.clone();
     let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w.wake());
@@ -946,7 +954,7 @@ fn session_parts(
             })
             .collect(),
         active,
-        expanded: tree.expanded(),
+        expanded: tree.session_expanded(),
         recent: tabs.recent.clone(),
         focus: tree.focus().map(Path::to_path_buf),
     }
@@ -1259,7 +1267,7 @@ impl CoreMut<'_> {
         }
         let pending = self.persist.take_and_drain_tree_cache(&self.workspace.name);
         self.tree
-            .set_filter_sig(globs_sig(&self.config.exclude_globs));
+            .set_filter_sig(globs_sig(&tree_globs(self.config)));
         if let Some((hash, snap)) = self.tree.cache_snapshot() {
             let path = self.store.tree_cache_file(&self.workspace.name);
             if TreeModel::save_cache_snapshot(&path, &snap).is_ok() {
@@ -1275,7 +1283,7 @@ impl CoreMut<'_> {
             return;
         }
         self.tree
-            .set_filter_sig(globs_sig(&self.config.exclude_globs));
+            .set_filter_sig(globs_sig(&tree_globs(self.config)));
         if let Some((hash, snap)) = self.tree.cache_snapshot() {
             self.tree.mark_cache_persisted(hash);
             let path = self.store.tree_cache_file(&self.workspace.name);

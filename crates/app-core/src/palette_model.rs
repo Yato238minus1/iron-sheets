@@ -3,7 +3,9 @@ use crate::i18n::{Lang, fill, tr, trn};
 use crate::keymap::Keymap;
 use crate::state::AppState;
 use crate::tabs::Tabs;
-use iron_sheets_core::fuzzy::fuzzy_rank;
+use iron_sheets_core::fuzzy::{fuzzy_rank, fuzzy_rank_words, joined_words, query_words};
+use iron_sheets_core::glob::ExcludeSet;
+use iron_sheets_core::FileKind;
 use iron_sheets_core::index::{Index, Indexer};
 use iron_sheets_core::tree::TreeModel;
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -29,6 +31,7 @@ pub enum Effective {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowKind {
     File(PathBuf),
+    Folder(PathBuf),
     Create(String),
     Cmd(usize),
     #[cfg(feature = "plugins")]
@@ -60,19 +63,126 @@ struct Cand {
     path: PathBuf,
     rel: String,
     name_off: u32,
-    stem_lc: String,
+    note: bool,
+    stem_words: String,
     rel_lc: Vec<char>,
 }
 
-pub(crate) fn fold(c: char) -> char {
-    if c.is_ascii() {
-        return c.to_ascii_lowercase();
+impl Cand {
+    fn new(path: PathBuf, rel: String, stem: &str, note: bool) -> Cand {
+        Cand {
+            path,
+            name_off: name_off(&rel),
+            note,
+            stem_words: joined_words(stem),
+            rel_lc: rel.chars().map(fold).collect(),
+            rel,
+        }
     }
-    let mut l = c.to_lowercase();
-    match (l.next(), l.next()) {
-        (Some(x), None) => x,
-        _ => c,
+}
+
+pub(crate) use iron_sheets_core::fuzzy::fold;
+
+struct NameQuery {
+    joined: String,
+    words: Vec<String>,
+}
+
+impl NameQuery {
+    fn new(q: &str) -> NameQuery {
+        let joined = joined_words(q);
+        NameQuery {
+            words: joined.split(' ').map(str::to_string).collect(),
+            joined,
+        }
     }
+
+    fn bonus(&self, stem_words: &str) -> i32 {
+        if self.joined.is_empty() {
+            0
+        } else if stem_words == self.joined {
+            3000
+        } else if stem_words.starts_with(&self.joined) {
+            2000
+        } else if self.words.iter().all(|w| stem_words.contains(w.as_str())) {
+            1000
+        } else {
+            0
+        }
+    }
+}
+
+fn root_prefixes(roots: &[PathBuf]) -> Vec<String> {
+    if roots.len() < 2 {
+        return vec![String::new(); roots.len()];
+    }
+    roots
+        .iter()
+        .map(|r| {
+            r.file_name()
+                .map(|n| format!("{}/", n.to_string_lossy()))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn opts_sig(config: &iron_sheets_core::config::AppConfig) -> u64 {
+    let mut h = rustc_hash::FxHasher::default();
+    config.tree_hide_globs.hash(&mut h);
+    config.quick_open_folders.hash(&mut h);
+    config.show_other_files.hash(&mut h);
+    h.finish()
+}
+
+fn build_cands(ix: &Index, hidden: &ExcludeSet, folders: bool, other: bool) -> Vec<Cand> {
+    let prefix = root_prefixes(ix.roots());
+    let with_root = |root: u16, rel: &str| match prefix.get(root as usize) {
+        Some(p) if !p.is_empty() => format!("{p}{rel}"),
+        _ => rel.to_string(),
+    };
+    let mut cands = Vec::with_capacity(ix.len());
+    cands.extend(
+        ix.notes()
+            .filter(|n| !hidden.matches_within(&n.rel))
+            .map(|n| Cand::new(n.path.clone(), with_root(n.root, &n.rel), &n.stem, true)),
+    );
+    if other {
+        cands.extend(
+            ix.files()
+                .filter(|f| {
+                    FileKind::from_path(f.path) == FileKind::Other && !hidden.matches_within(f.rel)
+                })
+                .map(|f| {
+                    let stem = f.path.file_stem().map(|s| s.to_string_lossy());
+                    Cand::new(
+                        f.path.to_path_buf(),
+                        with_root(f.root, f.rel),
+                        stem.as_deref().unwrap_or(""),
+                        true,
+                    )
+                }),
+        );
+    }
+    if folders {
+        let mut seen = rustc_hash::FxHashSet::default();
+        for f in ix.files().filter(|f| !hidden.matches_within(f.rel)) {
+            let (mut rel, mut dir) = (f.rel, f.path.parent());
+            while let (Some((d_rel, _)), Some(d)) = (rel.rsplit_once('/'), dir) {
+                if !seen.insert((f.root, d_rel)) {
+                    break;
+                }
+                let name = d_rel.rsplit('/').next().unwrap_or(d_rel);
+                cands.push(Cand::new(
+                    d.to_path_buf(),
+                    with_root(f.root, d_rel),
+                    name,
+                    false,
+                ));
+                (rel, dir) = (d_rel, d.parent());
+            }
+        }
+    }
+    cands
 }
 
 fn subseq(q: &[char], hay: &[char]) -> bool {
@@ -87,18 +197,20 @@ fn split_rel(rel: &str) -> (String, String) {
     }
 }
 
-fn rel_in(roots: &[PathBuf], path: &Path) -> Option<String> {
-    let root = roots
+fn rel_in(roots: &[PathBuf], prefixes: &[String], path: &Path) -> Option<String> {
+    let (i, root) = roots
         .iter()
-        .filter(|r| path.starts_with(r))
-        .max_by_key(|r| r.as_os_str().len())?;
+        .enumerate()
+        .filter(|(_, r)| path.starts_with(r))
+        .max_by_key(|(_, r)| r.as_os_str().len())?;
     let parts: Vec<_> = path
         .strip_prefix(root)
         .ok()?
         .iter()
         .map(|c| c.to_string_lossy())
         .collect();
-    (!parts.is_empty() && !parts.iter().any(|c| c.starts_with('.'))).then(|| parts.join("/"))
+    (!parts.is_empty() && !parts.iter().any(|c| c.starts_with('.')))
+        .then(|| format!("{}{}", prefixes[i], parts.join("/")))
 }
 
 fn path_key(path: &Path) -> u64 {
@@ -110,10 +222,10 @@ fn name_off(rel: &str) -> u32 {
         .map_or(0, |i| rel[..=i].chars().count() as u32)
 }
 
-fn match_row(path: &Path, rel: &str, name_off: u32, positions: &[u32], hint: &str) -> Row {
+fn match_row(kind: RowKind, rel: &str, name_off: u32, positions: &[u32], hint: &str) -> Row {
     let (name, dir) = split_rel(rel);
     Row {
-        kind: RowKind::File(path.to_path_buf()),
+        kind,
         name,
         dir,
         name_pos: positions
@@ -174,15 +286,18 @@ pub struct PaletteModel {
     sel: usize,
     cands: Vec<Cand>,
     cands_gen: Option<u64>,
+    cands_sig: u64,
     pool: Vec<u32>,
     pool_q: Vec<char>,
     cands_at: Option<std::time::Instant>,
     throttled: bool,
     indexing: Option<u32>,
-    unindexed: Vec<(PathBuf, String)>,
+    unindexed: Vec<(PathBuf, String, String)>,
     unindexed_key: Option<(Option<u64>, u64)>,
     rows: Vec<Row>,
     last: Option<RankKey>,
+    pub rebind: Option<usize>,
+    note: Option<String>,
     #[cfg(feature = "plugins")]
     plugin_cmds: Vec<crate::plugins::PluginCmd>,
     #[cfg(feature = "plugins")]
@@ -233,15 +348,25 @@ impl PaletteModel {
 
     pub fn footer(&self) -> &'static str {
         match self.eff().0 {
-            Effective::Commands => tr("Enter run  |  Esc close"),
+            Effective::Commands => {
+                tr("Enter run  |  Alt+Enter set shortcut  |  right-click more  |  Esc close")
+            }
             Effective::Tags => tr("Enter search  |  Esc close"),
             Effective::Files => tr("Enter open  |  Ctrl+Enter new tab  |  Esc close"),
         }
     }
 
     pub fn status(&self) -> Option<String> {
-        self.indexing
-            .map(|n| trn("Indexing... {n} note", "Indexing... {n} notes", n as usize))
+        if let Some(c) = self.rebind {
+            return Some(fill(
+                tr("Press the new shortcut for {command} (Esc cancels)"),
+                &[("command", tr(all_commands()[c].title))],
+            ));
+        }
+        self.note.clone().or_else(|| {
+            self.indexing
+                .map(|n| trn("Indexing... {n} note", "Indexing... {n} notes", n as usize))
+        })
     }
 
     pub fn throttled(&self) -> bool {
@@ -346,25 +471,25 @@ impl PaletteModel {
         self.indexing = scanning.map(|n| n.max(self.cands.len() as u32));
         let gen_ = match (&ix, self.cands_gen) {
             (Some(ix), _) => {
-                let g = ix.generation();
+                let sig = opts_sig(config);
+                let g = ix.generation() ^ sig.rotate_left(17);
                 if self.cands_gen != Some(g) {
-                    let same_query = self.last.as_ref().is_some_and(|l| l.0 == eff && l.1 == q);
+                    let same_query = self.last.as_ref().is_some_and(|l| l.0 == eff && l.1 == q)
+                        && self.cands_sig == sig;
                     if same_query && self.cands_at.is_some_and(|t| t.elapsed() < REBUILD_EVERY) {
                         self.throttled = true;
                         return;
                     }
                     self.cands_gen = Some(g);
+                    self.cands_sig = sig;
                     self.cands_at = Some(std::time::Instant::now());
                     self.pool_q.clear();
-                    let mut cands = Vec::with_capacity(ix.len());
-                    cands.extend(ix.notes().map(|n| Cand {
-                        path: n.path.clone(),
-                        rel: n.rel.clone(),
-                        name_off: name_off(&n.rel),
-                        stem_lc: n.stem.to_lowercase(),
-                        rel_lc: n.rel.chars().map(fold).collect(),
-                    }));
-                    self.cands = cands;
+                    self.cands = build_cands(
+                        ix,
+                        &ExcludeSet::new(&config.tree_hide_globs),
+                        config.quick_open_folders,
+                        config.show_other_files,
+                    );
                 }
                 self.throttled = false;
                 g
@@ -424,12 +549,18 @@ impl PaletteModel {
                     let key = Some((self.cands_gen, tree.rows_gen()));
                     if self.indexing.is_some() && self.unindexed_key != key {
                         self.unindexed_key = key;
+                        let prefixes = root_prefixes(roots);
                         let known: rustc_hash::FxHashSet<u64> =
                             self.cands.iter().map(|c| path_key(&c.path)).collect();
                         self.unindexed = tree
                             .loaded_files()
                             .filter(|e| e.kind.is_note() && !known.contains(&path_key(&e.path)))
-                            .filter_map(|e| Some((e.path.clone(), rel_in(roots, &e.path)?)))
+                            .filter_map(|e| {
+                                let rel = rel_in(roots, &prefixes, &e.path)?;
+                                let stem = e.path.file_stem().map(|s| s.to_string_lossy());
+                                let words = joined_words(stem.as_deref().unwrap_or(""));
+                                Some((e.path.clone(), rel, words))
+                            })
                             .take(MAX_UNINDEXED)
                             .collect();
                     } else if self.indexing.is_none() && self.unindexed_key.is_some() {
@@ -523,13 +654,17 @@ impl PaletteModel {
     }
 
     fn update_pool(&mut self, q: &str) {
-        let ql: Vec<char> = q.chars().filter(|c| !c.is_whitespace()).map(fold).collect();
+        let ql: Vec<char> = q
+            .chars()
+            .map(|c| if c.is_whitespace() { ' ' } else { fold(c) })
+            .collect();
+        let words = query_words(q);
+        let hit = |c: &Cand| words.iter().all(|w| subseq(w, &c.rel_lc));
         if !self.pool_q.is_empty() && ql.starts_with(&self.pool_q) {
-            self.pool
-                .retain(|&i| subseq(&ql, &self.cands[i as usize].rel_lc));
+            self.pool.retain(|&i| hit(&self.cands[i as usize]));
         } else {
             self.pool = (0..self.cands.len() as u32)
-                .filter(|&i| subseq(&ql, &self.cands[i as usize].rel_lc))
+                .filter(|&i| hit(&self.cands[i as usize]))
                 .collect();
         }
         self.pool_q = ql;
@@ -563,7 +698,11 @@ impl PaletteModel {
                     rows.push(row_for_path(ix, p, hint, false));
                 }
             }
-            for c in &self.cands {
+            for c in self
+                .cands
+                .iter()
+                .filter(|c| c.note && FileKind::from_path(&c.path) != FileKind::Other)
+            {
                 if rows.len() >= LIMIT {
                     break;
                 }
@@ -573,30 +712,48 @@ impl PaletteModel {
             }
             return rows;
         }
-        for (c, m) in fuzzy_rank(
+        let nq = NameQuery::new(qt);
+        for (c, m) in fuzzy_rank_words(
             qt,
             self.pool
                 .iter()
                 .map(|&i| &self.cands[i as usize])
-                .map(|c| (c, c.rel.as_str())),
+                .map(|c| (c, c.rel.as_str(), nq.bonus(&c.stem_words))),
             LIMIT,
         ) {
-            rows.push(match_row(&c.path, &c.rel, c.name_off, &m.positions, ""));
+            let (kind, hint) = if c.note {
+                (RowKind::File(c.path.clone()), "")
+            } else {
+                (RowKind::Folder(c.path.clone()), tr("Folder"))
+            };
+            rows.push(match_row(kind, &c.rel, c.name_off, &m.positions, hint));
         }
         if self.indexing.is_some() && rows.len() < LIMIT {
             let hint = tr("not indexed");
-            for ((p, rel), m) in fuzzy_rank(
+            for ((p, rel), m) in fuzzy_rank_words(
                 qt,
                 self.unindexed
                     .iter()
-                    .map(|(p, r)| ((p.as_path(), r.as_str()), r.as_str())),
+                    .map(|(p, r, w)| ((p.as_path(), r.as_str()), r.as_str(), nq.bonus(w))),
                 LIMIT - rows.len(),
             ) {
-                rows.push(match_row(p, rel, name_off(rel), &m.positions, hint));
+                let kind = RowKind::File(p.to_path_buf());
+                rows.push(match_row(kind, rel, name_off(rel), &m.positions, hint));
             }
         }
-        let lc = qt.to_lowercase();
-        if self.indexing.is_none() && !self.cands.iter().any(|c| c.stem_lc == lc) {
+        let key = iron_sheets_core::index::fold(qt);
+        let exists = |c: &Cand| {
+            c.note
+                && FileKind::from_path(&c.path).is_note()
+                && c.stem_words == nq.joined
+                && FileKind::note_stem(&c.path)
+                    .is_some_and(|s| iron_sheets_core::index::fold(s.trim()) == key)
+        };
+        let resolves = ix.is_some_and(|ix| ix.resolve(qt, None).is_some());
+        if self.indexing.is_none()
+            && !resolves
+            && !self.pool.iter().any(|&i| exists(&self.cands[i as usize]))
+        {
             rows.push(Row {
                 kind: RowKind::Create(qt.to_string()),
                 name: fill(tr("Create note '{name}'"), &[("name", qt)]),
@@ -635,6 +792,7 @@ impl PaletteModel {
                 new_tab,
                 line: None,
             }),
+            RowKind::Folder(p) => commands.push(Command::RevealInTree(p.clone())),
             RowKind::Create(name) => {
                 commands.push(Command::CreateLinkedNote {
                     note: name.clone(),
@@ -670,17 +828,22 @@ mod tests {
     #[test]
     #[ignore = "perf measurement"]
     fn palette_rebuild_time_at_50k_notes() {
-        let (_d, state) = state_with_many(50_000);
-        let mut best = f64::MAX;
-        for _ in 0..5 {
-            let mut m = PaletteModel::default();
-            m.begin(PaletteMode::Files);
-            let t = std::time::Instant::now();
-            m.refresh(&state);
-            best = best.min(t.elapsed().as_secs_f64() * 1000.0);
-            assert_eq!(m.cands.len(), 50_000);
+        let (_d, mut state) = state_with_many(50_000);
+        for folders in [true, false] {
+            state.config.quick_open_folders = folders;
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let mut m = PaletteModel::default();
+                m.begin(PaletteMode::Files);
+                let t = std::time::Instant::now();
+                m.refresh(&state);
+                best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(m.cands.len(), if folders { 50_500 } else { 50_000 });
+            }
+            println!(
+                "PERF palette cand build 50k notes, folders {folders}: best of 5 {best:.1} ms"
+            );
         }
-        println!("PERF palette cand build 50k notes: best of 5 {best:.1} ms");
     }
 
     #[test]
@@ -1138,5 +1301,224 @@ mod tests {
         m.refresh(&state);
         assert!(!m.throttled());
         assert!(m.rows().iter().any(|r| r.name == "Plan B.md"));
+    }
+
+    fn first_file(m: &PaletteModel) -> Option<PathBuf> {
+        m.rows().iter().find_map(|r| match &r.kind {
+            RowKind::File(p) => Some(p.clone()),
+            _ => None,
+        })
+    }
+
+    fn offers_create(m: &PaletteModel) -> bool {
+        m.rows()
+            .iter()
+            .any(|r| matches!(r.kind, RowKind::Create(_)))
+    }
+
+    fn query(m: &mut PaletteModel, state: &AppState, q: &str) {
+        m.query = q.into();
+        m.refresh(state);
+    }
+
+    #[test]
+    fn decomposed_names_match_composed_queries_and_back() {
+        let nfd = "U\u{308}bersicht/Cafe\u{301} Notizen.md";
+        let (_d, state) = state_with(&[(nfd, "x\n"), ("Grüße.md", "x\n"), ("Other.md", "x\n")]);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "übersicht café");
+        assert_eq!(first_file(&m), Some(state.vault_path(nfd)));
+        query(&mut m, &state, "Café Notizen");
+        assert_eq!(first_file(&m), Some(state.vault_path(nfd)));
+        assert!(!offers_create(&m), "the note exists");
+        query(&mut m, &state, "gru\u{308}ße");
+        assert_eq!(first_file(&m), Some(state.vault_path("Grüße.md")));
+        assert!(!offers_create(&m));
+    }
+
+    #[test]
+    fn words_match_in_any_order_and_dashes_match_spaces() {
+        let mut files = VAULT.to_vec();
+        files.push(("Inbox/Sub Note.md", "x\n"));
+        let (_d, state) = state_with(&files);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "plan archive");
+        assert_eq!(first_file(&m), Some(state.vault_path("Archive/Plan.md")));
+        query(&mut m, &state, "sub-note");
+        assert_eq!(first_file(&m), Some(state.vault_path("Inbox/Sub Note.md")));
+        query(&mut m, &state, "note inbox");
+        assert_eq!(first_file(&m), Some(state.vault_path("Inbox/Sub Note.md")));
+    }
+
+    #[test]
+    fn an_exact_name_deep_in_the_tree_is_not_crowded_out() {
+        let mut files: Vec<(String, String)> = (0..150)
+            .map(|i| {
+                (
+                    format!("Plan {:02}-{:02}.md", i / 28 + 1, i % 28 + 1),
+                    "x\n".into(),
+                )
+            })
+            .collect();
+        files.push((
+            "Clients/Acme Corp/Meetings/2023/Q4/plan.md".into(),
+            "x\n".into(),
+        ));
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let (_d, state) = state_with(&refs);
+        let deep = state.vault_path("Clients/Acme Corp/Meetings/2023/Q4/plan.md");
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "plan");
+        assert_eq!(first_file(&m), Some(deep.clone()), "the exact name first");
+        query(&mut m, &state, "acme plan");
+        assert_eq!(first_file(&m), Some(deep));
+    }
+
+    #[test]
+    fn code_files_are_found_when_the_tree_shows_other_files() {
+        let (_d, mut state) = state_with(&[
+            ("src/main.rs", "fn main() {}\n"),
+            ("Notes.md", "x\n"),
+        ]);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "main");
+        assert_eq!(first_file(&m), Some(state.vault_path("src/main.rs")));
+        assert!(offers_create(&m), "main.rs is no note named main");
+        query(&mut m, &state, "");
+        assert!(
+            m.rows()
+                .iter()
+                .all(|r| !matches!(&r.kind, RowKind::File(p) if p.ends_with("main.rs"))),
+            "the empty list shows notes only"
+        );
+        state.config.show_other_files = false;
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "main");
+        assert_eq!(first_file(&m), None);
+    }
+
+    #[test]
+    fn a_long_path_is_found_by_its_name() {
+        let deep = format!("{}Needle.md", "A rather long folder name/".repeat(24));
+        let (_d, state) = state_with(&[(deep.as_str(), "x\n"), ("Other.md", "x\n")]);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "needle");
+        assert_eq!(first_file(&m), Some(state.vault_path(&deep)));
+        assert!(m.rows()[0].name_pos == vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn several_roots_can_be_told_apart_by_root_name() {
+        let (_d, state) = crate::test_support::state_with_roots(
+            &["work", "home"],
+            &[("work/Plan.md", "x\n"), ("home/Plan.md", "x\n")],
+        );
+        let work = state.workspace.roots[0].join("Plan.md");
+        let home = state.workspace.roots[1].join("Plan.md");
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "work plan");
+        assert_eq!(first_file(&m), Some(work));
+        assert_eq!(m.rows()[0].dir, "work");
+        query(&mut m, &state, "plan home");
+        assert_eq!(first_file(&m), Some(home));
+    }
+
+    #[test]
+    fn no_create_row_for_a_name_that_exists_in_a_hidden_folder() {
+        let mut files = VAULT.to_vec();
+        files.push(("assets/Diagram.md", "x\n"));
+        let (_d, mut state) = state_with(&files);
+        state.config.tree_hide_globs = vec!["assets".into()];
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "diagram");
+        assert_eq!(first_file(&m), None);
+        assert!(!offers_create(&m), "[[Diagram]] already resolves");
+        query(&mut m, &state, "diagrams");
+        assert!(offers_create(&m));
+    }
+
+    #[test]
+    fn several_roots_and_a_long_path_keep_the_root_name() {
+        let deep = format!("work/{}Needle.md", "A rather long folder name/".repeat(24));
+        let (_d, state) = crate::test_support::state_with_roots(
+            &["work", "home"],
+            &[(deep.as_str(), "x\n"), ("home/Other.md", "x\n")],
+        );
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "work needle");
+        assert_eq!(
+            first_file(&m),
+            Some(state.workspace.roots[0].join(deep.trim_start_matches("work/")))
+        );
+    }
+
+    #[test]
+    fn folders_are_results_that_reveal_in_the_tree() {
+        let (_d, mut state) = state_with(VAULT);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "projects");
+        let r = &m.rows()[0];
+        assert_eq!(r.kind, RowKind::Folder(state.vault_path("Projects")));
+        assert_eq!((r.name.as_str(), r.dir.as_str()), ("Projects", ""));
+        assert_eq!(r.hint, tr("Folder"));
+        m.activate(0, false, &mut state);
+        assert!(
+            matches!(state.commands.pop(), Some(Command::RevealInTree(p)) if p == state.vault_path("Projects"))
+        );
+        m.begin(PaletteMode::Files);
+        m.refresh(&state);
+        assert!(
+            !m.rows()
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::Folder(_))),
+            "an empty query lists notes only"
+        );
+        state.config.quick_open_folders = false;
+        query(&mut m, &state, "projects");
+        assert!(
+            !m.rows()
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::Folder(_)))
+        );
+        assert!(!m.rows().is_empty(), "the notes inside still match");
+    }
+
+    #[test]
+    fn hidden_folders_are_not_offered_but_stay_linkable() {
+        let mut files = VAULT.to_vec();
+        files.push(("assets/Diagram.md", "x\n"));
+        files.push(("Projects/assets/Logo.md", "x\n"));
+        let (_d, mut state) = state_with(&files);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "diagram");
+        assert_eq!(first_file(&m), Some(state.vault_path("assets/Diagram.md")));
+        state.config.tree_hide_globs = vec!["assets".into()];
+        query(&mut m, &state, "diagram");
+        assert_eq!(first_file(&m), None);
+        query(&mut m, &state, "logo");
+        assert_eq!(first_file(&m), None);
+        query(&mut m, &state, "assets");
+        assert!(
+            !m.rows()
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::Folder(_)))
+        );
+        let ix = state.indexer.index();
+        let ix = ix.read();
+        assert!(ix.resolve("Diagram", None).is_some(), "still indexed");
     }
 }

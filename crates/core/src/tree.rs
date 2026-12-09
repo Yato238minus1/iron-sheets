@@ -329,12 +329,34 @@ pub fn read_dir_sorted_filtered(
     rel_base: &str,
     sort: TreeSort,
 ) -> io::Result<Vec<TreeEntry>> {
-    read_dir_with_meta(dir, show_hidden, show_other, excludes, rel_base, sort).map(|(v, _)| v)
+    read_dir_with_meta(dir, (show_hidden, false), show_other, excludes, rel_base, sort)
+        .map(|(v, _)| v)
+}
+
+pub fn os_hidden_attrs(attrs: u32) -> bool {
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    attrs & (HIDDEN | SYSTEM) != 0
+}
+
+#[cfg(windows)]
+pub fn os_hidden(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    os_hidden_attrs(m.file_attributes())
+}
+
+#[cfg(not(windows))]
+pub fn os_hidden(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+pub fn os_hidden_entry(e: &std::fs::DirEntry) -> bool {
+    cfg!(windows) && e.metadata().is_ok_and(|m| os_hidden(&m))
 }
 
 fn read_dir_with_meta(
     dir: &Path,
-    show_hidden: bool,
+    (show_hidden, hide_os): (bool, bool),
     show_other: bool,
     excludes: &ExcludeSet,
     rel_base: &str,
@@ -357,7 +379,7 @@ fn read_dir_with_meta(
     for e in std::fs::read_dir(dir)? {
         let Ok(e) = e else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
-        if !show_hidden && name.starts_with('.') {
+        if (!show_hidden && name.starts_with('.')) || (hide_os && os_hidden_entry(&e)) {
             continue;
         }
         if !excludes.is_empty() {
@@ -493,7 +515,7 @@ struct QueueState {
     queues: [VecDeque<LoadJob>; 3],
     queued: FxHashMap<PathBuf, QueuedEntry>,
     roots: Vec<PathBuf>,
-    show_hidden: bool,
+    show_hidden: (bool, bool),
     show_other: bool,
     excludes: ExcludeSet,
     sort: TreeSort,
@@ -535,7 +557,7 @@ impl TreeLoader {
         waker: Arc<dyn Fn() + Send + Sync>,
         load_gen: u64,
         roots: Vec<PathBuf>,
-        show_hidden: bool,
+        show_hidden: (bool, bool),
         show_other: bool,
         excludes: ExcludeSet,
         sort: TreeSort,
@@ -667,7 +689,7 @@ impl TreeLoader {
         &mut self,
         load_gen: u64,
         roots: Vec<PathBuf>,
-        show_hidden: bool,
+        show_hidden: (bool, bool),
         show_other: bool,
         excludes: ExcludeSet,
         sort: TreeSort,
@@ -841,9 +863,11 @@ fn path_hash(path: &Path) -> u64 {
 pub struct TreeModel {
     roots: Vec<PathBuf>,
     show_hidden: bool,
+    hide_os: bool,
     show_other: bool,
     excludes: ExcludeSet,
     expanded: HashSet<PathBuf>,
+    unfocused_expanded: Option<HashSet<PathBuf>>,
     expanded_hash: u64,
     sorted_expanded: OnceLock<Vec<PathBuf>>,
     children: HashMap<PathBuf, Vec<TreeEntry>>,
@@ -877,9 +901,11 @@ impl TreeModel {
         TreeModel {
             roots,
             show_hidden,
+            hide_os: false,
             show_other: true,
             excludes: Default::default(),
             expanded: HashSet::new(),
+            unfocused_expanded: None,
             expanded_hash: 0,
             sorted_expanded: OnceLock::new(),
             children: HashMap::new(),
@@ -916,7 +942,7 @@ impl TreeModel {
             waker,
             self.load_gen,
             self.roots.clone(),
-            self.show_hidden,
+            (self.show_hidden, self.hide_os),
             self.show_other,
             self.excludes.clone(),
             self.sort,
@@ -945,7 +971,7 @@ impl TreeModel {
             loader.update_config(
                 self.load_gen,
                 self.roots.clone(),
-                self.show_hidden,
+                (self.show_hidden, self.hide_os),
                 self.show_other,
                 self.excludes.clone(),
                 self.sort,
@@ -985,6 +1011,7 @@ impl TreeModel {
     fn config_hash(&self) -> u64 {
         let mut h = DetHasher::new();
         h.write_u8(self.show_hidden as u8);
+        h.write_u8(self.hide_os as u8);
         h.write_u8(self.show_other as u8);
         h.write_u8(match self.sort.key {
             SortKey::Name => 0,
@@ -1364,8 +1391,7 @@ impl TreeModel {
                     error,
                 } => {
                     if missing && self.focus.as_deref() == Some(res.dir.as_path()) {
-                        self.focus = None;
-                        self.dirty = true;
+                        self.clear_focus();
                     }
                     let prev_hash = self.dir_meta.get(&res.dir).map(|m| m.content_hash);
                     let same_error = self.errors.get(&res.dir) == error.as_ref();
@@ -1462,7 +1488,7 @@ impl TreeModel {
                 .as_ref()
                 .is_some_and(|f| !self.roots.iter().any(|r| f.starts_with(r)))
             {
-                self.focus = None;
+                self.clear_focus();
             }
             self.sync_loader_config();
             self.dirty = true;
@@ -1491,17 +1517,29 @@ impl TreeModel {
         {
             return;
         }
-        if let Some(d) = &dir {
-            self.restored_expanded.remove(d);
-            self.insert_expanded(d);
-        }
-        self.focus = dir;
+        let Some(d) = dir else {
+            return self.clear_focus();
+        };
+        self.restored_expanded.remove(&d);
+        self.insert_expanded(&d);
+        self.focus = Some(d);
         self.dirty = true;
     }
 
     pub fn set_show_hidden(&mut self, show: bool) {
         if self.show_hidden != show {
             self.show_hidden = show;
+            self.children.clear();
+            self.dir_meta.clear();
+            self.sync_loader_config();
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_hide_os_hidden(&mut self, hide: bool) {
+        let hide = hide && cfg!(windows);
+        if self.hide_os != hide {
+            self.hide_os = hide;
             self.children.clear();
             self.dir_meta.clear();
             self.sync_loader_config();
@@ -1630,7 +1668,7 @@ impl TreeModel {
             let rel = rel_base(&self.roots, dir);
             let (v, meta) = match read_dir_with_meta(
                 dir,
-                self.show_hidden,
+                (self.show_hidden, self.hide_os),
                 self.show_other,
                 &self.excludes,
                 &rel,
@@ -1731,7 +1769,7 @@ impl TreeModel {
             let is_async = self.async_loader.is_some();
             if !is_async {
                 if self.focus.as_ref().is_some_and(|f| !f.is_dir()) {
-                    self.focus = None;
+                    self.clear_focus();
                 }
             }
             let mut out = Vec::new();
@@ -1809,16 +1847,46 @@ impl TreeModel {
     }
 
     pub fn collapse_all(&mut self) {
+        if let Some(f) = self.focus.clone() {
+            if self.unfocused_expanded.is_none() {
+                self.unfocused_expanded = Some(self.expanded.clone());
+            }
+            let inner: Vec<PathBuf> = self
+                .expanded
+                .iter()
+                .filter(|p| p.starts_with(&f) && **p != f)
+                .cloned()
+                .collect();
+            for p in inner {
+                self.restored_expanded.remove(&p);
+                self.remove_expanded(&p);
+            }
+            self.dirty = true;
+            return;
+        }
         self.expanded.clear();
         self.restored_expanded.clear();
         self.pending_restore = false;
         self.expanded_hash = 0;
-        if let Some(f) = &self.focus {
-            self.expanded_hash = path_hash(f);
-            self.expanded.insert(f.clone());
-        }
         let _ = self.sorted_expanded.take();
         self.dirty = true;
+    }
+
+    fn clear_focus(&mut self) {
+        self.focus = None;
+        for p in self.unfocused_expanded.take().unwrap_or_default() {
+            self.insert_expanded(&p);
+        }
+        self.dirty = true;
+    }
+
+    pub fn session_expanded(&self) -> Vec<PathBuf> {
+        let mut v = self.expanded();
+        if let Some(saved) = &self.unfocused_expanded {
+            v.extend(saved.iter().filter(|p| !self.expanded.contains(*p)).cloned());
+            v.sort();
+        }
+        v
     }
 
     pub fn is_expanded(&self, path: &Path) -> bool {
@@ -2038,18 +2106,50 @@ mod tests {
     }
 
     #[test]
-    fn collapse_all_closes_folders_but_keeps_the_entered_one() {
+    fn collapse_all_in_focus_closes_only_the_shown_folders_and_leaving_restores() {
         let t = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(t.path().join("a/b")).unwrap();
-        let mut m = TreeModel::new(vec![t.path().to_path_buf()], false);
-        m.set_expanded(t.path(), true);
-        m.set_expanded(&t.path().join("a"), true);
-        m.set_focus(Some(t.path().join("a")));
+        let (r, a) = (t.path().to_path_buf(), t.path().join("a"));
+        let (b, c, x) = (a.join("b"), a.join("b/c"), r.join("x"));
+        for d in [&c, &x] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut m = TreeModel::new(vec![r.clone()], false);
+        for d in [&r, &a, &b, &c, &x] {
+            m.set_expanded(d, true);
+        }
+        let before = m.expanded();
+        m.set_focus(Some(a.clone()));
         m.collapse_all();
-        assert_eq!(m.expanded(), vec![t.path().join("a")]);
+        assert_eq!(m.expanded(), vec![r.clone(), a.clone(), x.clone()]);
+        assert_eq!(m.session_expanded(), before);
+        m.collapse_all();
+        assert_eq!(m.expanded(), vec![r.clone(), a.clone(), x.clone()]);
         m.set_focus(None);
+        assert_eq!(m.expanded(), before);
+        m.set_focus(Some(a.clone()));
+        m.collapse_all();
+        m.set_expanded(&b, true);
+        m.set_focus(Some(b.clone()));
+        m.set_focus(None);
+        assert_eq!(m.expanded(), before, "breadcrumb moves keep the snapshot");
         m.collapse_all();
         assert!(m.expanded().is_empty());
+        assert_eq!(m.session_expanded(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn os_hidden_means_the_hidden_or_system_attribute() {
+        assert!(os_hidden_attrs(0x2));
+        assert!(os_hidden_attrs(0x4));
+        assert!(os_hidden_attrs(0x26));
+        assert!(!os_hidden_attrs(0x20));
+        assert!(!os_hidden_attrs(0x10));
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("desktop.ini"), "").unwrap();
+        let mut m = TreeModel::new(vec![t.path().to_path_buf()], false);
+        m.set_hide_os_hidden(true);
+        m.set_expanded(t.path(), true);
+        assert_eq!(m.rows().len(), 2, "a plain file is never OS-hidden");
     }
 
     fn names(rows: &[TreeRow]) -> Vec<String> {
@@ -2467,16 +2567,16 @@ mod tests {
         m.set_focus(Some(c.clone()));
 
         m.collapse_all();
-        assert_eq!(m.expanded(), vec![c.clone()]);
-        assert_eq!(m.expanded_hash(), h_c);
+        assert_eq!(m.expanded(), vec![b.clone(), c.clone()]);
+        assert_eq!(m.expanded_hash(), h_bc);
         m.collapse_all();
-        assert_eq!(m.expanded(), vec![c.clone()]);
-        assert_eq!(m.expanded_hash(), h_c);
+        assert_eq!(m.expanded(), vec![b.clone(), c.clone()]);
+        assert_eq!(m.expanded_hash(), h_bc);
 
         m.set_roots(vec![t.path().join("other")]);
         assert_eq!(m.focus(), None);
-        assert_eq!(m.expanded_hash(), h_c);
-        assert_eq!(m.expanded(), vec![c.clone()]);
+        assert_eq!(m.expanded_hash(), h_bc);
+        assert_eq!(m.expanded(), vec![b.clone(), c.clone()]);
 
         m.collapse_all();
         assert_eq!(m.expanded_hash(), 0);
@@ -2655,7 +2755,7 @@ mod tests {
             Arc::new(|| {}),
             1,
             vec![],
-            false,
+            (false, false),
             true,
             ExcludeSet::default(),
             TreeSort::default(),

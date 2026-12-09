@@ -78,6 +78,33 @@ fn quick_switcher_opens_note_by_partial_name() {
 }
 
 #[test]
+fn quick_open_finds_a_folder_and_shows_it_in_the_tree() {
+    let fx = Fx::new();
+    let mut h = ready(fx.opts(vec![fx.notes()]));
+    view(&mut h, SidebarView::Outline);
+    st(&mut h).commands.push(Command::QuickOpen);
+    settle(&mut h);
+    typ(&mut h, "projects");
+    let projects = fx.notes().join("Projects");
+    assert_eq!(
+        st(&mut h).palette.rows()[0].kind,
+        iron_sheets_app_core::palette_model::RowKind::Folder(projects.clone())
+    );
+    shot(&mut h, "quickopen_folder");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    settle(&mut h);
+    assert!(!st(&mut h).palette.open);
+    assert_eq!(st(&mut h).sidebar_view, SidebarView::Files);
+    assert!(st(&mut h).tree.is_expanded(&projects));
+    assert!(
+        h.get_all_by_label("Projects").any(|n| n.is_focused()),
+        "the folder row has the keyboard focus"
+    );
+    shot(&mut h, "quickopen_folder_revealed");
+}
+
+#[test]
 fn quick_open_finds_a_note_the_index_scan_has_not_reached() {
     let fx = Fx::new();
     let mut h = ready(fx.opts(vec![fx.notes()]));

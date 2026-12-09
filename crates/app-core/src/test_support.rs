@@ -13,16 +13,26 @@ impl Waker for NoopWaker {
 }
 
 pub fn state_with(files: &[(&str, &str)]) -> (tempfile::TempDir, AppState) {
+    state_with_roots(&["vault"], files)
+}
+
+pub fn state_with_roots(roots: &[&str], files: &[(&str, &str)]) -> (tempfile::TempDir, AppState) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path().join("vault");
+    let base = if roots.len() == 1 {
+        dir.path().join(roots[0])
+    } else {
+        dir.path().to_path_buf()
+    };
     for (rel, text) in files {
-        let p = root.join(rel);
+        let p = base.join(rel);
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         std::fs::write(p, text).expect("write note");
     }
-    std::fs::create_dir_all(&root).expect("mkdir root");
     let mut opts = AppOptions::new(AppDirs::at(&dir.path().join("home")));
-    opts.paths = vec![root];
+    opts.paths = roots.iter().map(|r| dir.path().join(r)).collect();
+    for r in &opts.paths {
+        std::fs::create_dir_all(r).expect("mkdir root");
+    }
     opts.workspace = Some("test".into());
     let mut state = AppState::new(Arc::new(NoopWaker), opts, ());
     state.tabs.tabs.clear();

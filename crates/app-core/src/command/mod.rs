@@ -183,6 +183,8 @@ pub enum Command {
     SetTreeSort(iron_sheets_core::tree::TreeSort),
     CollapseTree,
     HideFolder(PathBuf),
+    ExcludeFolder(PathBuf),
+    RevealInTree(PathBuf),
     HideButton(&'static str),
     SwitchWorkspace(String),
     SwitchWorkspaceForce(String),
@@ -1467,7 +1469,8 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             state.flush_session_async();
         }
         CollapseTree => state.tree.collapse_all(),
-        HideFolder(dir) => files::hide_folder(state, &dir),
+        HideFolder(dir) => files::hide_folder(state, &dir, false),
+        ExcludeFolder(dir) => files::hide_folder(state, &dir, true),
         HideButton(label) => crate::settings_model::hide_button(state, label),
         SwitchWorkspace(n) => switch_workspace(state, &n, false),
         SwitchWorkspaceForce(n) => switch_workspace(state, &n, true),

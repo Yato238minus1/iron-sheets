@@ -4074,6 +4074,7 @@ dependencies = [
  "syntect",
  "two-face",
  "unicode-script",
+ "windows-sys 0.61.2",
  "wry",
 ]
 

@@ -1202,6 +1202,10 @@ impl WikiModel {
         {
             return;
         }
+        let picked = (self.ranked_query == query && self.ranked_note.as_deref() == note)
+            .then(|| self.items.get(self.sel).filter(|_| self.chosen))
+            .flatten()
+            .map(|i| i.insert.clone());
         self.ranked_for = Some(key);
         self.ranked_query.clear();
         self.ranked_query.push_str(query);
@@ -1209,6 +1213,14 @@ impl WikiModel {
         self.sel = 0;
         self.chosen = false;
         self.items.clear();
+        self.rank_items(ix, note, tag, query, from);
+        if let Some(i) = picked.and_then(|p| self.items.iter().position(|i| i.insert == p)) {
+            self.sel = i;
+            self.chosen = true;
+        }
+    }
+
+    fn rank_items(&mut self, ix: &Index, note: Option<&str>, tag: bool, query: &str, from: &Path) {
         match note {
             Some(_) if tag => {
                 let all = self.tags.iter().filter(|(t, _)| !same_folded(t, query));
@@ -1606,6 +1618,25 @@ mod tests {
     }
 
     #[test]
+    fn index_update_keeps_the_chosen_tag() {
+        let (_d, state) = state_with(&[("a.md", "#meetings\n"), ("b.md", "#meetup\n")]);
+        let mut m = WikiModel::default();
+        let from = state.vault_path("Welcome.md");
+        let text = "#meet";
+        update(&mut m, &state, text, text.len());
+        assert_eq!(labels(&m).len(), 2);
+        m.move_sel(1);
+        let chosen = m.items()[m.selected()].insert.clone();
+        add_files(&state, std::iter::once("pic.png".to_string()));
+        m.update_for(&state, text, text.len(), &from, Trigger::Move);
+        assert!(
+            m.takes_accept_keys(),
+            "arrow choice survives an index update"
+        );
+        assert_eq!(m.items()[m.selected()].insert, chosen);
+    }
+
+    #[test]
     fn selection_wraps_and_resets_with_the_query() {
         let (_d, state) = state_with(VAULT);
         let mut m = WikiModel::default();
@@ -1821,14 +1852,14 @@ mod tests {
             ("Gamma.md".into(), Some("Gamma".into())),
         ];
         let cands = build_cands(raw);
-        assert_eq!(cands.cands[2].label_folded, "café.png");
+        assert_eq!(cands.cands[2].label_folded, "cafe.png");
         let empty = top_items(&cands);
         assert_eq!(
             empty.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
             ["Alpha", "beta", "Café.png", "Gamma"]
         );
         let p1 = narrow(&cands, None, &fold_query("cá"));
-        assert!(p1.1.is_empty());
+        assert_eq!(p1.1, vec![2], "accents are ignored");
         let p2 = narrow(&cands, None, &fold_query("ca"));
         assert_eq!(p2.1, vec![2]);
         let p3 = narrow(&cands, Some(&p2), &fold_query("café"));

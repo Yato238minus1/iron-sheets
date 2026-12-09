@@ -258,6 +258,7 @@ pub struct AppConfig {
     pub sidebar_views: Vec<String>,
     pub window: Option<WindowGeom>,
     pub show_hidden_files: bool,
+    pub hide_os_hidden_files: bool,
     pub typst_system_fonts: bool,
     pub keybindings: BTreeMap<String, Vec<String>>,
     pub restore_session: bool,
@@ -309,7 +310,10 @@ pub struct AppConfig {
     pub tree_highlight_link: bool,
     pub tree_hide_exts: Vec<String>,
     pub tree_ellipsis_pct: u32,
+    pub tree_indent: u32,
     pub exclude_globs: Vec<String>,
+    pub tree_hide_globs: Vec<String>,
+    pub quick_open_folders: bool,
     #[serde(default = "no_excludes_rev")]
     pub excludes_rev: u32,
     pub links_new_tab: bool,
@@ -454,6 +458,7 @@ impl Default for AppConfig {
             sidebar_views: Vec::new(),
             window: None,
             show_hidden_files: false,
+            hide_os_hidden_files: true,
             typst_system_fonts: true,
             keybindings: BTreeMap::new(),
             restore_session: true,
@@ -504,7 +509,10 @@ impl Default for AppConfig {
             tree_highlight_link: false,
             tree_hide_exts: vec!["md".into(), "typ".into()],
             tree_ellipsis_pct: 75,
+            tree_indent: 14,
             exclude_globs: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
+            tree_hide_globs: Vec::new(),
+            quick_open_folders: true,
             excludes_rev: 1,
             links_new_tab: false,
             mouse_nav_buttons: true,
@@ -1014,6 +1022,8 @@ mod tests {
         let c = AppConfig::from_json(br#"{"ui_zoom": 1.25}"#, "t").0;
         assert_eq!(c.tree_hide_exts, ["md", "typ"]);
         assert_eq!(c.tree_ellipsis_pct, 75);
+        assert_eq!(c.tree_indent, 14);
+        assert!(c.hide_os_hidden_files);
         let c = AppConfig::from_json(br#"{"tree_hide_exts": []}"#, "t").0;
         assert!(c.tree_hide_exts.is_empty());
     }
@@ -1428,4 +1438,20 @@ mod tests {
             assert_eq!(AppConfig::load(&dirs).theme, want, "{id}");
         }
     }
+
+    #[test]
+    fn hide_globs_and_folder_search_default_for_old_configs() {
+        let c = AppConfig::from_json(br#"{"exclude_globs": ["assets"]}"#, "t").0;
+        assert_eq!(c.exclude_globs, ["assets"]);
+        assert!(c.tree_hide_globs.is_empty());
+        assert!(c.quick_open_folders);
+        let c = AppConfig::from_json(
+            br#"{"tree_hide_globs": ["assets"], "quick_open_folders": false}"#,
+            "t",
+        )
+        .0;
+        assert_eq!(c.tree_hide_globs, ["assets"]);
+        assert!(!c.quick_open_folders);
+    }
+
 }
