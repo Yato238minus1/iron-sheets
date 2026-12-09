@@ -365,12 +365,14 @@ pub struct ImageWin {
 }
 
 fn image_size(images: &mut ImageCache, p: &Path, ppp: f32) -> egui::Vec2 {
-    images
-        .texture(p)
-        .map_or(vec2(120.0, 40.0), |t| t.resolution_vec2() / ppp)
+    match (images.full_size(p), images.texture(p)) {
+        (Some([w, h]), Some(_)) => vec2(w, h) / ppp,
+        _ => vec2(120.0, 40.0),
+    }
 }
 
 fn paint_image(ui: &egui::Ui, images: &mut ImageCache, p: &Path, r: Rect) {
+    images.hint(p, f32::INFINITY);
     match images.texture(p) {
         Some(t) => {
             ui.painter().image(
@@ -1226,7 +1228,10 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         let tex = match &s.content {
             SlotContent::Text => None,
             SlotContent::Math(bm) => Some(tex_for_math(pc, &ctx, bm)),
-            SlotContent::Image(p) => pc.images.texture(p).map(|t| t.id()),
+            SlotContent::Image(p) => {
+                pc.images.hint(p, rect.width() * ctx.pixels_per_point());
+                pc.images.texture(p).map(|t| t.id())
+            }
             #[cfg(feature = "excalidraw")]
             SlotContent::Excalidraw { tex_key: p, .. } => pc.images.texture(p).map(|t| t.id()),
         };
@@ -1646,7 +1651,16 @@ fn paint_block(
         #[cfg(feature = "pdf-view")]
         Body::Pdf(p) => paint_pdf(ui, pc, p, pos2(bx, by), id),
         Body::Image { path, size } => {
-            let r = Rect::from_min_size(pos2(bx, by), *size);
+            let mut r = Rect::from_min_size(pos2(bx, by), *size);
+            pc.images.hint(path, r.width() * ui.pixels_per_point());
+            let mut grip = None;
+            if pc.text_ok && pc.embed.is_none() && matches!(b.kind, BlockKind::Image { .. }) {
+                let g = crate::image_grip::grip(ui, r, x0 + col_w - bx, ("preview", i));
+                (r, grip) = (g.shown, g.paint);
+                if let Some(size) = g.done {
+                    resize_image(pc, b, size);
+                }
+            }
             match pc.images.texture(path) {
                 Some(t) => {
                     ui.painter().image(
@@ -1663,6 +1677,9 @@ fn paint_block(
                 None => {
                     ui.painter().rect_filled(r, 2.0, st.code_bg);
                 }
+            }
+            if let Some(g) = grip {
+                crate::image_grip::paint(ui.painter(), g);
             }
         }
     }
@@ -1808,6 +1825,23 @@ fn paint_task_box(ui: &mut egui::Ui, pc: &mut Pc, r: Rect, id: Id, t: Task) {
                 select: None,
             });
         }
+    }
+}
+
+fn resize_image(pc: &mut Pc, b: &iron_sheets_md::model::Block, size: egui::Vec2) {
+    use iron_sheets_app_core::editor::transaction::{Edit, Origin, Transaction};
+    let start = |n| crate::command::nth_line_start(pc.text, n);
+    let line = start(b.lines.start)..start(b.lines.end);
+    let (w, h) = crate::image_grip::px(size);
+    if let Some((range, insert)) = iron_sheets_md::live::image_resize_at(pc.text, line, w, h) {
+        pc.cmds.push(Command::Apply(
+            pc.path.to_path_buf(),
+            Transaction {
+                edits: vec![Edit { range, insert }],
+                select: None,
+                origin: Origin::Command,
+            },
+        ));
     }
 }
 
@@ -2369,6 +2403,10 @@ impl MarkdownPreview {
         if let Some(w) = &self.worker {
             w.set_paused(paused);
         }
+    }
+
+    pub fn texture_size(&mut self, path: &Path) -> Option<[usize; 2]> {
+        self.core.images.texture(path).map(|t| t.resolution())
     }
 
     pub(crate) fn images_mut(&mut self) -> &mut ImageCache {

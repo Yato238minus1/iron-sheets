@@ -678,3 +678,28 @@ bottom of the editor (`render::typing_sync_report`, 60 keystrokes, the editor sc
 1 MB note in Split (`BIGNOTE_SPLIT=1 ... bignote_perf::bignote_1m`, two runs each, before -> after): wheel frame
 median 3.27 / 3.05 -> 3.37 / 3.07 ms, idle 2.80 / 2.64 -> 2.94 / 2.61 ms (noise). A big note's preview still
 re-renders 150 ms after the last keystroke (debounce, by design; small notes parse in the frame).
+
+### Image sizes, resize handle and display-size decode
+
+`iron_sheets_md::imgsize` parses the size: the last `|` part of a Markdown image's alt text or of a wiki embed's alias
+(`300` or `300x200`, digits only), and `width` / `height` of `<img>` (px or a bare number); sizes are capped at
+16384 px. `ObjectKind::Image` and
+`BlockKind::Image` carry it as `size: Option<ImageSize>` with the alt text stripped of it; the preview lays out block
+and inline images at that size (one number keeps the aspect ratio, the column caps it), Live preview reads it from the
+alt range. The resize handle (`crate::image_grip`, 14 px, shown while the image is hovered or dragged) paints the image
+at the dragged width and on release rewrites only the size part (`imgsize::edit`: replaces `|300`, or appends `|W`;
+`WxH` stays `WxH` with the aspect kept): in Live and in the preview one `Transaction` with no selection change (one
+undo step, the editor caret stays). The preview also resizes images inside quotes and list items and `<img>` tags
+(`md::live::image_resize_at` skips the container markers and rewrites `width` / `height` or adds `width`).
+The note image cache decodes to the widest shown width rounded up to 128 px (`ImageCache::hint`, physical pixels;
+re-decoded in the background when a wider view asks, the old texture stays until then; one decode per path at a time,
+a wider request during it is decoded after it, and a narrower upload never replaces a wider texture; while the
+handle is dragged the hint stays at the laid-out width); the fullscreen viewer asks
+for the full image (up to 2048 px as before). A 1600 x 800 PNG shown at `|200`: texture 1600 x 800 (5.1 MB) -> 256 x 128
+(131 KB). Tests: `imgsize::tests::*`, `live::tests::image_at_finds_the_alt_of_a_whole_line_image`, md
+`parse::image_sizes`, kittest `images::image_sizes_apply_in_preview_and_live`,
+`images::dragging_the_resize_handle_rewrites_the_size_in_one_undo_step` (Live and Preview, three syntaxes),
+`images::a_big_image_shown_small_is_decoded_at_its_shown_size`,
+`images::preview_resize_works_in_quotes_lists_and_img_tags_and_keeps_the_caret`,
+`images::tests::a_wider_hint_while_decoding_waits_and_a_narrower_upload_never_wins`,
+`live::tests::image_resize_rewrites_quoted_listed_and_html_images`, `imgsize::tests::huge_sizes_are_clamped`. Limits: [issues/uiegui-image-size-limits.md](issues/uiegui-image-size-limits.md).

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_SIDE: u32 = 2048;
+const WIDTH_STEP: f32 = 128.0;
 const TEXTURE_CAP_BYTES: usize = 192 * 1024 * 1024;
 const MAX_JOBS: usize = 3;
 const UPLOAD_BYTES_PER_FRAME: usize = 8 * 1024 * 1024;
@@ -106,6 +107,8 @@ pub struct ImageCache {
     jobs: FxHashMap<PathBuf, RenderJob>,
     delayed: Vec<(Instant, PathBuf)>,
     sizes: FxHashMap<PathBuf, [u32; 2]>,
+    want_w: FxHashMap<PathBuf, u32>,
+    decoding: FxHashMap<PathBuf, u32>,
     slots: FxHashMap<u64, Slot>,
     zoom: [Option<PathBuf>; 2],
     mark: u64,
@@ -135,6 +138,8 @@ impl Default for ImageCache {
             delayed: Vec::new(),
             slots: Default::default(),
             sizes: Default::default(),
+            want_w: Default::default(),
+            decoding: Default::default(),
             zoom: [None, None],
             mark: 0,
             running: 0,
@@ -188,12 +193,14 @@ impl ImageCache {
                 }
                 Msg::Failed(p, e) => {
                     self.running = self.running.saturating_sub(1);
+                    self.decoding.remove(&p);
                     if self.entries.contains_key(&p) {
                         self.entries.insert(p, Entry::Failed(e));
                     }
                 }
                 Msg::Retry(p) => {
                     self.running = self.running.saturating_sub(1);
+                    self.decoding.remove(&p);
                     if self.entries.contains_key(&p) {
                         self.delayed.push((Instant::now() + RETRY, p));
                     }
@@ -208,11 +215,23 @@ impl ImageCache {
             if !self.entries.contains_key(&p) {
                 continue;
             }
+            let decoded = self.decoding.remove(&p).is_some() || !self.jobs.contains_key(&p);
+            if decoded
+                && let Some(Entry::Ready { tex, .. }) = self.entries.get(&p)
+                && tex.size[0] > img.size[0]
+            {
+                self.redecode(&p);
+                continue;
+            }
             changed = true;
             let dims = match (dims_pts, &text, self.entries.get(&p)) {
                 (Some(d), _, _) => d,
                 (_, Some(t), _) => [t.size[0].ceil() as u32, t.size[1].ceil() as u32],
-                (_, _, Some(Entry::Loading { dims: Some(d) })) => *d,
+                (
+                    _,
+                    _,
+                    Some(Entry::Loading { dims: Some(d) }) | Some(Entry::Ready { dims: d, .. }),
+                ) => *d,
                 _ => [img.size[0] as u32, img.size[1] as u32],
             };
             if let Some(Entry::Ready { bytes, .. }) = self.entries.get(&p) {
@@ -233,7 +252,7 @@ impl ImageCache {
                 self.sizes.insert(p.clone(), dims);
             }
             self.entries.insert(
-                p,
+                p.clone(),
                 Entry::Ready {
                     dims,
                     tex,
@@ -242,6 +261,9 @@ impl ImageCache {
                     text,
                 },
             );
+            if decoded {
+                self.redecode(&p);
+            }
         }
         if !self.uploads.is_empty() {
             ctx.request_repaint();
@@ -261,6 +283,10 @@ impl ImageCache {
             self.running += 1;
             let (tx, ctx2) = (self.tx.clone(), ctx.clone());
             let job = self.jobs.get(&p).cloned();
+            let want_w = self.want_w.get(&p).copied();
+            if job.is_none() {
+                self.decoding.insert(p.clone(), want_w.unwrap_or(MAX_SIDE));
+            }
             let key = p.clone();
             let spawned = std::thread::Builder::new()
                 .name("iron-sheets-md-img".into())
@@ -269,7 +295,7 @@ impl ImageCache {
                         Some(RenderJob::Mermaid(job)) => render_mermaid(&p, job, &tx, &ctx2),
                         #[cfg(feature = "excalidraw")]
                         Some(RenderJob::Excalidraw(job)) => render_excalidraw(&p, job, &tx, &ctx2),
-                        None => decode(&p, &tx, &ctx2),
+                        None => decode(&p, want_w, &tx, &ctx2),
                     }));
                     if r.is_err() {
                         let _ = tx.send(Msg::Failed(p, "the worker crashed".into()));
@@ -534,6 +560,13 @@ impl ImageCache {
         self.slots.get(&slot).map(|s| s.key.as_path())
     }
 
+    pub fn full_size(&mut self, path: &Path) -> Option<[f32; 2]> {
+        self.hint(path, f32::INFINITY);
+        let [w, h] = self.dims(path)?.map(|v| v as f32);
+        let k = (MAX_SIDE as f32 / w.max(h).max(1.0)).min(1.0);
+        Some([w * k, h * k])
+    }
+
     pub fn dims(&self, path: &Path) -> Option<[u32; 2]> {
         match self.entries.get(path) {
             Some(Entry::Ready { dims, .. })
@@ -586,6 +619,32 @@ impl ImageCache {
     pub fn release_zoom(&mut self, viewer: usize) {
         if let Some(k) = self.zoom[viewer].take() {
             self.drop_entry(&k);
+        }
+    }
+
+    pub fn hint(&mut self, path: &Path, px_w: f32) {
+        let w = ((px_w / WIDTH_STEP).ceil() * WIDTH_STEP).clamp(WIDTH_STEP, MAX_SIDE as f32) as u32;
+        if self.want_w.get(path).is_some_and(|&o| o >= w) {
+            return;
+        }
+        if self.want_w.len() > 4096 {
+            self.want_w.clear();
+        }
+        self.want_w.insert(path.to_path_buf(), w);
+        self.redecode(path);
+    }
+
+    fn redecode(&mut self, path: &Path) {
+        let Some(&w) = self.want_w.get(path) else {
+            return;
+        };
+        if let Some(Entry::Ready { tex, dims, .. }) = self.entries.get(path)
+            && !self.jobs.contains_key(path)
+            && !self.decoding.contains_key(path)
+            && (tex.size[0] as u32) < w.min(dims[0]).min(MAX_SIDE)
+            && !self.queue.iter().any(|q| q == path)
+        {
+            self.queue.push_back(path.to_path_buf());
         }
     }
 
@@ -687,7 +746,7 @@ fn header(p: &Path) -> Result<[u32; 2], String> {
         .map_err(|e| e.to_string())
 }
 
-fn decode(p: &Path, tx: &Sender<Msg>, ctx: &Context) {
+fn decode(p: &Path, want_w: Option<u32>, tx: &Sender<Msg>, ctx: &Context) {
     let fail = |e: String| {
         let _ = tx.send(Msg::Failed(p.to_path_buf(), e));
         ctx.request_repaint();
@@ -696,8 +755,9 @@ fn decode(p: &Path, tx: &Sender<Msg>, ctx: &Context) {
         Ok(i) => i,
         Err(e) => return fail(e.to_string()),
     };
-    let img = if img.width().max(img.height()) > MAX_SIDE {
-        img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle)
+    let w = want_w.map_or(MAX_SIDE, |w| w.min(MAX_SIDE));
+    let img = if img.width() > w || img.height() > MAX_SIDE {
+        img.resize(w, MAX_SIDE, image::imageops::FilterType::Triangle)
     } else {
         img
     };
@@ -809,6 +869,48 @@ mod tests {
             }
         }
         ImgInfo::Unknown
+    }
+
+    #[test]
+    fn a_wider_hint_while_decoding_waits_and_a_narrower_upload_never_wins() {
+        let p = png("hint", 1000, 100);
+        let ctx = Context::default();
+        let mut c = ImageCache::default();
+        assert_eq!(settled(&mut c, &ctx, &p), ImgInfo::Known([1000, 100]));
+        c.hint(&p, 200.0);
+        assert!(c.texture(&p).is_none());
+        c.poll(&ctx);
+        assert_eq!(c.running, 1, "one decode started");
+        c.hint(&p, 600.0);
+        assert!(c.queue.is_empty(), "no second decode while one runs");
+        let width = |c: &mut ImageCache| c.texture(&p).map(|t| t.resolution()[0]);
+        let mut seen = Vec::new();
+        for _ in 0..1000 {
+            c.poll(&ctx);
+            assert!(c.running <= 1, "at most one decode of the path at a time");
+            let w = width(&mut c);
+            if seen.last() != Some(&w) {
+                seen.push(w);
+            }
+            if w == Some(640) && c.running == 0 && c.queue.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(seen.last(), Some(&Some(640)), "{seen:?}");
+        let _ = c.tx.send(Msg::Done(
+            p.clone(),
+            tiles::split(ColorImage::example(), 4096),
+            None,
+            None,
+        ));
+        c.poll(&ctx);
+        assert_eq!(
+            width(&mut c),
+            Some(640),
+            "a narrower late upload is dropped"
+        );
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

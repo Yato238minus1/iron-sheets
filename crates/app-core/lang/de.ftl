@@ -1508,6 +1508,10 @@ the-file-is-new-there-is = Die Datei ist neu: Es gibt nichts zum Zurücksetzen
 the-file-is-not-in-the = Die Datei ist noch nicht im Index: Stage zuerst die Datei
 unstage-hunk-u = Abschnitt unstagen (U)
 
+## crates/ui-egui/src/image_grip.rs
+
+resize-image = Bildgröße ändern
+
 ## crates/ui-egui/src/kanban.rs
 
 add-card = Karte hinzufügen

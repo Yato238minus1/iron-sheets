@@ -1553,6 +1553,10 @@ the-file-is-new-there-is = The file is new: there is nothing to revert to
 the-file-is-not-in-the = The file is not in the index yet: stage the file first
 unstage-hunk-u = Unstage hunk (U)
 
+## crates/ui-egui/src/image_grip.rs
+
+resize-image = Resize image
+
 ## crates/ui-egui/src/kanban.rs
 
 add-card = Add card

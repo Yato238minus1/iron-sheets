@@ -187,7 +187,8 @@ fn links_images_autolinks() {
             src: "i.png".into(),
             alt: "alt x".into(),
             title: Some("it".into()),
-            wiki: false
+            wiki: false,
+            size: None
         }
     );
     let urls: Vec<_> = i
@@ -232,7 +233,8 @@ fn image_blocks() {
             src: "a.png".into(),
             alt: "alt".into(),
             title: Some("T".into()),
-            wiki: false
+            wiki: false,
+            size: None
         }
     );
     assert_eq!(
@@ -241,11 +243,12 @@ fn image_blocks() {
             src: "b.PNG".into(),
             alt: "".into(),
             title: None,
-            wiki: true
+            wiki: true,
+            size: None
         }
     );
     assert!(
-        matches!(&d.blocks[2].kind, BlockKind::Image { src, alt, wiki: true, .. } if src == "c.png" && alt == "300")
+        matches!(&d.blocks[2].kind, BlockKind::Image { src, alt, wiki: true, size: Some(ImageSize { width: 300, height: None }), .. } if src == "c.png" && alt.is_empty())
     );
     assert_eq!(
         d.blocks[3].kind,
@@ -262,6 +265,51 @@ fn image_blocks() {
     assert!(
         matches!(&para(&d, 5).objects[0].kind, ObjectKind::Image { src, wiki: true, .. } if src == "d.png")
     );
+}
+
+#[test]
+fn image_sizes() {
+    let d = parse_checked(
+        "![[a.png|300x200]]\n\n![cat|240](b.png)\n\n![a|b](c.png)\n\n<img src=\"d.png\" width=\"120px\" height=\"60\">\n\nx ![|50](e.png) <img src=\"f.png\" width=\"70\"> ![[g.png|caption]]\n",
+    );
+    let size = |kind: &ObjectKind| match kind {
+        ObjectKind::Image { alt, size, .. } => (alt.clone(), *size),
+        _ => unreachable!(),
+    };
+    let sz = |width, height| Some(ImageSize { width, height });
+    let block = |i: usize| match &d.blocks[i].kind {
+        BlockKind::Image { alt, size, .. } => (alt.clone(), *size),
+        k => panic!("{k:?}"),
+    };
+    assert_eq!(block(0), (String::new(), sz(300, Some(200))));
+    assert_eq!(block(1), ("cat".into(), sz(240, None)));
+    assert_eq!(block(2), ("a|b".into(), None));
+    let objs: Vec<_> = d
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.kind {
+            BlockKind::Paragraph(i) => Some(i.objects.iter().map(|o| size(&o.kind))),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        objs,
+        [
+            (String::new(), sz(50, None)),
+            (String::new(), sz(70, None)),
+            ("caption".into(), None)
+        ]
+    );
+    let html = d.blocks.iter().find_map(|b| match &b.kind {
+        BlockKind::Image { src, size, .. } if src == "d.png" => Some(*size),
+        BlockKind::Paragraph(i) => i.objects.iter().find_map(|o| match &o.kind {
+            ObjectKind::Image { src, size, .. } if src == "d.png" => Some(*size),
+            _ => None,
+        }),
+        _ => None,
+    });
+    assert_eq!(html, Some(sz(120, Some(60))));
 }
 
 #[test]

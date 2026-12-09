@@ -2,7 +2,7 @@ use crate::preview::markdown::images::{ImageCache, ImgInfo};
 #[cfg(feature = "pdf-view")]
 use crate::preview::markdown::layout::percent_decode;
 use crate::preview::markdown::layout::{
-    color_rgba, image_size, math_pending_height, resolve_image_with, wiki_size,
+    color_rgba, image_size, math_pending_height, resolve_image_with, want_size,
 };
 use crate::preview::markdown::mermaid;
 use crate::services::{MathBitmap, MathRenderer, MathResult};
@@ -1004,8 +1004,21 @@ impl Live {
                 p.painted += 1;
                 None
             }
-            (_, Some(Look::Image(path, size))) => {
-                let r = Rect::from_min_size(left, *size);
+            (kind, Some(Look::Image(path, size))) => {
+                let mut r = Rect::from_min_size(left, *size);
+                p.images.hint(path, r.width() * ui.pixels_per_point());
+                let mut grip = None;
+                if let BlockKind::Image { alt, wiki, .. } = kind {
+                    let g = crate::image_grip::grip(ui, r, rect.width(), ("live", b.range.start));
+                    (r, grip) = (g.shown, g.paint);
+                    if let Some(size) = g.done {
+                        p.resize = Some(ImageResize {
+                            alt: alt.clone(),
+                            wiki: *wiki,
+                            size,
+                        });
+                    }
+                }
                 match p.images.texture(path) {
                     Some(t) => {
                         p.painter.image(
@@ -1020,6 +1033,9 @@ impl Live {
                         p.waiting = true;
                         p.painter.rect_filled(r, 4.0, p.placeholder);
                     }
+                }
+                if let Some(g) = grip {
+                    crate::image_grip::paint(p.painter, g);
                 }
                 None
             }
@@ -1429,10 +1445,25 @@ pub(super) struct Painting<'a> {
     pub embeds: Vec<super::embed::EmbedBox>,
     pub edit: Option<(usize, bool)>,
     pub table_op: Option<(usize, TableOp)>,
+    pub resize: Option<ImageResize>,
     pub grid_rows: Vec<(usize, usize, Rect)>,
     pub labels: Vec<(Rect, String)>,
     #[cfg(feature = "pdf-view")]
     pub open_pdf: Option<OpenPdf>,
+}
+
+pub(super) struct ImageResize {
+    alt: Range<usize>,
+    wiki: bool,
+    size: Vec2,
+}
+
+pub(super) fn resize_edit(
+    text: &str,
+    r: ImageResize,
+) -> iron_sheets_app_core::editor::transaction::Edit {
+    let (range, insert) = crate::image_grip::edit(text, r.alt, r.wiki, r.size);
+    iron_sheets_app_core::editor::transaction::Edit { range, insert }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1783,7 +1814,11 @@ fn image_look(src: &str, alt: &str, wiki: bool, key: u64, env: &mut LookEnv<'_>)
     }
     #[cfg(not(feature = "pdf-view"))]
     let _ = (frag_str, key);
-    let want = if wiki { wiki_size(alt) } else { None };
+    let want = want_size(
+        iron_sheets_md::imgsize::split(alt, wiki)
+            .size
+            .map(|(_, s)| s),
+    );
     Some(match env.images.info(&path) {
         ImgInfo::Known(dims) => {
             let size = image_size(dims, want, env.width);

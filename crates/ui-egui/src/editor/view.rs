@@ -1549,6 +1549,7 @@ struct Painted {
     live_waiting: bool,
     live_edit: Option<(usize, bool)>,
     table_op: Option<(usize, iron_sheets_md::table::Op)>,
+    resize: Option<super::live::ImageResize>,
     #[cfg(feature = "pdf-view")]
     open_pdf: Option<super::live::OpenPdf>,
 }
@@ -1825,6 +1826,19 @@ pub(super) fn show_tab(
                 range: op.range,
                 insert: op.insert,
             }],
+            select: None,
+            origin: Origin::Command,
+        };
+        state
+            .commands
+            .push(iron_sheets_app_core::command::Command::Apply(
+                tab.path.clone(),
+                tx,
+            ));
+    }
+    if let Some(r) = p.resize.take() {
+        let tx = Transaction {
+            edits: vec![super::live::resize_edit(&doc.text, r)],
             select: None,
             origin: Origin::Command,
         };
@@ -3111,6 +3125,7 @@ fn pane(
         live_waiting: false,
         live_edit: None,
         table_op: None,
+        resize: None,
         #[cfg(feature = "pdf-view")]
         open_pdf: None,
     };
@@ -3232,6 +3247,7 @@ fn paint(
         embeds: Vec::new(),
         edit: None,
         table_op: None,
+        resize: None,
         grid_rows: Vec::new(),
         labels: Vec::new(),
         #[cfg(feature = "pdf-view")]
@@ -3292,6 +3308,7 @@ fn paint(
         out.embeds = p.embeds;
         out.live_edit = p.edit;
         out.table_op = p.table_op;
+        out.resize = p.resize;
         #[cfg(feature = "pdf-view")]
         {
             out.open_pdf = p.open_pdf;

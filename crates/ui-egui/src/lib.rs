@@ -14,6 +14,7 @@ pub mod git_dialogs;
 #[cfg(feature = "git")]
 pub mod git_hunk;
 pub mod icons;
+pub(crate) mod image_grip;
 pub mod ime_filter;
 #[cfg(feature = "kanban")]
 pub mod kanban;
@@ -28,12 +29,12 @@ pub mod pdf;
 pub mod perf;
 pub mod platform_egui;
 pub mod preview;
+pub mod regex_help;
 pub mod scrollsync_egui;
 pub mod settings;
 pub mod sidebar;
 pub(crate) mod skeleton;
 pub mod state;
-pub mod regex_help;
 pub mod statusbar;
 pub mod sysfont;
 pub mod tab_ui;
