@@ -89,6 +89,10 @@ pub struct PdfSearchMatch {
 }
 
 impl PageText {
+    pub fn has_text(&self) -> bool {
+        self.text.chars().any(|c| !c.is_whitespace())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.chars.is_empty()
     }

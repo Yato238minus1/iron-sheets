@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::state::AppState;
 use egui::{Color32, Key, Rect, Sense, TextureHandle, TextureOptions, pos2, vec2};
 use iron_sheets_app_core::command::Command;
-use iron_sheets_app_core::i18n::{fill, tr};
+use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tabs::PdfTarget;
 use iron_sheets_core::links::format_pdf_wikilink;
 use render::{PdfError, PdfMeta, PdfWorker, RenderKey, SearchJobSpec, WantedRender, WorkerMsg};
@@ -28,6 +28,7 @@ type MemoryPdf = (u64, Arc<Vec<u8>>);
 
 const EMBED_SLOT_BIT: u64 = 1 << 62;
 const EMBED_SLOT_KEEP_FRAMES: u64 = 300;
+const KEY_LINE_STEP: f32 = 40.0;
 
 pub enum PdfEmbedStatus {
     Loading,
@@ -139,6 +140,8 @@ pub struct PdfFindState {
     pub total_pages: usize,
     pub pending_jump: bool,
     pub pending_scroll_match: Option<PdfSearchMatch>,
+    pub has_text: bool,
+    pub failed_pages: usize,
 }
 
 impl PdfFindState {
@@ -181,6 +184,18 @@ impl PdfFindState {
         self.scanned_pages = 0;
         self.pending_jump = true;
         self.pending_scroll_match = None;
+        self.has_text = false;
+        self.failed_pages = 0;
+    }
+
+    pub fn no_text(&self) -> bool {
+        !self.query.is_empty()
+            && !self.scanning
+            && !self.has_text
+            && self.failed_pages == 0
+            && self.started_search_id != 0
+            && self.total_pages > 0
+            && self.scanned_pages >= self.total_pages
     }
 
     pub fn go(&mut self, step: isize) {
@@ -321,6 +336,7 @@ pub struct PdfPreview {
     tabs: FxHashMap<u64, PdfTabState>,
     embed_slots: FxHashMap<u64, (PathBuf, u64)>,
     dark_invert_by_path: FxHashMap<PathBuf, bool>,
+    pub professional: bool,
     worker: Option<PdfWorker>,
     worker_error: Option<String>,
     next_gen: u64,
@@ -489,7 +505,7 @@ impl PdfPreview {
     }
 
     pub fn embed_invert(&self, path: &Path) -> bool {
-        self.dark_invert_by_path.get(path).copied().unwrap_or(false)
+        !self.professional && self.dark_invert_by_path.get(path).copied().unwrap_or(false)
     }
 
     pub fn embed_is_current(
@@ -752,6 +768,7 @@ impl PdfPreview {
                     generation,
                     search_id,
                     items,
+                    failed,
                     scanned,
                     total,
                     done,
@@ -766,6 +783,9 @@ impl PdfPreview {
                         t.find.open && t.find.doc_gen == generation && t.find.search_id == search_id
                     });
                     for item in items {
+                        if tab_matches && let Some(tab_st) = self.tabs.get_mut(&tab_id) {
+                            tab_st.find.has_text |= item.has_text;
+                        }
                         if let Some(pt) = item.text {
                             doc.page_texts.insert(item.page_idx, pt);
                         }
@@ -777,6 +797,7 @@ impl PdfPreview {
                         }
                     }
                     if tab_matches && let Some(tab_st) = self.tabs.get_mut(&tab_id) {
+                        tab_st.find.failed_pages += failed;
                         tab_st.find.scanned_pages = scanned;
                         tab_st.find.total_pages = total;
                         tab_st.find.scanning = !done;
@@ -1005,6 +1026,8 @@ impl PdfPreview {
 
         let page_count = self.page_count(&path);
 
+        let professional = state.config.professional;
+        self.professional = professional;
         toolbar(
             ui,
             tab_id,
@@ -1012,11 +1035,13 @@ impl PdfPreview {
             &mut tab_st,
             page_count,
             &mut commands,
-            &mut copy_page_link,
-            &mut copy_sel_link,
+            (&mut copy_page_link, &mut copy_sel_link),
+            professional,
         );
+        let chosen_invert = tab_st.dark_invert;
+        tab_st.dark_invert = chosen_invert && !professional;
         self.dark_invert_by_path
-            .insert(path.clone(), tab_st.dark_invert);
+            .insert(path.clone(), chosen_invert);
         ui.separator();
 
         if tab_st.find.open {
@@ -1196,7 +1221,7 @@ impl PdfPreview {
                     .or(tab_st.pos)
                     .or(saved.map(|v| v.page))
                     .unwrap_or(0.0),
-                invert: tab_st.dark_invert,
+                invert: chosen_invert,
                 x: tab_st
                     .pending_x
                     .or(tab_st.last_viewport.map(|v| v.min.x))
@@ -1204,6 +1229,7 @@ impl PdfPreview {
                     .unwrap_or(0.0),
             });
         }
+        tab_st.dark_invert = chosen_invert;
         self.tabs.insert(tab_id, tab_st);
         state.commands.extend(commands);
     }
@@ -1217,8 +1243,8 @@ fn toolbar(
     tab_st: &mut PdfTabState,
     page_count: Option<usize>,
     commands: &mut Vec<Command>,
-    copy_page_link: &mut bool,
-    copy_sel_link: &mut bool,
+    (copy_page_link, copy_sel_link): (&mut bool, &mut bool),
+    professional: bool,
 ) {
     ui.horizontal(|ui| {
         ui.add_space(4.0);
@@ -1358,9 +1384,10 @@ fn toolbar(
 
         ui.separator();
 
-        if crate::icons::toggle(ui, Icon::Contrast, tr("Invert"), tab_st.dark_invert)
-            .on_hover_text(tr("Invert page colors for dark mode"))
-            .clicked()
+        if !professional
+            && crate::icons::toggle(ui, Icon::Contrast, tr("Invert"), tab_st.dark_invert)
+                .on_hover_text(tr("Invert page colors for dark mode"))
+                .clicked()
         {
             tab_st.dark_invert = !tab_st.dark_invert;
         }
@@ -1470,7 +1497,25 @@ fn find_bar(
         }
 
         let label = find.label();
-        if find.scanning {
+        if find.failed_pages > 0 && !find.scanning {
+            let failed = trn(
+                "{n} page unreadable",
+                "{n} pages unreadable",
+                find.failed_pages,
+            );
+            ui.label(
+                egui::RichText::new(format!("{label} · {failed}"))
+                    .color(ui.visuals().error_fg_color),
+            );
+            if ui.button(tr("Retry")).clicked() {
+                find.restart_search();
+            }
+        } else if find.no_text() {
+            ui.label(egui::RichText::new(tr("No text in this PDF")).weak())
+                .on_hover_text(tr(
+                    "This PDF has no text layer (for example a scan), so there is nothing to search",
+                ));
+        } else if find.scanning {
             ui.label(egui::RichText::new(label).weak().monospace());
         } else {
             ui.label(egui::RichText::new(label).monospace());
@@ -1559,10 +1604,13 @@ fn sync_find_with_doc(
     find.matches.clear();
     find.current = 0;
     find.total_pages = total_pages;
+    find.has_text = false;
+    find.failed_pages = 0;
 
     let mut missing_pages = Vec::new();
     for page_idx in 0..total_pages {
         if let Some(pt) = page_texts.peek(&page_idx) {
+            find.has_text |= pt.has_text();
             for char_range in search_page_text(pt, &find.query, find.case) {
                 find.matches.push(PdfSearchMatch {
                     page_idx,
@@ -1881,6 +1929,9 @@ fn draw_main_pages(
 
     let layout = compute_page_layout(page_sizes, eff_zoom);
     let horizontal = layout.max_width > pane_w + 1.0;
+    if is_active && ui.memory(|m| m.focused().is_none()) {
+        key_nav(ui, tab_st, layout.pages.len(), horizontal);
+    }
 
     let mut scroll = egui::ScrollArea::both()
         .id_salt((tab_id, "pdf_pages"))
@@ -2316,6 +2367,54 @@ fn draw_main_pages(
     }
 }
 
+fn key_nav(ui: &egui::Ui, tab_st: &mut PdfTabState, pages: usize, horizontal: bool) {
+    let Some(vp) = tab_st.last_viewport else {
+        return;
+    };
+    let pressed =
+        |k| ui.input_mut(|i| i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, k));
+    let (cur, last) = (tab_st.current_page, pages.saturating_sub(1));
+    let page = if pressed(Key::Home) {
+        Some(0)
+    } else if pressed(Key::End) {
+        Some(last)
+    } else if pressed(Key::PageUp) || (!horizontal && pressed(Key::ArrowLeft)) {
+        Some(cur.saturating_sub(1))
+    } else if pressed(Key::PageDown) || (!horizontal && pressed(Key::ArrowRight)) {
+        Some((cur + 1).min(last))
+    } else {
+        None
+    };
+    if let Some(p) = page {
+        tab_st.current_page = p;
+        tab_st.page_input = (p + 1).to_string();
+        tab_st.pending_scroll_page = Some(p);
+        tab_st.pending_thumb_scroll = Some(p);
+        return;
+    }
+    let step = |back: Key, fwd: Key| {
+        if pressed(back) {
+            -KEY_LINE_STEP
+        } else if pressed(fwd) {
+            KEY_LINE_STEP
+        } else {
+            0.0
+        }
+    };
+    let dy = step(Key::ArrowUp, Key::ArrowDown);
+    if dy != 0.0 {
+        tab_st.pending_offset = Some((vp.min.y + dy).max(0.0));
+    }
+    let dx = if horizontal {
+        step(Key::ArrowLeft, Key::ArrowRight)
+    } else {
+        0.0
+    };
+    if dx != 0.0 {
+        tab_st.pending_x = Some((vp.min.x + dx).max(0.0));
+    }
+}
+
 fn page_screen_rect(
     layout: &PageLayout,
     content_rect: Rect,
@@ -2507,6 +2606,26 @@ fn draw_failed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_text_needs_every_page_read() {
+        let mut f = PdfFindState {
+            query: "x".into(),
+            started_search_id: 1,
+            total_pages: 2,
+            scanned_pages: 2,
+            ..Default::default()
+        };
+        assert!(f.no_text());
+        f.failed_pages = 1;
+        assert!(!f.no_text(), "an unreadable page may hold text");
+        f.failed_pages = 0;
+        f.has_text = true;
+        assert!(!f.no_text());
+        f.has_text = false;
+        f.scanning = true;
+        assert!(!f.no_text(), "not before the scan ends");
+    }
 
     #[test]
     fn worker_loads_multipage_pdf_and_reports_inflight() {
