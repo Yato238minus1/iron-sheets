@@ -1381,7 +1381,7 @@ fn inline_math_style(
     let mut tall = false;
     for (r, look, k) in live.inline_looks(start, end) {
         match (look, live.metrics) {
-            (super::live::Look::Math(bm, s), Some((l, a, nbsp))) => {
+            (super::live::Look::Math(bm, s, ..), Some((l, a, nbsp))) => {
                 let (l, a, b) = (l * k, a * k, bm.baseline_pt * 4.0 / 3.0);
                 let rh = l.max(l + 2.0 * (b - a)).max(2.0 * (s.y - b) + 2.0 * a - l);
                 restyle_range(secs, &r, conceal);

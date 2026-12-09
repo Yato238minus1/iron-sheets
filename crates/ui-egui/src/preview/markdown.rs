@@ -735,6 +735,7 @@ fn get_layout(
             mermaid: c.mermaid,
             mermaid_hold: dv.hold,
             mermaid_ordinal: layout::mermaid_ordinal(doc, i),
+            block_index: i,
             nbsp_ratio: c.nbsp_ratio,
             ppp,
             embeds: &mut c.embeds,
@@ -914,6 +915,24 @@ struct MathKind {
     tip: bool,
     block: bool,
     inline: bool,
+}
+
+pub(crate) fn error_badge(painter: &egui::Painter, r: Rect, row_h: f32) -> Rect {
+    let d = (row_h * 0.45).clamp(8.0, 14.0);
+    let c = pos2(r.right() + d * 0.25, r.top() + d * 0.25);
+    painter.circle_filled(c, d / 2.0, layout::ERROR_RED);
+    painter.text(
+        c,
+        Align2::CENTER_CENTER,
+        "!",
+        egui::FontId::proportional(d * 0.85),
+        Color32::WHITE,
+    );
+    Rect::from_center_size(c, vec2(d, d))
+}
+
+fn st_row(g: &Galley) -> f32 {
+    g.rows.first().map_or(16.0, |r| r.size.y)
 }
 
 fn math_kind(
@@ -1222,12 +1241,12 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         let Some(mut rect) = slot_rect(&tb.galley, s, pos) else {
             continue;
         };
-        if matches!(s.content, SlotContent::Math(_)) {
+        if matches!(s.content, SlotContent::Math(..)) {
             rect = pixel_snap(rect, ctx.pixels_per_point());
         }
         let tex = match &s.content {
             SlotContent::Text => None,
-            SlotContent::Math(bm) => Some(tex_for_math(pc, &ctx, bm)),
+            SlotContent::Math(bm, _) => Some(tex_for_math(pc, &ctx, bm)),
             SlotContent::Image(p) => {
                 pc.images.hint(p, rect.width() * ctx.pixels_per_point());
                 pc.images.texture(p).map(|t| t.id())
@@ -1246,7 +1265,15 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
             pc.hits.push((rect, "slot".into()));
             match &s.content {
                 SlotContent::Text => {}
-                SlotContent::Math(bm) => math_kind(ui, pc, rect, bm, false),
+                SlotContent::Math(bm, err) => {
+                    math_kind(ui, pc, rect, bm, false);
+                    if let Some(e) = err {
+                        let b = error_badge(ui.painter(), rect, st_row(&tb.galley));
+                        pc.hits.push((b, "math-error".into()));
+                        ui.interact(b.union(rect), id.with(("math-err", s.ch)), Sense::hover())
+                            .on_hover_text(&**e);
+                    }
+                }
                 SlotContent::Image(p) => {
                     let linked = tb.links.iter().any(|l| {
                         matches!(l.action, LinkAction::Target(_)) && l.chars.contains(&s.ch)
@@ -1595,7 +1622,7 @@ fn paint_block(
             ui.painter()
                 .hline(bx..=right, by + 5.0, Stroke::new(1.5, st.rule));
         }
-        Body::Math { bm, w, h } => {
+        Body::Math { bm, w, h, err } => {
             let ctx = ui.ctx().clone();
             let t = tex_for_math(pc, &ctx, bm);
             pc.painted += 1;
@@ -1629,6 +1656,13 @@ fn paint_block(
                     ctx.set_cursor_icon(CursorIcon::Text);
                 }
                 pc.hits.push((g, "math-glyph".into()));
+            }
+            if let Some(e) = err {
+                let er = Rect::from_min_size(pos2(bx, r.bottom() + 4.0), e.line.size());
+                ui.painter().galley(er.min, e.line.clone(), layout::ERROR_RED);
+                pc.hits.push((er, "math-error".into()));
+                ui.interact(er, id.with("math-err"), Sense::hover())
+                    .on_hover_text(&*e.full);
             }
         }
         Body::Embed(e) => {

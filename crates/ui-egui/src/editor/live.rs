@@ -52,7 +52,7 @@ pub(super) fn revealed(reveal: &[Range<usize>], start: usize, end: usize) -> boo
 pub(super) enum Look {
     Source,
     Waiting(Vec2),
-    Math(Arc<MathBitmap>, Vec2),
+    Math(Arc<MathBitmap>, Vec2, Option<Arc<str>>, bool),
     Image(PathBuf, Vec2),
     Diagram(PathBuf, Vec2, bool),
     #[cfg(feature = "pdf-view")]
@@ -75,7 +75,9 @@ impl PartialEq for Look {
         match (self, o) {
             (Look::Source, Look::Source) => true,
             (Look::Waiting(a), Look::Waiting(b)) => a == b,
-            (Look::Math(a, s), Look::Math(b, t)) => a.key == b.key && s == t,
+            (Look::Math(a, s, e, p), Look::Math(b, t, f, q)) => {
+                a.key == b.key && s == t && e == f && p == q
+            }
             (Look::Image(a, s), Look::Image(b, t)) => a == b && s == t,
             (Look::Diagram(a, s, p), Look::Diagram(b, t, q)) => a == b && s == t && p == q,
             #[cfg(feature = "pdf-view")]
@@ -118,7 +120,7 @@ impl PartialEq for Look {
 impl Look {
     fn height(&self) -> Option<f32> {
         match self {
-            Look::Waiting(s) | Look::Math(_, s) | Look::Image(_, s) | Look::Diagram(_, s, _) => {
+            Look::Waiting(s) | Look::Math(_, s, ..) | Look::Image(_, s) | Look::Diagram(_, s, _) => {
                 Some(s.y + 2.0 * PAD)
             }
             #[cfg(feature = "pdf-view")]
@@ -360,7 +362,7 @@ impl Live {
         u.hash(&mut h);
         for (_, l, _) in self.inline_looks(start, end) {
             match l {
-                Look::Math(bm, _) => bm.key,
+                Look::Math(bm, _, e, _) => bm.key ^ u64::from(e.is_some()),
                 Look::Failed(_) => 1,
                 _ => 0,
             }
@@ -416,7 +418,7 @@ impl Live {
         let side = ui.spacing().interact_size.y;
         let right_of = |x: f32| egui::pos2((x + 6.0).min(rect.right() - side), rect.top() + PAD);
         match self.looks.get(&self.look_key(b, key))? {
-            Look::Math(_, size) => Some(right_of(
+            Look::Math(_, size, ..) => Some(right_of(
                 rect.left() + ((rect.width() - size.x) / 2.0).max(0.0) + size.x,
             )),
             Look::Diagram(_, size, _) => Some(right_of(rect.left() + size.x)),
@@ -767,7 +769,10 @@ impl Live {
             }
             let image = matches!(b.kind, BlockKind::Image { .. });
             if self.looks.get(key).is_some_and(|l| {
-                let busy = matches!(l, Look::Waiting(_) | Look::Diagram(_, _, true));
+                let busy = matches!(
+                    l,
+                    Look::Waiting(_) | Look::Diagram(_, _, true) | Look::Math(.., true)
+                );
                 #[cfg(feature = "pdf-view")]
                 let busy = busy || matches!(l, Look::Pdf { pending: true, .. });
                 !busy
@@ -798,7 +803,13 @@ impl Live {
                 BlockKind::Embed { .. } => {
                     Look::Embed(super::embed::default_height(env.style.line_height))
                 }
-                BlockKind::Math { source } => math_look(&text[source.clone()], true, 1.0, env),
+                BlockKind::Math { source } => {
+                    let nth = self.blocks[..i + j]
+                        .iter()
+                        .filter(|x| matches!(x.0.kind, BlockKind::Math { .. }))
+                        .count();
+                    math_look(&text[source.clone()], true, 1.0, nth, env)
+                }
                 BlockKind::Image { src, alt, wiki } => {
                     match image_look(&text[src.clone()], &text[alt.clone()], *wiki, *key, env) {
                         Some(l) => {
@@ -827,15 +838,15 @@ impl Live {
         let near = self.inline[i..]
             .iter()
             .take_while(|f| f.0.start <= window.end);
-        let todo: Vec<(Range<usize>, u64, u8)> = near
-            .filter(|(r, k, _)| {
+        let todo: Vec<_> = (i..)
+            .zip(near.cloned())
+            .filter(|(_, (r, k, _))| {
                 !revealed(&self.reveal, r.start, r.end)
                     && self
                         .math
                         .get(k)
-                        .is_none_or(|l| matches!(l, Look::Waiting(_)))
+                        .is_none_or(|l| matches!(l, Look::Waiting(_) | Look::Math(.., true)))
             })
-            .cloned()
             .collect();
         if todo.is_empty() {
             return false;
@@ -863,11 +874,12 @@ impl Live {
             }));
         }
         let mut changed = false;
-        for (r, k, level) in todo {
+        for (nth, (r, k, level)) in todo {
             let look = math_look(
                 text[r.start + 1..r.end - 1].trim(),
                 false,
                 heading_scale(level),
+                nth,
                 env,
             );
             if self.math.get(&k) != Some(&look) {
@@ -989,7 +1001,7 @@ impl Live {
         match (&b.kind, self.looks.get(key)) {
             (_, Some(Look::Failed(e))) => Some(e.clone()),
             _ if start != b.range.start => None,
-            (_, Some(Look::Math(bm, size))) => {
+            (_, Some(Look::Math(bm, size, err, pending))) => {
                 let tex = math_texture(p.textures, ui.ctx(), bm);
                 let r = crate::preview::markdown::pixel_snap(
                     Rect::from_min_size(centred(size.x), *size),
@@ -1002,7 +1014,14 @@ impl Live {
                     Color32::WHITE,
                 );
                 p.painted += 1;
-                None
+                if *pending {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                if err.is_some() {
+                    crate::preview::markdown::error_badge(p.painter, r, self.row_h);
+                }
+                err.clone()
             }
             (kind, Some(Look::Image(path, size))) => {
                 let mut r = Rect::from_min_size(left, *size);
@@ -1239,7 +1258,7 @@ impl Live {
         for (r, look, k) in self.inline_looks(unit.start, unit.end) {
             let (l, a) = (l * k, a * k);
             match look {
-                Look::Math(bm, size) => {
+                Look::Math(bm, size, e, pending) => {
                     let c = g.pos_from_cursor(egui::text::CCursor {
                         prefer_next_row: true,
                         ..egui::text::CCursor::new(
@@ -1259,6 +1278,14 @@ impl Live {
                         Color32::WHITE,
                     );
                     p.painted += 1;
+                    if *pending {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                    if e.is_some() {
+                        crate::preview::markdown::error_badge(p.painter, rect, l);
+                        err = e.clone();
+                    }
                 }
                 Look::Failed(e) => err = Some(e.clone()),
                 _ => {}
@@ -1721,19 +1748,25 @@ fn edit_button(ui: &egui::Ui, at: egui::Pos2, start: usize) -> bool {
     resp.on_hover_text(tr("Edit source")).clicked()
 }
 
-fn math_look(source: &str, display: bool, scale: f32, env: &LookEnv<'_>) -> Look {
+fn math_look(source: &str, display: bool, scale: f32, nth: usize, env: &LookEnv<'_>) -> Look {
     let size = env.style.font_id.size * scale;
     let pt = size * 0.75 * if display { 1.2 } else { 1.0 };
-    match env.math.math(
+    let slot = std::hash::BuildHasher::hash_one(
+        &rustc_hash::FxBuildHasher,
+        ("live-math", env.note, env.tab, display, nth),
+    );
+    let held = env.math.math_in_slot(
+        slot,
         source,
         display,
         pt,
         color_rgba(env.style.text),
         env.ppp * 4.0 / 3.0,
-    ) {
+    );
+    match held.result {
         MathResult::Ready(bm) => {
             let s = egui::vec2(bm.size_pt[0], bm.size_pt[1]) * (4.0 / 3.0);
-            Look::Math(bm, s)
+            Look::Math(bm, s, held.error, held.pending)
         }
         MathResult::Pending => Look::Waiting(egui::vec2(
             env.width.min(240.0),
