@@ -23,6 +23,7 @@ pub struct TypewriterOverlay {
     slot: Arc<Mutex<TwGlSlot>>,
     smooth_y: Option<f32>,
     last_time: Option<f64>,
+    sim_time: f32,
     was_active: bool,
     intro_until: Option<f64>,
 }
@@ -44,6 +45,8 @@ struct TwDrawParams {
     col_w: f32,
     bg: [f32; 3],
     beam: [f32; 3],
+    time: f32,
+    dark: f32,
 }
 
 pub struct TypewriterGl {
@@ -126,6 +129,12 @@ impl TypewriterGl {
             if let Some(loc) = gl.get_uniform_location(self.prog, "u_beam") {
                 gl.uniform_3_f32(Some(&loc), p.beam[0], p.beam[1], p.beam[2]);
             }
+            if let Some(loc) = gl.get_uniform_location(self.prog, "u_time") {
+                gl.uniform_1_f32(Some(&loc), p.time);
+            }
+            if let Some(loc) = gl.get_uniform_location(self.prog, "u_dark") {
+                gl.uniform_1_f32(Some(&loc), p.dark);
+            }
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_vertex_array(None);
@@ -203,6 +212,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         None => 0.0,
     };
     state.ui.typewriter.last_time = Some(now_s);
+    if anim_on && dark {
+        state.ui.typewriter.sim_time = (state.ui.typewriter.sim_time + dt) % 10_000.0;
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
 
     let y = match state.ui.typewriter.smooth_y {
         Some(prev) if anim_on => {
@@ -241,6 +254,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let use_gl = state.ui.has_gl
         && !matches!(&*state.ui.typewriter.slot.lock(), TwGlSlot::Failed);
 
+    let sim_time = state.ui.typewriter.sim_time;
     if use_gl {
         let params = TwDrawParams {
             size: [rect.width().max(1.0), rect.height().max(1.0)],
@@ -249,6 +263,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             col_w,
             bg: bg_f,
             beam: beam_f,
+            time: sim_time,
+            dark: if dark { 1.0 } else { 0.0 },
         };
         let slot = state.ui.typewriter.slot.clone();
         ui.painter_at(rect).add(egui::Shape::Callback(egui::PaintCallback {
@@ -276,6 +292,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             col_w,
             bg,
             beam_f,
+            sim_time,
+            dark,
         );
     }
 
@@ -312,6 +330,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 pub fn reset_inactive(state: &mut AppState) {
     state.ui.typewriter.was_active = false;
     state.ui.typewriter.smooth_y = None;
+    state.ui.typewriter.last_time = None;
+    state.ui.typewriter.sim_time = 0.0;
     state.ui.typewriter.intro_until = None;
 }
 
@@ -372,9 +392,9 @@ fn spotlight_eval(
 ) -> (f32, f32) {
     let dy_up = anchor.y - py;
     let t_w = (dy_up / 210.0).clamp(0.0, 1.0);
-    let half_w = col_w * (0.48 + (0.68 - 0.48) * t_w);
+    let half_w = col_w * (0.64 + 0.16 * t_w);
     let x_norm = (px - col_cx).abs() / half_w.max(40.0);
-    let horiz = 1.0 - smoothstep(0.62, 1.08, x_norm);
+    let horiz = 1.0 - smoothstep(0.84, 1.38, x_norm);
 
     let above_light = if dy_up >= 0.0 {
         smoothstep(215.0, 14.0, dy_up).powf(1.35)
@@ -390,20 +410,166 @@ fn spotlight_eval(
     let light = (line_light.max(above_light.max(below_light)) * horiz).clamp(0.0, 1.0);
     let darkness = 1.0 - light;
 
-    let bh = 1.0 - smoothstep(0.0, 1.05, x_norm);
+    let bh = 1.0 - smoothstep(0.0, 1.28, x_norm);
     let beam_horiz = bh * bh;
     let beam_up = smoothstep(-22.0, 16.0, dy_up)
         * smoothstep(215.0, 12.0, dy_up)
         * (-dy_up.max(0.0) * 0.0065).exp();
-    let cdx = (px - anchor.x) / 135.0;
+    let cdx = (px - anchor.x) / 180.0;
     let cdy = dy_up / 38.0;
     let r2 = cdx * cdx + cdy * cdy;
     let cg = 1.0 - smoothstep(0.0, 1.6, r2);
     let caret_glow = cg * cg;
-    let beam = (beam_up * beam_horiz * 0.22 + caret_glow * 0.13) * (1.0 - darkness * darkness);
+    let beam = (beam_up * beam_horiz * 0.22 + caret_glow * 0.12) * (1.0 - darkness * darkness);
     (darkness, beam)
 }
 
+#[inline]
+fn hash21(x: f32, y: f32) -> f32 {
+    let mut p3x = (x * 0.1031).fract();
+    let mut p3y = (y * 0.1031).fract();
+    let mut p3z = (x * 0.1031).fract();
+    let dot = p3x * (p3y + 33.33) + p3y * (p3z + 33.33) + p3z * (p3x + 33.33);
+    p3x += dot;
+    p3y += dot;
+    p3z += dot;
+    ((p3x + p3y) * p3z).fract().abs()
+}
+
+fn add_sparkle_dot(mesh: &mut egui::Mesh, center: Pos2, rad: f32, col: Color32) {
+    let c_idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(center, col);
+    let rim = Color32::TRANSPARENT;
+    let r0 = mesh.vertices.len() as u32;
+    for (dx, dy) in [(0.0, -rad), (rad, 0.0), (0.0, rad), (-rad, 0.0)] {
+        mesh.colored_vertex(center + egui::vec2(dx, dy), rim);
+    }
+    for i in 0..4u32 {
+        mesh.add_triangle(c_idx, r0 + i, r0 + (i + 1) % 4);
+    }
+}
+
+fn add_sparkle_star4(mesh: &mut egui::Mesh, center: Pos2, rad: f32, col: Color32) {
+    let c_idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(center, col);
+    let inner_col = col.gamma_multiply(0.45);
+    let in_r = rad * 0.22;
+    let rim = Color32::TRANSPARENT;
+    let r0 = mesh.vertices.len() as u32;
+    for i in 0..8 {
+        let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+        let (r, c) = if i % 2 == 0 {
+            (rad, rim)
+        } else {
+            (in_r, inner_col)
+        };
+        mesh.colored_vertex(center + egui::vec2(ang.cos(), ang.sin()) * r, c);
+    }
+    for i in 0..8u32 {
+        mesh.add_triangle(c_idx, r0 + i, r0 + (i + 1) % 8);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_dark_sparkles(
+    painter: &egui::Painter,
+    rect: Rect,
+    anchor: Pos2,
+    col_cx: f32,
+    col_w: f32,
+    beam_col: [f32; 3],
+    time: f32,
+) {
+    let br = (beam_col[0] * 255.0).round().clamp(0.0, 255.0) as u8;
+    let bg_c = (beam_col[1] * 255.0).round().clamp(0.0, 255.0) as u8;
+    let bb = (beam_col[2] * 255.0).round().clamp(0.0, 255.0) as u8;
+    let cool = Color32::from_rgb(
+        ((beam_col[0] * 0.40 + 0.60 * 0.78) * 255.0).round() as u8,
+        ((beam_col[1] * 0.40 + 0.60 * 0.85) * 255.0).round() as u8,
+        ((beam_col[2] * 0.40 + 0.60 * 1.00) * 255.0).round() as u8,
+    );
+    let warm = Color32::from_rgb(br, bg_c, bb);
+
+    let mut mesh = egui::Mesh::default();
+
+    let cell1 = 58.0f32;
+    let drift1 = time * 3.2;
+    let c0 = (rect.left() / cell1).floor() as i32;
+    let c1 = (rect.right() / cell1).ceil() as i32;
+    let r0 = ((rect.top() + drift1) / cell1).floor() as i32;
+    let r1 = ((rect.bottom() + drift1) / cell1).ceil() as i32;
+    for ry in r0..=r1 {
+        for rx in c0..=c1 {
+            let fx = rx as f32;
+            let fy = ry as f32;
+            let seed = hash21(fx * 1.37 + 11.3, fy * 2.19 + 5.7);
+            if seed <= 0.78 {
+                continue;
+            }
+            let jx = hash21(fx + 31.1, fy + 17.9);
+            let jy = hash21(fx + 7.3, fy + 53.7);
+            let sx = (fx + 0.18 + 0.64 * jx) * cell1;
+            let sy = (fy + 0.18 + 0.64 * jy) * cell1 - drift1;
+            if !rect.contains(pos2(sx, sy)) {
+                continue;
+            }
+            let (darkness, _) = spotlight_eval(sx, sy, anchor, col_cx, col_w);
+            let zone = smoothstep(0.66, 0.96, darkness);
+            if zone <= 0.01 {
+                continue;
+            }
+            let phase = seed * std::f32::consts::TAU * 7.0;
+            let tw = 0.30 + 0.70 * (0.5 + 0.5 * (time * (0.65 + seed * 0.85) + phase).sin()).powf(2.2);
+            let alpha = ((22.0 + 48.0 * jx) * zone * tw).round().clamp(0.0, 255.0) as u8;
+            if alpha >= 4 {
+                let rad = 1.6 + 1.1 * jy;
+                add_sparkle_dot(&mut mesh, pos2(sx, sy), rad, cool.gamma_multiply(alpha as f32 / 255.0));
+            }
+        }
+    }
+
+    let cell2 = 136.0f32;
+    let drift2 = time * 1.8;
+    let c2_0 = (rect.left() / cell2).floor() as i32;
+    let c2_1 = (rect.right() / cell2).ceil() as i32;
+    let r2_0 = ((rect.top() + drift2) / cell2).floor() as i32;
+    let r2_1 = ((rect.bottom() + drift2) / cell2).ceil() as i32;
+    for ry in r2_0..=r2_1 {
+        for rx in c2_0..=c2_1 {
+            let fx = rx as f32 + 19.0;
+            let fy = ry as f32 + 41.0;
+            let seed = hash21(fx * 2.13, fy * 1.71);
+            if seed <= 0.82 {
+                continue;
+            }
+            let jx = hash21(fx + 43.1, fy + 13.7);
+            let jy = hash21(fx + 29.3, fy + 61.9);
+            let sx = (rx as f32 + 0.22 + 0.56 * jx) * cell2;
+            let sy = (ry as f32 + 0.22 + 0.56 * jy) * cell2 - drift2;
+            if !rect.contains(pos2(sx, sy)) {
+                continue;
+            }
+            let (darkness, _) = spotlight_eval(sx, sy, anchor, col_cx, col_w);
+            let zone = smoothstep(0.70, 0.98, darkness);
+            if zone <= 0.01 {
+                continue;
+            }
+            let phase = seed * std::f32::consts::TAU * 9.0;
+            let tw = 0.24 + 0.76 * (0.5 + 0.5 * (time * (0.50 + seed * 0.70) + phase).sin()).powf(2.6);
+            let alpha = ((26.0 + 66.0 * jy) * zone * tw).round().clamp(0.0, 255.0) as u8;
+            if alpha >= 4 {
+                let rad = 4.6 + 2.8 * jx;
+                add_sparkle_star4(&mut mesh, pos2(sx, sy), rad, warm.gamma_multiply(alpha as f32 / 255.0));
+            }
+        }
+    }
+
+    if !mesh.indices.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_cpu_fallback(
     painter: &egui::Painter,
     rect: Rect,
@@ -412,20 +578,22 @@ fn paint_cpu_fallback(
     col_w: f32,
     bg: Color32,
     beam_col: [f32; 3],
+    time: f32,
+    dark: bool,
 ) {
-    let hw_in = (col_w * 0.34).min(rect.width() * 0.44);
-    let hw_mid = (col_w * 0.50).min(rect.width() * 0.47);
-    let hw_out = (col_w * 0.72).min(rect.width() * 0.5);
+    let hw_edge = (col_w * 0.50).min(rect.width() * 0.46);
+    let hw_soft = (col_w * 0.68).min(rect.width() * 0.48);
+    let hw_out = (col_w * 0.96).min(rect.width() * 0.5);
     let xs_raw = [
         rect.left(),
         (col_cx - hw_out).max(rect.left()),
-        (col_cx - hw_mid).max(rect.left()),
-        (col_cx - hw_in).max(rect.left()),
-        col_cx - hw_in * 0.45,
+        (col_cx - hw_soft).max(rect.left()),
+        (col_cx - hw_edge).max(rect.left()),
+        col_cx - hw_edge * 0.5,
         col_cx,
-        col_cx + hw_in * 0.45,
-        (col_cx + hw_in).min(rect.right()),
-        (col_cx + hw_mid).min(rect.right()),
+        col_cx + hw_edge * 0.5,
+        (col_cx + hw_edge).min(rect.right()),
+        (col_cx + hw_soft).min(rect.right()),
         (col_cx + hw_out).min(rect.right()),
         rect.right(),
     ];
@@ -504,6 +672,9 @@ fn paint_cpu_fallback(
     }
     painter.add(egui::Shape::mesh(mask_mesh));
     painter.add(egui::Shape::mesh(beam_mesh));
+    if dark {
+        paint_dark_sparkles(painter, rect, anchor, col_cx, col_w, beam_col, time);
+    }
 }
 
 const TW_VERT: &str = r#"
@@ -525,12 +696,58 @@ uniform float u_col_cx;
 uniform float u_col_w;
 uniform vec3 u_bg;
 uniform vec3 u_beam;
+uniform float u_time;
+uniform float u_dark;
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float pinpoints_layer(vec2 px, float cell, float density, float drift) {
+    vec2 g = (px + vec2(0.0, drift)) / cell;
+    vec2 id = floor(g);
+    vec2 f = fract(g);
+    float seed = hash12(id * vec2(1.37, 2.19) + vec2(11.3, 5.7));
+    float active = step(density, seed);
+    vec2 rnd = hash22(id + vec2(31.1, 17.9));
+    vec2 c = 0.18 + 0.64 * rnd;
+    vec2 d = f - c;
+    float d2 = dot(d, d);
+    float tw = 0.30 + 0.70 * pow(0.5 + 0.5 * sin(u_time * (0.65 + seed * 0.85) + seed * 43.98), 2.2);
+    return active * exp(-d2 * 140.0) * smoothstep(0.025, 0.002, d2) * tw;
+}
+
+float glint_layer(vec2 px, float cell, float density, float drift) {
+    vec2 g = (px + vec2(0.0, drift)) / cell;
+    vec2 id = floor(g);
+    vec2 f = fract(g);
+    float seed = hash12(id * vec2(2.13, 1.71) + vec2(19.0, 41.0));
+    float active = step(density, seed);
+    vec2 rnd = hash22(id + vec2(43.1, 13.7));
+    vec2 c = 0.22 + 0.56 * rnd;
+    vec2 uv = f - c;
+    float dist = length(uv);
+    float core = exp(-dist * 26.0);
+    float sx = exp(-abs(uv.y) * 95.0) * exp(-abs(uv.x) * 16.0);
+    float sy = exp(-abs(uv.x) * 95.0) * exp(-abs(uv.y) * 16.0);
+    float mask = smoothstep(0.14, 0.02, dist);
+    float tw = 0.24 + 0.76 * pow(0.5 + 0.5 * sin(u_time * (0.50 + seed * 0.70) + seed * 56.55), 2.6);
+    return active * (core + (sx + sy) * 0.65) * mask * tw;
+}
 
 void main() {
     float dy_up = u_anchor.y - v_local_px.y;
-    float half_w = mix(u_col_w * 0.48, u_col_w * 0.68, clamp(dy_up / 210.0, 0.0, 1.0));
+    float half_w = mix(u_col_w * 0.64, u_col_w * 0.80, clamp(dy_up / 210.0, 0.0, 1.0));
     float x_norm = abs(v_local_px.x - u_col_cx) / max(half_w, 40.0);
-    float horiz = 1.0 - smoothstep(0.62, 1.08, x_norm);
+    float horiz = 1.0 - smoothstep(0.84, 1.38, x_norm);
 
     float above_light = step(0.0, dy_up) * pow(smoothstep(215.0, 14.0, dy_up), 1.35);
     float line_light = smoothstep(26.0, 6.0, abs(dy_up));
@@ -538,16 +755,48 @@ void main() {
     float light = clamp(max(line_light, max(above_light, below_light)) * horiz, 0.0, 1.0);
     float darkness = 1.0 - light;
 
-    float bh = 1.0 - smoothstep(0.0, 1.05, x_norm);
+    float bh = 1.0 - smoothstep(0.0, 1.28, x_norm);
     float beam_horiz = bh * bh;
     float beam_up = smoothstep(-22.0, 16.0, dy_up) * smoothstep(215.0, 12.0, dy_up) * exp(-max(dy_up, 0.0) * 0.0065);
-    float cdx = (v_local_px.x - u_anchor.x) / 135.0;
+    float cdx = (v_local_px.x - u_anchor.x) / 180.0;
     float cdy = dy_up / 38.0;
     float r2 = cdx * cdx + cdy * cdy;
     float cg = 1.0 - smoothstep(0.0, 1.6, r2);
     float caret_glow = cg * cg;
-    float beam = (beam_up * beam_horiz * 0.22 + caret_glow * 0.13) * (1.0 - darkness * darkness);
+    float beam = (beam_up * beam_horiz * 0.22 + caret_glow * 0.12) * (1.0 - darkness * darkness);
 
-    frag_color = vec4(u_bg * darkness + u_beam * beam, darkness);
+    float dark_zone = smoothstep(0.62, 0.96, darkness) * u_dark;
+    float mist = 0.012 * (0.5 + 0.5 * sin(v_local_px.x * 0.0042 + v_local_px.y * 0.0031 + u_time * 0.18));
+    float pins = pinpoints_layer(v_local_px, 58.0, 0.78, u_time * 3.2) * 0.24;
+    float glints = glint_layer(v_local_px, 136.0, 0.82, u_time * 1.8) * 0.34;
+    vec3 cool_tint = mix(vec3(0.76, 0.84, 1.0), u_beam, 0.35);
+    vec3 glint_tint = mix(vec3(0.88, 0.92, 1.0), u_beam, 0.72);
+    vec3 sparkle_col = dark_zone * (u_beam * mist + cool_tint * (pins + mist * 0.35) + glint_tint * glints);
+
+    frag_color = vec4(u_bg * darkness + u_beam * beam + sparkle_col, darkness);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spotlight_reaches_both_column_edges_and_hides_distant_lines() {
+        let col_cx = 640.0;
+        let col_w = TYPEWRITER_COL_W;
+        let anchor = pos2(col_cx - col_w * 0.45, 420.0);
+
+        let (d_left, _) = spotlight_eval(col_cx - col_w * 0.50, anchor.y, anchor, col_cx, col_w);
+        let (d_mid, _) = spotlight_eval(col_cx, anchor.y, anchor, col_cx, col_w);
+        let (d_right, _) = spotlight_eval(col_cx + col_w * 0.50, anchor.y, anchor, col_cx, col_w);
+        assert!(d_left < 0.01, "left edge darkness {d_left}");
+        assert!(d_mid < 0.01, "center darkness {d_mid}");
+        assert!(d_right < 0.01, "right edge darkness {d_right}");
+
+        let (d_above, _) = spotlight_eval(col_cx, anchor.y - 240.0, anchor, col_cx, col_w);
+        let (d_below, _) = spotlight_eval(col_cx, anchor.y + 60.0, anchor, col_cx, col_w);
+        assert!(d_above >= 0.999, "high above darkness {d_above}");
+        assert!(d_below >= 0.999, "far below darkness {d_below}");
+    }
+}
