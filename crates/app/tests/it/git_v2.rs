@@ -129,7 +129,7 @@ fn git_init_failure_shows_git_line_and_keeps_the_button() {
             .is_some_and(|o| o.op == "Init" && o.result.is_err())),
         "init failed"
     );
-    settle(&mut h);
+    wait_background_idle(&mut h);
     assert!(
         h.query_by_label("Initialize repository in notes").is_some(),
         "retry stays possible"

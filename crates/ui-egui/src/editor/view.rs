@@ -3021,6 +3021,12 @@ fn look_env<'a>(
     )
 }
 
+fn pinned_at_bottom(scroll: &PaneScroll) -> bool {
+    scroll.content_h > 0.0
+        && scroll.max_offset() > 0.0
+        && scroll.force.unwrap_or(scroll.offset) >= scroll.max_offset() - BOTTOM_SLACK
+}
+
 fn keep_place(
     env: &Env<'_>,
     lines: &LineCache,
@@ -3036,9 +3042,7 @@ fn keep_place(
         None
     };
     let new_max = (scroll.max_offset() + lines.content_height() - before_h).max(0.0);
-    let at_bottom = scroll.content_h > 0.0
-        && scroll.max_offset() > 0.0
-        && scroll.offset >= scroll.max_offset() - BOTTOM_SLACK;
+    let at_bottom = pinned_at_bottom(scroll);
     let target = match follow {
         Some(f) => {
             scroll.map = ScrollMap::from_lines(lines.line_source());
@@ -4471,6 +4475,21 @@ mod tests {
             origin: Origin::Command,
         };
         assert_eq!(shared(Some((3, 3)), &none, 9), (3, 3));
+    }
+
+    #[test]
+    fn a_pane_with_a_pending_scroll_away_from_the_end_is_not_pinned_there() {
+        let mut s = PaneScroll {
+            content_h: 2000.0,
+            viewport_h: 500.0,
+            offset: 1500.0,
+            ..Default::default()
+        };
+        assert!(pinned_at_bottom(&s));
+        s.force = Some(900.0);
+        assert!(!pinned_at_bottom(&s), "the sync's target wins over the old offset");
+        s.force = Some(1500.0);
+        assert!(pinned_at_bottom(&s));
     }
 
     #[test]

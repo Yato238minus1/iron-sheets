@@ -47,6 +47,7 @@ fn open(view: ViewMode, text: &str) -> (Fx, H, PathBuf) {
     });
     st(&mut h).commands.push(Command::SetViewMode(view));
     steps(&mut h, 800);
+    wait_background_idle(&mut h);
     assert_eq!(st(&mut h).tabs.active_tab().expect("tab").view, view);
     (fx, h, path)
 }
@@ -62,6 +63,7 @@ fn wheel_over(h: &mut H, x: f32, dy: f32) {
         source: egui::MouseWheelSource::Unknown,
     });
     steps(h, 600);
+    wait_background_idle(h);
 }
 
 struct Caret {

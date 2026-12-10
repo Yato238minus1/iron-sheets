@@ -508,8 +508,8 @@ fn worker(sh: Arc<Shared>) {
                         c.push_open_result(path, res);
                     }
                 }
-                sh.busy.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                 waker.wake();
+                sh.busy.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
             Work::Prefetch(path) => {
                 let newer = |sh: &Shared| {

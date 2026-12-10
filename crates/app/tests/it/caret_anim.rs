@@ -288,6 +288,7 @@ fn trail_options_change_the_smear() {
         fixture(&mut h, LONG);
         h.key_press(egui::Key::Home);
         run(&mut h, 30);
+        wait_background_idle(&mut h);
         smear_frames(&mut h, egui::Key::End)
     };
     let default = frames(|_| {});

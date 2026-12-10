@@ -2406,6 +2406,7 @@ pub(crate) fn image_size([iw, ih]: [u32; 2], want: Option<(f32, Option<f32>)>, w
     Vec2::new(sw, sh)
 }
 
+#[cfg(any(feature = "excalidraw", feature = "pdf-view"))]
 pub(crate) fn wiki_size(alt: &str) -> Option<(f32, Option<f32>)> {
     want_size(iron_sheets_md::imgsize::parse(alt))
 }

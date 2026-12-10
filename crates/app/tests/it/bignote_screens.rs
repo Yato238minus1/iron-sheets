@@ -127,6 +127,7 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     {
         let st = &mut h.state_mut().app().state;
+        st.indexer.wait_idle(std::time::Duration::from_secs(20));
         st.commands.push(Command::OpenPath {
             path,
             new_tab: true,
@@ -146,8 +147,11 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
     }
     h.step();
     let p0 = placeholders(&mut h);
-    for _ in 0..40 {
+    let mut n = 0;
+    while n < 40 || wants_immediate_repaint(&h) {
         h.step();
+        n += 1;
+        assert!(n < 400, "idle work never stopped");
     }
     let p1 = placeholders(&mut h);
     let total = text.matches('\n').count() + 1;

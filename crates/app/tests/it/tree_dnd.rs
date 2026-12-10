@@ -101,6 +101,39 @@ fn dropping_a_note_on_the_editor_inserts_a_link_at_the_pointer_then_undo() {
 }
 
 #[test]
+fn an_open_page_preview_does_not_take_a_press_beside_it() {
+    let (_fx, mut h, path) = setup();
+    let at = text(&mut h, &path).find("[[Ideas]]").expect("link") + 3;
+    let link = {
+        let st = &mut h.state_mut().app().state;
+        let id = st.tabs.active_tab().expect("tab").id;
+        st.ui.editor.caret_rect(id, at).expect("laid out")
+    };
+    h.event(Event::PointerMoved(link.center() + egui::vec2(3.0, 0.0)));
+    h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    let t0 = std::time::Instant::now();
+    while !(h.state_mut().app().state.ui.page_popup.is_open()
+        && h.query_by_label_contains("Loading").is_none())
+    {
+        assert!(t0.elapsed() < Duration::from_secs(10), "popup opens");
+        h.step();
+    }
+    let src = row(&h, "Reading.md");
+    h.event(Event::PointerMoved(src));
+    button(&mut h, src, true);
+    for i in 1..=4 {
+        h.event(Event::PointerMoved(src + egui::vec2(0.0, 6.0 * i as f32)));
+        h.step();
+    }
+    assert!(
+        h.state_mut().app().state.ui.files.dragging(),
+        "a press beside the open popup drags the tree row"
+    );
+    h.key_press(egui::Key::Escape);
+    button(&mut h, src, false);
+}
+
+#[test]
 fn dropping_an_image_inserts_an_embed() {
     let (_fx, mut h, path) = setup();
     let (src, r) = (row(&h, "picture.png"), editor_rect(&h));

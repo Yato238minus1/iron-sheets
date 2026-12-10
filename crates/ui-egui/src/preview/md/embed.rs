@@ -199,24 +199,31 @@ pub struct EmbedCache {
     jobs: Option<(Sender<Job>, Receiver<Reply>)>,
     ctx: Option<Context>,
     res_epoch: u64,
+    img_epoch: u64,
     last_gen: u64,
     last_scan: Option<Instant>,
 }
 
-fn has_image(b: &Block) -> bool {
-    let inl = |i: &Inlines| {
-        i.objects
-            .iter()
-            .any(|o| matches!(o.kind, ObjectKind::Image { .. }))
+fn any_image(b: &Block, mut f: impl FnMut(&str, bool) -> bool) -> bool {
+    let mut inl = |i: &Inlines| {
+        i.objects.iter().any(|o| match &o.kind {
+            ObjectKind::Image { src, wiki, .. } => f(src, *wiki),
+            _ => false,
+        })
     };
     match &b.kind {
-        BlockKind::Image { .. } => true,
+        BlockKind::Image { src, wiki, .. } => f(src, *wiki),
         BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => inl(i),
         BlockKind::Table { header, rows, .. } => {
             header.iter().chain(rows.iter().flatten()).any(inl)
         }
         _ => false,
     }
+}
+
+fn is_drawing(src: &str) -> bool {
+    iron_sheets_core::FileKind::from_path(Path::new(src.split('#').next().unwrap_or(src)))
+        == iron_sheets_core::FileKind::Excalidraw
 }
 
 impl EmbedCache {
@@ -227,13 +234,16 @@ impl EmbedCache {
     pub fn hash(&self, b: &Block) -> u64 {
         let slot = self.slot(b);
         let tracked = self.targets.get(&slot);
-        let embed_like = matches!(b.kind, BlockKind::Embed { .. }) || has_image(b);
-        if !embed_like && tracked.is_none() {
+        let embed = matches!(b.kind, BlockKind::Embed { .. });
+        if !embed && tracked.is_none() && !any_image(b, |_, _| true) {
             return b.hash;
         }
         let epoch = match tracked {
-            Some(Some(p)) => self.watch.get(p).map_or(0, |w| w.1) << 1 | 1,
-            _ => self.res_epoch << 1,
+            Some(Some(p)) => self.watch.get(p).map_or(0, |w| w.1) << 2 | 1,
+            None if !embed && !any_image(b, |src, wiki| wiki || is_drawing(src)) => {
+                self.img_epoch << 2 | 2
+            }
+            _ => self.res_epoch << 2,
         };
         let settings = std::hash::BuildHasher::hash_one(
             &rustc_hash::FxBuildHasher,
@@ -375,6 +385,7 @@ impl EmbedCache {
     }
 
     pub fn bump_resolution(&mut self) {
+        self.img_epoch += 1;
         self.res_epoch += 1;
     }
 
@@ -585,22 +596,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[cfg(feature = "excalidraw")]
     #[test]
-    fn only_excalidraw_images_follow_the_index_epoch() {
+    fn only_wiki_and_drawing_images_follow_the_index_epoch() {
         let d = iron_sheets_md::parse(
-            "![[pic.png]]
-
-![[draw.excalidraw]]
-",
+            "![](pic.png)\n\n![[pic.png]]\n\n![[draw.excalidraw]]\n\ntext ![[b.png]] here\n",
         );
         let mut c = EmbedCache {
             res_epoch: 1,
             ..Default::default()
         };
-        let (pic, draw) = (c.hash(&d.blocks[0]), c.hash(&d.blocks[1]));
+        let before: Vec<u64> = d.blocks.iter().map(|b| c.hash(b)).collect();
         c.res_epoch += 1;
-        assert_eq!(c.hash(&d.blocks[0]), pic);
-        assert_ne!(c.hash(&d.blocks[1]), draw);
+        let after: Vec<u64> = d.blocks.iter().map(|b| c.hash(b)).collect();
+        assert_eq!(after[0], before[0], "a path image does not depend on the index");
+        for i in 1..4 {
+            assert_ne!(after[i], before[i], "block {i} resolves through the index");
+        }
+        c.bump_resolution();
+        assert_ne!(c.hash(&d.blocks[0]), after[0], "a rewritten image file re-lays out");
+    }
+
+    #[test]
+    fn a_resolved_wiki_image_is_laid_out_again_when_the_index_changes() {
+        let d = iron_sheets_md::parse("![[pic.png]]\n");
+        let open = DocStore::default();
+        let mut c = EmbedCache::default();
+        c.refresh(&open, 1);
+        let resolved_to_a = c.hash(&d.blocks[0]);
+        c.last_scan = None;
+        c.refresh(&open, 2);
+        assert_ne!(
+            c.hash(&d.blocks[0]),
+            resolved_to_a,
+            "a closer pic.png indexed later gets a fresh layout that resolves to it"
+        );
     }
 }

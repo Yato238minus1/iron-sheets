@@ -151,11 +151,14 @@ fn wiki_link_never_blocks_a_frame_however_long_the_index_is_busy() {
     let mut s = setup();
     let idx = s.h.state_mut().app().state.indexer.index();
     let big = s.big.clone();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let opener = std::thread::spawn(move || {
         let _g = idx.write();
-        std::thread::sleep(Duration::from_millis(500));
+        let _ = locked_tx.send(());
+        release_rx.recv_timeout(Duration::from_secs(30)).is_ok()
     });
-    std::thread::sleep(Duration::from_millis(50));
+    locked_rx.recv().expect("index locked");
     s.h.state_mut()
         .app()
         .state
@@ -166,27 +169,38 @@ fn wiki_link_never_blocks_a_frame_however_long_the_index_is_busy() {
             from: None,
             new_tab: true,
         });
-    let (start, mut worst, mut shot_taken) = (Instant::now(), Duration::ZERO, false);
-    while s.h.state_mut().app().state.tabs.find(&big).is_none()
-        && start.elapsed() < Duration::from_secs(5)
-    {
+    let (mut frames, mut worst, mut cue) = (0, Duration::ZERO, None);
+    while frames < cue.unwrap_or(200) {
         let t = Instant::now();
         s.h.step();
         worst = worst.max(t.elapsed());
-        if !shot_taken && s.h.state_mut().app().state.pending_link.is_some() {
-            s.h.get_by_label_contains("Opening link");
-            shot(&mut s.h, "open-link-pending");
-            shot_taken = true;
+        frames += 1;
+        assert!(
+            s.h.state_mut().app().state.tabs.find(&big).is_none(),
+            "nothing opens while the index is locked"
+        );
+        if cue.is_none()
+            && s.h.state_mut().app().state.pending_link.is_some()
+            && s.h.query_by_label_contains("Opening link").is_some()
+        {
+            cue = Some(frames + 3);
         }
-        std::thread::sleep(Duration::from_millis(20));
     }
-    opener.join().expect("join");
-    eprintln!("link while index busy 500 ms: worst frame {worst:?}");
-    assert!(shot_taken, "the click was pending, with a status cue");
+    let _ = release_tx.send(());
+    let released_by_us = opener.join().expect("join");
+    eprintln!("link while index busy: {frames} frames, worst frame {worst:?}");
+    assert!(cue.is_some(), "the click was pending, with a status cue");
     assert!(
-        worst < Duration::from_millis(300),
-        "no frame waited for the index lock: {worst:?}"
+        released_by_us,
+        "no frame waited for the index lock: {frames} frames ran while it was held"
     );
+    let start = Instant::now();
+    while s.h.state_mut().app().state.tabs.find(&big).is_none()
+        && start.elapsed() < Duration::from_secs(30)
+    {
+        s.h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         s.h.state_mut().app().state.tabs.find(&big).is_some(),
         "the click is never lost: it opens once the lock is free"
