@@ -16,6 +16,7 @@ pub mod git_hunks;
 pub mod i18n;
 pub mod keymap;
 pub mod keys;
+pub mod larp;
 pub mod modules;
 #[cfg(feature = "quotes")]
 pub mod newtab;
