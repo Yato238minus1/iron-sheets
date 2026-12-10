@@ -638,6 +638,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 &[
                     crate::tr_noop!("Larp mode"),
                     crate::tr_noop!("    Galaxy graph"),
+                    crate::tr_noop!("    Galaxy solar systems"),
                 ],
             ),
         ],
@@ -2174,6 +2175,15 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.larp_galaxy),
     ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Galaxy solar systems"),
+        crate::tr_noop!(
+            "Larp mode: organize note clusters into orbiting suns, planets, moons, and rings"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.larp_galaxy_solar_systems),
+    ),
 ];
 
 pub const DEFAULT_HIGHLIGHT_LIMIT: usize = 300 * 1024;
@@ -2225,6 +2235,7 @@ pub(crate) struct Applied {
     vlinks: crate::vlinks::Opts,
     module_larp: bool,
     larp_galaxy: bool,
+    larp_galaxy_solar_systems: bool,
     ui_font_size: u32,
     anim: [bool; 6],
     anim_speed: u32,
@@ -2272,6 +2283,7 @@ impl Applied {
             vlinks: crate::vlinks::Opts::of(c),
             module_larp: c.module_larp,
             larp_galaxy: c.larp_galaxy,
+            larp_galaxy_solar_systems: c.larp_galaxy_solar_systems,
             ui_font_size: c.ui_font_size.to_bits(),
             anim: [
                 c.animations,

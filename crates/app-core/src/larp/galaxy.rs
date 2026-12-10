@@ -16,6 +16,38 @@ pub const OUTER_ORBIT_RADIUS: f32 = 3.80;
 const ARM_COUNT: usize = 4;
 const RELAX_ITERS: usize = 14;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyKind {
+    Sun,
+    Planet,
+    Moon,
+    RogueStar,
+}
+
+impl BodyKind {
+    pub fn as_f32(self) -> f32 {
+        match self {
+            Self::Sun => 0.0,
+            Self::Planet => 1.0,
+            Self::Moon => 2.0,
+            Self::RogueStar => 3.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SolarSystem {
+    pub sun_idx: usize,
+    pub sys_radius: f32,
+    pub sys_angle: f32,
+    pub sys_height: f32,
+    pub sys_speed: f32,
+    pub sys_phase: f32,
+    pub tilt: f32,
+    pub orbit_radii: Vec<f32>,
+    pub color: [f32; 3],
+}
+
 #[derive(Debug, Clone)]
 pub struct StarNode {
     pub path: PathBuf,
@@ -31,6 +63,22 @@ pub struct StarNode {
     pub phase: f32,
     pub size: f32,
     pub color: [f32; 3],
+    pub body_kind: BodyKind,
+    pub system_id: Option<usize>,
+    pub sys_radius: f32,
+    pub sys_angle: f32,
+    pub sys_height: f32,
+    pub sys_speed: f32,
+    pub local_radius: f32,
+    pub local_angle: f32,
+    pub local_speed: f32,
+    pub local_tilt: f32,
+    pub moon_parent_local_radius: f32,
+    pub moon_parent_local_angle: f32,
+    pub moon_parent_local_speed: f32,
+    pub has_ring: bool,
+    pub solar_size: f32,
+    pub solar_color: [f32; 3],
 }
 
 impl StarNode {
@@ -48,6 +96,65 @@ impl StarNode {
             time,
         )
     }
+
+    #[inline]
+    pub fn solar_orbit_tuple(&self) -> (f32, f32, f32, f32, f32, f32) {
+        match self.body_kind {
+            BodyKind::Moon => (
+                self.moon_parent_local_radius,
+                self.moon_parent_local_angle,
+                self.moon_parent_local_speed,
+                self.local_radius,
+                self.local_angle,
+                self.local_speed,
+            ),
+            BodyKind::Planet => (
+                self.local_radius,
+                self.local_angle,
+                self.local_speed,
+                0.0,
+                0.0,
+                0.0,
+            ),
+            BodyKind::Sun | BodyKind::RogueStar => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        }
+    }
+
+    pub fn solar_position(&self, time: f32) -> [f32; 3] {
+        let (pr, pa, ps, mr, ma, ms) = self.solar_orbit_tuple();
+        solar_position(
+            self.sys_radius,
+            self.sys_angle,
+            self.sys_height,
+            self.sys_speed,
+            self.phase,
+            self.local_tilt,
+            pr,
+            pa,
+            ps,
+            mr,
+            ma,
+            ms,
+            time,
+        )
+    }
+
+    pub fn position_blended(&self, time: f32, solar_mix: f32) -> [f32; 3] {
+        let g = self.position(time);
+        if solar_mix <= 0.0 {
+            return g;
+        }
+        let s = self.solar_position(time);
+        if solar_mix >= 1.0 {
+            return s;
+        }
+        let t = solar_mix.clamp(0.0, 1.0);
+        [
+            g[0] + (s[0] - g[0]) * t,
+            g[1] + (s[1] - g[1]) * t,
+            g[2] + (s[2] - g[2]) * t,
+        ]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +170,7 @@ pub struct GalaxyGraph {
     pub edges: Vec<GalaxyEdge>,
     pub hub_order: Vec<usize>,
     pub neighbors: Vec<Vec<u32>>,
+    pub solar_systems: Vec<SolarSystem>,
 }
 
 impl GalaxyGraph {
@@ -73,6 +181,7 @@ impl GalaxyGraph {
             edges: Vec::new(),
             hub_order: Vec::new(),
             neighbors: Vec::new(),
+            solar_systems: Vec::new(),
         }
     }
 }
@@ -89,6 +198,41 @@ pub fn star_position(
     let a = base_angle + angular_speed * time;
     let y = height + 0.018 * (time * 0.65 + phase).sin();
     [radius * a.cos(), y, radius * a.sin()]
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn solar_position(
+    sys_radius: f32,
+    sys_angle: f32,
+    sys_height: f32,
+    sys_speed: f32,
+    phase: f32,
+    tilt: f32,
+    planet_r: f32,
+    planet_angle: f32,
+    planet_speed: f32,
+    moon_r: f32,
+    moon_angle: f32,
+    moon_speed: f32,
+    time: f32,
+) -> [f32; 3] {
+    let a_sys = sys_angle + sys_speed * time;
+    let sun_y = sys_height + 0.015 * (time * 0.55 + phase).sin();
+    let p_ang = planet_angle + planet_speed * time;
+    let px = planet_r * p_ang.cos();
+    let pz = planet_r * p_ang.sin();
+    let py_tilt = -pz * tilt.sin();
+    let pz_tilt = pz * tilt.cos();
+    let m_ang = moon_angle + moon_speed * time;
+    let mx = moon_r * m_ang.cos();
+    let my = moon_r * 0.24 * (m_ang * 1.3).sin();
+    let mz = moon_r * m_ang.sin();
+    [
+        sys_radius * a_sys.cos() + px + mx,
+        sun_y + py_tilt + my,
+        sys_radius * a_sys.sin() + pz_tilt + mz,
+    ]
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -336,8 +480,26 @@ pub fn build_galaxy(ix: &Index) -> GalaxyGraph {
             phase,
             size,
             color,
+            body_kind: BodyKind::RogueStar,
+            system_id: None,
+            sys_radius: r,
+            sys_angle: angles[i],
+            sys_height: height,
+            sys_speed: angular_speed,
+            local_radius: 0.0,
+            local_angle: 0.0,
+            local_speed: 0.0,
+            local_tilt: 0.0,
+            moon_parent_local_radius: 0.0,
+            moon_parent_local_angle: 0.0,
+            moon_parent_local_speed: 0.0,
+            has_ring: false,
+            solar_size: size,
+            solar_color: color,
         });
     }
+
+    let solar_systems = assign_solar_systems(&mut nodes, &hub_order, &neighbors, &hashes);
 
     GalaxyGraph {
         generation,
@@ -345,7 +507,282 @@ pub fn build_galaxy(ix: &Index) -> GalaxyGraph {
         edges,
         hub_order,
         neighbors,
+        solar_systems,
     }
+}
+
+fn sun_color(hash: u64) -> [f32; 3] {
+    const PALETTE: [[f32; 3]; 5] = [
+        [1.00, 0.88, 0.46],
+        [1.00, 0.72, 0.36],
+        [0.98, 0.94, 0.78],
+        [0.64, 0.82, 1.00],
+        [1.00, 0.58, 0.38],
+    ];
+    PALETTE[(hash as usize) % PALETTE.len()]
+}
+
+fn planet_color(hash: u64) -> [f32; 3] {
+    const PALETTE: [[f32; 3]; 7] = [
+        [0.34, 0.78, 0.98],
+        [0.92, 0.64, 0.38],
+        [0.90, 0.46, 0.42],
+        [0.42, 0.88, 0.68],
+        [0.64, 0.86, 0.96],
+        [0.74, 0.56, 0.98],
+        [0.96, 0.80, 0.52],
+    ];
+    PALETTE[((hash >> 8) as usize) % PALETTE.len()]
+}
+
+struct ProtoSystem {
+    sun_idx: usize,
+    planets: Vec<(usize, Vec<usize>)>,
+}
+
+fn assign_solar_systems(
+    nodes: &mut [StarNode],
+    hub_order: &[usize],
+    neighbors: &[Vec<u32>],
+    hashes: &[u64],
+) -> Vec<SolarSystem> {
+    let n = nodes.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut assigned = vec![false; n];
+    let mut protos: Vec<ProtoSystem> = Vec::new();
+
+    for &sun in hub_order {
+        if assigned[sun] || nodes[sun].degree() < 2 {
+            continue;
+        }
+        let mut adj: Vec<usize> = neighbors[sun]
+            .iter()
+            .map(|&v| v as usize)
+            .filter(|&v| !assigned[v])
+            .collect();
+        adj.sort_by(|&a, &b| {
+            nodes[b]
+                .degree()
+                .cmp(&nodes[a].degree())
+                .then_with(|| nodes[a].rel.cmp(&nodes[b].rel))
+        });
+        if adj.is_empty() {
+            continue;
+        }
+        assigned[sun] = true;
+        let mut planets: Vec<(usize, Vec<usize>)> = Vec::new();
+        for p in adj.into_iter().take(10) {
+            if assigned[p] {
+                continue;
+            }
+            assigned[p] = true;
+            planets.push((p, Vec::new()));
+        }
+        for (p, moons) in &mut planets {
+            let mut leaves: Vec<usize> = neighbors[*p]
+                .iter()
+                .map(|&m| m as usize)
+                .filter(|&m| !assigned[m] && nodes[m].degree() <= 2)
+                .collect();
+            leaves.sort_by(|&a, &b| nodes[a].rel.cmp(&nodes[b].rel));
+            for m in leaves.into_iter().take(2) {
+                if !assigned[m] {
+                    assigned[m] = true;
+                    moons.push(m);
+                }
+            }
+        }
+        protos.push(ProtoSystem {
+            sun_idx: sun,
+            planets,
+        });
+    }
+
+    let mut folder_groups: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    for &idx in hub_order {
+        if !assigned[idx] {
+            let fk = folder_key(&nodes[idx].rel);
+            folder_groups.entry(fk).or_default().push(idx);
+        }
+    }
+    let mut folder_keys: Vec<(&str, Vec<usize>)> = folder_groups
+        .into_iter()
+        .filter(|(_, members)| members.len() >= 3)
+        .collect();
+    folder_keys.sort_by(|a, b| a.0.cmp(b.0));
+
+    for (_fk, members) in folder_keys {
+        let mut iter = members.into_iter().peekable();
+        let mut sun_opt = None;
+        for m in iter.by_ref() {
+            if !assigned[m] {
+                sun_opt = Some(m);
+                break;
+            }
+        }
+        let Some(sun) = sun_opt else {
+            continue;
+        };
+        assigned[sun] = true;
+        let mut planets = Vec::new();
+        for p in iter {
+            if planets.len() >= 10 {
+                break;
+            }
+            if !assigned[p] {
+                assigned[p] = true;
+                planets.push((p, Vec::new()));
+            }
+        }
+        if !planets.is_empty() {
+            protos.push(ProtoSystem {
+                sun_idx: sun,
+                planets,
+            });
+        }
+    }
+
+    let sys_count = protos.len();
+    let golden_angle = 2.399_963_2_f32;
+    let mut systems = Vec::with_capacity(sys_count);
+
+    for (sys_id, proto) in protos.into_iter().enumerate() {
+        let sun = proto.sun_idx;
+        let h = hashes[sun];
+        let frac = if sys_count <= 1 {
+            0.35
+        } else {
+            (sys_id as f32 + 0.5) / (sys_count as f32)
+        };
+        let base_r = if sys_count <= 4 { 1.45 } else { 2.05 };
+        let radial_span = if sys_count <= 4 {
+            0.85
+        } else {
+            2.8 + 0.032 * (sys_count as f32).min(180.0)
+        };
+        let sys_radius = base_r + frac.sqrt() * radial_span + signed_f32(h) * 0.14;
+        let sys_angle = wrap_angle((sys_id as f32) * golden_angle + signed_f32(mix64(h)) * 0.22);
+        let sys_height = signed_f32(mix64(h ^ 0x55aa_55aa)) * (0.28 + 0.14 * (1.0 - frac));
+        let sys_speed = 0.14 / (sys_radius.powf(0.85) + 0.45);
+        let tilt = signed_f32(mix64(h ^ 0x9988_7766)) * 0.28;
+        let s_col = sun_color(h);
+
+        let sun_phase = nodes[sun].phase;
+        nodes[sun].body_kind = BodyKind::Sun;
+        nodes[sun].system_id = Some(sys_id);
+        nodes[sun].sys_radius = sys_radius;
+        nodes[sun].sys_angle = sys_angle;
+        nodes[sun].sys_height = sys_height;
+        nodes[sun].sys_speed = sys_speed;
+        nodes[sun].local_radius = 0.0;
+        nodes[sun].local_angle = 0.0;
+        nodes[sun].local_speed = 0.0;
+        nodes[sun].local_tilt = tilt;
+        nodes[sun].moon_parent_local_radius = 0.0;
+        nodes[sun].moon_parent_local_angle = 0.0;
+        nodes[sun].moon_parent_local_speed = 0.0;
+        nodes[sun].has_ring = false;
+        nodes[sun].solar_size = (0.082 + 0.032 * ((nodes[sun].degree() as f32).ln_1p() / 3.8).min(1.0))
+            .clamp(0.082, 0.125);
+        nodes[sun].solar_color = s_col;
+
+        let mut orbit_radii = Vec::with_capacity(proto.planets.len());
+        for (slot, (p_idx, moons)) in proto.planets.into_iter().enumerate() {
+            let ph = hashes[p_idx];
+            let p_radius = 0.34 + (slot as f32) * 0.17;
+            let p_angle = wrap_angle((slot as f32) * golden_angle + unit_f32(ph) * TAU * 0.35);
+            let p_speed = 0.88 / (p_radius.powf(1.35) + 0.15);
+            let ringed = slot >= 1 && (slot == 2 || ph.is_multiple_of(4));
+            let p_col = planet_color(ph);
+            orbit_radii.push(p_radius);
+
+            nodes[p_idx].body_kind = BodyKind::Planet;
+            nodes[p_idx].system_id = Some(sys_id);
+            nodes[p_idx].sys_radius = sys_radius;
+            nodes[p_idx].sys_angle = sys_angle;
+            nodes[p_idx].sys_height = sys_height;
+            nodes[p_idx].sys_speed = sys_speed;
+            nodes[p_idx].phase = sun_phase;
+            nodes[p_idx].local_radius = p_radius;
+            nodes[p_idx].local_angle = p_angle;
+            nodes[p_idx].local_speed = p_speed;
+            nodes[p_idx].local_tilt = tilt;
+            nodes[p_idx].moon_parent_local_radius = 0.0;
+            nodes[p_idx].moon_parent_local_angle = 0.0;
+            nodes[p_idx].moon_parent_local_speed = 0.0;
+            nodes[p_idx].has_ring = ringed;
+            nodes[p_idx].solar_size = if ringed {
+                0.068 + 0.012 * unit_f32(ph)
+            } else {
+                0.044 + 0.016 * unit_f32(ph)
+            };
+            nodes[p_idx].solar_color = p_col;
+
+            for (m_slot, m_idx) in moons.into_iter().enumerate() {
+                let mh = hashes[m_idx];
+                let m_radius = 0.13 + (m_slot as f32) * 0.055;
+                let m_angle = wrap_angle((m_slot as f32) * PI + unit_f32(mh) * TAU);
+                let m_speed = 2.6 - (m_slot as f32) * 0.55;
+
+                nodes[m_idx].body_kind = BodyKind::Moon;
+                nodes[m_idx].system_id = Some(sys_id);
+                nodes[m_idx].sys_radius = sys_radius;
+                nodes[m_idx].sys_angle = sys_angle;
+                nodes[m_idx].sys_height = sys_height;
+                nodes[m_idx].sys_speed = sys_speed;
+                nodes[m_idx].phase = sun_phase;
+                nodes[m_idx].local_radius = m_radius;
+                nodes[m_idx].local_angle = m_angle;
+                nodes[m_idx].local_speed = m_speed;
+                nodes[m_idx].local_tilt = tilt;
+                nodes[m_idx].moon_parent_local_radius = p_radius;
+                nodes[m_idx].moon_parent_local_angle = p_angle;
+                nodes[m_idx].moon_parent_local_speed = p_speed;
+                nodes[m_idx].has_ring = false;
+                nodes[m_idx].solar_size = 0.025 + 0.008 * unit_f32(mh);
+                nodes[m_idx].solar_color = [0.84, 0.89, 0.98];
+            }
+        }
+
+        systems.push(SolarSystem {
+            sun_idx: sun,
+            sys_radius,
+            sys_angle,
+            sys_height,
+            sys_speed,
+            sys_phase: sun_phase,
+            tilt,
+            orbit_radii,
+            color: s_col,
+        });
+    }
+
+    for (idx, node) in nodes.iter_mut().enumerate() {
+        if !assigned[idx] {
+            let h = hashes[idx];
+            let halo_r = (node.radius * 1.45).max(OUTER_ORBIT_RADIUS * 0.95) + unit_f32(h) * 1.6;
+            node.body_kind = BodyKind::RogueStar;
+            node.system_id = None;
+            node.sys_radius = halo_r;
+            node.sys_angle = node.base_angle;
+            node.sys_height = node.height * 1.6 + signed_f32(mix64(h)) * 0.35;
+            node.sys_speed = 0.09 / (halo_r.powf(0.85) + 0.45);
+            node.local_radius = 0.0;
+            node.local_angle = 0.0;
+            node.local_speed = 0.0;
+            node.local_tilt = 0.0;
+            node.moon_parent_local_radius = 0.0;
+            node.moon_parent_local_angle = 0.0;
+            node.moon_parent_local_speed = 0.0;
+            node.has_ring = false;
+            node.solar_size = 0.026 + 0.010 * unit_f32(mix64(h));
+            node.solar_color = [0.70, 0.78, 0.95];
+        }
+    }
+
+    systems
 }
 
 struct BuildReq {
@@ -471,13 +908,13 @@ impl Camera3D {
         let scale = self.distance * 0.0018;
         for k in 0..3 {
             self.target[k] = (self.target[k] - right[k] * dx * scale + up[k] * dy * scale)
-                .clamp(-8.0, 8.0);
+                .clamp(-14.0, 14.0);
         }
     }
 
     pub fn zoom(&mut self, factor: f32) {
         if factor.is_finite() && factor > 0.0 {
-            self.distance = (self.distance * factor).clamp(1.2, 20.0);
+            self.distance = (self.distance * factor).clamp(1.2, 28.0);
         }
     }
 
@@ -601,10 +1038,12 @@ impl Camera3D {
         dot3(closest, closest) < r_occ * r_occ
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn pick_star(
         &self,
         graph: &GalaxyGraph,
         time: f32,
+        solar_mix: f32,
         aspect: f32,
         viewport: [f32; 2],
         pointer: [f32; 2],
@@ -615,7 +1054,7 @@ impl Camera3D {
         let max_d2 = pick_radius_px * pick_radius_px;
         let mut best: Option<(usize, f32, f32)> = None;
         for (idx, node) in graph.nodes.iter().enumerate() {
-            let world = node.position(time);
+            let world = node.position_blended(time, solar_mix);
             if Self::occluded_by_black_hole(eye, world) {
                 continue;
             }
@@ -866,13 +1305,13 @@ mod tests {
 
         let p = g.nodes[0].position(0.0);
         let (screen, _) = cam.project(p, aspect, w, h).expect("visible star");
-        assert_eq!(cam.pick_star(&g, 0.0, aspect, [w, h], screen, 12.0), Some(0));
+        assert_eq!(cam.pick_star(&g, 0.0, 0.0, aspect, [w, h], screen, 12.0), Some(0));
 
         g.nodes[0].base_angle = -PI * 0.5;
         let behind = g.nodes[0].position(0.0);
         assert!(Camera3D::occluded_by_black_hole(eye, behind));
         let (sb, _) = cam.project(behind, aspect, w, h).expect("projects behind BH");
-        assert_eq!(cam.pick_star(&g, 0.0, aspect, [w, h], sb, 20.0), None);
+        assert_eq!(cam.pick_star(&g, 0.0, 0.0, aspect, [w, h], sb, 20.0), None);
 
         let vp = cam.view_proj(aspect);
         let inv = cam.inv_view_proj(aspect);
@@ -928,5 +1367,44 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "unexpectedly slow: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn solar_systems_group_link_and_folder_clusters_cleanly() {
+        let (_dir, st) = state_with(&[
+            ("Hub.md", "# Hub\n\n[[P1]] [[P2]] [[P3]]\n"),
+            ("P1.md", "# P1\n\n[[M1]] [[M2]]\n"),
+            ("P2.md", "# P2\n\nBody.\n"),
+            ("P3.md", "# P3\n\nBody.\n"),
+            ("M1.md", "# M1\n\nLeaf.\n"),
+            ("M2.md", "# M2\n\nLeaf.\n"),
+            ("notes/A.md", "# A\n\nAlone.\n"),
+            ("notes/B.md", "# B\n\nAlone.\n"),
+            ("notes/C.md", "# C\n\nAlone.\n"),
+            ("Stray.md", "# Stray\n\nLonely.\n"),
+        ]);
+        let g = build_galaxy(&st.indexer.index().read());
+        assert!(g.solar_systems.len() >= 2);
+        let hub = g.nodes.iter().find(|n| n.rel == "Hub.md").unwrap();
+        let p1 = g.nodes.iter().find(|n| n.rel == "P1.md").unwrap();
+        let m1 = g.nodes.iter().find(|n| n.rel == "M1.md").unwrap();
+        let stray = g.nodes.iter().find(|n| n.rel == "Stray.md").unwrap();
+        assert_eq!(hub.body_kind, BodyKind::Sun);
+        assert_eq!(p1.body_kind, BodyKind::Planet);
+        assert_eq!(m1.body_kind, BodyKind::Moon);
+        assert_eq!(stray.body_kind, BodyKind::RogueStar);
+        assert_eq!(hub.system_id, p1.system_id);
+        assert_eq!(hub.system_id, m1.system_id);
+
+        for n in &g.nodes {
+            let g0 = n.position(1.25);
+            let s1 = n.solar_position(1.25);
+            let b0 = n.position_blended(1.25, 0.0);
+            let b1 = n.position_blended(1.25, 1.0);
+            let bh = n.position_blended(1.25, 0.5);
+            assert_eq!(g0, b0);
+            assert_eq!(s1, b1);
+            assert!(bh.iter().all(|v| v.is_finite()));
+        }
     }
 }
