@@ -53,6 +53,7 @@ pub(crate) struct RasterJob {
 
 pub(crate) struct Rasterized {
     pub dims: [u32; 2],
+    pub origin: [f32; 2],
     pub image: ColorImage,
 }
 
@@ -236,6 +237,7 @@ fn rasterise_now(
         ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
     Ok(Rasterized {
         dims: [nw.ceil() as u32, nh.ceil() as u32],
+        origin: rendered.origin,
         image,
     })
 }
@@ -302,6 +304,7 @@ struct Drawing {
     ppp: f32,
     generation: u64,
     natural_size: [f32; 2],
+    origin: [f32; 2],
     base_tex: Option<TextureHandle>,
     rx: Option<Receiver<Result<Rasterized, RenderError>>>,
     empty: bool,
@@ -420,6 +423,7 @@ impl Drawing {
         match rx.try_recv() {
             Ok(Ok(r)) => {
                 self.natural_size = [r.dims[0] as f32, r.dims[1] as f32];
+                self.origin = r.origin;
                 self.base_tex =
                     Some(ctx.load_texture("excalidraw_preview", r.image, TextureOptions::LINEAR));
                 self.empty = false;
@@ -525,12 +529,25 @@ fn show_drawing(
 
     let mut cmds: Vec<Command> = Vec::new();
     let size = Vec2::from(d.natural_size).max(Vec2::splat(1.0));
-    let (fit_clicked, actual_clicked, zoom_step) = v.toolbar(ui, path, &mut cmds);
+    #[cfg(feature = "typst")]
+    let mut math = std::mem::take(&mut state.ui.to_math);
+    let (fit_clicked, actual_clicked, zoom_step) = v.toolbar(ui, path, &mut cmds, &mut |ui| {
+        #[cfg(feature = "typst")]
+        crate::to_math::toolbar_button(ui, &mut math, path);
+        #[cfg(not(feature = "typst"))]
+        let _ = ui;
+    });
+    #[cfg(feature = "typst")]
+    crate::to_math::mode_bar(ui, &ui.ctx().clone(), state, &mut math, path);
     ui.separator();
     let mut retry_clicked = d.error_banner(ui, &mut cmds);
 
     let area = ui.available_rect_before_wrap();
     if area.width() <= 0.0 || area.height() <= 0.0 {
+        #[cfg(feature = "typst")]
+        {
+            state.ui.to_math = math;
+        }
         state.commands.extend(cmds);
         return;
     }
@@ -589,7 +606,27 @@ fn show_drawing(
             );
         });
     } else if let Some(base) = &d.base_tex {
-        v.canvas(ui, state, path, tab_index, area, size, base, index);
+        let r = v.canvas(ui, state, path, tab_index, area, size, base, index, &|_p| {
+            #[cfg(feature = "typst")]
+            return crate::to_math::pans(&math, path);
+            #[cfg(not(feature = "typst"))]
+            true
+        });
+        #[cfg(feature = "typst")]
+        crate::to_math::overlay(
+            ui,
+            state,
+            &mut math,
+            path,
+            &r.0,
+            &crate::to_math::Frame {
+                image: r.1,
+                origin: d.origin,
+                size,
+            },
+        );
+        #[cfg(not(feature = "typst"))]
+        let _ = r;
     } else {
         let pulse = ui.style().animation_time > 0.0 && state.config.animations;
         let fill = crate::skeleton::fill(ui, pulse);
@@ -606,7 +643,10 @@ fn show_drawing(
         let idx = state.indexer.index();
         d.start_render_with_index(ui.ctx(), path, source(state, path), version, dark, ppp, idx);
     }
-
+    #[cfg(feature = "typst")]
+    {
+        state.ui.to_math = math;
+    }
     state.commands.extend(cmds);
 }
 
@@ -676,6 +716,7 @@ impl DrawingView {
         ui: &mut egui::Ui,
         path: &Path,
         cmds: &mut Vec<Command>,
+        extra: &mut dyn FnMut(&mut egui::Ui),
     ) -> (bool, bool, Option<f32>) {
         let mut fit_clicked = false;
         let mut actual_clicked = false;
@@ -729,6 +770,7 @@ impl DrawingView {
             {
                 cmds.push(Command::OpenExternal(path.to_path_buf()));
             }
+            extra(ui);
         });
         (fit_clicked, actual_clicked, zoom_step)
     }
@@ -744,7 +786,8 @@ impl DrawingView {
         size: Vec2,
         base: &TextureHandle,
         index: Arc<RwLock<Index>>,
-    ) {
+        pans: &dyn Fn(egui::Pos2) -> bool,
+    ) -> (egui::Response, Rect) {
         let ppp = ui.ctx().pixels_per_point();
         let frame_nr = ui.ctx().cumulative_frame_nr();
         ui.ctx().data_mut(|d| {
@@ -756,7 +799,7 @@ impl DrawingView {
             Sense::click_and_drag(),
         );
         let prev_view = self.view;
-        viewer::pan_zoom(ui, &bg, &mut self.view, area, &|_| true);
+        viewer::pan_zoom(ui, &bg, &mut self.view, area, pans);
         if self.view != prev_view
             && (self.view.zoom - 1.0).abs() < 0.01
             && self.view.pan == Vec2::ZERO
@@ -808,6 +851,7 @@ impl DrawingView {
                 egui::Color32::WHITE,
             );
         }
+        (bg, r)
     }
 }
 
@@ -861,6 +905,7 @@ mod tests {
         st.rx = Some(rx);
         tx.send(Ok(Rasterized {
             dims: [100, 80],
+            origin: [0.0, 0.0],
             image: ColorImage::example(),
         }))
         .unwrap();

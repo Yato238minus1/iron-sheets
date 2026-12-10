@@ -1955,6 +1955,57 @@ maximize = Maximieren
 minimize = Minimieren
 restore = Wiederherstellen
 
+## crates/ui-egui/src/to_math.rs
+
+convert-drawing-to-math = Zeichnung in Mathematik umwandeln
+all = Alles
+alternatives = Alternativen:
+cannot-insert-into-the-drawing-error = Einfügen in die Zeichnung nicht möglich: { $error }
+cannot-open-path-to-insert-the = { $path } kann zum Einfügen der Formel nicht geöffnet werden
+click-a-symbol-to-correct-it = Klicke ein Symbol an, um es zu korrigieren:
+click-elements = Elemente anklicken
+click-strokes-to-select-them = Striche anklicken, um sie auszuwählen
+convert = Umwandeln
+convert-all-to-math = Alles in Mathematik umwandeln
+convert-handwritten-math-to-typst-or = Handschriftliche Mathematik in Typst oder LaTeX umwandeln
+convert-to-math = In Mathematik umwandeln
+convert-to-math-2 = In Mathematik umwandeln:
+convert-to-math-click-elements = In Mathematik umwandeln: Elemente anklicken
+convert-to-math-lasso = In Mathematik umwandeln: Lasso
+convert-to-math-rectangle = In Mathematik umwandeln: Rechteck
+copied-the-formula = Formel kopiert
+copy-only-the-math-without-enter = Nur die Mathematik kopieren, ohne $ (Enter)
+copy-strokes-as-a-test-fixture = Striche als Testdaten kopieren
+drag-a-rectangle-around-the-formula = Ziehe ein Rechteck um die Formel
+draw-a-loop-around-the-formula = Zeichne eine Schleife um die Formel
+end-of-the-note = (Ende der Notiz)
+insert = Einfügen
+insert-into-drawing = In die Zeichnung einfügen
+insert-into-note = In Notiz einfügen …
+inserted-the-formula-into-the-drawing = Formel in die Zeichnung eingefügt
+inserted-the-formula-into-the-note = Formel in die Notiz eingefügt
+lasso = Lasso
+no-math-preview-in-this-build = Keine Formelvorschau in diesem Build
+note = Notiz:
+nothing-recognised = Nichts erkannt
+preview-error = Vorschau: { $error }
+reading-the-drawing = Zeichnung wird gelesen …
+recognising = Wird erkannt …
+recognition-data = Erkennungsdaten
+recognition-failed-error = Erkennung fehlgeschlagen: { $error }
+rectangle = Rechteck
+select-again = Erneut auswählen
+select-handwritten-strokes-or-text-in = Wähle handschriftliche Striche oder Text in der Zeichnung aus und wandle dann erneut um.
+the-drawing-changed-meanwhile-insert-again = Die Zeichnung hat sich inzwischen geändert; bitte erneut einfügen
+the-recognizer-stopped = die Erkennung wurde beendet
+to-math = Mathematik
+type-a-note-name = Notizname eingeben
+under-heading = Unter Überschrift:
+recognise-again = Erneut erkennen
+heading-not-found-inserted-the-formula = Überschrift nicht gefunden; Formel am Ende der Notiz eingefügt
+the-drawing-is-closed-open-it = Die Zeichnung ist geschlossen; öffne sie erneut, um die Formel einzufügen
+the-drawing-reader-stopped = das Lesen der Zeichnung wurde beendet
+
 ## crates/ui-egui/src/typst_ui/preview.rs
 
 cannot-open-the-save-dialog = Der Speichern-Dialog kann nicht geöffnet werden

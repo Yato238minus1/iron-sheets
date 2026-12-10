@@ -490,6 +490,8 @@ impl App {
                     .retain(|e| !matches!(e, egui::Event::MiddleClickPaste { .. }))
             });
         }
+        #[cfg(all(feature = "excalidraw", feature = "typst"))]
+        crate::to_math::keys(ctx, st);
         command::collect_shortcuts(ctx, st);
         let (back, fwd) = ctx.input(|i| {
             (
@@ -653,6 +655,8 @@ impl App {
         }
         dialogs::show(ctx, &mut st.dialogs, &mut st.commands);
         crate::regex_help::show(ctx, &mut st.ui.regex_help);
+        #[cfg(all(feature = "excalidraw", feature = "typst"))]
+        crate::to_math::show(ctx, st);
         #[cfg(feature = "collab")]
         crate::collab::popups(ctx, st);
         if self.frames > 3 || !crate::aux_window::is_native(ctx) {

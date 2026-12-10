@@ -47,6 +47,8 @@ pub mod terminal;
 pub mod theme;
 pub mod tiles;
 pub mod titlebar;
+#[cfg(all(feature = "excalidraw", feature = "typst"))]
+pub mod to_math;
 #[cfg(feature = "updater")]
 pub mod update;
 pub mod viewer;

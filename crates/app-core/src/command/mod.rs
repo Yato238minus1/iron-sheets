@@ -259,6 +259,8 @@ pub enum Command {
     OpenSettings,
     #[cfg(feature = "graph")]
     OpenGraph,
+    #[cfg(feature = "typst")]
+    ExcalidrawToMath,
     PromptSubmit(PromptAction, String),
     TrashConfirmed(PathBuf),
     SetConfirmTrash(bool),
@@ -950,6 +952,17 @@ static COMMANDS: &[CommandInfo] = &[
         None,
         |_| Some(Command::OpenGraph)
     ),
+    #[cfg(feature = "typst")]
+    cmd!(
+        "excalidraw.to_math",
+        crate::tr_noop!("Convert drawing to math"),
+        Some("Edit"),
+        None,
+        |s| active(s)
+            .filter(|p| iron_sheets_core::FileKind::from_path(p)
+                == iron_sheets_core::FileKind::Excalidraw)
+            .map(|_| Command::ExcalidrawToMath)
+    ),
     cmd!(
         "history.clear",
         crate::tr_noop!("Clear undo histories"),
@@ -1434,6 +1447,8 @@ fn execute_inner(
         c @ Command::Collab(_) => Some(c),
         #[cfg(feature = "graph")]
         c @ Command::OpenGraph => Some(c),
+        #[cfg(feature = "typst")]
+        c @ Command::ExcalidrawToMath => Some(c),
         Command::SaveAs { path, after }
             if state.workspace.roots.is_empty()
                 && state.dialogs.native_ok

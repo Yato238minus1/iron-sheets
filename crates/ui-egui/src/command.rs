@@ -71,6 +71,17 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
                 .dock
                 .dock_view(crate::state::SidebarView::Graph.tab_id(), false, None);
         }
+        #[cfg(all(feature = "excalidraw", feature = "typst"))]
+        Command::ExcalidrawToMath => {
+            if let Some(p) = state.tabs.active_path().map(std::path::Path::to_path_buf) {
+                state.ui.to_math.begin(&p, crate::to_math::Mode::All);
+                if let Some(t) = state.tabs.active_tab_mut()
+                    && t.view == iron_sheets_core::config::ViewMode::Source
+                {
+                    t.view = iron_sheets_core::config::ViewMode::Preview;
+                }
+            }
+        }
         Command::ExportPdf => crate::preview::typst::export_pdf(state, &w),
         Command::Export => crate::preview::typst::export_dialog(state),
         Command::CopyAsFile(p) => match crate::os_clip::copy_files(&[p]) {

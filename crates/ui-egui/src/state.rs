@@ -40,6 +40,8 @@ pub struct EguiUi {
     pub eff: iron_sheets_app_core::effective::EffCache,
     #[cfg(feature = "excalidraw")]
     pub excalidraw_preview: ExcalidrawPreview,
+    #[cfg(all(feature = "excalidraw", feature = "typst"))]
+    pub to_math: crate::to_math::ToMath,
     #[cfg(feature = "pdf-view")]
     pub pdf_preview: crate::pdf::PdfPreview,
     pub dock: crate::dock::Dock,
