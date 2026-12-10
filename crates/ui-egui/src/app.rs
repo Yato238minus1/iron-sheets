@@ -627,7 +627,7 @@ impl App {
         let st = &mut self.state;
         crate::preview::popup::PagePopup::take_escape(ctx, st);
         if st.config.larp_typewriter_active() {
-            let bg = ui.visuals().panel_fill;
+            let bg = crate::larp::typewriter::background_fill(ui.visuals());
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(bg))
                 .show(ui, |ui| crate::larp::typewriter::show(ui, st));

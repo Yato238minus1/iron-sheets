@@ -244,3 +244,46 @@ fn larp_typewriter_mode_hides_chrome_illuminates_writing_and_exits_cleanly() {
     assert!(st(&mut h).config.larp_typewriter);
     assert!(h.query_by_label("File").is_some());
 }
+
+#[test]
+fn larp_typewriter_empty_note_centers_caret_and_light() {
+    let fx = Fx::new();
+    let empty_note = fx.notes().join("Blank.md");
+    std::fs::write(&empty_note, "").expect("write blank");
+
+    let mut o = fx.opts(vec![fx.notes(), fx.journal()]);
+    o.config.module_larp = true;
+    o.config.animations = false;
+    let mut h = harness(o);
+    st(&mut h).indexer.wait_idle(Duration::from_secs(10));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: empty_note,
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+
+    st(&mut h).commands.push(Command::ToggleLarpTypewriter);
+    for _ in 0..8 {
+        h.step();
+    }
+
+    let view_h = h.ctx.viewport_rect().height();
+    let pos = st(&mut h)
+        .ui
+        .editor
+        .last_caret_pos
+        .expect("empty note should still report caret position");
+    let ratio = pos.y / view_h.max(1.0);
+    assert!(
+        (0.45..=0.70).contains(&ratio),
+        "expected empty typewriter caret centered near 58%, got y={} ratio={ratio:.3}",
+        pos.y
+    );
+    assert!(
+        !wants_immediate_repaint(&h),
+        "idle empty typewriter frame must not spin repaints"
+    );
+    let shot_path = shot(&mut h, "larp_typewriter_empty");
+    assert!(shot_path.exists());
+}

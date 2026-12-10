@@ -1708,7 +1708,7 @@ pub(super) fn show_tab(
         }
     };
     let top_space = if larp_tw {
-        config.top_space.max(0.55)
+        config.top_space.max(0.58)
     } else {
         config.top_space
     };
@@ -2771,8 +2771,10 @@ fn lay_out(
         });
     let mut pin_bottom = false;
     if len == 0 {
+        let top = entry.lines.top();
         entry.ver = None;
         entry.lines.clear();
+        entry.lines.set_top(top);
         entry.live = None;
         entry.view.comp = None;
         return Laid {
@@ -3132,7 +3134,7 @@ fn pane(
     peers: &[RemoteCaret<'_>],
 ) -> (Painted, f32, (f32, f32)) {
     let base_h = if entry.lines.len() == 0 {
-        env.style.line_height.max(1.0)
+        entry.lines.top() + env.style.line_height.max(1.0)
     } else {
         entry.lines.content_height()
     };
@@ -3504,8 +3506,12 @@ fn caret_content_rect(env: &Env<'_>, text: &str, head: usize, entry: &Cached) ->
         })
         .or_else(|| canvas.caret_rect_at(head, entry.view.prefer_next(head)))
         .or_else(|| {
-            (len == 0)
-                .then(|| Rect::from_min_size(Pos2::ZERO, egui::vec2(0.0, env.style.line_height)))
+            (len == 0).then(|| {
+                Rect::from_min_size(
+                    egui::pos2(0.0, entry.lines.top()),
+                    egui::vec2(0.0, env.style.line_height),
+                )
+            })
         })
 }
 

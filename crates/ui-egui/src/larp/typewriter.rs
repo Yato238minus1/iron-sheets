@@ -106,7 +106,7 @@ impl TypewriterGl {
             gl.disable(glow::CULL_FACE);
             gl.enable(glow::BLEND);
             gl.blend_equation(glow::FUNC_ADD);
-            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE);
             gl.use_program(Some(self.prog));
             if let Some(loc) = gl.get_uniform_location(self.prog, "u_size") {
                 gl.uniform_2_f32(Some(&loc), p.size[0], p.size[1]);
@@ -142,6 +142,15 @@ impl TypewriterGl {
     }
 }
 
+pub fn background_fill(visuals: &egui::Visuals) -> Color32 {
+    let bg = visuals.panel_fill;
+    if visuals.dark_mode {
+        Color32::from_rgb(bg.r().min(5), bg.g().min(5), bg.b().min(8))
+    } else {
+        bg
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let t0 = Instant::now();
     let rect = ui.available_rect_before_wrap();
@@ -165,7 +174,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         });
     }
 
-    let bg = ui.visuals().panel_fill;
+    let bg = background_fill(ui.visuals());
     let dark = ui.visuals().dark_mode;
     let mut tab_id_for_find = 0u64;
 
@@ -179,11 +188,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     let default_y = rect.top() + rect.height() * 0.58;
-    let target_anchor = state
-        .ui
-        .editor
-        .last_caret_pos
-        .unwrap_or_else(|| pos2(rect.center().x, default_y));
+    let target_anchor = if active_tab.is_some() {
+        state
+            .ui
+            .editor
+            .last_caret_pos
+            .unwrap_or_else(|| pos2(rect.center().x, default_y))
+    } else {
+        pos2(rect.center().x, default_y)
+    };
 
     let dt = match state.ui.typewriter.last_time {
         Some(prev) => ((now_s - prev) as f32).clamp(0.0, 0.05),
@@ -350,54 +363,45 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn spotlight_sample(
+fn spotlight_eval(
     px: f32,
     py: f32,
     anchor: Pos2,
     col_cx: f32,
     col_w: f32,
-    bg: [f32; 3],
-    beam_col: [f32; 3],
-) -> Color32 {
+) -> (f32, f32) {
     let dy_up = anchor.y - py;
-    let half_w = col_w * (0.54 + 0.18 * (dy_up / 280.0).clamp(0.0, 1.0));
+    let t_w = (dy_up / 210.0).clamp(0.0, 1.0);
+    let half_w = col_w * (0.48 + (0.68 - 0.48) * t_w);
     let x_norm = (px - col_cx).abs() / half_w.max(40.0);
-    let horiz = 1.0 - smoothstep(0.68, 1.32, x_norm);
+    let horiz = 1.0 - smoothstep(0.62, 1.08, x_norm);
 
-    let above_vis = if dy_up >= 0.0 {
-        smoothstep(340.0, 22.0, dy_up) * 0.94
+    let above_light = if dy_up >= 0.0 {
+        smoothstep(215.0, 14.0, dy_up).powf(1.35)
     } else {
         0.0
     };
-    let line_vis = (-(dy_up * dy_up) / (26.0 * 26.0)).exp();
-    let below_vis = if dy_up < 0.0 {
-        smoothstep(54.0, 4.0, -dy_up) * 0.36
+    let line_light = smoothstep(26.0, 6.0, dy_up.abs());
+    let below_light = if dy_up < 0.0 {
+        smoothstep(42.0, 4.0, -dy_up) * 0.28
     } else {
         0.0
     };
-    let cone_vis = (line_vis.max(above_vis.max(below_vis)) * horiz).clamp(0.02, 1.0);
-    let darkness = (1.0 - cone_vis) * 0.95;
+    let light = (line_light.max(above_light.max(below_light)) * horiz).clamp(0.0, 1.0);
+    let darkness = 1.0 - light;
 
-    let beam_horiz = (-(x_norm * x_norm) * 1.45).exp();
-    let beam_up = smoothstep(-22.0, 24.0, dy_up)
-        * smoothstep(320.0, 14.0, dy_up)
-        * (-(dy_up.max(0.0)) * 0.0040).exp();
-    let cdx = (px - anchor.x) / 145.0;
-    let cdy = dy_up / 44.0;
-    let caret_glow = (-(cdx * cdx + cdy * cdy) * 1.35).exp();
-    let beam = beam_up * beam_horiz * 0.21 + caret_glow * 0.14;
-
-    let mix_t = (beam / (darkness + beam).max(1e-4)).clamp(0.0, 1.0);
-    let r = bg[0] + (beam_col[0] - bg[0]) * mix_t;
-    let g = bg[1] + (beam_col[1] - bg[1]) * mix_t;
-    let b = bg[2] + (beam_col[2] - bg[2]) * mix_t;
-    let a = (darkness + beam * 0.85).clamp(0.0, 0.97);
-    Color32::from_rgba_unmultiplied(
-        (r * 255.0) as u8,
-        (g * 255.0) as u8,
-        (b * 255.0) as u8,
-        (a * 255.0) as u8,
-    )
+    let bh = 1.0 - smoothstep(0.0, 1.05, x_norm);
+    let beam_horiz = bh * bh;
+    let beam_up = smoothstep(-22.0, 16.0, dy_up)
+        * smoothstep(215.0, 12.0, dy_up)
+        * (-dy_up.max(0.0) * 0.0065).exp();
+    let cdx = (px - anchor.x) / 135.0;
+    let cdy = dy_up / 38.0;
+    let r2 = cdx * cdx + cdy * cdy;
+    let cg = 1.0 - smoothstep(0.0, 1.6, r2);
+    let caret_glow = cg * cg;
+    let beam = (beam_up * beam_horiz * 0.22 + caret_glow * 0.13) * (1.0 - darkness * darkness);
+    (darkness, beam)
 }
 
 fn paint_cpu_fallback(
@@ -409,35 +413,45 @@ fn paint_cpu_fallback(
     bg: Color32,
     beam_col: [f32; 3],
 ) {
-    let bg_f = [
-        bg.r() as f32 / 255.0,
-        bg.g() as f32 / 255.0,
-        bg.b() as f32 / 255.0,
-    ];
-    let hw_in = (col_w * 0.42).min(rect.width() * 0.45);
+    let hw_in = (col_w * 0.34).min(rect.width() * 0.44);
+    let hw_mid = (col_w * 0.50).min(rect.width() * 0.47);
     let hw_out = (col_w * 0.72).min(rect.width() * 0.5);
-    let xs = [
+    let xs_raw = [
         rect.left(),
         (col_cx - hw_out).max(rect.left()),
+        (col_cx - hw_mid).max(rect.left()),
         (col_cx - hw_in).max(rect.left()),
         col_cx - hw_in * 0.45,
         col_cx,
         col_cx + hw_in * 0.45,
         (col_cx + hw_in).min(rect.right()),
+        (col_cx + hw_mid).min(rect.right()),
         (col_cx + hw_out).min(rect.right()),
         rect.right(),
     ];
+    let mut xs = Vec::with_capacity(xs_raw.len());
+    for x in xs_raw {
+        let cx = x.clamp(rect.left(), rect.right());
+        if xs.last().is_none_or(|&prev: &f32| (cx - prev).abs() > 0.5) {
+            xs.push(cx);
+        }
+    }
     let ys_raw = [
         rect.top(),
-        anchor.y - 310.0,
-        anchor.y - 210.0,
-        anchor.y - 120.0,
-        anchor.y - 52.0,
-        anchor.y - 16.0,
+        anchor.y - 260.0,
+        anchor.y - 220.0,
+        anchor.y - 185.0,
+        anchor.y - 150.0,
+        anchor.y - 115.0,
+        anchor.y - 80.0,
+        anchor.y - 48.0,
+        anchor.y - 22.0,
+        anchor.y - 6.0,
         anchor.y,
-        anchor.y + 18.0,
-        anchor.y + 52.0,
-        anchor.y + 100.0,
+        anchor.y + 12.0,
+        anchor.y + 28.0,
+        anchor.y + 48.0,
+        anchor.y + 80.0,
         rect.bottom(),
     ];
     let mut ys = Vec::with_capacity(ys_raw.len());
@@ -447,18 +461,33 @@ fn paint_cpu_fallback(
             ys.push(cy);
         }
     }
-    if ys.len() < 2 {
+    if xs.len() < 2 || ys.len() < 2 {
         return;
     }
 
     let cols = xs.len();
     let rows = ys.len();
-    let mut mesh = egui::Mesh::default();
-    mesh.vertices.reserve(cols * rows);
+    let mut mask_mesh = egui::Mesh::default();
+    let mut beam_mesh = egui::Mesh::default();
+    mask_mesh.vertices.reserve(cols * rows);
+    beam_mesh.vertices.reserve(cols * rows);
+    let br = (beam_col[0] * 255.0).round().clamp(0.0, 255.0) as u8;
+    let bg_c = (beam_col[1] * 255.0).round().clamp(0.0, 255.0) as u8;
+    let bb = (beam_col[2] * 255.0).round().clamp(0.0, 255.0) as u8;
+
     for &py in &ys {
         for &px in &xs {
-            let c = spotlight_sample(px, py, anchor, col_cx, col_w, bg_f, beam_col);
-            mesh.colored_vertex(pos2(px, py), c);
+            let (darkness, beam) = spotlight_eval(px, py, anchor, col_cx, col_w);
+            let da = (darkness * 255.0).round().clamp(0.0, 255.0) as u8;
+            let ba = (beam * 255.0).round().clamp(0.0, 255.0) as u8;
+            mask_mesh.colored_vertex(
+                pos2(px, py),
+                Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), da),
+            );
+            beam_mesh.colored_vertex(
+                pos2(px, py),
+                Color32::from_rgba_unmultiplied(br, bg_c, bb, ba),
+            );
         }
     }
     for r in 0..(rows - 1) {
@@ -467,11 +496,14 @@ fn paint_cpu_fallback(
             let i10 = i00 + 1;
             let i01 = ((r + 1) * cols + c) as u32;
             let i11 = i01 + 1;
-            mesh.add_triangle(i00, i10, i11);
-            mesh.add_triangle(i00, i11, i01);
+            mask_mesh.add_triangle(i00, i10, i11);
+            mask_mesh.add_triangle(i00, i11, i01);
+            beam_mesh.add_triangle(i00, i10, i11);
+            beam_mesh.add_triangle(i00, i11, i01);
         }
     }
-    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::mesh(mask_mesh));
+    painter.add(egui::Shape::mesh(beam_mesh));
 }
 
 const TW_VERT: &str = r#"
@@ -496,25 +528,26 @@ uniform vec3 u_beam;
 
 void main() {
     float dy_up = u_anchor.y - v_local_px.y;
-    float half_w = mix(u_col_w * 0.54, u_col_w * 0.72, clamp(dy_up / 280.0, 0.0, 1.0));
+    float half_w = mix(u_col_w * 0.48, u_col_w * 0.68, clamp(dy_up / 210.0, 0.0, 1.0));
     float x_norm = abs(v_local_px.x - u_col_cx) / max(half_w, 40.0);
-    float horiz = 1.0 - smoothstep(0.68, 1.32, x_norm);
+    float horiz = 1.0 - smoothstep(0.62, 1.08, x_norm);
 
-    float above_vis = smoothstep(340.0, 22.0, dy_up) * 0.94;
-    float line_vis = exp(-abs(dy_up) * abs(dy_up) / (26.0 * 26.0));
-    float below_vis = step(0.0, -dy_up) * smoothstep(54.0, 4.0, -dy_up) * 0.36;
-    float cone_vis = clamp(max(line_vis, max(step(0.0, dy_up) * above_vis, below_vis)) * horiz, 0.02, 1.0);
-    float darkness = (1.0 - cone_vis) * 0.95;
+    float above_light = step(0.0, dy_up) * pow(smoothstep(215.0, 14.0, dy_up), 1.35);
+    float line_light = smoothstep(26.0, 6.0, abs(dy_up));
+    float below_light = step(0.0, -dy_up) * smoothstep(42.0, 4.0, -dy_up) * 0.28;
+    float light = clamp(max(line_light, max(above_light, below_light)) * horiz, 0.0, 1.0);
+    float darkness = 1.0 - light;
 
-    float beam_horiz = exp(-x_norm * x_norm * 1.45);
-    float beam_up = smoothstep(-22.0, 24.0, dy_up) * smoothstep(320.0, 14.0, dy_up) * exp(-max(dy_up, 0.0) * 0.0040);
-    float cdx = (v_local_px.x - u_anchor.x) / 145.0;
-    float cdy = dy_up / 44.0;
-    float caret_glow = exp(-(cdx * cdx + cdy * cdy) * 1.35);
-    float beam = beam_up * beam_horiz * 0.21 + caret_glow * 0.14;
+    float bh = 1.0 - smoothstep(0.0, 1.05, x_norm);
+    float beam_horiz = bh * bh;
+    float beam_up = smoothstep(-22.0, 16.0, dy_up) * smoothstep(215.0, 12.0, dy_up) * exp(-max(dy_up, 0.0) * 0.0065);
+    float cdx = (v_local_px.x - u_anchor.x) / 135.0;
+    float cdy = dy_up / 38.0;
+    float r2 = cdx * cdx + cdy * cdy;
+    float cg = 1.0 - smoothstep(0.0, 1.6, r2);
+    float caret_glow = cg * cg;
+    float beam = (beam_up * beam_horiz * 0.22 + caret_glow * 0.13) * (1.0 - darkness * darkness);
 
-    vec3 col = mix(u_bg, u_beam, clamp(beam / max(darkness + beam, 1e-4), 0.0, 1.0));
-    float alpha = clamp(darkness + beam * 0.85, 0.0, 0.97);
-    frag_color = vec4(col, alpha);
+    frag_color = vec4(u_bg * darkness + u_beam * beam, darkness);
 }
 "#;
