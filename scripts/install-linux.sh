@@ -5,6 +5,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 PREFIX=${PREFIX:-"$HOME/.local"}
 DESTDIR=${DESTDIR:-}
 BIN=${BIN:-"$ROOT/target/release/iron-sheets"}
+[ -x "$BIN" ] || [ ! -x "$ROOT/iron-sheets" ] || BIN="$ROOT/iron-sheets"
 
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f \
