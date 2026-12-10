@@ -4,6 +4,9 @@ mod common;
 mod bignote_perf;
 #[path = "perf/dock_perf.rs"]
 mod dock_perf;
+#[cfg(feature = "graph")]
+#[path = "perf/graph_perf.rs"]
+mod graph_perf;
 #[path = "perf/editor_perf.rs"]
 mod editor_perf;
 #[path = "perf/general.rs"]

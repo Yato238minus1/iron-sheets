@@ -75,6 +75,12 @@ const ALL_VIEWS: &[View] = &[
         tr_noop!("Panels of your plugins"),
         SidebarView::Plugins,
     ),
+    #[cfg(feature = "graph")]
+    (
+        tr_noop!("Graph"),
+        tr_noop!("Notes and their links, coloured by tag"),
+        SidebarView::Graph,
+    ),
 ];
 
 fn views(ui: &egui::Ui, state: &AppState) -> std::sync::Arc<[View]> {
@@ -155,6 +161,8 @@ fn icon(v: SidebarView) -> crate::icons::Icon {
         SidebarView::History => Icon::Clock,
         #[cfg(feature = "plugins")]
         SidebarView::Plugins => Icon::Plus,
+        #[cfg(feature = "graph")]
+        SidebarView::Graph => Icon::Graph,
         #[allow(unreachable_patterns)]
         _ => Icon::Folder,
     }
@@ -333,6 +341,8 @@ fn view(ui: &mut egui::Ui, state: &mut AppState, v: SidebarView) {
             p.show(ui, state);
             state.ui.plugins = p;
         }
+        #[cfg(feature = "graph")]
+        SidebarView::Graph => crate::graph::show(ui, state),
         #[allow(unreachable_patterns)]
         _ => {}
     }

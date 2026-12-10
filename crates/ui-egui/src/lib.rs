@@ -13,6 +13,8 @@ pub mod elide;
 pub mod git_dialogs;
 #[cfg(feature = "git")]
 pub mod git_hunk;
+#[cfg(feature = "graph")]
+pub mod graph;
 pub mod icons;
 pub(crate) mod image_grip;
 pub mod ime_filter;

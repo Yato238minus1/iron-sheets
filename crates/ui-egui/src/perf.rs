@@ -71,6 +71,10 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
         st.ui.image_preview.in_flight() + drawings + pdfs + st.ui.md_preview.in_flight_decodes();
     let md_parses = st.ui.md_preview.in_flight_parses();
     let git_scans = st.modules.in_flight();
+    #[cfg(feature = "graph")]
+    let graph = usize::from(st.ui.graph.busy());
+    #[cfg(not(feature = "graph"))]
+    let graph = 0;
     st.perf.inflight = vec![
         ("open/prefetch loads", loads),
         ("reload reads", reloads),
@@ -84,6 +88,7 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
         ("image/mermaid decodes", decodes),
         ("md parses", md_parses),
         ("git scans", git_scans),
+        ("graph layout", graph),
         ("undo history loads", st.docs.undo_loads_pending()),
         (
             "file history",

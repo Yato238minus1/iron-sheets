@@ -521,6 +521,13 @@ pub struct AppConfig {
     pub update_checked: u64,
     pub find_regex: bool,
     pub search_regex: bool,
+    pub graph_groups: Vec<String>,
+    pub graph_orphans: bool,
+    pub graph_attachments: bool,
+    pub graph_tag_colors: bool,
+    pub graph_tag_gravity: bool,
+    pub graph_local: bool,
+    pub graph_depth: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -730,6 +737,13 @@ impl Default for AppConfig {
             update_checked: 0,
             find_regex: false,
             search_regex: false,
+            graph_groups: Vec::new(),
+            graph_orphans: true,
+            graph_attachments: false,
+            graph_tag_colors: true,
+            graph_tag_gravity: false,
+            graph_local: false,
+            graph_depth: 1,
         }
     }
 }
@@ -1184,6 +1198,19 @@ mod tests {
         };
         c.save(&dirs).unwrap();
         assert_eq!(AppConfig::load(&dirs), c);
+    }
+
+    #[test]
+    fn graph_fields_default_and_load() {
+        let (c, _) = AppConfig::from_json(b"{}", "t");
+        assert!(c.graph_orphans && c.graph_tag_colors && !c.graph_tag_gravity);
+        assert_eq!((c.graph_depth, c.graph_groups.len()), (1, 0));
+        let (c, _) =
+            AppConfig::from_json(br##"{"graph_groups":["tag:x #f00"],"graph_depth":3}"##, "t");
+        assert_eq!(
+            (c.graph_depth, c.graph_groups[0].as_str()),
+            (3, "tag:x #f00")
+        );
     }
 
     #[test]
