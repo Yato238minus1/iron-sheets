@@ -3,7 +3,7 @@ use super::abi::{
     NoteEntry, Reply, Span, Style,
 };
 use super::host::{Failure, Host, Plugin};
-use super::module::{PanelModel, PanelRow};
+use super::module::{GridCell, PanelModel, PanelRow};
 use crate::modules::{Deco, DecoStyle};
 use crate::platform::Waker;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -55,9 +55,24 @@ pub enum Job {
     Panels,
     PanelRow {
         plugin: String,
+        pane: Option<String>,
         row: usize,
         seq: u64,
     },
+    PanelCell {
+        plugin: String,
+        pane: String,
+        cell: usize,
+        seq: u64,
+    },
+    PaneOpen {
+        plugin: String,
+        pane: String,
+        active: Option<Active>,
+    },
+    Live,
+    #[cfg(test)]
+    Ping,
     Save(PathBuf),
     DocChanged(PathBuf, u64),
     FsChanged,
@@ -71,6 +86,8 @@ pub enum Job {
 }
 
 pub type Edits = Vec<(Range<usize>, String)>;
+pub type Snapshot = Option<(u64, Arc<str>, bool)>;
+pub type Snapshots = Arc<Mutex<FxHashMap<PathBuf, Snapshot>>>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Msg {
@@ -101,6 +118,7 @@ pub enum Msg {
         plugin: String,
         path: PathBuf,
         version: u64,
+        live: bool,
         edits: Edits,
     },
     Insert {
@@ -112,8 +130,11 @@ pub enum Msg {
     },
     Panel {
         plugin: String,
+        pane: Option<String>,
         panel: PanelModel,
     },
+    #[cfg(test)]
+    Pong,
 }
 
 fn invisible(c: char) -> bool {
@@ -138,6 +159,8 @@ pub(super) struct Env {
     pub(super) roots: Vec<PathBuf>,
     pub(super) index: Option<Arc<RwLock<Index>>>,
     pub(super) deny: Option<PathBuf>,
+    pub(super) live: FxHashMap<PathBuf, (u64, Arc<str>)>,
+    pub(super) reads: Vec<(PathBuf, u64)>,
 }
 
 fn fold(p: &Path, case: fn(&str) -> String) -> PathBuf {
@@ -204,7 +227,7 @@ struct Bridge {
 
 impl Host for Bridge {
     fn request(&mut self, req: HostReq) -> Result<Answer, HostError> {
-        let env = self.env.lock();
+        let mut env = self.env.lock();
         match req {
             HostReq::Log { text } => {
                 let _ = self.tx.send(Msg::Log {
@@ -214,7 +237,8 @@ impl Host for Bridge {
                 Ok(Answer::Done)
             }
             _ if !self.perms.read => Err(HostError::Denied),
-            HostReq::ReadNote { path } => read_note(&env, &path),
+            HostReq::ReadNote { path, live: false } => read_note(&env, &path),
+            HostReq::ReadNote { path, live: true } => read_live(&mut env, &path),
             HostReq::ListNotes { under } => list_notes(&env, under.as_deref()),
             HostReq::Links { path } => links(&env, &path, false),
             HostReq::Backlinks { path } => links(&env, &path, true),
@@ -232,6 +256,27 @@ pub(super) fn read_note(env: &Env, path: &str) -> Result<Answer, HostError> {
         }
         Err(_) => Err(HostError::Unavailable),
     }
+}
+
+pub(super) fn read_live(env: &mut Env, path: &str) -> Result<Answer, HostError> {
+    let p = env.resolve(path).ok_or(HostError::Denied)?;
+    let Some((version, text)) = env.live.get(&p).cloned() else {
+        return match read_note(env, path)? {
+            Answer::Text(text) => Ok(Answer::Live {
+                text,
+                version: None,
+            }),
+            a => Ok(a),
+        };
+    };
+    if text.len() > MAX_NOTE {
+        return Err(HostError::TooLarge);
+    }
+    env.reads.push((p, version));
+    Ok(Answer::Live {
+        text: text.to_string(),
+        version: Some(version),
+    })
 }
 
 pub(super) fn list_notes(env: &Env, under: Option<&str>) -> Result<Answer, HostError> {
@@ -312,6 +357,7 @@ fn without_paths(ev: &Event) -> Event {
             path: PathBuf::new(),
             version,
         },
+        Event::PaneOpen { pane, .. } => Event::PaneOpen { pane, active: None },
         e => e,
     }
 }
@@ -321,6 +367,28 @@ struct Slot {
     plugin: Option<Plugin>,
     failed: bool,
     panel: u64,
+    panes: Vec<PaneSeq>,
+}
+
+struct PaneSeq {
+    id: String,
+    since: u64,
+    seq: u64,
+    shape: [usize; 2],
+}
+
+impl Slot {
+    fn seqs(&self, pane: Option<&str>, cell: bool) -> Option<std::ops::RangeInclusive<u64>> {
+        match pane {
+            None => self.m.events.panel.then_some(self.panel..=self.panel),
+            Some(id) => self.m.panes.iter().any(|p| p.id == id).then(|| {
+                self.panes
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map_or(0..=0, |p| if cell { p.since..=p.seq } else { p.seq..=p.seq })
+            }),
+        }
+    }
 }
 
 struct Worker {
@@ -335,6 +403,10 @@ struct Worker {
     index_gen: u64,
     decos: Vec<(u64, DecoItem)>,
     panel_seq: u64,
+    snapshots: Snapshots,
+    fired: FxHashMap<PathBuf, u64>,
+    #[cfg(test)]
+    pong: bool,
 }
 
 impl Worker {
@@ -356,6 +428,7 @@ impl Worker {
                 plugin: None,
                 failed: false,
                 panel: 0,
+                panes: Vec::new(),
             })
             .collect();
         self.send(Msg::Listed(found));
@@ -396,6 +469,9 @@ impl Worker {
         };
         let tx = self.tx.clone();
         let env = self.env.clone();
+        let shared = self.env.clone();
+        shared.lock().reads.clear();
+        let reads = || std::mem::take(&mut shared.lock().reads);
         let s = &mut self.slots[i];
         let mut replies = Vec::new();
         let result = catch_unwind(AssertUnwindSafe(|| {
@@ -411,13 +487,13 @@ impl Worker {
                 if r.is_ok() || !p.failed() {
                     s.plugin = Some(p);
                 }
-                replies.push(r?);
+                replies.push((r?, reads()));
                 if matches!(*ev, Event::Start { .. }) {
                     return Ok(());
                 }
             }
             match &mut s.plugin {
-                Some(p) => p.call(&ev).map(|r| replies.push(r)),
+                Some(p) => p.call(&ev).map(|r| replies.push((r, reads()))),
                 None => Err(Failure("not loaded".into())),
             }
         }))
@@ -433,10 +509,10 @@ impl Worker {
         }
         let mut decos = Vec::new();
         let decorating = matches!(*ev, Event::Decorate { .. });
-        for mut r in replies {
+        for (mut r, reads) in replies {
             decos.append(&mut r.decorations);
             r.invalidate_decorations &= !decorating;
-            self.effects(&plugin, perms, r);
+            self.effects(&plugin, perms, r, &reads);
         }
         match result {
             Ok(()) => {
@@ -458,7 +534,7 @@ impl Worker {
         });
     }
 
-    fn effects(&mut self, plugin: &str, perms: Permissions, r: Reply) {
+    fn effects(&mut self, plugin: &str, perms: Permissions, r: Reply, reads: &[(PathBuf, u64)]) {
         if let Some(text) = r.toast {
             self.send(Msg::Toast {
                 plugin: plugin.to_string(),
@@ -489,10 +565,12 @@ impl Worker {
                 }
             }
             for (path, version, edits) in groups {
+                let live = reads.iter().any(|r| r.0 == path && r.1 == version);
                 self.send(Msg::Edit {
                     plugin: plugin.to_string(),
                     path,
                     version,
+                    live,
                     edits,
                 });
             }
@@ -508,7 +586,10 @@ impl Worker {
             None => {}
         }
         if let Some(panel) = r.panel {
-            self.panel(plugin, perms, panel);
+            self.panel(plugin, perms, panel, None);
+        }
+        if let Some(p) = r.pane {
+            self.panel(plugin, perms, p.panel, Some(p.id));
         }
         match r.open {
             Some(_) if !perms.read => self.log(plugin, denied("open", "read")),
@@ -523,16 +604,35 @@ impl Worker {
         }
     }
 
-    fn panel(&mut self, plugin: &str, perms: Permissions, panel: abi::Panel) {
+    fn panel(&mut self, plugin: &str, perms: Permissions, panel: abi::Panel, pane: Option<String>) {
+        let Some(s) = self.slots.iter_mut().find(|s| s.m.id == plugin) else {
+            return;
+        };
+        if pane.as_ref().is_some_and(|id| !s.m.panes.iter().any(|p| &p.id == id)) {
+            let id = pane.unwrap_or_default();
+            return self.log(plugin, format!("pane {id:?} dropped: the plugin does not declare it"));
+        }
         self.panel_seq += 1;
         let seq = self.panel_seq;
-        let cmds: Vec<String> = match self.slots.iter_mut().find(|s| s.m.id == plugin) {
-            Some(s) => {
-                s.panel = seq;
-                s.m.commands.iter().map(|c| c.id.clone()).collect()
-            }
-            None => Vec::new(),
-        };
+        let shape = [panel.cols, panel.cells.len()];
+        match &pane {
+            None => s.panel = seq,
+            Some(id) => match s.panes.iter_mut().find(|p| &p.id == id) {
+                Some(p) => {
+                    if p.shape != shape {
+                        (p.since, p.shape) = (seq, shape);
+                    }
+                    p.seq = seq;
+                }
+                None => s.panes.push(PaneSeq {
+                    id: id.clone(),
+                    since: seq,
+                    seq,
+                    shape,
+                }),
+            },
+        }
+        let cmds: Vec<String> = s.m.commands.iter().map(|c| c.id.clone()).collect();
         let (mut outside, mut undeclared) = (0, 0);
         let has_paths = panel.rows.iter().any(|r| r.path.is_some());
         let rows = panel
@@ -576,12 +676,25 @@ impl Worker {
                 format!("panel: {undeclared} row command the plugin does not declare dropped"),
             );
         }
+        let cells = panel
+            .cells
+            .into_iter()
+            .map(|c| GridCell {
+                text: cap(&c.text, abi::MAX_CELL_TEXT),
+                fg: c.fg.as_deref().and_then(abi::color),
+                bg: c.bg.as_deref().and_then(abi::color),
+                mark: c.mark,
+            })
+            .collect();
         self.send(Msg::Panel {
             plugin: plugin.to_string(),
+            pane,
             panel: PanelModel {
                 title: cap(&panel.title, abi::MAX_TITLE),
                 rows,
                 seq,
+                cols: panel.cols,
+                cells,
             },
         });
     }
@@ -709,23 +822,55 @@ impl Worker {
                     }
                 }
             }
-            Job::PanelRow { plugin, row, seq } => {
-                let ev = Event::PanelRow { row };
-                match self
-                    .slots
-                    .iter()
-                    .position(|s| s.m.id == plugin && s.m.events.panel)
-                {
-                    Some(i) if self.slots[i].panel == seq => {
-                        self.call(i, &ev);
+            Job::PanelRow {
+                plugin,
+                pane,
+                row,
+                seq,
+            } => {
+                let at = pane.clone();
+                self.click(&plugin, at.as_deref(), seq, Event::PanelRow { row, pane }, "row");
+            }
+            Job::PanelCell {
+                plugin,
+                pane,
+                cell,
+                seq,
+            } => {
+                let at = Some(pane.clone());
+                self.click(&plugin, at.as_deref(), seq, Event::PanelCell { cell, pane }, "cell");
+            }
+            Job::PaneOpen {
+                plugin,
+                pane,
+                active,
+            } => {
+                let i = self.slots.iter().position(|s| {
+                    s.m.id == plugin && s.m.panes.iter().any(|p| p.id == pane)
+                });
+                if let Some(i) = i {
+                    self.call(i, &Event::PaneOpen { pane, active });
+                }
+            }
+            Job::Live => {
+                let snaps = std::mem::take(&mut *self.snapshots.lock());
+                for (path, doc) in snaps {
+                    let Some((version, text, changed)) = doc else {
+                        self.fired.remove(&path);
+                        self.env.lock().live.remove(&path);
+                        continue;
+                    };
+                    let old = self.env.lock().live.insert(path.clone(), (version, text));
+                    let new = old.is_none_or(|o| o.0 != version);
+                    if changed && new && self.fired.get(&path) != Some(&version) {
+                        self.handle(Job::DocChanged(path, version));
                     }
-                    Some(_) => self.log(&plugin, "panel row dropped: the panel changed".into()),
-                    None => {}
                 }
             }
             Job::Save(path) => self.dispatch(&Event::Save { path }, |m| m.events.save),
             Job::DocChanged(path, version) => {
-                let due = Instant::now() + DOC_DEBOUNCE;
+                self.fired.insert(path.clone(), version);
+                let due = Instant::now() + self.doc_debounce();
                 match self.docs.iter_mut().find(|d| d.0 == path) {
                     Some(d) => (d.1, d.2) = (version, due),
                     None => self.docs.push((path, version, due)),
@@ -736,6 +881,8 @@ impl Worker {
                 self.index.get_or_insert(Instant::now() + INDEX_DEBOUNCE);
             }
             Job::Index(ix) => self.env.lock().index = Some(ix),
+            #[cfg(test)]
+            Job::Ping => self.pong = true,
             Job::Decorate {
                 generation,
                 key,
@@ -743,6 +890,28 @@ impl Worker {
                 skip,
             } => self.decos.push((generation, DecoItem { key, text, skip })),
         }
+    }
+
+    fn click(&mut self, plugin: &str, pane: Option<&str>, seq: u64, ev: Event, what: &str) {
+        let Some(i) = self.slots.iter().position(|s| s.m.id == plugin) else {
+            return;
+        };
+        match self.slots[i].seqs(pane, matches!(ev, Event::PanelCell { .. })) {
+            Some(s) if s.contains(&seq) => {
+                self.call(i, &ev);
+            }
+            Some(_) => self.log(plugin, format!("panel {what} dropped: the panel changed")),
+            None => {}
+        }
+    }
+
+    fn doc_debounce(&self) -> Duration {
+        debounce(
+            self.slots
+                .iter()
+                .filter(|s| s.m.events.doc_changed && runnable(&s.m, self.grants.get(&s.m.id)))
+                .map(|s| s.m.events.doc_changed_ms),
+        )
     }
 
     fn fire_due(&mut self, now: Instant) {
@@ -767,6 +936,13 @@ impl Worker {
     }
 }
 
+pub(super) fn debounce(asked: impl Iterator<Item = Option<u64>>) -> Duration {
+    asked
+        .flatten()
+        .map(|ms| Duration::from_millis(ms.max(iron_sheets_core::plugins::MIN_DOC_CHANGED_MS)))
+        .fold(DOC_DEBOUNCE, Duration::min)
+}
+
 pub struct Spawn {
     pub dir: PathBuf,
     pub grants: Grants,
@@ -775,6 +951,7 @@ pub struct Spawn {
     pub wakes: Arc<AtomicUsize>,
     pub busy: Arc<AtomicUsize>,
     pub stop: Arc<AtomicBool>,
+    pub snapshots: Snapshots,
 }
 
 pub fn run(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>, sp: Spawn) {
@@ -786,6 +963,8 @@ pub fn run(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>, sp: Spawn)
             roots: sp.roots,
             index: sp.index,
             deny,
+            live: FxHashMap::default(),
+            reads: Vec::new(),
         })),
         slots: Vec::new(),
         tx,
@@ -795,6 +974,10 @@ pub fn run(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>, sp: Spawn)
         index_gen: 0,
         decos: Vec::new(),
         panel_seq: 0,
+        snapshots: sp.snapshots,
+        fired: FxHashMap::default(),
+        #[cfg(test)]
+        pong: false,
     };
     w.list();
     waker.wake();
@@ -817,7 +1000,11 @@ pub fn run(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>, sp: Spawn)
             }
             let counted = matches!(
                 j,
-                Job::Command { .. } | Job::Retry(_) | Job::PanelRow { .. }
+                Job::Command { .. }
+                    | Job::Retry(_)
+                    | Job::PanelRow { .. }
+                    | Job::PanelCell { .. }
+                    | Job::PaneOpen { .. }
             );
             w.handle(j);
             if counted {
@@ -826,6 +1013,10 @@ pub fn run(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>, sp: Spawn)
         }
         w.fire_due(Instant::now());
         w.decorate(&sp.stop);
+        #[cfg(test)]
+        if std::mem::take(&mut w.pong) {
+            w.send(Msg::Pong);
+        }
         if std::mem::take(&mut w.sent) {
             waker.wake();
         }

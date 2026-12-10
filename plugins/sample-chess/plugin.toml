@@ -1,0 +1,21 @@
+id = "sample-chess"
+name = "Chess"
+version = "0.1.0"
+api = 1
+wasm = "sample_chess.wasm"
+
+[permissions]
+read = true
+write = true
+
+[events]
+doc_changed = true
+doc_changed_ms = 50
+
+[[commands]]
+id = "new"
+title = "Chess: new game"
+
+[[panes]]
+id = "board"
+title = "Chess"

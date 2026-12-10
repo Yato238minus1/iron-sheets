@@ -20,6 +20,8 @@ pub struct TabState {
     pub blocks_x: Vec<(u32, f32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<PathBuf>,
     #[serde(skip_serializing_if = "is_zero")]
@@ -77,6 +79,7 @@ impl Default for TabState {
             preview_x: 0.0,
             blocks_x: Vec::new(),
             url: None,
+            pane: None,
             history: Vec::new(),
             hist_pos: 0,
             preview_line: None,
@@ -510,11 +513,21 @@ mod tests {
         };
         let json = serde_json::to_string(&web).unwrap();
         assert_eq!(serde_json::from_str::<TabState>(&json).unwrap(), web);
+        let pane = TabState {
+            pane: Some("chess/board".into()),
+            ..TabState::default()
+        };
+        let json = serde_json::to_string(&pane).unwrap();
+        assert_eq!(serde_json::from_str::<TabState>(&json).unwrap(), pane);
+        assert_eq!(old.pane, None);
         assert!(
             !serde_json::to_string(&TabState::default())
                 .unwrap()
-                .contains("url"),
-            "a note's tab writes no url"
+                .contains("url")
+                && !serde_json::to_string(&TabState::default())
+                    .unwrap()
+                    .contains("pane"),
+            "a note's tab writes no url and no pane"
         );
     }
 

@@ -22,6 +22,8 @@ pub struct Manifest {
     pub events: Events,
     #[serde(default)]
     pub commands: Vec<PluginCommand>,
+    #[serde(default)]
+    pub panes: Vec<PluginCommand>,
     #[serde(skip)]
     pub dir: PathBuf,
 }
@@ -48,7 +50,11 @@ pub struct Events {
     pub decorate: bool,
     #[serde(default)]
     pub panel: bool,
+    #[serde(default)]
+    pub doc_changed_ms: Option<u64>,
 }
+
+pub const MIN_DOC_CHANGED_MS: u64 = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PluginCommand {
@@ -95,22 +101,28 @@ fn parse_manifest(text: &str) -> Result<Manifest, String> {
     if m.permissions.network {
         return Err("network access is not supported".to_string());
     }
-    if let Some(c) = m.commands.iter().find(|c| !valid_id(&c.id)) {
-        return Err(format!(
-            "command id \"{}\" must be 1-40 characters a-z, 0-9 or -",
-            c.id
-        ));
+    for (what, list) in [("command", &m.commands), ("pane", &m.panes)] {
+        if let Some(c) = list.iter().find(|c| !valid_id(&c.id)) {
+            return Err(format!(
+                "{what} id \"{}\" must be 1-40 characters a-z, 0-9 or -",
+                c.id
+            ));
+        }
+        if let Some((i, c)) = list
+            .iter()
+            .enumerate()
+            .find(|(i, c)| list[..*i].iter().any(|d| d.id == c.id))
+        {
+            return Err(format!(
+                "{what} id \"{}\" is listed twice (entry {})",
+                c.id,
+                i + 1
+            ));
+        }
     }
-    if let Some((i, c)) = m
-        .commands
-        .iter()
-        .enumerate()
-        .find(|(i, c)| m.commands[..*i].iter().any(|d| d.id == c.id))
-    {
+    if m.events.doc_changed_ms.is_some_and(|ms| ms < MIN_DOC_CHANGED_MS) {
         return Err(format!(
-            "command id \"{}\" is listed twice (entry {})",
-            c.id,
-            i + 1
+            "doc_changed_ms must be at least {MIN_DOC_CHANGED_MS}"
         ));
     }
     let mut parts = Path::new(&m.wasm).components();
@@ -354,8 +366,14 @@ mod tests {
         assert!(m.permissions.read && !m.permissions.write);
         assert!(m.events.save && !m.events.decorate);
         assert_eq!(m.commands[0].id, "count");
+        assert!(m.panes.is_empty() && m.events.doc_changed_ms.is_none());
+        let with = GOOD.replace("save = true", "save = true\ndoc_changed_ms = 50")
+            + "[[panes]]\nid = \"board\"\ntitle = \"Chess\"\n";
+        let m = parse_manifest(&with).unwrap();
+        assert_eq!((m.panes[0].id.as_str(), m.panes[0].title.as_str()), ("board", "Chess"));
+        assert_eq!(m.events.doc_changed_ms, Some(50));
         assert_eq!(
-            m.wasm_path(),
+            found[0].as_ref().unwrap().wasm_path(),
             t.path().join("word-count").join("plugin.wasm")
         );
     }
@@ -402,6 +420,24 @@ mod tests {
                 format!("{GOOD}[[commands]]\nid = \"count\"\ntitle = \"again\"\n"),
                 Some(1),
                 "twice",
+            ),
+            (
+                "word-count",
+                format!("{GOOD}[[panes]]\nid = \"Board\"\ntitle = \"B\"\n"),
+                Some(1),
+                "pane id",
+            ),
+            (
+                "word-count",
+                format!("{GOOD}[[panes]]\nid = \"b\"\ntitle = \"B\"\n[[panes]]\nid = \"b\"\ntitle = \"C\"\n"),
+                Some(1),
+                "pane id \"b\" is listed twice",
+            ),
+            (
+                "word-count",
+                swap("[events]", "[events]\ndoc_changed_ms = 10"),
+                Some(1),
+                "at least 50",
             ),
             (
                 "word-count",

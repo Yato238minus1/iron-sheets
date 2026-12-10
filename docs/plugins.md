@@ -29,6 +29,8 @@ Click **Settings > Plugins > Open plugins folder** (or run **Plugins: open folde
 
 ## 3. Build a plugin
 
+`plugins/sample-chess/` is a second sample with a dependency (`shakmaty`, GPL-3.0-or-later, pinned to `=0.30.1` so it builds on Rust 1.95): a chess board in a dock pane (grid panel), the game kept as PGN in a ` ```chess ` block of a note, moves written as edits (also into unsaved and shared notes), see [Chess](#the-chess-sample).
+
 `plugins/sample-wordcount/` is a complete standalone plugin (its own cargo workspace with an empty `[workspace]` table and zero external dependencies, depending only on the local `plugins/sdk/` crate `iron-sheets-plugin-sdk`). It counts words in the active note (command), logs saves, highlights `TODO` in the editor (decorations), and lists notes containing `TODO` in the Plugins sidebar view (panel).
 
 `iron-sheets-plugin-sdk` (`plugins/sdk/`) encapsulates all `unsafe` WebAssembly FFI (`args`, `reply`, `host`, `iron_call`, and the `iron-sheets.manifest` custom section) so plugin authors write 100% safe Rust (`#![deny(unsafe_code)]`):
@@ -49,7 +51,11 @@ Run the sample's unit tests on the host and its end-to-end integration test in t
 ```sh
 cargo test --manifest-path plugins/sample-wordcount/Cargo.toml
 cargo test -p iron-sheets --features plugins --test it -- --ignored sample_wordcount
+cargo test --manifest-path plugins/sample-chess/Cargo.toml
+cargo test -p iron-sheets --features plugins --test it -- --ignored sample_chess --nocapture
 ```
+
+Without the `wasm32-unknown-unknown` target installed, those two app tests build the plugin with `RUSTC_BOOTSTRAP=1 -Zbuild-std=std,panic_abort` from the toolchain's `rust-src` component (crates.io is used for the standard library's dependencies on the first build).
 
 ## 4. Package a plugin (single `.wasm` vs `plugin.toml`)
 
@@ -113,10 +119,15 @@ doc_changed = false
 index = false
 decorate = false             # needs read
 panel = false
+doc_changed_ms = 300         # optional, at least 50: debounce of doc_changed (the shortest of all running plugins applies)
 
 [[commands]]                 # palette rows; shown before the plugin ever runs
 id = "count"                 # same rule as the plugin id; runs as "word-count/count"
 title = "Word count: count words in note"
+
+[[panes]]                    # dock tabs showing a panel of yours; palette row "<title>" opens one
+id = "board"                 # same rule as the plugin id
+title = "Chess"              # the tab title
 ```
 
 ### Approval
@@ -171,10 +182,13 @@ Every event is a JSON object with a `"type"`. Unknown fields may be added in lat
 | `{"type":"start","roots":["/notes"],"api":1}` | first call after load, Retry, Reload, and when the workspace roots change | - |
 | `{"type":"command","cmd":"count","arg":"","active":{"path":"/notes/a.md","version":3,"sel":[0,0]}}` | one of your commands ran (palette or panel row) | the command |
 | `{"type":"save","path":"/notes/a.md"}` | a note was saved | `save` |
-| `{"type":"doc_changed","path":"/notes/a.md","version":4}` | the active note changed; 300 ms debounce, newest version per note | `doc_changed` |
+| `{"type":"doc_changed","path":"/notes/a.md","version":4}` | the active note changed; 300 ms debounce (or `doc_changed_ms`), newest version per note. While a plugin with `doc_changed` and `read` runs, every open note that changes counts (a background tab, an edit by a collaboration peer); a note just opened is not a change, only its later versions (and the active note, as always) | `doc_changed` |
 | `{"type":"index_changed","generation":7}` | files changed; 1 s debounce | `index` |
 | `{"type":"decorate","items":[{"key":123,"text":"A paragraph","skip":[[0,2]]}]}` | paragraphs the editor lays out and has no answer for | `decorate` + read |
 | `{"type":"panel_row","row":4}` | a click on a row of your panel that has neither `path` nor `cmd` | `panel` |
+| `{"type":"pane_open","pane":"board","active":{...}}` | the user opened your pane (palette), or a pane tab restored from the last session is shown (`active` is `null` then); `active` is the note that was active before | the pane in `[[panes]]` |
+| `{"type":"panel_cell","cell":12,"pane":"board"}` | a click (or Enter) on cell 12 of your pane's grid | the pane |
+| `{"type":"panel_row","row":1,"pane":"board"}` | a click on row 1 of your pane | the pane |
 
 Without the `read` permission, paths are empty: `roots` is `[]`, `path` is `""`, `active` is `null`.
 
@@ -197,6 +211,9 @@ Every field is optional; `{}` does nothing. Inside `panel`, `title` and each row
   "insert": "text at the caret",
   "create": {"dir": "", "name": "New idea.md", "text": "# New idea"},
   "open": {"path": "/notes/a.md", "line": 0},
+  "pane": {"id": "board", "title": "White to move", "cols": 8,
+    "cells": [{"text": "♜", "fg": "#000000", "bg": "#f0d9b5", "mark": "dot"}],
+    "rows": [{"text": "New game"}]},
   "invalidate_decorations": true
 }
 ```
@@ -206,7 +223,8 @@ Every field is optional; `{}` does nothing. Inside `panel`, `title` and each row
 | `toast` | a toast `"<plugin name>: text"` (200 characters) | - |
 | `decorations` | styles (`squiggle`, `underline`, `highlight`) on the asked paragraphs | `decorate` event |
 | `panel` | replaces your panel in the Plugins sidebar view | - (rows with `path` need `read`) |
-| `edits` | one undoable step per note; dropped when `version` differs or the note has unsaved changes | `write` |
+| `pane` | replaces the panel of your pane `id` (declared in `[[panes]]`, else dropped with a log line); like `panel` plus an optional grid | - |
+| `edits` | one undoable step per note; dropped when `version` differs, or when the note has unsaved changes and you did not read it with `live` at that `version` in the same call | `write` |
 | `insert` | typed at the caret of the active note | `write` |
 | `create` | a new note (plain file name, `.md` added if missing, never overwrites: `Name 1.md`), then opened; `dir` empty = first root | `write` |
 | `open` | opens a note inside the roots (`line` 0-based) | `read` |
@@ -219,10 +237,21 @@ Paths are absolute or relative to the first root; `..` and anything outside the 
 | Request | Answer | Needs |
 |---|---|---|
 | `{"type":"read_note","path":"a.md"}` | the saved text as a JSON string (CRLF and BOM normalised, at most 4 MB); unsaved edits are not visible | `read` |
+| `{"type":"read_note","path":"a.md","live":true}` | `{"text":"...","version":7}`: the open buffer with unsaved edits and its version; a note that is not open, or any note while no running plugin subscribes to `doc_changed` with `read`, answers its saved text with `"version":null`. An `edits` reply for that `version` from the same call applies even to an unsaved note | `read` |
 | `{"type":"list_notes","under":null}` | `[{"path":"/notes/a.md","title":"A"}]`, sorted by path; `under` limits it to a folder | `read` |
 | `{"type":"links","path":"a.md"}` | `["/notes/b.md"]`: resolved outgoing links | `read` |
 | `{"type":"backlinks","path":"a.md"}` | the notes linking here | `read` |
 | `{"type":"log","text":"..."}` | `null`; the line shows in **Settings > Plugins** (last 20, 200 characters) | - |
+
+## Panes and grids
+
+A pane is a dock tab (drag it next to a note, into the sidebar area or another window like any tab) that shows one panel of yours. Declare it in `[[panes]]`; the palette gets a row with its title, which opens the tab (or focuses it) and sends `pane_open`. Pane tabs are saved with the session and restored; until your plugin answers, the tab shows "Loading...", and a pane of a plugin that is not enabled, failed or missing shows that with a next action.
+
+Reply `pane` with the pane's `id` and the panel fields. `rows` work as in the sidebar panel (they show as buttons under the grid; a plain row sends `panel_row` with `pane`). A grid is `cols` (1-64) and `cells` (at most 4 096; `text` at most 8 characters; `fg`/`bg` as `#rrggbb`; `mark` one of `dot`, `ring`, `frame`); it is drawn as square cells that fill the pane, top-left first. A click or Enter on a cell sends `panel_cell`; arrow keys move a focus frame over the cells. Grids are refused in the sidebar `panel`. Over any cap or with a bad colour the reply fails (not truncated). Clicks and stale replies: a cell click made on a grid you have since replaced still counts if the new grid has the same `cols` and cell count (your re-render after `doc_changed` must not eat the user's click), otherwise it is dropped with a log line; a row click (pane or sidebar) counts only on the panel you sent last, since rows can change meaning without changing count. `pane_open` carries `active` only with the `read` permission.
+
+## The chess sample
+
+`plugins/sample-chess` (Chess) shows how the pieces fit. Palette **Chess** opens the board; **Chess: new game** creates `Chess game.md` with an empty ` ```chess ` block. The board follows the note with a ` ```chess ` block that was active when it opened or that changed last (it reads every changed open note with `live`). A click selects a piece, legal targets get dots (rings for captures), a second click moves; promotion asks for the piece; last move, selection and check are tinted. Mate, stalemate, insufficient material, threefold repetition and the fifty-move rule end the game (the last two at once, without a claim); **Resign** gives the game to the other side. Each move is an edit of the PGN in the note (`edits` from a live read, so it also lands in an unsaved or shared note), so in a live-collaboration share both peers play on the same note: each one replays the PGN, and a move that is not legal (typed by hand, or two moves at once) shows as "Illegal move in the note: ..." and the board stops there until the text is fixed. Comments and variations in the movetext are read but not written back.
 
 ## Decorations
 
@@ -241,6 +270,7 @@ The Plugins tab in the sidebar header (or the palette, **Show plugin panels**) o
 | event, reply, request | 1 MB each; `read_note` answers up to 4 MB |
 | decorations | 10 000 per reply |
 | panel | 5 000 rows, title 100 characters, row text 500 characters |
+| grid | 64 columns, 4 096 cells, 8 characters per cell |
 | edits | 1 000 per reply |
 | toast | 200 characters |
 

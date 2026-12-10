@@ -1,5 +1,7 @@
-use super::abi::{Active, MAX_TOAST};
-use super::worker::{self, Edits, Grants, Job, Msg, Spawn, cap, granted, runnable};
+use super::abi::{Active, MAX_TOAST, Mark};
+use super::worker::{
+    self, Edits, Grants, Job, Msg, Snapshot, Snapshots, Spawn, cap, granted, runnable,
+};
 use crate::command::Command;
 use crate::docs::Doc;
 use crate::editor::transaction::{Edit, Origin, Transaction};
@@ -50,6 +52,27 @@ pub struct PanelModel {
     pub title: String,
     pub rows: Vec<PanelRow>,
     pub seq: u64,
+    pub cols: usize,
+    pub cells: Vec<GridCell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GridCell {
+    pub text: String,
+    pub fg: Option<[u8; 3]>,
+    pub bg: Option<[u8; 3]>,
+    pub mark: Option<Mark>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneState<'a> {
+    Off,
+    Loading,
+    Missing,
+    NotRunning,
+    Failed(&'a str),
+    Waiting,
+    Ready(&'a PanelModel),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +143,7 @@ pub struct PluginInfo {
     pub last_ms: Option<u32>,
     pub log: VecDeque<String>,
     pub panel: Option<PanelModel>,
+    pub panes: Vec<(String, PanelModel)>,
 }
 
 impl PluginInfo {
@@ -176,9 +200,18 @@ pub struct PluginHost {
     generation: u64,
     panels_asked: bool,
     panel_gen: u64,
+    panes_asked: FxHashSet<String>,
+    live: bool,
+    pub(super) live_sent: FxHashMap<PathBuf, u64>,
+    pub(super) snapshots: Snapshots,
 }
 
-fn edit_tx(doc: Option<&Doc>, version: u64, mut edits: Edits) -> Result<Transaction, String> {
+fn edit_tx(
+    doc: Option<&Doc>,
+    version: u64,
+    live: bool,
+    mut edits: Edits,
+) -> Result<Transaction, String> {
     let doc = doc.ok_or("the note is not open")?;
     if doc.version != version {
         return Err(format!(
@@ -186,7 +219,7 @@ fn edit_tx(doc: Option<&Doc>, version: u64, mut edits: Edits) -> Result<Transact
             doc.version
         ));
     }
-    if doc.is_dirty() {
+    if doc.is_dirty() && !live {
         return Err("the note has unsaved changes".to_string());
     }
     edits.sort_by_key(|e| e.0.start);
@@ -215,6 +248,7 @@ impl PluginHost {
             self.grants = grants.clone();
             self.send(Job::Grants(grants));
             self.panels_asked = false;
+            self.panes_asked.clear();
             self.panel_gen += 1;
             self.recompute();
             self.invalidate();
@@ -262,8 +296,13 @@ impl PluginHost {
                 self.stop = Arc::new(AtomicBool::new(false));
                 self.stop.clone()
             },
+            snapshots: {
+                self.snapshots = Snapshots::default();
+                self.snapshots.clone()
+            },
         };
         self.busy.store(0, Ordering::Relaxed);
+        self.live_sent.clear();
         match std::thread::Builder::new()
             .name("iron-sheets-plugins".into())
             .spawn(move || worker::run(jrx, mtx, waker, sp))
@@ -350,7 +389,26 @@ impl PluginHost {
                 }));
             }
         }
+        for p in self.plugins.iter().flatten().filter(|p| self.runs(p)) {
+            if let Ok(m) = &p.manifest {
+                cmds.extend(m.panes.iter().map(|c| PluginCmd {
+                    id: format!("{}/@pane/{}", m.id, c.id).into(),
+                    title: cap(&c.title, MAX_CMD_TITLE),
+                    plugin: p.name(),
+                }));
+            }
+        }
         self.commands = cmds;
+        self.live = self.plugins.iter().flatten().any(|p| {
+            self.runs(p)
+                && p.manifest
+                    .as_ref()
+                    .is_ok_and(|m| m.events.doc_changed && m.permissions.read)
+        });
+        if !self.live {
+            let gone: Vec<PathBuf> = std::mem::take(&mut self.live_sent).into_keys().collect();
+            self.snapshot(gone.into_iter().map(|p| (p, None)));
+        }
         self.decorates = self.plugins.iter().flatten().any(|p| {
             self.runs(p)
                 && p.manifest
@@ -387,7 +445,10 @@ impl PluginHost {
             if let Some(p) = self.info_mut(id) {
                 p.failed = None;
                 p.panel = None;
+                p.panes.clear();
             }
+            let prefix = format!("{id}/");
+            self.panes_asked.retain(|k| !k.starts_with(&prefix));
             self.panel_gen += 1;
             self.recompute();
             self.invalidate();
@@ -476,6 +537,19 @@ impl PluginHost {
             PanelLine::Header(_) | PanelLine::Empty(_) => return None,
         };
         let (p, m, r) = self.panel_entry(plugin, row)?;
+        let seq = p.panel.as_ref().map_or(0, |m| m.seq);
+        self.row_command(p, m, r, row, seq, None)
+    }
+
+    fn row_command(
+        &self,
+        p: &PluginInfo,
+        m: &Manifest,
+        r: &PanelRow,
+        row: usize,
+        seq: u64,
+        pane: Option<&str>,
+    ) -> Option<Command> {
         if !self.runs(p) || r.inert {
             return None;
         }
@@ -495,10 +569,118 @@ impl PluginHost {
                 .any(|c| *c.id == id)
                 .then(|| plugin_cmd(id));
         }
-        let seq = p.panel.as_ref().map_or(0, |m| m.seq);
-        m.events.panel.then(|| Command::Plugin {
+        let arg = match pane {
+            Some(pane) => format!("{row} {seq} {pane}"),
+            None if m.events.panel => format!("{row} {seq}"),
+            None => return None,
+        };
+        Some(Command::Plugin {
             id: format!("{}/@row", m.id).into(),
-            arg: format!("{row} {seq}"),
+            arg,
+        })
+    }
+
+    fn info(&self, plugin: &str) -> Option<(&PluginInfo, &Manifest)> {
+        self.plugins.iter().flatten().find_map(|p| {
+            p.manifest
+                .as_ref()
+                .ok()
+                .filter(|m| m.id == plugin)
+                .map(|m| (p, m))
+        })
+    }
+
+    pub fn pane_title(&self, plugin: &str, pane: &str) -> Option<String> {
+        let (_, m) = self.info(plugin)?;
+        let t = m.panes.iter().find(|p| p.id == pane)?;
+        Some(cap(&t.title, MAX_CMD_TITLE))
+    }
+
+    pub fn pane(&self, plugin: &str, pane: &str) -> PaneState<'_> {
+        if self.tx.is_none() {
+            return PaneState::Off;
+        }
+        if self.plugins.is_none() {
+            return PaneState::Loading;
+        }
+        let Some((p, m)) = self.info(plugin).filter(|(_, m)| m.panes.iter().any(|x| x.id == pane))
+        else {
+            return PaneState::Missing;
+        };
+        match (&p.failed, self.runs(p), p.panes.iter().find(|x| x.0 == pane)) {
+            (Some(f), _, _) => PaneState::Failed(f),
+            (None, false, _) => PaneState::NotRunning,
+            (None, true, Some(x)) => PaneState::Ready(&x.1),
+            (None, true, None) if runnable(m, self.grants.get(&m.id)) => PaneState::Waiting,
+            _ => PaneState::NotRunning,
+        }
+    }
+
+    pub fn open_pane(&mut self, plugin: &str, pane: &str, active: Option<Active>) -> bool {
+        if !matches!(
+            self.pane(plugin, pane),
+            PaneState::Waiting | PaneState::Ready(_)
+        ) {
+            return false;
+        }
+        self.panes_asked.insert(format!("{plugin}/{pane}"));
+        self.send_counted(Job::PaneOpen {
+            plugin: plugin.to_string(),
+            pane: pane.to_string(),
+            active,
+        })
+    }
+
+    pub fn ensure_pane(&mut self, plugin: &str, pane: &str) {
+        if !self.panes_asked.contains(&format!("{plugin}/{pane}")) {
+            self.open_pane(plugin, pane, None);
+        }
+    }
+
+    pub fn pane_cell_command(&self, plugin: &str, pane: &str, cell: usize) -> Option<Command> {
+        let PaneState::Ready(m) = self.pane(plugin, pane) else {
+            return None;
+        };
+        (cell < m.cells.len()).then(|| Command::Plugin {
+            id: format!("{plugin}/@cell").into(),
+            arg: format!("{cell} {} {pane}", m.seq),
+        })
+    }
+
+    pub fn pane_row_command(&self, plugin: &str, pane: &str, row: usize) -> Option<Command> {
+        let (p, m) = self.info(plugin)?;
+        let model = &p.panes.iter().find(|x| x.0 == pane)?.1;
+        self.row_command(p, m, model.rows.get(row)?, row, model.seq, Some(pane))
+    }
+
+    fn pane_click(&mut self, plugin: &str, arg: &str, cell: bool) -> bool {
+        let mut it = arg.splitn(3, ' ');
+        let (Some(Ok(n)), Some(Ok(seq)), Some(pane)) = (
+            it.next().map(str::parse::<usize>),
+            it.next().map(str::parse::<u64>),
+            it.next(),
+        ) else {
+            return false;
+        };
+        let PaneState::Ready(m) = self.pane(plugin, pane) else {
+            return false;
+        };
+        let ok = if cell { n < m.cells.len() } else { n < m.rows.len() };
+        let (plugin, pane) = (plugin.to_string(), pane.to_string());
+        ok && self.send_counted(if cell {
+            Job::PanelCell {
+                plugin,
+                pane,
+                cell: n,
+                seq,
+            }
+        } else {
+            Job::PanelRow {
+                plugin,
+                pane: Some(pane),
+                row: n,
+                seq,
+            }
         })
     }
 
@@ -523,6 +705,7 @@ impl PluginHost {
         wants
             && self.send_counted(Job::PanelRow {
                 plugin: plugin.to_string(),
+                pane: None,
                 row,
                 seq,
             })
@@ -549,6 +732,7 @@ impl PluginHost {
                     last_ms: None,
                     log,
                     panel: None,
+                    panes: Vec::new(),
                 }
             })
             .collect();
@@ -558,6 +742,7 @@ impl PluginHost {
             .count();
         self.plugins = Some(list);
         self.panels_asked = false;
+        self.panes_asked.clear();
         self.panel_gen += 1;
         self.recompute();
         self.invalidate();
@@ -603,9 +788,19 @@ impl PluginHost {
                 ));
             }
             Msg::Log { plugin, line } => self.log(&plugin, line),
-            Msg::Panel { plugin, panel } => {
+            Msg::Panel {
+                plugin,
+                pane,
+                panel,
+            } => {
                 if let Some(p) = self.info_mut(&plugin) {
-                    p.panel = Some(panel);
+                    match pane {
+                        None => p.panel = Some(panel),
+                        Some(id) => match p.panes.iter_mut().find(|x| x.0 == id) {
+                            Some(x) => x.1 = panel,
+                            None => p.panes.push((id, panel)),
+                        },
+                    }
                 }
                 self.panel_gen += 1;
             }
@@ -625,6 +820,8 @@ impl PluginHost {
             }
             Msg::Invalidate => self.invalidate(),
             m @ (Msg::Edit { .. } | Msg::Insert { .. } | Msg::Open { .. }) => self.acts.push(m),
+            #[cfg(test)]
+            Msg::Pong => {}
         }
     }
 
@@ -634,6 +831,15 @@ impl PluginHost {
             if p.log.len() > LOG_LINES {
                 p.log.pop_front();
             }
+        }
+    }
+
+    pub(super) fn snapshot(&self, snaps: impl IntoIterator<Item = (PathBuf, Snapshot)>) {
+        let mut inbox = self.snapshots.lock();
+        let was_empty = inbox.is_empty();
+        inbox.extend(snaps);
+        if was_empty && !inbox.is_empty() {
+            self.send(Job::Live);
         }
     }
 
@@ -797,10 +1003,38 @@ pub(crate) fn run(state: &mut CoreMut<'_>, id: &str, arg: String) {
             host.retry(p);
             true
         }
+        (_, Some((p, "@cell"))) => host.pane_click(p, &arg, true),
+        (_, Some((p, "@row"))) if arg.matches(' ').count() >= 2 => host.pane_click(p, &arg, false),
         (_, Some((p, "@row"))) => match arg.split_once(' ').map(|(r, s)| (r.parse(), s.parse())) {
             Some((Ok(row), Ok(seq))) => host.panel_row(p, row, seq),
             _ => false,
         },
+        (_, Some((p, c))) if c.starts_with("@pane/") => {
+            let pane = &c["@pane/".len()..];
+            let ok = host.open_pane(p, pane, active);
+            if ok {
+                let key = format!("{p}/{pane}");
+                let i = match state.tabs.tabs.iter().position(|t| t.pane.as_ref() == Some(&key)) {
+                    Some(i) => i,
+                    None if state.tabs.active_is_empty() => {
+                        let i = state.tabs.active.unwrap_or(0);
+                        state.tabs.tabs[i].pane = Some(key);
+                        i
+                    }
+                    None => {
+                        let i = state.tabs.push_tab(
+                            PathBuf::new(),
+                            iron_sheets_core::config::ViewMode::Source,
+                            false,
+                        );
+                        state.tabs.tabs[i].pane = Some(key);
+                        i
+                    }
+                };
+                state.tabs.active = Some(i);
+            }
+            ok
+        }
         (_, Some((p, c))) => host.command(p, c, arg, active),
         _ => false,
     };
@@ -817,6 +1051,25 @@ pub fn report<U>(state: &mut AppState<U>) {
         return;
     };
     host.set_index(&state.indexer.index());
+    if host.live {
+        let docs = &state.docs;
+        let fits = |d: &Doc| d.text.len() <= super::abi::MAX_NOTE;
+        let mut snaps = Vec::new();
+        host.live_sent.retain(|p, _| {
+            let keep = docs.get(p).is_some_and(fits);
+            if !keep {
+                snaps.push((p.clone(), None));
+            }
+            keep
+        });
+        for d in state.docs.iter().filter(|d| fits(d)) {
+            if host.live_sent.get(&d.path) != Some(&d.version) {
+                let changed = host.live_sent.insert(d.path.clone(), d.version).is_some();
+                snaps.push((d.path.clone(), Some((d.version, d.shared_text(), changed))));
+            }
+        }
+        host.snapshot(snaps);
+    }
     let acts = if state.commands.is_empty() {
         std::mem::take(&mut host.acts)
     } else {
@@ -828,6 +1081,7 @@ pub fn report<U>(state: &mut AppState<U>) {
                 plugin,
                 path,
                 version,
+                live,
                 edits,
             } => {
                 let earlier = state.commands.iter().any(|c| match c {
@@ -838,7 +1092,7 @@ pub fn report<U>(state: &mut AppState<U>) {
                 let made = if earlier {
                     Err("the note changed (by an earlier plugin edit)".to_string())
                 } else {
-                    edit_tx(state.docs.get(&path), version, edits)
+                    edit_tx(state.docs.get(&path), version, live, edits)
                 };
                 match made {
                     Ok(tx) => state.commands.push(Command::Apply(path, tx)),
