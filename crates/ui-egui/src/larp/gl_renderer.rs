@@ -870,7 +870,7 @@ vec3 eval_sky(vec3 rd) {
     return col;
 }
 
-vec3 eval_disk(vec3 hit, vec3 cam_pos, float r_bh, float slope_y) {
+vec3 eval_analytic_disk(vec3 hit, vec3 cam_pos, float r_bh, float slope_y) {
     float r_in = r_bh * 1.24;
     float r_out = r_bh * 4.05;
     float r = length(hit.xz);
@@ -904,18 +904,10 @@ vec3 eval_disk(vec3 hit, vec3 cam_pos, float r_bh, float slope_y) {
     return col * density * doppler * (1.24 + 0.66 * u_glow);
 }
 
-void main() {
-    vec4 far_w = u_inv_view_proj * vec4(v_ndc, 1.0, 1.0);
-    vec3 far_p = far_w.xyz / far_w.w;
-    vec3 ro = u_cam_pos;
-    vec3 rd = normalize(far_p - ro);
-
-    vec3 sky = eval_sky(rd);
-
+vec3 eval_analytic_bh(vec3 ro, vec3 rd, vec3 sky, float r_bh) {
     float t_closest = max(dot(-ro, rd), 0.0);
     vec3 closest_p = ro + rd * t_closest;
     float b = length(closest_p);
-    float r_bh = max(u_bh_radius, 0.01);
     float u_b = b / r_bh;
 
     float fw = clamp(fwidth(u_b), 0.002, 0.22);
@@ -933,7 +925,7 @@ void main() {
         float t_plane = -ro.y / rd.y;
         if (t_plane > 0.0) {
             vec3 hit = ro + rd * t_plane;
-            vec3 dcol = eval_disk(hit, ro, r_bh, rd.y);
+            vec3 dcol = eval_analytic_disk(hit, ro, r_bh, rd.y);
             if (t_plane < t_sphere) {
                 disk_front = dcol;
             } else {
@@ -951,7 +943,7 @@ void main() {
         float cxz_len = length(c_xz);
         vec2 dir_xz = (cxz_len > 1e-4) ? (c_xz / cxz_len) : vec2(1.0, 0.0);
         vec3 fake_hit = vec3(dir_xz.x * lens_r, 0.0, dir_xz.y * lens_r);
-        lensed_col = eval_disk(fake_hit, ro, r_bh, 0.45) * arc * (0.48 + 0.52 * arc);
+        lensed_col = eval_analytic_disk(fake_hit, ro, r_bh, 0.45) * arc * (0.48 + 0.52 * arc);
     }
 
     float g = 0.55 + 0.78 * u_glow;
@@ -968,9 +960,130 @@ void main() {
     vec3 detail_halo = vec3(0.96, 0.66, 0.42) * sec_ring * 0.42 * g
         + mix(vec3(0.32, 0.18, 0.56), vec3(0.92, 0.46, 0.24), exp(-c_d * 2.5)) * corona * 0.34 * g;
 
-    vec3 halo_col = mix(ring_col + detail_halo, ring_col, u_classic);
+    vec3 halo_col = ring_col + detail_halo;
     vec3 col = sky * shadow + disk_front + disk_back + lensed_col * shadow + halo_col;
-    col = col / (vec3(1.0) + col * (0.42 + 0.15 * (1.0 - u_classic)));
+    return col / (vec3(1.0) + col * 0.57);
+}
+
+vec4 eval_realistic_disk(vec3 hit_n, vec3 cam_n, float slope_y) {
+    float r = length(hit_n.xz);
+    float r_in = 1.28;
+    float r_out = 5.15;
+    if (r < r_in * 0.94 || r > r_out) {
+        return vec4(0.0);
+    }
+    float u = clamp((r - r_in) / (r_out - r_in), 0.0, 1.0);
+    float envelope = smoothstep(0.0, 0.09, u) * pow(1.0 - smoothstep(0.14, 1.0, u), 1.75);
+
+    float spin = 4.6 * log(max(r, 0.12)) - u_time * (1.55 / (r + 0.45));
+    float cs = cos(spin);
+    float sn = sin(spin);
+    vec2 sp = mat2(cs, -sn, sn, cs) * hit_n.xz;
+
+    float streaks = fbm2(sp * 1.35);
+    float fine = fbm2(sp * 2.75 + vec2(4.2, -3.1));
+    float angle_smooth = smoothstep(0.03, 0.26, abs(slope_y));
+    float detail = mix(0.55, 0.42 + 0.58 * fine, angle_smooth);
+    float ring_wave = 0.74 + 0.26 * sin(r * 4.2 - u_time * 1.9 + streaks * 2.8) * angle_smooth;
+    float density = envelope * (0.48 + 0.82 * streaks) * detail * ring_wave;
+
+    vec3 tangent = normalize(vec3(-hit_n.z, 0.0, hit_n.x));
+    vec3 to_cam = normalize(cam_n - hit_n);
+    float doppler = clamp(1.0 + 0.44 * dot(tangent, to_cam), 0.48, 1.58);
+
+    vec3 isco_hot = vec3(1.0, 0.96, 0.84);
+    vec3 inner = vec3(1.0, 0.62, 0.22);
+    vec3 mid = vec3(0.92, 0.36, 0.26);
+    vec3 outer = vec3(0.48, 0.20, 0.58);
+    vec3 col = mix(isco_hot, inner, smoothstep(0.0, 0.22, u));
+    col = mix(col, mid, smoothstep(0.18, 0.62, u));
+    col = mix(col, outer, smoothstep(0.58, 1.0, u));
+
+    float opacity = clamp(density * 1.18, 0.0, 0.94);
+    vec3 lum = col * density * doppler * (1.22 + 0.68 * u_glow);
+    return vec4(lum, opacity);
+}
+
+vec3 eval_realistic_bh(vec3 ro, vec3 rd, vec3 sky, float r_bh) {
+    vec3 ro_n = ro / r_bh;
+    float r_max = 8.2;
+    float t_closest_n = max(dot(-ro_n, rd), 0.0);
+    float b_n = length(ro_n + rd * t_closest_n);
+
+    vec3 disk_accum = vec3(0.0);
+    float trans = 1.0;
+    float min_u = b_n;
+
+    if (b_n < r_max) {
+        float t_enter = max(0.0, t_closest_n - sqrt(max(r_max * r_max - b_n * b_n, 0.0)));
+        vec3 p = ro_n + rd * t_enter;
+        vec3 d = rd;
+        min_u = min(min_u, length(p));
+        float prev_r = length(p);
+
+        for (int i = 0; i < 48; i++) {
+            float r = length(p);
+            if (r < 0.92 || (i > 4 && r > prev_r && r > r_max && dot(p, d) > 0.0)) {
+                break;
+            }
+            prev_r = r;
+            float step_len = clamp((r - 0.88) * 0.17, 0.035, 0.55);
+            vec3 prev_p = p;
+            vec3 accel = -p * (1.42 / max(r * r * r, 0.004));
+            d = normalize(d + accel * step_len);
+            p += d * step_len;
+
+            vec3 seg = p - prev_p;
+            float seg_len2 = max(dot(seg, seg), 1e-6);
+            float seg_t = clamp(-dot(prev_p, seg) / seg_len2, 0.0, 1.0);
+            min_u = min(min_u, length(prev_p + seg * seg_t));
+
+            if (prev_p.y * p.y <= 0.0 && (abs(prev_p.y) + abs(p.y)) > 1e-6) {
+                float cross_t = abs(prev_p.y) / (abs(prev_p.y) + abs(p.y));
+                vec3 hit_n = mix(prev_p, p, cross_t);
+                vec4 dsample = eval_realistic_disk(hit_n, ro_n, d.y);
+                disk_accum += trans * dsample.rgb;
+                trans *= (1.0 - dsample.a * 0.76);
+            }
+        }
+    }
+
+    float fw = clamp(fwidth(min_u), 0.002, 0.24);
+    float shadow = (t_closest_n > 0.0)
+        ? smoothstep(1.02 - fw * 1.5, 1.02 + fw * 1.5, min_u)
+        : 1.0;
+
+    float p_w = max(0.055, fw * 1.7);
+    float photon_ring = exp(-pow((min_u - 1.065) / p_w, 2.0)) * smoothstep(0.88, 1.01, min_u);
+
+    float s_w = max(0.13, fw * 2.5);
+    float sec_ring = exp(-pow((min_u - 1.25) / s_w, 2.0)) * 0.44 * smoothstep(0.94, 1.08, min_u);
+
+    float corona_d = max(min_u - 0.98, 0.0);
+    float corona_outer = exp(-corona_d * 0.68) * smoothstep(8.0, 3.6, min_u);
+    float corona_inner = exp(-corona_d * 1.85);
+    float halo_mod = 0.84 + 0.16 * fbm3(normalize(ro_n + rd * max(t_closest_n, 0.1)) * 2.8 + vec3(0.0, u_time * 0.12, 0.0));
+
+    float g = 0.55 + 0.78 * u_glow;
+    vec3 halo_col = vec3(1.0, 0.90, 0.64) * photon_ring * 1.15 * g
+        + vec3(0.95, 0.64, 0.42) * sec_ring * g
+        + mix(vec3(0.32, 0.18, 0.56), vec3(0.92, 0.46, 0.24), corona_inner) * corona_outer * 0.42 * halo_mod * g;
+
+    vec3 col = sky * shadow * trans + disk_accum + halo_col * (0.28 + 0.72 * trans);
+    return col / (col + vec3(0.85));
+}
+
+void main() {
+    vec4 far_w = u_inv_view_proj * vec4(v_ndc, 1.0, 1.0);
+    vec3 far_p = far_w.xyz / far_w.w;
+    vec3 ro = u_cam_pos;
+    vec3 rd = normalize(far_p - ro);
+
+    vec3 sky = eval_sky(rd);
+    float r_bh = max(u_bh_radius, 0.01);
+    vec3 col = (u_classic > 0.5)
+        ? eval_realistic_bh(ro, rd, sky, r_bh)
+        : eval_analytic_bh(ro, rd, sky, r_bh);
     frag_color = vec4(col, 1.0);
 }
 "#;

@@ -2190,7 +2190,7 @@ pub static ITEMS: &[Item] = &[
         S::Extensions,
         crate::tr_noop!("    Classic galaxy style"),
         crate::tr_noop!(
-            "Larp mode: use the classic high-contrast galaxy and accretion disk look"
+            "Larp mode: use the classic raymarched geodesic black hole with lensed accretion arches"
         ),
         false,
         Kind::Bool(|c| &mut c.larp_galaxy_classic),
