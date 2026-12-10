@@ -30,6 +30,7 @@ pub struct RenderedSvg {
     pub element_count: usize,
     pub background_color: String,
     pub embedded_files: Vec<EmbeddedFileRef>,
+    pub origin: [f32; 2],
 }
 
 struct Rng(u64);
@@ -327,6 +328,7 @@ pub fn scene_to_svg(
         element_count: visible_count,
         background_color: bg,
         embedded_files: Vec::new(),
+        origin: [vb_x as f32, vb_y as f32],
     })
 }
 

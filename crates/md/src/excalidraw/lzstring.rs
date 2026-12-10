@@ -258,7 +258,6 @@ pub fn decompress_from_base64(
         .map_err(|_| ExcalidrawError::DecompressionFailed("output is not valid UTF-16".into()))
 }
 
-#[cfg(test)]
 pub fn compress_to_base64(input: &str) -> String {
     use rustc_hash::{FxHashMap, FxHashSet};
 

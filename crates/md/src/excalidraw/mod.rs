@@ -1,4 +1,5 @@
 pub mod extract;
+pub mod insert;
 pub mod lzstring;
 pub mod schema;
 pub mod svg;
