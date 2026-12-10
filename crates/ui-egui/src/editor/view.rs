@@ -683,9 +683,14 @@ const CLICK_DIST: f32 = 6.0;
 const DRAG_SCROLL_EDGE: f32 = 24.0;
 const DRAG_SCROLL_MAX: f32 = 1200.0;
 const READABLE_W: f32 = 900.0;
+const TYPEWRITER_W: f32 = 680.0;
 
 fn readable_inset(col_w: f32) -> f32 {
     ((col_w - READABLE_W) / 2.0).max(0.0).floor()
+}
+
+fn typewriter_inset(col_w: f32) -> f32 {
+    ((col_w - TYPEWRITER_W) / 2.0).max(0.0).floor()
 }
 
 impl TabView {
@@ -1487,6 +1492,8 @@ struct Env<'a> {
     end_pad: f32,
     block_w: f32,
     ghost: Option<Composition>,
+    larp_tw: bool,
+    larp_tw_entered: bool,
 }
 
 impl Env<'_> {
@@ -1594,21 +1601,26 @@ pub(super) fn show_tab(
             iron_sheets_md::paste_as_text(text, at, source)
         });
     }
-    let show_numbers = state.config.show_line_numbers && nested.is_none();
+    let larp_tw = state.config.larp_typewriter_active() && nested.is_none();
+    let larp_tw_entered = larp_tw && !editor.larp_tw_was_active;
+    if nested.is_none() {
+        editor.larp_tw_was_active = larp_tw;
+    }
+    let show_numbers = !larp_tw && state.config.show_line_numbers && nested.is_none();
     let numbers_w = if show_numbers {
         gutter::width(ui, &theme.editor.font_id, doc.line_index().lines())
     } else {
         0.0
     };
     #[cfg(feature = "git")]
-    let diff_marks = if nested.is_some() {
+    let diff_marks = if larp_tw || nested.is_some() {
         Arc::from([])
     } else {
         super::diff_marks(ui, modules, &tab.path, doc)
     };
     #[cfg(not(feature = "git"))]
     let diff_marks: Arc<[gutter::DiffMark]> = Arc::from([]);
-    let fold_w = if kind == FileKind::Markdown && nested.is_none() {
+    let fold_w = if !larp_tw && kind == FileKind::Markdown && nested.is_none() {
         super::fold::FOLD_W
     } else {
         0.0
@@ -1665,7 +1677,10 @@ pub(super) fn show_tab(
     let config = &state.config;
     let avail_w = ui.available_width();
     let col_w = avail_w - entry.view.wrap_delta - gutter_w;
-    let inset = if config.editor_wrap
+    let wrap_on = config.editor_wrap || larp_tw;
+    let inset = if larp_tw {
+        typewriter_inset(col_w)
+    } else if wrap_on
         && nested.is_none()
         && config.editor_readable_width
         && !config.preview_full_width
@@ -1674,7 +1689,7 @@ pub(super) fn show_tab(
     } else {
         0.0
     };
-    let wrap = if config.editor_wrap {
+    let wrap = if wrap_on {
         (col_w - 2.0 * inset).max(32.0)
     } else {
         f32::INFINITY
@@ -1692,8 +1707,18 @@ pub(super) fn show_tab(
             0.0
         }
     };
-    let end_pad = pad(config.end_space);
-    entry.lines.set_top(pad(config.top_space).round());
+    let top_space = if larp_tw {
+        config.top_space.max(0.55)
+    } else {
+        config.top_space
+    };
+    let end_space = if larp_tw {
+        config.end_space.max(0.45)
+    } else {
+        config.end_space
+    };
+    let end_pad = pad(end_space);
+    entry.lines.set_top(pad(top_space).round());
     super::highlight::set_math_syntax(config.math_in_markdown.then_some(config.math_syntax));
     let env = Env {
         id,
@@ -1713,7 +1738,7 @@ pub(super) fn show_tab(
         code: code.as_deref().filter(|_| coloured),
         nested,
         read_only,
-        wrap_on: config.editor_wrap,
+        wrap_on,
         live_mode: tab.view == ViewMode::Live && state.config.view_allowed(kind, ViewMode::Live),
         source_boxes: tab.view == ViewMode::Source
             && kind == FileKind::Markdown
@@ -1734,7 +1759,7 @@ pub(super) fn show_tab(
                 syntax: config.math_syntax,
             }
         },
-        follows_preview: config.sync_scroll && tab.view == ViewMode::Split,
+        follows_preview: !larp_tw && config.sync_scroll && tab.view == ViewMode::Split,
         show_numbers,
         numbers_w,
         diff_marks,
@@ -1748,6 +1773,8 @@ pub(super) fn show_tab(
         end_pad,
         block_w: if wrap.is_finite() { wrap } else { view_w },
         ghost,
+        larp_tw,
+        larp_tw_entered,
     };
     let decos = (kind == FileKind::Markdown && modules.decorates()).then_some(Decos {
         reg: &*modules,
@@ -2831,7 +2858,12 @@ fn lay_out(
         shift += refocus(entry, ui, &view, kind, style, code_hl, decos).unwrap_or_default();
     }
     let mut jumped = false;
-    let typewriter = env.nested.is_none() && env.config.typewriter;
+    let typewriter = env.nested.is_none() && (env.config.typewriter || env.larp_tw);
+    let tw_height = if env.larp_tw {
+        0.58
+    } else {
+        env.config.typewriter_height
+    };
     if let Some(target) = pending {
         let margin = DRAG_SCROLL_EDGE.min(view.h / 4.0);
         let aim = |entry: &Cached| {
@@ -2864,7 +2896,7 @@ fn lay_out(
             entry.view.show_x = Some(x);
         }
     }
-    if (edited || moved) && pending.is_none() {
+    if (edited || moved || env.larp_tw_entered) && pending.is_none() {
         let caret = |entry: &Cached| {
             (Canvas {
                 live: entry.live.as_ref(),
@@ -2881,7 +2913,7 @@ fn lay_out(
                 (entry.view.x_offset, view.y),
                 (env.view_w, view.h),
                 max_y,
-                typewriter.then_some(env.config.typewriter_height),
+                typewriter.then_some(tw_height),
             );
             if typewriter {
                 scroll.follow = None;
@@ -2894,7 +2926,7 @@ fn lay_out(
                 let _ = refocus(entry, ui, &view, kind, style, code_hl, decos);
                 if typewriter && let Some(r2) = caret(entry) {
                     let max_y = entry.lines.content_height() + env.end_pad - view.h;
-                    view.y = typewriter_y(r2, view.h, env.config.typewriter_height, max_y);
+                    view.y = typewriter_y(r2, view.h, tw_height, max_y);
                 }
                 scroll.force = Some(view.y);
             }
@@ -2935,7 +2967,7 @@ fn lay_out(
             &mut view,
             (view_y, before_h, shift),
             jumped,
-            typewriter && (edited || moved),
+            typewriter && (edited || moved || env.larp_tw_entered),
         );
     }
     Laid {

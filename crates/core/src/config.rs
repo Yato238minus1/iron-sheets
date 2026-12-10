@@ -494,6 +494,7 @@ pub struct AppConfig {
     pub module_larp: bool,
     pub larp_galaxy: bool,
     pub larp_galaxy_solar_systems: bool,
+    pub larp_typewriter: bool,
     pub newtab_quotes: bool,
     pub newtab_quotes_file: String,
     pub newtab_image: String,
@@ -545,6 +546,10 @@ impl AppConfig {
 
     pub fn galaxy_active(&self) -> bool {
         self.larp_active() && self.larp_galaxy
+    }
+
+    pub fn larp_typewriter_active(&self) -> bool {
+        self.larp_active() && self.larp_typewriter
     }
 }
 
@@ -714,6 +719,7 @@ impl Default for AppConfig {
             module_larp: false,
             larp_galaxy: true,
             larp_galaxy_solar_systems: false,
+            larp_typewriter: false,
             newtab_quotes: true,
             newtab_quotes_file: String::new(),
             newtab_image: String::new(),
@@ -1796,23 +1802,31 @@ mod tests {
     fn larp_mode_defaults_off_and_professional_mode_disables_it() {
         let (c, note) = AppConfig::from_json(br#"{}"#, "t");
         assert!(note.is_none());
-        assert!(!c.module_larp && c.larp_galaxy && !c.larp_galaxy_solar_systems && c.pro_larp);
-        assert!(!c.larp_active() && !c.galaxy_active());
+        assert!(
+            !c.module_larp
+                && c.larp_galaxy
+                && !c.larp_galaxy_solar_systems
+                && !c.larp_typewriter
+                && c.pro_larp
+        );
+        assert!(!c.larp_active() && !c.galaxy_active() && !c.larp_typewriter_active());
 
         let mut c = AppConfig {
             module_larp: true,
+            larp_typewriter: true,
             ..Default::default()
         };
-        assert!(c.larp_active() && c.galaxy_active());
+        assert!(c.larp_active() && c.galaxy_active() && c.larp_typewriter_active());
 
         c.professional = true;
-        assert!(!c.larp_active() && !c.galaxy_active());
+        assert!(!c.larp_active() && !c.galaxy_active() && !c.larp_typewriter_active());
 
         c.pro_larp = false;
-        assert!(c.larp_active() && c.galaxy_active());
+        assert!(c.larp_active() && c.galaxy_active() && c.larp_typewriter_active());
 
         c.larp_galaxy = false;
-        assert!(c.larp_active() && !c.galaxy_active());
+        c.larp_typewriter = false;
+        assert!(c.larp_active() && !c.galaxy_active() && !c.larp_typewriter_active());
     }
 
     #[test]

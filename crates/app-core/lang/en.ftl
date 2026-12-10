@@ -185,6 +185,7 @@ insert-table = Insert table
 join-shared-note = Join shared note...
 larger-editor-and-preview-font = Larger editor and preview font
 larp-open-galaxy-graph = Larp: Open Galaxy graph
+larp-toggle-typewriter-mode = Larp: Toggle Typewriter mode
 live-collaboration-window = Live collaboration window
 live-preview-mode = Live preview mode
 move-file-to-trash = Move file to trash
@@ -780,6 +781,7 @@ language = Language
 language-of-the-interface-automatic-follows = Language of the interface; Automatic follows the system language
 larger-notes-are-highlighted-only-around = Larger notes are highlighted only around the viewport (or not at all, see below)
 larp-mode = Larp mode
+larp-mode-hide-chrome-center-text = Larp mode: hide chrome, center text, and cast an upward glow above the writing line
 larp-mode-interactive-3d-gpu-galaxy = Larp mode: interactive 3D GPU galaxy graph of all notes and links around a black hole
 larp-mode-organize-note-clusters-into = Larp mode: organize note clusters into orbiting suns, planets, moons, and rings
 latex-or-typst-over-each-formula = "LaTeX" or "Typst" over each $$...$$ formula
@@ -1008,6 +1010,7 @@ trail-opacity = Trail opacity
 trail-width-fraction-of-caret-height = Trail width (fraction of caret height)
 typewriter-caret-height-fraction-of-viewport = Typewriter caret height (fraction of viewport)
 typewriter-mode = Typewriter mode
+typewriter-mode-2 = {"    "}Typewriter mode
 typing = Typing
 typing-or-adds-the-closing-one = Typing ( [ {"{"} " ' ` or $ adds the closing one
 typst = Typst
@@ -1610,6 +1613,13 @@ solar-systems = Solar systems
 sun = Sun
 turn-off-professional-mode = Turn off professional mode
 turn-on-larp-mode-and-galaxy = Turn on Larp mode and Galaxy graph in Settings > Extensions.
+
+## crates/ui-egui/src/larp/typewriter.rs
+
+exit = Exit
+exit-typewriter-mode = Exit Typewriter mode
+start-writing-or-exit-back-to = Start writing or exit back to your workspace.
+typewriter-mode-esc-to-exit = Typewriter mode · Esc to exit
 
 ## crates/ui-egui/src/menu.rs
 

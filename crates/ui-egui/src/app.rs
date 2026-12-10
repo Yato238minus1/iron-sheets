@@ -616,22 +616,30 @@ impl App {
     fn panels(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, root_focused: bool) {
         let st = &mut self.state;
         crate::preview::popup::PagePopup::take_escape(ctx, st);
-        let chrome = egui::Frame::side_top_panel(ui.style())
-            .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
-        egui::Panel::top("menu_bar")
-            .frame(chrome)
-            .show(ui, |ui| menu::show(ui, st));
-        if st.config.custom_title_bar {
-            crate::titlebar::resize_zones(ctx);
+        if st.config.larp_typewriter_active() {
+            let bg = ui.visuals().panel_fill;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(bg))
+                .show(ui, |ui| crate::larp::typewriter::show(ui, st));
+        } else {
+            crate::larp::typewriter::reset_inactive(st);
+            let chrome = egui::Frame::side_top_panel(ui.style())
+                .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
+            egui::Panel::top("menu_bar")
+                .frame(chrome)
+                .show(ui, |ui| menu::show(ui, st));
+            if st.config.custom_title_bar {
+                crate::titlebar::resize_zones(ctx);
+            }
+            egui::Panel::bottom("status_bar")
+                .frame(chrome)
+                .show(ui, |ui| statusbar::show(ui, st));
+            Self::sidebar(ui, ctx, st);
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::dock::show(ui, st);
+            });
+            st.ui.md_preview.show_viewers(ctx, &mut st.commands);
         }
-        egui::Panel::bottom("status_bar")
-            .frame(chrome)
-            .show(ui, |ui| statusbar::show(ui, st));
-        Self::sidebar(ui, ctx, st);
-        egui::CentralPanel::default().show(ui, |ui| {
-            crate::dock::show(ui, st);
-        });
-        st.ui.md_preview.show_viewers(ctx, &mut st.commands);
         let focused = root_focused || st.ui.dock.any_window_focused();
         if !focused && st.had_focus && st.config.autosave {
             command::save_all_async(st);
@@ -714,7 +722,9 @@ impl App {
             ctx.request_repaint_after(d);
         }
         if let Some(t) = st.tabs.active_tab_mut().filter(|t| !t.is_empty()) {
-            if let Some(d) = st.docs.get(&t.path) {
+            if st.config.larp_typewriter_active() {
+                t.preview_scroll.force = None;
+            } else if let Some(d) = st.docs.get(&t.path) {
                 let narrow = ctx
                     .data(|d| d.get_temp::<bool>(crate::tab_ui::split_narrow_id()))
                     .unwrap_or(false);
@@ -942,6 +952,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         if let Some(gl) = gl {
             self.state.ui.galaxy.destroy(gl);
+            self.state.ui.typewriter.destroy(gl);
         }
         self.on_quit();
     }

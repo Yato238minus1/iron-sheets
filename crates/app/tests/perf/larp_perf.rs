@@ -187,3 +187,48 @@ fn perf_editor_typing_larp_off_vs_on() {
         );
     }
 }
+
+#[test]
+fn perf_typewriter_mode_100k_typing() {
+    for tw in [false, true] {
+        let fx = Fx::new();
+        let text = note_100k();
+        let p = fx.notes().join("BigTw100k.md");
+        std::fs::write(&p, &text).expect("write");
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.module_larp = true;
+        o.config.larp_typewriter = tw;
+        let mut h = harness(o);
+        h.state_mut()
+            .app()
+            .state
+            .indexer
+            .wait_idle(Duration::from_secs(30));
+        open(&mut h, &p);
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(Command::SetViewMode(ViewMode::Source));
+        quiet(&mut h);
+        let mid = (0..=text.len() / 2)
+            .rev()
+            .find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' '))
+            .unwrap_or(0);
+        if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+            t.pending_cursor = Some(mid..mid);
+        }
+        quiet(&mut h);
+        let mut keys = Vec::new();
+        for k in 0..60 {
+            let c = if k % 6 == 5 { " " } else { "a" };
+            keys.push(frame(&mut h, vec![Event::Text(c.to_string())]));
+            frame(&mut h, vec![]);
+        }
+        eprintln!(
+            "typewriter {}: keystroke frame {}",
+            if tw { "on " } else { "off" },
+            stats(keys)
+        );
+    }
+}
