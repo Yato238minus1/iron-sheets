@@ -268,3 +268,18 @@ fn no_release_yet_is_silent_at_startup_and_reported_when_asked() {
     assert!(st.update.visible, "a manual check reports it");
     assert_eq!(st.update.phase, Phase::Failed(tr(NO_RELEASE).to_string()));
 }
+
+#[test]
+fn asset_name_matches_build_flavor_and_startup_cleans_leftover_old() {
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    assert_eq!(NAME.starts_with("iron-sheets-full-"), FULL);
+    let (dir, mut st) = state_with(&[]);
+    let exe = fake_exe(dir.path());
+    let old = sibling(&exe, ".old");
+    std::fs::write(&old, b"previous").expect("old");
+    st.update.set_exe(exe);
+    st.update.startup = true;
+    st.config.update_mode = UpdateMode::Off;
+    on_start(&mut st);
+    assert!(!old.exists(), "leftover .old removed on startup");
+}

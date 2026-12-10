@@ -12,10 +12,27 @@ pub use crate::REPO;
 pub const NO_RELEASE: &str = crate::tr_noop!("no release is published yet");
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub const SUMS: &str = "SHA256SUMS";
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+const FULL: bool = cfg!(all(
+    feature = "kanban",
+    feature = "git",
+    feature = "quotes",
+    feature = "webview",
+    feature = "collab",
+    feature = "plugins",
+));
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub const ASSET: Option<&str> = Some("iron-sheets-x86_64-pc-windows-msvc.exe");
+pub const ASSET: Option<&str> = Some(if FULL {
+    "iron-sheets-full-x86_64-pc-windows-msvc.exe"
+} else {
+    "iron-sheets-x86_64-pc-windows-msvc.exe"
+});
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub const ASSET: Option<&str> = Some("iron-sheets-x86_64-unknown-linux-gnu");
+pub const ASSET: Option<&str> = Some(if FULL {
+    "iron-sheets-full-x86_64-unknown-linux-gnu"
+} else {
+    "iron-sheets-x86_64-unknown-linux-gnu"
+});
 #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
 pub const ASSET: Option<&str> = None;
 const DAY: u64 = 24 * 60 * 60;
@@ -143,7 +160,13 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
 }
 
 pub fn on_start<U>(st: &mut AppState<U>) {
-    if !st.update.startup || st.config.update_mode == UpdateMode::Off {
+    if !st.update.startup {
+        return;
+    }
+    if let Some(exe) = st.update.exe.clone().or_else(|| std::env::current_exe().ok()) {
+        cleanup(&exe);
+    }
+    if st.config.update_mode == UpdateMode::Off {
         return;
     }
     let now = SystemTime::now()
