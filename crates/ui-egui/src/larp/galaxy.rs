@@ -688,7 +688,7 @@ fn paint_cpu_fallback(
         let g_mul = 0.55 + 0.55 * glow;
         let radial_mesh = |mesh: &mut egui::Mesh| {
             const SEGS: usize = 56;
-            const RINGS: [(f32, [f32; 3], f32); 6] = [
+            const ANALYTIC_RINGS: [(f32, [f32; 3], f32); 6] = [
                 (0.95, [255.0, 232.0, 175.0], 210.0),
                 (1.12, [255.0, 210.0, 130.0], 175.0),
                 (1.42, [255.0, 140.0, 58.0], 115.0),
@@ -696,23 +696,34 @@ fn paint_cpu_fallback(
                 (2.85, [118.0, 46.0, 138.0], 20.0),
                 (4.10, [40.0, 22.0, 72.0], 0.0),
             ];
-            let classic_mult = if classic_style { 0.62 } else { 1.0 };
+            const CLASSIC_RINGS: [(f32, [f32; 3], f32); 6] = [
+                (0.96, [255.0, 240.0, 195.0], 225.0),
+                (1.16, [255.0, 195.0, 108.0], 185.0),
+                (1.56, [245.0, 128.0, 62.0], 125.0),
+                (2.25, [210.0, 78.0, 94.0], 68.0),
+                (3.30, [116.0, 44.0, 142.0], 26.0),
+                (4.60, [40.0, 22.0, 72.0], 0.0),
+            ];
+            let rings = if classic_style {
+                CLASSIC_RINGS
+            } else {
+                ANALYTIC_RINGS
+            };
             let base_idx = mesh.vertices.len() as u32;
-            for (idx, (r_mul, rgb, alpha)) in RINGS.into_iter().enumerate() {
+            for (r_mul, rgb, alpha) in rings {
                 let rad = bh_px * r_mul;
-                let layer_m = if idx >= 3 { classic_mult } else { 1.0 };
                 let c = Color32::from_rgba_unmultiplied(
                     rgb[0] as u8,
                     rgb[1] as u8,
                     rgb[2] as u8,
-                    (alpha * g_mul * layer_m).clamp(0.0, 255.0) as u8,
+                    (alpha * g_mul).clamp(0.0, 255.0) as u8,
                 );
                 for s in 0..SEGS {
                     let a = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
                     mesh.colored_vertex(center + vec2(a.cos() * rad, a.sin() * rad), c);
                 }
             }
-            for ring in 0..(RINGS.len() - 1) {
+            for ring in 0..(rings.len() - 1) {
                 let r0 = base_idx + (ring * SEGS) as u32;
                 let r1 = r0 + SEGS as u32;
                 for s in 0..SEGS {
@@ -725,10 +736,158 @@ fn paint_cpu_fallback(
         };
         let mut glow_mesh = egui::Mesh::default();
         radial_mesh(&mut glow_mesh);
+        if classic_style {
+            const ARCH_STEPS: usize = 36;
+            const ARCH_RADS: [(f32, [f32; 3], f32); 4] = [
+                (1.03, [255.0, 240.0, 198.0], 210.0),
+                (1.18, [255.0, 194.0, 108.0], 175.0),
+                (1.38, [238.0, 118.0, 58.0], 95.0),
+                (1.64, [156.0, 58.0, 112.0], 0.0),
+            ];
+            for y_sign in [-1.0f32, 1.0f32] {
+                let arch_scale = if y_sign < 0.0 { 1.0 } else { 0.84 };
+                let base_idx = glow_mesh.vertices.len() as u32;
+                for (r_mul, rgb, alpha) in ARCH_RADS {
+                    for s in 0..=ARCH_STEPS {
+                        let t = s as f32 / ARCH_STEPS as f32;
+                        let ang = std::f32::consts::PI * t;
+                        let end_fade = (t * std::f32::consts::PI).sin().powf(0.45);
+                        let rx = bh_px * (r_mul * 1.12) * ang.cos();
+                        let ry = y_sign * bh_px * r_mul * ang.sin();
+                        let a = (alpha * arch_scale * end_fade * g_mul).clamp(0.0, 255.0) as u8;
+                        glow_mesh.colored_vertex(
+                            center + vec2(-rx, ry),
+                            Color32::from_rgba_unmultiplied(rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, a),
+                        );
+                    }
+                }
+                let row_len = (ARCH_STEPS + 1) as u32;
+                for ring in 0..(ARCH_RADS.len() - 1) {
+                    let r0 = base_idx + (ring as u32) * row_len;
+                    let r1 = r0 + row_len;
+                    for s in 0..ARCH_STEPS {
+                        let s0 = s as u32;
+                        let s1 = s0 + 1;
+                        glow_mesh.add_triangle(r0 + s0, r1 + s0, r1 + s1);
+                        glow_mesh.add_triangle(r0 + s0, r1 + s1, r0 + s1);
+                    }
+                }
+            }
+        }
         painter.add(egui::Shape::mesh(glow_mesh));
 
         let draw_disk_arc = |front: bool| {
             let segs = 72usize;
+            if classic_style {
+                const BANDS: usize = 8;
+                let cols = segs + 1;
+                let mut grid: Vec<Option<(Pos2, f32, Color32)>> =
+                    Vec::with_capacity(BANDS * cols);
+                let mut disk_mesh = egui::Mesh::default();
+                let mut vtx_idx: Vec<Option<u32>> = vec![None; BANDS * cols];
+
+                for b in 0..BANDS {
+                    let u = b as f32 / (BANDS - 1) as f32;
+                    let r_world = BLACK_HOLE_RADIUS * (1.24 + u * (4.35 - 1.24));
+                    let rgb = if u < 0.24 {
+                        let t = u / 0.24;
+                        (255.0, 240.0 + (182.0 - 240.0) * t, 192.0 + (98.0 - 192.0) * t)
+                    } else if u < 0.58 {
+                        let t = (u - 0.24) / 0.34;
+                        (
+                            255.0 + (232.0 - 255.0) * t,
+                            182.0 + (100.0 - 182.0) * t,
+                            98.0 + (68.0 - 98.0) * t,
+                        )
+                    } else {
+                        let t = (u - 0.58) / 0.42;
+                        (
+                            232.0 + (128.0 - 232.0) * t,
+                            100.0 + (50.0 - 100.0) * t,
+                            68.0 + (140.0 - 68.0) * t,
+                        )
+                    };
+                    let inner_t = (u / 0.14).clamp(0.0, 1.0);
+                    let outer_t = (1.0 - ((u - 0.12) / 0.88).clamp(0.0, 1.0)).powf(1.45);
+                    let envelope = inner_t * outer_t;
+
+                    for s in 0..=segs {
+                        let ang = time * 0.35 + (s as f32 / segs as f32) * std::f32::consts::TAU;
+                        let wp = [r_world * ang.cos(), 0.0, r_world * ang.sin()];
+                        let sample = camera
+                            .project(wp, aspect, rect.width(), rect.height())
+                            .map(|([sx, sy], depth)| {
+                                let pt = pos2(rect.left() + sx, rect.top() + sy);
+                                let spiral =
+                                    0.82 + 0.18 * (ang * 2.0 + u * 7.5 - time * 1.1).sin();
+                                let doppler = (1.0
+                                    - ((pt.x - center.x) / (bh_px * 3.4).max(16.0)) * 0.36)
+                                    .clamp(0.55, 1.42);
+                                let alpha =
+                                    (218.0 * envelope * spiral * doppler * g_mul).clamp(0.0, 255.0)
+                                        as u8;
+                                (
+                                    pt,
+                                    depth,
+                                    Color32::from_rgba_unmultiplied(
+                                        rgb.0 as u8,
+                                        rgb.1 as u8,
+                                        rgb.2 as u8,
+                                        alpha,
+                                    ),
+                                )
+                            });
+                        grid.push(sample);
+                    }
+                }
+
+                fn push_grid_vtx(
+                    mesh: &mut egui::Mesh,
+                    vtx_idx: &mut [Option<u32>],
+                    grid: &[Option<(Pos2, f32, Color32)>],
+                    idx: usize,
+                ) -> Option<u32> {
+                    if let Some(vi) = vtx_idx[idx] {
+                        return Some(vi);
+                    }
+                    let (pt, _, col) = grid[idx]?;
+                    let vi = mesh.vertices.len() as u32;
+                    mesh.colored_vertex(pt, col);
+                    vtx_idx[idx] = Some(vi);
+                    Some(vi)
+                }
+
+                for b in 0..(BANDS - 1) {
+                    for s in 0..segs {
+                        let i00 = b * cols + s;
+                        let i10 = (b + 1) * cols + s;
+                        let i01 = b * cols + (s + 1);
+                        let i11 = (b + 1) * cols + (s + 1);
+                        let (Some((_, d00, _)), Some((_, d10, _)), Some((_, d01, _)), Some((_, d11, _))) =
+                            (grid[i00], grid[i10], grid[i01], grid[i11])
+                        else {
+                            continue;
+                        };
+                        let avg_depth = (d00 + d10 + d01 + d11) * 0.25;
+                        if (avg_depth <= center_depth) != front {
+                            continue;
+                        }
+                        let v00 = push_grid_vtx(&mut disk_mesh, &mut vtx_idx, &grid, i00);
+                        let v10 = push_grid_vtx(&mut disk_mesh, &mut vtx_idx, &grid, i10);
+                        let v01 = push_grid_vtx(&mut disk_mesh, &mut vtx_idx, &grid, i01);
+                        let v11 = push_grid_vtx(&mut disk_mesh, &mut vtx_idx, &grid, i11);
+                        if let (Some(v00), Some(v10), Some(v01), Some(v11)) = (v00, v10, v01, v11)
+                        {
+                            disk_mesh.add_triangle(v00, v10, v11);
+                            disk_mesh.add_triangle(v00, v11, v01);
+                        }
+                    }
+                }
+                if !disk_mesh.indices.is_empty() {
+                    painter.add(egui::Shape::mesh(disk_mesh));
+                }
+                return;
+            }
             for ring_band in 0..5 {
                 let r_world = BLACK_HOLE_RADIUS * (1.34 + ring_band as f32 * 0.56);
                 let (rgb, base_a, width) = match ring_band {
@@ -820,14 +979,14 @@ fn paint_cpu_fallback(
         }
         painter.circle_stroke(
             center,
-            bh_px * 1.05,
+            bh_px * if classic_style { 1.03 } else { 1.05 },
             Stroke::new(
-                (1.8 * scale_w).max(0.8),
+                (if classic_style { 2.4 } else { 1.8 } * scale_w).max(0.8),
                 Color32::from_rgba_unmultiplied(
                     255,
-                    228,
-                    162,
-                    (205.0 * g_mul).clamp(0.0, 255.0) as u8,
+                    236,
+                    178,
+                    (215.0 * g_mul).clamp(0.0, 255.0) as u8,
                 ),
             ),
         );
