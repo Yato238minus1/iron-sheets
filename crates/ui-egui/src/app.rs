@@ -939,7 +939,10 @@ impl eframe::App for App {
         crate::os_drag::fix_input(_ctx, raw_input);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            self.state.ui.galaxy.destroy(gl);
+        }
         self.on_quit();
     }
 }
@@ -1036,6 +1039,7 @@ pub fn run(args: RunArgs) -> RunResult {
         options,
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx, opts);
+            app.state.ui.has_gl = cc.gl.is_some();
             app.state.ui.editor.clip_html = Some(crate::os_clip::html);
             app.bench = bench;
             app.bench_full = bench_full;

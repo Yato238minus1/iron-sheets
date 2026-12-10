@@ -19,6 +19,7 @@ pub mod ime_filter;
 #[cfg(feature = "kanban")]
 pub mod kanban;
 pub mod keys_egui;
+pub mod larp;
 pub mod menu;
 pub mod newtab;
 pub mod os_clip;

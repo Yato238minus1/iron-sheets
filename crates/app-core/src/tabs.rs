@@ -42,6 +42,7 @@ pub struct Tab {
     pub composition: Option<crate::editor::ime::Composition>,
     pub sel_version: u64,
     pub web: Option<Web>,
+    pub galaxy: bool,
     pub split_modes: (ViewMode, ViewMode),
     pub restore: Option<Restore>,
     pub pdf: Option<iron_sheets_core::workspace::PdfView>,
@@ -119,6 +120,7 @@ impl Tab {
             composition: None,
             sel_version: 0,
             web: None,
+            galaxy: false,
             restore: None,
             pdf: None,
             seed: mix(id ^ clock()),
@@ -174,7 +176,7 @@ impl Tab {
     }
 
     pub fn is_blank(&self) -> bool {
-        self.is_empty() && self.web.is_none()
+        self.is_empty() && self.web.is_none() && !self.galaxy
     }
 
     pub fn reset_panes(&mut self) {
@@ -419,6 +421,22 @@ impl Tabs {
         i
     }
 
+    pub fn open_galaxy(&mut self, new_tab: bool) -> usize {
+        if !new_tab {
+            if let Some(i) = self.tabs.iter().position(|t| t.galaxy) {
+                self.active = Some(i);
+                return i;
+            }
+        }
+        let i = match self.active.filter(|&a| a < self.tabs.len()) {
+            Some(a) if self.tabs[a].is_blank() => a,
+            _ => self.push_tab(PathBuf::new(), ViewMode::Split, false),
+        };
+        self.tabs[i].galaxy = true;
+        self.active = Some(i);
+        i
+    }
+
     pub fn new_untitled(&mut self, path: PathBuf, view: ViewMode) -> usize {
         let i = self.push_tab(path, view, false);
         self.active = Some(i);
@@ -480,6 +498,7 @@ impl Tabs {
                 t.hist_state = vec![None];
                 t.hist_pos = 0;
                 t.view = view;
+                t.galaxy = false;
                 t.reset_panes();
                 self.recall(a);
                 Opened {
@@ -495,6 +514,7 @@ impl Tabs {
                 t.hist_state = vec![None];
                 t.hist_pos = 0;
                 t.view = view;
+                t.galaxy = false;
                 t.reset_panes();
                 self.recall(a);
                 Opened {
@@ -504,7 +524,11 @@ impl Tabs {
                 }
             }
             Some(a)
-                if !new_tab && can_replace && a < self.tabs.len() && self.tabs[a].web.is_none() =>
+                if !new_tab
+                    && can_replace
+                    && a < self.tabs.len()
+                    && self.tabs[a].web.is_none()
+                    && !self.tabs[a].galaxy =>
             {
                 self.remember(a);
                 let t = &mut self.tabs[a];
@@ -515,6 +539,7 @@ impl Tabs {
                 t.hist_state.push(None);
                 t.hist_pos = t.history.len() - 1;
                 t.view = view;
+                t.galaxy = false;
                 t.reset_panes();
                 self.recall(a);
                 Opened {

@@ -92,6 +92,22 @@ pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
             state.touch_config();
             crate::settings_model::apply_inner(state, false);
         }
+        OpenGalaxy => {
+            if state.config.galaxy_active() {
+                state.tabs.open_galaxy(false);
+            } else if state.config.module_larp
+                && state.config.professional
+                && state.config.pro_larp
+            {
+                state
+                    .status
+                    .info(tr("Larp mode is off while professional mode is on"));
+            } else {
+                state
+                    .status
+                    .info(tr("Turn on Larp mode in Settings > Extensions"));
+            }
+        }
         OpenThemesFolder => open_folder(
             state,
             iron_sheets_core::themes::themes_dir(state.dirs),
