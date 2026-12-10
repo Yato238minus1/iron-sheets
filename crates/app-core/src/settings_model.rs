@@ -1354,6 +1354,15 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Editor,
+        crate::tr_noop!("Math autocomplete"),
+        crate::tr_noop!(
+            "Inside $...$ a popup completes Typst symbols and functions or LaTeX commands; Tab or Enter accepts, Tab then jumps to the next placeholder"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.math_autocomplete),
+    ),
+    item(
+        S::Editor,
         crate::tr_noop!("Middle-click pastes the selection"),
         crate::tr_noop!(
             "Linux: a middle click pastes the text last selected anywhere on the desktop (the primary selection). Off: it pastes nothing"

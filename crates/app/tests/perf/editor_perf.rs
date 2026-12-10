@@ -814,3 +814,76 @@ fn code_file_250kb_typing() {
         );
     }
 }
+
+fn math_note() -> String {
+    let mut s = String::from("# Formulas\n\n");
+    for i in 0..150 {
+        s.push_str(&format!(
+            "Line {i} with $alpha_{i} + frac(a, {i})$ and $\\frac{{x}}{{{i}}} + \\beta^2$.\n\n$$ sum_(k=0)^{i} x_k^2 + integral_0^1 f(x) dif x $$\n\n"
+        ));
+    }
+    s
+}
+
+fn typing_in_math(view: ViewMode, complete: bool) -> (String, String) {
+    let fx = Fx::new();
+    let text = math_note();
+    let p = fx.notes().join("formulas.md");
+    std::fs::write(&p, &text).expect("write");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.math_autocomplete = complete;
+    let mut h = harness(o);
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(view));
+    for _ in 0..60 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mid = text[text.len() / 2..]
+        .find("frac(a,")
+        .map_or(text.len() / 2, |i| text.len() / 2 + i + 5);
+    h.state_mut()
+        .app()
+        .state
+        .tabs
+        .active_tab_mut()
+        .expect("tab")
+        .pending_cursor = Some(mid..mid);
+    for _ in 0..20 {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (mut typed, mut after) = (Vec::new(), Vec::new());
+    for i in 0..60 {
+        let c = ["a", "l", "p", " "][i % 4];
+        typed.push(frame(&mut h, vec![Event::Text(c.into())]));
+        after.push(frame(&mut h, vec![]));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (med(typed), med(after))
+}
+
+#[test]
+fn math_note_typing_in_a_formula() {
+    for view in [ViewMode::Source, ViewMode::Live] {
+        for complete in [false, true] {
+            let (key, next) = typing_in_math(view, complete);
+            eprintln!(
+                "[math note 300 formulas, {view:?}, autocomplete {complete}] key frame {key}; next frame {next}"
+            );
+        }
+    }
+}

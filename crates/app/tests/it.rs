@@ -115,6 +115,12 @@ mod live;
 #[path = "it/math_auto.rs"]
 mod math_auto;
 #[cfg(feature = "typst")]
+#[path = "it/math_complete.rs"]
+mod math_complete;
+#[cfg(feature = "typst")]
+#[path = "it/math_hold.rs"]
+mod math_hold;
+#[cfg(feature = "typst")]
 #[path = "it/math_select.rs"]
 mod math_select;
 #[cfg(feature = "typst")]
