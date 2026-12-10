@@ -3,6 +3,7 @@ pub mod applink;
 pub mod calendar;
 #[cfg(feature = "collab")]
 pub mod collab;
+pub mod change_history;
 pub mod command;
 pub mod dialogs;
 pub mod docs;
@@ -35,6 +36,7 @@ pub mod spell;
 pub mod state;
 pub mod statusbar_model;
 pub mod tabs;
+pub mod undo_store;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod theme_load;

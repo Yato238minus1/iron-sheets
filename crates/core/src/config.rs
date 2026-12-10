@@ -369,6 +369,7 @@ pub struct AppConfig {
     #[serde(default = "default_typewriter_height")]
     pub typewriter_height: f32,
     pub auto_close_brackets: bool,
+    pub keep_undo_history: bool,
     pub completion_on_type: bool,
     pub completion_arrow_keys: bool,
     pub math_autocomplete: bool,
@@ -581,6 +582,7 @@ impl Default for AppConfig {
             typewriter: false,
             typewriter_height: default_typewriter_height(),
             auto_close_brackets: true,
+            keep_undo_history: true,
             completion_on_type: true,
             completion_arrow_keys: true,
             math_autocomplete: true,

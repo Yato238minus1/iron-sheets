@@ -587,3 +587,270 @@ fn apply_at_20mb() {
     check_index(&mut doc, "");
     assert!(times[200] < Duration::from_micros(1500), "gate: 1.5 ms");
 }
+
+struct Tomb {
+    c: char,
+    ins: usize,
+    del: Option<usize>,
+}
+
+fn tomb_apply(v: &mut Vec<Tomb>, edits: &[(Range<usize>, String)], step: usize) {
+    let vis: Vec<usize> = (0..v.len()).filter(|&i| v[i].del.is_none()).collect();
+    let end = v.len();
+    for (r, s) in edits.iter().rev() {
+        for &i in &vis[r.clone()] {
+            v[i].del = Some(step);
+        }
+        let at = vis.get(r.start).copied().unwrap_or(end);
+        v.splice(
+            at..at,
+            s.chars().map(|c| Tomb {
+                c,
+                ins: step,
+                del: None,
+            }),
+        );
+    }
+}
+
+fn tomb_text(v: &[Tomb], undone: &[usize]) -> String {
+    v.iter()
+        .filter(|t| !undone.contains(&t.ins) && t.del.is_none_or(|d| undone.contains(&d)))
+        .map(|t| t.c)
+        .collect()
+}
+
+fn run_plan(text: &str, plan: &super::history::UndoPlan) -> String {
+    let mut t = text.to_owned();
+    for tx in &plan.txs {
+        assert!(super::history::apply_to(&mut t, tx), "plan applies");
+    }
+    t
+}
+
+#[test]
+fn selective_undo_of_independent_steps_in_any_order() {
+    let mut doc = Doc::scratch("one\ntwo\nthree\n");
+    doc.apply(Transaction::one(0..3, "ONE", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(8..13, "THREE", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(4..4, "2:", Origin::Command))
+        .expect("valid");
+    assert_eq!(doc.text, "ONE\n2:two\nTHREE\n");
+    let p = doc.history.plan_undo(0).expect("plan");
+    assert_eq!(p.steps, [0]);
+    assert_eq!(run_plan(&doc.text, &p), "one\n2:two\nTHREE\n");
+    let p = doc.history.plan_undo(1).expect("plan");
+    assert_eq!((p.steps.as_slice(), run_plan(&doc.text, &p).as_str()), (&[1][..], "ONE\n2:two\nthree\n"));
+    let p = doc.history.plan_undo(2).expect("plan");
+    assert_eq!(run_plan(&doc.text, &p), "ONE\ntwo\nTHREE\n");
+    assert!(doc.history.plan_undo(3).is_none());
+}
+
+#[test]
+fn overlapping_later_steps_are_a_conflict_and_join_the_closure() {
+    let mut doc = Doc::scratch("abc");
+    doc.apply(Transaction::one(3..3, " hello", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(4..9, "HELLO", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(0..0, ">", Origin::Command))
+        .expect("valid");
+    assert_eq!(doc.text, ">abc HELLO");
+    let p = doc.history.plan_undo(0).expect("plan");
+    assert_eq!(p.steps, [0, 1], "step 1 rewrote what step 0 typed");
+    assert_eq!(run_plan(&doc.text, &p), ">abc");
+    let p = doc.history.plan_undo(1).expect("plan");
+    assert_eq!((p.steps.as_slice(), run_plan(&doc.text, &p).as_str()), (&[1][..], ">abc hello"));
+    let mut doc = Doc::scratch("ab");
+    doc.apply(Transaction::one(1..1, "X", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(2..2, "Y", Origin::Command))
+        .expect("valid");
+    assert_eq!(doc.history.plan_undo(0).expect("plan").steps, [0, 1], "adjacent counts as touching");
+}
+
+#[test]
+fn selective_undo_matches_a_tombstone_model_for_random_scripts() {
+    let mut single = 0;
+    let mut closures = 0;
+    for seed in 0..120 {
+        let mut r = Lcg(seed * 7 + 3);
+        let init: String = (0..r.next(12)).map(|_| piece(&mut r)).collect();
+        let mut doc = Doc::scratch(&init);
+        doc.history = History::with_limits(usize::MAX / 2, 10_000);
+        let mut tomb: Vec<Tomb> = init
+            .chars()
+            .map(|c| Tomb {
+                c,
+                ins: usize::MAX,
+                del: None,
+            })
+            .collect();
+        let mut chars: Vec<char> = init.chars().collect();
+        let n = 2 + r.next(12);
+        let mut step = 0;
+        for _ in 0..n {
+            let offs = offsets(&chars);
+            let edits = random_edits(&mut r, chars.len());
+            let groups = doc.history.undo_groups();
+            if doc.apply(to_tx(&edits, &offs, Origin::Command)).is_err() {
+                continue;
+            }
+            ref_apply(&mut chars, &edits);
+            if doc.history.undo_groups() > groups {
+                tomb_apply(&mut tomb, &edits, step);
+                step += 1;
+            }
+        }
+        assert_eq!(doc.text, tomb_text(&tomb, &[]), "seed {seed}: model");
+        for k in 0..step {
+            let p = doc.history.plan_undo(k).expect("plan");
+            assert!(p.steps.contains(&k) && p.steps[0] == k, "seed {seed} k {k}");
+            if p.steps.len() == 1 {
+                single += 1;
+            } else {
+                closures += 1;
+            }
+            assert_eq!(
+                run_plan(&doc.text, &p),
+                tomb_text(&tomb, &p.steps),
+                "seed {seed} k {k} steps {:?}",
+                p.steps
+            );
+        }
+    }
+    assert!(single > 50 && closures > 20, "{single} {closures}");
+}
+
+#[test]
+fn doc_selective_undo_is_one_recorded_step() {
+    let mut doc = Doc::scratch("one two");
+    doc.apply(Transaction::one(0..3, "1", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(2..5, "2", Origin::Command))
+        .expect("valid");
+    let p = doc.undo_plan(0).expect("plan");
+    let tx = doc.apply_undo_plan(&p).expect("applies").expect("changed");
+    assert_eq!(tx.origin, Origin::SelectiveUndo);
+    assert_eq!(doc.text, "one 2");
+    assert_eq!(doc.history.undo_groups(), 3);
+    doc.undo();
+    assert_eq!(doc.text, "1 2", "Ctrl+Z takes the selective undo back");
+}
+
+#[test]
+fn reconstruct_gives_the_text_around_a_step() {
+    let mut doc = Doc::scratch("a");
+    doc.apply(Transaction::one(1..1, "b", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(2..2, "c", Origin::Command))
+        .expect("valid");
+    doc.apply(Transaction::one(0..1, "A", Origin::Command))
+        .expect("valid");
+    assert_eq!(
+        doc.history.reconstruct(&doc.text, 1),
+        Some(("ab".into(), "abc".into()))
+    );
+    assert_eq!(
+        doc.history.reconstruct(&doc.text, 2),
+        Some(("abc".into(), "Abc".into()))
+    );
+}
+
+#[test]
+fn export_and_import_round_trip_through_postcard_and_respect_limits() {
+    use super::history::{Limits, Saved};
+    let mut doc = Doc::scratch("x");
+    for i in 0..20 {
+        doc.apply(Transaction::one(0..0, format!("{i},"), Origin::Command))
+            .expect("valid");
+    }
+    doc.undo();
+    doc.undo();
+    let all = Limits {
+        groups: 1000,
+        bytes: 1 << 22,
+        since_ms: 0,
+    };
+    let saved = doc.history.export(all).to_saved();
+    assert_eq!((saved.undo.len(), saved.redo.len()), (18, 2));
+    let bytes = postcard::to_stdvec(&saved).expect("encode");
+    let back: Saved = postcard::from_bytes(&bytes).expect("decode");
+    assert_eq!(back, saved);
+    let mut fresh = Doc::scratch(&doc.text);
+    fresh.history.import(back, Instant::now());
+    let mut a = doc.text.clone();
+    while fresh.undo().is_some() {
+        doc.undo();
+        assert_eq!(fresh.text, doc.text);
+        a.clone_from(&fresh.text);
+    }
+    assert_eq!(a, "x");
+    while fresh.redo().is_some() {}
+    assert_eq!(fresh.history.redo_groups(), 0);
+    let few = doc.history.export(Limits { groups: 3, ..all }).to_saved();
+    assert_eq!(few.redo.len(), 3);
+    let none = doc.history.export(Limits {
+        since_ms: u64::MAX,
+        ..all
+    }).to_saved();
+    assert!(none.is_empty());
+}
+
+fn spread(len: usize, n: usize, from: usize, salt: usize) -> Transaction {
+    let step = (len - from) / n;
+    Transaction {
+        edits: (0..n)
+            .map(|i| {
+                let at = from + i * step + (salt % 7);
+                Edit {
+                    range: at..at + 1,
+                    insert: "yz".into(),
+                }
+            })
+            .collect(),
+        select: None,
+        origin: Origin::Command,
+    }
+}
+
+#[test]
+fn plan_undo_cost_in_bad_cases() {
+    let base = "word ".repeat(20_000);
+    let time = |doc: &Doc, k: usize| {
+        let t = Instant::now();
+        let p = doc.history.plan_undo(k).expect("plan");
+        (t.elapsed().as_secs_f64() * 1e3, p.steps.len())
+    };
+    let mut doc = Doc::scratch(&base);
+    doc.history = History::with_limits(usize::MAX / 2, 10_000);
+    let all = doc.text.len();
+    doc.apply(Transaction::one(0..all, base.to_uppercase(), Origin::Replace))
+        .expect("valid");
+    for i in 0..1000 {
+        let tx = spread(doc.text.len(), 50, 10, i);
+        doc.apply(tx).expect("valid");
+    }
+    let (a, na) = time(&doc, 0);
+    let mut doc = Doc::scratch(&base);
+    doc.history = History::with_limits(usize::MAX / 2, 10_000);
+    for i in 0..1000 {
+        if i % 2 == 0 {
+            doc.apply(Transaction::one(0..0, "x", Origin::Command))
+                .expect("valid");
+        } else {
+            let tx = spread(doc.text.len(), 50, 2000, i);
+            doc.apply(tx).expect("valid");
+        }
+    }
+    let (b, nb) = time(&doc, 0);
+    let (c, nc) = time(&doc, 1);
+    eprintln!(
+        "PLAN_UNDO replace-all step + 1000 later 50-edit steps: {a:.2} ms ({na} steps); \
+         500-step chain between 500 50-edit steps: {b:.2} ms ({nb} steps); one independent step there: {c:.2} ms ({nc})"
+    );
+    assert_eq!((na, nb), (1001, 500));
+    assert!(nc < 10);
+}

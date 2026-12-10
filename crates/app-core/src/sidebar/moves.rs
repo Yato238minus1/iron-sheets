@@ -140,6 +140,10 @@ pub(crate) fn mv_inner(
         ));
     }
     state.docs.rename(&from, &to);
+    crate::change_history::record(
+        state,
+        crate::change_history::FileEvent::Renamed(from.clone(), to.clone()),
+    );
     state.tabs.rename_path(&from, &to);
     let parent = |p: &Path| p.parent().map(Path::to_path_buf).unwrap_or_default();
     state.tree.invalidate(&parent(&from));

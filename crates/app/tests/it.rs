@@ -78,6 +78,8 @@ mod git_v2;
 mod heading_fold;
 #[path = "it/hl_screens.rs"]
 mod hl_screens;
+#[path = "it/history.rs"]
+mod history;
 #[path = "it/hover.rs"]
 mod hover;
 #[cfg(feature = "i18n")]

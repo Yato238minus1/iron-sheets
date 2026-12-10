@@ -38,6 +38,7 @@ pub enum SidebarView {
     Git,
     #[cfg(feature = "calendar")]
     Calendar,
+    History,
     #[cfg(feature = "plugins")]
     Plugins,
 }
@@ -53,6 +54,7 @@ impl SidebarView {
         SidebarView::Git,
         #[cfg(feature = "calendar")]
         SidebarView::Calendar,
+        SidebarView::History,
         #[cfg(feature = "plugins")]
         SidebarView::Plugins,
     ];
@@ -68,14 +70,15 @@ impl SidebarView {
             SidebarView::Git => "git",
             #[cfg(feature = "calendar")]
             SidebarView::Calendar => "calendar",
+            SidebarView::History => "history",
             #[cfg(feature = "plugins")]
             SidebarView::Plugins => "plugins",
         }
     }
 
     pub const TAB_BASE: u64 = u64::MAX - 0xFF;
-    const STABLE: [&'static str; 8] = [
-        "files", "search", "outline", "links", "symbols", "git", "calendar", "plugins",
+    const STABLE: [&'static str; 9] = [
+        "files", "search", "outline", "links", "symbols", "git", "calendar", "plugins", "history",
     ];
 
     pub fn tab_id(self) -> u64 {
@@ -222,6 +225,7 @@ pub struct AppState<U = ()> {
     pub link_registration: Option<Receiver<Result<(), String>>>,
     pub pending_trash: usize,
     pub copies: crate::command::CopyJobs,
+    pub journal: crate::change_history::Journal,
     #[cfg(feature = "calendar")]
     pub daily: crate::calendar::DailyJobs,
     pub pending_move: Option<crate::sidebar::moves::Pending>,
@@ -595,6 +599,7 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) trash_rx: &'a mut Receiver<(PathBuf, std::io::Result<()>)>,
     pub(crate) pending_trash: &'a mut usize,
     pub(crate) copies: &'a mut crate::command::CopyJobs,
+    pub(crate) journal: &'a mut crate::change_history::Journal,
     #[cfg(feature = "calendar")]
     pub(crate) daily: &'a mut crate::calendar::DailyJobs,
     pub(crate) pending_move: &'a mut Option<crate::sidebar::moves::Pending>,
@@ -705,6 +710,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         ))
     };
     let untitled_dir = dirs.untitled_dir();
+    let dirs_cache_history = dirs.cache.join("history");
     #[cfg(feature = "webview")]
     let dirs_cache_webview = dirs.cache.join("webview");
     let (relink_tx, relink_rx) = unbounded();
@@ -729,6 +735,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         link_registration: None,
         pending_trash: 0,
         copies: Default::default(),
+        journal: crate::change_history::Journal::new(dirs_cache_history),
         #[cfg(feature = "calendar")]
         daily: Default::default(),
         pending_move: None,
@@ -836,6 +843,7 @@ impl AppState<()> {
             link_registration: self.link_registration,
             pending_trash: self.pending_trash,
             copies: self.copies,
+            journal: self.journal,
             #[cfg(feature = "calendar")]
             daily: self.daily,
             pending_move: self.pending_move,
@@ -1057,7 +1065,11 @@ impl CoreMut<'_> {
         *self.removed_root = None;
         *self.notice = None;
         let untitled_dir = self.tabs.untitled_dir.clone();
+        let undo = self.docs.undo_dir().map(Path::to_path_buf);
+        let gate = self.docs.undo_gate.clone();
         *self.docs = DocStore::new(untitled_dir.clone());
+        self.docs.undo_gate = gate;
+        self.docs.set_undo_dir(undo, self.waker);
         *self.tabs = Tabs::new(untitled_dir);
         *self.workspace = ws;
         self.start_runtime();
@@ -1399,6 +1411,7 @@ impl<U> AppState<U> {
             trash_rx: &mut self.trash_rx,
             pending_trash: &mut self.pending_trash,
             copies: &mut self.copies,
+            journal: &mut self.journal,
             #[cfg(feature = "calendar")]
             daily: &mut self.daily,
             pending_move: &mut self.pending_move,

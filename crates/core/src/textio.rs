@@ -195,7 +195,7 @@ pub fn save_text(
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
