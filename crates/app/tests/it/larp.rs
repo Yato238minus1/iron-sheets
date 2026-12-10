@@ -117,3 +117,40 @@ fn professional_mode_turns_larp_mode_off_and_restores_it() {
     assert!(!hidden(&st(&mut h).config, "larp.galaxy"));
     assert!(h.query_by_label_contains("Reset view").is_some());
 }
+
+#[test]
+fn galaxy_solar_systems_mode_groups_clusters_and_morphs_cleanly() {
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes(), fx.journal()]);
+    o.config.module_larp = true;
+    let mut h = harness(o);
+    st(&mut h).commands.push(Command::OpenGalaxy);
+    wait_galaxy(&mut h);
+
+    let g = st(&mut h).ui.galaxy.builder.latest.clone().expect("graph");
+    assert!(!g.solar_systems.is_empty(), "expected cluster solar systems");
+
+    st(&mut h).ui.galaxy.paused = true;
+    h.get_by_label_contains("Solar systems").click();
+    for _ in 0..25 {
+        h.step();
+    }
+    assert!(st(&mut h).config.larp_galaxy_solar_systems);
+    assert!(
+        (st(&mut h).ui.galaxy.solar_mix - 1.0).abs() < 0.05 || !st(&mut h).config.animations,
+        "solar_mix was {}",
+        st(&mut h).ui.galaxy.solar_mix
+    );
+    st(&mut h).ui.galaxy.solar_mix = 1.0;
+    st(&mut h).ui.galaxy.selected = Some(g.solar_systems[0].sun_idx);
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(
+        !wants_immediate_repaint(&h),
+        "settled paused solar system view must not spin idle repaints"
+    );
+    assert!(h.query_by_label("Sun").is_some());
+    let shot_path = shot(&mut h, "larp_galaxy_solar_systems");
+    assert!(shot_path.exists());
+}

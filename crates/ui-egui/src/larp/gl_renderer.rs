@@ -11,8 +11,10 @@ use std::sync::Arc;
 pub struct GpuUploadData {
     pub star_count: i32,
     pub edge_vertex_count: i32,
+    pub orbit_vertex_count: i32,
     pub star_floats: Vec<f32>,
     pub edge_floats: Vec<f32>,
+    pub orbit_floats: Vec<f32>,
 }
 
 #[derive(Clone)]
@@ -24,6 +26,7 @@ pub struct DrawParams {
     pub cam_up: [f32; 3],
     pub time: f32,
     pub glow_strength: f32,
+    pub solar_mix: f32,
     pub aspect: f32,
     pub upload_sig: (u64, u64),
     pub upload: Option<Arc<GpuUploadData>>,
@@ -102,6 +105,10 @@ pub struct GalaxyGl {
     dust_vao: glow::VertexArray,
     dust_vbo: glow::Buffer,
     dust_count: i32,
+    orbit_prog: glow::Program,
+    orbit_vao: glow::VertexArray,
+    orbit_vbo: glow::Buffer,
+    orbit_vertex_count: i32,
     edge_prog: glow::Program,
     edge_vao: glow::VertexArray,
     edge_vbo: glow::Buffer,
@@ -248,7 +255,7 @@ pub fn build_gpu_upload(
         }
     }
 
-    let mut star_floats = Vec::with_capacity(n * 10);
+    let mut star_floats = Vec::with_capacity(n * 28);
     for (i, node) in graph.nodes.iter().enumerate() {
         let state = if selected == Some(i) {
             3.0
@@ -261,6 +268,7 @@ pub fn build_gpu_upload(
         } else {
             0.0
         };
+        let (pr, pa, ps, mr, ma, ms) = node.solar_orbit_tuple();
         star_floats.extend_from_slice(&[
             node.radius,
             node.base_angle,
@@ -268,14 +276,32 @@ pub fn build_gpu_upload(
             node.angular_speed,
             node.phase,
             node.size,
+            node.solar_size,
+            node.body_kind.as_f32(),
             node.color[0],
             node.color[1],
             node.color[2],
             state,
+            node.sys_radius,
+            node.sys_angle,
+            node.sys_height,
+            node.sys_speed,
+            pr,
+            pa,
+            ps,
+            node.local_tilt,
+            mr,
+            ma,
+            ms,
+            if node.has_ring { 1.0 } else { 0.0 },
+            node.solar_color[0],
+            node.solar_color[1],
+            node.solar_color[2],
+            0.0,
         ]);
     }
 
-    let mut edge_floats = Vec::with_capacity(graph.edges.len() * 14);
+    let mut edge_floats = Vec::with_capacity(graph.edges.len() * 40);
     for e in &graph.edges {
         let a = e.from as usize;
         let b = e.to as usize;
@@ -295,6 +321,8 @@ pub fn build_gpu_upload(
         } else {
             0.0
         };
+        let (apr, apa, aps, amr, ama, ams) = na.solar_orbit_tuple();
+        let (bpr, bpa, bps, bmr, bma, bms) = nb.solar_orbit_tuple();
         edge_floats.extend_from_slice(&[
             na.radius,
             na.base_angle,
@@ -303,6 +331,19 @@ pub fn build_gpu_upload(
             na.phase,
             0.0,
             highlight,
+            na.local_tilt,
+            na.sys_radius,
+            na.sys_angle,
+            na.sys_height,
+            na.sys_speed,
+            apr,
+            apa,
+            aps,
+            0.0,
+            amr,
+            ama,
+            ams,
+            0.0,
             nb.radius,
             nb.base_angle,
             nb.height,
@@ -310,14 +351,68 @@ pub fn build_gpu_upload(
             nb.phase,
             1.0,
             highlight,
+            nb.local_tilt,
+            nb.sys_radius,
+            nb.sys_angle,
+            nb.sys_height,
+            nb.sys_speed,
+            bpr,
+            bpa,
+            bps,
+            0.0,
+            bmr,
+            bma,
+            bms,
+            0.0,
         ]);
+    }
+
+    const ORBIT_SEGS: usize = 48;
+    let total_orbits: usize = graph.solar_systems.iter().map(|s| s.orbit_radii.len()).sum();
+    let mut orbit_floats = Vec::with_capacity(total_orbits * ORBIT_SEGS * 2 * 12);
+    for sys in &graph.solar_systems {
+        let s_sin = sys.tilt.sin();
+        let s_cos = sys.tilt.cos();
+        let col = [
+            0.42 + 0.48 * sys.color[0],
+            0.55 + 0.35 * sys.color[1],
+            0.78 + 0.22 * sys.color[2],
+        ];
+        for (slot, &r_orb) in sys.orbit_radii.iter().enumerate() {
+            let a = (0.34 - (slot as f32) * 0.018).clamp(0.14, 0.34);
+            for seg in 0..ORBIT_SEGS {
+                for end in 0..2 {
+                    let th = ((seg + end) as f32 / ORBIT_SEGS as f32) * TAU;
+                    let lx = r_orb * th.cos();
+                    let pz = r_orb * th.sin();
+                    let ly = -pz * s_sin;
+                    let lz = pz * s_cos;
+                    orbit_floats.extend_from_slice(&[
+                        sys.sys_radius,
+                        sys.sys_angle,
+                        sys.sys_height,
+                        sys.sys_speed,
+                        lx,
+                        ly,
+                        lz,
+                        sys.sys_phase,
+                        col[0],
+                        col[1],
+                        col[2],
+                        a,
+                    ]);
+                }
+            }
+        }
     }
 
     Arc::new(GpuUploadData {
         star_count: n as i32,
-        edge_vertex_count: (edge_floats.len() / 7) as i32,
+        edge_vertex_count: (edge_floats.len() / 20) as i32,
+        orbit_vertex_count: (orbit_floats.len() / 12) as i32,
         star_floats,
         edge_floats,
+        orbit_floats,
     })
 }
 
@@ -333,6 +428,17 @@ impl GalaxyGl {
                 return Err(e);
             }
         };
+        let orbit_prog = match compile_program(gl, header, ORBIT_VERT, ORBIT_FRAG) {
+            Ok(p) => p,
+            Err(e) => {
+                // SAFETY: programs were created above and are deleted on error cleanup.
+                unsafe {
+                    gl.delete_program(bh_prog);
+                    gl.delete_program(dust_prog);
+                }
+                return Err(e);
+            }
+        };
         let edge_prog = match compile_program(gl, header, EDGE_VERT, EDGE_FRAG) {
             Ok(p) => p,
             Err(e) => {
@@ -340,6 +446,7 @@ impl GalaxyGl {
                 unsafe {
                     gl.delete_program(bh_prog);
                     gl.delete_program(dust_prog);
+                    gl.delete_program(orbit_prog);
                 }
                 return Err(e);
             }
@@ -351,6 +458,7 @@ impl GalaxyGl {
                 unsafe {
                     gl.delete_program(bh_prog);
                     gl.delete_program(dust_prog);
+                    gl.delete_program(orbit_prog);
                     gl.delete_program(edge_prog);
                 }
                 return Err(e);
@@ -370,21 +478,23 @@ impl GalaxyGl {
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, f32_bytes(&dust_data), glow::STATIC_DRAW);
             setup_instanced_10f_attrs(gl);
 
+            let orbit_vao = gl.create_vertex_array()?;
+            let orbit_vbo = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(orbit_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(orbit_vbo));
+            setup_vec4_attrs(gl, 3);
+
             let edge_vao = gl.create_vertex_array()?;
             let edge_vbo = gl.create_buffer()?;
             gl.bind_vertex_array(Some(edge_vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(edge_vbo));
-            let stride7 = 7 * std::mem::size_of::<f32>() as i32;
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, stride7, 0);
-            gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride7, 16);
+            setup_vec4_attrs(gl, 5);
 
             let star_vao = gl.create_vertex_array()?;
             let star_vbo = gl.create_buffer()?;
             gl.bind_vertex_array(Some(star_vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(star_vbo));
-            setup_instanced_10f_attrs(gl);
+            setup_instanced_vec4_attrs(gl, 7);
 
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
             gl.bind_vertex_array(None);
@@ -396,6 +506,10 @@ impl GalaxyGl {
                 dust_vao,
                 dust_vbo,
                 dust_count,
+                orbit_prog,
+                orbit_vao,
+                orbit_vbo,
+                orbit_vertex_count: 0,
                 edge_prog,
                 edge_vao,
                 edge_vbo,
@@ -426,10 +540,17 @@ impl GalaxyGl {
                         f32_bytes(&up.edge_floats),
                         glow::DYNAMIC_DRAW,
                     );
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.orbit_vbo));
+                    gl.buffer_data_u8_slice(
+                        glow::ARRAY_BUFFER,
+                        f32_bytes(&up.orbit_floats),
+                        glow::STATIC_DRAW,
+                    );
                     gl.bind_buffer(glow::ARRAY_BUFFER, None);
                 }
                 self.star_count = up.star_count;
                 self.edge_vertex_count = up.edge_vertex_count;
+                self.orbit_vertex_count = up.orbit_vertex_count;
                 self.uploaded_sig = Some(params.upload_sig);
             }
         }
@@ -459,10 +580,27 @@ impl GalaxyGl {
             set_uniform_vec3(gl, self.dust_prog, "u_cam_right", params.cam_right);
             set_uniform_vec3(gl, self.dust_prog, "u_cam_up", params.cam_up);
             set_uniform_f32(gl, self.dust_prog, "u_time", params.time);
-            set_uniform_f32(gl, self.dust_prog, "u_glow", params.glow_strength);
+            set_uniform_f32(
+                gl,
+                self.dust_prog,
+                "u_glow",
+                params.glow_strength * (1.0 - 0.55 * params.solar_mix),
+            );
             set_uniform_f32(gl, self.dust_prog, "u_bh_radius", BLACK_HOLE_RADIUS);
             gl.bind_vertex_array(Some(self.dust_vao));
             gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, self.dust_count);
+
+            if self.orbit_vertex_count > 0 && params.solar_mix > 0.005 {
+                gl.use_program(Some(self.orbit_prog));
+                set_uniform_mat4(gl, self.orbit_prog, "u_view_proj", &params.view_proj);
+                set_uniform_vec3(gl, self.orbit_prog, "u_cam_pos", params.cam_pos);
+                set_uniform_f32(gl, self.orbit_prog, "u_time", params.time);
+                set_uniform_f32(gl, self.orbit_prog, "u_solar_mix", params.solar_mix);
+                set_uniform_f32(gl, self.orbit_prog, "u_glow", params.glow_strength);
+                set_uniform_f32(gl, self.orbit_prog, "u_bh_radius", BLACK_HOLE_RADIUS);
+                gl.bind_vertex_array(Some(self.orbit_vao));
+                gl.draw_arrays(glow::LINES, 0, self.orbit_vertex_count);
+            }
 
             if self.edge_vertex_count > 0 {
                 gl.use_program(Some(self.edge_prog));
@@ -470,6 +608,7 @@ impl GalaxyGl {
                 set_uniform_vec3(gl, self.edge_prog, "u_cam_pos", params.cam_pos);
                 set_uniform_f32(gl, self.edge_prog, "u_time", params.time);
                 set_uniform_f32(gl, self.edge_prog, "u_glow", params.glow_strength);
+                set_uniform_f32(gl, self.edge_prog, "u_solar_mix", params.solar_mix);
                 set_uniform_f32(gl, self.edge_prog, "u_bh_radius", BLACK_HOLE_RADIUS);
                 gl.bind_vertex_array(Some(self.edge_vao));
                 gl.draw_arrays(glow::LINES, 0, self.edge_vertex_count);
@@ -483,6 +622,7 @@ impl GalaxyGl {
                 set_uniform_vec3(gl, self.star_prog, "u_cam_up", params.cam_up);
                 set_uniform_f32(gl, self.star_prog, "u_time", params.time);
                 set_uniform_f32(gl, self.star_prog, "u_glow", params.glow_strength);
+                set_uniform_f32(gl, self.star_prog, "u_solar_mix", params.solar_mix);
                 set_uniform_f32(gl, self.star_prog, "u_bh_radius", BLACK_HOLE_RADIUS);
                 gl.bind_vertex_array(Some(self.star_vao));
                 gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, self.star_count);
@@ -501,12 +641,38 @@ impl GalaxyGl {
             gl.delete_program(self.dust_prog);
             gl.delete_vertex_array(self.dust_vao);
             gl.delete_buffer(self.dust_vbo);
+            gl.delete_program(self.orbit_prog);
+            gl.delete_vertex_array(self.orbit_vao);
+            gl.delete_buffer(self.orbit_vbo);
             gl.delete_program(self.edge_prog);
             gl.delete_vertex_array(self.edge_vao);
             gl.delete_buffer(self.edge_vbo);
             gl.delete_program(self.star_prog);
             gl.delete_vertex_array(self.star_vao);
             gl.delete_buffer(self.star_vbo);
+        }
+    }
+}
+
+unsafe fn setup_vec4_attrs(gl: &glow::Context, count: u32) {
+    let stride = (count as i32) * 4 * std::mem::size_of::<f32>() as i32;
+    // SAFETY: caller ensures VAO and VBO are bound and stride matches count vec4 attributes.
+    unsafe {
+        for loc in 0..count {
+            gl.enable_vertex_attrib_array(loc);
+            gl.vertex_attrib_pointer_f32(loc, 4, glow::FLOAT, false, stride, (loc as i32) * 16);
+        }
+    }
+}
+
+unsafe fn setup_instanced_vec4_attrs(gl: &glow::Context, count: u32) {
+    let stride = (count as i32) * 4 * std::mem::size_of::<f32>() as i32;
+    // SAFETY: caller ensures VAO and VBO are bound and stride matches count vec4 attributes.
+    unsafe {
+        for loc in 0..count {
+            gl.enable_vertex_attrib_array(loc);
+            gl.vertex_attrib_pointer_f32(loc, 4, glow::FLOAT, false, stride, (loc as i32) * 16);
+            gl.vertex_attrib_divisor(loc, 1);
         }
     }
 }
@@ -876,13 +1042,69 @@ void main() {
 }
 "#;
 
-const EDGE_VERT: &str = r#"
-layout(location = 0) in vec4 a_orb;
-layout(location = 1) in vec3 a_meta;
+const ORBIT_VERT: &str = r#"
+layout(location = 0) in vec4 a_sys;
+layout(location = 1) in vec4 a_local;
+layout(location = 2) in vec4 a_col;
 
 uniform mat4 u_view_proj;
 uniform vec3 u_cam_pos;
 uniform float u_time;
+uniform float u_bh_radius;
+
+out vec4 v_col;
+out float v_occ;
+
+float bh_occluded(vec3 eye, vec3 p, float r_bh) {
+    vec3 d = p - eye;
+    float len_sq = dot(d, d);
+    if (len_sq < 1e-6) return 1.0;
+    float t = clamp(-dot(eye, d) / len_sq, 0.0, 1.0);
+    if (t <= 0.0 || t >= 1.0) return 1.0;
+    vec3 closest = eye + d * t;
+    return smoothstep(r_bh * 0.96, r_bh * 1.12, length(closest));
+}
+
+void main() {
+    float a_s = a_sys.y + a_sys.w * u_time;
+    vec3 sun_pos = vec3(
+        a_sys.x * cos(a_s),
+        a_sys.z + 0.015 * sin(u_time * 0.55 + a_local.w),
+        a_sys.x * sin(a_s)
+    );
+    vec3 world = sun_pos + a_local.xyz;
+    v_col = a_col;
+    v_occ = bh_occluded(u_cam_pos, world, u_bh_radius);
+    gl_Position = u_view_proj * vec4(world, 1.0);
+}
+"#;
+
+const ORBIT_FRAG: &str = r#"
+in vec4 v_col;
+in float v_occ;
+
+out vec4 frag_color;
+
+uniform float u_solar_mix;
+uniform float u_glow;
+
+void main() {
+    float a = v_col.a * u_solar_mix * (0.65 + 0.55 * u_glow) * v_occ;
+    frag_color = vec4(v_col.rgb, a);
+}
+"#;
+
+const EDGE_VERT: &str = r#"
+layout(location = 0) in vec4 a_orb;
+layout(location = 1) in vec4 a_meta;
+layout(location = 2) in vec4 a_sys;
+layout(location = 3) in vec4 a_orb_p;
+layout(location = 4) in vec4 a_orb_m;
+
+uniform mat4 u_view_proj;
+uniform vec3 u_cam_pos;
+uniform float u_time;
+uniform float u_solar_mix;
 uniform float u_bh_radius;
 
 out float v_t;
@@ -902,7 +1124,20 @@ float bh_occluded(vec3 eye, vec3 p, float r_bh) {
 void main() {
     float a = a_orb.y + a_orb.w * u_time;
     float y = a_orb.z + 0.018 * sin(u_time * 0.65 + a_meta.x);
-    vec3 world = vec3(a_orb.x * cos(a), y, a_orb.x * sin(a));
+    vec3 galaxy_pos = vec3(a_orb.x * cos(a), y, a_orb.x * sin(a));
+
+    float a_s = a_sys.y + a_sys.w * u_time;
+    float p_ang = a_orb_p.y + a_orb_p.z * u_time;
+    float px = a_orb_p.x * cos(p_ang);
+    float pz = a_orb_p.x * sin(p_ang);
+    float tilt = a_meta.w;
+    float m_ang = a_orb_m.y + a_orb_m.z * u_time;
+    vec3 solar_pos = vec3(
+        a_sys.x * cos(a_s) + px + a_orb_m.x * cos(m_ang),
+        a_sys.z + 0.015 * sin(u_time * 0.55 + a_meta.x) - pz * sin(tilt) + a_orb_m.x * 0.24 * sin(m_ang * 1.3),
+        a_sys.x * sin(a_s) + pz * cos(tilt) + a_orb_m.x * sin(m_ang)
+    );
+    vec3 world = mix(galaxy_pos, solar_pos, u_solar_mix);
 
     v_t = a_meta.y;
     v_highlight = a_meta.z;
@@ -937,20 +1172,29 @@ void main() {
 
 const STAR_VERT: &str = r#"
 layout(location = 0) in vec4 a_orb;
-layout(location = 1) in vec2 a_ps;
+layout(location = 1) in vec4 a_ps;
 layout(location = 2) in vec4 a_cs;
+layout(location = 3) in vec4 a_sys;
+layout(location = 4) in vec4 a_orb_p;
+layout(location = 5) in vec4 a_orb_m;
+layout(location = 6) in vec4 a_scol;
 
 uniform mat4 u_view_proj;
 uniform vec3 u_cam_pos;
 uniform vec3 u_cam_right;
 uniform vec3 u_cam_up;
 uniform float u_time;
+uniform float u_solar_mix;
 uniform float u_bh_radius;
 
 out vec2 v_uv;
 out vec3 v_color;
+out vec3 v_solar_col;
 out float v_state;
 out float v_occ;
+out float v_body;
+out float v_ring;
+out vec2 v_light_dir;
 
 float bh_occluded(vec3 eye, vec3 p, float r_bh) {
     vec3 d = p - eye;
@@ -965,7 +1209,26 @@ float bh_occluded(vec3 eye, vec3 p, float r_bh) {
 void main() {
     float a = a_orb.y + a_orb.w * u_time;
     float y = a_orb.z + 0.018 * sin(u_time * 0.65 + a_ps.x);
-    vec3 center = vec3(a_orb.x * cos(a), y, a_orb.x * sin(a));
+    vec3 galaxy_pos = vec3(a_orb.x * cos(a), y, a_orb.x * sin(a));
+
+    float a_s = a_sys.y + a_sys.w * u_time;
+    vec3 sun_pos = vec3(
+        a_sys.x * cos(a_s),
+        a_sys.z + 0.015 * sin(u_time * 0.55 + a_ps.x),
+        a_sys.x * sin(a_s)
+    );
+    float p_ang = a_orb_p.y + a_orb_p.z * u_time;
+    float px = a_orb_p.x * cos(p_ang);
+    float pz = a_orb_p.x * sin(p_ang);
+    float tilt = a_orb_p.w;
+    float m_ang = a_orb_m.y + a_orb_m.z * u_time;
+    vec3 solar_pos = sun_pos + vec3(
+        px + a_orb_m.x * cos(m_ang),
+        -pz * sin(tilt) + a_orb_m.x * 0.24 * sin(m_ang * 1.3),
+        pz * cos(tilt) + a_orb_m.x * sin(m_ang)
+    );
+
+    vec3 center = mix(galaxy_pos, solar_pos, u_solar_mix);
 
     float state = a_cs.w;
     float scale = 1.0;
@@ -979,13 +1242,22 @@ void main() {
         scale = 0.65;
     }
 
+    float base_size = mix(a_ps.y, a_ps.z * (a_orb_m.w > 0.5 ? 1.55 : 1.0), u_solar_mix);
     vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
-    vec3 world = center + (u_cam_right * corner.x + u_cam_up * corner.y) * (a_ps.y * scale * 2.1);
+    vec3 world = center + (u_cam_right * corner.x + u_cam_up * corner.y) * (base_size * scale * 2.1);
+
+    vec3 to_sun = sun_pos - solar_pos;
+    vec2 ld = vec2(dot(to_sun, u_cam_right), dot(to_sun, u_cam_up));
+    float ld_len = length(ld);
+    v_light_dir = (ld_len > 1e-4) ? (ld / ld_len) : vec2(-0.6, 0.8);
 
     v_uv = corner;
     v_color = a_cs.rgb;
+    v_solar_col = a_scol.rgb;
     v_state = state;
     v_occ = bh_occluded(u_cam_pos, center, u_bh_radius);
+    v_body = a_ps.w;
+    v_ring = a_orb_m.w;
     gl_Position = u_view_proj * vec4(world, 1.0);
 }
 "#;
@@ -993,13 +1265,18 @@ void main() {
 const STAR_FRAG: &str = r#"
 in vec2 v_uv;
 in vec3 v_color;
+in vec3 v_solar_col;
 in float v_state;
 in float v_occ;
+in float v_body;
+in float v_ring;
+in vec2 v_light_dir;
 
 out vec4 frag_color;
 
 uniform float u_time;
 uniform float u_glow;
+uniform float u_solar_mix;
 
 void main() {
     float d = length(v_uv);
@@ -1017,8 +1294,57 @@ void main() {
         ring = exp(-abs(d - pulse_r) * 24.0) * 1.15;
     }
 
-    vec3 col = v_color * (halo + spikes) + vec3(1.0, 0.98, 0.94) * (core * 1.35 + ring);
-    float alpha = clamp(core + halo + spikes * 0.5 + ring, 0.0, 1.0) * v_occ;
+    vec3 gal_col = v_color * (halo + spikes) + vec3(1.0, 0.98, 0.94) * (core * 1.35 + ring);
+    float gal_a = clamp(core + halo + spikes * 0.5 + ring, 0.0, 1.0);
+
+    vec3 solar_col = gal_col;
+    float solar_a = gal_a;
+    if (u_solar_mix > 0.005) {
+        if (v_body < 0.5) {
+            float sun_core = smoothstep(0.46, 0.24, d);
+            float sun_corona = exp(-d * 2.9) * (1.0 - d) * (0.75 + 0.95 * u_glow);
+            float sun_sp = spikes * 1.15;
+            solar_col = v_solar_col * (sun_corona + sun_sp)
+                + mix(v_solar_col, vec3(1.0, 0.99, 0.94), 0.7) * (sun_core * 1.35 + ring);
+            solar_a = clamp(sun_core + sun_corona + sun_sp * 0.6 + ring, 0.0, 1.0);
+        } else if (v_body < 1.5) {
+            float pr = (v_ring > 0.5) ? 0.34 : 0.48;
+            float disk = smoothstep(pr + 0.05, pr - 0.04, d);
+            vec2 p2 = v_uv / pr;
+            float z2 = sqrt(max(0.0, 1.0 - dot(p2, p2)));
+            vec3 nrm = vec3(p2, z2);
+            float lit = 0.28 + 0.85 * max(0.0, dot(nrm, normalize(vec3(v_light_dir, 0.55))));
+            float rim = pow(1.0 - z2, 2.2) * 0.45 * (0.5 + 0.5 * u_glow);
+            float orb_halo = exp(-d * 3.8) * (1.0 - d) * 0.42 * (0.4 + 0.7 * u_glow);
+
+            float ring_band = 0.0;
+            if (v_ring > 0.5) {
+                vec2 ruv = mat2(0.92, -0.39, 0.39, 0.92) * v_uv;
+                ruv.y *= 2.85;
+                float rd = length(ruv);
+                float in_front = step(0.0, ruv.y);
+                float hide_behind = mix(1.0 - disk * 0.92, 1.0, in_front);
+                ring_band = smoothstep(0.48, 0.58, rd) * smoothstep(0.95, 0.76, rd) * hide_behind * 0.82;
+            }
+            vec3 body_col = v_solar_col * (disk * lit + orb_halo)
+                + mix(v_solar_col, vec3(1.0, 0.95, 0.86), 0.55) * (ring_band + rim * disk)
+                + vec3(1.0, 0.98, 0.94) * ring;
+            solar_col = body_col;
+            solar_a = clamp(disk + orb_halo + ring_band + ring, 0.0, 1.0);
+        } else if (v_body < 2.5) {
+            float mr = 0.38;
+            float m_disk = smoothstep(mr + 0.06, mr - 0.04, d);
+            float m_halo = exp(-d * 4.5) * (1.0 - d) * 0.48;
+            solar_col = v_solar_col * (m_disk * 1.1 + m_halo) + vec3(1.0, 0.98, 0.94) * ring;
+            solar_a = clamp(m_disk + m_halo + ring, 0.0, 1.0);
+        } else {
+            solar_col = v_solar_col * (halo * 0.85) + vec3(0.92, 0.96, 1.0) * (core * 1.1 + ring);
+            solar_a = clamp(core + halo * 0.65 + ring, 0.0, 1.0);
+        }
+    }
+
+    vec3 col = mix(gal_col, solar_col, u_solar_mix);
+    float alpha = mix(gal_a, solar_a, u_solar_mix) * v_occ;
     if (v_state < -0.5) {
         alpha *= 0.22;
     } else if (v_state > 0.5) {
@@ -1044,6 +1370,6 @@ mod tests {
         let ix = Index::new();
         let g = build_galaxy(&ix);
         let up = build_gpu_upload(&g, None, None, "");
-        assert_eq!((up.star_count, up.edge_vertex_count), (0, 0));
+        assert_eq!((up.star_count, up.edge_vertex_count, up.orbit_vertex_count), (0, 0, 0));
     }
 }

@@ -493,6 +493,7 @@ pub struct AppConfig {
     pub pro_larp: bool,
     pub module_larp: bool,
     pub larp_galaxy: bool,
+    pub larp_galaxy_solar_systems: bool,
     pub newtab_quotes: bool,
     pub newtab_quotes_file: String,
     pub newtab_image: String,
@@ -712,6 +713,7 @@ impl Default for AppConfig {
             pro_larp: true,
             module_larp: false,
             larp_galaxy: true,
+            larp_galaxy_solar_systems: false,
             newtab_quotes: true,
             newtab_quotes_file: String::new(),
             newtab_image: String::new(),
@@ -1794,7 +1796,7 @@ mod tests {
     fn larp_mode_defaults_off_and_professional_mode_disables_it() {
         let (c, note) = AppConfig::from_json(br#"{}"#, "t");
         assert!(note.is_none());
-        assert!(!c.module_larp && c.larp_galaxy && c.pro_larp);
+        assert!(!c.module_larp && c.larp_galaxy && !c.larp_galaxy_solar_systems && c.pro_larp);
         assert!(!c.larp_active() && !c.galaxy_active());
 
         let mut c = AppConfig {

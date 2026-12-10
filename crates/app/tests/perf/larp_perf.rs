@@ -92,6 +92,7 @@ fn perf_galaxy_build_and_frames_2000_notes() {
         std::hint::black_box(cam.pick_star(
             graph,
             i as f32 * 0.016,
+            0.0,
             1100.0 / 720.0,
             [1100.0, 720.0],
             [550.0, 360.0],
@@ -102,14 +103,44 @@ fn perf_galaxy_build_and_frames_2000_notes() {
     pick_us.sort_by(|a, b| a.total_cmp(b));
 
     eprintln!(
-        "galaxy 2000 notes ({} edges): build {:.2} ms; gpu-prep frames {}; gpu-upload {:.2} ms; cpu-fallback frames {}; pick_star median {:.1} us, max {:.1} us",
+        "galaxy 2000 notes ({} edges, {} systems): build {:.2} ms; gpu-prep frames {}; gpu-upload {:.2} ms; cpu-fallback frames {}; pick_star median {:.1} us, max {:.1} us",
         g.edges.len(),
+        g.solar_systems.len(),
         build_ms,
         stats(gpu_prep_frames),
         upload_ms,
         stats(cpu_frames),
         pick_us[pick_us.len() / 2],
         pick_us[pick_us.len() - 1]
+    );
+
+    h.state_mut().app().state.config.larp_galaxy_solar_systems = true;
+    h.state_mut().app().state.ui.galaxy.solar_mix = 1.0;
+    let mut solar_cpu = Vec::with_capacity(60);
+    for i in 0..60 {
+        h.state_mut().app().state.ui.galaxy.camera.orbit(2.5, 0.4);
+        let events = vec![Event::PointerMoved(egui::pos2(
+            320.0 + ((i % 40) as f32) * 8.0,
+            260.0 + ((i % 25) as f32) * 6.0,
+        ))];
+        solar_cpu.push(frame(&mut h, events));
+    }
+    h.state_mut().app().state.ui.has_gl = true;
+    let mut solar_gpu = Vec::with_capacity(60);
+    for i in 0..60 {
+        h.state_mut().app().state.ui.galaxy.camera.orbit(2.5, 0.4);
+        let events = vec![Event::PointerMoved(egui::pos2(
+            320.0 + ((i % 40) as f32) * 8.0,
+            260.0 + ((i % 25) as f32) * 6.0,
+        ))];
+        solar_gpu.push(frame(&mut h, events));
+    }
+    h.state_mut().app().state.ui.has_gl = false;
+    eprintln!(
+        "solar systems 2000 notes ({} systems): gpu-prep frames {}; cpu-fallback frames {}",
+        g.solar_systems.len(),
+        stats(solar_gpu),
+        stats(solar_cpu)
     );
 }
 

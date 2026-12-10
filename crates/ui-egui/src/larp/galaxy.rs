@@ -4,7 +4,7 @@ use crate::state::AppState;
 use egui::{Color32, FontId, Id, Pos2, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::larp::galaxy::{
-    BLACK_HOLE_RADIUS, Camera3D, GalaxyBuilder, GalaxyGraph,
+    BLACK_HOLE_RADIUS, BodyKind, Camera3D, GalaxyBuilder, GalaxyGraph,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,6 +17,7 @@ pub struct GalaxyPanel {
     pub paused: bool,
     pub show_labels: bool,
     pub glow_strength: f32,
+    pub solar_mix: f32,
     pub filter: String,
     pub hovered: Option<usize>,
     pub selected: Option<usize>,
@@ -36,6 +37,7 @@ impl Default for GalaxyPanel {
             paused: false,
             show_labels: true,
             glow_strength: 1.0,
+            solar_mix: 0.0,
             filter: String::new(),
             hovered: None,
             selected: None,
@@ -66,8 +68,10 @@ impl GalaxyPanel {
                 None => Arc::new(GpuUploadData {
                     star_count: 0,
                     edge_vertex_count: 0,
+                    orbit_vertex_count: 0,
                     star_floats: Vec::new(),
                     edge_floats: Vec::new(),
+                    orbit_floats: Vec::new(),
                 }),
             });
             self.last_upload_key = Some(key);
@@ -115,6 +119,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
     panel.last_time = Some(now_s);
     if !panel.paused && anim_on {
         panel.sim_time = (panel.sim_time + dt) % 10_000.0;
+    }
+    let target_mix = if state.config.larp_galaxy_solar_systems {
+        1.0
+    } else {
+        0.0
+    };
+    if anim_on {
+        let step = (dt * 3.5).clamp(0.0, 1.0);
+        if (target_mix - panel.solar_mix).abs() <= step {
+            panel.solar_mix = target_mix;
+        } else if target_mix > panel.solar_mix {
+            panel.solar_mix += step;
+        } else {
+            panel.solar_mix -= step;
+        }
+    } else {
+        panel.solar_mix = target_mix;
     }
 
     let frame = egui::Frame::NONE.fill(Color32::from_rgb(5, 7, 15));
@@ -175,6 +196,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
                     panel.hovered = panel.camera.pick_star(
                         g,
                         panel.sim_time,
+                        panel.solar_mix,
                         aspect,
                         [rect.width(), rect.height()],
                         [p.x - rect.left(), p.y - rect.top()],
@@ -230,6 +252,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
                 cam_up,
                 time: panel.sim_time,
                 glow_strength: panel.glow_strength,
+                solar_mix: panel.solar_mix,
                 aspect,
                 upload_sig,
                 upload,
@@ -243,6 +266,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
                 aspect,
                 graph.as_deref(),
                 panel.sim_time,
+                panel.solar_mix,
                 panel.hovered,
                 panel.selected,
                 &filter_lc,
@@ -258,6 +282,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
                 aspect,
                 g,
                 panel.sim_time,
+                panel.solar_mix,
                 panel.hovered,
                 panel.selected,
                 panel.show_labels,
@@ -265,17 +290,34 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
             );
         }
 
-        draw_hud(
+        let mut solar_on = state.config.larp_galaxy_solar_systems;
+        let solar_toggled = draw_hud(
             ui,
             rect,
             &mut panel,
             graph.as_deref(),
             use_gl,
+            &mut solar_on,
             &mut state.commands,
         );
+        if solar_toggled {
+            state.config.larp_galaxy_solar_systems = solar_on;
+            state.touch_config();
+            if !anim_on {
+                panel.solar_mix = if solar_on { 1.0 } else { 0.0 };
+            }
+        }
     });
 
-    if panel.builder.in_flight || (!panel.paused && anim_on) {
+    let target_mix = if state.config.larp_galaxy_solar_systems {
+        1.0
+    } else {
+        0.0
+    };
+    if panel.builder.in_flight
+        || (!panel.paused && anim_on)
+        || (panel.solar_mix - target_mix).abs() > 0.002
+    {
         ui.ctx().request_repaint();
     }
     state.ui.galaxy = panel;
@@ -318,8 +360,10 @@ fn draw_hud(
     panel: &mut GalaxyPanel,
     graph: Option<&GalaxyGraph>,
     use_gl: bool,
+    solar_on: &mut bool,
     commands: &mut Vec<Command>,
-) {
+) -> bool {
+    let mut solar_toggled = false;
     let pill_bg = Color32::from_rgba_unmultiplied(12, 16, 30, 215);
     let pill_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(105, 130, 195, 95));
 
@@ -359,10 +403,25 @@ fn draw_hud(
                     if ui.selectable_label(glow_on, tr("Glow")).clicked() {
                         panel.glow_strength = if glow_on { 0.25 } else { 1.0 };
                     }
+                    if ui
+                        .selectable_label(*solar_on, tr("Solar systems"))
+                        .clicked()
+                    {
+                        *solar_on = !*solar_on;
+                        solar_toggled = true;
+                    }
                     if ui.button(tr("Reset view")).clicked() {
                         panel.camera.reset();
                     }
                     let stats_text = match graph {
+                        Some(g) if *solar_on => fill(
+                            tr("{notes} notes · {systems} systems · {links} links"),
+                            &[
+                                ("notes", &g.nodes.len().to_string()),
+                                ("systems", &g.solar_systems.len().to_string()),
+                                ("links", &g.edges.len().to_string()),
+                            ],
+                        ),
                         Some(g) => fill(
                             tr("{notes} notes · {links} links"),
                             &[
@@ -417,7 +476,7 @@ fn draw_hud(
         {
             let card_rect = Rect::from_min_size(
                 pos2(rect.left() + 12.0, (rect.bottom() - 104.0).max(rect.top() + 56.0)),
-                vec2(290.0f32.min((rect.width() - 24.0).max(0.0)), 92.0),
+                vec2(305.0f32.min((rect.width() - 24.0).max(0.0)), 92.0),
             );
             ui.scope_builder(UiBuilder::new().max_rect(card_rect), |ui| {
                 egui::Frame::NONE
@@ -426,11 +485,26 @@ fn draw_hud(
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(&node.label)
-                                .strong()
-                                .color(Color32::from_rgb(245, 248, 255)),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(&node.label)
+                                    .strong()
+                                    .color(Color32::from_rgb(245, 248, 255)),
+                            );
+                            if *solar_on {
+                                let role = match node.body_kind {
+                                    BodyKind::Sun => tr("Sun"),
+                                    BodyKind::Planet => tr("Planet"),
+                                    BodyKind::Moon => tr("Moon"),
+                                    BodyKind::RogueStar => tr("Rogue star"),
+                                };
+                                ui.label(
+                                    egui::RichText::new(role)
+                                        .small()
+                                        .color(Color32::from_rgb(255, 218, 130)),
+                                );
+                            }
+                        });
                         ui.label(
                             egui::RichText::new(&node.rel)
                                 .small()
@@ -461,6 +535,7 @@ fn draw_hud(
             });
         }
     }
+    solar_toggled
 }
 
 fn hud_area_fit(r: Rect) -> Rect {
@@ -475,6 +550,7 @@ fn paint_labels(
     aspect: f32,
     graph: &GalaxyGraph,
     time: f32,
+    solar_mix: f32,
     hovered: Option<usize>,
     selected: Option<usize>,
     show_labels: bool,
@@ -524,7 +600,7 @@ fn paint_labels(
         let Some(node) = graph.nodes.get(idx) else {
             continue;
         };
-        let world = node.position(time);
+        let world = node.position_blended(time, solar_mix);
         if Camera3D::occluded_by_black_hole(eye, world) {
             continue;
         }
@@ -572,6 +648,7 @@ fn paint_cpu_fallback(
     aspect: f32,
     graph: Option<&GalaxyGraph>,
     time: f32,
+    solar_mix: f32,
     hovered: Option<usize>,
     selected: Option<usize>,
     filter_lc: &str,
@@ -732,12 +809,64 @@ fn paint_cpu_fallback(
         return;
     };
     let eye = camera.eye_pos();
+    if solar_mix > 0.02 && !g.solar_systems.is_empty() {
+        let mut orbit_shapes = Vec::new();
+        let segs = 36usize;
+        let oa = ((70.0 * solar_mix * (0.55 + 0.45 * glow)).clamp(0.0, 140.0)) as u8;
+        for sys in &g.solar_systems {
+            let a_sys = sys.sys_angle + sys.sys_speed * time;
+            let sun_y = sys.sys_height + 0.015 * (time * 0.55 + sys.sys_phase).sin();
+            let sun_c = [
+                sys.sys_radius * a_sys.cos(),
+                sun_y,
+                sys.sys_radius * a_sys.sin(),
+            ];
+            let s_sin = sys.tilt.sin();
+            let s_cos = sys.tilt.cos();
+            let col = Color32::from_rgba_unmultiplied(
+                ((0.45 + 0.50 * sys.color[0]) * 255.0) as u8,
+                ((0.60 + 0.35 * sys.color[1]) * 255.0) as u8,
+                ((0.80 + 0.20 * sys.color[2]) * 255.0) as u8,
+                oa,
+            );
+            for &r_orb in &sys.orbit_radii {
+                let mut ring_pts = Vec::with_capacity(segs + 1);
+                for s in 0..=segs {
+                    let th = (s as f32 / segs as f32) * std::f32::consts::TAU;
+                    let lx = r_orb * th.cos();
+                    let pz = r_orb * th.sin();
+                    let wp = [sun_c[0] + lx, sun_c[1] - pz * s_sin, sun_c[2] + pz * s_cos];
+                    if Camera3D::occluded_by_black_hole(eye, wp) {
+                        if ring_pts.len() >= 2 {
+                            orbit_shapes.push(egui::Shape::line(
+                                std::mem::take(&mut ring_pts),
+                                Stroke::new(1.0, col),
+                            ));
+                        } else {
+                            ring_pts.clear();
+                        }
+                        continue;
+                    }
+                    if let Some(([sx, sy], _)) =
+                        camera.project(wp, aspect, rect.width(), rect.height())
+                    {
+                        ring_pts.push(pos2(rect.left() + sx, rect.top() + sy));
+                    }
+                }
+                if ring_pts.len() >= 2 {
+                    orbit_shapes.push(egui::Shape::line(ring_pts, Stroke::new(1.0, col)));
+                }
+            }
+        }
+        painter.extend(orbit_shapes);
+    }
+
     let has_filter = !filter_lc.is_empty();
     let mut screen_pos: Vec<Option<Pos2>> = Vec::with_capacity(g.nodes.len());
     let mut occluded: Vec<bool> = Vec::with_capacity(g.nodes.len());
     let mut matches: Vec<bool> = Vec::with_capacity(g.nodes.len());
     for node in &g.nodes {
-        let world = node.position(time);
+        let world = node.position_blended(time, solar_mix);
         occluded.push(Camera3D::occluded_by_black_hole(eye, world));
         screen_pos.push(
             camera
@@ -788,11 +917,12 @@ fn paint_cpu_fallback(
         let Some(p) = screen_pos[i] else {
             continue;
         };
-        let r = (node.size * 80.0).clamp(2.5, 9.0);
+        let sz = node.size + (node.solar_size - node.size) * solar_mix;
+        let r = (sz * 80.0).clamp(2.5, 11.5);
         let c = [
-            (node.color[0] * 255.0) as u8,
-            (node.color[1] * 255.0) as u8,
-            (node.color[2] * 255.0) as u8,
+            ((node.color[0] + (node.solar_color[0] - node.color[0]) * solar_mix) * 255.0) as u8,
+            ((node.color[1] + (node.solar_color[1] - node.color[1]) * solar_mix) * 255.0) as u8,
+            ((node.color[2] + (node.solar_color[2] - node.color[2]) * solar_mix) * 255.0) as u8,
         ];
         let a = if has_filter && !matches[i] { 50 } else { 235 };
         shapes.push(egui::Shape::circle_filled(
@@ -805,6 +935,31 @@ fn paint_cpu_fallback(
             r,
             Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a),
         ));
+        if solar_mix > 0.25 && node.has_ring {
+            let mut ring_pts = Vec::with_capacity(25);
+            let rx = r * 2.05;
+            let ry = r * 0.68;
+            let tilt = -0.36f32;
+            let (st, ct) = (tilt.sin(), tilt.cos());
+            for k in 0..=24 {
+                let th = (k as f32 / 24.0) * std::f32::consts::TAU;
+                let ex = rx * th.cos();
+                let ey = ry * th.sin();
+                ring_pts.push(pos2(p.x + ex * ct - ey * st, p.y + ex * st + ey * ct));
+            }
+            shapes.push(egui::Shape::line(
+                ring_pts,
+                Stroke::new(
+                    1.4,
+                    Color32::from_rgba_unmultiplied(
+                        ((c[0] as u16 + 255) / 2) as u8,
+                        ((c[1] as u16 + 240) / 2) as u8,
+                        ((c[2] as u16 + 210) / 2) as u8,
+                        ((195.0 * solar_mix).clamp(0.0, 255.0)) as u8,
+                    ),
+                ),
+            ));
+        }
         if selected == Some(i) || hovered == Some(i) {
             shapes.push(egui::Shape::circle_stroke(
                 p,
