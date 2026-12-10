@@ -471,14 +471,19 @@ impl PaletteModel {
                 self.plugin_gen += 1;
             }
         }
-        let st = state.indexer.status();
+        let scanning = if self.effective() == Effective::Commands {
+            None
+        } else {
+            let st = state.indexer.status();
+            st.scanning.then_some(st.notes)
+        };
         self.refresh_with_parts(
             &state.indexer,
             &state.tabs,
             &state.keymap,
             &state.config,
             (&state.tree, &state.workspace.roots),
-            st.scanning.then_some(st.notes),
+            scanning,
         );
     }
 
@@ -506,6 +511,88 @@ impl PaletteModel {
         let recent = &config.palette_recent;
         let (eff, q) = self.eff();
         let q = q.to_string();
+        let lang = crate::i18n::current();
+        if eff == Effective::Commands {
+            self.indexing = None;
+            self.throttled = false;
+            let mut h = rustc_hash::FxHasher::default();
+            if q.trim().is_empty() {
+                recent.hash(&mut h);
+            }
+            config.module_live.hash(&mut h);
+            config.module_plugins.hash(&mut h);
+            config.module_vlinks.hash(&mut h);
+            config.galaxy_active().hash(&mut h);
+            config.larp_active().hash(&mut h);
+            config.newtab_random_note.hash(&mut h);
+            #[cfg(feature = "plugins")]
+            self.plugin_gen.hash(&mut h);
+            let sig = h.finish();
+            if self.last.as_ref().is_some_and(|l| {
+                l.0 == eff && l.1 == q && l.2 == 0 && l.3 == sig && !l.4 && l.5 == lang
+            }) {
+                return;
+            }
+            self.last = Some((eff, q.clone(), 0, sig, false, lang));
+            let cmds = all_commands();
+            let mk = |kind: RowKind, pos: Vec<u32>| {
+                let (name, hint) = match &kind {
+                    #[cfg(feature = "plugins")]
+                    RowKind::PluginCmd(id) => self
+                        .plugin_cmds
+                        .iter()
+                        .find(|c| c.id == *id)
+                        .map(|c| (c.title.clone(), c.plugin.clone()))
+                        .unwrap_or_default(),
+                    RowKind::Cmd(i) => (tr(cmds[*i].title).to_string(), keymap.hint(*i).to_string()),
+                    _ => Default::default(),
+                };
+                Row {
+                    kind,
+                    name,
+                    dir: String::new(),
+                    name_pos: pos,
+                    dir_pos: Vec::new(),
+                    hint,
+                }
+            };
+            let shown = cmds
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| !crate::command::hidden(config, c.id))
+                .map(|(i, c)| (RowKind::Cmd(i), tr(c.title)));
+            #[cfg(feature = "plugins")]
+            let shown = shown.chain(
+                self.plugin_cmds
+                    .iter()
+                    .map(|c| (RowKind::PluginCmd(c.id.clone()), c.title.as_str())),
+            );
+            let ranked = fuzzy_rank(&q, shown, LIMIT)
+                .into_iter()
+                .map(|(k, m)| mk(k, m.positions.to_vec()));
+            self.rows = if q.trim().is_empty() {
+                let top: Vec<usize> = recent
+                    .iter()
+                    .filter_map(|id| cmds.iter().position(|c| c.id == id))
+                    .collect();
+                top.iter()
+                    .map(|&i| mk(RowKind::Cmd(i), Vec::new()))
+                    .chain(
+                        ranked
+                            .filter(|r| !matches!(r.kind, RowKind::Cmd(i) if top.contains(&i))),
+                    )
+                    .take(LIMIT)
+                    .collect()
+            } else {
+                ranked.collect()
+            };
+            if self.sel >= self.rows.len() {
+                self.sel = self.rows.len().saturating_sub(1);
+            }
+            return;
+        }
+
+        let need_cands = eff == Effective::Files && !q.trim().is_empty();
         let ix_arc = indexer.index();
         let ix = ix_arc.try_read();
         let scanning = scanning.or((ix.is_none() && self.cands_gen.is_none()).then_some(0));
@@ -514,7 +601,7 @@ impl PaletteModel {
             (Some(ix), _) => {
                 let sig = opts_sig(config);
                 let g = ix.generation() ^ sig.rotate_left(17);
-                if self.cands_gen != Some(g) {
+                if need_cands && self.cands_gen != Some(g) {
                     let same_query = self.last.as_ref().is_some_and(|l| l.0 == eff && l.1 == q)
                         && self.cands_sig == sig;
                     if same_query && self.cands_at.is_some_and(|t| t.elapsed() < REBUILD_EVERY) {
@@ -556,22 +643,11 @@ impl PaletteModel {
             tabs.closed.iter().for_each(|c| c.path.hash(&mut h));
             tabs.recent.hash(&mut h);
             h.finish()
-        } else if eff == Effective::Commands {
-            let mut h = rustc_hash::FxHasher::default();
-            if q.trim().is_empty() {
-                recent.hash(&mut h);
-                config.module_live.hash(&mut h);
-                config.module_plugins.hash(&mut h);
-            }
-            #[cfg(feature = "plugins")]
-            self.plugin_gen.hash(&mut h);
-            h.finish()
         } else if eff == Effective::Files && self.indexing.is_some() {
             tree.rows_gen()
         } else {
             0
         };
-        let lang = crate::i18n::current();
         if self.last.as_ref().is_some_and(|l| {
             l.0 == eff
                 && l.1 == q
@@ -609,64 +685,9 @@ impl PaletteModel {
                         self.unindexed = Vec::new();
                     }
                 }
-                self.file_rows_parts(ix.as_deref(), tabs, &q)
+                self.file_rows_parts(ix.as_deref(), tabs, config, gen_, &q)
             }
-            Effective::Commands => {
-                let cmds = all_commands();
-                let mk = |kind: RowKind, pos: Vec<u32>| {
-                    let (name, hint) = match &kind {
-                        #[cfg(feature = "plugins")]
-                        RowKind::PluginCmd(id) => self
-                            .plugin_cmds
-                            .iter()
-                            .find(|c| c.id == *id)
-                            .map(|c| (c.title.clone(), c.plugin.clone()))
-                            .unwrap_or_default(),
-                        RowKind::Cmd(i) => {
-                            (tr(cmds[*i].title).to_string(), keymap.hint(*i).to_string())
-                        }
-                        _ => Default::default(),
-                    };
-                    Row {
-                        kind,
-                        name,
-                        dir: String::new(),
-                        name_pos: pos,
-                        dir_pos: Vec::new(),
-                        hint,
-                    }
-                };
-                let shown = cmds
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| !crate::command::hidden(config, c.id))
-                    .map(|(i, c)| (RowKind::Cmd(i), tr(c.title)));
-                #[cfg(feature = "plugins")]
-                let shown = shown.chain(
-                    self.plugin_cmds
-                        .iter()
-                        .map(|c| (RowKind::PluginCmd(c.id.clone()), c.title.as_str())),
-                );
-                let ranked = fuzzy_rank(&q, shown, LIMIT)
-                    .into_iter()
-                    .map(|(k, m)| mk(k, m.positions.to_vec()));
-                if q.trim().is_empty() {
-                    let top: Vec<usize> = recent
-                        .iter()
-                        .filter_map(|id| cmds.iter().position(|c| c.id == id))
-                        .collect();
-                    top.iter()
-                        .map(|&i| mk(RowKind::Cmd(i), Vec::new()))
-                        .chain(
-                            ranked
-                                .filter(|r| !matches!(r.kind, RowKind::Cmd(i) if top.contains(&i))),
-                        )
-                        .take(LIMIT)
-                        .collect()
-                } else {
-                    ranked.collect()
-                }
-            }
+            Effective::Commands => Vec::new(),
             Effective::Tags => ix
                 .as_deref()
                 .map(|ix| {
@@ -711,7 +732,14 @@ impl PaletteModel {
         self.pool_q = ql;
     }
 
-    fn file_rows_parts(&self, ix: Option<&Index>, tabs: &Tabs, q: &str) -> Vec<Row> {
+    fn file_rows_parts(
+        &self,
+        ix: Option<&Index>,
+        tabs: &Tabs,
+        config: &iron_sheets_core::config::AppConfig,
+        gen_: u64,
+        q: &str,
+    ) -> Vec<Row> {
         let mut rows = Vec::new();
         let qt = q.trim();
         if qt.is_empty() {
@@ -739,16 +767,33 @@ impl PaletteModel {
                     rows.push(row_for_path(ix, p, hint, false));
                 }
             }
-            for c in self
-                .cands
-                .iter()
-                .filter(|c| c.note && FileKind::from_path(&c.path) != FileKind::Other)
-            {
-                if rows.len() >= LIMIT {
-                    break;
-                }
-                if seen.insert(c.path.clone()) {
-                    rows.push(row_for_path(ix, &c.path, "", false));
+            if rows.len() < LIMIT {
+                if self.cands_gen == Some(gen_) {
+                    for c in self
+                        .cands
+                        .iter()
+                        .filter(|c| c.note && FileKind::from_path(&c.path) != FileKind::Other)
+                    {
+                        if rows.len() >= LIMIT {
+                            break;
+                        }
+                        if seen.insert(c.path.clone()) {
+                            rows.push(row_for_path(ix, &c.path, "", false));
+                        }
+                    }
+                } else if let Some(ix) = ix {
+                    let hidden = ExcludeSet::new(&config.tree_hide_globs);
+                    for n in ix.notes().filter(|n| {
+                        !hidden.matches_within(&n.rel)
+                            && FileKind::from_path(&n.path) != FileKind::Other
+                    }) {
+                        if rows.len() >= LIMIT {
+                            break;
+                        }
+                        if seen.insert(n.path.clone()) {
+                            rows.push(row_for_path(Some(ix), &n.path, "", false));
+                        }
+                    }
                 }
             }
             return rows;
@@ -963,6 +1008,7 @@ mod tests {
             for _ in 0..5 {
                 let mut m = PaletteModel::default();
                 m.begin(PaletteMode::Files);
+                m.query = "a".into();
                 let t = std::time::Instant::now();
                 m.refresh(&state);
                 best = best.min(t.elapsed().as_secs_f64() * 1000.0);
@@ -1648,5 +1694,36 @@ mod tests {
         let ix = state.indexer.index();
         let ix = ix.read();
         assert!(ix.resolve("Diagram", None).is_some(), "still indexed");
+    }
+
+    #[test]
+    fn command_palette_does_not_build_file_candidates_or_wait_on_index() {
+        let (_d, state) = state_with(VAULT);
+        let ix_arc = state.indexer.index();
+        let _held = ix_arc.write();
+
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Commands);
+        m.refresh(&state);
+        assert!(m.cands.is_empty());
+        assert!(m.cands_gen.is_none());
+        assert!(!m.rows().is_empty());
+        assert_eq!(m.status(), None);
+    }
+
+    #[test]
+    fn quick_open_empty_query_defers_full_candidate_build() {
+        let (_d, state) = state_with(VAULT);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        m.refresh(&state);
+        assert!(!m.rows().is_empty());
+        assert!(m.cands.is_empty());
+        assert!(m.cands_gen.is_none());
+
+        m.query = "plan".into();
+        m.refresh(&state);
+        assert!(!m.cands.is_empty());
+        assert!(m.cands_gen.is_some());
     }
 }
