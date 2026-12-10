@@ -208,6 +208,12 @@ pub const UPDATE_MODES: &[(&str, &str)] = &[
     ),
 ];
 
+pub const COLLAB_ON_END: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Ask")),
+    ("delete", crate::tr_noop!("Delete the copy")),
+    ("keep", crate::tr_noop!("Keep the copy")),
+];
+
 pub const UNTITLED_VIEWS: &[(&str, &str)] = &[
     ("live", crate::tr_noop!("Live")),
     ("source", crate::tr_noop!("Source")),
@@ -289,6 +295,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Name shown to collaborators",
                     "Your caret colour",
                     "Animate other people's carets",
+                    "Show other people's carets in the preview",
+                    "When a host stops sharing",
                 ],
             ),
             (crate::tr_noop!("Updates"), &["Automatic updates"]),
@@ -947,6 +955,23 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.collab_caret_anim),
     ),
+    #[cfg(feature = "collab")]
+    item(
+        S::General,
+        crate::tr_noop!("Show other people's carets in the preview"),
+        crate::tr_noop!(
+            "Collaborators' carets in a shared note are also drawn in the Markdown preview, in their colours"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.collab_preview_carets),
+    ),
+    #[cfg(feature = "collab")]
+    item(
+        S::General,
+        crate::tr_noop!("When a host stops sharing"),
+        crate::tr_noop!(
+            "What happens to your copy of a note or folder someone stopped sharing with you"
+        ),
     #[cfg(feature = "quotes")]
     item(
         S::Appearance,

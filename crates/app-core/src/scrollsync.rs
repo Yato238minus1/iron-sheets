@@ -9,6 +9,7 @@ pub struct PaneScroll {
     pub content_h: f32,
     pub force: Option<f32>,
     pub user_scrolled: bool,
+    pub touched: bool,
     pub map: ScrollMap,
     pub last_offset: f32,
     pub follow: Option<Follow>,

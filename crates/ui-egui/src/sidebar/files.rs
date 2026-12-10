@@ -190,6 +190,8 @@ struct TreeFrame {
     indent: f32,
     #[cfg(feature = "git")]
     git_snap: Option<std::sync::Arc<iron_sheets_app_core::git::GitSnapshot>>,
+    #[cfg(feature = "collab")]
+    collab: crate::collab::Marks,
 }
 
 type Focused = (usize, PathBuf, u16, bool, bool, Nav);
@@ -324,6 +326,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         hide_exts: state.config.tree_hide_exts.clone(),
         ellipsis: state.config.tree_ellipsis_pct.min(100) as f32 / 100.0,
         indent: state.config.tree_indent.clamp(4, 40) as f32,
+        #[cfg(feature = "collab")]
+        collab: crate::collab::marks(state),
         #[cfg(feature = "git")]
         git_snap: iron_sheets_app_core::git::GitModule::of(state)
             .map(|g| std::sync::Arc::clone(g.snapshot())),
@@ -915,6 +919,14 @@ fn item_row(
         color,
         (git_badge, git_dot),
     );
+    #[cfg(feature = "collab")]
+    {
+        let dots = f.collab.dots(&e.path);
+        if !dots.is_empty() {
+            let at = pos2(rect.right() - 20.0, rect.center().y);
+            crate::collab::paint_dots(&ui.painter().with_clip_rect(rect), at, &dots);
+        }
+    }
     row_click(
         ui,
         o,
@@ -1526,6 +1538,7 @@ impl TreeFrame {
             e.path.parent().map(|p| p.to_path_buf()).unwrap_or_default()
         };
         crate::anim::context_menu(resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            let mut extra: Vec<Command> = Vec::new();
             let mut item = |ui: &mut egui::Ui, text: &str, c: Command| {
                 let r = ui.button(text);
                 if r.clicked() {
@@ -1618,21 +1631,13 @@ impl TreeFrame {
                 );
             }
             #[cfg(feature = "collab")]
-            if e.is_dir || iron_sheets_app_core::collab::session::shareable(&e.path) {
-                item(
-                    ui,
-                    if e.is_dir {
-                        tr("Share folder live")
-                    } else {
-                        tr("Share note live")
-                    },
-                    Command::Collab(if e.is_dir {
-                        iron_sheets_app_core::collab::session::Op::ShareFolder(e.path.clone())
-                    } else {
-                        iron_sheets_app_core::collab::session::Op::ShareFile(e.path.clone())
-                    }),
-                );
-            }
+            crate::collab::share_items(
+                ui,
+                &self.collab,
+                (&e.path, e.is_dir),
+                tr("Share..."),
+                &mut extra,
+            );
             item(ui, tr("Copy path"), Command::CopyPath(e.path.clone()));
             if !e.is_dir {
                 item(
@@ -1652,6 +1657,7 @@ impl TreeFrame {
                     Command::RemoveRoot(i),
                 );
             }
+            o.out.append(&mut extra);
         });
     }
 

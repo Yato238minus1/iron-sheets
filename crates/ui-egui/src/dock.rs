@@ -1767,6 +1767,10 @@ impl TabViewer for Viewer<'_> {
             self.leaf_tabs.push((*tab, resp.rect));
         }
         if let Some(v) = SidebarView::from_tab_id(*tab) {
+            #[cfg(feature = "collab")]
+            if v == SidebarView::Collab {
+                crate::collab::badge(&resp.ctx.layer_painter(resp.layer_id), resp.rect, self.st.collab.unread());
+            }
             if side_tab_button(resp, v, tr("Move to the sidebar")) {
                 self.to_side.push(*tab);
             }
@@ -1808,6 +1812,14 @@ impl TabViewer for Viewer<'_> {
             resp.hovered() && !selected,
         );
         crate::theme::record_row_with(&resp.ctx, "tabs", || title.to_string(), color);
+        #[cfg(feature = "collab")]
+        {
+            let dots = crate::collab::peer_colors(st, &t.path);
+            if !dots.is_empty() {
+                let at = egui::pos2(resp.rect.right() - 4.0, resp.rect.top() + 5.0);
+                crate::collab::paint_dots(&resp.ctx.layer_painter(resp.layer_id), at, &dots);
+            }
+        }
         if untitled {
             resp.clone()
                 .on_hover_text(tr("Not saved to a folder yet (Ctrl+S)"));
@@ -1931,6 +1943,10 @@ impl TabViewer for SideViewer<'_> {
         };
         if resp.clicked() {
             self.clicked = Some(v);
+        }
+        #[cfg(feature = "collab")]
+        if v == SidebarView::Collab {
+            crate::collab::badge(&resp.ctx.layer_painter(resp.layer_id), resp.rect, self.st.collab.unread());
         }
         if side_tab_button(resp, v, tr("Move to the main area")) {
             self.to_main.push(*tab);

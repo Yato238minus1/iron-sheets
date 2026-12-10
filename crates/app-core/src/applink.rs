@@ -40,6 +40,14 @@ fn error_text(e: LinkError) -> &'static str {
 }
 
 fn open<U>(st: &mut AppState<U>, url: &str) -> Option<Command> {
+    #[cfg(feature = "collab")]
+    {
+        let ticket = crate::collab::wire::ticket_text(url);
+        if ticket != url.trim() {
+            (st.collab.join_text, st.collab.join_error) = (ticket.to_string(), None);
+            return Some(Command::Collab(crate::collab::session::Op::OpenPanel));
+        }
+    }
     let link = match AppLink::parse(url) {
         Ok(l) => l,
         Err(e) => {
@@ -366,6 +374,24 @@ mod tests {
             },
         );
         assert_eq!(clip.0, None);
+    }
+
+    #[cfg(feature = "collab")]
+    #[test]
+    fn a_join_link_fills_the_join_field_and_joins_only_on_request() {
+        let (_dir, mut st) = state_with_roots(&["Notes"], &[]);
+        let mut clip = Clip::default();
+        let cmd = execute(
+            &mut st,
+            &mut clip,
+            Command::OpenUrl("iron-sheets://join?ticket=iron-sheets-share-2-00".into()),
+        );
+        assert!(matches!(
+            cmd,
+            Some(Command::Collab(crate::collab::session::Op::OpenPanel))
+        ));
+        assert_eq!(st.collab.join_text, "iron-sheets-share-2-00");
+        assert!(st.collab.sessions.is_empty());
     }
 
     #[test]

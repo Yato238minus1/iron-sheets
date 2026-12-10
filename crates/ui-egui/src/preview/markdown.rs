@@ -329,10 +329,15 @@ struct Core {
     copied: Option<(Id, Instant)>,
 }
 
+#[cfg(feature = "collab")]
+type CommentBand = (std::ops::RangeInclusive<usize>, Color32, (u64, u64), String);
+
 #[derive(Default)]
 pub struct MarkdownPreview {
     docs: FxHashMap<PathBuf, DocView>,
-    caret: Option<(usize, std::ops::Range<usize>, usize)>,
+    carets: Vec<(usize, std::ops::Range<usize>, usize, Option<Color32>)>,
+    #[cfg(feature = "collab")]
+    comment_bands: Vec<CommentBand>,
     inline_html: Option<(bool, bool)>,
     worker: Option<ParseWorker>,
     core: Core,
@@ -1484,6 +1489,40 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
         x += w;
         ui.painter().vline(x, origin.y..=origin.y + total_h, stroke);
     }
+}
+
+fn caret_spot(
+    docp: &Document,
+    li: &iron_sheets_app_core::editor::buffer::LineIndex,
+    text: &str,
+    at: usize,
+) -> Option<(usize, std::ops::Range<usize>, usize)> {
+    let line = li.line_of(at) as u32;
+    let next = docp.blocks.partition_point(|b| b.lines.end <= line);
+    let (i, inside) = match docp.blocks.get(next) {
+        Some(b) if b.lines.start <= line => (next, true),
+        Some(b)
+            if next == 0 || b.lines.start - line < line + 1 - docp.blocks[next - 1].lines.end =>
+        {
+            (next, false)
+        }
+        _ => (next.wrapping_sub(1), false),
+    };
+    let b = docp.blocks.get(i)?;
+    let start_of = |n: u32| {
+        if (n as usize) < li.lines() {
+            li.start_of(n as usize)
+        } else {
+            text.len()
+        }
+    };
+    let src = start_of(b.lines.start)..start_of(b.lines.end);
+    let at = match (inside, i == next) {
+        (true, _) => at,
+        (false, true) => src.start,
+        (false, false) => src.start + text[src.clone()].trim_end_matches(['\n', '\r']).len(),
+    };
+    Some((i, src, at))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2682,47 +2721,48 @@ impl MarkdownPreview {
             dv.geom = geom;
             rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
         }
-        self.caret = None;
-        if state.config.preview_show_caret && popup.is_none() && dv.parsed_version == version {
-            let at = state
+        self.carets.clear();
+        #[cfg(feature = "collab")]
+        self.comment_bands.clear();
+        let lines = (dv.parsed_version == version)
+            .then(|| state.docs.get(&path).and_then(|d| d.current_lines()))
+            .flatten();
+        if let Some(li) = lines {
+            let own = state
                 .tabs
                 .tabs
                 .iter()
                 .find(|t| t.id == tab_id)
                 .and_then(|t| t.cursor.as_ref())
-                .map(|c| c.start.min(text.len()));
-            let lines = state.docs.get(&path).and_then(|d| d.current_lines());
-            if let (Some(at), Some(li)) = (at, lines) {
-                let line = li.line_of(at) as u32;
-                let next = docp.blocks.partition_point(|b| b.lines.end <= line);
-                let (i, inside) = match docp.blocks.get(next) {
-                    Some(b) if b.lines.start <= line => (next, true),
-                    Some(b)
-                        if next == 0
-                            || b.lines.start - line
-                                < line + 1 - docp.blocks[next - 1].lines.end =>
-                    {
-                        (next, false)
+                .map(|c| (c.start, None))
+                .filter(|_| state.config.preview_show_caret && popup.is_none());
+            #[cfg(feature = "collab")]
+            let peers = crate::collab::peer_heads(state, &path)
+                .into_iter()
+                .filter(|_| state.config.collab_preview_carets)
+                .map(|(at, c)| (at, Some(crate::collab::color32(c))));
+            #[cfg(not(feature = "collab"))]
+            let peers = std::iter::empty();
+            for (at, color) in own.into_iter().chain(peers) {
+                if let Some((i, src, at)) = caret_spot(&docp, li, text, at.min(text.len())) {
+                    self.carets.push((i, src, at, color));
+                }
+            }
+            #[cfg(feature = "collab")]
+            if let Some(d) = state.docs.get(&path) {
+                for (sid, c, r) in crate::collab::comment_ranges(&state.collab, &path, d) {
+                    let end = r.end.min(text.len()).saturating_sub(1).max(r.start);
+                    if let (Some(a), Some(b)) = (
+                        caret_spot(&docp, li, text, r.start.min(text.len())),
+                        caret_spot(&docp, li, text, end.min(text.len())),
+                    ) {
+                        self.comment_bands.push((
+                            a.0..=b.0.max(a.0),
+                            crate::collab::color32(c.thread[0].color),
+                            (sid, c.id),
+                            crate::collab::comment_tip(c),
+                        ));
                     }
-                    _ => (next.wrapping_sub(1), false),
-                };
-                if let Some(b) = docp.blocks.get(i) {
-                    let start_of = |n: u32| {
-                        if (n as usize) < li.lines() {
-                            li.start_of(n as usize)
-                        } else {
-                            text.len()
-                        }
-                    };
-                    let src = start_of(b.lines.start)..start_of(b.lines.end);
-                    let at = match (inside, i == next) {
-                        (true, _) => at,
-                        (false, true) => src.start,
-                        (false, false) => {
-                            src.start + text[src.clone()].trim_end_matches(['\n', '\r']).len()
-                        }
-                    };
-                    self.caret = Some((i, src, at));
                 }
             }
         }
@@ -3060,7 +3100,9 @@ impl MarkdownPreview {
         own: bool,
     ) -> Painted {
         let (col_w, left) = col;
-        let caret_at = self.caret.clone();
+        let caret_at = self.carets.clone();
+        #[cfg(feature = "collab")]
+        let bands = std::mem::take(&mut self.comment_bands);
         let find = self.find.as_ref().filter(|_| own);
         let find_cache = &mut self.find_cache;
         let mut out = Painted::default();
@@ -3122,7 +3164,7 @@ impl MarkdownPreview {
             let a = tops.partition_point(|t| *t < y0).saturating_sub(1);
             let b = tops.partition_point(|t| *t <= y1).max(a);
             let bg = ui.interact(
-                clip,
+                Rect::from_x_y_ranges(ui.max_rect().x_range(), clip.y_range()).intersect(clip),
                 ui.scope_id().with("md-select"),
                 Sense::click_and_drag(),
             );
@@ -3208,13 +3250,40 @@ impl MarkdownPreview {
                 if let Some(d) = fold_doc {
                     heading_fold(ui, &mut pc, d, &docp.blocks[i], &l, (top, x0, col_w));
                 }
-                if let Some((_, src, at)) = caret_at.as_ref().filter(|c| c.0 == i) {
+                #[cfg(feature = "collab")]
+                for (r, c, ids, tip) in bands.iter().filter(|b| b.0.contains(&i)) {
+                    let rect = Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height));
+                    ui.painter()
+                        .rect_filled(rect.expand2(vec2(4.0, 1.0)), 2.0, c.gamma_multiply(0.12));
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(pos2(x0 - 8.0, top), vec2(3.0, l.height)),
+                        1.0,
+                        *c,
+                    );
+                    if *r.start() == i
+                        && let Some(clicked) = crate::collab::margin_marker(
+                            ui,
+                            egui::Id::NULL.with(("preview_comment", tab_id, ids.1)),
+                            pos2(x0 + col_w - 12.0, top + 2.0),
+                            *c,
+                            tip,
+                        )
+                    {
+                        pc.hits.push((rect, "preview-comment".into()));
+                        if clicked {
+                            pc.cmds.push(Command::Collab(
+                                iron_sheets_app_core::collab::session::Op::ShowComment(ids.0, ids.1),
+                            ));
+                        }
+                    }
+                }
+                for (_, src, at, color) in caret_at.iter().filter(|c| c.0 == i) {
                     let dx = pc.hoff.get(&i).copied().unwrap_or(0.0);
                     if let Some(r) = paint_caret(
                         &ui.painter().with_clip_rect(
                             Rect::from_min_size(pos2(x0, top), vec2(col_w, l.height)).expand(3.0),
                         ),
-                        ui.visuals().text_cursor.stroke.color,
+                        color.unwrap_or(ui.visuals().text_cursor.stroke.color),
                         pc.text,
                         &docp.blocks[i],
                         src.clone(),
@@ -3222,7 +3291,10 @@ impl MarkdownPreview {
                         (x0 + l.indent - dx, top + l.head_h, x0 + col_w),
                         *at,
                     ) {
-                        pc.hits.push((r, "preview-caret".into()));
+                        pc.hits.push((
+                            r,
+                            if color.is_some() { "preview-peer-caret" } else { "preview-caret" }.into(),
+                        ));
                     }
                 }
             }
@@ -3269,6 +3341,7 @@ impl MarkdownPreview {
         tv.autoscroll = auto_now;
         if auto_prev {
             scroll.user_scrolled = true;
+            scroll.touched = true;
         }
         if let Some(l) = alt_line {
             out.cmds.push(Command::ScrollToLine(l));

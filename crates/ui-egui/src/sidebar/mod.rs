@@ -1,9 +1,9 @@
 #[cfg(feature = "calendar")]
 pub mod calendar;
 pub mod files;
-pub mod history;
 #[cfg(feature = "git")]
 pub mod git;
+pub mod history;
 pub mod links;
 pub mod outline;
 #[cfg(feature = "plugins")]
@@ -74,6 +74,12 @@ const ALL_VIEWS: &[View] = &[
         tr_noop!("Plugins"),
         tr_noop!("Panels of your plugins"),
         SidebarView::Plugins,
+    ),
+    #[cfg(feature = "collab")]
+    (
+        tr_noop!("Live collaboration"),
+        tr_noop!("Share notes live, join shares, follow people"),
+        SidebarView::Collab,
     ),
     #[cfg(feature = "graph")]
     (
@@ -161,6 +167,8 @@ fn icon(v: SidebarView) -> crate::icons::Icon {
         SidebarView::History => Icon::Clock,
         #[cfg(feature = "plugins")]
         SidebarView::Plugins => Icon::Plus,
+        #[cfg(feature = "collab")]
+        SidebarView::Collab => Icon::Sync,
         #[cfg(feature = "graph")]
         SidebarView::Graph => Icon::Graph,
         #[allow(unreachable_patterns)]
@@ -216,6 +224,10 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
             .map(|(_, v)| v)
         {
             let r = crate::icons::tab(ui, icon(v), tr(label), state.sidebar_view == v, None);
+            #[cfg(feature = "collab")]
+            if v == SidebarView::Collab {
+                crate::collab::badge(ui.painter(), r.rect, state.collab.unread());
+            }
             ui.ctx()
                 .accesskit_node_builder(r.id, |b| b.set_description(tr(hint)));
             let r = r.on_hover_ui(|ui| {
@@ -225,6 +237,10 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
                     &id(v),
                 ));
                 ui.weak(tr(hint));
+                #[cfg(feature = "collab")]
+                if let Some(t) = crate::collab::unread_tip(state).filter(|_| v == SidebarView::Collab) {
+                    ui.strong(t);
+                }
             });
             if r.clicked() {
                 chosen = Some(v);
@@ -341,6 +357,8 @@ fn view(ui: &mut egui::Ui, state: &mut AppState, v: SidebarView) {
             p.show(ui, state);
             state.ui.plugins = p;
         }
+        #[cfg(feature = "collab")]
+        SidebarView::Collab => crate::collab::panel(ui, state),
         #[cfg(feature = "graph")]
         SidebarView::Graph => crate::graph::show(ui, state),
         #[allow(unreachable_patterns)]

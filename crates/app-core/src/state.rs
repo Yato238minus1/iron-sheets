@@ -41,6 +41,8 @@ pub enum SidebarView {
     History,
     #[cfg(feature = "plugins")]
     Plugins,
+    #[cfg(feature = "collab")]
+    Collab,
     #[cfg(feature = "graph")]
     Graph,
 }
@@ -59,6 +61,8 @@ impl SidebarView {
         SidebarView::History,
         #[cfg(feature = "plugins")]
         SidebarView::Plugins,
+        #[cfg(feature = "collab")]
+        SidebarView::Collab,
         #[cfg(feature = "graph")]
         SidebarView::Graph,
     ];
@@ -77,15 +81,17 @@ impl SidebarView {
             SidebarView::History => "history",
             #[cfg(feature = "plugins")]
             SidebarView::Plugins => "plugins",
+            #[cfg(feature = "collab")]
+            SidebarView::Collab => "collab",
             #[cfg(feature = "graph")]
             SidebarView::Graph => "graph",
         }
     }
 
     pub const TAB_BASE: u64 = u64::MAX - 0xFF;
-    const STABLE: [&'static str; 10] = [
-        "files", "search", "outline", "links", "symbols", "git", "calendar", "plugins", "history",
-        "graph",
+    const STABLE: [&'static str; 11] = [
+        "files", "search", "outline", "links", "symbols", "git", "calendar", "plugins", "collab",
+        "history", "graph",
     ];
 
     pub fn tab_id(self) -> u64 {

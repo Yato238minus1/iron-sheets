@@ -423,6 +423,7 @@ pub(super) fn create_linked_note(
         Ok(p) => {
             state.tree.invalidate(&dir);
             state.indexer.file_changed(p.clone());
+            crate::change_history::record(state, crate::change_history::FileEvent::Created(p.clone()));
             state.status.info(fill(
                 tr("Created {path}"),
                 &[("path", &p.display().to_string())],

@@ -585,8 +585,16 @@ static COMMANDS: &[CommandInfo] = &[
     ),
     #[cfg(feature = "collab")]
     cmd!(
+        "collab.comment",
+        crate::tr_noop!("Comment on the selection"),
+        Some("Collaboration"),
+        None,
+        |s| { active_real(s).map(|_| Command::Collab(crate::collab::session::Op::StartComment)) }
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
         "collab.window",
-        crate::tr_noop!("Live collaboration window"),
+        crate::tr_noop!("Live collaboration panel"),
         Some("Collaboration"),
         None,
         |_| Some(Command::Collab(crate::collab::session::Op::OpenPanel))
