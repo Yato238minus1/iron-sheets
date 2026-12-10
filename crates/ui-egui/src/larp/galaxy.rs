@@ -253,7 +253,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
                 time: panel.sim_time,
                 glow_strength: panel.glow_strength,
                 solar_mix: panel.solar_mix,
-                classic_style: state.config.larp_galaxy_classic,
                 aspect,
                 upload_sig,
                 upload,
@@ -268,7 +267,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
                 graph.as_deref(),
                 panel.sim_time,
                 panel.solar_mix,
-                state.config.larp_galaxy_classic,
                 panel.hovered,
                 panel.selected,
                 &filter_lc,
@@ -292,25 +290,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
             );
         }
 
-        let mut toggles = (
-            state.config.larp_galaxy_solar_systems,
-            state.config.larp_galaxy_classic,
-        );
-        let (solar_toggled, classic_toggled) = draw_hud(
+        let mut solar_on = state.config.larp_galaxy_solar_systems;
+        let solar_toggled = draw_hud(
             ui,
             rect,
             &mut panel,
             graph.as_deref(),
             use_gl,
-            &mut toggles,
+            &mut solar_on,
             &mut state.commands,
         );
-        if solar_toggled || classic_toggled {
-            let (solar_on, _) = toggles;
-            state.config.larp_galaxy_solar_systems = toggles.0;
-            state.config.larp_galaxy_classic = toggles.1;
+        if solar_toggled {
+            state.config.larp_galaxy_solar_systems = solar_on;
             state.touch_config();
-            if solar_toggled && !anim_on {
+            if !anim_on {
                 panel.solar_mix = if solar_on { 1.0 } else { 0.0 };
             }
         }
@@ -367,12 +360,10 @@ fn draw_hud(
     panel: &mut GalaxyPanel,
     graph: Option<&GalaxyGraph>,
     use_gl: bool,
-    toggles: &mut (bool, bool),
+    solar_on: &mut bool,
     commands: &mut Vec<Command>,
-) -> (bool, bool) {
-    let (solar_on, classic_on) = toggles;
+) -> bool {
     let mut solar_toggled = false;
-    let mut classic_toggled = false;
     let pill_bg = Color32::from_rgba_unmultiplied(12, 16, 30, 215);
     let pill_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(105, 130, 195, 95));
 
@@ -418,10 +409,6 @@ fn draw_hud(
                     {
                         *solar_on = !*solar_on;
                         solar_toggled = true;
-                    }
-                    if ui.selectable_label(*classic_on, tr("Classic")).clicked() {
-                        *classic_on = !*classic_on;
-                        classic_toggled = true;
                     }
                     if ui.button(tr("Reset view")).clicked() {
                         panel.camera.reset();
@@ -548,7 +535,7 @@ fn draw_hud(
             });
         }
     }
-    (solar_toggled, classic_toggled)
+    solar_toggled
 }
 
 fn hud_area_fit(r: Rect) -> Rect {
@@ -662,7 +649,6 @@ fn paint_cpu_fallback(
     graph: Option<&GalaxyGraph>,
     time: f32,
     solar_mix: f32,
-    classic_style: bool,
     hovered: Option<usize>,
     selected: Option<usize>,
     filter_lc: &str,
@@ -670,8 +656,7 @@ fn paint_cpu_fallback(
 ) {
     painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 7, 15));
 
-    if let Some(([cx, cy], center_depth)) =
-        camera.project([0.0, 0.0, 0.0], aspect, rect.width(), rect.height())
+    if let Some(([cx, cy], _)) = camera.project([0.0, 0.0, 0.0], aspect, rect.width(), rect.height())
     {
         let center = pos2(rect.left() + cx, rect.top() + cy);
         let edge_pt = camera.project(
@@ -685,228 +670,24 @@ fn paint_cpu_fallback(
             .min(rect.height() * 0.45);
         let scale_w = (bh_px / 28.0).clamp(0.18, 3.8);
 
-        let g_mul = 0.55 + 0.55 * glow;
-        if classic_style {
-            for (mul, alpha, col) in [
-                (3.4, 28, Color32::from_rgb(160, 75, 110)),
-                (2.2, 55, Color32::from_rgb(255, 145, 55)),
-                (1.38, 115, Color32::from_rgb(255, 220, 145)),
-            ] {
-                let a = ((alpha as f32) * (0.45 + 0.55 * glow)).clamp(0.0, 255.0) as u8;
-                painter.circle_filled(
-                    center,
-                    bh_px * mul,
-                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a),
-                );
-            }
-            painter.circle_filled(center, bh_px, Color32::BLACK);
-            painter.circle_stroke(
+        for (mul, alpha, col) in [
+            (3.4, 28, Color32::from_rgb(160, 75, 110)),
+            (2.2, 55, Color32::from_rgb(255, 145, 55)),
+            (1.38, 115, Color32::from_rgb(255, 220, 145)),
+        ] {
+            let a = ((alpha as f32) * (0.45 + 0.55 * glow)).clamp(0.0, 255.0) as u8;
+            painter.circle_filled(
                 center,
-                bh_px * 1.05,
-                Stroke::new((1.8 * scale_w).max(0.8), Color32::from_rgb(255, 224, 155)),
+                bh_px * mul,
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a),
             );
-        } else {
-            let mut glow_mesh = egui::Mesh::default();
-            const SEGS: usize = 56;
-            const REALISTIC_RINGS: [(f32, [f32; 3], f32); 6] = [
-                (0.96, [255.0, 240.0, 195.0], 225.0),
-                (1.16, [255.0, 195.0, 108.0], 185.0),
-                (1.56, [245.0, 128.0, 62.0], 125.0),
-                (2.25, [210.0, 78.0, 94.0], 68.0),
-                (3.30, [116.0, 44.0, 142.0], 26.0),
-                (4.60, [40.0, 22.0, 72.0], 0.0),
-            ];
-            let base_idx = glow_mesh.vertices.len() as u32;
-            for (r_mul, rgb, alpha) in REALISTIC_RINGS {
-                let rad = bh_px * r_mul;
-                let c = Color32::from_rgba_unmultiplied(
-                    rgb[0] as u8,
-                    rgb[1] as u8,
-                    rgb[2] as u8,
-                    (alpha * g_mul).clamp(0.0, 255.0) as u8,
-                );
-                for s in 0..SEGS {
-                    let a = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
-                    glow_mesh.colored_vertex(center + vec2(a.cos() * rad, a.sin() * rad), c);
-                }
-            }
-            for ring in 0..(REALISTIC_RINGS.len() - 1) {
-                let r0 = base_idx + (ring * SEGS) as u32;
-                let r1 = r0 + SEGS as u32;
-                for s in 0..SEGS {
-                    let s0 = s as u32;
-                    let s1 = ((s + 1) % SEGS) as u32;
-                    glow_mesh.add_triangle(r0 + s0, r1 + s0, r1 + s1);
-                    glow_mesh.add_triangle(r0 + s0, r1 + s1, r0 + s1);
-                }
-            }
-
-            const ARCH_STEPS: usize = 36;
-            const ARCH_RADS: [(f32, [f32; 3], f32); 4] = [
-                (1.03, [255.0, 240.0, 198.0], 210.0),
-                (1.18, [255.0, 194.0, 108.0], 175.0),
-                (1.38, [238.0, 118.0, 58.0], 95.0),
-                (1.64, [156.0, 58.0, 112.0], 0.0),
-            ];
-            for y_sign in [-1.0f32, 1.0f32] {
-                let arch_scale = if y_sign < 0.0 { 1.0 } else { 0.84 };
-                let base_idx = glow_mesh.vertices.len() as u32;
-                for (r_mul, rgb, alpha) in ARCH_RADS {
-                    for s in 0..=ARCH_STEPS {
-                        let t = s as f32 / ARCH_STEPS as f32;
-                        let ang = std::f32::consts::PI * t;
-                        let end_fade = (t * std::f32::consts::PI).sin().powf(0.45);
-                        let rx = bh_px * (r_mul * 1.12) * ang.cos();
-                        let ry = y_sign * bh_px * r_mul * ang.sin();
-                        let a = (alpha * arch_scale * end_fade * g_mul).clamp(0.0, 255.0) as u8;
-                        glow_mesh.colored_vertex(
-                            center + vec2(-rx, ry),
-                            Color32::from_rgba_unmultiplied(rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, a),
-                        );
-                    }
-                }
-                let row_len = (ARCH_STEPS + 1) as u32;
-                for ring in 0..(ARCH_RADS.len() - 1) {
-                    let r0 = base_idx + (ring as u32) * row_len;
-                    let r1 = r0 + row_len;
-                    for s in 0..ARCH_STEPS {
-                        let s0 = s as u32;
-                        let s1 = s0 + 1;
-                        glow_mesh.add_triangle(r0 + s0, r1 + s0, r1 + s1);
-                        glow_mesh.add_triangle(r0 + s0, r1 + s1, r0 + s1);
-                    }
-                }
-            }
-            painter.add(egui::Shape::mesh(glow_mesh));
-
-            let draw_disk_arc = |front: bool| {
-                let segs = 72usize;
-                const BANDS: usize = 8;
-                let cols = segs + 1;
-                let mut grid: Vec<Option<(Pos2, f32, Color32)>> =
-                    Vec::with_capacity(BANDS * cols);
-                let mut disk_mesh = egui::Mesh::default();
-                let mut vtx_idx: Vec<Option<u32>> = vec![None; BANDS * cols];
-
-                for b in 0..BANDS {
-                    let u = b as f32 / (BANDS - 1) as f32;
-                    let r_world = BLACK_HOLE_RADIUS * (1.24 + u * (4.35 - 1.24));
-                    let rgb = if u < 0.24 {
-                        let t = u / 0.24;
-                        (255.0, 240.0 + (182.0 - 240.0) * t, 192.0 + (98.0 - 192.0) * t)
-                    } else if u < 0.58 {
-                        let t = (u - 0.24) / 0.34;
-                        (
-                            255.0 + (232.0 - 255.0) * t,
-                            182.0 + (100.0 - 182.0) * t,
-                            98.0 + (68.0 - 98.0) * t,
-                        )
-                    } else {
-                        let t = (u - 0.58) / 0.42;
-                        (
-                            232.0 + (128.0 - 232.0) * t,
-                            100.0 + (50.0 - 100.0) * t,
-                            68.0 + (140.0 - 68.0) * t,
-                        )
-                    };
-                    let inner_t = (u / 0.14).clamp(0.0, 1.0);
-                    let outer_t = (1.0 - ((u - 0.12) / 0.88).clamp(0.0, 1.0)).powf(1.45);
-                    let envelope = inner_t * outer_t;
-
-                    for s in 0..=segs {
-                        let ang = time * 0.35 + (s as f32 / segs as f32) * std::f32::consts::TAU;
-                        let wp = [r_world * ang.cos(), 0.0, r_world * ang.sin()];
-                        let sample = camera
-                            .project(wp, aspect, rect.width(), rect.height())
-                            .map(|([sx, sy], depth)| {
-                                let pt = pos2(rect.left() + sx, rect.top() + sy);
-                                let spiral =
-                                    0.82 + 0.18 * (ang * 2.0 + u * 7.5 - time * 1.1).sin();
-                                let doppler = (1.0
-                                    - ((pt.x - center.x) / (bh_px * 3.4).max(16.0)) * 0.36)
-                                    .clamp(0.55, 1.42);
-                                let alpha =
-                                    (218.0 * envelope * spiral * doppler * g_mul).clamp(0.0, 255.0)
-                                        as u8;
-                                (
-                                    pt,
-                                    depth,
-                                    Color32::from_rgba_unmultiplied(
-                                        rgb.0 as u8,
-                                        rgb.1 as u8,
-                                        rgb.2 as u8,
-                                        alpha,
-                                    ),
-                                )
-                            });
-                        grid.push(sample);
-                    }
-                }
-
-                fn push_grid_vtx(
-                    mesh: &mut egui::Mesh,
-                    vtx_idx: &mut [Option<u32>],
-                    grid: &[Option<(Pos2, f32, Color32)>],
-                    idx: usize,
-                ) -> Option<u32> {
-                    if let Some(vi) = vtx_idx[idx] {
-                        return Some(vi);
-                    }
-                    let (pt, _, col) = grid[idx]?;
-                    let vi = mesh.vertices.len() as u32;
-                    mesh.colored_vertex(pt, col);
-                    vtx_idx[idx] = Some(vi);
-                    Some(vi)
-                }
-
-                for b in 0..(BANDS - 1) {
-                    for s in 0..segs {
-                        let i00 = b * cols + s;
-                        let i10 = (b + 1) * cols + s;
-                        let i01 = b * cols + (s + 1);
-                        let i11 = (b + 1) * cols + (s + 1);
-                        let (Some((_, d00, _)), Some((_, d10, _)), Some((_, d01, _)), Some((_, d11, _))) =
-                            (grid[i00], grid[i10], grid[i01], grid[i11])
-                        else {
-                            continue;
-                        };
-                        let avg_depth = (d00 + d10 + d01 + d11) * 0.25;
-                        if (avg_depth <= center_depth) != front {
-                            continue;
-                        }
-                        let v00 = push_grid_vtx(&mut disk_mesh, &mut vtx_idx, &grid, i00);
-                        let v10 = push_grid_vtx(&mut disk_mesh, &mut vtx_idx, &grid, i10);
-                        let v01 = push_grid_vtx(&mut disk_mesh, &mut vtx_idx, &grid, i01);
-                        let v11 = push_grid_vtx(&mut disk_mesh, &mut vtx_idx, &grid, i11);
-                        if let (Some(v00), Some(v10), Some(v01), Some(v11)) = (v00, v10, v01, v11)
-                        {
-                            disk_mesh.add_triangle(v00, v10, v11);
-                            disk_mesh.add_triangle(v00, v11, v01);
-                        }
-                    }
-                }
-                if !disk_mesh.indices.is_empty() {
-                    painter.add(egui::Shape::mesh(disk_mesh));
-                }
-            };
-
-            draw_disk_arc(false);
-            painter.circle_filled(center, bh_px, Color32::BLACK);
-            painter.circle_stroke(
-                center,
-                bh_px * 1.03,
-                Stroke::new(
-                    (2.4 * scale_w).max(0.8),
-                    Color32::from_rgba_unmultiplied(
-                        255,
-                        236,
-                        178,
-                        (215.0 * g_mul).clamp(0.0, 255.0) as u8,
-                    ),
-                ),
-            );
-            draw_disk_arc(true);
         }
+        painter.circle_filled(center, bh_px, Color32::BLACK);
+        painter.circle_stroke(
+            center,
+            bh_px * 1.05,
+            Stroke::new((1.8 * scale_w).max(0.8), Color32::from_rgb(255, 224, 155)),
+        );
     }
 
     let Some(g) = graph else {
