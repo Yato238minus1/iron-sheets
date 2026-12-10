@@ -138,6 +138,22 @@ Without it: those images show the "could not load" state (Typst and resvg link t
 
 Without it: `.excalidraw` files are other files, `.excalidraw.md` plain Markdown
 
+With `typst` as well, handwritten math in a drawing converts to Typst and LaTeX ("To math" in the drawing toolbar, the
+right-click menu on the drawing, palette `excalidraw.to_math`; guide: "Excalidraw to math"). The recognizer is
+`iron_sheets_symrec::expr` (pure, no new dependency): strokes in drawing order are grouped into symbols by a dynamic
+program over 1-4 consecutive strokes (symrec top-5 per group on a math alphabet of digits, Latin, Greek, operators,
+relations, brackets, `√ ∑ ∏ ∫`, plus rules for bars, `=` and dots), laid out as a tree (fractions, roots, big-operator
+limits, super- and subscripts from class-aware baselines), re-ranked with a small grammar (brackets pair, operators
+between operands, `1`/`l`/`|` and `0`/`o` by neighbouring digits, a Latin prior over look-alike Greek) and emitted as
+Typst and LaTeX from the same tree. Group classification runs on up to 8 threads, the whole recognition on a worker
+thread (never the UI thread); per-symbol correction re-lays out the tree on the UI thread (µs). Measured 2026-12-10,
+release, 12-core machine shared with other builds (load average 8-25), `cargo run --release -p iron-sheets-symrec
+--example expr_eval -- seeds=3`: engine build (templates) 90 ms once, on the worker; 480 simulated formulas (40
+formulas x 4 pen fonts x 3 seeds, 7 strokes on average): expression rate 37.3 %, symbol rate 78.9 %, recognition 9.3 ms
+average, 25 ms max; an 84-stroke line 41 ms (budget was 50 ms for 60 strokes; group classification serially was
+32 ms average / 126 ms max). With the Lilex pen font alone (`tests/expr.rs`, debug): 43.3 % / 80.7 %. These are
+simulated strokes (font skeletons with distortion), not real handwriting (`docs/issues/symrec-expr-limits.md`).
+
 ### `pdf-view`
 
 `.pdf` viewer tab (`hayro` pure-Rust rasterizer, default on): virtualized page column sized from page metadata, background parsing and rendering, bounded LRU page and thumbnail texture caches, zoom controls (`Fit width`, `Fit height` (the tallest page fits the pane height, refitted on resize), `100%`, zoom in/out, wheel/pinch), page number input and prev/next navigation, keyboard navigation while no text field has focus (Up/Down scroll by 40 points, PageUp/PageDown and Left/Right (Left/Right scroll sideways instead when the page is wider than the pane) go to the previous/next page, Home/End to the first/last page; `pdf::pdf_arrow_keys_scroll_and_turn_pages_unless_typing`), toggleable virtualized thumbnail strip, dark-mode color invert toggle (hidden in professional mode, which shows pages and PDF embeds in their own colours and keeps the tab's choice for later), and dedicated error/encrypted PDF states. Zoom mode, invert and the position (page plus fraction, so a different window size after a restart still lands on the same page) are saved per tab with the session; the PDF itself is loaded only when the restored tab is first shown.

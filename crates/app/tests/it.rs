@@ -53,6 +53,9 @@ mod embeds;
 #[cfg(feature = "excalidraw")]
 #[path = "it/excalidraw.rs"]
 mod excalidraw;
+#[cfg(all(feature = "excalidraw", feature = "typst"))]
+#[path = "it/to_math.rs"]
+mod to_math;
 #[path = "it/find_regex.rs"]
 mod find_regex;
 #[path = "it/find_preview.rs"]

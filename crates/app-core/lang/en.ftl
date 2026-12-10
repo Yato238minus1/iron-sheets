@@ -210,6 +210,7 @@ close-tabs-to-the-right = Close tabs to the right
 collapse-all-folders-in-the-file = Collapse all folders in the file tree
 command-palette = Command palette
 comment-on-the-selection = Comment on the selection
+convert-drawing-to-math = Convert drawing to math
 convert-virtual-link-to-real-link = Convert virtual link to real link
 copy-iron-sheets-link = Copy iron-sheets link
 copy-path = Copy path
@@ -2317,6 +2318,56 @@ not-a-ttf-or-otf-font = not a TTF or OTF font
 maximize = Maximize
 minimize = Minimize
 restore = Restore
+
+## crates/ui-egui/src/to_math.rs
+
+all = All
+alternatives = Alternatives:
+cannot-insert-into-the-drawing-error = Cannot insert into the drawing: { $error }
+cannot-open-path-to-insert-the = Cannot open { $path } to insert the formula
+click-a-symbol-to-correct-it = Click a symbol to correct it:
+click-elements = Click elements
+click-strokes-to-select-them = Click strokes to select them
+convert = Convert
+convert-all-to-math = Convert all to math
+convert-handwritten-math-to-typst-or = Convert handwritten math to Typst or LaTeX
+convert-to-math = Convert to math
+convert-to-math-2 = Convert to math:
+convert-to-math-click-elements = Convert to math: click elements
+convert-to-math-lasso = Convert to math: lasso
+convert-to-math-rectangle = Convert to math: rectangle
+copied-the-formula = Copied the formula
+copy-only-the-math-without-enter = Copy only the math, without $ (Enter)
+copy-strokes-as-a-test-fixture = Copy strokes as a test fixture
+drag-a-rectangle-around-the-formula = Drag a rectangle around the formula
+draw-a-loop-around-the-formula = Draw a loop around the formula
+end-of-the-note = (end of the note)
+heading-not-found-inserted-the-formula = Heading not found; inserted the formula at the end of the note
+insert = Insert
+insert-into-drawing = Insert into drawing
+insert-into-note = Insert into note...
+inserted-the-formula-into-the-drawing = Inserted the formula into the drawing
+inserted-the-formula-into-the-note = Inserted the formula into the note
+lasso = Lasso
+no-math-preview-in-this-build = No math preview in this build
+note = Note:
+nothing-recognised = Nothing recognised
+preview-error = Preview: { $error }
+reading-the-drawing = Reading the drawing...
+recognise-again = Recognise again
+recognising = Recognising...
+recognition-data = Recognition data
+recognition-failed-error = Recognition failed: { $error }
+rectangle = Rectangle
+select-again = Select again
+select-handwritten-strokes-or-text-in = Select handwritten strokes or text in the drawing, then convert again.
+the-drawing-changed-meanwhile-insert-again = The drawing changed meanwhile; insert again
+the-drawing-is-closed-open-it = The drawing is closed; open it again to insert the formula
+the-drawing-reader-stopped = the drawing reader stopped
+the-recognizer-stopped = the recognizer stopped
+to-math = To math
+type-a-note-name = Type a note name
+under-heading = Under heading:
 
 ## crates/ui-egui/src/typst_ui/preview.rs
 

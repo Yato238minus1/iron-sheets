@@ -59,7 +59,9 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
     let syntax = usize::from(
         crate::preview::markdown::codehl::SyntectHighlighter::shared(&st.waker).is_loading(),
     );
-    #[cfg(feature = "excalidraw")]
+    #[cfg(all(feature = "excalidraw", feature = "typst"))]
+    let drawings = st.ui.excalidraw_preview.in_flight() + st.ui.to_math.in_flight();
+    #[cfg(all(feature = "excalidraw", not(feature = "typst")))]
     let drawings = st.ui.excalidraw_preview.in_flight();
     #[cfg(not(feature = "excalidraw"))]
     let drawings = 0;

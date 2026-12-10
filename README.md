@@ -85,7 +85,7 @@ On by default unless marked off. Build a subset with `--no-default-features --fe
 | `wayland`, `x11` | Linux windowing; a Linux build needs one |
 | `accesskit` | screen-reader support |
 | `image-extra` | gif, webp and bmp images |
-| `excalidraw` | `.excalidraw` viewer and embeds |
+| `excalidraw` | `.excalidraw` viewer and embeds; with `typst`, handwritten math to Typst / LaTeX |
 | `pdf-view` | PDF viewer tab |
 | `terminal` | terminal tabs with your shell |
 | `webview` | browser tabs (off; Linux needs `libwebkit2gtk-4.1`) |
