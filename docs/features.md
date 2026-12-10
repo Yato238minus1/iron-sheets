@@ -714,7 +714,15 @@ for the full image (up to 2048 px as before). A 1600 x 800 PNG shown at `|200`: 
 
 ## Larp mode
 
-Optional visual-effects module (`module_larp`, default off) in Settings > Extensions > Larp mode, with individual feature toggles underneath (`larp_galaxy`, default on; `larp_galaxy_solar_systems`, default off). Professional mode turns Larp mode off while keeping its saved toggles intact unless Settings > Appearance > "No larp mode" (`pro_larp`, default on) is unchecked (`crates/app-core/src/effective.rs`, `crates/app-core/src/modules.rs`).
+Optional visual-effects module (`module_larp`, default off) in Settings > Extensions > Larp mode, with individual feature toggles underneath (`larp_galaxy`, default on; `larp_galaxy_solar_systems`, default off; `larp_typewriter`, default off). Professional mode turns Larp mode off while keeping its saved toggles intact unless Settings > Appearance > "No larp mode" (`pro_larp`, default on) is unchecked (`crates/app-core/src/effective.rs`, `crates/app-core/src/modules.rs`).
+
+### Typewriter mode
+
+Distraction-free writing mode (`larp_typewriter`, `View > Larp: Toggle Typewriter mode`, `larp.typewriter`) (`crates/ui-egui/src/larp/typewriter.rs`):
+- **Clean centered canvas**: hides menu bar, tab strip, sidebar, status bar, and editor gutter while keeping session tabs/splits untouched, centering prose in a 680 px column at 58% viewport height.
+- **Upward spotlight & vignette (`eframe::glow` + CPU mesh fallback)**: casts a soft upward glow illuminating recent lines directly above the active writing line while fading distant text and below-line prose into the theme background.
+- **Practical exit & idle behaviour**: press `Esc` (when no modal/find bar is open) or click the top-edge hover pill to restore full chrome; zero idle `request_repaint()` calls once the caret settles.
+- **Performance (100 KB Markdown typing, `perf_typewriter_mode_100k_typing`)**: keystroke frame median 0.20 ms (p90 0.28 ms, max 0.42 ms) with Typewriter mode on vs 0.37 ms (p90 0.46 ms, max 0.69 ms) off.
 
 ### Galaxy graph
 

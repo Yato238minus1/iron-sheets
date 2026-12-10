@@ -226,6 +226,7 @@ pub enum Command {
     ToggleFullscreen,
     ToggleProfessional,
     OpenGalaxy,
+    ToggleLarpTypewriter,
     OpenThemesFolder,
     OpenSnippetsFolder,
     ReloadThemes,
@@ -1165,6 +1166,13 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::OpenGalaxy)
     ),
     cmd!(
+        "larp.typewriter",
+        crate::tr_noop!("Larp: Toggle Typewriter mode"),
+        Some("View"),
+        None,
+        |_| Some(Command::ToggleLarpTypewriter)
+    ),
+    cmd!(
         "view.themes_folder",
         crate::tr_noop!("Open themes folder"),
         Some("View"),
@@ -1291,6 +1299,7 @@ pub fn hidden(config: &iron_sheets_core::config::AppConfig, id: &str) -> bool {
         || (id.starts_with("plugins.") && !config.module_plugins)
         || (id.starts_with("vlinks.") && !config.module_vlinks)
         || (id == "larp.galaxy" && !config.galaxy_active())
+        || (id == "larp.typewriter" && !config.larp_active())
         || (id == "file.random_note" && !config.newtab_random_note)
 }
 

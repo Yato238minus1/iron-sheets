@@ -48,6 +48,7 @@ pub struct EguiUi {
     pub regex_help: bool,
     pub has_gl: bool,
     pub galaxy: crate::larp::galaxy::GalaxyPanel,
+    pub typewriter: crate::larp::typewriter::TypewriterOverlay,
 }
 
 pub type AppState = iron_sheets_app_core::state::AppState<EguiUi>;

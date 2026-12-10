@@ -108,6 +108,43 @@ pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
                     .info(tr("Turn on Larp mode in Settings > Extensions"));
             }
         }
+        ToggleLarpTypewriter => {
+            if !state.config.larp_active() {
+                if state.config.module_larp
+                    && state.config.professional
+                    && state.config.pro_larp
+                {
+                    state
+                        .status
+                        .info(tr("Larp mode is off while professional mode is on"));
+                } else {
+                    state
+                        .status
+                        .info(tr("Turn on Larp mode in Settings > Extensions"));
+                }
+            } else {
+                state.config.larp_typewriter = !state.config.larp_typewriter;
+                state.touch_config();
+                if state.config.larp_typewriter {
+                    let active_is_doc = state
+                        .tabs
+                        .active_tab()
+                        .is_some_and(|t| !t.is_empty() && !t.galaxy && t.web.is_none());
+                    if !active_is_doc {
+                        if let Some(i) = state
+                            .tabs
+                            .tabs
+                            .iter()
+                            .position(|t| !t.is_empty() && !t.galaxy && t.web.is_none())
+                        {
+                            state.tabs.active = Some(i);
+                        } else {
+                            let _ = state.start_untitled("");
+                        }
+                    }
+                }
+            }
+        }
         OpenThemesFolder => open_folder(
             state,
             iron_sheets_core::themes::themes_dir(state.dirs),

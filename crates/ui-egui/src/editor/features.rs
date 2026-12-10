@@ -32,6 +32,12 @@ pub struct EditorFeatures {
     probe: Option<(std::path::PathBuf, u64, usize, Option<Link>, egui::Vec2)>,
 }
 
+impl EditorFeatures {
+    pub fn find_shown(&self, tab_id: u64) -> bool {
+        self.find.shown_for(tab_id)
+    }
+}
+
 pub trait Locate {
     fn byte_at(&self, pos: Pos2, text: &str) -> Option<usize>;
     fn spot(&self, pos: Pos2) -> Option<usize>;

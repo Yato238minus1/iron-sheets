@@ -154,3 +154,84 @@ fn galaxy_solar_systems_mode_groups_clusters_and_morphs_cleanly() {
     let shot_path = shot(&mut h, "larp_galaxy_solar_systems");
     assert!(shot_path.exists());
 }
+
+#[test]
+fn larp_typewriter_mode_hides_chrome_illuminates_writing_and_exits_cleanly() {
+    let fx = Fx::new();
+    let long_note = fx.notes().join("Draft.md");
+    let mut body = String::from("# Evening Draft\n\n");
+    for i in 1..=26 {
+        body.push_str(&format!(
+            "Line {i:02}: Quiet words appear beneath the warm desk lamp in the middle of the night.\n\n"
+        ));
+    }
+    std::fs::write(&long_note, &body).expect("write draft");
+
+    let mut o = fx.opts(vec![fx.notes(), fx.journal()]);
+    o.config.module_larp = true;
+    o.config.animations = false;
+    let mut h = harness(o);
+    st(&mut h).indexer.wait_idle(Duration::from_secs(10));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: long_note,
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+
+    assert!(h.query_by_label("File").is_some());
+    assert!(h.query_by_label("Workspace").is_some());
+
+    let at = body.len() * 3 / 4;
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.pending_cursor = Some(at..at);
+    }
+    st(&mut h).commands.push(Command::ToggleLarpTypewriter);
+    for _ in 0..8 {
+        h.step();
+    }
+
+    assert!(st(&mut h).config.larp_typewriter_active());
+    assert!(
+        h.query_by_label("File").is_none(),
+        "menu bar should be hidden in typewriter mode"
+    );
+    assert!(
+        h.query_by_label("Workspace").is_none(),
+        "menu bar items should be hidden in typewriter mode"
+    );
+    assert!(
+        st(&mut h).ui.editor.last_caret_pos.is_some(),
+        "centered editor should report active caret position"
+    );
+    assert!(
+        !wants_immediate_repaint(&h),
+        "idle typewriter frame must not spin repaints"
+    );
+
+    let shot_path = shot(&mut h, "larp_typewriter");
+    assert!(shot_path.exists());
+
+    h.key_press(egui::Key::Escape);
+    for _ in 0..6 {
+        h.step();
+    }
+    assert!(!st(&mut h).config.larp_typewriter);
+    assert!(
+        h.query_by_label("File").is_some(),
+        "Esc should restore workspace chrome"
+    );
+
+    st(&mut h).commands.push(Command::ToggleLarpTypewriter);
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(st(&mut h).config.larp_typewriter_active());
+    st(&mut h).commands.push(Command::ToggleProfessional);
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(!st(&mut h).config.larp_typewriter_active());
+    assert!(st(&mut h).config.larp_typewriter);
+    assert!(h.query_by_label("File").is_some());
+}

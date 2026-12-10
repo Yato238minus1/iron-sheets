@@ -76,6 +76,8 @@ pub struct EditorState {
     focused_embed: Option<std::path::PathBuf>,
     pub clip_html: Option<fn() -> Option<String>>,
     ghost: Option<Ghost>,
+    pub last_caret_pos: Option<egui::Pos2>,
+    pub(crate) larp_tw_was_active: bool,
 }
 
 struct Ghost {
@@ -464,6 +466,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
     let mut feats = std::mem::take(&mut state.ui.editor_features);
     feats.before(ui, state, tab_index);
     if let Some(mut f) = view::show(ui, state, tab_index) {
+        state.ui.editor.last_caret_pos = f.cursor_rect.map(|r| r.center());
         let embeds: Vec<egui::Rect> = f.embeds.iter().map(|b| b.rect).collect();
         if !f.embeds.is_empty() || f.enter.is_some() {
             let tab = &state.tabs.tabs[tab_index];
@@ -522,6 +525,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
             e.lines = lines;
             e.live = live;
         }
+    } else {
+        state.ui.editor.last_caret_pos = None;
     }
     state.ui.editor_features = feats;
 }

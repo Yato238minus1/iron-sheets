@@ -157,6 +157,7 @@ virtual-links-headings-of-all-notes = Virtuelle Links: Überschriften aller Noti
 virtual-links-link-only-to-notes-2 = Virtuelle Links: nur auf Notizen in diesen Ordnern verlinken, relativ zu ihrem Arbeitsbereichsordner; leer = alle
 virtual-links-never-link-to-notes-2 = Virtuelle Links: nie auf Notizen in diesen Ordnern verlinken, relativ zu ihrem Arbeitsbereichsordner
 larp-mode = Larp-Modus
+larp-mode-hide-chrome-center-text = Larp-Modus: Oberfläche ausblenden, Text zentrieren und die Zeilen darüber leicht anstrahlen
 experimental-visual-effects-and-views-off = Experimentelle visuelle Effekte und Ansichten; aus, solange der Profimodus aktiv ist
 galaxy-graph = {"    "}Galaxie-Graph
 galaxy-solar-systems = {"    "}Galaxie-Sonnensysteme
@@ -319,6 +320,7 @@ git-undo-last-discard = Git: Letztes Verwerfen rückgängig machen
 join-shared-note = Geteilter Notiz beitreten …
 larger-editor-and-preview-font = Größere Schrift in Editor und Vorschau
 larp-open-galaxy-graph = Larp: Galaxie-Graph öffnen
+larp-toggle-typewriter-mode = Larp: Schreibmaschinenmodus umschalten
 live-preview-mode = Live-Vorschau
 move-file-to-trash = Datei in den Papierkorb verschieben
 navigate-back = Zurück
@@ -391,7 +393,7 @@ toggle-preview-full-width = Vorschau in voller Breite ein/aus
 toggle-professional-mode = Profimodus ein/aus
 toggle-sidebar = Seitenleiste ein/aus
 toggle-synchronized-scrolling = Synchrones Scrollen ein/aus
-toggle-typewriter-mode = Schreibmaschinenmodus ein/aus
+toggle-typewriter-mode = Schreibmaschinenmodus
 undo-remove-folder = Entfernen des Ordners rückgängig machen
 unfold-all-headings = Alle Überschriften ausklappen
 workspace-name = Name des Arbeitsbereichs
@@ -1208,6 +1210,7 @@ trail-opacity = Deckkraft der Spur
 trail-width-fraction-of-caret-height = Breite der Spur (Anteil der Höhe der Schreibmarke)
 typewriter-caret-height-fraction-of-viewport = Höhe der Schreibmarke im Schreibmaschinenmodus (Anteil der Ansichtshöhe)
 typewriter-mode = Schreibmaschinenmodus
+typewriter-mode-2 = {"    "}Schreibmaschinenmodus
 typing = Tippen
 typing-or-adds-the-closing-one = Tippen von ( [ {"{"} " ' ` oder $ fügt das schließende Zeichen an
 typst-math-in-and = Typst-Formeln in $...$ und $$...$$
@@ -1564,6 +1567,13 @@ solar-systems = Sonnensysteme
 sun = Sonne
 turn-off-professional-mode = Profimodus ausschalten
 turn-on-larp-mode-and-galaxy = Schalte den Larp-Modus und den Galaxie-Graphen unter Einstellungen > Erweiterungen ein.
+
+## crates/ui-egui/src/larp/typewriter.rs
+
+exit = Verlassen
+exit-typewriter-mode = Schreibmaschinenmodus verlassen
+start-writing-or-exit-back-to = Einfach losschreiben oder zum Arbeitsbereich zurückkehren.
+typewriter-mode-esc-to-exit = Schreibmaschinenmodus · Esc zum Verlassen
 
 ## crates/ui-egui/src/menu.rs
 
