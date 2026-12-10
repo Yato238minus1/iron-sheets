@@ -280,7 +280,7 @@ fn rose_theme_dark_mode_has_black_bg_gold_text_and_purple_glow() {
     assert_eq!(theme.editor.text, egui::Color32::from_rgb(0xD4, 0xAF, 0x37));
     assert_eq!(theme.accent_glow, Some(egui::Color32::from_rgb(0x73, 0x00, 0xff)));
     assert_eq!(theme.editor.glow_color, Some(egui::Color32::from_rgb(0x73, 0x00, 0xff)));
-    assert_eq!(theme.editor.marker, egui::Color32::from_rgb(0x73, 0x00, 0xff));
+    assert_eq!(theme.editor.marker, egui::Color32::from_rgb(0xb4, 0x7a, 0xff));
 
     let shot_path = shot(&mut h, "theme_rose");
     assert!(shot_path.exists());
