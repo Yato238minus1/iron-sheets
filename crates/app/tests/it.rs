@@ -92,6 +92,8 @@ mod indent_guides;
 #[cfg(feature = "kanban")]
 #[path = "it/kanban.rs"]
 mod kanban;
+#[path = "it/larp.rs"]
+mod larp;
 #[path = "it/layout.rs"]
 mod layout;
 #[cfg(feature = "font-lilex")]

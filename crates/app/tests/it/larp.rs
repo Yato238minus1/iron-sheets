@@ -1,0 +1,119 @@
+use crate::common::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use iron_sheets::command::{Command, hidden};
+use iron_sheets::state::AppState;
+use iron_sheets_app_core::modules::LARP;
+use std::time::{Duration, Instant};
+
+type H = Harness<'static, Slot>;
+
+fn st(h: &mut H) -> &mut AppState {
+    &mut h.state_mut().app().state
+}
+
+fn wait_galaxy(h: &mut H) {
+    st(h).indexer.wait_idle(Duration::from_secs(10));
+    let t0 = Instant::now();
+    loop {
+        h.step();
+        if st(h).ui.galaxy.builder.latest.is_some() && !st(h).ui.galaxy.builder.in_flight {
+            break;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "galaxy graph did not finish building"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+}
+
+#[test]
+fn larp_mode_defaults_off_and_hides_galaxy_command() {
+    let fx = Fx::new();
+    let o = fx.opts(vec![fx.notes(), fx.journal()]);
+    let mut h = harness(o);
+    assert!(!st(&mut h).config.module_larp);
+    assert!(!st(&mut h).modules.enabled(LARP));
+    assert!(hidden(&st(&mut h).config, "larp.galaxy"));
+    assert!(h.query_by_label_contains("Galaxy graph").is_none());
+    assert!(!wants_immediate_repaint(&h));
+}
+
+#[test]
+fn enabling_larp_mode_opens_galaxy_tab_and_opens_selected_note() {
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes(), fx.journal()]);
+    o.config.module_larp = true;
+    let mut h = harness(o);
+    assert!(st(&mut h).modules.enabled(LARP));
+    assert!(!hidden(&st(&mut h).config, "larp.galaxy"));
+    assert!(h.query_by_label_contains("Galaxy graph").is_some());
+
+    st(&mut h).commands.push(Command::OpenGalaxy);
+    wait_galaxy(&mut h);
+
+    let g = st(&mut h).ui.galaxy.builder.latest.clone().expect("graph");
+    assert!(g.nodes.len() >= 10);
+    assert!(g.edges.len() >= 5);
+
+    let hub_idx = g.hub_order[0];
+    let hub_label = g.nodes[hub_idx].label.clone();
+    st(&mut h).ui.galaxy.selected = Some(hub_idx);
+    st(&mut h).ui.galaxy.paused = true;
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(
+        !wants_immediate_repaint(&h),
+        "paused galaxy frame must not spin idle repaints"
+    );
+    assert!(h.query_by_label(&hub_label).is_some());
+    assert!(h.query_by_label_contains("Open note").is_some());
+
+    let shot_path = shot(&mut h, "larp_galaxy");
+    assert!(shot_path.exists());
+
+    let hub_path = g.nodes[hub_idx].path.clone();
+    h.get_by_label_contains("Open note").click();
+    settle(&mut h);
+    assert_eq!(st(&mut h).tabs.active_path(), Some(hub_path.as_path()));
+}
+
+#[test]
+fn professional_mode_turns_larp_mode_off_and_restores_it() {
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes(), fx.journal()]);
+    o.config.module_larp = true;
+    let mut h = harness(o);
+    st(&mut h).commands.push(Command::OpenGalaxy);
+    wait_galaxy(&mut h);
+
+    st(&mut h).commands.push(Command::ToggleProfessional);
+    for _ in 0..6 {
+        h.step();
+    }
+    assert!(!st(&mut h).modules.enabled(LARP));
+    assert!(hidden(&st(&mut h).config, "larp.galaxy"));
+    assert!(st(&mut h).config.module_larp, "saved config stays true");
+    assert!(
+        h.query_by_label_contains("Larp mode is off while professional mode is on")
+            .is_some()
+    );
+    assert!(
+        !wants_immediate_repaint(&h),
+        "disabled galaxy tab must not request repaints"
+    );
+    let _ = shot(&mut h, "larp_galaxy_professional_off");
+
+    st(&mut h).commands.push(Command::ToggleProfessional);
+    for _ in 0..6 {
+        h.step();
+    }
+    assert!(st(&mut h).modules.enabled(LARP));
+    assert!(!hidden(&st(&mut h).config, "larp.galaxy"));
+    assert!(h.query_by_label_contains("Reset view").is_some());
+}

@@ -20,6 +20,8 @@ pub struct TabState {
     pub blocks_x: Vec<(u32, f32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub galaxy: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<PathBuf>,
     #[serde(skip_serializing_if = "is_zero")]
@@ -66,6 +68,14 @@ fn is_zero_f32(n: &f32) -> bool {
     *n == 0.0
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 impl Default for TabState {
     fn default() -> Self {
         TabState {
@@ -77,6 +87,7 @@ impl Default for TabState {
             preview_x: 0.0,
             blocks_x: Vec::new(),
             url: None,
+            galaxy: false,
             history: Vec::new(),
             hist_pos: 0,
             preview_line: None,

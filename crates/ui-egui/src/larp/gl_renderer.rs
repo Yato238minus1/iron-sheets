@@ -1,0 +1,935 @@
+use eframe::egui_glow::{self, ShaderVersion};
+use eframe::glow::{self, HasContext};
+use iron_sheets_app_core::larp::galaxy::{
+    BLACK_HOLE_RADIUS, GalaxyGraph, INNER_ORBIT_RADIUS, OUTER_ORBIT_RADIUS,
+};
+use parking_lot::Mutex;
+use std::f32::consts::TAU;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct GpuUploadData {
+    pub star_count: i32,
+    pub edge_vertex_count: i32,
+    pub star_floats: Vec<f32>,
+    pub edge_floats: Vec<f32>,
+}
+
+#[derive(Clone)]
+pub struct DrawParams {
+    pub view_proj: [f32; 16],
+    pub inv_view_proj: [f32; 16],
+    pub cam_pos: [f32; 3],
+    pub cam_right: [f32; 3],
+    pub cam_up: [f32; 3],
+    pub time: f32,
+    pub glow_strength: f32,
+    pub aspect: f32,
+    pub upload_sig: (u64, u64),
+    pub upload: Option<Arc<GpuUploadData>>,
+}
+
+#[derive(Default)]
+pub enum GlSlot {
+    #[default]
+    Uninit,
+    Ready(GalaxyGl),
+    Failed(String),
+}
+
+pub struct GlState {
+    pub slot: Arc<Mutex<GlSlot>>,
+    uploaded_sig: Option<(u64, u64)>,
+}
+
+impl Default for GlState {
+    fn default() -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(GlSlot::Uninit)),
+            uploaded_sig: None,
+        }
+    }
+}
+
+impl GlState {
+    pub fn failed(&self) -> Option<String> {
+        match &*self.slot.lock() {
+            GlSlot::Failed(e) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn needs_upload(&self, sig: (u64, u64)) -> bool {
+        self.uploaded_sig != Some(sig)
+    }
+
+    pub fn mark_uploaded(&mut self, sig: (u64, u64)) {
+        self.uploaded_sig = Some(sig);
+    }
+
+    pub fn paint_callback(&self, rect: egui::Rect, params: DrawParams) -> egui::PaintCallback {
+        let slot = self.slot.clone();
+        egui::PaintCallback {
+            rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
+                let gl = painter.gl();
+                let mut guard = slot.lock();
+                if matches!(&*guard, GlSlot::Uninit) {
+                    *guard = match GalaxyGl::new(gl) {
+                        Ok(renderer) => GlSlot::Ready(renderer),
+                        Err(e) => GlSlot::Failed(e),
+                    };
+                }
+                if let GlSlot::Ready(renderer) = &mut *guard {
+                    renderer.paint(gl, &params);
+                }
+            })),
+        }
+    }
+
+    pub fn destroy(&self, gl: &glow::Context) {
+        let mut guard = self.slot.lock();
+        if let GlSlot::Ready(renderer) = std::mem::take(&mut *guard) {
+            renderer.destroy(gl);
+        }
+    }
+}
+
+pub struct GalaxyGl {
+    bh_prog: glow::Program,
+    bh_vao: glow::VertexArray,
+    dust_prog: glow::Program,
+    dust_vao: glow::VertexArray,
+    dust_vbo: glow::Buffer,
+    dust_count: i32,
+    edge_prog: glow::Program,
+    edge_vao: glow::VertexArray,
+    edge_vbo: glow::Buffer,
+    edge_vertex_count: i32,
+    star_prog: glow::Program,
+    star_vao: glow::VertexArray,
+    star_vbo: glow::Buffer,
+    star_count: i32,
+    uploaded_sig: Option<(u64, u64)>,
+}
+
+fn f32_bytes(data: &[f32]) -> &[u8] {
+    let ptr = data.as_ptr().cast::<u8>();
+    let len = std::mem::size_of_val(data);
+    // SAFETY: f32 is plain old data with no padding or uninitialized bytes, and ptr is valid for len bytes.
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+}
+
+fn shader_header(gl: &glow::Context) -> &'static str {
+    if ShaderVersion::get(gl).is_embedded() {
+        "#version 300 es\nprecision highp float;\n"
+    } else {
+        "#version 330 core\n"
+    }
+}
+
+fn compile_program(
+    gl: &glow::Context,
+    header: &str,
+    vert_src: &str,
+    frag_src: &str,
+) -> Result<glow::Program, String> {
+    let vert_full = format!("{header}{vert_src}");
+    let frag_full = format!("{header}{frag_src}");
+    // SAFETY: gl context is current on the active render thread.
+    unsafe {
+        let prog = gl.create_program()?;
+        let vs = gl.create_shader(glow::VERTEX_SHADER)?;
+        gl.shader_source(vs, &vert_full);
+        gl.compile_shader(vs);
+        if !gl.get_shader_compile_status(vs) {
+            let log = gl.get_shader_info_log(vs);
+            gl.delete_shader(vs);
+            gl.delete_program(prog);
+            return Err(format!("vertex shader error: {log}"));
+        }
+        let fs = gl.create_shader(glow::FRAGMENT_SHADER)?;
+        gl.shader_source(fs, &frag_full);
+        gl.compile_shader(fs);
+        if !gl.get_shader_compile_status(fs) {
+            let log = gl.get_shader_info_log(fs);
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+            gl.delete_program(prog);
+            return Err(format!("fragment shader error: {log}"));
+        }
+        gl.attach_shader(prog, vs);
+        gl.attach_shader(prog, fs);
+        gl.link_program(prog);
+        gl.detach_shader(prog, vs);
+        gl.detach_shader(prog, fs);
+        gl.delete_shader(vs);
+        gl.delete_shader(fs);
+        if !gl.get_program_link_status(prog) {
+            let log = gl.get_program_info_log(prog);
+            gl.delete_program(prog);
+            return Err(format!("program link error: {log}"));
+        }
+        Ok(prog)
+    }
+}
+
+fn mix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn unit_f32(h: u64) -> f32 {
+    ((h >> 40) as f32) / ((1u64 << 24) as f32)
+}
+
+fn build_ambient_dust() -> (Vec<f32>, i32) {
+    const DUST_COUNT: usize = 2000;
+    const ARMS: usize = 4;
+    let mut out = Vec::with_capacity(DUST_COUNT * 10);
+    for i in 0..DUST_COUNT {
+        let h1 = mix64((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x1234_5678);
+        let h2 = mix64(h1);
+        let h3 = mix64(h2);
+        let h4 = mix64(h3);
+        let arm = i % ARMS;
+        let u = unit_f32(h1);
+        let r = INNER_ORBIT_RADIUS * 0.72 + u.powf(0.85) * (OUTER_ORBIT_RADIUS - 0.45);
+        let arm_base = (arm as f32) * (TAU / ARMS as f32);
+        let spread = (unit_f32(h2) * 2.0 - 1.0) * (0.26 + r * 0.14);
+        let angle = arm_base + r * 1.45 + spread;
+        let sigma_y = 0.05 + 0.22 * (-r * 0.75).exp();
+        let height = (unit_f32(h3) * 2.0 - 1.0) * sigma_y;
+        let speed = 0.24 / (r.powf(0.85) + 0.30);
+        let phase = unit_f32(h4) * TAU;
+        let size = 0.06 + unit_f32(h3 ^ h4) * 0.16;
+        let core_mix = (1.0 - (r / OUTER_ORBIT_RADIUS)).clamp(0.0, 1.0);
+        let color = match arm {
+            0 => [0.35 + 0.55 * core_mix, 0.62 + 0.25 * core_mix, 1.0],
+            1 => [0.65 + 0.30 * core_mix, 0.45 + 0.35 * core_mix, 0.98],
+            2 => [0.95, 0.62 + 0.28 * core_mix, 0.38 + 0.40 * core_mix],
+            _ => [0.32 + 0.52 * core_mix, 0.85, 0.92],
+        };
+        let alpha = (0.045 + 0.08 * core_mix) * (0.7 + 0.6 * unit_f32(h2 ^ h3));
+        out.extend_from_slice(&[
+            r, angle, height, speed, phase, size, color[0], color[1], color[2], alpha,
+        ]);
+    }
+    (out, DUST_COUNT as i32)
+}
+
+pub fn build_gpu_upload(
+    graph: &GalaxyGraph,
+    hovered: Option<usize>,
+    selected: Option<usize>,
+    filter_lc: &str,
+) -> Arc<GpuUploadData> {
+    let n = graph.nodes.len();
+    let has_filter = !filter_lc.is_empty();
+    let mut matches = vec![false; n];
+    if has_filter {
+        for (i, node) in graph.nodes.iter().enumerate() {
+            matches[i] = node.label.to_lowercase().contains(filter_lc)
+                || node.rel.to_lowercase().contains(filter_lc);
+        }
+    }
+
+    let focus = hovered.or(selected);
+    let mut neighbor_mask = vec![false; n];
+    if let Some(f) = focus {
+        if let Some(adj) = graph.neighbors.get(f) {
+            for &nb in adj {
+                if let Some(slot) = neighbor_mask.get_mut(nb as usize) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+
+    let mut star_floats = Vec::with_capacity(n * 10);
+    for (i, node) in graph.nodes.iter().enumerate() {
+        let state = if selected == Some(i) {
+            3.0
+        } else if hovered == Some(i) {
+            2.0
+        } else if neighbor_mask[i] {
+            1.0
+        } else if has_filter {
+            if matches[i] { 1.5 } else { -1.0 }
+        } else {
+            0.0
+        };
+        star_floats.extend_from_slice(&[
+            node.radius,
+            node.base_angle,
+            node.height,
+            node.angular_speed,
+            node.phase,
+            node.size,
+            node.color[0],
+            node.color[1],
+            node.color[2],
+            state,
+        ]);
+    }
+
+    let mut edge_floats = Vec::with_capacity(graph.edges.len() * 14);
+    for e in &graph.edges {
+        let a = e.from as usize;
+        let b = e.to as usize;
+        let (Some(na), Some(nb)) = (graph.nodes.get(a), graph.nodes.get(b)) else {
+            continue;
+        };
+        let highlight = if focus == Some(a) || focus == Some(b) {
+            1.0
+        } else if has_filter {
+            if matches[a] && matches[b] {
+                0.7
+            } else if matches[a] || matches[b] {
+                0.15
+            } else {
+                -1.0
+            }
+        } else {
+            0.0
+        };
+        edge_floats.extend_from_slice(&[
+            na.radius,
+            na.base_angle,
+            na.height,
+            na.angular_speed,
+            na.phase,
+            0.0,
+            highlight,
+            nb.radius,
+            nb.base_angle,
+            nb.height,
+            nb.angular_speed,
+            nb.phase,
+            1.0,
+            highlight,
+        ]);
+    }
+
+    Arc::new(GpuUploadData {
+        star_count: n as i32,
+        edge_vertex_count: (edge_floats.len() / 7) as i32,
+        star_floats,
+        edge_floats,
+    })
+}
+
+impl GalaxyGl {
+    pub fn new(gl: &glow::Context) -> Result<Self, String> {
+        let header = shader_header(gl);
+        let bh_prog = compile_program(gl, header, BH_VERT, BH_FRAG)?;
+        let dust_prog = match compile_program(gl, header, DUST_VERT, DUST_FRAG) {
+            Ok(p) => p,
+            Err(e) => {
+                // SAFETY: bh_prog was created above and is deleted on error cleanup.
+                unsafe { gl.delete_program(bh_prog) };
+                return Err(e);
+            }
+        };
+        let edge_prog = match compile_program(gl, header, EDGE_VERT, EDGE_FRAG) {
+            Ok(p) => p,
+            Err(e) => {
+                // SAFETY: programs were created above and are deleted on error cleanup.
+                unsafe {
+                    gl.delete_program(bh_prog);
+                    gl.delete_program(dust_prog);
+                }
+                return Err(e);
+            }
+        };
+        let star_prog = match compile_program(gl, header, STAR_VERT, STAR_FRAG) {
+            Ok(p) => p,
+            Err(e) => {
+                // SAFETY: programs were created above and are deleted on error cleanup.
+                unsafe {
+                    gl.delete_program(bh_prog);
+                    gl.delete_program(dust_prog);
+                    gl.delete_program(edge_prog);
+                }
+                return Err(e);
+            }
+        };
+
+        let (dust_data, dust_count) = build_ambient_dust();
+
+        // SAFETY: gl context is active on this thread; VAOs and VBOs are valid GL objects.
+        unsafe {
+            let bh_vao = gl.create_vertex_array()?;
+
+            let dust_vao = gl.create_vertex_array()?;
+            let dust_vbo = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(dust_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(dust_vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, f32_bytes(&dust_data), glow::STATIC_DRAW);
+            setup_instanced_10f_attrs(gl);
+
+            let edge_vao = gl.create_vertex_array()?;
+            let edge_vbo = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(edge_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(edge_vbo));
+            let stride7 = 7 * std::mem::size_of::<f32>() as i32;
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, stride7, 0);
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride7, 16);
+
+            let star_vao = gl.create_vertex_array()?;
+            let star_vbo = gl.create_buffer()?;
+            gl.bind_vertex_array(Some(star_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(star_vbo));
+            setup_instanced_10f_attrs(gl);
+
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            gl.bind_vertex_array(None);
+
+            Ok(Self {
+                bh_prog,
+                bh_vao,
+                dust_prog,
+                dust_vao,
+                dust_vbo,
+                dust_count,
+                edge_prog,
+                edge_vao,
+                edge_vbo,
+                edge_vertex_count: 0,
+                star_prog,
+                star_vao,
+                star_vbo,
+                star_count: 0,
+                uploaded_sig: None,
+            })
+        }
+    }
+
+    pub fn paint(&mut self, gl: &glow::Context, params: &DrawParams) {
+        if self.uploaded_sig != Some(params.upload_sig) {
+            if let Some(up) = &params.upload {
+                // SAFETY: gl context is active; VBOs belong to this renderer.
+                unsafe {
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.star_vbo));
+                    gl.buffer_data_u8_slice(
+                        glow::ARRAY_BUFFER,
+                        f32_bytes(&up.star_floats),
+                        glow::DYNAMIC_DRAW,
+                    );
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.edge_vbo));
+                    gl.buffer_data_u8_slice(
+                        glow::ARRAY_BUFFER,
+                        f32_bytes(&up.edge_floats),
+                        glow::DYNAMIC_DRAW,
+                    );
+                    gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                }
+                self.star_count = up.star_count;
+                self.edge_vertex_count = up.edge_vertex_count;
+                self.uploaded_sig = Some(params.upload_sig);
+            }
+        }
+
+        // SAFETY: gl context is active; all VAOs, programs, and buffers are valid and owned by self.
+        unsafe {
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::CULL_FACE);
+
+            gl.disable(glow::BLEND);
+            gl.use_program(Some(self.bh_prog));
+            set_uniform_mat4(gl, self.bh_prog, "u_inv_view_proj", &params.inv_view_proj);
+            set_uniform_vec3(gl, self.bh_prog, "u_cam_pos", params.cam_pos);
+            set_uniform_f32(gl, self.bh_prog, "u_time", params.time);
+            set_uniform_f32(gl, self.bh_prog, "u_glow", params.glow_strength);
+            set_uniform_f32(gl, self.bh_prog, "u_bh_radius", BLACK_HOLE_RADIUS);
+            gl.bind_vertex_array(Some(self.bh_vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+            gl.enable(glow::BLEND);
+            gl.blend_equation(glow::FUNC_ADD);
+            gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE, glow::ZERO, glow::ONE);
+
+            gl.use_program(Some(self.dust_prog));
+            set_uniform_mat4(gl, self.dust_prog, "u_view_proj", &params.view_proj);
+            set_uniform_vec3(gl, self.dust_prog, "u_cam_pos", params.cam_pos);
+            set_uniform_vec3(gl, self.dust_prog, "u_cam_right", params.cam_right);
+            set_uniform_vec3(gl, self.dust_prog, "u_cam_up", params.cam_up);
+            set_uniform_f32(gl, self.dust_prog, "u_time", params.time);
+            set_uniform_f32(gl, self.dust_prog, "u_glow", params.glow_strength);
+            set_uniform_f32(gl, self.dust_prog, "u_bh_radius", BLACK_HOLE_RADIUS);
+            gl.bind_vertex_array(Some(self.dust_vao));
+            gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, self.dust_count);
+
+            if self.edge_vertex_count > 0 {
+                gl.use_program(Some(self.edge_prog));
+                set_uniform_mat4(gl, self.edge_prog, "u_view_proj", &params.view_proj);
+                set_uniform_vec3(gl, self.edge_prog, "u_cam_pos", params.cam_pos);
+                set_uniform_f32(gl, self.edge_prog, "u_time", params.time);
+                set_uniform_f32(gl, self.edge_prog, "u_glow", params.glow_strength);
+                set_uniform_f32(gl, self.edge_prog, "u_bh_radius", BLACK_HOLE_RADIUS);
+                gl.bind_vertex_array(Some(self.edge_vao));
+                gl.draw_arrays(glow::LINES, 0, self.edge_vertex_count);
+            }
+
+            if self.star_count > 0 {
+                gl.use_program(Some(self.star_prog));
+                set_uniform_mat4(gl, self.star_prog, "u_view_proj", &params.view_proj);
+                set_uniform_vec3(gl, self.star_prog, "u_cam_pos", params.cam_pos);
+                set_uniform_vec3(gl, self.star_prog, "u_cam_right", params.cam_right);
+                set_uniform_vec3(gl, self.star_prog, "u_cam_up", params.cam_up);
+                set_uniform_f32(gl, self.star_prog, "u_time", params.time);
+                set_uniform_f32(gl, self.star_prog, "u_glow", params.glow_strength);
+                set_uniform_f32(gl, self.star_prog, "u_bh_radius", BLACK_HOLE_RADIUS);
+                gl.bind_vertex_array(Some(self.star_vao));
+                gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, self.star_count);
+            }
+
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+        }
+    }
+
+    pub fn destroy(self, gl: &glow::Context) {
+        // SAFETY: gl context is active during teardown and all handles belong to self.
+        unsafe {
+            gl.delete_program(self.bh_prog);
+            gl.delete_vertex_array(self.bh_vao);
+            gl.delete_program(self.dust_prog);
+            gl.delete_vertex_array(self.dust_vao);
+            gl.delete_buffer(self.dust_vbo);
+            gl.delete_program(self.edge_prog);
+            gl.delete_vertex_array(self.edge_vao);
+            gl.delete_buffer(self.edge_vbo);
+            gl.delete_program(self.star_prog);
+            gl.delete_vertex_array(self.star_vao);
+            gl.delete_buffer(self.star_vbo);
+        }
+    }
+}
+
+unsafe fn setup_instanced_10f_attrs(gl: &glow::Context) {
+    let stride = 10 * std::mem::size_of::<f32>() as i32;
+    // SAFETY: caller ensures VAO and VBO are bound and stride matches the 10-float vertex layout.
+    unsafe {
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, stride, 0);
+        gl.vertex_attrib_divisor(0, 1);
+
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, 16);
+        gl.vertex_attrib_divisor(1, 1);
+
+        gl.enable_vertex_attrib_array(2);
+        gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, stride, 24);
+        gl.vertex_attrib_divisor(2, 1);
+    }
+}
+
+unsafe fn set_uniform_mat4(gl: &glow::Context, prog: glow::Program, name: &str, m: &[f32; 16]) {
+    // SAFETY: caller ensures prog is valid and currently bound.
+    unsafe {
+        if let Some(loc) = gl.get_uniform_location(prog, name) {
+            gl.uniform_matrix_4_f32_slice(Some(&loc), false, m);
+        }
+    }
+}
+
+unsafe fn set_uniform_vec3(gl: &glow::Context, prog: glow::Program, name: &str, v: [f32; 3]) {
+    // SAFETY: caller ensures prog is valid and currently bound.
+    unsafe {
+        if let Some(loc) = gl.get_uniform_location(prog, name) {
+            gl.uniform_3_f32(Some(&loc), v[0], v[1], v[2]);
+        }
+    }
+}
+
+unsafe fn set_uniform_f32(gl: &glow::Context, prog: glow::Program, name: &str, v: f32) {
+    // SAFETY: caller ensures prog is valid and currently bound.
+    unsafe {
+        if let Some(loc) = gl.get_uniform_location(prog, name) {
+            gl.uniform_1_f32(Some(&loc), v);
+        }
+    }
+}
+
+const BH_VERT: &str = r#"
+out vec2 v_ndc;
+void main() {
+    vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+    v_ndc = pos;
+    gl_Position = vec4(pos, 0.0, 1.0);
+}
+"#;
+
+const BH_FRAG: &str = r#"
+in vec2 v_ndc;
+out vec4 frag_color;
+
+uniform mat4 u_inv_view_proj;
+uniform vec3 u_cam_pos;
+uniform float u_time;
+uniform float u_glow;
+uniform float u_bh_radius;
+
+float hash13(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
+    float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+    float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += a * noise2(p);
+        p *= 2.07;
+        a *= 0.5;
+    }
+    return v;
+}
+
+vec3 eval_disk(vec3 hit, vec3 cam_pos, float r_in, float r_out) {
+    float r = length(hit.xz);
+    if (r < r_in || r > r_out) {
+        return vec3(0.0);
+    }
+    float u = (r - r_in) / (r_out - r_in);
+    float envelope = smoothstep(0.0, 0.12, u) * pow(1.0 - smoothstep(0.18, 1.0, u), 1.6);
+    float ang = atan(hit.z, hit.x);
+    float spin = ang + 5.8 * log(max(r, 0.08)) - u_time * (1.75 / (r + 0.24));
+    float streaks = fbm(vec2(r * 14.0, spin * 2.2));
+    float rings = 0.55 + 0.45 * sin(r * 42.0 - u_time * 3.0 + streaks * 4.0);
+    float density = envelope * (0.45 + 0.85 * streaks) * rings;
+
+    vec3 tangent = normalize(vec3(-hit.z, 0.0, hit.x));
+    vec3 to_cam = normalize(cam_pos - hit);
+    float doppler = clamp(1.0 + 0.46 * dot(tangent, to_cam), 0.45, 1.55);
+
+    vec3 hot = vec3(1.0, 0.94, 0.78);
+    vec3 mid = vec3(1.0, 0.56, 0.18);
+    vec3 outer = vec3(0.58, 0.18, 0.42);
+    vec3 col = mix(hot, mid, smoothstep(0.0, 0.48, u));
+    col = mix(col, outer, smoothstep(0.45, 1.0, u));
+    return col * density * doppler * (1.25 + 0.65 * u_glow);
+}
+
+void main() {
+    vec4 far_w = u_inv_view_proj * vec4(v_ndc, 1.0, 1.0);
+    vec3 far_p = far_w.xyz / far_w.w;
+    vec3 ro = u_cam_pos;
+    vec3 rd = normalize(far_p - ro);
+
+    vec3 col = mix(vec3(0.010, 0.013, 0.032), vec3(0.024, 0.018, 0.056), clamp(rd.y * 0.5 + 0.5, 0.0, 1.0));
+    float band = exp(-abs(rd.y) * 5.8);
+    float band_noise = fbm(vec2(atan(rd.z, rd.x) * 3.0, rd.y * 8.0));
+    col += vec3(0.06, 0.08, 0.17) * band * (0.55 + 0.75 * band_noise);
+
+    vec3 cell1 = floor(rd * 170.0);
+    float h1 = hash13(cell1);
+    if (h1 > 0.992) {
+        float tw = 0.65 + 0.35 * sin(u_time * 2.4 + h1 * 120.0);
+        col += vec3(0.75, 0.85, 1.0) * smoothstep(0.992, 1.0, h1) * tw * 1.4;
+    }
+    vec3 cell2 = floor(rd * 310.0);
+    float h2 = hash13(cell2 + 19.0);
+    if (h2 > 0.994) {
+        col += vec3(1.0, 0.88, 0.72) * smoothstep(0.994, 1.0, h2) * 0.85;
+    }
+
+    float t_closest = max(dot(-ro, rd), 0.0);
+    vec3 closest_p = ro + rd * t_closest;
+    float b = length(closest_p);
+    float r_bh = u_bh_radius;
+    float r_in = r_bh * 1.24;
+    float r_out = r_bh * 3.85;
+
+    bool hit_horizon = (t_closest > 0.0 && b < r_bh);
+    float t_sphere = hit_horizon ? (t_closest - sqrt(max(r_bh * r_bh - b * b, 0.0))) : 1e9;
+
+    vec3 disk_front = vec3(0.0);
+    vec3 disk_back = vec3(0.0);
+    if (abs(rd.y) > 1e-4) {
+        float t_plane = -ro.y / rd.y;
+        if (t_plane > 0.0) {
+            vec3 hit = ro + rd * t_plane;
+            vec3 dcol = eval_disk(hit, ro, r_in, r_out);
+            if (!hit_horizon || t_plane < t_sphere) {
+                disk_front = dcol;
+            } else {
+                disk_back = dcol;
+            }
+        }
+    }
+
+    float lensed_halo = 0.0;
+    vec3 lensed_col = vec3(0.0);
+    if (!hit_horizon && b < r_out * 1.15) {
+        float near_edge = clamp((b - r_bh) / (r_bh * 1.85), 0.0, 1.0);
+        float arc = exp(-near_edge * 2.8) * smoothstep(0.0, 0.14, (b - r_bh) / r_bh);
+        float lens_r = mix(r_in * 1.05, r_out * 0.88, near_edge);
+        float phi = atan(closest_p.z, closest_p.x) + sign(closest_p.y + 1e-4) * 0.8;
+        vec3 fake_hit = vec3(lens_r * cos(phi), 0.0, lens_r * sin(phi));
+        lensed_col = eval_disk(fake_hit, ro, r_in, r_out) * (0.48 + 0.55 * arc);
+        lensed_halo = arc;
+    }
+
+    float photon_ring = exp(-abs(b - r_bh * 1.045) * 34.0) * (1.25 + 0.85 * u_glow);
+    vec3 ring_col = vec3(1.0, 0.86, 0.58) * photon_ring;
+
+    if (hit_horizon) {
+        col = disk_front + ring_col * 0.55;
+    } else {
+        col += disk_front + disk_back + lensed_col * (0.55 + 0.45 * lensed_halo) + ring_col;
+    }
+
+    col = col / (vec3(1.0) + col * 0.42);
+    frag_color = vec4(col, 1.0);
+}
+"#;
+
+const DUST_VERT: &str = r#"
+layout(location = 0) in vec4 a_orb;
+layout(location = 1) in vec2 a_ps;
+layout(location = 2) in vec4 a_rgba;
+
+uniform mat4 u_view_proj;
+uniform vec3 u_cam_pos;
+uniform vec3 u_cam_right;
+uniform vec3 u_cam_up;
+uniform float u_time;
+uniform float u_bh_radius;
+
+out vec2 v_uv;
+out vec4 v_rgba;
+out float v_occ;
+
+float bh_occluded(vec3 eye, vec3 p, float r_bh) {
+    vec3 d = p - eye;
+    float len_sq = dot(d, d);
+    if (len_sq < 1e-6) return 1.0;
+    float t = clamp(-dot(eye, d) / len_sq, 0.0, 1.0);
+    if (t <= 0.0 || t >= 1.0) return 1.0;
+    vec3 closest = eye + d * t;
+    float dist = length(closest);
+    return smoothstep(r_bh * 0.96, r_bh * 1.10, dist);
+}
+
+void main() {
+    float a = a_orb.y + a_orb.w * u_time;
+    float y = a_orb.z + 0.018 * sin(u_time * 0.65 + a_ps.x);
+    vec3 center = vec3(a_orb.x * cos(a), y, a_orb.x * sin(a));
+
+    vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+    vec3 world = center + (u_cam_right * corner.x + u_cam_up * corner.y) * a_ps.y;
+
+    v_uv = corner;
+    v_rgba = a_rgba;
+    v_occ = bh_occluded(u_cam_pos, center, u_bh_radius);
+    gl_Position = u_view_proj * vec4(world, 1.0);
+}
+"#;
+
+const DUST_FRAG: &str = r#"
+in vec2 v_uv;
+in vec4 v_rgba;
+in float v_occ;
+
+out vec4 frag_color;
+
+uniform float u_glow;
+
+void main() {
+    float d2 = dot(v_uv, v_uv);
+    if (d2 > 1.0) discard;
+    float falloff = exp(-d2 * 3.6) * (1.0 - d2);
+    float a = v_rgba.a * falloff * (0.45 + 0.85 * u_glow) * v_occ;
+    frag_color = vec4(v_rgba.rgb, a);
+}
+"#;
+
+const EDGE_VERT: &str = r#"
+layout(location = 0) in vec4 a_orb;
+layout(location = 1) in vec3 a_meta;
+
+uniform mat4 u_view_proj;
+uniform vec3 u_cam_pos;
+uniform float u_time;
+uniform float u_bh_radius;
+
+out float v_t;
+out float v_highlight;
+out float v_occ;
+
+float bh_occluded(vec3 eye, vec3 p, float r_bh) {
+    vec3 d = p - eye;
+    float len_sq = dot(d, d);
+    if (len_sq < 1e-6) return 1.0;
+    float t = clamp(-dot(eye, d) / len_sq, 0.0, 1.0);
+    if (t <= 0.0 || t >= 1.0) return 1.0;
+    vec3 closest = eye + d * t;
+    return smoothstep(r_bh * 0.96, r_bh * 1.12, length(closest));
+}
+
+void main() {
+    float a = a_orb.y + a_orb.w * u_time;
+    float y = a_orb.z + 0.018 * sin(u_time * 0.65 + a_meta.x);
+    vec3 world = vec3(a_orb.x * cos(a), y, a_orb.x * sin(a));
+
+    v_t = a_meta.y;
+    v_highlight = a_meta.z;
+    v_occ = bh_occluded(u_cam_pos, world, u_bh_radius);
+    gl_Position = u_view_proj * vec4(world, 1.0);
+}
+"#;
+
+const EDGE_FRAG: &str = r#"
+in float v_t;
+in float v_highlight;
+in float v_occ;
+
+out vec4 frag_color;
+
+uniform float u_time;
+uniform float u_glow;
+
+void main() {
+    float pulse = 0.68 + 0.32 * sin(v_t * 6.283185 - u_time * 2.4);
+    vec3 base_col = mix(vec3(0.28, 0.58, 1.0), vec3(0.72, 0.44, 1.0), v_t);
+    vec3 hi_col = vec3(1.0, 0.88, 0.56);
+    float hi = clamp(v_highlight, 0.0, 1.0);
+    vec3 col = mix(base_col, hi_col, hi);
+    float alpha = (0.14 + 0.56 * hi) * pulse * (0.60 + 0.45 * u_glow) * v_occ;
+    if (v_highlight < -0.5) {
+        alpha *= 0.16;
+    }
+    frag_color = vec4(col, alpha);
+}
+"#;
+
+const STAR_VERT: &str = r#"
+layout(location = 0) in vec4 a_orb;
+layout(location = 1) in vec2 a_ps;
+layout(location = 2) in vec4 a_cs;
+
+uniform mat4 u_view_proj;
+uniform vec3 u_cam_pos;
+uniform vec3 u_cam_right;
+uniform vec3 u_cam_up;
+uniform float u_time;
+uniform float u_bh_radius;
+
+out vec2 v_uv;
+out vec3 v_color;
+out float v_state;
+out float v_occ;
+
+float bh_occluded(vec3 eye, vec3 p, float r_bh) {
+    vec3 d = p - eye;
+    float len_sq = dot(d, d);
+    if (len_sq < 1e-6) return 1.0;
+    float t = clamp(-dot(eye, d) / len_sq, 0.0, 1.0);
+    if (t <= 0.0 || t >= 1.0) return 1.0;
+    vec3 closest = eye + d * t;
+    return smoothstep(r_bh * 0.96, r_bh * 1.08, length(closest));
+}
+
+void main() {
+    float a = a_orb.y + a_orb.w * u_time;
+    float y = a_orb.z + 0.018 * sin(u_time * 0.65 + a_ps.x);
+    vec3 center = vec3(a_orb.x * cos(a), y, a_orb.x * sin(a));
+
+    float state = a_cs.w;
+    float scale = 1.0;
+    if (state > 2.5) {
+        scale = 1.85;
+    } else if (state > 1.5) {
+        scale = 1.55;
+    } else if (state > 0.5) {
+        scale = 1.25;
+    } else if (state < -0.5) {
+        scale = 0.65;
+    }
+
+    vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+    vec3 world = center + (u_cam_right * corner.x + u_cam_up * corner.y) * (a_ps.y * scale * 2.1);
+
+    v_uv = corner;
+    v_color = a_cs.rgb;
+    v_state = state;
+    v_occ = bh_occluded(u_cam_pos, center, u_bh_radius);
+    gl_Position = u_view_proj * vec4(world, 1.0);
+}
+"#;
+
+const STAR_FRAG: &str = r#"
+in vec2 v_uv;
+in vec3 v_color;
+in float v_state;
+in float v_occ;
+
+out vec4 frag_color;
+
+uniform float u_time;
+uniform float u_glow;
+
+void main() {
+    float d = length(v_uv);
+    if (d > 1.0) discard;
+
+    float core = exp(-d * d * 24.0);
+    float halo = exp(-d * 3.6) * (1.0 - d) * (0.45 + 0.95 * u_glow);
+    float spike_x = exp(-abs(v_uv.y) * 24.0) * exp(-abs(v_uv.x) * 3.4);
+    float spike_y = exp(-abs(v_uv.x) * 24.0) * exp(-abs(v_uv.y) * 3.4);
+    float spikes = (spike_x + spike_y) * (0.35 + 0.55 * u_glow);
+
+    float ring = 0.0;
+    if (v_state > 1.5) {
+        float pulse_r = 0.72 + 0.04 * sin(u_time * 4.5);
+        ring = exp(-abs(d - pulse_r) * 24.0) * 1.15;
+    }
+
+    vec3 col = v_color * (halo + spikes) + vec3(1.0, 0.98, 0.94) * (core * 1.35 + ring);
+    float alpha = clamp(core + halo + spikes * 0.5 + ring, 0.0, 1.0) * v_occ;
+    if (v_state < -0.5) {
+        alpha *= 0.22;
+    } else if (v_state > 0.5) {
+        alpha = min(1.0, alpha * 1.35);
+    }
+    frag_color = vec4(col, alpha);
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iron_sheets_app_core::larp::galaxy::build_galaxy;
+    use iron_sheets_core::index::Index;
+
+    #[test]
+    fn ambient_dust_and_upload_packing_match_vertex_layouts() {
+        let (dust, count) = build_ambient_dust();
+        assert_eq!(count, 2000);
+        assert_eq!(dust.len(), 2000 * 10);
+        assert!(dust.iter().all(|v| v.is_finite()));
+
+        let ix = Index::new();
+        let g = build_galaxy(&ix);
+        let up = build_gpu_upload(&g, None, None, "");
+        assert_eq!((up.star_count, up.edge_vertex_count), (0, 0));
+    }
+}

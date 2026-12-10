@@ -46,6 +46,8 @@ pub struct EguiUi {
     pub kanban: crate::kanban::Boards,
     pub split_shadows: rustc_hash::FxHashMap<u64, iron_sheets_app_core::tabs::Tab>,
     pub regex_help: bool,
+    pub has_gl: bool,
+    pub galaxy: crate::larp::galaxy::GalaxyPanel,
 }
 
 pub type AppState = iron_sheets_app_core::state::AppState<EguiUi>;

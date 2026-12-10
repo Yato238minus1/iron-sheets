@@ -898,7 +898,7 @@ fn is_blank_untitled_parts(tabs: &Tabs, docs: &DocStore, path: &Path) -> bool {
 }
 
 fn stored_parts(tabs: &Tabs, docs: &DocStore, t: &crate::tabs::Tab) -> bool {
-    t.web.is_some() || (!t.is_empty() && !is_blank_untitled_parts(tabs, docs, &t.path))
+    t.web.is_some() || t.galaxy || (!t.is_empty() && !is_blank_untitled_parts(tabs, docs, &t.path))
 }
 
 fn session_parts(
@@ -950,6 +950,7 @@ fn session_parts(
                 preview_x: t.preview_scroll.force_x.unwrap_or(t.preview_scroll.x),
                 blocks_x: t.preview_scroll.blocks_x.clone(),
                 url: t.web.as_ref().map(|w| w.url.clone()),
+                galaxy: t.galaxy,
                 history: if t.history.len() > 1 {
                     t.history.clone()
                 } else {
@@ -987,6 +988,7 @@ fn compute_session_sig_parts(
         t.path.hash(&mut h);
         (t.view as u8).hash(&mut h);
         t.web.as_ref().map(|w| &w.url).hash(&mut h);
+        t.galaxy.hash(&mut h);
         t.split_ratio.to_bits().hash(&mut h);
         (t.split_modes.0 as u8, t.split_modes.1 as u8).hash(&mut h);
         if let Some(p) = t.pdf {
@@ -1161,6 +1163,7 @@ impl CoreMut<'_> {
                 url,
                 title: String::new(),
             });
+            tab.galaxy = t.galaxy;
             if !t.history.is_empty() {
                 tab.set_history(t.history.clone(), Vec::new(), t.hist_pos);
             }

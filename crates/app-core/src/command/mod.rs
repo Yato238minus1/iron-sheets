@@ -225,6 +225,7 @@ pub enum Command {
     TogglePerfOverlay,
     ToggleFullscreen,
     ToggleProfessional,
+    OpenGalaxy,
     OpenThemesFolder,
     OpenSnippetsFolder,
     ReloadThemes,
@@ -1157,6 +1158,13 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::ToggleProfessional)
     ),
     cmd!(
+        "larp.galaxy",
+        crate::tr_noop!("Larp: Open Galaxy graph"),
+        Some("View"),
+        None,
+        |_| Some(Command::OpenGalaxy)
+    ),
+    cmd!(
         "view.themes_folder",
         crate::tr_noop!("Open themes folder"),
         Some("View"),
@@ -1282,6 +1290,7 @@ pub fn hidden(config: &iron_sheets_core::config::AppConfig, id: &str) -> bool {
     (id == "view.live" && !config.module_live)
         || (id.starts_with("plugins.") && !config.module_plugins)
         || (id.starts_with("vlinks.") && !config.module_vlinks)
+        || (id == "larp.galaxy" && !config.galaxy_active())
         || (id == "file.random_note" && !config.newtab_random_note)
 }
 

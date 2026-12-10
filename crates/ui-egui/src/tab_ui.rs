@@ -71,6 +71,9 @@ pub fn tab_title<'a>(
         }
         .into();
     }
+    if t.galaxy {
+        return tr("Galaxy").into();
+    }
     if t.is_empty() {
         tr("New tab").into()
     } else if tabs.is_untitled(&t.path) {
@@ -557,6 +560,13 @@ fn empty_page(ui: &mut egui::Ui, state: &mut AppState) {
             new_tab: false,
         },
     ));
+    if state.config.galaxy_active() {
+        rows.push((
+            tr("Galaxy graph"),
+            hint_of(state, "larp.galaxy"),
+            Command::OpenGalaxy,
+        ));
+    }
     if no_roots {
         rows.push((tr("Add folder"), "", Command::AddRootDialog));
         rows.push((tr("Add folder by path..."), "", Command::AddRootByPath));
@@ -631,6 +641,14 @@ pub fn show_content(ui: &mut egui::Ui, state: &mut AppState) {
         crate::webtab::show(ui, state, i);
         #[cfg(not(feature = "webview"))]
         no_web(ui, state, i);
+        return;
+    }
+    if let Some(i) = state
+        .tabs
+        .active
+        .filter(|&i| state.tabs.tabs.get(i).is_some_and(|t| t.galaxy))
+    {
+        crate::larp::galaxy::show(ui, state, i);
         return;
     }
     let Some(i) = state
@@ -1012,6 +1030,8 @@ pub fn show_passive(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
     let t = &state.tabs.tabs[i];
     let note = if t.web.is_some() {
         Some(tr("Browser tab: click to show it"))
+    } else if t.galaxy {
+        Some(tr("Galaxy graph: click to show it"))
     } else if t.is_empty() {
         Some(tr("New tab: click to use it"))
     } else if t.load_error.is_some() {

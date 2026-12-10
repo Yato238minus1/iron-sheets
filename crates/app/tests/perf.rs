@@ -8,6 +8,8 @@ mod dock_perf;
 mod editor_perf;
 #[path = "perf/general.rs"]
 mod general;
+#[path = "perf/larp_perf.rs"]
+mod larp_perf;
 #[cfg(feature = "plugins")]
 #[path = "perf/plugins_perf.rs"]
 mod plugins_perf;

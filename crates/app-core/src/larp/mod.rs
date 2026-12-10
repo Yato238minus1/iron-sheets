@@ -1,3 +1,5 @@
+pub mod galaxy;
+
 use crate::modules::Module;
 
 #[derive(Default)]

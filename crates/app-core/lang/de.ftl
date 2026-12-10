@@ -316,6 +316,7 @@ git-switch-branch = Git: Branch wechseln …
 git-undo-last-discard = Git: Letztes Verwerfen rückgängig machen
 join-shared-note = Geteilter Notiz beitreten …
 larger-editor-and-preview-font = Größere Schrift in Editor und Vorschau
+larp-open-galaxy-graph = Larp: Galaxie-Graph öffnen
 live-preview-mode = Live-Vorschau
 move-file-to-trash = Datei in den Papierkorb verschieben
 navigate-back = Zurück
@@ -441,6 +442,8 @@ appearance-is-fixed-while-professional-mode = Im Profimodus ist die Darstellung 
 cannot-open-snippets-folder-error = Snippet-Ordner kann nicht geöffnet werden: { $error }
 cannot-open-themes-folder-error = Farbschema-Ordner kann nicht geöffnet werden: { $error }
 font-size-pt = Schriftgröße { $size } pt
+larp-mode-is-off-while-professional = Der Larp-Modus ist aus, solange der Profimodus aktiv ist
+turn-on-larp-mode-in-settings = Schalte den Larp-Modus unter Einstellungen > Erweiterungen ein
 typewriter-mode-off = Schreibmaschinenmodus aus
 typewriter-mode-on = Schreibmaschinenmodus an
 zoom-percent = Zoom { $percent } %
@@ -1535,6 +1538,25 @@ lane-menu = Spaltenmenü
 move-lane-name = Spalte { $name } verschieben
 rename-lane = Spalte umbenennen
 
+## crates/ui-egui/src/larp/galaxy.rs
+
+add-notes-to-populate-the-galaxy = Füge Notizen hinzu, um die Galaxie zu füllen
+building-galaxy = Galaxie wird aufgebaut …
+filter-notes = Notizen filtern …
+galaxy-graph-is-turned-off = Der Galaxie-Graph ist ausgeschaltet
+glow = Leuchten
+in-n-in-out-n-out = { $in_n } ein · { $out_n } aus
+labels = Beschriftungen
+notes-notes-links-links = { $notes } Notizen · { $links } Links
+open-settings = Einstellungen öffnen
+pause = Pause
+play = Start
+preparing-galaxy = Galaxie wird vorbereitet …
+professional-mode-keeps-visual-extras-off = Der Profimodus hält visuelle Effekte aus, bis du ihn abschaltest oder den Larp-Modus erlaubst.
+reset-view = Ansicht zurücksetzen
+turn-off-professional-mode = Profimodus ausschalten
+turn-on-larp-mode-and-galaxy = Schalte den Larp-Modus und den Galaxie-Graphen unter Einstellungen > Erweiterungen ein.
+
 ## crates/ui-egui/src/menu.rs
 
 edit = Bearbeiten
@@ -1920,6 +1942,9 @@ editor-and-preview-side-by-side = Editor und Vorschau nebeneinander
 editor-only = Nur Editor
 editor-with-the-markdown-rendered-outside = Editor mit dargestelltem Markdown (außer in der Zeile der Schreibmarke)
 empty-note-start-typing = Leere Notiz (einfach lostippen)
+galaxy = Galaxie
+galaxy-graph-2 = Galaxie-Graph
+galaxy-graph-click-to-show-it = Galaxie-Graph: Klicken zum Anzeigen
 forward = Vorwärts
 left-half = Linke Hälfte
 live = Live

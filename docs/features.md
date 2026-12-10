@@ -711,3 +711,21 @@ for the full image (up to 2048 px as before). A 1600 x 800 PNG shown at `|200`: 
 `images::preview_resize_works_in_quotes_lists_and_img_tags_and_keeps_the_caret`,
 `images::tests::a_wider_hint_while_decoding_waits_and_a_narrower_upload_never_wins`,
 `live::tests::image_resize_rewrites_quoted_listed_and_html_images`, `imgsize::tests::huge_sizes_are_clamped`. Limits: [issues/uiegui-image-size-limits.md](issues/uiegui-image-size-limits.md).
+
+## Larp mode
+
+Optional visual-effects module (`module_larp`, default off) in Settings > Extensions > Larp mode, with individual feature toggles underneath (`larp_galaxy`, default on). Professional mode turns Larp mode off while keeping its saved toggles intact unless Settings > Appearance > "No larp mode" (`pro_larp`, default on) is unchecked (`crates/app-core/src/effective.rs`, `crates/app-core/src/modules.rs`).
+
+### Galaxy graph
+
+Interactive 3D spiral galaxy of all indexed notes and wiki-links orbiting a central black hole (`crates/app-core/src/larp/galaxy.rs`, `crates/ui-egui/src/larp/galaxy.rs`, `crates/ui-egui/src/larp/gl_renderer.rs`), opened from View > "Larp: Open Galaxy graph" (`larp.galaxy`), the command palette, or the New-tab page:
+- **Background layout**: `GalaxyBuilder` lazily spawns a single worker thread when a Galaxy tab opens, reads the workspace index off the UI thread, places notes in 4 logarithmic spiral arms (connected hubs closer to the core, orphans in the outer halo) with 14-iteration cylindrical edge relaxation and differential Keplerian angular speeds.
+- **GPU rendering (`eframe::glow`)**: lazy 4-pass OpenGL/GLSL renderer inside `egui::PaintCallback` (no depth buffer required): fullscreen ray-evaluated 3D black hole (event horizon shadow, photon ring, Doppler-beamed swirling accretion disk with gravitational lensing, deep-space starfield), 2,000 instanced ambient spiral dust particles, GPU-animated glowing connection filaments, and instanced billboard note stars with bloom halos, diffraction spikes, and analytic black-hole occlusion. Steady-state orbiting uploads 0 bytes to the GPU (VBOs update only when the index generation, hover/selection state, or search filter changes). Headless/non-GL environments fall back to a projected `egui::Painter` renderer (`paint_cpu_fallback`).
+- **Idle behaviour**: zero GPU allocation before a Galaxy tab opens; zero `request_repaint()` calls when paused, when animations are off, or when Larp/Professional mode hides the view.
+
+Measured on 2,000 synthetic interlinked Markdown notes (5,995 edges; `cargo test -p iron-sheets --profile perf --test perf -- larp_perf --nocapture --test-threads 1`):
+- `build_galaxy`: 2.43 ms (off the UI thread); `build_gpu_upload`: 0.06 ms.
+- 120 animated frames with camera orbit and pointer-move picking: GPU-prep path (`has_gl = true`, `PaintCallback` + picking + labels + HUD) median 0.40 ms, p90 0.53 ms, max 0.91 ms; CPU fallback path median 4.06 ms, p90 4.98 ms, max 5.91 ms; `pick_star` over 2,000 stars median 213.0 µs, max 331.9 µs.
+- Editor typing in a 100 KB Markdown note (`perf_editor_typing_larp_off_vs_on`, two alternating runs): keystroke frame median 0.49 / 0.43 ms with Larp off vs 0.42 / 0.40 ms with Larp on.
+
+Tests: `crates/app-core/src/larp/galaxy.rs` (`larp::galaxy::tests::*`), `crates/ui-egui/src/larp/gl_renderer.rs`, kittest `larp::*` (`crates/app/tests/it/larp.rs`, screenshots `larp_galaxy`, `larp_galaxy_professional_off`), and `perf` `larp_perf::*`.

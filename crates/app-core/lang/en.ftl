@@ -184,6 +184,7 @@ index-busy-try-again = Index busy: try again
 insert-table = Insert table
 join-shared-note = Join shared note...
 larger-editor-and-preview-font = Larger editor and preview font
+larp-open-galaxy-graph = Larp: Open Galaxy graph
 live-collaboration-window = Live collaboration window
 live-preview-mode = Live preview mode
 move-file-to-trash = Move file to trash
@@ -315,7 +316,9 @@ appearance-is-fixed-while-professional-mode = Appearance is fixed while professi
 cannot-open-snippets-folder-error = Cannot open snippets folder: { $error }
 cannot-open-themes-folder-error = Cannot open themes folder: { $error }
 font-size-pt = Font { $size } pt
+larp-mode-is-off-while-professional = Larp mode is off while professional mode is on
 readme = README
+turn-on-larp-mode-in-settings = Turn on Larp mode in Settings > Extensions
 typewriter-mode-off = Typewriter mode off
 typewriter-mode-on = Typewriter mode on
 zoom-percent = Zoom { $percent } %
@@ -1580,6 +1583,26 @@ lane-menu = Lane menu
 move-lane-name = Move lane { $name }
 rename-lane = Rename lane
 
+## crates/ui-egui/src/larp/galaxy.rs
+
+add-notes-to-populate-the-galaxy = Add notes to populate the galaxy
+building-galaxy = Building galaxy...
+filter-notes = Filter notes...
+galaxy-graph-is-turned-off = Galaxy graph is turned off
+glow = Glow
+in-n-in-out-n-out = { $in_n } in · { $out_n } out
+labels = Labels
+notes-notes-links-links = { $notes } notes · { $links } links
+open-note = Open note
+open-settings = Open Settings
+pause = Pause
+play = Play
+preparing-galaxy = Preparing galaxy...
+professional-mode-keeps-visual-extras-off = Professional mode keeps visual extras off until you turn it off or allow larp mode.
+reset-view = Reset view
+turn-off-professional-mode = Turn off professional mode
+turn-on-larp-mode-and-galaxy = Turn on Larp mode and Galaxy graph in Settings > Extensions.
+
 ## crates/ui-egui/src/menu.rs
 
 edit = Edit
@@ -2068,13 +2091,15 @@ editor-and-preview-side-by-side = Editor and preview side by side
 editor-only = Editor only
 editor-with-the-markdown-rendered-outside = Editor with the Markdown rendered outside the caret line
 empty-note-start-typing = Empty note (start typing)
+galaxy = Galaxy
+galaxy-graph-2 = Galaxy graph
+galaxy-graph-click-to-show-it = Galaxy graph: click to show it
 hide-button = Hide button
 left-half = Left half
 mode = Mode
 new-note-2 = New note...
 new-tab-click-to-use-it = New tab: click to use it
 open-in-system-browser = Open in system browser
-open-note = Open note
 open-tabs = Open tabs
 preview-only = Preview only
 recent-notes = Recent notes
