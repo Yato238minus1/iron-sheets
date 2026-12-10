@@ -1119,23 +1119,16 @@ fn t1_f5_markdown_inline_and_display_math() {
             (area.top() + 280.0).min(area.bottom()),
         ),
     );
-    let mut attempts = 0usize;
     wait_until(
         &mut h,
         Duration::from_secs(30),
         "Markdown math formulas rendered",
-        |h| {
-            attempts += 1;
-            let img = render_pixels(h);
-            if !rect_pixels_differ(&baseline_img, &img, area, ppp) {
-                return false;
-            }
-            if !attempts.is_multiple_of(8) {
-                std::thread::sleep(Duration::from_millis(20));
-                return false;
-            }
-            find_tooltip_pos_dwell(h, scan_area, 28.0, 16.0, "Rendered as ").is_some()
-        },
+        |h| rect_pixels_differ(&baseline_img, &render_pixels(h), area, ppp),
+    );
+    crate::common::wait_background_idle(&mut h);
+    assert!(
+        find_tooltip_pos_dwell(&mut h, scan_area, 28.0, 16.0, "Rendered as ").is_some(),
+        "a math formula shows its hover tooltip"
     );
     assert!(
         has_label_contains(&h, "Rendered as Typst"),

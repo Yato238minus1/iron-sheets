@@ -554,7 +554,7 @@ fn a_markdown_note_previews_through_typst_when_chosen() {
         "every block reaches the page: {:?}",
         h.state_mut().app().state.ui.pdf_preview.page_text(&md, 0).map(|t| t.text.clone())
     );
-    settle(&mut h);
+    wait_background_idle(&mut h);
     shot(&mut h, "md-via-typst");
     let id = h.state_mut().app().state.tabs.active_tab().map(|t| t.id).expect("tab");
     let page = h

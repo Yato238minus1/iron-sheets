@@ -36,8 +36,21 @@ fn ready(fx: &Fx, pane: f32, f: impl FnOnce(&mut iron_sheets_core::config::AppCo
     h
 }
 
-const NAMES: [&str; 7] = [
-    "Files", "Search", "Outline", "Links", "Symbols", "Git", "Calendar",
+const NAMES: &[&str] = &[
+    "Files",
+    "Search",
+    "Outline",
+    "Links",
+    "Symbols",
+    "Git",
+    "Calendar",
+    "History",
+    #[cfg(feature = "plugins")]
+    "Plugins",
+    #[cfg(feature = "collab")]
+    "Live collaboration",
+    #[cfg(feature = "graph")]
+    "Graph",
 ];
 
 fn in_header(n: &egui_kittest::Node<'_>, pane: f32) -> bool {
@@ -115,8 +128,16 @@ fn header_fits_what_it_can_and_the_rest_is_in_the_more_menu() {
         let _ = shot(&mut h, &format!("compact_sidebar_header_{pane}"));
     }
     let mut h = ready(&fx, 260.0, |_| {});
-    assert_eq!(header(&h), NAMES, "usable at the default width");
-    assert!(h.query_by_label("More views").is_none());
+    assert_eq!(
+        header(&h),
+        NAMES[..7],
+        "the core views are usable at the default width"
+    );
+    assert_eq!(
+        h.query_by_label("More views").is_some(),
+        NAMES.len() > 7,
+        "the optional views are in the More menu at the default width"
+    );
     assert!(h.get_by_label("Files").rect().width() < 30.0, "icon-only");
     h.get_by_label("Files").hover();
     for _ in 0..4 {
@@ -140,9 +161,14 @@ fn header_fits_what_it_can_and_the_rest_is_in_the_more_menu() {
         "the tooltip leaves with the pointer"
     );
     let h = ready(&fx, 140.0, |_| {});
+    let hide = h
+        .query_by_label("Hide sidebar")
+        .is_some_and(|b| b.rect().top() < 70.0);
+    let more = h.query_by_label("More views").is_some();
     assert!(
-        (3..NAMES.len()).contains(&header(&h).len()),
-        "{:?}",
+        header(&h).len() + usize::from(more) + usize::from(hide) >= 4
+            && header(&h).len() < NAMES.len(),
+        "four buttons fit the row at 140: {:?}, More {more}, Hide sidebar {hide}",
         header(&h)
     );
     let h = ready(&fx, 600.0, |_| {});
