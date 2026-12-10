@@ -25,6 +25,8 @@ pub struct TypewriterOverlay {
     last_time: Option<f64>,
     sim_time: f32,
     was_active: bool,
+    was_modal: bool,
+    last_tab: Option<u64>,
     intro_until: Option<f64>,
 }
 
@@ -166,7 +168,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let now_s = ui.ctx().input(|i| i.time);
     let anim_on = state.config.animations;
 
-    if !state.ui.typewriter.was_active {
+    let just_entered = !state.ui.typewriter.was_active;
+    if just_entered {
         state.ui.typewriter.was_active = true;
         state.ui.typewriter.smooth_y = None;
         state.ui.typewriter.intro_until = anim_on.then_some(now_s + 2.2);
@@ -185,16 +188,30 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
     let bg = background_fill(ui.visuals());
     let dark = ui.visuals().dark_mode;
-    let mut tab_id_for_find = 0u64;
+    let active_tab_id = active_tab.map(|i| state.tabs.tabs[i].id);
+    let tab_id_for_find = active_tab_id.unwrap_or(0);
+    let modal_open = state.settings.open
+        || state.palette.open
+        || state.dialogs.current.is_some()
+        || state.ui.regex_help
+        || (tab_id_for_find != 0 && state.ui.editor_features.find_shown(tab_id_for_find));
+    let tab_changed = active_tab_id != state.ui.typewriter.last_tab;
+    let no_focus = ui.memory(|m| m.focused().is_none());
 
     if let Some(tab_idx) = active_tab {
-        tab_id_for_find = state.tabs.tabs[tab_idx].id;
+        if !modal_open
+            && (just_entered || state.ui.typewriter.was_modal || tab_changed || no_focus)
+        {
+            state.focus_editor = true;
+        }
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             crate::editor::show(ui, state, tab_idx);
         });
     } else {
         empty_note_state(ui, state);
     }
+    state.ui.typewriter.was_modal = modal_open;
+    state.ui.typewriter.last_tab = active_tab_id;
 
     let default_y = rect.top() + rect.height() * 0.58;
     let target_anchor = if active_tab.is_some() {
@@ -315,11 +332,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         draw_exit_pill(ui, rect, &mut state.commands);
     }
 
-    let modal_open = state.settings.open
-        || state.palette.open
-        || state.dialogs.current.is_some()
-        || state.ui.regex_help
-        || (tab_id_for_find != 0 && state.ui.editor_features.find_shown(tab_id_for_find));
     if !modal_open && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
         state.commands.push(Command::ToggleLarpTypewriter);
     }
@@ -329,6 +341,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
 pub fn reset_inactive(state: &mut AppState) {
     state.ui.typewriter.was_active = false;
+    state.ui.typewriter.was_modal = false;
+    state.ui.typewriter.last_tab = None;
     state.ui.typewriter.smooth_y = None;
     state.ui.typewriter.last_time = None;
     state.ui.typewriter.sim_time = 0.0;
@@ -347,6 +361,7 @@ fn empty_note_state(ui: &mut egui::Ui, state: &mut AppState) {
             if ui.button(tr("New note")).clicked() {
                 state.commands.push(Command::NewTab);
                 let _ = state.start_untitled("");
+                state.focus_editor = true;
             }
             if ui.button(tr("Exit Typewriter mode")).clicked() {
                 state.commands.push(Command::ToggleLarpTypewriter);

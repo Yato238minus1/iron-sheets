@@ -287,3 +287,56 @@ fn larp_typewriter_empty_note_centers_caret_and_light() {
     let shot_path = shot(&mut h, "larp_typewriter_empty");
     assert!(shot_path.exists());
 }
+
+#[test]
+fn larp_typewriter_auto_focuses_editor_for_immediate_typing() {
+    let fx = Fx::new();
+    let note = fx.notes().join("AutoFocus.md");
+    std::fs::write(&note, "").expect("write note");
+
+    let mut o = fx.opts(vec![fx.notes(), fx.journal()]);
+    o.config.module_larp = true;
+    o.config.animations = false;
+    let mut h = harness(o);
+    st(&mut h).indexer.wait_idle(Duration::from_secs(10));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: note.clone(),
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+
+    st(&mut h).commands.push(Command::ToggleLarpTypewriter);
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(
+        !wants_immediate_repaint(&h),
+        "auto-focused idle typewriter frame must not spin repaints"
+    );
+
+    h.event(egui::Event::Text("Hello typewriter".into()));
+    for _ in 0..4 {
+        h.step();
+    }
+
+    let text = st(&mut h)
+        .docs
+        .get(&note)
+        .expect("doc loaded")
+        .text
+        .clone();
+    assert_eq!(
+        text, "Hello typewriter",
+        "typing immediately after entering Typewriter mode should insert into the note without clicking"
+    );
+}
