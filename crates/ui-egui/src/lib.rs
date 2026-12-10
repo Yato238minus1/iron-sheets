@@ -28,6 +28,8 @@ pub mod palette;
 pub mod pdf;
 pub mod perf;
 pub mod platform_egui;
+#[cfg(feature = "plugins")]
+pub mod plugin_pane;
 pub mod preview;
 pub mod regex_help;
 pub mod scrollsync_egui;

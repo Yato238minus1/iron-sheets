@@ -1168,7 +1168,7 @@ impl Dock {
                                 .find(|id| asks(state, *id));
                             let title = asked
                                 .and_then(|id| state.tabs.tabs.iter().find(|t| t.id == id))
-                                .map(|t| crate::tab_ui::tab_title(&state.tabs, t).into_owned());
+                                .map(|t| crate::tab_ui::shown_title(state, t).into_owned());
                             wins.ask_in_main = wins.ask_in_main.take().or(title);
                         }
                         let area = if native {
@@ -1334,7 +1334,7 @@ fn window_builder(
         .and_then(|id| state.tabs.tabs.iter().find(|t| t.id == id))
         .map_or_else(
             || "iron sheets".to_string(),
-            |t| format!("{} - iron sheets", crate::tab_ui::tab_title(&state.tabs, t)),
+            |t| format!("{} - iron sheets", crate::tab_ui::shown_title(state, t)),
         );
     if let Some(m) = monitor.filter(|_| !n.created) {
         n.size = n.size.min(m).max(WINDOW_MIN);
@@ -1716,7 +1716,7 @@ impl TabViewer for Viewer<'_> {
                 .map_or("?", crate::sidebar::label)
                 .into();
         };
-        let name = crate::tab_ui::tab_title(&st.tabs, t);
+        let name = crate::tab_ui::shown_title(st, t);
         #[cfg(feature = "collab")]
         let name: std::borrow::Cow<str> = match crate::collab::session_of(st, &t.path) {
             Some(_) => format!("{name} · {}", tr("shared")).into(),
@@ -1778,7 +1778,7 @@ impl TabViewer for Viewer<'_> {
         };
         let t = &st.tabs.tabs[i];
         let (empty, untitled) = (t.is_empty(), st.tabs.is_untitled(&t.path));
-        let title = crate::tab_ui::tab_title(&st.tabs, t);
+        let title = crate::tab_ui::shown_title(st, t);
         let dirty = !empty && st.docs.get(&t.path).is_some_and(|d| d.is_dirty());
         let selected = st.tabs.active == Some(i);
         resp.widget_info(|| {

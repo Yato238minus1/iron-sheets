@@ -53,10 +53,17 @@ fn wait(h: &mut H, what: &str, f: impl Fn(&mut AppState) -> bool) {
         if f(st(h)) {
             return;
         }
-        assert!(
-            t.elapsed() < Duration::from_secs(30),
-            "timeout waiting for {what}"
-        );
+        if t.elapsed() > Duration::from_secs(30) {
+            let logs: Vec<String> = st(h)
+                .modules
+                .get::<PluginHost>(PLUGINS)
+                .and_then(|p| p.plugins())
+                .into_iter()
+                .flatten()
+                .flat_map(|p| p.log.iter().cloned())
+                .collect();
+            panic!("timeout waiting for {what}; plugin logs: {logs:?}");
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -431,27 +438,9 @@ fn plugin_panels_list_ten_thousand_rows_and_run_their_actions() {
 }
 
 #[test]
-#[ignore = "needs the wasm32-unknown-unknown target (rustup target add wasm32-unknown-unknown)"]
+#[ignore = "builds a wasm plugin: needs the wasm32-unknown-unknown target or rust-src"]
 fn sample_wordcount_plugin_counts_decorates_and_lists_todos() {
-    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sample-wordcount");
-    let built = std::process::Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--release",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--manifest-path",
-        ])
-        .arg(sample.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(sample.join("target"))
-        .status()
-        .expect("cargo runs");
-    assert!(
-        built.success(),
-        "the sample builds for wasm32-unknown-unknown"
-    );
-    let wasm_path = sample.join("target/wasm32-unknown-unknown/release/sample_wordcount.wasm");
+    let wasm_path = build_plugin("sample-wordcount");
     let fx = Fx::new();
     let installed =
         iron_sheets_core::plugins::install_plugin(&wasm_path, &fx.dirs()).expect("install wasm");
@@ -632,4 +621,248 @@ fn settings_install_button_and_drag_drop_install() {
             .is_some_and(|m| m.error && m.text.starts_with("Cannot install plugin:")),
         "statusbar shows install error"
     );
+}
+
+fn build_plugin(name: &str) -> std::path::PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins")
+        .join(name);
+    let target = dir.join("target");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let sysroot = std::process::Command::new(rustc)
+        .args(["--print", "sysroot"])
+        .output()
+        .expect("rustc runs");
+    let sysroot = String::from_utf8_lossy(&sysroot.stdout).trim().to_string();
+    let has_target = Path::new(&sysroot)
+        .join("lib/rustlib/wasm32-unknown-unknown")
+        .is_dir();
+    let mut cmd = std::process::Command::new(env!("CARGO"));
+    cmd.args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(dir.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target);
+    if !has_target {
+        cmd.env("RUSTC_BOOTSTRAP", "1")
+            .arg("-Zbuild-std=std,panic_abort");
+    }
+    assert!(cmd.status().expect("cargo runs").success(), "{name} builds for wasm32");
+    target
+        .join("wasm32-unknown-unknown/release")
+        .join(format!("{}.wasm", name.replace('-', "_")))
+}
+
+fn click_at(h: &mut H, pos: egui::Pos2) {
+    h.hover_at(pos);
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    settle(h);
+}
+
+fn pane_seq(s: &mut AppState, plugin: &str) -> u64 {
+    match s.modules.get::<PluginHost>(PLUGINS).map(|p| p.pane(plugin, "board")) {
+        Some(iron_sheets::core::plugins::PaneState::Ready(m)) => m.seq,
+        _ => 0,
+    }
+}
+
+fn grid_reply(title: &str) -> String {
+    let cells: Vec<String> = (0..64)
+        .map(|i| {
+            let bg = if (i / 8 + i % 8) % 2 == 0 { "#f0d9b5" } else { "#b58863" };
+            let text = match i {
+                4 => "♚",
+                60 => "♔",
+                52 => "♙",
+                _ => "",
+            };
+            let mark = if i == 44 { r#","mark":"dot""# } else { "" };
+            format!(r##"{{"text":"{text}","fg":"#000000","bg":"{bg}"{mark}}}"##)
+        })
+        .collect();
+    format!(
+        r#"{{"pane":{{"id":"board","title":"{title}","cols":8,"cells":[{}],"rows":[{{"text":"New game"}},{{"text":"Flip board"}}]}}}}"#,
+        cells.join(",")
+    )
+}
+
+#[test]
+fn a_plugin_pane_shows_a_grid_in_a_dock_tab_and_sends_cell_clicks() {
+    let fx = Fx::new();
+    let grid = grid_reply("Grid from a fixture");
+    plugins::install(
+        &fx.dirs(),
+        "grid",
+        "[[panes]]\nid = \"board\"\ntitle = \"Board pane\"\n",
+        &plugins::by_event(&grid, &grid),
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "grid", false, false);
+    let mut h = harness(o);
+    h.set_size(vec2(1100.0, 720.0));
+    wait(&mut h, "pane command listed", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "grid/@pane/board"))
+    });
+    run_from_palette(&mut h, "Board pane");
+    wait(&mut h, "grid model", |s| pane_seq(s, "grid") > 0);
+    settle(&mut h);
+    assert_eq!(
+        st(&mut h).tabs.active_tab().and_then(|t| t.pane.as_deref()),
+        Some("grid/board")
+    );
+    h.get_by_label("Board pane");
+    let rect = h.get_by_role(egui::accesskit::Role::Grid).rect();
+    assert!((rect.width() - rect.height()).abs() < 1.0, "square cells: {rect:?}");
+    shot(&mut h, "plugin_pane_grid");
+    let seq = pane_seq(st(&mut h), "grid");
+    let cell = rect.width() / 8.0;
+    click_at(&mut h, rect.min + vec2(4.5 * cell, 6.5 * cell));
+    wait(&mut h, "the click answered with a new grid", |s| {
+        pane_seq(s, "grid") > seq
+    });
+    let seq = pane_seq(st(&mut h), "grid");
+    h.get_by_label("Flip board").click();
+    wait(&mut h, "the row answered", |s| pane_seq(s, "grid") > seq);
+    let t = Instant::now();
+    let n = 60;
+    for _ in 0..n {
+        h.step();
+    }
+    let per = t.elapsed() / n;
+    eprintln!("frame with an 8x8 grid pane: {per:?}");
+    let note = fx.notes().join("Welcome.md");
+    open_note(&mut h, &note);
+    let t = Instant::now();
+    for _ in 0..n {
+        h.step();
+    }
+    eprintln!("frame with a note: {:?}", t.elapsed() / n);
+}
+
+#[test]
+fn a_pane_of_a_plugin_that_is_not_enabled_says_so() {
+    let fx = Fx::new();
+    let grid = grid_reply("never");
+    plugins::install(
+        &fx.dirs(),
+        "grid",
+        "[[panes]]\nid = \"board\"\ntitle = \"Board pane\"\n",
+        &plugins::by_event(&grid, &grid),
+    );
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.set_size(vec2(900.0, 600.0));
+    wait(&mut h, "plugins listed", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.plugins().is_some())
+    });
+    let i = st(&mut h)
+        .tabs
+        .push_tab(std::path::PathBuf::new(), iron_sheets_core::config::ViewMode::Source, false);
+    st(&mut h).tabs.tabs[i].pane = Some("grid/board".into());
+    st(&mut h).tabs.active = Some(i);
+    settle(&mut h);
+    h.get_by_label("Plugin grid is not enabled");
+    shot(&mut h, "plugin_pane_not_enabled");
+}
+
+const GAME: &str = "# Game\n\n```chess\n[Event \"Casual game\"]\n[White \"White\"]\n[Black \"Black\"]\n[Result \"*\"]\n\n*\n```\n";
+
+#[test]
+#[ignore = "builds a wasm plugin: needs the wasm32-unknown-unknown target or rust-src"]
+fn sample_chess_plays_moves_by_clicking_and_writes_the_pgn() {
+    let wasm_path = build_plugin("sample-chess");
+    let fx = Fx::new();
+    let installed =
+        iron_sheets_core::plugins::install_plugin(&wasm_path, &fx.dirs()).expect("install wasm");
+    assert_eq!(installed.id, "sample-chess");
+    let note = fx.notes().join("Game.md");
+    std::fs::write(&note, GAME).expect("note");
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant(&mut o.config, "sample-chess", true, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1100.0, 760.0));
+    wait(&mut h, "chess listed", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "sample-chess/@pane/board"))
+    });
+    open_note(&mut h, &note);
+    st(&mut h).commands.push(Command::Plugin {
+        id: "sample-chess/@pane/board".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "the board", |s| {
+        matches!(
+            s.modules.get::<PluginHost>(PLUGINS).map(|p| p.pane("sample-chess", "board")),
+            Some(iron_sheets::core::plugins::PaneState::Ready(m)) if m.title == "White to move"
+        )
+    });
+    settle(&mut h);
+    let text = |s: &mut AppState| s.docs.get(&note).map(|d| d.text.clone()).unwrap_or_default();
+    let play = |h: &mut H, moves: &[(&str, &str)], want: &str| {
+        for (from, to) in moves {
+            for sq in [from, to] {
+                let rect = h.get_by_role(egui::accesskit::Role::Grid).rect();
+                let cell = rect.width() / 8.0;
+                let b = sq.as_bytes();
+                let (c, r) = ((b[0] - b'a') as f32, (b'8' - b[1]) as f32);
+                let seq = pane_seq(st(h), "sample-chess");
+                click_at(h, rect.min + vec2((c + 0.5) * cell, (r + 0.5) * cell));
+                wait(h, "the board answered", |s| pane_seq(s, "sample-chess") > seq);
+            }
+        }
+        wait(h, want, |s| text(s).contains(want));
+    };
+    play(&mut h, &[("e2", "e4")], "1. e4 *");
+    assert!(st(&mut h).docs.get(&note).is_some_and(|d| d.is_dirty()), "the move is an unsaved edit");
+    play(&mut h, &[("e7", "e5"), ("g1", "f3")], "1. e4 e5 2. Nf3 *");
+    let rect = h.get_by_role(egui::accesskit::Role::Grid).rect();
+    let cell = rect.width() / 8.0;
+    click_at(&mut h, rect.min + vec2(1.5 * cell, 0.5 * cell));
+    wait(&mut h, "a selected knight", |s| {
+        matches!(
+            s.modules.get::<PluginHost>(PLUGINS).map(|p| p.pane("sample-chess", "board")),
+            Some(iron_sheets::core::plugins::PaneState::Ready(m))
+                if m.title == "Black to move" && m.cells.iter().filter(|c| c.mark.is_some()).count() == 2
+        )
+    });
+    settle(&mut h);
+    shot(&mut h, "plugins_chess_board");
+    let doc = st(&mut h).docs.get(&note).map(|d| d.text.clone()).unwrap_or_default();
+    assert!(
+        doc.contains("[Result \"*\"]\n\n1. e4 e5 2. Nf3 *\n```"),
+        "{doc}"
+    );
+    let v = st(&mut h).docs.get(&note).map_or(0, |d| d.version);
+    let bad = doc.replace("2. Nf3 *", "2. Nf3 Ke7?? Qxe5 *").replace("Ke7??", "Kd5");
+    st(&mut h).commands.push(Command::Apply(
+        note.clone(),
+        iron_sheets::core::editor::transaction::Transaction {
+            edits: vec![iron_sheets::core::editor::transaction::Edit {
+                range: 0..doc.len(),
+                insert: bad,
+            }],
+            select: None,
+            origin: iron_sheets::core::editor::transaction::Origin::Command,
+        },
+    ));
+    wait(&mut h, "the illegal edit is shown as an error", |s| {
+        s.docs.get(&note).is_some_and(|d| d.version > v)
+            && matches!(
+                s.modules.get::<PluginHost>(PLUGINS).map(|p| p.pane("sample-chess", "board")),
+                Some(iron_sheets::core::plugins::PaneState::Ready(m)) if m.title.starts_with("Illegal move in the note: 2... Kd5")
+            )
+    });
+    settle(&mut h);
+    shot(&mut h, "plugins_chess_illegal_edit");
 }

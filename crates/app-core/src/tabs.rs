@@ -42,6 +42,7 @@ pub struct Tab {
     pub composition: Option<crate::editor::ime::Composition>,
     pub sel_version: u64,
     pub web: Option<Web>,
+    pub pane: Option<String>,
     pub split_modes: (ViewMode, ViewMode),
     pub restore: Option<Restore>,
     pub pdf: Option<iron_sheets_core::workspace::PdfView>,
@@ -119,6 +120,7 @@ impl Tab {
             composition: None,
             sel_version: 0,
             web: None,
+            pane: None,
             restore: None,
             pdf: None,
             seed: mix(id ^ clock()),
@@ -174,7 +176,7 @@ impl Tab {
     }
 
     pub fn is_blank(&self) -> bool {
-        self.is_empty() && self.web.is_none()
+        self.is_empty() && self.web.is_none() && self.pane.is_none()
     }
 
     pub fn reset_panes(&mut self) {
@@ -504,7 +506,11 @@ impl Tabs {
                 }
             }
             Some(a)
-                if !new_tab && can_replace && a < self.tabs.len() && self.tabs[a].web.is_none() =>
+                if !new_tab
+                    && can_replace
+                    && a < self.tabs.len()
+                    && self.tabs[a].web.is_none()
+                    && self.tabs[a].pane.is_none() =>
             {
                 self.remember(a);
                 let t = &mut self.tabs[a];

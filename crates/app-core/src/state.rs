@@ -906,7 +906,7 @@ fn is_blank_untitled_parts(tabs: &Tabs, docs: &DocStore, path: &Path) -> bool {
 }
 
 fn stored_parts(tabs: &Tabs, docs: &DocStore, t: &crate::tabs::Tab) -> bool {
-    t.web.is_some() || (!t.is_empty() && !is_blank_untitled_parts(tabs, docs, &t.path))
+    t.web.is_some() || t.pane.is_some() || (!t.is_empty() && !is_blank_untitled_parts(tabs, docs, &t.path))
 }
 
 fn session_parts(
@@ -958,6 +958,7 @@ fn session_parts(
                 preview_x: t.preview_scroll.force_x.unwrap_or(t.preview_scroll.x),
                 blocks_x: t.preview_scroll.blocks_x.clone(),
                 url: t.web.as_ref().map(|w| w.url.clone()),
+                pane: t.pane.clone(),
                 history: if t.history.len() > 1 {
                     t.history.clone()
                 } else {
@@ -995,6 +996,7 @@ fn compute_session_sig_parts(
         t.path.hash(&mut h);
         (t.view as u8).hash(&mut h);
         t.web.as_ref().map(|w| &w.url).hash(&mut h);
+        t.pane.hash(&mut h);
         t.split_ratio.to_bits().hash(&mut h);
         (t.split_modes.0 as u8, t.split_modes.1 as u8).hash(&mut h);
         if let Some(p) = t.pdf {
@@ -1173,6 +1175,7 @@ impl CoreMut<'_> {
                 url,
                 title: String::new(),
             });
+            tab.pane.clone_from(&t.pane);
             if !t.history.is_empty() {
                 tab.set_history(t.history.clone(), Vec::new(), t.hist_pos);
             }
@@ -1745,6 +1748,38 @@ mod tests {
                 None
             )
         );
+    }
+
+    #[test]
+    fn a_plugin_pane_tab_survives_a_restart_and_is_never_reused_for_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, root) = (dir.path().join("home"), dir.path().join("vault"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), "a").unwrap();
+        let opts = || {
+            let mut o = AppOptions::new(AppDirs::at(&home));
+            o.paths = vec![root.clone()];
+            o.workspace = Some("Pane".into());
+            o
+        };
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let i = st
+            .tabs
+            .push_tab(std::path::PathBuf::new(), ViewMode::Source, false);
+        st.tabs.tabs[i].pane = Some("chess/board".into());
+        st.tabs.active = Some(i);
+        let sig = st.compute_session_sig();
+        st.tabs.tabs[i].pane = Some("chess/other".into());
+        assert_ne!(st.compute_session_sig(), sig);
+        st.tabs.tabs[i].pane = Some("chess/board".into());
+        st.tabs.open(&root.join("a.md"), false, false, ViewMode::Source);
+        assert_eq!(st.tabs.tabs[i].pane.as_deref(), Some("chess/board"));
+        assert!(st.tabs.tabs[i].is_empty());
+        st.flush_session();
+        drop(st);
+        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let panes: Vec<_> = st.tabs.tabs.iter().filter_map(|t| t.pane.as_deref()).collect();
+        assert_eq!(panes, ["chess/board"]);
     }
 
     #[test]
