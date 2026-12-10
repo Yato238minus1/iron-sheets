@@ -579,7 +579,8 @@ fn paint_cpu_fallback(
 ) {
     painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 7, 15));
 
-    if let Some(([cx, cy], _)) = camera.project([0.0, 0.0, 0.0], aspect, rect.width(), rect.height())
+    if let Some(([cx, cy], center_depth)) =
+        camera.project([0.0, 0.0, 0.0], aspect, rect.width(), rect.height())
     {
         let center = pos2(rect.left() + cx, rect.top() + cy);
         let edge_pt = camera.project(
@@ -591,24 +592,140 @@ fn paint_cpu_fallback(
         let bh_px = edge_pt
             .map_or(28.0, |([ex, ey], _)| ((ex - cx).hypot(ey - cy)).max(16.0))
             .min(rect.height() * 0.25);
-        for (mul, alpha, col) in [
-            (3.4, 28, Color32::from_rgb(160, 75, 110)),
-            (2.2, 55, Color32::from_rgb(255, 145, 55)),
-            (1.38, 115, Color32::from_rgb(255, 220, 145)),
-        ] {
-            let a = ((alpha as f32) * (0.45 + 0.55 * glow)).clamp(0.0, 255.0) as u8;
-            painter.circle_filled(
-                center,
-                bh_px * mul,
-                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a),
-            );
-        }
+
+        let g_mul = 0.55 + 0.55 * glow;
+        let radial_mesh = |mesh: &mut egui::Mesh| {
+            const SEGS: usize = 56;
+            const RINGS: [(f32, [f32; 3], f32); 6] = [
+                (0.95, [255.0, 232.0, 175.0], 210.0),
+                (1.12, [255.0, 210.0, 130.0], 175.0),
+                (1.42, [255.0, 140.0, 58.0], 115.0),
+                (1.95, [215.0, 82.0, 96.0], 56.0),
+                (2.85, [118.0, 46.0, 138.0], 20.0),
+                (4.10, [40.0, 22.0, 72.0], 0.0),
+            ];
+            let base_idx = mesh.vertices.len() as u32;
+            for (r_mul, rgb, alpha) in RINGS {
+                let rad = bh_px * r_mul;
+                let c = Color32::from_rgba_unmultiplied(
+                    rgb[0] as u8,
+                    rgb[1] as u8,
+                    rgb[2] as u8,
+                    (alpha * g_mul).clamp(0.0, 255.0) as u8,
+                );
+                for s in 0..SEGS {
+                    let a = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
+                    mesh.colored_vertex(center + vec2(a.cos() * rad, a.sin() * rad), c);
+                }
+            }
+            for ring in 0..(RINGS.len() - 1) {
+                let r0 = base_idx + (ring * SEGS) as u32;
+                let r1 = r0 + SEGS as u32;
+                for s in 0..SEGS {
+                    let s0 = s as u32;
+                    let s1 = ((s + 1) % SEGS) as u32;
+                    mesh.add_triangle(r0 + s0, r1 + s0, r1 + s1);
+                    mesh.add_triangle(r0 + s0, r1 + s1, r0 + s1);
+                }
+            }
+        };
+        let mut glow_mesh = egui::Mesh::default();
+        radial_mesh(&mut glow_mesh);
+        painter.add(egui::Shape::mesh(glow_mesh));
+
+        let draw_disk_arc = |front: bool| {
+            let segs = 72usize;
+            for ring_band in 0..5 {
+                let r_world = BLACK_HOLE_RADIUS * (1.34 + ring_band as f32 * 0.56);
+                let (rgb, base_a, width) = match ring_band {
+                    0 => ((255, 232, 168), 195.0, 3.8),
+                    1 => ((255, 178, 86), 150.0, 4.4),
+                    2 => ((240, 120, 62), 102.0, 4.8),
+                    3 => ((188, 76, 108), 58.0, 4.8),
+                    _ => ((125, 52, 136), 30.0, 4.2),
+                };
+                let stroke = Stroke::new(
+                    width,
+                    Color32::from_rgba_unmultiplied(
+                        rgb.0,
+                        rgb.1,
+                        rgb.2,
+                        (base_a * g_mul).clamp(0.0, 255.0) as u8,
+                    ),
+                );
+                let mut prev: Option<(Pos2, f32)> = None;
+                let mut pts = Vec::new();
+                for s in 0..=segs {
+                    let ang = time * 0.35 + (s as f32 / segs as f32) * std::f32::consts::TAU;
+                    let wp = [r_world * ang.cos(), 0.0, r_world * ang.sin()];
+                    let cur = camera
+                        .project(wp, aspect, rect.width(), rect.height())
+                        .map(|([sx, sy], d)| (pos2(rect.left() + sx, rect.top() + sy), d));
+                    match (prev, cur) {
+                        (Some((pp, pd)), Some((cp, cd))) => {
+                            let p_front = pd <= center_depth;
+                            let c_front = cd <= center_depth;
+                            if p_front != c_front && (cd - pd).abs() > 1e-6 {
+                                let t = ((center_depth - pd) / (cd - pd)).clamp(0.0, 1.0);
+                                let mid = pp.lerp(cp, t);
+                                if p_front == front {
+                                    pts.push(mid);
+                                    if pts.len() >= 2 {
+                                        painter.add(egui::Shape::line(
+                                            std::mem::take(&mut pts),
+                                            stroke,
+                                        ));
+                                    } else {
+                                        pts.clear();
+                                    }
+                                } else {
+                                    pts.clear();
+                                    pts.push(mid);
+                                    pts.push(cp);
+                                }
+                            } else if c_front == front {
+                                if pts.is_empty() && p_front == front {
+                                    pts.push(pp);
+                                }
+                                pts.push(cp);
+                            } else if pts.len() >= 2 {
+                                painter.add(egui::Shape::line(std::mem::take(&mut pts), stroke));
+                            } else {
+                                pts.clear();
+                            }
+                        }
+                        (None, Some((cp, cd))) if (cd <= center_depth) == front => {
+                            pts.push(cp);
+                        }
+                        _ => {}
+                    }
+                    prev = cur;
+                }
+                if pts.len() >= 2 {
+                    painter.add(egui::Shape::line(std::mem::take(&mut pts), stroke));
+                }
+            }
+        };
+
+        draw_disk_arc(false);
         painter.circle_filled(center, bh_px, Color32::BLACK);
         painter.circle_stroke(
             center,
-            bh_px * 1.05,
-            Stroke::new(1.8, Color32::from_rgb(255, 224, 155)),
+            bh_px * 1.18,
+            Stroke::new(
+                2.4,
+                Color32::from_rgba_unmultiplied(245, 168, 92, (88.0 * g_mul).clamp(0.0, 255.0) as u8),
+            ),
         );
+        painter.circle_stroke(
+            center,
+            bh_px * 1.05,
+            Stroke::new(
+                1.8,
+                Color32::from_rgba_unmultiplied(255, 228, 162, (205.0 * g_mul).clamp(0.0, 255.0) as u8),
+            ),
+        );
+        draw_disk_arc(true);
     }
 
     let Some(g) = graph else {
