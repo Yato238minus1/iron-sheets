@@ -299,6 +299,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "When a host stops sharing",
                 ],
             ),
+            (crate::tr_noop!("Terminal"), &["Terminal shell"]),
             (crate::tr_noop!("Updates"), &["Automatic updates"]),
         ],
     ),
@@ -879,6 +880,16 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.links_new_tab),
     ),
+    #[cfg(feature = "terminal")]
+    item(
+        S::General,
+        crate::tr_noop!("Terminal shell"),
+        crate::tr_noop!(
+            "Program a new terminal runs; empty: your default shell ($SHELL, on Windows PowerShell)"
+        ),
+        false,
+        Kind::Text(|c| &mut c.terminal_shell),
+    ),
     item(
         S::General,
         crate::tr_noop!("Mouse back/forward buttons"),
@@ -972,6 +983,9 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!(
             "What happens to your copy of a note or folder someone stopped sharing with you"
         ),
+        false,
+        Kind::Choice(|c| &mut c.collab_on_end, COLLAB_ON_END),
+    ),
     #[cfg(feature = "quotes")]
     item(
         S::Appearance,
@@ -1366,13 +1380,6 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Editor,
-        crate::tr_noop!("Auto-close brackets and quotes"),
-        crate::tr_noop!("Typing ( [ { \" ' ` or $ adds the closing one"),
-        false,
-        Kind::Bool(|c| &mut c.auto_close_brackets),
-    ),
-    item(
-        S::Editor,
         crate::tr_noop!("Keep undo history after closing"),
         crate::tr_noop!(
             "Stores each note's undo steps next to the cache, so Undo still works after a restart; used only while the note was not changed by another program. Off deletes the stored histories"
@@ -1386,6 +1393,18 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!(
             "Deletes the stored undo histories, the undo steps of the open notes and the list of file changes"
         ),
+        false,
+        Kind::Action(crate::tr_noop!("Clear undo histories"), || {
+            crate::command::Command::ClearUndoHistories
+        }),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Auto-close brackets and quotes"),
+        crate::tr_noop!("Typing ( [ { \" ' ` or $ adds the closing one"),
+        false,
+        Kind::Bool(|c| &mut c.auto_close_brackets),
+    ),
     item(
         S::Editor,
         crate::tr_noop!("Complete links and tags while typing"),

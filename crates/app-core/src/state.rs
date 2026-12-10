@@ -283,6 +283,8 @@ pub struct AppState<U = ()> {
     pub dock_restore: Option<DockLayout>,
     #[cfg(feature = "webview")]
     pub web: crate::webview::Browser,
+    #[cfg(feature = "terminal")]
+    pub terms: crate::terminal::Terminals,
     #[cfg(feature = "collab")]
     pub collab: crate::collab::session::Collab,
     #[cfg(feature = "updater")]
@@ -796,6 +798,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         dock_restore: None,
         #[cfg(feature = "webview")]
         web: crate::webview::Browser::new(dirs_cache_webview),
+        #[cfg(feature = "terminal")]
+        terms: Default::default(),
         #[cfg(feature = "collab")]
         collab: Default::default(),
         #[cfg(feature = "updater")]
@@ -901,6 +905,8 @@ impl AppState<()> {
             dock_restore: self.dock_restore,
             #[cfg(feature = "webview")]
             web: self.web,
+            #[cfg(feature = "terminal")]
+            terms: self.terms,
             #[cfg(feature = "collab")]
             collab: self.collab,
             #[cfg(feature = "updater")]

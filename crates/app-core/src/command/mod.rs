@@ -93,6 +93,10 @@ pub enum Command {
         url: String,
         new_tab: bool,
     },
+    #[cfg(feature = "terminal")]
+    NewTerminal,
+    #[cfg(feature = "terminal")]
+    CloseTerminal(u64),
     #[cfg(feature = "collab")]
     Collab(crate::collab::session::Op),
     #[cfg(feature = "updater")]
@@ -672,6 +676,7 @@ static COMMANDS: &[CommandInfo] = &[
         crate::tr_noop!("Command palette"),
         Some("Edit"),
         sc(C, Key::P),
+        sc(CS, Key::P),
         |_| Some(Command::CommandPalette)
     ),
     cmd!(
@@ -839,6 +844,15 @@ static COMMANDS: &[CommandInfo] = &[
         Some("Edit"),
         sc(Mods::CTRL.plus(Mods::SHIFT), Key::Tab),
         |_| Some(Command::PrevTab)
+    ),
+    #[cfg(feature = "terminal")]
+    cmd!(
+        "term.new",
+        crate::tr_noop!("New terminal"),
+        Some("View"),
+        sc(CS, Key::Backtick),
+        sc(C, Key::Semicolon),
+        |_| Some(Command::NewTerminal)
     ),
     cmd!(
         "view.sidebar",
@@ -1393,6 +1407,8 @@ pub fn execute<U>(
 ) -> Option<Command> {
     #[cfg(feature = "webview")]
     let cmd = crate::webview::execute(state, cmd)?;
+    #[cfg(feature = "terminal")]
+    let cmd = crate::terminal::execute(state, cmd)?;
     #[cfg(feature = "collab")]
     let cmd = crate::collab::session::execute(state, cmd)?;
     #[cfg(feature = "updater")]
@@ -1512,6 +1528,8 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         OpenUrl(url) => nav::open_url(state, &url),
         #[cfg(feature = "webview")]
         OpenWeb { .. } | Web { .. } => {}
+        #[cfg(feature = "terminal")]
+        NewTerminal | CloseTerminal(_) => {}
         CopyAppLink { .. } | RegisterAppLinks => {}
         ClearUndoHistories => {
             state

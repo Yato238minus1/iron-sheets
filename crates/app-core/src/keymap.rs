@@ -579,6 +579,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "terminal")]
+    fn new_terminal_has_a_key_for_us_and_german_layouts() {
+        let k = Keymap::defaults();
+        for (key, mods) in [
+            (Key::Backtick, Mods::COMMAND | Mods::SHIFT),
+            (Key::Semicolon, Mods::COMMAND),
+        ] {
+            let hit = k.lookup(key, mods).expect("bound");
+            assert_eq!(all_commands()[hit.command].id, "term.new");
+        }
+    }
+
+    #[test]
     fn ctrl_t_opens_a_new_tab_and_ctrl_shift_t_reopens() {
         let k = Keymap::defaults();
         let idx = |id: &str| all_commands().iter().position(|c| c.id == id).unwrap();

@@ -237,6 +237,9 @@ mod updater;
 mod startup_ux;
 #[path = "it/sync_enable.rs"]
 mod sync_enable;
+#[cfg(all(feature = "terminal", unix))]
+#[path = "it/terminal.rs"]
+mod terminal;
 #[path = "it/themes.rs"]
 mod themes;
 #[path = "it/title_bar.rs"]

@@ -38,6 +38,8 @@ pub mod spell;
 pub mod state;
 pub mod statusbar_model;
 pub mod tabs;
+#[cfg(feature = "terminal")]
+pub mod terminal;
 pub mod undo_store;
 #[cfg(test)]
 pub(crate) mod test_support;

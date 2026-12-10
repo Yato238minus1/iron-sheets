@@ -69,6 +69,9 @@ pub fn tab_title<'a>(
     tabs: &iron_sheets_app_core::tabs::Tabs,
     t: &'a iron_sheets_app_core::tabs::Tab,
 ) -> std::borrow::Cow<'a, str> {
+    if t.term.is_some() {
+        return tr("Terminal").into();
+    }
     if let Some(p) = &t.pane {
         return p.rsplit('/').next().unwrap_or(p).into();
     }
@@ -653,6 +656,15 @@ pub fn show_content(ui: &mut egui::Ui, state: &mut AppState) {
     {
         return show_pane(ui, state, i);
     }
+    #[cfg(feature = "terminal")]
+    if let Some(i) = state
+        .tabs
+        .active
+        .filter(|&i| state.tabs.tabs.get(i).is_some_and(|t| t.term.is_some()))
+    {
+        crate::terminal::show(ui, state, i, true);
+        return;
+    }
     if let Some(i) = state
         .tabs
         .active
@@ -1055,6 +1067,11 @@ fn show_pane(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
 pub fn show_passive(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
     if state.tabs.tabs[i].pane.is_some() {
         return show_pane(ui, state, i);
+    }
+    #[cfg(feature = "terminal")]
+    if state.tabs.tabs[i].term.is_some() {
+        crate::terminal::show(ui, state, i, false);
+        return;
     }
     let t = &state.tabs.tabs[i];
     let note = if t.web.is_some() {

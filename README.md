@@ -87,6 +87,7 @@ On by default unless marked off. Build a subset with `--no-default-features --fe
 | `image-extra` | gif, webp and bmp images |
 | `excalidraw` | `.excalidraw` viewer and embeds |
 | `pdf-view` | PDF viewer tab |
+| `terminal` | terminal tabs with your shell |
 | `webview` | browser tabs (off; Linux needs `libwebkit2gtk-4.1`) |
 | `collab` | live note and folder sharing (off) |
 | `plugins` | sandboxed WASM plugins (off) |
