@@ -126,6 +126,11 @@ wants-permissions = möchte: { $permissions }
 write = schreiben
 write-notes = Notizen schreiben
 
+## crates/ui-egui/src/plugin_pane.rs (plugins)
+
+no-plugin-provides-the-pane-pane = Kein Plugin stellt den Bereich { $pane } bereit
+plugin-name-is-not-enabled = Plugin { $name } ist nicht aktiviert
+
 ## crates/ui-egui/src/sidebar/plugins.rs (plugins)
 
 no-plugin-panels = Keine Plugin-Bereiche
@@ -1905,6 +1910,7 @@ browser = Browser
 browser-tab = Browser-Tab
 browser-tab-click-to-show-it = Browser-Tab: Klicken zum Anzeigen
 browser-tabs-are-not-in-this = Browser-Tabs sind in diesem Build nicht enthalten
+plugins-are-not-in-this-build = Plugins sind in diesem Build nicht enthalten
 can-t-open-name = { $name } kann nicht geöffnet werden
 can-t-open-this-file-click = Diese Datei kann nicht geöffnet werden: Klicken für Details
 click-to-edit = Klicken zum Bearbeiten
@@ -2134,7 +2140,6 @@ cannot-create-a-folder-in-path = Ordner in { $path } kann nicht angelegt werden:
 no-text-files-in-folder = keine Textdateien in { $folder }
 the-active-note-is-not-shared = Die aktive Notiz ist nicht geteilt
 the-ticket-is-from-an-older = das Ticket stammt aus einer älteren Version von iron sheets
-live-collaboration-window = Fenster „Live-Zusammenarbeit“
 share-folder = Ordner teilen …
 share-this-note-s-folder = Ordner dieser Notiz teilen
 stop-sharing-or-leave-this-note = Teilen beenden oder diese Notiz verlassen
@@ -2155,7 +2160,6 @@ file-line-line = { $file }, Zeile { $line }
 go-to = Hingehen
 hosting-you-share-this-folder = Host: du teilst diesen Ordner
 join-a-share = Einer Freigabe beitreten
-join-a-shared-note-or-folder = Einer geteilten Notiz oder einem Ordner beitreten: Ticket einfügen
 joined-a-copy-of-someone-else-2 = Beigetreten: eine Kopie des Ordners einer anderen Person
 live-collaboration = Live-Zusammenarbeit
 n-here =
@@ -2180,8 +2184,6 @@ ticket-copied-send-it-to-the = Ticket kopiert: schicke es den Personen, mit dene
 you = Du
 automatic-2 = automatisch
 use-a-colour-picked-for-you = Eine für dich gewählte Farbe verwenden
-share-folder-live = Ordner live teilen
-share-note-live = Notiz live teilen
 name-n-files-not-taken-in = { $name }: { $n } Dateien nicht übernommen, die erste: { $first }
 name-some-files-are-not-shared-2 = { $name }: einige Dateien werden nicht geteilt (binär, zu groß, schon geteilt, unsicherer Name oder über der Grenze von { $max })
 only-text-notes-can-be-shared = nur Textnotizen lassen sich teilen
@@ -2268,3 +2270,234 @@ close-notification = Benachrichtigung schließen
 ## crates/app-core/src/update.rs (no release)
 
 no-release-is-published-yet = es ist noch keine Version veröffentlicht
+
+## collaboration: password, end of a share, follow, presence (collab2a)
+
+following-name-scroll-or-press-esc = { $name } wird gefolgt: scrollen oder Esc drücken, um aufzuhören
+name-left-stopped-following = { $name } ist gegangen: Folgen beendet
+name-no-longer-shared-reason = { $name }: nicht mehr geteilt: { $reason }
+name-the-host-stopped-sharing = { $name }: der Host hat das Teilen beendet
+name-the-host-stopped-sharing-file = { $name }: der Host teilt { $file } nicht mehr
+name-your-copy-stays-in-path = { $name }: deine Kopie bleibt in { $path }
+stopped-following-name = { $name } wird nicht mehr gefolgt
+the-host-runs-an-older-version = der Host nutzt eine ältere Version von iron sheets: beide Seiten brauchen dieselbe Version
+this-share-needs-a-newer-version = diese Freigabe braucht eine neuere Version von iron sheets: zum Beitreten aktualisieren
+this-share-needs-a-password-enter = Diese Freigabe braucht ein Passwort: eingeben und auf Beitreten drücken
+too-many-wrong-passwords-wait-a = zu viele falsche Passwörter: eine Minute warten und erneut versuchen
+wrong-password = falsches Passwort
+live-collaboration-panel = Bereich „Live-Zusammenarbeit“
+collaborators-carets-in-a-shared-note = Die Textcursor der anderen in einer geteilten Notiz erscheinen auch in der Markdown-Vorschau, in ihren Farben
+delete-the-copy = Kopie löschen
+keep-the-copy = Kopie behalten
+show-other-people-s-carets-in = Textcursor der anderen in der Vorschau zeigen
+what-happens-to-your-copy-of = Was mit deiner Kopie einer Notiz oder eines Ordners geschieht, wenn jemand das Teilen mit dir beendet
+when-a-host-stops-sharing = Wenn ein Host das Teilen beendet
+always-do-this = Immer so machen
+an-iron-sheets-join-link-with = Ein iron-sheets://join-Link mit dem Ticket: wer ihn öffnet, bekommt das Beitrittsfeld ausgefüllt
+changeable-in-settings-when-a-host = Änderbar in den Einstellungen: Wenn ein Host das Teilen beendet
+copy-link = Link kopieren
+delete-copy = Kopie löschen
+delete-your-copy-of-the-folder = Deine Kopie des Ordners löschen oder als deine eigene behalten?
+delete-your-copy-of-the-note = Deine Kopie der Notiz löschen oder als deine eigene behalten?
+follow = Folgen
+join-a-shared-note-or-folder-2 = Einer geteilten Notiz oder einem Ordner beitreten: Ticket oder iron-sheets://join-Link einfügen
+keep-copy = Kopie behalten
+link-copied-whoever-opens-it-gets = Link kopiert: wer ihn öffnet, bekommt das Beitrittsfeld ausgefüllt
+open-the-note-name-is-on = Die Notiz öffnen, in der { $name } ist, und mit { $name } scrollen
+or-scroll-yourself-or-press-esc = Oder selbst scrollen oder Esc drücken
+password = Passwort
+password-optional = Passwort (optional)
+password-protected-guests-need-the-ticket = Passwortgeschützt: Gäste brauchen das Ticket und das Passwort
+share-this-folder-live-set-a = Diesen Ordner live teilen; wer ein Passwort will, setzt es vorher im Bereich Zusammenarbeit
+share-this-note-live-set-a = Diese Notiz live teilen; wer ein Passwort will, setzt es vorher im Bereich Zusammenarbeit
+stop-following = Nicht mehr folgen
+the-host-stopped-sharing-delete-your = Der Host hat das Teilen beendet. Deine Kopie löschen oder als deine eigene behalten.
+used-by-the-next-share-guests = Gilt für die nächste Freigabe. Gäste brauchen es zusätzlich zum Ticket: auf anderem Weg als das Ticket mitteilen
+share-2 = Teilen...
+share-notes-live-join-shares-follow = Notizen live teilen, Freigaben beitreten, anderen folgen
+click-scroll-or-press-esc-to = Klicken, scrollen oder Esc drücken, um nicht mehr zu folgen
+following-name = Du folgst { $name }
+stopped-following-could-not-open-file = Folgen beendet: { $file } ließ sich nicht öffnen
+the-password-needs-at-least-n = das Passwort braucht mindestens { $n } Zeichen
+## crates/app-core/src/change_history.rs
+
+cannot-restore-name-error = { $name } kann nicht wiederhergestellt werden: { $error }
+collaborator = Mitarbeiter
+d = T.
+h = Std.
+later-edits-n-changed-the-same = Spätere Änderungen ({ $n }) haben denselben Text geändert. Diesen Schritt zusammen mit ihnen rückgängig machen? Sonst ändert sich nichts.
+min = Min.
+n-unit-ago = vor { $n } { $unit }
+m-1-min-ago = vor <1 Min.
+nothing-to-undo-the-text-is = Nichts rückgängig zu machen: der Text ist unverändert
+restored-name-from-the-trash = { $name } aus dem Papierkorb wiederhergestellt
+restored-this-version = Diese Fassung wiederhergestellt
+the-note-changed-meanwhile-pick-the = Die Notiz hat sich inzwischen geändert: wähle den Schritt erneut
+this-step-can-no-longer-be = Dieser Schritt lässt sich nicht mehr rückgängig machen
+undid-n-steps = { $n } Schritte rückgängig gemacht
+undid-the-step = Schritt rückgängig gemacht
+undo-all-of-them = Alle rückgängig machen
+undo-an-earlier-step = Früheren Schritt rückgängig machen
+undo-of-an-earlier-step = Rückgängig eines früheren Schritts
+undo-redo = Rückgängig/Wiederholen
+clear-undo-histories = Rückgängig-Verläufe löschen
+show-change-history = Änderungsverlauf anzeigen
+undo-histories-and-the-file-change = Rückgängig-Verläufe und Liste der Dateiänderungen gelöscht
+cannot-store-the-undo-history-error = Der Rückgängig-Verlauf kann nicht gespeichert werden: { $error }
+deletes-the-stored-undo-histories-the = Löscht die gespeicherten Rückgängig-Verläufe, die Rückgängig-Schritte der offenen Notizen und die Liste der Dateiänderungen
+keep-undo-history-after-closing = Rückgängig-Verlauf nach dem Schließen behalten
+stores-each-note-s-undo-steps = Speichert die Rückgängig-Schritte jeder Notiz im Cache, damit Rückgängig auch nach einem Neustart funktioniert; nur solange die Notiz nicht von einem anderen Programm geändert wurde. Aus löscht die gespeicherten Verläufe
+
+## crates/ui-egui/src/sidebar/history.rs
+
+cannot-read-the-file-history-error = Der Dateiverlauf kann nicht gelesen werden: { $error }
+cannot-rebuild-this-step = Dieser Schritt lässt sich nicht rekonstruieren.
+copies-the-added-lines = Kopiert die hinzugefügten Zeilen
+created-name = { $name } erstellt
+created-renamed-and-deleted-files = Erstellte, umbenannte und gelöschte Dateien
+file-changes = Dateiänderungen
+from-line-line = Ab Zeile { $line }
+keeps-all-later-edits-delete-in = Behält alle späteren Änderungen; Entf in der Liste tut dasselbe
+loading-the-file-history = Dateiverlauf wird geladen…
+loading-the-note = Notiz wird geladen…
+loading-the-stored-undo-history = Gespeicherter Rückgängig-Verlauf wird geladen…
+moved-name-to-the-trash = { $name } in den Papierkorb verschoben
+name-was-deleted-outside = { $name } wurde außerhalb gelöscht
+no-file-changes-recorded-yet-creating = Noch keine Dateiänderungen: Erstellen, Umbenennen und Löschen von Notizen erscheint hier.
+no-undo-steps-yet-edits-of = Noch keine Rückgängig-Schritte: Änderungen an dieser Notiz erscheinen hier.
+now-the-current-text = Jetzt: der aktuelle Text
+older-steps-discarded-the-file-was = Ältere Schritte verworfen: die Datei wurde von einem anderen Programm geändert ({ $when })
+open-2 = Öffnen
+rebuilding-this-step = Schritt wird rekonstruiert…
+redo-up-to-here = Bis hierher wiederholen
+rename-back = Zurückbenennen
+renamed-from-to-to = { $from } in { $to } umbenannt
+replaces-the-note-with-its-text = Ersetzt die Notiz durch ihren Text direkt nach diesem Schritt, als eine neue Änderung
+restore-from-trash = Aus dem Papierkorb wiederherstellen
+restore-this-version = Diese Fassung wiederherstellen
+restored-name = { $name } wiederhergestellt
+restoring-from-the-trash = Wird aus dem Papierkorb wiederhergestellt…
+this-note-s-undo-steps-are = Die Rückgängig-Schritte dieser Notiz verwaltet die Zusammenarbeitssitzung.
+timeline = Zeitleiste
+undo-steps-of-the-open-note = Rückgängig-Schritte der offenen Notiz
+undo-this-step = Diesen Schritt rückgängig machen
+working-out-which-steps-to-undo = Ermittle, welche Schritte rückgängig gemacht werden…
+undone = Rückgängig:{" "}
+undo-steps-of-the-open-note-2 = Rückgängig-Schritte der offenen Notiz und Dateiänderungen
+## crates/app-core/src/terminal.rs (and the terminal command, setting and tab)
+
+new-terminal = Neues Terminal
+terminal-shell = Terminal-Shell
+program-a-new-terminal-runs-empty = Programm, das ein neues Terminal startet; leer: deine Standard-Shell ($SHELL, unter Windows PowerShell)
+the-shell-did-not-start = Die Shell ist nicht gestartet
+terminal = Terminal
+close-terminal = Terminal schließen?
+a-program-is-still-running-in = In diesem Terminal läuft noch ein Programm. Wenn du den Tab schließt, wird es beendet.
+
+## crates/ui-egui/src/terminal.rs
+
+could-not-start-the-shell = Die Shell konnte nicht gestartet werden
+or-press-enter = oder Enter drücken
+restart = Neu starten
+settings-general-terminal-shell-picks-another = Einstellungen > Allgemein > Terminal-Shell wählt ein anderes Programm
+starting-shell = Shell wird gestartet...
+the-shell-exited = Die Shell wurde beendet
+the-shell-exited-with-code-code = Die Shell wurde mit Code { $code } beendet
+
+## crates/app-core/src/collab/session/talk.rs
+
+cannot-comment-on-this-pdf-share = Dieses PDF kann nicht kommentiert werden: teile oder tritt genau einer Freigabe bei, oder lege das PDF in den geteilten Ordner
+cannot-comment-on-this-pdf-it = Dieses PDF kann nicht kommentiert werden: es ließ sich nicht lesen oder ist größer als 256 MB
+cannot-send-not-connected-to-anyone = Senden nicht möglich: noch mit niemandem in dieser Freigabe verbunden
+comments-need-a-shared-note-share = Kommentare brauchen eine geteilte Notiz: teile sie oder tritt einer Freigabe bei
+no-such-comment = diesen Kommentar gibt es nicht mehr
+select-the-text-to-comment-on = Markiere zuerst den Text, den du kommentieren willst
+still-reading-the-pdf-try-again = Das PDF wird noch gelesen: versuche es gleich noch einmal
+the-text-is-too-long-at = Der Text ist zu lang (höchstens { $n } Bytes)
+only-the-comment-s-author-or = Nur die Person, die kommentiert hat, oder der Host kann den Kommentar erledigen
+slow-down-at-most-n-messages = Langsamer: höchstens { $n } Nachrichten oder Kommentare pro Sekunde
+too-many-comments-on-this-file = zu viele Kommentare in dieser Datei
+too-many-replies = zu viele Antworten
+
+## crates/app-core/src/command/mod.rs (collab)
+
+comment-on-the-selection = Auswahl kommentieren
+
+## crates/ui-egui/src/collab.rs (chat and comments)
+
+chat = Chat
+chat-n = Chat ({ $n })
+chat-opens-when-someone-has-joined = Der Chat öffnet sich, sobald jemand beigetreten ist
+click-to-open-the-comment = Klicken öffnet den Kommentar
+comment = Kommentieren
+comment-enter-posts-shift-enter-starts = Kommentar: Enter veröffentlicht, Umschalt+Enter beginnt eine neue Zeile
+comments-n = Kommentare ({ $n })
+everyone-in-this-share-sees-the = Alle in dieser Freigabe sehen die Kommentare; sie verschwinden, wenn die Freigabe endet.
+file-line-line-quote = { $file }, Zeile { $line }: { $quote }
+highlight-by-name = Hervorhebung von { $name }
+message-enter-sends-shift-enter-starts = Nachricht: Enter sendet, Umschalt+Enter beginnt eine neue Zeile
+n-more-on-other-files-of =
+    { $n ->
+        [one] { $n } weiterer in anderen Dateien dieser Freigabe
+       *[other] { $n } weitere in anderen Dateien dieser Freigabe
+    }
+n-of-at-most-max-bytes = { $n } von höchstens { $max } Bytes
+n-replies =
+    { $n ->
+        [one] { $n } Antwort
+       *[other] { $n } Antworten
+    }
+n-unread-messages =
+    { $n ->
+        [one] { $n } ungelesene Nachricht
+       *[other] { $n } ungelesene Nachrichten
+    }
+new-comment = Neuer Kommentar
+no-messages-yet-chat-is-kept = Noch keine Nachrichten. Der Chat liegt nur im Speicher, solange diese Freigabe läuft: nichts wird gespeichert.
+pdf-page-page = PDF-Seite { $page }
+removes-the-comment-for-everyone-its = Entfernt den Kommentar für alle (können die Person, die kommentiert hat, oder der Host)
+reply = Antworten
+reply-enter-sends = Antwort: Enter sendet
+resolve = Erledigt
+send = Senden
+the-commented-text-is-not-here = (der kommentierte Text ist hier noch nicht angekommen)
+visible-to-everyone-in-the-share = Für alle in der Freigabe sichtbar, solange sie läuft; er verschwindet, wenn die Freigabe endet.
+
+## crates/ui-egui/src/pdf/mod.rs (collab)
+
+everyone-in-the-share-who-has = Alle in der Freigabe, die dieses PDF haben, sehen es
+open-graph-view = Graphansicht öffnen
+graph-attachments-and-missing-notes = Graph: Anhänge und fehlende Notizen
+graph-colour-by-tag = Graph: nach Tag färben
+graph-colour-groups = Farbgruppen im Graph
+graph-show-orphans = Graph: Waisen zeigen
+graph-tag-gravity = Graph: Tag-Anziehung
+graph-view = Graphansicht
+graph-view-a-note-outside-every = Graphansicht: eine Notiz außerhalb aller Farbgruppen bekommt eine feste Farbe für ihren ersten Tag
+graph-view-linked-files-that-are = Graphansicht: verlinkte Dateien, die keine Notizen sind, und Links auf Notizen, die es noch nicht gibt
+graph-view-notes-with-the-same = Graphansicht: Notizen mit demselben ersten Tag oder derselben Farbgruppe ziehen sich an
+graph-view-notes-without-links = Graphansicht: Notizen ohne Links
+graph-view-one-group-per-line = Graphansicht: eine Gruppe pro Zeile, eine Abfrage und eine Farbe, z. B. tag:project #f28e2b, path:journal #4e79a7 oder ein Namensteil; die erste passende Gruppe färbt eine Notiz
+attachments-and-missing-notes = Anhänge und fehlende Notizen
+click-to-open-ctrl-click-in = Klicken zum Öffnen, Strg+Klick in einem neuen Tab; ziehen zum Anheften, Rechtsklick zum Lösen
+depth = Tiefe
+filter-name-tag-x-path-x = Filter: Name, tag:x, path:x
+global = Global
+graph-notes-nodes-links-links = Graph: { $notes } Knoten, { $links } Links
+indexing-notes = Notizen werden indiziert…
+laying-out-the-graph = Graph wird angeordnet…
+local = Lokal
+missing-note-click-to-create-it = Fehlende Notiz: klicken, um sie anzulegen
+no-folders-in-this-workspace-add = Keine Ordner in diesem Arbeitsbereich: füge einen hinzu, um seine Notizen zu sehen
+no-links-between-notes-yet-turn = Noch keine Links zwischen Notizen: schalte Waisen ein, um jede Notiz zu sehen
+no-links-between-these-notes-yet = Noch keine Links zwischen diesen Notizen
+no-notes-in-this-workspace = Keine Notizen in diesem Arbeitsbereich
+no-notes-match-the-filter = Keine Notiz passt zum Filter
+open-a-note-to-see-its = Öffne eine Notiz, um ihren lokalen Graph zu sehen
+orphans = Waisen
+tag-colours = Tag-Farben
+tag-gravity = Tag-Anziehung
+graph = Graph
+notes-and-their-links-coloured-by = Notizen und ihre Links, nach Tag gefärbt
+the-graph-view-could-not-start = Die Graphansicht konnte ihren Hintergrund-Thread nicht starten: { $error }
+the-graph-view-could-not-start-2 = Die Graphansicht konnte nicht starten
