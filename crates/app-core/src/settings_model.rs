@@ -310,6 +310,7 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "    No caret trail",
                     "    No performance overlay",
                     "    No new-tab image or quotes",
+                    "    No larp mode",
                     "High contrast",
                 ],
             ),
@@ -632,6 +633,13 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     crate::tr_noop!("    Excluded folders"),
                 ],
             ),
+            (
+                crate::tr_noop!("Larp mode"),
+                &[
+                    crate::tr_noop!("Larp mode"),
+                    crate::tr_noop!("    Galaxy graph"),
+                ],
+            ),
         ],
     ),
     #[cfg(feature = "plugins")]
@@ -735,6 +743,13 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("Professional mode hides the new-tab background image and quote"),
         false,
         Kind::Bool(|c| &mut c.pro_newtab),
+    ),
+    item(
+        S::Appearance,
+        crate::tr_noop!("    No larp mode"),
+        crate::tr_noop!("Professional mode turns larp mode off"),
+        false,
+        Kind::Bool(|c| &mut c.pro_larp),
     ),
     item(
         S::Appearance,
@@ -2141,6 +2156,24 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Lines(|c| &mut c.vlinks_exclude_folders, Some(PathKind::WsFolder)),
     ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("Larp mode"),
+        crate::tr_noop!(
+            "Experimental visual effects and views; off while professional mode is on"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.module_larp),
+    ),
+    item(
+        S::Extensions,
+        crate::tr_noop!("    Galaxy graph"),
+        crate::tr_noop!(
+            "Larp mode: interactive 3D GPU galaxy graph of all notes and links around a black hole"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.larp_galaxy),
+    ),
 ];
 
 pub const DEFAULT_HIGHLIGHT_LIMIT: usize = 300 * 1024;
@@ -2190,6 +2223,8 @@ pub(crate) struct Applied {
     plugins: std::collections::BTreeMap<String, iron_sheets_core::config::PluginGrant>,
     module_vlinks: bool,
     vlinks: crate::vlinks::Opts,
+    module_larp: bool,
+    larp_galaxy: bool,
     ui_font_size: u32,
     anim: [bool; 6],
     anim_speed: u32,
@@ -2204,7 +2239,7 @@ pub(crate) struct Applied {
     theme_file: String,
     dark: iron_sheets_core::config::ThemePref,
     snippets: Vec<String>,
-    professional: (bool, iron_sheets_core::config::ProTheme, [bool; 5]),
+    professional: (bool, iron_sheets_core::config::ProTheme, [bool; 6]),
     language: String,
 }
 
@@ -2235,6 +2270,8 @@ impl Applied {
             plugins: c.plugins.clone(),
             module_vlinks: c.module_vlinks,
             vlinks: crate::vlinks::Opts::of(c),
+            module_larp: c.module_larp,
+            larp_galaxy: c.larp_galaxy,
             ui_font_size: c.ui_font_size.to_bits(),
             anim: [
                 c.animations,
@@ -2274,6 +2311,7 @@ impl Applied {
                     c.pro_effects,
                     c.pro_overlay,
                     c.pro_newtab,
+                    c.pro_larp,
                 ],
             ),
             language: c.language.clone(),
@@ -2697,6 +2735,8 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         || old.module_spell != now.module_spell
         || old.module_plugins != now.module_plugins
         || old.module_vlinks != now.module_vlinks
+        || old.module_larp != now.module_larp
+        || old.professional != now.professional
         || old.ligatures[0] != now.ligatures[0]
     {
         let cx = &mut crate::modules::ModuleCx {

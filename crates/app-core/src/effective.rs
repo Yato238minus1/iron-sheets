@@ -54,6 +54,9 @@ pub fn effective<'a>(
     if c.pro_newtab {
         (e.newtab_quotes, e.newtab_images) = (false, Vec::new());
     }
+    if c.pro_larp {
+        e.module_larp = false;
+    }
     Cow::Owned(e)
 }
 
@@ -238,6 +241,22 @@ mod tests {
         c.pro_newtab = false;
         let e = effective(&c, None, &[]);
         assert!(e.newtab_quotes && e.newtab_images == ["a.png"]);
+    }
+
+    #[test]
+    fn professional_mode_turns_larp_mode_off_without_modifying_config() {
+        let mut c = AppConfig {
+            module_larp: true,
+            professional: true,
+            ..Default::default()
+        };
+        let e = effective(&c, None, &[]);
+        assert!(!e.module_larp && !e.larp_active());
+        assert!(c.module_larp, "stored config stays untouched");
+
+        c.pro_larp = false;
+        let e = effective(&c, None, &[]);
+        assert!(e.module_larp && e.larp_active());
     }
 
     #[test]

@@ -490,6 +490,9 @@ pub struct AppConfig {
     pub pro_effects: bool,
     pub pro_overlay: bool,
     pub pro_newtab: bool,
+    pub pro_larp: bool,
+    pub module_larp: bool,
+    pub larp_galaxy: bool,
     pub newtab_quotes: bool,
     pub newtab_quotes_file: String,
     pub newtab_image: String,
@@ -533,6 +536,14 @@ pub struct PluginGrant {
 impl AppConfig {
     pub fn view_allowed(&self, kind: crate::FileKind, m: ViewMode) -> bool {
         m != ViewMode::Live || (self.module_live && kind == crate::FileKind::Markdown)
+    }
+
+    pub fn larp_active(&self) -> bool {
+        self.module_larp && !(self.professional && self.pro_larp)
+    }
+
+    pub fn galaxy_active(&self) -> bool {
+        self.larp_active() && self.larp_galaxy
     }
 }
 
@@ -698,6 +709,9 @@ impl Default for AppConfig {
             pro_effects: true,
             pro_overlay: true,
             pro_newtab: true,
+            pro_larp: true,
+            module_larp: false,
+            larp_galaxy: true,
             newtab_quotes: true,
             newtab_quotes_file: String::new(),
             newtab_image: String::new(),
@@ -1774,6 +1788,29 @@ mod tests {
         let (back, note) = AppConfig::from_json(&json, "t");
         assert!(note.is_none() && back.editor_readable_width);
         assert_eq!(back.source_code_bg, SourceCodeBg::Line);
+    }
+
+    #[test]
+    fn larp_mode_defaults_off_and_professional_mode_disables_it() {
+        let (c, note) = AppConfig::from_json(br#"{}"#, "t");
+        assert!(note.is_none());
+        assert!(!c.module_larp && c.larp_galaxy && c.pro_larp);
+        assert!(!c.larp_active() && !c.galaxy_active());
+
+        let mut c = AppConfig {
+            module_larp: true,
+            ..Default::default()
+        };
+        assert!(c.larp_active() && c.galaxy_active());
+
+        c.professional = true;
+        assert!(!c.larp_active() && !c.galaxy_active());
+
+        c.pro_larp = false;
+        assert!(c.larp_active() && c.galaxy_active());
+
+        c.larp_galaxy = false;
+        assert!(c.larp_active() && !c.galaxy_active());
     }
 
     #[test]

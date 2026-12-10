@@ -183,6 +183,8 @@ pub const PLUGINS: &str = "plugins";
 
 pub const VLINKS: &str = "vlinks";
 
+pub const LARP: &str = "larp";
+
 pub static DEFS: &[Def] = &[
     #[cfg(feature = "kanban")]
     Def {
@@ -229,6 +231,11 @@ pub static DEFS: &[Def] = &[
         id: VLINKS,
         on: |c| c.module_vlinks,
         make: || Box::new(crate::vlinks::VLinks::default()),
+    },
+    Def {
+        id: LARP,
+        on: AppConfig::larp_active,
+        make: || Box::new(crate::larp::LarpModule),
     },
 ];
 
@@ -640,5 +647,28 @@ mod tests {
         cfg.module_git = false;
         cfg.module_calendar = false;
         assert!(r.sync(DEFS, &cfg, &mut cx) && !r.any());
+    }
+
+    #[test]
+    fn larp_module_syncs_with_config_and_professional_mode() {
+        let waker: Arc<dyn Waker> = Arc::new(NoWake);
+        let mut cmds = Vec::new();
+        let mut cx = ModuleCx {
+            waker: &waker,
+            commands: &mut cmds,
+        };
+        let mut r = Registry::default();
+        let mut cfg = AppConfig::default();
+        r.sync(DEFS, &cfg, &mut cx);
+        assert!(!r.enabled(LARP), "off by default");
+
+        cfg.module_larp = true;
+        assert!(r.sync(DEFS, &cfg, &mut cx) && r.enabled(LARP));
+
+        cfg.professional = true;
+        assert!(r.sync(DEFS, &cfg, &mut cx) && !r.enabled(LARP));
+
+        cfg.professional = false;
+        assert!(r.sync(DEFS, &cfg, &mut cx) && r.enabled(LARP));
     }
 }
