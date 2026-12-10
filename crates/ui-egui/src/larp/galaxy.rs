@@ -253,6 +253,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
                 time: panel.sim_time,
                 glow_strength: panel.glow_strength,
                 solar_mix: panel.solar_mix,
+                classic_style: state.config.larp_galaxy_classic,
                 aspect,
                 upload_sig,
                 upload,
@@ -267,6 +268,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
                 graph.as_deref(),
                 panel.sim_time,
                 panel.solar_mix,
+                state.config.larp_galaxy_classic,
                 panel.hovered,
                 panel.selected,
                 &filter_lc,
@@ -290,20 +292,25 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, _tab_idx: usize) {
             );
         }
 
-        let mut solar_on = state.config.larp_galaxy_solar_systems;
-        let solar_toggled = draw_hud(
+        let mut toggles = (
+            state.config.larp_galaxy_solar_systems,
+            state.config.larp_galaxy_classic,
+        );
+        let (solar_toggled, classic_toggled) = draw_hud(
             ui,
             rect,
             &mut panel,
             graph.as_deref(),
             use_gl,
-            &mut solar_on,
+            &mut toggles,
             &mut state.commands,
         );
-        if solar_toggled {
-            state.config.larp_galaxy_solar_systems = solar_on;
+        if solar_toggled || classic_toggled {
+            let (solar_on, _) = toggles;
+            state.config.larp_galaxy_solar_systems = toggles.0;
+            state.config.larp_galaxy_classic = toggles.1;
             state.touch_config();
-            if !anim_on {
+            if solar_toggled && !anim_on {
                 panel.solar_mix = if solar_on { 1.0 } else { 0.0 };
             }
         }
@@ -360,10 +367,12 @@ fn draw_hud(
     panel: &mut GalaxyPanel,
     graph: Option<&GalaxyGraph>,
     use_gl: bool,
-    solar_on: &mut bool,
+    toggles: &mut (bool, bool),
     commands: &mut Vec<Command>,
-) -> bool {
+) -> (bool, bool) {
+    let (solar_on, classic_on) = toggles;
     let mut solar_toggled = false;
+    let mut classic_toggled = false;
     let pill_bg = Color32::from_rgba_unmultiplied(12, 16, 30, 215);
     let pill_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(105, 130, 195, 95));
 
@@ -409,6 +418,10 @@ fn draw_hud(
                     {
                         *solar_on = !*solar_on;
                         solar_toggled = true;
+                    }
+                    if ui.selectable_label(*classic_on, tr("Classic")).clicked() {
+                        *classic_on = !*classic_on;
+                        classic_toggled = true;
                     }
                     if ui.button(tr("Reset view")).clicked() {
                         panel.camera.reset();
@@ -535,7 +548,7 @@ fn draw_hud(
             });
         }
     }
-    solar_toggled
+    (solar_toggled, classic_toggled)
 }
 
 fn hud_area_fit(r: Rect) -> Rect {
@@ -649,6 +662,7 @@ fn paint_cpu_fallback(
     graph: Option<&GalaxyGraph>,
     time: f32,
     solar_mix: f32,
+    classic_style: bool,
     hovered: Option<usize>,
     selected: Option<usize>,
     filter_lc: &str,
@@ -667,8 +681,9 @@ fn paint_cpu_fallback(
             rect.height(),
         );
         let bh_px = edge_pt
-            .map_or(28.0, |([ex, ey], _)| ((ex - cx).hypot(ey - cy)).max(16.0))
-            .min(rect.height() * 0.25);
+            .map_or(28.0, |([ex, ey], _)| ((ex - cx).hypot(ey - cy)).max(4.0))
+            .min(rect.height() * 0.45);
+        let scale_w = (bh_px / 28.0).clamp(0.18, 3.8);
 
         let g_mul = 0.55 + 0.55 * glow;
         let radial_mesh = |mesh: &mut egui::Mesh| {
@@ -681,14 +696,16 @@ fn paint_cpu_fallback(
                 (2.85, [118.0, 46.0, 138.0], 20.0),
                 (4.10, [40.0, 22.0, 72.0], 0.0),
             ];
+            let classic_mult = if classic_style { 0.62 } else { 1.0 };
             let base_idx = mesh.vertices.len() as u32;
-            for (r_mul, rgb, alpha) in RINGS {
+            for (idx, (r_mul, rgb, alpha)) in RINGS.into_iter().enumerate() {
                 let rad = bh_px * r_mul;
+                let layer_m = if idx >= 3 { classic_mult } else { 1.0 };
                 let c = Color32::from_rgba_unmultiplied(
                     rgb[0] as u8,
                     rgb[1] as u8,
                     rgb[2] as u8,
-                    (alpha * g_mul).clamp(0.0, 255.0) as u8,
+                    (alpha * g_mul * layer_m).clamp(0.0, 255.0) as u8,
                 );
                 for s in 0..SEGS {
                     let a = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
@@ -715,11 +732,11 @@ fn paint_cpu_fallback(
             for ring_band in 0..5 {
                 let r_world = BLACK_HOLE_RADIUS * (1.34 + ring_band as f32 * 0.56);
                 let (rgb, base_a, width) = match ring_band {
-                    0 => ((255, 232, 168), 195.0, 3.8),
-                    1 => ((255, 178, 86), 150.0, 4.4),
-                    2 => ((240, 120, 62), 102.0, 4.8),
-                    3 => ((188, 76, 108), 58.0, 4.8),
-                    _ => ((125, 52, 136), 30.0, 4.2),
+                    0 => ((255, 232, 168), 195.0, 3.8 * scale_w),
+                    1 => ((255, 178, 86), 150.0, 4.4 * scale_w),
+                    2 => ((240, 120, 62), 102.0, 4.8 * scale_w),
+                    3 => ((188, 76, 108), 58.0, 4.8 * scale_w),
+                    _ => ((125, 52, 136), 30.0, 4.2 * scale_w),
                 };
                 let stroke = Stroke::new(
                     width,
@@ -786,20 +803,32 @@ fn paint_cpu_fallback(
 
         draw_disk_arc(false);
         painter.circle_filled(center, bh_px, Color32::BLACK);
-        painter.circle_stroke(
-            center,
-            bh_px * 1.18,
-            Stroke::new(
-                2.4,
-                Color32::from_rgba_unmultiplied(245, 168, 92, (88.0 * g_mul).clamp(0.0, 255.0) as u8),
-            ),
-        );
+        if !classic_style {
+            painter.circle_stroke(
+                center,
+                bh_px * 1.18,
+                Stroke::new(
+                    (2.2 * scale_w).max(0.8),
+                    Color32::from_rgba_unmultiplied(
+                        245,
+                        168,
+                        92,
+                        (88.0 * g_mul).clamp(0.0, 255.0) as u8,
+                    ),
+                ),
+            );
+        }
         painter.circle_stroke(
             center,
             bh_px * 1.05,
             Stroke::new(
-                1.8,
-                Color32::from_rgba_unmultiplied(255, 228, 162, (205.0 * g_mul).clamp(0.0, 255.0) as u8),
+                (1.8 * scale_w).max(0.8),
+                Color32::from_rgba_unmultiplied(
+                    255,
+                    228,
+                    162,
+                    (205.0 * g_mul).clamp(0.0, 255.0) as u8,
+                ),
             ),
         );
         draw_disk_arc(true);

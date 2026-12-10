@@ -494,6 +494,7 @@ pub struct AppConfig {
     pub module_larp: bool,
     pub larp_galaxy: bool,
     pub larp_galaxy_solar_systems: bool,
+    pub larp_galaxy_classic: bool,
     pub larp_typewriter: bool,
     pub newtab_quotes: bool,
     pub newtab_quotes_file: String,
@@ -719,6 +720,7 @@ impl Default for AppConfig {
             module_larp: false,
             larp_galaxy: true,
             larp_galaxy_solar_systems: false,
+            larp_galaxy_classic: false,
             larp_typewriter: false,
             newtab_quotes: true,
             newtab_quotes_file: String::new(),
@@ -1806,6 +1808,7 @@ mod tests {
             !c.module_larp
                 && c.larp_galaxy
                 && !c.larp_galaxy_solar_systems
+                && !c.larp_galaxy_classic
                 && !c.larp_typewriter
                 && c.pro_larp
         );
