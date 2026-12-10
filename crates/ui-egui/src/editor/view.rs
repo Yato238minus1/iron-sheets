@@ -3575,6 +3575,60 @@ fn is_accent_glow_color(c: Color32, s: &EditorStyle) -> bool {
         || c == s.number
 }
 
+fn add_feathered_pill(mesh: &mut egui::Mesh, rect: Rect, color: Color32) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    const STEPS: usize = 4;
+    const RING_LEN: usize = 4 * (STEPS + 1);
+    const RINGS: [(f32, f32); 4] = [(0.0, 0.16), (1.8, 0.09), (4.2, 0.032), (7.5, 0.0)];
+
+    let pad_y = (rect.height() * 0.10).clamp(0.4, 1.5);
+    let cy = rect.center().y;
+    let core = Rect::from_min_max(
+        egui::pos2(rect.left(), (rect.top() + pad_y).min(cy - 1.0)),
+        egui::pos2(rect.right(), (rect.bottom() - pad_y).max(cy + 1.0)),
+    );
+    let center_idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(core.center(), color.gamma_multiply(RINGS[0].1));
+
+    let mut ring_starts = [0u32; RINGS.len()];
+    for (ri, &(exp, alpha)) in RINGS.iter().enumerate() {
+        ring_starts[ri] = mesh.vertices.len() as u32;
+        let b = core.expand(exp);
+        let r = ((core.height() * 0.5).min(core.width() * 0.5) * 0.45 + exp * 0.85)
+            .min(b.width() * 0.5)
+            .min(b.height() * 0.5)
+            .max(0.5);
+        let c = color.gamma_multiply(alpha);
+        let corners = [
+            (egui::pos2(b.right() - r, b.top() + r), -FRAC_PI_2, 0.0),
+            (egui::pos2(b.right() - r, b.bottom() - r), 0.0, FRAC_PI_2),
+            (egui::pos2(b.left() + r, b.bottom() - r), FRAC_PI_2, PI),
+            (egui::pos2(b.left() + r, b.top() + r), PI, PI + FRAC_PI_2),
+        ];
+        for (center, a0, a1) in corners {
+            for s in 0..=STEPS {
+                let t = s as f32 / STEPS as f32;
+                let ang = a0 + (a1 - a0) * t;
+                mesh.colored_vertex(center + egui::vec2(ang.cos(), ang.sin()) * r, c);
+            }
+        }
+    }
+
+    let r0 = ring_starts[0];
+    for i in 0..RING_LEN {
+        let j = (i + 1) % RING_LEN;
+        mesh.add_triangle(center_idx, r0 + i as u32, r0 + j as u32);
+    }
+    for pair in ring_starts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        for i in 0..RING_LEN {
+            let j = (i + 1) % RING_LEN;
+            mesh.add_triangle(a + i as u32, b + i as u32, b + j as u32);
+            mesh.add_triangle(a + i as u32, b + j as u32, a + j as u32);
+        }
+    }
+}
+
 fn paint_accent_glow(
     painter: &egui::Painter,
     at: Pos2,
@@ -3602,6 +3656,7 @@ fn paint_accent_glow(
         cur_char
     };
 
+    let mut mesh = egui::Mesh::default();
     let mut idx = 0usize;
     while idx < sections.len() {
         let s = &sections[idx];
@@ -3648,15 +3703,11 @@ fn paint_accent_glow(
                 egui::pos2(at.x + row.pos.x + left, top),
                 egui::pos2(at.x + row.pos.x + right, top + row.row.size.y),
             );
-            for (exp, rad, mul) in [
-                (6.5, 8.0, 0.055),
-                (4.0, 6.0, 0.085),
-                (2.0, 4.0, 0.12),
-                (0.5, 2.5, 0.15),
-            ] {
-                painter.rect_filled(rect.expand(exp), rad, gc.gamma_multiply(mul));
-            }
+            add_feathered_pill(&mut mesh, rect, gc);
         }
+    }
+    if !mesh.indices.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
     }
 }
 

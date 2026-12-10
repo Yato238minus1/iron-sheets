@@ -169,23 +169,14 @@ impl Caret {
         if alpha > 0.0 {
             let painter = ui.painter_at(clip);
             if let Some(gc) = look.glow {
-                let center = top + egui::vec2(0.0, h * 0.5);
+                let bot = top + egui::vec2(0.0, h);
                 let bw = style.stroke.width;
-                for (pad_w, pad_h, rad, mul) in [
-                    (13.0, 10.0, 7.5, 0.08),
-                    (8.0, 6.0, 5.0, 0.16),
-                    (4.5, 3.0, 3.5, 0.28),
-                    (2.0, 1.5, 2.0, 0.45),
-                ] {
-                    painter.rect_filled(
-                        egui::Rect::from_center_size(center, egui::vec2(bw + pad_w, h + pad_h)),
-                        rad,
-                        gc.gamma_multiply(alpha * mul),
-                    );
-                }
+                let mut mesh = egui::Mesh::default();
+                add_feathered_caret_glow(&mut mesh, top, bot, bw, gc, alpha);
+                painter.add(egui::Shape::mesh(mesh));
             }
             let core_color = match look.glow {
-                Some(_) => style.stroke.color.lerp_to_gamma(egui::Color32::WHITE, 0.35),
+                Some(_) => style.stroke.color.lerp_to_gamma(egui::Color32::WHITE, 0.65),
                 None => style.stroke.color,
             };
             let stroke = egui::Stroke::new(style.stroke.width, core_color.gamma_multiply(alpha));
@@ -223,6 +214,54 @@ impl Caret {
 
     pub fn since(&self, now: f64) -> f64 {
         now - self.reset
+    }
+}
+
+fn add_feathered_caret_glow(
+    mesh: &mut egui::Mesh,
+    top: Pos2,
+    bot: Pos2,
+    bw: f32,
+    color: egui::Color32,
+    alpha: f32,
+) {
+    use std::f32::consts::PI;
+    const SEMI_STEPS: usize = 7;
+    const RING_LEN: usize = 2 * (SEMI_STEPS + 1);
+    const RINGS: [(f32, f32); 4] = [(0.6, 0.36), (2.2, 0.16), (4.8, 0.055), (8.5, 0.0)];
+
+    let core_half_w = (bw * 0.5).max(0.6);
+    let mid = egui::pos2(top.x, (top.y + bot.y) * 0.5);
+    let mid_idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(mid, color.gamma_multiply(alpha * 0.44));
+
+    let mut ring_starts = [0u32; RINGS.len()];
+    for (ri, &(ext, a)) in RINGS.iter().enumerate() {
+        ring_starts[ri] = mesh.vertices.len() as u32;
+        let rad = core_half_w + ext;
+        let c = color.gamma_multiply(alpha * a);
+        for s in 0..=SEMI_STEPS {
+            let ang = PI + (s as f32 / SEMI_STEPS as f32) * PI;
+            mesh.colored_vertex(top + egui::vec2(ang.cos(), ang.sin()) * rad, c);
+        }
+        for s in 0..=SEMI_STEPS {
+            let ang = (s as f32 / SEMI_STEPS as f32) * PI;
+            mesh.colored_vertex(bot + egui::vec2(ang.cos(), ang.sin()) * rad, c);
+        }
+    }
+
+    let r0 = ring_starts[0];
+    for i in 0..RING_LEN {
+        let j = (i + 1) % RING_LEN;
+        mesh.add_triangle(mid_idx, r0 + i as u32, r0 + j as u32);
+    }
+    for pair in ring_starts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        for i in 0..RING_LEN {
+            let j = (i + 1) % RING_LEN;
+            mesh.add_triangle(a + i as u32, b + i as u32, b + j as u32);
+            mesh.add_triangle(a + i as u32, b + j as u32, a + j as u32);
+        }
     }
 }
 
