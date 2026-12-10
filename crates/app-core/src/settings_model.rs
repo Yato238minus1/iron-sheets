@@ -393,6 +393,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Auto-close brackets and quotes",
                     "Middle-click pastes the selection",
                     "Double-click on a table opens its source",
+                    "Keep undo history after closing",
+                    "Clear undo histories",
                 ],
             ),
             (
@@ -1336,6 +1338,21 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Editor,
+        crate::tr_noop!("Keep undo history after closing"),
+        crate::tr_noop!(
+            "Stores each note's undo steps next to the cache, so Undo still works after a restart; used only while the note was not changed by another program. Off deletes the stored histories"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.keep_undo_history),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Clear undo histories"),
+        crate::tr_noop!(
+            "Deletes the stored undo histories, the undo steps of the open notes and the list of file changes"
+        ),
+    item(
+        S::Editor,
         crate::tr_noop!("Complete links and tags while typing"),
         crate::tr_noop!(
             "Open the completion popup automatically when typing [[ or #; Ctrl+Space always opens it at the caret"
@@ -2175,6 +2192,7 @@ pub const SYMBOL_MODES: &[(&str, &str)] = &[
 
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Applied {
+    keep_undo: bool,
     show_hidden: bool,
     hide_os: bool,
     show_other: bool,
@@ -2220,6 +2238,7 @@ pub(crate) struct Applied {
 impl Applied {
     fn of(c: &AppConfig) -> Applied {
         Applied {
+            keep_undo: c.keep_undo_history,
             show_hidden: c.show_hidden_files,
             hide_os: c.hide_os_hidden_files,
             show_other: c.show_other_files,
@@ -2664,6 +2683,15 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         || old.language != now.language
     {
         *state.settings_gen += 1;
+    }
+    if force || old.keep_undo != now.keep_undo {
+        let dir = state.dirs.cache.join("history");
+        state
+            .docs
+            .set_undo_dir(now.keep_undo.then(|| dir.clone()), state.waker);
+        if !force && !now.keep_undo {
+            state.docs.clear_stored_undo(dir);
+        }
     }
     if force || old.language != now.language {
         if let Err(e) = crate::i18n::set_language(&now.language) {

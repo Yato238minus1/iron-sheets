@@ -48,6 +48,7 @@ scripts/install-linux.sh               # --uninstall removes it; PREFIX / DESTDI
 **Files and workspaces**
 - Several root folders per workspace, background indexing, quick open
 - Tabs in split leaves and extra windows; the session is restored on start
+- Undo history kept across restarts, a timeline per note with undo of any earlier step, a file-change list with restore from the trash
 - Git panel, calendar with daily notes, Kanban boards, PDF and Excalidraw viewers
 
 **Spell check**: Hunspell dictionaries, downloadable in Settings ([docs/spell.md](docs/spell.md))

@@ -4,6 +4,10 @@ use crate::dialogs::ExtPick;
 pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: std::io::Result<()>) {
     match res {
         Ok(()) => {
+            crate::change_history::record(
+                state,
+                crate::change_history::FileEvent::Trashed(path.clone()),
+            );
             state.tree.invalidate(&parent_of(&path));
             state.tabs.forget(&path);
             let name = path
@@ -364,6 +368,10 @@ pub(super) fn create_note(state: &mut CoreMut<'_>, dir: &Path, value: &str) {
         Ok(path) => {
             state.tree.invalidate(dir);
             state.indexer.file_changed(path.clone());
+            crate::change_history::record(
+                state,
+                crate::change_history::FileEvent::Created(path.clone()),
+            );
             state.modules.on_save(&path);
             open_created(state, path.clone(), false);
             state.tree.reveal(&path);

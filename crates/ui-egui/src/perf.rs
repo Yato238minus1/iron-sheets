@@ -84,5 +84,12 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
         ("image/mermaid decodes", decodes),
         ("md parses", md_parses),
         ("git scans", git_scans),
+        ("undo history loads", st.docs.undo_loads_pending()),
+        (
+            "file history",
+            usize::from(st.journal.state == iron_sheets_app_core::change_history::LoadState::Loading)
+                + st.journal.restoring
+                + st.journal.planning,
+        ),
     ];
 }

@@ -166,6 +166,24 @@ pub enum Command {
         at_caret: bool,
     },
     RegisterAppLinks,
+    ClearUndoHistories,
+    SelectiveUndo {
+        path: PathBuf,
+        step: usize,
+        version: u64,
+        closure: bool,
+    },
+    RestoreText {
+        path: PathBuf,
+        version: u64,
+        text: Arc<str>,
+    },
+    RedoSteps {
+        path: PathBuf,
+        version: u64,
+        count: usize,
+    },
+    RestoreFromTrash(PathBuf),
     ToggleSidebar,
     FocusSidebar,
     ToggleWrap,
@@ -892,6 +910,21 @@ static COMMANDS: &[CommandInfo] = &[
         |_| { Some(Command::SetSidebarView(SidebarView::Calendar)) }
     )
     .in_group(SIDEBAR),
+    cmd!(
+        "view.history",
+        crate::tr_noop!("Show change history"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::History))
+    )
+    .in_group(SIDEBAR),
+    cmd!(
+        "history.clear",
+        crate::tr_noop!("Clear undo histories"),
+        Some("Edit"),
+        None,
+        |_| Some(Command::ClearUndoHistories)
+    ),
     #[cfg(feature = "plugins")]
     cmd!(
         "view.plugins",
@@ -1460,6 +1493,36 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         #[cfg(feature = "webview")]
         OpenWeb { .. } | Web { .. } => {}
         CopyAppLink { .. } | RegisterAppLinks => {}
+        ClearUndoHistories => {
+            state
+                .docs
+                .clear_undo_histories(state.dirs.cache.join("history"));
+            state.journal.clear(state.waker);
+            state
+                .status
+                .info(tr("Undo histories and the file-change list cleared"));
+        }
+        SelectiveUndo {
+            path,
+            step,
+            version,
+            closure,
+        } => crate::change_history::selective_undo(state, &path, step, version, closure),
+        RestoreText {
+            path,
+            version,
+            text,
+        } => {
+            if let Some(tx) = crate::change_history::restore_tx(state, &path, version, &text) {
+                apply_transaction(state, &path, tx);
+            }
+        }
+        RedoSteps {
+            path,
+            version,
+            count,
+        } => crate::change_history::redo_steps(state, &path, version, count),
+        RestoreFromTrash(path) => state.journal.restore(path, state.waker),
         ReopenClosedTab => {
             if let Some(c) = state.tabs.closed.pop() {
                 open_path(state, c.path.clone(), true, None);

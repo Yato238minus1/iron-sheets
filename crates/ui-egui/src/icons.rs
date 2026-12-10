@@ -20,6 +20,7 @@ pub enum Icon {
     Link,
     Sigma,
     Calendar,
+    Clock,
     #[cfg(feature = "git")]
     GitBranch,
     More,
@@ -236,6 +237,10 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             if icon == Icon::Today {
                 pen.dot(0.0, 0.55, 0.35);
             }
+        }
+        Icon::Clock => {
+            pen.circle(0.0, 0.0, 1.3);
+            pen.path(&[(0.0, -0.8), (0.0, 0.0), (0.6, 0.45)]);
         }
         Icon::Check => pen.path(&[(-1.2, 0.05), (-0.4, 0.85), (1.2, -0.85)]),
         Icon::Copy => {

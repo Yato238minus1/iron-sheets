@@ -1,6 +1,7 @@
 #[cfg(feature = "calendar")]
 pub mod calendar;
 pub mod files;
+pub mod history;
 #[cfg(feature = "git")]
 pub mod git;
 pub mod links;
@@ -62,6 +63,11 @@ const ALL_VIEWS: &[View] = &[
         tr_noop!("Calendar"),
         tr_noop!("Month grid and daily notes"),
         SidebarView::Calendar,
+    ),
+    (
+        tr_noop!("History"),
+        tr_noop!("Undo steps of the open note and file changes"),
+        SidebarView::History,
     ),
     #[cfg(feature = "plugins")]
     (
@@ -146,6 +152,7 @@ fn icon(v: SidebarView) -> crate::icons::Icon {
         SidebarView::Git => Icon::GitBranch,
         #[cfg(feature = "calendar")]
         SidebarView::Calendar => Icon::Calendar,
+        SidebarView::History => Icon::Clock,
         #[cfg(feature = "plugins")]
         SidebarView::Plugins => Icon::Plus,
         #[allow(unreachable_patterns)]
@@ -315,6 +322,11 @@ fn view(ui: &mut egui::Ui, state: &mut AppState, v: SidebarView) {
         }
         #[cfg(feature = "calendar")]
         SidebarView::Calendar => calendar::show(ui, state),
+        SidebarView::History => {
+            let mut p = std::mem::take(&mut state.ui.history);
+            p.show(ui, state);
+            state.ui.history = p;
+        }
         #[cfg(feature = "plugins")]
         SidebarView::Plugins => {
             let mut p = std::mem::take(&mut state.ui.plugins);

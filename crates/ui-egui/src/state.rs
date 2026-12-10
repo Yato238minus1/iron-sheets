@@ -15,6 +15,7 @@ pub struct EguiUi {
     pub theme: Theme,
     pub search: SearchPanel,
     pub outline: OutlinePanel,
+    pub history: crate::sidebar::history::HistoryPanel,
     pub links: LinksPanel,
     pub symbols: SymbolsPanel,
     #[cfg(feature = "git")]

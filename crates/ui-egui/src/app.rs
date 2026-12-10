@@ -194,6 +194,7 @@ impl App {
 
     fn handle_fs(state: &mut AppState, evs: Vec<FsEvent>) {
         state.modules.on_fs_event(&evs);
+        iron_sheets_app_core::change_history::on_fs(state, &evs);
         for ev in evs {
             match &ev {
                 FsEvent::Rescan => {
@@ -372,6 +373,7 @@ impl App {
         #[cfg(feature = "calendar")]
         iron_sheets_app_core::calendar::poll(st);
         command::poll_saves(st);
+        iron_sheets_app_core::change_history::poll(st);
         if iron_sheets_app_core::theme_load::poll(st) {
             ctx.request_repaint();
         }
