@@ -379,6 +379,8 @@ impl App {
         }
         #[cfg(feature = "webview")]
         iron_sheets_app_core::webview::poll(st);
+        #[cfg(feature = "terminal")]
+        iron_sheets_app_core::terminal::poll(st);
         #[cfg(feature = "updater")]
         iron_sheets_app_core::update::poll(st);
         #[cfg(feature = "collab")]

@@ -12,7 +12,14 @@ pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         crate::settings::nav_keys(ctx, &mut state.settings, state.config.mouse_nav_buttons);
     }
     state.ui.editor_features.consume_wiki_nav(ctx);
-    for idx in crate::keys_egui::dispatch(&state.keymap, ctx) {
+    #[cfg(feature = "terminal")]
+    let in_terminal = crate::terminal::focused(ctx, state);
+    #[cfg(not(feature = "terminal"))]
+    let in_terminal = false;
+    let hits = crate::keys_egui::dispatch_with(&state.keymap, ctx, |h| {
+        !in_terminal || crate::keys_egui::passes_terminal(&h.binding)
+    });
+    for idx in hits {
         if let Some(c) = (all_commands()[idx].make)(&state.tabs) {
             state.commands.push(c);
         }

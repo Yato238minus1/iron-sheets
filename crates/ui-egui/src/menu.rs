@@ -145,6 +145,7 @@ fn checked(state: &AppState, id: &str) -> Option<bool> {
         "view.git" => Some(state.sidebar_view == Git),
         #[cfg(feature = "calendar")]
         "view.calendar" => Some(state.sidebar_view == Calendar),
+        "view.history" => Some(state.sidebar_view == History),
         "view.source" => mode(ViewMode::Source),
         "view.live" => mode(ViewMode::Live),
         "view.split" => mode(ViewMode::Split),

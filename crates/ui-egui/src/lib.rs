@@ -42,6 +42,8 @@ pub mod state;
 pub mod statusbar;
 pub mod sysfont;
 pub mod tab_ui;
+#[cfg(feature = "terminal")]
+pub mod terminal;
 pub mod theme;
 pub mod tiles;
 pub mod titlebar;
