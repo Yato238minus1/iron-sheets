@@ -25,9 +25,9 @@ pub struct NewTabUi {
     image_failed: Vec<PathBuf>,
 }
 
-const IMAGE_SALT: u64 = 0x1a6e;
+const IMAGE_DOMAIN: u64 = 0x1a6e;
 #[cfg(feature = "quotes")]
-const QUOTE_SALT: u64 = 0x9007e;
+const QUOTE_DOMAIN: u64 = 0x9007e;
 
 fn abs(state: &AppState, p: &str) -> String {
     if p.trim().is_empty() {
@@ -51,7 +51,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64) {
         .clone();
     let tab = state.tabs.tabs.iter().find(|t| t.id == tab_id);
     let image = tab
-        .and_then(|t| t.pick(IMAGE_SALT, images.len()))
+        .and_then(|t| t.pick(IMAGE_DOMAIN, images.len()))
         .map(|i| abs(state, &images[i]))
         .unwrap_or_default();
     let full = ui.max_rect();
@@ -147,7 +147,7 @@ pub fn quote(ui: &mut egui::Ui, state: &mut AppState, tab_id: u64, full: Rect) {
         return;
     };
     let Some(q) = seed
-        .and_then(|s| iron_sheets_app_core::tabs::pick(s, QUOTE_SALT, list.len()))
+        .and_then(|s| iron_sheets_app_core::tabs::pick(s, QUOTE_DOMAIN, list.len()))
         .and_then(|i| list.get(i))
     else {
         return;
