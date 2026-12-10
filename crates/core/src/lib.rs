@@ -2,6 +2,7 @@ pub mod applink;
 pub mod config;
 pub mod fuzzy;
 pub mod glob;
+pub mod graph;
 pub mod index;
 pub mod kind;
 pub mod links;

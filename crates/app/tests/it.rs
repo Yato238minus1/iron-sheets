@@ -78,6 +78,9 @@ mod git_v2;
 mod heading_fold;
 #[path = "it/hl_screens.rs"]
 mod hl_screens;
+#[cfg(feature = "graph")]
+#[path = "it/graph.rs"]
+mod graph;
 #[path = "it/history.rs"]
 mod history;
 #[path = "it/hover.rs"]

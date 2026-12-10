@@ -52,6 +52,8 @@ webview = ["iron-sheets-app-core/webview", "dep:wry"]
 collab = ["iron-sheets-app-core/collab"]
 # WASM plugins (host in app-core; here the Settings > Plugins row and the Plugins sidebar view).
 plugins = ["iron-sheets-app-core/plugins"]
+# Graph view of notes and links (dock tab and sidebar view; layout worker in app-core).
+graph = ["iron-sheets-app-core/graph"]
 # Built-in PDF viewer tab (pure-Rust hayro rasterizer).
 pdf-view = ["iron-sheets-core/pdf-view", "iron-sheets-app-core/pdf-view", "dep:hayro"]
 

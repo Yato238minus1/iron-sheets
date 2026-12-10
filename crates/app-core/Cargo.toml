@@ -44,6 +44,8 @@ webview = ["dep:serde_json"]
 collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:getrandom"]
 # Sandboxed WASM plugins from `<config>/plugins` (docs/plans/plugins.md). Off by default.
 plugins = ["dep:wasmi", "dep:serde_json"]
+# Graph view of notes and links (layout in iron-sheets-core, worker and model here).
+graph = ["dep:rayon"]
 # Built-in PDF viewer classification (forwarded to iron-sheets-core).
 pdf-view = ["iron-sheets-core/pdf-view"]
 
@@ -66,6 +68,8 @@ ureq = { version = "2.12", default-features = false, features = ["native-tls", "
 # SHA-256 of downloaded updates and of the text an undo history ends at; the version iroh's ed25519-dalek already locks.
 sha2 = { version = "0.11", default-features = false }
 crossbeam-channel = { workspace = true }
+# The graph layout's own thread pool (feature `graph`); already in the tree through iron-sheets-core.
+rayon = { workspace = true, optional = true }
 # Word boundaries for Ctrl+Backspace/Delete (already in the tree through egui; same rules as its TextEdit).
 unicode-segmentation = "1"
 parking_lot = { workspace = true }

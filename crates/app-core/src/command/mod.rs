@@ -253,6 +253,8 @@ pub enum Command {
     About,
     RegexHelp,
     OpenSettings,
+    #[cfg(feature = "graph")]
+    OpenGraph,
     PromptSubmit(PromptAction, String),
     TrashConfirmed(PathBuf),
     SetConfirmTrash(bool),
@@ -918,6 +920,14 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::SetSidebarView(SidebarView::History))
     )
     .in_group(SIDEBAR),
+    #[cfg(feature = "graph")]
+    cmd!(
+        "view.graph",
+        crate::tr_noop!("Open graph view"),
+        Some("View"),
+        None,
+        |_| Some(Command::OpenGraph)
+    ),
     cmd!(
         "history.clear",
         crate::tr_noop!("Clear undo histories"),
@@ -1398,6 +1408,8 @@ fn execute_inner(
         | Command::SaveAsDialog { .. }) => Some(c),
         #[cfg(feature = "collab")]
         c @ Command::Collab(_) => Some(c),
+        #[cfg(feature = "graph")]
+        c @ Command::OpenGraph => Some(c),
         Command::SaveAs { path, after }
             if state.workspace.roots.is_empty()
                 && state.dialogs.native_ok

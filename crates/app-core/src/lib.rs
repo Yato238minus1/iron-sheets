@@ -10,6 +10,8 @@ pub mod docs;
 pub mod editor;
 pub mod effective;
 pub mod fold;
+#[cfg(feature = "graph")]
+pub mod graph;
 #[cfg(feature = "git")]
 pub mod git;
 #[cfg(feature = "git")]

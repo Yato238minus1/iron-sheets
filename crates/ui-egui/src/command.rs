@@ -57,6 +57,13 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
             dialogs::pick_save(&mut state.dialogs, &w, path, after, &name, None);
         }
         Command::RegexHelp => state.ui.regex_help = true,
+        #[cfg(feature = "graph")]
+        Command::OpenGraph => {
+            state
+                .ui
+                .dock
+                .dock_view(crate::state::SidebarView::Graph.tab_id(), false, None);
+        }
         Command::ExportPdf => crate::preview::typst::export_pdf(state, &w),
         Command::Export => crate::preview::typst::export_dialog(state),
         Command::CopyAsFile(p) => match crate::os_clip::copy_files(&[p]) {

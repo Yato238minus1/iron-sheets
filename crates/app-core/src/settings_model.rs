@@ -621,6 +621,16 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                 ],
             ),
             (
+                crate::tr_noop!("Graph view"),
+                &[
+                    "Graph colour groups",
+                    "Graph: show orphans",
+                    "Graph: attachments and missing notes",
+                    "Graph: colour by tag",
+                    "Graph: tag gravity",
+                ],
+            ),
+            (
                 crate::tr_noop!("Virtual links"),
                 &[
                     crate::tr_noop!("Virtual links"),
@@ -1888,6 +1898,52 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Bool(|c| &mut c.module_kanban),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph colour groups"),
+        crate::tr_noop!(
+            "Graph view: one group per line, a query and a colour, e.g. tag:project #f28e2b, path:journal #4e79a7 or a name part; the first matching group colours a note"
+        ),
+        false,
+        Kind::Lines(|c| &mut c.graph_groups, None),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph: show orphans"),
+        crate::tr_noop!("Graph view: notes without links"),
+        false,
+        Kind::Bool(|c| &mut c.graph_orphans),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph: attachments and missing notes"),
+        crate::tr_noop!(
+            "Graph view: linked files that are not notes, and links to notes that do not exist yet"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.graph_attachments),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph: colour by tag"),
+        crate::tr_noop!(
+            "Graph view: a note outside every colour group gets a fixed colour for its first tag"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.graph_tag_colors),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph: tag gravity"),
+        crate::tr_noop!("Graph view: notes with the same first tag or colour group pull together"),
+        false,
+        Kind::Bool(|c| &mut c.graph_tag_gravity),
     ),
     #[cfg(feature = "codehl")]
     item(

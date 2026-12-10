@@ -62,6 +62,8 @@ pub enum Icon {
     Remotes,
     #[cfg(feature = "git")]
     Stage,
+    #[cfg(feature = "graph")]
+    Graph,
 }
 
 struct Pen<'a> {
@@ -463,6 +465,13 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             pen.path(&[(-0.65, -1.0), (-0.65, 1.0)]);
             pen.path(&[(-0.65, 0.45), (0.65, -0.15), (0.65, -0.9)]);
             for (x, y) in [(-0.65, -1.05), (-0.65, 1.05), (0.65, -0.95)] {
+                pen.dot(x, y, 0.36);
+            }
+        }
+        #[cfg(feature = "graph")]
+        Icon::Graph => {
+            pen.path(&[(-0.8, 0.7), (0.0, -0.8), (0.8, 0.5), (-0.8, 0.7)]);
+            for (x, y) in [(-0.8, 0.7), (0.0, -0.8), (0.8, 0.5)] {
                 pen.dot(x, y, 0.36);
             }
         }
