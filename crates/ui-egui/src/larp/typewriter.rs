@@ -212,7 +212,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         bg.g() as f32 / 255.0,
         bg.b() as f32 / 255.0,
     ];
-    let beam_f = if dark {
+    let beam_f = if let Some(gc) = state.ui.theme.editor.glow_color {
+        [
+            (gc.r() as f32 / 255.0) * 0.45 + 0.55,
+            (gc.g() as f32 / 255.0) * 0.35 + 0.45,
+            (gc.b() as f32 / 255.0) * 0.45 + 0.50,
+        ]
+    } else if dark {
         [1.0, 0.89, 0.70]
     } else {
         [1.0, 0.96, 0.86]

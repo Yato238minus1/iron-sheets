@@ -9,6 +9,8 @@ pub struct ThemeFile {
     pub name: String,
     pub dark: bool,
     pub both: bool,
+    pub glow: bool,
+    pub glow_color: Option<String>,
     pub colors: BTreeMap<String, String>,
     pub colors_dark: BTreeMap<String, String>,
     pub colors_light: BTreeMap<String, String>,
@@ -41,6 +43,9 @@ struct Raw {
     name: Option<String>,
     base: Option<String>,
     #[serde(default)]
+    glow: bool,
+    glow_color: Option<String>,
+    #[serde(default)]
     colors: toml::Table,
 }
 
@@ -59,7 +64,7 @@ fn put(
     }
 }
 
-pub const BUILTIN: [(&str, &str); 3] = [
+pub const BUILTIN: [(&str, &str); 4] = [
     (
         "high-contrast-dark",
         "name = \"High contrast dark\"\nbase = \"dark\"\n\n[colors]\naccent = \"#173f72\"\neditor_bg = \"#000000\"\npanel_bg = \"#000000\"\neditor_text = \"#ffffff\"\nlink = \"#6cb6ff\"\nheading = \"#ffd866\"\nemphasis = \"#ff9de2\"\nstrong = \"#ffb86c\"\ncode = \"#ff8fa3\"\nquote = \"#b8e0b8\"\nmarker = \"#a0a0a0\"\ncomment = \"#a8d8a8\"\nkeyword = \"#e0a0ff\"\nstring = \"#9fe8a8\"\nnumber = \"#ffc070\"\ntag = \"#80e8e8\"\nmath = \"#ffd080\"\n",
@@ -114,6 +119,94 @@ preview_rule = "#4a5262"
 preview_table_border = "#4a5262"
 "##,
     ),
+    (
+        "rose",
+        r##"name = "Rosé"
+base = "dark"
+glow = true
+glow_color = "#7300ff"
+
+[colors.dark]
+panel_bg = "#000000"
+editor_bg = "#000000"
+ui_text = "#D4AF37"
+ui_text_weak = "#b89635"
+ui_text_strong = "#f5d76e"
+ui_link = "#b575ff"
+ui_warn = "#f0be4a"
+ui_error = "#ff7890"
+ui_button_bg = "#160d26"
+ui_button_text = "#e6c65a"
+ui_hover_bg = "#1c1230"
+ui_hover_text = "#fff0a8"
+ui_selection = "#240052"
+ui_focus_ring = "#7300ff"
+ui_separator = "#7300ff"
+editor_text = "#D4AF37"
+editor_heading = "#f5d76e"
+emphasis = "#be88ff"
+strong = "#ffe484"
+code = "#e6c86e"
+editor_code_bg = "#0e0818"
+editor_link = "#b575ff"
+quote = "#b59642"
+marker = "#7300ff"
+comment = "#9e8340"
+keyword = "#b87aff"
+string = "#e5c158"
+number = "#c99cff"
+tag = "#c28eff"
+math = "#be88ff"
+editor_selection = "#240052"
+preview_text = "#D4AF37"
+preview_heading = "#f5d76e"
+preview_link = "#b575ff"
+preview_quote_bar = "#7300ff"
+preview_code_bg = "#0e0818"
+preview_rule = "#7300ff"
+preview_table_border = "#4a1a8a"
+
+[colors.light]
+panel_bg = "#faf7ef"
+editor_bg = "#faf7ef"
+ui_text = "#5c4508"
+ui_text_weak = "#6b520f"
+ui_text_strong = "#3b2a00"
+ui_link = "#5200b8"
+ui_warn = "#855200"
+ui_error = "#a81430"
+ui_button_bg = "#efe9db"
+ui_button_text = "#5c4508"
+ui_hover_bg = "#ede5d2"
+ui_hover_text = "#3b2a00"
+ui_selection = "#ddd0f2"
+ui_focus_ring = "#7300ff"
+ui_separator = "#7300ff"
+editor_text = "#5c4508"
+editor_heading = "#7a5800"
+emphasis = "#5200b8"
+strong = "#3b2a00"
+code = "#6e4e08"
+editor_code_bg = "#f2ede0"
+editor_link = "#5200b8"
+quote = "#695012"
+marker = "#7300ff"
+comment = "#735a1a"
+keyword = "#5e00cc"
+string = "#61490a"
+number = "#4a009e"
+tag = "#5200b8"
+math = "#5e00cc"
+editor_selection = "#ddd0f2"
+preview_text = "#5c4508"
+preview_heading = "#3b2a00"
+preview_link = "#5200b8"
+preview_quote_bar = "#7300ff"
+preview_code_bg = "#f2ede0"
+preview_rule = "#7300ff"
+preview_table_border = "#c5b3e6"
+"##,
+    ),
 ];
 
 pub fn themes_dir(dirs: &AppDirs) -> PathBuf {
@@ -140,6 +233,8 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeFile, String> {
         id: id.to_string(),
         name: raw.name.unwrap_or_else(|| id.to_string()),
         dark,
+        glow: raw.glow,
+        glow_color: raw.glow_color,
         ..ThemeFile::default()
     };
     let mut seen = [false; 2];
@@ -366,8 +461,22 @@ mod tests {
         let ids: Vec<_> = list(&dirs).into_iter().map(|(i, _)| i).collect();
         assert_eq!(
             ids,
-            ["high-contrast-dark", "sepia", "fjord", "broken", "mine"]
+            ["high-contrast-dark", "sepia", "fjord", "rose", "broken", "mine"]
         );
+    }
+
+    #[test]
+    fn rose_theme_parses_with_glow_and_gold_purple_palette() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(tmp.path());
+        let rose = load(&dirs, "rose").expect("rose theme loads");
+        assert_eq!(rose.name, "Rosé");
+        assert!(rose.dark && rose.both && rose.glow);
+        assert_eq!(rose.glow_color.as_deref(), Some("#7300ff"));
+        assert_eq!(rose.colors_dark.get("editor_bg").map(String::as_str), Some("#000000"));
+        assert_eq!(rose.colors_dark.get("editor_text").map(String::as_str), Some("#D4AF37"));
+        assert_eq!(rose.colors_dark.get("ui_focus_ring").map(String::as_str), Some("#7300ff"));
+        assert!(rose.problems.is_empty(), "{:?}", rose.problems);
     }
 
     #[test]

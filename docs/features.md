@@ -724,6 +724,13 @@ Distraction-free writing mode (`larp_typewriter`, `View > Larp: Toggle Typewrite
 - **Practical exit & idle behaviour**: press `Esc` (when no modal/find bar is open) or click the top-edge hover pill to restore full chrome; zero idle `request_repaint()` calls once the caret settles.
 - **Performance (100 KB Markdown typing, `perf_typewriter_mode_100k_typing`)**: keystroke frame median 0.20 ms (p90 0.28 ms, max 0.42 ms) with Typewriter mode on vs 0.37 ms (p90 0.46 ms, max 0.69 ms) off.
 
+## Rosé theme (neon accent glow)
+
+Built-in theme `rose` (`"Rosé"`, dark base) in `crates/core/src/themes.rs` using a `#000000` background, `#D4AF37` gold main text, `#7300ff` neon royal purple focus ring, markers, dividers, and glow (`glow = true`, `glow_color = "#7300ff"`), plus a WCAG-AA warm ivory light variant.
+- **Neon accent & caret glow (`crates/ui-egui/src/caret.rs`, `crates/ui-egui/src/editor/view.rs`)**: when enabled on a dark theme (and not suppressed by Professional mode's color or effects overrides), draws a 4-layer soft `#7300ff` bloom behind the editor caret and merged accent-character spans (`link`, `marker`, `keyword`, `tag`, `emphasis`, `number`, `math`) on visible paragraphs only (0 overhead when off).
+- **Performance (100 KB Markdown typing, `perf_rose_glow_100k_typing`)**: default dark theme keystroke frame median 0.42 ms (p90 0.54 ms, max 0.67 ms) vs Rosé glowing theme median 0.60 ms (p90 0.85 ms, max 1.25 ms).
+- Tests: `crates/core/src/themes.rs` (`rose_theme_parses_with_glow_and_gold_purple_palette`), `theme_model::tests::builtin_themes_meet_contrast`, `theme_model::tests::docs_list_exactly_the_theme_keys`, and kittest `themes::rose_theme_dark_mode_has_black_bg_gold_text_and_purple_glow` (screenshot `theme_rose`).
+
 ### Galaxy graph
 
 Interactive 3D spiral galaxy of all indexed notes and wiki-links orbiting a central black hole (`crates/app-core/src/larp/galaxy.rs`, `crates/ui-egui/src/larp/galaxy.rs`, `crates/ui-egui/src/larp/gl_renderer.rs`), opened from View > "Larp: Open Galaxy graph" (`larp.galaxy`), the command palette, or the New-tab page:
