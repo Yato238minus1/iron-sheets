@@ -164,7 +164,7 @@ fn theme_rebuild_and_startup_timing() {
             &s.settings.snippets,
             (s.config_gen, s.settings_gen),
         );
-        s.ui.theme.refresh(&ctx, eff, s.settings_gen);
+        s.ui.theme.refresh(&ctx, eff, s.settings_gen, None);
     }
     eprintln!(
         "THEME rebuild (sepia): {:.3} ms",
@@ -194,6 +194,8 @@ fn every_theme_has_a_light_and_a_dark_variant() {
         ("sepia", ThemePref::Dark, Some(Rgba::rgb(0x19, 0x13, 0x07))),
         ("fjord", ThemePref::Dark, Some(Rgba::rgb(0x1f, 0x23, 0x2b))),
         ("fjord", ThemePref::Light, None),
+        ("rose", ThemePref::Dark, Some(Rgba::rgb(0x00, 0x00, 0x00))),
+        ("rose", ThemePref::Light, Some(Rgba::rgb(0xfa, 0xf7, 0xef))),
     ];
     for (id, mode, bg) in cases {
         let fx = Fx::new();
@@ -239,4 +241,47 @@ fn settings_split_theme_and_dark_mode_and_commands_keep_the_theme() {
     assert_eq!(st(&mut h).config.theme_file, "sepia", "the mode keeps the theme");
     assert!(!st(&mut h).ui.theme.dark);
     assert_eq!(editor_bg(&mut h), Rgba::rgb(0xf4, 0xec, 0xd8));
+}
+
+#[test]
+fn rose_theme_dark_mode_has_black_bg_gold_text_and_purple_glow() {
+    let fx = Fx::new();
+    let rich = fx.notes().join("RoseShowcase.md");
+    std::fs::write(
+        &rich,
+        "# Rosé Theme Showcase\n\n\
+         Main prose gleams in **gold** while [[Welcome]] links and *emphasis* radiate royal purple.\n\n\
+         - Item with #royal-purple tag and inline `code_sample()`\n\
+         - Check [[Ideas]] or [[Math]] for more links\n\n\
+         > Quote block with neon violet bar\n",
+    )
+    .expect("write");
+
+    let mut h = ready(&fx, |c| {
+        c.theme = ThemePref::Dark;
+        c.theme_file = "rose".into();
+        c.animations = false;
+    });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: rich,
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.view = iron_sheets_core::config::ViewMode::Source;
+        t.pending_cursor = Some(48..48);
+    }
+    settle(&mut h);
+
+    let bg = editor_bg(&mut h);
+    assert_eq!(bg, Rgba::rgb(0x00, 0x00, 0x00));
+    let theme = &st(&mut h).ui.theme;
+    assert_eq!(theme.editor.text, egui::Color32::from_rgb(0xD4, 0xAF, 0x37));
+    assert_eq!(theme.accent_glow, Some(egui::Color32::from_rgb(0x73, 0x00, 0xff)));
+    assert_eq!(theme.editor.glow_color, Some(egui::Color32::from_rgb(0x73, 0x00, 0xff)));
+    assert_eq!(theme.editor.marker, egui::Color32::from_rgb(0x73, 0x00, 0xff));
+
+    let shot_path = shot(&mut h, "theme_rose");
+    assert!(shot_path.exists());
 }

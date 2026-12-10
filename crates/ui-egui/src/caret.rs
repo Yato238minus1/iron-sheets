@@ -72,6 +72,7 @@ pub struct Look {
     pub trail_opacity: f32,
     pub trail_width: f32,
     pub color: Option<egui::Color32>,
+    pub glow: Option<egui::Color32>,
     pub blink: bool,
 }
 
@@ -164,16 +165,35 @@ impl Caret {
         };
         self.alpha = alpha;
         let top = p + origin.to_vec2();
+        let h = r.height();
         if alpha > 0.0 {
-            let stroke =
-                egui::Stroke::new(style.stroke.width, style.stroke.color.gamma_multiply(alpha));
-            ui.painter_at(clip)
-                .line_segment([top, top + egui::vec2(0.0, r.height())], stroke);
+            let painter = ui.painter_at(clip);
+            if let Some(gc) = look.glow {
+                let center = top + egui::vec2(0.0, h * 0.5);
+                let bw = style.stroke.width;
+                for (pad_w, pad_h, rad, mul) in [
+                    (13.0, 10.0, 7.5, 0.08),
+                    (8.0, 6.0, 5.0, 0.16),
+                    (4.5, 3.0, 3.5, 0.28),
+                    (2.0, 1.5, 2.0, 0.45),
+                ] {
+                    painter.rect_filled(
+                        egui::Rect::from_center_size(center, egui::vec2(bw + pad_w, h + pad_h)),
+                        rad,
+                        gc.gamma_multiply(alpha * mul),
+                    );
+                }
+            }
+            let core_color = match look.glow {
+                Some(_) => style.stroke.color.lerp_to_gamma(egui::Color32::WHITE, 0.35),
+                None => style.stroke.color,
+            };
+            let stroke = egui::Stroke::new(style.stroke.width, core_color.gamma_multiply(alpha));
+            painter.line_segment([top, top + egui::vec2(0.0, h)], stroke);
         }
         self.trail_len = 0.0;
         let moving = lag > 0.0 && self.tail != self.to && now < self.t0 + (dur + lag) as f64;
         let t = tail(self.tail, self.to, self.t0, now, dur + lag) + origin.to_vec2();
-        let h = r.height();
         let gap = style.stroke.width / 2.0 + TRAIL_GAP;
         let dx = t.x - top.x;
         let trailing = moving && trail_fits(self.to.y - self.tail.y, h) && dx.abs() > gap + 1.0;
@@ -181,7 +201,7 @@ impl Caret {
             self.trail_len = (top - t).length();
             let half = look.trail_width.clamp(0.0, 1.0) * h / 2.0;
             let cy = t.y + h / 2.0;
-            let col = |a: f32| style.stroke.color.gamma_multiply(a);
+            let col = |a: f32| look.glow.unwrap_or(style.stroke.color).gamma_multiply(a);
             let head =
                 col(look.trail_opacity.clamp(0.1, 1.0) * ((top.y - t.y) / h).abs().clamp(0.6, 1.0));
             let edge = top + egui::vec2(gap * dx.signum(), 0.0);

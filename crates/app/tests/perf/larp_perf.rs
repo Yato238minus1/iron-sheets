@@ -232,3 +232,48 @@ fn perf_typewriter_mode_100k_typing() {
         );
     }
 }
+
+#[test]
+fn perf_rose_glow_100k_typing() {
+    for theme_id in ["", "rose"] {
+        let fx = Fx::new();
+        let text = note_100k();
+        let p = fx.notes().join("BigRose100k.md");
+        std::fs::write(&p, &text).expect("write");
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.theme = iron_sheets_core::config::ThemePref::Dark;
+        o.config.theme_file = theme_id.into();
+        let mut h = harness(o);
+        h.state_mut()
+            .app()
+            .state
+            .indexer
+            .wait_idle(Duration::from_secs(30));
+        open(&mut h, &p);
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(Command::SetViewMode(ViewMode::Source));
+        quiet(&mut h);
+        let mid = (0..=text.len() / 2)
+            .rev()
+            .find(|&i| text.is_char_boundary(i) && text[..i].ends_with(' '))
+            .unwrap_or(0);
+        if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+            t.pending_cursor = Some(mid..mid);
+        }
+        quiet(&mut h);
+        let mut keys = Vec::new();
+        for k in 0..60 {
+            let c = if k % 6 == 5 { " " } else { "a" };
+            keys.push(frame(&mut h, vec![Event::Text(c.to_string())]));
+            frame(&mut h, vec![]);
+        }
+        eprintln!(
+            "theme {}: keystroke frame {}",
+            if theme_id.is_empty() { "default" } else { "rose   " },
+            stats(keys)
+        );
+    }
+}

@@ -3313,6 +3313,9 @@ fn paint(
         if let (Some(l), Some(p), Some(r)) = (live.as_ref(), blocks.as_mut(), lines.range(i)) {
             l.paint_labels(ui, canvas.text, r, at, &g, p);
         }
+        if let Some(gc) = env.style.glow_color {
+            paint_accent_glow(&painter, at, &g, &env.style, gc);
+        }
         painter.galley(at, Arc::clone(&g), Color32::PLACEHOLDER);
         if env.config.indent_guides
             && !lines.replaced(i)
@@ -3556,6 +3559,101 @@ fn report_scroll(
     }
 }
 
+fn is_accent_glow_color(c: Color32, s: &EditorStyle) -> bool {
+    c == s.link
+        || c == s.marker
+        || c == s.keyword
+        || c == s.tag
+        || c == s.emphasis
+        || c == s.math
+        || c == s.number
+}
+
+fn paint_accent_glow(
+    painter: &egui::Painter,
+    at: Pos2,
+    g: &Galley,
+    style: &EditorStyle,
+    gc: Color32,
+) {
+    let sections = &g.job.sections;
+    if !sections
+        .iter()
+        .any(|s| !s.byte_range.is_empty() && is_accent_glow_color(s.format.color, style))
+    {
+        return;
+    }
+    let text = g.text();
+    let len = text.len();
+    let mut cur_byte = 0usize;
+    let mut cur_char = 0usize;
+    let mut advance_to = |target: usize| -> usize {
+        let b = floor_boundary(text, target.min(len));
+        if b > cur_byte {
+            cur_char += text[cur_byte..b].chars().count();
+            cur_byte = b;
+        }
+        cur_char
+    };
+
+    let mut idx = 0usize;
+    while idx < sections.len() {
+        let s = &sections[idx];
+        if s.byte_range.is_empty() || !is_accent_glow_color(s.format.color, style) {
+            idx += 1;
+            continue;
+        }
+        let run_start = s.byte_range.start.0;
+        let mut run_end = s.byte_range.end.0;
+        idx += 1;
+        while idx < sections.len()
+            && sections[idx].byte_range.start.0 <= run_end
+            && is_accent_glow_color(sections[idx].format.color, style)
+        {
+            run_end = run_end.max(sections[idx].byte_range.end.0);
+            idx += 1;
+        }
+        if run_end <= run_start {
+            continue;
+        }
+        let c0 = advance_to(run_start);
+        let c1 = advance_to(run_end);
+        let a = g.layout_from_cursor(CCursor::new(c0));
+        let b = g.layout_from_cursor(CCursor::new(c1));
+        for ri in a.row..=b.row {
+            let Some(row) = g.rows.get(ri) else {
+                break;
+            };
+            let left = if ri == a.row {
+                row.row.x_offset(a.column)
+            } else {
+                0.0
+            };
+            let right = if ri == b.row {
+                row.row.x_offset(b.column)
+            } else {
+                row.row.size.x
+            };
+            if right <= left + 0.5 {
+                continue;
+            }
+            let top = at.y + row.pos.y;
+            let rect = Rect::from_min_max(
+                egui::pos2(at.x + row.pos.x + left, top),
+                egui::pos2(at.x + row.pos.x + right, top + row.row.size.y),
+            );
+            for (exp, rad, mul) in [
+                (6.5, 8.0, 0.055),
+                (4.0, 6.0, 0.085),
+                (2.0, 4.0, 0.12),
+                (0.5, 2.5, 0.15),
+            ] {
+                painter.rect_filled(rect.expand(exp), rad, gc.gamma_multiply(mul));
+            }
+        }
+    }
+}
+
 fn indent_guides(
     painter: &egui::Painter,
     at: egui::Pos2,
@@ -3623,6 +3721,7 @@ fn paint_carets(
         trail_opacity: cfg.caret_trail_opacity,
         trail_width: cfg.caret_trail_width,
         color: None,
+        glow: env.style.glow_color,
         blink: true,
     };
     caret.paint_row(
@@ -3765,6 +3864,7 @@ fn paint_peers(
             trail_opacity: cfg.caret_trail_opacity,
             trail_width: cfg.caret_trail_width,
             color: Some(color),
+            glow: None,
             blink: anim && ui.input(|i| i.focused),
         };
         caret.paint_row(

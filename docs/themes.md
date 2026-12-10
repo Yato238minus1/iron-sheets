@@ -19,14 +19,15 @@ Default) and `snippets` (the enabled ids); the dark mode is `theme` (`System`, `
 Configs written before the split (no `themes_rev` key) that chose a one-variant theme load with the dark mode set to
 that theme's `base`, so they look as before. A theme file with the id of a built-in replaces the built-in.
 
-Built-in themes: `high-contrast-dark`, `sepia` and `fjord` (a dark theme that sets every key below; read it with
-`iron_sheets_core::themes::BUILTIN` as a starting point).
+Built-in themes: `high-contrast-dark`, `sepia`, `fjord`, and `rose` ("Rosé", pure black background with gold text and glowing `#7300ff` neon royal-purple accents; read any of them with `iron_sheets_core::themes::BUILTIN` as a starting point).
 
 ## Theme file
 
 ```toml
 name = "Solarized-ish"   # shown in the list; default: the file name
 base = "light"           # the variant this file describes: "dark" (default) or "light"
+glow = false             # optional: enable subtle neon glow around accent tokens & caret
+glow_color = "#7300ff"   # optional glow tint in dark mode (defaults to ui_focus_ring)
 
 [colors]                 # every key is optional; keys are listed below
 accent = "#eee8d5"
