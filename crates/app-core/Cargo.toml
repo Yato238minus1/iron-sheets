@@ -41,7 +41,7 @@ quotes = []
 # Browser tabs: pages in a separate helper window process (the app binary in helper mode); this crate links no WebKit. Off by default.
 webview = ["dep:serde_json"]
 # Live collaboration on one note: a yrs (Yjs CRDT) mirror of the document (docs/plans/collaboration.md). Off by default.
-collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:getrandom"]
+collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:getrandom", "dep:ring"]
 # Sandboxed WASM plugins from `<config>/plugins` (docs/plans/plugins.md). Off by default.
 plugins = ["dep:wasmi", "dep:serde_json"]
 # Graph view of notes and links (layout in iron-sheets-core, worker and model here).
@@ -81,6 +81,8 @@ serde_json = { workspace = true, optional = true }
 yrs = { version = "0.28.2", features = ["sync"], optional = true } # sync: updates decoded on the network threads are Send
 # P2P QUIC (dial by public key, hole punching, relay fallback) for `collab`; ring TLS, no metrics or port mapping.
 iroh = { version = "1.5.0", default-features = false, features = ["tls-ring"], optional = true }
+# The share password: PBKDF2 key and HMAC proof bound to the QUIC session; the ring iroh's TLS already uses.
+ring = { version = "0.17.14", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"], optional = true }
 # Stored undo histories; also the share ticket's endpoint address (iroh's serde types).
 postcard = { workspace = true }

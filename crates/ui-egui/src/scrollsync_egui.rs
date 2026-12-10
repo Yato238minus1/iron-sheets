@@ -57,6 +57,7 @@ pub fn scroll_pane_viewport<R>(
     let shown_moved = forced.is_none() && !shown_clamped && (shown - scroll.shown).abs() > 0.01;
     scroll.user_scrolled =
         shown_moved || (forced.is_none() || input) && !clamped && (off - expected).abs() > 0.01;
+    scroll.touched |= scroll.user_scrolled;
     scroll.clamped = clamped && !input;
     scroll.shown = shown;
     scroll.last_offset = off;

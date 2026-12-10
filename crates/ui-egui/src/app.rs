@@ -652,7 +652,7 @@ impl App {
         dialogs::show(ctx, &mut st.dialogs, &mut st.commands);
         crate::regex_help::show(ctx, &mut st.ui.regex_help);
         #[cfg(feature = "collab")]
-        crate::collab::show(ctx, st);
+        crate::collab::popups(ctx, st);
         if self.frames > 3 || !crate::aux_window::is_native(ctx) {
             let was_shown = st.settings.open;
             crate::settings::show(ctx, st);

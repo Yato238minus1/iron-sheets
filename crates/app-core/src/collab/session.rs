@@ -11,6 +11,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use yrs::updates::encoder::Encode;
 
+mod talk;
+pub use talk::{
+    ChatMsg, Comment, Draft, MAX_CHAT, MAX_COMMENTS, MAX_PDF_BYTES, MAX_REPLIES,
+    MAX_SESSION_NOTES, PLACE_BUDGET, PdfKey, TALK_PER_SEC, pdf_comments, pdf_key, pdf_key_failed, pdf_session,
+};
+
 pub const PRESENCE_EVERY: Duration = Duration::from_millis(50);
 pub const MAX_FOLDER_FILES: usize = 500;
 const PACE: Duration = Duration::from_millis(20);
@@ -29,6 +35,7 @@ pub struct Peer {
     pub name: String,
     pub color: [u8; 3],
     pub item: Option<u32>,
+    pub top: Option<u32>,
     pub sel: Option<(usize, usize)>,
     pub version: u64,
     sticky: Option<(yrs::StickyIndex, yrs::StickyIndex)>,
@@ -45,8 +52,21 @@ pub enum Op {
     Join(String),
     Retry(u64),
     Stop(u64),
+    Keep(u64),
     StopActive,
+    StopPath(PathBuf),
     CopyTicket,
+    CopyLink(u64),
+    Follow(u64, u64),
+    Unfollow,
+    Chat(u64, String),
+    StartComment,
+    CommentPdf(PathBuf, Vec<(u32, [f32; 4])>, bool),
+    PostComment,
+    CancelComment,
+    Reply(u64, u64, String),
+    Resolve(u64, u64),
+    ShowComment(u64, u64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +75,7 @@ pub enum Conn {
     Waiting,
     Connected,
     PeerLeft(String),
+    Ended,
     Failed(String),
 }
 
@@ -68,6 +89,7 @@ pub struct Session {
     pub truncated: bool,
     pub conn: Conn,
     pub ticket: Option<String>,
+    pub password: Option<String>,
     note: [u8; 16],
     token: [u8; 16],
     key: [u8; 32],
@@ -79,9 +101,17 @@ pub struct Session {
     inbox: Vec<Presence>,
     taken: Option<Instant>,
     sent: Option<Sent>,
+    refused: bool,
+    joined: bool,
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
     next_item: u32,
+    pub chat: std::collections::VecDeque<ChatMsg>,
+    pub unread: usize,
+    pub comments: Vec<Comment>,
+    pub comments_gen: u64,
+    chat_seq: u64,
+    talk: (Instant, usize),
 }
 
 struct Remote {
@@ -89,27 +119,48 @@ struct Remote {
     answered: Vec<u32>,
     wanted: std::collections::VecDeque<(u32, Vec<u8>)>,
     id: Option<u64>,
+    talk: (Instant, usize),
 }
 
 struct Sent {
     at: Instant,
     item: Option<u32>,
+    top: Option<u32>,
     sel: Option<(usize, usize)>,
     version: u64,
     name: String,
     color: [u8; 3],
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Following {
+    pub session: u64,
+    pub peer: u64,
+    pub name: String,
+    opened: Option<u32>,
+    opened_at: Option<Instant>,
+    on_note: bool,
+    applied: Option<(u32, u32)>,
+}
+
 #[derive(Default)]
 pub struct Collab {
     pub sessions: Vec<Session>,
-    pub panel: bool,
     pub join_text: String,
+    pub join_password: String,
     pub join_error: Option<String>,
     pub join_focus: bool,
+    pub password: String,
+    pub ask_end: Vec<u64>,
+    pub follow: Option<Following>,
     pub transport: Option<Arc<dyn Transport>>,
     pub me: u64,
     pub picking: Option<Receiver<Option<PathBuf>>>,
+    pub draft: Option<Draft>,
+    pub focus: Option<u64>,
+    pub chat_input: std::collections::HashMap<u64, String>,
+    pub reply_input: String,
+    pub pdf_keys: talk::PdfKeys,
     next_id: u64,
     added_root: Option<(String, PathBuf)>,
 }
@@ -141,17 +192,15 @@ impl Session {
         self.forget_peer();
         self.conn = Conn::Connecting;
         let ev = Events { tx, waker };
+        let auth = wire::Auth {
+            note: self.note,
+            token: self.token,
+            password: self.password.clone(),
+        };
         self.link = Some(if self.host {
-            t.listen(
-                self.key,
-                wire::Auth {
-                    note: self.note,
-                    token: self.token,
-                },
-                ev,
-            )
+            t.listen(self.key, auth, ev)
         } else {
-            t.dial(&self.addr, ev)
+            t.dial(&self.addr, Some(auth), ev)
         });
         self.rx = Some(rx);
     }
@@ -167,6 +216,7 @@ impl Session {
             truncated: false,
             conn: Conn::Connecting,
             ticket: None,
+            password: None,
             note: [0; 16],
             token: [0; 16],
             key: [0; 32],
@@ -178,9 +228,17 @@ impl Session {
             inbox: Vec::new(),
             taken: None,
             sent: None,
+            refused: false,
+            joined: false,
             files: Vec::new(),
             dirs: Vec::new(),
             next_item: 0,
+            chat: Default::default(),
+            unread: 0,
+            comments: Vec::new(),
+            comments_gen: 0,
+            chat_seq: 0,
+            talk: (Instant::now(), 0),
         }
     }
 
@@ -232,11 +290,9 @@ impl Session {
             return;
         }
         if self.host {
-            let Some(r) = self.remote(link) else { return };
-            if r.id.is_some_and(|id| id != p.id) {
+            if !self.claim(link, Some(p.id)) {
                 return;
             }
-            r.id = Some(p.id);
             self.send_except(Some(link), &Frame::Presence(p.clone()));
         }
         match self.inbox.iter_mut().find(|q| q.id == p.id) {
@@ -296,7 +352,7 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
     };
     match op {
         Op::OpenPanel => {
-            st.collab.panel = true;
+            open_panel(st);
             st.collab.join_focus = true;
         }
         Op::Share => match active_real(st) {
@@ -315,25 +371,76 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
                     .error(tr("Cannot share: save the note as a file first")),
             }
         }
-        op @ (Op::PickFolder | Op::CopyTicket) => return Some(Command::Collab(op)),
+        op @ (Op::PickFolder | Op::CopyTicket | Op::CopyLink(_)) => {
+            return Some(Command::Collab(op));
+        }
         Op::Join(ticket) => {
-            st.collab.panel = true;
-            match join(st, &ticket) {
+            open_panel(st);
+            let password = std::mem::take(&mut st.collab.join_password);
+            match join(st, &ticket, Some(&password)) {
                 Ok(()) => {
                     st.collab.join_text.clear();
                     st.collab.join_error = None;
                 }
-                Err(e) => st.collab.join_error = Some(e),
+                Err(e) => {
+                    st.collab.join_text = wire::ticket_text(&ticket).to_string();
+                    st.collab.join_password = password;
+                    st.collab.join_error = Some(e);
+                }
             }
         }
         Op::Retry(id) => retry(st, id),
         Op::Stop(id) => stop(st, id),
+        Op::Keep(id) => keep(st, id),
+        Op::StopPath(p) => match st
+            .collab
+            .sessions
+            .iter()
+            .find(|s| s.host && (s.path == p || (!s.folder && s.item_of(&p).is_some())))
+        {
+            Some(s) => stop(st, s.id),
+            None => st.status.error(tr("The active note is not shared")),
+        },
+        Op::Follow(session, peer) => follow(st, session, peer),
+        Op::Unfollow => unfollow(st, None),
         Op::StopActive => match active_session(st).map(|s| s.id) {
             Some(id) => stop(st, id),
             None => st.status.error(tr("The active note is not shared")),
         },
+        Op::Chat(id, text) => talk::chat(st, id, &text),
+        Op::StartComment if active_pdf(st) => return Some(Command::Collab(Op::StartComment)),
+        Op::StartComment => talk::start_comment(st),
+        Op::CommentPdf(path, rects, highlight) => talk::comment_pdf(st, &path, rects, highlight),
+        Op::PostComment => talk::post_draft(st),
+        Op::CancelComment => st.collab.draft = None,
+        Op::Reply(s, id, text) => talk::reply(st, s, id, &text),
+        Op::Resolve(s, id) => talk::resolve(st, s, id),
+        Op::ShowComment(_, id) => {
+            open_panel(st);
+            st.collab.focus = Some(id);
+        }
     }
     None
+}
+
+fn active_pdf<U>(st: &AppState<U>) -> bool {
+    st.tabs.active_path().is_some_and(|p| {
+        iron_sheets_core::FileKind::from_path(p) == iron_sheets_core::FileKind::Pdf
+    })
+}
+
+fn open_panel<U>(st: &mut AppState<U>) {
+    st.commands
+        .push(Command::SetSidebarView(crate::state::SidebarView::Collab));
+}
+
+fn take_password<U>(st: &mut AppState<U>) -> Option<String> {
+    let p = std::mem::take(&mut st.collab.password);
+    Some(p.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+pub fn link_of(s: &Session) -> Option<String> {
+    s.ticket.as_deref().map(wire::join_link)
 }
 
 fn active_real<U>(st: &AppState<U>) -> Option<PathBuf> {
@@ -362,11 +469,43 @@ pub fn ticket_to_copy<U>(st: &AppState<U>) -> Option<String> {
 pub fn stop<U>(st: &mut AppState<U>, id: u64) {
     if let Some(i) = st.collab.sessions.iter().position(|s| s.id == id) {
         let s = st.collab.sessions.remove(i);
+        forget(st, id);
         leave(st, s);
     }
 }
 
+fn forget<U>(st: &mut AppState<U>, id: u64) {
+    st.collab.ask_end.retain(|&a| a != id);
+    if st.collab.draft.as_ref().is_some_and(|d| d.session == id) {
+        st.collab.draft = None;
+    }
+    st.collab.chat_input.remove(&id);
+    if st.collab.follow.as_ref().is_some_and(|f| f.session == id) {
+        st.collab.follow = None;
+    }
+}
+
+fn keep<U>(st: &mut AppState<U>, id: u64) {
+    let Some(i) = st.collab.sessions.iter().position(|s| s.id == id) else {
+        return;
+    };
+    let s = st.collab.sessions.remove(i);
+    forget(st, id);
+    for it in &s.items {
+        if let Some(d) = st.docs.get_mut(&it.path) {
+            d.unshare();
+        }
+    }
+    st.status.info(fill(
+        tr("{name}: your copy stays in {path}"),
+        &[("name", &s.name()), ("path", &s.path.display().to_string())],
+    ));
+}
+
 fn leave<U>(st: &mut AppState<U>, s: Session) {
+    if s.host {
+        s.send(Frame::Ended(None));
+    }
     for it in &s.items {
         if let Some(d) = st.docs.get_mut(&it.path) {
             d.unshare();
@@ -437,7 +576,7 @@ fn fits(path: &Path) -> bool {
 }
 
 fn share_file<U>(st: &mut AppState<U>, path: PathBuf) {
-    st.collab.panel = true;
+    open_panel(st);
     if session_of(&st.collab, &path).is_some() {
         return;
     }
@@ -455,11 +594,20 @@ fn share_file<U>(st: &mut AppState<U>, path: PathBuf) {
 }
 
 fn host<U>(st: &mut AppState<U>, mut s: Session) {
-    let ids = transport(&mut st.collab)
-        .and_then(|t| Ok((t, wire::random()?, wire::random()?, wire::random()?)));
+    let short = st.collab.password.trim().chars().count();
+    let ids = if (1..wire::MIN_PASSWORD).contains(&short) {
+        Err(fill(
+            tr("the password needs at least {n} characters"),
+            &[("n", &wire::MIN_PASSWORD.to_string())],
+        ))
+    } else {
+        transport(&mut st.collab)
+            .and_then(|t| Ok((t, wire::random()?, wire::random()?, wire::random()?)))
+    };
     match ids {
         Ok((t, note, token, key)) => {
             (s.note, s.token, s.key) = (note, token, key);
+            s.password = take_password(st);
             s.start(&*t, st.waker.clone());
             add(st, s);
         }
@@ -533,7 +681,7 @@ pub fn shareable(p: &Path) -> bool {
 }
 
 fn share_folder<U>(st: &mut AppState<U>, dir: PathBuf) {
-    st.collab.panel = true;
+    open_panel(st);
     if st
         .collab
         .sessions
@@ -635,8 +783,13 @@ fn add<U>(st: &mut AppState<U>, mut s: Session) {
     c.sessions.push(s);
 }
 
-fn join<U>(st: &mut AppState<U>, ticket: &str) -> Result<(), String> {
+fn join<U>(st: &mut AppState<U>, ticket: &str, password: Option<&str>) -> Result<(), String> {
     let t = Ticket::parse(ticket)?;
+    let ticket = wire::ticket_text(ticket);
+    let password = password.map(str::trim).filter(|p| !p.is_empty());
+    if t.password && password.is_none() {
+        return Err(tr("This share needs a password: enter it and press Join").into());
+    }
     if st
         .collab
         .sessions
@@ -677,8 +830,8 @@ fn join<U>(st: &mut AppState<U>, ticket: &str) -> Result<(), String> {
         });
         s
     };
-    (s.ticket, s.note, s.token, s.addr) =
-        (Some(ticket.trim().to_string()), t.note, t.token, t.addr);
+    (s.ticket, s.note, s.token, s.addr) = (Some(ticket.to_string()), t.note, t.token, t.addr);
+    s.password = password.filter(|_| t.password).map(str::to_string);
     s.start(&*net, st.waker.clone());
     add(st, s);
     if !st
@@ -773,11 +926,13 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
             Err(e) => s.fail(e),
         }
     } else if let Some(ticket) = s.ticket.clone() {
-        match join(st, &ticket) {
+        let password = s.password.clone();
+        match join(st, &ticket, password.as_deref()) {
             Ok(()) => {
                 let old = st.collab.sessions.remove(i);
                 if let Some(n) = st.collab.sessions.last_mut() {
                     n.files.extend(old.files);
+                    n.joined |= old.joined;
                     n.dirs.splice(0..0, old.dirs);
                 }
             }
@@ -787,6 +942,7 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
 }
 
 pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
+    talk::poll_keys(&mut st.collab);
     if let Some(rx) = &st.collab.picking
         && let Ok(picked) = rx.try_recv()
     {
@@ -796,6 +952,8 @@ pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
         }
     }
     let mut notices: Vec<(String, u64)> = Vec::new();
+    let mut gone: Vec<u64> = Vec::new();
+    let mut refused: Vec<(u64, String)> = Vec::new();
     let me = Me {
         id: st.collab.me,
         config: &st.config,
@@ -807,8 +965,23 @@ pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
         if let Some(d) = poll_one(s, &mut st.docs, &mut st.status, &me) {
             next = Some(next.map_or(d, |n| n.min(d)));
         }
+        s.joined |= s.conn == Conn::Connected;
+        if std::mem::take(&mut s.refused)
+            && !s.joined
+            && let Conn::Failed(why) = &s.conn
+        {
+            refused.push((s.id, why.clone()));
+            continue;
+        }
         if s.conn != before {
             match &s.conn {
+                Conn::Ended => {
+                    st.status.info(fill(
+                        tr("{name}: the host stopped sharing"),
+                        &[("name", &name(&s.path))],
+                    ));
+                    gone.push(s.id);
+                }
                 Conn::Failed(why) => notices.push((
                     fill(
                         tr("{name} could not sync: {reason}"),
@@ -846,6 +1019,25 @@ pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
             st.notify(text, Some((tr("Show"), Command::Collab(Op::OpenPanel))), 10);
         }
     }
+    for id in gone {
+        match st.config.collab_on_end.as_str() {
+            "delete" => stop(st, id),
+            "keep" => keep(st, id),
+            _ => st.collab.ask_end.push(id),
+        }
+    }
+    for (id, why) in refused {
+        let Some(s) = st.collab.sessions.iter().find(|s| s.id == id) else {
+            continue;
+        };
+        let ticket = s.ticket.clone().unwrap_or_default();
+        stop(st, id);
+        open_panel(st);
+        (st.collab.join_text, st.collab.join_error) = (ticket, Some(why));
+    }
+    if let Some(d) = follow_step(st) {
+        next = Some(next.map_or(d, |n| n.min(d)));
+    }
     next
 }
 
@@ -855,24 +1047,40 @@ struct Me<'a> {
     tabs: &'a crate::tabs::Tabs,
 }
 
-fn ended(s: &Session, docs: &DocStore) -> Option<String> {
-    s.items.iter().find_map(|it| {
-        match docs.get(&it.path) {
-            Some(d) if d.is_shared() => None,
-            None => Some(tr("the note was closed").to_string()),
-            Some(d) => Some(
-                d.collab_ended()
+fn ended(s: &Session, docs: &DocStore) -> Vec<(u32, String)> {
+    s.items
+        .iter()
+        .filter_map(|it| {
+            let why = match docs.get(&it.path) {
+                Some(d) if d.is_shared() => return None,
+                None => tr("the note was closed").to_string(),
+                Some(d) => d
+                    .collab_ended()
                     .map_or(tr("sharing ended").to_string(), |e| e.to_string()),
-            ),
-        }
-        .map(|why| {
-            if s.folder {
-                format!("{}: {why}", it.rel)
-            } else {
-                why
-            }
+            };
+            Some((
+                it.id,
+                if s.folder {
+                    format!("{}: {why}", it.rel)
+                } else {
+                    why
+                },
+            ))
         })
-    })
+        .collect()
+}
+
+fn drop_item(s: &mut Session, docs: &mut DocStore, id: u32) -> Option<Item> {
+    let i = s.items.iter().position(|it| it.id == id)?;
+    let it = s.items.remove(i);
+    if let Some(d) = docs.get_mut(&it.path) {
+        d.unshare();
+    }
+    s.clear_comments(|c| c.item() != Some(id));
+    s.peers.iter_mut().filter(|p| p.item == Some(id)).for_each(|p| {
+        (p.item, p.sel, p.top) = (None, None, None);
+    });
+    Some(it)
 }
 
 fn poll_one(
@@ -886,8 +1094,27 @@ fn poll_one(
         s.rx.as_ref()
             .map(|rx| rx.try_iter().collect())
             .unwrap_or_default();
-    if let Some(why) = ended(s, docs) {
-        if !matches!(s.conn, Conn::Failed(_)) {
+    if s.conn == Conn::Ended {
+        return None;
+    }
+    let gone = ended(s, docs);
+    let failed = matches!(s.conn, Conn::Failed(_));
+    if s.folder && !failed && !gone.is_empty() && gone.len() < s.items.len() {
+        for (id, why) in gone {
+            drop_item(s, docs, id);
+            if s.host {
+                s.send(Frame::Ended(Some(id)));
+            }
+            status.info(fill(
+                tr("{name}: no longer shared: {reason}"),
+                &[("name", &name(&s.path)), ("reason", &why)],
+            ));
+        }
+    } else if let Some((_, why)) = gone.into_iter().next() {
+        if !failed {
+            if s.host {
+                s.send(Frame::Ended(None));
+            }
             s.fail(why);
         }
         return None;
@@ -904,6 +1131,7 @@ fn poll_one(
                         note: s.note,
                         token: s.token,
                         folder: s.folder,
+                        password: s.password.is_some(),
                         name: name(&s.path),
                         addr,
                     }
@@ -913,16 +1141,13 @@ fn poll_one(
             }
             NetEvent::Connected(p) if !s.host => {
                 s.forget_peer();
+                s.clear_comments(|_| false);
                 s.remotes.push(Remote {
                     link: p,
                     answered: Vec::new(),
                     wanted: Default::default(),
                     id: None,
-                });
-                s.send(Frame::Hello {
-                    version: wire::VERSION,
-                    note: s.note,
-                    token: s.token,
+                    talk: (Instant::now(), 0),
                 });
                 for it in &s.items {
                     if let Some(sv) = sv_of(docs, it) {
@@ -936,6 +1161,7 @@ fn poll_one(
                     answered: Vec::new(),
                     wanted: Default::default(),
                     id: None,
+                    talk: (Instant::now(), 0),
                 });
                 s.conn = Conn::Connected;
                 s.sent = None;
@@ -954,11 +1180,13 @@ fn poll_one(
                     name: q.name.clone(),
                     color: q.color,
                     item: q.item,
+                    top: q.top,
                     sel: q.sticky.clone(),
                 });
                 for q in known.chain(s.inbox.iter().cloned()) {
                     s.send_to(p, &Frame::Presence(q));
                 }
+                s.send_comments_to(p);
             }
             NetEvent::Frame(p, f) if s.remotes.iter().any(|r| r.link == p) => match f {
                 Incoming::Sv(i, _) if s.remote(p).is_some_and(|r| r.answered.contains(&i)) => {}
@@ -1019,9 +1247,38 @@ fn poll_one(
                 }
                 Incoming::Update(i, u) if s.item(i).is_some() => updates.push((p, i, u)),
                 Incoming::Refused(why) if !s.host => {
-                    s.fail(fill(tr("the host refused: {reason}"), &[("reason", &why)]))
+                    s.refused = [wire::WRONG_PASSWORD, wire::TOO_MANY].contains(&why.as_str());
+                    s.fail(fill(
+                        tr("the host refused: {reason}"),
+                        &[("reason", &refusal(&why))],
+                    ))
+                }
+                Incoming::Ended(None) if !s.host => {
+                    for it in &s.items {
+                        if let Some(d) = docs.get_mut(&it.path) {
+                            d.unshare();
+                        }
+                    }
+                    s.link = None;
+                    s.rx = None;
+                    s.forget_peer();
+                    s.clear_comments(|_| false);
+                    s.conn = Conn::Ended;
+                    return None;
+                }
+                Incoming::Ended(Some(i)) if !s.host => {
+                    if let Some(it) = drop_item(s, docs, i) {
+                        status.info(fill(
+                            tr("{name}: the host stopped sharing {file}"),
+                            &[("name", &name(&s.path)), ("file", &it.rel)],
+                        ));
+                    }
                 }
                 Incoming::Presence(q) if s.conn == Conn::Connected => s.take_presence(p, q, me.id),
+                Incoming::Chat(n) if s.conn == Conn::Connected => s.take_talk(p, Frame::Chat(n), me),
+                Incoming::Comment(op) if s.conn == Conn::Connected => {
+                    s.take_talk(p, Frame::Comment(op), me)
+                }
                 Incoming::Left(id) if !s.host => {
                     s.peers.retain(|q| q.id != id);
                     s.inbox.retain(|q| q.id != id);
@@ -1031,7 +1288,10 @@ fn poll_one(
                 | Incoming::Files(_)
                 | Incoming::Refused(_)
                 | Incoming::Presence(_)
-                | Incoming::Left(_) => {}
+                | Incoming::Left(_)
+                | Incoming::Ended(_)
+                | Incoming::Chat(_)
+                | Incoming::Comment(_) => {}
             },
             NetEvent::Frame(..) => {}
             NetEvent::Presence(p, slot) => {
@@ -1099,7 +1359,8 @@ fn poll_one(
             }
         }
     }
-    let waiting = answer(s, docs, status);
+    let placing = s.place_comments(docs);
+    let waiting = answer(s, docs, status) || placing;
     let connected = s.conn == Conn::Connected;
     for it in &s.items {
         let own = docs
@@ -1128,6 +1389,7 @@ fn poll_one(
                         name: p.name,
                         color: p.color,
                         item: p.item.filter(|&i| s.items.iter().any(|it| it.id == i)),
+                        top: p.top,
                         sel: None,
                         version: u64::MAX,
                         sticky: p.sel,
@@ -1161,14 +1423,16 @@ fn poll_one(
     let mine = local_sel(me.tabs, &s.items, docs);
     let color = my_color(me.config);
     let item = mine.map(|m| m.0);
+    let top = mine.and_then(|m| m.2);
     let doc = mine
-        .and_then(|(i, _)| s.item(i))
+        .and_then(|(i, ..)| s.item(i))
         .and_then(|it| docs.get(&it.path));
     let sel = mine.and_then(|m| m.1);
     let due = match &s.sent {
         None => Some(now),
         Some(l) => {
             let moved = l.item != item
+                || l.top != top
                 || doc.is_some_and(|d| map(d, l.sel, l.version) != sel)
                 || l.name != me.config.collab_name
                 || l.color != color;
@@ -1185,11 +1449,13 @@ fn poll_one(
                 name: my_name(me.config),
                 color,
                 item,
+                top,
                 sel: sticky,
             }));
             s.sent = Some(Sent {
                 at: now,
                 item,
+                top,
                 sel,
                 version: doc.map_or(0, |d| d.version),
                 name: me.config.collab_name.clone(),
@@ -1252,22 +1518,149 @@ fn map(doc: &crate::docs::Doc, sel: Option<(usize, usize)>, since: u64) -> Optio
     Some((s.primary().anchor, s.primary().head))
 }
 
+type Mine = (u32, Option<(usize, usize)>, Option<u32>);
+
 fn local_sel(
     tabs: &crate::tabs::Tabs,
     items: &[Item],
     docs: &DocStore,
-) -> Option<(u32, Option<(usize, usize)>)> {
+) -> Option<Mine> {
     let item = |p: &Path| items.iter().find(|it| it.path == p).map(|it| it.id);
-    let t = tabs
-        .active_tab()
-        .filter(|t| item(&t.path).is_some())
-        .or_else(|| tabs.tabs.iter().find(|t| item(&t.path).is_some()))?;
+    let active = tabs.active_tab().filter(|t| item(&t.path).is_some());
+    let t = active.or_else(|| tabs.tabs.iter().find(|t| item(&t.path).is_some()))?;
     let id = item(&t.path)?;
     let sel = docs
         .get(&t.path)
         .and_then(|d| d.map_selections(t.sel_version, &t.sel))
         .map(|s| (s.primary().anchor, s.primary().head));
-    Some((id, sel))
+    Some((id, sel, active.and_then(top_line)))
+}
+
+pub fn top_line(t: &crate::tabs::Tab) -> Option<u32> {
+    let (a, b) = (&t.editor_scroll, &t.preview_scroll);
+    let (first, second) = if t.view == iron_sheets_core::config::ViewMode::Preview {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let pane = [first, second].into_iter().find(|p| !p.map.is_empty())?;
+    Some(pane.map.line_for_y(pane.shown).max(0.0) as u32)
+}
+
+fn refusal(why: &str) -> String {
+    match why {
+        wire::WRONG_PASSWORD => tr("wrong password").into(),
+        wire::TOO_MANY => tr("too many wrong passwords: wait a minute and try again").into(),
+        wire::NOT_A_HELLO => {
+            tr("the host runs an older version of iron sheets: both sides need the same version")
+                .into()
+        }
+        wire::OLD_PEER => {
+            tr("this share needs a newer version of iron sheets: update it to join").into()
+        }
+        _ => why.to_string(),
+    }
+}
+
+fn follow<U>(st: &mut AppState<U>, session: u64, peer: u64) {
+    let Some(p) = st
+        .collab
+        .sessions
+        .iter()
+        .find(|s| s.id == session)
+        .and_then(|s| s.peers.iter().find(|p| p.id == peer))
+    else {
+        return;
+    };
+    st.status.info(fill(
+        tr("Following {name}: scroll or press Esc to stop"),
+        &[("name", &p.name)],
+    ));
+    st.collab.follow = Some(Following {
+        session,
+        peer,
+        name: p.name.clone(),
+        opened: None,
+        opened_at: None,
+        on_note: false,
+        applied: None,
+    });
+}
+
+pub fn unfollow<U>(st: &mut AppState<U>, why: Option<&str>) {
+    if let Some(f) = st.collab.follow.take() {
+        st.status.info(fill(
+            why.unwrap_or(tr("Stopped following {name}")),
+            &[("name", &f.name)],
+        ));
+    }
+}
+
+pub const FOLLOW_OPEN_WAIT: Duration = Duration::from_secs(2);
+
+fn follow_step<U>(st: &mut AppState<U>) -> Option<Duration> {
+    let f = st.collab.follow.as_mut()?;
+    let peer = st
+        .collab
+        .sessions
+        .iter()
+        .find(|s| s.id == f.session && matches!(s.conn, Conn::Connected))
+        .and_then(|s| {
+            let p = s.peers.iter().find(|p| p.id == f.peer)?;
+            Some((p.item.and_then(|i| Some((i, s.item(i)?.path.clone()))), p.top))
+        });
+    let Some((at, top)) = peer else {
+        unfollow(st, Some(tr("{name} left: stopped following")));
+        return None;
+    };
+    let (item, path) = at?;
+    let active = st.tabs.active_tab().map(|t| t.path.clone());
+    if active.as_deref() != Some(path.as_path()) {
+        if f.on_note && f.opened == Some(item) {
+            unfollow(st, None);
+            return None;
+        }
+        if f.opened != Some(item) {
+            (f.opened, f.opened_at, f.on_note, f.applied) =
+                (Some(item), Some(Instant::now()), false, None);
+            st.commands.push(Command::OpenPath {
+                path,
+                new_tab: false,
+                line: None,
+            });
+            return Some(FOLLOW_OPEN_WAIT);
+        }
+        let waited = f.opened_at.map_or(Duration::ZERO, |t| t.elapsed());
+        if waited >= FOLLOW_OPEN_WAIT {
+            st.status.error(fill(
+                tr("Stopped following: could not open {file}"),
+                &[("file", &name(&path))],
+            ));
+            st.collab.follow = None;
+            return None;
+        }
+        return Some(FOLLOW_OPEN_WAIT - waited);
+    }
+    let t = st.tabs.active_tab_mut()?;
+    let touched = t.editor_scroll.touched || t.preview_scroll.touched;
+    if f.on_note && f.applied.is_some() && touched {
+        unfollow(st, None);
+        return None;
+    }
+    (f.opened, f.on_note) = (Some(item), true);
+    let top = top.filter(|&l| f.applied != Some((item, l)))?;
+    let mut done = false;
+    for pane in [&mut t.editor_scroll, &mut t.preview_scroll] {
+        if !pane.map.is_empty() {
+            pane.force = Some(pane.map.y_for_line(top as f32).max(0.0));
+            done = true;
+        }
+        pane.touched = false;
+    }
+    if done {
+        f.applied = Some((item, top));
+    }
+    None
 }
 
 fn name(p: &std::path::Path) -> String {

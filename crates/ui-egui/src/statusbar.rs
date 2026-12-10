@@ -231,15 +231,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         peers.sort_unstable();
         peers.dedup_by_key(|p| p.0);
         let names: Vec<&str> = peers.into_iter().map(|p| p.1).collect();
-        (!names.is_empty()).then(|| {
-            (
-                iron_sheets_app_core::i18n::trn("{n} person", "{n} people", names.len() + 1),
-                fill(
-                    tr("Editing with you: {names}"),
-                    &[("names", &names.join(", "))],
-                ),
-            )
-        })
+        match &state.collab.follow {
+            Some(f) => Some((
+                fill(tr("Following {name}"), &[("name", &f.name)]),
+                tr("Click, scroll or press Esc to stop following").to_string(),
+            )),
+            None => (!names.is_empty()).then(|| {
+                (
+                    iron_sheets_app_core::i18n::trn("{n} person", "{n} people", names.len() + 1),
+                    fill(
+                        tr("Editing with you: {names}"),
+                        &[("names", &names.join(", "))],
+                    ),
+                )
+            }),
+        }
     };
     #[cfg(not(feature = "collab"))]
     let collab: Option<(String, String)> = None;
@@ -444,9 +450,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 let clicked = ui.small_button(label).on_hover_text(tip).clicked();
                 #[cfg(feature = "collab")]
                 if clicked {
-                    out.push(Command::Collab(
-                        iron_sheets_app_core::collab::session::Op::OpenPanel,
-                    ));
+                    use iron_sheets_app_core::collab::session::Op;
+                    out.push(Command::Collab(if state.collab.follow.is_some() {
+                        Op::Unfollow
+                    } else {
+                        Op::OpenPanel
+                    }));
                 }
                 #[cfg(not(feature = "collab"))]
                 let _ = clicked;

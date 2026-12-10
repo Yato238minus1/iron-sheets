@@ -88,7 +88,7 @@ On by default unless marked off. Build a subset with `--no-default-features --fe
 | `excalidraw` | `.excalidraw` viewer and embeds |
 | `pdf-view` | PDF viewer tab |
 | `webview` | browser tabs (off; Linux needs `libwebkit2gtk-4.1`) |
-| `collab` | live note sharing (off) |
+| `collab` | live note and folder sharing (off) |
 | `plugins` | sandboxed WASM plugins (off) |
 | `graph` | graph view of notes and links, coloured by tag |
 | `system-fonts` | system fallback fonts for CJK, Arabic, Indic, ... |

@@ -319,6 +319,16 @@ pub(crate) fn tab_menu(
             out.push(Command::RevealInFileManager(t.path.clone()));
             ui.close();
         }
+        #[cfg(feature = "collab")]
+        if t.path.is_file() {
+            crate::collab::share_items(
+                ui,
+                &crate::collab::marks(state),
+                (&t.path, false),
+                tr("Share this note"),
+                out,
+            );
+        }
     }
 }
 
