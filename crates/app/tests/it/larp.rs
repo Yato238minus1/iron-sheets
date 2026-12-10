@@ -116,15 +116,6 @@ fn professional_mode_turns_larp_mode_off_and_restores_it() {
     assert!(st(&mut h).modules.enabled(LARP));
     assert!(!hidden(&st(&mut h).config, "larp.galaxy"));
     assert!(h.query_by_label_contains("Reset view").is_some());
-
-    st(&mut h).ui.galaxy.paused = true;
-    h.get_by_label_contains("Classic").click();
-    for _ in 0..4 {
-        h.step();
-    }
-    assert!(st(&mut h).config.larp_galaxy_classic);
-    let classic_shot = shot(&mut h, "larp_galaxy_classic");
-    assert!(classic_shot.exists());
 }
 
 #[test]

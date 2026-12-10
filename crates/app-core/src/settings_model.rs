@@ -639,7 +639,6 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     crate::tr_noop!("Larp mode"),
                     crate::tr_noop!("    Galaxy graph"),
                     crate::tr_noop!("    Galaxy solar systems"),
-                    crate::tr_noop!("    Classic galaxy style"),
                     crate::tr_noop!("    Typewriter mode"),
                 ],
             ),
@@ -2188,15 +2187,6 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Extensions,
-        crate::tr_noop!("    Classic galaxy style"),
-        crate::tr_noop!(
-            "Larp mode: use the original classic galaxy and fiery accretion disk look"
-        ),
-        false,
-        Kind::Bool(|c| &mut c.larp_galaxy_classic),
-    ),
-    item(
-        S::Extensions,
         crate::tr_noop!("    Typewriter mode"),
         crate::tr_noop!(
             "Larp mode: hide chrome, center text, and cast an upward glow above the writing line"
@@ -2256,7 +2246,6 @@ pub(crate) struct Applied {
     module_larp: bool,
     larp_galaxy: bool,
     larp_galaxy_solar_systems: bool,
-    larp_galaxy_classic: bool,
     larp_typewriter: bool,
     ui_font_size: u32,
     anim: [bool; 6],
@@ -2306,7 +2295,6 @@ impl Applied {
             module_larp: c.module_larp,
             larp_galaxy: c.larp_galaxy,
             larp_galaxy_solar_systems: c.larp_galaxy_solar_systems,
-            larp_galaxy_classic: c.larp_galaxy_classic,
             larp_typewriter: c.larp_typewriter,
             ui_font_size: c.ui_font_size.to_bits(),
             anim: [
