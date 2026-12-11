@@ -1807,6 +1807,27 @@ reading-the-plugins-folder = Reading the plugins folder...
 reload = Reload
 settings-plugins = Settings > Plugins
 
+## crates/ui-egui/src/plugin_visual/galaxy.rs
+
+add-notes-to-populate-the-galaxy = Add notes to populate the galaxy
+building-galaxy = Building galaxy...
+filter-notes = Filter notes...
+glow = Glow
+in-n-in-out-n-out = { $in_n } in · { $out_n } out
+labels = Labels
+moon = Moon
+notes-notes-links-links = { $notes } notes · { $links } links
+notes-notes-systems-systems-links-links = { $notes } notes · { $systems } systems · { $links } links
+open-note = Open note
+pause = Pause
+planet = Planet
+play = Play
+preparing-galaxy = Preparing galaxy...
+reset-view = Reset view
+rogue-star = Rogue star
+solar-systems = Solar systems
+sun = Sun
+
 ## crates/ui-egui/src/preview/excalidraw.rs
 
 cannot-show-drawing-error = Cannot show drawing: { $error }
@@ -2285,7 +2306,6 @@ mode = Mode
 new-note-2 = New note...
 new-tab-click-to-use-it = New tab: click to use it
 open-in-system-browser = Open in system browser
-open-note = Open note
 open-tabs = Open tabs
 plugins-are-not-in-this-build = Plugins are not in this build
 preview-only = Preview only

@@ -866,3 +866,62 @@ fn sample_chess_plays_moves_by_clicking_and_writes_the_pgn() {
     settle(&mut h);
     shot(&mut h, "plugins_chess_illegal_edit");
 }
+
+#[test]
+fn plugin_galaxy_pane_renders_stars_black_hole_and_solar_systems() {
+    let fx = Fx::new();
+    let p_a = fx.notes().join("Core.md");
+    let p_b = fx.notes().join("Orbit.md");
+    let p_c = fx.notes().join("Moon.md");
+    std::fs::write(&p_a, "# Core\n\nLinks to [[Orbit]] and [[Moon]].\n").expect("write");
+    std::fs::write(&p_b, "# Orbit\n\nLinks back to [[Core]].\n").expect("write");
+    std::fs::write(&p_c, "# Moon\n\nLinks to [[Core]] and [[Orbit]].\n").expect("write");
+
+    const REPLY: &str = r#"{"pane":{"id":"galaxy","title":"Galaxy Graph","galaxy":{"solar_systems":false,"glow":1.0,"show_labels":true,"paused":true}}}"#;
+    let wasm = plugins::by_event(REPLY, REPLY);
+    plugins::install(
+        &fx.dirs(),
+        "gal",
+        "[permissions]\nread = true\nvisual = true\n[[panes]]\nid = \"galaxy\"\ntitle = \"Galaxy Graph\"\n",
+        &wasm,
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant_with_visual(&mut o.config, "gal", true, false, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1100.0, 720.0));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    wait(&mut h, "galaxy pane command", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "gal/@pane/galaxy"))
+    });
+    st(&mut h).commands.push(Command::Plugin {
+        id: "gal/@pane/galaxy".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "galaxy pane ready", |s| {
+        matches!(
+            s.modules
+                .get::<PluginHost>(PLUGINS)
+                .map(|p| p.pane("gal", "galaxy")),
+            Some(iron_sheets::core::plugins::PaneState::Ready(m)) if m.galaxy.is_some()
+        ) && s.ui.plugin_visual.galaxy.builder.latest.is_some()
+            && !s.ui.plugin_visual.galaxy.builder.in_flight
+    });
+    settle(&mut h);
+    shot(&mut h, "plugin_galaxy_pane");
+    let g = st(&mut h)
+        .ui
+        .plugin_visual
+        .galaxy
+        .builder
+        .latest
+        .as_ref()
+        .expect("galaxy graph");
+    assert!(g.nodes.len() >= 3, "nodes={}", g.nodes.len());
+    assert!(!g.edges.is_empty(), "edges={}", g.edges.len());
+}
