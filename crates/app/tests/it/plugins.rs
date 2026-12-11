@@ -975,3 +975,60 @@ fn plugin_typewriter_font_ligatures() {
         Some(&egui::FontFamily::Name("typewriter-lig".into()))
     );
 }
+
+#[test]
+fn plugin_crt_boot_and_screen_overlays() {
+    let fx = Fx::new();
+    let note = fx.notes().join("Crt.md");
+    std::fs::write(
+        &note,
+        "# CRT Diagnostics\n\nPhosphor scanline and aperture grille overlay verification.\n",
+    )
+    .expect("write");
+
+    const REPLY: &str = r##"{"effects":{"crt_boot":{"trigger_seq":1,"duration_ms":1400,"tint":"#7300ff"},"crt_screen":{"enabled":true,"scanlines":0.5,"vignette":0.45,"curvature":0.3,"flicker":0.0,"chromatic":0.25,"tint":"#7300ff"}}}"##;
+    let wasm = plugins::by_event(REPLY, REPLY);
+    plugins::install(
+        &fx.dirs(),
+        "crt",
+        "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"boot\"\ntitle = \"Boot CRT\"\n",
+        &wasm,
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant_with_visual(&mut o.config, "crt", true, false, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1000.0, 660.0));
+    open_note(&mut h, &note);
+    wait(&mut h, "crt command ready", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "crt/boot"))
+    });
+    st(&mut h).commands.push(Command::Plugin {
+        id: "crt/boot".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "crt effects active", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.visual_effects(false).crt_screen.enabled)
+    });
+
+    st(&mut h).ui.plugin_visual.crt.forced_boot_t = Some(0.28);
+    h.step();
+    shot(&mut h, "plugin_crt_boot_beam");
+
+    st(&mut h).ui.plugin_visual.crt.forced_boot_t = Some(0.62);
+    h.step();
+    shot(&mut h, "plugin_crt_boot_bloom");
+
+    st(&mut h).ui.plugin_visual.crt.forced_boot_t = None;
+    let _ = st(&mut h)
+        .ui
+        .plugin_visual
+        .crt
+        .step_boot(None, 9999.0, true);
+    settle(&mut h);
+    shot(&mut h, "plugin_crt_screen_overlay");
+    assert!(!st(&mut h).ui.plugin_visual.crt.is_boot_active());
+}
