@@ -271,3 +271,63 @@ fn perf_plugin_typewriter_100k_typing() {
         res[0].0, res[0].1, res[1].0, res[1].1
     );
 }
+
+#[test]
+fn perf_plugin_crt_overlay_frame() {
+    let mut res = Vec::new();
+    for on in [false, true] {
+        let fx = Fx::new();
+        let text = note_100k();
+        let p = fx.notes().join("Crt100k.md");
+        std::fs::write(&p, &text).expect("write");
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.animations = true;
+        if on {
+            const REPLY: &str = r##"{"effects":{"crt_screen":{"enabled":true,"scanlines":0.45,"vignette":0.35,"curvature":0.25,"flicker":0.15,"chromatic":0.20,"tint":"#7300ff"}}}"##;
+            let wasm = plugins::by_event(REPLY, REPLY);
+            plugins::install(
+                &fx.dirs(),
+                "crtp",
+                "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"on\"\ntitle = \"On\"\n",
+                &wasm,
+            );
+            plugins::grant_with_visual(&mut o.config, "crtp", true, false, true);
+        }
+        let mut h = harness(o);
+        open(&mut h, &p);
+        if on {
+            for _ in 0..40 {
+                frame(&mut h, vec![]);
+                if host(&mut h).commands().iter().any(|c| &*c.id == "crtp/on") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.state_mut().app().state.commands.push(Command::Plugin {
+                id: "crtp/on".into(),
+                arg: String::new(),
+            });
+            for _ in 0..40 {
+                frame(&mut h, vec![]);
+                if host(&mut h).visual_effects(false).crt_screen.enabled {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                host(&mut h).visual_effects(false).crt_screen.enabled,
+                "crt overlay active before frame bench"
+            );
+        }
+        quiet(&mut h);
+        let mut samples = Vec::with_capacity(60);
+        for _ in 0..60 {
+            samples.push(frame(&mut h, vec![]));
+        }
+        res.push((if on { "crt_overlay" } else { "baseline" }, stats(samples)));
+    }
+    eprintln!(
+        "[CRT overlay frame] {}={}; {}={}",
+        res[0].0, res[0].1, res[1].0, res[1].1
+    );
+}

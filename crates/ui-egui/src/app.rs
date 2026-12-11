@@ -654,6 +654,7 @@ impl App {
     }
 
     fn panels(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, root_focused: bool) {
+        let win_rect = ui.max_rect();
         let st = &mut self.state;
         #[cfg(feature = "plugins")]
         let visual_fx = {
@@ -733,6 +734,18 @@ impl App {
         pal.show(ctx, st);
         st.ui.palette = pal;
         crate::preview::popup::PagePopup::show(ctx, st);
+        #[cfg(feature = "plugins")]
+        if let Some(fx) = visual_fx.as_ref() {
+            crate::plugin_visual::crt::show(
+                ctx,
+                win_rect,
+                fx.crt_boot.as_ref(),
+                &fx.crt_screen,
+                &mut st.ui.plugin_visual.crt,
+                st.ui.has_gl,
+                st.config.animations,
+            );
+        }
         if st.perf.overlay && !(st.config.professional && st.config.pro_overlay) {
             crate::perf::collect_inflight(st);
             crate::perf::show_overlay(&st.perf, ctx);
