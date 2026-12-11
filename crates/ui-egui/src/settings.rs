@@ -1667,11 +1667,15 @@ fn plugins_row(
                                 let want = m.permissions;
                                 let g = cfg.plugins.get(&id).copied();
                                 if plugin_state == PluginState::New {
-                                    let asks = [(want.read, tr("read")), (want.write, tr("write"))]
-                                        .into_iter()
-                                        .filter_map(|(on, s)| on.then_some(s))
-                                        .collect::<Vec<_>>()
-                                        .join(", ");
+                                    let asks = [
+                                        (want.read, tr("read")),
+                                        (want.write, tr("write")),
+                                        (want.visual, tr("visual")),
+                                    ]
+                                    .into_iter()
+                                    .filter_map(|(on, s)| on.then_some(s))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
                                     if !asks.is_empty() {
                                         ui.label(fill(
                                             tr("wants: {permissions}"),
@@ -1683,6 +1687,7 @@ fn plugins_row(
                                             enabled: true,
                                             read: want.read,
                                             write: want.write,
+                                            visual: want.visual,
                                         };
                                         cfg.plugins.insert(id.clone(), grant);
                                         changed = true;
@@ -1707,6 +1712,9 @@ fn plugins_row(
                                     if want.write || n.write {
                                         ui.checkbox(&mut n.write, tr("write notes"));
                                     }
+                                    if want.visual || n.visual {
+                                        ui.checkbox(&mut n.visual, tr("visual effects"));
+                                    }
                                     if n != g {
                                         cfg.plugins.insert(id.clone(), n);
                                         changed = true;
@@ -1722,6 +1730,39 @@ fn plugins_row(
                         });
                         for line in &p.log {
                             ui.label(RichText::new(line).small().monospace().weak());
+                        }
+                        if !p.settings.is_empty() {
+                            ui.indent(egui::Id::NULL.with(("plugin_settings", &id)), |ui| {
+                                let mut last_group = String::new();
+                                for (idx, item) in p.settings.iter().enumerate() {
+                                    if !item.group.is_empty() && item.group != last_group {
+                                        if idx > 0 {
+                                            ui.add_space(4.0);
+                                        }
+                                        ui.weak(&item.group);
+                                        last_group.clone_from(&item.group);
+                                    }
+                                    if let Some(mut on) = item.checked {
+                                        if ui.checkbox(&mut on, &item.label).changed() {
+                                            commands.push(run(format!("{id}/{}", item.cmd)));
+                                        }
+                                    } else if let Some(val) = &item.value {
+                                        ui.horizontal(|ui| {
+                                            ui.label(&item.label);
+                                            if ui.button(val).clicked() {
+                                                commands.push(run(format!("{id}/{}", item.cmd)));
+                                            }
+                                        });
+                                    } else if let Some(btn) = &item.button {
+                                        ui.horizontal(|ui| {
+                                            ui.label(&item.label);
+                                            if ui.button(btn).clicked() {
+                                                commands.push(run(format!("{id}/{}", item.cmd)));
+                                            }
+                                        });
+                                    }
+                                }
+                            });
                         }
                     }
                     ui.separator();

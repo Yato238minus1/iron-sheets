@@ -779,3 +779,18 @@ export_and_import_round_trip_through_postcard_and_respect_limits}`, `undo_store:
 `docs::tests::undo_history_survives_a_new_store_unless_the_file_changed_outside`, `change_history::tests::*`, UI
 `it/history.rs` (screenshots `history_timeline`, `history_step_diff`, `history_conflict_dialog`,
 `history_after_restart`, `history_files`).
+
+### Theme neon glow & declarative plugin visual effects
+
+- External theme `glow = true` / `glow_color = "#rrggbb"` adds soft multi-ring feathered accent & caret glow in dark mode ([docs/themes.md](themes.md)).
+- Plugins with explicit `visual = true` permission can persist per-plugin state (`load_state` / `save_state`, 64 KB cap) and drive host-managed 3D Galaxy panes (`pane.galaxy`), Courier Prime typewriter font with `FontTweak`-scaled Lilex ligatures and spotlight overlay, 4-phase CRT boot and screen overlays, animated cyber code blocks (`holo`/`ember`/`cyberpunk`/`theme`), and per-token + UI color-matched glow ([docs/plugins.md](plugins.md), [adr/plugins-visual-effects.md](adr/plugins-visual-effects.md)).
+
+Measurements (2026-12-11, Linux, `--profile perf`):
+- `perf_theme_glow_100k_typing` (100 KB typing): `glow false` median 0.61 ms (p90 0.83, max 1.07 ms); `glow true` median 0.78 ms (p90 1.42, max 1.72 ms).
+- `perf_plugin_galaxy_2000_notes` (2 008 stars, 11 978 edge vertices): worker build 2.99 ms, GPU upload 1.73 ms, galaxy orbit median 4.39 ms (p90 4.78, max 6.89 ms), solar systems median 8.33 ms (p90 9.27, max 9.86 ms).
+- `perf_plugin_typewriter_100k_typing` (100 KB typing, Courier Prime + scaled ligatures + spotlight): baseline median 0.65 ms (p90 1.16, max 2.98 ms) vs spotlight median 0.86 ms (p90 1.19, max 4.04 ms).
+- `perf_plugin_crt_overlay_frame` (full-viewport CRT overlay): baseline median 0.26 ms (p90 0.32, max 0.47 ms) vs overlay median 0.33 ms (p90 0.42, max 0.80 ms).
+- `perf_plugin_color_glow_100k_typing` (100 KB typing, per-token glow): baseline median 0.62 ms (p90 0.85, max 2.52 ms) vs color glow median 0.80 ms (p90 0.97, max 2.74 ms).
+- `perf_plugin_codeblock_fx_scroll` (45 fenced code blocks, hover + wheel scroll): baseline median 0.28 ms (p90 0.38, max 0.44 ms) vs codeblock FX median 0.32 ms (p90 0.42, max 0.48 ms).
+
+Tests: `iron-sheets-core` theme tests, `iron-sheets-app-core` plugin visual/galaxy tests, `iron-sheets-ui-egui` highlight/CRT/codeblock/spotlight tests, and `crates/app/tests/it/plugins.rs` visual screenshots (`theme_rose_external`, `plugin_galaxy_pane`, `plugin_typewriter_font_ligatures`, `plugin_crt_boot_beam`, `plugin_crt_boot_bloom`, `plugin_crt_screen_overlay`, `plugin_color_glow_editor_preview`, `plugin_codeblock_holo_hover`).

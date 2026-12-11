@@ -51,6 +51,9 @@ pub struct EguiUi {
     pub regex_help: bool,
     #[cfg(feature = "graph")]
     pub graph: crate::graph::GraphUi,
+    pub has_gl: bool,
+    #[cfg(feature = "plugins")]
+    pub plugin_visual: crate::plugin_visual::PluginVisualState,
 }
 
 pub type AppState = iron_sheets_app_core::state::AppState<EguiUi>;

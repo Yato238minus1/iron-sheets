@@ -34,12 +34,23 @@ pub fn install(dirs: &AppDirs, id: &str, manifest: &str, wasm: &[u8]) {
 }
 
 pub fn grant(config: &mut AppConfig, id: &str, read: bool, write: bool) {
+    grant_with_visual(config, id, read, write, false);
+}
+
+pub fn grant_with_visual(
+    config: &mut AppConfig,
+    id: &str,
+    read: bool,
+    write: bool,
+    visual: bool,
+) {
     config.plugins.insert(
         id.to_string(),
         PluginGrant {
             enabled: true,
             read,
             write,
+            visual,
         },
     );
 }

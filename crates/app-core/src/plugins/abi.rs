@@ -12,6 +12,9 @@ pub const MAX_EDITS: usize = 1_000;
 pub const MAX_CELLS: usize = 4_096;
 pub const MAX_COLS: usize = 64;
 pub const MAX_CELL_TEXT: usize = 8;
+pub const MAX_STATE: usize = 64 << 10;
+pub const MAX_BOOT_MS: u32 = 10_000;
+pub const MAX_SETTINGS: usize = 64;
 
 pub type Span = [usize; 2];
 
@@ -81,6 +84,8 @@ pub enum HostReq {
     Links { path: String },
     Backlinks { path: String },
     Log { text: String },
+    LoadState,
+    SaveState { data: String },
 }
 
 impl HostReq {
@@ -123,7 +128,7 @@ impl HostError {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Reply {
     pub decorations: Vec<Decorations>,
@@ -135,9 +140,211 @@ pub struct Reply {
     pub panel: Option<Panel>,
     pub pane: Option<PaneReply>,
     pub invalidate_decorations: bool,
+    pub effects: Option<EffectsPatch>,
+    pub settings: Option<Vec<PluginSetting>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PluginSetting {
+    pub group: String,
+    pub label: String,
+    pub cmd: String,
+    pub checked: Option<bool>,
+    pub value: Option<String>,
+    pub button: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct EffectsPatch {
+    pub focus_spotlight: Option<FocusSpotlightSpec>,
+    pub crt_boot: Option<CrtBootSpec>,
+    pub crt_screen: Option<CrtScreenSpec>,
+    pub code_blocks: Option<CodeBlockFxSpec>,
+    pub color_glow: Option<ColorGlowSpec>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_col_w() -> f32 {
+    680.0
+}
+
+fn default_boot_ms() -> u32 {
+    1400
+}
+
+fn default_code_style() -> String {
+    "holo".to_string()
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+fn default_half() -> f32 {
+    0.5
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FocusSpotlightSpec {
+    pub enabled: bool,
+    #[serde(default = "default_col_w")]
+    pub column_width: f32,
+    pub font: Option<String>,
+    pub ligatures: Option<bool>,
+    pub tint: Option<String>,
+    #[serde(default = "default_true")]
+    pub sparkles: bool,
+    pub exit_cmd: Option<String>,
+    #[serde(default = "default_true")]
+    pub hide_chrome: bool,
+    #[serde(default = "default_half")]
+    pub center_height: f32,
+}
+
+impl Default for FocusSpotlightSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            column_width: default_col_w(),
+            font: None,
+            ligatures: None,
+            tint: None,
+            sparkles: true,
+            exit_cmd: None,
+            hide_chrome: true,
+            center_height: default_half(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct CrtBootSpec {
+    pub trigger_seq: u64,
+    #[serde(default = "default_boot_ms")]
+    pub duration_ms: u32,
+    pub tint: Option<String>,
+}
+
+impl Default for CrtBootSpec {
+    fn default() -> Self {
+        Self {
+            trigger_seq: 0,
+            duration_ms: default_boot_ms(),
+            tint: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CrtScreenSpec {
+    pub enabled: bool,
+    pub scanlines: f32,
+    pub vignette: f32,
+    pub curvature: f32,
+    pub flicker: f32,
+    pub chromatic: f32,
+    pub tint: Option<String>,
+}
+
+impl Default for CrtScreenSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scanlines: 0.35,
+            vignette: 0.35,
+            curvature: 0.25,
+            flicker: 0.15,
+            chromatic: 0.20,
+            tint: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct CodeBlockFxSpec {
+    pub enabled: bool,
+    #[serde(default = "default_code_style")]
+    pub style: String,
+    pub flicker: bool,
+    #[serde(default = "default_true")]
+    pub hover_scan: bool,
+    #[serde(default = "default_true")]
+    pub border_glow: bool,
+    #[serde(default = "default_true")]
+    pub lang_badge: bool,
+    #[serde(default = "default_true")]
+    pub copy_button: bool,
+}
+
+impl Default for CodeBlockFxSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: default_code_style(),
+            flicker: true,
+            hover_scan: true,
+            border_glow: true,
+            lang_badge: true,
+            copy_button: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ColorGlowSpec {
+    pub enabled: bool,
+    #[serde(default = "default_one")]
+    pub intensity: f32,
+    pub include_ui: bool,
+}
+
+impl Default for ColorGlowSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            intensity: 1.0,
+            include_ui: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GalaxyPaneSpec {
+    pub solar_systems: bool,
+    #[serde(default = "default_one")]
+    pub glow: f32,
+    #[serde(default = "default_true")]
+    pub show_labels: bool,
+    pub paused: bool,
+    pub filter: String,
+    pub solar_toggle_cmd: Option<String>,
+}
+
+impl Default for GalaxyPaneSpec {
+    fn default() -> Self {
+        Self {
+            solar_systems: false,
+            glow: 1.0,
+            show_labels: true,
+            paused: false,
+            filter: String::new(),
+            solar_toggle_cmd: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PaneReply {
     pub id: String,
     #[serde(flatten)]
@@ -186,7 +393,7 @@ pub struct Open {
     pub line: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Panel {
     pub title: String,
     #[serde(default)]
@@ -195,6 +402,8 @@ pub struct Panel {
     pub cols: usize,
     #[serde(default)]
     pub cells: Vec<Cell>,
+    #[serde(default)]
+    pub galaxy: Option<GalaxyPaneSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -234,6 +443,17 @@ impl Panel {
         if self.rows.iter().any(|r| r.text.chars().count() > MAX_ROW_TEXT) {
             return Err(format!("a panel row is over {MAX_ROW_TEXT} characters"));
         }
+        if let Some(g) = &self.galaxy {
+            if !pane {
+                return Err("galaxy view is shown only in a pane".to_string());
+            }
+            if !g.glow.is_finite() || !(0.0..=2.0).contains(&g.glow) {
+                return Err("galaxy glow must be between 0.0 and 2.0".to_string());
+            }
+            if g.filter.chars().count() > MAX_TITLE {
+                return Err(format!("galaxy filter is over {MAX_TITLE} characters"));
+            }
+        }
         if self.cells.is_empty() && self.cols == 0 {
             return Ok(());
         }
@@ -260,6 +480,63 @@ impl Panel {
             {
                 return Err(format!("colour {bad:?} is not #rrggbb"));
             }
+        }
+        Ok(())
+    }
+}
+
+fn check_opt_color(tint: Option<&str>, what: &str) -> Result<(), String> {
+    if let Some(s) = tint
+        && color(s).is_none()
+    {
+        return Err(format!("{what} tint {s:?} is not #rrggbb"));
+    }
+    Ok(())
+}
+
+fn check_unit(v: f32, what: &str) -> Result<(), String> {
+    if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+        return Err(format!("{what} must be between 0.0 and 1.0"));
+    }
+    Ok(())
+}
+
+impl EffectsPatch {
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(s) = &self.focus_spotlight {
+            if !s.column_width.is_finite() || !(200.0..=2000.0).contains(&s.column_width) {
+                return Err("spotlight column_width must be between 200 and 2000".to_string());
+            }
+            if let Some(f) = s.font.as_deref()
+                && !matches!(f, "default" | "typewriter")
+            {
+                return Err(format!("spotlight font {f:?} is unsupported"));
+            }
+            check_opt_color(s.tint.as_deref(), "spotlight")?;
+        }
+        if let Some(b) = &self.crt_boot {
+            if b.duration_ms > MAX_BOOT_MS {
+                return Err(format!("crt_boot duration_ms exceeds {MAX_BOOT_MS}"));
+            }
+            check_opt_color(b.tint.as_deref(), "crt_boot")?;
+        }
+        if let Some(c) = &self.crt_screen {
+            check_unit(c.scanlines, "crt_screen scanlines")?;
+            check_unit(c.vignette, "crt_screen vignette")?;
+            check_unit(c.curvature, "crt_screen curvature")?;
+            check_unit(c.flicker, "crt_screen flicker")?;
+            check_unit(c.chromatic, "crt_screen chromatic")?;
+            check_opt_color(c.tint.as_deref(), "crt_screen")?;
+        }
+        if let Some(cb) = &self.code_blocks
+            && !matches!(cb.style.as_str(), "holo" | "ember" | "cyberpunk" | "theme")
+        {
+            return Err(format!("code_blocks style {:?} is unsupported", cb.style));
+        }
+        if let Some(g) = &self.color_glow
+            && (!g.intensity.is_finite() || !(0.0..=2.0).contains(&g.intensity))
+        {
+            return Err("color_glow intensity must be between 0.0 and 2.0".to_string());
         }
         Ok(())
     }
@@ -303,6 +580,9 @@ impl Reply {
         }
         if let Some(p) = &self.pane {
             p.panel.check(true)?;
+        }
+        if let Some(fx) = &self.effects {
+            fx.check()?;
         }
         if self.edits.len() > MAX_EDITS {
             return Err(format!(
@@ -788,5 +1068,52 @@ mod tests {
             }
         }
         assert!(accepted > 100, "{accepted}");
+    }
+
+    #[test]
+    fn visual_effects_and_state_requests_validate_caps_and_ranges() {
+        let ev = Event::Start {
+            roots: vec![],
+            api: 1,
+        };
+        let ok = br##"{
+            "effects": {
+                "focus_spotlight": {"enabled": true, "column_width": 680.0, "font": "typewriter", "ligatures": true},
+                "crt_boot": {"trigger_seq": 1, "duration_ms": 1400, "tint": "#7300ff"},
+                "crt_screen": {"enabled": true, "scanlines": 0.4, "vignette": 0.3, "curvature": 0.2, "flicker": 0.1, "chromatic": 0.2},
+                "code_blocks": {"enabled": true, "style": "holo"},
+                "color_glow": {"enabled": true, "intensity": 1.2, "include_ui": true}
+            },
+            "pane": {
+                "id": "galaxy",
+                "title": "Galaxy",
+                "galaxy": {"solar_systems": true, "glow": 1.0, "show_labels": true}
+            }
+        }"##;
+        assert!(decode_reply(ok, &ev).is_ok());
+
+        let bad_panel_galaxy =
+            br#"{"panel":{"title":"Sidebar","galaxy":{"solar_systems":false,"glow":1.0}}}"#;
+        assert!(decode_reply(bad_panel_galaxy, &ev).is_err());
+
+        let bad_font = br#"{"effects":{"focus_spotlight":{"enabled":true,"font":"comic"}}}"#;
+        assert!(decode_reply(bad_font, &ev).is_err());
+
+        let bad_code = br#"{"effects":{"code_blocks":{"enabled":true,"style":"neon"}}}"#;
+        assert!(decode_reply(bad_code, &ev).is_err());
+
+        let bad_crt = br#"{"effects":{"crt_screen":{"enabled":true,"scanlines":1.5}}}"#;
+        assert!(decode_reply(bad_crt, &ev).is_err());
+
+        assert_eq!(
+            decode_req(br#"{"type":"load_state"}"#).unwrap(),
+            HostReq::LoadState
+        );
+        assert_eq!(
+            decode_req(br#"{"type":"save_state","data":"{\"ok\":true}"}"#).unwrap(),
+            HostReq::SaveState {
+                data: "{\"ok\":true}".into()
+            }
+        );
     }
 }

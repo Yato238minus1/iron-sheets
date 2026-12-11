@@ -9,6 +9,7 @@ mod live_table;
 pub use iron_sheets_app_core::editor::{find_model, floor_boundary, wiki_model};
 mod paragraphs;
 mod view;
+pub(crate) use view::paint_galley_glow;
 pub(crate) use view::request_plain_paste;
 
 use crate::command::Command;
@@ -76,6 +77,7 @@ pub struct EditorState {
     focused_embed: Option<std::path::PathBuf>,
     pub clip_html: Option<fn() -> Option<String>>,
     ghost: Option<Ghost>,
+    pub(super) spotlight_was_active: bool,
 }
 
 struct Ghost {

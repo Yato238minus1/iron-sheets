@@ -111,6 +111,7 @@ wasm = "plugin.wasm"         # default; a plain file name in the folder, at most
 [permissions]
 read = false                 # notes, the index, paths in events, panel rows that open notes
 write = false                # edits, insert at the caret, new notes
+visual = false               # declarative visual effects, 3D galaxy panes, font/shader overlays
 network = false              # true is refused
 
 [events]                     # the host sends only what you subscribe to
@@ -241,6 +242,8 @@ Paths are absolute or relative to the first root; `..` and anything outside the 
 | `{"type":"list_notes","under":null}` | `[{"path":"/notes/a.md","title":"A"}]`, sorted by path; `under` limits it to a folder | `read` |
 | `{"type":"links","path":"a.md"}` | `["/notes/b.md"]`: resolved outgoing links | `read` |
 | `{"type":"backlinks","path":"a.md"}` | the notes linking here | `read` |
+| `{"type":"load_state"}` | the last saved opaque string (or `""` if none yet) from `<plugins>/<id>/state.json` | - |
+| `{"type":"save_state","data":"..."}` | persists up to 64 KB of state to `<plugins>/<id>/state.json` and answers `null` | - |
 | `{"type":"log","text":"..."}` | `null`; the line shows in **Settings > Plugins** (last 20, 200 characters) | - |
 
 ## Panes and grids
@@ -284,3 +287,17 @@ For debugging:
 - **Per-plugin folder**: Click **Open folder** on any plugin row in **Settings > Plugins** to inspect its installed `plugin.toml` and `.wasm` directly.
 
 Work that scans many notes (the sample's panel reads up to 200 notes per event) must stay within one call's fuel; split it over several events if it grows.
+
+## Visual effects and 3D panes
+
+Plugins with `visual = true` (explicitly approved in **Settings > Plugins** and disabled whenever Professional mode blocks visual effects) may return declarative visual patches on any `Reply` or populate `pane.galaxy` for a declared dock pane. The host owns all GPU shaders, fonts, CPU fallbacks, animation timers, and layout caps — no WASM plugin ever touches raw GL handles or bypasses frame budgets.
+
+| `Reply` field | Effect |
+|---|---|
+| `effects.focus_spotlight` | Dims prose outside the active column (`column_width`), centers typing (`center_height`, default `0.5`), hides app chrome (`hide_chrome`, default `true`) for distraction-free writing, optionally switches editor font to `"typewriter"` (bundled Courier Prime + metric-matched Lilex ligatures via `FontTweak`), renders ambient dust sparkles (`sparkles`), and wires an optional `exit_cmd`. |
+| `effects.crt_boot` | One-shot 4-phase CRT power-on animation (`trigger_seq` edge-triggered, `duration_ms` clamped to 200..10 000 ms, optional `#rrggbb` `tint`), auto-started for enabled `visual = true` plugins and skippable with Esc or click; zero idle repaints once settled. |
+| `effects.crt_screen` | Non-interactive foreground phosphor overlay (`scanlines`, `vignette`, `curvature`, `flicker`, `chromatic`, optional `tint`). Zero idle repaints when `flicker == 0`. |
+| `effects.code_blocks` | Cyber/Holo fenced code block styling (`style`: `"holo"`, `"ember"`, `"cyberpunk"`, `"theme"`), hover vertical scan sweep, pulsing inset border glow, optional flicker, uppercase `lang_badge`, and `copy_button`. |
+| `effects.color_glow` | Feathered color-matched glow pills behind colored syntax tokens in both editor and preview (capped per frame), plus optional focused UI control ring glow (`include_ui`). |
+| `settings` | Optional array of grouped native controls rendered directly under the plugin in **Settings > Plugins** (`group`, `label`, `cmd`, and one of `checked`, `value`, or `button`). |
+| `pane.galaxy` | Renders the interactive 3D note-graph + Schwarzschild black hole + solar-system mode (`solar_systems`, `glow`, `show_labels`, `paused`, `filter`, `solar_toggle_cmd`), built on a background worker with GLSL 300 es / 330 core instanced rendering and a full CPU fallback. |

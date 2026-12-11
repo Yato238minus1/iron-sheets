@@ -297,6 +297,9 @@ struct Formats {
     slots: Vec<TextFormat>,
     active: bool,
     all_literal: bool,
+    ligatures: bool,
+    ligatures_in_code: bool,
+    typewriter_lig: Option<FontFamily>,
 }
 
 const CODE_MARK: f32 = 0.0;
@@ -353,6 +356,77 @@ fn literalize(text: &str, secs: &mut Vec<LayoutSection>, fmts: &Formats) {
             from = p;
         }
     }
+}
+
+fn apply_typewriter_ligatures(text: &str, secs: &mut Vec<LayoutSection>, fmts: &Formats) {
+    let Some(lig_fam) = fmts.typewriter_lig.as_ref().filter(|_| fmts.ligatures) else {
+        return;
+    };
+    let splits: Vec<(usize, Vec<Range<usize>>)> = secs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            s.byte_range.start.0 < s.byte_range.end.0
+                && !(s.format.expand_bg == CODE_MARK && !fmts.ligatures_in_code)
+        })
+        .filter_map(|(i, s)| {
+            let runs = crate::preview::markdown::layout::ligature_runs(
+                &text[s.byte_range.start.0..s.byte_range.end.0],
+            );
+            (!runs.is_empty()).then_some((i, runs))
+        })
+        .collect();
+    if splits.is_empty() {
+        return;
+    }
+    let old = std::mem::take(secs);
+    secs.reserve(old.len() + splits.iter().map(|(_, r)| r.len() * 2).sum::<usize>());
+    let mut next = splits.into_iter().peekable();
+    for (i, s) in old.into_iter().enumerate() {
+        let Some((_, runs)) = next.next_if(|(k, _)| *k == i) else {
+            secs.push(s);
+            continue;
+        };
+        let (base_start, base_end) = (s.byte_range.start.0, s.byte_range.end.0);
+        let mut at = base_start;
+        let mut first = true;
+        for r in runs {
+            let rs = base_start + r.start;
+            let re = base_start + r.end;
+            if at < rs {
+                secs.push(LayoutSection {
+                    leading_space: if first { s.leading_space } else { 0.0 },
+                    wrap_indent: if first { s.wrap_indent } else { 0.0 },
+                    byte_range: ByteIndex(at)..ByteIndex(rs),
+                    format: s.format.clone(),
+                });
+                first = false;
+            }
+            let mut fmt = s.format.clone();
+            fmt.font_id.family = lig_fam.clone();
+            secs.push(LayoutSection {
+                leading_space: if first { s.leading_space } else { 0.0 },
+                wrap_indent: if first { s.wrap_indent } else { 0.0 },
+                byte_range: ByteIndex(rs)..ByteIndex(re),
+                format: fmt,
+            });
+            first = false;
+            at = re;
+        }
+        if at < base_end {
+            secs.push(LayoutSection {
+                leading_space: if first { s.leading_space } else { 0.0 },
+                wrap_indent: if first { s.wrap_indent } else { 0.0 },
+                byte_range: ByteIndex(at)..ByteIndex(base_end),
+                format: s.format,
+            });
+        }
+    }
+}
+
+fn finish_ligatures(text: &str, secs: &mut Vec<LayoutSection>, fmts: &Formats) {
+    literalize(text, secs, fmts);
+    apply_typewriter_ligatures(text, secs, fmts);
 }
 
 #[derive(Clone, Copy)]
@@ -544,6 +618,9 @@ impl Formats {
             slots: v,
             active: style.font_ligates && !(style.ligatures && style.ligatures_in_code),
             all_literal: !style.ligatures,
+            ligatures: style.ligatures,
+            ligatures_in_code: style.ligatures_in_code,
+            typewriter_lig: style.typewriter_lig_family.clone(),
         }
     }
 }
@@ -666,7 +743,7 @@ fn plain_job(text: &str, style: &EditorStyle, wrap_width: f32) -> LayoutJob {
     if text.is_empty() {
         job.append("", 0.0, fmt);
     }
-    literalize(&job.text, &mut job.sections, &formats(style));
+    finish_ligatures(&job.text, &mut job.sections, &formats(style));
     job
 }
 
@@ -1369,7 +1446,7 @@ impl<'a> IncrementalSource<'a> {
         let (mut out, mut marks) = (Vec::new(), Vec::new());
         self.raw_sections(text, line.start, line.end, &mut out, None, Some(&mut marks));
         let l = &text[line.clone()];
-        literalize(l, &mut out, &self.fmts);
+        finish_ligatures(l, &mut out, &self.fmts);
         let raw = source.map(|_| out.clone());
         marks.retain(|m| m.1 == Mark::Hide);
         marks.extend(l.match_indices("\\|").map(|(i, _)| (i..i + 1, Mark::Hide)));
@@ -1608,7 +1685,7 @@ impl super::paragraphs::Sections for IncrementalSource<'_> {
         if self.kind == FileKind::Markdown {
             refine_math(&text[start..end], out, &self.fmts);
         }
-        literalize(&text[start..end], out, &self.fmts);
+        finish_ligatures(&text[start..end], out, &self.fmts);
         if let Some(d) = self.decos.filter(|_| start < end) {
             if decorate_para(d, text, start..end, &skip, out, &self.fmts) {
                 self.pending.set(true);
@@ -1805,7 +1882,7 @@ impl super::paragraphs::Sections for BigSource<'_> {
         self.pending.set(false);
         let toks = self.raw_sections(text, start, end, out);
         refine_math(&text[start..end], out, &self.fmts);
-        literalize(&text[start..end], out, &self.fmts);
+        finish_ligatures(&text[start..end], out, &self.fmts);
         if let Some(d) = self.decos.filter(|_| start < end) {
             let mut skip = Vec::new();
             iron_sheets_app_core::modules::skip_ranges(&toks, start, start, end, &mut skip);
@@ -1973,7 +2050,7 @@ pub fn layout_decorated(
     if kind == FileKind::Markdown {
         refine_math(&job.text, &mut job.sections, &formats(style));
     }
-    literalize(&job.text, &mut job.sections, &formats(style));
+    finish_ligatures(&job.text, &mut job.sections, &formats(style));
     if let Some(d) = decos.filter(|_| kind == FileKind::Markdown) {
         decorate_job(d, &job.text, &skips, &mut job.sections, &formats(style));
     }
@@ -3108,6 +3185,60 @@ mod tests {
         let base = sections_of(text, &st);
         st.ligatures = false;
         assert_eq!(sections_of(text, &st), base);
+    }
+
+    #[test]
+    fn typewriter_ligatures_split_operators_outside_code_only() {
+        let mut st = style();
+        st.font_id.family = FontFamily::Name("editor".into());
+        st.typewriter_lig_family = Some(FontFamily::Name("typewriter-lig".into()));
+        st.ligatures = true;
+        st.ligatures_in_code = false;
+        let text = "Compare a -> b, c <=> d, x != y and `u->v`.\n";
+        let job = layout(text, FileKind::Markdown, &st, 800.0);
+        check_job(&job, text);
+        let parts: Vec<(String, String)> = job
+            .sections
+            .iter()
+            .map(|s| {
+                let slice = &text[s.byte_range.start.0..s.byte_range.end.0];
+                let fam = match &s.format.font_id.family {
+                    FontFamily::Name(n) => n.to_string(),
+                    other => format!("{other:?}"),
+                };
+                (slice.to_string(), fam)
+            })
+            .collect();
+        for op in ["->", "<=>", "!="] {
+            assert!(
+                parts
+                    .iter()
+                    .any(|(t, fam)| t == op && fam == "typewriter-lig"),
+                "expected {op} in typewriter-lig: {parts:?}"
+            );
+        }
+        assert!(
+            parts
+                .iter()
+                .any(|(t, fam)| t.contains("Compare a ") && fam == "editor"),
+            "prose must stay in editor font: {parts:?}"
+        );
+        assert!(
+            !parts
+                .iter()
+                .any(|(t, fam)| t.contains("u->v") && fam == "typewriter-lig"),
+            "inline code must not use typewriter-lig when ligatures_in_code is false: {parts:?}"
+        );
+
+        st.ligatures = false;
+        let disabled = layout(text, FileKind::Markdown, &st, 800.0);
+        assert!(
+            disabled
+                .sections
+                .iter()
+                .all(|s| s.format.font_id.family != FontFamily::Name("typewriter-lig".into())),
+            "no typewriter-lig sections when ligatures disabled"
+        );
     }
 
     #[test]

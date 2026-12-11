@@ -866,3 +866,221 @@ fn sample_chess_plays_moves_by_clicking_and_writes_the_pgn() {
     settle(&mut h);
     shot(&mut h, "plugins_chess_illegal_edit");
 }
+
+#[test]
+fn plugin_galaxy_pane_renders_stars_black_hole_and_solar_systems() {
+    let fx = Fx::new();
+    let p_a = fx.notes().join("Core.md");
+    let p_b = fx.notes().join("Orbit.md");
+    let p_c = fx.notes().join("Moon.md");
+    std::fs::write(&p_a, "# Core\n\nLinks to [[Orbit]] and [[Moon]].\n").expect("write");
+    std::fs::write(&p_b, "# Orbit\n\nLinks back to [[Core]].\n").expect("write");
+    std::fs::write(&p_c, "# Moon\n\nLinks to [[Core]] and [[Orbit]].\n").expect("write");
+
+    const REPLY: &str = r#"{"pane":{"id":"galaxy","title":"Galaxy Graph","galaxy":{"solar_systems":false,"glow":1.0,"show_labels":true,"paused":true}}}"#;
+    let wasm = plugins::by_event(REPLY, REPLY);
+    plugins::install(
+        &fx.dirs(),
+        "gal",
+        "[permissions]\nread = true\nvisual = true\n[[panes]]\nid = \"galaxy\"\ntitle = \"Galaxy Graph\"\n",
+        &wasm,
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant_with_visual(&mut o.config, "gal", true, false, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1100.0, 720.0));
+    h.state_mut()
+        .app()
+        .state
+        .indexer
+        .wait_idle(Duration::from_secs(10));
+    wait(&mut h, "galaxy pane command", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "gal/@pane/galaxy"))
+    });
+    st(&mut h).commands.push(Command::Plugin {
+        id: "gal/@pane/galaxy".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "galaxy pane ready", |s| {
+        matches!(
+            s.modules
+                .get::<PluginHost>(PLUGINS)
+                .map(|p| p.pane("gal", "galaxy")),
+            Some(iron_sheets::core::plugins::PaneState::Ready(m)) if m.galaxy.is_some()
+        ) && s.ui.plugin_visual.galaxy.builder.latest.is_some()
+            && !s.ui.plugin_visual.galaxy.builder.in_flight
+    });
+    settle(&mut h);
+    shot(&mut h, "plugin_galaxy_pane");
+    let g = st(&mut h)
+        .ui
+        .plugin_visual
+        .galaxy
+        .builder
+        .latest
+        .as_ref()
+        .expect("galaxy graph");
+    assert!(g.nodes.len() >= 3, "nodes={}", g.nodes.len());
+    assert!(!g.edges.is_empty(), "edges={}", g.edges.len());
+}
+
+#[test]
+fn plugin_typewriter_font_ligatures() {
+    let fx = Fx::new();
+    let note = fx.notes().join("Draft.md");
+    std::fs::write(
+        &note,
+        "# Signal Draft\n\nAbove lines fade softly into ambient dark space.\nAnother line approaching the beam -> ready.\nActive thought: a -> b, x <=> y, p != q, n <= m, z => ok.\n\nBelow line trails off: `inline_code -> literal`.\n",
+    )
+    .expect("write");
+
+    const REPLY: &str = r#"{"effects":{"focus_spotlight":{"enabled":true,"column_width":640,"font":"typewriter","ligatures":true,"sparkles":true,"exit_cmd":"tw/exit"}}}"#;
+    let wasm = plugins::by_event(REPLY, REPLY);
+    plugins::install(
+        &fx.dirs(),
+        "tw",
+        "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"exit\"\ntitle = \"Exit Spotlight\"\n",
+        &wasm,
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant_with_visual(&mut o.config, "tw", true, false, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1020.0, 680.0));
+    open_note(&mut h, &note);
+    wait(&mut h, "spotlight command ready", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "tw/exit"))
+    });
+    st(&mut h).commands.push(Command::Plugin {
+        id: "tw/exit".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "spotlight effect active", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.visual_effects(false).focus_spotlight.enabled)
+    });
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.view = iron_sheets_core::config::ViewMode::Source;
+        t.cursor = Some(165..165);
+    }
+    settle(&mut h);
+    shot(&mut h, "plugin_typewriter_font_ligatures");
+    let fam = &st(&mut h).ui.theme.editor.typewriter_lig_family;
+    assert_eq!(
+        fam.as_ref(),
+        Some(&egui::FontFamily::Name("typewriter-lig".into()))
+    );
+}
+
+#[test]
+fn plugin_crt_boot_and_screen_overlays() {
+    let fx = Fx::new();
+    let note = fx.notes().join("Crt.md");
+    std::fs::write(
+        &note,
+        "# CRT Diagnostics\n\nPhosphor scanline and aperture grille overlay verification.\n",
+    )
+    .expect("write");
+
+    const REPLY: &str = r##"{"effects":{"crt_boot":{"trigger_seq":1,"duration_ms":1400,"tint":"#7300ff"},"crt_screen":{"enabled":true,"scanlines":0.5,"vignette":0.45,"curvature":0.3,"flicker":0.0,"chromatic":0.25,"tint":"#7300ff"}}}"##;
+    let wasm = plugins::by_event(REPLY, REPLY);
+    plugins::install(
+        &fx.dirs(),
+        "crt",
+        "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"boot\"\ntitle = \"Boot CRT\"\n",
+        &wasm,
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant_with_visual(&mut o.config, "crt", true, false, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1000.0, 660.0));
+    open_note(&mut h, &note);
+    wait(&mut h, "crt command ready", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "crt/boot"))
+    });
+    st(&mut h).commands.push(Command::Plugin {
+        id: "crt/boot".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "crt effects active", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.visual_effects(false).crt_screen.enabled)
+    });
+
+    st(&mut h).ui.plugin_visual.crt.forced_boot_t = Some(0.28);
+    h.step();
+    shot(&mut h, "plugin_crt_boot_beam");
+
+    st(&mut h).ui.plugin_visual.crt.forced_boot_t = Some(0.62);
+    h.step();
+    shot(&mut h, "plugin_crt_boot_bloom");
+
+    st(&mut h).ui.plugin_visual.crt.forced_boot_t = None;
+    let _ = st(&mut h)
+        .ui
+        .plugin_visual
+        .crt
+        .step_boot(None, 9999.0, true);
+    settle(&mut h);
+    shot(&mut h, "plugin_crt_screen_overlay");
+    assert!(!st(&mut h).ui.plugin_visual.crt.is_boot_active());
+}
+
+#[test]
+fn plugin_codeblock_holo_and_color_glow() {
+    let fx = Fx::new();
+    let note = fx.notes().join("Neon.md");
+    std::fs::write(
+        &note,
+        "# Neon Synth\n\nCheck [[Links]], **strong accents**, `inline_code`, and $x^2 + y^2$.\n\n```rust\nfn pulse(x: f32) -> f32 {\n    let glow = x * 1.5;\n    glow.sin()\n}\n```\n\nAnother [[Reference]] with \"strings\" and numbers `42`.\n",
+    )
+    .expect("write");
+
+    const REPLY: &str = r#"{"effects":{"code_blocks":{"enabled":true,"style":"holo","flicker":false,"hover_scan":true,"border_glow":true,"lang_badge":true,"copy_button":true},"color_glow":{"enabled":true,"intensity":1.2,"include_ui":true}}}"#;
+    let wasm = plugins::by_event(REPLY, REPLY);
+    plugins::install(
+        &fx.dirs(),
+        "neon",
+        "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"on\"\ntitle = \"Neon On\"\n",
+        &wasm,
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.animations = true;
+    plugins::grant_with_visual(&mut o.config, "neon", true, false, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1060.0, 680.0));
+    open_note(&mut h, &note);
+    wait(&mut h, "neon command ready", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "neon/on"))
+    });
+    st(&mut h).commands.push(Command::Plugin {
+        id: "neon/on".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "codeblock and color glow active", |s| {
+        s.modules.get::<PluginHost>(PLUGINS).is_some_and(|p| {
+            let fx = p.visual_effects(false);
+            fx.code_blocks.enabled && fx.color_glow.enabled
+        })
+    });
+    settle(&mut h);
+    shot(&mut h, "plugin_color_glow_editor_preview");
+
+    h.input_mut()
+        .events
+        .push(Event::PointerMoved(egui::pos2(760.0, 260.0)));
+    h.step();
+    h.step();
+    shot(&mut h, "plugin_codeblock_holo_hover");
+    assert!(st(&mut h).ui.theme.editor.color_glow.is_some());
+    assert!(st(&mut h).ui.theme.preview.color_glow.is_some());
+}

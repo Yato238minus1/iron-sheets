@@ -1487,6 +1487,11 @@ struct Env<'a> {
     end_pad: f32,
     block_w: f32,
     ghost: Option<Composition>,
+    spotlight_active: bool,
+    spotlight_entered: bool,
+    spotlight_center_height: f32,
+    #[cfg(feature = "plugins")]
+    code_blocks: Option<iron_sheets_app_core::plugins::ResolvedCodeBlockFx>,
 }
 
 impl Env<'_> {
@@ -1536,6 +1541,7 @@ struct Laid {
 struct Painted {
     origin: Pos2,
     viewport: Rect,
+    full_rect: Rect,
     response: Option<Response>,
     visible: Range<usize>,
     hunk_click: Option<gutter::DiffMark>,
@@ -1563,6 +1569,31 @@ pub(super) fn show_tab(
     take_focus: bool,
     nested: Option<&Nested>,
 ) -> Option<Frame> {
+    #[cfg(feature = "plugins")]
+    let (spotlight_on, spotlight_col_w, spotlight_center_height, code_blocks) = {
+        let blocked = state.config.professional && state.config.pro_effects;
+        state
+            .modules
+            .get::<iron_sheets_app_core::plugins::PluginHost>(
+                iron_sheets_app_core::modules::PLUGINS,
+            )
+            .map_or((false, 680.0, 0.5, None), |h| {
+                let fx = h.visual_effects(blocked);
+                let sp = if nested.is_none() {
+                    (
+                        fx.focus_spotlight.enabled,
+                        fx.focus_spotlight.column_width.max(240.0),
+                        fx.focus_spotlight.center_height,
+                    )
+                } else {
+                    (false, 680.0, 0.5)
+                };
+                let cb = fx.code_blocks.enabled.then_some(fx.code_blocks);
+                (sp.0, sp.1, sp.2, cb)
+            })
+    };
+    #[cfg(not(feature = "plugins"))]
+    let (spotlight_on, spotlight_col_w, spotlight_center_height) = (false, 680.0, 0.5);
     #[cfg(feature = "codehl")]
     let code = state
         .modules
@@ -1579,6 +1610,10 @@ pub(super) fn show_tab(
         ..
     } = state;
     let (theme, editor) = (&mut ustate.theme, &mut ustate.editor);
+    let spotlight_entered = spotlight_on && !editor.spotlight_was_active;
+    if nested.is_none() {
+        editor.spotlight_was_active = spotlight_on;
+    }
     let doc = docs.get_mut(&tab.path)?;
     let read_only = doc.read_only || nested.is_some_and(|n| n.read_only);
     let mut range = nested.and_then(|n| n.range.clone());
@@ -1596,7 +1631,7 @@ pub(super) fn show_tab(
             iron_sheets_md::paste_as_text(text, at, source)
         });
     }
-    let show_numbers = state.config.show_line_numbers && nested.is_none();
+    let show_numbers = !spotlight_on && state.config.show_line_numbers && nested.is_none();
     let numbers_w = if show_numbers {
         gutter::width(ui, &theme.editor.font_id, doc.line_index().lines())
     } else {
@@ -1610,7 +1645,7 @@ pub(super) fn show_tab(
     };
     #[cfg(not(feature = "git"))]
     let diff_marks: Arc<[gutter::DiffMark]> = Arc::from([]);
-    let fold_w = if kind == FileKind::Markdown && nested.is_none() {
+    let fold_w = if !spotlight_on && kind == FileKind::Markdown && nested.is_none() {
         super::fold::FOLD_W
     } else {
         0.0
@@ -1661,13 +1696,16 @@ pub(super) fn show_tab(
         tab,
         entry,
         &mut editor.focused,
-        take_focus,
+        take_focus || spotlight_entered,
     );
 
     let config = &state.config;
     let avail_w = ui.available_width();
     let col_w = avail_w - entry.view.wrap_delta - gutter_w;
-    let inset = if config.editor_wrap
+    let wrap_on = config.editor_wrap || spotlight_on;
+    let inset = if spotlight_on {
+        ((col_w - spotlight_col_w) / 2.0).max(0.0).floor()
+    } else if wrap_on
         && nested.is_none()
         && config.editor_readable_width
         && !config.preview_full_width
@@ -1676,7 +1714,7 @@ pub(super) fn show_tab(
     } else {
         0.0
     };
-    let wrap = if config.editor_wrap {
+    let wrap = if wrap_on {
         (col_w - 2.0 * inset).max(32.0)
     } else {
         f32::INFINITY
@@ -1694,8 +1732,17 @@ pub(super) fn show_tab(
             0.0
         }
     };
-    let end_pad = pad(config.end_space);
-    entry.lines.set_top(pad(config.top_space).round());
+    let end_pad = pad(if spotlight_on {
+        config.end_space.max(0.5)
+    } else {
+        config.end_space
+    });
+    let top_space = if spotlight_on {
+        config.top_space.max(0.5)
+    } else {
+        config.top_space
+    };
+    entry.lines.set_top(pad(top_space).round());
     super::highlight::set_math_syntax(config.math_in_markdown.then_some(config.math_syntax));
     let env = Env {
         id,
@@ -1715,7 +1762,7 @@ pub(super) fn show_tab(
         code: code.as_deref().filter(|_| coloured),
         nested,
         read_only,
-        wrap_on: config.editor_wrap,
+        wrap_on,
         live_mode: tab.view == ViewMode::Live && state.config.view_allowed(kind, ViewMode::Live),
         source_boxes: tab.view == ViewMode::Source
             && kind == FileKind::Markdown
@@ -1750,6 +1797,11 @@ pub(super) fn show_tab(
         end_pad,
         block_w: if wrap.is_finite() { wrap } else { view_w },
         ghost,
+        spotlight_active: spotlight_on,
+        spotlight_entered,
+        spotlight_center_height,
+        #[cfg(feature = "plugins")]
+        code_blocks,
     };
     let decos = (kind == FileKind::Markdown && modules.decorates()).then_some(Decos {
         reg: &*modules,
@@ -1922,6 +1974,15 @@ pub(super) fn show_tab(
         &p,
         typed.edited(),
     );
+    #[cfg(feature = "plugins")]
+    if spotlight_on {
+        ustate.plugin_visual.spotlight.note_editor_frame(
+            ui.ctx().cumulative_frame_nr(),
+            p.full_rect,
+            cursor_rect.map(|r| r.center()),
+            env.block_w,
+        );
+    }
     let span = match nested.and(range.as_ref()) {
         Some(r) => span_of(&entry.lines, r).map_or(0.0, |(t, b)| b - t),
         None => content_h,
@@ -2802,7 +2863,11 @@ fn lay_out(
     }
     shift += entry.lines.refold(&view).map_or(0.0, |l| l.shift);
     let labels = env.labels.block || env.labels.inline;
-    let index = (env.live_mode || env.source_boxes || labels || env.code_lines)
+    #[cfg(feature = "plugins")]
+    let code_blocks_on = env.code_blocks.is_some_and(|c| c.enabled);
+    #[cfg(not(feature = "plugins"))]
+    let code_blocks_on = false;
+    let index = (env.live_mode || env.source_boxes || labels || env.code_lines || code_blocks_on)
         .then(|| env.indexer.index());
     let live = index.as_ref().filter(|_| entry.path == 3).map(|index| {
         let (r, mut e) = look_env(
@@ -2844,7 +2909,12 @@ fn lay_out(
         shift += refocus(entry, ui, &view, kind, style, code_hl, decos).unwrap_or_default();
     }
     let mut jumped = false;
-    let typewriter = env.nested.is_none() && env.config.typewriter;
+    let typewriter = env.nested.is_none() && (env.config.typewriter || env.spotlight_active);
+    let tw_height = if env.spotlight_active {
+        env.spotlight_center_height
+    } else {
+        env.config.typewriter_height
+    };
     if let Some(target) = pending {
         let margin = DRAG_SCROLL_EDGE.min(view.h / 4.0);
         let aim = |entry: &Cached| {
@@ -2877,7 +2947,7 @@ fn lay_out(
             entry.view.show_x = Some(x);
         }
     }
-    if (edited || moved) && pending.is_none() {
+    if (edited || moved || env.spotlight_entered) && pending.is_none() {
         let caret = |entry: &Cached| {
             (Canvas {
                 live: entry.live.as_ref(),
@@ -2894,7 +2964,7 @@ fn lay_out(
                 (entry.view.x_offset, view.y),
                 (env.view_w, view.h),
                 max_y,
-                typewriter.then_some(env.config.typewriter_height),
+                typewriter.then_some(tw_height),
             );
             if typewriter {
                 scroll.follow = None;
@@ -2907,7 +2977,7 @@ fn lay_out(
                 let _ = refocus(entry, ui, &view, kind, style, code_hl, decos);
                 if typewriter && let Some(r2) = caret(entry) {
                     let max_y = entry.lines.content_height() + env.end_pad - view.h;
-                    view.y = typewriter_y(r2, view.h, env.config.typewriter_height, max_y);
+                    view.y = typewriter_y(r2, view.h, tw_height, max_y);
                 }
                 scroll.force = Some(view.y);
             }
@@ -2948,7 +3018,7 @@ fn lay_out(
             &mut view,
             (view_y, before_h, shift),
             jumped,
-            typewriter && (edited || moved),
+            typewriter && (edited || moved || env.spotlight_entered),
         );
     }
     Laid {
@@ -3157,6 +3227,7 @@ fn pane(
     let mut p = Painted {
         origin: Pos2::ZERO,
         viewport: ui.max_rect(),
+        full_rect: ui.max_rect(),
         response: None,
         visible: 0..0,
         hunk_click: None,
@@ -3228,6 +3299,7 @@ fn paint(
         ..
     } = entry;
     let full = ui.clip_rect();
+    out.full_rect = full;
     let pane = full.with_min_x(full.left() + inset);
     let origin = ui.max_rect().min + egui::vec2(inset + gutter_w, 0.0);
     out.origin = origin;
@@ -3288,6 +3360,16 @@ fn paint(
         textures: live_tex,
         images,
         code_bg: style.code_bg,
+        code_blocks_fx: {
+            #[cfg(feature = "plugins")]
+            {
+                env.code_blocks.is_some_and(|c| c.enabled)
+            }
+            #[cfg(not(feature = "plugins"))]
+            {
+                false
+            }
+        },
         placeholder: visuals.faint_bg_color,
         waiting: false,
         painted: 0,
@@ -3300,6 +3382,77 @@ fn paint(
         #[cfg(feature = "pdf-view")]
         open_pdf: None,
     });
+    #[cfg(feature = "plugins")]
+    if let (Some(cb), Some(l)) = (env.code_blocks.filter(|c| c.enabled), live.as_ref())
+        && !visible.is_empty()
+    {
+        let first_b = lines.range(visible.start).map_or(0, |r| r.start);
+        let last_b = visible
+            .end
+            .checked_sub(1)
+            .and_then(|u| lines.range(u))
+            .map_or(text.len(), |r| r.end);
+        let pal = crate::plugin_visual::codeblock::CodeBlockPalette::for_style(
+            cb.style,
+            style.code_bg,
+            style.link,
+            style.heading,
+            visuals.dark_mode,
+        );
+        for (b, _) in l.blocks_ref() {
+            if !matches!(b.kind, iron_sheets_md::live::BlockKind::Code { .. })
+                || b.range.end <= first_b
+                || b.range.start >= last_b
+            {
+                continue;
+            }
+            let u0 = lines.unit_of_byte(b.range.start).max(visible.start);
+            let u1 = lines
+                .unit_of_byte(b.range.end.saturating_sub(1))
+                .min(visible.end.saturating_sub(1));
+            if u0 > u1 {
+                continue;
+            }
+            let Some((y0, _)) = lines.paragraph(u0) else {
+                continue;
+            };
+            let Some((y1, g1)) = lines.paragraph(u1) else {
+                continue;
+            };
+            let bot = lines
+                .paragraph(u1 + 1)
+                .map_or(y1 + g1.rect.height(), |(ny, _)| ny);
+            let r = Rect::from_min_max(
+                egui::pos2(origin.x - 4.0, origin.y + y0 - 2.0),
+                egui::pos2(origin.x + env.block_w + 4.0, origin.y + bot + 2.0),
+            );
+            let hovered = ui.rect_contains_pointer(r);
+            crate::plugin_visual::codeblock::paint_frame_bg(
+                ui,
+                r,
+                cb,
+                pal,
+                env.config.animations,
+                hovered,
+            );
+            if cb.lang_badge && b.range.start >= first_b {
+                let lang = text
+                    .get(b.range.start..b.range.end)
+                    .and_then(|s| s.lines().next())
+                    .unwrap_or("")
+                    .trim_start_matches(['`', '~', ' ', '\t'])
+                    .trim();
+                crate::plugin_visual::codeblock::paint_lang_badge(
+                    ui.painter(),
+                    r,
+                    lang,
+                    pal,
+                    6.0,
+                );
+            }
+        }
+    }
+    let mut glow_budget = 160usize;
     for i in visible.clone() {
         let (y, _) = match lines.paragraph(i) {
             Some(p) if !lines.hidden(i) => p,
@@ -3326,6 +3479,9 @@ fn paint(
         }
         if let (Some(l), Some(p), Some(r)) = (live.as_ref(), blocks.as_mut(), lines.range(i)) {
             l.paint_labels(ui, canvas.text, r, at, &g, p);
+        }
+        if env.style.color_glow.is_some() || env.style.glow_color.is_some() {
+            paint_accent_glow(&painter, at, &g, &env.style, &mut glow_budget);
         }
         painter.galley(at, Arc::clone(&g), Color32::PLACEHOLDER);
         if env.config.indent_guides
@@ -3602,6 +3758,196 @@ fn indent_guides(
     }
 }
 
+fn is_accent_glow_color(c: Color32, s: &EditorStyle) -> bool {
+    c == s.link
+        || c == s.marker
+        || c == s.keyword
+        || c == s.tag
+        || c == s.emphasis
+        || c == s.math
+        || c == s.number
+}
+
+pub(crate) fn add_feathered_pill(mesh: &mut egui::Mesh, rect: Rect, color: Color32) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    const STEPS: usize = 4;
+    const RING_LEN: usize = 4 * (STEPS + 1);
+    const RINGS: [(f32, f32); 4] = [(0.0, 0.16), (1.8, 0.09), (4.2, 0.032), (7.5, 0.0)];
+
+    let pad_y = (rect.height() * 0.10).clamp(0.4, 1.5);
+    let cy = rect.center().y;
+    let core = Rect::from_min_max(
+        egui::pos2(rect.left(), (rect.top() + pad_y).min(cy - 1.0)),
+        egui::pos2(rect.right(), (rect.bottom() - pad_y).max(cy + 1.0)),
+    );
+    let center_idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(core.center(), color.gamma_multiply(RINGS[0].1));
+
+    let mut ring_starts = [0u32; RINGS.len()];
+    for (ri, &(exp, alpha)) in RINGS.iter().enumerate() {
+        ring_starts[ri] = mesh.vertices.len() as u32;
+        let b = core.expand(exp);
+        let r = ((core.height() * 0.5).min(core.width() * 0.5) * 0.45 + exp * 0.85)
+            .min(b.width() * 0.5)
+            .min(b.height() * 0.5)
+            .max(0.5);
+        let c = color.gamma_multiply(alpha);
+        let corners = [
+            (egui::pos2(b.right() - r, b.top() + r), -FRAC_PI_2, 0.0),
+            (egui::pos2(b.right() - r, b.bottom() - r), 0.0, FRAC_PI_2),
+            (egui::pos2(b.left() + r, b.bottom() - r), FRAC_PI_2, PI),
+            (egui::pos2(b.left() + r, b.top() + r), PI, PI + FRAC_PI_2),
+        ];
+        for (center, a0, a1) in corners {
+            for s in 0..=STEPS {
+                let t = s as f32 / STEPS as f32;
+                let ang = a0 + (a1 - a0) * t;
+                mesh.colored_vertex(center + egui::vec2(ang.cos(), ang.sin()) * r, c);
+            }
+        }
+    }
+
+    let r0 = ring_starts[0];
+    for i in 0..RING_LEN {
+        let j = (i + 1) % RING_LEN;
+        mesh.add_triangle(center_idx, r0 + i as u32, r0 + j as u32);
+    }
+    for pair in ring_starts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        for i in 0..RING_LEN {
+            let j = (i + 1) % RING_LEN;
+            mesh.add_triangle(a + i as u32, b + i as u32, b + j as u32);
+            mesh.add_triangle(a + i as u32, b + j as u32, a + j as u32);
+        }
+    }
+}
+
+pub(crate) fn paint_galley_glow(
+    painter: &egui::Painter,
+    at: Pos2,
+    g: &Galley,
+    mut color_for: impl FnMut(Color32) -> Option<Color32>,
+    budget: &mut usize,
+) {
+    if *budget == 0 {
+        return;
+    }
+    let sections = &g.job.sections;
+    if !sections
+        .iter()
+        .any(|s| !s.byte_range.is_empty() && color_for(s.format.color).is_some())
+    {
+        return;
+    }
+    let text = g.text();
+    let len = text.len();
+    let mut cur_byte = 0usize;
+    let mut cur_char = 0usize;
+    let mut advance_to = |target: usize| -> usize {
+        let b = floor_boundary(text, target.min(len));
+        if b > cur_byte {
+            cur_char += text[cur_byte..b].chars().count();
+            cur_byte = b;
+        }
+        cur_char
+    };
+
+    let mut mesh = egui::Mesh::default();
+    let mut idx = 0usize;
+    while idx < sections.len() && *budget > 0 {
+        let s = &sections[idx];
+        let Some(glow_col) = (!s.byte_range.is_empty())
+            .then(|| color_for(s.format.color))
+            .flatten()
+        else {
+            idx += 1;
+            continue;
+        };
+        let run_start = s.byte_range.start.0;
+        let mut run_end = s.byte_range.end.0;
+        idx += 1;
+        while idx < sections.len()
+            && sections[idx].byte_range.start.0 <= run_end
+            && color_for(sections[idx].format.color) == Some(glow_col)
+        {
+            run_end = run_end.max(sections[idx].byte_range.end.0);
+            idx += 1;
+        }
+        if run_end <= run_start {
+            continue;
+        }
+        let c0 = advance_to(run_start);
+        let c1 = advance_to(run_end);
+        let a = g.layout_from_cursor(CCursor::new(c0));
+        let b = g.layout_from_cursor(CCursor::new(c1));
+        for ri in a.row..=b.row {
+            if *budget == 0 {
+                break;
+            }
+            let Some(row) = g.rows.get(ri) else {
+                break;
+            };
+            let left = if ri == a.row {
+                row.row.x_offset(a.column)
+            } else {
+                0.0
+            };
+            let right = if ri == b.row {
+                row.row.x_offset(b.column)
+            } else {
+                row.row.size.x
+            };
+            if right <= left + 0.5 {
+                continue;
+            }
+            let top = at.y + row.pos.y;
+            let rect = Rect::from_min_max(
+                egui::pos2(at.x + row.pos.x + left, top),
+                egui::pos2(at.x + row.pos.x + right, top + row.row.size.y),
+            );
+            *budget -= 1;
+            add_feathered_pill(&mut mesh, rect, glow_col);
+        }
+    }
+    if !mesh.indices.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+fn paint_accent_glow(
+    painter: &egui::Painter,
+    at: Pos2,
+    g: &Galley,
+    style: &EditorStyle,
+    budget: &mut usize,
+) {
+    if let Some(intensity) = style.color_glow {
+        let scale = intensity.clamp(0.15, 2.0);
+        paint_galley_glow(
+            painter,
+            at,
+            g,
+            |c| {
+                (c != style.text
+                    && c != style.comment
+                    && c != style.marker
+                    && c != Color32::TRANSPARENT
+                    && c != Color32::PLACEHOLDER)
+                    .then(|| c.gamma_multiply(scale))
+            },
+            budget,
+        );
+    } else if let Some(gc) = style.glow_color {
+        paint_galley_glow(
+            painter,
+            at,
+            g,
+            |c| is_accent_glow_color(c, style).then_some(gc),
+            budget,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_carets(
     ui: &Ui,
@@ -3641,6 +3987,7 @@ fn paint_carets(
         trail_opacity: cfg.caret_trail_opacity,
         trail_width: cfg.caret_trail_width,
         color: None,
+        glow: env.style.glow_color,
         blink: true,
     };
     caret.paint_row(
@@ -3742,6 +4089,7 @@ fn paint_peers(
             trail_opacity: cfg.caret_trail_opacity,
             trail_width: cfg.caret_trail_width,
             color: Some(color),
+            glow: None,
             blink: anim && ui.input(|i| i.focused),
         };
         caret.paint_row(
