@@ -65,6 +65,7 @@ pub struct EditorStyle {
     pub ligatures_in_code: bool,
     pub font_ligates: bool,
     pub glow_color: Option<Color32>,
+    pub typewriter_lig_family: Option<FontFamily>,
 }
 
 impl EditorStyle {
@@ -92,6 +93,7 @@ impl EditorStyle {
             ligatures_in_code: false,
             font_ligates: false,
             glow_color: None,
+            typewriter_lig_family: None,
         }
     }
 }
@@ -182,7 +184,24 @@ impl PreviewStyle {
 
 pub const ZOOM_ANIM_MAX_BYTES: usize = 32 * 1024;
 
-type ThemeKey = (bool, u32, u32, u32, bool, u64, Option<Color32>);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ThemeVisualOverrides {
+    pub theme_glow: Option<Color32>,
+    pub typewriter_font: bool,
+    pub typewriter_ligatures: Option<bool>,
+}
+
+type ThemeKey = (
+    bool,
+    u32,
+    u32,
+    u32,
+    bool,
+    u64,
+    Option<Color32>,
+    bool,
+    Option<bool>,
+);
 
 #[derive(Debug, Clone)]
 pub struct Theme {
@@ -234,7 +253,7 @@ impl Theme {
         ctx: &egui::Context,
         config: &AppConfig,
         settings_gen: u64,
-        theme_glow: Option<Color32>,
+        overrides: ThemeVisualOverrides,
     ) {
         let pref = match config.theme {
             ThemePref::System => egui::ThemePreference::System,
@@ -261,7 +280,7 @@ impl Theme {
             ctx.set_zoom_factor(zoom);
         }
         let dark = ctx.global_style().visuals.dark_mode;
-        let glow_active = theme_glow.filter(|_| dark);
+        let glow_active = overrides.theme_glow.filter(|_| dark);
         let key = (
             dark,
             zoom.to_bits(),
@@ -270,19 +289,22 @@ impl Theme {
             self.high_contrast,
             settings_gen,
             glow_active,
+            overrides.typewriter_font,
+            overrides.typewriter_ligatures,
         );
         if self.key != Some(key) {
             let gen_changed = self.key.is_none_or(|k| k.5 != settings_gen);
             if self.key.is_none_or(|k| k.4 != self.high_contrast) || gen_changed {
                 self.rebuild_styles(ctx, config);
             }
-            if gen_changed {
-                let want = FontChoice::of(config);
-                if self.fonts.as_ref() != Some(&want) {
-                    self.font_errors.extend(install_fonts(ctx, &want));
-                    self.editor_family = FontFamily::Name("editor".into());
-                    self.fonts = Some(want);
-                }
+            let tw_lig = overrides.typewriter_ligatures.unwrap_or(config.module_ligatures);
+            let mut want = FontChoice::of(config);
+            want.typewriter_font = cfg!(feature = "plugins") && overrides.typewriter_font;
+            want.typewriter_ligatures = want.typewriter_font && tw_lig;
+            if self.fonts.as_ref() != Some(&want) {
+                self.font_errors.extend(install_fonts(ctx, &want));
+                self.editor_family = FontFamily::Name("editor".into());
+                self.fonts = Some(want);
             }
             self.key = Some(key);
             self.dark = dark;
@@ -291,9 +313,19 @@ impl Theme {
             self.controls = ControlStyle::from_model(&self.model.ui);
             self.editor = EditorStyle::from_model(&self.model.editor);
             self.editor.font_id.family = self.editor_family.clone();
-            (self.editor.ligatures, self.editor.ligatures_in_code) =
-                (config.module_ligatures, config.ligatures_in_code);
-            self.editor.font_ligates = font_ligates(config);
+            if overrides.typewriter_font && cfg!(feature = "plugins") {
+                self.editor.ligatures = tw_lig;
+                self.editor.ligatures_in_code = config.ligatures_in_code;
+                self.editor.font_ligates = false;
+                self.editor.typewriter_lig_family =
+                    (tw_lig && cfg!(feature = "font-lilex"))
+                        .then(|| FontFamily::Name("typewriter-lig".into()));
+            } else {
+                (self.editor.ligatures, self.editor.ligatures_in_code) =
+                    (config.module_ligatures, config.ligatures_in_code);
+                self.editor.font_ligates = font_ligates(config);
+                self.editor.typewriter_lig_family = None;
+            }
             self.editor.glow_color = glow_active;
             self.preview = PreviewStyle::from_model(&self.model.preview, &self.model.editor);
             self.preview
@@ -371,6 +403,8 @@ pub struct FontChoice {
     pub preview_file: String,
     pub preview_same_font: bool,
     pub ligatures_in_preview: bool,
+    pub typewriter_font: bool,
+    pub typewriter_ligatures: bool,
     pub tab_width: u8,
 }
 
@@ -383,6 +417,8 @@ impl FontChoice {
             preview_file: c.preview_font_file.clone(),
             preview_same_font: c.preview_same_font,
             ligatures_in_preview: c.module_ligatures && c.ligatures_in_preview,
+            typewriter_font: false,
+            typewriter_ligatures: false,
             tab_width: c.tab_width,
         }
     }
@@ -492,7 +528,9 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
         || (!choice.preview_same_font
             && choice.preview == "lilex"
             && choice.preview_file.trim().is_empty());
-    let need_lilex = want_lilex_explicit || choice.ligatures_in_preview;
+    let need_lilex = want_lilex_explicit
+        || choice.ligatures_in_preview
+        || (choice.typewriter_font && choice.typewriter_ligatures);
     if need_lilex {
         #[cfg(feature = "font-lilex")]
         for (name, bytes) in [
@@ -523,6 +561,41 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
             errors.push(
                 tr("Lilex is not built into this binary (feature font-lilex); using Hack").into(),
             );
+        }
+    }
+    #[cfg(feature = "plugins")]
+    if choice.typewriter_font {
+        for (name, bytes) in [
+            (
+                "courier-prime",
+                &include_bytes!("../assets/fonts/CourierPrime-Regular.ttf")[..],
+            ),
+            (
+                "courier-prime-bold",
+                &include_bytes!("../assets/fonts/CourierPrime-Bold.ttf")[..],
+            ),
+            (
+                "courier-prime-italic",
+                &include_bytes!("../assets/fonts/CourierPrime-Italic.ttf")[..],
+            ),
+            (
+                "courier-prime-bold-italic",
+                &include_bytes!("../assets/fonts/CourierPrime-BoldItalic.ttf")[..],
+            ),
+        ] {
+            defs.font_data.insert(
+                name.to_string(),
+                Arc::new(egui::FontData::from_static(bytes)),
+            );
+        }
+        if choice.typewriter_ligatures
+            && let Some(lilex) = defs.font_data.get("lilex").cloned()
+        {
+            let mut scaled = (*lilex).clone();
+            scaled.tweak.scale = 0.87;
+            scaled.tweak.y_offset_factor = 0.04;
+            defs.font_data
+                .insert("lilex-tw-lig".to_string(), Arc::new(scaled));
         }
     }
     let has = |defs: &egui::FontDefinitions, n: &str| defs.font_data.contains_key(n);
@@ -564,6 +637,8 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
             _ => &["Hack"],
         }
     };
+    let ed_typewriter =
+        cfg!(feature = "plugins") && choice.typewriter_font && has(&defs, "courier-prime");
     let ed_lilex = !ed_custom && choice.editor == "lilex" && has(&defs, "lilex");
     let faces = |plain: &[&str],
                  bold: &str,
@@ -578,7 +653,16 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
             with(&[bold_italic], &with(plain, rest, defs), defs),
         ]
     };
-    let ed = if ed_lilex {
+    let ed = if ed_typewriter {
+        faces(
+            &["courier-prime"],
+            "courier-prime-bold",
+            "courier-prime-italic",
+            "courier-prime-bold-italic",
+            &defs,
+            &defaults_mono,
+        )
+    } else if ed_lilex {
         faces(
             ed_first,
             "lilex-bold",
@@ -650,6 +734,11 @@ pub fn install_fonts(ctx: &egui::Context, choice: &FontChoice) -> Vec<String> {
     }
     let math = with(&["math"], &defaults_prop, &defs);
     defs.families.insert(FontFamily::Name("math".into()), math);
+    if has(&defs, "lilex-tw-lig") {
+        let tw_lig = with(&["lilex-tw-lig"], &defaults_mono, &defs);
+        defs.families
+            .insert(FontFamily::Name("typewriter-lig".into()), tw_lig);
+    }
     for d in defs.font_data.values_mut() {
         let t = f32::from(choice.tab_width.clamp(1, 8));
         if d.tweak.tab_size != t {
@@ -1018,7 +1107,7 @@ mod tests {
         let mut theme = Theme::default();
         let step = |ctx: &egui::Context, theme: &mut Theme, cfg: &AppConfig, settings_gen: u64| {
             ctx.run_ui(egui::RawInput::default(), |ui| {
-                theme.refresh(ui.ctx(), cfg, settings_gen, None);
+                theme.refresh(ui.ctx(), cfg, settings_gen, ThemeVisualOverrides::default());
             })
             .textures_delta
             .clear();

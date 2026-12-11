@@ -1828,6 +1828,11 @@ rogue-star = Rogue star
 solar-systems = Solar systems
 sun = Sun
 
+## crates/ui-egui/src/plugin_visual/spotlight.rs
+
+exit = Exit
+typewriter-spotlight-esc-to-exit = Typewriter spotlight · Esc to exit
+
 ## crates/ui-egui/src/preview/excalidraw.rs
 
 cannot-show-drawing-error = Cannot show drawing: { $error }

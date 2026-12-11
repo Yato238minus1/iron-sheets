@@ -1487,6 +1487,8 @@ struct Env<'a> {
     end_pad: f32,
     block_w: f32,
     ghost: Option<Composition>,
+    spotlight_active: bool,
+    spotlight_entered: bool,
 }
 
 impl Env<'_> {
@@ -1536,6 +1538,7 @@ struct Laid {
 struct Painted {
     origin: Pos2,
     viewport: Rect,
+    full_rect: Rect,
     response: Option<Response>,
     visible: Range<usize>,
     hunk_click: Option<gutter::DiffMark>,
@@ -1563,6 +1566,23 @@ pub(super) fn show_tab(
     take_focus: bool,
     nested: Option<&Nested>,
 ) -> Option<Frame> {
+    #[cfg(feature = "plugins")]
+    let (spotlight_on, spotlight_col_w) = if nested.is_none() {
+        let blocked = state.config.professional && state.config.pro_effects;
+        state
+            .modules
+            .get::<iron_sheets_app_core::plugins::PluginHost>(
+                iron_sheets_app_core::modules::PLUGINS,
+            )
+            .map_or((false, 680.0), |h| {
+                let sp = h.visual_effects(blocked).focus_spotlight;
+                (sp.enabled, sp.column_width.max(240.0))
+            })
+    } else {
+        (false, 680.0)
+    };
+    #[cfg(not(feature = "plugins"))]
+    let (spotlight_on, spotlight_col_w) = (false, 680.0);
     #[cfg(feature = "codehl")]
     let code = state
         .modules
@@ -1579,6 +1599,10 @@ pub(super) fn show_tab(
         ..
     } = state;
     let (theme, editor) = (&mut ustate.theme, &mut ustate.editor);
+    let spotlight_entered = spotlight_on && !editor.spotlight_was_active;
+    if nested.is_none() {
+        editor.spotlight_was_active = spotlight_on;
+    }
     let doc = docs.get_mut(&tab.path)?;
     let read_only = doc.read_only || nested.is_some_and(|n| n.read_only);
     let mut range = nested.and_then(|n| n.range.clone());
@@ -1596,7 +1620,7 @@ pub(super) fn show_tab(
             iron_sheets_md::paste_as_text(text, at, source)
         });
     }
-    let show_numbers = state.config.show_line_numbers && nested.is_none();
+    let show_numbers = !spotlight_on && state.config.show_line_numbers && nested.is_none();
     let numbers_w = if show_numbers {
         gutter::width(ui, &theme.editor.font_id, doc.line_index().lines())
     } else {
@@ -1667,7 +1691,10 @@ pub(super) fn show_tab(
     let config = &state.config;
     let avail_w = ui.available_width();
     let col_w = avail_w - entry.view.wrap_delta - gutter_w;
-    let inset = if config.editor_wrap
+    let wrap_on = config.editor_wrap || spotlight_on;
+    let inset = if spotlight_on {
+        ((col_w - spotlight_col_w) / 2.0).max(0.0).floor()
+    } else if wrap_on
         && nested.is_none()
         && config.editor_readable_width
         && !config.preview_full_width
@@ -1676,7 +1703,7 @@ pub(super) fn show_tab(
     } else {
         0.0
     };
-    let wrap = if config.editor_wrap {
+    let wrap = if wrap_on {
         (col_w - 2.0 * inset).max(32.0)
     } else {
         f32::INFINITY
@@ -1715,7 +1742,7 @@ pub(super) fn show_tab(
         code: code.as_deref().filter(|_| coloured),
         nested,
         read_only,
-        wrap_on: config.editor_wrap,
+        wrap_on,
         live_mode: tab.view == ViewMode::Live && state.config.view_allowed(kind, ViewMode::Live),
         source_boxes: tab.view == ViewMode::Source
             && kind == FileKind::Markdown
@@ -1750,6 +1777,8 @@ pub(super) fn show_tab(
         end_pad,
         block_w: if wrap.is_finite() { wrap } else { view_w },
         ghost,
+        spotlight_active: spotlight_on,
+        spotlight_entered,
     };
     let decos = (kind == FileKind::Markdown && modules.decorates()).then_some(Decos {
         reg: &*modules,
@@ -1922,6 +1951,15 @@ pub(super) fn show_tab(
         &p,
         typed.edited(),
     );
+    #[cfg(feature = "plugins")]
+    if spotlight_on {
+        ustate.plugin_visual.spotlight.note_editor_frame(
+            ui.ctx().cumulative_frame_nr(),
+            p.full_rect,
+            cursor_rect.map(|r| r.center()),
+            env.block_w,
+        );
+    }
     let span = match nested.and(range.as_ref()) {
         Some(r) => span_of(&entry.lines, r).map_or(0.0, |(t, b)| b - t),
         None => content_h,
@@ -2844,7 +2882,12 @@ fn lay_out(
         shift += refocus(entry, ui, &view, kind, style, code_hl, decos).unwrap_or_default();
     }
     let mut jumped = false;
-    let typewriter = env.nested.is_none() && env.config.typewriter;
+    let typewriter = env.nested.is_none() && (env.config.typewriter || env.spotlight_active);
+    let tw_height = if env.spotlight_active && !env.config.typewriter {
+        0.45
+    } else {
+        env.config.typewriter_height
+    };
     if let Some(target) = pending {
         let margin = DRAG_SCROLL_EDGE.min(view.h / 4.0);
         let aim = |entry: &Cached| {
@@ -2877,7 +2920,7 @@ fn lay_out(
             entry.view.show_x = Some(x);
         }
     }
-    if (edited || moved) && pending.is_none() {
+    if (edited || moved || env.spotlight_entered) && pending.is_none() {
         let caret = |entry: &Cached| {
             (Canvas {
                 live: entry.live.as_ref(),
@@ -2894,7 +2937,7 @@ fn lay_out(
                 (entry.view.x_offset, view.y),
                 (env.view_w, view.h),
                 max_y,
-                typewriter.then_some(env.config.typewriter_height),
+                typewriter.then_some(tw_height),
             );
             if typewriter {
                 scroll.follow = None;
@@ -2907,7 +2950,7 @@ fn lay_out(
                 let _ = refocus(entry, ui, &view, kind, style, code_hl, decos);
                 if typewriter && let Some(r2) = caret(entry) {
                     let max_y = entry.lines.content_height() + env.end_pad - view.h;
-                    view.y = typewriter_y(r2, view.h, env.config.typewriter_height, max_y);
+                    view.y = typewriter_y(r2, view.h, tw_height, max_y);
                 }
                 scroll.force = Some(view.y);
             }
@@ -2948,7 +2991,7 @@ fn lay_out(
             &mut view,
             (view_y, before_h, shift),
             jumped,
-            typewriter && (edited || moved),
+            typewriter && (edited || moved || env.spotlight_entered),
         );
     }
     Laid {
@@ -3157,6 +3200,7 @@ fn pane(
     let mut p = Painted {
         origin: Pos2::ZERO,
         viewport: ui.max_rect(),
+        full_rect: ui.max_rect(),
         response: None,
         visible: 0..0,
         hunk_click: None,
@@ -3228,6 +3272,7 @@ fn paint(
         ..
     } = entry;
     let full = ui.clip_rect();
+    out.full_rect = full;
     let pane = full.with_min_x(full.left() + inset);
     let origin = ui.max_rect().min + egui::vec2(inset + gutter_w, 0.0);
     out.origin = origin;

@@ -164,7 +164,12 @@ fn theme_rebuild_and_startup_timing() {
             &s.settings.snippets,
             (s.config_gen, s.settings_gen),
         );
-        s.ui.theme.refresh(&ctx, eff, s.settings_gen, None);
+        s.ui.theme.refresh(
+            &ctx,
+            eff,
+            s.settings_gen,
+            iron_sheets_ui_egui::theme::ThemeVisualOverrides::default(),
+        );
     }
     eprintln!(
         "THEME rebuild (sepia): {:.3} ms",

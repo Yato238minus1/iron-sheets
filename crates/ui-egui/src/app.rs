@@ -361,7 +361,31 @@ impl App {
                     .unwrap_or_else(|| crate::theme::color32(st.ui.theme.model.ui.focus_ring))
             })
         });
-        st.ui.theme.refresh(ctx, eff, st.settings_gen, theme_glow);
+        #[cfg(feature = "plugins")]
+        let (tw_font, tw_lig) = {
+            let blocked = st.config.professional && st.config.pro_effects;
+            st.modules
+                .get::<iron_sheets_app_core::plugins::PluginHost>(
+                    iron_sheets_app_core::modules::PLUGINS,
+                )
+                .map(|h| {
+                    let sp = h.visual_effects(blocked).focus_spotlight;
+                    (sp.enabled && sp.typewriter_font, sp.ligatures)
+                })
+                .unwrap_or((false, None))
+        };
+        #[cfg(not(feature = "plugins"))]
+        let (tw_font, tw_lig) = (false, None);
+        st.ui.theme.refresh(
+            ctx,
+            eff,
+            st.settings_gen,
+            crate::theme::ThemeVisualOverrides {
+                theme_glow,
+                typewriter_font: tw_font,
+                typewriter_ligatures: tw_lig,
+            },
+        );
         let speed = 40.0 * st.config.scroll_speed;
         if ctx.options(|o| o.input_options.line_scroll_speed) != speed {
             ctx.options_mut(|o| o.input_options.line_scroll_speed = speed);
@@ -631,6 +655,15 @@ impl App {
 
     fn panels(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, root_focused: bool) {
         let st = &mut self.state;
+        #[cfg(feature = "plugins")]
+        let visual_fx = {
+            let blocked = st.config.professional && st.config.pro_effects;
+            st.modules
+                .get::<iron_sheets_app_core::plugins::PluginHost>(
+                    iron_sheets_app_core::modules::PLUGINS,
+                )
+                .map(|h| h.visual_effects(blocked))
+        };
         crate::preview::popup::PagePopup::take_escape(ctx, st);
         let chrome = egui::Frame::side_top_panel(ui.style())
             .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
@@ -646,6 +679,25 @@ impl App {
         Self::sidebar(ui, ctx, st);
         egui::CentralPanel::default().show(ui, |ui| {
             crate::dock::show(ui, st);
+            #[cfg(feature = "plugins")]
+            if let Some(fx) = visual_fx.as_ref() {
+                let modal_open = st.settings.open
+                    || st.palette.open
+                    || st.dialogs.current.is_some()
+                    || st.ui.regex_help;
+                crate::plugin_visual::spotlight::show_overlay(
+                    ui,
+                    ctx,
+                    &fx.focus_spotlight,
+                    &mut st.ui.plugin_visual.spotlight,
+                    st.ui.has_gl,
+                    st.config.animations,
+                    st.ui.theme.editor.glow_color,
+                    modal_open,
+                    ctx.cumulative_frame_nr(),
+                    &mut st.commands,
+                );
+            }
         });
         st.ui.md_preview.show_viewers(ctx, &mut st.commands);
         let focused = root_focused || st.ui.dock.any_window_focused();
