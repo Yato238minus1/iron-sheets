@@ -371,6 +371,7 @@ impl Live {
         h.finish()
     }
 
+    #[cfg(feature = "plugins")]
     pub(super) fn blocks_ref(&self) -> &[(Block, u64)] {
         &self.blocks
     }
