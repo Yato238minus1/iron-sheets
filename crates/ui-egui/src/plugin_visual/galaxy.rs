@@ -1,0 +1,997 @@
+use super::galaxy_gl::{
+    DrawParams, GlState, GpuUploadData, build_ambient_dust, build_gpu_upload,
+};
+use crate::command::Command;
+use crate::state::AppState;
+use egui::{Color32, FontId, Id, Pos2, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
+use iron_sheets_app_core::i18n::{fill, tr};
+use iron_sheets_app_core::plugins::ResolvedGalaxyPane;
+use iron_sheets_app_core::plugins::galaxy::{
+    BLACK_HOLE_RADIUS, BodyKind, Camera3D, GalaxyBuilder, GalaxyGraph,
+};
+use std::sync::Arc;
+use std::time::Instant;
+
+pub struct GalaxyPanel {
+    pub builder: GalaxyBuilder,
+    pub camera: Camera3D,
+    pub gl: GlState,
+    pub sim_time: f32,
+    pub paused: bool,
+    pub show_labels: bool,
+    pub glow_strength: f32,
+    pub solar_systems: bool,
+    pub solar_mix: f32,
+    pub filter: String,
+    pub hovered: Option<usize>,
+    pub selected: Option<usize>,
+    last_time: Option<f64>,
+    upload_rev: u64,
+    last_upload_key: Option<(u64, Option<usize>, Option<usize>, String)>,
+    cached_upload: Option<Arc<GpuUploadData>>,
+    last_spec: Option<ResolvedGalaxyPane>,
+    cpu_dust: Option<Vec<f32>>,
+}
+
+impl Default for GalaxyPanel {
+    fn default() -> Self {
+        Self {
+            builder: GalaxyBuilder::default(),
+            camera: Camera3D::default(),
+            gl: GlState::default(),
+            sim_time: 0.0,
+            paused: false,
+            show_labels: true,
+            glow_strength: 1.0,
+            solar_systems: false,
+            solar_mix: 0.0,
+            filter: String::new(),
+            hovered: None,
+            selected: None,
+            last_time: None,
+            upload_rev: 0,
+            last_upload_key: None,
+            cached_upload: None,
+            last_spec: None,
+            cpu_dust: None,
+        }
+    }
+}
+
+impl GalaxyPanel {
+    pub fn destroy(&self, gl: &eframe::glow::Context) {
+        self.gl.destroy(gl);
+    }
+
+    fn sync_spec(&mut self, spec: &ResolvedGalaxyPane) {
+        if self.last_spec.as_ref() == Some(spec) {
+            return;
+        }
+        self.solar_systems = spec.solar_systems;
+        self.glow_strength = spec.glow;
+        self.show_labels = spec.show_labels;
+        self.paused = spec.paused;
+        if !spec.filter.is_empty() || self.last_spec.is_none() {
+            self.filter = spec.filter.clone();
+        }
+        self.last_spec = Some(spec.clone());
+    }
+
+    fn upload_for(
+        &mut self,
+        graph: Option<&GalaxyGraph>,
+        filter_lc: &str,
+    ) -> ((u64, u64), Option<Arc<GpuUploadData>>) {
+        let g_gen = graph.map_or(0, |g| g.generation);
+        let key = (g_gen, self.hovered, self.selected, filter_lc.to_owned());
+        if self.last_upload_key.as_ref() != Some(&key) {
+            self.upload_rev = self.upload_rev.wrapping_add(1).max(1);
+            self.cached_upload = Some(match graph {
+                Some(g) => build_gpu_upload(g, self.hovered, self.selected, filter_lc),
+                None => Arc::new(GpuUploadData {
+                    star_count: 0,
+                    edge_vertex_count: 0,
+                    orbit_vertex_count: 0,
+                    star_floats: Vec::new(),
+                    edge_floats: Vec::new(),
+                    orbit_floats: Vec::new(),
+                }),
+            });
+            self.last_upload_key = Some(key);
+        }
+        let sig = (g_gen, self.upload_rev);
+        let payload = if self.gl.needs_upload(sig) {
+            self.gl.mark_uploaded(sig);
+            self.cached_upload.clone()
+        } else {
+            None
+        };
+        (sig, payload)
+    }
+}
+
+pub fn show(ui: &mut egui::Ui, state: &mut AppState, spec: &ResolvedGalaxyPane) {
+    let t0 = Instant::now();
+    let ix_arc = state.indexer.index();
+    let ix_gen = ix_arc.try_read().map(|ix| ix.generation());
+    if let Some(g) = ix_gen {
+        if state.ui.plugin_visual.galaxy.builder.requested_gen != Some(g) {
+            state
+                .ui
+                .plugin_visual
+                .galaxy
+                .builder
+                .request(ix_arc, g, state.waker.clone());
+        }
+    }
+    state.ui.plugin_visual.galaxy.builder.poll();
+
+    let rect = ui.available_rect_before_wrap();
+    let mut panel = std::mem::take(&mut state.ui.plugin_visual.galaxy);
+    panel.sync_spec(spec);
+    let graph = panel.builder.latest.clone();
+    let anim_on = state.config.animations;
+    let now_s = ui.ctx().input(|i| i.time);
+    let dt = match panel.last_time {
+        Some(prev) => ((now_s - prev) as f32).clamp(0.0, 0.05),
+        None => 0.0,
+    };
+    panel.last_time = Some(now_s);
+    if !panel.paused && anim_on {
+        panel.sim_time = (panel.sim_time + dt) % 10_000.0;
+    }
+    let target_mix = if panel.solar_systems { 1.0 } else { 0.0 };
+    if anim_on {
+        let step = (dt * 3.5).clamp(0.0, 1.0);
+        if (target_mix - panel.solar_mix).abs() <= step {
+            panel.solar_mix = target_mix;
+        } else if target_mix > panel.solar_mix {
+            panel.solar_mix += step;
+        } else {
+            panel.solar_mix -= step;
+        }
+    } else {
+        panel.solar_mix = target_mix;
+    }
+
+    let frame = egui::Frame::NONE.fill(Color32::from_rgb(5, 7, 15));
+    frame.show(ui, |ui| {
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
+        if pointer.is_some_and(|p| rect.contains(p)) {
+            let frame_nr = ui.ctx().cumulative_frame_nr();
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(crate::app::wheel_owner_id(), (rect, frame_nr));
+            });
+        }
+
+        let hud_area = Rect::from_min_size(
+            rect.left_top() + vec2(12.0, 12.0),
+            vec2((rect.width() - 24.0).max(0.0), 36.0),
+        );
+        let card_area = Rect::from_min_size(
+            pos2(rect.left() + 12.0, (rect.bottom() - 104.0).max(rect.top() + 56.0)),
+            vec2(290.0f32.min((rect.width() - 24.0).max(0.0)), 92.0),
+        );
+        let over_hud = pointer.is_some_and(|p| {
+            hud_area.contains(p) || (panel.selected.is_some() && card_area.contains(p))
+        });
+
+        let shift = ui.ctx().input(|i| i.modifiers.shift);
+        if resp.dragged_by(egui::PointerButton::Primary) && !shift {
+            let d = resp.drag_delta();
+            panel.camera.orbit(d.x, d.y);
+        } else if resp.dragged_by(egui::PointerButton::Middle)
+            || resp.dragged_by(egui::PointerButton::Secondary)
+            || (resp.dragged_by(egui::PointerButton::Primary) && shift)
+        {
+            let d = resp.drag_delta();
+            panel.camera.pan(d.x, d.y);
+        }
+
+        if resp.hovered() {
+            let (scroll_y, zoom_d) = ui
+                .ctx()
+                .input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if scroll_y.abs() > 0.01 {
+                panel.camera.zoom((-scroll_y * 0.0022).exp());
+            } else if (zoom_d - 1.0).abs() > 1e-4 {
+                panel.camera.zoom(1.0 / zoom_d);
+            }
+        }
+
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+        let filter_lc = panel.filter.trim().to_lowercase();
+
+        if let Some(g) = &graph {
+            if panel.selected.is_some_and(|i| i >= g.nodes.len()) {
+                panel.selected = None;
+            }
+            if !over_hud && resp.hovered() {
+                if let Some(p) = pointer {
+                    panel.hovered = panel.camera.pick_star(
+                        g,
+                        panel.sim_time,
+                        panel.solar_mix,
+                        aspect,
+                        [rect.width(), rect.height()],
+                        [p.x - rect.left(), p.y - rect.top()],
+                        14.0,
+                    );
+                }
+            } else if !resp.hovered() {
+                panel.hovered = None;
+            }
+            if !over_hud && resp.clicked() {
+                panel.selected = panel.hovered;
+            }
+            if !over_hud && resp.double_clicked() {
+                if let Some(idx) = panel.hovered.or(panel.selected) {
+                    if let Some(node) = g.nodes.get(idx) {
+                        state.commands.push(Command::OpenPath {
+                            path: node.path.clone(),
+                            new_tab: true,
+                            line: None,
+                        });
+                    }
+                }
+            }
+        } else {
+            panel.hovered = None;
+            panel.selected = None;
+        }
+
+        if let Some(idx) = panel.selected {
+            if !ui.ctx().egui_wants_keyboard_input()
+                && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                if let Some(node) = graph.as_ref().and_then(|g| g.nodes.get(idx)) {
+                    state.commands.push(Command::OpenPath {
+                        path: node.path.clone(),
+                        new_tab: true,
+                        line: None,
+                    });
+                }
+            }
+        }
+
+        let painter = ui.painter_at(rect);
+        let gl_error = panel.gl.failed();
+        let use_gl = state.ui.has_gl && gl_error.is_none();
+        if use_gl {
+            let (cam_right, cam_up) = panel.camera.right_up_vectors();
+            let (upload_sig, upload) = panel.upload_for(graph.as_deref(), &filter_lc);
+            let params = DrawParams {
+                view_proj: panel.camera.view_proj(aspect),
+                inv_view_proj: panel.camera.inv_view_proj(aspect),
+                cam_pos: panel.camera.eye_pos(),
+                cam_right,
+                cam_up,
+                time: panel.sim_time,
+                glow_strength: panel.glow_strength,
+                solar_mix: panel.solar_mix,
+                aspect,
+                upload_sig,
+                upload,
+            };
+            painter.add(egui::Shape::Callback(panel.gl.paint_callback(rect, params)));
+        } else {
+            let dust = panel
+                .cpu_dust
+                .get_or_insert_with(|| build_ambient_dust().0)
+                .clone();
+            paint_cpu_fallback(
+                &painter,
+                rect,
+                &panel.camera,
+                aspect,
+                graph.as_deref(),
+                &dust,
+                panel.sim_time,
+                panel.solar_mix,
+                panel.hovered,
+                panel.selected,
+                &filter_lc,
+                panel.glow_strength,
+            );
+        }
+
+        if let Some(g) = &graph {
+            paint_labels(
+                &painter,
+                rect,
+                &panel.camera,
+                aspect,
+                g,
+                panel.sim_time,
+                panel.solar_mix,
+                panel.hovered,
+                panel.selected,
+                panel.show_labels,
+                &filter_lc,
+            );
+        }
+
+        let solar_toggled = draw_hud(
+            ui,
+            rect,
+            &mut panel,
+            graph.as_deref(),
+            use_gl,
+            gl_error.as_deref(),
+            &mut state.commands,
+        );
+        if solar_toggled {
+            if let Some(cmd) = &spec.solar_toggle_cmd {
+                state.commands.push(Command::Plugin {
+                    id: cmd.as_str().into(),
+                    arg: String::new(),
+                });
+            }
+            if !anim_on {
+                panel.solar_mix = if panel.solar_systems { 1.0 } else { 0.0 };
+            }
+        }
+    });
+
+    let target_mix = if panel.solar_systems { 1.0 } else { 0.0 };
+    if panel.builder.in_flight
+        || (!panel.paused && anim_on)
+        || (panel.solar_mix - target_mix).abs() > 0.002
+    {
+        ui.ctx().request_repaint();
+    }
+    state.ui.plugin_visual.galaxy = panel;
+    state.perf.record("galaxy_frame", t0.elapsed());
+}
+
+fn draw_hud(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel: &mut GalaxyPanel,
+    graph: Option<&GalaxyGraph>,
+    use_gl: bool,
+    gl_error: Option<&str>,
+    commands: &mut Vec<Command>,
+) -> bool {
+    let mut solar_toggled = false;
+    let pill_bg = Color32::from_rgba_unmultiplied(12, 16, 30, 215);
+    let pill_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(105, 130, 195, 95));
+
+    let hud_rect = Rect::from_min_max(
+        rect.left_top() + vec2(12.0, 12.0),
+        pos2((rect.right() - 12.0).max(rect.left() + 12.0), rect.top() + 52.0),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(hud_area_fit(hud_rect)), |ui| {
+        egui::Frame::NONE
+            .fill(pill_bg)
+            .stroke(pill_stroke)
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut panel.filter)
+                            .id(Id::NULL.with("galaxy_filter"))
+                            .hint_text(tr("Filter notes..."))
+                            .desired_width(150.0),
+                    );
+                    let pause_label = if panel.paused {
+                        tr("Play")
+                    } else {
+                        tr("Pause")
+                    };
+                    if ui.button(pause_label).clicked() {
+                        panel.paused = !panel.paused;
+                    }
+                    if ui
+                        .selectable_label(panel.show_labels, tr("Labels"))
+                        .clicked()
+                    {
+                        panel.show_labels = !panel.show_labels;
+                    }
+                    let glow_on = panel.glow_strength > 0.4;
+                    if ui.selectable_label(glow_on, tr("Glow")).clicked() {
+                        panel.glow_strength = if glow_on { 0.25 } else { 1.0 };
+                    }
+                    if ui
+                        .selectable_label(panel.solar_systems, tr("Solar systems"))
+                        .clicked()
+                    {
+                        panel.solar_systems = !panel.solar_systems;
+                        solar_toggled = true;
+                    }
+                    if ui.button(tr("Reset view")).clicked() {
+                        panel.camera.reset();
+                    }
+                    let stats_text = match graph {
+                        Some(g) if panel.solar_systems => fill(
+                            tr("{notes} notes · {systems} systems · {links} links"),
+                            &[
+                                ("notes", &g.nodes.len().to_string()),
+                                ("systems", &g.solar_systems.len().to_string()),
+                                ("links", &g.edges.len().to_string()),
+                            ],
+                        ),
+                        Some(g) => fill(
+                            tr("{notes} notes · {links} links"),
+                            &[
+                                ("notes", &g.nodes.len().to_string()),
+                                ("links", &g.edges.len().to_string()),
+                            ],
+                        ),
+                        None if panel.builder.in_flight => tr("Building galaxy...").to_string(),
+                        None => tr("Preparing galaxy...").to_string(),
+                    };
+                    ui.label(
+                        egui::RichText::new(stats_text)
+                            .small()
+                            .color(Color32::from_rgb(195, 210, 240)),
+                    );
+                    if use_gl {
+                        ui.label(
+                            egui::RichText::new("GPU")
+                                .small()
+                                .strong()
+                                .color(Color32::from_rgb(120, 225, 255)),
+                        );
+                    } else if let Some(err) = gl_error {
+                        ui.label(
+                            egui::RichText::new("CPU")
+                                .small()
+                                .strong()
+                                .color(Color32::from_rgb(255, 190, 110)),
+                        )
+                        .on_hover_text(err);
+                    }
+                });
+            });
+    });
+
+    if let Some(g) = graph {
+        if g.nodes.is_empty() {
+            let msg_rect = Rect::from_center_size(
+                pos2(rect.center().x, rect.bottom() - 42.0),
+                vec2(260.0f32.min(rect.width() - 24.0), 32.0),
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(msg_rect), |ui| {
+                egui::Frame::NONE
+                    .fill(pill_bg)
+                    .stroke(pill_stroke)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                egui::RichText::new(tr("Add notes to populate the galaxy"))
+                                    .color(Color32::from_rgb(200, 215, 245)),
+                            );
+                        });
+                    });
+            });
+        }
+        if let Some(idx) = panel.selected
+            && let Some(node) = g.nodes.get(idx)
+        {
+            let card_rect = Rect::from_min_size(
+                pos2(rect.left() + 12.0, (rect.bottom() - 104.0).max(rect.top() + 56.0)),
+                vec2(305.0f32.min((rect.width() - 24.0).max(0.0)), 92.0),
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(card_rect), |ui| {
+                egui::Frame::NONE
+                    .fill(pill_bg)
+                    .stroke(pill_stroke)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(&node.label)
+                                    .strong()
+                                    .color(Color32::from_rgb(245, 248, 255)),
+                            );
+                            if panel.solar_systems {
+                                let role = match node.body_kind {
+                                    BodyKind::Sun => tr("Sun"),
+                                    BodyKind::Planet => tr("Planet"),
+                                    BodyKind::Moon => tr("Moon"),
+                                    BodyKind::RogueStar => tr("Rogue star"),
+                                };
+                                ui.label(
+                                    egui::RichText::new(role)
+                                        .small()
+                                        .color(Color32::from_rgb(255, 218, 130)),
+                                );
+                            }
+                        });
+                        ui.label(
+                            egui::RichText::new(&node.rel)
+                                .small()
+                                .color(Color32::from_rgb(165, 180, 215)),
+                        );
+                        ui.horizontal(|ui| {
+                            let counts = fill(
+                                tr("{in_n} in · {out_n} out"),
+                                &[
+                                    ("in_n", &node.in_links.to_string()),
+                                    ("out_n", &node.out_links.to_string()),
+                                ],
+                            );
+                            ui.label(
+                                egui::RichText::new(counts)
+                                    .small()
+                                    .color(Color32::from_rgb(185, 200, 235)),
+                            );
+                            if ui.button(tr("Open note")).clicked() {
+                                commands.push(Command::OpenPath {
+                                    path: node.path.clone(),
+                                    new_tab: true,
+                                    line: None,
+                                });
+                            }
+                        });
+                    });
+            });
+        }
+    }
+    solar_toggled
+}
+
+fn hud_area_fit(r: Rect) -> Rect {
+    Rect::from_min_max(r.min, pos2(r.max.x.max(r.min.x + 1.0), r.max.y.max(r.min.y + 1.0)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_labels(
+    painter: &egui::Painter,
+    rect: Rect,
+    camera: &Camera3D,
+    aspect: f32,
+    graph: &GalaxyGraph,
+    time: f32,
+    solar_mix: f32,
+    hovered: Option<usize>,
+    selected: Option<usize>,
+    show_labels: bool,
+    filter_lc: &str,
+) {
+    let mut picked: Vec<usize> = Vec::with_capacity(24);
+    if let Some(s) = selected {
+        picked.push(s);
+    }
+    if let Some(h) = hovered
+        && !picked.contains(&h)
+    {
+        picked.push(h);
+    }
+    if !filter_lc.is_empty() {
+        for &idx in &graph.hub_order {
+            if picked.len() >= 24 {
+                break;
+            }
+            let n = &graph.nodes[idx];
+            if !picked.contains(&idx)
+                && (n.label.to_lowercase().contains(filter_lc)
+                    || n.rel.to_lowercase().contains(filter_lc))
+            {
+                picked.push(idx);
+            }
+        }
+    } else if show_labels {
+        for &idx in &graph.hub_order {
+            if picked.len() >= 20 {
+                break;
+            }
+            if !picked.contains(&idx) {
+                picked.push(idx);
+            }
+        }
+    }
+    if picked.is_empty() {
+        return;
+    }
+
+    let eye = camera.eye_pos();
+    let bounds = rect.shrink(14.0);
+    let font = FontId::proportional(11.5);
+    let mut placed: Vec<Rect> = Vec::with_capacity(picked.len());
+    for idx in picked {
+        let Some(node) = graph.nodes.get(idx) else {
+            continue;
+        };
+        let world = node.position_blended(time, solar_mix);
+        if Camera3D::occluded_by_black_hole(eye, world) {
+            continue;
+        }
+        let Some(([sx, sy], _)) = camera.project(world, aspect, rect.width(), rect.height()) else {
+            continue;
+        };
+        let pos = pos2(rect.left() + sx, rect.top() + sy - 12.0);
+        if !bounds.contains(pos) {
+            continue;
+        }
+        let hi = selected == Some(idx) || hovered == Some(idx);
+        let text_col = if hi {
+            Color32::from_rgb(255, 245, 210)
+        } else {
+            Color32::from_rgb(215, 225, 245)
+        };
+        let galley = painter.layout_no_wrap(node.label.clone(), font.clone(), text_col);
+        let pill = Rect::from_center_size(pos, galley.size() + vec2(10.0, 4.0));
+        if !hi && placed.iter().any(|r| r.expand(3.0).intersects(pill)) {
+            continue;
+        }
+        placed.push(pill);
+        painter.rect_filled(
+            pill,
+            4.0,
+            Color32::from_rgba_unmultiplied(8, 12, 24, if hi { 225 } else { 170 }),
+        );
+        if hi {
+            painter.rect_stroke(
+                pill,
+                4.0,
+                Stroke::new(1.0, Color32::from_rgb(255, 210, 120)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        painter.galley(pill.min + vec2(5.0, 2.0), galley, text_col);
+    }
+}
+
+fn paint_disk_half(
+    painter: &egui::Painter,
+    rect: Rect,
+    camera: &Camera3D,
+    aspect: f32,
+    eye: [f32; 3],
+    glow: f32,
+    front: bool,
+) {
+    let r_in = BLACK_HOLE_RADIUS * 1.24;
+    let r_out = BLACK_HOLE_RADIUS * 3.85;
+    let rings = 18usize;
+    let segs = 40usize;
+    let mut shapes = Vec::with_capacity(rings * segs);
+    for ri in 0..rings {
+        let u = (ri as f32 + 0.5) / rings as f32;
+        let r = r_in + u * (r_out - r_in);
+        let env = (u / 0.14).min(1.0) * (1.0 - ((u - 0.18).max(0.0) / 0.82)).powf(1.5);
+        let base_c = if u < 0.45 {
+            let t = u / 0.45;
+            [1.0, 0.94 - 0.38 * t, 0.78 - 0.60 * t]
+        } else {
+            let t = (u - 0.45) / 0.55;
+            [1.0 - 0.42 * t, 0.56 - 0.38 * t, 0.18 + 0.24 * t]
+        };
+        let w = (r_out - r_in) / rings as f32 * 85.0;
+        for si in 0..segs {
+            let a0 = (si as f32 / segs as f32) * std::f32::consts::TAU;
+            let a1 = ((si + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+            let am = 0.5 * (a0 + a1);
+            let p0 = [r * a0.cos(), 0.0, r * a0.sin()];
+            let p1 = [r * a1.cos(), 0.0, r * a1.sin()];
+            let pm = [r * am.cos(), 0.0, r * am.sin()];
+            let occ = Camera3D::occluded_by_black_hole(eye, pm);
+            if front == occ {
+                continue;
+            }
+            let (Some(([x0, y0], _)), Some(([x1, y1], _))) = (
+                camera.project(p0, aspect, rect.width(), rect.height()),
+                camera.project(p1, aspect, rect.width(), rect.height()),
+            ) else {
+                continue;
+            };
+            let tx = -pm[2];
+            let tz = pm[0];
+            let tlen = (tx * tx + tz * tz).sqrt().max(1e-4);
+            let vx = eye[0] - pm[0];
+            let vz = eye[2] - pm[2];
+            let vlen = (vx * vx + vz * vz).sqrt().max(1e-4);
+            let doppler = (1.0 + 0.42 * ((tx / tlen) * (vx / vlen) + (tz / tlen) * (vz / vlen)))
+                .clamp(0.45, 1.50);
+            let a = (env * doppler * (0.24 + 0.16 * glow) * 255.0).clamp(0.0, 190.0) as u8;
+            if a < 4 {
+                continue;
+            }
+            let c = Color32::from_rgba_unmultiplied(
+                (base_c[0] * 255.0).min(255.0) as u8,
+                (base_c[1] * 255.0).min(255.0) as u8,
+                (base_c[2] * 255.0).min(255.0) as u8,
+                a,
+            );
+            shapes.push(egui::Shape::line_segment(
+                [
+                    pos2(rect.left() + x0, rect.top() + y0),
+                    pos2(rect.left() + x1, rect.top() + y1),
+                ],
+                Stroke::new(w.max(1.5), c),
+            ));
+        }
+    }
+    painter.extend(shapes);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_cpu_fallback(
+    painter: &egui::Painter,
+    rect: Rect,
+    camera: &Camera3D,
+    aspect: f32,
+    graph: Option<&GalaxyGraph>,
+    dust: &[f32],
+    time: f32,
+    solar_mix: f32,
+    hovered: Option<usize>,
+    selected: Option<usize>,
+    filter_lc: &str,
+    glow: f32,
+) {
+    painter.rect_filled(rect, 0.0, Color32::from_rgb(5, 7, 15));
+    let eye = camera.eye_pos();
+
+    let mut bg_stars = Vec::with_capacity(48);
+    for i in 0..48usize {
+        let h1 = ((i as u32).wrapping_mul(2654435761) ^ 0x9e3779b9) as f32 / u32::MAX as f32;
+        let h2 = ((i as u32).wrapping_mul(2246822519) ^ 0x85ebca6b) as f32 / u32::MAX as f32;
+        let sx = rect.left() + h1 * rect.width();
+        let sy = rect.top() + h2 * rect.height();
+        let a = if i % 3 == 0 { 95 } else { 55 };
+        bg_stars.push(egui::Shape::circle_filled(
+            pos2(sx, sy),
+            if i % 5 == 0 { 1.4 } else { 0.9 },
+            Color32::from_rgba_unmultiplied(210, 224, 255, a),
+        ));
+    }
+    painter.extend(bg_stars);
+
+    let dust_alpha_scale = (0.45 + 0.85 * glow) * (1.0 - 0.55 * solar_mix);
+    let mut dust_mesh = egui::Mesh::default();
+    let (chunks, _) = dust.as_chunks::<10>();
+    for chunk in chunks.iter().step_by(3) {
+        let (r, base_a, y, speed, phase, size) =
+            (chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5]);
+        let a = base_a + speed * time;
+        let wp = [
+            r * a.cos(),
+            y + 0.018 * (time * 0.65 + phase).sin(),
+            r * a.sin(),
+        ];
+        if Camera3D::occluded_by_black_hole(eye, wp) {
+            continue;
+        }
+        let Some(([sx, sy], depth)) = camera.project(wp, aspect, rect.width(), rect.height()) else {
+            continue;
+        };
+        let px_r = (size * rect.height() / depth.max(0.5) * 1.15).clamp(4.0, 34.0);
+        let alpha = (chunk[9] * dust_alpha_scale * 72.0).clamp(0.0, 18.0) as u8;
+        if alpha < 2 {
+            continue;
+        }
+        let center = pos2(rect.left() + sx, rect.top() + sy);
+        let col = Color32::from_rgba_unmultiplied(
+            (chunk[6] * 255.0) as u8,
+            (chunk[7] * 255.0) as u8,
+            (chunk[8] * 255.0) as u8,
+            alpha,
+        );
+        let c_idx = dust_mesh.vertices.len() as u32;
+        dust_mesh.colored_vertex(center, col);
+        let r0 = dust_mesh.vertices.len() as u32;
+        for k in 0..6u32 {
+            let ang = (k as f32 / 6.0) * std::f32::consts::TAU;
+            dust_mesh.colored_vertex(
+                center + vec2(ang.cos() * px_r, ang.sin() * px_r),
+                Color32::TRANSPARENT,
+            );
+        }
+        for k in 0..6u32 {
+            dust_mesh.add_triangle(c_idx, r0 + k, r0 + (k + 1) % 6);
+        }
+    }
+    if !dust_mesh.indices.is_empty() {
+        painter.add(egui::Shape::mesh(dust_mesh));
+    }
+
+    paint_disk_half(painter, rect, camera, aspect, eye, glow, false);
+
+    if let Some(([cx, cy], _)) = camera.project([0.0, 0.0, 0.0], aspect, rect.width(), rect.height())
+    {
+        let center = pos2(rect.left() + cx, rect.top() + cy);
+        let edge_pt = camera.project(
+            [BLACK_HOLE_RADIUS, 0.0, 0.0],
+            aspect,
+            rect.width(),
+            rect.height(),
+        );
+        let bh_px = edge_pt
+            .map_or(28.0, |([ex, ey], _)| ((ex - cx).hypot(ey - cy)).max(4.0))
+            .min(rect.height() * 0.45);
+        let scale_w = (bh_px / 28.0).clamp(0.18, 3.8);
+
+        for (mul, alpha, col) in [
+            (2.8, 28, Color32::from_rgb(160, 75, 110)),
+            (1.9, 52, Color32::from_rgb(255, 145, 55)),
+            (1.32, 95, Color32::from_rgb(255, 220, 145)),
+        ] {
+            let a = ((alpha as f32) * (0.45 + 0.55 * glow)).clamp(0.0, 255.0) as u8;
+            painter.circle_filled(
+                center,
+                bh_px * mul,
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a),
+            );
+        }
+        painter.circle_filled(center, bh_px, Color32::BLACK);
+        painter.circle_stroke(
+            center,
+            bh_px * 1.05,
+            Stroke::new((1.8 * scale_w).max(0.8), Color32::from_rgb(255, 224, 155)),
+        );
+    }
+
+    paint_disk_half(painter, rect, camera, aspect, eye, glow, true);
+
+    let Some(g) = graph else {
+        return;
+    };
+    if solar_mix > 0.02 && !g.solar_systems.is_empty() {
+        let mut orbit_shapes = Vec::new();
+        let segs = 36usize;
+        let oa = ((70.0 * solar_mix * (0.55 + 0.45 * glow)).clamp(0.0, 140.0)) as u8;
+        for sys in &g.solar_systems {
+            let a_sys = sys.sys_angle + sys.sys_speed * time;
+            let sun_y = sys.sys_height + 0.015 * (time * 0.55 + sys.sys_phase).sin();
+            let sun_c = [
+                sys.sys_radius * a_sys.cos(),
+                sun_y,
+                sys.sys_radius * a_sys.sin(),
+            ];
+            let s_sin = sys.tilt.sin();
+            let s_cos = sys.tilt.cos();
+            let col = Color32::from_rgba_unmultiplied(
+                ((0.45 + 0.50 * sys.color[0]) * 255.0) as u8,
+                ((0.60 + 0.35 * sys.color[1]) * 255.0) as u8,
+                ((0.80 + 0.20 * sys.color[2]) * 255.0) as u8,
+                oa,
+            );
+            for &r_orb in &sys.orbit_radii {
+                let mut ring_pts = Vec::with_capacity(segs + 1);
+                for s in 0..=segs {
+                    let th = (s as f32 / segs as f32) * std::f32::consts::TAU;
+                    let lx = r_orb * th.cos();
+                    let pz = r_orb * th.sin();
+                    let wp = [sun_c[0] + lx, sun_c[1] - pz * s_sin, sun_c[2] + pz * s_cos];
+                    if Camera3D::occluded_by_black_hole(eye, wp) {
+                        if ring_pts.len() >= 2 {
+                            orbit_shapes.push(egui::Shape::line(
+                                std::mem::take(&mut ring_pts),
+                                Stroke::new(1.0, col),
+                            ));
+                        } else {
+                            ring_pts.clear();
+                        }
+                        continue;
+                    }
+                    if let Some(([sx, sy], _)) =
+                        camera.project(wp, aspect, rect.width(), rect.height())
+                    {
+                        ring_pts.push(pos2(rect.left() + sx, rect.top() + sy));
+                    }
+                }
+                if ring_pts.len() >= 2 {
+                    orbit_shapes.push(egui::Shape::line(ring_pts, Stroke::new(1.0, col)));
+                }
+            }
+        }
+        painter.extend(orbit_shapes);
+    }
+
+    let has_filter = !filter_lc.is_empty();
+    let mut screen_pos: Vec<Option<Pos2>> = Vec::with_capacity(g.nodes.len());
+    let mut occluded: Vec<bool> = Vec::with_capacity(g.nodes.len());
+    let mut matches: Vec<bool> = Vec::with_capacity(g.nodes.len());
+    for node in &g.nodes {
+        let world = node.position_blended(time, solar_mix);
+        occluded.push(Camera3D::occluded_by_black_hole(eye, world));
+        screen_pos.push(
+            camera
+                .project(world, aspect, rect.width(), rect.height())
+                .map(|([sx, sy], _)| pos2(rect.left() + sx, rect.top() + sy)),
+        );
+        matches.push(
+            !has_filter
+                || node.label.to_lowercase().contains(filter_lc)
+                || node.rel.to_lowercase().contains(filter_lc),
+        );
+    }
+
+    let focus = hovered.or(selected);
+    let mut shapes = Vec::with_capacity(g.edges.len() + g.nodes.len() * 2 + 1);
+    for e in &g.edges {
+        let a = e.from as usize;
+        let b = e.to as usize;
+        if occluded[a] || occluded[b] {
+            continue;
+        }
+        let (Some(pa), Some(pb)) = (screen_pos[a], screen_pos[b]) else {
+            continue;
+        };
+        let hi = focus == Some(a) || focus == Some(b);
+        let alpha = if hi {
+            200
+        } else if has_filter && (!matches[a] || !matches[b]) {
+            16
+        } else {
+            64
+        };
+        let col = if hi {
+            Color32::from_rgba_unmultiplied(255, 224, 145, alpha)
+        } else {
+            Color32::from_rgba_unmultiplied(110, 165, 255, alpha)
+        };
+        shapes.push(egui::Shape::line_segment(
+            [pa, pb],
+            Stroke::new(if hi { 1.6 } else { 1.0 }, col),
+        ));
+    }
+
+    for (i, node) in g.nodes.iter().enumerate() {
+        if occluded[i] {
+            continue;
+        }
+        let Some(p) = screen_pos[i] else {
+            continue;
+        };
+        let sz = node.size + (node.solar_size - node.size) * solar_mix;
+        let r = (sz * 80.0).clamp(2.5, 11.5);
+        let c = [
+            ((node.color[0] + (node.solar_color[0] - node.color[0]) * solar_mix) * 255.0) as u8,
+            ((node.color[1] + (node.solar_color[1] - node.color[1]) * solar_mix) * 255.0) as u8,
+            ((node.color[2] + (node.solar_color[2] - node.color[2]) * solar_mix) * 255.0) as u8,
+        ];
+        let a = if has_filter && !matches[i] { 50 } else { 235 };
+        shapes.push(egui::Shape::circle_filled(
+            p,
+            r * (1.8 + 0.6 * glow),
+            Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a / 4).max(12)),
+        ));
+        shapes.push(egui::Shape::circle_filled(
+            p,
+            r,
+            Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a),
+        ));
+        if solar_mix > 0.25 && node.has_ring {
+            let mut ring_pts = Vec::with_capacity(25);
+            let rx = r * 2.05;
+            let ry = r * 0.68;
+            let tilt = -0.36f32;
+            let (st, ct) = (tilt.sin(), tilt.cos());
+            for k in 0..=24 {
+                let th = (k as f32 / 24.0) * std::f32::consts::TAU;
+                let ex = rx * th.cos();
+                let ey = ry * th.sin();
+                ring_pts.push(pos2(p.x + ex * ct - ey * st, p.y + ex * st + ey * ct));
+            }
+            shapes.push(egui::Shape::line(
+                ring_pts,
+                Stroke::new(
+                    1.4,
+                    Color32::from_rgba_unmultiplied(
+                        ((c[0] as u16 + 255) / 2) as u8,
+                        ((c[1] as u16 + 240) / 2) as u8,
+                        ((c[2] as u16 + 210) / 2) as u8,
+                        ((195.0 * solar_mix).clamp(0.0, 255.0)) as u8,
+                    ),
+                ),
+            ));
+        }
+        if selected == Some(i) || hovered == Some(i) {
+            shapes.push(egui::Shape::circle_stroke(
+                p,
+                r + 4.0,
+                Stroke::new(1.5, Color32::from_rgb(255, 235, 175)),
+            ));
+        }
+    }
+    painter.extend(shapes);
+}

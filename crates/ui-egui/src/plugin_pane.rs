@@ -36,48 +36,76 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
     };
     host.ensure_pane(plugin, pane);
     let host = &*host;
-    match host.pane(plugin, pane) {
-        PaneState::Off => note(
-            ui,
-            tr("Plugins stopped"),
-            Some((
-                tr("Reload"),
-                Command::Plugin {
-                    id: "@reload".into(),
-                    arg: String::new(),
-                },
-            )),
-            &mut out,
-        ),
-        PaneState::Loading => note(ui, tr("Reading the plugins folder..."), None, &mut out),
-        PaneState::Missing => note(
-            ui,
-            &fill(tr("No plugin provides the pane {pane}"), &[("pane", &key)]),
-            Some((tr("Settings > Plugins"), review())),
-            &mut out,
-        ),
-        PaneState::NotRunning => note(
-            ui,
-            &fill(tr("Plugin {name} is not enabled"), &[("name", plugin)]),
-            Some((tr("Settings > Plugins"), review())),
-            &mut out,
-        ),
-        PaneState::Failed(reason) => note(
-            ui,
-            reason,
-            Some((
-                tr("Retry"),
-                Command::Plugin {
-                    id: format!("{plugin}/@retry").into(),
-                    arg: String::new(),
-                },
-            )),
-            &mut out,
-        ),
-        PaneState::Waiting => note(ui, tr("Loading..."), None, &mut out),
-        PaneState::Ready(m) => panel(ui, host, (plugin, pane), m, &mut out),
-    }
+    let ready = match host.pane(plugin, pane) {
+        PaneState::Off => {
+            note(
+                ui,
+                tr("Plugins stopped"),
+                Some((
+                    tr("Reload"),
+                    Command::Plugin {
+                        id: "@reload".into(),
+                        arg: String::new(),
+                    },
+                )),
+                &mut out,
+            );
+            None
+        }
+        PaneState::Loading => {
+            note(ui, tr("Reading the plugins folder..."), None, &mut out);
+            None
+        }
+        PaneState::Missing => {
+            note(
+                ui,
+                &fill(tr("No plugin provides the pane {pane}"), &[("pane", &key)]),
+                Some((tr("Settings > Plugins"), review())),
+                &mut out,
+            );
+            None
+        }
+        PaneState::NotRunning => {
+            note(
+                ui,
+                &fill(tr("Plugin {name} is not enabled"), &[("name", plugin)]),
+                Some((tr("Settings > Plugins"), review())),
+                &mut out,
+            );
+            None
+        }
+        PaneState::Failed(reason) => {
+            note(
+                ui,
+                reason,
+                Some((
+                    tr("Retry"),
+                    Command::Plugin {
+                        id: format!("{plugin}/@retry").into(),
+                        arg: String::new(),
+                    },
+                )),
+                &mut out,
+            );
+            None
+        }
+        PaneState::Waiting => {
+            note(ui, tr("Loading..."), None, &mut out);
+            None
+        }
+        PaneState::Ready(m) => {
+            if let Some(galaxy) = m.galaxy.clone() {
+                Some(galaxy)
+            } else {
+                panel(ui, host, (plugin, pane), m, &mut out);
+                None
+            }
+        }
+    };
     state.commands.extend(out);
+    if let Some(galaxy) = ready {
+        crate::plugin_visual::galaxy::show(ui, state, &galaxy);
+    }
 }
 
 fn note(ui: &mut egui::Ui, text: &str, action: Option<(&str, Command)>, out: &mut Vec<Command>) {

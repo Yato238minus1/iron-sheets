@@ -130,6 +130,24 @@ visual-effects = visuelle Effekte
 
 ## crates/ui-egui/src/plugin_pane.rs (plugins)
 
+add-notes-to-populate-the-galaxy = Notizen hinzufügen, um die Galaxie zu füllen
+building-galaxy = Galaxie wird gebaut …
+filter-notes = Notizen filtern …
+glow = Leuchten
+in-n-in-out-n-out = { $in_n } ein · { $out_n } aus
+labels = Beschriftungen
+moon = Mond
+notes-notes-links-links = { $notes } Notizen · { $links } Verknüpfungen
+notes-notes-systems-systems-links-links = { $notes } Notizen · { $systems } Systeme · { $links } Verknüpfungen
+pause = Pause
+planet = Planet
+play = Start
+preparing-galaxy = Galaxie wird vorbereitet …
+reset-view = Ansicht zurücksetzen
+rogue-star = Einzelstern
+solar-systems = Sonnensysteme
+sun = Sonne
+
 no-plugin-provides-the-pane-pane = Kein Plugin stellt den Bereich { $pane } bereit
 plugin-name-is-not-enabled = Plugin { $name } ist nicht aktiviert
 
