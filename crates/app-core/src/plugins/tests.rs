@@ -2427,4 +2427,52 @@ mod running {
         );
         let _ = (save_req, load_req);
     }
+
+    #[test]
+    fn visual_plugins_autostart_and_populate_settings() {
+        const START_REPLY: &str = r#"{"effects":{"crt_boot":{"trigger_seq":1,"duration_ms":900},"code_blocks":{"enabled":true,"style":"theme"},"focus_spotlight":{"enabled":true,"hide_chrome":true,"center_height":0.5}},"settings":[{"group":"Focus","label":"Typewriter","cmd":"tw","checked":true},{"group":"Focus","label":"Drop Bad","cmd":"undeclared","checked":false}]}"#;
+        let wasm = module("", &[(0, START_REPLY)], &reply_const(0, START_REPLY));
+        let t = tempfile::tempdir().unwrap();
+        put(
+            t.path(),
+            "visset",
+            "[permissions]\nvisual = true\n[[commands]]\nid = \"tw\"\ntitle = \"Typewriter\"\n",
+            &wasm,
+        );
+        let h = live_host(
+            t.path(),
+            &[(
+                "visset",
+                PluginGrant {
+                    visual: true,
+                    ..ON
+                },
+            )],
+        );
+        let deadline = Instant::now() + DEADLINE;
+        let mut h = h;
+        while Instant::now() < deadline {
+            h.poll();
+            if h.plugins()
+                .is_some_and(|ps| ps.iter().any(|p| p.id() == "visset" && !p.settings.is_empty()))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let fx = h.visual_effects(false);
+        assert!(fx.crt_boot.is_some());
+        assert_eq!(fx.code_blocks.style, super::super::CodeBlockStyle::Theme);
+        assert!(fx.focus_spotlight.hide_chrome);
+        assert!((fx.focus_spotlight.center_height - 0.5).abs() < 1e-4);
+        let info = h
+            .plugins()
+            .unwrap()
+            .iter()
+            .find(|p| p.id() == "visset")
+            .unwrap();
+        assert_eq!(info.settings.len(), 1);
+        assert_eq!(info.settings[0].cmd, "tw");
+        assert!(info.log.iter().any(|l| l.contains("undeclared")));
+    }
 }

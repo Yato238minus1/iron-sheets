@@ -191,7 +191,7 @@ pub fn show_overlay(
 
     let dark = ui.visuals().dark_mode;
     let bg = background_fill(ui.visuals());
-    let default_y = rect.top() + rect.height() * 0.45;
+    let default_y = rect.top() + rect.height() * spec.center_height;
     let target_anchor = state
         .caret_pos
         .filter(|p| p.x.is_finite() && p.y.is_finite())

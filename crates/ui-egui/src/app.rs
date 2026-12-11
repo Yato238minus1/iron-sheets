@@ -672,41 +672,102 @@ impl App {
                 )
                 .map(|h| h.visual_effects(blocked))
         };
+        #[cfg(feature = "plugins")]
+        let focus_tab = visual_fx
+            .as_ref()
+            .filter(|fx| fx.focus_spotlight.enabled && fx.focus_spotlight.hide_chrome)
+            .and_then(|_| {
+                let i = st.tabs.active?;
+                let t = st.tabs.tabs.get(i)?;
+                (t.pane.is_none() && st.docs.get(&t.path).is_some()).then_some(i)
+            });
         crate::preview::popup::PagePopup::take_escape(ctx, st);
-        let chrome = egui::Frame::side_top_panel(ui.style())
-            .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
-        egui::Panel::top("menu_bar")
-            .frame(chrome)
-            .show(ui, |ui| menu::show(ui, st));
-        if st.config.custom_title_bar {
-            crate::titlebar::resize_zones(ctx);
-        }
-        egui::Panel::bottom("status_bar")
-            .frame(chrome)
-            .show(ui, |ui| statusbar::show(ui, st));
-        Self::sidebar(ui, ctx, st);
-        egui::CentralPanel::default().show(ui, |ui| {
-            crate::dock::show(ui, st);
-            #[cfg(feature = "plugins")]
-            if let Some(fx) = visual_fx.as_ref() {
-                let modal_open = st.settings.open
-                    || st.palette.open
-                    || st.dialogs.current.is_some()
-                    || st.ui.regex_help;
-                crate::plugin_visual::spotlight::show_overlay(
-                    ui,
-                    ctx,
-                    &fx.focus_spotlight,
-                    &mut st.ui.plugin_visual.spotlight,
-                    st.ui.has_gl,
-                    st.config.animations,
-                    st.ui.theme.editor.glow_color,
-                    modal_open,
-                    ctx.cumulative_frame_nr(),
-                    &mut st.commands,
-                );
+        #[cfg(feature = "plugins")]
+        if let Some(idx) = focus_tab {
+            if st.config.custom_title_bar {
+                crate::titlebar::resize_zones(ctx);
             }
-        });
+            let bg = crate::plugin_visual::spotlight::background_fill(ui.visuals());
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::central_panel(ui.style())
+                        .fill(bg)
+                        .inner_margin(0.0),
+                )
+                .show(ui, |ui| {
+                    crate::editor::show(ui, st, idx);
+                    if let Some(fx) = visual_fx.as_ref() {
+                        let modal_open = st.settings.open
+                            || st.palette.open
+                            || st.dialogs.current.is_some()
+                            || st.ui.regex_help;
+                        crate::plugin_visual::spotlight::show_overlay(
+                            ui,
+                            ctx,
+                            &fx.focus_spotlight,
+                            &mut st.ui.plugin_visual.spotlight,
+                            st.ui.has_gl,
+                            st.config.animations,
+                            st.ui.theme.editor.glow_color,
+                            modal_open,
+                            ctx.cumulative_frame_nr(),
+                            &mut st.commands,
+                        );
+                    }
+                });
+        } else {
+            let chrome = egui::Frame::side_top_panel(ui.style())
+                .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
+            egui::Panel::top("menu_bar")
+                .frame(chrome)
+                .show(ui, |ui| menu::show(ui, st));
+            if st.config.custom_title_bar {
+                crate::titlebar::resize_zones(ctx);
+            }
+            egui::Panel::bottom("status_bar")
+                .frame(chrome)
+                .show(ui, |ui| statusbar::show(ui, st));
+            Self::sidebar(ui, ctx, st);
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::dock::show(ui, st);
+                if let Some(fx) = visual_fx.as_ref() {
+                    let modal_open = st.settings.open
+                        || st.palette.open
+                        || st.dialogs.current.is_some()
+                        || st.ui.regex_help;
+                    crate::plugin_visual::spotlight::show_overlay(
+                        ui,
+                        ctx,
+                        &fx.focus_spotlight,
+                        &mut st.ui.plugin_visual.spotlight,
+                        st.ui.has_gl,
+                        st.config.animations,
+                        st.ui.theme.editor.glow_color,
+                        modal_open,
+                        ctx.cumulative_frame_nr(),
+                        &mut st.commands,
+                    );
+                }
+            });
+        }
+        #[cfg(not(feature = "plugins"))]
+        {
+            let chrome = egui::Frame::side_top_panel(ui.style())
+                .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
+            egui::Panel::top("menu_bar")
+                .frame(chrome)
+                .show(ui, |ui| menu::show(ui, st));
+            if st.config.custom_title_bar {
+                crate::titlebar::resize_zones(ctx);
+            }
+            egui::Panel::bottom("status_bar")
+                .frame(chrome)
+                .show(ui, |ui| statusbar::show(ui, st));
+            Self::sidebar(ui, ctx, st);
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::dock::show(ui, st);
+            });
+        }
         st.ui.md_preview.show_viewers(ctx, &mut st.commands);
         let focused = root_focused || st.ui.dock.any_window_focused();
         if !focused && st.had_focus && st.config.autosave {

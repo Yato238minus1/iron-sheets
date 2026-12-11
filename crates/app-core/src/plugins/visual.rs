@@ -13,6 +13,8 @@ pub struct ResolvedSpotlight {
     pub tint: Option<[u8; 3]>,
     pub sparkles: bool,
     pub exit_cmd: Option<String>,
+    pub hide_chrome: bool,
+    pub center_height: f32,
 }
 
 impl Default for ResolvedSpotlight {
@@ -25,6 +27,8 @@ impl Default for ResolvedSpotlight {
             tint: None,
             sparkles: true,
             exit_cmd: None,
+            hide_chrome: true,
+            center_height: 0.5,
         }
     }
 }
@@ -228,6 +232,12 @@ pub(super) fn resolve_patch(
             tint: s.tint.as_deref().and_then(color),
             sparkles: s.sparkles,
             exit_cmd,
+            hide_chrome: s.hide_chrome,
+            center_height: if s.center_height.is_finite() {
+                s.center_height.clamp(0.2, 0.8)
+            } else {
+                0.5
+            },
         }
     });
     let crt_boot = patch.crt_boot.map(|b: CrtBootSpec| ResolvedCrtBoot {
