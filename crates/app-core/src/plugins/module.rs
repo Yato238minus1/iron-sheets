@@ -1,4 +1,8 @@
 use super::abi::{Active, MAX_TOAST, Mark};
+use super::visual::{
+    ActiveVisualEffects, PluginVisualState, ResolvedCrtBoot, ResolvedEffectsPatch,
+    ResolvedGalaxyPane, merge_effects,
+};
 use super::worker::{
     self, Edits, Grants, Job, Msg, Snapshot, Snapshots, Spawn, cap, granted, runnable,
 };
@@ -47,13 +51,14 @@ pub enum PluginState {
     Slow(u32),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PanelModel {
     pub title: String,
     pub rows: Vec<PanelRow>,
     pub seq: u64,
     pub cols: usize,
     pub cells: Vec<GridCell>,
+    pub galaxy: Option<ResolvedGalaxyPane>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +69,7 @@ pub struct GridCell {
     pub mark: Option<Mark>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PaneState<'a> {
     Off,
     Loading,
@@ -204,6 +209,11 @@ pub struct PluginHost {
     live: bool,
     pub(super) live_sent: FxHashMap<PathBuf, u64>,
     pub(super) snapshots: Snapshots,
+    effects_by_plugin: std::collections::BTreeMap<String, PluginVisualState>,
+    active_effects: ActiveVisualEffects,
+    global_boot_seq: u64,
+    last_boot: Option<ResolvedCrtBoot>,
+    effects_gen: u64,
 }
 
 fn edit_tx(
@@ -251,6 +261,7 @@ impl PluginHost {
             self.panes_asked.clear();
             self.panel_gen += 1;
             self.recompute();
+            self.prune_disabled_effects();
             self.invalidate();
         }
         self.spawn();
@@ -349,6 +360,84 @@ impl PluginHost {
 
     pub fn commands(&self) -> &[PluginCmd] {
         &self.commands
+    }
+
+    pub fn visual_effects(&self, professional_blocked: bool) -> ActiveVisualEffects {
+        if professional_blocked {
+            ActiveVisualEffects::default()
+        } else {
+            self.active_effects.clone()
+        }
+    }
+
+    pub fn effects_generation(&self) -> u64 {
+        self.effects_gen
+    }
+
+    fn apply_effects_patch(&mut self, plugin: &str, patch: ResolvedEffectsPatch) {
+        let entry = self.effects_by_plugin.entry(plugin.to_string()).or_default();
+        if let Some(sp) = patch.focus_spotlight {
+            entry.spotlight = Some(sp);
+        }
+        if let Some(boot) = patch.crt_boot {
+            entry.crt_boot = Some(boot);
+        }
+        if let Some(crt) = patch.crt_screen {
+            entry.crt_screen = Some(crt);
+        }
+        if let Some(cb) = patch.code_blocks {
+            entry.code_blocks = Some(cb);
+        }
+        if let Some(cg) = patch.color_glow {
+            entry.color_glow = Some(cg);
+        }
+        self.recompute_effects();
+    }
+
+    fn clear_plugin_effects(&mut self, plugin: &str) {
+        if self.effects_by_plugin.remove(plugin).is_some() {
+            self.recompute_effects();
+        }
+    }
+
+    fn clear_all_effects(&mut self) {
+        if !self.effects_by_plugin.is_empty() || self.last_boot.is_some() {
+            self.effects_by_plugin.clear();
+            self.recompute_effects();
+        }
+    }
+
+    fn prune_disabled_effects(&mut self) {
+        let Some(list) = &self.plugins else {
+            return;
+        };
+        let keep: std::collections::BTreeSet<String> = list
+            .iter()
+            .filter(|p| {
+                self.runs(p)
+                    && p.manifest
+                        .as_ref()
+                        .is_ok_and(|m| m.permissions.visual)
+            })
+            .map(PluginInfo::id)
+            .collect();
+        let before = self.effects_by_plugin.len();
+        self.effects_by_plugin.retain(|id, _| keep.contains(id));
+        if self.effects_by_plugin.len() != before {
+            self.recompute_effects();
+        }
+    }
+
+    fn recompute_effects(&mut self) {
+        let next = merge_effects(
+            &mut self.effects_by_plugin,
+            &mut self.global_boot_seq,
+            &mut self.last_boot,
+        );
+        if next != self.active_effects {
+            self.active_effects = next;
+            self.effects_gen += 1;
+        }
     }
 
     pub fn state(&self, p: &PluginInfo) -> PluginState {
@@ -745,6 +834,7 @@ impl PluginHost {
         self.panes_asked.clear();
         self.panel_gen += 1;
         self.recompute();
+        self.clear_all_effects();
         self.invalidate();
         if new > 0 && !self.reviewed {
             self.reviewed = true;
@@ -775,6 +865,7 @@ impl PluginHost {
                 if let Some(p) = self.info_mut(&plugin) {
                     p.failed = Some(reason.clone());
                 }
+                self.clear_plugin_effects(&plugin);
                 self.panel_gen += 1;
                 self.recompute();
                 self.invalidate();
@@ -804,6 +895,8 @@ impl PluginHost {
                 }
                 self.panel_gen += 1;
             }
+            Msg::Effects { plugin, patch } => self.apply_effects_patch(&plugin, patch),
+            Msg::ClearEffects { plugin } => self.clear_plugin_effects(&plugin),
             Msg::Decorated {
                 generation,
                 key,
@@ -898,6 +991,7 @@ impl Module for PluginHost {
         if dead {
             self.tx = None;
             self.rx = None;
+            self.clear_all_effects();
             self.invalidate();
             self.notices.push((
                 tr("Plugins stopped").to_string(),

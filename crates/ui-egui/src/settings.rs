@@ -1667,11 +1667,15 @@ fn plugins_row(
                                 let want = m.permissions;
                                 let g = cfg.plugins.get(&id).copied();
                                 if plugin_state == PluginState::New {
-                                    let asks = [(want.read, tr("read")), (want.write, tr("write"))]
-                                        .into_iter()
-                                        .filter_map(|(on, s)| on.then_some(s))
-                                        .collect::<Vec<_>>()
-                                        .join(", ");
+                                    let asks = [
+                                        (want.read, tr("read")),
+                                        (want.write, tr("write")),
+                                        (want.visual, tr("visual")),
+                                    ]
+                                    .into_iter()
+                                    .filter_map(|(on, s)| on.then_some(s))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
                                     if !asks.is_empty() {
                                         ui.label(fill(
                                             tr("wants: {permissions}"),
@@ -1683,6 +1687,7 @@ fn plugins_row(
                                             enabled: true,
                                             read: want.read,
                                             write: want.write,
+                                            visual: want.visual,
                                         };
                                         cfg.plugins.insert(id.clone(), grant);
                                         changed = true;
@@ -1706,6 +1711,9 @@ fn plugins_row(
                                     }
                                     if want.write || n.write {
                                         ui.checkbox(&mut n.write, tr("write notes"));
+                                    }
+                                    if want.visual || n.visual {
+                                        ui.checkbox(&mut n.visual, tr("visual effects"));
                                     }
                                     if n != g {
                                         cfg.plugins.insert(id.clone(), n);
