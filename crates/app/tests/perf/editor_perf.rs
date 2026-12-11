@@ -887,3 +887,63 @@ fn math_note_typing_in_a_formula() {
         }
     }
 }
+
+#[test]
+fn perf_theme_glow_100k_typing() {
+    let mut text = String::new();
+    let mut i = 0;
+    while text.len() < 100 * 1024 {
+        text.push_str(&format!(
+            "## Heading {i}\n\nBody with [[Link {i}]], `code`, **bold**, *italic*, #tag{i}, and $x^{i}$.\n\n"
+        ));
+        i += 1;
+    }
+    for glow_on in [false, true] {
+        let fx = Fx::new();
+        let themes_dir = fx.dirs().config.join("themes");
+        std::fs::create_dir_all(&themes_dir).expect("themes dir");
+        std::fs::write(
+            themes_dir.join("glowtest.toml"),
+            format!(
+                "name = \"GlowTest\"\nbase = \"dark\"\nglow = {glow_on}\nglow_color = \"#7300ff\"\n[colors.dark]\neditor_bg = \"#110d1a\"\n"
+            ),
+        )
+        .expect("write theme");
+        let p = fx.notes().join("BigGlow.md");
+        std::fs::write(&p, &text).expect("write note");
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.theme = iron_sheets_core::config::ThemePref::Dark;
+        o.config.theme_file = "glowtest".into();
+        let mut h = harness(o);
+        h.state_mut()
+            .app()
+            .state
+            .indexer
+            .wait_idle(Duration::from_secs(10));
+        h.state_mut().app().state.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        for _ in 0..40 {
+            frame(&mut h, vec![]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mid = text.len() / 2;
+        h.state_mut()
+            .app()
+            .state
+            .tabs
+            .active_tab_mut()
+            .expect("tab")
+            .pending_cursor = Some(mid..mid);
+        for _ in 0..10 {
+            frame(&mut h, vec![]);
+        }
+        let mut typed = Vec::new();
+        for ch in ["a", "b", "c", "d", " "].into_iter().cycle().take(40) {
+            typed.push(frame(&mut h, vec![Event::Text(ch.into())]));
+        }
+        eprintln!("[100 KB typing, theme glow {glow_on}] key frame {}", med(typed));
+    }
+}

@@ -64,6 +64,7 @@ pub struct EditorStyle {
     pub ligatures: bool,
     pub ligatures_in_code: bool,
     pub font_ligates: bool,
+    pub glow_color: Option<Color32>,
 }
 
 impl EditorStyle {
@@ -90,6 +91,7 @@ impl EditorStyle {
             ligatures: true,
             ligatures_in_code: false,
             font_ligates: false,
+            glow_color: None,
         }
     }
 }
@@ -180,6 +182,8 @@ impl PreviewStyle {
 
 pub const ZOOM_ANIM_MAX_BYTES: usize = 32 * 1024;
 
+type ThemeKey = (bool, u32, u32, u32, bool, u64, Option<Color32>);
+
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub generation: u64,
@@ -189,10 +193,11 @@ pub struct Theme {
     pub model: ThemeModel,
     pub controls: ControlStyle,
     pub high_contrast: bool,
+    pub accent_glow: Option<Color32>,
     pub zoom_instant: bool,
     zoom_to: f32,
     zoom_jump: bool,
-    key: Option<(bool, u32, u32, u32, bool, u64)>,
+    key: Option<ThemeKey>,
     fonts: Option<FontChoice>,
     editor_family: FontFamily,
     pub font_errors: Vec<String>,
@@ -210,6 +215,7 @@ impl Default for Theme {
             controls: ControlStyle::from_model(&model.ui),
             model,
             high_contrast: false,
+            accent_glow: None,
             zoom_instant: false,
             zoom_to: 1.0,
             zoom_jump: false,
@@ -223,7 +229,13 @@ impl Default for Theme {
 }
 
 impl Theme {
-    pub fn refresh(&mut self, ctx: &egui::Context, config: &AppConfig, settings_gen: u64) {
+    pub fn refresh(
+        &mut self,
+        ctx: &egui::Context,
+        config: &AppConfig,
+        settings_gen: u64,
+        theme_glow: Option<Color32>,
+    ) {
         let pref = match config.theme {
             ThemePref::System => egui::ThemePreference::System,
             ThemePref::Light => egui::ThemePreference::Light,
@@ -249,6 +261,7 @@ impl Theme {
             ctx.set_zoom_factor(zoom);
         }
         let dark = ctx.global_style().visuals.dark_mode;
+        let glow_active = theme_glow.filter(|_| dark);
         let key = (
             dark,
             zoom.to_bits(),
@@ -256,6 +269,7 @@ impl Theme {
             config.preview_font_size.to_bits(),
             self.high_contrast,
             settings_gen,
+            glow_active,
         );
         if self.key != Some(key) {
             let gen_changed = self.key.is_none_or(|k| k.5 != settings_gen);
@@ -272,6 +286,7 @@ impl Theme {
             }
             self.key = Some(key);
             self.dark = dark;
+            self.accent_glow = glow_active;
             self.model = Self::model_for(config, dark, self.high_contrast);
             self.controls = ControlStyle::from_model(&self.model.ui);
             self.editor = EditorStyle::from_model(&self.model.editor);
@@ -279,6 +294,7 @@ impl Theme {
             (self.editor.ligatures, self.editor.ligatures_in_code) =
                 (config.module_ligatures, config.ligatures_in_code);
             self.editor.font_ligates = font_ligates(config);
+            self.editor.glow_color = glow_active;
             self.preview = PreviewStyle::from_model(&self.model.preview, &self.model.editor);
             self.preview
                 .set_ligatures(config, self.editor.font_ligates, &self.editor_family);
@@ -1002,7 +1018,7 @@ mod tests {
         let mut theme = Theme::default();
         let step = |ctx: &egui::Context, theme: &mut Theme, cfg: &AppConfig, settings_gen: u64| {
             ctx.run_ui(egui::RawInput::default(), |ui| {
-                theme.refresh(ui.ctx(), cfg, settings_gen);
+                theme.refresh(ui.ctx(), cfg, settings_gen, None);
             })
             .textures_delta
             .clear();
