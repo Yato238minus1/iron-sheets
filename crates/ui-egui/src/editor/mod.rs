@@ -76,6 +76,7 @@ pub struct EditorState {
     focused_embed: Option<std::path::PathBuf>,
     pub clip_html: Option<fn() -> Option<String>>,
     ghost: Option<Ghost>,
+    pub(super) spotlight_was_active: bool,
 }
 
 struct Ghost {

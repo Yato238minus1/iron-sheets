@@ -2408,7 +2408,7 @@ mod running {
         let save_req = r#"{"type":"save_state","data":"{\"v\":42}"}"#;
         let load_req = r#"{"type":"load_state"}"#;
         let (tx, _rx) = unbounded();
-        let mut h = super::super::worker::run_bridge_for_test(pdir.clone(), tx);
+        let mut h = super::super::worker::run_bridge_for_test(pdir, tx);
         assert_eq!(h.request(HostReq::LoadState), Ok(Answer::Text(String::new())));
         assert_eq!(
             h.request(HostReq::SaveState {

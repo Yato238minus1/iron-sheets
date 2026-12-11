@@ -205,3 +205,69 @@ fn perf_plugin_galaxy_2000_notes() {
         stats(solar_frames)
     );
 }
+
+#[test]
+fn perf_plugin_typewriter_100k_typing() {
+    let mut res = Vec::new();
+    for on in [false, true] {
+        let fx = Fx::new();
+        let text = note_100k().replace("`code`,", "`x->y`, a -> b => c != d");
+        let p = fx.notes().join("BigTw100k.md");
+        std::fs::write(&p, &text).expect("write");
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.animations = false;
+        if on {
+            const REPLY: &str = r#"{"effects":{"focus_spotlight":{"enabled":true,"column_width":680,"font":"typewriter","ligatures":true,"sparkles":true}}}"#;
+            let wasm = plugins::by_event(REPLY, REPLY);
+            plugins::install(
+                &fx.dirs(),
+                "twp",
+                "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"on\"\ntitle = \"On\"\n",
+                &wasm,
+            );
+            plugins::grant_with_visual(&mut o.config, "twp", true, false, true);
+        }
+        let mut h = harness(o);
+        open(&mut h, &p);
+        if on {
+            for _ in 0..40 {
+                frame(&mut h, vec![]);
+                if host(&mut h).commands().iter().any(|c| &*c.id == "twp/on") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.state_mut().app().state.commands.push(Command::Plugin {
+                id: "twp/on".into(),
+                arg: String::new(),
+            });
+            for _ in 0..40 {
+                frame(&mut h, vec![]);
+                if host(&mut h).visual_effects(false).focus_spotlight.enabled {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                host(&mut h).visual_effects(false).focus_spotlight.enabled,
+                "spotlight active before typing bench"
+            );
+        }
+        quiet(&mut h);
+        let mid = text.len() / 2;
+        if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+            t.cursor = Some(mid..mid);
+        }
+        frame(&mut h, vec![]);
+        let mut samples = Vec::with_capacity(40);
+        for i in 0..40 {
+            let ch = ['a', 'b', ' ', '-', '>', 'c'][i % 6].to_string();
+            samples.push(frame(&mut h, vec![Event::Text(ch)]));
+        }
+        res.push((if on { "spotlight" } else { "baseline" }, stats(samples)));
+    }
+    eprintln!(
+        "[Typewriter 100k typing] {}={}; {}={}",
+        res[0].0, res[0].1, res[1].0, res[1].1
+    );
+}

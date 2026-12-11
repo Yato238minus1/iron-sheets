@@ -2572,3 +2572,5 @@ graph = Graph
 notes-and-their-links-coloured-by = Notizen und ihre Links, nach Tag gefärbt
 the-graph-view-could-not-start = Die Graphansicht konnte ihren Hintergrund-Thread nicht starten: { $error }
 the-graph-view-could-not-start-2 = Die Graphansicht konnte nicht starten
+exit = Beenden
+typewriter-spotlight-esc-to-exit = Schreibmaschinen-Spotlight · Esc zum Beenden

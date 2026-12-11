@@ -474,17 +474,7 @@ impl GalaxyGl {
 
         // SAFETY: gl context is active on this thread; VAOs and VBOs are valid GL objects.
         unsafe {
-            let bh_vao = gl.create_vertex_array()?;
-            let bh_vbo = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(bh_vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(bh_vbo));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                f32_bytes(&FULLSCREEN_TRI),
-                glow::STATIC_DRAW,
-            );
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+            let (bh_vao, bh_vbo) = create_fullscreen_tri_vao(gl)?;
 
             let quad_vbo = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad_vbo));
@@ -742,6 +732,37 @@ unsafe fn setup_instanced_10f_attrs(gl: &glow::Context, base_loc: u32) {
         gl.enable_vertex_attrib_array(base_loc + 2);
         gl.vertex_attrib_pointer_f32(base_loc + 2, 4, glow::FLOAT, false, stride, 24);
         gl.vertex_attrib_divisor(base_loc + 2, 1);
+    }
+}
+
+pub(crate) fn create_fullscreen_tri_vao(
+    gl: &glow::Context,
+) -> Result<(glow::VertexArray, glow::Buffer), String> {
+    // SAFETY: gl context is active on this thread; VAO and VBO are initialized before returning.
+    unsafe {
+        let vao = gl.create_vertex_array()?;
+        let vbo = gl.create_buffer()?;
+        gl.bind_vertex_array(Some(vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+        gl.buffer_data_u8_slice(
+            glow::ARRAY_BUFFER,
+            f32_bytes(&FULLSCREEN_TRI),
+            glow::STATIC_DRAW,
+        );
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+        gl.bind_vertex_array(None);
+        gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        Ok((vao, vbo))
+    }
+}
+
+pub(crate) fn set_uniform_vec2(gl: &glow::Context, prog: glow::Program, name: &str, v: [f32; 2]) {
+    // SAFETY: caller ensures prog is valid and currently bound.
+    unsafe {
+        if let Some(loc) = gl.get_uniform_location(prog, name) {
+            gl.uniform_2_f32(Some(&loc), v[0], v[1]);
+        }
     }
 }
 

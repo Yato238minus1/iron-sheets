@@ -925,3 +925,53 @@ fn plugin_galaxy_pane_renders_stars_black_hole_and_solar_systems() {
     assert!(g.nodes.len() >= 3, "nodes={}", g.nodes.len());
     assert!(!g.edges.is_empty(), "edges={}", g.edges.len());
 }
+
+#[test]
+fn plugin_typewriter_font_ligatures() {
+    let fx = Fx::new();
+    let note = fx.notes().join("Draft.md");
+    std::fs::write(
+        &note,
+        "# Signal Draft\n\nAbove lines fade softly into ambient dark space.\nAnother line approaching the beam -> ready.\nActive thought: a -> b, x <=> y, p != q, n <= m, z => ok.\n\nBelow line trails off: `inline_code -> literal`.\n",
+    )
+    .expect("write");
+
+    const REPLY: &str = r#"{"effects":{"focus_spotlight":{"enabled":true,"column_width":640,"font":"typewriter","ligatures":true,"sparkles":true,"exit_cmd":"tw/exit"}}}"#;
+    let wasm = plugins::by_event(REPLY, REPLY);
+    plugins::install(
+        &fx.dirs(),
+        "tw",
+        "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"exit\"\ntitle = \"Exit Spotlight\"\n",
+        &wasm,
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    plugins::grant_with_visual(&mut o.config, "tw", true, false, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1020.0, 680.0));
+    open_note(&mut h, &note);
+    wait(&mut h, "spotlight command ready", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "tw/exit"))
+    });
+    st(&mut h).commands.push(Command::Plugin {
+        id: "tw/exit".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "spotlight effect active", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.visual_effects(false).focus_spotlight.enabled)
+    });
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.view = iron_sheets_core::config::ViewMode::Source;
+        t.cursor = Some(165..165);
+    }
+    settle(&mut h);
+    shot(&mut h, "plugin_typewriter_font_ligatures");
+    let fam = &st(&mut h).ui.theme.editor.typewriter_lig_family;
+    assert_eq!(
+        fam.as_ref(),
+        Some(&egui::FontFamily::Name("typewriter-lig".into()))
+    );
+}
