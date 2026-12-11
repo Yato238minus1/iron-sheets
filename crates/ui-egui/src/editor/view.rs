@@ -1489,6 +1489,8 @@ struct Env<'a> {
     ghost: Option<Composition>,
     spotlight_active: bool,
     spotlight_entered: bool,
+    #[cfg(feature = "plugins")]
+    code_blocks: Option<iron_sheets_app_core::plugins::ResolvedCodeBlockFx>,
 }
 
 impl Env<'_> {
@@ -1567,19 +1569,23 @@ pub(super) fn show_tab(
     nested: Option<&Nested>,
 ) -> Option<Frame> {
     #[cfg(feature = "plugins")]
-    let (spotlight_on, spotlight_col_w) = if nested.is_none() {
+    let (spotlight_on, spotlight_col_w, code_blocks) = {
         let blocked = state.config.professional && state.config.pro_effects;
         state
             .modules
             .get::<iron_sheets_app_core::plugins::PluginHost>(
                 iron_sheets_app_core::modules::PLUGINS,
             )
-            .map_or((false, 680.0), |h| {
-                let sp = h.visual_effects(blocked).focus_spotlight;
-                (sp.enabled, sp.column_width.max(240.0))
+            .map_or((false, 680.0, None), |h| {
+                let fx = h.visual_effects(blocked);
+                let sp = if nested.is_none() {
+                    (fx.focus_spotlight.enabled, fx.focus_spotlight.column_width.max(240.0))
+                } else {
+                    (false, 680.0)
+                };
+                let cb = fx.code_blocks.enabled.then_some(fx.code_blocks);
+                (sp.0, sp.1, cb)
             })
-    } else {
-        (false, 680.0)
     };
     #[cfg(not(feature = "plugins"))]
     let (spotlight_on, spotlight_col_w) = (false, 680.0);
@@ -1779,6 +1785,8 @@ pub(super) fn show_tab(
         ghost,
         spotlight_active: spotlight_on,
         spotlight_entered,
+        #[cfg(feature = "plugins")]
+        code_blocks,
     };
     let decos = (kind == FileKind::Markdown && modules.decorates()).then_some(Decos {
         reg: &*modules,
@@ -2840,7 +2848,11 @@ fn lay_out(
     }
     shift += entry.lines.refold(&view).map_or(0.0, |l| l.shift);
     let labels = env.labels.block || env.labels.inline;
-    let index = (env.live_mode || env.source_boxes || labels || env.code_lines)
+    #[cfg(feature = "plugins")]
+    let code_blocks_on = env.code_blocks.is_some_and(|c| c.enabled);
+    #[cfg(not(feature = "plugins"))]
+    let code_blocks_on = false;
+    let index = (env.live_mode || env.source_boxes || labels || env.code_lines || code_blocks_on)
         .then(|| env.indexer.index());
     let live = index.as_ref().filter(|_| entry.path == 3).map(|index| {
         let (r, mut e) = look_env(
@@ -3333,6 +3345,16 @@ fn paint(
         textures: live_tex,
         images,
         code_bg: style.code_bg,
+        code_blocks_fx: {
+            #[cfg(feature = "plugins")]
+            {
+                env.code_blocks.is_some_and(|c| c.enabled)
+            }
+            #[cfg(not(feature = "plugins"))]
+            {
+                false
+            }
+        },
         placeholder: visuals.faint_bg_color,
         waiting: false,
         painted: 0,
@@ -3345,6 +3367,77 @@ fn paint(
         #[cfg(feature = "pdf-view")]
         open_pdf: None,
     });
+    #[cfg(feature = "plugins")]
+    if let (Some(cb), Some(l)) = (env.code_blocks.filter(|c| c.enabled), live.as_ref())
+        && !visible.is_empty()
+    {
+        let first_b = lines.range(visible.start).map_or(0, |r| r.start);
+        let last_b = visible
+            .end
+            .checked_sub(1)
+            .and_then(|u| lines.range(u))
+            .map_or(text.len(), |r| r.end);
+        let pal = crate::plugin_visual::codeblock::CodeBlockPalette::for_style(
+            cb.style,
+            style.code_bg,
+            style.link,
+            style.heading,
+            visuals.dark_mode,
+        );
+        for (b, _) in l.blocks_ref() {
+            if !matches!(b.kind, iron_sheets_md::live::BlockKind::Code { .. })
+                || b.range.end <= first_b
+                || b.range.start >= last_b
+            {
+                continue;
+            }
+            let u0 = lines.unit_of_byte(b.range.start).max(visible.start);
+            let u1 = lines
+                .unit_of_byte(b.range.end.saturating_sub(1))
+                .min(visible.end.saturating_sub(1));
+            if u0 > u1 {
+                continue;
+            }
+            let Some((y0, _)) = lines.paragraph(u0) else {
+                continue;
+            };
+            let Some((y1, g1)) = lines.paragraph(u1) else {
+                continue;
+            };
+            let bot = lines
+                .paragraph(u1 + 1)
+                .map_or(y1 + g1.rect.height(), |(ny, _)| ny);
+            let r = Rect::from_min_max(
+                egui::pos2(origin.x - 4.0, origin.y + y0 - 2.0),
+                egui::pos2(origin.x + env.block_w + 4.0, origin.y + bot + 2.0),
+            );
+            let hovered = ui.rect_contains_pointer(r);
+            crate::plugin_visual::codeblock::paint_frame_bg(
+                ui,
+                r,
+                cb,
+                pal,
+                env.config.animations,
+                hovered,
+            );
+            if cb.lang_badge && b.range.start >= first_b {
+                let lang = text
+                    .get(b.range.start..b.range.end)
+                    .and_then(|s| s.lines().next())
+                    .unwrap_or("")
+                    .trim_start_matches(['`', '~', ' ', '\t'])
+                    .trim();
+                crate::plugin_visual::codeblock::paint_lang_badge(
+                    ui.painter(),
+                    r,
+                    lang,
+                    pal,
+                    6.0,
+                );
+            }
+        }
+    }
+    let mut glow_budget = 160usize;
     for i in visible.clone() {
         let (y, _) = match lines.paragraph(i) {
             Some(p) if !lines.hidden(i) => p,
@@ -3372,8 +3465,8 @@ fn paint(
         if let (Some(l), Some(p), Some(r)) = (live.as_ref(), blocks.as_mut(), lines.range(i)) {
             l.paint_labels(ui, canvas.text, r, at, &g, p);
         }
-        if let Some(gc) = env.style.glow_color {
-            paint_accent_glow(&painter, at, &g, &env.style, gc);
+        if env.style.color_glow.is_some() || env.style.glow_color.is_some() {
+            paint_accent_glow(&painter, at, &g, &env.style, &mut glow_budget);
         }
         painter.galley(at, Arc::clone(&g), Color32::PLACEHOLDER);
         if env.config.indent_guides
@@ -3714,17 +3807,20 @@ pub(crate) fn add_feathered_pill(mesh: &mut egui::Mesh, rect: Rect, color: Color
     }
 }
 
-fn paint_accent_glow(
+pub(crate) fn paint_galley_glow(
     painter: &egui::Painter,
     at: Pos2,
     g: &Galley,
-    style: &EditorStyle,
-    gc: Color32,
+    mut color_for: impl FnMut(Color32) -> Option<Color32>,
+    budget: &mut usize,
 ) {
+    if *budget == 0 {
+        return;
+    }
     let sections = &g.job.sections;
     if !sections
         .iter()
-        .any(|s| !s.byte_range.is_empty() && is_accent_glow_color(s.format.color, style))
+        .any(|s| !s.byte_range.is_empty() && color_for(s.format.color).is_some())
     {
         return;
     }
@@ -3743,18 +3839,21 @@ fn paint_accent_glow(
 
     let mut mesh = egui::Mesh::default();
     let mut idx = 0usize;
-    while idx < sections.len() {
+    while idx < sections.len() && *budget > 0 {
         let s = &sections[idx];
-        if s.byte_range.is_empty() || !is_accent_glow_color(s.format.color, style) {
+        let Some(glow_col) = (!s.byte_range.is_empty())
+            .then(|| color_for(s.format.color))
+            .flatten()
+        else {
             idx += 1;
             continue;
-        }
+        };
         let run_start = s.byte_range.start.0;
         let mut run_end = s.byte_range.end.0;
         idx += 1;
         while idx < sections.len()
             && sections[idx].byte_range.start.0 <= run_end
-            && is_accent_glow_color(sections[idx].format.color, style)
+            && color_for(sections[idx].format.color) == Some(glow_col)
         {
             run_end = run_end.max(sections[idx].byte_range.end.0);
             idx += 1;
@@ -3767,6 +3866,9 @@ fn paint_accent_glow(
         let a = g.layout_from_cursor(CCursor::new(c0));
         let b = g.layout_from_cursor(CCursor::new(c1));
         for ri in a.row..=b.row {
+            if *budget == 0 {
+                break;
+            }
             let Some(row) = g.rows.get(ri) else {
                 break;
             };
@@ -3788,11 +3890,46 @@ fn paint_accent_glow(
                 egui::pos2(at.x + row.pos.x + left, top),
                 egui::pos2(at.x + row.pos.x + right, top + row.row.size.y),
             );
-            add_feathered_pill(&mut mesh, rect, gc);
+            *budget -= 1;
+            add_feathered_pill(&mut mesh, rect, glow_col);
         }
     }
     if !mesh.indices.is_empty() {
         painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+fn paint_accent_glow(
+    painter: &egui::Painter,
+    at: Pos2,
+    g: &Galley,
+    style: &EditorStyle,
+    budget: &mut usize,
+) {
+    if let Some(intensity) = style.color_glow {
+        let scale = intensity.clamp(0.15, 2.0);
+        paint_galley_glow(
+            painter,
+            at,
+            g,
+            |c| {
+                (c != style.text
+                    && c != style.comment
+                    && c != style.marker
+                    && c != Color32::TRANSPARENT
+                    && c != Color32::PLACEHOLDER)
+                    .then(|| c.gamma_multiply(scale))
+            },
+            budget,
+        );
+    } else if let Some(gc) = style.glow_color {
+        paint_galley_glow(
+            painter,
+            at,
+            g,
+            |c| is_accent_glow_color(c, style).then_some(gc),
+            budget,
+        );
     }
 }
 

@@ -66,6 +66,7 @@ pub struct EditorStyle {
     pub font_ligates: bool,
     pub glow_color: Option<Color32>,
     pub typewriter_lig_family: Option<FontFamily>,
+    pub color_glow: Option<f32>,
 }
 
 impl EditorStyle {
@@ -94,6 +95,7 @@ impl EditorStyle {
             font_ligates: false,
             glow_color: None,
             typewriter_lig_family: None,
+            color_glow: None,
         }
     }
 }
@@ -123,6 +125,7 @@ pub struct PreviewStyle {
     pub code_family: FontFamily,
     pub split_code: bool,
     pub soft_breaks: bool,
+    pub color_glow: Option<f32>,
 }
 
 pub fn font_ligates(c: &AppConfig) -> bool {
@@ -178,17 +181,19 @@ impl PreviewStyle {
             code_family: FontFamily::Monospace,
             split_code: false,
             soft_breaks: true,
+            color_glow: None,
         }
     }
 }
 
 pub const ZOOM_ANIM_MAX_BYTES: usize = 32 * 1024;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ThemeVisualOverrides {
     pub theme_glow: Option<Color32>,
     pub typewriter_font: bool,
     pub typewriter_ligatures: Option<bool>,
+    pub color_glow: Option<f32>,
 }
 
 type ThemeKey = (
@@ -201,6 +206,7 @@ type ThemeKey = (
     Option<Color32>,
     bool,
     Option<bool>,
+    Option<u32>,
 );
 
 #[derive(Debug, Clone)]
@@ -291,6 +297,7 @@ impl Theme {
             glow_active,
             overrides.typewriter_font,
             overrides.typewriter_ligatures,
+            overrides.color_glow.map(f32::to_bits),
         );
         if self.key != Some(key) {
             let gen_changed = self.key.is_none_or(|k| k.5 != settings_gen);
@@ -327,10 +334,12 @@ impl Theme {
                 self.editor.typewriter_lig_family = None;
             }
             self.editor.glow_color = glow_active;
+            self.editor.color_glow = overrides.color_glow;
             self.preview = PreviewStyle::from_model(&self.model.preview, &self.model.editor);
             self.preview
                 .set_ligatures(config, self.editor.font_ligates, &self.editor_family);
             self.preview.soft_breaks = config.preview_soft_breaks;
+            self.preview.color_glow = overrides.color_glow;
             self.generation += 1;
         }
         let probe = ctx.fonts_mut(|f| {
@@ -838,9 +847,36 @@ pub fn name_field(resp: &egui::Response, name: &str) {
         .accesskit_node_builder(resp.id, |b| b.set_label(name));
 }
 
+static UI_GLOW_X100: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_ui_glow(intensity: Option<f32>) {
+    let val = intensity
+        .filter(|i| *i > 0.0 && i.is_finite())
+        .map_or(0, |i| (i.clamp(0.1, 2.0) * 100.0).round() as u32);
+    UI_GLOW_X100.store(val, Ordering::Relaxed);
+}
+
+pub fn ui_glow_intensity() -> Option<f32> {
+    let v = UI_GLOW_X100.load(Ordering::Relaxed);
+    (v > 0).then(|| v as f32 / 100.0)
+}
+
 pub fn focus_ring(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response) {
     if resp.has_focus() {
         let sel = ui.visuals().selection.stroke;
+        if let Some(intensity) = ui_glow_intensity() {
+            for (exp, width, alpha) in [
+                (1.5, 4.0, 0.20 * intensity),
+                (3.5, 6.0, 0.08 * intensity),
+            ] {
+                ui.painter().rect_stroke(
+                    rect.expand(exp),
+                    tokens::RADIUS + exp,
+                    egui::Stroke::new(width, sel.color.gamma_multiply(alpha.min(0.45))),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             tokens::RADIUS,

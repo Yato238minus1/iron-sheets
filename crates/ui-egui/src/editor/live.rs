@@ -371,6 +371,10 @@ impl Live {
         h.finish()
     }
 
+    pub(super) fn blocks_ref(&self) -> &[(Block, u64)] {
+        &self.blocks
+    }
+
     fn shown_block(&self, start: usize) -> Option<&(Block, u64)> {
         self.block_at(start).filter(|(b, _)| {
             if self.source {
@@ -913,6 +917,7 @@ impl Live {
         }
         if self.source
             && self.code_lines
+            && !p.code_blocks_fx
             && self
                 .block_at(start)
                 .is_some_and(|(b, _)| matches!(b.kind, BlockKind::Code { .. }))
@@ -961,11 +966,13 @@ impl Live {
             return None;
         }
         if matches!(b.kind, BlockKind::Code { .. }) && !self.looks.contains_key(key) {
-            p.painter.rect_filled(
-                Rect::from_x_y_ranges(p.painter.clip_rect().x_range(), rect.y_range()),
-                0.0,
-                p.code_bg,
-            );
+            if !p.code_blocks_fx {
+                p.painter.rect_filled(
+                    Rect::from_x_y_ranges(p.painter.clip_rect().x_range(), rect.y_range()),
+                    0.0,
+                    p.code_bg,
+                );
+            }
             return None;
         }
         if b.kind == BlockKind::FrontMatter {
@@ -1466,6 +1473,7 @@ pub(super) struct Painting<'a> {
     pub textures: &'a mut FxHashMap<u64, egui::TextureHandle>,
     pub images: &'a mut ImageCache,
     pub code_bg: Color32,
+    pub code_blocks_fx: bool,
     pub placeholder: Color32,
     pub waiting: bool,
     pub painted: usize,

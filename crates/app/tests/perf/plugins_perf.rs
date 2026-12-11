@@ -331,3 +331,147 @@ fn perf_plugin_crt_overlay_frame() {
         res[0].0, res[0].1, res[1].0, res[1].1
     );
 }
+
+#[test]
+fn perf_plugin_color_glow_100k_typing() {
+    let mut res = Vec::new();
+    for on in [false, true] {
+        let fx = Fx::new();
+        let text = note_100k();
+        let p = fx.notes().join("Glow100k.md");
+        std::fs::write(&p, &text).expect("write");
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.animations = false;
+        if on {
+            const REPLY: &str = r#"{"effects":{"color_glow":{"enabled":true,"intensity":1.1,"include_ui":true}}}"#;
+            let wasm = plugins::by_event(REPLY, REPLY);
+            plugins::install(
+                &fx.dirs(),
+                "glowp",
+                "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"on\"\ntitle = \"On\"\n",
+                &wasm,
+            );
+            plugins::grant_with_visual(&mut o.config, "glowp", true, false, true);
+        }
+        let mut h = harness(o);
+        open(&mut h, &p);
+        if on {
+            for _ in 0..40 {
+                frame(&mut h, vec![]);
+                if host(&mut h).commands().iter().any(|c| &*c.id == "glowp/on") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.state_mut().app().state.commands.push(Command::Plugin {
+                id: "glowp/on".into(),
+                arg: String::new(),
+            });
+            for _ in 0..40 {
+                frame(&mut h, vec![]);
+                if host(&mut h).visual_effects(false).color_glow.enabled {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                host(&mut h).visual_effects(false).color_glow.enabled,
+                "color_glow active"
+            );
+        }
+        quiet(&mut h);
+        let mid = text.len() / 2;
+        if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+            t.cursor = Some(mid..mid);
+        }
+        frame(&mut h, vec![]);
+        let mut samples = Vec::with_capacity(40);
+        for i in 0..40 {
+            let ch = ['a', 'b', 'c', ' '][i % 4].to_string();
+            samples.push(frame(&mut h, vec![Event::Text(ch)]));
+        }
+        res.push((if on { "color_glow" } else { "baseline" }, stats(samples)));
+    }
+    eprintln!(
+        "[Color glow 100k typing] {}={}; {}={}",
+        res[0].0, res[0].1, res[1].0, res[1].1
+    );
+}
+
+#[test]
+fn perf_plugin_codeblock_fx_scroll() {
+    let mut doc = String::new();
+    for i in 0..45 {
+        doc.push_str(&format!(
+            "## Block {i}\n\n```rust\nfn block_{i}(x: i32) -> i32 {{\n    let y = x + {i};\n    y * 2\n}}\n```\n\n"
+        ));
+    }
+    let mut res = Vec::new();
+    for on in [false, true] {
+        let fx = Fx::new();
+        let p = fx.notes().join("CodeFx.md");
+        std::fs::write(&p, &doc).expect("write");
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.animations = true;
+        if on {
+            const REPLY: &str = r#"{"effects":{"code_blocks":{"enabled":true,"style":"holo","flicker":false,"hover_scan":true,"border_glow":true,"lang_badge":true,"copy_button":true}}}"#;
+            let wasm = plugins::by_event(REPLY, REPLY);
+            plugins::install(
+                &fx.dirs(),
+                "cbp",
+                "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"on\"\ntitle = \"On\"\n",
+                &wasm,
+            );
+            plugins::grant_with_visual(&mut o.config, "cbp", true, false, true);
+        }
+        let mut h = harness(o);
+        open(&mut h, &p);
+        if on {
+            for _ in 0..40 {
+                frame(&mut h, vec![]);
+                if host(&mut h).commands().iter().any(|c| &*c.id == "cbp/on") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.state_mut().app().state.commands.push(Command::Plugin {
+                id: "cbp/on".into(),
+                arg: String::new(),
+            });
+            for _ in 0..40 {
+                frame(&mut h, vec![]);
+                if host(&mut h).visual_effects(false).code_blocks.enabled {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                host(&mut h).visual_effects(false).code_blocks.enabled,
+                "code_blocks active"
+            );
+        }
+        quiet(&mut h);
+        let mut samples = Vec::with_capacity(40);
+        for i in 0..40 {
+            let pos = egui::pos2(720.0, 260.0 + ((i % 5) as f32) * 20.0);
+            samples.push(frame(
+                &mut h,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -45.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ));
+        }
+        res.push((if on { "codeblock_fx" } else { "baseline" }, stats(samples)));
+    }
+    eprintln!(
+        "[Codeblock FX scroll] {}={}; {}={}",
+        res[0].0, res[0].1, res[1].0, res[1].1
+    );
+}

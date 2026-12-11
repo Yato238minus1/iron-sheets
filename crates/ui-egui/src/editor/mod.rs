@@ -9,6 +9,7 @@ mod live_table;
 pub use iron_sheets_app_core::editor::{find_model, floor_boundary, wiki_model};
 mod paragraphs;
 mod view;
+pub(crate) use view::paint_galley_glow;
 pub(crate) use view::request_plain_paste;
 
 use crate::command::Command;
