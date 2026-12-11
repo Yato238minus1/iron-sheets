@@ -823,6 +823,7 @@ struct Pc<'a> {
     find_seen: (usize, usize),
     find_cache: &'a mut FindCache,
     glow_budget: usize,
+    #[cfg(feature = "plugins")]
     animations: bool,
     #[cfg(feature = "plugins")]
     code_blocks: Option<iron_sheets_app_core::plugins::ResolvedCodeBlockFx>,
@@ -2052,9 +2053,9 @@ fn paint_code(
     let just_copied = pc
         .copied
         .is_some_and(|(c, t)| c == copy_id && t.elapsed() < COPIED_FOR);
-    let mut copy_hovered = false;
     #[cfg(feature = "plugins")]
     if let Some((cb, pal)) = cyber {
+        let mut copy_hovered = false;
         let mut right_used = 6.0f32;
         if cb.copy_button {
             let (used, rs) = crate::plugin_visual::codeblock::paint_copy_button(
@@ -2104,7 +2105,6 @@ fn paint_code(
     if hovered && !copy_btn.unwrap_or(false) {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
-    let _ = copy_hovered;
 }
 
 fn paint_diagram(
@@ -2853,6 +2853,7 @@ impl MarkdownPreview {
         };
         let docs = &state.docs;
         let config = &state.config;
+        #[cfg(feature = "plugins")]
         let animations = config.animations;
         let math = &state.math;
         let style = &state.ui.theme.preview;
@@ -2933,6 +2934,7 @@ impl MarkdownPreview {
             kinds,
             config.preview_full_width,
             own,
+            #[cfg(feature = "plugins")]
             animations,
             #[cfg(feature = "plugins")]
             code_blocks,
@@ -3185,6 +3187,7 @@ impl MarkdownPreview {
         math: MathKind,
         full_width: bool,
         own: bool,
+        #[cfg(feature = "plugins")]
         animations: bool,
         #[cfg(feature = "plugins")]
         code_blocks: Option<iron_sheets_app_core::plugins::ResolvedCodeBlockFx>,
@@ -3322,6 +3325,7 @@ impl MarkdownPreview {
                 find_seen: (usize::MAX, 0),
                 find_cache,
                 glow_budget: 160,
+                #[cfg(feature = "plugins")]
                 animations,
                 #[cfg(feature = "plugins")]
                 code_blocks,

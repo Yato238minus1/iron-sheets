@@ -660,6 +660,7 @@ impl App {
     }
 
     fn panels(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, root_focused: bool) {
+        #[cfg(feature = "plugins")]
         let win_rect = ui.max_rect();
         let st = &mut self.state;
         #[cfg(feature = "plugins")]
@@ -1028,7 +1029,7 @@ impl eframe::App for App {
         crate::os_drag::fix_input(_ctx, raw_input);
     }
 
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, #[cfg_attr(not(feature = "plugins"), allow(unused_variables))] gl: Option<&eframe::glow::Context>) {
         #[cfg(feature = "plugins")]
         if let Some(gl) = gl {
             self.state.ui.plugin_visual.destroy(gl);
