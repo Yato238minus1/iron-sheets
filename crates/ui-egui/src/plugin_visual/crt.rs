@@ -443,14 +443,16 @@ fn paint_screen_cpu(
     time: f32,
     flicker: f32,
 ) {
-    let flick = if flicker > 0.0 {
-        1.0 - flicker * 0.08 * (0.5 + 0.5 * (time * 38.0).sin())
+    let flick_wave = if flicker > 0.0 {
+        let hum = 0.5 + 0.5 * (time * 47.0 + (time * 13.0).sin()).sin();
+        let flutter = (time * 3.1).sin().powi(6).max(0.0);
+        (1.0 - flicker * (0.11 * hum + 0.06 * flutter)).clamp(0.75, 1.0)
     } else {
         1.0
     };
 
     if spec.scanlines > 0.0 {
-        let a = (spec.scanlines * 0.22 * flick).clamp(0.0, 0.45);
+        let a = (spec.scanlines * 0.34 / flick_wave).clamp(0.0, 0.55);
         let col = Color32::from_black_alpha((a * 255.0).round() as u8);
         let mut y = rect.top();
         while y < rect.bottom() {
@@ -459,23 +461,35 @@ fn paint_screen_cpu(
         }
     }
 
+    if flicker > 0.0 {
+        let bar_y = rect.top() + ((time * 0.22).rem_euclid(1.0)) * rect.height();
+        let band_h = (rect.height() * 0.08).clamp(24.0, 64.0);
+        let bar_rect = Rect::from_center_size(
+            pos2(rect.center().x, bar_y),
+            egui::vec2(rect.width(), band_h),
+        )
+        .intersect(rect);
+        painter.rect_filled(bar_rect, 0.0, f32_to_color(tint, flicker * 0.09));
+        painter.hline(rect.x_range(), bar_y, (1.5, f32_to_color(tint, flicker * 0.20)));
+    }
+
     if spec.chromatic > 0.0 {
-        let a = (spec.chromatic * 0.06 * flick).clamp(0.0, 0.18);
-        let c0 = Color32::from_rgba_unmultiplied(255, 70, 90, (a * 255.0).round() as u8);
-        let c1 = Color32::from_rgba_unmultiplied(70, 220, 255, (a * 255.0).round() as u8);
-        painter.vline(rect.left() + 1.5, rect.y_range(), (1.5, c0));
-        painter.vline(rect.right() - 1.5, rect.y_range(), (1.5, c1));
+        let a = (spec.chromatic * 0.14).clamp(0.0, 0.32);
+        let c0 = Color32::from_rgba_unmultiplied(255, 65, 95, (a * 255.0).round() as u8);
+        let c1 = Color32::from_rgba_unmultiplied(70, 225, 255, (a * 255.0).round() as u8);
+        painter.vline(rect.left() + 1.5, rect.y_range(), (2.0, c0));
+        painter.vline(rect.right() - 1.5, rect.y_range(), (2.0, c1));
+        painter.hline(rect.x_range(), rect.top() + 1.5, (1.5, c0.gamma_multiply(0.5)));
+        painter.hline(rect.x_range(), rect.bottom() - 1.5, (1.5, c1.gamma_multiply(0.5)));
     }
 
-    if spec.tint.is_some() {
-        painter.rect_filled(rect, 0.0, f32_to_color(tint, 0.04 * flick));
-    }
+    painter.rect_filled(rect, 0.0, f32_to_color(tint, 0.06 * flick_wave));
 
-    let edge_strength = (spec.vignette * 0.65 + spec.curvature * 0.55).clamp(0.0, 1.0);
+    let edge_strength = (spec.vignette * 0.78 + spec.curvature * 0.65).clamp(0.0, 1.0);
     if edge_strength > 0.01 {
         let mut mesh = egui::Mesh::default();
-        let grid_x = 8usize;
-        let grid_y = 6usize;
+        let grid_x = 12usize;
+        let grid_y = 9usize;
         for gy in 0..=grid_y {
             let v = gy as f32 / grid_y as f32;
             let py = egui::lerp(rect.top()..=rect.bottom(), v);
@@ -484,8 +498,8 @@ fn paint_screen_cpu(
                 let u = gx as f32 / grid_x as f32;
                 let px = egui::lerp(rect.left()..=rect.right(), u);
                 let nx = u * 2.0 - 1.0;
-                let r2 = (nx * nx * 0.85 + ny * ny).min(2.0);
-                let vig = smoothstep(0.55, 1.75, r2) * edge_strength * 0.58;
+                let r2 = (nx * nx * 0.88 + ny * ny).min(2.0);
+                let vig = smoothstep(0.45, 1.65, r2) * edge_strength * 0.72;
                 mesh.colored_vertex(
                     pos2(px, py),
                     Color32::from_black_alpha((vig * 255.0).round() as u8),
@@ -504,6 +518,22 @@ fn paint_screen_cpu(
             }
         }
         painter.add(egui::Shape::mesh(mesh));
+    }
+
+    if spec.curvature > 0.05 {
+        let rounding = (spec.curvature * 28.0).clamp(6.0, 26.0);
+        painter.rect_stroke(
+            rect.shrink(2.0),
+            rounding,
+            egui::Stroke::new(4.0, Color32::from_black_alpha((spec.curvature * 190.0) as u8)),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_stroke(
+            rect.shrink(4.0),
+            rounding,
+            egui::Stroke::new(1.2, f32_to_color(tint, 0.28)),
+            egui::StrokeKind::Inside,
+        );
     }
 }
 
@@ -592,31 +622,67 @@ uniform float u_flicker;
 uniform float u_time;
 uniform vec3 u_tint;
 
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
 void main() {
     vec2 centered = v_uv * 2.0 - 1.0;
-    vec2 curved = centered * (1.0 + u_curvature * 0.14 * dot(centered, centered));
+    vec2 curved = centered * (1.0 + u_curvature * 0.18 * dot(centered, centered));
 
-    float flick = 1.0 - u_flicker * 0.045 * (0.5 + 0.5 * sin(u_time * 38.0 + sin(u_time * 13.0)));
+    float flick_wave = 0.0;
+    float hum_bar = 0.0;
+    float flutter = 0.0;
+    if (u_flicker > 0.001) {
+        flick_wave = 0.5 + 0.5 * sin(u_time * 47.0 + sin(u_time * 19.3) * 1.4);
+        float bar_dist = min(abs(fract(v_uv.y - u_time * 0.22) - 0.5), 0.5);
+        hum_bar = exp(-bar_dist * 26.0) * u_flicker;
+        float pulse = max(sin(u_time * 1.8), 0.0);
+        flutter = pow(pulse, 14.0) * u_flicker * 0.16;
+    }
 
-    float scan_wave = 0.5 - 0.5 * cos(v_px.y * 2.0943951);
-    float scan_dark = u_scanlines * 0.26 * scan_wave;
+    float flick_dim = clamp(u_flicker * 0.12 * flick_wave + flutter, 0.0, 0.28);
 
-    float r2 = dot(curved * vec2(0.92, 1.0), curved * vec2(0.92, 1.0));
-    float vig = smoothstep(0.55, 1.65, r2) * u_vignette * 0.62;
-    float edge_x = smoothstep(0.88, 1.06, abs(curved.x));
-    float edge_y = smoothstep(0.88, 1.06, abs(curved.y));
-    float bezel = max(edge_x, edge_y) * u_curvature * 0.72;
+    float scan_phase = 0.5 - 0.5 * cos(v_px.y * 2.0943951);
+    float scan_dark = u_scanlines * 0.36 * scan_phase;
 
+    vec2 box_p = abs(curved);
+    vec2 corner_d = max(box_p - vec2(0.86), vec2(0.0));
+    float tube_dist = length(corner_d) + max(max(box_p.x, box_p.y) - 0.86, 0.0) * 0.35;
+    float bezel = smoothstep(0.06, 0.22, tube_dist) * clamp(u_curvature * 1.25, 0.0, 1.0);
+    float rim_glow = exp(-abs(tube_dist - 0.055) * 48.0) * u_curvature * 0.32;
+
+    float r2 = dot(curved * vec2(0.90, 1.0), curved * vec2(0.90, 1.0));
+    float vig = smoothstep(0.45, 1.55, r2) * u_vignette * 0.72;
+
+    float edge_factor = smoothstep(0.25, 1.05, r2);
     float grille = mod(floor(v_px.x), 3.0);
-    vec3 chroma = vec3(
-        grille < 0.5 ? 1.0 : 0.0,
-        (grille >= 0.5 && grille < 1.5) ? 1.0 : 0.0,
-        grille >= 1.5 ? 1.0 : 0.0
-    ) * (u_chromatic * 0.045);
+    vec3 triad = vec3(
+        grille < 0.5 ? 1.0 : 0.12,
+        (grille >= 0.5 && grille < 1.5) ? 1.0 : 0.12,
+        grille >= 1.5 ? 1.0 : 0.12
+    );
+    vec3 edge_fringe = vec3(
+        smoothstep(0.45, 1.15, curved.x + 0.35 * r2),
+        0.15,
+        smoothstep(0.45, 1.15, -curved.x + 0.35 * r2)
+    );
+    vec3 chroma = (triad * (0.055 + 0.055 * edge_factor) + edge_fringe * 0.14) * u_chromatic;
 
-    float alpha = clamp((scan_dark + vig + bezel) * (2.0 - flick), 0.0, 0.85);
-    vec3 rgb = u_tint * (0.03 * flick) + chroma * flick;
-    frag_color = vec4(rgb, alpha);
+    vec2 sheen_uv = v_uv - vec2(0.18, 0.14);
+    float glass_sheen = exp(-dot(sheen_uv * vec2(1.0, 2.2), sheen_uv * vec2(1.0, 2.2)) * 5.5) * 0.06;
+    float static_grain = (hash12(floor(v_px * 0.5) + vec2(floor(u_time * 30.0))) - 0.5)
+        * (0.03 * step(0.001, u_flicker));
+
+    float dark_alpha = clamp(scan_dark + vig + bezel * 0.88 + flick_dim - hum_bar * 0.12, 0.0, 0.90);
+    vec3 phosphor_rgb = u_tint * (0.045 + rim_glow + hum_bar * 0.24 + glass_sheen)
+        + chroma
+        + vec3(static_grain + glass_sheen * 0.4);
+
+    float total_alpha = clamp(dark_alpha + rim_glow * 0.55 + hum_bar * 0.18 + u_chromatic * 0.05, 0.0, 0.92);
+    frag_color = vec4(max(phosphor_rgb, vec3(0.0)), total_alpha);
 }
 "#;
 

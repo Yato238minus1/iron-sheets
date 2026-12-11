@@ -53,7 +53,14 @@ impl CodeBlockPalette {
                 bg: theme_bg,
                 primary: theme_accent,
                 secondary: theme_secondary,
-                badge_bg: theme_bg,
+                badge_bg: theme_bg.lerp_to_gamma(
+                    if dark {
+                        Color32::BLACK
+                    } else {
+                        Color32::WHITE
+                    },
+                    0.28,
+                ),
             },
         }
     }
@@ -190,7 +197,7 @@ fn paint_frame_border(
             );
         }
     }
-    let border_alpha = if hovered { 0.65 } else { 0.16 };
+    let border_alpha = if hovered { 0.74 } else { 0.24 };
     painter.rect_stroke(
         rect,
         CornerRadius::same(8),

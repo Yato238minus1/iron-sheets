@@ -140,6 +140,16 @@ impl PanelView {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSettingItem {
+    pub group: String,
+    pub label: String,
+    pub cmd: String,
+    pub checked: Option<bool>,
+    pub value: Option<String>,
+    pub button: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct PluginInfo {
     pub dir: PathBuf,
@@ -149,6 +159,7 @@ pub struct PluginInfo {
     pub log: VecDeque<String>,
     pub panel: Option<PanelModel>,
     pub panes: Vec<(String, PanelModel)>,
+    pub settings: Vec<PluginSettingItem>,
 }
 
 impl PluginInfo {
@@ -535,6 +546,7 @@ impl PluginHost {
                 p.failed = None;
                 p.panel = None;
                 p.panes.clear();
+                p.settings.clear();
             }
             let prefix = format!("{id}/");
             self.panes_asked.retain(|k| !k.starts_with(&prefix));
@@ -822,6 +834,7 @@ impl PluginHost {
                     log,
                     panel: None,
                     panes: Vec::new(),
+                    settings: Vec::new(),
                 }
             })
             .collect();
@@ -896,7 +909,18 @@ impl PluginHost {
                 self.panel_gen += 1;
             }
             Msg::Effects { plugin, patch } => self.apply_effects_patch(&plugin, patch),
-            Msg::ClearEffects { plugin } => self.clear_plugin_effects(&plugin),
+            Msg::Settings { plugin, settings } => {
+                if let Some(p) = self.info_mut(&plugin) {
+                    p.settings = settings;
+                }
+                self.panel_gen += 1;
+            }
+            Msg::ClearEffects { plugin } => {
+                if let Some(p) = self.info_mut(&plugin) {
+                    p.settings.clear();
+                }
+                self.clear_plugin_effects(&plugin);
+            }
             Msg::Decorated {
                 generation,
                 key,

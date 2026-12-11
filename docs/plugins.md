@@ -294,9 +294,10 @@ Plugins with `visual = true` (explicitly approved in **Settings > Plugins** and 
 
 | `Reply` field | Effect |
 |---|---|
-| `effects.focus_spotlight` | Dims prose outside the active column (`column_width`), centers typing like typewriter mode, optionally switches editor font to `"typewriter"` (bundled Courier Prime + metric-matched Lilex ligatures via `FontTweak`), renders ambient dust sparkles (`sparkles`), and wires an optional `exit_cmd`. |
-| `effects.crt_boot` | One-shot 4-phase CRT power-on animation (`trigger_seq` edge-triggered, `duration_ms` clamped to 200..10 000 ms, optional `#rrggbb` `tint`), skippable with Esc or click; zero idle repaints once settled. |
+| `effects.focus_spotlight` | Dims prose outside the active column (`column_width`), centers typing (`center_height`, default `0.5`), hides app chrome (`hide_chrome`, default `true`) for distraction-free writing, optionally switches editor font to `"typewriter"` (bundled Courier Prime + metric-matched Lilex ligatures via `FontTweak`), renders ambient dust sparkles (`sparkles`), and wires an optional `exit_cmd`. |
+| `effects.crt_boot` | One-shot 4-phase CRT power-on animation (`trigger_seq` edge-triggered, `duration_ms` clamped to 200..10 000 ms, optional `#rrggbb` `tint`), auto-started for enabled `visual = true` plugins and skippable with Esc or click; zero idle repaints once settled. |
 | `effects.crt_screen` | Non-interactive foreground phosphor overlay (`scanlines`, `vignette`, `curvature`, `flicker`, `chromatic`, optional `tint`). Zero idle repaints when `flicker == 0`. |
 | `effects.code_blocks` | Cyber/Holo fenced code block styling (`style`: `"holo"`, `"ember"`, `"cyberpunk"`, `"theme"`), hover vertical scan sweep, pulsing inset border glow, optional flicker, uppercase `lang_badge`, and `copy_button`. |
 | `effects.color_glow` | Feathered color-matched glow pills behind colored syntax tokens in both editor and preview (capped per frame), plus optional focused UI control ring glow (`include_ui`). |
+| `settings` | Optional array of grouped native controls rendered directly under the plugin in **Settings > Plugins** (`group`, `label`, `cmd`, and one of `checked`, `value`, or `button`). |
 | `pane.galaxy` | Renders the interactive 3D note-graph + Schwarzschild black hole + solar-system mode (`solar_systems`, `glow`, `show_labels`, `paused`, `filter`, `solar_toggle_cmd`), built on a background worker with GLSL 300 es / 330 core instanced rendering and a full CPU fallback. |

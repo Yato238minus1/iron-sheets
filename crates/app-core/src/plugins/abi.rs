@@ -14,6 +14,7 @@ pub const MAX_COLS: usize = 64;
 pub const MAX_CELL_TEXT: usize = 8;
 pub const MAX_STATE: usize = 64 << 10;
 pub const MAX_BOOT_MS: u32 = 10_000;
+pub const MAX_SETTINGS: usize = 64;
 
 pub type Span = [usize; 2];
 
@@ -140,6 +141,18 @@ pub struct Reply {
     pub pane: Option<PaneReply>,
     pub invalidate_decorations: bool,
     pub effects: Option<EffectsPatch>,
+    pub settings: Option<Vec<PluginSetting>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PluginSetting {
+    pub group: String,
+    pub label: String,
+    pub cmd: String,
+    pub checked: Option<bool>,
+    pub value: Option<String>,
+    pub button: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -172,6 +185,10 @@ fn default_one() -> f32 {
     1.0
 }
 
+fn default_half() -> f32 {
+    0.5
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct FocusSpotlightSpec {
@@ -184,6 +201,10 @@ pub struct FocusSpotlightSpec {
     #[serde(default = "default_true")]
     pub sparkles: bool,
     pub exit_cmd: Option<String>,
+    #[serde(default = "default_true")]
+    pub hide_chrome: bool,
+    #[serde(default = "default_half")]
+    pub center_height: f32,
 }
 
 impl Default for FocusSpotlightSpec {
@@ -196,6 +217,8 @@ impl Default for FocusSpotlightSpec {
             tint: None,
             sparkles: true,
             exit_cmd: None,
+            hide_chrome: true,
+            center_height: default_half(),
         }
     }
 }

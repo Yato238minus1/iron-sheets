@@ -1489,6 +1489,7 @@ struct Env<'a> {
     ghost: Option<Composition>,
     spotlight_active: bool,
     spotlight_entered: bool,
+    spotlight_center_height: f32,
     #[cfg(feature = "plugins")]
     code_blocks: Option<iron_sheets_app_core::plugins::ResolvedCodeBlockFx>,
 }
@@ -1569,26 +1570,30 @@ pub(super) fn show_tab(
     nested: Option<&Nested>,
 ) -> Option<Frame> {
     #[cfg(feature = "plugins")]
-    let (spotlight_on, spotlight_col_w, code_blocks) = {
+    let (spotlight_on, spotlight_col_w, spotlight_center_height, code_blocks) = {
         let blocked = state.config.professional && state.config.pro_effects;
         state
             .modules
             .get::<iron_sheets_app_core::plugins::PluginHost>(
                 iron_sheets_app_core::modules::PLUGINS,
             )
-            .map_or((false, 680.0, None), |h| {
+            .map_or((false, 680.0, 0.5, None), |h| {
                 let fx = h.visual_effects(blocked);
                 let sp = if nested.is_none() {
-                    (fx.focus_spotlight.enabled, fx.focus_spotlight.column_width.max(240.0))
+                    (
+                        fx.focus_spotlight.enabled,
+                        fx.focus_spotlight.column_width.max(240.0),
+                        fx.focus_spotlight.center_height,
+                    )
                 } else {
-                    (false, 680.0)
+                    (false, 680.0, 0.5)
                 };
                 let cb = fx.code_blocks.enabled.then_some(fx.code_blocks);
-                (sp.0, sp.1, cb)
+                (sp.0, sp.1, sp.2, cb)
             })
     };
     #[cfg(not(feature = "plugins"))]
-    let (spotlight_on, spotlight_col_w) = (false, 680.0);
+    let (spotlight_on, spotlight_col_w, spotlight_center_height) = (false, 680.0, 0.5);
     #[cfg(feature = "codehl")]
     let code = state
         .modules
@@ -1640,7 +1645,7 @@ pub(super) fn show_tab(
     };
     #[cfg(not(feature = "git"))]
     let diff_marks: Arc<[gutter::DiffMark]> = Arc::from([]);
-    let fold_w = if kind == FileKind::Markdown && nested.is_none() {
+    let fold_w = if !spotlight_on && kind == FileKind::Markdown && nested.is_none() {
         super::fold::FOLD_W
     } else {
         0.0
@@ -1691,7 +1696,7 @@ pub(super) fn show_tab(
         tab,
         entry,
         &mut editor.focused,
-        take_focus,
+        take_focus || spotlight_entered,
     );
 
     let config = &state.config;
@@ -1727,8 +1732,17 @@ pub(super) fn show_tab(
             0.0
         }
     };
-    let end_pad = pad(config.end_space);
-    entry.lines.set_top(pad(config.top_space).round());
+    let end_pad = pad(if spotlight_on {
+        config.end_space.max(0.5)
+    } else {
+        config.end_space
+    });
+    let top_space = if spotlight_on {
+        config.top_space.max(0.5)
+    } else {
+        config.top_space
+    };
+    entry.lines.set_top(pad(top_space).round());
     super::highlight::set_math_syntax(config.math_in_markdown.then_some(config.math_syntax));
     let env = Env {
         id,
@@ -1785,6 +1799,7 @@ pub(super) fn show_tab(
         ghost,
         spotlight_active: spotlight_on,
         spotlight_entered,
+        spotlight_center_height,
         #[cfg(feature = "plugins")]
         code_blocks,
     };
@@ -2895,8 +2910,8 @@ fn lay_out(
     }
     let mut jumped = false;
     let typewriter = env.nested.is_none() && (env.config.typewriter || env.spotlight_active);
-    let tw_height = if env.spotlight_active && !env.config.typewriter {
-        0.45
+    let tw_height = if env.spotlight_active {
+        env.spotlight_center_height
     } else {
         env.config.typewriter_height
     };

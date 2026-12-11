@@ -36,6 +36,12 @@ Adds opt-in neon glow support for external themes and a sandboxed, host-rendered
 7. **`docs/pr-plugin-visual-api`**
    - Updated `docs/plugins.md`, `docs/features.md`, added `docs/adr/plugins-visual-effects.md` and `PR_SUMMARY.md`.
 
+8. **`fix/plugin-ux-crt-typewriter-startup`**
+   - Added declarative `Reply.settings` rendered natively under each plugin in **Settings > Plugins**.
+   - Auto-started runnable `permissions.visual` plugins on startup so CRT boot & initial effects run at app launch rather than when opening the Plugins sidebar.
+   - Added `hide_chrome` and `center_height` (`0.5`) to `focus_spotlight` for distraction-free centered Typewriter Focus Mode.
+   - Upgraded CRT screen overlay (bezel, inner rim reflection, aperture-grille triad, visible flicker hum + sweeping refresh bar) and `Theme` code block palette contrast.
+
 ## Performance (`--profile perf`, Linux)
 
 | Benchmark | Baseline | Active | Delta |

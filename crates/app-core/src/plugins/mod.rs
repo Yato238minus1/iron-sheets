@@ -11,7 +11,7 @@ pub use host::{Failure, Host, NoHost, Plugin};
 pub(crate) use module::run;
 pub use module::{
     GridCell, LOG_LINES, PaneState, PanelLine, PanelModel, PanelRow, PanelView, PluginCmd,
-    PluginHost, PluginInfo, PluginState, SLOW_MS, report,
+    PluginHost, PluginInfo, PluginSettingItem, PluginState, SLOW_MS, report,
 };
 pub use visual::{
     ActiveVisualEffects, CodeBlockStyle, ResolvedCodeBlockFx, ResolvedColorGlow, ResolvedCrtBoot,

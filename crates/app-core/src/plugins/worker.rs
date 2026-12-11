@@ -1,9 +1,9 @@
 use super::abi::{
     self, Active, Answer, Create, DecoItem, Decorations, Event, HostError, HostReq, MAX_NOTE,
-    MAX_STATE, NoteEntry, Reply, Span, Style,
+    MAX_SETTINGS, MAX_STATE, NoteEntry, Reply, Span, Style,
 };
 use super::host::{Failure, Host, Plugin};
-use super::module::{GridCell, PanelModel, PanelRow};
+use super::module::{GridCell, PanelModel, PanelRow, PluginSettingItem};
 use super::visual::{ResolvedEffectsPatch, resolve_galaxy, resolve_patch};
 use crate::modules::{Deco, DecoStyle};
 use crate::platform::Waker;
@@ -137,6 +137,10 @@ pub enum Msg {
     Effects {
         plugin: String,
         patch: ResolvedEffectsPatch,
+    },
+    Settings {
+        plugin: String,
+        settings: Vec<PluginSettingItem>,
     },
     ClearEffects {
         plugin: String,
@@ -475,6 +479,23 @@ impl Worker {
         self.env.lock().resolve(path)
     }
 
+    fn start_visual_plugins(&mut self) {
+        let ev = Event::Start {
+            roots: self.roots(),
+            api: API,
+        };
+        for i in 0..self.slots.len() {
+            let s = &self.slots[i];
+            if s.m.permissions.visual
+                && s.plugin.is_none()
+                && !s.failed
+                && runnable(&s.m, self.grants.get(&s.m.id))
+            {
+                self.call(i, &ev);
+            }
+        }
+    }
+
     fn list(&mut self) {
         let found = discover(&self.dir);
         self.slots = found
@@ -489,6 +510,7 @@ impl Worker {
             })
             .collect();
         self.send(Msg::Listed(found));
+        self.start_visual_plugins();
     }
 
     fn set_grants(&mut self, grants: Grants) {
@@ -503,6 +525,7 @@ impl Worker {
         for plugin in cleared {
             self.send(Msg::ClearEffects { plugin });
         }
+        self.start_visual_plugins();
     }
 
     fn dispatch(&mut self, ev: &Event, wants: impl Fn(&Manifest) -> bool) {
@@ -687,6 +710,36 @@ impl Worker {
                     patch,
                 });
             }
+        }
+        if let Some(items) = r.settings {
+            let cmds: Vec<String> = self
+                .slots
+                .iter()
+                .find(|s| s.m.id == plugin)
+                .map(|s| s.m.commands.iter().map(|c| c.id.clone()).collect())
+                .unwrap_or_default();
+            let mut settings = Vec::new();
+            for item in items.into_iter().take(MAX_SETTINGS) {
+                if !cmds.iter().any(|c| c == &item.cmd) {
+                    self.log(
+                        plugin,
+                        format!("settings: undeclared command {:?} dropped", item.cmd),
+                    );
+                    continue;
+                }
+                settings.push(PluginSettingItem {
+                    group: cap(&item.group, 80),
+                    label: cap(&item.label, 80),
+                    cmd: item.cmd,
+                    checked: item.checked,
+                    value: item.value.map(|v| cap(&v, 40)),
+                    button: item.button.map(|b| cap(&b, 40)),
+                });
+            }
+            self.send(Msg::Settings {
+                plugin: plugin.to_string(),
+                settings,
+            });
         }
     }
 
