@@ -2,7 +2,7 @@
 
 Native Markdown + Typst note editor written in Rust.
 
-## What the user asked for (acceptance criteria)
+## Goals (acceptance criteria)
 
 - **Performance first, everywhere**: app start, opening notes, typing. Function and layout matter; visual design does not.
 - Obsidian-style wiki-links (`[[Note]]`, `[[Note|alias]]`, `[[Note#Heading]]`, `![[embed]]`) and tabs.
@@ -25,7 +25,7 @@ Native Markdown + Typst note editor written in Rust.
 |ui-egui|iron-sheets-ui-egui|egui/eframe frontend: frame loop, all widgets, editor, previews, Typst UI, theme-to-egui, native dialogs (rfd), syntect highlighting; optional extra syntaxes via `assets/syntax/*.packdump` (not committed; embedded by `crates/ui-egui/build.rs`, built by `examples/mksyntax.rs`, guide: `docs/optional-syntaxes.md`)|
 |app|iron-sheets|thin: binary + lib over the egui frontend (cargo feature `ui-egui`, default and required) that re-exports it; holds the kittest UI tests (test binaries `it`, `perf`, `tabset`; `collab` and `webview` need their feature). Optional modules are cargo features (README Features table, `scripts/check-features.sh`); the tabs are always an egui_dock area (`crates/ui-egui/src/dock.rs`, tab titles, bar controls and content in `tab_ui.rs`); with `webview` (off by default) the binary is also the browser helper: `iron-sheets --webview-helper` runs `src/webview_helper.rs` (tao + wry, WebKitGTK 4.1 / WebView2; `main` checks that argument before anything else), one process per browser tab, line protocol `crates/app-core/src/webview/protocol.rs`|
 
-Crates do not depend on each other except `app-core` (depends on core, md and optionally typst-engine), `ui-egui` (app-core, core, md, symrec, typst-engine) and `app` (app-core, ui-egui). Versions in use: egui/eframe 0.37, Typst 0.15.1, comrak 0.59. Read Crate sources for reading APIs instead of trusting memory, these versions are recent.
+Crates do not depend on each other except `app-core` (depends on core, md and optionally typst-engine), `ui-egui` (app-core, core, md, symrec, typst-engine) and `app` (app-core, ui-egui). Versions in use: egui/eframe 0.38, Typst 0.15.1, comrak 1.4. Read Crate sources for reading APIs instead of trusting memory, these versions are recent.
 
 ## App architecture (crates/app-core, crates/ui-egui, crates/app)
 
@@ -84,45 +84,55 @@ Perf loop without rebuilding: `cargo test -p iron-sheets --profile perf --test p
 
 Linux links with RELR and identical code folding (`.cargo/config.toml`): needs lld (rustc's default there) or mold, not GNU ld, and glibc 2.36+ at runtime.
 
-Windows type-check of anything that depends on Typst needs C headers for the `psm`/`stacker` build script. On the dev machine this works:
+Windows type-check from Linux: install the target once (`rustup target add x86_64-pc-windows-msvc`). Crates without C code check as is. Anything that depends on Typst runs the `psm`/`stacker` build scripts, which compile C, so they need an MSVC-compatible compiler (`clang-cl`, `llvm-lib`) and Windows CRT/SDK headers, for example:
 
 ```sh
-CC_x86_64_pc_windows_msvc=clang-cl AR_x86_64_pc_windows_msvc=llvm-lib CFLAGS_x86_64_pc_windows_msvc="-imsvc /usr/include/wine/msvcrt -imsvc /usr/include/wine/windows -D__WINESRC__" cargo check -p iron-sheets --target x86_64-pc-windows-msvc
+# cargo-xwin downloads the MSVC CRT and Windows SDK headers itself (needs network on first use)
+cargo xwin check -p iron-sheets --target x86_64-pc-windows-msvc
+
+# or plain cargo with headers you already have; the Wine paths below are an example, they differ per distribution
+CC_x86_64_pc_windows_msvc=clang-cl AR_x86_64_pc_windows_msvc=llvm-lib \
+CFLAGS_x86_64_pc_windows_msvc="-imsvc /usr/include/wine/msvcrt -imsvc /usr/include/wine/windows -D__WINESRC__" \
+cargo check -p iron-sheets --target x86_64-pc-windows-msvc
 ```
 
-Do not commit unless the user asks.
+On Windows itself a plain `cargo check` is enough.
+
+Agents do not commit unless asked.
 
 ## Orchestrating feature agents
 
-- Run at most two implementation agents at once, keep orchestrator turns few.
-- Agents that edit `crates/app` at the same time each get their own copy of the repository, so a half-edited file never breaks another agent's build: `rsync -a --delete --exclude target --exclude .git ./ target/agents/<name>/repo/`. Build output goes to one of two fixed slots, `CARGO_TARGET_DIR=<repo>/target/agents/slot-a` or `slot-b` (one per concurrently running agent), never a new directory per agent: a full build with tests is 11-14 GB.
-- Each agent keeps `target/agents/<name>/PROGRESS.md` and writes its final report to `target/agents/<name>/REPORT.md`. Merge = copy the agent's owned files into the main tree, apply the few listed changes to shared files by hand, then build and test in the main tree.
-- Do not run `cargo clean`: `target/agents/` holds agent work copies and reports.
+- Run at most two implementation agents at once and keep orchestrator turns few.
+- Each implementation agent gets its own git worktree on its own branch, so a half-edited file never breaks another agent's build: `git worktree add target/agents/<name>/repo -b batch/<name>` (`target/` is ignored, so the worktrees never show up in `git status`).
+- Build output goes to a few fixed, reused directories, one per concurrently running agent (`CARGO_TARGET_DIR=<repo>/target/agents/slot-a`, `slot-b`, ...), never a new directory per agent: a full build with tests takes well over 10 GB.
+- Each agent keeps `target/agents/<name>/PROGRESS.md` while working and ends with a report (in `target/agents/<name>/REPORT.md` or its final message).
+- Merge: commit the agent's worktree on its branch, merge it into main with `--no-ff`, resolve conflicts, then build and test in the main tree before committing the merge.
+- Do not run `cargo clean`: `target/agents/` holds the agent worktrees, progress files and reports.
 
 ## Working style for implementation agents
 
 - Smallest complete change, reuse what exists, no speculative options. Known limits get an issue in `docs/issues/` (problem, where, fix), never a code comment.
 - Work in thin slices, build and test each; test-driven development for new logic and bug fixes (failing test first); measure first for anything on the frame or keystroke path.
 - Before reporting, an agent reviews its own diff and simplifies what it wrote; the report lists what the review found and what was fixed.
-- Before every merge into main, the orchestrator has the diff reviewed by a fresh-context reviewer and fixes confirmed findings first. One feature branch per wave, `--no-ff` merge, verified gates before each commit.
+- Before every merge into main, the orchestrator has the diff reviewed by a fresh-context reviewer and fixes confirmed findings first. One feature branch per work package, `--no-ff` merge, verified gates before each commit.
 
 ## Rules for subagents
 
-- You own only the files named in your brief. Do not edit other crates, the root `Cargo.toml`, or `CLAUDE.md`; if you need a change there, say so in your report.
-- Several agents build at the same time. Always pass your own target directory and a job limit: `CARGO_TARGET_DIR=target/agents/<your-name> cargo <cmd> -p <your-crate> -j <N>` from the repository root. After editing a `Cargo.toml`, run `cargo metadata --no-deps >/dev/null` at once so a broken manifest never blocks the others.
+- You own only the files named in your brief. Do not edit other crates, the root `Cargo.toml`, or `AGENTS.md`; if you need a change there, say so in your report.
+- Several agents build at the same time. Always use the build directory from your brief and a job limit: `CARGO_TARGET_DIR=<build dir> cargo <cmd> -p <your-crate> -j <N>`, run from your worktree root. After editing a `Cargo.toml`, run `cargo metadata --no-deps >/dev/null` at once so a broken manifest never blocks the others.
 - Never wait for a process with a loop like `until ! pgrep -f "cargo test"`: `pgrep -f` matches the loop's own command line, so it never ends. Run the long command in the background and wait for its notification. If you must poll a file, give the loop a time limit (`timeout 1800 bash -c 'until ...; do sleep 15; done'`) and start at most one such loop per job.
 - No network use other than cargo fetching crates. No system package installs. No commits.
-- Verify before reporting: `cargo test -p <crate>`, `cargo clippy -p <crate>` without warnings you introduced, `scripts/check-comments.py`, `scripts/third-party-licenses.py --check`, `scripts/open-work.py --check`, and `cargo check -p <crate> --target x86_64-pc-windows-msvc`.
+- Verify before reporting: `cargo test -p <crate>`, `cargo clippy -p <crate>` without warnings you introduced, `scripts/check-comments.py`, `scripts/third-party-licenses.py --check`, `scripts/open-work.py --check`, and the Windows type-check above. If a check cannot run in your environment (no Windows target, no C toolchain), say so in the report instead of skipping it silently.
 - The API in your brief is a contract. Keep the names and shapes; add what you need; list every deviation in the report.
 - Report format: public API as implemented (signatures only), deviations, test and measurement results with numbers, known gaps. Be exact about what you verified and what you did not.
 
 ## UX rules (function & layout only; visual design is out of scope)
 
-Every async crossing (file IO, indexing, Typst compile, decode, highlighting)has a designed state: idle / waiting (lightweight placeholder, final geometry) /ready / empty / failed. No blank panes, no lone spinners, no silent failure.
-Render from what you already have: open docs paint from DocStore on the switchframe; preview re-renders keep the previous render visible; staleness is astatusbar cue, never a wait.
-Nothing on the keystroke path waits on background work; preview/compile isdebounced; syntax highlighting is incremental (content-hash blocks).
-Lists (tree, results, outline, palette, symbols) are virtualized and open withkeyboard-first semantics; first result preselected; Enter runs, Esc cancels.
-Errors surface in the UI (statusbar/toast pattern) with a retry or next action;dead wiki-links and unreadable files get designed states; no unwrap/expect.
-Repaint only while work is pending or the caret blinks; idle repaints ≈ 0.
-A toggleable debug overlay shows fps, frame ms and in-flight jobs; everyperformance change on the frame/keystroke path ships with before/after numbersin the report (and README where AGENTS.md requires).
-egui/eframe APIs are verified against the registry sources before use; patterncode is ported from claude-egui-ux-kit/reference/feeling-fast-demo/ (adapted toAppState<U> + state.commands), not reinvented.
+- Every async crossing (file IO, indexing, Typst compile, decode, highlighting) has a designed state: idle / waiting (lightweight placeholder, final geometry) / ready / empty / failed. No blank panes, no lone spinners, no silent failure.
+- Render from what you already have: open docs paint from DocStore on the switch frame; preview re-renders keep the previous render visible; staleness is a statusbar cue, never a wait.
+- Nothing on the keystroke path waits on background work; preview/compile is debounced; syntax highlighting is incremental (content-hash blocks).
+- Lists (tree, results, outline, palette, symbols) are virtualized and open with keyboard-first semantics; first result preselected; Enter runs, Esc cancels.
+- Errors surface in the UI (statusbar/toast pattern) with a retry or next action; dead wiki-links and unreadable files get designed states; no unwrap/expect.
+- Repaint only while work is pending or the caret blinks; idle repaints ≈ 0.
+- A toggleable debug overlay shows fps, frame ms and in-flight jobs; every performance change on the frame/keystroke path ships with before/after numbers in the report and in `docs/features.md`.
+- egui/eframe APIs are verified against the registry sources before use; pattern code is ported from `claude-egui-ux-kit/reference/feeling-fast-demo/` (adapted to `AppState<U>` + `state.commands`), not reinvented.

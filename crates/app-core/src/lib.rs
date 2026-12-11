@@ -3,12 +3,15 @@ pub mod applink;
 pub mod calendar;
 #[cfg(feature = "collab")]
 pub mod collab;
+pub mod change_history;
 pub mod command;
 pub mod dialogs;
 pub mod docs;
 pub mod editor;
 pub mod effective;
 pub mod fold;
+#[cfg(feature = "graph")]
+pub mod graph;
 #[cfg(feature = "git")]
 pub mod git;
 #[cfg(feature = "git")]
@@ -36,6 +39,9 @@ pub mod spell;
 pub mod state;
 pub mod statusbar_model;
 pub mod tabs;
+#[cfg(feature = "terminal")]
+pub mod terminal;
+pub mod undo_store;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod theme_load;

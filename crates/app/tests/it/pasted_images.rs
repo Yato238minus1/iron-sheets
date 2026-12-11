@@ -28,6 +28,7 @@ fn open(fx: &Fx, text: &str, mode: ViewMode) -> H {
     });
     st(&mut h).commands.push(Command::SetViewMode(mode));
     settle(&mut h);
+    wait_background_idle(&mut h);
     h
 }
 
@@ -186,7 +187,11 @@ fn a_failed_live_image_retries_when_its_file_appears() {
     let mut h = open(&fx, text, ViewMode::Live);
     let at = text.find("![[").expect("link");
     let line = caret(&mut h, 0).height();
-    assert!((caret(&mut h, at).height() - line).abs() < 1.0, "missing");
+    assert!(
+        (caret(&mut h, at).height() - line).abs() < 1.0,
+        "missing: {} vs a line of {line}",
+        caret(&mut h, at).height()
+    );
     png(&fx.notes().join("assets").join("late.png"), 64, 48);
     wait(&mut h, "the image is shown", |h| {
         (caret(h, at).height() - 56.0).abs() < 1.5

@@ -12,7 +12,14 @@ pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         crate::settings::nav_keys(ctx, &mut state.settings, state.config.mouse_nav_buttons);
     }
     state.ui.editor_features.consume_wiki_nav(ctx);
-    for idx in crate::keys_egui::dispatch(&state.keymap, ctx) {
+    #[cfg(feature = "terminal")]
+    let in_terminal = crate::terminal::focused(ctx, state);
+    #[cfg(not(feature = "terminal"))]
+    let in_terminal = false;
+    let hits = crate::keys_egui::dispatch_with(&state.keymap, ctx, |h| {
+        !in_terminal || crate::keys_egui::passes_terminal(&h.binding)
+    });
+    for idx in hits {
         if let Some(c) = (all_commands()[idx].make)(&state.tabs) {
             state.commands.push(c);
         }
@@ -57,6 +64,24 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
             dialogs::pick_save(&mut state.dialogs, &w, path, after, &name, None);
         }
         Command::RegexHelp => state.ui.regex_help = true,
+        #[cfg(feature = "graph")]
+        Command::OpenGraph => {
+            state
+                .ui
+                .dock
+                .dock_view(crate::state::SidebarView::Graph.tab_id(), false, None);
+        }
+        #[cfg(all(feature = "excalidraw", feature = "typst"))]
+        Command::ExcalidrawToMath => {
+            if let Some(p) = state.tabs.active_path().map(std::path::Path::to_path_buf) {
+                state.ui.to_math.begin(&p, crate::to_math::Mode::All);
+                if let Some(t) = state.tabs.active_tab_mut()
+                    && t.view == iron_sheets_core::config::ViewMode::Source
+                {
+                    t.view = iron_sheets_core::config::ViewMode::Preview;
+                }
+            }
+        }
         Command::ExportPdf => crate::preview::typst::export_pdf(state, &w),
         Command::Export => crate::preview::typst::export_dialog(state),
         Command::CopyAsFile(p) => match crate::os_clip::copy_files(&[p]) {

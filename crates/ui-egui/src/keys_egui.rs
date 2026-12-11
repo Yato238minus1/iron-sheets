@@ -211,6 +211,14 @@ fn presses(i: &egui::InputState) -> Vec<Shortcut> {
 }
 
 pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
+    dispatch_with(km, ctx, |_| true)
+}
+
+pub fn dispatch_with(
+    km: &Keymap,
+    ctx: &egui::Context,
+    keep: impl Fn(&iron_sheets_app_core::keymap::Hit) -> bool,
+) -> Vec<usize> {
     ctx.input_mut(|i| {
         if !i
             .events
@@ -219,7 +227,8 @@ pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
         {
             return Vec::new();
         }
-        let hits = km.dispatch(&presses(i));
+        let mut hits = km.dispatch(&presses(i));
+        hits.retain(&keep);
         for h in &hits {
             i.consume_shortcut(&shortcut_to_egui(&h.binding));
         }
@@ -231,6 +240,12 @@ pub fn dispatch(km: &Keymap, ctx: &egui::Context) -> Vec<usize> {
         }
         hits.into_iter().map(|h| h.command).collect()
     })
+}
+
+pub fn passes_terminal(sc: &Shortcut) -> bool {
+    let ctrl = sc.mods.command || sc.mods.ctrl;
+    (ctrl && sc.mods.shift && !matches!(sc.key, Key::C | Key::V))
+        || (ctrl && matches!(sc.key, Key::Tab | Key::Semicolon))
 }
 
 pub fn editor_pressed(km: &Keymap, input: &mut egui::InputState, id: &str) -> bool {

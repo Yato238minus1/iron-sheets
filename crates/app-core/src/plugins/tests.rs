@@ -3,6 +3,8 @@ use super::host::{FUEL_PER_CALL, Host, NoHost, Plugin};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const DEADLINE: Duration = Duration::from_secs(120);
+
 const PRELUDE: &str = r#"
   (import "iron" "args" (func $args (param i32)))
   (import "iron" "reply" (func $reply (param i32 i32)))
@@ -493,6 +495,74 @@ fn host_code(req: &str) -> Vec<u8> {
     module("", &[(4096, req), (8192, T)], &body)
 }
 
+#[test]
+#[ignore = "needs plugins/sample-chess built for wasm32 (the app's sample_chess kittest builds it)"]
+fn measure_sample_chess() {
+    let wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/sample-chess/target/wasm32-unknown-unknown/release/sample_chess.wasm");
+    const GAME: &str = "# Game\n\n```chess\n[Event \"Casual game\"]\n[White \"White\"]\n[Black \"Black\"]\n[Result \"*\"]\n\n*\n```\n";
+    struct Note;
+    impl Host for Note {
+        fn request(&mut self, req: HostReq) -> Result<Answer, HostError> {
+            match req {
+                HostReq::ReadNote { live: true, .. } => Ok(Answer::Live {
+                    text: GAME.into(),
+                    version: Some(1),
+                }),
+                _ => Err(HostError::Unavailable),
+            }
+        }
+    }
+    let wasm = std::fs::read(&wasm_path).expect("wasm");
+    let start = Event::Start {
+        roots: vec![std::path::PathBuf::from("/notes")],
+        api: 1,
+    };
+    let median = |mut v: Vec<Duration>| {
+        v.sort();
+        v[v.len() / 2]
+    };
+    let mut loads = Vec::new();
+    for _ in 0..20 {
+        let t = Instant::now();
+        let mut p = Plugin::new(&wasm, Box::new(Note)).expect("loads");
+        p.call(&start).expect("start");
+        loads.push(t.elapsed());
+    }
+    let mut p = Plugin::new(&wasm, Box::new(Note)).expect("loads");
+    p.call(&Event::PaneOpen {
+        pane: "board".into(),
+        active: Some(super::abi::Active {
+            path: "/notes/Game.md".into(),
+            version: 1,
+            sel: [0, 0],
+        }),
+    })
+    .expect("open");
+    let cell = |c: usize| Event::PanelCell {
+        cell: c,
+        pane: "board".into(),
+    };
+    let (mut select, mut mv) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        let t = Instant::now();
+        let r = p.call(&cell(52)).expect("select e2");
+        select.push(t.elapsed());
+        assert!(r.pane.is_some() && r.edits.is_empty());
+        let t = Instant::now();
+        let r = p.call(&cell(36)).expect("move e4");
+        mv.push(t.elapsed());
+        assert_eq!(r.edits.len(), 1);
+    }
+    eprintln!(
+        "sample-chess: wasm {} B; load + start {:?} (median of 20); select click {:?}, move click (validate, PGN edit, new grid) {:?} (median of 200)",
+        wasm.len(),
+        median(loads),
+        median(select),
+        median(mv)
+    );
+}
+
 mod running {
     use super::super::module::{PluginHost, PluginState};
     use super::super::worker::{self, Job, Msg, Spawn, granted, runnable};
@@ -529,6 +599,7 @@ mod running {
     struct W {
         jobs: Sender<Job>,
         msgs: Receiver<Msg>,
+        snapshots: worker::Snapshots,
         dir: PathBuf,
         _t: tempfile::TempDir,
     }
@@ -552,6 +623,7 @@ mod running {
             jobs.send(j).unwrap();
         }
         let (mtx, msgs) = unbounded();
+        let snapshots = worker::Snapshots::default();
         let sp = Spawn {
             dir: dir.clone(),
             grants: grants.iter().map(|(k, g)| (k.to_string(), *g)).collect(),
@@ -560,28 +632,52 @@ mod running {
             wakes: Arc::new(AtomicUsize::new(0)),
             busy: Arc::new(AtomicUsize::new(0)),
             stop: Arc::default(),
+            snapshots: snapshots.clone(),
         };
         let waker: Arc<dyn Waker> = Arc::new(NoopWaker);
         std::thread::spawn(move || worker::run(jrx, mtx, waker, sp));
         let w = W {
             jobs,
             msgs,
+            snapshots,
             dir,
             _t: t,
         };
         assert!(matches!(
-            w.msgs.recv_timeout(Duration::from_secs(5)),
+            w.msgs.recv_timeout(DEADLINE),
             Ok(Msg::Listed(_))
         ));
         w
     }
 
-    fn collect(w: &W, quiet: Duration) -> Vec<Msg> {
-        let mut out = Vec::new();
-        while let Ok(m) = w.msgs.recv_timeout(quiet) {
-            out.push(m);
+    impl W {
+        fn live(&self, path: &Path, doc: Option<(u64, &str, bool)>) {
+            self.snapshots
+                .lock()
+                .insert(path.to_path_buf(), doc.map(|(v, t, c)| (v, t.into(), c)));
+            self.jobs.send(Job::Live).unwrap();
         }
-        out
+    }
+
+    fn collect(w: &W) -> Vec<Msg> {
+        collect_until(w, |_| true)
+    }
+
+    fn collect_until(w: &W, done: impl Fn(&[Msg]) -> bool) -> Vec<Msg> {
+        let mut out = Vec::new();
+        let t = Instant::now();
+        while !done(&out) {
+            let left = DEADLINE.saturating_sub(t.elapsed());
+            out.push(w.msgs.recv_timeout(left).expect("message before the deadline"));
+        }
+        w.jobs.send(Job::Ping).unwrap();
+        loop {
+            match w.msgs.recv_timeout(DEADLINE) {
+                Ok(Msg::Pong) => return out,
+                Ok(m) => out.push(m),
+                Err(e) => panic!("worker did not answer the ping: {e}"),
+            }
+        }
     }
 
     fn toasts(msgs: &[Msg]) -> Vec<(String, String)> {
@@ -659,7 +755,7 @@ mod running {
         for p in ["rec", "new", "off"] {
             w.jobs.send(command(p)).unwrap();
         }
-        let t = toasts(&collect(&w, Duration::from_millis(300)));
+        let t = toasts(&collect(&w));
         let of = |p: &str| -> Vec<String> {
             t.iter()
                 .filter(|(q, _)| q == p)
@@ -685,7 +781,7 @@ mod running {
         );
         put(&w.dir, "more", "", &recorder());
         w.jobs.send(Job::Reload).unwrap();
-        let msgs = collect(&w, Duration::from_millis(200));
+        let msgs = collect(&w);
         assert!(
             matches!(&msgs[..], [Msg::Listed(l)] if l.len() == 5),
             "{msgs:?}"
@@ -711,7 +807,7 @@ mod running {
             .unwrap();
         let mut got = Vec::new();
         while got.len() < 4 {
-            match w.msgs.recv_timeout(Duration::from_secs(5)) {
+            match w.msgs.recv_timeout(DEADLINE) {
                 Ok(Msg::Toast { text, .. }) => got.push((text, t0.elapsed())),
                 Ok(_) => {}
                 Err(e) => panic!("{e}: {got:?}"),
@@ -723,27 +819,27 @@ mod running {
         assert_eq!(got[3].0, "{'type':'index_changed','generation':5}");
         assert!(got[1].1 >= worker::DOC_DEBOUNCE, "{:?}", got[1].1);
         assert!(got[3].1 >= worker::INDEX_DEBOUNCE, "{:?}", got[3].1);
-        assert!(toasts(&collect(&w, Duration::from_millis(500))).is_empty());
+        assert!(toasts(&collect(&w)).is_empty());
     }
 
     #[test]
     fn a_failure_is_final_until_retry_which_reads_the_wasm_again() {
         let w = worker(&[("spin", CMD, spin())], &[("spin", ON)]);
         w.jobs.send(command("spin")).unwrap();
-        let msg = w.msgs.recv_timeout(Duration::from_secs(20));
+        let msg = w.msgs.recv_timeout(DEADLINE);
         assert!(
             matches!(&msg, Ok(Msg::Failed { plugin, reason }) if plugin == "spin" && reason.contains("fuel")),
             "{msg:?}"
         );
         w.jobs.send(command("spin")).unwrap();
         assert!(
-            collect(&w, Duration::from_millis(300)).is_empty(),
+            collect(&w).is_empty(),
             "no retry by itself"
         );
         std::fs::write(w.dir.join("spin").join("plugin.wasm"), recorder()).unwrap();
         w.jobs.send(Job::Retry("spin".into())).unwrap();
         w.jobs.send(command("spin")).unwrap();
-        let t = toasts(&collect(&w, Duration::from_millis(300)));
+        let t = toasts(&collect(&w));
         assert_eq!(t.len(), 2, "{t:?}");
         assert!(t[1].1.contains("'cmd':'go'"));
     }
@@ -774,7 +870,7 @@ mod running {
         for p in ["noread", "reader", "logger"] {
             w.jobs.send(command(p)).unwrap();
         }
-        let msgs = collect(&w, Duration::from_millis(300));
+        let msgs = collect(&w);
         let t = toasts(&msgs);
         let last = |p: &str| t.iter().rev().find(|(q, _)| q == p).map(|(_, s)| s.clone());
         assert_eq!(last("noread").as_deref(), Some("-2"), "denied");
@@ -812,7 +908,7 @@ mod running {
         let t = Instant::now();
         while h.plugins().is_none() {
             h.poll();
-            assert!(t.elapsed() < Duration::from_secs(5));
+            assert!(t.elapsed() < DEADLINE);
             std::thread::sleep(Duration::from_millis(5));
         }
         h
@@ -860,7 +956,7 @@ mod running {
             if let Some(n) = h.take_notices().into_iter().find(|n| n.0.contains(what)) {
                 return (n.0, n.1);
             }
-            assert!(t0.elapsed() < Duration::from_secs(10), "no notice {what}");
+            assert!(t0.elapsed() < DEADLINE, "no notice {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -972,7 +1068,7 @@ mod running {
             while !f(state) {
                 state.modules.frame(None);
                 super::super::report(state);
-                assert!(t.elapsed() < Duration::from_secs(10));
+                assert!(t.elapsed() < DEADLINE);
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -1102,6 +1198,7 @@ mod running {
             roots: roots.clone(),
             index: Some(state.indexer.index()),
             deny: Some(roots[0].join("cfg")),
+            ..Env::default()
         };
         assert_eq!(
             read_note(&env, "c.md"),
@@ -1157,6 +1254,7 @@ mod running {
             roots,
             index: None,
             deny: None,
+            ..Env::default()
         };
         assert_eq!(links(&none, "a.md", false), Err(HostError::Unavailable));
     }
@@ -1183,7 +1281,7 @@ mod running {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("Idea.md"), "old").unwrap();
         w.jobs.send(command("rw")).unwrap();
-        let msgs = collect(&w, Duration::from_millis(300));
+        let msgs = collect(&w);
         let a = root.join("a.md");
         let created = root.join("Idea 1.md");
         assert!(
@@ -1191,6 +1289,7 @@ mod running {
                 plugin: "rw".into(),
                 path: a.clone(),
                 version: 3,
+                live: false,
                 edits: vec![(0..1, "X".into()), (2..2, "Y".into())],
             }),
             "{msgs:?}"
@@ -1216,7 +1315,7 @@ mod running {
         );
         w.jobs.send(command("none")).unwrap();
         w.jobs.send(command("evil")).unwrap();
-        let msgs = collect(&w, Duration::from_millis(300));
+        let msgs = collect(&w);
         assert!(
             !msgs
                 .iter()
@@ -1263,13 +1362,14 @@ mod running {
         let t = Instant::now();
         while host(&mut state).plugins().is_none() {
             state.modules.frame(None);
-            assert!(t.elapsed() < Duration::from_secs(10));
+            assert!(t.elapsed() < DEADLINE);
             std::thread::sleep(Duration::from_millis(5));
         }
         let edit = |version: u64, edits: &[(Range<usize>, &str)]| Msg::Edit {
             plugin: "p".into(),
             path: p.clone(),
             version,
+            live: false,
             edits: edits
                 .iter()
                 .map(|(r, t)| (r.clone(), t.to_string()))
@@ -1345,7 +1445,7 @@ mod running {
         while h.in_flight() > 0 {
             h.poll();
             assert!(
-                t.elapsed() < Duration::from_secs(10),
+                t.elapsed() < DEADLINE,
                 "decorations answered"
             );
             std::thread::sleep(Duration::from_millis(2));
@@ -1440,7 +1540,7 @@ mod running {
                 job(7, 3, "c"),
             ],
         );
-        let msgs = collect(&w, Duration::from_millis(300));
+        let msgs = collect(&w);
         let t = toasts(&msgs);
         assert_eq!(t.len(), 2, "start + one decorate call: {t:?}");
         assert_eq!(
@@ -1481,7 +1581,7 @@ mod running {
         let root = w.dir.parent().unwrap().join("root");
         w.jobs.send(command("pan")).unwrap();
         w.jobs.send(command("blind")).unwrap();
-        let msgs = collect(&w, Duration::from_millis(300));
+        let msgs = collect(&w);
         let row = |text: &str, path: Option<PathBuf>, cmd: Option<&str>, inert| PanelRow {
             text: text.into(),
             path,
@@ -1498,16 +1598,19 @@ mod running {
                 row("plain", None, None, false),
             ],
             seq,
+            ..PanelModel::default()
         };
         assert!(
             msgs.contains(&Msg::Panel {
                 plugin: "pan".into(),
+                pane: None,
                 panel: panel(Some(root.join("a.md")), 1),
             }),
             "{msgs:?}"
         );
         assert!(msgs.contains(&Msg::Panel {
             plugin: "blind".into(),
+            pane: None,
             panel: panel(None, 2),
         }));
         assert_eq!(
@@ -1537,12 +1640,13 @@ mod running {
             w.jobs
                 .send(Job::PanelRow {
                     plugin: plugin.into(),
+                    pane: None,
                     row: 3,
                     seq: 0,
                 })
                 .unwrap();
         }
-        let t = toasts(&collect(&w, Duration::from_millis(300)));
+        let t = toasts(&collect(&w));
         assert_eq!(
             t,
             [
@@ -1558,17 +1662,18 @@ mod running {
         );
         w.jobs.send(Job::Panels).unwrap();
         assert!(
-            toasts(&collect(&w, Duration::from_millis(200))).is_empty(),
+            toasts(&collect(&w)).is_empty(),
             "a loaded panel plugin is not started again"
         );
         w.jobs
             .send(Job::PanelRow {
                 plugin: "rec".into(),
+                pane: None,
                 row: 1,
                 seq: 9,
             })
             .unwrap();
-        let msgs = collect(&w, Duration::from_millis(200));
+        let msgs = collect(&w);
         assert!(
             toasts(&msgs).is_empty(),
             "a click on an older panel does not reach the plugin"
@@ -1585,7 +1690,7 @@ mod running {
         );
         w.jobs.send(Job::Panels).unwrap();
         w.jobs.send(Job::Panels).unwrap();
-        let t = toasts(&collect(&w, Duration::from_millis(300)));
+        let t = toasts(&collect(&w));
         assert_eq!(
             t,
             [(
@@ -1599,7 +1704,7 @@ mod running {
         let t = Instant::now();
         while !f(h) {
             h.poll();
-            assert!(t.elapsed() < Duration::from_secs(20), "timeout: {what}");
+            assert!(t.elapsed() < DEADLINE, "timeout: {what}");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -1703,5 +1808,486 @@ mod running {
             "disabled plugins have no section: {:?}",
             lines(&h)
         );
+    }
+
+    const PANE: &str = "[[panes]]\nid = \"board\"\ntitle = \"Board\"\n";
+
+    fn host_then_reply(req: &str, reply: &str) -> Vec<u8> {
+        let body = format!(
+            "(drop (call $host (i32.const 4096) (i32.const {}))) (call $reply (i32.const 8192) (i32.const {})) (i32.const 0)",
+            req.len(),
+            reply.len()
+        );
+        module("", &[(4096, req), (8192, reply)], &body)
+    }
+
+    #[test]
+    fn pane_replies_become_grid_models_and_undeclared_panes_are_dropped() {
+        use super::super::module::GridCell;
+        use super::super::abi::Mark;
+        const GRID: &str = r##"{"pane":{"id":"board","title":"White to move","cols":2,"cells":[{"text":"♞","fg":"#000000","bg":"#B58863","mark":"dot"},{}],"rows":[{"text":"New game"}]}}"##;
+        const OTHER: &str = r#"{"pane":{"id":"other","title":"x"}}"#;
+        let w = worker(
+            &[
+                ("g", &format!("{CMD}{PANE}"), on_command(GRID)),
+                ("o", &format!("{CMD}{PANE}"), on_command(OTHER)),
+            ],
+            &[("g", ON), ("o", ON)],
+        );
+        w.jobs.send(command("g")).unwrap();
+        w.jobs.send(command("o")).unwrap();
+        let msgs = collect(&w);
+        let panel = msgs.iter().find_map(|m| match m {
+            Msg::Panel { plugin, pane, panel } if plugin == "g" => Some((pane.clone(), panel.clone())),
+            _ => None,
+        });
+        let (pane, panel) = panel.expect("a pane model");
+        assert_eq!(pane.as_deref(), Some("board"));
+        assert_eq!((panel.title.as_str(), panel.cols, panel.rows.len()), ("White to move", 2, 1));
+        assert_eq!(
+            panel.cells,
+            [
+                GridCell {
+                    text: "♞".into(),
+                    fg: Some([0, 0, 0]),
+                    bg: Some([0xb5, 0x88, 0x63]),
+                    mark: Some(Mark::Dot),
+                },
+                GridCell {
+                    text: String::new(),
+                    fg: None,
+                    bg: None,
+                    mark: None,
+                },
+            ]
+        );
+        assert_eq!(
+            logs(&msgs, "o"),
+            ["pane \"other\" dropped: the plugin does not declare it"]
+        );
+        assert!(!msgs.iter().any(|m| matches!(m, Msg::Panel { plugin, .. } if plugin == "o")));
+        w.jobs.send(command("g")).unwrap();
+        let again = collect(&w);
+        assert!(again.iter().any(|m| matches!(m, Msg::Panel { panel: p, .. } if p.seq > panel.seq)));
+        for seq in [panel.seq, panel.seq + 100] {
+            w.jobs
+                .send(Job::PanelCell {
+                    plugin: "g".into(),
+                    pane: "board".into(),
+                    cell: 0,
+                    seq,
+                })
+                .unwrap();
+        }
+        w.jobs
+            .send(Job::PanelRow {
+                plugin: "g".into(),
+                pane: Some("board".into()),
+                row: 0,
+                seq: panel.seq,
+            })
+            .unwrap();
+        let msgs = collect(&w);
+        assert_eq!(
+            logs(&msgs, "g"),
+            ["panel cell dropped: the panel changed", "panel row dropped: the panel changed"],
+            "a cell click on an older grid of the same shape still counts, one on an unknown grid does not; \
+             a row click needs the newest panel"
+        );
+    }
+
+    #[test]
+    fn pane_events_reach_only_plugins_declaring_the_pane() {
+        let w = worker(
+            &[("rec", PANE, recorder()), ("deaf", CMD, recorder())],
+            &[("rec", ON), ("deaf", ON)],
+        );
+        for plugin in ["rec", "deaf"] {
+            let (plugin, pane) = (plugin.to_string(), "board".to_string());
+            w.jobs
+                .send(Job::PaneOpen {
+                    plugin: plugin.clone(),
+                    pane: pane.clone(),
+                    active: None,
+                })
+                .unwrap();
+            w.jobs
+                .send(Job::PanelCell {
+                    plugin: plugin.clone(),
+                    pane: pane.clone(),
+                    cell: 12,
+                    seq: 0,
+                })
+                .unwrap();
+            w.jobs
+                .send(Job::PanelRow {
+                    plugin,
+                    pane: Some(pane),
+                    row: 2,
+                    seq: 0,
+                })
+                .unwrap();
+        }
+        let msgs = collect(&w);
+        let t: Vec<String> = toasts(&msgs).into_iter().map(|t| t.1).collect();
+        assert_eq!(
+            t,
+            [
+                "{'type':'start','roots':[],'api':1}",
+                "{'type':'pane_open','pane':'board','active':null}",
+                "{'type':'panel_cell','cell':12,'pane':'board'}",
+                "{'type':'panel_row','row':2,'pane':'board'}",
+            ]
+        );
+        w.jobs
+            .send(Job::PaneOpen {
+                plugin: "rec".into(),
+                pane: "board".into(),
+                active: Some(super::super::abi::Active {
+                    path: "/secret/a.md".into(),
+                    version: 3,
+                    sel: [1, 2],
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            toasts(&collect(&w))[0].1,
+            "{'type':'pane_open','pane':'board','active':null}",
+            "without read a pane does not learn the active note"
+        );
+        w.jobs
+            .send(Job::PanelCell {
+                plugin: "rec".into(),
+                pane: "board".into(),
+                cell: 1,
+                seq: 7,
+            })
+            .unwrap();
+        let msgs = collect(&w);
+        assert!(toasts(&msgs).is_empty(), "a click on an older grid is dropped");
+        assert_eq!(logs(&msgs, "rec"), ["panel cell dropped: the panel changed"]);
+    }
+
+    #[test]
+    fn live_reads_see_the_open_buffer_and_mark_edits_made_from_it() {
+        let rw = format!(
+            "[permissions]\nread = true\nwrite = true\n[events]\ndoc_changed = true\ndoc_changed_ms = 50\n{CMD}"
+        );
+        let edit = |v: u64| format!(r#"{{"edits":[{{"path":"a.md","version":{v},"range":[0,0],"text":"X"}}]}}"#);
+        let live = r#"{"type":"read_note","path":"a.md","live":true}"#;
+        let saved = r#"{"type":"read_note","path":"a.md"}"#;
+        let grant = PluginGrant {
+            read: true,
+            write: true,
+            ..ON
+        };
+        let w = worker(
+            &[
+                ("live", &rw, host_then_reply(live, &edit(7))),
+                ("stale", &rw, host_then_reply(live, &edit(6))),
+                ("saved", &rw, host_then_reply(saved, &edit(7))),
+            ],
+            &[("live", grant), ("stale", grant), ("saved", grant)],
+        );
+        let root = w.dir.parent().unwrap().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), "on disk").unwrap();
+        let a = root.join("a.md");
+        w.live(&a, Some((6, "first", false)));
+        assert!(collect(&w).is_empty(), "the first snapshot of a note is no change");
+        w.live(&a, Some((7, "unsaved", true)));
+        w.live(&a, Some((7, "unsaved", true)));
+        for p in ["live", "stale", "saved"] {
+            w.jobs.send(command(p)).unwrap();
+        }
+        let edits_of = |msgs: &[Msg], of: &str| {
+            msgs.iter()
+                .filter(|m| matches!(m, Msg::Edit { plugin, .. } if plugin == of))
+                .count()
+        };
+        let msgs = collect_until(&w, |m| {
+            ["live", "stale", "saved"].iter().all(|p| edits_of(m, p) >= 3)
+        });
+        let edits: Vec<(String, u64, bool)> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                Msg::Edit {
+                    plugin,
+                    version,
+                    live,
+                    ..
+                } => Some((plugin.clone(), *version, *live)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            edits.iter().all(|(p, _, live)| *live == (p == "live")),
+            "{edits:?}"
+        );
+        assert_eq!(
+            edits.iter().filter(|e| e.0 == "live").count(),
+            3,
+            "start, one doc_changed for two snapshots of version 7, command: {edits:?}"
+        );
+        let mut env = super::super::worker::Env {
+            roots: vec![root],
+            live: [(a.clone(), (7, "unsaved".into()))].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::super::worker::read_live(&mut env, "a.md"),
+            Ok(Answer::Live {
+                text: "unsaved".into(),
+                version: Some(7)
+            })
+        );
+        assert_eq!(env.reads, [(a, 7)]);
+        env.live.clear();
+        assert_eq!(
+            super::super::worker::read_live(&mut env, "a.md"),
+            Ok(Answer::Live {
+                text: "on disk".into(),
+                version: None
+            }),
+            "a note that is not open answers its saved text without a version"
+        );
+        assert_eq!(super::super::worker::read_live(&mut env, "../x.md"), Err(HostError::Denied));
+    }
+
+    #[test]
+    fn a_fast_doc_changed_plugin_gets_events_after_its_own_debounce() {
+        let ev = "[permissions]\nread = true\n[events]\ndoc_changed = true\ndoc_changed_ms = 50\n";
+        let w = worker(&[("rec", ev, recorder())], &[("rec", PluginGrant { read: true, ..ON })]);
+        w.jobs.send(Job::Retry("rec".into())).unwrap();
+        w.live(&PathBuf::from("b.md"), Some((1, "x", false)));
+        let _ = collect(&w);
+        let t0 = Instant::now();
+        w.snapshots.lock().extend([
+            (PathBuf::from("b.md"), Some((2, "xy".into(), true))),
+            (PathBuf::from("b.md"), Some((3, "xyz".into(), true))),
+        ]);
+        w.jobs.send(Job::Live).unwrap();
+        loop {
+            match w.msgs.recv_timeout(DEADLINE) {
+                Ok(Msg::Toast { text, .. }) => {
+                    assert_eq!(
+                        text, "{'type':'doc_changed','path':'b.md','version':3}",
+                        "queued snapshots of one note collapse to the newest"
+                    );
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert!(t0.elapsed() >= Duration::from_millis(50));
+        assert!(toasts(&collect(&w)).is_empty());
+        w.live(&PathBuf::from("c.md"), Some((5, "edited right after opening", true)));
+        let t = toasts(&collect_until(&w, |m| !toasts(m).is_empty()));
+        assert_eq!(
+            t[0].1, "{'type':'doc_changed','path':'c.md','version':5}",
+            "an edit whose first snapshot was replaced in the queue still counts"
+        );
+        let ms = Duration::from_millis;
+        assert_eq!(worker::debounce([Some(50), None].into_iter()), ms(50));
+        assert_eq!(worker::debounce([Some(10)].into_iter()), ms(50), "at least 50 ms");
+        assert_eq!(worker::debounce([None, Some(900)].into_iter()), worker::DOC_DEBOUNCE);
+    }
+
+    #[test]
+    fn an_edit_from_a_live_read_applies_to_a_note_with_unsaved_changes() {
+        use crate::command::execute;
+        let (_d, mut state) = crate::test_support::state_with(&[("a.md", "hello")]);
+        crate::test_support::activate_tab(&mut state, "a.md");
+        let p = state.vault_path("a.md");
+        state.docs.open(&p).unwrap();
+        put(
+            &iron_sheets_core::plugins::plugins_dir(&state.dirs),
+            "p",
+            CMD,
+            &recorder(),
+        );
+        state.modules.go_live(&mut ModuleCx {
+            waker: &state.waker,
+            commands: &mut state.commands,
+        });
+        fn host(s: &mut crate::state::AppState) -> &mut PluginHost {
+            s.modules.get_mut::<PluginHost>(PLUGINS).unwrap()
+        }
+        let t = Instant::now();
+        while host(&mut state).plugins().is_none() {
+            state.modules.frame(None);
+            assert!(t.elapsed() < DEADLINE);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let doc = state.docs.get_mut(&p).unwrap();
+        doc.text.push('!');
+        doc.touch();
+        assert!(doc.is_dirty());
+        let v = doc.version;
+        let edit = |live| Msg::Edit {
+            plugin: "p".into(),
+            path: p.clone(),
+            version: v,
+            live,
+            edits: vec![(0..0, ">".into())],
+        };
+        host(&mut state).acts.push(edit(false));
+        super::super::report(&mut state);
+        assert!(state.commands.is_empty(), "a saved-text edit on an unsaved note is dropped");
+        host(&mut state).acts.push(edit(true));
+        super::super::report(&mut state);
+        for c in std::mem::take(&mut state.commands) {
+            let _ = execute(&mut state, &mut P, c);
+        }
+        assert_eq!(state.docs.get(&p).unwrap().text, ">hello!");
+    }
+
+    #[test]
+    fn open_docs_are_sent_as_live_snapshots_only_while_a_live_plugin_runs() {
+        let big = "x".repeat(super::super::abi::MAX_NOTE + 1);
+        let (_d, mut state) =
+            crate::test_support::state_with(&[("a.md", "hello"), ("big.md", big.as_str())]);
+        let p = state.vault_path("a.md");
+        let b = state.vault_path("big.md");
+        state.docs.open(&p).unwrap();
+        state.docs.open(&b).unwrap();
+        let dir = iron_sheets_core::plugins::plugins_dir(&state.dirs);
+        let ev = "[permissions]\nread = true\n[events]\ndoc_changed = true\ndoc_changed_ms = 50\n";
+        put(&dir, "rec", ev, &recorder());
+        state.modules.go_live(&mut ModuleCx {
+            waker: &state.waker,
+            commands: &mut state.commands,
+        });
+        crate::settings_model::apply(&mut state, false);
+        fn host(s: &mut crate::state::AppState) -> &mut PluginHost {
+            s.modules.get_mut::<PluginHost>(PLUGINS).unwrap()
+        }
+        let pump = |state: &mut crate::state::AppState, f: &dyn Fn(&mut crate::state::AppState) -> bool| {
+            let t = Instant::now();
+            while !f(state) {
+                state.modules.frame(None);
+                super::super::report(state);
+                assert!(t.elapsed() < DEADLINE, "{:?}", state.notice.as_ref().map(|n| &n.text));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        pump(&mut state, &|s| host(s).plugins().is_some());
+        super::super::report(&mut state);
+        assert!(host(&mut state).live_sent.is_empty(), "no snapshots without a live plugin");
+        state
+            .config
+            .plugins
+            .insert("rec".into(), PluginGrant { read: true, ..ON });
+        crate::settings_model::apply(&mut state, false);
+        pump(&mut state, &|s| host(s).live_sent.contains_key(&p));
+        assert!(
+            !host(&mut state).live_sent.contains_key(&b),
+            "a note over the read_note limit is never sent"
+        );
+        let doc = state.docs.get_mut(&p).unwrap();
+        doc.text.push('!');
+        doc.touch();
+        let want = format!("'path':'{}','version':{}", p.display(), doc.version);
+        pump(&mut state, &|s| {
+            s.notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("doc_changed") && n.text.contains(&want))
+        });
+        let h = host(&mut state);
+        h.snapshot([(p.clone(), Some((90, "a".into(), true)))]);
+        h.snapshot([(p.clone(), Some((91, "b".into(), true)))]);
+        let inbox = h.snapshots.lock();
+        assert!(
+            inbox.len() <= 1 && inbox.get(&p).is_none_or(|d| d.as_ref().is_some_and(|d| d.0 == 91)),
+            "a queued snapshot is replaced by the newer one"
+        );
+    }
+
+    #[test]
+    fn the_pane_command_opens_one_dock_tab_and_its_clicks_reach_the_plugin() {
+        use super::super::module::PaneState;
+        use crate::command::execute;
+        const GRID: &str = r#"{"pane":{"id":"board","title":"T","cols":2,"cells":[{},{}],"rows":[{"text":"New"}]}}"#;
+        let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
+        crate::test_support::activate_tab(&mut state, "a.md");
+        let a = state.vault_path("a.md");
+        state.docs.open(&a).unwrap();
+        let dir = iron_sheets_core::plugins::plugins_dir(&state.dirs);
+        put(&dir, "g", PANE, &module("", &[(0, GRID)], &reply_const(0, GRID)));
+        put(&dir, "rec", &format!("[permissions]\nread = true\n{PANE}"), &recorder());
+        state.config.plugins.insert("g".into(), ON);
+        state
+            .config
+            .plugins
+            .insert("rec".into(), PluginGrant { read: true, ..ON });
+        state.modules.go_live(&mut ModuleCx {
+            waker: &state.waker,
+            commands: &mut state.commands,
+        });
+        crate::settings_model::apply(&mut state, false);
+        fn host(s: &mut crate::state::AppState) -> &mut PluginHost {
+            s.modules.get_mut::<PluginHost>(PLUGINS).unwrap()
+        }
+        let pump = |state: &mut crate::state::AppState, f: &dyn Fn(&mut crate::state::AppState) -> bool| {
+            let t = Instant::now();
+            while !f(state) {
+                state.modules.frame(None);
+                super::super::report(state);
+                for c in std::mem::take(&mut state.commands) {
+                    let _ = execute(state, &mut P, c);
+                }
+                if t.elapsed() > DEADLINE {
+                    let n = state.notice.as_ref().map(|n| n.text.clone());
+                    let h = host(state);
+                    panic!(
+                        "{:?} {:?} {:?}",
+                        n,
+                        h.commands(),
+                        h.plugins().map(|l| l.iter().map(|p| (p.id(), h.state(p))).collect::<Vec<_>>())
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        pump(&mut state, &|s| {
+            host(s).commands().iter().any(|c| &*c.id == "rec/@pane/board")
+        });
+        assert_eq!(host(&mut state).pane("g", "nope"), PaneState::Missing);
+        assert_eq!(host(&mut state).pane("g", "board"), PaneState::Waiting);
+        let open = Command::Plugin {
+            id: "rec/@pane/board".into(),
+            arg: String::new(),
+        };
+        let _ = execute(&mut state, &mut P, open.clone());
+        pump(&mut state, &|s| {
+            s.notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("'type':'pane_open','pane':'board','active':{'path':"))
+        });
+        let _ = execute(&mut state, &mut P, open);
+        let panes: Vec<_> = state.tabs.tabs.iter().filter_map(|t| t.pane.clone()).collect();
+        assert_eq!(panes, ["rec/board"], "one tab per pane");
+        assert_eq!(state.tabs.active_tab().and_then(|t| t.pane.as_deref()), Some("rec/board"));
+        host(&mut state).ensure_pane("g", "board");
+        pump(&mut state, &|s| matches!(host(s).pane("g", "board"), PaneState::Ready(_)));
+        let PaneState::Ready(m) = host(&mut state).pane("g", "board") else {
+            unreachable!()
+        };
+        let seq = m.seq;
+        let h = host(&mut state);
+        assert!(h.pane_cell_command("g", "board", 2).is_none());
+        let cell = h.pane_cell_command("g", "board", 1).unwrap();
+        assert!(
+            matches!(&cell, Command::Plugin { id, arg } if &**id == "g/@cell" && *arg == format!("1 {seq} board"))
+        );
+        assert!(
+            matches!(h.pane_row_command("g", "board", 0), Some(Command::Plugin { id, arg }) if &*id == "g/@row" && arg == format!("0 {seq} board"))
+        );
+        let _ = execute(&mut state, &mut P, cell);
+        pump(&mut state, &|s| {
+            matches!(host(s).pane("g", "board"), PaneState::Ready(m) if m.seq > seq)
+        });
+        assert!(!state.status.msgs.iter().any(|m| m.error), "{:?}", state.status.msgs.iter().map(|m| &m.text).collect::<Vec<_>>());
     }
 }

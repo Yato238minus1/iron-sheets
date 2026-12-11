@@ -1656,7 +1656,7 @@ mod tests {
         std::fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let t0 = Instant::now();
-        let err = output(&mut Command::new(&fake)).unwrap_err();
+        let err = output(Command::new("sh").arg(&fake)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert!(t0.elapsed() < Duration::from_secs(5));
 

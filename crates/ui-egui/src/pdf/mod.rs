@@ -91,6 +91,8 @@ struct Extra<'a> {
     stale: &'a FxHashMap<usize, TextureHandle>,
     sync: Option<&'a mut SyncIo>,
     doc_gen: u64,
+    #[cfg(feature = "collab")]
+    talk: &'a mut crate::collab::PdfCollab,
 }
 
 impl PdfDoc {
@@ -343,6 +345,8 @@ pub struct PdfPreview {
     typ_wanted: rustc_hash::FxHashSet<PathBuf>,
     typ_failed: FxHashMap<PathBuf, String>,
     spots: FxHashMap<PathBuf, (egui::Pos2, ZoomMode)>,
+    #[cfg(feature = "collab")]
+    talk_marks: crate::collab::PdfMarksCache,
 }
 
 pub fn page_label(page: usize, count: Option<usize>) -> String {
@@ -1056,6 +1060,12 @@ impl PdfPreview {
             ui.separator();
         }
 
+        #[cfg(feature = "collab")]
+        let mut talk = if memory.is_none() {
+            crate::collab::pdf_collab(state, &path, &mut self.talk_marks)
+        } else {
+            crate::collab::PdfCollab::default()
+        };
         if let Some(err) = &self.worker_error {
             draw_failed(ui, err, &path, &mut retry_requested, &mut commands);
         } else {
@@ -1128,6 +1138,8 @@ impl PdfPreview {
                             stale: &doc.stale,
                             sync: memory.as_mut().map(|m| &mut *m.1),
                             doc_gen,
+                            #[cfg(feature = "collab")]
+                            talk: &mut talk,
                         };
                         show_ready_pdf(
                             ui,
@@ -1231,6 +1243,8 @@ impl PdfPreview {
         }
         tab_st.dark_invert = chosen_invert;
         self.tabs.insert(tab_id, tab_st);
+        #[cfg(feature = "collab")]
+        commands.append(&mut talk.out);
         state.commands.extend(commands);
     }
 }
@@ -2042,6 +2056,8 @@ fn draw_main_pages(
         }
     }
     let stale = extra.stale;
+    #[cfg(feature = "collab")]
+    let talk = &mut *extra.talk;
     let mut click = None;
     let force_x = tab_st.pending_x.take();
     let mut body = |ui: &mut egui::Ui, vp: Rect| {
@@ -2280,12 +2296,38 @@ fn draw_main_pages(
                 }
             }
 
+            #[cfg(feature = "collab")]
+            for m in talk.marks.iter().filter(|m| m.page == i) {
+                let r = PageText::rect_to_screen(m.rect, page_rect, page_sizes[i]);
+                let c = crate::collab::color32(m.color);
+                ui.painter()
+                    .rect_filled(r, 1.0, c.gamma_multiply(if m.highlight { 0.35 } else { 0.2 }));
+                if !m.highlight {
+                    ui.painter()
+                        .line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.5, c));
+                }
+                if m.first
+                    && crate::collab::margin_marker(
+                        ui,
+                        egui::Id::NULL.with(("pdf_comment", tab_id, m.id)),
+                        pos2(page_rect.right() - 14.0, r.top()),
+                        c,
+                        &m.tip,
+                    ) == Some(true)
+                {
+                    talk.out.push(Command::Collab(
+                        iron_sheets_app_core::collab::session::Op::ShowComment(m.session, m.id),
+                    ));
+                }
+            }
             ui.painter()
                 .rect_stroke(page_rect, 2.0, border, egui::StrokeKind::Outside);
         }
 
         let has_sel = tab_st.selection.is_some_and(|s| !s.is_empty());
         let mut menu_copy = false;
+        #[cfg(feature = "collab")]
+        let mut mark: Option<bool> = None;
         crate::anim::context_menu(&bg, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             menu_copy = ui
                 .add_enabled(has_sel, egui::Button::new(tr("Copy")))
@@ -2300,7 +2342,35 @@ fn draw_main_pages(
             {
                 *copy_sel_link = true;
             }
+            #[cfg(feature = "collab")]
+            if talk.can {
+                ui.separator();
+                if ui
+                    .add_enabled(has_sel, egui::Button::new(tr("Highlight")))
+                    .on_hover_text(tr("Everyone in the share who has this PDF sees it"))
+                    .clicked()
+                {
+                    mark = Some(true);
+                }
+                if ui
+                    .add_enabled(has_sel, egui::Button::new(tr("Comment")))
+                    .clicked()
+                {
+                    mark = Some(false);
+                }
+            }
         });
+        #[cfg(feature = "collab")]
+        if let (Some(highlight), Some(sel)) = (mark, tab_st.selection) {
+            let rects = crate::collab::pdf_rects(sel, |p| page_texts.peek(&p).cloned());
+            talk.out.push(Command::Collab(
+                iron_sheets_app_core::collab::session::Op::CommentPdf(
+                    talk.path.clone(),
+                    rects,
+                    highlight,
+                ),
+            ));
+        }
         let key_copy =
             is_active && has_sel && !ui.ctx().text_edit_focused() && consume_copy_input(ui);
         if (menu_copy || key_copy)

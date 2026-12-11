@@ -194,6 +194,7 @@ impl App {
 
     fn handle_fs(state: &mut AppState, evs: Vec<FsEvent>) {
         state.modules.on_fs_event(&evs);
+        iron_sheets_app_core::change_history::on_fs(state, &evs);
         for ev in evs {
             match &ev {
                 FsEvent::Rescan => {
@@ -382,11 +383,14 @@ impl App {
         #[cfg(feature = "calendar")]
         iron_sheets_app_core::calendar::poll(st);
         command::poll_saves(st);
+        iron_sheets_app_core::change_history::poll(st);
         if iron_sheets_app_core::theme_load::poll(st) {
             ctx.request_repaint();
         }
         #[cfg(feature = "webview")]
         iron_sheets_app_core::webview::poll(st);
+        #[cfg(feature = "terminal")]
+        iron_sheets_app_core::terminal::poll(st);
         #[cfg(feature = "updater")]
         iron_sheets_app_core::update::poll(st);
         #[cfg(feature = "collab")]
@@ -496,6 +500,8 @@ impl App {
                     .retain(|e| !matches!(e, egui::Event::MiddleClickPaste { .. }))
             });
         }
+        #[cfg(all(feature = "excalidraw", feature = "typst"))]
+        crate::to_math::keys(ctx, st);
         command::collect_shortcuts(ctx, st);
         let (back, fwd) = ctx.input(|i| {
             (
@@ -667,8 +673,10 @@ impl App {
         }
         dialogs::show(ctx, &mut st.dialogs, &mut st.commands);
         crate::regex_help::show(ctx, &mut st.ui.regex_help);
+        #[cfg(all(feature = "excalidraw", feature = "typst"))]
+        crate::to_math::show(ctx, st);
         #[cfg(feature = "collab")]
-        crate::collab::show(ctx, st);
+        crate::collab::popups(ctx, st);
         if self.frames > 3 || !crate::aux_window::is_native(ctx) {
             let was_shown = st.settings.open;
             crate::settings::show(ctx, st);

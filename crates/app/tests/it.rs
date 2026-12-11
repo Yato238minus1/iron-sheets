@@ -53,6 +53,9 @@ mod embeds;
 #[cfg(feature = "excalidraw")]
 #[path = "it/excalidraw.rs"]
 mod excalidraw;
+#[cfg(all(feature = "excalidraw", feature = "typst"))]
+#[path = "it/to_math.rs"]
+mod to_math;
 #[path = "it/find_regex.rs"]
 mod find_regex;
 #[path = "it/find_preview.rs"]
@@ -78,6 +81,11 @@ mod git_v2;
 mod heading_fold;
 #[path = "it/hl_screens.rs"]
 mod hl_screens;
+#[cfg(feature = "graph")]
+#[path = "it/graph.rs"]
+mod graph;
+#[path = "it/history.rs"]
+mod history;
 #[path = "it/hover.rs"]
 mod hover;
 #[cfg(feature = "i18n")]
@@ -116,6 +124,12 @@ mod live;
 #[cfg(feature = "typst")]
 #[path = "it/math_auto.rs"]
 mod math_auto;
+#[cfg(feature = "typst")]
+#[path = "it/math_complete.rs"]
+mod math_complete;
+#[cfg(feature = "typst")]
+#[path = "it/math_hold.rs"]
+mod math_hold;
 #[cfg(feature = "typst")]
 #[path = "it/math_select.rs"]
 mod math_select;
@@ -228,6 +242,9 @@ mod updater;
 mod startup_ux;
 #[path = "it/sync_enable.rs"]
 mod sync_enable;
+#[cfg(all(feature = "terminal", unix))]
+#[path = "it/terminal.rs"]
+mod terminal;
 #[path = "it/themes.rs"]
 mod themes;
 #[path = "it/title_bar.rs"]

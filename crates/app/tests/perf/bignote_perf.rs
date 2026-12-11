@@ -415,6 +415,23 @@ fn keystroke_100k() {
 }
 
 #[test]
+fn keystroke_undo_history_kept_100k() {
+    let text = note_of(100);
+    for round in 0..3 {
+        for on in [false, true] {
+            let o = keystrokes_in(&text, 120, |c| c.keep_undo_history = on);
+            eprintln!(
+                "KEYSTROKE 100 KB, keep undo history {}, round {round}: keystroke {:.2} ms, following {:.2} ms, idle {:.2} ms",
+                if on { "on " } else { "off" },
+                median(&o.0),
+                median(&o.1),
+                median(&o.2)
+            );
+        }
+    }
+}
+
+#[test]
 fn keystroke_indent_guides_100k() {
     let mut text = String::new();
     let mut i = 0;

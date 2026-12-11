@@ -249,6 +249,54 @@ impl EditorFeatures {
         self.find.preview_paint(preview_only)
     }
 
+    fn math_after(&mut self, ui: &mut Ui, state: &mut AppState, ti: usize, caret: Option<Rect>) {
+        let Some(tab) = state.tabs.tabs.get(ti) else {
+            return;
+        };
+        let id = editor_id(tab);
+        self.math.dismiss_if_clicked_outside(ui);
+        let ok = state.config.math_autocomplete
+            && state.config.math_in_markdown
+            && !self.wiki.active()
+            && ui.memory(|m| m.has_focus(id));
+        match state.docs.get(&tab.path) {
+            Some(doc) if ok && doc.kind == FileKind::Markdown && !doc.read_only => {
+                let sel = cursor_range(tab, doc);
+                self.math.sync(
+                    &doc.text,
+                    &sel,
+                    &tab.path,
+                    doc.version,
+                    state.config.math_syntax,
+                    false,
+                );
+            }
+            _ => {
+                self.math.close();
+                return;
+            }
+        }
+        if let Some(caret) = caret
+            && let Some(op) = self.math.popup(ui, caret)
+        {
+            self.math_apply(state, ti, op);
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        if self.math.model.active() || self.math.model.in_session() {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        tab: true,
+                        escape: true,
+                    },
+                )
+            });
+        }
+    }
+
     pub fn consume_wiki_nav(&mut self, ctx: &egui::Context) {
         self.wiki.consume_nav_keys(ctx);
     }
@@ -378,6 +426,56 @@ impl EditorFeatures {
         {
             self.wiki.note_doc(&path, ver);
         }
+        self.math_keys(ui, state, ti, manual);
+    }
+
+    fn math_keys(&mut self, ui: &mut Ui, state: &mut AppState, ti: usize, manual: bool) {
+        let math_on = state.config.math_autocomplete && state.config.math_in_markdown;
+        let Some(tab) = state.tabs.tabs.get(ti) else {
+            return;
+        };
+        let Some(doc) = state.docs.get(&tab.path).filter(|_| math_on && !self.wiki.active())
+        else {
+            self.math.close();
+            return;
+        };
+        iron_sheets_app_core::editor::math_complete::warm();
+        if manual {
+            let sel = cursor_range(tab, doc);
+            self.math.sync(
+                &doc.text,
+                &sel,
+                &tab.path,
+                doc.version,
+                state.config.math_syntax,
+                true,
+            );
+        }
+        match self.math.keys(ui, &state.config) {
+            Some(math_popup::MathKey::Accept(op)) => self.math_apply(state, ti, op),
+            Some(math_popup::MathKey::Jump(r)) => {
+                if let Some(t) = state.tabs.tabs.get_mut(ti) {
+                    t.pending_cursor = Some(r);
+                }
+            }
+            Some(math_popup::MathKey::Escaped) => {
+                let id = state.tabs.tabs.get(ti).map(editor_id);
+                if let Some(id) = id {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn math_apply(&mut self, state: &mut AppState, ti: usize, op: EditOp) {
+        let caret = op.select.start;
+        if let Some(ver) = apply(state, ti, op) {
+            let path = &state.tabs.tabs[ti].path;
+            let len = state.docs.get(path).map_or(0, |d| d.text.len());
+            self.math.applied(ver, len, caret);
+            self.wiki.note_doc(path, ver);
+        }
     }
 
     pub fn after(
@@ -424,6 +522,7 @@ impl EditorFeatures {
                 ui.memory_mut(|m| m.request_focus(id));
             }
         }
+        self.math_after(ui, state, ti, out.cursor_rect);
         ctxmenu::show(ui, state, ti, out, &mut self.menu_at);
         let Some(doc) = state.docs.get(&path) else {
             return;

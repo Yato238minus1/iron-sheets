@@ -1559,6 +1559,8 @@ struct Painted {
     resize: Option<super::live::ImageResize>,
     #[cfg(feature = "pdf-view")]
     open_pdf: Option<super::live::OpenPdf>,
+    #[cfg(feature = "collab")]
+    comment: Option<(u64, u64)>,
 }
 
 pub(super) fn show_tab(
@@ -1819,9 +1821,12 @@ pub(super) fn show_tab(
     );
 
     #[cfg(feature = "collab")]
-    let peers = peers(collab, &tab.path, doc);
+    let (peers, notes) = (
+        peers(collab, &tab.path, doc),
+        comment_marks(collab, &tab.path, doc),
+    );
     #[cfg(not(feature = "collab"))]
-    let peers = Vec::new();
+    let (peers, notes) = (Vec::new(), Vec::new());
     let (mut p, content_h, inner) = pane(
         ui,
         &env,
@@ -1830,8 +1835,16 @@ pub(super) fn show_tab(
         (&mut editor.live_tex, ustate.md_preview.images_mut()),
         tab,
         &mut scroll,
-        &peers,
+        (&peers, &notes),
     );
+    #[cfg(feature = "collab")]
+    if let Some((s, c)) = p.comment.take() {
+        state
+            .commands
+            .push(iron_sheets_app_core::command::Command::Collab(
+                iron_sheets_app_core::collab::session::Op::ShowComment(s, c),
+            ));
+    }
     editor.live_painted = p.live_painted;
     editor.math_labels = std::mem::take(&mut p.math_labels);
     #[cfg(feature = "pdf-view")]
@@ -3042,6 +3055,12 @@ fn look_env<'a>(
     )
 }
 
+fn pinned_at_bottom(scroll: &PaneScroll) -> bool {
+    scroll.content_h > 0.0
+        && scroll.max_offset() > 0.0
+        && scroll.force.unwrap_or(scroll.offset) >= scroll.max_offset() - BOTTOM_SLACK
+}
+
 fn keep_place(
     env: &Env<'_>,
     lines: &LineCache,
@@ -3057,9 +3076,7 @@ fn keep_place(
         None
     };
     let new_max = (scroll.max_offset() + lines.content_height() - before_h).max(0.0);
-    let at_bottom = scroll.content_h > 0.0
-        && scroll.max_offset() > 0.0
-        && scroll.offset >= scroll.max_offset() - BOTTOM_SLACK;
+    let at_bottom = pinned_at_bottom(scroll);
     let target = match follow {
         Some(f) => {
             scroll.map = ScrollMap::from_lines(lines.line_source());
@@ -3089,6 +3106,33 @@ pub(super) struct RemoteCaret<'a> {
     color: Color32,
     name: &'a str,
     sel: Sel,
+}
+
+#[cfg_attr(not(feature = "collab"), allow(dead_code))]
+pub(super) struct CommentMark {
+    session: u64,
+    id: u64,
+    color: Color32,
+    range: Range<usize>,
+    tip: String,
+}
+
+#[cfg(feature = "collab")]
+fn comment_marks(
+    collab: &iron_sheets_app_core::collab::session::Collab,
+    note: &std::path::Path,
+    doc: &Doc,
+) -> Vec<CommentMark> {
+    crate::collab::comment_ranges(collab, note, doc)
+        .into_iter()
+        .map(|(session, c, range)| CommentMark {
+            session,
+            id: c.id,
+            color: crate::collab::color32(c.thread[0].color),
+            range,
+            tip: crate::collab::comment_tip(c),
+        })
+        .collect()
 }
 
 #[cfg(feature = "collab")]
@@ -3131,7 +3175,7 @@ fn pane(
     ),
     tab: &Tab,
     scroll: &mut PaneScroll,
-    peers: &[RemoteCaret<'_>],
+    peers: (&[RemoteCaret<'_>], &[CommentMark]),
 ) -> (Painted, f32, (f32, f32)) {
     let base_h = if entry.lines.len() == 0 {
         entry.lines.top() + env.style.line_height.max(1.0)
@@ -3163,6 +3207,8 @@ fn pane(
         resize: None,
         #[cfg(feature = "pdf-view")]
         open_pdf: None,
+        #[cfg(feature = "collab")]
+        comment: None,
     };
     let (_, inner_rect, x_offset) = scroll_pane_viewport(
         ui,
@@ -3202,13 +3248,13 @@ fn paint(
     ),
     sel: &Selections,
     content_h: f32,
-    peers: &[RemoteCaret<'_>],
+    (peers, notes): (&[RemoteCaret<'_>], &[CommentMark]),
     out: &mut Painted,
 ) {
     let text = doc.text.as_str();
     let (id, style, gutter_w, inset) = (env.id, &env.style, env.gutter_w, env.inset);
     #[cfg(not(feature = "collab"))]
-    let _ = peers;
+    let _ = (peers, notes);
     let Cached {
         lines,
         view: vs,
@@ -3361,15 +3407,18 @@ fn paint(
         }
     }
     #[cfg(feature = "collab")]
-    paint_peers(
-        ui,
-        env,
-        &canvas,
-        visible.clone(),
-        peers,
-        pane.with_max_x(clip.right()),
-        &mut vs.peer_carets,
-    );
+    {
+        out.comment = paint_comments(ui, env, &canvas, visible.clone(), notes, clip);
+        paint_peers(
+            ui,
+            env,
+            &canvas,
+            visible.clone(),
+            peers,
+            pane.with_max_x(clip.right()),
+            &mut vs.peer_carets,
+        );
+    }
     if gutter_w > 0.0 {
         let (right, diff_x) = (
             pane.left() + env.numbers_w - 6.0,
@@ -3530,6 +3579,7 @@ fn report_scroll(
 ) {
     if s.force.is_none() {
         s.user_scrolled |= std::mem::take(&mut entry.view.self_scrolled);
+        s.touched |= s.user_scrolled;
     }
     if let Some(d) = autoscroll {
         s.force = Some((s.offset + d).clamp(0.0, s.max_offset()));
@@ -3852,49 +3902,8 @@ fn paint_peers(
     for p in peers {
         let (color, sel) = (p.color, p.sel);
         let r = sel.range();
-        for i in visible.clone().filter(|_| !r.is_empty()) {
-            let (Some(u), Some((y, g))) = (canvas.lines.range(i), canvas.lines.paragraph(i)) else {
-                continue;
-            };
-            let Some(t) = canvas
-                .text
-                .get(u.clone())
-                .filter(|_| r.start <= u.end && u.start < r.end)
-            else {
-                continue;
-            };
-            let at = |b: usize| {
-                g.layout_from_cursor(CCursor::new(
-                    t[..floor_boundary(t, b.clamp(u.start, u.end) - u.start)]
-                        .chars()
-                        .count(),
-                ))
-            };
-            let (a, b) = (at(r.start), at(r.end));
-            for ri in a.row..=b.row {
-                let Some(row) = g.rows.get(ri) else { break };
-                let left = if ri == a.row {
-                    row.row.x_offset(a.column)
-                } else {
-                    0.0
-                };
-                let right = if ri == b.row {
-                    row.row.x_offset(b.column)
-                } else {
-                    row.row.size.x
-                        + if row.ends_with_newline {
-                            row.row.height() * 0.5
-                        } else {
-                            0.0
-                        }
-                };
-                let top = canvas.origin.y + y + row.pos.y;
-                let rect = Rect::from_min_max(
-                    pos2(canvas.origin.x + row.pos.x + left, top),
-                    pos2(canvas.origin.x + row.pos.x + right, top + row.row.size.y),
-                );
-                painter.rect_filled(rect, 0.0, color.gamma_multiply(0.25));
-            }
+        if !r.is_empty() {
+            paint_range(&painter, canvas, visible.clone(), r, color.gamma_multiply(0.25));
         }
         let i = match carets.iter().position(|(id, _)| *id == p.id) {
             Some(i) => i,
@@ -3960,6 +3969,103 @@ fn paint_peers(
             );
         }
     }
+}
+
+#[cfg(feature = "collab")]
+fn paint_range(
+    painter: &egui::Painter,
+    canvas: &Canvas<'_>,
+    visible: Range<usize>,
+    r: Range<usize>,
+    fill: Color32,
+) -> Option<Rect> {
+    use egui::pos2;
+    let mut first: Option<Rect> = None;
+    for i in visible {
+        let (Some(u), Some((y, g))) = (canvas.lines.range(i), canvas.lines.paragraph(i)) else {
+            continue;
+        };
+        let Some(t) = canvas
+            .text
+            .get(u.clone())
+            .filter(|_| r.start <= u.end && u.start < r.end)
+        else {
+            continue;
+        };
+        let at = |b: usize| {
+            g.layout_from_cursor(CCursor::new(
+                t[..floor_boundary(t, b.clamp(u.start, u.end) - u.start)]
+                    .chars()
+                    .count(),
+            ))
+        };
+        let (a, b) = (at(r.start), at(r.end));
+        for ri in a.row..=b.row {
+            let Some(row) = g.rows.get(ri) else { break };
+            let left = if ri == a.row {
+                row.row.x_offset(a.column)
+            } else {
+                0.0
+            };
+            let right = if ri == b.row {
+                row.row.x_offset(b.column)
+            } else {
+                row.row.size.x
+                    + if row.ends_with_newline {
+                        row.row.height() * 0.5
+                    } else {
+                        0.0
+                    }
+            };
+            let top = canvas.origin.y + y + row.pos.y;
+            let rect = Rect::from_min_max(
+                pos2(canvas.origin.x + row.pos.x + left, top),
+                pos2(canvas.origin.x + row.pos.x + right, top + row.row.size.y),
+            );
+            painter.rect_filled(rect, 0.0, fill);
+            first.get_or_insert(rect);
+        }
+    }
+    first
+}
+
+#[cfg(feature = "collab")]
+fn paint_comments(
+    ui: &Ui,
+    env: &Env<'_>,
+    canvas: &Canvas<'_>,
+    visible: Range<usize>,
+    notes: &[CommentMark],
+    clip: Rect,
+) -> Option<(u64, u64)> {
+    let painter = ui.painter_at(clip);
+    let mut clicked = None;
+    for n in notes {
+        let Some(first) = paint_range(
+            &painter,
+            canvas,
+            visible.clone(),
+            n.range.clone(),
+            n.color.gamma_multiply(0.18),
+        ) else {
+            continue;
+        };
+        painter.line_segment(
+            [first.left_bottom(), first.right_bottom()],
+            egui::Stroke::new(1.5, n.color),
+        );
+        if let Some(c) = crate::collab::margin_marker(
+            ui,
+            env.id.with(("comment", n.id)),
+            egui::pos2(clip.right() - 12.0, first.top() + 2.0),
+            n.color,
+            &n.tip,
+        ) && c
+        {
+            clicked = Some((n.session, n.id));
+        }
+    }
+    clicked
 }
 
 #[cfg(feature = "collab")]
@@ -4558,6 +4664,21 @@ mod tests {
             origin: Origin::Command,
         };
         assert_eq!(shared(Some((3, 3)), &none, 9), (3, 3));
+    }
+
+    #[test]
+    fn a_pane_with_a_pending_scroll_away_from_the_end_is_not_pinned_there() {
+        let mut s = PaneScroll {
+            content_h: 2000.0,
+            viewport_h: 500.0,
+            offset: 1500.0,
+            ..Default::default()
+        };
+        assert!(pinned_at_bottom(&s));
+        s.force = Some(900.0);
+        assert!(!pinned_at_bottom(&s), "the sync's target wins over the old offset");
+        s.force = Some(1500.0);
+        assert!(pinned_at_bottom(&s));
     }
 
     #[test]

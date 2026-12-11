@@ -246,7 +246,16 @@ fn quiet(h: &mut H) -> bool {
 #[cfg(feature = "typst")]
 fn ink_span(img: &image::RgbaImage, x0: u32) -> (u32, u32) {
     let (w, hgt) = img.dimensions();
-    let bg = *img.get_pixel(w / 2, 600);
+    let mut counts = std::collections::HashMap::new();
+    for y in (140..520.min(hgt - 40)).step_by(2) {
+        *counts.entry(*img.get_pixel(w / 2, y)).or_insert(0) += 1;
+        *counts.entry(*img.get_pixel(w - 30, y)).or_insert(0) += 1;
+    }
+    let bg = counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(px, _)| px)
+        .expect("pixels");
     let (mut lo, mut hi) = (w, 0);
     for y in (140..520.min(hgt - 40)).step_by(2) {
         for x in x0.max(24)..w - 24 {

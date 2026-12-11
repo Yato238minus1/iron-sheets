@@ -9,6 +9,9 @@ pub const MAX_TOAST: usize = 200;
 pub const MAX_TITLE: usize = 100;
 pub const MAX_ROW_TEXT: usize = 500;
 pub const MAX_EDITS: usize = 1_000;
+pub const MAX_CELLS: usize = 4_096;
+pub const MAX_COLS: usize = 64;
+pub const MAX_CELL_TEXT: usize = 8;
 
 pub type Span = [usize; 2];
 
@@ -39,6 +42,16 @@ pub enum Event {
     },
     PanelRow {
         row: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pane: Option<String>,
+    },
+    PanelCell {
+        cell: usize,
+        pane: String,
+    },
+    PaneOpen {
+        pane: String,
+        active: Option<Active>,
     },
 }
 
@@ -59,7 +72,11 @@ pub struct DecoItem {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostReq {
-    ReadNote { path: String },
+    ReadNote {
+        path: String,
+        #[serde(default)]
+        live: bool,
+    },
     ListNotes { under: Option<String> },
     Links { path: String },
     Backlinks { path: String },
@@ -81,6 +98,7 @@ pub enum Answer {
     Text(String),
     Notes(Vec<NoteEntry>),
     Paths(Vec<PathBuf>),
+    Live { text: String, version: Option<u64> },
     Done,
 }
 
@@ -115,7 +133,15 @@ pub struct Reply {
     pub open: Option<Open>,
     pub toast: Option<String>,
     pub panel: Option<Panel>,
+    pub pane: Option<PaneReply>,
     pub invalidate_decorations: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PaneReply {
+    pub id: String,
+    #[serde(flatten)]
+    pub panel: Panel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -163,7 +189,80 @@ pub struct Open {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Panel {
     pub title: String,
+    #[serde(default)]
     pub rows: Vec<Row>,
+    #[serde(default)]
+    pub cols: usize,
+    #[serde(default)]
+    pub cells: Vec<Cell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Cell {
+    #[serde(default)]
+    pub text: String,
+    pub fg: Option<String>,
+    pub bg: Option<String>,
+    pub mark: Option<Mark>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    Dot,
+    Ring,
+    Frame,
+}
+
+pub fn color(s: &str) -> Option<[u8; 3]> {
+    let hex = s.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let at = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
+    Some([at(0)?, at(2)?, at(4)?])
+}
+
+impl Panel {
+    fn check(&self, pane: bool) -> Result<(), String> {
+        if self.rows.len() > MAX_ROWS {
+            return Err(format!(
+                "panel has {} rows, the limit is {MAX_ROWS}",
+                self.rows.len()
+            ));
+        }
+        if self.title.chars().count() > MAX_TITLE {
+            return Err(format!("panel title is over {MAX_TITLE} characters"));
+        }
+        if self.rows.iter().any(|r| r.text.chars().count() > MAX_ROW_TEXT) {
+            return Err(format!("a panel row is over {MAX_ROW_TEXT} characters"));
+        }
+        if self.cells.is_empty() && self.cols == 0 {
+            return Ok(());
+        }
+        if !pane {
+            return Err("grid cells are shown only in a pane".to_string());
+        }
+        if !(1..=MAX_COLS).contains(&self.cols) {
+            return Err(format!("grid cols must be 1 to {MAX_COLS}"));
+        }
+        if self.cells.len() > MAX_CELLS {
+            return Err(format!(
+                "grid has {} cells, the limit is {MAX_CELLS}",
+                self.cells.len()
+            ));
+        }
+        for c in &self.cells {
+            if c.text.chars().count() > MAX_CELL_TEXT {
+                return Err(format!("a grid cell is over {MAX_CELL_TEXT} characters"));
+            }
+            if let Some(bad) = [&c.fg, &c.bg]
+                .into_iter()
+                .flatten()
+                .find(|s| color(s).is_none())
+            {
+                return Err(format!("colour {bad:?} is not #rrggbb"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -200,18 +299,10 @@ impl Reply {
             }
         }
         if let Some(p) = &self.panel {
-            if p.rows.len() > MAX_ROWS {
-                return Err(format!(
-                    "panel has {} rows, the limit is {MAX_ROWS}",
-                    p.rows.len()
-                ));
-            }
-            if p.title.chars().count() > MAX_TITLE {
-                return Err(format!("panel title is over {MAX_TITLE} characters"));
-            }
-            if p.rows.iter().any(|r| r.text.chars().count() > MAX_ROW_TEXT) {
-                return Err(format!("a panel row is over {MAX_ROW_TEXT} characters"));
-            }
+            p.check(false)?;
+        }
+        if let Some(p) = &self.pane {
+            p.panel.check(true)?;
         }
         if self.edits.len() > MAX_EDITS {
             return Err(format!(
@@ -400,7 +491,7 @@ mod tests {
 
     #[test]
     fn caps_are_failures_not_truncation() {
-        let ev = Event::PanelRow { row: 0 };
+        let ev = Event::PanelRow { row: 0, pane: None };
         let toast = |n: usize| format!(r#"{{"toast":"{}"}}"#, "ä".repeat(n));
         assert!(decode_reply(toast(MAX_TOAST).as_bytes(), &ev).is_ok());
         assert!(decode_reply(toast(MAX_TOAST + 1).as_bytes(), &ev).is_err());
@@ -450,6 +541,78 @@ mod tests {
     }
 
     #[test]
+    fn pane_grids_are_checked_and_old_event_shapes_stay() {
+        let json = |e: &Event| serde_json::to_string(e).unwrap();
+        assert_eq!(
+            json(&Event::PanelRow { row: 0, pane: None }),
+            r#"{"type":"panel_row","row":0}"#
+        );
+        assert_eq!(
+            json(&Event::PanelRow {
+                row: 1,
+                pane: Some("b".into())
+            }),
+            r#"{"type":"panel_row","row":1,"pane":"b"}"#
+        );
+        assert_eq!(
+            json(&Event::PanelCell {
+                cell: 12,
+                pane: "board".into()
+            }),
+            r#"{"type":"panel_cell","cell":12,"pane":"board"}"#
+        );
+        assert_eq!(
+            json(&Event::PaneOpen {
+                pane: "board".into(),
+                active: None
+            }),
+            r#"{"type":"pane_open","pane":"board","active":null}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Answer::Live {
+                text: "x".into(),
+                version: Some(3)
+            })
+            .unwrap(),
+            r#"{"text":"x","version":3}"#
+        );
+        let ev = Event::PanelRow { row: 0, pane: None };
+        let grid = |cols: usize, cells: &str| {
+            format!(r#"{{"pane":{{"id":"b","title":"t","cols":{cols},"cells":[{cells}],"rows":[{{"text":"New"}}]}}}}"#)
+        };
+        let ok = grid(
+            8,
+            r##"{"text":"♞","fg":"#000000","bg":"#B58863","mark":"dot"},{},{"mark":"ring"},{"mark":"frame"}"##,
+        );
+        let r = decode_reply(ok.as_bytes(), &ev).unwrap();
+        let p = r.pane.unwrap();
+        assert_eq!((p.id.as_str(), p.panel.cols, p.panel.cells.len()), ("b", 8, 4));
+        assert_eq!(p.panel.cells[0].mark, Some(Mark::Dot));
+        assert_eq!(color("#B58863"), Some([0xb5, 0x88, 0x63]));
+        let many = vec!["{}"; MAX_CELLS].join(",");
+        assert!(decode_reply(grid(8, &many).as_bytes(), &ev).is_ok());
+        let too_many = vec!["{}"; MAX_CELLS + 1].join(",");
+        for bad in [
+            grid(0, "{}"),
+            grid(MAX_COLS + 1, "{}"),
+            grid(8, r##"{"bg":"#zz0000"}"##),
+            grid(8, r#"{"fg":"red"}"#),
+            grid(8, r##"{"bg":"#fff"}"##),
+            grid(8, r#"{"text":"123456789"}"#),
+            grid(8, r#"{"mark":"blink"}"#),
+            grid(8, &too_many),
+            r#"{"panel":{"title":"t","cols":8,"cells":[{}]}}"#.to_string(),
+            r#"{"pane":{"title":"t"}}"#.to_string(),
+        ] {
+            assert!(decode_reply(bad.as_bytes(), &ev).is_err(), "{bad:.80}");
+        }
+        assert!(
+            decode_reply(br#"{"panel":{"title":"no rows"}}"#, &ev).is_ok(),
+            "rows may be left out"
+        );
+    }
+
+    #[test]
     fn host_requests_decode() {
         assert_eq!(
             decode_req(br#"{"type":"list_notes"}"#),
@@ -458,7 +621,15 @@ mod tests {
         assert_eq!(
             decode_req(br#"{"type":"read_note","path":"a.md"}"#),
             Ok(HostReq::ReadNote {
-                path: "a.md".into()
+                path: "a.md".into(),
+                live: false
+            })
+        );
+        assert_eq!(
+            decode_req(br#"{"type":"read_note","path":"a.md","live":true}"#),
+            Ok(HostReq::ReadNote {
+                path: "a.md".into(),
+                live: true
             })
         );
         assert_eq!(
@@ -471,7 +642,8 @@ mod tests {
         );
         assert_eq!(
             HostReq::ReadNote {
-                path: String::new()
+                path: String::new(),
+                live: true
             }
             .answer_cap(),
             MAX_NOTE

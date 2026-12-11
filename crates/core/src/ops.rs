@@ -79,6 +79,37 @@ pub fn trash(path: &Path) -> io::Result<()> {
     trash::delete(path).map_err(io::Error::other)
 }
 
+#[cfg(any(
+    windows,
+    all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))
+))]
+pub fn restore_from_trash(path: &Path) -> io::Result<()> {
+    if path.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a file with this name exists",
+        ));
+    }
+    let item = trash::os_limited::list()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|i| i.original_path() == path)
+        .max_by_key(|i| i.time_deleted)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not in the trash"))?;
+    trash::os_limited::restore_all([item]).map_err(io::Error::other)
+}
+
+#[cfg(not(any(
+    windows,
+    all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))
+)))]
+pub fn restore_from_trash(_: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "restoring from the trash is not supported on this system",
+    ))
+}
+
 fn numbered(name: &str, is_dir: bool, n: u32) -> String {
     if n < 2 {
         return name.to_string();

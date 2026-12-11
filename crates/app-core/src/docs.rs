@@ -109,6 +109,7 @@ pub struct Doc {
     lines: (u64, LineIndex),
     pub(crate) history: History,
     history_at: u64,
+    pub history_dropped: Option<u64>,
     changes: std::collections::VecDeque<Change>,
     pub folds: crate::fold::Folds,
     #[cfg(feature = "collab")]
@@ -138,6 +139,9 @@ fn reload_doc(doc: &mut Doc, l: iron_sheets_core::textio::LoadedText, derived: O
         doc.shared.take();
         doc.version += 1;
         doc.lines.0 = 0;
+        if doc.history.undo_groups() + doc.history.redo_groups() > 0 {
+            doc.history_dropped = Some(crate::editor::history::wall_ms());
+        }
         doc.history.clear();
         doc.folds.unfold_all();
         if let Some(d) = derived {
@@ -347,6 +351,36 @@ impl Doc {
         whole.then(|| steps.map(|c| &*c.1))
     }
 
+    pub fn history(&self) -> Option<&History> {
+        #[cfg(feature = "collab")]
+        if self.collab.is_some() {
+            return None;
+        }
+        (self.history_at == self.version).then_some(&self.history)
+    }
+
+    pub fn undo_plan(&self, k: usize) -> Option<crate::editor::history::UndoPlan> {
+        self.history()?.plan_undo(k)
+    }
+
+    pub fn apply_undo_plan(
+        &mut self,
+        plan: &crate::editor::history::UndoPlan,
+    ) -> Result<Option<Transaction>, EditError> {
+        let mut t = self.text.clone();
+        for tx in &plan.txs {
+            if !crate::editor::history::apply_to(&mut t, tx) {
+                return Err(EditError::OutOfBounds);
+            }
+        }
+        let Some(tx) = crate::editor::history::one_edit(&self.text, &t, Origin::SelectiveUndo)
+        else {
+            return Ok(None);
+        };
+        self.apply_ref(&tx, None, Instant::now())?;
+        Ok(Some(tx))
+    }
+
     pub fn close_history_group(&mut self) {
         #[cfg(feature = "collab")]
         if let Some(b) = self.collab.as_mut() {
@@ -538,6 +572,7 @@ impl Doc {
             lines: (0, LineIndex::new("")),
             history: History::default(),
             history_at: version,
+            history_dropped: None,
             changes: Default::default(),
             folds: Default::default(),
             #[cfg(feature = "collab")]
@@ -563,6 +598,8 @@ pub struct DocStore {
     recheck: parking_lot::Mutex<FxHashSet<PathBuf>>,
     finished: Vec<SaveFinished>,
     reloading: Vec<PathBuf>,
+    undo: Option<crate::undo_store::UndoStore>,
+    pub(crate) undo_gate: crate::undo_store::Gate,
 }
 
 #[derive(Default)]
@@ -583,6 +620,7 @@ pub struct SaveFinished {
     pub announce: bool,
     pub error: Option<String>,
     pub reloaded: bool,
+    pub hist_error: Option<String>,
 }
 
 impl DocStore {
@@ -658,6 +696,7 @@ impl DocStore {
                 }
             };
             self.docs.insert(path.to_path_buf(), doc);
+            self.request_undo(path);
         }
         match self.docs.get_mut(path) {
             Some(d) => Ok(d),
@@ -694,6 +733,7 @@ impl DocStore {
             Err(e) => return Some(Err(e)),
         };
         self.docs.insert(path.to_path_buf(), doc);
+        self.request_undo(path);
         Some(
             self.docs
                 .get_mut(path)
@@ -707,7 +747,23 @@ impl DocStore {
             return None;
         }
         let untitled = self.is_untitled(path);
+        #[cfg(feature = "collab")]
+        let shared = doc.collab.is_some();
+        #[cfg(not(feature = "collab"))]
+        let shared = false;
+        let hist = self.undo.as_ref().filter(|_| !untitled && !shared).map(|u| {
+            Box::new(crate::undo_store::HistJob {
+                gate: self.undo_gate.clone(),
+                epoch: self.undo_gate.epoch(),
+                file: crate::undo_store::sidecar(&u.dir, path),
+                saved: doc
+                    .history()
+                    .map(|h| h.export(crate::undo_store::limits()))
+                    .unwrap_or_default(),
+            })
+        });
         Some(SaveJob {
+            hist,
             path: path.to_path_buf(),
             text: doc.text.clone(),
             ending: doc.line_ending,
@@ -743,6 +799,7 @@ impl DocStore {
     fn finish_background(&mut self, d: SaveDone) {
         let path = d.path.clone();
         let flight = self.saving.remove(&path).unwrap_or_default();
+        let hist_error = d.hist_error.clone();
         let error = self.apply_done(d).err().map(|e| e.to_string());
         let mut reloaded = false;
         if self.recheck.lock().remove(&path) && self.changed_on_disk(&path) {
@@ -759,6 +816,7 @@ impl DocStore {
             announce: flight.announce,
             error: error.clone(),
             reloaded,
+            hist_error,
         });
         if let (None, Some(next), Some(w)) = (error, flight.next, self.waker.clone()) {
             if next.force || !self.docs.get(&path).is_some_and(Doc::autosave_blocked) {
@@ -796,6 +854,7 @@ impl DocStore {
                         version: job.version,
                         len: 0,
                         hash: 0,
+                        hist_error: None,
                         result: Err(io::Error::other(crate::i18n::tr(
                             "the save thread is not running",
                         ))),
@@ -807,6 +866,7 @@ impl DocStore {
                     announce,
                     error,
                     reloaded: false,
+                    hist_error: None,
                 });
                 waker.wake();
             }
@@ -814,6 +874,7 @@ impl DocStore {
     }
 
     pub fn poll_saves(&mut self) -> Vec<SaveFinished> {
+        self.poll_undo();
         loop {
             match self.saver.try_recv() {
                 Ok(d) => self.finish_background(d),
@@ -974,6 +1035,83 @@ impl DocStore {
         self.reloading.retain(|p| p != path);
     }
 
+    pub fn set_undo_dir(&mut self, dir: Option<PathBuf>, waker: &Arc<dyn Waker>) {
+        if self.undo.as_ref().map(|u| &u.dir) != dir.as_ref() {
+            self.undo = dir.map(|d| {
+                crate::undo_store::UndoStore::new(d, self.undo_gate.clone(), waker.clone())
+            });
+        }
+    }
+
+    pub fn undo_dir(&self) -> Option<&Path> {
+        self.undo.as_ref().map(|u| u.dir.as_path())
+    }
+
+    pub fn undo_loads_pending(&self) -> usize {
+        self.undo.as_ref().map_or(0, |u| u.pending)
+    }
+
+    pub fn clear_undo_histories(&mut self, dir: PathBuf) -> Option<std::thread::JoinHandle<usize>> {
+        for d in self.docs.values_mut() {
+            d.history.clear();
+            d.history_dropped = None;
+        }
+        self.clear_stored_undo(dir)
+    }
+
+    pub fn clear_stored_undo(&mut self, dir: PathBuf) -> Option<std::thread::JoinHandle<usize>> {
+        self.undo_gate.bump();
+        crate::undo_store::clear_in_background(dir, self.undo_gate.clone())
+    }
+
+    fn request_undo(&mut self, path: &Path) {
+        let untitled = self.is_untitled(path);
+        let (Some(u), Some(d)) = (self.undo.as_mut(), self.docs.get(path)) else {
+            return;
+        };
+        if !untitled && !matches!(d.kind, FileKind::Image | FileKind::Pdf) {
+            u.request(path, d.version, d.shared_text());
+        }
+    }
+
+    fn poll_undo(&mut self) {
+        while let Some(l) = self.undo.as_mut().and_then(|u| u.try_recv()) {
+            self.install_undo(l);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_undo(&mut self) {
+        while self.undo_loads_pending() > 0 {
+            match self
+                .undo
+                .as_mut()
+                .and_then(|u| u.recv_timeout(std::time::Duration::from_secs(5)))
+            {
+                Some(l) => self.install_undo(l),
+                None => break,
+            }
+        }
+    }
+
+    fn install_undo(&mut self, l: crate::undo_store::Loaded) {
+        let Some(doc) = self.docs.get_mut(&l.path) else {
+            return;
+        };
+        if doc.version != l.version || doc.history_at != doc.version {
+            return;
+        }
+        match l.outcome {
+            crate::undo_store::Outcome::Fresh(saved) => {
+                if doc.history.undo_groups() == 0 && doc.history.redo_groups() == 0 {
+                    doc.history.import(saved, Instant::now());
+                }
+            }
+            crate::undo_store::Outcome::Stale(at) => doc.history_dropped = Some(at),
+            crate::undo_store::Outcome::Missing => {}
+        }
+    }
+
     pub fn rename(&mut self, from: &Path, to: &Path) {
         let keys: Vec<PathBuf> = self
             .docs
@@ -988,6 +1126,9 @@ impl DocStore {
                 } else {
                     to.join(k.strip_prefix(from).unwrap_or(Path::new("")))
                 };
+                if let Some(u) = self.undo.as_mut() {
+                    u.rename(&k, &new);
+                }
                 d.path = new.clone();
                 d.kind = FileKind::from_path(&new);
                 self.docs.insert(new, d);
@@ -999,6 +1140,88 @@ impl DocStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_history_survives_a_new_store_unless_the_file_changed_outside() {
+        let d = tempfile::tempdir().expect("tmp");
+        let (note, hist) = (d.path().join("n.md"), d.path().join("cache/history"));
+        std::fs::write(&note, "a\r\nb").expect("write");
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let store = |dir: Option<PathBuf>| {
+            let mut s = DocStore::new(d.path().join("untitled"));
+            s.set_undo_dir(dir, &waker);
+            s
+        };
+        let mut s = store(Some(hist.clone()));
+        s.open(&note).expect("open");
+        s.wait_undo();
+        let doc = s.get_mut(&note).expect("doc");
+        doc.apply_edit(0..0, "1").then_some(()).expect("edit");
+        doc.apply_edit(4..4, "2").then_some(()).expect("edit");
+        assert!(s.save(&note).expect("save"));
+        assert!(crate::undo_store::sidecar(&hist, &note).exists());
+        drop(s);
+
+        let mut s = store(Some(hist.clone()));
+        let doc = s.open(&note).expect("open");
+        assert_eq!(doc.text, "1a\nb2");
+        assert!(doc.undo().is_none(), "nothing before the load arrives");
+        s.wait_undo();
+        let doc = s.get_mut(&note).expect("doc");
+        assert_eq!(doc.history.undo_groups(), 2);
+        doc.undo().expect("undo");
+        doc.undo().expect("undo");
+        assert_eq!(doc.text, "a\nb");
+        assert!(s.save(&note).expect("save"));
+        drop(s);
+
+        let mut s = store(Some(hist.clone()));
+        s.open(&note).expect("open");
+        s.wait_undo();
+        let doc = s.get_mut(&note).expect("doc");
+        assert_eq!((doc.history.undo_groups(), doc.history.redo_groups()), (0, 2));
+        doc.redo().expect("redo after a restart");
+        assert_eq!(doc.text, "1a\nb");
+        assert!(s.save(&note).expect("save"));
+        drop(s);
+
+        std::fs::write(&note, "1a\nbX").expect("changed by another program");
+        let mut s = store(Some(hist));
+        s.open(&note).expect("open");
+        s.wait_undo();
+        let doc = s.get_mut(&note).expect("doc");
+        assert_eq!(doc.history.undo_groups(), 0);
+        assert!(doc.history_dropped.is_some());
+        drop(s);
+
+        let mut s = store(None);
+        s.open(&note).expect("open");
+        assert_eq!(s.undo_loads_pending(), 0, "off: nothing is loaded");
+    }
+
+    #[test]
+    fn clearing_removes_stored_histories_even_when_keeping_is_off_and_drops_late_writes() {
+        let d = tempfile::tempdir().expect("tmp");
+        let (note, hist) = (d.path().join("n.md"), d.path().join("cache/history"));
+        std::fs::write(&note, "a").expect("write");
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let mut s = DocStore::new(d.path().join("untitled"));
+        s.set_undo_dir(Some(hist.clone()), &waker);
+        s.open(&note).expect("open");
+        s.wait_undo();
+        s.get_mut(&note).expect("doc").apply_edit(1..1, "b");
+        let late = s.snapshot(&note).expect("job");
+        assert!(s.save(&note).expect("save"));
+        let file = crate::undo_store::sidecar(&hist, &note);
+        assert!(file.exists());
+        s.set_undo_dir(None, &waker);
+        let h = s.clear_undo_histories(hist).expect("thread");
+        assert_eq!(h.join().ok(), Some(1));
+        assert!(!file.exists());
+        assert_eq!(s.get(&note).map(|d| d.history.undo_groups()), Some(0));
+        saver::run(late);
+        assert!(!file.exists(), "a save queued before the clear writes no sidecar");
+    }
 
     #[test]
     fn selections_of_other_views_follow_edits_made_elsewhere() {

@@ -59,7 +59,9 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
     let syntax = usize::from(
         crate::preview::markdown::codehl::SyntectHighlighter::shared(&st.waker).is_loading(),
     );
-    #[cfg(feature = "excalidraw")]
+    #[cfg(all(feature = "excalidraw", feature = "typst"))]
+    let drawings = st.ui.excalidraw_preview.in_flight() + st.ui.to_math.in_flight();
+    #[cfg(all(feature = "excalidraw", not(feature = "typst")))]
     let drawings = st.ui.excalidraw_preview.in_flight();
     #[cfg(not(feature = "excalidraw"))]
     let drawings = 0;
@@ -71,6 +73,10 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
         st.ui.image_preview.in_flight() + drawings + pdfs + st.ui.md_preview.in_flight_decodes();
     let md_parses = st.ui.md_preview.in_flight_parses();
     let git_scans = st.modules.in_flight();
+    #[cfg(feature = "graph")]
+    let graph = usize::from(st.ui.graph.busy());
+    #[cfg(not(feature = "graph"))]
+    let graph = 0;
     st.perf.inflight = vec![
         ("open/prefetch loads", loads),
         ("reload reads", reloads),
@@ -84,5 +90,13 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
         ("image/mermaid decodes", decodes),
         ("md parses", md_parses),
         ("git scans", git_scans),
+        ("graph layout", graph),
+        ("undo history loads", st.docs.undo_loads_pending()),
+        (
+            "file history",
+            usize::from(st.journal.state == iron_sheets_app_core::change_history::LoadState::Loading)
+                + st.journal.restoring
+                + st.journal.planning,
+        ),
     ];
 }

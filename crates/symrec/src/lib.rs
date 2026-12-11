@@ -1,4 +1,5 @@
 mod chamfer;
+pub mod expr;
 mod feat;
 mod raster;
 pub mod sim;

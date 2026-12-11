@@ -280,7 +280,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let err = run(&mut Command::new(&fake), Duration::from_millis(500), true).unwrap_err();
+        let err = run(Command::new("sh").arg(&fake), Duration::from_millis(500), true).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         let pid = std::fs::read_to_string(&pidfile)
             .unwrap()

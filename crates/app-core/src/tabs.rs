@@ -43,6 +43,8 @@ pub struct Tab {
     pub sel_version: u64,
     pub web: Option<Web>,
     pub galaxy: bool,
+    pub term: Option<PathBuf>,
+    pub pane: Option<String>,
     pub split_modes: (ViewMode, ViewMode),
     pub restore: Option<Restore>,
     pub pdf: Option<iron_sheets_core::workspace::PdfView>,
@@ -74,8 +76,8 @@ fn clock() -> u64 {
         .map_or(0, |d| d.as_nanos() as u64)
 }
 
-pub fn pick(seed: u64, salt: u64, len: usize) -> Option<usize> {
-    (len > 0).then(|| (mix(seed ^ salt) % len as u64) as usize)
+pub fn pick(seed: u64, domain: u64, len: usize) -> Option<usize> {
+    (len > 0).then(|| (mix(seed ^ domain) % len as u64) as usize)
 }
 
 fn mix(x: u64) -> u64 {
@@ -121,14 +123,16 @@ impl Tab {
             sel_version: 0,
             web: None,
             galaxy: false,
+            term: None,
+            pane: None,
             restore: None,
             pdf: None,
             seed: mix(id ^ clock()),
         }
     }
 
-    pub fn pick(&self, salt: u64, len: usize) -> Option<usize> {
-        pick(self.seed, salt, len)
+    pub fn pick(&self, domain: u64, len: usize) -> Option<usize> {
+        pick(self.seed, domain, len)
     }
 
     pub fn set_sel(&mut self, sel: Selections) {
@@ -176,7 +180,11 @@ impl Tab {
     }
 
     pub fn is_blank(&self) -> bool {
-        self.is_empty() && self.web.is_none() && !self.galaxy
+        self.is_empty()
+            && self.web.is_none()
+            && !self.galaxy
+            && self.term.is_none()
+            && self.pane.is_none()
     }
 
     pub fn reset_panes(&mut self) {
@@ -528,7 +536,9 @@ impl Tabs {
                     && can_replace
                     && a < self.tabs.len()
                     && self.tabs[a].web.is_none()
-                    && !self.tabs[a].galaxy =>
+                    && !self.tabs[a].galaxy
+                    && self.tabs[a].term.is_none()
+                    && self.tabs[a].pane.is_none() =>
             {
                 self.remember(a);
                 let t = &mut self.tabs[a];

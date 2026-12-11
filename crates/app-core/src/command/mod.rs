@@ -93,6 +93,10 @@ pub enum Command {
         url: String,
         new_tab: bool,
     },
+    #[cfg(feature = "terminal")]
+    NewTerminal,
+    #[cfg(feature = "terminal")]
+    CloseTerminal(u64),
     #[cfg(feature = "collab")]
     Collab(crate::collab::session::Op),
     #[cfg(feature = "updater")]
@@ -166,6 +170,24 @@ pub enum Command {
         at_caret: bool,
     },
     RegisterAppLinks,
+    ClearUndoHistories,
+    SelectiveUndo {
+        path: PathBuf,
+        step: usize,
+        version: u64,
+        closure: bool,
+    },
+    RestoreText {
+        path: PathBuf,
+        version: u64,
+        text: Arc<str>,
+    },
+    RedoSteps {
+        path: PathBuf,
+        version: u64,
+        count: usize,
+    },
+    RestoreFromTrash(PathBuf),
     ToggleSidebar,
     FocusSidebar,
     ToggleWrap,
@@ -237,6 +259,10 @@ pub enum Command {
     About,
     RegexHelp,
     OpenSettings,
+    #[cfg(feature = "graph")]
+    OpenGraph,
+    #[cfg(feature = "typst")]
+    ExcalidrawToMath,
     PromptSubmit(PromptAction, String),
     TrashConfirmed(PathBuf),
     SetConfirmTrash(bool),
@@ -567,8 +593,16 @@ static COMMANDS: &[CommandInfo] = &[
     ),
     #[cfg(feature = "collab")]
     cmd!(
+        "collab.comment",
+        crate::tr_noop!("Comment on the selection"),
+        Some("Collaboration"),
+        None,
+        |s| { active_real(s).map(|_| Command::Collab(crate::collab::session::Op::StartComment)) }
+    ),
+    #[cfg(feature = "collab")]
+    cmd!(
         "collab.window",
-        crate::tr_noop!("Live collaboration window"),
+        crate::tr_noop!("Live collaboration panel"),
         Some("Collaboration"),
         None,
         |_| Some(Command::Collab(crate::collab::session::Op::OpenPanel))
@@ -646,6 +680,7 @@ static COMMANDS: &[CommandInfo] = &[
         crate::tr_noop!("Command palette"),
         Some("Edit"),
         sc(C, Key::P),
+        sc(CS, Key::P),
         |_| Some(Command::CommandPalette)
     ),
     cmd!(
@@ -814,6 +849,15 @@ static COMMANDS: &[CommandInfo] = &[
         sc(Mods::CTRL.plus(Mods::SHIFT), Key::Tab),
         |_| Some(Command::PrevTab)
     ),
+    #[cfg(feature = "terminal")]
+    cmd!(
+        "term.new",
+        crate::tr_noop!("New terminal"),
+        Some("View"),
+        sc(CS, Key::Backtick),
+        sc(C, Key::Semicolon),
+        |_| Some(Command::NewTerminal)
+    ),
     cmd!(
         "view.sidebar",
         crate::tr_noop!("Toggle sidebar"),
@@ -894,6 +938,40 @@ static COMMANDS: &[CommandInfo] = &[
         |_| { Some(Command::SetSidebarView(SidebarView::Calendar)) }
     )
     .in_group(SIDEBAR),
+    cmd!(
+        "view.history",
+        crate::tr_noop!("Show change history"),
+        Some("View"),
+        None,
+        |_| Some(Command::SetSidebarView(SidebarView::History))
+    )
+    .in_group(SIDEBAR),
+    #[cfg(feature = "graph")]
+    cmd!(
+        "view.graph",
+        crate::tr_noop!("Open graph view"),
+        Some("View"),
+        None,
+        |_| Some(Command::OpenGraph)
+    ),
+    #[cfg(feature = "typst")]
+    cmd!(
+        "excalidraw.to_math",
+        crate::tr_noop!("Convert drawing to math"),
+        Some("Edit"),
+        None,
+        |s| active(s)
+            .filter(|p| iron_sheets_core::FileKind::from_path(p)
+                == iron_sheets_core::FileKind::Excalidraw)
+            .map(|_| Command::ExcalidrawToMath)
+    ),
+    cmd!(
+        "history.clear",
+        crate::tr_noop!("Clear undo histories"),
+        Some("Edit"),
+        None,
+        |_| Some(Command::ClearUndoHistories)
+    ),
     #[cfg(feature = "plugins")]
     cmd!(
         "view.plugins",
@@ -1360,6 +1438,8 @@ pub fn execute<U>(
 ) -> Option<Command> {
     #[cfg(feature = "webview")]
     let cmd = crate::webview::execute(state, cmd)?;
+    #[cfg(feature = "terminal")]
+    let cmd = crate::terminal::execute(state, cmd)?;
     #[cfg(feature = "collab")]
     let cmd = crate::collab::session::execute(state, cmd)?;
     #[cfg(feature = "updater")]
@@ -1383,6 +1463,10 @@ fn execute_inner(
         | Command::SaveAsDialog { .. }) => Some(c),
         #[cfg(feature = "collab")]
         c @ Command::Collab(_) => Some(c),
+        #[cfg(feature = "graph")]
+        c @ Command::OpenGraph => Some(c),
+        #[cfg(feature = "typst")]
+        c @ Command::ExcalidrawToMath => Some(c),
         Command::SaveAs { path, after }
             if state.workspace.roots.is_empty()
                 && state.dialogs.native_ok
@@ -1477,7 +1561,39 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         OpenUrl(url) => nav::open_url(state, &url),
         #[cfg(feature = "webview")]
         OpenWeb { .. } | Web { .. } => {}
+        #[cfg(feature = "terminal")]
+        NewTerminal | CloseTerminal(_) => {}
         CopyAppLink { .. } | RegisterAppLinks => {}
+        ClearUndoHistories => {
+            state
+                .docs
+                .clear_undo_histories(state.dirs.cache.join("history"));
+            state.journal.clear(state.waker);
+            state
+                .status
+                .info(tr("Undo histories and the file-change list cleared"));
+        }
+        SelectiveUndo {
+            path,
+            step,
+            version,
+            closure,
+        } => crate::change_history::selective_undo(state, &path, step, version, closure),
+        RestoreText {
+            path,
+            version,
+            text,
+        } => {
+            if let Some(tx) = crate::change_history::restore_tx(state, &path, version, &text) {
+                apply_transaction(state, &path, tx);
+            }
+        }
+        RedoSteps {
+            path,
+            version,
+            count,
+        } => crate::change_history::redo_steps(state, &path, version, count),
+        RestoreFromTrash(path) => state.journal.restore(path, state.waker),
         ReopenClosedTab => {
             if let Some(c) = state.tabs.closed.pop() {
                 open_path(state, c.path.clone(), true, None);

@@ -13,6 +13,8 @@ pub mod elide;
 pub mod git_dialogs;
 #[cfg(feature = "git")]
 pub mod git_hunk;
+#[cfg(feature = "graph")]
+pub mod graph;
 pub mod icons;
 pub(crate) mod image_grip;
 pub mod ime_filter;
@@ -29,6 +31,8 @@ pub mod palette;
 pub mod pdf;
 pub mod perf;
 pub mod platform_egui;
+#[cfg(feature = "plugins")]
+pub mod plugin_pane;
 pub mod preview;
 pub mod regex_help;
 pub mod scrollsync_egui;
@@ -39,9 +43,13 @@ pub mod state;
 pub mod statusbar;
 pub mod sysfont;
 pub mod tab_ui;
+#[cfg(feature = "terminal")]
+pub mod terminal;
 pub mod theme;
 pub mod tiles;
 pub mod titlebar;
+#[cfg(all(feature = "excalidraw", feature = "typst"))]
+pub mod to_math;
 #[cfg(feature = "updater")]
 pub mod update;
 pub mod viewer;

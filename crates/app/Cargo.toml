@@ -20,7 +20,7 @@ name = "iron-sheets"
 path = "src/main.rs"
 
 [features]
-default = ["typst", "pdf", "typst-packages", "ui-egui", "font-lilex", "calendar", "spell", "spell-download", "mermaid", "codehl", "wayland", "x11", "accesskit", "image-extra", "system-fonts", "i18n", "pdf-view", "updater"]
+default = ["typst", "pdf", "typst-packages", "ui-egui", "font-lilex", "calendar", "spell", "spell-download", "mermaid", "codehl", "wayland", "x11", "accesskit", "image-extra", "system-fonts", "i18n", "pdf-view", "updater", "terminal", "graph"]
 # The egui frontend, the only one; required (see `lib.rs`). Kept as a feature so the minimal build stays
 # `--no-default-features --features ui-egui,...`.
 ui-egui = ["dep:iron-sheets-ui-egui"]
@@ -70,6 +70,10 @@ webview = ["iron-sheets-app-core/webview", "iron-sheets-ui-egui?/webview", "dep:
 collab = ["iron-sheets-app-core/collab", "iron-sheets-ui-egui?/collab"]
 # Sandboxed WASM plugins from `<config>/plugins` (off by default; docs/plans/plugins.md).
 plugins = ["iron-sheets-app-core/plugins", "iron-sheets-ui-egui?/plugins"]
+# Terminal tabs running the user's shell (alacritty_terminal: VT emulation and PTY, ConPTY on Windows).
+terminal = ["iron-sheets-app-core/terminal", "iron-sheets-ui-egui?/terminal"]
+# Graph view of notes and links with tag colours (Barnes-Hut layout on a worker thread).
+graph = ["iron-sheets-app-core/graph", "iron-sheets-ui-egui?/graph"]
 # Built-in PDF viewer tab.
 pdf-view = ["iron-sheets-core/pdf-view", "iron-sheets-app-core/pdf-view", "iron-sheets-ui-egui?/pdf-view"]
 

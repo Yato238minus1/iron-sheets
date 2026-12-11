@@ -69,6 +69,7 @@ fn hit(h: &mut H, label: &str) -> Option<egui::Rect> {
 fn press_button(h: &mut H, r: egui::Rect, label: &str) {
     h.event(Event::PointerMoved(r.center()));
     h.step();
+    wait(h, label, |h| hit(h, label).is_some());
     let b = hit(h, label).expect(label);
     click(h, b.center());
 }
@@ -197,6 +198,7 @@ fn pasting_an_image_writes_the_file_inserts_the_embed_and_shows_in_the_preview()
     wait(&mut h, "pasted image resolves in the preview", |h| {
         prev(h).hits.iter().any(|(_, l)| l == "slot")
     });
+    wait_background_idle(&mut h);
     shot(&mut h, "images-pasted");
     let r = prev(&mut h)
         .hits

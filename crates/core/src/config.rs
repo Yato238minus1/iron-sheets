@@ -369,6 +369,7 @@ pub struct AppConfig {
     #[serde(default = "default_typewriter_height")]
     pub typewriter_height: f32,
     pub auto_close_brackets: bool,
+    pub keep_undo_history: bool,
     pub completion_on_type: bool,
     pub completion_arrow_keys: bool,
     pub math_autocomplete: bool,
@@ -421,6 +422,7 @@ pub struct AppConfig {
     pub web_recent: Vec<String>,
     pub web_search: SearchEngine,
     pub web_search_url: String,
+    pub terminal_shell: String,
     pub confirm_trash: bool,
     pub keep_tab_on_delete: bool,
     pub symbol_insert_mode: SymbolInsertMode,
@@ -506,6 +508,8 @@ pub struct AppConfig {
     pub collab_color: String,
     pub collab_caret_anim: bool,
     pub collab_seed: u64,
+    pub collab_on_end: String,
+    pub collab_preview_carets: bool,
     pub language: String,
     pub module_plugins: bool,
     pub plugins: BTreeMap<String, PluginGrant>,
@@ -525,6 +529,13 @@ pub struct AppConfig {
     pub update_checked: u64,
     pub find_regex: bool,
     pub search_regex: bool,
+    pub graph_groups: Vec<String>,
+    pub graph_orphans: bool,
+    pub graph_attachments: bool,
+    pub graph_tag_colors: bool,
+    pub graph_tag_gravity: bool,
+    pub graph_local: bool,
+    pub graph_depth: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -598,6 +609,7 @@ impl Default for AppConfig {
             typewriter: false,
             typewriter_height: default_typewriter_height(),
             auto_close_brackets: true,
+            keep_undo_history: true,
             completion_on_type: true,
             completion_arrow_keys: true,
             math_autocomplete: true,
@@ -649,6 +661,7 @@ impl Default for AppConfig {
             web_recent: Vec::new(),
             web_search: SearchEngine::default(),
             web_search_url: String::new(),
+            terminal_shell: String::new(),
             confirm_trash: true,
             keep_tab_on_delete: true,
             symbol_insert_mode: SymbolInsertMode::default(),
@@ -731,6 +744,8 @@ impl Default for AppConfig {
             collab_color: String::new(),
             collab_caret_anim: true,
             collab_seed: 0,
+            collab_on_end: String::new(),
+            collab_preview_carets: true,
             language: String::new(),
             module_plugins: true,
             plugins: BTreeMap::new(),
@@ -750,6 +765,13 @@ impl Default for AppConfig {
             update_checked: 0,
             find_regex: false,
             search_regex: false,
+            graph_groups: Vec::new(),
+            graph_orphans: true,
+            graph_attachments: false,
+            graph_tag_colors: true,
+            graph_tag_gravity: false,
+            graph_local: false,
+            graph_depth: 1,
         }
     }
 }
@@ -976,6 +998,7 @@ mod tests {
             ),
             ("Ann", "", true)
         );
+        assert!(c.collab_on_end.is_empty() && c.collab_preview_carets);
         let (c, _) = AppConfig::from_json(
             br##"{"collab_color": "#ff8000", "collab_caret_anim": false}"##,
             "t",
@@ -1204,6 +1227,19 @@ mod tests {
         };
         c.save(&dirs).unwrap();
         assert_eq!(AppConfig::load(&dirs), c);
+    }
+
+    #[test]
+    fn graph_fields_default_and_load() {
+        let (c, _) = AppConfig::from_json(b"{}", "t");
+        assert!(c.graph_orphans && c.graph_tag_colors && !c.graph_tag_gravity);
+        assert_eq!((c.graph_depth, c.graph_groups.len()), (1, 0));
+        let (c, _) =
+            AppConfig::from_json(br##"{"graph_groups":["tag:x #f00"],"graph_depth":3}"##, "t");
+        assert_eq!(
+            (c.graph_depth, c.graph_groups[0].as_str()),
+            (3, "tag:x #f00")
+        );
     }
 
     #[test]

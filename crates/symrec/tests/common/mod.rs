@@ -10,6 +10,12 @@ pub fn math_font() -> &'static [u8] {
     MATH_FONT
 }
 
+pub const PEN_FONT: &[u8] = include_bytes!("../../../ui-egui/assets/fonts/Lilex-Regular.otf");
+
+pub fn pen_fonts() -> Vec<&'static [u8]> {
+    vec![PEN_FONT, MATH_FONT]
+}
+
 pub fn symbols() -> Vec<(u32, char)> {
     let mut out = Vec::new();
     fn walk(m: codex::Module, out: &mut Vec<(u32, char)>) {
@@ -301,3 +307,5 @@ pub fn evaluate(
     }
     sc
 }
+
+pub mod formula;

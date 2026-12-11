@@ -54,10 +54,27 @@ pub(crate) fn hide_button_menu(r: &egui::Response, label: &'static str, out: &mu
     }
 }
 
+pub fn shown_title<'a>(
+    state: &AppState,
+    t: &'a iron_sheets_app_core::tabs::Tab,
+) -> std::borrow::Cow<'a, str> {
+    #[cfg(feature = "plugins")]
+    if let Some(title) = t.pane.as_deref().and_then(|k| crate::plugin_pane::title(state, k)) {
+        return title.into();
+    }
+    tab_title(&state.tabs, t)
+}
+
 pub fn tab_title<'a>(
     tabs: &iron_sheets_app_core::tabs::Tabs,
     t: &'a iron_sheets_app_core::tabs::Tab,
 ) -> std::borrow::Cow<'a, str> {
+    if t.term.is_some() {
+        return tr("Terminal").into();
+    }
+    if let Some(p) = &t.pane {
+        return p.rsplit('/').next().unwrap_or(p).into();
+    }
     if let Some(w) = &t.web {
         let host = w.url.split_once("://").map_or(w.url.as_str(), |(_, r)| {
             r.split(['/', '?', '#']).next().unwrap_or(r)
@@ -308,6 +325,16 @@ pub(crate) fn tab_menu(
             out.push(Command::RevealInFileManager(t.path.clone()));
             ui.close();
         }
+        #[cfg(feature = "collab")]
+        if t.path.is_file() {
+            crate::collab::share_items(
+                ui,
+                &crate::collab::marks(state),
+                (&t.path, false),
+                tr("Share this note"),
+                out,
+            );
+        }
     }
 }
 
@@ -326,7 +353,7 @@ pub fn open_tabs_menu(
             if ui
                 .selectable_label(
                     state.tabs.active == Some(i),
-                    tab_title(&state.tabs, &state.tabs.tabs[i]),
+                    shown_title(state, &state.tabs.tabs[i]),
                 )
                 .clicked()
             {
@@ -632,6 +659,22 @@ fn empty_page(ui: &mut egui::Ui, state: &mut AppState) {
 }
 
 pub fn show_content(ui: &mut egui::Ui, state: &mut AppState) {
+    if let Some(i) = state
+        .tabs
+        .active
+        .filter(|&i| state.tabs.tabs.get(i).is_some_and(|t| t.pane.is_some()))
+    {
+        return show_pane(ui, state, i);
+    }
+    #[cfg(feature = "terminal")]
+    if let Some(i) = state
+        .tabs
+        .active
+        .filter(|&i| state.tabs.tabs.get(i).is_some_and(|t| t.term.is_some()))
+    {
+        crate::terminal::show(ui, state, i, true);
+        return;
+    }
     if let Some(i) = state
         .tabs
         .active
@@ -1026,7 +1069,28 @@ fn half_switch(
     picked
 }
 
+fn show_pane(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
+    #[cfg(feature = "plugins")]
+    crate::plugin_pane::show(ui, state, i);
+    #[cfg(not(feature = "plugins"))]
+    {
+        let _ = (state, i);
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.18).min(120.0));
+            ui.weak(tr("Plugins are not in this build"));
+        });
+    }
+}
+
 pub fn show_passive(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
+    if state.tabs.tabs[i].pane.is_some() {
+        return show_pane(ui, state, i);
+    }
+    #[cfg(feature = "terminal")]
+    if state.tabs.tabs[i].term.is_some() {
+        crate::terminal::show(ui, state, i, false);
+        return;
+    }
     let t = &state.tabs.tabs[i];
     let note = if t.web.is_some() {
         Some(tr("Browser tab: click to show it"))

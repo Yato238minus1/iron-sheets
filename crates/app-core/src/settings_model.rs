@@ -208,6 +208,12 @@ pub const UPDATE_MODES: &[(&str, &str)] = &[
     ),
 ];
 
+pub const COLLAB_ON_END: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Ask")),
+    ("delete", crate::tr_noop!("Delete the copy")),
+    ("keep", crate::tr_noop!("Keep the copy")),
+];
+
 pub const UNTITLED_VIEWS: &[(&str, &str)] = &[
     ("live", crate::tr_noop!("Live")),
     ("source", crate::tr_noop!("Source")),
@@ -289,8 +295,11 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Name shown to collaborators",
                     "Your caret colour",
                     "Animate other people's carets",
+                    "Show other people's carets in the preview",
+                    "When a host stops sharing",
                 ],
             ),
+            (crate::tr_noop!("Terminal"), &["Terminal shell"]),
             (crate::tr_noop!("Updates"), &["Automatic updates"]),
         ],
     ),
@@ -394,6 +403,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Auto-close brackets and quotes",
                     "Middle-click pastes the selection",
                     "Double-click on a table opens its source",
+                    "Keep undo history after closing",
+                    "Clear undo histories",
                 ],
             ),
             (
@@ -617,6 +628,16 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "    Spell check languages",
                     "    Download dictionaries",
                     "    Personal word list",
+                ],
+            ),
+            (
+                crate::tr_noop!("Graph view"),
+                &[
+                    "Graph colour groups",
+                    "Graph: show orphans",
+                    "Graph: attachments and missing notes",
+                    "Graph: colour by tag",
+                    "Graph: tag gravity",
                 ],
             ),
             (
@@ -876,6 +897,16 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.links_new_tab),
     ),
+    #[cfg(feature = "terminal")]
+    item(
+        S::General,
+        crate::tr_noop!("Terminal shell"),
+        crate::tr_noop!(
+            "Program a new terminal runs; empty: your default shell ($SHELL, on Windows PowerShell)"
+        ),
+        false,
+        Kind::Text(|c| &mut c.terminal_shell),
+    ),
     item(
         S::General,
         crate::tr_noop!("Mouse back/forward buttons"),
@@ -951,6 +982,26 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Bool(|c| &mut c.collab_caret_anim),
+    ),
+    #[cfg(feature = "collab")]
+    item(
+        S::General,
+        crate::tr_noop!("Show other people's carets in the preview"),
+        crate::tr_noop!(
+            "Collaborators' carets in a shared note are also drawn in the Markdown preview, in their colours"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.collab_preview_carets),
+    ),
+    #[cfg(feature = "collab")]
+    item(
+        S::General,
+        crate::tr_noop!("When a host stops sharing"),
+        crate::tr_noop!(
+            "What happens to your copy of a note or folder someone stopped sharing with you"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.collab_on_end, COLLAB_ON_END),
     ),
     #[cfg(feature = "quotes")]
     item(
@@ -1346,6 +1397,26 @@ pub static ITEMS: &[Item] = &[
     ),
     item(
         S::Editor,
+        crate::tr_noop!("Keep undo history after closing"),
+        crate::tr_noop!(
+            "Stores each note's undo steps next to the cache, so Undo still works after a restart; used only while the note was not changed by another program. Off deletes the stored histories"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.keep_undo_history),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Clear undo histories"),
+        crate::tr_noop!(
+            "Deletes the stored undo histories, the undo steps of the open notes and the list of file changes"
+        ),
+        false,
+        Kind::Action(crate::tr_noop!("Clear undo histories"), || {
+            crate::command::Command::ClearUndoHistories
+        }),
+    ),
+    item(
+        S::Editor,
         crate::tr_noop!("Auto-close brackets and quotes"),
         crate::tr_noop!("Typing ( [ { \" ' ` or $ adds the closing one"),
         false,
@@ -1368,6 +1439,15 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Bool(|c| &mut c.completion_arrow_keys),
+    ),
+    item(
+        S::Editor,
+        crate::tr_noop!("Math autocomplete"),
+        crate::tr_noop!(
+            "Inside $...$ a popup completes Typst symbols and functions or LaTeX commands; Tab or Enter accepts, Tab then jumps to the next placeholder"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.math_autocomplete),
     ),
     item(
         S::Editor,
@@ -1880,6 +1960,52 @@ pub static ITEMS: &[Item] = &[
         false,
         Kind::Bool(|c| &mut c.module_kanban),
     ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph colour groups"),
+        crate::tr_noop!(
+            "Graph view: one group per line, a query and a colour, e.g. tag:project #f28e2b, path:journal #4e79a7 or a name part; the first matching group colours a note"
+        ),
+        false,
+        Kind::Lines(|c| &mut c.graph_groups, None),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph: show orphans"),
+        crate::tr_noop!("Graph view: notes without links"),
+        false,
+        Kind::Bool(|c| &mut c.graph_orphans),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph: attachments and missing notes"),
+        crate::tr_noop!(
+            "Graph view: linked files that are not notes, and links to notes that do not exist yet"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.graph_attachments),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph: colour by tag"),
+        crate::tr_noop!(
+            "Graph view: a note outside every colour group gets a fixed colour for its first tag"
+        ),
+        false,
+        Kind::Bool(|c| &mut c.graph_tag_colors),
+    ),
+    #[cfg(feature = "graph")]
+    item(
+        S::Extensions,
+        crate::tr_noop!("Graph: tag gravity"),
+        crate::tr_noop!("Graph view: notes with the same first tag or colour group pull together"),
+        false,
+        Kind::Bool(|c| &mut c.graph_tag_gravity),
+    ),
     #[cfg(feature = "codehl")]
     item(
         S::Extensions,
@@ -2219,6 +2345,7 @@ pub const SYMBOL_MODES: &[(&str, &str)] = &[
 
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Applied {
+    keep_undo: bool,
     show_hidden: bool,
     hide_os: bool,
     show_other: bool,
@@ -2268,6 +2395,7 @@ pub(crate) struct Applied {
 impl Applied {
     fn of(c: &AppConfig) -> Applied {
         Applied {
+            keep_undo: c.keep_undo_history,
             show_hidden: c.show_hidden_files,
             hide_os: c.hide_os_hidden_files,
             show_other: c.show_other_files,
@@ -2717,6 +2845,15 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         || old.language != now.language
     {
         *state.settings_gen += 1;
+    }
+    if force || old.keep_undo != now.keep_undo {
+        let dir = state.dirs.cache.join("history");
+        state
+            .docs
+            .set_undo_dir(now.keep_undo.then(|| dir.clone()), state.waker);
+        if !force && !now.keep_undo {
+            state.docs.clear_stored_undo(dir);
+        }
     }
     if force || old.language != now.language {
         if let Err(e) = crate::i18n::set_language(&now.language) {

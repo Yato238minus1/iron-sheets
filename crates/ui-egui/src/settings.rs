@@ -634,12 +634,12 @@ fn color_row(ui: &mut egui::Ui, cfg: &mut AppConfig, key: &'static str) -> bool 
 }
 
 fn combo_icon(
-    salt: &'static str,
+    id: &'static str,
 ) -> impl FnOnce(&egui::Ui, egui::Rect, &egui::style::WidgetVisuals, bool) + 'static {
     move |ui, rect, visuals, open| {
         let t = crate::anim::bool_t(
             ui,
-            egui::Id::NULL.with(("combo_chevron", salt)),
+            egui::Id::NULL.with(("combo_chevron", id)),
             open,
             crate::anim::Group::Menus,
         );

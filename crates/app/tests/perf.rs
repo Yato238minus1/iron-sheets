@@ -10,11 +10,17 @@ mod editor_perf;
 mod general;
 #[path = "perf/larp_perf.rs"]
 mod larp_perf;
+#[cfg(feature = "graph")]
+#[path = "perf/graph_perf.rs"]
+mod graph_perf;
 #[cfg(feature = "plugins")]
 #[path = "perf/plugins_perf.rs"]
 mod plugins_perf;
 #[path = "perf/preview_perf.rs"]
 mod preview_perf;
+#[cfg(all(feature = "terminal", unix))]
+#[path = "perf/terminal_perf.rs"]
+mod terminal_perf;
 #[path = "perf/uxpolish_perf.rs"]
 mod uxpolish_perf;
 #[path = "perf/vlinks_perf.rs"]

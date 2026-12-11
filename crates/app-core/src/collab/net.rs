@@ -77,7 +77,7 @@ pub trait Link: Send {
 
 pub trait Transport: Send + Sync {
     fn listen(&self, key: [u8; 32], auth: wire::Auth, events: Events) -> Box<dyn Link>;
-    fn dial(&self, addr: &[u8], events: Events) -> Box<dyn Link>;
+    fn dial(&self, addr: &[u8], hello: Option<wire::Auth>, events: Events) -> Box<dyn Link>;
 }
 
 type Peers<S> = Arc<Mutex<HashMap<u64, S>>>;
@@ -87,7 +87,8 @@ type QuicPeers = Peers<(
     tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
     Arc<AtomicUsize>,
 )>;
-type Listeners = Arc<Mutex<HashMap<Vec<u8>, (Events, MemPeers, u64, wire::Auth)>>>;
+type Tries = Arc<Mutex<wire::Tries>>;
+type Listeners = Arc<Mutex<HashMap<Vec<u8>, (Events, MemPeers, u64, wire::Admit, Tries)>>>;
 pub const MAX_QUEUED: usize = 4 * wire::MAX_FRAME;
 const MAX_PENDING: usize = 8;
 const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -145,6 +146,26 @@ impl Drop for MemLink {
 
 type Gate = Box<dyn FnOnce(&[u8]) -> bool + Send>;
 
+fn gate_hello(
+    tries: &Mutex<wire::Tries>,
+    who: &[u8],
+    first: &[u8],
+    admit: &wire::Admit,
+    ekm: &[u8; 32],
+) -> Result<(), &'static str> {
+    let now = std::time::Instant::now();
+    if admit.key.is_some() && tries.lock().blocked(who, now) {
+        return Err(wire::TOO_MANY);
+    }
+    let r = wire::check_hello(first, admit, ekm);
+    match r {
+        Err(wire::WRONG_PASSWORD) => tries.lock().failed(who, now),
+        Ok(()) if admit.key.is_some() => tries.lock().ok(),
+        _ => {}
+    }
+    r
+}
+
 fn mem_pipe(to: Events, peer: u64, gate: Option<Gate>, rate: Option<usize>) -> Pipe {
     let (tx, rx) = crossbeam_channel::unbounded::<Vec<u8>>();
     let queued: Arc<AtomicUsize> = Arc::default();
@@ -185,9 +206,10 @@ impl Transport for Memory {
     fn listen(&self, key: [u8; 32], auth: wire::Auth, events: Events) -> Box<dyn Link> {
         let addr = key.to_vec();
         let peers: MemPeers = Arc::default();
-        self.listeners
-            .lock()
-            .insert(addr.clone(), (events.clone(), peers.clone(), 0, auth));
+        self.listeners.lock().insert(
+            addr.clone(),
+            (events.clone(), peers.clone(), 0, auth.admit(), Arc::default()),
+        );
         events.send(NetEvent::Listening(addr.clone()));
         Box::new(MemLink {
             peers,
@@ -195,10 +217,12 @@ impl Transport for Memory {
         })
     }
 
-    fn dial(&self, addr: &[u8], events: Events) -> Box<dyn Link> {
+    fn dial(&self, addr: &[u8], hello: Option<wire::Auth>, events: Events) -> Box<dyn Link> {
         let peers: MemPeers = Arc::default();
+        let ekm: [u8; 32] = wire::random().unwrap_or([7; 32]);
+        let first = hello.map(|h| h.admit().hello(&ekm));
         let mut l = self.listeners.lock();
-        let Some((host, host_peers, count, auth)) = l.get_mut(addr) else {
+        let Some((host, host_peers, count, admit, tries)) = l.get_mut(addr) else {
             events.send(NetEvent::Failed(
                 tr("the host is not sharing this note any more").into(),
             ));
@@ -207,22 +231,27 @@ impl Transport for Memory {
         *count += 1;
         let id = *count;
         let to_guest = mem_pipe(events.clone(), 0, None, self.bytes_per_sec);
-        let (h, hp, auth) = (host.clone(), host_peers.clone(), *auth);
-        let gate: Gate = Box::new(move |first: &[u8]| match wire::check_hello(first, &auth) {
-            Ok(()) => {
-                hp.lock().insert(id, to_guest);
-                h.send(NetEvent::Connected(id));
-                true
-            }
-            Err(why) => {
-                let _ = to_guest.0.send(Frame::Refused(why.into()).encode());
-                false
+        let (h, hp, admit, tries) = (host.clone(), host_peers.clone(), *admit, tries.clone());
+        let gate: Gate = Box::new(move |first: &[u8]| {
+            match gate_hello(&tries, b"memory", first, &admit, &ekm) {
+                Ok(()) => {
+                    hp.lock().insert(id, to_guest);
+                    h.send(NetEvent::Connected(id));
+                    true
+                }
+                Err(why) => {
+                    let _ = to_guest.0.send(Frame::Refused(why.into()).encode());
+                    false
+                }
             }
         });
-        peers.lock().insert(
-            0,
-            mem_pipe(host.clone(), id, Some(gate), self.bytes_per_sec),
-        );
+        let pipe = mem_pipe(host.clone(), id, Some(gate), self.bytes_per_sec);
+        if let Some(f) = first {
+            let b = f.encode();
+            pipe.1.fetch_add(b.len(), Ordering::Relaxed);
+            let _ = pipe.0.send(b);
+        }
+        peers.lock().insert(0, pipe);
         events.send(NetEvent::Connected(0));
         Box::new(MemLink { peers, addr: None })
     }
@@ -235,6 +264,7 @@ pub struct Iroh {
 
 const ALPN: &[u8] = b"iron-sheets/collab/1";
 const NET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn ended(e: &dyn std::fmt::Display) -> String {
     fill(
@@ -334,21 +364,41 @@ async fn read_frames(mut recv: iroh::endpoint::RecvStream, peer: u64, events: &E
     }
 }
 
-async fn admit(
+fn ekm_of(conn: &iroh::endpoint::Connection) -> Option<[u8; 32]> {
+    let mut ekm = [0; 32];
+    conn.export_keying_material(&mut ekm, wire::EKM_LABEL, b"")
+        .ok()
+        .map(|()| ekm)
+}
+
+async fn admit_conn(
     conn: &iroh::endpoint::Connection,
-    auth: &wire::Auth,
+    gate: &wire::Admit,
+    tries: &Mutex<wire::Tries>,
 ) -> Option<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
     let (mut send, mut recv) = tokio::time::timeout(HELLO_TIMEOUT, conn.accept_bi())
         .await
         .ok()?
         .ok()?;
-    let mut first = [0; wire::HELLO_FRAME];
-    let read = tokio::time::timeout(HELLO_TIMEOUT, recv.read_exact(&mut first)).await;
-    let why = match read {
-        Ok(Ok(())) => match wire::check_hello(&first, auth) {
-            Ok(()) => return Some((send, recv)),
-            Err(why) => why,
-        },
+    let read = tokio::time::timeout(HELLO_TIMEOUT, async {
+        let mut head = [0; 4];
+        recv.read_exact(&mut head).await.ok()?;
+        let Some(n) = wire::hello_len(head) else {
+            return Some(head.to_vec());
+        };
+        let mut first = vec![0; n];
+        first[..4].copy_from_slice(&head);
+        recv.read_exact(&mut first[4..]).await.ok()?;
+        Some(first)
+    })
+    .await;
+    let why = match (read, ekm_of(conn)) {
+        (Ok(Some(first)), Some(ekm)) => {
+            match gate_hello(tries, conn.remote_id().as_bytes(), &first, gate, &ekm) {
+                Ok(()) => return Some((send, recv)),
+                Err(why) => why,
+            }
+        }
         _ => "no hello",
     };
     let _ = send.write_all(&Frame::Refused(why.into()).encode()).await;
@@ -374,10 +424,12 @@ async fn run_conn(
     let writer = tokio::spawn(async move {
         while let Some(b) = rx.recv().await {
             if send.write_all(&b).await.is_err() {
-                break;
+                return c.close(0u32.into(), b"bye");
             }
             queued.fetch_sub(b.len(), Ordering::Relaxed);
         }
+        let _ = send.finish();
+        let _ = tokio::time::timeout(FLUSH_TIMEOUT, send.stopped()).await;
         c.close(0u32.into(), b"bye");
     });
     let why = read_frames(recv, peer, &events).await;
@@ -393,16 +445,19 @@ impl Transport for Iroh {
         let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let (p, local_only) = (peers.clone(), self.local_only);
         self.rt.spawn(async move {
-            let start = async {
+            let start = async move {
+                let admit = tokio::task::spawn_blocking(move || auth.admit())
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let ep = Iroh::endpoint(local_only, Some(key)).await?;
                 if !local_only {
                     let _ = tokio::time::timeout(NET_TIMEOUT, ep.online()).await;
                 }
-                Ok::<_, String>(ep)
+                Ok::<_, String>((ep, admit))
             };
-            let ep = tokio::select! {
+            let (ep, admit) = tokio::select! {
                 r = start => match r {
-                    Ok(ep) => ep,
+                    Ok(x) => x,
                     Err(e) => return events.send(NetEvent::Failed(e)),
                 },
                 _ = &mut stopped => return,
@@ -420,7 +475,10 @@ impl Transport for Iroh {
             }
             let mut next = 0;
             let pending: Arc<AtomicUsize> = Arc::default();
+            let tries: Tries = Arc::default();
+            let mut conns = tokio::task::JoinSet::new();
             loop {
+                while conns.try_join_next().is_some() {}
                 let incoming = tokio::select! {
                     i = ep.accept() => i,
                     _ = &mut stopped => None,
@@ -432,10 +490,11 @@ impl Transport for Iroh {
                     continue;
                 }
                 next += 1;
-                let (peer, p, ev, pending) = (next, p.clone(), events.clone(), pending.clone());
-                tokio::spawn(async move {
+                let (peer, p, ev, pending, tries) =
+                    (next, p.clone(), events.clone(), pending.clone(), tries.clone());
+                conns.spawn(async move {
                     let admitted = match tokio::time::timeout(HELLO_TIMEOUT, incoming).await {
-                        Ok(Ok(conn)) => admit(&conn, &auth).await.map(|s| (conn, s)),
+                        Ok(Ok(conn)) => admit_conn(&conn, &admit, &tries).await.map(|s| (conn, s)),
                         _ => None,
                     };
                     pending.fetch_sub(1, Ordering::Relaxed);
@@ -444,20 +503,30 @@ impl Transport for Iroh {
                     }
                 });
             }
+            p.lock().clear();
+            let _ = tokio::time::timeout(FLUSH_TIMEOUT, conns.join_all()).await;
             ep.close().await;
         });
         Box::new(IrohLink { peers, _stop: stop })
     }
 
-    fn dial(&self, addr: &[u8], events: Events) -> Box<dyn Link> {
+    fn dial(&self, addr: &[u8], hello: Option<wire::Auth>, events: Events) -> Box<dyn Link> {
         let peers: QuicPeers = Arc::default();
         let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let (p, local_only) = (peers.clone(), self.local_only);
         let addr: Result<iroh::EndpointAddr, String> = postcard::from_bytes(addr)
             .map_err(|_| tr("the ticket's address is damaged").to_string());
         self.rt.spawn(async move {
-            let run = async {
+            let run = async move {
                 let addr = addr?;
+                let admit = match hello {
+                    Some(h) => Some(
+                        tokio::task::spawn_blocking(move || h.admit())
+                            .await
+                            .map_err(|e| e.to_string())?,
+                    ),
+                    None => None,
+                };
                 let ep = Iroh::endpoint(local_only, None).await?;
                 let conn = match tokio::time::timeout(NET_TIMEOUT, ep.connect(addr, ALPN)).await {
                     Ok(Ok(c)) => c,
@@ -469,7 +538,15 @@ impl Transport for Iroh {
                         .to_string());
                     }
                 };
-                let streams = conn.open_bi().await.map_err(|e| unreachable_host(&e))?;
+                let mut streams = conn.open_bi().await.map_err(|e| unreachable_host(&e))?;
+                if let Some(a) = admit {
+                    let ekm = ekm_of(&conn).ok_or_else(|| unreachable_host(&"no session keys"))?;
+                    streams
+                        .0
+                        .write_all(&a.hello(&ekm).encode())
+                        .await
+                        .map_err(|e| unreachable_host(&e))?;
+                }
                 Ok((ep, conn, streams))
             };
             let (ep, conn, streams) = tokio::select! {
@@ -506,6 +583,7 @@ mod tests {
         let auth = wire::Auth {
             note: [1; 16],
             token: [2; 16],
+            password: None,
         };
         let (tx, rx) = crossbeam_channel::unbounded();
         let wakes = Arc::new(Counting(AtomicUsize::new(0)));
@@ -513,19 +591,20 @@ mod tests {
             tx,
             waker: wakes.clone(),
         };
-        let _host = net.listen([3; 32], auth, events);
+        let _host = net.listen([3; 32], auth.clone(), events);
         let (gtx, _grx) = crossbeam_channel::unbounded();
         let guest_events = Events {
             tx: gtx,
             waker: Arc::new(crate::test_support::NoopWaker),
         };
-        let guest = net.dial(&[3; 32], guest_events);
+        let guest = net.dial(&[3; 32], None, guest_events);
         guest.send(
             0,
             &Frame::Hello {
                 version: wire::VERSION,
                 note: auth.note,
                 token: auth.token,
+                proof: [0; 32],
             },
         );
         let presence = |n: u64| {
@@ -534,6 +613,7 @@ mod tests {
                 name: format!("p{n}"),
                 color: [0; 3],
                 item: None,
+                top: None,
                 sel: None,
             })
         };

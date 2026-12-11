@@ -1168,7 +1168,7 @@ impl Dock {
                                 .find(|id| asks(state, *id));
                             let title = asked
                                 .and_then(|id| state.tabs.tabs.iter().find(|t| t.id == id))
-                                .map(|t| crate::tab_ui::tab_title(&state.tabs, t).into_owned());
+                                .map(|t| crate::tab_ui::shown_title(state, t).into_owned());
                             wins.ask_in_main = wins.ask_in_main.take().or(title);
                         }
                         let area = if native {
@@ -1334,7 +1334,7 @@ fn window_builder(
         .and_then(|id| state.tabs.tabs.iter().find(|t| t.id == id))
         .map_or_else(
             || "iron sheets".to_string(),
-            |t| format!("{} - iron sheets", crate::tab_ui::tab_title(&state.tabs, t)),
+            |t| format!("{} - iron sheets", crate::tab_ui::shown_title(state, t)),
         );
     if let Some(m) = monitor.filter(|_| !n.created) {
         n.size = n.size.min(m).max(WINDOW_MIN);
@@ -1716,7 +1716,7 @@ impl TabViewer for Viewer<'_> {
                 .map_or("?", crate::sidebar::label)
                 .into();
         };
-        let name = crate::tab_ui::tab_title(&st.tabs, t);
+        let name = crate::tab_ui::shown_title(st, t);
         #[cfg(feature = "collab")]
         let name: std::borrow::Cow<str> = match crate::collab::session_of(st, &t.path) {
             Some(_) => format!("{name} · {}", tr("shared")).into(),
@@ -1767,6 +1767,10 @@ impl TabViewer for Viewer<'_> {
             self.leaf_tabs.push((*tab, resp.rect));
         }
         if let Some(v) = SidebarView::from_tab_id(*tab) {
+            #[cfg(feature = "collab")]
+            if v == SidebarView::Collab {
+                crate::collab::badge(&resp.ctx.layer_painter(resp.layer_id), resp.rect, self.st.collab.unread());
+            }
             if side_tab_button(resp, v, tr("Move to the sidebar")) {
                 self.to_side.push(*tab);
             }
@@ -1778,7 +1782,7 @@ impl TabViewer for Viewer<'_> {
         };
         let t = &st.tabs.tabs[i];
         let (empty, untitled) = (t.is_empty(), st.tabs.is_untitled(&t.path));
-        let title = crate::tab_ui::tab_title(&st.tabs, t);
+        let title = crate::tab_ui::shown_title(st, t);
         let dirty = !empty && st.docs.get(&t.path).is_some_and(|d| d.is_dirty());
         let selected = st.tabs.active == Some(i);
         resp.widget_info(|| {
@@ -1808,6 +1812,14 @@ impl TabViewer for Viewer<'_> {
             resp.hovered() && !selected,
         );
         crate::theme::record_row_with(&resp.ctx, "tabs", || title.to_string(), color);
+        #[cfg(feature = "collab")]
+        {
+            let dots = crate::collab::peer_colors(st, &t.path);
+            if !dots.is_empty() {
+                let at = egui::pos2(resp.rect.right() - 4.0, resp.rect.top() + 5.0);
+                crate::collab::paint_dots(&resp.ctx.layer_painter(resp.layer_id), at, &dots);
+            }
+        }
         if untitled {
             resp.clone()
                 .on_hover_text(tr("Not saved to a folder yet (Ctrl+S)"));
@@ -1931,6 +1943,10 @@ impl TabViewer for SideViewer<'_> {
         };
         if resp.clicked() {
             self.clicked = Some(v);
+        }
+        #[cfg(feature = "collab")]
+        if v == SidebarView::Collab {
+            crate::collab::badge(&resp.ctx.layer_painter(resp.layer_id), resp.rect, self.st.collab.unread());
         }
         if side_tab_button(resp, v, tr("Move to the main area")) {
             self.to_main.push(*tab);

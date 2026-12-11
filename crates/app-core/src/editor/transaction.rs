@@ -15,6 +15,7 @@ pub enum Origin {
     Command,
     Replace,
     Undo,
+    SelectiveUndo,
     Remote(u32),
 }
 

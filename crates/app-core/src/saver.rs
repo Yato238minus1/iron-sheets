@@ -14,6 +14,7 @@ pub(crate) struct SaveJob {
     pub version: u64,
     pub mkdir: bool,
     pub remove: bool,
+    pub hist: Option<Box<crate::undo_store::HistJob>>,
 }
 
 pub(crate) struct SaveDone {
@@ -22,6 +23,7 @@ pub(crate) struct SaveDone {
     pub len: usize,
     pub hash: u64,
     pub result: io::Result<Option<SystemTime>>,
+    pub hist_error: Option<String>,
 }
 
 pub(crate) fn hash_text(s: &str) -> u64 {
@@ -42,7 +44,14 @@ pub(crate) fn run(job: SaveJob) -> SaveDone {
         dir.map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| textio::save_text(&job.path, &job.text, job.ending, job.bom))
     };
+    let hist_error = match (&job.hist, &result) {
+        (Some(h), Ok(mtime)) => crate::undo_store::write(h, &job.path, &job.text, *mtime)
+            .err()
+            .map(|e| e.to_string()),
+        _ => None,
+    };
     SaveDone {
+        hist_error,
         len: job.text.len(),
         hash: hash_text(&job.text),
         path: job.path,

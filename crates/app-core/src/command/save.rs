@@ -141,6 +141,12 @@ pub fn poll_saves<U>(state: &mut AppState<U>) {
 
 pub(super) fn poll_saves_inner(state: &mut CoreMut<'_>) {
     for f in state.docs.poll_saves() {
+        if let Some(e) = &f.hist_error {
+            state.status.error(fill(
+                tr("Cannot store the undo history: {error}"),
+                &[("error", e)],
+            ));
+        }
         match f.error {
             None => {
                 if f.reloaded {

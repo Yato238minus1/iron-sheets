@@ -39,6 +39,33 @@ daily-notes-folder = Daily notes folder
 daily-notes-folder-is-not-in = Daily notes folder is not in the workspace: using the first folder
 setting-value-must-be-a-relative = { $setting }: "{ $value }" must be a relative path inside the first workspace folder
 
+## crates/app-core/src/change_history.rs
+
+cannot-restore-name-error = Cannot restore { $name }: { $error }
+collaborator = Collaborator
+command = Command
+d = d
+edit-refused-error = Edit refused: { $error }
+h = h
+later-edits-n-changed-the-same = Later edits ({ $n }) changed the same text. Undo this step together with them? Nothing else changes.
+m-1-min-ago = <1 min ago
+min = min
+n-unit-ago = { $n } { $unit } ago
+nothing-to-undo-the-text-is = Nothing to undo: the text is unchanged
+paste = Paste
+replace-2 = Replace
+restored-name-from-the-trash = Restored { $name } from the trash
+restored-this-version = Restored this version
+the-note-changed-meanwhile-pick-the = The note changed meanwhile: pick the step again
+this-step-can-no-longer-be = This step can no longer be undone
+typing = Typing
+undid-n-steps = Undid { $n } steps
+undid-the-step = Undid the step
+undo-all-of-them = Undo all of them
+undo-an-earlier-step = Undo an earlier step
+undo-of-an-earlier-step = Undo of an earlier step
+undo-redo = Undo/redo
+
 ## crates/app-core/src/collab.rs
 
 a-peer-s-change-does-not = a peer's change does not fit this note
@@ -75,23 +102,52 @@ cannot-open-path-error = cannot open { $path }: { $error }
 cannot-retry-error = Cannot retry: { $error }
 cannot-share-error = Cannot share: { $error }
 cannot-share-save-the-note-as = Cannot share: save the note as a file first
+following-name-scroll-or-press-esc = Following { $name }: scroll or press Esc to stop
 name-a-peer-joined = { $name }: a peer joined
 name-connected-to-the-host = { $name }: connected to the host
 name-could-not-sync-reason = { $name } could not sync: { $reason }
+name-left-stopped-following = { $name } left: stopped following
 name-n-files-not-taken-in = { $name }: { $n } files not taken in, first: { $first }
+name-no-longer-shared-reason = { $name }: no longer shared: { $reason }
 name-some-files-are-not-shared-2 = { $name }: some files are not shared (binary, too large, already shared, unsafe name or over the limit of { $max })
 name-the-host-left-reason = { $name }: the host left ({ $reason })
+name-the-host-stopped-sharing = { $name }: the host stopped sharing
+name-the-host-stopped-sharing-file = { $name }: the host stopped sharing { $file }
 name-the-peer-left-reason = { $name }: the peer left ({ $reason })
+name-your-copy-stays-in-path = { $name }: your copy stays in { $path }
 no-text-files-in-folder = no text files in { $folder }
 only-text-notes-can-be-shared = only text notes can be shared
 retry = Retry
 sharing-ended = sharing ended
 show = Show
+stopped-following-could-not-open-file = Stopped following: could not open { $file }
+stopped-following-name = Stopped following { $name }
 the-active-note-is-not-shared = The active note is not shared
 the-host-refused-reason = the host refused: { $reason }
+the-host-runs-an-older-version = the host runs an older version of iron sheets: both sides need the same version
 the-note-was-closed = the note was closed
 the-note-with-its-edit-history = the note with its edit history is too large to send
+the-password-needs-at-least-n = the password needs at least { $n } characters
 this-note-is-already-joined = this note is already joined
+this-share-needs-a-newer-version = this share needs a newer version of iron sheets: update it to join
+this-share-needs-a-password-enter = This share needs a password: enter it and press Join
+too-many-wrong-passwords-wait-a = too many wrong passwords: wait a minute and try again
+wrong-password = wrong password
+
+## crates/app-core/src/collab/session/talk.rs
+
+cannot-comment-on-this-pdf-it = Cannot comment on this PDF: it could not be read or is larger than 256 MB
+cannot-comment-on-this-pdf-share = Cannot comment on this PDF: share or join exactly one share, or put the PDF in the shared folder
+cannot-send-not-connected-to-anyone = Cannot send: not connected to anyone in this share yet
+comments-need-a-shared-note-share = Comments need a shared note: share it or join a share first
+no-such-comment = no such comment
+only-the-comment-s-author-or = Only the comment's author or the host can resolve it
+select-the-text-to-comment-on = Select the text to comment on first
+slow-down-at-most-n-messages = Slow down: at most { $n } messages or comments a second
+still-reading-the-pdf-try-again = Still reading the PDF: try again in a moment
+the-text-is-too-long-at = The text is too long (at most { $n } bytes)
+too-many-comments-on-this-file = too many comments on this file
+too-many-replies = too many replies
 
 ## crates/app-core/src/collab/wire.rs
 
@@ -147,11 +203,14 @@ cannot-open-path-error-2 = Cannot open { $path }: { $error }
 cannot-reload-path-error = Cannot reload { $path }: { $error }
 cannot-save-error = Cannot save: { $error }
 check-for-updates = Check for updates
+clear-undo-histories = Clear undo histories
 close-all-tabs = Close all tabs
 close-tab = Close tab
 close-tabs-to-the-right = Close tabs to the right
 collapse-all-folders-in-the-file = Collapse all folders in the file tree
 command-palette = Command palette
+comment-on-the-selection = Comment on the selection
+convert-drawing-to-math = Convert drawing to math
 convert-virtual-link-to-real-link = Convert virtual link to real link
 copy-iron-sheets-link = Copy iron-sheets link
 copy-path = Copy path
@@ -186,19 +245,21 @@ join-shared-note = Join shared note...
 larger-editor-and-preview-font = Larger editor and preview font
 larp-open-galaxy-graph = Larp: Open Galaxy graph
 larp-toggle-typewriter-mode = Larp: Toggle Typewriter mode
-live-collaboration-window = Live collaboration window
+live-collaboration-panel = Live collaboration panel
 live-preview-mode = Live preview mode
 move-file-to-trash = Move file to trash
 navigate-back = Navigate back
 navigate-forward = Navigate forward
 new-browser-tab = New browser tab
 new-tab = New tab
+new-terminal = New terminal
 new-untitled-note = New untitled note
 new-workspace = New workspace...
 new-workspace-2 = New workspace
 next-tab = Next tab
 no-note-to-open-yet = No note to open yet
 open-file = Open file...
+open-graph-view = Open graph view
 open-in-default-app = Open in default app
 open-random-note = Open random note
 open-snippets-folder = Open snippets folder
@@ -229,6 +290,7 @@ share-folder = Share folder...
 share-note = Share note
 share-this-note-s-folder = Share this note's folder
 show-calendar = Show calendar
+show-change-history = Show change history
 show-files = Show files
 show-git-changes = Show Git changes
 show-links = Show links
@@ -263,6 +325,7 @@ toggle-professional-mode = Toggle professional mode
 toggle-sidebar = Toggle sidebar
 toggle-synchronized-scrolling = Toggle synchronized scrolling
 toggle-typewriter-mode = Toggle typewriter mode
+undo-histories-and-the-file-change = Undo histories and the file-change list cleared
 undo-remove-folder = Undo remove folder
 unfold-all-headings = Unfold all headings
 workspace-name = Workspace name
@@ -286,6 +349,7 @@ path-is-a-folder = { $path } is a folder
 cannot-read-the-untitled-note = Cannot read the untitled note
 cannot-reload-error = Cannot reload: { $error }
 cannot-save-path-error = Cannot save { $path }: { $error }
+cannot-store-the-undo-history-error = Cannot store the undo history: { $error }
 current-folder = Current folder
 home-folder = Home folder
 name-add-typ-for-a-typst = Name (add .typ for a Typst note)
@@ -668,6 +732,7 @@ code-block-background-in-source-view = Code block background in Source view
 code-colour = Code colour
 code-highlighting = Code highlighting
 collaboration = Collaboration
+collaborators-carets-in-a-shared-note = Collaborators' carets in a shared note are also drawn in the Markdown preview, in their colours
 collapsed = Collapsed
 colors = Colors
 colour-files-from-the-snippets-folder = Colour files from the snippets folder, applied on top of the theme in name order
@@ -693,6 +758,8 @@ dark-mode-while-professional-mode-is = Dark mode while professional mode is on
 default-fonts-and-sizes = {"    "}Default fonts and sizes
 default-page-embed-height-px-0 = Default page embed height (px, 0 = natural)
 default-view-mode = Default view mode
+delete-the-copy = Delete the copy
+deletes-the-stored-undo-histories-the = Deletes the stored undo histories, the undo steps of the open notes and the list of file changes
 diagrams = Diagrams
 dictionary-folders = {"    "}Dictionary folders
 dot-files-and-folders-in-the = Dot files and folders in the tree
@@ -739,6 +806,17 @@ galaxy-solar-systems = {"    "}Galaxy solar systems
 general = General
 git = Git
 git-integration = Git integration
+graph-attachments-and-missing-notes = Graph: attachments and missing notes
+graph-colour-by-tag = Graph: colour by tag
+graph-colour-groups = Graph colour groups
+graph-show-orphans = Graph: show orphans
+graph-tag-gravity = Graph: tag gravity
+graph-view = Graph view
+graph-view-a-note-outside-every = Graph view: a note outside every colour group gets a fixed colour for its first tag
+graph-view-linked-files-that-are = Graph view: linked files that are not notes, and links to notes that do not exist yet
+graph-view-notes-with-the-same = Graph view: notes with the same first tag or colour group pull together
+graph-view-notes-without-links = Graph view: notes without links
+graph-view-one-group-per-line = Graph view: one group per line, a query and a colour, e.g. tag:project #f28e2b, path:journal #4e79a7 or a name part; the first matching group colours a note
 heading-colour = Heading colour
 headings-in-the-editor-and-the = Headings in the editor and the preview
 height-of-embedded-pdf-and-typst = Height of embedded PDF and Typst pages without a #height= or |WxH size; 0 keeps the page's own size
@@ -764,13 +842,16 @@ inline = Inline
 inline-code-and-fences-in-the = Inline code and fences in the editor
 inline-html = Inline HTML
 insert-spaces-for-tab = Insert spaces for Tab
+inside-a-popup-completes-typst-symbols = Inside $...$ a popup completes Typst symbols and functions or LaTeX commands; Tab or Enter accepts, Tab then jumps to the next placeholder
 installed-plugins = Installed plugins
 interface = Interface
 iron-sheets-links = iron-sheets links
 italic-text-in-the-editor = Italic text in the editor
 kanban-boards = Kanban boards
 keep-the-caret-line-at-a = Keep the caret line at a fixed height in the viewport when typing or moving the caret
+keep-the-copy = Keep the copy
 keep-the-tab-of-a-deleted = Keep the tab of a deleted note
+keep-undo-history-after-closing = Keep undo history after closing
 keyboard = Keyboard
 keyword-colour = Keyword colour
 keywords-in-the-editor = Keywords in the editor
@@ -820,6 +901,7 @@ match-case = {"    "}Match case
 match-headings = {"    "}Match headings
 match-words = {"    "}Match words
 math = Math
+math-autocomplete = Math autocomplete
 math-colour = Math colour
 math-in-the-editor = Math in the editor
 math-syntax = Math syntax
@@ -894,6 +976,7 @@ professional-mode-turns-larp-mode-off = Professional mode turns larp mode off
 professional-mode-turns-the-caret-trail = Professional mode turns the caret trail off
 professional-mode-uses-the-default-fonts = Professional mode uses the default fonts and font sizes
 professional-theme = {"    "}Professional theme
+program-a-new-terminal-runs-empty = Program a new terminal runs; empty: your default shell ($SHELL, on Windows PowerShell)
 quick-open-also-lists-folders-opening = Quick open also lists folders; opening one shows it in the file tree
 quote-colour = Quote colour
 quotes-file = Quotes file
@@ -931,6 +1014,7 @@ show-kbd-ctrl-kbd-as-a = Show <kbd>Ctrl</kbd> as a key and <sup>, <sub>, <mark>,
 show-line-numbers = Show line numbers
 show-non-note-files = Show non-note files
 show-open-random-note = Show 'Open random note'
+show-other-people-s-carets-in = Show other people's carets in the preview
 show-the-active-branch-and-dirty = Show the active branch and dirty count in the status bar, file status badges in the tree, and diff markers in the editor gutter (uses system git)
 shown-at-your-caret-in-shared = Shown at your caret in shared notes; empty = "Guest"
 shown-for-the-active-note = Shown for the active note
@@ -962,6 +1046,7 @@ status-bar-note-count = Status bar: note count
 status-bar-save-state = Status bar: save state
 status-bar-word-and-character-count = Status bar: word and character count
 status-bar-workspace-name = Status bar: workspace name
+stores-each-note-s-undo-steps = Stores each note's undo steps next to the cache, so Undo still works after a restart; used only while the note was not changed by another program. Off deletes the stored histories
 string-colour = String colour
 strings-in-the-editor = Strings in the editor
 strong-colour = Strong colour
@@ -979,6 +1064,8 @@ tab-bar = Tab bar
 tab-width = Tab width
 tag-colour = Tag colour
 tags-in-the-editor = Tags in the editor
+terminal = Terminal
+terminal-shell = Terminal shell
 text-file-for-the-new-tab-2 = Text file for the new-tab quotes, one per line, optional ' - author'; empty = built-in quotes
 text-size-of-the-interface-in = Text size of the interface in points; UI zoom scales everything on top
 text-that-matches-a-note-name = Text that matches a note name, title or alias is shown as a link in the editor (Ctrl+click) and in Preview (click). Nothing is written to the note and it is not a backlink; the command Convert virtual link to real link writes [[...]]
@@ -1011,7 +1098,6 @@ trail-width-fraction-of-caret-height = Trail width (fraction of caret height)
 typewriter-caret-height-fraction-of-viewport = Typewriter caret height (fraction of viewport)
 typewriter-mode = Typewriter mode
 typewriter-mode-2 = {"    "}Typewriter mode
-typing = Typing
 typing-or-adds-the-closing-one = Typing ( [ {"{"} " ' ` or $ adds the closing one
 typst = Typst
 typst-embeds-show = Typst embeds show
@@ -1049,6 +1135,8 @@ virtual-links-never-link-to-notes-2 = Virtual links: never link to notes in thes
 virtual-links-only-text-with-the = Virtual links: only text with the same upper and lower case as the note name
 virtual-links-shorter-names-in-characters = Virtual links: shorter names (in characters) are never matched
 what-clicking-a-symbol-inserts = What clicking a symbol inserts
+what-happens-to-your-copy-of = What happens to your copy of a note or folder someone stopped sharing with you
+when-a-host-stops-sharing = When a host stops sharing
 where-a-long-name-in-the = Where a long name in the file tree is shortened: 0 at the start, 100 at the end
 where-pasted-images-are-saved = Where pasted images are saved
 which-point-in-split-view-stays = Which point in split view stays aligned: the top of the pane or the caret line
@@ -1190,6 +1278,13 @@ save-failed = Save failed
 saving-2 = Saving…
 unsaved = Unsaved
 
+## crates/app-core/src/terminal.rs
+
+a-program-is-still-running-in = A program is still running in this terminal. Closing the tab ends it.
+close = Close
+close-terminal = Close terminal?
+the-shell-did-not-start = The shell did not start
+
 ## crates/app-core/src/theme_load.rs
 
 and-n-more = {" "}and { $n } more
@@ -1253,67 +1348,121 @@ no-native-file-dialog-available-using-2 = No native file dialog available; using
 no-system-font-for-script-installed = No system font for { $script } installed
 rescan = Rescan
 
-## crates/ui-egui/src/aux_window.rs
-
-close = Close
-
 ## crates/ui-egui/src/collab.rs
 
 active-shares = Active shares
+always-do-this = Always do this
+an-iron-sheets-join-link-with = An iron-sheets://join link with the ticket: opening it fills in the join field
 and-n-more-2 =
     { $n ->
         [one] and { $n } more
        *[other] and { $n } more
     }
+cancel = Cancel
 cannot-open-the-folder-dialog-error = Cannot open the folder dialog: { $error }
+changeable-in-settings-when-a-host = Changeable in Settings: When a host stops sharing
+chat = Chat
+chat-n = Chat ({ $n })
+chat-opens-when-someone-has-joined = Chat opens when someone has joined
 choose-the-folder-in-the-system = Choose the folder in the system file dialog
+click-to-open-the-comment = Click to open the comment
 closes-the-copies-and-deletes-the = Closes the copies and deletes the folder from the shared folder
 closes-the-copy-and-deletes-it = Closes the copy and deletes it from the shared folder
+comment = Comment
+comment-enter-posts-shift-enter-starts = Comment: Enter posts, Shift+Enter starts a new line
+comments-n = Comments ({ $n })
 connected-edits-sync-live = Connected: edits sync live
 connecting-to-the-host = Connecting to the host...
+copy-link = Copy link
+delete-copy = Delete copy
+delete-your-copy-of-the-folder = Delete your copy of the folder, or keep it as your own?
+delete-your-copy-of-the-note = Delete your copy of the note, or keep it as your own?
+everyone-in-this-share-sees-the = Everyone in this share sees the comments; they disappear when the share ends.
 everyone-who-joined-is-disconnected = Everyone who joined is disconnected
 failed-why = Failed: { $why }
 file-line-line = { $file }, line { $line }
+file-line-line-quote = { $file }, line { $line }: { $quote }
+follow = Follow
 go-to = Go to
+highlight = Highlight
+highlight-by-name = Highlight by { $name }
 hosting-you-share-this-folder = Hosting: you share this folder
 hosting-you-share-this-note = Hosting: you share this note
 join = Join
 join-a-share = Join a share
-join-a-shared-note-or-folder = Join a shared note or folder: paste its ticket
+join-a-shared-note-or-folder-2 = Join a shared note or folder: paste its ticket or its iron-sheets://join link
 joined-a-copy-of-someone-else = Joined: a copy of someone else's note
 joined-a-copy-of-someone-else-2 = Joined: a copy of someone else's folder
 joined-live = Joined live
+keep-copy = Keep copy
 leave = Leave
-live-collaboration = Live collaboration
+link-copied-whoever-opens-it-gets = Link copied: whoever opens it gets the join field filled in
+message-enter-sends-shift-enter-starts = Message: Enter sends, Shift+Enter starts a new line
 n-here =
     { $n ->
         [one] { $n } here
        *[other] { $n } here
+    }
+n-more-on-other-files-of =
+    { $n ->
+        [one] { $n } more on other files of this share
+       *[other] { $n } more on other files of this share
+    }
+n-of-at-most-max-bytes = { $n } of at most { $max } bytes
+n-replies =
+    { $n ->
+        [one] { $n } reply
+       *[other] { $n } replies
     }
 n-skipped =
     { $n ->
         [one] { $n } skipped
        *[other] { $n } skipped
     }
+n-unread-messages =
+    { $n ->
+        [one] { $n } unread message
+       *[other] { $n } unread messages
+    }
+new-comment = New comment
+no-messages-yet-chat-is-kept = No messages yet. Chat is kept in memory only, while this share runs: nothing is saved.
 no-shared-note-open = no shared note open
 nobody-has-joined-yet = nobody has joined yet
 notes-in-this-share = Notes in this share
 nothing-is-shared-share-a-note = Nothing is shared. Share a note or a folder above, or paste a ticket below to join one.
 nothing-is-shared-yet-share-a = Nothing is shared yet: share a note or a folder first
+open-the-note-name-is-on = Open the note { $name } is on and scroll with them
+or-scroll-yourself-or-press-esc = Or scroll yourself, or press Esc
+password = Password
+password-optional = Password (optional)
+password-protected-guests-need-the-ticket = Password protected: guests need the ticket and the password
+pdf-page-page = PDF page { $page }
+removes-the-comment-for-everyone-its = Removes the comment for everyone (its author or the host can)
+reply = Reply
+reply-enter-sends = Reply: Enter sends
+resolve = Resolve
 role-with-names = { $role }, with { $names }
+send = Send
 send-it-to-the-people-you = Send it to the people you want to edit with
 share = Share
 share-folder-2 = Share folder
+share-this-folder-live-set-a = Share this folder live; set a password in the collaboration panel first if you want one
 share-this-note = Share this note
+share-this-note-live-set-a = Share this note live; set a password in the collaboration panel first if you want one
 shared-live-by-you = Shared live by you
 show-name-s-caret = Show { $name }'s caret
 starting-the-network = Starting the network...
+stop-following = Stop following
 stop-sharing = Stop sharing
 stopped-at-the-limit-of-max = stopped at the limit of { $max }
+the-commented-text-is-not-here = (the commented text is not here yet)
 the-host-left-why-edits-made = The host left ({ $why }). Edits made now are merged on reconnect.
+the-host-stopped-sharing-delete-your = The host stopped sharing. Delete your copy or keep it as your own.
 the-others-have-not-said-who = (the others have not said who they are yet)
 the-ticket-is-a-password-everyone = The ticket is a password: everyone who has it can join and edit this note while you share it. It holds your IP addresses. Stop sharing is the only way to revoke it; Retry keeps it valid.
 ticket-copied-send-it-to-the = Ticket copied: send it to the people you want to edit with
+used-by-the-next-share-guests = Used by the next share. Guests need it besides the ticket: tell it another way than the ticket
+visible-to-everyone-in-the-share = Visible to everyone in the share while it runs; it disappears when the share ends.
 waiting-for-someone-to-join-with = Waiting for someone to join with the ticket
 you = You
 you-me = You ({ $me })
@@ -1328,7 +1477,6 @@ copied-as-file = Copied as file
 add-folder-to-workspace-2 = Add folder to workspace
 add-this-extension-to-the-list = Add this extension to the list
 browse = Browse…
-cancel = Cancel
 choose-the-place-in-the-system = Choose the place in the system file dialog
 do-not-show-again = Do not show again
 file-extension = File extension
@@ -1386,7 +1534,6 @@ delete-column = Delete column
 delete-row = Delete row
 format = Format
 format-table = Format table
-highlight = Highlight
 insert-column-left = Insert column left
 insert-column-right = Insert column right
 insert-link = Insert link
@@ -1399,7 +1546,6 @@ no-alignment = No alignment
 no-suggestions = No suggestions
 open-in-new-tab = Open in new tab
 open-link = Open link
-paste = Paste
 paste-as-plain-text = Paste as plain text
 select-all = Select all
 strikethrough = Strikethrough
@@ -1437,7 +1583,6 @@ next = Next
 previous = Previous
 regular-expression = Regular expression
 replace = Replace…
-replace-2 = Replace
 replace-all = Replace all
 replace-with = Replace with
 show-hide-replace = Show/hide replace
@@ -1470,7 +1615,6 @@ the-attachment-folder-must-be-an = The attachment folder must be an absolute pat
 
 ## crates/ui-egui/src/editor/view.rs
 
-edit-refused-error = Edit refused: { $error }
 live-preview-is-off-above-size = Live preview is off above { $size } KB (the highlight limit): the note is shown as source
 note-editor = Note editor
 paste-refused-size-mb-is-above = Paste refused: { $size } MB is above the { $limit } MB limit
@@ -1567,6 +1711,30 @@ the-file-is-new-there-is = The file is new: there is nothing to revert to
 the-file-is-not-in-the = The file is not in the index yet: stage the file first
 unstage-hunk-u = Unstage hunk (U)
 
+## crates/ui-egui/src/graph.rs
+
+attachments-and-missing-notes = Attachments and missing notes
+click-to-open-ctrl-click-in = Click to open, Ctrl+click in a new tab; drag to pin, right-click to release
+depth = Depth
+filter-name-tag-x-path-x = Filter: name, tag:x, path:x
+global = Global
+graph-notes-nodes-links-links = Graph: { $notes } nodes, { $links } links
+indexing-notes = Indexing notes…
+laying-out-the-graph = Laying out the graph…
+local = Local
+missing-note-click-to-create-it = Missing note: click to create it
+no-folders-in-this-workspace-add = No folders in this workspace: add one to see its notes
+no-links-between-notes-yet-turn = No links between notes yet: turn on Orphans to see every note
+no-links-between-these-notes-yet = No links between these notes yet
+no-notes-in-this-workspace = No notes in this workspace
+no-notes-match-the-filter = No notes match the filter
+open-a-note-to-see-its = Open a note to see its local graph
+orphans = Orphans
+tag-colours = Tag colours
+tag-gravity = Tag gravity
+the-graph-view-could-not-start = The graph view could not start its worker: { $error }
+the-graph-view-could-not-start-2 = The graph view could not start
+
 ## crates/ui-egui/src/image_grip.rs
 
 resize-image = Resize image
@@ -1652,6 +1820,7 @@ actual-size-100 = Actual size (100%)
 cannot-start-pdf-renderer-error = Cannot start PDF renderer: { $error }
 copy-link-to-page = Copy link to page
 copy-link-to-selection = Copy link to selection
+everyone-in-the-share-who-has = Everyone in the share who has this PDF sees it
 find-in-pdf = Find in PDF
 fit-height = Fit height
 fit-page-height-to-pane = Fit page height to pane
@@ -1676,6 +1845,14 @@ previous-page = Previous page
 this-pdf-has-no-text-layer = This PDF has no text layer (for example a scan), so there is nothing to search
 thumbnails = Thumbnails
 toggle-page-thumbnails = Toggle page thumbnails
+
+## crates/ui-egui/src/plugin_pane.rs
+
+no-plugin-provides-the-pane-pane = No plugin provides the pane { $pane }
+plugin-name-is-not-enabled = Plugin { $name } is not enabled
+reading-the-plugins-folder = Reading the plugins folder...
+reload = Reload
+settings-plugins = Settings > Plugins
 
 ## crates/ui-egui/src/preview/excalidraw.rs
 
@@ -1788,7 +1965,6 @@ choose-with-the-system-file-dialog = Choose with the system file dialog
 clear = Clear
 clear-the-search = Clear the search
 click-to-edit = Click to edit
-command = Command
 commands-bound-to-shortcut = Commands bound to { $shortcut }
 conflict-shortcut-is-used-by-commands = Conflict: { $shortcut } is used by { $commands }
 default = Default
@@ -1849,11 +2025,9 @@ professional-mode-is-on-appearance-settings = Professional mode is on: appearanc
 read = read
 read-notes = read notes
 read-the-theme-and-snippet-files = Read the theme and snippet files again
-reading-the-plugins-folder = Reading the plugins folder...
 reading-the-word-list = Reading the word list...
 record = Record
 record-a-shortcut-for-command = Record a shortcut for { $command }
-reload = Reload
 remove-item = Remove { $item }
 remove-shortcut-from-command = Remove { $shortcut } from { $command }
 removing-id = Removing { $id }…
@@ -1943,8 +2117,7 @@ order = Order
 remove-folder-from-workspace = Remove folder from workspace
 rename-2 = Rename...
 reveal-active-note = Reveal active note
-share-folder-live = Share folder live
-share-note-live = Share note live
+share-2 = Share...
 show-only-this-folder = Show only this folder
 show-the-whole-tree-esc = Show the whole tree (Esc)
 sort = Sort
@@ -2008,6 +2181,42 @@ unstage-name = Unstage { $name }
 working-tree-clean-nothing-to-commit = Working tree clean. Nothing to commit.
 your-git-version-is-old-update = Your git { $version } is old; update it yourself if you see problems.
 
+## crates/ui-egui/src/sidebar/history.rs
+
+cannot-read-the-file-history-error = Cannot read the file history: { $error }
+cannot-rebuild-this-step = Cannot rebuild this step.
+copies-the-added-lines = Copies the added lines
+created-name = Created { $name }
+created-renamed-and-deleted-files = Created, renamed and deleted files
+file-changes = File changes
+from-line-line = From line { $line }
+keeps-all-later-edits-delete-in = Keeps all later edits; Delete in the list does the same
+loading-the-file-history = Loading the file history…
+loading-the-note = Loading the note…
+loading-the-stored-undo-history = Loading the stored undo history…
+moved-name-to-the-trash = Moved { $name } to the trash
+name-was-deleted-outside = { $name } was deleted outside
+no-file-changes-recorded-yet-creating = No file changes recorded yet: creating, renaming and deleting notes shows up here.
+no-undo-steps-yet-edits-of = No undo steps yet: edits of this note show up here.
+now-the-current-text = Now: the current text
+older-steps-discarded-the-file-was = Older steps discarded: the file was changed by another program ({ $when })
+open-2 = Open
+rebuilding-this-step = Rebuilding this step…
+redo-up-to-here = Redo up to here
+rename-back = Rename back
+renamed-from-to-to = Renamed { $from } to { $to }
+replaces-the-note-with-its-text = Replaces the note with its text right after this step, as one new edit
+restore-from-trash = Restore from trash
+restore-this-version = Restore this version
+restored-name = Restored { $name }
+restoring-from-the-trash = Restoring from the trash…
+this-note-s-undo-steps-are = This note's undo steps are kept by the collaboration session.
+timeline = Timeline
+undo-steps-of-the-open-note = Undo steps of the open note
+undo-this-step = Undo this step
+undone = Undone:{" "}
+working-out-which-steps-to-undo = Working out which steps to undo…
+
 ## crates/ui-egui/src/sidebar/links.rs
 
 no-note-with-this-name-in = No note with this name in the workspace
@@ -2016,15 +2225,20 @@ no-note-with-this-name-in = No note with this name in the workspace
 
 changes-commit-push-and-pull = Changes, commit, push and pull
 find-a-typst-symbol = Find a Typst symbol
+graph = Graph
 headings-of-the-open-note = Headings of the open note
 links-and-backlinks-of-the-open = Links and backlinks of the open note
+live-collaboration = Live collaboration
 month-grid-and-daily-notes = Month grid and daily notes
 more-views = More views
+notes-and-their-links-coloured-by = Notes and their links, coloured by tag
 outline = Outline
 panels-of-your-plugins = Panels of your plugins
 search = Search
 search-the-workspace = Search the workspace
+share-notes-live-join-shares-follow = Share notes live, join shares, follow people
 symbols = Symbols
+undo-steps-of-the-open-note-2 = Undo steps of the open note and file changes
 
 ## crates/ui-egui/src/sidebar/outline.rs
 
@@ -2036,7 +2250,6 @@ no-headings = No headings.
 
 no-plugin-panels = No plugin panels
 no-rows-yet = No rows yet
-settings-plugins = Settings > Plugins
 
 ## crates/ui-egui/src/sidebar/search.rs
 
@@ -2055,6 +2268,7 @@ loading-image = Loading image
 
 add-folder-2 = Add folder...
 changed-on-disk = Changed on disk
+click-scroll-or-press-esc-to = Click, scroll or press Esc to stop following
 click-to-switch-branch = Click to switch branch
 close-notification = Close notification
 close-the-tab = Close the tab
@@ -2063,6 +2277,7 @@ deleted-on-disk = Deleted on disk
 detached-head = {" "}(detached HEAD)
 dismiss-error = Dismiss error
 editing-with-you-names = Editing with you: { $names }
+following-name = Following { $name }
 git-branch-branch-note-repo-repo = Git branch: { $branch }{ $note }{"\u000A"}Repo: { $repo }{"\u000A"}Status: { $status }
 git-unavailable = Git unavailable
 keep = Keep
@@ -2119,6 +2334,7 @@ new-note-2 = New note...
 new-tab-click-to-use-it = New tab: click to use it
 open-in-system-browser = Open in system browser
 open-tabs = Open tabs
+plugins-are-not-in-this-build = Plugins are not in this build
 preview-only = Preview only
 recent-notes = Recent notes
 right-half = Right half
@@ -2128,6 +2344,16 @@ sync = Sync
 sync-scrolling = Sync scrolling
 this-workspace-has-no-folders-yet = This workspace has no folders yet
 view-mode = View mode
+
+## crates/ui-egui/src/terminal.rs
+
+could-not-start-the-shell = Could not start the shell
+or-press-enter = or press Enter
+restart = Restart
+settings-general-terminal-shell-picks-another = Settings > General > Terminal shell picks another program
+starting-shell = Starting shell...
+the-shell-exited = The shell exited
+the-shell-exited-with-code-code = The shell exited with code { $code }
 
 ## crates/ui-egui/src/theme.rs
 
@@ -2141,6 +2367,56 @@ not-a-ttf-or-otf-font = not a TTF or OTF font
 maximize = Maximize
 minimize = Minimize
 restore = Restore
+
+## crates/ui-egui/src/to_math.rs
+
+all = All
+alternatives = Alternatives:
+cannot-insert-into-the-drawing-error = Cannot insert into the drawing: { $error }
+cannot-open-path-to-insert-the = Cannot open { $path } to insert the formula
+click-a-symbol-to-correct-it = Click a symbol to correct it:
+click-elements = Click elements
+click-strokes-to-select-them = Click strokes to select them
+convert = Convert
+convert-all-to-math = Convert all to math
+convert-handwritten-math-to-typst-or = Convert handwritten math to Typst or LaTeX
+convert-to-math = Convert to math
+convert-to-math-2 = Convert to math:
+convert-to-math-click-elements = Convert to math: click elements
+convert-to-math-lasso = Convert to math: lasso
+convert-to-math-rectangle = Convert to math: rectangle
+copied-the-formula = Copied the formula
+copy-only-the-math-without-enter = Copy only the math, without $ (Enter)
+copy-strokes-as-a-test-fixture = Copy strokes as a test fixture
+drag-a-rectangle-around-the-formula = Drag a rectangle around the formula
+draw-a-loop-around-the-formula = Draw a loop around the formula
+end-of-the-note = (end of the note)
+heading-not-found-inserted-the-formula = Heading not found; inserted the formula at the end of the note
+insert = Insert
+insert-into-drawing = Insert into drawing
+insert-into-note = Insert into note...
+inserted-the-formula-into-the-drawing = Inserted the formula into the drawing
+inserted-the-formula-into-the-note = Inserted the formula into the note
+lasso = Lasso
+no-math-preview-in-this-build = No math preview in this build
+note = Note:
+nothing-recognised = Nothing recognised
+preview-error = Preview: { $error }
+reading-the-drawing = Reading the drawing...
+recognise-again = Recognise again
+recognising = Recognising...
+recognition-data = Recognition data
+recognition-failed-error = Recognition failed: { $error }
+rectangle = Rectangle
+select-again = Select again
+select-handwritten-strokes-or-text-in = Select handwritten strokes or text in the drawing, then convert again.
+the-drawing-changed-meanwhile-insert-again = The drawing changed meanwhile; insert again
+the-drawing-is-closed-open-it = The drawing is closed; open it again to insert the formula
+the-drawing-reader-stopped = the drawing reader stopped
+the-recognizer-stopped = the recognizer stopped
+to-math = To math
+type-a-note-name = Type a note name
+under-heading = Under heading:
 
 ## crates/ui-egui/src/typst_ui/preview.rs
 

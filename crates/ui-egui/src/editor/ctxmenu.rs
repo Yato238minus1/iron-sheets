@@ -104,6 +104,8 @@ struct Picked {
     cut: bool,
     open: Option<bool>,
     app_link: bool,
+    #[cfg(feature = "collab")]
+    comment: bool,
     #[cfg(feature = "spell")]
     add_word: Option<String>,
 }
@@ -197,6 +199,8 @@ pub fn show(
             .data(|d| d.get_temp::<bool>(in_table_id()))
             .unwrap_or(false);
     let untitled = state.tabs.is_untitled(&path);
+    #[cfg(feature = "collab")]
+    let shared = crate::collab::session_of(state, &path).is_some();
     let mut p = Picked::default();
     crate::anim::context_menu(
         &out.response,
@@ -221,6 +225,10 @@ pub fn show(
             );
             p.select_all = item(ui, true, tr("Select all"), "Ctrl+A".into());
             p.app_link = !untitled && item(ui, true, tr("Copy iron-sheets link"), String::new());
+            #[cfg(feature = "collab")]
+            if shared {
+                p.comment = item(ui, has_sel, tr("Comment"), String::new());
+            }
             if markdown && editable {
                 markdown_items(ui, &state.keymap, &doc.text, &sel, in_table, &mut p);
             }
@@ -267,7 +275,13 @@ pub fn show(
     }
     let acted =
         p.cut || p.copy || p.paste || p.paste_plain || p.select_all || p.op.is_some() || p.table_op.is_some();
-    if p.app_link {
+    #[cfg(feature = "collab")]
+    if p.comment {
+        state.commands.push(Command::Collab(
+            iron_sheets_app_core::collab::session::Op::StartComment,
+        ));
+    }
+        if p.app_link {
         state.commands.push(Command::CopyAppLink {
             path: path.clone(),
             at_caret: true,

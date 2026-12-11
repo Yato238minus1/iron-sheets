@@ -1,0 +1,23 @@
+[package]
+name = "sample-chess"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+iron-sheets-plugin-sdk = { path = "../sdk" }
+shakmaty = { version = "=0.30.1", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

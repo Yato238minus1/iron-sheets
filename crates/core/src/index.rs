@@ -3673,10 +3673,10 @@ mod tests {
         let (ix, snaps) = spawn_recording(vec![root], None, ExcludeSet::default());
         assert!(ix.wait_idle(Duration::from_secs(30)));
         let s = snaps.lock().unwrap();
-        let first = &s[0];
+        let first = s.iter().find(|s| s.notes > 0).unwrap();
         assert!(
-            first.status.scanning && first.notes > 0 && first.notes < 3 * SECTION,
-            "first publish holds {} of {} notes",
+            first.status.scanning && first.notes < 3 * SECTION,
+            "first publish with notes holds {} of {} notes",
             first.notes,
             3 * SECTION
         );

@@ -29,9 +29,10 @@ fn removed_folder_can_be_undone_from_the_toast() {
     st.commands.push(Command::RemoveRoot(0));
     settle(&mut h);
     {
-        let st = &h.state_mut().app().state;
+        let st = &mut h.state_mut().app().state;
         assert_eq!(st.workspace.roots, vec![fx.journal()]);
-        assert!(st.notice.is_some());
+        let notice = st.notice.as_mut().expect("toast shown");
+        notice.until = std::time::Instant::now() + std::time::Duration::from_secs(600);
     }
     h.get_by_label_contains("Removed notes from workspace");
     shot(&mut h, "tree_ux_toast");

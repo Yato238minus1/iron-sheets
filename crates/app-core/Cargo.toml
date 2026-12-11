@@ -35,15 +35,19 @@ spell = ["dep:spellbook"]
 # Settings > Extensions: download Hunspell dictionaries from a pinned LibreOffice dictionaries tag (ureq, as typst-kit uses it).
 spell-download = ["spell", "dep:ureq"]
 # Update check against the latest GitHub release, download with SHA-256 check and in-place replacement of the executable.
-updater = ["dep:ureq", "dep:serde_json", "dep:sha2"]
+updater = ["dep:ureq", "dep:serde_json"]
 # New-tab quotes (built-in list, quotes file, Settings rows). Off by default.
 quotes = []
 # Browser tabs: pages in a separate helper window process (the app binary in helper mode); this crate links no WebKit. Off by default.
-webview = ["dep:serde", "dep:serde_json"]
+webview = ["dep:serde_json"]
 # Live collaboration on one note: a yrs (Yjs CRDT) mirror of the document (docs/plans/collaboration.md). Off by default.
-collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:postcard", "dep:getrandom"]
+collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:getrandom", "dep:ring"]
 # Sandboxed WASM plugins from `<config>/plugins` (docs/plans/plugins.md). Off by default.
-plugins = ["dep:wasmi", "dep:serde", "dep:serde_json"]
+plugins = ["dep:wasmi", "dep:serde_json"]
+# Integrated terminal tabs: VT emulation, scrollback and the PTY (ConPTY on Windows) from alacritty_terminal.
+terminal = ["dep:alacritty_terminal", "dep:libc"]
+# Graph view of notes and links (layout in iron-sheets-core, worker and model here).
+graph = ["dep:rayon"]
 # Built-in PDF viewer classification (forwarded to iron-sheets-core).
 pdf-view = ["iron-sheets-core/pdf-view"]
 
@@ -63,31 +67,41 @@ memchr = { workspace = true }
 spellbook = { version = "0.4.2", optional = true }
 # HTTPS for dictionary downloads; same version and TLS backend as typst-kit's package downloads, so nothing new is compiled.
 ureq = { version = "2.12", default-features = false, features = ["native-tls", "gzip"], optional = true }
-# SHA-256 of downloaded updates; the version iroh's ed25519-dalek already locks.
-sha2 = { version = "0.11", default-features = false, optional = true }
+# SHA-256 of downloaded updates and of the text an undo history ends at; the version iroh's ed25519-dalek already locks.
+sha2 = { version = "0.11", default-features = false }
 crossbeam-channel = { workspace = true }
+# The graph layout's own thread pool (feature `graph`); already in the tree through iron-sheets-core.
+rayon = { workspace = true, optional = true }
 # Word boundaries for Ctrl+Backspace/Delete (already in the tree through egui; same rules as its TextEdit).
 unicode-segmentation = "1"
 parking_lot = { workspace = true }
 rustc-hash = { workspace = true }
-# The browser helper's line protocol (already in the tree through iron-sheets-core).
-serde = { workspace = true, optional = true }
+# The browser helper's line protocol and the stored undo histories (already in the tree through iron-sheets-core).
+serde = { workspace = true }
 serde_json = { workspace = true, optional = true }
 # Yjs CRDT port, pure Rust, MIT.
 yrs = { version = "0.28.2", features = ["sync"], optional = true } # sync: updates decoded on the network threads are Send
 # P2P QUIC (dial by public key, hole punching, relay fallback) for `collab`; ring TLS, no metrics or port mapping.
 iroh = { version = "1.5.0", default-features = false, features = ["tls-ring"], optional = true }
+# The share password: PBKDF2 key and HMAC proof bound to the QUIC session; the ring iroh's TLS already uses.
+ring = { version = "0.17.14", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"], optional = true }
-# The share ticket's endpoint address (iroh's serde types) and its random note id and token.
-postcard = { workspace = true, optional = true }
+# Stored undo histories; the share ticket's endpoint address (iroh's serde types).
+postcard = { workspace = true }
 getrandom = { version = "0.4", optional = true }
 wasmi = { workspace = true, optional = true }
+# Terminal emulator and PTY, pure Rust (Apache-2.0); pinned, its API changes between 0.x releases.
+alacritty_terminal = { version = "=0.26.0", optional = true }
 
 # Project Fluent (Mozilla): the German catalogue is parsed once, on the first switch to German. Apache-2.0 / MIT.
 fluent-bundle = { version = "0.16", optional = true }
 fluent-syntax = { version = "0.12", optional = true }
 # The system language for Settings > Language "Automatic" (already in the tree through egui_system_font_provider).
 sys-locale = { version = "0.3.2", optional = true }
+
+# The terminal's busy check (`tcgetpgrp` on the PTY); already in the tree through alacritty_terminal and std users.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

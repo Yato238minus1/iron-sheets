@@ -15,7 +15,7 @@ cargo test -p iron-sheets --test it           # UI tests only (screenshots in ta
 cargo clippy --workspace --all-targets        # lint (workspace lints in the root Cargo.toml)
 cargo fmt --all
 scripts/check-features.sh [feature...]        # cargo check of each optional feature, alone and left out
-cargo check -p iron-sheets --target x86_64-pc-windows-msvc   # Windows type-check (Typst needs the clang-cl setup in AGENTS.md)
+cargo check -p iron-sheets --target x86_64-pc-windows-msvc   # Windows type-check (from Linux, Typst needs a C toolchain: see AGENTS.md)
 ```
 
 Perf tests run at release speed with the `perf` profile. Build once, then run the binary directly so each run skips cargo:

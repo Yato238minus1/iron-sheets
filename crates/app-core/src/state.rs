@@ -38,8 +38,13 @@ pub enum SidebarView {
     Git,
     #[cfg(feature = "calendar")]
     Calendar,
+    History,
     #[cfg(feature = "plugins")]
     Plugins,
+    #[cfg(feature = "collab")]
+    Collab,
+    #[cfg(feature = "graph")]
+    Graph,
 }
 
 impl SidebarView {
@@ -53,8 +58,13 @@ impl SidebarView {
         SidebarView::Git,
         #[cfg(feature = "calendar")]
         SidebarView::Calendar,
+        SidebarView::History,
         #[cfg(feature = "plugins")]
         SidebarView::Plugins,
+        #[cfg(feature = "collab")]
+        SidebarView::Collab,
+        #[cfg(feature = "graph")]
+        SidebarView::Graph,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -68,14 +78,20 @@ impl SidebarView {
             SidebarView::Git => "git",
             #[cfg(feature = "calendar")]
             SidebarView::Calendar => "calendar",
+            SidebarView::History => "history",
             #[cfg(feature = "plugins")]
             SidebarView::Plugins => "plugins",
+            #[cfg(feature = "collab")]
+            SidebarView::Collab => "collab",
+            #[cfg(feature = "graph")]
+            SidebarView::Graph => "graph",
         }
     }
 
     pub const TAB_BASE: u64 = u64::MAX - 0xFF;
-    const STABLE: [&'static str; 8] = [
-        "files", "search", "outline", "links", "symbols", "git", "calendar", "plugins",
+    const STABLE: [&'static str; 11] = [
+        "files", "search", "outline", "links", "symbols", "git", "calendar", "plugins", "collab",
+        "history", "graph",
     ];
 
     pub fn tab_id(self) -> u64 {
@@ -222,6 +238,7 @@ pub struct AppState<U = ()> {
     pub link_registration: Option<Receiver<Result<(), String>>>,
     pub pending_trash: usize,
     pub copies: crate::command::CopyJobs,
+    pub journal: crate::change_history::Journal,
     #[cfg(feature = "calendar")]
     pub daily: crate::calendar::DailyJobs,
     pub pending_move: Option<crate::sidebar::moves::Pending>,
@@ -266,6 +283,8 @@ pub struct AppState<U = ()> {
     pub dock_restore: Option<DockLayout>,
     #[cfg(feature = "webview")]
     pub web: crate::webview::Browser,
+    #[cfg(feature = "terminal")]
+    pub terms: crate::terminal::Terminals,
     #[cfg(feature = "collab")]
     pub collab: crate::collab::session::Collab,
     #[cfg(feature = "updater")]
@@ -595,6 +614,7 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) trash_rx: &'a mut Receiver<(PathBuf, std::io::Result<()>)>,
     pub(crate) pending_trash: &'a mut usize,
     pub(crate) copies: &'a mut crate::command::CopyJobs,
+    pub(crate) journal: &'a mut crate::change_history::Journal,
     #[cfg(feature = "calendar")]
     pub(crate) daily: &'a mut crate::calendar::DailyJobs,
     pub(crate) pending_move: &'a mut Option<crate::sidebar::moves::Pending>,
@@ -705,6 +725,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         ))
     };
     let untitled_dir = dirs.untitled_dir();
+    let dirs_cache_history = dirs.cache.join("history");
     #[cfg(feature = "webview")]
     let dirs_cache_webview = dirs.cache.join("webview");
     let (relink_tx, relink_rx) = unbounded();
@@ -729,6 +750,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         link_registration: None,
         pending_trash: 0,
         copies: Default::default(),
+        journal: crate::change_history::Journal::new(dirs_cache_history),
         #[cfg(feature = "calendar")]
         daily: Default::default(),
         pending_move: None,
@@ -776,6 +798,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         dock_restore: None,
         #[cfg(feature = "webview")]
         web: crate::webview::Browser::new(dirs_cache_webview),
+        #[cfg(feature = "terminal")]
+        terms: Default::default(),
         #[cfg(feature = "collab")]
         collab: Default::default(),
         #[cfg(feature = "updater")]
@@ -836,6 +860,7 @@ impl AppState<()> {
             link_registration: self.link_registration,
             pending_trash: self.pending_trash,
             copies: self.copies,
+            journal: self.journal,
             #[cfg(feature = "calendar")]
             daily: self.daily,
             pending_move: self.pending_move,
@@ -880,6 +905,8 @@ impl AppState<()> {
             dock_restore: self.dock_restore,
             #[cfg(feature = "webview")]
             web: self.web,
+            #[cfg(feature = "terminal")]
+            terms: self.terms,
             #[cfg(feature = "collab")]
             collab: self.collab,
             #[cfg(feature = "updater")]
@@ -898,7 +925,10 @@ fn is_blank_untitled_parts(tabs: &Tabs, docs: &DocStore, path: &Path) -> bool {
 }
 
 fn stored_parts(tabs: &Tabs, docs: &DocStore, t: &crate::tabs::Tab) -> bool {
-    t.web.is_some() || t.galaxy || (!t.is_empty() && !is_blank_untitled_parts(tabs, docs, &t.path))
+    t.web.is_some()
+        || t.galaxy
+        || t.pane.is_some()
+        || (!t.is_empty() && !is_blank_untitled_parts(tabs, docs, &t.path))
 }
 
 fn session_parts(
@@ -951,6 +981,7 @@ fn session_parts(
                 blocks_x: t.preview_scroll.blocks_x.clone(),
                 url: t.web.as_ref().map(|w| w.url.clone()),
                 galaxy: t.galaxy,
+                pane: t.pane.clone(),
                 history: if t.history.len() > 1 {
                     t.history.clone()
                 } else {
@@ -989,6 +1020,7 @@ fn compute_session_sig_parts(
         (t.view as u8).hash(&mut h);
         t.web.as_ref().map(|w| &w.url).hash(&mut h);
         t.galaxy.hash(&mut h);
+        t.pane.hash(&mut h);
         t.split_ratio.to_bits().hash(&mut h);
         (t.split_modes.0 as u8, t.split_modes.1 as u8).hash(&mut h);
         if let Some(p) = t.pdf {
@@ -1059,7 +1091,11 @@ impl CoreMut<'_> {
         *self.removed_root = None;
         *self.notice = None;
         let untitled_dir = self.tabs.untitled_dir.clone();
+        let undo = self.docs.undo_dir().map(Path::to_path_buf);
+        let gate = self.docs.undo_gate.clone();
         *self.docs = DocStore::new(untitled_dir.clone());
+        self.docs.undo_gate = gate;
+        self.docs.set_undo_dir(undo, self.waker);
         *self.tabs = Tabs::new(untitled_dir);
         *self.workspace = ws;
         self.start_runtime();
@@ -1164,6 +1200,7 @@ impl CoreMut<'_> {
                 title: String::new(),
             });
             tab.galaxy = t.galaxy;
+            tab.pane.clone_from(&t.pane);
             if !t.history.is_empty() {
                 tab.set_history(t.history.clone(), Vec::new(), t.hist_pos);
             }
@@ -1402,6 +1439,7 @@ impl<U> AppState<U> {
             trash_rx: &mut self.trash_rx,
             pending_trash: &mut self.pending_trash,
             copies: &mut self.copies,
+            journal: &mut self.journal,
             #[cfg(feature = "calendar")]
             daily: &mut self.daily,
             pending_move: &mut self.pending_move,
@@ -1735,6 +1773,38 @@ mod tests {
                 None
             )
         );
+    }
+
+    #[test]
+    fn a_plugin_pane_tab_survives_a_restart_and_is_never_reused_for_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, root) = (dir.path().join("home"), dir.path().join("vault"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), "a").unwrap();
+        let opts = || {
+            let mut o = AppOptions::new(AppDirs::at(&home));
+            o.paths = vec![root.clone()];
+            o.workspace = Some("Pane".into());
+            o
+        };
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let i = st
+            .tabs
+            .push_tab(std::path::PathBuf::new(), ViewMode::Source, false);
+        st.tabs.tabs[i].pane = Some("chess/board".into());
+        st.tabs.active = Some(i);
+        let sig = st.compute_session_sig();
+        st.tabs.tabs[i].pane = Some("chess/other".into());
+        assert_ne!(st.compute_session_sig(), sig);
+        st.tabs.tabs[i].pane = Some("chess/board".into());
+        st.tabs.open(&root.join("a.md"), false, false, ViewMode::Source);
+        assert_eq!(st.tabs.tabs[i].pane.as_deref(), Some("chess/board"));
+        assert!(st.tabs.tabs[i].is_empty());
+        st.flush_session();
+        drop(st);
+        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let panes: Vec<_> = st.tabs.tabs.iter().filter_map(|t| t.pane.as_deref()).collect();
+        assert_eq!(panes, ["chess/board"]);
     }
 
     #[test]

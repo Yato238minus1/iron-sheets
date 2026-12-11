@@ -5,7 +5,7 @@ use yrs::StickyIndex;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 5;
 pub const MAX_FRAME: usize = MAX_UPDATE_BYTES + 64;
 const TICKET_PREFIX: &str = "iron-sheets-share-2-";
 const OLD_TICKET_PREFIX: &str = "iron-sheets-share-1-";
@@ -17,6 +17,12 @@ const REFUSED: u8 = 4;
 const PRESENCE: u8 = 5;
 const LEFT: u8 = 6;
 const FILES: u8 = 7;
+const ENDED: u8 = 8;
+const CHAT: u8 = 9;
+const COMMENT: u8 = 10;
+pub const MAX_TEXT: usize = 2000;
+pub const MAX_RECTS: usize = 64;
+const MAX_COORD: f32 = 100_000.0;
 pub const MAX_PRESENCE: usize = 1024;
 pub const MAX_NAME: usize = 40;
 pub const MAX_FILES: usize = 2000;
@@ -29,11 +35,64 @@ pub struct Presence {
     pub name: String,
     pub color: [u8; 3],
     pub item: Option<u32>,
+    pub top: Option<u32>,
     pub sel: Option<(StickyIndex, StickyIndex)>,
 }
 
+fn hidden(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+pub fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if matches!(c, '\u{2028}' | '\u{2029}') { '\n' } else { c })
+        .filter(|&c| {
+            (c == '\n' || !c.is_control())
+                && c != '\u{061C}'
+                && (!hidden(c) || matches!(c, '\u{200C}' | '\u{200D}'))
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+pub fn clean_text(text: &str) -> String {
+    let mut t = clean(text);
+    if t.len() > MAX_TEXT {
+        let mut n = MAX_TEXT;
+        while !t.is_char_boundary(n) {
+            n -= 1;
+        }
+        t.truncate(n);
+    }
+    t
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub from: u64,
+    pub name: String,
+    pub color: [u8; 3],
+    pub at: u64,
+    pub text: String,
+}
+
+pub type Rects = Vec<(u32, [f32; 4])>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Anchor {
+    Text(u32, StickyIndex, StickyIndex),
+    Pdf([u8; 32], Rects),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommentOp {
+    New(u64, Anchor, Note),
+    Reply(u64, Note),
+    Resolve(u64),
+}
+
 pub fn clean_name(name: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
     let n: String = name
         .chars()
         .filter(|&c| !c.is_control() && !hidden(c))
@@ -62,12 +121,13 @@ pub fn color_of(id: u64) -> [u8; 3] {
     PALETTE[(id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61) as usize]
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
     Hello {
         version: u8,
         note: [u8; 16],
         token: [u8; 16],
+        proof: [u8; 32],
     },
     Sv(u32, Vec<u8>),
     Update(u32, Vec<u8>),
@@ -75,6 +135,9 @@ pub enum Frame {
     Refused(String),
     Presence(Presence),
     Left(u64),
+    Ended(Option<u32>),
+    Chat(Note),
+    Comment(CommentOp),
 }
 
 #[derive(Debug)]
@@ -90,6 +153,9 @@ pub enum Incoming {
     Refused(String),
     Presence(Presence),
     Left(u64),
+    Ended(Option<u32>),
+    Chat(Note),
+    Comment(CommentOp),
 }
 
 fn with_item(item: u32, b: &[u8]) -> std::borrow::Cow<'static, [u8]> {
@@ -103,13 +169,18 @@ impl Frame {
                 version,
                 note,
                 token,
-            } => (HELLO, [&[*version][..], note, token].concat().into()),
+                proof,
+            } => (HELLO, [&[*version][..], note, token, proof].concat().into()),
             Frame::Sv(i, b) => (SV, with_item(*i, b)),
             Frame::Update(i, b) => (UPDATE, with_item(*i, b)),
             Frame::Files(f) => (FILES, encode_files(f).into()),
             Frame::Refused(r) => (REFUSED, r.as_bytes().into()),
             Frame::Presence(p) => (PRESENCE, encode_presence(p).into()),
             Frame::Left(id) => (LEFT, id.to_le_bytes().to_vec().into()),
+            Frame::Ended(None) => (ENDED, Vec::new().into()),
+            Frame::Ended(Some(i)) => (ENDED, i.to_le_bytes().to_vec().into()),
+            Frame::Chat(n) => (CHAT, encode_note(n).into()),
+            Frame::Comment(op) => (COMMENT, encode_comment(op).into()),
         };
         let mut out = Vec::with_capacity(5 + payload.len());
         out.extend_from_slice(&(payload.len() as u32 + 1).to_le_bytes());
@@ -137,7 +208,7 @@ fn split_item(p: &[u8]) -> Result<(u32, &[u8]), String> {
 pub fn decode(body: &[u8]) -> Result<Incoming, String> {
     let (&kind, p) = body.split_first().ok_or("empty frame")?;
     Ok(match kind {
-        HELLO if p.len() == 33 => {
+        HELLO if p.len() == 65 => {
             let mut note = [0; 16];
             let mut token = [0; 16];
             note.copy_from_slice(&p[1..17]);
@@ -170,6 +241,18 @@ pub fn decode(body: &[u8]) -> Result<Incoming, String> {
             p.try_into()
                 .map_err(|_| format!("bad left ({} bytes)", p.len()))?,
         )),
+        ENDED if p.is_empty() => Incoming::Ended(None),
+        ENDED => Incoming::Ended(Some(u32::from_le_bytes(
+            p.try_into()
+                .map_err(|_| format!("bad end ({} bytes)", p.len()))?,
+        ))),
+        CHAT => {
+            let mut p = p;
+            let n = take_note(&mut p)?;
+            done(p, "chat")?;
+            Incoming::Chat(n)
+        }
+        COMMENT => Incoming::Comment(decode_comment(p)?),
         k => return Err(format!("unknown frame kind {k}")),
     })
 }
@@ -208,6 +291,7 @@ fn encode_presence(p: &Presence) -> Vec<u8> {
     out.extend_from_slice(&p.id.to_le_bytes());
     out.extend_from_slice(&p.color);
     out.extend_from_slice(&p.item.unwrap_or(NO_ITEM).to_le_bytes());
+    out.extend_from_slice(&p.top.unwrap_or(NO_ITEM).to_le_bytes());
     out.push(name.len() as u8);
     out.extend_from_slice(name.as_bytes());
     if let Some((a, h)) = &p.sel {
@@ -230,6 +314,7 @@ fn decode_presence(p: &[u8]) -> Result<Presence, String> {
     let (id, p) = p.split_first_chunk::<8>().ok_or_else(bad)?;
     let (color, p) = p.split_first_chunk::<3>().ok_or_else(bad)?;
     let (item, p) = p.split_first_chunk::<4>().ok_or_else(bad)?;
+    let (top, p) = p.split_first_chunk::<4>().ok_or_else(bad)?;
     let (&n, rest) = p.split_first().ok_or_else(bad)?;
     let name = clean_name(&String::from_utf8_lossy(
         rest.get(..n as usize).ok_or_else(bad)?,
@@ -249,12 +334,13 @@ fn decode_presence(p: &[u8]) -> Result<Presence, String> {
         name,
         color: *color,
         item,
+        top: Some(u32::from_le_bytes(*top)).filter(|&t| t != NO_ITEM && item.is_some()),
         sel: sel.filter(|_| item.is_some()),
     })
 }
 
 fn take_pos(rest: &mut &[u8]) -> Result<StickyIndex, String> {
-    let bad = || "bad presence".to_string();
+    let bad = || "bad position".to_string();
     let (&n, r) = rest.split_first().ok_or_else(bad)?;
     let b = r.get(..n as usize).ok_or_else(bad)?;
     *rest = &r[n as usize..];
@@ -263,13 +349,176 @@ fn take_pos(rest: &mut &[u8]) -> Result<StickyIndex, String> {
         .map_err(|_| bad())
 }
 
+fn done(p: &[u8], what: &str) -> Result<(), String> {
+    if p.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("bad {what}: {} bytes too many", p.len()))
+    }
+}
+
+fn take<'a>(p: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
+    let b = p.get(..n).ok_or_else(|| format!("cut frame: {n} bytes wanted"))?;
+    *p = &p[n..];
+    Ok(b)
+}
+
+fn take_n<const N: usize>(p: &mut &[u8]) -> Result<[u8; N], String> {
+    let mut out = [0; N];
+    out.copy_from_slice(take(p, N)?);
+    Ok(out)
+}
+
+fn put_pos(out: &mut Vec<u8>, a: &StickyIndex) {
+    let b = a.encode_v1();
+    out.push(b.len().min(255) as u8);
+    out.extend_from_slice(&b[..b.len().min(255)]);
+}
+
+fn encode_note(n: &Note) -> Vec<u8> {
+    let name = clean_name(&n.name);
+    let text = clean_text(&n.text);
+    let mut out = Vec::with_capacity(24 + name.len() + text.len());
+    out.extend_from_slice(&n.from.to_le_bytes());
+    out.extend_from_slice(&n.color);
+    out.extend_from_slice(&n.at.to_le_bytes());
+    out.push(name.len() as u8);
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&(text.len() as u16).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+fn take_note(p: &mut &[u8]) -> Result<Note, String> {
+    let from = u64::from_le_bytes(take_n(p)?);
+    let color = take_n::<3>(p)?;
+    let at = u64::from_le_bytes(take_n(p)?);
+    let n = take_n::<1>(p)?[0] as usize;
+    let name = clean_name(&String::from_utf8_lossy(take(p, n)?));
+    let n = u16::from_le_bytes(take_n(p)?) as usize;
+    if n > MAX_TEXT {
+        return Err(format!("text of {n} bytes"));
+    }
+    let text = clean_text(&String::from_utf8_lossy(take(p, n)?));
+    Ok(Note {
+        from,
+        name,
+        color,
+        at,
+        text,
+    })
+}
+
+fn encode_comment(op: &CommentOp) -> Vec<u8> {
+    let mut out = Vec::new();
+    match op {
+        CommentOp::New(id, anchor, note) => {
+            out.push(0);
+            out.extend_from_slice(&id.to_le_bytes());
+            match anchor {
+                Anchor::Text(item, a, b) => {
+                    out.push(0);
+                    out.extend_from_slice(&item.to_le_bytes());
+                    put_pos(&mut out, a);
+                    put_pos(&mut out, b);
+                }
+                Anchor::Pdf(file, rects) => {
+                    out.push(1);
+                    out.extend_from_slice(file);
+                    let rects = &rects[..rects.len().min(MAX_RECTS)];
+                    out.push(rects.len() as u8);
+                    for (page, r) in rects {
+                        out.extend_from_slice(&page.to_le_bytes());
+                        for v in r {
+                            out.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                }
+            }
+            out.extend_from_slice(&encode_note(note));
+        }
+        CommentOp::Reply(id, note) => {
+            out.push(1);
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&encode_note(note));
+        }
+        CommentOp::Resolve(id) => {
+            out.push(2);
+            out.extend_from_slice(&id.to_le_bytes());
+        }
+    }
+    out
+}
+
+fn decode_comment(mut p: &[u8]) -> Result<CommentOp, String> {
+    let p = &mut p;
+    let op = take_n::<1>(p)?[0];
+    let id = u64::from_le_bytes(take_n(p)?);
+    let out = match op {
+        0 => {
+            let anchor = match take_n::<1>(p)?[0] {
+                0 => {
+                    let item = u32::from_le_bytes(take_n(p)?);
+                    Anchor::Text(item, take_pos(p)?, take_pos(p)?)
+                }
+                1 => {
+                    let file = take_n::<32>(p)?;
+                    let n = take_n::<1>(p)?[0] as usize;
+                    if n == 0 || n > MAX_RECTS {
+                        return Err(format!("comment with {n} rectangles"));
+                    }
+                    let mut rects = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let page = u32::from_le_bytes(take_n(p)?);
+                        let mut r = [0f32; 4];
+                        for v in &mut r {
+                            *v = f32::from_le_bytes(take_n(p)?);
+                        }
+                        if !r.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORD)
+                            || r[0] > r[2]
+                            || r[1] > r[3]
+                        {
+                            return Err("bad comment rectangle".into());
+                        }
+                        rects.push((page, r));
+                    }
+                    Anchor::Pdf(file, rects)
+                }
+                k => return Err(format!("unknown comment anchor {k}")),
+            };
+            CommentOp::New(id, anchor, take_note(p)?)
+        }
+        1 => CommentOp::Reply(id, take_note(p)?),
+        2 => CommentOp::Resolve(id),
+        k => return Err(format!("unknown comment op {k}")),
+    };
+    done(p, "comment")?;
+    Ok(out)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticket {
     pub note: [u8; 16],
     pub token: [u8; 16],
     pub folder: bool,
+    pub password: bool,
     pub name: String,
     pub addr: Vec<u8>,
+}
+
+pub const JOIN_LINK: &str = "iron-sheets://join?ticket=";
+
+pub fn ticket_text(s: &str) -> &str {
+    let s = s.trim();
+    let n = JOIN_LINK.len();
+    match s.get(..n) {
+        Some(head) if head.eq_ignore_ascii_case(JOIN_LINK) => s[n..].split(['&', '#']).next().unwrap_or("").trim(),
+        _ => s,
+    }
+}
+
+pub fn join_link(ticket: &str) -> String {
+    format!("{JOIN_LINK}{ticket}")
 }
 
 impl Ticket {
@@ -278,7 +527,7 @@ impl Ticket {
         let mut b = Vec::with_capacity(35 + name.len() + self.addr.len());
         b.extend_from_slice(&self.note);
         b.extend_from_slice(&self.token);
-        b.push(u8::from(self.folder));
+        b.push(u8::from(self.folder) | u8::from(self.password) << 1);
         b.push(name.len() as u8);
         b.extend_from_slice(name);
         b.extend_from_slice(&self.addr);
@@ -290,7 +539,7 @@ impl Ticket {
     }
 
     pub fn parse(s: &str) -> Result<Ticket, String> {
-        let s = s.trim();
+        let s = ticket_text(s);
         if s.starts_with(OLD_TICKET_PREFIX) {
             return Err(tr("the ticket is from an older version of iron sheets").into());
         }
@@ -307,7 +556,7 @@ impl Ticket {
             .map_err(|_| tr("the ticket is damaged"))?;
         let flags = *b.get(32).ok_or(tr("the ticket is cut"))?;
         let n = *b.get(33).ok_or(tr("the ticket is cut"))? as usize;
-        if b.len() < 34 + n + 1 || flags > 1 {
+        if b.len() < 34 + n + 1 || flags > 3 {
             return Err(tr("the ticket is cut").into());
         }
         let mut note = [0; 16];
@@ -318,7 +567,8 @@ impl Ticket {
         Ok(Ticket {
             note,
             token,
-            folder: flags == 1,
+            folder: flags & 1 == 1,
+            password: flags & 2 == 2,
             name,
             addr: b[34 + n..].to_vec(),
         })
@@ -499,26 +749,103 @@ fn is_device_name(stem: &str) -> bool {
         || numbered("lpt")
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 pub struct Auth {
     pub note: [u8; 16],
     pub token: [u8; 16],
+    pub password: Option<String>,
 }
 
-pub const HELLO_FRAME: usize = 4 + 1 + 33;
+#[derive(Debug, Clone, Copy)]
+pub struct Admit {
+    pub note: [u8; 16],
+    pub token: [u8; 16],
+    pub key: Option<[u8; 32]>,
+}
 
-pub fn check_hello(frame: &[u8], auth: &Auth) -> Result<(), &'static str> {
-    let ok_head = frame.len() == HELLO_FRAME
-        && frame[..4] == (HELLO_FRAME as u32 - 4).to_le_bytes()
-        && frame[4] == HELLO;
-    if !ok_head {
-        return Err("expected a hello");
+impl Auth {
+    pub fn admit(&self) -> Admit {
+        Admit {
+            note: self.note,
+            token: self.token,
+            key: self.password.as_deref().map(|p| password_key(p, &self.note)),
+        }
     }
-    if frame[5] != VERSION {
-        return Err("another version of iron sheets");
+}
+
+impl Admit {
+    pub fn hello(&self, ekm: &[u8; 32]) -> Frame {
+        Frame::Hello {
+            version: VERSION,
+            note: self.note,
+            token: self.token,
+            proof: self.key.map_or([0; 32], |k| proof(&k, ekm)),
+        }
     }
-    let want = [auth.note, auth.token].concat();
-    if frame[6..]
+}
+
+pub const HELLO_FRAME: usize = 4 + 1 + 65;
+pub const OLD_HELLO_FRAME: usize = 4 + 1 + 33;
+pub const EKM_LABEL: &[u8] = b"iron-sheets pw v1";
+pub const PBKDF2_ROUNDS: u32 = 600_000;
+pub const NOT_A_HELLO: &str = "expected a hello";
+pub const OLD_PEER: &str = "this share needs a newer version of iron sheets: update it to join";
+pub const WRONG_PASSWORD: &str = "wrong password";
+pub const TOO_MANY: &str = "too many wrong passwords: wait a minute and try again";
+
+pub fn password_key(password: &str, note: &[u8; 16]) -> [u8; 32] {
+    let mut out = [0; 32];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        std::num::NonZeroU32::new(PBKDF2_ROUNDS).unwrap_or(std::num::NonZeroU32::MIN),
+        &[EKM_LABEL, note].concat(),
+        password.trim().as_bytes(),
+        &mut out,
+    );
+    out
+}
+
+fn proof_input(ekm: &[u8; 32]) -> Vec<u8> {
+    [&ekm[..], b"guest"].concat()
+}
+
+pub fn proof(key: &[u8; 32], ekm: &[u8; 32]) -> [u8; 32] {
+    let tag = ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key),
+        &proof_input(ekm),
+    );
+    let mut out = [0; 32];
+    out.copy_from_slice(tag.as_ref());
+    out
+}
+
+pub fn hello_len(head: [u8; 4]) -> Option<usize> {
+    let n = u32::from_le_bytes(head) as usize + 4;
+    [HELLO_FRAME, OLD_HELLO_FRAME].contains(&n).then_some(n)
+}
+
+pub fn check_hello(frame: &[u8], admit: &Admit, ekm: &[u8; 32]) -> Result<(), &'static str> {
+    let head = |n: usize, version: u8| {
+        frame.len() == n
+            && frame[..4] == (n as u32 - 4).to_le_bytes()
+            && frame[4] == HELLO
+            && frame[5] == version
+    };
+    if head(OLD_HELLO_FRAME, 3) {
+        return Err(OLD_PEER);
+    }
+    if frame.len() == HELLO_FRAME && frame[4] == HELLO && frame[5] != VERSION {
+        return Err(if frame[5] > VERSION {
+            "another version of iron sheets"
+        } else {
+            OLD_PEER
+        });
+    }
+    if !head(HELLO_FRAME, VERSION) {
+        return Err(NOT_A_HELLO);
+    }
+    let want = [admit.note, admit.token].concat();
+    if frame[6..38]
         .iter()
         .zip(&want)
         .fold(0u8, |acc, (a, b)| acc | (a ^ b))
@@ -526,7 +853,53 @@ pub fn check_hello(frame: &[u8], auth: &Auth) -> Result<(), &'static str> {
     {
         return Err("the ticket is not for this note (or sharing was restarted)");
     }
-    Ok(())
+    match &admit.key {
+        None => Ok(()),
+        Some(k) => ring::hmac::verify(
+            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, k),
+            &proof_input(ekm),
+            &frame[38..70],
+        )
+        .map_err(|_| WRONG_PASSWORD),
+    }
+}
+
+pub const TRIES_PER_PEER: usize = 3;
+pub const TRIES_ALL: usize = 10;
+pub const MIN_PASSWORD: usize = 8;
+const MAX_BACKOFF: u32 = 6;
+pub const TRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Default)]
+pub struct Tries {
+    failed: Vec<(Vec<u8>, std::time::Instant)>,
+    until: Option<std::time::Instant>,
+    level: u32,
+}
+
+impl Tries {
+    pub fn blocked(&mut self, who: &[u8], now: std::time::Instant) -> bool {
+        if self.until.is_some_and(|t| now < t) {
+            return true;
+        }
+        self.failed
+            .retain(|(_, t)| now.saturating_duration_since(*t) < TRY_WINDOW);
+        if self.failed.len() >= TRIES_ALL {
+            self.until = Some(now + TRY_WINDOW * 2u32.pow(self.level));
+            self.level = (self.level + 1).min(MAX_BACKOFF);
+            self.failed.clear();
+            return true;
+        }
+        self.failed.iter().filter(|(w, _)| w == who).count() >= TRIES_PER_PEER
+    }
+
+    pub fn failed(&mut self, who: &[u8], now: std::time::Instant) {
+        self.failed.push((who.to_vec(), now));
+    }
+
+    pub fn ok(&mut self) {
+        *self = Tries::default();
+    }
 }
 
 #[cfg(test)]
@@ -539,6 +912,7 @@ mod tests {
             version: VERSION,
             note: [1; 16],
             token: [2; 16],
+            proof: [3; 32],
         };
         let b = hello.encode();
         let n = frame_len(b[..4].try_into().expect("head")).expect("len");
@@ -552,6 +926,10 @@ mod tests {
         assert!(matches!(decode(&r[4..]), Ok(Incoming::Refused(s)) if s == "nope"));
         let l = Frame::Left(7).encode();
         assert!(matches!(decode(&l[4..]), Ok(Incoming::Left(7))));
+        for e in [None, Some(5)] {
+            let b = Frame::Ended(e).encode();
+            assert!(matches!(decode(&b[4..]), Ok(Incoming::Ended(x)) if x == e));
+        }
         let files = vec![(0, "a.md".to_string()), (9, "sub/b.typ".into())];
         let f = Frame::Files(files.clone()).encode();
         assert!(matches!(decode(&f[4..]), Ok(Incoming::Files(g)) if g == files));
@@ -564,6 +942,7 @@ mod tests {
             &[SV, 1, 2],
             &[UPDATE, 0, 0, 0, 0, 0xff, 0xff, 0xff],
             &[LEFT, 1, 2, 3],
+            &[ENDED, 1, 2],
             &[FILES, 0, 0, 0, 0, 5, 0, b'a'],
             &[FILES, 0, 0, 0, 0, 1, 0, 0xff],
             &[FILES, 0, 0],
@@ -585,6 +964,7 @@ mod tests {
             name: "Ann\u{7}e".into(),
             color: [1, 200, 30],
             item: Some(3),
+            top: Some(12),
             sel: Some((a, h)),
         };
         let b = Frame::Presence(p.clone()).encode();
@@ -603,6 +983,7 @@ mod tests {
             name: "x".repeat(100),
             color: [0; 3],
             item: None,
+            top: Some(4),
             sel: None,
         })
         .encode();
@@ -610,21 +991,21 @@ mod tests {
             panic!("presence")
         };
         assert_eq!(
-            (q.name.chars().count(), q.item, q.sel),
-            (MAX_NAME, None, None),
-            "names are cut"
+            (q.name.chars().count(), q.item, q.top, q.sel),
+            (MAX_NAME, None, None, None),
+            "names are cut; no line without a note"
         );
         assert_eq!(clean_name(" \u{1b}\n "), "Guest");
         assert_eq!(clean_name("\u{202E}evE\u{200B}\u{FEFF}\u{2066}"), "evE");
         assert_eq!(clean_name("\u{200F}\u{2060}"), "Guest");
         let mut big = vec![PRESENCE];
-        big.extend([0; 15]);
+        big.extend([0; 19]);
         big.push(0);
         big.extend(vec![0; MAX_PRESENCE]);
         let mut trailing = b[4..].to_vec();
         trailing.push(0);
         let mut garbage = vec![PRESENCE];
-        garbage.extend([0; 15]);
+        garbage.extend([0; 19]);
         garbage.extend([0, 5, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0]);
         for body in [
             &big[..],
@@ -637,21 +1018,124 @@ mod tests {
         }
     }
 
+    fn note(text: &str) -> Note {
+        Note {
+            from: 7,
+            name: "Ann".into(),
+            color: [1, 2, 3],
+            at: 1_700_000_000_000,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn chat_and_comments_round_trip_cleaned_and_capped() {
+        let b = Frame::Chat(note("hi\u{7}\nthere \u{202E}x ")).encode();
+        let Ok(Incoming::Chat(n)) = decode(&b[4..]) else {
+            panic!("chat")
+        };
+        assert_eq!(n, note("hi\nthere x"), "controls and bidi overrides go, newlines stay");
+        assert_eq!(
+            clean_text(" a\u{200D}b\u{200C}c\u{061C}d\u{2028}e\u{2029}f\u{200B} "),
+            "a\u{200D}b\u{200C}cd\ne\nf",
+            "joiners stay (scripts need them), the Arabic letter mark goes, line separators become newlines"
+        );
+        let long = Frame::Chat(note(&"ü".repeat(MAX_TEXT))).encode();
+        let Ok(Incoming::Chat(n)) = decode(&long[4..]) else {
+            panic!("long chat")
+        };
+        assert!(n.text.len() <= MAX_TEXT && n.text.len() >= MAX_TEXT - 1, "cut on a char boundary");
+        let mut d = crate::docs::Doc::scratch("hello world");
+        d.share().expect("share");
+        let (a, z) = (d.collab_sticky(0).expect("a"), d.collab_sticky(5).expect("z"));
+        let ops = [
+            CommentOp::New(9, Anchor::Text(3, a, z), note("look")),
+            CommentOp::New(
+                10,
+                Anchor::Pdf([4; 32], vec![(0, [1.0, 2.0, 30.5, 40.0]), (2, [0.0; 4])]),
+                note(""),
+            ),
+            CommentOp::Reply(9, note("yes")),
+            CommentOp::Resolve(9),
+        ];
+        for op in ops {
+            let b = Frame::Comment(op.clone()).encode();
+            let Ok(Incoming::Comment(got)) = decode(&b[4..]) else {
+                panic!("{op:?}")
+            };
+            assert_eq!(got, op);
+        }
+        let mut over = vec![CHAT];
+        over.extend(&note("").from.to_le_bytes());
+        over.extend([0; 3]);
+        over.extend([0; 8]);
+        over.push(0);
+        over.extend(&((MAX_TEXT + 1) as u16).to_le_bytes());
+        over.extend(vec![b'a'; MAX_TEXT + 1]);
+        let pdf = |n: u8, r: [f32; 4]| {
+            let mut b = vec![COMMENT, 0];
+            b.extend(1u64.to_le_bytes());
+            b.push(1);
+            b.extend([0; 32]);
+            b.push(n);
+            for _ in 0..n {
+                b.extend(0u32.to_le_bytes());
+                for v in r {
+                    b.extend(v.to_le_bytes());
+                }
+            }
+            b.extend(&encode_note(&note("x")));
+            b
+        };
+        assert!(decode(&pdf(1, [0.0, 0.0, 1.0, 1.0])).is_ok());
+        let mut trailing = Frame::Chat(note("x")).encode()[4..].to_vec();
+        trailing.push(0);
+        for body in [
+            over,
+            trailing,
+            pdf(0, [0.0; 4]),
+            pdf(MAX_RECTS as u8 + 1, [0.0; 4]),
+            pdf(1, [f32::NAN, 0.0, 1.0, 1.0]),
+            pdf(1, [0.0, 0.0, 1e9, 1.0]),
+            pdf(1, [5.0, 0.0, 1.0, 1.0]),
+            vec![COMMENT, 3, 0, 0, 0, 0, 0, 0, 0, 0],
+            vec![COMMENT, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7],
+            vec![COMMENT, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0xff],
+            vec![COMMENT, 2, 1],
+            vec![CHAT, 1, 2, 3],
+        ] {
+            assert!(decode(&body).is_err(), "{body:?}");
+        }
+    }
+
     #[test]
     fn tickets_round_trip_and_reject_garbage() {
         let t = Ticket {
             note: [7; 16],
             token: [9; 16],
             folder: false,
+            password: false,
             name: "Plan ü.md".into(),
             addr: vec![1, 2, 3],
         };
         assert_eq!(Ticket::parse(&format!("  {}\n", t.encode())), Ok(t.clone()));
-        let f = Ticket {
-            folder: true,
-            ..t.clone()
-        };
-        assert_eq!(Ticket::parse(&f.encode()), Ok(f));
+        for (folder, password) in [(true, false), (false, true), (true, true)] {
+            let f = Ticket {
+                folder,
+                password,
+                ..t.clone()
+            };
+            assert_eq!(Ticket::parse(&f.encode()), Ok(f.clone()));
+            let link = join_link(&f.encode());
+            assert!(link.starts_with("iron-sheets://join?ticket=iron-sheets-share-2-"));
+            assert_eq!(Ticket::parse(&format!(" {link}\n")), Ok(f.clone()));
+            assert_eq!(
+                Ticket::parse(&link.replace("iron-sheets://join", "IRON-SHEETS://JOIN")),
+                Ok(f)
+            );
+        }
+        assert_eq!(ticket_text("iron-sheets://join?ticket=abc&x=1"), "abc");
+        assert_eq!(ticket_text("iron-sheets://open?path=a.md"), "iron-sheets://open?path=a.md");
         let s = t.encode();
         for bad in [
             "",
@@ -670,30 +1154,119 @@ mod tests {
 
     #[test]
     fn only_the_right_hello_passes() {
-        let auth = Auth {
+        let open = Admit {
             note: [1; 16],
             token: [2; 16],
+            key: None,
         };
+        let ekm = [5; 32];
         let hello = |v: u8, n: u8, t: u8| {
             Frame::Hello {
                 version: v,
                 note: [n; 16],
                 token: [t; 16],
+                proof: [0; 32],
             }
             .encode()
         };
         assert_eq!(hello(VERSION, 1, 2).len(), HELLO_FRAME);
-        assert_eq!(check_hello(&hello(VERSION, 1, 2), &auth), Ok(()));
-        assert!(check_hello(&hello(VERSION, 1, 3), &auth).is_err());
-        assert!(check_hello(&hello(VERSION, 9, 2), &auth).is_err());
+        assert_eq!(check_hello(&hello(VERSION, 1, 2), &open, &ekm), Ok(()));
+        assert!(check_hello(&hello(VERSION, 1, 3), &open, &ekm).is_err());
+        assert!(check_hello(&hello(VERSION, 9, 2), &open, &ekm).is_err());
         assert_eq!(
-            check_hello(&hello(VERSION + 1, 1, 2), &auth),
+            check_hello(&hello(VERSION + 1, 1, 2), &open, &ekm),
             Err("another version of iron sheets")
         );
-        let mut sv = Frame::Sv(0, vec![0; 29]).encode();
-        assert!(check_hello(&sv, &auth).is_err());
+        let mut v3 = vec![34, 0, 0, 0, HELLO, 3];
+        v3.extend([1; 16]);
+        v3.extend([2; 16]);
+        assert_eq!(v3.len(), OLD_HELLO_FRAME);
+        assert_eq!(check_hello(&v3, &open, &ekm), Err(OLD_PEER), "a clear reason for old guests");
+        assert_eq!(
+            check_hello(&hello(4, 1, 2), &open, &ekm),
+            Err(OLD_PEER),
+            "wire 4 (no chat or comments) is told to update too"
+        );
+        assert_eq!(hello_len(v3[..4].try_into().expect("head")), Some(OLD_HELLO_FRAME));
+        assert_eq!(hello_len([9, 0, 0, 0]), None);
+        let mut sv = Frame::Sv(0, vec![0; 61]).encode();
+        assert_eq!(check_hello(&sv, &open, &ekm), Err(NOT_A_HELLO));
         sv.truncate(10);
-        assert!(check_hello(&sv, &auth).is_err());
+        assert!(check_hello(&sv, &open, &ekm).is_err());
+    }
+
+    #[test]
+    fn a_password_proof_is_bound_to_the_password_the_note_and_the_session() {
+        let auth = |p: Option<&str>| Auth {
+            note: [1; 16],
+            token: [2; 16],
+            password: p.map(str::to_string),
+        };
+        let t0 = std::time::Instant::now();
+        let host = auth(Some("correct horse")).admit();
+        let derive = t0.elapsed();
+        println!("PBKDF2-HMAC-SHA256 with {PBKDF2_ROUNDS} rounds: {derive:?}");
+        let (ekm, other) = ([5; 32], [6; 32]);
+        let enc = |f: Frame| f.encode();
+        let right = auth(Some(" correct horse\n")).admit();
+        assert_eq!(right.key, host.key, "surrounding spaces do not count");
+        assert_eq!(check_hello(&enc(right.hello(&ekm)), &host, &ekm), Ok(()));
+        assert_eq!(
+            check_hello(&enc(right.hello(&other)), &host, &ekm),
+            Err(WRONG_PASSWORD),
+            "a proof recorded in another session is useless"
+        );
+        let wrong = auth(Some("correct hors")).admit();
+        assert_eq!(check_hello(&enc(wrong.hello(&ekm)), &host, &ekm), Err(WRONG_PASSWORD));
+        assert_eq!(
+            check_hello(&enc(auth(None).admit().hello(&ekm)), &host, &ekm),
+            Err(WRONG_PASSWORD)
+        );
+        let other_note = Auth {
+            note: [9; 16],
+            ..auth(Some("correct horse"))
+        }
+        .admit();
+        assert_ne!(other_note.key, host.key, "salted with the note id");
+        assert_eq!(
+            check_hello(&enc(right.hello(&ekm)), &auth(None).admit(), &ekm),
+            Ok(()),
+            "a share without a password ignores the proof"
+        );
+    }
+
+    #[test]
+    fn wrong_passwords_are_limited_per_peer_and_in_all() {
+        let mut t = Tries::default();
+        let now = std::time::Instant::now();
+        for _ in 0..TRIES_PER_PEER {
+            assert!(!t.blocked(b"a", now));
+            t.failed(b"a", now);
+        }
+        assert!(t.blocked(b"a", now));
+        assert!(!t.blocked(b"b", now), "others still get in");
+        assert!(!t.blocked(b"a", now + TRY_WINDOW), "a minute later");
+        let mut all = Tries::default();
+        let flood = |all: &mut Tries, at| {
+            for i in 0..TRIES_ALL {
+                all.failed(&i.to_le_bytes(), at);
+            }
+        };
+        flood(&mut all, now);
+        assert!(all.blocked(b"new", now), "a flood of new endpoint ids is capped too");
+        let s = std::time::Duration::from_secs;
+        assert!(all.blocked(b"new", now + s(59)));
+        let later = now + s(61);
+        assert!(!all.blocked(b"new", later), "one minute the first time");
+        flood(&mut all, later);
+        assert!(all.blocked(b"new", later));
+        assert!(all.blocked(b"new", later + s(119)), "two minutes the second time");
+        let after = later + s(121);
+        assert!(!all.blocked(b"new", after));
+        all.ok();
+        flood(&mut all, after);
+        assert!(all.blocked(b"new", after));
+        assert!(!all.blocked(b"new", after + s(61)), "a guest let in resets the back-off");
     }
 
     #[test]

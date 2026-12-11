@@ -48,7 +48,9 @@ scripts/install-linux.sh               # --uninstall removes it; PREFIX / DESTDI
 **Files and workspaces**
 - Several root folders per workspace, background indexing, quick open
 - Tabs in split leaves and extra windows; the session is restored on start
+- Undo history kept across restarts, a timeline per note with undo of any earlier step, a file-change list with restore from the trash
 - Git panel, calendar with daily notes, Kanban boards, PDF and Excalidraw viewers
+- Graph view of notes and links, global or around the open note, coloured by tag
 
 **Spell check**: Hunspell dictionaries, downloadable in Settings ([docs/spell.md](docs/spell.md))
 
@@ -83,11 +85,13 @@ On by default unless marked off. Build a subset with `--no-default-features --fe
 | `wayland`, `x11` | Linux windowing; a Linux build needs one |
 | `accesskit` | screen-reader support |
 | `image-extra` | gif, webp and bmp images |
-| `excalidraw` | `.excalidraw` viewer and embeds |
+| `excalidraw` | `.excalidraw` viewer and embeds; with `typst`, handwritten math to Typst / LaTeX |
 | `pdf-view` | PDF viewer tab |
+| `terminal` | terminal tabs with your shell |
 | `webview` | browser tabs (off; Linux needs `libwebkit2gtk-4.1`) |
-| `collab` | live note sharing (off) |
+| `collab` | live note and folder sharing (off) |
 | `plugins` | sandboxed WASM plugins (off) |
+| `graph` | graph view of notes and links, coloured by tag |
 | `system-fonts` | system fallback fonts for CJK, Arabic, Indic, ... |
 | `i18n` | German interface and the language setting |
 

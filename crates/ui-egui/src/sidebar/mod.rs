@@ -3,6 +3,7 @@ pub mod calendar;
 pub mod files;
 #[cfg(feature = "git")]
 pub mod git;
+pub mod history;
 pub mod links;
 pub mod outline;
 #[cfg(feature = "plugins")]
@@ -63,11 +64,28 @@ const ALL_VIEWS: &[View] = &[
         tr_noop!("Month grid and daily notes"),
         SidebarView::Calendar,
     ),
+    (
+        tr_noop!("History"),
+        tr_noop!("Undo steps of the open note and file changes"),
+        SidebarView::History,
+    ),
     #[cfg(feature = "plugins")]
     (
         tr_noop!("Plugins"),
         tr_noop!("Panels of your plugins"),
         SidebarView::Plugins,
+    ),
+    #[cfg(feature = "collab")]
+    (
+        tr_noop!("Live collaboration"),
+        tr_noop!("Share notes live, join shares, follow people"),
+        SidebarView::Collab,
+    ),
+    #[cfg(feature = "graph")]
+    (
+        tr_noop!("Graph"),
+        tr_noop!("Notes and their links, coloured by tag"),
+        SidebarView::Graph,
     ),
 ];
 
@@ -146,8 +164,13 @@ fn icon(v: SidebarView) -> crate::icons::Icon {
         SidebarView::Git => Icon::GitBranch,
         #[cfg(feature = "calendar")]
         SidebarView::Calendar => Icon::Calendar,
+        SidebarView::History => Icon::Clock,
         #[cfg(feature = "plugins")]
         SidebarView::Plugins => Icon::Plus,
+        #[cfg(feature = "collab")]
+        SidebarView::Collab => Icon::Sync,
+        #[cfg(feature = "graph")]
+        SidebarView::Graph => Icon::Graph,
         #[allow(unreachable_patterns)]
         _ => Icon::Folder,
     }
@@ -201,6 +224,10 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
             .map(|(_, v)| v)
         {
             let r = crate::icons::tab(ui, icon(v), tr(label), state.sidebar_view == v, None);
+            #[cfg(feature = "collab")]
+            if v == SidebarView::Collab {
+                crate::collab::badge(ui.painter(), r.rect, state.collab.unread());
+            }
             ui.ctx()
                 .accesskit_node_builder(r.id, |b| b.set_description(tr(hint)));
             let r = r.on_hover_ui(|ui| {
@@ -210,6 +237,10 @@ fn show_views(ui: &mut egui::Ui, state: &mut AppState) {
                     &id(v),
                 ));
                 ui.weak(tr(hint));
+                #[cfg(feature = "collab")]
+                if let Some(t) = crate::collab::unread_tip(state).filter(|_| v == SidebarView::Collab) {
+                    ui.strong(t);
+                }
             });
             if r.clicked() {
                 chosen = Some(v);
@@ -315,12 +346,21 @@ fn view(ui: &mut egui::Ui, state: &mut AppState, v: SidebarView) {
         }
         #[cfg(feature = "calendar")]
         SidebarView::Calendar => calendar::show(ui, state),
+        SidebarView::History => {
+            let mut p = std::mem::take(&mut state.ui.history);
+            p.show(ui, state);
+            state.ui.history = p;
+        }
         #[cfg(feature = "plugins")]
         SidebarView::Plugins => {
             let mut p = std::mem::take(&mut state.ui.plugins);
             p.show(ui, state);
             state.ui.plugins = p;
         }
+        #[cfg(feature = "collab")]
+        SidebarView::Collab => crate::collab::panel(ui, state),
+        #[cfg(feature = "graph")]
+        SidebarView::Graph => crate::graph::show(ui, state),
         #[allow(unreachable_patterns)]
         _ => {}
     }

@@ -20,6 +20,7 @@ pub enum Icon {
     Link,
     Sigma,
     Calendar,
+    Clock,
     #[cfg(feature = "git")]
     GitBranch,
     More,
@@ -61,6 +62,8 @@ pub enum Icon {
     Remotes,
     #[cfg(feature = "git")]
     Stage,
+    #[cfg(feature = "graph")]
+    Graph,
 }
 
 struct Pen<'a> {
@@ -236,6 +239,10 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             if icon == Icon::Today {
                 pen.dot(0.0, 0.55, 0.35);
             }
+        }
+        Icon::Clock => {
+            pen.circle(0.0, 0.0, 1.3);
+            pen.path(&[(0.0, -0.8), (0.0, 0.0), (0.6, 0.45)]);
         }
         Icon::Check => pen.path(&[(-1.2, 0.05), (-0.4, 0.85), (1.2, -0.85)]),
         Icon::Copy => {
@@ -458,6 +465,13 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, color: Color32) {
             pen.path(&[(-0.65, -1.0), (-0.65, 1.0)]);
             pen.path(&[(-0.65, 0.45), (0.65, -0.15), (0.65, -0.9)]);
             for (x, y) in [(-0.65, -1.05), (-0.65, 1.05), (0.65, -0.95)] {
+                pen.dot(x, y, 0.36);
+            }
+        }
+        #[cfg(feature = "graph")]
+        Icon::Graph => {
+            pen.path(&[(-0.8, 0.7), (0.0, -0.8), (0.8, 0.5), (-0.8, 0.7)]);
+            for (x, y) in [(-0.8, 0.7), (0.0, -0.8), (0.8, 0.5)] {
                 pen.dot(x, y, 0.36);
             }
         }

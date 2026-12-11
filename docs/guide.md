@@ -83,8 +83,11 @@ Rendered display formulas, Mermaid diagrams and tables have an "edit source" but
 ### Draw a symbol
 sidebar panel where you draw a symbol (tilted up to about 25 degrees is fine) and get the matching Typst symbols (Ctrl+Z takes back the last stroke); search by name; insert as name, `#sym.name` or character depending on context, and as LaTeX in LaTeX math (`\leq`, `\mathbb{R}` for ℝ, `\mathfrak{g}` for 𝔤).
 
+### Excalidraw to math
+with the `excalidraw` and `typst` features: "To math" in a drawing's toolbar (or the right-click menu on the drawing, or the palette's "Convert drawing to math" for the whole drawing) turns handwritten math into Typst and LaTeX. Pick what to convert: All, Rectangle (drag a box), Lasso (draw a loop) or Click elements (click strokes, then Convert); Esc cancels. Freedraw and line strokes are read in the order they were drawn; All reads strokes only, the other modes also take typed text elements (operator words like `sin` stay operators, other text becomes `"..."` / `\text{...}`); formulas inserted by this feature are never read back. The result dialog shows the rendered formula, the Typst and the LaTeX source and every symbol as a button: click one to see its alternatives and pick the right one (the formula is laid out again). Copy (Enter, the default) puts only the math on the clipboard, without `$`, in the syntax picked in the dialog (preset from Settings > Math syntax); Insert into drawing adds the source as a text element below the selection (`.excalidraw` and `.excalidraw.md`, which also gets its `## Text Elements` line; the rest of the file stays byte for byte); Insert into note asks for a note and a heading and adds a display formula at the end of that section (`$$ ... $$` in Markdown, `$ ... $` in `.typ`), one undo step, and opens the note there. Recognition runs off the UI thread; matrices are not recognised (`docs/issues/symrec-expr-limits.md`).
+
 ### Editor
-syntax highlighting (Markdown and Typst), list continuation, Tab/Shift+Tab indent (Settings > Editor: "Tab width" slider 1-8, default 2, and "Insert spaces for Tab", default on; off types a tab character, painted as wide as the width; list indent uses the width, ordered items at least 4), indent guides (Settings > Editor > "Indent guides", off by default like line numbers: a thin vertical line at the start of each full indentation level, tab width spaces or a tab, in Source and Live; limits: [issues/ui-editor-indent-guides-limits.md](issues/ui-editor-indent-guides-limits.md)), `#tag` completion (the wiki-link popup lists existing tags, best match then most used; Enter or Tab inserts it; not in code, math, headings or after `[[Note#`), Ctrl+Shift+B/I/K/\` formatting, find and replace (F3) with an optional regular-expression mode (`.*` toggle; `^`/`$` per line, `$1`/`${name}` in the replacement); find also works in Live and in the rendered Preview (Ctrl+F there opens the bar above the preview: matches are marked in the rendered text, the current one is scrolled into view, Enter / F3 / Shift+F3 step, the count shows, replace is off; in Split the editor's matches are marked in the preview too); the `.*` toggle is remembered, also after a restart (the one in workspace search too); Enter / Shift+Enter in the find field step to the next / previous match in every view, and closing the bar (Esc or ×) leaves the caret and the scroll at the current match; Ctrl+F in a PDF tab searches the PDF's text the same way (a PDF without a text layer, such as a scan, says "No text in this PDF"), move line (Ctrl+Shift+Up/Down or Alt+Up/Down), copy line up/down (Alt+Shift+Up/Down), Alt+X / Alt+C cut / copy (the whole line at each caret when nothing is selected), multiple carets: Ctrl+Alt+Up/Down adds a caret on the line above/below (same character column), Ctrl+D selects the word at the caret and then each next occurrence (whole words when a whole word is selected, wrapping at the end), Alt+click adds a caret, Esc keeps only the newest (primary) one; typing, Backspace/Delete, Enter (list continuation at each caret), paste, cut/copy (one line per selection) and every motion key with or without Shift act at all carets, one undo step for all (the three keys are rebindable in Settings > Keyboard shortcuts).
+syntax highlighting (Markdown and Typst), list continuation, Tab/Shift+Tab indent (Settings > Editor: "Tab width" slider 1-8, default 2, and "Insert spaces for Tab", default on; off types a tab character, painted as wide as the width; list indent uses the width, ordered items at least 4), `#tag` completion (the wiki-link popup lists existing tags, best match then most used; Enter or Tab inserts it; not in code, math, headings or after `[[Note#`), Ctrl+Shift+B/I/K/\` formatting, find and replace (F3) with an optional regular-expression mode (`.*` toggle; `^`/`$` per line, `$1`/`${name}` in the replacement); find also works in Live and in the rendered Preview (Ctrl+F there opens the bar above the preview: matches are marked in the rendered text, the current one is scrolled into view, Enter / F3 / Shift+F3 step, the count shows, replace is off; in Split the editor's matches are marked in the preview too), move line (Ctrl+Shift+Up/Down or Alt+Up/Down), copy line up/down (Alt+Shift+Up/Down), Alt+X / Alt+C cut / copy (the whole line at each caret when nothing is selected), multiple carets: Ctrl+Alt+Up/Down adds a caret on the line above/below (same character column), Ctrl+D selects the word at the caret and then each next occurrence (whole words when a whole word is selected, wrapping at the end), Alt+click adds a caret, Esc keeps only the newest (primary) one; typing, Backspace/Delete, Enter (list continuation at each caret), paste, cut/copy (one line per selection) and every motion key with or without Shift act at all carets, one undo step for all (the three keys are rebindable in Settings > Keyboard shortcuts).
 
 Multiple cursors: Alt+click adds a cursor, Alt+drag a selection, Alt+double-click a word (all cursors blink together; ones that run into each other merge). Ctrl+D adds the next occurrence, Ctrl+Shift+L every occurrence, Ctrl+Alt+Up/Down a cursor above/below, Ctrl+U takes back the last added cursor, Esc keeps only the main one; every key is in Settings > Keyboard.
 
@@ -115,6 +118,21 @@ Settings:
 - optional template note (empty = `# <name>`). 
 Weeks start on Monday; word-count and open-task dots are not there yet.
 
+### Change history
+
+Undo survives a restart: each note's undo and redo steps are stored in the cache (`<cache>/history/<hash>.hist`) when it is saved and read back in the background when the note is opened again, but only if the note still holds the text the history ends at (same length and SHA-256 of the text); a note changed by another program starts with a fresh history and the timeline says so. Per note at most 1 000 steps or 4 MB, steps older than 90 days are dropped, the folder is kept under 200 MB. Settings > Editor > Typing: "Keep undo history after closing" (default on; off deletes the stored histories) and "Clear undo histories" (also palette `history.clear`; also clears the open notes' steps and the file-change list, and deletes the stored histories even when keeping is off).
+
+Sidebar tab "History" (clock icon, next to the calendar; palette "Show change history"):
+- Timeline: the undo steps of the open note, newest first (when, how: typing, paste, command, ...; bytes added and removed; the start of the removed text), with "Now" between the steps that can be redone (above) and those that can be undone. Arrows move, Enter or a click shows the step as a line diff with "Undo this step", "Restore this version" (the text right after the step, as one new edit) and "Copy"; Delete undoes the selected step; on an undone step Enter redoes up to it; Esc closes the diff, then returns to the editor.
+- Undo this step undoes an earlier step and keeps every later edit. If a later edit touched the text that step produced (overlapping or directly next to it), nothing is applied silently: a dialog offers to undo the step together with those later edits, as one new undo step. Ctrl+Z takes it back.
+- File changes: notes created, renamed or moved, moved to the trash (by iron sheets) and files deleted by other programs, newest first. Enter or a click: open, rename back, or restore from the system trash (Linux and Windows).
+
+Details and measurements: [features.md](features.md#change-history).
+
+### Graph view
+
+"Open graph view" (View menu, palette) opens a dock tab with every note as a dot and every resolved wiki-link or Markdown link as a line; the same view is in the sidebar strip ("Graph"). Global shows the whole workspace, Local the active note and its neighbours up to the chosen depth (1-3). Drag the background to pan, turn the wheel to zoom around the pointer, hover a dot to light it up with its neighbours and their names, click to open the note (Ctrl+click in a new tab), drag a dot to pin it, right-click to release it. The filter field keeps notes whose name contains the text, `tag:x` (or `#x`, sub-tags too) and `path:x` (workspace folder name and folder); several terms must all match. Toggles: Orphans (notes without links), Attachments and missing notes (linked files and links to notes that do not exist; a click on a missing one creates it), Tag colours, Tag gravity (notes with the same first tag pull together). Settings > Extensions > Graph view: colour groups, one per line as `query #rrggbb` (e.g. `tag:project #f28e2b`); the first match colours a note, else its first tag gets a fixed colour. Measurements: [features.md](features.md#graph).
+
 ### Git
 stash picker in the Git panel's "…" menu or "Git: stash..." (Enter applies, Ctrl+Enter pops, Alt+Delete drops after asking; on a conflict the stash is kept). "Amend last commit" loads HEAD's message and warns when that commit is already pushed. "Git: file history" (palette or tree context menu) lists the last 200 commits of a note, following renames, and shows any version read-only without writing it to disk. A repository whose own config sets hooks, filters, merge drivers, ssh or gpg commands is refused, never run. Background work only reads: scans never rewrite `.git/index`, no command starts `git gc` or maintenance, and nothing fetches unless you press Fetch, Pull or Push (useful on OneDrive or other synced folders). The app never updates git; with a git older than 2.30 the Git panel says so in one line.
 
@@ -127,6 +145,9 @@ reads Hunspell `.dic`/`.aff` dictionaries from the `hunspell` folder in the conf
 ### Virtual links
 (Settings > Extensions, off by default) text that matches a note's name, title or alias (optionally a heading) is drawn as a link in the editor (Ctrl+click opens it) and in Preview (click); nothing is written to the note and it is no backlink. "Convert virtual link to real link" (palette, or the editor's context menu) writes `[[Note]]` or `[[Note|text]]` as one undo step. Options: match case, whole words / word starts / any part, links to the note itself, headings, minimum length, excluded words, included and excluded folders. The dictionary is built on a worker when the index changes; numbers in [features.md](features.md#virtual-links).
 
+### Terminal
+View > New terminal (also the palette, Ctrl+Shift+` or Ctrl+; which is Ctrl+Ö on a German keyboard) opens a terminal tab (feature `terminal`, on by default) running your shell (`$SHELL`; PowerShell on Windows; Settings > General > "Terminal shell" picks another program) in the workspace folder of the active note (else the first workspace folder, else your home folder). It is a dock tab like any other: drag it into a split or a window of its own; several terminals can be open. While it has focus every key goes to the shell (Ctrl+C, Ctrl+D, Ctrl+L, Ctrl+W, ...); only Ctrl+Shift shortcuts (Ctrl+Shift+P palette, Ctrl+Shift+` new terminal) and Ctrl+Tab / Ctrl+Shift+Tab reach the app. Ctrl+Shift+C copies the mouse selection (drag; double-click selects a word), Ctrl+Shift+V (or Ctrl+V) pastes, the wheel scrolls back through 10 000 lines. Closing the tab ends the shell; while a program runs in the foreground (Unix) it asks first. An ended shell shows its exit code with Restart (or Enter); a shell that cannot start shows why with Retry. Terminal tabs are not restored after a restart. Details and limits: [features.md](features.md#terminal).
+
 ### Settings
 Ctrl+,, or `--settings` at start. Pages (General, Appearance, Editor, Preview, Toolbars, Files & links, Typst, Extensions, Keyboard) with headings; the sidebar lists the open page's headings, marks the one in view while you scroll, and a click jumps there (the heading flashes). The search finds options by name, help text and heading.
 
@@ -136,11 +157,11 @@ all controls and list rows carry accessible names, roles and selection state (Ac
 
 ## Themes, professional mode, new-tab page
 
-**Themes and snippets** (Obsidian-style; author guide and the full key table: [themes.md](themes.md)). Settings > Appearance > Theme lists Default, three built-in themes (High contrast dark, Sepia, Fjord) and every `*.toml` in `<config folder>/themes/` (palette `view.themes_folder`); Settings > Appearance > Dark mode (Follow the system, Light, Dark; palette "Dark mode: ..." and View > Dark mode) picks the variant, and every theme has both (a one-variant file gets the other derived by mirroring its lightness); Settings > Appearance > Snippets switches on colour snippets from `<config folder>/snippets/` (palette `view.snippets_folder`). Every interface, editor and preview colour has a key (41 keys, `#rgb`, `#rrggbb` or `#rrggbbaa`); a file may hold `[colors.dark]` and `[colors.light]` to set both variants itself. Layers, bottom to top: built-in colours, theme, snippets (in name order), your own colours from Settings > Appearance > Colors; professional mode ignores all three. Only the chosen files are read (nothing with no theme file and no snippet); while one is in use, its folders are watched and a saved file applies about 150 ms later (read on the watcher thread); "Reload themes and snippets" (`view.reload_themes`) reads them again. Unknown keys, bad colours and text/background pairs below WCAG AA are named once in the status bar; a file that does not parse falls back to the base theme and the status bar names the file and line.
+**Themes and snippets** (Obsidian-style; author guide and the full key table: [themes.md](themes.md)). Settings > Appearance > Theme lists System, Light, Dark, three built-in themes (High contrast dark, Sepia, Fjord) and every `*.toml` in `<config folder>/themes/` (palette `view.themes_folder`); Settings > Appearance > Snippets switches on colour snippets from `<config folder>/snippets/` (palette `view.snippets_folder`). Every interface, editor and preview colour has a key (41 keys, `#rgb`, `#rrggbb` or `#rrggbbaa`); a file may hold `[colors.dark]` and `[colors.light]` and then follows System / Light / Dark. Layers, bottom to top: built-in colours, theme, snippets (in name order), your own colours from Settings > Appearance > Colors; professional mode ignores all three. Only the chosen files are read (nothing with no theme file and no snippet); while one is in use, its folders are watched and a saved file applies about 150 ms later (read on the watcher thread); "Reload themes and snippets" (`view.reload_themes`) reads them again. Unknown keys, bad colours and text/background pairs below WCAG AA are named once in the status bar; a file that does not parse falls back to the base theme and the status bar names the file and line.
 
 ```toml
 name = "Solarized-ish"   # shown in the list; default: the file name
-base = "light"           # variant the file describes: "dark" (default) or "light"; ignored when both tables below exist
+base = "light"           # "dark" (default) or "light"; ignored when both tables below exist
 
 [colors]                 # all optional; keys: docs/themes.md
 accent = "#eee8d5"
@@ -150,7 +171,7 @@ link = "#268bd2"
 panel_bg = "#eee8d5"
 ```
 
-**Professional mode** (palette `view.professional`, Settings > Appearance, "Professional mode" in the status bar while on; click it to turn off). Renders with defaults without touching the saved settings (UI zoom and high contrast stay, they are accessibility settings; the font-size, font and preview-font commands do nothing and say so): Light mode, default fonts and sizes, no colour overrides, theme file or snippets, no caret trail, no F12 overlay and no new-tab extras. Sub-options under the row choose what it changes: the dark mode (Light, Follow the system, Unchanged) and each of the other five aspects on or off (`pro_theme`, `pro_fonts`, `pro_colors`, `pro_effects`, `pro_overlay`, `pro_newtab` in the config; all on and Light by default). It is one function, `app_core::effective::effective`, that maps the stored config to the config the UI reads (no copy at all while the mode is off). The state persists (`professional` in the config).
+**Professional mode** (palette `view.professional`, Settings > Appearance, "Professional mode" in the status bar while on; click it to turn off). Renders with defaults without touching the saved settings (UI zoom and high contrast stay, they are accessibility settings; the font-size, font and preview-font commands do nothing and say so): the Light theme, default fonts and sizes, no colour overrides, theme file or snippets, no caret trail, no F12 overlay and no new-tab extras. Sub-options under the row choose what it changes: the theme (Light, Follow the system, Unchanged) and each of the other five aspects on or off (`pro_theme`, `pro_fonts`, `pro_colors`, `pro_effects`, `pro_overlay`, `pro_newtab` in the config; all on and Light by default). It is one function, `app_core::effective::effective`, that maps the stored config to the config the UI reads (no copy at all while the mode is off). The state persists (`professional` in the config).
 
 **New-tab page.** With the `quotes` feature (off by default) an empty tab shows a random quote at the bottom as one line `quote - author` (just the quote when it has no author). The quote is picked when the tab is created and stays with that tab for its life (switching tabs, resizing or redrawing never picks again; each new tab picks its own; not kept over a restart). Settings > Appearance: switch, "Quotes file" = a text file with one quote per line, optional ` - author` (` — author` and ` -- author` are read too; the last such separator on the line starts the author, so a quote that itself contains ` - ` needs an author), `#` lines are comments; empty = ten built-in public-domain quotes; a relative path for the file or an image is relative to the config folder. "New-tab background images" is a list (Browse adds one): each new tab picks one of them at random and keeps it, scaled to cover and faded into the page colour (an old config's single `newtab_image` is moved into the list when it loads). The image is decoded on a worker thread through the preview's image cache; nothing extra is drawn until it is ready, a failure is one status error. The page has an "Open random note" row (also in the palette and the File menu: a Markdown or Typst note from the index; Settings > Appearance "Show 'Open random note'" hides both). Closing the last tab closes it; a fresh empty tab takes its place (with its own quote and image, and the keyboard, so typing right away starts a note), also when it was the last tab of the last dock pane. Typing on it starts an untitled note; when the default view mode is Preview the note opens in "Untitled notes when the default view is Preview" (Live, Source or Split) so it has an editor.
 
@@ -171,28 +192,61 @@ cargo run -p iron-sheets --release --features collab
 ```
 
 1. **Host:** open the note, then **Collaboration > Share note**. For a folder: **Collaboration > Share this note's
-   folder**, **Share folder...** (pick it in the system dialog), or right-click a folder in the file tree > **Share
-   folder live**. The "Live collaboration" window opens with **Copy ticket** (also **Collaboration > Copy ticket**).
-2. Send the ticket (a long text starting with `iron-sheets-share-2-`) to the other person, for example in a chat.
-3. **Guest:** **Collaboration > Join shared note...** opens the window; paste the ticket into the field at its
-   bottom. A note opens as a file in `<config>/shared/`, a folder arrives as a folder there with the same subfolders
-   and file names (a `.typ` stays `.typ`, a `.txt` stays `.txt`; an extension that is not a plain text format gets `.txt` appended), listed in the sidebar as "Shared with me". Notes the
-   host adds to a shared folder while it is shared appear on the guests' side too.
+   folder**, **Share folder...** (pick it in the system dialog), or right-click a note or folder in the file tree >
+   **Share...** (a tab's right-click menu has **Share this note**). The "Live collaboration" panel opens (a sidebar
+   view like the calendar: drag its tab into the main area or the other sidebar like any view) with **Copy ticket**
+   and **Copy link** (also **Collaboration > Copy ticket**). For a password, type it into "Password (optional)" in
+   the panel's Share section before sharing; it is used for that one share.
+2. Send the ticket (a long text starting with `iron-sheets-share-2-`) or the link (`iron-sheets://join?ticket=...`)
+   to the other person, for example in a chat; tell the password another way (aloud, another messenger).
+3. **Guest:** **Collaboration > Join shared note...** opens the panel; paste the ticket or the link into the join
+   field (a link becomes its ticket; opening such a link with the app, once Settings > General > "Register
+   iron-sheets links" was pressed, fills the field too, it never joins by itself). A share with a password shows a
+   Password field. A note opens as a file in `<config>/shared/`, a folder arrives as a folder there with the same
+   subfolders and file names (a `.typ` stays `.typ`, a `.txt` stays `.txt`; an extension that is not a plain text
+   format gets `.txt` appended), listed in the sidebar as "Shared with me". Notes the host adds to a shared folder
+   while it is shared appear on the guests' side too.
 
 No server, account or port forwarding: the apps connect directly (encrypted; a public relay helps when a router blocks
-the direct way). The status bar shows "N people" while connected, a shared note's tab title ends in "· shared", and
-the window lists every share with who is in it and where their caret is (**Go to** jumps there).
-**Stop sharing** (host) or **Leave** (guest) in the window or **Collaboration > Stop sharing or leave this note** ends
-it; the host's notes on disk are the originals, Leave deletes the guest's copies (and the "shared" folder once it is
-empty).
+the direct way). The status bar shows "N people" while connected, a shared note's tab title ends in "· shared", small
+dots in the people's colours sit on the tab and on the file tree row of the note someone is in, and the panel lists
+every share with who is in it and where their caret is (**Go to** jumps there, **Follow** opens the note they are on
+and scrolls with them, also to the next note they switch to, until you scroll yourself, press Esc, click "Following
+..." in the status bar or **Stop following**). Other people's carets also show in the Markdown preview (Settings >
+General > "Show other people's carets in the preview", on by default).
+**Stop sharing** (host: in the panel, **Collaboration > Stop sharing or leave this note**, or the right-click menu of
+the shared note or folder) or **Leave** (guest) ends it; the host's notes on disk are the originals, Leave deletes the
+guest's copies (and the "shared" folder once it is empty). When the host stops sharing, each guest is asked whether to
+delete the copy or keep it as their own, with "Always do this" (Settings > General > "When a host stops sharing": Ask,
+Delete the copy, Keep the copy). When the host closes one note of a shared folder, only that note stops being shared.
 
-Your name and caret colour: in the window under "You" or Settings > General ("Name shown to collaborators", "Your
+**Chat.** Each share has a Chat section in the panel: type a message, **Enter** sends, **Shift+Enter** starts a new
+line. Everyone in the share sees it with your name, colour and the time. While the panel is not visible, its icon (and
+its tab, when docked) shows a red count of unread messages. Messages live only in memory while the share runs: nothing
+is written to disk, and someone who joins later sees the messages from then on.
+
+**Comments.** Select text in a shared note, then right-click > **Comment** (or **Collaboration > Comment on the
+selection** in the palette or menu), type the comment in the panel and press **Enter**. Everyone sees the commented
+text highlighted in the comment's colour, in the Source and Live editor and in the Markdown preview, with a small marker
+at the right margin: point at it to read the comment, click it to open it in the panel. The range follows everyone's
+edits. In the panel each comment shows its thread with **Reply** and **Resolve** (Resolve removes it for everyone; only the comment's author and the host have it).
+Comments exist only while the share runs: they are gone when it ends, nothing is saved in the note.
+
+**PDFs.** A PDF is not sent to the others (only text notes are shared), but when everyone has the same PDF file (the
+same bytes, for example through a synced folder or an e-mail attachment), its highlights and comments are shared:
+select text in the PDF, right-click > **Highlight** or **Comment**. Everyone in the share who opens a PDF with the same
+content sees them, whatever the file is called. With several shares running, a PDF's marks go to the share whose
+folder holds the PDF; otherwise the PDF needs exactly one running share.
+
+Your name and caret colour: in the panel under "You" or Settings > General ("Name shown to collaborators", "Your
 caret colour"). Everyone sees your caret in that colour, with a small flag on top; point at someone's caret to see
 their name. "Animate other people's carets" off stops their glide and blink, your own caret keeps its animation.
 
-Good to know: the ticket works like a password (everyone who has it can edit the shared notes while they are shared)
-and contains your IP addresses. Everyone with the ticket can join; the host passes edits between the guests. A guest's
-new notes, renames and deletes are not sent (see [issues/appcore-collab-folder-shares.md](issues/appcore-collab-folder-shares.md)).
+Good to know: without a password the ticket works like a password (everyone who has it can edit the shared notes while
+they are shared); it contains your IP addresses. With a password (at least 8 characters) a leaked ticket alone is
+not enough; after 10 wrong passwords in a minute everyone has to wait, longer each time, until someone gets in. Both sides need this version of iron sheets (an older one is told
+to update). The host passes edits between the guests. A guest's new notes, renames and deletes are not sent (see
+[issues/appcore-collab-folder-shares.md](issues/appcore-collab-folder-shares.md)).
 
 ## Shortcuts
 
@@ -214,6 +268,8 @@ new notes, renames and deletes are not sent (see [issues/appcore-collab-folder-s
 | Mouse back / forward button | Navigate back / forward |
 | Ctrl+Shift+F | Search in workspace (toggles: match case, whole word, regular expression `.*`; Help > Regex help lists the syntax) |
 | Ctrl+Shift+O | New browser tab (feature `webview`) |
+| Ctrl+Shift+` or Ctrl+; (Ctrl+Ö on a German keyboard) | New terminal (feature `terminal`; inside a terminal only Ctrl+Shift shortcuts and Ctrl+Tab reach the app) |
+| Ctrl+Shift+P | Command palette (also inside a terminal) |
 | Ctrl+Shift+B, Ctrl+I, Ctrl+K, Ctrl+` | Bold, italic, link, inline code |
 | Alt+Up / Alt+Down (also Ctrl+Shift+Up/Down) | Move line(s) up / down |
 | Alt+Shift+Up / Alt+Shift+Down | Copy line(s) up / down |

@@ -15,6 +15,7 @@ pub struct EguiUi {
     pub theme: Theme,
     pub search: SearchPanel,
     pub outline: OutlinePanel,
+    pub history: crate::sidebar::history::HistoryPanel,
     pub links: LinksPanel,
     pub symbols: SymbolsPanel,
     #[cfg(feature = "git")]
@@ -39,6 +40,8 @@ pub struct EguiUi {
     pub eff: iron_sheets_app_core::effective::EffCache,
     #[cfg(feature = "excalidraw")]
     pub excalidraw_preview: ExcalidrawPreview,
+    #[cfg(all(feature = "excalidraw", feature = "typst"))]
+    pub to_math: crate::to_math::ToMath,
     #[cfg(feature = "pdf-view")]
     pub pdf_preview: crate::pdf::PdfPreview,
     pub dock: crate::dock::Dock,
@@ -49,6 +52,8 @@ pub struct EguiUi {
     pub has_gl: bool,
     pub galaxy: crate::larp::galaxy::GalaxyPanel,
     pub typewriter: crate::larp::typewriter::TypewriterOverlay,
+    #[cfg(feature = "graph")]
+    pub graph: crate::graph::GraphUi,
 }
 
 pub type AppState = iron_sheets_app_core::state::AppState<EguiUi>;
