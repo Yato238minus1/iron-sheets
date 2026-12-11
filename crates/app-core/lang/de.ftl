@@ -125,6 +125,8 @@ turn-plugins-on-to-load-them = Schalte Plugins ein, um sie zu laden.
 wants-permissions = möchte: { $permissions }
 write = schreiben
 write-notes = Notizen schreiben
+visual = visuell
+visual-effects = visuelle Effekte
 
 ## crates/ui-egui/src/plugin_pane.rs (plugins)
 

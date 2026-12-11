@@ -1,9 +1,10 @@
 use super::abi::{
     self, Active, Answer, Create, DecoItem, Decorations, Event, HostError, HostReq, MAX_NOTE,
-    NoteEntry, Reply, Span, Style,
+    MAX_STATE, NoteEntry, Reply, Span, Style,
 };
 use super::host::{Failure, Host, Plugin};
 use super::module::{GridCell, PanelModel, PanelRow};
+use super::visual::{ResolvedEffectsPatch, resolve_galaxy, resolve_patch};
 use crate::modules::{Deco, DecoStyle};
 use crate::platform::Waker;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -34,7 +35,7 @@ pub type Listing = Vec<Result<Manifest, (PathBuf, String)>>;
 pub fn granted(m: &Manifest, g: Option<&PluginGrant>) -> Option<Permissions> {
     let g = g?;
     let p = m.permissions;
-    (g.read >= p.read && g.write >= p.write).then_some(p)
+    (g.read >= p.read && g.write >= p.write && g.visual >= p.visual).then_some(p)
 }
 
 pub fn runnable(m: &Manifest, g: Option<&PluginGrant>) -> bool {
@@ -89,7 +90,7 @@ pub type Edits = Vec<(Range<usize>, String)>;
 pub type Snapshot = Option<(u64, Arc<str>, bool)>;
 pub type Snapshots = Arc<Mutex<FxHashMap<PathBuf, Snapshot>>>;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Msg {
     Listed(Listing),
     Toast {
@@ -132,6 +133,13 @@ pub enum Msg {
         plugin: String,
         pane: Option<String>,
         panel: PanelModel,
+    },
+    Effects {
+        plugin: String,
+        patch: ResolvedEffectsPatch,
+    },
+    ClearEffects {
+        plugin: String,
     },
     #[cfg(test)]
     Pong,
@@ -220,14 +228,51 @@ impl Env {
 
 struct Bridge {
     id: String,
+    plugin_dir: PathBuf,
     perms: Permissions,
     tx: Sender<Msg>,
     env: Arc<Mutex<Env>>,
 }
 
+fn load_plugin_state(dir: &Path) -> Result<Answer, HostError> {
+    let path = dir.join("state.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) if text.len() > MAX_STATE => Err(HostError::TooLarge),
+        Ok(text) => Ok(Answer::Text(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Answer::Text(String::new())),
+        Err(_) => Err(HostError::Unavailable),
+    }
+}
+
+fn save_plugin_state(dir: &Path, data: &str) -> Result<Answer, HostError> {
+    if data.len() > MAX_STATE {
+        return Err(HostError::TooLarge);
+    }
+    let tmp = dir.join(".state.tmp");
+    let target = dir.join("state.json");
+    if std::fs::write(&tmp, data.as_bytes()).is_err() {
+        return Err(HostError::Unavailable);
+    }
+    if std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(HostError::Unavailable);
+    }
+    Ok(Answer::Done)
+}
+
+#[cfg(test)]
+pub(super) fn run_bridge_for_test(plugin_dir: PathBuf, tx: Sender<Msg>) -> Box<dyn Host> {
+    Box::new(Bridge {
+        id: "test".into(),
+        plugin_dir,
+        perms: Permissions::default(),
+        tx,
+        env: Arc::default(),
+    })
+}
+
 impl Host for Bridge {
     fn request(&mut self, req: HostReq) -> Result<Answer, HostError> {
-        let mut env = self.env.lock();
         match req {
             HostReq::Log { text } => {
                 let _ = self.tx.send(Msg::Log {
@@ -236,12 +281,24 @@ impl Host for Bridge {
                 });
                 Ok(Answer::Done)
             }
-            _ if !self.perms.read => Err(HostError::Denied),
-            HostReq::ReadNote { path, live: false } => read_note(&env, &path),
-            HostReq::ReadNote { path, live: true } => read_live(&mut env, &path),
-            HostReq::ListNotes { under } => list_notes(&env, under.as_deref()),
-            HostReq::Links { path } => links(&env, &path, false),
-            HostReq::Backlinks { path } => links(&env, &path, true),
+            HostReq::LoadState => load_plugin_state(&self.plugin_dir),
+            HostReq::SaveState { data } => save_plugin_state(&self.plugin_dir, &data),
+            other => {
+                if !self.perms.read {
+                    return Err(HostError::Denied);
+                }
+                let mut env = self.env.lock();
+                match other {
+                    HostReq::ReadNote { path, live: false } => read_note(&env, &path),
+                    HostReq::ReadNote { path, live: true } => read_live(&mut env, &path),
+                    HostReq::ListNotes { under } => list_notes(&env, under.as_deref()),
+                    HostReq::Links { path } => links(&env, &path, false),
+                    HostReq::Backlinks { path } => links(&env, &path, true),
+                    HostReq::Log { .. } | HostReq::LoadState | HostReq::SaveState { .. } => {
+                        unreachable!()
+                    }
+                }
+            }
         }
     }
 }
@@ -436,10 +493,15 @@ impl Worker {
 
     fn set_grants(&mut self, grants: Grants) {
         self.grants = grants;
+        let mut cleared = Vec::new();
         for s in &mut self.slots {
             if !runnable(&s.m, self.grants.get(&s.m.id)) {
                 s.plugin = None;
+                cleared.push(s.m.id.clone());
             }
+        }
+        for plugin in cleared {
+            self.send(Msg::ClearEffects { plugin });
         }
     }
 
@@ -478,6 +540,7 @@ impl Worker {
             if s.plugin.is_none() {
                 let bridge = Bridge {
                     id: s.m.id.clone(),
+                    plugin_dir: s.m.dir.clone(),
                     perms,
                     tx,
                     env,
@@ -602,6 +665,29 @@ impl Worker {
             },
             None => {}
         }
+        if let Some(fx) = r.effects {
+            if !perms.visual {
+                self.log(plugin, denied("effects", "visual"));
+            } else {
+                let cmds: Vec<String> = self
+                    .slots
+                    .iter()
+                    .find(|s| s.m.id == plugin)
+                    .map(|s| s.m.commands.iter().map(|c| c.id.clone()).collect())
+                    .unwrap_or_default();
+                let (patch, bad_cmds) = resolve_patch(plugin, fx, &cmds);
+                for c in bad_cmds {
+                    self.log(
+                        plugin,
+                        format!("effects: undeclared command {c:?} dropped"),
+                    );
+                }
+                self.send(Msg::Effects {
+                    plugin: plugin.to_string(),
+                    patch,
+                });
+            }
+        }
     }
 
     fn panel(&mut self, plugin: &str, perms: Permissions, panel: abi::Panel, pane: Option<String>) {
@@ -686,6 +772,24 @@ impl Worker {
                 mark: c.mark,
             })
             .collect();
+        let galaxy = match panel.galaxy {
+            Some(_) if !perms.visual => {
+                self.log(plugin, "galaxy pane denied: the plugin has no visual permission".into());
+                None
+            }
+            Some(g) => {
+                let filter_cap = cap(&g.filter, abi::MAX_TITLE);
+                let (resolved, bad) = resolve_galaxy(plugin, g, &cmds, filter_cap);
+                if bad {
+                    self.log(
+                        plugin,
+                        "galaxy: undeclared solar_toggle_cmd dropped".into(),
+                    );
+                }
+                Some(resolved)
+            }
+            None => None,
+        };
         self.send(Msg::Panel {
             plugin: plugin.to_string(),
             pane,
@@ -695,6 +799,7 @@ impl Worker {
                 seq,
                 cols: panel.cols,
                 cells,
+                galaxy,
             },
         });
     }
