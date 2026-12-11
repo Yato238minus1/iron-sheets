@@ -362,20 +362,25 @@ impl App {
             })
         });
         #[cfg(feature = "plugins")]
-        let (tw_font, tw_lig) = {
+        let (tw_font, tw_lig, color_glow, ui_glow) = {
             let blocked = st.config.professional && st.config.pro_effects;
             st.modules
                 .get::<iron_sheets_app_core::plugins::PluginHost>(
                     iron_sheets_app_core::modules::PLUGINS,
                 )
                 .map(|h| {
-                    let sp = h.visual_effects(blocked).focus_spotlight;
-                    (sp.enabled && sp.typewriter_font, sp.ligatures)
+                    let fx = h.visual_effects(blocked);
+                    let sp = fx.focus_spotlight;
+                    let cg = fx.color_glow.enabled.then_some(fx.color_glow.intensity);
+                    let ug = (fx.color_glow.enabled && fx.color_glow.include_ui)
+                        .then_some(fx.color_glow.intensity);
+                    (sp.enabled && sp.typewriter_font, sp.ligatures, cg, ug)
                 })
-                .unwrap_or((false, None))
+                .unwrap_or((false, None, None, None))
         };
         #[cfg(not(feature = "plugins"))]
-        let (tw_font, tw_lig) = (false, None);
+        let (tw_font, tw_lig, color_glow, ui_glow) = (false, None, None, None);
+        crate::theme::set_ui_glow(ui_glow);
         st.ui.theme.refresh(
             ctx,
             eff,
@@ -384,6 +389,7 @@ impl App {
                 theme_glow,
                 typewriter_font: tw_font,
                 typewriter_ligatures: tw_lig,
+                color_glow,
             },
         );
         let speed = 40.0 * st.config.scroll_speed;

@@ -822,6 +822,10 @@ struct Pc<'a> {
     find: Option<&'a crate::editor::features::PreviewFind>,
     find_seen: (usize, usize),
     find_cache: &'a mut FindCache,
+    glow_budget: usize,
+    animations: bool,
+    #[cfg(feature = "plugins")]
+    code_blocks: Option<iron_sheets_app_core::plugins::ResolvedCodeBlockFx>,
 }
 
 fn slot_rect(galley: &Galley, s: &layout::Slot, pos: Pos2) -> Option<Rect> {
@@ -1233,6 +1237,20 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         pc.hits.push((r, "kbd".into()));
     }
     highlight(ui, pc, pos, &tb.galley, seg);
+    if let Some(intensity) = pc.style.color_glow {
+        let scale = intensity.clamp(0.15, 2.0);
+        let text_col = pc.style.text;
+        crate::editor::paint_galley_glow(
+            ui.painter(),
+            pos,
+            &tb.galley,
+            |c| {
+                (c != text_col && c != Color32::TRANSPARENT && c != Color32::PLACEHOLDER)
+                    .then(|| c.gamma_multiply(scale))
+            },
+            &mut pc.glow_budget,
+        );
+    }
     ui.painter()
         .galley(pos, tb.galley.clone(), Color32::PLACEHOLDER);
     let rect = Rect::from_min_size(pos, tb.size());
@@ -1988,7 +2006,24 @@ fn paint_code(
 ) {
     let st = pc.style;
     let (tab_id, bw, body_h) = (pc.tab_id, r.width(), r.height());
-    ui.painter().rect_filled(r, 4.0, st.code_bg);
+    let hovered = ui.rect_contains_pointer(r);
+    #[cfg(feature = "plugins")]
+    let cyber = pc.code_blocks.filter(|c| c.enabled).map(|cb| {
+        let pal = crate::plugin_visual::codeblock::CodeBlockPalette::for_style(
+            cb.style,
+            st.code_bg,
+            st.link,
+            st.heading,
+            st.dark,
+        );
+        crate::plugin_visual::codeblock::paint_frame_bg(ui, r, cb, pal, pc.animations, hovered);
+        (cb, pal)
+    });
+    #[cfg(not(feature = "plugins"))]
+    let cyber: Option<()> = None;
+    if cyber.is_none() {
+        ui.painter().rect_filled(r, 4.0, st.code_bg);
+    }
     let mut dx = 0.0;
     if text_w + 2.0 * CODE_PAD > bw {
         let mut child = ui.new_child(UiBuilder::new().id_salt(("md-code", tab_id, i)).max_rect(r));
@@ -2017,7 +2052,44 @@ fn paint_code(
     let just_copied = pc
         .copied
         .is_some_and(|(c, t)| c == copy_id && t.elapsed() < COPIED_FOR);
-    let copy_btn = (ui.rect_contains_pointer(r) || just_copied)
+    let mut copy_hovered = false;
+    #[cfg(feature = "plugins")]
+    if let Some((cb, pal)) = cyber {
+        let mut right_used = 6.0f32;
+        if cb.copy_button {
+            let (used, rs) = crate::plugin_visual::codeblock::paint_copy_button(
+                ui,
+                r,
+                copy_id,
+                just_copied,
+                pal,
+                tr("Copy"),
+                "COPIED",
+            );
+            if rs.clicked() {
+                ui.ctx().copy_text(select::block_text(b));
+                *pc.copied = Some((copy_id, Instant::now()));
+                ui.ctx().request_repaint_after(COPIED_FOR);
+            }
+            pc.hits.push((rs.rect, "code-copy".into()));
+            copy_hovered = rs.hovered();
+            right_used = used + 6.0;
+        }
+        if cb.lang_badge && text_w + 2.0 * CODE_PAD + 60.0 < bw {
+            crate::plugin_visual::codeblock::paint_lang_badge(
+                ui.painter(),
+                r,
+                lang,
+                pal,
+                right_used,
+            );
+        }
+        if hovered && !copy_hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
+        return;
+    }
+    let copy_btn = (hovered || just_copied)
         .then(|| copy_button(ui, pc, r, copy_id, just_copied, b));
     let lang_x = r.max.x - 6.0 - if copy_btn.is_some() { COPY_W } else { 0.0 };
     if !lang.is_empty() && text_w + 2.0 * CODE_PAD + 60.0 < bw {
@@ -2029,9 +2101,10 @@ fn paint_code(
             st.rule,
         );
     }
-    if ui.rect_contains_pointer(r) && !copy_btn.unwrap_or(false) {
+    if hovered && !copy_btn.unwrap_or(false) {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
+    let _ = copy_hovered;
 }
 
 fn paint_diagram(
@@ -2768,8 +2841,19 @@ impl MarkdownPreview {
         }
         let index = state.indexer.index();
         self.refresh_embeds(&ctx, state, &path, &index);
+        #[cfg(feature = "plugins")]
+        let code_blocks = {
+            let blocked = state.config.professional && state.config.pro_effects;
+            state
+                .modules
+                .get::<iron_sheets_app_core::plugins::PluginHost>(
+                    iron_sheets_app_core::modules::PLUGINS,
+                )
+                .map(|h| h.visual_effects(blocked).code_blocks)
+        };
         let docs = &state.docs;
         let config = &state.config;
+        let animations = config.animations;
         let math = &state.math;
         let style = &state.ui.theme.preview;
         #[cfg(feature = "pdf-view")]
@@ -2849,6 +2933,9 @@ impl MarkdownPreview {
             kinds,
             config.preview_full_width,
             own,
+            animations,
+            #[cfg(feature = "plugins")]
+            code_blocks,
         );
         if popup.is_none() {
             stale_badge(ui, &ctx, &dv, pane_rect);
@@ -3098,6 +3185,9 @@ impl MarkdownPreview {
         math: MathKind,
         full_width: bool,
         own: bool,
+        animations: bool,
+        #[cfg(feature = "plugins")]
+        code_blocks: Option<iron_sheets_app_core::plugins::ResolvedCodeBlockFx>,
     ) -> Painted {
         let (col_w, left) = col;
         let caret_at = self.carets.clone();
@@ -3231,6 +3321,10 @@ impl MarkdownPreview {
                 find,
                 find_seen: (usize::MAX, 0),
                 find_cache,
+                glow_budget: 160,
+                animations,
+                #[cfg(feature = "plugins")]
+                code_blocks,
             };
             for (i, &t) in tops.iter().enumerate().take(b).skip(a) {
                 if hidden.get(i).is_some_and(|h| *h) {

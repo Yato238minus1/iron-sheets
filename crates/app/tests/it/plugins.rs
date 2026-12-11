@@ -1032,3 +1032,55 @@ fn plugin_crt_boot_and_screen_overlays() {
     shot(&mut h, "plugin_crt_screen_overlay");
     assert!(!st(&mut h).ui.plugin_visual.crt.is_boot_active());
 }
+
+#[test]
+fn plugin_codeblock_holo_and_color_glow() {
+    let fx = Fx::new();
+    let note = fx.notes().join("Neon.md");
+    std::fs::write(
+        &note,
+        "# Neon Synth\n\nCheck [[Links]], **strong accents**, `inline_code`, and $x^2 + y^2$.\n\n```rust\nfn pulse(x: f32) -> f32 {\n    let glow = x * 1.5;\n    glow.sin()\n}\n```\n\nAnother [[Reference]] with \"strings\" and numbers `42`.\n",
+    )
+    .expect("write");
+
+    const REPLY: &str = r#"{"effects":{"code_blocks":{"enabled":true,"style":"holo","flicker":false,"hover_scan":true,"border_glow":true,"lang_badge":true,"copy_button":true},"color_glow":{"enabled":true,"intensity":1.2,"include_ui":true}}}"#;
+    let wasm = plugins::by_event(REPLY, REPLY);
+    plugins::install(
+        &fx.dirs(),
+        "neon",
+        "[permissions]\nread = true\nvisual = true\n[[commands]]\nid = \"on\"\ntitle = \"Neon On\"\n",
+        &wasm,
+    );
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.animations = true;
+    plugins::grant_with_visual(&mut o.config, "neon", true, false, true);
+    let mut h = harness(o);
+    h.set_size(vec2(1060.0, 680.0));
+    open_note(&mut h, &note);
+    wait(&mut h, "neon command ready", |s| {
+        s.modules
+            .get::<PluginHost>(PLUGINS)
+            .is_some_and(|p| p.commands().iter().any(|c| &*c.id == "neon/on"))
+    });
+    st(&mut h).commands.push(Command::Plugin {
+        id: "neon/on".into(),
+        arg: String::new(),
+    });
+    wait(&mut h, "codeblock and color glow active", |s| {
+        s.modules.get::<PluginHost>(PLUGINS).is_some_and(|p| {
+            let fx = p.visual_effects(false);
+            fx.code_blocks.enabled && fx.color_glow.enabled
+        })
+    });
+    settle(&mut h);
+    shot(&mut h, "plugin_color_glow_editor_preview");
+
+    h.input_mut()
+        .events
+        .push(Event::PointerMoved(egui::pos2(760.0, 260.0)));
+    h.step();
+    h.step();
+    shot(&mut h, "plugin_codeblock_holo_hover");
+    assert!(st(&mut h).ui.theme.editor.color_glow.is_some());
+    assert!(st(&mut h).ui.theme.preview.color_glow.is_some());
+}

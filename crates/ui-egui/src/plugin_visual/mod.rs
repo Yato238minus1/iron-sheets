@@ -1,3 +1,4 @@
+pub mod codeblock;
 pub mod crt;
 pub mod galaxy;
 pub mod galaxy_gl;
