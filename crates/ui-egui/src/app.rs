@@ -351,7 +351,17 @@ impl App {
             &st.settings.snippets,
             (st.config_gen, st.settings_gen),
         );
-        st.ui.theme.refresh(ctx, eff, st.settings_gen);
+        let theme_glow = st.settings.theme.as_ref().and_then(|t| {
+            let blocked = st.config.professional && (st.config.pro_colors || st.config.pro_effects);
+            (t.glow && !blocked).then(|| {
+                t.glow_color
+                    .as_deref()
+                    .and_then(iron_sheets_app_core::theme_model::parse_hex)
+                    .map(crate::theme::color32)
+                    .unwrap_or_else(|| crate::theme::color32(st.ui.theme.model.ui.focus_ring))
+            })
+        });
+        st.ui.theme.refresh(ctx, eff, st.settings_gen, theme_glow);
         let speed = 40.0 * st.config.scroll_speed;
         if ctx.options(|o| o.input_options.line_scroll_speed) != speed {
             ctx.options_mut(|o| o.input_options.line_scroll_speed = speed);

@@ -3327,6 +3327,9 @@ fn paint(
         if let (Some(l), Some(p), Some(r)) = (live.as_ref(), blocks.as_mut(), lines.range(i)) {
             l.paint_labels(ui, canvas.text, r, at, &g, p);
         }
+        if let Some(gc) = env.style.glow_color {
+            paint_accent_glow(&painter, at, &g, &env.style, gc);
+        }
         painter.galley(at, Arc::clone(&g), Color32::PLACEHOLDER);
         if env.config.indent_guides
             && !lines.replaced(i)
@@ -3602,6 +3605,152 @@ fn indent_guides(
     }
 }
 
+fn is_accent_glow_color(c: Color32, s: &EditorStyle) -> bool {
+    c == s.link
+        || c == s.marker
+        || c == s.keyword
+        || c == s.tag
+        || c == s.emphasis
+        || c == s.math
+        || c == s.number
+}
+
+pub(crate) fn add_feathered_pill(mesh: &mut egui::Mesh, rect: Rect, color: Color32) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    const STEPS: usize = 4;
+    const RING_LEN: usize = 4 * (STEPS + 1);
+    const RINGS: [(f32, f32); 4] = [(0.0, 0.16), (1.8, 0.09), (4.2, 0.032), (7.5, 0.0)];
+
+    let pad_y = (rect.height() * 0.10).clamp(0.4, 1.5);
+    let cy = rect.center().y;
+    let core = Rect::from_min_max(
+        egui::pos2(rect.left(), (rect.top() + pad_y).min(cy - 1.0)),
+        egui::pos2(rect.right(), (rect.bottom() - pad_y).max(cy + 1.0)),
+    );
+    let center_idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(core.center(), color.gamma_multiply(RINGS[0].1));
+
+    let mut ring_starts = [0u32; RINGS.len()];
+    for (ri, &(exp, alpha)) in RINGS.iter().enumerate() {
+        ring_starts[ri] = mesh.vertices.len() as u32;
+        let b = core.expand(exp);
+        let r = ((core.height() * 0.5).min(core.width() * 0.5) * 0.45 + exp * 0.85)
+            .min(b.width() * 0.5)
+            .min(b.height() * 0.5)
+            .max(0.5);
+        let c = color.gamma_multiply(alpha);
+        let corners = [
+            (egui::pos2(b.right() - r, b.top() + r), -FRAC_PI_2, 0.0),
+            (egui::pos2(b.right() - r, b.bottom() - r), 0.0, FRAC_PI_2),
+            (egui::pos2(b.left() + r, b.bottom() - r), FRAC_PI_2, PI),
+            (egui::pos2(b.left() + r, b.top() + r), PI, PI + FRAC_PI_2),
+        ];
+        for (center, a0, a1) in corners {
+            for s in 0..=STEPS {
+                let t = s as f32 / STEPS as f32;
+                let ang = a0 + (a1 - a0) * t;
+                mesh.colored_vertex(center + egui::vec2(ang.cos(), ang.sin()) * r, c);
+            }
+        }
+    }
+
+    let r0 = ring_starts[0];
+    for i in 0..RING_LEN {
+        let j = (i + 1) % RING_LEN;
+        mesh.add_triangle(center_idx, r0 + i as u32, r0 + j as u32);
+    }
+    for pair in ring_starts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        for i in 0..RING_LEN {
+            let j = (i + 1) % RING_LEN;
+            mesh.add_triangle(a + i as u32, b + i as u32, b + j as u32);
+            mesh.add_triangle(a + i as u32, b + j as u32, a + j as u32);
+        }
+    }
+}
+
+fn paint_accent_glow(
+    painter: &egui::Painter,
+    at: Pos2,
+    g: &Galley,
+    style: &EditorStyle,
+    gc: Color32,
+) {
+    let sections = &g.job.sections;
+    if !sections
+        .iter()
+        .any(|s| !s.byte_range.is_empty() && is_accent_glow_color(s.format.color, style))
+    {
+        return;
+    }
+    let text = g.text();
+    let len = text.len();
+    let mut cur_byte = 0usize;
+    let mut cur_char = 0usize;
+    let mut advance_to = |target: usize| -> usize {
+        let b = floor_boundary(text, target.min(len));
+        if b > cur_byte {
+            cur_char += text[cur_byte..b].chars().count();
+            cur_byte = b;
+        }
+        cur_char
+    };
+
+    let mut mesh = egui::Mesh::default();
+    let mut idx = 0usize;
+    while idx < sections.len() {
+        let s = &sections[idx];
+        if s.byte_range.is_empty() || !is_accent_glow_color(s.format.color, style) {
+            idx += 1;
+            continue;
+        }
+        let run_start = s.byte_range.start.0;
+        let mut run_end = s.byte_range.end.0;
+        idx += 1;
+        while idx < sections.len()
+            && sections[idx].byte_range.start.0 <= run_end
+            && is_accent_glow_color(sections[idx].format.color, style)
+        {
+            run_end = run_end.max(sections[idx].byte_range.end.0);
+            idx += 1;
+        }
+        if run_end <= run_start {
+            continue;
+        }
+        let c0 = advance_to(run_start);
+        let c1 = advance_to(run_end);
+        let a = g.layout_from_cursor(CCursor::new(c0));
+        let b = g.layout_from_cursor(CCursor::new(c1));
+        for ri in a.row..=b.row {
+            let Some(row) = g.rows.get(ri) else {
+                break;
+            };
+            let left = if ri == a.row {
+                row.row.x_offset(a.column)
+            } else {
+                0.0
+            };
+            let right = if ri == b.row {
+                row.row.x_offset(b.column)
+            } else {
+                row.row.size.x
+            };
+            if right <= left + 0.5 {
+                continue;
+            }
+            let top = at.y + row.pos.y;
+            let rect = Rect::from_min_max(
+                egui::pos2(at.x + row.pos.x + left, top),
+                egui::pos2(at.x + row.pos.x + right, top + row.row.size.y),
+            );
+            add_feathered_pill(&mut mesh, rect, gc);
+        }
+    }
+    if !mesh.indices.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_carets(
     ui: &Ui,
@@ -3641,6 +3790,7 @@ fn paint_carets(
         trail_opacity: cfg.caret_trail_opacity,
         trail_width: cfg.caret_trail_width,
         color: None,
+        glow: env.style.glow_color,
         blink: true,
     };
     caret.paint_row(
@@ -3742,6 +3892,7 @@ fn paint_peers(
             trail_opacity: cfg.caret_trail_opacity,
             trail_width: cfg.caret_trail_width,
             color: Some(color),
+            glow: None,
             blink: anim && ui.input(|i| i.focused),
         };
         caret.paint_row(

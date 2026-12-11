@@ -9,6 +9,8 @@ pub struct ThemeFile {
     pub name: String,
     pub dark: bool,
     pub both: bool,
+    pub glow: bool,
+    pub glow_color: Option<String>,
     pub colors: BTreeMap<String, String>,
     pub colors_dark: BTreeMap<String, String>,
     pub colors_light: BTreeMap<String, String>,
@@ -40,6 +42,9 @@ impl ThemeFile {
 struct Raw {
     name: Option<String>,
     base: Option<String>,
+    #[serde(default)]
+    glow: bool,
+    glow_color: Option<String>,
     #[serde(default)]
     colors: toml::Table,
 }
@@ -140,6 +145,8 @@ pub fn parse(id: &str, text: &str) -> Result<ThemeFile, String> {
         id: id.to_string(),
         name: raw.name.unwrap_or_else(|| id.to_string()),
         dark,
+        glow: raw.glow,
+        glow_color: raw.glow_color,
         ..ThemeFile::default()
     };
     let mut seen = [false; 2];
@@ -454,5 +461,18 @@ mod tests {
                 .contains("not found")
         );
         assert!(load_snippet(&dirs, "../b").is_err());
+    }
+
+    #[test]
+    fn parses_optional_glow_and_glow_color() {
+        let t = parse(
+            "rose",
+            "name = \"Rosé\"\nbase = \"dark\"\nglow = true\nglow_color = \"#7300ff\"\n[colors.dark]\neditor_bg = \"#110d1a\"\n",
+        )
+        .unwrap();
+        assert!(t.glow);
+        assert_eq!(t.glow_color.as_deref(), Some("#7300ff"));
+        let plain = parse("plain", "[colors]\neditor_bg = \"#111111\"\n").unwrap();
+        assert!(!plain.glow && plain.glow_color.is_none());
     }
 }

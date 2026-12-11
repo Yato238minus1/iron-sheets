@@ -164,7 +164,7 @@ fn theme_rebuild_and_startup_timing() {
             &s.settings.snippets,
             (s.config_gen, s.settings_gen),
         );
-        s.ui.theme.refresh(&ctx, eff, s.settings_gen);
+        s.ui.theme.refresh(&ctx, eff, s.settings_gen, None);
     }
     eprintln!(
         "THEME rebuild (sepia): {:.3} ms",
@@ -239,4 +239,125 @@ fn settings_split_theme_and_dark_mode_and_commands_keep_the_theme() {
     assert_eq!(st(&mut h).config.theme_file, "sepia", "the mode keeps the theme");
     assert!(!st(&mut h).ui.theme.dark);
     assert_eq!(editor_bg(&mut h), Rgba::rgb(0xf4, 0xec, 0xd8));
+}
+
+#[test]
+fn rose_external_theme_has_midnight_plum_bg_and_purple_glow() {
+    let fx = Fx::new();
+    let themes_dir = fx.dirs().config.join("themes");
+    std::fs::create_dir_all(&themes_dir).expect("themes dir");
+    std::fs::write(
+        themes_dir.join("rose.toml"),
+        r##"name = "Rosé"
+base = "dark"
+glow = true
+glow_color = "#7300ff"
+
+[colors.dark]
+panel_bg = "#110d1a"
+editor_bg = "#110d1a"
+ui_text = "#ebe4f0"
+ui_text_weak = "#a69bb5"
+ui_text_strong = "#f5d76e"
+ui_link = "#cfa6ff"
+ui_warn = "#f0be4a"
+ui_error = "#ff7890"
+ui_button_bg = "#1c152b"
+ui_button_text = "#ebe4f0"
+ui_hover_bg = "#251c38"
+ui_hover_text = "#fff5d6"
+ui_selection = "#2b1452"
+ui_focus_ring = "#8824ff"
+ui_separator = "#5a1ec9"
+editor_text = "#ebe4f0"
+editor_heading = "#f5d76e"
+emphasis = "#d7b8ff"
+strong = "#ffe484"
+code = "#e8c97a"
+editor_code_bg = "#1a1328"
+editor_link = "#cfa6ff"
+quote = "#b8aec7"
+marker = "#b47aff"
+comment = "#8b80a0"
+keyword = "#c99eff"
+string = "#e6c56e"
+number = "#dcbdff"
+tag = "#d8b8ff"
+math = "#d4b0ff"
+editor_selection = "#2b1452"
+preview_text = "#ebe4f0"
+preview_heading = "#f5d76e"
+preview_link = "#cfa6ff"
+preview_quote_bar = "#7300ff"
+preview_code_bg = "#1a1328"
+preview_rule = "#7300ff"
+preview_table_border = "#442478"
+
+[colors.light]
+panel_bg = "#faf7fc"
+editor_bg = "#faf7fc"
+ui_text = "#231b2e"
+ui_text_weak = "#5c506b"
+ui_text_strong = "#5c4100"
+ui_link = "#5c00cc"
+ui_warn = "#855200"
+ui_error = "#a81430"
+ui_button_bg = "#efe8f6"
+ui_button_text = "#231b2e"
+ui_hover_bg = "#e7ddf2"
+ui_hover_text = "#191124"
+ui_selection = "#e5d8f7"
+ui_focus_ring = "#7300ff"
+ui_separator = "#9566e0"
+editor_text = "#231b2e"
+editor_heading = "#785400"
+emphasis = "#5a12b8"
+strong = "#4d3600"
+code = "#6b4c08"
+editor_code_bg = "#f1ebf7"
+editor_link = "#5c00cc"
+quote = "#524761"
+marker = "#7300ff"
+comment = "#6b607a"
+keyword = "#6400db"
+string = "#6e4f00"
+number = "#4e00ad"
+tag = "#5c00cc"
+math = "#6400db"
+editor_selection = "#e5d8f7"
+preview_text = "#231b2e"
+preview_heading = "#785400"
+preview_link = "#5c00cc"
+preview_quote_bar = "#7300ff"
+preview_code_bg = "#f1ebf7"
+preview_rule = "#7300ff"
+preview_table_border = "#cbb8eb"
+"##,
+    )
+    .expect("write rose.toml");
+    let note = fx.notes().join("Rose.md");
+    std::fs::write(
+        &note,
+        "# Rosé Theme\n\nBody text with [[WikiLink]], **bold**, *italic*, `code`, and #tag.\n\n```rust\nlet x = 42;\n```\n",
+    )
+    .expect("write note");
+    let mut h = ready(&fx, |c| {
+        c.theme_file = "rose".into();
+        c.theme = ThemePref::Dark;
+    });
+    st(&mut h).commands.push(Command::OpenPath {
+        path: note,
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+    assert_eq!(editor_bg(&mut h), Rgba::rgb(0x11, 0x0d, 0x1a));
+    let s = st(&mut h);
+    assert_eq!(s.ui.theme.accent_glow, Some(egui::Color32::from_rgb(0x73, 0x00, 0xff)));
+    assert_eq!(s.ui.theme.editor.glow_color, Some(egui::Color32::from_rgb(0x73, 0x00, 0xff)));
+    let tf = s.settings.theme.as_ref().expect("loaded rose theme");
+    assert!(tf.problems.is_empty(), "problems: {:?}", tf.problems);
+    let failures = iron_sheets::theme_model::contrast_failures(&s.ui.theme.model);
+    assert!(failures.is_empty(), "dark contrast issues: {failures:?}");
+    let _ = shot(&mut h, "theme_rose_external");
 }
