@@ -1,12 +1,23 @@
 # Release on a version tag: `git tag v0.2.0 && git push origin v0.2.0` (docs/release.md).
+# Pull requests that touch the release files and manual runs build and package as a dry run (artifacts only).
 name: release
 
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-release.sh
+      - crates/app/build.rs
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
 
 jobs:
   build:
@@ -32,10 +43,19 @@ jobs:
             cargo_args: "--all-features"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Windows rc.exe on PATH (icon embedding)
         if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Parent.Name -match '^\d+(\.\d+)+$' } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $rc) { Write-Output "::error::no rc.exe under Windows Kits\10\bin"; exit 1 }
+          Write-Output "using $($rc.FullName)"
+          Add-Content -Path $env:GITHUB_PATH -Value $rc.DirectoryName
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -44,8 +64,9 @@ jobs:
             pkgs+=(libgtk-3-dev libwebkit2gtk-4.1-dev)
           fi
           sudo apt-get update
-          sudo apt-get install -y "${pkgs[@]}"
+          sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
       - name: Tag matches the workspace version
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -55,7 +76,7 @@ jobs:
       - name: Package
         shell: bash
         run: scripts/package-release.sh ${{ matrix.target }} ${{ matrix.variant }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.target }}-${{ matrix.variant }}
           path: dist/*
@@ -63,9 +84,12 @@ jobs:
 
   release:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
