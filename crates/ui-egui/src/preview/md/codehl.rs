@@ -76,6 +76,15 @@ impl SyntectHighlighter {
         self.inner.lock().loading
     }
 
+    pub fn in_flight(&self) -> usize {
+        self.inner
+            .lock()
+            .cache
+            .values()
+            .filter(|(s, _)| matches!(s, Slot::Busy))
+            .count()
+    }
+
     fn with_idle(waker: Arc<dyn Waker>, idle: Duration) -> Self {
         SyntectHighlighter {
             inner: Default::default(),

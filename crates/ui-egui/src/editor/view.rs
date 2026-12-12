@@ -1529,7 +1529,7 @@ impl Typed {
 
 struct Laid {
     view: View,
-    busy: bool,
+    prefetch_skipped: bool,
     pin_bottom: bool,
 }
 
@@ -2763,7 +2763,7 @@ fn lay_out(
         entry.view.comp = None;
         return Laid {
             view,
-            busy,
+            prefetch_skipped: busy,
             pin_bottom,
         };
     }
@@ -2918,7 +2918,9 @@ fn lay_out(
             }
         }
     }
-    if !busy && (!env.follows_preview || scroll.force.is_none()) && entry.lines.serial() == before {
+    let idle =
+        !busy && (!env.follows_preview || scroll.force.is_none()) && entry.lines.serial() == before;
+    if idle {
         let src = lazy_sections(
             entry.path,
             entry.big.as_ref(),
@@ -2953,7 +2955,7 @@ fn lay_out(
     }
     Laid {
         view,
-        busy,
+        prefetch_skipped: !idle,
         pin_bottom,
     }
 }
@@ -3568,7 +3570,7 @@ fn report_scroll(
     };
     if entry.lines.stale_pending()
         || entry.lines.needs_focus(&now)
-        || (laid.busy && entry.lines.prefetch_pending(&now, PREFETCH_SCREENS) > 0)
+        || (laid.prefetch_skipped && entry.lines.prefetch_pending(&now, PREFETCH_SCREENS) > 0)
     {
         ui.ctx().request_repaint();
     }

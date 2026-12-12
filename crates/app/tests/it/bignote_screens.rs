@@ -1,6 +1,9 @@
 use crate::common::*;
 use egui::{Key, Modifiers};
 use iron_sheets::command::Command;
+use iron_sheets::preview::markdown::codehl::SyntectHighlighter;
+use iron_sheets_app_core::platform::Waker;
+use iron_sheets_app_core::services::CodeHighlighter;
 use iron_sheets_core::config::ViewMode;
 use std::time::Duration;
 
@@ -118,13 +121,26 @@ fn five_mb_note_is_highlighted_where_it_is_visible() {
     );
 }
 
+struct LateWaker;
+
+impl Waker for LateWaker {
+    fn wake(&self) {}
+}
+
 #[test]
 fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
     let fx = Fx::new();
     let text = big_note(1);
     let path = fx.notes().join("Big1.md");
     std::fs::write(&path, &text).expect("write");
+    let late: std::sync::Arc<dyn Waker> = std::sync::Arc::new(LateWaker);
+    let hl = SyntectHighlighter::shared(&late);
     let mut h = harness(fx.opts(vec![fx.notes()]));
+    let app_hl = SyntectHighlighter::shared(&h.state_mut().app().state.waker);
+    assert!(std::sync::Arc::ptr_eq(&hl, &app_hl), "the app uses the late waker");
+    for k in 0..4 {
+        hl.get("rust", &format!("fn busy_{k}() {{ let x = 1; }}\n").repeat(1500));
+    }
     {
         let st = &mut h.state_mut().app().state;
         st.indexer.wait_idle(std::time::Duration::from_secs(20));
@@ -148,10 +164,15 @@ fn idle_frames_lay_out_the_paragraphs_around_the_viewport_and_then_stop() {
     h.step();
     let p0 = placeholders(&mut h);
     let mut n = 0;
-    while n < 40 || wants_immediate_repaint(&h) {
+    loop {
+        let quiet = background_work(&mut h).is_empty();
         h.step();
         n += 1;
-        assert!(n < 400, "idle work never stopped");
+        if n >= 40 && quiet && !wants_immediate_repaint(&h) {
+            break;
+        }
+        assert!(n < 4000, "idle work never stopped");
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let p1 = placeholders(&mut h);
     let total = text.matches('\n').count() + 1;

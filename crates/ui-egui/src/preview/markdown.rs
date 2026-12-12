@@ -18,6 +18,9 @@ pub mod codehl {
         pub fn is_loading(&self) -> bool {
             false
         }
+        pub fn in_flight(&self) -> usize {
+            0
+        }
     }
     impl CodeHighlighter for SyntectHighlighter {
         fn get(&self, _: &str, _: &str) -> CodeHl {

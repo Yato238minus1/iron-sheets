@@ -56,9 +56,9 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
     let compiles = st.typst.compiles_pending();
     #[cfg(not(feature = "typst"))]
     let (typst, compiles) = (0, 0);
-    let syntax = usize::from(
-        crate::preview::markdown::codehl::SyntectHighlighter::shared(&st.waker).is_loading(),
-    );
+    let code_hl = crate::preview::markdown::codehl::SyntectHighlighter::shared(&st.waker);
+    let syntax = usize::from(code_hl.is_loading());
+    let code_runs = code_hl.in_flight();
     #[cfg(all(feature = "excalidraw", feature = "typst"))]
     let drawings = st.ui.excalidraw_preview.in_flight() + st.ui.to_math.in_flight();
     #[cfg(all(feature = "excalidraw", not(feature = "typst")))]
@@ -87,6 +87,7 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
         ("typst warm-up", typst),
         ("typst compiles", compiles),
         ("syntax load", syntax),
+        ("code highlights", code_runs),
         ("image/mermaid decodes", decodes),
         ("md parses", md_parses),
         ("git scans", git_scans),
