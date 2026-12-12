@@ -88,6 +88,7 @@ pub struct Caret {
     pub animating: bool,
     pub alpha: f32,
     pub trail_len: f32,
+    pub wants_frame: bool,
 }
 
 impl Caret {
@@ -96,6 +97,7 @@ impl Caret {
         self.animating = false;
         self.trail_len = 0.0;
         self.alpha = 0.0;
+        self.wants_frame = false;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -194,7 +196,8 @@ impl Caret {
             m.add_triangle(0, 2, 3);
             ui.painter_at(clip).add(m);
         }
-        if gliding || trailing || wake == 0.0 {
+        self.wants_frame = gliding || trailing || wake == 0.0;
+        if self.wants_frame {
             ui.request_repaint();
         } else if wake.is_finite() {
             ui.request_repaint_after_secs(wake);
