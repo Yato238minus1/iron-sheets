@@ -539,6 +539,7 @@ pub struct PluginGrant {
     pub enabled: bool,
     pub read: bool,
     pub write: bool,
+    pub visual: bool,
 }
 
 impl AppConfig {
@@ -1177,7 +1178,8 @@ mod tests {
             Some(&PluginGrant {
                 enabled: true,
                 read: true,
-                write: false
+                write: false,
+                visual: false
             })
         );
         assert_eq!(c.plugins.get("b"), Some(&PluginGrant::default()));

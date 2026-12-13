@@ -27,6 +27,8 @@ Built-in themes: `high-contrast-dark`, `sepia` and `fjord` (a dark theme that se
 ```toml
 name = "Solarized-ish"   # shown in the list; default: the file name
 base = "light"           # the variant this file describes: "dark" (default) or "light"
+glow = false             # optional: subtle neon aura on accent tokens & caret in dark mode
+glow_color = "#7300ff"   # optional glow tint in dark mode (defaults to ui_focus_ring)
 
 [colors]                 # every key is optional; keys are listed below
 accent = "#eee8d5"

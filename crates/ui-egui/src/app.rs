@@ -351,7 +351,47 @@ impl App {
             &st.settings.snippets,
             (st.config_gen, st.settings_gen),
         );
-        st.ui.theme.refresh(ctx, eff, st.settings_gen);
+        let theme_glow = st.settings.theme.as_ref().and_then(|t| {
+            let blocked = st.config.professional && (st.config.pro_colors || st.config.pro_effects);
+            (t.glow && !blocked).then(|| {
+                t.glow_color
+                    .as_deref()
+                    .and_then(iron_sheets_app_core::theme_model::parse_hex)
+                    .map(crate::theme::color32)
+                    .unwrap_or_else(|| crate::theme::color32(st.ui.theme.model.ui.focus_ring))
+            })
+        });
+        #[cfg(feature = "plugins")]
+        let (tw_font, tw_lig, color_glow, ui_glow) = {
+            let blocked = st.config.professional && st.config.pro_effects;
+            st.modules
+                .get::<iron_sheets_app_core::plugins::PluginHost>(
+                    iron_sheets_app_core::modules::PLUGINS,
+                )
+                .map(|h| {
+                    let fx = h.visual_effects(blocked);
+                    let sp = fx.focus_spotlight;
+                    let cg = fx.color_glow.enabled.then_some(fx.color_glow.intensity);
+                    let ug = (fx.color_glow.enabled && fx.color_glow.include_ui)
+                        .then_some(fx.color_glow.intensity);
+                    (sp.enabled && sp.typewriter_font, sp.ligatures, cg, ug)
+                })
+                .unwrap_or((false, None, None, None))
+        };
+        #[cfg(not(feature = "plugins"))]
+        let (tw_font, tw_lig, color_glow, ui_glow) = (false, None, None, None);
+        crate::theme::set_ui_glow(ui_glow);
+        st.ui.theme.refresh(
+            ctx,
+            eff,
+            st.settings_gen,
+            crate::theme::ThemeVisualOverrides {
+                theme_glow,
+                typewriter_font: tw_font,
+                typewriter_ligatures: tw_lig,
+                color_glow,
+            },
+        );
         let speed = 40.0 * st.config.scroll_speed;
         if ctx.options(|o| o.input_options.line_scroll_speed) != speed {
             ctx.options_mut(|o| o.input_options.line_scroll_speed = speed);
@@ -620,23 +660,114 @@ impl App {
     }
 
     fn panels(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, root_focused: bool) {
+        #[cfg(feature = "plugins")]
+        let win_rect = ui.max_rect();
         let st = &mut self.state;
+        #[cfg(feature = "plugins")]
+        let visual_fx = {
+            let blocked = st.config.professional && st.config.pro_effects;
+            st.modules
+                .get::<iron_sheets_app_core::plugins::PluginHost>(
+                    iron_sheets_app_core::modules::PLUGINS,
+                )
+                .map(|h| h.visual_effects(blocked))
+        };
+        #[cfg(feature = "plugins")]
+        let focus_tab = visual_fx
+            .as_ref()
+            .filter(|fx| fx.focus_spotlight.enabled && fx.focus_spotlight.hide_chrome)
+            .and_then(|_| {
+                let i = st.tabs.active?;
+                let t = st.tabs.tabs.get(i)?;
+                (t.pane.is_none() && st.docs.get(&t.path).is_some()).then_some(i)
+            });
         crate::preview::popup::PagePopup::take_escape(ctx, st);
-        let chrome = egui::Frame::side_top_panel(ui.style())
-            .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
-        egui::Panel::top("menu_bar")
-            .frame(chrome)
-            .show(ui, |ui| menu::show(ui, st));
-        if st.config.custom_title_bar {
-            crate::titlebar::resize_zones(ctx);
+        #[cfg(feature = "plugins")]
+        if let Some(idx) = focus_tab {
+            if st.config.custom_title_bar {
+                crate::titlebar::resize_zones(ctx);
+            }
+            let bg = crate::plugin_visual::spotlight::background_fill(ui.visuals());
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::central_panel(ui.style())
+                        .fill(bg)
+                        .inner_margin(0.0),
+                )
+                .show(ui, |ui| {
+                    crate::editor::show(ui, st, idx);
+                    if let Some(fx) = visual_fx.as_ref() {
+                        let modal_open = st.settings.open
+                            || st.palette.open
+                            || st.dialogs.current.is_some()
+                            || st.ui.regex_help;
+                        crate::plugin_visual::spotlight::show_overlay(
+                            ui,
+                            ctx,
+                            &fx.focus_spotlight,
+                            &mut st.ui.plugin_visual.spotlight,
+                            st.ui.has_gl,
+                            st.config.animations,
+                            st.ui.theme.editor.glow_color,
+                            modal_open,
+                            ctx.cumulative_frame_nr(),
+                            &mut st.commands,
+                        );
+                    }
+                });
+        } else {
+            let chrome = egui::Frame::side_top_panel(ui.style())
+                .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
+            egui::Panel::top("menu_bar")
+                .frame(chrome)
+                .show(ui, |ui| menu::show(ui, st));
+            if st.config.custom_title_bar {
+                crate::titlebar::resize_zones(ctx);
+            }
+            egui::Panel::bottom("status_bar")
+                .frame(chrome)
+                .show(ui, |ui| statusbar::show(ui, st));
+            Self::sidebar(ui, ctx, st);
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::dock::show(ui, st);
+                if let Some(fx) = visual_fx.as_ref() {
+                    let modal_open = st.settings.open
+                        || st.palette.open
+                        || st.dialogs.current.is_some()
+                        || st.ui.regex_help;
+                    crate::plugin_visual::spotlight::show_overlay(
+                        ui,
+                        ctx,
+                        &fx.focus_spotlight,
+                        &mut st.ui.plugin_visual.spotlight,
+                        st.ui.has_gl,
+                        st.config.animations,
+                        st.ui.theme.editor.glow_color,
+                        modal_open,
+                        ctx.cumulative_frame_nr(),
+                        &mut st.commands,
+                    );
+                }
+            });
         }
-        egui::Panel::bottom("status_bar")
-            .frame(chrome)
-            .show(ui, |ui| statusbar::show(ui, st));
-        Self::sidebar(ui, ctx, st);
-        egui::CentralPanel::default().show(ui, |ui| {
-            crate::dock::show(ui, st);
-        });
+        #[cfg(not(feature = "plugins"))]
+        {
+            let chrome = egui::Frame::side_top_panel(ui.style())
+                .fill(theme::chrome_fill(ui.visuals(), st.ui.theme.high_contrast));
+            egui::Panel::top("menu_bar")
+                .frame(chrome)
+                .show(ui, |ui| menu::show(ui, st));
+            if st.config.custom_title_bar {
+                crate::titlebar::resize_zones(ctx);
+            }
+            egui::Panel::bottom("status_bar")
+                .frame(chrome)
+                .show(ui, |ui| statusbar::show(ui, st));
+            Self::sidebar(ui, ctx, st);
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::dock::show(ui, st);
+            });
+        }
         st.ui.md_preview.show_viewers(ctx, &mut st.commands);
         let focused = root_focused || st.ui.dock.any_window_focused();
         if !focused && st.had_focus && st.config.autosave {
@@ -671,6 +802,18 @@ impl App {
         pal.show(ctx, st);
         st.ui.palette = pal;
         crate::preview::popup::PagePopup::show(ctx, st);
+        #[cfg(feature = "plugins")]
+        if let Some(fx) = visual_fx.as_ref() {
+            crate::plugin_visual::crt::show(
+                ctx,
+                win_rect,
+                fx.crt_boot.as_ref(),
+                &fx.crt_screen,
+                &mut st.ui.plugin_visual.crt,
+                st.ui.has_gl,
+                st.config.animations,
+            );
+        }
         if st.perf.overlay && !(st.config.professional && st.config.pro_overlay) {
             crate::perf::collect_inflight(st);
             crate::perf::show_overlay(&st.perf, ctx);
@@ -947,7 +1090,11 @@ impl eframe::App for App {
         crate::os_drag::fix_input(_ctx, raw_input);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, #[cfg_attr(not(feature = "plugins"), allow(unused_variables))] gl: Option<&eframe::glow::Context>) {
+        #[cfg(feature = "plugins")]
+        if let Some(gl) = gl {
+            self.state.ui.plugin_visual.destroy(gl);
+        }
         self.on_quit();
     }
 }
@@ -1044,6 +1191,7 @@ pub fn run(args: RunArgs) -> RunResult {
         options,
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx, opts);
+            app.state.ui.has_gl = cc.gl.is_some();
             app.state.ui.editor.clip_html = Some(crate::os_clip::html);
             app.bench = bench;
             app.bench_full = bench_full;

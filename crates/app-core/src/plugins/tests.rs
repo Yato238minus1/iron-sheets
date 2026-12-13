@@ -581,6 +581,7 @@ mod running {
         enabled: true,
         read: false,
         write: false,
+        visual: false,
     };
     const CMD: &str = "[[commands]]\nid = \"go\"\ntitle = \"Go\"\n";
 
@@ -713,6 +714,7 @@ mod running {
             enabled,
             read,
             write,
+            visual: false,
         };
         assert!(
             granted(&m, None).is_none() && !runnable(&m, None),
@@ -2289,5 +2291,188 @@ mod running {
             matches!(host(s).pane("g", "board"), PaneState::Ready(m) if m.seq > seq)
         });
         assert!(!state.status.msgs.iter().any(|m| m.error), "{:?}", state.status.msgs.iter().map(|m| &m.text).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn visual_effects_require_visual_permission_and_clear_on_disable() {
+        const FX_JSON: &str = r#"{"effects":{"focus_spotlight":{"enabled":true,"column_width":680.0,"font":"typewriter","ligatures":true},"crt_boot":{"trigger_seq":1,"duration_ms":1200},"crt_screen":{"enabled":true,"scanlines":0.4},"code_blocks":{"enabled":true,"style":"holo"},"color_glow":{"enabled":true,"intensity":1.2}},"pane":{"id":"galaxy","title":"Galaxy","galaxy":{"solar_systems":true,"glow":1.0,"show_labels":true}}}"#;
+        let wasm = module("", &[(0, FX_JSON)], &reply_const(0, FX_JSON));
+        let t = tempfile::tempdir().unwrap();
+        let manifest_no_vis = "[[commands]]\nid = \"go\"\ntitle = \"Go\"\n[[panes]]\nid = \"galaxy\"\ntitle = \"Galaxy\"\n";
+        let manifest_vis = format!("[permissions]\nvisual = true\n{manifest_no_vis}");
+        put(t.path(), "novis", manifest_no_vis, &wasm);
+        put(t.path(), "vis", &manifest_vis, &wasm);
+
+        let mut h = live_host(
+            t.path(),
+            &[
+                ("novis", ON),
+                ("vis", ON),
+            ],
+        );
+        assert!(h.command("novis", "go", String::new(), None));
+        let deadline = Instant::now() + DEADLINE;
+        while Instant::now() < deadline {
+            h.poll();
+            if h.plugins().unwrap().iter().any(|p| p.id() == "novis" && !p.log.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !h.visual_effects(false).any_active(),
+            "plugin without visual permission must not activate visual effects"
+        );
+        let novis = h.plugins().unwrap().iter().find(|p| p.id() == "novis").unwrap();
+        assert!(
+            novis.log.iter().any(|l| l.contains("visual permission")),
+            "{:?}",
+            novis.log
+        );
+
+        let dir = t.path().to_path_buf();
+        h.configure(
+            dir.clone(),
+            [
+                ("novis".into(), ON),
+                (
+                    "vis".into(),
+                    PluginGrant {
+                        visual: true,
+                        ..ON
+                    },
+                ),
+            ]
+            .into(),
+        );
+        assert!(h.command("vis", "go", String::new(), None));
+        let deadline = Instant::now() + DEADLINE;
+        while Instant::now() < deadline {
+            h.poll();
+            if h.visual_effects(false).focus_spotlight.enabled {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let fx = h.visual_effects(false);
+        assert!(fx.focus_spotlight.enabled && fx.focus_spotlight.typewriter_font);
+        assert!(fx.crt_boot.is_some());
+        assert!(fx.crt_screen.enabled);
+        assert!(fx.code_blocks.enabled);
+        assert!(fx.color_glow.enabled);
+        assert!(
+            !h.visual_effects(true).any_active(),
+            "professional mode blocks plugin visual effects"
+        );
+
+        h.open_pane("vis", "galaxy", None);
+        let deadline = Instant::now() + DEADLINE;
+        while Instant::now() < deadline {
+            h.poll();
+            if matches!(h.pane("vis", "galaxy"), super::super::module::PaneState::Ready(_)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let super::super::module::PaneState::Ready(pm) = h.pane("vis", "galaxy") else {
+            panic!("galaxy pane should be ready");
+        };
+        assert!(pm.galaxy.as_ref().is_some_and(|g| g.solar_systems));
+
+        h.configure(
+            dir,
+            [
+                ("novis".into(), ON),
+                (
+                    "vis".into(),
+                    PluginGrant {
+                        enabled: false,
+                        visual: true,
+                        ..ON
+                    },
+                ),
+            ]
+            .into(),
+        );
+        assert!(
+            !h.visual_effects(false).any_active(),
+            "disabling plugin clears its visual effects"
+        );
+    }
+
+    #[test]
+    fn load_and_save_state_persist_in_plugin_folder_with_size_cap() {
+        let t = tempfile::tempdir().unwrap();
+        let pdir = t.path().join("st");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let save_req = r#"{"type":"save_state","data":"{\"v\":42}"}"#;
+        let load_req = r#"{"type":"load_state"}"#;
+        let (tx, _rx) = unbounded();
+        let mut h = super::super::worker::run_bridge_for_test(pdir, tx);
+        assert_eq!(h.request(HostReq::LoadState), Ok(Answer::Text(String::new())));
+        assert_eq!(
+            h.request(HostReq::SaveState {
+                data: "{\"v\":42}".into()
+            }),
+            Ok(Answer::Done)
+        );
+        assert_eq!(
+            h.request(HostReq::LoadState),
+            Ok(Answer::Text("{\"v\":42}".into()))
+        );
+        let too_big = "x".repeat(super::super::abi::MAX_STATE + 1);
+        assert_eq!(
+            h.request(HostReq::SaveState { data: too_big }),
+            Err(HostError::TooLarge)
+        );
+        let _ = (save_req, load_req);
+    }
+
+    #[test]
+    fn visual_plugins_autostart_and_populate_settings() {
+        const START_REPLY: &str = r#"{"effects":{"crt_boot":{"trigger_seq":1,"duration_ms":900},"code_blocks":{"enabled":true,"style":"theme"},"focus_spotlight":{"enabled":true,"hide_chrome":true,"center_height":0.5}},"settings":[{"group":"Focus","label":"Typewriter","cmd":"tw","checked":true},{"group":"Focus","label":"Drop Bad","cmd":"undeclared","checked":false}]}"#;
+        let wasm = module("", &[(0, START_REPLY)], &reply_const(0, START_REPLY));
+        let t = tempfile::tempdir().unwrap();
+        put(
+            t.path(),
+            "visset",
+            "[permissions]\nvisual = true\n[[commands]]\nid = \"tw\"\ntitle = \"Typewriter\"\n",
+            &wasm,
+        );
+        let h = live_host(
+            t.path(),
+            &[(
+                "visset",
+                PluginGrant {
+                    visual: true,
+                    ..ON
+                },
+            )],
+        );
+        let deadline = Instant::now() + DEADLINE;
+        let mut h = h;
+        while Instant::now() < deadline {
+            h.poll();
+            if h.plugins()
+                .is_some_and(|ps| ps.iter().any(|p| p.id() == "visset" && !p.settings.is_empty()))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let fx = h.visual_effects(false);
+        assert!(fx.crt_boot.is_some());
+        assert_eq!(fx.code_blocks.style, super::super::CodeBlockStyle::Theme);
+        assert!(fx.focus_spotlight.hide_chrome);
+        assert!((fx.focus_spotlight.center_height - 0.5).abs() < 1e-4);
+        let info = h
+            .plugins()
+            .unwrap()
+            .iter()
+            .find(|p| p.id() == "visset")
+            .unwrap();
+        assert_eq!(info.settings.len(), 1);
+        assert_eq!(info.settings[0].cmd, "tw");
+        assert!(info.log.iter().any(|l| l.contains("undeclared")));
     }
 }

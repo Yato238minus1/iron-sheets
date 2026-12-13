@@ -35,6 +35,8 @@ pub struct Permissions {
     #[serde(default)]
     pub write: bool,
     #[serde(default)]
+    pub visual: bool,
+    #[serde(default)]
     pub network: bool,
 }
 
