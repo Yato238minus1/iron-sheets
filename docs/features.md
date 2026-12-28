@@ -912,6 +912,70 @@ The before values are single runs; the idle pass resumes by itself once the user
 typing at the end of a 1 MB and a 5 MB Markdown note is 0.5 ms, at the end of a 100 000-line note 0.5 ms (1.5 ms at
 its start), and typing at the end of a 1 MB `.typ` note 0.48 ms against 0.47 ms in a tiny one.
 
+### Long tables in the preview
+
+A table is one block, so its layout and painting were not limited to what is visible. Now only the rows in the pane are
+painted (all of them while the find bar is open or when cells span rows or columns), a cell whose text fits its column
+is laid out once instead of twice, and after an edit only the changed cells are laid out
+(`docs/adr/ui-preview-layout.md`). Tables of 6 columns with links and emphasis, perf profile, before and after run in
+turn, medians of 5 runs (`feel_perf::a_long_table_opened_scrolled_and_typed_in`), Preview / Split:
+
+|rows|what|before|after|
+|-|-|-|-|
+|200|key frame|18.8 / 17.6 ms|1.6 / 1.8 ms|
+|200|longest frame while opening|21.1 / 21.7 ms|11.2 / 13.4 ms|
+|1000|idle frame|1.5 / 1.6 ms|0.2 / 0.3 ms|
+|1000|longest frame after typing|97 / 94 ms|2.2 / 2.5 ms|
+|1000|longest frame while opening|82 / 87 ms|44 / 45 ms|
+|5000|idle frame|17.4 / 16.1 ms|0.3 / 0.4 ms|
+|5000|longest frame after typing|440 / 435 ms|10.4 / 10.6 ms|
+|5000|longest frame while opening|451 / 422 ms|225 / 207 ms|
+
+Equal cells share one layout: a table of 1000 columns and 500 rows with one written cell per row takes one frame of
+50 ms instead of 434 ms and 160 MB instead of 274 MB (`preview_perf::wide_table_with_one_pipe_rows`, 5 runs each).
+Pictures in rows up to one pane height away are loaded ahead, no longer those of the whole table: 60 rows with a
+picture of 900x600 each, 6 instead of 60 pictures decoded after opening, wheel frame 0.28 -> 0.23 ms
+(`feel_perf::a_table_of_60_pictures_scrolled`, 5 runs each).
+What is left: `docs/issues/ui-preview-long-blocks.md`.
+
+### Typing low in a long table
+
+The editor asks for each line it draws whether the line is in a table, and highlighted every table row above it again to
+find out. Going back over the rows now stops at the first one that decides it, mostly the row directly above. Table of
+5000 rows, caret in the middle, old and new program in turn, medians (and range) of 5 runs, perf profile
+(`feel_perf::a_long_table_opened_scrolled_and_typed_in`):
+
+|what|mode|before|after|
+|-|-|-|-|
+|key frame|Split|43.1 ms (43.0-43.5)|0.93 ms (0.92-0.94)|
+|key frame|Live|83.54 ms (83.48-83.85)|0.89 ms (0.89-0.90)|
+|wheel frame|Split|3.2 ms (3.1-3.2)|1.9 ms (1.9-1.9)|
+|wheel frame|Live|5.59 ms (5.57-5.73)|2.51 ms (2.47-2.52)|
+
+In a table whose rows do not start with `|` it goes back to the delimiter row: 0.55 -> 0.065 ms per asked line below
+2500 rows (one run, 1000 repeats).
+
+### Long code blocks in the preview
+
+Over 95 % of the time of a long code block went into shaping its lines, all of them again after every change. Now an
+unchanged line keeps its layout, and lines outside the view are laid out over the next frames, 4 ms each (or as long as
+splitting the block into lines takes, if that is more); until then they take their exact place, so the page does not
+move (`docs/adr/ui-preview-layout.md`). Lines of about 65 characters; the block of 1000 lines is coloured, the longer
+ones are above the limit for colours. Old and new program in turn, medians of 5 runs
+(`feel_perf::a_long_code_block_opened_scrolled_and_typed_in`), Preview / Split:
+
+|lines|what|before|after|
+|-|-|-|-|
+|1000|longest frame while opening|63 / 69 ms|12 / 14 ms|
+|1000|longest frame after typing|76 / 78 ms|5.6 / 6.7 ms|
+|5000|longest frame while opening|118 / 113 ms|18 / 13 ms|
+|5000|longest frame after typing|148 / 114 ms|2.8 / 2.9 ms|
+|50 000|longest frame while opening|1479 / 1130 ms|189 / 74 ms|
+|50 000|longest frame after typing|1575 / 1216 ms|28 / 29 ms|
+
+The other frames did not change. A block of 50 000 lines takes at least 3 s of frames of about 43 ms until all its
+lines are laid out, where it used to be one freeze.
+
 ### Applying an edit to the text of a big note
 
 `Doc::apply_raw` puts all edits of one step into the text with one move of the tail: a single edit replaces its range,

@@ -321,7 +321,9 @@ impl ImageCache {
             if self.read_again(&p) || !self.entries.contains_key(&p) {
                 continue;
             }
-            let decoded = self.decoding.remove(&p).is_some() || !self.jobs.contains_key(&p);
+            let asked = self.decoding.remove(&p);
+            let wider = self.want_w.get(&p) > asked.as_ref();
+            let decoded = asked.is_some() || !self.jobs.contains_key(&p);
             let fresh = self.stale.remove(&p);
             self.retried.remove(&p);
             if decoded
@@ -329,7 +331,9 @@ impl ImageCache {
                 && let Some(Entry::Ready { tex, .. }) = self.entries.get(&p)
                 && tex.size[0] > img.size[0]
             {
-                self.redecode(&p);
+                if wider {
+                    self.redecode(&p);
+                }
                 continue;
             }
             changed = true;
@@ -376,7 +380,7 @@ impl ImageCache {
                     extras,
                 },
             );
-            if decoded {
+            if decoded && wider {
                 self.redecode(&p);
             }
         }
@@ -1616,6 +1620,26 @@ mod tests {
         for p in ["/home/a.md", "C:\\a.md", "a//b.md", "/", ""] {
             assert!(!is_network(Path::new(p)), "{p}");
         }
+    }
+
+    #[test]
+    fn a_very_tall_picture_is_decoded_once() {
+        let dir = tempfile::tempdir().expect("dir");
+        let p = dir.path().join("tall.png");
+        image::RgbImage::new(300, 9000).save(&p).expect("png");
+        let (mut c, ctx) = (ImageCache::default(), Context::default());
+        c.hint(&p, 40.0);
+        let end = Instant::now() + std::time::Duration::from_secs(20);
+        while c.ready(&p).is_none() {
+            assert!(Instant::now() < end, "decoded");
+            c.poll(&ctx);
+            c.info(&p);
+            c.want(&p);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!((c.running, c.queue.len()), (0, 0), "not once more");
+        c.hint(&p, 600.0);
+        assert_eq!(c.queue.len(), 1, "but again when it is shown wider");
     }
 
     #[test]

@@ -156,6 +156,41 @@ fn find_scrolls_a_hit_deep_inside_a_long_table_into_view() {
 }
 
 #[test]
+fn a_long_table_paints_its_visible_rows_and_finds_in_all_of_them() {
+    let mut t = String::from("# Long table\n\n| n | v |\n|-|-|\n");
+    for i in 0..600 {
+        let v = if i % 250 == 20 { "needle" } else { "hay" };
+        t.push_str(&format!("| [[Row {i}]] | {v} |\n"));
+    }
+    let (_fx, mut h) = open_text(ViewMode::Preview, &t);
+    let links = |h: &mut H| {
+        let hits = &h.state_mut().app().state.ui.md_preview.hits;
+        let links = hits.iter().filter(|(_, k)| k.starts_with("link:"));
+        links.map(|(_, k)| k.clone()).collect::<Vec<_>>()
+    };
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    let top = links(&mut h);
+    assert!(top[0].contains("Row 0") && top.len() < 60, "{top:?}");
+    let tab = h.state_mut().app().state.tabs.active_tab_mut();
+    tab.expect("tab").preview_scroll.force = Some(9_000.0);
+    settle(&mut h);
+    let mid = links(&mut h);
+    assert!(mid.len() < 60 && !mid[1].contains("Row 1 "), "{mid:?}");
+    shot(&mut h, "long_table_middle");
+    h.state_mut().app().state.commands.push(Command::FindInNote);
+    settle(&mut h);
+    find(&mut h, "needle");
+    for k in 1..=3 {
+        assert!(h.query_by_label(&format!("{k}/3")).is_some());
+        assert_eq!(current_hits(&mut h), 1, "match {k} is on screen");
+        h.key_press(Key::Enter);
+        settle(&mut h);
+    }
+    assert!(h.query_by_label("1/3").is_some());
+}
+
+#[test]
 fn a_long_table_keeps_its_header_on_screen_while_scrolled() {
     let mut t = String::from("# Long table\n\n| num | value |\n|-|-|\n");
     for i in 0..2000 {

@@ -257,20 +257,24 @@ impl EmbedCache {
         b.hash ^ self.host.rotate_left(17)
     }
 
+    pub fn names_key(&self) -> u64 {
+        let k = 0xD6E8_FEB8_6659_FD93;
+        self.names.map_or(0, |n| {
+            (n + 1)
+                .wrapping_mul(k)
+                .wrapping_add(self.flips)
+                .wrapping_mul(k)
+        })
+    }
+
     pub fn hash(&self, b: &Block) -> u64 {
         let slot = self.slot(b);
         let tracked = self.targets.get(&slot);
         let embed = matches!(b.kind, BlockKind::Embed { .. });
         let image = any_image(b);
-        let names = match self.names {
-            Some(n) if embed || image || any_file_link(b) => {
-                let k = 0xD6E8_FEB8_6659_FD93;
-                (n + 1)
-                    .wrapping_mul(k)
-                    .wrapping_add(self.flips)
-                    .wrapping_mul(k)
-            }
-            _ => 0,
+        let names = match embed || image || any_file_link(b) {
+            true => self.names_key(),
+            false => 0,
         };
         if !embed && tracked.is_none() && !image {
             return b.hash ^ names;

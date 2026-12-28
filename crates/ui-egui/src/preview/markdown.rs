@@ -425,6 +425,7 @@ struct DocView {
     tops_dirty: bool,
     urgent: bool,
     last_off: f32,
+    last_vh: f32,
     hashes: Vec<u64>,
     used: u64,
     hold: bool,
@@ -496,6 +497,7 @@ struct Core {
     textures: FxHashMap<u64, egui::TextureHandle>,
     nbsp_ratio: f32,
     embeds: EmbedCache,
+    cells: layout::CellCache,
     copied: Option<(Id, Instant)>,
 }
 
@@ -998,6 +1000,19 @@ fn get_layout(
         });
     let hit = cached.is_some();
     let l = cached.unwrap_or_else(|| {
+        let g = Geom {
+            width: 0,
+            ..dv.geom
+        };
+        let state = (g, c.embeds.names_key());
+        c.cells.theme = dv.geom.theme;
+        c.cells.near = if keep {
+            let (top, vh) = (dv.last_off - dv.tops[i], dv.last_vh);
+            egui::Rangef::new(top - vh / 2.0, top + 1.5 * vh)
+        } else {
+            egui::Rangef::NOTHING
+        };
+        c.cells.state = std::hash::BuildHasher::hash_one(&rustc_hash::FxBuildHasher, state);
         let mut env = Env {
             ctx,
             style,
@@ -1020,6 +1035,7 @@ fn get_layout(
             stack: Vec::new(),
             budget: &mut 0,
             vlinks,
+            cells: &mut c.cells,
         };
         *laid += 1;
         let fold = dv.folds.get(i).copied().flatten();
@@ -1455,6 +1471,9 @@ impl FindCache {
         if let Some((_, m)) = self.map.get(&id) {
             return m.clone();
         }
+        if g.text().len() > KEEP_LINES_FROM {
+            self.map.retain(|_, (g, _)| Arc::strong_count(g) > 1);
+        }
         let mut row_chars = Vec::with_capacity(g.rows.len());
         let mut at = 0;
         for row in &g.rows {
@@ -1580,6 +1599,15 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
             #[cfg(feature = "excalidraw")]
             SlotContent::Excalidraw { tex_key: p, .. } => pc.images.texture(p).map(|t| t.id()),
         };
+        let waits = tex.is_none()
+            && match &s.content {
+                SlotContent::Image(p) => !matches!(pc.images.info(p), images::ImgInfo::Failed(_)),
+                _ => true,
+            };
+        if waits {
+            ui.painter().rect_filled(rect, 2.0, pc.style.code_bg);
+            pc.hits.push((rect, "slot-blank".into()));
+        }
         if let Some(t) = tex {
             pc.painted += 1;
             ui.painter().image(
@@ -1799,6 +1827,33 @@ fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<boo
     clicked
 }
 
+fn prefetch_slots(images: &mut ImageCache, tb: &TextBox, ppp: f32) {
+    for s in &tb.slots {
+        match &s.content {
+            SlotContent::Image(p) => {
+                images.hint(p, s.w * ppp);
+                images.prefetch(p);
+            }
+            #[cfg(feature = "excalidraw")]
+            SlotContent::Excalidraw { tex_key: p, .. } => images.prefetch(p),
+            _ => {}
+        }
+    }
+}
+
+fn prefetch_rows(images: &mut ImageCache, t: &TableLayout, top: f32, view: egui::Rangef, ppp: f32) {
+    let near = view.expand(view.span());
+    for below in [true, false] {
+        let mut y = top;
+        for (cells, h) in t.cells.chunks(t.cols.len()).zip(&t.rows_h) {
+            if (y > view.max) == below && y <= near.max && y + h >= near.min {
+                cells.iter().for_each(|tb| prefetch_slots(images, tb, ppp));
+            }
+            y += h;
+        }
+    }
+}
+
 fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id: Id) {
     let st = pc.style;
     let ncols = t.cols.len();
@@ -1824,7 +1879,12 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
         st.code_bg,
     );
     plugin_under(ui, pc, origin);
+    let all = pc.find.is_some() || !t.spans.is_empty();
     for (r, rh) in t.rows_h.iter().enumerate() {
+        if !all && (y > clip.max.y || y + rh + 1.0 < clip.min.y) {
+            y += rh;
+            continue;
+        }
         let mut x = origin.x;
         for c in 0..ncols {
             let i = r * ncols + c;
@@ -1852,6 +1912,13 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
                 .hline(origin.x..=origin.x + t.total_w, y, stroke);
         }
     }
+    prefetch_rows(
+        pc.images,
+        t,
+        origin.y,
+        clip.y_range(),
+        ui.pixels_per_point(),
+    );
     if t.spans.is_empty() {
         ui.painter()
             .hline(origin.x..=origin.x + t.total_w, origin.y, stroke);
@@ -2099,6 +2166,7 @@ fn paint_block(
             lang,
             text_w,
             literal_lines,
+            ..
         } => {
             let bw = match b.align {
                 iron_sheets_md::Align::Center | iron_sheets_md::Align::Right => {
@@ -4039,7 +4107,7 @@ impl MarkdownPreview {
         if dv.tops_dirty && (had_force || (off - dv.last_off).abs() > vh) {
             recompute_tops(dv, docp, size);
         }
-        dv.last_off = off;
+        (dv.last_off, dv.last_vh) = (off, vh);
         let r = find_range(dv, off - 100.0, off + vh + 100.0);
         let anchor = r.start;
         let anchor_top = dv.tops.get(anchor).copied().unwrap_or(0.0);
@@ -4759,19 +4827,17 @@ impl MarkdownPreview {
             );
             let imgs = &mut self.core.images;
             match &l.body {
-                Body::Image { path, .. } => imgs.prefetch(path),
+                Body::Image { path, size } => {
+                    imgs.hint(path, size.x * lc.ppp);
+                    imgs.prefetch(path);
+                }
                 Body::Diagram(d) => imgs.prefetch(&d.path),
                 #[cfg(feature = "excalidraw")]
                 Body::Excalidraw(e) => imgs.prefetch(&e.path),
-                Body::Text { tb, .. } => {
-                    for s in &tb.slots {
-                        match &s.content {
-                            SlotContent::Image(p) => imgs.prefetch(p),
-                            #[cfg(feature = "excalidraw")]
-                            SlotContent::Excalidraw { tex_key: p, .. } => imgs.prefetch(p),
-                            _ => {}
-                        }
-                    }
+                Body::Text { tb, .. } => prefetch_slots(imgs, tb, lc.ppp),
+                Body::Table(t) => {
+                    let view = egui::Rangef::new(off, off + vh);
+                    prefetch_rows(imgs, t, dv.tops[i] + l.head_h, view, lc.ppp);
                 }
                 _ => {}
             }
@@ -5033,6 +5099,30 @@ mod tests {
         );
         let r = pixel_snap(Rect::from_min_size(pos2(10.3, 4.5), vec2(20.2, 7.9)), 2.0);
         assert_eq!((r.min, r.size()), (pos2(10.5, 4.5), vec2(20.0, 8.0)));
+    }
+
+    #[test]
+    fn find_marks_do_not_keep_a_layout_that_is_gone() {
+        use super::{Arc, FindCache, Galley, KEEP_LINES_FROM};
+        let mut model = iron_sheets_app_core::editor::find_model::FindModel::default();
+        (model.open, model.query) = (true, "a".into());
+        let hl = model.highlighter().expect("a query");
+        let one = || {
+            let job = egui::text::LayoutJob {
+                text: format!("a b a{}", " ".repeat(KEEP_LINES_FROM)),
+                ..Default::default()
+            };
+            Arc::new(Galley::concat(Arc::new(job), &[], 1.0))
+        };
+        let mut c = FindCache::default();
+        let shown = one();
+        let marks = c.marks(&hl, &shown);
+        assert_eq!(marks.ranges, [0..1, 4..5]);
+        for _ in 0..20 {
+            c.marks(&hl, &one());
+        }
+        assert!(c.map.len() <= 2, "{}", c.map.len());
+        assert!(Arc::ptr_eq(&marks, &c.marks(&hl, &shown)));
     }
 
     #[test]
