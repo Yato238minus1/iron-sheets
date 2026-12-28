@@ -152,6 +152,10 @@ impl NewTabUi {
         self.images.loaded()
     }
 
+    pub fn in_flight_decodes(&self) -> usize {
+        self.images.in_flight()
+    }
+
     pub fn loading_lists(&self) -> bool {
         #[cfg(feature = "quotes")]
         if self.quotes.rx.is_some() {

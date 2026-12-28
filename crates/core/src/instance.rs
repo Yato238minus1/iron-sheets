@@ -9,13 +9,21 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 const KEPT: &str = "kept";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+pub struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub enum Hold {
-    Mine(File),
+    Mine(Lock),
     Taken,
     Unsupported,
 }
 
-fn open(path: &Path) -> io::Result<File> {
+fn open(path: &Path) -> io::Result<Lock> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -25,13 +33,14 @@ fn open(path: &Path) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .open(path)
+        .map(Lock)
 }
 
 pub fn hold(path: &Path) -> Hold {
     let Ok(f) = open(path) else {
         return Hold::Unsupported;
     };
-    match f.try_lock() {
+    match f.0.try_lock() {
         Ok(()) => Hold::Mine(f),
         Err(TryLockError::WouldBlock) => Hold::Taken,
         Err(TryLockError::Error(_)) => Hold::Unsupported,
@@ -54,14 +63,14 @@ fn wait_for(lock: impl Fn() -> Result<(), TryLockError>) -> bool {
 pub fn locked<R>(path: &Path, work: impl FnOnce() -> R) -> R {
     let guard = open(path).ok();
     if let Some(f) = &guard {
-        wait_for(|| f.try_lock());
+        wait_for(|| f.0.try_lock());
     }
     work()
 }
 
-pub fn hold_shared(path: &Path) -> Option<File> {
+pub fn hold_shared(path: &Path) -> Option<Lock> {
     let f = open(path).ok()?;
-    wait_for(|| f.try_lock_shared()).then_some(f)
+    wait_for(|| f.0.try_lock_shared()).then_some(f)
 }
 
 pub fn save_lock(locks: &Path, file: &Path) -> PathBuf {
@@ -97,7 +106,7 @@ fn write_number(f: &mut File, n: u64) -> io::Result<()> {
 pub struct Start {
     pub count: Option<u64>,
     pub first: bool,
-    _app: Option<File>,
+    _app: Option<Lock>,
 }
 
 pub fn start(locks: &Path) -> Start {
@@ -116,15 +125,15 @@ fn start_alone(locks: &Path) -> Start {
     };
     let mut count = None;
     if first {
-        let next = read_number(&mut f).unwrap_or(0) + 1;
-        count = write_number(&mut f, next).is_ok().then_some(next);
-        let _ = f.unlock();
+        let next = read_number(&mut f.0).unwrap_or(0) + 1;
+        count = write_number(&mut f.0, next).is_ok().then_some(next);
+        let _ = f.0.unlock();
     }
-    if !wait_for(|| f.try_lock_shared()) {
+    if !wait_for(|| f.0.try_lock_shared()) {
         return Start::default();
     }
     Start {
-        count: count.or_else(|| read_number(&mut f)),
+        count: count.or_else(|| read_number(&mut f.0)),
         first,
         _app: Some(f),
     }
@@ -138,7 +147,7 @@ fn note_lock(locks: &Path, n: u32) -> PathBuf {
 pub struct Claims {
     locks: PathBuf,
     start: Option<u64>,
-    held: BTreeMap<u32, File>,
+    held: BTreeMap<u32, Lock>,
 }
 
 impl Claims {
@@ -156,7 +165,7 @@ impl Claims {
         }
         match hold(&note_lock(&self.locks, n)) {
             Hold::Mine(mut f) => {
-                self.stamp(&mut f);
+                self.stamp(&mut f.0);
                 self.held.insert(n, f);
                 true
             }
@@ -167,7 +176,7 @@ impl Claims {
 
     pub fn mark_kept(&mut self, n: u32) {
         if let (Some(start), Hold::Mine(mut f)) = (self.start, hold(&note_lock(&self.locks, n))) {
-            let _ = write_text(&mut f, &format!("{start} {KEPT}"));
+            let _ = write_text(&mut f.0, &format!("{start} {KEPT}"));
         }
     }
 
@@ -175,7 +184,7 @@ impl Claims {
         let gone: Vec<u32> = self.held.keys().copied().filter(|n| !open(*n)).collect();
         for n in gone {
             if let Some(mut f) = self.held.remove(&n) {
-                self.stamp(&mut f);
+                self.stamp(&mut f.0);
             }
         }
     }
@@ -235,13 +244,13 @@ pub fn idle_notes(
                 .ok()
                 .filter(std::fs::Metadata::is_file)?;
             let modified = meta.modified().ok()?;
-            let seen = lock.metadata().and_then(|m| m.modified()).ok()?;
-            let stamp = read_stamp(&mut lock).filter(|_| modified <= seen);
+            let seen = lock.0.metadata().and_then(|m| m.modified()).ok()?;
+            let stamp = read_stamp(&mut lock.0).filter(|_| modified <= seen);
             let workspace = listed.and_then(|l| l.get(&path)).cloned();
             let lost = listed.is_some() && workspace.is_none() && !stamp.is_some_and(|s| s.1);
             if !lost {
                 let Some((last, _)) = stamp else {
-                    let _ = write_number(&mut lock, start);
+                    let _ = write_number(&mut lock.0, start);
                     return None;
                 };
                 let due = match limit? {
@@ -302,6 +311,23 @@ mod tests {
         let file = t.path().join("file");
         std::fs::write(&file, "").unwrap();
         assert!(matches!(hold(&file.join("x")), Hold::Unsupported));
+    }
+
+    #[test]
+    fn a_child_process_that_is_just_starting_does_not_keep_a_lock() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("ws-a");
+        let Hold::Mine(first) = hold(&p) else {
+            panic!("free lock")
+        };
+        let in_the_child = first.0.try_clone().unwrap();
+        drop(first);
+        assert!(mine(&p), "exclusive");
+        let shared = hold_shared(&p).unwrap();
+        let also_in_the_child = shared.0.try_clone().unwrap();
+        drop(shared);
+        assert!(mine(&p), "shared");
+        drop((in_the_child, also_in_the_child));
     }
 
     #[test]

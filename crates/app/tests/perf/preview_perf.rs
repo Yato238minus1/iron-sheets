@@ -883,7 +883,7 @@ fn huge_paragraph_frames() {
 fn wide_table_with_one_pipe_rows() {
     let columns = 1000;
     let mut text = format!("|{}\n|{}\n", "a|".repeat(columns), "-|".repeat(columns));
-    text.push_str(&"|\n".repeat(500));
+    text.push_str(&"a|\n".repeat(500));
     let fx = Fx::new();
     let p = fx.notes().join("Wide.md");
     std::fs::write(&p, &text).expect("write");
@@ -895,6 +895,7 @@ fn wide_table_with_one_pipe_rows() {
         line: None,
     });
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    let memory = crate::bignote_perf::status_mb("VmHWM:");
     let (t, mut worst) = (Instant::now(), Duration::ZERO);
     for _ in crate::common::wait_frames() {
         worst = worst.max(frame(&mut h, vec![], 1100.0));
@@ -904,12 +905,21 @@ fn wide_table_with_one_pipe_rows() {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    let shown = t.elapsed();
     all_laid(&mut h, &p);
     eprintln!(
-        "[wide table, {} bytes] shown after {:.0} ms, longest frame {:.1} ms",
+        "[wide table, {} bytes] shown after {:.0} ms, longest frame {:.1} ms, peak memory +{:.0} MB, blocks {}",
         text.len(),
-        ms(t.elapsed()),
-        ms(worst)
+        ms(shown),
+        ms(worst),
+        crate::bignote_perf::status_mb("VmHWM:") - memory,
+        h.state_mut()
+            .app()
+            .state
+            .ui
+            .md_preview
+            .parsed(&p)
+            .map_or(0, |d| d.1.blocks.len())
     );
 }
 

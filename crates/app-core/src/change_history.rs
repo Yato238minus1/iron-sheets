@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const JOURNAL: &str = "journal";
 const ROTATED: &str = "journal-";
@@ -83,6 +84,7 @@ pub(crate) struct PlanReq {
 const REPLANS: u8 = 20;
 
 type Stamp = Option<(u64, u64)>;
+const LATE: Duration = Duration::from_secs(2);
 
 enum Job {
     Plan(PlanReq, Vec<Arc<Transaction>>),
@@ -113,6 +115,7 @@ pub struct Journal {
     pub restoring: usize,
     pub planning: usize,
     pub(crate) pairing: usize,
+    after_save: Vec<(PathBuf, PathBuf)>,
 }
 
 pub fn crc32(bytes: &[u8]) -> u32 {
@@ -240,6 +243,7 @@ impl Journal {
             restoring: 0,
             planning: 0,
             pairing: 0,
+            after_save: Vec::new(),
         }
     }
 
@@ -255,6 +259,7 @@ impl Journal {
             let spawned = std::thread::Builder::new()
                 .name("iron-sheets-journal".into())
                 .spawn(move || {
+                    let mut late = Late::new();
                     for job in jobs {
                         let msg = match job {
                             Job::Plan(req, steps) => {
@@ -265,7 +270,9 @@ impl Journal {
                                 let _ = append(&dir, &e);
                                 continue;
                             }
-                            Job::Fs(removed, created) => Msg::Fs(pair_fs(removed, created)),
+                            Job::Fs(removed, created) => {
+                                Msg::Fs(pair_fs(removed, created, &mut late))
+                            }
                             Job::Check(mut paths) => {
                                 paths.retain(|p| matches!(p.try_exists(), Ok(false)));
                                 Msg::Missing(paths.into_iter().collect())
@@ -398,24 +405,63 @@ fn stamp(p: &Path) -> Stamp {
     Some((iron_sheets_core::index::mtime_ms_of(&m), m.len()))
 }
 
-fn pair_fs(removed: Vec<(PathBuf, Stamp)>, created: Vec<PathBuf>) -> Vec<FileEvent> {
+type Late = Vec<(PathBuf, Stamp, Instant)>;
+
+fn pair_fs(
+    removed: Vec<(PathBuf, Stamp)>,
+    created: Vec<PathBuf>,
+    late: &mut Late,
+) -> Vec<FileEvent> {
+    late.retain(|(a, _, at)| at.elapsed() < LATE && !a.exists());
+    let earlier = late.len();
+    let mut listed: FxHashSet<PathBuf> = late.iter().map(|(a, ..)| a.clone()).collect();
+    let removed = removed
+        .into_iter()
+        .filter(|(a, _)| listed.insert(a.clone()));
+    late.extend(removed.map(|(a, s)| (a, s, Instant::now())));
     let mut seen = FxHashSet::default();
-    let mut created: Vec<(PathBuf, Stamp)> = created
+    let created: Vec<(PathBuf, Stamp)> = created
         .into_iter()
         .filter(|p| seen.insert(p.clone()))
         .filter_map(|p| stamp(&p).map(|s| (p, Some(s))))
         .collect();
-    let mut out = Vec::new();
-    for (a, sa) in removed {
-        let named = |(b, _): &(PathBuf, Stamp)| b.file_name() == a.file_name();
-        let same = |c: &(PathBuf, Stamp)| sa.map_or_else(|| named(c), |_| c.1 == sa);
-        let both = created.iter().position(|c| same(c) && named(c));
-        match both.or_else(|| created.iter().position(same)) {
-            Some(i) => out.push(FileEvent::Renamed(a, created.remove(i).0)),
-            None => out.push(FileEvent::Removed(a)),
+    let mut to = vec![None; late.len()];
+    let mut from = vec![None; created.len()];
+    for (stamped, names) in [(true, 2), (true, 1), (false, 2), (false, 1), (true, 0)] {
+        let key = |p: &'_ Path, s: Stamp| {
+            let name: PathBuf = p.components().rev().take(names).collect();
+            (s.filter(|_| stamped), name)
+        };
+        let mut alike: FxHashMap<_, [Vec<usize>; 2]> = FxHashMap::default();
+        for (i, (a, s, _)) in late.iter().enumerate() {
+            if to[i].is_none() && s.is_some() == stamped {
+                alike.entry(key(a, *s)).or_default()[0].push(i);
+            }
+        }
+        for (i, (b, s)) in created.iter().enumerate() {
+            if from[i].is_none() {
+                alike.entry(key(b, *s)).or_default()[1].push(i);
+            }
+        }
+        for pair in alike.into_values() {
+            if let [[a], [b]] = pair.each_ref().map(Vec::as_slice) {
+                (to[*a], from[*b]) = (Some(*b), Some(*a));
+            }
         }
     }
-    out.extend(created.into_iter().map(|(p, _)| FileEvent::Created(p)));
+    let renamed = |a: usize, b: usize| FileEvent::Renamed(late[a].0.clone(), created[b].0.clone());
+    let mut out = Vec::new();
+    for (i, to) in to.iter().enumerate() {
+        match to {
+            Some(b) => out.push(renamed(i, *b)),
+            None if i >= earlier => out.push(FileEvent::Removed(late[i].0.clone())),
+            None => {}
+        }
+    }
+    let new = created.iter().zip(&from).filter(|(_, from)| from.is_none());
+    out.extend(new.map(|((p, _), _)| FileEvent::Created(p.clone())));
+    let mut paired = to.iter().map(Option::is_some);
+    late.retain(|(_, s, _)| paired.next() == Some(false) && s.is_some());
     out
 }
 
@@ -482,6 +528,7 @@ fn follow<U>(state: &mut AppState<U>, from: &Path, to: &Path) {
     let open = state.tabs.is_open(from);
     state.docs.rename(from, to);
     state.tabs.rename_path(from, to);
+    state.status.end(|m| m.note.as_deref() == Some(from));
     if let Some(d) = state.docs.get_mut(to) {
         (d.deleted, d.disk_mtime) = (false, None);
         state.docs.verify(to);
@@ -499,7 +546,20 @@ pub(crate) fn record(state: &mut CoreMut<'_>, event: FileEvent) {
     state.journal.record(event, state.waker);
 }
 
+fn follow_after_save<U>(state: &mut AppState<U>, from: PathBuf, to: PathBuf) {
+    if state.docs.is_saving(&from) {
+        state.journal.after_save.push((from, to));
+    } else if from.exists() {
+        state.docs.move_history(&from, &to);
+    } else {
+        follow(state, &from, &to);
+    }
+}
+
 pub fn poll<U>(state: &mut AppState<U>) {
+    for (from, to) in std::mem::take(&mut state.journal.after_save) {
+        follow_after_save(state, from, to);
+    }
     let Some(rx) = state.journal.rx.clone() else {
         return;
     };
@@ -514,8 +574,12 @@ pub fn poll<U>(state: &mut AppState<U>) {
             Msg::Fs(v) => {
                 state.journal.pairing = state.journal.pairing.saturating_sub(1);
                 for e in v {
-                    if let FileEvent::Renamed(a, b) = &e {
-                        follow(state, a, b);
+                    match &e {
+                        FileEvent::Renamed(a, b) if state.docs.is_saving(a) => {
+                            state.journal.after_save.push((a.clone(), b.clone()));
+                        }
+                        FileEvent::Renamed(a, b) => follow(state, a, b),
+                        _ => {}
                     }
                     state.journal.record(e, &state.waker);
                 }
@@ -1301,6 +1365,239 @@ mod tests {
         assert_eq!(doc.text, "hello");
     }
 
+    fn renamed_outside() -> (tempfile::TempDir, AppState, [PathBuf; 2]) {
+        let (d, mut state) = crate::test_support::state_with(&[("a.md", "hello")]);
+        let [a, b] = ["a.md", "b.md"].map(|r| state.vault_path(r));
+        crate::test_support::activate_tab(&mut state, "a.md");
+        state.docs.open(&a).expect("open");
+        state.docs.wait_undo();
+        state.docs.get_mut(&a).expect("doc").apply_edit(0..0, "1");
+        std::fs::rename(&a, &b).expect("rename outside");
+        (d, state, [a, b])
+    }
+
+    fn followed_in_silence(state: &mut AppState, [a, b]: &[PathBuf; 2]) {
+        crate::command::tell_stuck(state);
+        let doc = state.docs.get(b).expect("followed");
+        assert!(!doc.deleted && doc.text == "1hello");
+        assert_eq!(state.tabs.active_path(), Some(b.as_path()));
+        let told: Vec<_> = state
+            .status
+            .msgs
+            .iter()
+            .filter(|m| m.error)
+            .map(|m| &m.text)
+            .collect();
+        assert!(told.is_empty(), "{told:?}");
+        assert!(!a.exists(), "nothing is written to the old place");
+    }
+
+    #[test]
+    fn a_check_that_finds_the_file_gone_before_the_events_tells_nothing() {
+        let (_d, mut state, ab) = renamed_outside();
+        state.docs.verify(&ab[0]);
+        while state.docs.checks_pending() > 0 {
+            state.docs.poll_saves();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(state.docs.get(&ab[0]).expect("doc").deleted);
+        crate::command::tell_stuck(&mut state);
+        crate::command::autosave_async(&mut state, &ab[0]);
+        outside(&mut state, &ab[0], &ab[1]);
+        followed_in_silence(&mut state, &ab);
+    }
+
+    #[test]
+    fn a_note_followed_after_it_was_called_deleted_ends_the_message() {
+        let (_d, mut state, ab) = renamed_outside();
+        state.docs.get_mut(&ab[0]).expect("doc").deleted = true;
+        on_fs(&mut state, &[FsEvent::Removed(ab[0].clone())]);
+        wait_pairing(&mut state);
+        let wait = crate::command::tell_stuck(&mut state).expect("waits");
+        std::thread::sleep(wait);
+        crate::command::tell_stuck(&mut state);
+        assert!(state.status.current().is_some_and(|m| m.error));
+        state.indexer.file_changed(ab[0].clone());
+        assert!(state.indexer.wait_idle(std::time::Duration::from_secs(10)));
+        on_fs(&mut state, &[FsEvent::Changed(ab[1].clone())]);
+        wait_pairing(&mut state);
+        crate::command::tell_stuck(&mut state);
+        assert!(state.docs.get(&ab[1]).is_some());
+        let now = Instant::now();
+        let shown = |m: &&crate::state::StatusMsg| m.error && m.until > now;
+        assert!(!state.status.msgs.iter().any(|m| shown(&m)));
+    }
+
+    #[test]
+    fn equal_notes_moved_together_follow_by_name_or_not_at_all() {
+        for (new, followed, batches) in [
+            (["x/b.md", "x/a.md"], true, 2),
+            (["x/q.md", "x/p.md"], false, 2),
+            (["x/b.md", "x/a.md"], true, 1),
+            (["x/q.md", "x/p.md"], false, 1),
+        ] {
+            let files = [("d/a.md", "same"), ("d/b.md", "same"), ("x/z.md", "")];
+            let (_d, mut state) = crate::test_support::state_with(&files);
+            let old = ["d/a.md", "d/b.md"].map(|r| state.vault_path(r));
+            let new = new.map(|r| state.vault_path(r));
+            let at = std::time::SystemTime::now();
+            for p in &old {
+                let f = std::fs::File::options().write(true).open(p);
+                f.and_then(|f| f.set_modified(at)).expect("same time");
+                state.indexer.file_changed(p.clone());
+            }
+            assert!(state.indexer.wait_idle(std::time::Duration::from_secs(10)));
+            for p in &old {
+                state.docs.open(p).expect("open");
+            }
+            state.docs.wait_undo();
+            for (p, to) in old.iter().zip([&new[1], &new[0]]) {
+                let own = p.file_stem().expect("stem").to_string_lossy();
+                let doc = state.docs.get_mut(p).expect("doc");
+                doc.apply_edit(0..0, &own);
+                std::fs::rename(p, to).expect("move outside");
+            }
+            let gone = old.clone().map(FsEvent::Removed);
+            let there = new.clone().map(FsEvent::Changed);
+            if batches == 1 {
+                on_fs(&mut state, &[gone, there].concat());
+                wait_pairing(&mut state);
+            } else {
+                on_fs(&mut state, &gone);
+                wait_pairing(&mut state);
+                on_fs(&mut state, &there);
+                wait_pairing(&mut state);
+            }
+            let (now, texts) = (
+                if followed {
+                    [&new[1], &new[0]]
+                } else {
+                    [&old[0], &old[1]]
+                },
+                ["asame", "bsame"],
+            );
+            for (p, text) in now.into_iter().zip(texts) {
+                assert_eq!(
+                    state.docs.get(p).map(|d| d.text.as_str()),
+                    Some(text),
+                    "{p:?}"
+                );
+            }
+        }
+    }
+
+    fn batch(state: &mut AppState, evs: &[FsEvent]) {
+        on_fs(state, evs);
+        let t0 = Instant::now();
+        while state.journal.pairing > 0 {
+            assert!(t0.elapsed().as_secs() < 10, "the events are answered");
+            poll(state);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_note_removed_twice_with_its_folder_is_still_followed() {
+        for together in [true, false] {
+            let (_d, mut state) =
+                crate::test_support::state_with(&[("d/a.md", "hello"), ("x/z.md", "")]);
+            let [a, dir, to] = ["d/a.md", "d", "x/a.md"].map(|r| state.vault_path(r));
+            crate::test_support::activate_tab(&mut state, "d/a.md");
+            state.docs.open(&a).expect("open");
+            state.docs.wait_undo();
+            state.docs.get_mut(&a).expect("doc").apply_edit(0..0, "1");
+            std::fs::rename(&a, &to).expect("move outside");
+            std::fs::remove_dir(&dir).expect("remove outside");
+            batch(&mut state, &[FsEvent::Removed(a.clone())]);
+            let (gone, new) = (FsEvent::Removed(dir), FsEvent::Changed(to.clone()));
+            if together {
+                batch(&mut state, &[gone, new]);
+            } else {
+                batch(&mut state, &[gone]);
+                batch(&mut state, &[new]);
+            }
+            assert_eq!(
+                state.tabs.active_path(),
+                Some(to.as_path()),
+                "one batch: {together}"
+            );
+            assert_eq!(state.docs.get(&to).expect("followed").text, "1hello");
+        }
+    }
+
+    #[test]
+    fn equal_notes_of_one_name_follow_their_renamed_folder() {
+        let files = [("d/x/index.md", "same"), ("d/y/index.md", "same")];
+        let (_d, mut state) = crate::test_support::state_with(&files);
+        let at = std::time::SystemTime::now();
+        let old = files.map(|(r, _)| state.vault_path(r));
+        for p in &old {
+            let f = std::fs::File::options().write(true).open(p);
+            f.and_then(|f| f.set_modified(at)).expect("same time");
+            state.indexer.file_changed(p.clone());
+            state.docs.open(p).expect("open");
+        }
+        assert!(state.indexer.wait_idle(std::time::Duration::from_secs(10)));
+        state.docs.wait_undo();
+        let new = ["n/x/index.md", "n/y/index.md"].map(|r| state.vault_path(r));
+        for (p, text) in old.iter().zip(["x", "y"]) {
+            state.docs.get_mut(p).expect("doc").apply_edit(0..0, text);
+        }
+        std::fs::rename(state.vault_path("d"), state.vault_path("n")).expect("rename outside");
+        let gone = old.map(FsEvent::Removed);
+        let there = new.clone().map(FsEvent::Changed);
+        batch(&mut state, &[gone, there].concat());
+        for (p, text) in new.iter().zip(["xsame", "ysame"]) {
+            assert_eq!(state.docs.get(p).map(|d| d.text.as_str()), Some(text));
+        }
+    }
+
+    #[test]
+    fn a_note_that_is_being_saved_is_followed_after_the_save_if_its_old_file_is_gone() {
+        for written_again in [false, true] {
+            let (_d, mut state, [a, b]) = renamed_outside();
+            if !written_again {
+                std::fs::rename(&b, &a).expect("not yet renamed");
+            }
+            let waker = state.waker.clone();
+            state.docs.save_async(&a, true, false, &waker);
+            let t0 = Instant::now();
+            while std::fs::read_to_string(&a).ok().as_deref() != Some("1hello") {
+                assert!(t0.elapsed().as_secs() < 10, "saved");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            if !written_again {
+                std::fs::rename(&a, &b).expect("rename outside");
+            }
+            follow_after_save(&mut state, a.clone(), b.clone());
+            poll(&mut state);
+            assert_eq!(state.tabs.active_path(), Some(a.as_path()), "waits");
+            while state.docs.is_saving(&a) {
+                assert!(t0.elapsed().as_secs() < 10, "the save ends");
+                state.docs.poll_saves();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            poll(&mut state);
+            let now = if written_again { &a } else { &b };
+            assert_eq!(state.tabs.active_path(), Some(now.as_path()));
+            assert_eq!(state.docs.get(now).expect("doc").text, "1hello");
+        }
+    }
+
+    #[test]
+    fn a_rename_whose_new_file_arrives_a_batch_later_is_followed() {
+        let (_d, mut state, ab) = renamed_outside();
+        state.docs.get_mut(&ab[0]).expect("doc").deleted = true;
+        on_fs(&mut state, &[FsEvent::Removed(ab[0].clone())]);
+        wait_pairing(&mut state);
+        crate::command::tell_stuck(&mut state);
+        state.indexer.file_changed(ab[0].clone());
+        assert!(state.indexer.wait_idle(std::time::Duration::from_secs(10)));
+        on_fs(&mut state, &[FsEvent::Changed(ab[1].clone())]);
+        wait_pairing(&mut state);
+        followed_in_silence(&mut state, &ab);
+    }
+
     #[test]
     fn a_file_that_only_looks_like_the_renamed_note_is_never_overwritten() {
         for dirty in [false, true] {
@@ -1331,6 +1628,10 @@ mod tests {
             std::fs::remove_file(&b).expect("remove");
             outside(&mut state, &b, &c);
             assert!(state.docs.get(&b).expect("doc").deleted);
+            if let Some(wait) = crate::command::tell_stuck(&mut state) {
+                std::thread::sleep(wait);
+                crate::command::tell_stuck(&mut state);
+            }
             let why = if dirty { "changed" } else { "was deleted" };
             let errors = || state.status.msgs.iter().filter(|m| m.error);
             assert_eq!(errors().count(), 1);

@@ -1131,6 +1131,21 @@ mod tests {
             (
                 "long label",
                 format!("flowchart TD\n A[{}]", "x".repeat(60_000)),
+                "longer than 10000",
+            ),
+            (
+                "longest label",
+                format!("flowchart TD\n A[{}]", "x".repeat(10_000)),
+                "drawn",
+            ),
+            (
+                "many entities",
+                format!("flowchart TD\n A[{}]", "&".repeat(3_000)),
+                "drawn",
+            ),
+            (
+                "long wrapped label",
+                format!("flowchart TD\n A[{}]", "word ".repeat(10_000)),
                 "drawn",
             ),
             (

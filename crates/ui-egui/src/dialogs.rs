@@ -388,6 +388,7 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
                     alt,
                     dont_ask,
                     details,
+                    details_rows,
                     focus,
                     safe,
                     cancel_label,
@@ -395,7 +396,8 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
                     ..
                 } => confirm(
                     ui,
-                    (message, details, link.as_ref()),
+                    (message, (details, *details_rows)),
+                    link.as_ref(),
                     (ok_label, cancel_label),
                     on_ok,
                     alt,
@@ -439,6 +441,7 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
         pick_save(d, &waker, from, after, &name, start);
     }
     if close || esc {
+        ctx.request_repaint();
         if matches!(dlg, Dialog::FolderBrowser { .. }) {
             d.cancel_dir_listing();
         }
@@ -868,7 +871,8 @@ fn ext_picker(
 #[allow(clippy::too_many_arguments)]
 fn confirm(
     ui: &mut egui::Ui,
-    (message, details, link): (&str, &str, Option<&(String, Vec<Command>)>),
+    (message, (details, rows)): (&str, (&str, usize)),
+    link: Option<&(String, Vec<Command>)>,
     (ok_label, cancel_label): (&str, &str),
     on_ok: &mut Vec<Command>,
     alt: &mut [(String, Vec<Command>)],
@@ -883,9 +887,12 @@ fn confirm(
     {
         out.extend(cmds.iter().cloned());
     }
-    if !details.is_empty() {
+    if !details.is_empty() || rows > 0 {
+        let reserved = rows as f32 * ui.text_style_height(&egui::TextStyle::Monospace);
+        let height = if rows > 0 { reserved.min(240.0) } else { 240.0 };
         egui::ScrollArea::vertical()
-            .max_height(240.0)
+            .max_height(height)
+            .auto_shrink(rows == 0)
             .show(ui, |ui| {
                 ui.label(egui::RichText::new(details).monospace().weak());
             });

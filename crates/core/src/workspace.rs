@@ -696,7 +696,7 @@ impl WorkspaceStore {
         self.locks.join(format!("show-{}", slug(name)))
     }
 
-    pub fn hold_shown(&self, name: &str) -> Option<std::fs::File> {
+    pub fn hold_shown(&self, name: &str) -> Option<crate::instance::Lock> {
         crate::instance::hold_shared(&self.shown_lock(name))
     }
 

@@ -3,13 +3,12 @@ use crate::i18n::{fill, tr, trn};
 use crate::state::{AppState, CoreMut};
 use crossbeam_channel::{Receiver, bounded};
 use iron_sheets_core::config::UntitledUnit;
-use iron_sheets_core::instance::{self, Claims, Hold, IdleNote, Limit, Start};
+use iron_sheets_core::instance::{self, Claims, Hold, IdleNote, Limit, Lock, Start};
 use iron_sheets_core::paths::AppDirs;
 use iron_sheets_core::untitled::number_of;
 use iron_sheets_core::workspace::{Session, TabState, Workspace, WorkspaceStore};
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::fs::File;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -23,8 +22,8 @@ pub struct Instance {
     pub(crate) claims: Claims,
     pub(crate) skipped: Vec<TabState>,
     trashing: Vec<u32>,
-    session: Option<File>,
-    shown: Option<File>,
+    session: Option<Lock>,
+    shown: Option<Lock>,
     takeover_told: bool,
     pub(crate) parked: HashMap<String, Session>,
     start: Start,

@@ -2,6 +2,7 @@ use crate::common::*;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::kittest::Queryable;
 use iron_sheets_app_core::command::Command;
+use iron_sheets_app_core::dialogs::Dialog;
 use iron_sheets_core::config::ViewMode;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ fn setup() -> (Fx, H) {
         st.tree.set_expanded(&d, true);
     }
     settle(&mut h);
+    wait_background_idle(&mut h);
     (fx, h)
 }
 
@@ -56,7 +58,23 @@ fn wait_for(h: &mut H, what: &str, mut done: impl FnMut(&mut H) -> bool) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("timed out: {what}");
+    let st = &h.state_mut().app().state;
+    let notice = st.notice.as_ref().map(|n| &n.text);
+    let told: Vec<_> = st.status.msgs.iter().map(|m| &m.text).collect();
+    let asked = match &st.dialogs.current {
+        Some(Dialog::Confirm {
+            message, details, ..
+        }) => Some((message, details)),
+        _ => None,
+    };
+    panic!("timed out: {what}, {notice:?}, {told:?}, {asked:?}");
+}
+
+fn read_details(h: &mut H) {
+    wait_for(h, "details", |h| {
+        !matches!(&h.state_mut().app().state.dialogs.current,
+            Some(Dialog::Confirm { details, .. }) if details == "Reading the notes…")
+    });
 }
 
 #[test]
@@ -73,6 +91,7 @@ fn drag_moves_a_note_and_updates_links_then_undo() {
     settle(&mut h);
     h.get_by_label("Update links in 1 note?");
     assert!(plan.exists());
+    read_details(&mut h);
     h.get_by_label("Update").click();
     wait_for(&mut h, "notice", |h| {
         h.state_mut()
@@ -244,6 +263,7 @@ fn drop_on_a_file_row_inside_a_folder_moves_into_that_folder() {
     shot(&mut h, "links_dnd_block_highlight");
     button(&mut h, row, false);
     settle(&mut h);
+    read_details(&mut h);
     h.get_by_label("Update").click();
     wait_for(&mut h, "move", |_| {
         fx.notes().join("Projects/Archive/Plan.md").exists()
@@ -526,5 +546,42 @@ fn the_ghost_shows_in_either_editor_of_a_split_view() {
             text.starts_with(&format!("# {}Welcome", "[[Reading]]".repeat(n))),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn the_buttons_of_the_link_question_stay_in_place_when_its_preview_arrives() {
+    let (_fx, mut h) = setup();
+    let (src, dst) = (center(&h, "Plan.md"), center(&h, "Archive"));
+    drag_to(&mut h, src, dst);
+    button(&mut h, dst, false);
+    settle(&mut h);
+    read_details(&mut h);
+    settle(&mut h);
+    let at = |h: &H| ["Update", "Don't update", "Cancel"].map(|l| h.get_by_label(l).rect());
+    let after = at(&h);
+    h.state_mut()
+        .app()
+        .state
+        .dialogs
+        .set_details("Reading the notes…".into());
+    settle(&mut h);
+    assert_eq!(at(&h), after);
+    shot(&mut h, "links_dnd_question");
+    let line = "some words ".repeat(20);
+    let text = format!(
+        "Projects/Tasks.md\n  120: {}…\n  → [[Archive/Plan]]",
+        &line[..160]
+    );
+    for text in [text.as_str(), ""] {
+        h.state_mut().app().state.dialogs.set_details(text.into());
+        settle(&mut h);
+        assert_eq!(at(&h), after);
+        if !text.is_empty() {
+            let new = h.get_by_label_contains("→").rect();
+            let below = h.get_by_label("Always use this option").rect();
+            assert!(new.bottom() <= below.top(), "{new:?} {below:?}");
+            shot(&mut h, "links_dnd_question_long");
+        }
     }
 }

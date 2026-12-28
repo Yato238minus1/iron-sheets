@@ -305,6 +305,7 @@ updating-links-n-notes-left =
 not-finished-yet = Noch nicht fertig
 not-everything-could-be-done = Nicht alles konnte erledigt werden.
 a-file-is-still-being-moved = Eine Datei wird noch verschoben.
+name-is-not-moved-yet = { $name } ist noch nicht verschoben.
 the-window-closes-by-itself-when = Das Fenster schließt sich von selbst, sobald das fertig ist. Wenn du jetzt beendest, bleibt der Rest liegen: Dateien werden nicht kopiert, Links behalten den alten Namen.
 
 ## crates/app-core/src/command/edit.rs
@@ -1533,6 +1534,7 @@ drag-to-move-click-for-more = Ziehen zum Verschieben, Klicken für weitere Aktio
 edit-source = Quelltext bearbeiten
 mermaid-diagram-could-not-be-rendered = Mermaid-Diagramm konnte nicht dargestellt werden: { $error }
 mermaid-diagram-is-not-drawn-completely = Mermaid-Diagramm ist nicht vollständig dargestellt: { $what }
+a-line-of-text-in-it = eine Textzeile darin ist länger als { $n } Zeichen
 no-diagram = kein Diagramm
 d2-diagram-could-not-be-rendered = D2-Diagramm konnte nicht dargestellt werden: { $error }
 formula-too-long-to-render-size = Formel zu lang zum Darstellen ({ $size } KB, Grenze { $limit } KB)

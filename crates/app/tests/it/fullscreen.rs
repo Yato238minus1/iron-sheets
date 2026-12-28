@@ -71,7 +71,7 @@ fn a_preview_dragged_to_a_width_ends_up_as_one_opened_at_that_width() {
     }
 }
 
-fn resize(wheel: bool) -> (usize, Vec<String>) {
+fn resize(view: ViewMode, wheel: bool, laid_out: bool) -> (usize, Vec<String>) {
     let fx = Fx::new();
     let p = fx.notes().join("Long.md");
     std::fs::write(&p, note()).expect("write");
@@ -82,12 +82,20 @@ fn resize(wheel: bool) -> (usize, Vec<String>) {
         new_tab: true,
         line: Some(400),
     });
-    st.commands.push(Command::SetViewMode(ViewMode::Split));
-    for _ in 0..60 {
+    st.commands.push(Command::SetViewMode(view));
+    let steps = if laid_out { 60 } else { 12 };
+    for _ in 0..steps {
         h.step();
         std::thread::sleep(Duration::from_millis(5));
     }
-    settle(&mut h);
+    if laid_out {
+        settle(&mut h);
+    }
+    if view == ViewMode::Preview {
+        let t = h.state_mut().app().state.tabs.active_tab_mut();
+        t.expect("tab").preview_scroll.force = Some(9000.0);
+        h.step();
+    }
     if wheel {
         h.event(egui::Event::PointerMoved(egui::pos2(500.0, 300.0)));
         h.event(egui::Event::MouseWheel {
@@ -106,9 +114,10 @@ fn resize(wheel: bool) -> (usize, Vec<String>) {
     let mut log = Vec::new();
     let mut prev: Option<image::RgbaImage> = None;
     let mut last_change = 0;
-    for f in 0..60 {
+    for f in 0..1000 {
         let t = Instant::now();
         h.step();
+        let unlaid = h.state_mut().app().state.ui.md_preview.unlaid;
         let ms = t.elapsed().as_secs_f32() * 1e3;
         std::thread::sleep(Duration::from_millis(5));
         let img = h.render().expect("render");
@@ -125,16 +134,19 @@ fn resize(wheel: bool) -> (usize, Vec<String>) {
             .map(|t| {
                 let (e, p) = (&t.editor_scroll, &t.preview_scroll);
                 format!(
-                    "ed off {:.0} force {:?} follow {:?} | pv off {:.0} h {:.0} force {:?} follow {:?}",
+                    "unlaid {unlaid} ed off {:.0} force {:?} follow {:?} | pv off {:.2} h {:.0} force {:?} follow {:?}",
                     e.offset, e.force, e.follow, p.offset, p.content_h, p.force, p.follow
                 )
             })
             .unwrap_or_default();
         log.push(format!("{f}: {ms:.1} ms, {d} px changed in {bb:?} {sc}"));
         if f == 30 {
-            shot(&mut h, &format!("fullscreen-{wheel}"));
+            shot(&mut h, &format!("fullscreen-{view:?}-{wheel}"));
         }
         prev = Some(img);
+        if f >= 60 && unlaid == 0 {
+            break;
+        }
     }
     (last_change, log)
 }
@@ -142,11 +154,19 @@ fn resize(wheel: bool) -> (usize, Vec<String>) {
 #[test]
 fn fullscreen_resize_settles_in_a_few_frames() {
     let mut fails = Vec::new();
-    for wheel in [false, true] {
-        let (last, log) = resize(wheel);
-        println!("wheel {wheel}:\n{}", log.join("\n"));
+    for (view, wheel, laid_out) in [
+        (ViewMode::Split, false, true),
+        (ViewMode::Split, true, true),
+        (ViewMode::Split, false, false),
+        (ViewMode::Preview, false, false),
+    ] {
+        let (last, log) = resize(view, wheel, laid_out);
+        println!(
+            "{view:?}, wheel {wheel}, laid out {laid_out}:\n{}",
+            log.join("\n")
+        );
         if last > 3 {
-            fails.push(wheel);
+            fails.push((view, wheel, laid_out, last));
         }
     }
     assert!(

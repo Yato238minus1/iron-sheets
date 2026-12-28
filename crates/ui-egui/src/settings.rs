@@ -109,6 +109,7 @@ pub struct Lent {
     closed: bool,
     geom_changed: bool,
     sig: u64,
+    index_gen: u64,
     saved_git: iron_sheets_core::workspace::WorkspaceGit,
     lent: bool,
 }
@@ -145,6 +146,7 @@ impl Lent {
             closed: false,
             geom_changed: false,
             sig: 0,
+            index_gen: 0,
             saved_git: state.workspace.git.clone(),
             lent: false,
         }
@@ -270,18 +272,17 @@ fn view_sig(state: &AppState, l: &Lent) -> u64 {
     (Arc::as_ptr(&l.quotes) as *const () as usize).hash(&mut h);
     (Arc::as_ptr(&l.images) as *const () as usize).hash(&mut h);
     if l.shows_live {
+        l.index_gen.hash(&mut h);
         live_sig(state, &mut h);
     }
     h.finish()
 }
 
+#[cfg_attr(
+    not(any(feature = "spell", feature = "plugins")),
+    allow(unused_variables)
+)]
 fn live_sig(state: &AppState, h: &mut impl Hasher) {
-    state
-        .indexer
-        .index()
-        .try_read()
-        .map(|i| i.generation())
-        .hash(h);
     #[cfg(feature = "spell")]
     if let Some(sp) = state
         .modules
@@ -422,6 +423,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         l.geom = state.config.settings_window.unwrap_or_default();
         let close = std::mem::take(&mut l.closed);
         l.focus_search |= just_opened;
+        let index = state.indexer.index();
+        l.index_gen = index.try_read().map_or(l.index_gen, |i| i.generation());
         let sig = view_sig(state, &l);
         let placed = crate::aux_window::prepare(ctx, &spec, &l.geom, focus);
         if let Some((builder, p)) = placed.filter(|_| !close) {

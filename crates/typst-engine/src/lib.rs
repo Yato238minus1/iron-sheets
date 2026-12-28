@@ -575,6 +575,10 @@ impl Engine {
         }
     }
 
+    pub fn maths_pending(&self) -> usize {
+        self.inner.math.lock().pending.len()
+    }
+
     pub fn compiles_pending(&self) -> usize {
         self.inner
             .docs

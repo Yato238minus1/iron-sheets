@@ -2,6 +2,7 @@ use super::clash::Clash;
 use crate::command::Command;
 use crate::dialogs::Dialog;
 use crate::i18n::{fill, tr, trn};
+use crate::sidebar::moves::waiting;
 use crate::state::{AppState, CoreMut};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use iron_sheets_core::{FileKind, ops, typst_paths};
@@ -219,20 +220,19 @@ pub fn finish_jobs<U>(state: &mut AppState<U>) {
     jobs_finished(&mut state.core_mut());
 }
 
-fn unfinished(state: &CoreMut<'_>) -> bool {
+fn working(state: &CoreMut<'_>) -> bool {
     let jobs = &*state.copies;
-    let held = |c: &Command| matches!(c, Command::Move { .. } | Command::MoveMany { .. });
-    !jobs.leave
-        && (jobs.busy()
-            || jobs.relinking()
-            || jobs.moving > 0
-            || state.journal.restoring > 0
-            || state.after_saves.iter().any(held))
+    let moving = jobs.relinking() || jobs.moving > 0;
+    !jobs.leave && (jobs.busy() || moving || state.journal.restoring > 0)
+}
+
+fn unfinished(state: &CoreMut<'_>) -> bool {
+    working(state) || (!state.copies.leave && waiting(state.after_saves).is_some())
 }
 
 fn jobs_finished(state: &mut CoreMut<'_>) -> bool {
     let end = Instant::now() + QUIT_WAIT;
-    while unfinished(state) {
+    while working(state) {
         while let Ok(d) = state.copies.rx.try_recv() {
             landed(state, d);
         }
@@ -242,7 +242,7 @@ fn jobs_finished(state: &mut CoreMut<'_>) -> bool {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    true
+    !unfinished(state)
 }
 
 pub(super) fn wait_for_jobs(state: &mut CoreMut<'_>, go_on: Command) -> bool {
@@ -266,13 +266,14 @@ pub(super) fn wait_for_jobs(state: &mut CoreMut<'_>, go_on: Command) -> bool {
 
 fn waiting_text(state: &CoreMut<'_>) -> String {
     let progress = state.copies.progress_text();
-    let other = match state.journal.restoring {
-        0 => tr("A file is still being moved."),
-        _ => tr("Restoring from the trash…"),
+    let other = match (state.journal.restoring, waiting(state.after_saves)) {
+        (0, Some(p)) => fill(tr("{name} is not moved yet."), &[("name", &name_of(p))]),
+        (0, None) => tr("A file is still being moved.").into(),
+        _ => tr("Restoring from the trash…").into(),
     };
     format!(
         "{}\n{}",
-        progress.unwrap_or_else(|| other.into()),
+        progress.unwrap_or(other),
         tr(
             "The window closes by itself when this is done. If you quit now, the rest is left undone: files are not copied, links keep the old name."
         )

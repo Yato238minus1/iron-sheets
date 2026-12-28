@@ -149,10 +149,7 @@ fn perf_newtab_image_folder_and_prefetch() {
     st.touch_config();
     let mut times = Vec::new();
     for _ in 0..12 {
-        for _ in 0..30 {
-            frame(&mut h, vec![]);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_background_idle(&mut h);
         new_tab(&mut h);
         let t = Instant::now();
         while h.state_mut().app().state.ui.newtab.shown.is_none() {

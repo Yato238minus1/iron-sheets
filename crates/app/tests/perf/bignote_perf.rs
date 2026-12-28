@@ -81,7 +81,7 @@ fn rss_mb() -> f64 {
     status_mb("VmRSS:")
 }
 
-fn status_mb(key: &str) -> f64 {
+pub(crate) fn status_mb(key: &str) -> f64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let kb = s
         .lines()

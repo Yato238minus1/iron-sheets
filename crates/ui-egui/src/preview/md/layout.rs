@@ -3203,7 +3203,7 @@ fn embed_body(
             }
             *sub.budget -= 1;
             if k > range.start {
-                y += gap_at(&edoc, k, env.style.body_size);
+                y += gap_at(&edoc, k, env.style.body_size, env.ppp);
             }
             sub.mermaid_ordinal = mermaid_ordinal(&edoc, k);
             sub.block_index = k;
@@ -3311,7 +3311,7 @@ fn page_embed(
     (Body::Pdf(p), th + if open { 4.0 + h } else { 0.0 })
 }
 
-pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {
+pub fn gap_at(doc: &Document, i: usize, size: f32, ppp: f32) -> f32 {
     if i == 0 {
         return 0.0;
     }
@@ -3336,7 +3336,12 @@ pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {
     } else {
         sp
     };
-    gap(sp, size)
+    on_pixel(gap(sp, size), ppp)
+}
+
+pub fn on_pixel(y: f32, ppp: f32) -> f32 {
+    debug_assert!(y >= 0.0);
+    (f64::from(y * ppp) + 0.5) as i64 as f32 / ppp
 }
 
 #[cfg(test)]
@@ -3493,11 +3498,23 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn on_pixel_rounds_like_egui() {
+        use egui::emath::GuiRounding as _;
+        for ppp in [1.0, 1.25, 1.5, 2.0, 2.75] {
+            for i in 0..200_000 {
+                let y = i as f32 * 97.37;
+                assert_eq!(on_pixel(y, ppp), y.round_to_pixels(ppp), "{y} at {ppp}");
+            }
+        }
+    }
+
+    #[test]
     fn html_items_on_one_line_get_list_spacing() {
         let one = iron_sheets_md::parse("<ul><li>One</li><li>Two</li></ul>\n");
         let md = iron_sheets_md::parse("- One\n- Two\n");
-        assert_eq!(gap_at(&one, 1, 16.0), gap_at(&md, 1, 16.0));
-        assert!(gap_at(&one, 1, 16.0) > 0.0);
+        let gap = |d| gap_at(d, 1, 16.0, 1.0);
+        assert_eq!(gap(&one), gap(&md));
+        assert!(gap(&one) > 0.0);
     }
 
     #[test]

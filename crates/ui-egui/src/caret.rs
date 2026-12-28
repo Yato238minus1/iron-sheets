@@ -55,22 +55,20 @@ pub fn trail_fits(dy: f32, row_h: f32) -> bool {
 }
 
 pub fn blink(since: f64, on: f32, off: f32, fade: f32) -> (f32, f32) {
+    let (on, off) = (f64::from(on), f64::from(off));
+    let fade = f64::from(fade).min(on).min(off);
     let total = on + off;
-    let fade = fade.min(on).min(off).max(f32::EPSILON);
-    let t = (since.max(0.0) % f64::from(total)) as f32;
-    let smooth = |x: f32| {
-        let x = (x / fade).clamp(0.0, 1.0);
-        x * x * (3.0 - 2.0 * x)
-    };
-    if t < on - fade {
-        (1.0, on - fade - t)
+    let t = since.max(0.0) % total;
+    let (alpha, until) = if t < on - fade {
+        (1.0, on - fade)
     } else if t < on {
-        (1.0 - smooth(t - (on - fade)), 0.0)
+        (0.5, on)
     } else if t < total - fade {
-        (0.0, total - fade - t)
+        (0.0, total - fade)
     } else {
-        (smooth(t - (total - fade)), 0.0)
-    }
+        (0.5, total)
+    };
+    (alpha, ((until - t) as f32).max(0.001))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -167,8 +165,14 @@ impl Caret {
         let dur = duration(look.glide_ms, ui.style().animation_time);
         let lag = trail_lag(look.trail_ms, ui.style().animation_time);
         let (p, gliding) = self.update(now, dur, lag, key_idx, changed, r.center_top(), view_h);
+        let smooth = crate::anim::enabled(crate::anim::Group::Caret);
+        let fade = if smooth && ui.style().animation_time > 0.0 {
+            FADE
+        } else {
+            0.0
+        };
         let (alpha, wake) = if style.blink {
-            blink(self.since(now), style.on_duration, style.off_duration, FADE)
+            blink(self.since(now), style.on_duration, style.off_duration, fade)
         } else {
             (1.0, f32::INFINITY)
         };
@@ -203,7 +207,7 @@ impl Caret {
             m.add_triangle(0, 2, 3);
             ui.painter_at(clip).add(m);
         }
-        self.wants_frame = gliding || trailing || wake == 0.0;
+        self.wants_frame = gliding || trailing;
         if self.wants_frame {
             ui.request_repaint();
         } else if wake.is_finite() {
@@ -341,22 +345,20 @@ mod tests {
     }
 
     #[test]
-    fn blink_is_solid_after_reset_fades_and_cycles() {
-        let b = |t| blink(t, 0.5, 0.5, 0.1);
-        assert_eq!(b(0.0).0, 1.0);
-        let (a, wake) = b(0.3);
-        assert_eq!(a, 1.0);
-        assert!(
-            (wake - 0.1).abs() < 1e-5,
-            "next change is the fade-out start: {wake}"
-        );
-        let (a, wake) = b(0.45);
-        assert!(a > 0.0 && a < 1.0 && wake == 0.0, "fading out: {a}");
-        assert_eq!(b(0.7).0, 0.0);
-        let (a, wake) = b(0.95);
-        assert!(a > 0.0 && a < 1.0 && wake == 0.0, "fading in: {a}");
-        assert_eq!(b(1.0).0, 1.0, "a new cycle starts solid");
-        assert_eq!(b(5.3), (1.0, b(0.3).1));
+    fn a_blink_is_solid_after_a_reset_and_needs_two_frames_for_a_change() {
+        let frames = |fade| {
+            let (mut now, mut seen) = (0.0, Vec::new());
+            while now < 1.0 {
+                let (alpha, wake) = blink(now, 0.5, 0.5, fade);
+                seen.push(alpha);
+                now += f64::from(wake) + 1e-4;
+            }
+            seen
+        };
+        assert_eq!(frames(0.1), [1.0, 0.5, 0.0, 0.5], "one step on the way");
+        assert_eq!(frames(0.0), [1.0, 0.0], "without animation it switches");
+        assert!((blink(0.3, 0.5, 0.5, 0.1).1 - 0.1).abs() < 1e-5);
+        assert_eq!(blink(5.3, 0.5, 0.5, 0.1).0, 1.0, "a new cycle");
     }
 
     #[test]

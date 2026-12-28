@@ -1,6 +1,7 @@
 use super::*;
 use crate::docs::Doc;
 use std::io;
+use std::time::{Duration, Instant};
 
 pub fn after_save<U>(state: &mut AppState<U>, path: &Path) {
     after_save_parts(
@@ -44,13 +45,26 @@ pub fn stuck_text(d: &Doc) -> Option<String> {
     Some(fill(text, &[("name", &super::copy::name_of(&d.path))]))
 }
 
-pub fn tell_stuck<U>(state: &mut AppState<U>) {
+const GONE_GRACE: Duration = Duration::from_secs(1);
+
+pub fn tell_stuck<U>(state: &mut AppState<U>) -> Option<Duration> {
     if state.journal.pairing > 0 {
-        return;
+        return None;
     }
+    let mut wait: Option<Duration> = None;
     let mut news: Vec<(PathBuf, String)> = Vec::new();
     for d in state.docs.iter_mut() {
         let blocked = d.autosave_blocked();
+        if !d.deleted {
+            d.gone_since = None;
+        } else if blocked && !d.told_stuck {
+            let since = d.gone_since.get_or_insert_with(Instant::now);
+            let left = GONE_GRACE.saturating_sub(since.elapsed());
+            if !left.is_zero() {
+                wait = Some(wait.map_or(left, |w| w.min(left)));
+                continue;
+            }
+        }
         if blocked && !d.told_stuck {
             news.extend(stuck_text(d).map(|text| (d.path.clone(), text)));
         }
@@ -73,6 +87,7 @@ pub fn tell_stuck<U>(state: &mut AppState<U>) {
     let docs = &state.docs;
     let solved = |p: &Path| docs.get(p).is_some_and(|d| !d.is_stuck());
     state.status.end(|m| m.note.as_deref().is_some_and(solved));
+    wait
 }
 
 pub fn rescue<U>(state: &mut AppState<U>) -> String {
@@ -260,7 +275,15 @@ pub fn poll_saves<U>(state: &mut AppState<U>) {
 pub(super) fn poll_saves_inner(state: &mut CoreMut<'_>) {
     let finished = state.docs.poll_saves();
     if !finished.is_empty() || !state.docs.any_saving() {
-        state.commands.append(state.after_saves);
+        let newer = |c: &Command| {
+            matches!(
+                c,
+                Command::Move { links: None, .. } | Command::MoveMany { .. }
+            )
+        };
+        let at = state.commands.iter().position(newer);
+        let at = at.unwrap_or(state.commands.len());
+        state.commands.splice(at..at, state.after_saves.drain(..));
     }
     for f in finished {
         if let Some(e) = &f.hist_error {

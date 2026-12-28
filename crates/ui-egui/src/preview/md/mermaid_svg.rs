@@ -1,4 +1,4 @@
-use iron_sheets_app_core::i18n::tr;
+use iron_sheets_app_core::i18n::{fill, tr};
 use merman::{
     MermaidEngine, OperationControl, PrepareSourceRequest, RenderError, RenderOutput, RenderTarget,
     Renderer, SourcePresentationConfig, SvgEnvironment, SvgRequest,
@@ -41,6 +41,8 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+const MAX_TEXT: usize = 10_000;
+
 fn text_width(opts: &Options, text: &str, style: &merman::svg::TextStyle) -> Option<f64> {
     let attr = |k: &str, v: &Option<String>| {
         v.as_ref()
@@ -60,6 +62,22 @@ fn text_width(opts: &Options, text: &str, style: &merman::svg::TextStyle) -> Opt
     (w > 0.0).then_some(w)
 }
 
+fn letters(escaped: &str) -> usize {
+    let entities = escaped.split('&').skip(1).filter_map(|t| t.split_once(';'));
+    escaped.chars().count() - entities.map(|(e, _)| e.chars().count() + 1).sum::<usize>()
+}
+
+fn longest_text(svg: &str) -> usize {
+    svg.split("<text")
+        .skip(1)
+        .filter_map(|t| t.split("</text>").next())
+        .flat_map(|t| t.split('<'))
+        .filter_map(|t| t.split_once('>'))
+        .map(|(_, text)| letters(text))
+        .max()
+        .unwrap_or(0)
+}
+
 fn environment(fonts: Arc<Database>) -> SvgEnvironment {
     let opts = Options {
         fontdb: fonts,
@@ -67,6 +85,9 @@ fn environment(fonts: Arc<Database>) -> SvgEnvironment {
     };
     let seen: Mutex<HashMap<String, Option<f64>>> = Mutex::default();
     SvgEnvironment::deterministic().with_line_width_measurer(move |text, style| {
+        if text.len() > MAX_TEXT {
+            return None;
+        }
         let key = format!(
             "{text}\0{:?}{:?}{:?}{}",
             style.font_family, style.font_weight, style.font_style, style.font_size
@@ -363,6 +384,13 @@ pub fn scene(
         return Err(tr("no diagram").into());
     };
     let mut svg = svg.into_parts().0;
+    if longest_text(&svg) > MAX_TEXT {
+        let n = MAX_TEXT.to_string();
+        return Err(fill(
+            tr("a line of text in it is longer than {n} characters"),
+            &[("n", &n)],
+        ));
+    }
     if dark {
         svg = svg.replace("mix-blend-mode:multiply", "mix-blend-mode:screen");
     }

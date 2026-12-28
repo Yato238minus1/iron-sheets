@@ -325,7 +325,7 @@ fn compiling_indicator_shows_while_the_preview_is_behind() {
         st.commands.push(Command::ApplyEdit {
             path,
             range: end..end,
-            insert: "\nMore.\n".into(),
+            insert: "\n#range(200000).fold(0, (a, b) => a + b)\n".into(),
             select: None,
         });
     }

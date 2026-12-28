@@ -250,6 +250,11 @@ system font database once; typing in the source with the preview visible: key fr
 5.9), next frame 3.3 ms (p90 4.3); re-render after typing 627 ms from the keystroke, of which 300 ms is the debounce
 (about 330 ms render of this document). For reference the same run's 250 KB `.rs` file with codehl: key frame 1.3 ms.
 
+Zoom of that SVG until the sharp picture is there, with the 250 ms pause (2026-12-26, perf profile, quiet machine, five
+runs in turn, medians): 476 -> 414 ms, because the parsed picture is kept. Its memory counts towards the cache limit with
+8 x the source plus 300 bytes for each letter and 20 letters for each label; measured 1.5-10 x the source for shapes, about
+240 x for a picture of labels only (`memory_of_parsed_trees_and_time_of_labels`).
+
 Without it: `.svg` files are images that neither the image viewer nor the Markdown preview can draw.
 
 ### `pdf-view`
@@ -497,6 +502,26 @@ syntax tree instead of one tree whose UTF-16 line table was recomputed to the en
 errors; while the note has a diagnostic every keystroke parses the whole note again, as before. Two dock leaves on one note keep their own
 code-block scroll, copy target and drag auto-scroll (kittest `md_preview::two_leaves_on_one_note_keep_their_own_code_scroll`).
 
+### Frames with nothing going on
+
+With the focus in an editor only the caret blink paints: 2 frames for each change, 1 with the caret animation off; without
+focus, minimised, or with no caret nothing paints ([adr](adr/ui-animation.md)). Tests: `idle_frames::*`,
+`settings::an_open_settings_window_adds_no_idle_frames`. The built program in a virtual KWin session, a folder of 330 notes open,
+6 s for the frames, 3 x 10 s in turn for the CPU, other builds running beside it (2026-12-26), before -> after:
+
+|state|frames/s|CPU %|
+|-|-|-|
+|one-line note, Source|18.0 -> 4.0|1.8-2.9 -> 0.6-0.7|
+|same, caret animation or all animations off|18 -> 2.0| |
+|one-line note, Live or Split|18 -> 4.0| |
+|100 KB note, Split|17.8 -> 4.0|2.9-3.2 -> 0.6-0.7|
+|calendar, outline or search in the sidebar|18.0 -> 4.0|2.3-2.5 -> 0.5 (calendar)|
+|Markdown preview only, terminal, no focus, minimised|0 -> 0|0 -> 0 (no focus)|
+
+Blocks of the Markdown preview on whole pixels, 100 KB note, medians of three runs in turn (`general::perf_typing_100k_*`,
+machine busy): keystroke frame Preview 0.61 / 0.66 / 0.74 -> 0.59 / 0.65 / 0.98 ms, Split 1.19 / 1.29 / 1.42 -> 1.01 /
+1.12 / 1.76 ms: within noise.
+
 ### Tabs and split leaves
 
 One layout model and one widget draw the main area, both sidebars and every window ([adr](adr/ui-one-dock.md), limits:
@@ -733,6 +758,24 @@ The indexer no longer sleeps a fixed 30 ms before its first scan: it waits for `
 Reconciling non-notes when every note is unchanged (an offline bulk add of 20 000 images to a 200-note workspace, warm start) now writes in sections of 1024 instead of one write: longest stretch a reader could not get the index lock 7.9 / 8.8 / 8.0 -> 2.6 / 3.1 / 2.0 ms, which is the level of plain hydration of the same index (the next, unchanged start: 1.5-6.0 ms with this box's noise); the scan finishes later because of the gaps between sections, 14-16 -> 26-55 ms, off the UI thread (`cargo test -p iron-sheets-core --profile perf --test it -- offline_bulk --ignored --nocapture --test-threads 1`).
 
 Folder notes of folders that are not loaded come from the index (`Index::folder_note`, a `by_stem` lookup) instead of a background read of the hovered folder, so no folder is read just to find its note. The tree caches the answer per folder row and asks again only when the index generation changes. A folder that has a folder note shows its name underlined, so it can be told apart from a plain folder.
+
+### Daily use in numbers
+
+Measured 2026-12-26 on main (35b55d3), 12 cores, quiet machine. Start and memory: the real program in a virtual
+compositor, medians of ten starts and three memory runs; the rest: `--test perf`, perf profile, medians of two to three
+runs.
+
+|what|result|
+|-|-|
+|start until the first / third frame|73 / 107 ms; with a 5 MB note 73 / 129 ms|
+|memory (RSS / private) after the start|91 / 19 MB|
+|with 20 notes of 20 KB / with one 5 MB note|122 / 43 MB; about 440 / 360 MB|
+|open a 5 MB note|Source after 31 ms; Preview text after 0.45 s, all of it laid out after 5.5 s in the background|
+|switch between 20 open notes|Source 0.4 ms, Preview and Split 2 ms, never above 3 ms|
+|key frame, 100 KB note|Source 0.7 ms, Split 0.8 ms|
+|key frame, 5 MB note|Source 1.5 ms (4.8 ms in a second test note with 236 000 rows), Split 2.3 ms, p90 11 ms (13 ms on 35b55d3; the whole-pixel places are now computed without `f32::round`)|
+|scroll the preview of a 5 MB note|0.4 ms per frame|
+|search in 5000 notes|done after 8-13 ms, no frame above 2.1 ms (files in the disk cache)|
 
 ### Workspace search, daily notes, saves and presence off the UI thread
 

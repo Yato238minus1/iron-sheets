@@ -184,8 +184,7 @@ fn a_rename_onto_a_taken_name_asks_like_a_drag_and_can_be_undone() {
     assert_eq!(files(&st), ["-", "new", "-", "[n](b.md)"]);
     indexed(&st);
     undo(&mut st);
-    pump(&mut st, |st| read(st, "b.md") == "old");
-    assert_eq!(files(&st), before);
+    pump(&mut st, |st| files(st) == before);
 }
 
 #[test]
@@ -278,8 +277,7 @@ fn a_replacing_move_trashes_the_old_file_and_undo_brings_both_back() {
     assert!(st.indexer.wait_idle(Duration::from_secs(10)));
     let (_, undo) = st.notice.take().and_then(|n| n.action).expect("undo");
     st.commands.push(undo);
-    let old = to.clone();
-    pump(&mut st, |_| old.exists());
+    pump(&mut st, |st| read(st, "d/a.md") == "old");
     assert_eq!(
         (read(&st, "a.md"), read(&st, "d/a.md")),
         ("new".into(), "old".into())
@@ -716,4 +714,118 @@ fn a_note_that_is_shared_right_now_is_not_replaced() {
         ("new".into(), "old".into())
     );
     assert!(st.docs.get(&to).unwrap().is_shared());
+}
+
+fn rename_during_a_scan(
+    files: &[(&str, &str)],
+    moves: &[(&str, &str)],
+) -> (tempfile::TempDir, AppState) {
+    let (t, mut st) = state_with(files);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Ask;
+    let index = st.indexer.index();
+    let stuck = index.read();
+    st.indexer.rescan();
+    for (i, (from, to)) in moves.iter().enumerate() {
+        let c = drag(&st, from, to);
+        st.commands.push(c);
+        pump(&mut st, |st| st.after_saves.len() == i + 1);
+    }
+    drop(stuck);
+    (t, st)
+}
+
+const TWO_LINKED: &[(&str, &str)] = &[
+    ("a.md", "A"),
+    ("b.md", "B"),
+    ("la.md", "[[a]]"),
+    ("lb.md", "[[b]]"),
+];
+
+#[test]
+fn two_moves_that_waited_for_the_scan_ask_one_after_the_other() {
+    let moves = [("a.md", "a2.md"), ("b.md", "b2.md")];
+    let (_t, mut st) = rename_during_a_scan(TWO_LINKED, &moves);
+    for (note, new, link) in [("la.md", "a2.md", "[[a2]]"), ("lb.md", "b2.md", "[[b2]]")] {
+        pump(&mut st, |st| st.dialogs.current.is_some());
+        assert_eq!(labels(&st), ["Update", "Don't update"]);
+        assert_eq!(read(&st, new), "-", "asked first");
+        press(&mut st, "Update", false);
+        pump(&mut st, |st| read(st, note) == link);
+        assert_ne!(read(&st, new), "-");
+    }
+    pump(&mut st, |st| {
+        st.after_saves.is_empty() && !st.copies.relinking()
+    });
+    assert!(st.dialogs.current.is_none());
+}
+
+#[test]
+fn a_move_that_waited_asks_after_the_dialog_that_was_opened_meanwhile() {
+    let (_t, mut st) = rename_during_a_scan(TWO_LINKED, &[("a.md", "a2.md")]);
+    assert!(execute(&mut st, &mut P, Command::NewNote { dir: None }).is_none());
+    let typed = |st: &AppState| matches!(&st.dialogs.current, Some(Dialog::Prompt { value, .. }) if value == "typed");
+    match &mut st.dialogs.current {
+        Some(Dialog::Prompt { value, .. }) => *value = "typed".into(),
+        _ => panic!("no prompt"),
+    }
+    assert!(st.indexer.wait_idle(Duration::from_secs(10)));
+    let since = Instant::now();
+    pump(&mut st, |st| {
+        assert!(typed(st), "the dialog keeps its place and its text");
+        since.elapsed() > Duration::from_millis(100)
+    });
+    assert_eq!(read(&st, "a2.md"), "-");
+    st.dialogs.current = None;
+    pump(&mut st, |st| st.dialogs.current.is_some());
+    press(&mut st, "Update", false);
+    pump(&mut st, |st| read(st, "la.md") == "[[a2]]");
+}
+
+#[test]
+fn a_move_that_waits_again_leaves_the_preview_of_the_open_question() {
+    let (_t, mut st) = state_with(TWO_LINKED);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Ask;
+    let [a, b] = [("a.md", "a2.md"), ("b.md", "b2.md")].map(|(from, to)| drag(&st, from, to));
+    assert!(execute(&mut st, &mut P, a).is_none());
+    assert_eq!(labels(&st), ["Update", "Don't update"]);
+    st.copies.moving += 1;
+    assert!(execute(&mut st, &mut P, b).is_none());
+    st.copies.moving -= 1;
+    pump(
+        &mut st,
+        |st| matches!(&st.dialogs.current, Some(Dialog::Confirm { details, .. }) if details.contains("[[a2]]")),
+    );
+}
+
+#[test]
+fn a_move_that_waits_goes_before_a_newer_one() {
+    let files = [("a.md", "A"), ("c.md", "C")];
+    let (_t, mut st) = rename_during_a_scan(&files, &[("a.md", "b.md"), ("c.md", "a.md")]);
+    pump(&mut st, |st| {
+        assert!(st.copies.clashes.is_empty() && st.dialogs.current.is_none());
+        read(st, "a.md") == "C"
+    });
+    assert_eq!(read(&st, "b.md"), "A");
+}
+
+#[test]
+fn quitting_asks_at_once_when_only_a_move_waits_and_names_it() {
+    let (_t, mut st) = state_with(TWO_LINKED);
+    let index = st.indexer.index();
+    let stuck = index.read();
+    st.indexer.rescan();
+    let c = drag(&st, "a.md", "a2.md");
+    st.commands.push(c);
+    pump(&mut st, |st| !st.after_saves.is_empty());
+    let t = Instant::now();
+    assert!(execute(&mut st, &mut P, Command::Quit).is_none());
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "nothing to wait for"
+    );
+    match &st.dialogs.current {
+        Some(Dialog::Confirm { message, .. }) => assert!(message.contains("a.md"), "{message}"),
+        _ => panic!("no question"),
+    }
+    drop(stuck);
 }

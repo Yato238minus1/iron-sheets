@@ -370,8 +370,14 @@ fn open_notes_follow_a_rename_and_a_moved_folder_outside() {
     assert!(to.iter().all(|p| state.tabs.is_open(p)));
     assert!(!state.tabs.is_open(&note) && !state.tabs.is_open(&plan));
     assert!(state.docs.iter().all(|d| !d.deleted));
-    let told = |s: &iron_sheets::state::AppState| s.status.msgs.iter().any(|m| m.error);
-    assert!(!told(state), "nothing is called deleted");
+    let told: Vec<_> = state
+        .status
+        .msgs
+        .iter()
+        .filter(|m| m.error)
+        .map(|m| &m.text)
+        .collect();
+    assert!(told.is_empty(), "nothing is called deleted: {told:?}");
     assert!(state.docs.get(&to[0]).expect("doc").is_dirty());
     state.commands.push(iron_sheets::command::Command::Save);
     let first = to[0].clone();

@@ -48,6 +48,8 @@ enum ScaleMode {
 }
 
 const TREE_FACTOR: usize = 8;
+const LETTER_BYTES: usize = 300;
+const LABEL_LETTERS: usize = 20;
 
 pub(crate) struct Parsed {
     tree: resvg::usvg::Tree,
@@ -257,6 +259,24 @@ fn rasterise_now(
     raster_tree(job, &parsed.tree, parsed.origin)
 }
 
+fn letters(group: &resvg::usvg::Group) -> usize {
+    let nodes = group.children().iter();
+    nodes
+        .map(|n| match n {
+            resvg::usvg::Node::Group(g) => letters(g),
+            resvg::usvg::Node::Text(t) => {
+                let text = t.chunks().iter().map(|c| c.text().chars().count());
+                LABEL_LETTERS + text.sum::<usize>()
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
+fn tree_bytes(tree: &resvg::usvg::Tree, source: usize) -> usize {
+    source * TREE_FACTOR + letters(tree.root()) * LETTER_BYTES
+}
+
 fn parse(
     job: &RasterJob,
     fonts: Arc<resvg::usvg::fontdb::Database>,
@@ -270,9 +290,9 @@ fn parse(
         let opts = usvg_options(fonts, Arc::default());
         let tree = resvg::usvg::Tree::from_str(source, &opts).map_err(|e| failed(e.to_string()))?;
         return Ok(Parsed {
+            bytes: tree_bytes(&tree, source.len()),
             tree,
             origin: [0.0, 0.0],
-            bytes: source.len() * TREE_FACTOR,
             linked: false,
             missing: Vec::new(),
         });
@@ -346,9 +366,9 @@ fn parse_drawing(
             transient: false,
         })?;
     Ok(Parsed {
+        bytes: tree_bytes(&tree, rendered.svg.len()) + pictures,
         tree,
         origin: rendered.origin,
-        bytes: rendered.svg.len() * TREE_FACTOR + pictures,
         linked: !rendered.embedded_files.is_empty(),
         missing,
     })
@@ -568,6 +588,9 @@ impl ExcalidrawPreview {
     }
 
     pub fn files_changed(&mut self, path: Option<&Path>, removed: bool) {
+        if self.drawings.0.is_empty() {
+            return;
+        }
         let picture = |p: &Path| {
             (removed && p.extension().is_none()) || FileKind::from_path(p) == FileKind::Image
         };
@@ -1682,5 +1705,131 @@ mod tests {
             "200 KB svg: root_size {root:?} {a:?}; full usvg parse {:?} {full:?} (font db {fonts:?})",
             t.elapsed()
         );
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn labels_count_in_the_memory_of_a_parsed_picture() {
+        let label = r#"<g><text x="5" y="5">one label</text></g>"#;
+        let svg = |body: &str| {
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">{body}</svg>"#)
+        };
+        let fonts = crate::preview::markdown::svgfonts::fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let opts = usvg_options(fonts, Arc::default());
+        let bytes = |s: &str| tree_bytes(&resvg::usvg::Tree::from_str(s, &opts).unwrap(), s.len());
+        let (without, with) = (svg("<rect/>"), svg(&label.repeat(100)));
+        assert!(bytes(&without) < 2000);
+        assert!((500_000..2_000_000).contains(&bytes(&with)));
+    }
+
+    #[cfg(all(feature = "svg", target_os = "linux"))]
+    #[test]
+    #[ignore = "perf measurement"]
+    fn memory_of_parsed_trees_and_time_of_labels() {
+        let rss = || {
+            let s = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+            let pages: f64 = s
+                .split(' ')
+                .nth(1)
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(0.0);
+            pages * 4096.0
+        };
+        let t = Instant::now();
+        let fonts = crate::preview::markdown::svgfonts::fonts();
+        eprintln!(
+            "PERF svg font scan {:?}, {} faces, +{:.0} MB",
+            t.elapsed(),
+            fonts.len(),
+            rss() / 1048576.0
+        );
+        let svg = |kb: usize, item: &dyn Fn(usize) -> String| {
+            let mut s = String::from(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200">"##,
+            );
+            let mut i = 0;
+            while s.len() < kb << 10 {
+                s.push_str(&item(i));
+                i += 1;
+            }
+            s + "</svg>"
+        };
+        let path = |i: usize| {
+            let mut d = format!("M{} {}", i % 1500, i % 1100);
+            for k in 0..200 {
+                d.push_str(&format!(
+                    " l{}.{} {}.{}",
+                    (i + k) % 9,
+                    k % 10,
+                    k % 7,
+                    i % 10
+                ));
+            }
+            format!("<path d=\"{d}\" fill=\"none\" stroke=\"#123456\"/>\n")
+        };
+        let shape = |i: usize| {
+            format!(
+                "<rect x=\"{}\" y=\"{}\" width=\"30\" height=\"20\" fill=\"#a5d8ff\"/>\n",
+                i % 1500,
+                i % 1100
+            )
+        };
+        let text = |i: usize| format!("<text x=\"10\" y=\"{}\">item {i}</text>\n", i % 1100);
+        let long_text = |i: usize| {
+            let words = "some longer words of a label ".repeat(10);
+            format!("<text x=\"10\" y=\"{}\">{words}</text>\n", i % 1100)
+        };
+        let mixed = |i: usize| {
+            format!(
+                "<g transform=\"translate({} {})\" opacity=\"0.8\"><path d=\"M0 0 C 20 -30, 60 -30, 80 0 S 140 30, 160 0 L 160 40 Q 80 80 0 40 Z\" fill=\"#a5d8ff\"/><circle cx=\"30\" cy=\"20\" r=\"8\"/><text x=\"10\" y=\"60\">item {i}</text></g>\n",
+                i % 1500,
+                i % 1100
+            )
+        };
+        let kinds: [(&str, &dyn Fn(usize) -> String); 5] = [
+            ("long paths", &path),
+            ("small shapes", &shape),
+            ("mixed", &mixed),
+            ("text", &text),
+            ("long texts", &long_text),
+        ];
+        for (name, item) in kinds {
+            let src = svg(500, item);
+            let opts = usvg_options(fonts.clone(), Arc::default());
+            let warm = resvg::usvg::Tree::from_str(&src, &opts).unwrap();
+            let before = rss();
+            let trees: Vec<_> = (0..6)
+                .map(|_| resvg::usvg::Tree::from_str(&src, &opts).unwrap())
+                .collect();
+            let each = (rss() - before) / trees.len() as f64;
+            eprintln!(
+                "PERF svg tree, {name}: {} KB source, {:.1} MB each, factor {:.1}, {:.0} bytes a letter, counted as {:.1} MB",
+                src.len() >> 10,
+                each / 1048576.0,
+                each / src.len() as f64,
+                each / letters(warm.root()) as f64,
+                tree_bytes(&warm, src.len()) as f64 / 1048576.0
+            );
+            drop(warm);
+        }
+        for (name, word) in [
+            ("Latin", "Diagram"),
+            ("Japanese", "\u{56f3}\u{8868}"),
+            ("Korean", "\u{b3c4}\u{d45c}"),
+        ] {
+            let mut s =
+                String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 900">"##);
+            for i in 0..100 {
+                s.push_str(&format!("<text x=\"5\" y=\"{}\">{word} {i}</text>", i * 9));
+            }
+            s.push_str("</svg>");
+            let opts = usvg_options(fonts.clone(), Arc::default());
+            let t = Instant::now();
+            let ok = resvg::usvg::Tree::from_str(&s, &opts).is_ok();
+            eprintln!("PERF svg 100 {name} labels: {:?} ({ok})", t.elapsed());
+        }
     }
 }
