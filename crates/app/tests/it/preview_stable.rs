@@ -182,7 +182,7 @@ fn what_is_read_stays_in_place_while_the_blocks_above_load() {
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
     for _ in wait_frames() {
         h.step();
-        if !prev(&mut h).block_rects.is_empty() {
+        if prev(&mut h).parsed(&p).is_some() {
             break;
         }
     }

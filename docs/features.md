@@ -771,13 +771,33 @@ runs.
 |-|-|
 |start until the first / third frame|73 / 107 ms; with a 5 MB note 73 / 129 ms|
 |memory (RSS / private) after the start|91 / 19 MB|
-|with 20 notes of 20 KB / with one 5 MB note|122 / 43 MB; about 440 / 360 MB|
-|open a 5 MB note|Source after 31 ms; Preview text after 0.45 s, all of it laid out after 5.5 s in the background|
+|with 20 notes of 20 KB / with one 5 MB note|122 / 43 MB; about 440 / 360 MB (before 2026-12-27; about 50 MB less since, see below)|
+|open a 5 MB note|Source after 31 ms; Preview: first text after 22 ms, the whole note parsed after 0.4 s, all of it laid out after 5.5 s in the background|
 |switch between 20 open notes|Source 0.4 ms, Preview and Split 2 ms, never above 3 ms|
 |key frame, 100 KB note|Source 0.7 ms, Split 0.8 ms|
 |key frame, 5 MB note|Source 1.5 ms (4.8 ms in a second test note with 236 000 rows), Split 2.3 ms, p90 11 ms (13 ms on 35b55d3; the whole-pixel places are now computed without `f32::round`)|
 |scroll the preview of a 5 MB note|0.4 ms per frame|
 |search in 5000 notes|done after 8-13 ms, no frame above 2.1 ms (files in the disk cache)|
+
+Big notes in the preview (2026-12-27): the start of a note over about 560 KB is shown in the frame in which its text
+arrives, the rest follows from the parse thread; the parser shares the block list with the view instead of keeping a copy,
+and the lists inside a block are cut to their size. Perf profile, before and after in turn, medians of five, 5 MB note
+(`--test perf -- preview_perf::opened_5mb --nocapture --test-threads 1`):
+
+|5 MB note|Preview|Split|
+|-|-|-|
+|first text|456 -> 22 ms|507 -> 49 ms|
+|whole note parsed and shown|456 -> 403 ms|507 -> 454 ms|
+|longest frame while opening|23.7 -> 20.1 ms|32.5 -> 37.4 ms|
+|private memory (RssAnon), all laid out|327 -> 280 MB|367 -> 307 MB|
+|RSS|453 -> 406 MB|494 -> 435 MB|
+|frames after an edit, p90|11.6 -> 10.2 ms|12.1 -> 10.5 ms|
+|key frame, median / p90|not measured|2.1 / 11.1 -> 2.1 / 10.0 ms|
+|wheel frame right after opening, median / p90|0.4 / 0.45 ms, unchanged|0.5 / 0.8 -> 0.6 / 1.5 ms|
+
+Of the 237 MB a 5 MB note adds in Preview (sampled allocations, before): block list 79, its copy in the parser 54, 15 400
+different formulas 63 (their caches have limits), row heights and positions 22, the text twice 10. Which notes still wait
+for the whole parse: [issues/ui-preview-big-note-start.md](issues/ui-preview-big-note-start.md).
 
 ### Workspace search, daily notes, saves and presence off the UI thread
 

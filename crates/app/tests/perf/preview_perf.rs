@@ -930,3 +930,69 @@ fn all_laid(h: &mut egui_kittest::Harness<'static, Slot>, p: &std::path::Path) {
         "the wait ended before the note was laid out"
     );
 }
+
+fn opened_big_note(mode: ViewMode) {
+    let fx = Fx::new();
+    let p = fx.notes().join("Big.md");
+    std::fs::write(&p, big_note(5)).expect("write");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.default_view = mode;
+    let mut h = harness(o);
+    let indexer = &h.state_mut().app().state.indexer;
+    indexer.wait_idle(Duration::from_secs(10));
+    for _ in 0..30 {
+        frame(&mut h, vec![], 1100.0);
+    }
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    let t = Instant::now();
+    let (mut loaded, mut text, mut whole, mut heaviest) = (None, None, None, Duration::ZERO);
+    let mut waiting = Vec::new();
+    for _ in crate::common::wait_frames() {
+        let took = frame(&mut h, vec![], 1100.0);
+        heaviest = heaviest.max(took);
+        let st = &h.state_mut().app().state;
+        let md = &st.ui.md_preview;
+        let at = Some(t.elapsed());
+        loaded = loaded.or(at.filter(|_| st.docs.get(&p).is_some()));
+        text = text.or(at.filter(|_| !md.block_rects.is_empty()));
+        whole = whole.or(at.filter(|_| md.parse_count > 0));
+        if loaded.is_some() && whole.is_none() {
+            waiting.push(took);
+        }
+        if whole.is_some() && md.unlaid == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let laid = t.elapsed();
+    for _ in 0..100 {
+        frame(&mut h, vec![], 1100.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let at = |d: Option<Duration>| ms(d.expect("reached"));
+    eprintln!(
+        "[5 MB {mode:?} opened] loaded {:.1} first text {:.1} whole note {:.1} laid out {:.0} ms, longest frame {:.1} ms, frames before the whole {} | anon {:.0} MB, RSS {:.0} MB",
+        at(loaded),
+        at(text),
+        at(whole),
+        ms(laid),
+        ms(heaviest),
+        med(waiting),
+        crate::bignote_perf::status_mb("RssAnon:"),
+        crate::bignote_perf::status_mb("VmRSS:"),
+    );
+}
+
+#[test]
+fn opened_5mb_preview() {
+    opened_big_note(ViewMode::Preview);
+}
+
+#[test]
+fn opened_5mb_split() {
+    opened_big_note(ViewMode::Split);
+}

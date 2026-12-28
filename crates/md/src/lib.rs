@@ -51,5 +51,5 @@ pub use imgsize::{ImageSize, Width};
 pub use model::*;
 pub use offsets::shown_sources;
 pub use parse::parse;
-pub use sections::IncrementalParser;
+pub use sections::{IncrementalParser, parse_head};
 pub use spaced::spaced_dest;
