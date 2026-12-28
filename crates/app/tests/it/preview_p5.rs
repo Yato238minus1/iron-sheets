@@ -303,7 +303,7 @@ fn html_items_on_one_line_copy_on_their_own_lines_and_carry_the_caret() {
             _ => None,
         })
         .expect("copy");
-    assert_eq!(copied, "One\nTwo");
+    assert_eq!(copied, "- One\n- Two");
     h.state_mut().app().state.config.preview_show_caret = true;
     h.state_mut()
         .app()

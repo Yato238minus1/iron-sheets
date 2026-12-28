@@ -242,7 +242,7 @@ fn undo_survives_a_paste_that_crosses_a_size_class() {
         .pending_cursor = Some(mid..mid);
     frames(&mut h, 6);
     h.event(Event::Paste("pasted ".repeat(15_000)));
-    frames(&mut h, 3);
+    settle(&mut h);
     let len = |h: &mut H| {
         h.state_mut()
             .app()

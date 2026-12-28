@@ -753,6 +753,75 @@ fn bench_tab_on_a_numbered_item_in_a_big_note() {
 }
 
 #[test]
+fn a_list_pasted_into_an_empty_item_continues_that_list() {
+    let paste = |t: &str, p: &str| {
+        let at = t.find('|').expect("a caret");
+        let text = t.replace('|', "");
+        let new = paste_in_item(&text, at..at, p)?;
+        Some(format!("{}{new}{}", &text[..at], &text[at..]))
+    };
+    let ok = |t, p| paste(t, p).unwrap_or_else(|| panic!("{t:?} {p:?}"));
+    assert_eq!(ok("- a\n- |\n- z", "- b\n- c"), "- a\n- b\n- c\n- z");
+    assert_eq!(ok("- a\n  - |", "- b\n  - c\n"), "- a\n  - b\n    - c\n");
+    assert_eq!(ok("- |", "  - b\n    - c\n\n  - d"), "- b\n  - c\n\n- d");
+    assert_eq!(ok("> - |", "- b\n- c"), "> - b\n> - c");
+    assert_eq!(ok("- [ ] |", "- [ ] b\n- [x] c"), "- [ ] b\n- [x] c");
+    assert_eq!(ok("- |", "- [x] b"), "- [x] b");
+    assert_eq!(ok("1. |", "1. b\n2. c"), "1. b\n2. c");
+    for (t, p) in [
+        ("- a|", "- b"),
+        ("- |a", "- b\n- c"),
+        ("|- ", "- b"),
+        ("- |", "b\nc"),
+        ("|", "- b"),
+        ("- |", ""),
+        ("- [ ] |", "- [x] b"),
+        ("- |", "1. b\n2. c"),
+        ("1. |", "24. Dezember 2026"),
+        ("- |", "* * *"),
+    ] {
+        assert_eq!(paste(t, p), None, "{t:?} {p:?}");
+    }
+}
+
+#[test]
+fn a_pasted_list_takes_the_markers_of_the_item_and_keeps_every_text() {
+    let paste = |t: &str, p: &str| {
+        let at = t.find('|').expect("a caret");
+        let text = t.replace('|', "");
+        let new = paste_in_item(&text, at..at, p).unwrap_or_else(|| panic!("{t:?} {p:?}"));
+        format!("{}{new}{}", &text[..at], &text[at..])
+    };
+    for (t, p, want) in [
+        ("- |", "* b\n* c", "- b\n- c"),
+        ("- |", "- b\n> - c", "- b\n> - c"),
+        ("- |", "* b\n* * *\n* c", "- b\n* * *\n* c"),
+        ("- |", "- b\n\n```\n* c\n```", "- b\n\n```\n* c\n```"),
+        ("1. a\n2. |", "1. b\n2. c", "1. a\n2. b\n3. c"),
+        ("3) |", "1. b\n2. c", "3) b\n4) c"),
+        ("2. |", "2. b\n3. c", "2. b\n3. c"),
+        ("2. |", "1. b\n24. Dezember", "2. b\n24. Dezember"),
+        (
+            "9. |",
+            "1. b\n2. c\n   - x\n3. d",
+            "9. b\n10. c\n    - x\n11. d",
+        ),
+        ("10. |", "1. b\n   - x", "10. b\n    - x"),
+        (
+            "> [!note]\n> - |",
+            "- b\n\n- c",
+            "> [!note]\n> - b\n>\n> - c",
+        ),
+        ("  - |", "- b\n\n- c", "  - b\n\n  - c"),
+    ] {
+        assert_eq!(paste(t, p), want, "{t:?} {p:?}");
+    }
+    let t = "- [ ] foo";
+    let all = paste_in_item(t, 2..t.len(), "- [ ] b");
+    assert_eq!(all.as_deref(), Some("[ ] b"), "the box was selected too");
+}
+
+#[test]
 fn md_link_ctx() {
     fn at(t: &str) -> Option<MdLinkCtx<'_>> {
         md_link_context(t, t.len())

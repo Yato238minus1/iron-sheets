@@ -1,4 +1,5 @@
 use super::selection::Sel;
+use std::ops::Range;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,59 @@ pub fn char_after(text: &str, at: usize) -> usize {
 
 pub(crate) fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+pub fn word_at(text: &str, at: usize) -> Range<usize> {
+    let whole = GraphemeCursor::new(at, text.len(), true).is_boundary(text, 0);
+    let at = if whole == Ok(true) {
+        at
+    } else {
+        grapheme(text, at, false)
+    };
+    let class = |i: usize, g: &str| {
+        let joins = || {
+            matches!(g, "'" | "\u{2019}")
+                && text[..i].graphemes(true).next_back().is_some_and(wordy)
+                && text[i + g.len()..].starts_with(is_word_char)
+        };
+        let number = || {
+            g == ","
+                && text[..i].ends_with(char::is_numeric)
+                && text[i + 1..].starts_with(char::is_numeric)
+        };
+        match g {
+            "\n" => 3,
+            _ if wordy(g) || joins() || number() => 0,
+            _ if g.starts_with(char::is_whitespace) => 1,
+            _ => 2,
+        }
+    };
+    let back = || {
+        text[..at]
+            .grapheme_indices(true)
+            .rev()
+            .map(|(i, g)| (i, class(i, g)))
+    };
+    let on = || {
+        text[at..]
+            .grapheme_indices(true)
+            .map(|(i, g)| (at + i, class(at + i, g)))
+    };
+    let before = back().next().map(|b| b.1);
+    let kind = before
+        .filter(|&k| k == 0)
+        .or(on().next().map(|n| n.1))
+        .or(before);
+    let Some(kind) = kind.filter(|&k| k != 3) else {
+        return at..at;
+    };
+    let start = back().take_while(|b| b.1 == kind).last();
+    let end = on().find(|n| n.1 != kind);
+    start.map_or(at, |b| b.0)..end.map_or(text.len(), |n| n.0)
+}
+
+fn wordy(grapheme: &str) -> bool {
+    grapheme.starts_with(is_word_char)
 }
 
 fn word_end(text: &str) -> usize {
@@ -187,6 +241,26 @@ mod tests {
         assert_eq!(mv("日本語 text", 0, Move::WordRight), 9);
         assert_eq!(mv("x", 1, Move::WordRight), 1);
         assert_eq!(mv("x", 0, Move::WordLeft), 0);
+    }
+
+    #[test]
+    fn the_word_at_a_place_is_one_word_from_its_first_to_its_last_side() {
+        let t = "- first big_one (don't) z.B. **bold**";
+        for w in ["first", "big_one", "don't", "bold"] {
+            let start = t.find(w).expect("in the text");
+            for at in start..=start + w.len() {
+                assert_eq!(&t[word_at(t, at)], w, "{at}");
+            }
+        }
+        assert_eq!(&t[word_at(t, 1)], " ");
+        assert_eq!(&t[word_at(t, t.len())], "**");
+        assert_eq!(word_at("", 0), 0..0);
+        assert_eq!(word_at("1,000, a,b", 1), 0..5);
+        assert_eq!(word_at("1,000, a,b", 8), 7..8);
+        for at in [0, 1, 4, 6, 7] {
+            assert_eq!(word_at("cafe\u{301}s x", at), 0..7, "an accent, at {at}");
+        }
+        assert_eq!(word_at("é\nb", 0), 0..2);
     }
 
     #[test]

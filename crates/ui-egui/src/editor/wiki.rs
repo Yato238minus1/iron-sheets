@@ -203,75 +203,58 @@ impl Wiki {
             return None;
         }
         let mut clicked = None;
-        let pos = Pos2::new(caret.left(), caret.bottom() + 2.0);
         let moved = std::mem::take(&mut self.moved);
-        let area = egui::Area::new(Id::NULL.with("wiki_popup"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .constrain(true)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(260.0);
-                    if self.model.listing() {
-                        ui.weak(tr("Listing files..."));
-                    }
-                    let items = self.model.items();
-                    let sel = self.model.selected();
-                    let row_h = ui.text_style_height(&egui::TextStyle::Body)
-                        + ui.spacing().button_padding.y * 2.0;
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
-                        .auto_shrink([true, true])
-                        .show_rows(ui, row_h, items.len(), |ui, range| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            let (f, txt, weak) = (
-                                egui::TextStyle::Body.resolve(ui.style()),
-                                ui.visuals().text_color(),
-                                ui.visuals().weak_text_color(),
+        let area = crate::editor::show_beside_caret(ui, Id::NULL.with("wiki_popup"), caret, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(260.0);
+                if self.model.listing() {
+                    ui.weak(tr("Listing files..."));
+                }
+                let items = self.model.items();
+                let sel = self.model.selected();
+                let row_h = ui.text_style_height(&egui::TextStyle::Body)
+                    + ui.spacing().button_padding.y * 2.0;
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .auto_shrink([true, true])
+                    .show_rows(ui, row_h, items.len(), |ui, range| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        let (f, txt, weak) = (
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            ui.visuals().text_color(),
+                            ui.visuals().weak_text_color(),
+                        );
+                        for i in range.clone() {
+                            let it = &items[i];
+                            let mut job = egui::text::LayoutJob::default();
+                            job.append(&it.label, 0.0, egui::TextFormat::simple(f.clone(), txt));
+                            let dim = self.model.dim(it);
+                            if !dim.is_empty() {
+                                job.append("   ", 0.0, egui::TextFormat::simple(f.clone(), weak));
+                                job.append(&dim, 0.0, egui::TextFormat::simple(f.clone(), weak));
+                            }
+                            let r = ui.selectable_label(i == sel, job);
+                            if i == sel && moved {
+                                r.scroll_to_me(None);
+                            }
+                            if r.clicked() {
+                                clicked = Some(i);
+                            }
+                        }
+                        if moved && sel < items.len() && !range.contains(&sel) {
+                            let stride = row_h + ui.spacing().item_spacing.y;
+                            let y = ui.min_rect().top() + sel as f32 * stride;
+                            ui.scroll_to_rect(
+                                Rect::from_min_size(
+                                    Pos2::new(ui.min_rect().left(), y),
+                                    egui::vec2(ui.available_width(), row_h),
+                                ),
+                                None,
                             );
-                            for i in range.clone() {
-                                let it = &items[i];
-                                let mut job = egui::text::LayoutJob::default();
-                                job.append(
-                                    &it.label,
-                                    0.0,
-                                    egui::TextFormat::simple(f.clone(), txt),
-                                );
-                                let dim = self.model.dim(it);
-                                if !dim.is_empty() {
-                                    job.append(
-                                        "   ",
-                                        0.0,
-                                        egui::TextFormat::simple(f.clone(), weak),
-                                    );
-                                    job.append(
-                                        &dim,
-                                        0.0,
-                                        egui::TextFormat::simple(f.clone(), weak),
-                                    );
-                                }
-                                let r = ui.selectable_label(i == sel, job);
-                                if i == sel && moved {
-                                    r.scroll_to_me(None);
-                                }
-                                if r.clicked() {
-                                    clicked = Some(i);
-                                }
-                            }
-                            if moved && sel < items.len() && !range.contains(&sel) {
-                                let stride = row_h + ui.spacing().item_spacing.y;
-                                let y = ui.min_rect().top() + sel as f32 * stride;
-                                ui.scroll_to_rect(
-                                    Rect::from_min_size(
-                                        Pos2::new(ui.min_rect().left(), y),
-                                        egui::vec2(ui.available_width(), row_h),
-                                    ),
-                                    None,
-                                );
-                            }
-                        });
-                });
+                        }
+                    });
             });
+        });
         let op = clicked.and_then(|i| self.model.accept(i));
         self.popup_rect = if op.is_none() {
             Some(area.response.rect)

@@ -10,6 +10,7 @@ mod minimap;
 pub use iron_sheets_app_core::editor::{find_model, floor_boundary, wiki_model};
 mod paragraphs;
 mod view;
+pub use view::paste_pending;
 #[cfg(feature = "collab")]
 pub(crate) use view::peers;
 pub(crate) use view::request_plain_paste;
@@ -28,6 +29,47 @@ use rustc_hash::FxHashMap;
 use std::hash::BuildHasher;
 #[cfg(feature = "git")]
 use std::sync::Arc;
+
+const LIST_HEIGHT: f32 = 300.0;
+
+pub(crate) fn show_beside_caret(
+    ui: &egui::Ui,
+    id: egui::Id,
+    caret: egui::Rect,
+    add: impl FnOnce(&mut egui::Ui),
+) -> egui::InnerResponse<()> {
+    let ctx = ui.ctx();
+    let room = ctx.content_rect();
+    let below = room.bottom() - caret.bottom();
+    let above = caret.top() - room.top();
+    let (space, at, pivot) = if below < LIST_HEIGHT && above > below {
+        (
+            above,
+            caret.left_top() - egui::vec2(0.0, 2.0),
+            egui::Align2::LEFT_BOTTOM,
+        )
+    } else {
+        (
+            below,
+            caret.left_bottom() + egui::vec2(0.0, 2.0),
+            egui::Align2::LEFT_TOP,
+        )
+    };
+    let before = ctx.memory(|m| m.area_rect(id)).map(|r| r.height());
+    let shown = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .pivot(pivot)
+        .fixed_pos(at)
+        .constrain(true)
+        .show(ctx, |ui| {
+            ui.set_max_height((space - 16.0).max(0.0));
+            add(ui);
+        });
+    if before != Some(shown.response.rect.height()) {
+        ctx.request_repaint();
+    }
+    shown
+}
 
 struct Cached {
     key: (u64, u32, u64, u8),

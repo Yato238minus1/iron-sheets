@@ -401,6 +401,11 @@ pub fn next_cell(text: &str, t: &Table, at: usize, back: bool) -> Move {
     let Some((r, c)) = cell_at(t, at) else {
         return Move::Caret(at);
     };
+    let cells = t.rows[r].cells.len();
+    if !back && r != t.delim && c + 1 == cells && cells < t.aligns.len() {
+        let next = Some((gi(t, r), cells, None));
+        return Move::Edit(rebuild(text, t, &grid(text, t), &t.aligns, next));
+    }
     let order: Vec<(usize, usize)> = (0..t.rows.len())
         .filter(|&i| i != t.delim)
         .flat_map(|i| (0..t.rows[i].cells.len()).map(move |k| (i, k)))

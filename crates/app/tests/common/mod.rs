@@ -216,7 +216,9 @@ pub fn harness_dt(opts: AppOptions, step_dt: f32) -> Harness<'static, Slot> {
             |ui, slot: &mut Slot| {
                 if slot.app.is_none() {
                     if let Some(o) = slot.opts.take() {
-                        slot.app = Some(App::new(ui.ctx(), o));
+                        let mut app = App::new(ui.ctx(), o);
+                        app.state.ui.editor.clip_html = Some(|| None);
+                        slot.app = Some(app);
                     }
                 }
                 if let Some(a) = slot.app.as_mut() {
@@ -245,7 +247,8 @@ pub fn settle(h: &mut Harness<'static, Slot>) {
                 || a.state.dialogs.is_folder_browser_loading()
                 || a.state.has_pending_trash()
                 || a.state.has_pending_copies()
-        }) || iron_sheets_app_core::editor::find_model::busy();
+        }) || iron_sheets_app_core::editor::find_model::busy()
+            || iron_sheets::editor::paste_pending(&h.ctx);
         if pending && start.elapsed() < std::time::Duration::from_secs(10) {
             settled = 0;
             std::thread::sleep(std::time::Duration::from_millis(2));
