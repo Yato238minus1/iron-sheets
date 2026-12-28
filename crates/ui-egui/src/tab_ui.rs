@@ -775,7 +775,7 @@ fn failed_panel(
                 .heading(),
         );
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(err).weak());
+        ui.label(egui::RichText::new(iron_sheets_app_core::command::error_text(err)).weak());
         ui.add_space(10.0);
         let retry = ui.add_sized([260.0, 28.0], egui::Button::new(tr("Retry")));
         let exists_id = first.with("exists");

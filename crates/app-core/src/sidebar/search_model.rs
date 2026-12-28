@@ -55,6 +55,9 @@ pub struct SearchModel {
     job: Option<SearchJob>,
     pending_since: Option<Instant>,
     pending_after_scan: bool,
+    after_scan: bool,
+    again: bool,
+    keep: Option<(Arc<Path>, Option<usize>)>,
     pending_handle: Option<(IndexHandle, Arc<dyn Fn() + Send + Sync>)>,
     pending_open: OpenTexts,
     groups: Vec<Group>,
@@ -113,6 +116,7 @@ impl SearchModel {
     }
 
     pub fn set_selected(&mut self, row: Option<usize>) {
+        self.keep = None;
         self.sel = row;
     }
 
@@ -124,7 +128,18 @@ impl SearchModel {
         self.total = 0;
         self.finished = false;
         self.sel = None;
+        self.again = false;
+        self.keep = None;
         self.rev += 1;
+    }
+
+    fn reset(&mut self) {
+        if self.again {
+            self.job = None;
+            self.finished = false;
+        } else {
+            self.clear();
+        }
     }
 
     pub fn start<U>(&mut self, state: &AppState<U>) {
@@ -160,7 +175,7 @@ impl SearchModel {
         notify: Arc<dyn Fn() + Send + Sync>,
         open: OpenTexts,
     ) {
-        self.clear();
+        self.reset();
         self.pending_since = None;
         if self.query.is_empty() {
             self.pending_after_scan = false;
@@ -178,7 +193,7 @@ impl SearchModel {
         open: OpenTexts,
         notify: Arc<dyn Fn() + Send + Sync>,
     ) {
-        self.clear();
+        self.reset();
         self.pending_since = None;
         self.pending_after_scan = false;
         self.pending_handle = None;
@@ -195,8 +210,13 @@ impl SearchModel {
         ));
     }
 
+    pub fn search_again_after_scan(&mut self) {
+        self.after_scan = true;
+    }
+
     pub fn query_edited(&mut self, now: Instant) {
         self.job = None;
+        self.again = false;
         self.pending_after_scan = false;
         self.pending_handle = None;
         if self.query.is_empty() {
@@ -225,7 +245,14 @@ impl SearchModel {
         run_now: bool,
         now: Instant,
     ) -> Option<Duration> {
+        let scan_ended = self.after_scan && !indexer.status().scanning;
+        self.after_scan &= !scan_ended;
+        let started = self.pending_since.is_none() && !self.pending_after_scan;
         if run_now {
+            self.again = false;
+            self.start_parts(waker, indexer, docs);
+        } else if scan_ended && started && !self.query.is_empty() {
+            self.again = true;
             self.start_parts(waker, indexer, docs);
         } else if let Some(t) = self.pending_since {
             let el = now.saturating_duration_since(t);
@@ -273,14 +300,25 @@ impl SearchModel {
         }
         let new = job.poll();
         let changed = !new.is_empty();
-        let first_rows = changed && self.rows.is_empty();
-        let sel = self
-            .sel
-            .and_then(|i| self.rows.get(i).copied())
-            .map(|r| match r {
+        let finishing = done && (self.again || self.keep.is_some());
+        self.finished |= done;
+        if !changed && !finishing {
+            return;
+        }
+        let sel = self.keep.take().or_else(|| {
+            let row = self.rows.get(self.sel?)?;
+            Some(match *row {
                 SearchRow::File(g) => (self.groups[g].path.clone(), None),
                 SearchRow::Hit(g, h) => (self.groups[g].path.clone(), Some(h)),
-            });
+            })
+        });
+        if self.again {
+            let job = self.job.take();
+            self.clear();
+            self.job = job;
+            self.finished = done;
+        }
+        let first_rows = changed && self.rows.is_empty();
         let n = self.groups.len();
         for h in new {
             self.add_hit(h, roots);
@@ -292,21 +330,20 @@ impl SearchModel {
                 .map(|(i, g)| (g.path.clone(), i))
                 .collect();
         }
-        self.finished |= done;
-        if changed {
-            self.rev += 1;
-            self.rebuild();
-            if let Some((path, h)) = sel {
-                let g = self.index[&path];
-                let want = h.map_or(SearchRow::File(g), |h| SearchRow::Hit(g, h));
-                self.sel = self.rows.iter().position(|r| *r == want);
+        self.rev += 1;
+        self.rebuild();
+        if let Some((path, h)) = sel {
+            let row = self.index.get(&path).map(|&g| match h {
+                Some(h) => SearchRow::Hit(g, h),
+                None => SearchRow::File(g),
+            });
+            self.sel = row.and_then(|want| self.rows.iter().position(|r| *r == want));
+            if self.sel.is_none() && !done {
+                self.keep = Some((path, h));
             }
-            if first_rows && self.sel.is_none() {
-                self.sel = self
-                    .rows
-                    .iter()
-                    .position(|r| matches!(r, SearchRow::Hit(..)));
-            }
+        }
+        if (first_rows || finishing) && self.sel.is_none() && self.keep.is_none() {
+            self.sel = (self.rows.iter()).position(|r| matches!(r, SearchRow::Hit(..)));
         }
     }
 
@@ -379,7 +416,7 @@ impl SearchModel {
             .filter(|(_, r)| matches!(r, SearchRow::Hit(..)))
             .nth(np)
             .map(|(i, _)| i)?;
-        self.sel = Some(row);
+        self.set_selected(Some(row));
         Some(row)
     }
 

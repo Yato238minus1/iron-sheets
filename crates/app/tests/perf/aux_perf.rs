@@ -213,6 +213,13 @@ fn settings_sections_cost_and_idle_repaints() {
             stats(idle)
         );
     }
+    for q in ["e", "font size", "nothing like this"] {
+        h.state_mut().app().state.settings.search = q.into();
+        settle(&mut h);
+        quiet(&mut h);
+        let idle: Vec<_> = (0..200).map(|_| frame(&mut h, vec![]).main).collect();
+        println!("settings search {q:?}: main frame {}", stats(idle));
+    }
 }
 
 fn step_until(h: &mut H, what: &str, cond: impl Fn(&mut H) -> bool) {

@@ -3261,3 +3261,13 @@ a-port-shows-its-label-as = ein Port zeigt seine Beschriftung als einfachen Text
 what-d2-0-12-may-match = { $what }: D2 0.12 trifft hier vielleicht andere Formen als das eingebaute D2; schreibe den Wert direkt an die Form
 style-fill-pattern-color-color-is = style.fill-pattern.color: { $color } ist keine Farbe
 what-this-layout-draws-no-line = { $what }: dieses Layout zeichnet hier keine Linie
+
+name-already-exists-so-the-new = { $name } existiert bereits, die neue Notiz heißt { $new }
+open-the-existing-note = Vorhandene Notiz öffnen
+binary-file-not-opened = keine Textdatei, nicht geöffnet
+file-is-too-large-to-open = zu groß zum Öffnen
+it-does-not-exist-any-more = existiert nicht (mehr)
+the-file-or-its-folder-does = die Datei oder ihr Ordner existiert nicht (mehr)
+no-permission = keine Berechtigung
+read-only-file = schreibgeschützt
+the-disk-is-full = der Datenträger ist voll

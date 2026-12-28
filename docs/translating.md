@@ -71,6 +71,8 @@ Add each listed id to `lang/de.ftl`; delete ids the test calls stale. Ids of exi
 - Developer text: log lines, plugin log lines and plugin load errors (they are for plugin authors), wire protocol
   errors, `EditError` (its text also goes to the plugin log), the translation loader's own errors.
 - Errors from std, git or the OS: only the template around them is translated (`fill(tr("Cannot save {path}: {error}"), ...)`).
+  The few a user meets with notes (missing file, no permission, full disk, read-only, too large, not a text file) are put
+  into plain words by `command::error_text`.
 
 A cached text built from `tr` must be rebuilt when the language changes: key the cache with `i18n::current()` (see
 `StatusBarModel`, `LinksModel`, `PaletteModel`) or rebuild it on `settings_gen`.

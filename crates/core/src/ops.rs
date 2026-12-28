@@ -90,6 +90,11 @@ pub fn trash(path: &Path) -> io::Result<()> {
         trash::Error::Unknown { description } | trash::Error::Os { description, .. } => {
             io::Error::other(description)
         }
+        #[cfg(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))]
+        trash::Error::FileSystem { source, .. } => source,
         e => io::Error::other(e),
     })
 }

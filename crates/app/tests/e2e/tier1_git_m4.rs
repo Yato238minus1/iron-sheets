@@ -18,7 +18,6 @@ fn tree_item_desc(h: &H, label: &str) -> Option<String> {
 #[cfg(feature = "git")]
 #[test]
 fn t1_f11_git_repo_branch_and_tree_badges() {
-    let _env = read_env_lock();
     if !has_git() {
         return;
     }
@@ -64,7 +63,6 @@ fn t1_f11_git_repo_branch_and_tree_badges() {
 #[cfg(feature = "git")]
 #[test]
 fn t1_f11_git_ignored_files_dimmed() {
-    let _env = read_env_lock();
     if !has_git() {
         return;
     }
@@ -116,7 +114,6 @@ fn t1_f11_git_ignored_files_dimmed() {
 #[cfg(feature = "git")]
 #[test]
 fn t1_f11_git_live_edit_save_updates_status_and_gutter() {
-    let _env = read_env_lock();
     if !has_git() {
         return;
     }
@@ -172,7 +169,6 @@ fn t1_f11_git_live_edit_save_updates_status_and_gutter() {
 #[cfg(feature = "git")]
 #[test]
 fn t1_f11_git_external_commit_refreshes_snapshot() {
-    let _env = read_env_lock();
     if !has_git() {
         return;
     }
@@ -208,7 +204,6 @@ fn t1_f11_git_external_commit_refreshes_snapshot() {
 #[cfg(feature = "git")]
 #[test]
 fn t1_f11_git_settings_toggle_disables_cleanly() {
-    let _env = read_env_lock();
     if !has_git() {
         return;
     }
@@ -268,7 +263,6 @@ fn t1_f11_git_settings_toggle_disables_cleanly() {
 #[cfg(not(feature = "git"))]
 #[test]
 fn t1_f11_non_git_fallback() {
-    let _env = read_env_lock();
     if !has_git() {
         return;
     }

@@ -24,7 +24,7 @@ pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: st
         Err(e) => {
             let msg = fill(
                 tr("Cannot move to trash: {error}"),
-                &[("error", &e.to_string())],
+                &[("error", &error_text(&e.to_string()))],
             );
             if std::fs::symlink_metadata(&path).is_ok() {
                 state.status.error_with(
@@ -638,17 +638,36 @@ pub(super) fn create_note(state: &mut CoreMut<'_>, dir: &Path, value: &str) {
             open_created(state, path.clone(), false);
             focus_editor_on(state, &path);
             state.tree.reveal(&path);
+            tell_name_taken(state, &dir.join(format!("{stem}.{ext}")), &path);
             *state.reveal_request = Some(path);
         }
         Err(e) => state.status.error_with(
             fill(
                 tr("Cannot create note: {error}"),
-                &[("error", &e.to_string())],
+                &[("error", &write_error_text(&e.to_string()))],
             ),
             crate::tr_noop!("Reveal in file manager"),
             Command::RevealInFileManager(dir.to_path_buf()),
         ),
     }
+}
+
+fn tell_name_taken(state: &mut CoreMut<'_>, wanted: &Path, made: &Path) {
+    if wanted == made || wanted.file_stem().is_some_and(|s| s == tr("Untitled")) {
+        return;
+    }
+    let old = ops::occupied(wanted).unwrap_or_else(|| wanted.to_path_buf());
+    let (name, new) = (super::copy::name_of(&old), super::copy::name_of(made));
+    let text = fill(
+        tr("{name} already exists, so the new note is {new}"),
+        &[("name", &name), ("new", &new)],
+    );
+    let open = Command::OpenPath {
+        path: old,
+        new_tab: false,
+        line: None,
+    };
+    state.notify(text, Some((tr("Open the existing note"), open)), 12);
 }
 
 pub(super) fn create_folder(state: &mut CoreMut<'_>, parent: &Path, value: &str) {
@@ -661,7 +680,7 @@ pub(super) fn create_folder(state: &mut CoreMut<'_>, parent: &Path, value: &str)
         Err(e) => state.status.error_with(
             fill(
                 tr("Cannot create folder: {error}"),
-                &[("error", &e.to_string())],
+                &[("error", &write_error_text(&e.to_string()))],
             ),
             crate::tr_noop!("Reveal in file manager"),
             Command::RevealInFileManager(parent.to_path_buf()),

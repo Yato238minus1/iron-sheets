@@ -480,19 +480,12 @@ fn draw_quote(ui: &mut egui::Ui, q: &Quote, full: Rect) {
 mod tests {
     use super::*;
 
-    fn tmp(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("iron-sheets-newtab-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("dir");
-        d
-    }
-
     #[cfg(unix)]
     #[test]
     fn folders_list_images_but_not_hidden_files_and_keep_odd_names() {
         use std::os::unix::ffi::OsStrExt;
-        let d = tmp("list");
+        let dir = tempfile::tempdir().expect("dir");
+        let d = dir.path();
         let odd = d.join(std::ffi::OsStr::from_bytes(b"\xffodd.png"));
         for p in [
             d.join("a.png"),
@@ -504,10 +497,10 @@ mod tests {
             std::fs::write(p, b"x").expect("write");
         }
         std::fs::create_dir(d.join("dir.png")).expect("dir");
-        let other = tmp("other");
+        let other = tempfile::tempdir().expect("dir");
         std::os::unix::fs::symlink(&other, d.join("link.png")).expect("link");
         std::os::unix::fs::symlink(d.join("a.png"), d.join("b.png")).expect("link");
-        let got = folder_images(&d).expect("list");
+        let got = folder_images(d).expect("list");
         assert_eq!(got, [d.join("a.png"), d.join("b.png"), odd]);
     }
 
@@ -515,7 +508,8 @@ mod tests {
     #[test]
     fn a_failing_folder_keeps_the_others_updating_and_is_reported_once() {
         use std::os::unix::fs::PermissionsExt;
-        let d = tmp("fail");
+        let dir = tempfile::tempdir().expect("dir");
+        let d = dir.path();
         let (good, bad) = (d.join("good"), d.join("bad"));
         std::fs::create_dir(&good).expect("dir");
         std::fs::create_dir(&bad).expect("dir");

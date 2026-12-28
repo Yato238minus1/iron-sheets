@@ -4795,3 +4795,43 @@ fn time_to_drag_50_linked_notes() {
         wrong(&st)
     );
 }
+
+#[test]
+fn a_note_or_folder_that_cannot_be_made_says_what_is_missing() {
+    let (d, mut state) = crate::test_support::state_with(&[("a.md", "a")]);
+    let root = state.workspace.roots[0].clone();
+    std::fs::remove_dir_all(&root).expect("own folder");
+    let said = |state: &AppState<()>| state.status.current().map(|m| m.text.clone());
+    let missing = "the file or its folder does not exist (any more)";
+    files::create_note(&mut state.core_mut(), &root, "new");
+    assert_eq!(said(&state), Some(format!("Cannot create note: {missing}")));
+    files::create_folder(&mut state.core_mut(), &root, "new");
+    assert_eq!(
+        said(&state),
+        Some(format!("Cannot create folder: {missing}"))
+    );
+    nav::create_linked_note(&mut state.core_mut(), "Linked", None, false);
+    assert_eq!(said(&state), Some(format!("Cannot create note: {missing}")));
+    let gone = d.path().join("gone.md");
+    let res = iron_sheets_core::ops::trash(&gone);
+    files::apply_trash_result(&mut state.core_mut(), gone, res);
+    assert_eq!(
+        said(&state).as_deref(),
+        Some("Cannot move to trash: it does not exist (any more)")
+    );
+}
+
+#[test]
+fn a_known_file_error_keeps_the_text_after_its_number() {
+    let e = "Permission denied (os error 13)";
+    let known = error_text(e);
+    let more = "; the old file is in the trash";
+    assert_eq!(error_text(&format!("{e}{more}")), format!("{known}{more}"));
+    #[cfg(unix)]
+    assert_eq!(known, "no permission");
+    let gone = "No such file or directory (os error 2)";
+    assert_eq!(
+        write_error_text(&format!("{gone}{more}")),
+        format!("the file or its folder does not exist (any more){more}")
+    );
+}

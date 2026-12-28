@@ -33,6 +33,7 @@ pub struct FilesPanel {
     pub last_active: Option<PathBuf>,
     pub clicked_dir: Option<PathBuf>,
     pending_focus: Option<(PathBuf, u8)>,
+    trashing: Option<Trashing>,
     pending_reveal: Option<PathBuf>,
     visible: std::ops::Range<usize>,
     hover: Option<(PathBuf, std::time::Instant)>,
@@ -49,6 +50,12 @@ pub struct FilesPanel {
     root_drag: Option<(PathBuf, u64)>,
     link: LinkMark,
     twins: (Option<u64>, Vec<String>, FxHashSet<usize>),
+}
+
+struct Trashing {
+    path: PathBuf,
+    next: Option<PathBuf>,
+    row: Id,
 }
 
 #[derive(Default)]
@@ -262,6 +269,7 @@ struct TreeOut {
     tip_dir: Option<PathBuf>,
     mark: Option<(TreeEntry, bool)>,
     clear_marks: bool,
+    trash: Option<(usize, TreeEntry, Id)>,
     copy: Option<Vec<PathBuf>>,
     paste: Option<PathBuf>,
     beside: Option<PathBuf>,
@@ -303,6 +311,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             .marked
             .retain(|m| rows.iter().any(|r| r.entry.path == m.path));
     }
+    focus_after_trash(ui.ctx(), state);
     let mut scroll_to = take_reveal(state, row_h);
     let ctx = ui.ctx().clone();
     let frame = ctx.cumulative_frame_nr();
@@ -469,6 +478,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     apply_marks(state, &ctx, o.clear_marks, o.mark.take());
     clip(state, &ctx, o.copy.take(), o.paste.take(), &mut o.out);
+    if let Some((i, e, row)) = o.trash.take() {
+        let items = picked(&state.ui.files.marked, &e);
+        let next = row_after_trash(state.tree.rows(), i, &items);
+        if let Some(c) = trash_cmd(items, &f.roots) {
+            let path = e.path;
+            state.ui.files.trashing = Some(Trashing { path, next, row });
+            o.out.push(c);
+        }
+    }
     if let Some(dirs) = o.go {
         state.ui.files.marked.clear();
         state.tree.set_focuses(dirs);
@@ -773,6 +791,56 @@ fn drag_out(state: &mut AppState, ctx: &egui::Context) {
         None => state.status.info(tr(
             "Dragging out of the window is not supported here: use Copy as file in the item's menu and paste in the file manager",
         )),
+    }
+}
+
+fn row_after_trash(rows: &[TreeRow], at: usize, gone: &[TreeEntry]) -> Option<PathBuf> {
+    let stays =
+        |r: &&TreeRow| !r.skeleton && !gone.iter().any(|g| r.entry.path.starts_with(&g.path));
+    let (before, after) = rows.split_at(at);
+    let next = after.iter().find(stays);
+    next.or_else(|| before.iter().rev().find(stays))
+        .map(|r| r.entry.path.clone())
+}
+
+fn trash_under_way(state: &AppState) -> bool {
+    let trashes = |c: &Command| {
+        matches!(
+            c,
+            Command::Trash { .. }
+                | Command::TrashMany(_)
+                | Command::TrashConfirmed(_)
+                | Command::TrashUnsaved(_)
+        )
+    };
+    state.dialogs.current.is_some()
+        || state.has_pending_trash()
+        || state.tree.has_pending_loads()
+        || state.commands.iter().chain(&state.after_saves).any(trashes)
+}
+
+fn focus_after_trash(ctx: &egui::Context, state: &mut AppState) {
+    let Some(t) = state.ui.files.trashing.take() else {
+        return;
+    };
+    let clicked_away = state.dialogs.current.is_none() && ctx.input(|i| i.pointer.any_pressed());
+    if clicked_away {
+        return;
+    }
+    if trash_under_way(state) {
+        state.ui.files.trashing = Some(t);
+        return;
+    }
+    let rows = state.tree.rows();
+    if rows.iter().any(|r| r.entry.path == t.path) {
+        return;
+    }
+    let shown = |r: &&TreeRow| Some(&r.entry.path) == t.next.as_ref();
+    let next = (rows.iter().find(shown)).or_else(|| rows.iter().find(|r| !r.skeleton));
+    let next = next.map(|r| r.entry.path.clone());
+    if ctx.memory(egui::Memory::focused).is_none_or(|f| f == t.row) {
+        state.ui.files.pending_focus = next.clone().map(|p| (p, 4));
+        state.reveal_request = next;
     }
 }
 
@@ -1093,7 +1161,7 @@ fn note_row(
         iron_sheets_core::tree::RowNote::Empty => tr("(empty)").to_string(),
         iron_sheets_core::tree::RowNote::Unreadable(e) => fill(
             tr("Can't read folder: {error}"),
-            &[("error", e.split(" (os error").next().unwrap_or(e))],
+            &[("error", &iron_sheets_app_core::command::error_text(e))],
         ),
     };
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -1275,7 +1343,7 @@ fn item_row(
             )
         });
         if del {
-            o.out.extend(trash_cmd(picked(&files.marked, e), &f.roots));
+            o.trash = Some((i, e.clone(), resp.id));
         }
         if copy {
             o.copy = Some(

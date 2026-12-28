@@ -2985,23 +2985,39 @@ impl SettingsUi {
     }
 
     pub fn matches(&self, it: &Item) -> bool {
-        self.matches_q(&self.search.trim().to_lowercase(), it)
+        matches_words(&search_words(&self.search), it)
     }
+}
 
-    fn matches_q(&self, q: &str, it: &Item) -> bool {
-        let hit = |s: &'static str| {
-            let t = tr(s);
-            s.to_lowercase().contains(q) || (!std::ptr::eq(s, t) && t.to_lowercase().contains(q))
-        };
-        q.is_empty()
-            || hit(it.label)
-            || hit(it.help)
-            || hit(it.section.title())
-            || places(it.label)
-                .iter()
-                .any(|(s, h)| hit(s.title()) || hit(h))
-            || keywords(it.label).contains(q)
+fn plain(s: &str) -> String {
+    iron_sheets_core::fuzzy::joined_words(&s.replace('ß', "ss"))
+}
+
+fn search_words(query: &str) -> Vec<String> {
+    plain(query).split(' ').map(str::to_string).collect()
+}
+
+fn matches_words(words: &[String], it: &Item) -> bool {
+    if words.iter().all(String::is_empty) {
+        return true;
     }
+    let mut text = plain(keywords(it.label.trim()));
+    let places = places(it.label);
+    let titles = places.iter().flat_map(|(s, h)| [s.title(), *h]);
+    for s in [it.label, it.help, it.section.title()]
+        .into_iter()
+        .chain(titles)
+    {
+        let t = tr(s);
+        for part in [s, t]
+            .into_iter()
+            .take(if std::ptr::eq(s, t) { 1 } else { 2 })
+        {
+            text.push('\n');
+            text.push_str(&plain(part));
+        }
+    }
+    words.iter().all(|w| text.contains(w.as_str()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3217,12 +3233,8 @@ pub fn poll_browse(
 }
 
 pub fn matching_items(query: &str) -> usize {
-    let s = SettingsUi {
-        search: query.to_string(),
-        ..Default::default()
-    };
-    let q = query.trim().to_lowercase();
-    ITEMS.iter().filter(|i| s.matches_q(&q, i)).count()
+    let words = search_words(query);
+    ITEMS.iter().filter(|i| matches_words(&words, i)).count()
 }
 
 pub fn apply<U>(state: &mut AppState<U>, force: bool) {
@@ -3955,6 +3967,15 @@ pub fn matching_commands(query: &str) -> usize {
         .count()
 }
 
+pub fn means_keyboard(query: &str) -> bool {
+    let q = plain(query);
+    let words = plain(
+        "keyboard shortcuts hotkeys key bindings keybindings \
+         Tastatur Tastenkürzel Kürzel Tastenkombination Tastenbelegung Kurzbefehle",
+    );
+    q.len() > 2 && format!(" {words}").contains(&format!(" {q}"))
+}
+
 fn keywords(label: &str) -> &'static str {
     match label {
         "Markdown preview engine" | "Typst embeds show" => "typst pdf compile",
@@ -3970,6 +3991,49 @@ fn keywords(label: &str) -> &'static str {
             "pdf typst page embed size"
         }
         "Use system fonts" | "Symbol panel insert mode" => "typst",
+        "Restore session" => {
+            "open last notes reopen tabs remember previous continue startup \
+             letzte Notizen wieder öffnen merken Programmstart"
+        }
+        "Autosave" | "Autosave delay (ms)" => "auto save automatically sichern",
+        "Export settings" | "Import settings" => {
+            "backup copy transfer Sicherung sichern übertragen"
+        }
+        "Confirm before moving to trash" => "delete remove ask warning löschen entfernen Rückfrage",
+        "Automatic updates" => "new version upgrade Aktualisierung aktualisieren neue Version",
+        "Theme" => "design look skin color colour appearance Design Aussehen Farben",
+        "Dark mode" => "night light black white theme design Nachtmodus hell schwarz weiß Design",
+        "High contrast" => "accessibility readable Barrierefreiheit lesbar",
+        "Language" => "german english translation locale deutsch englisch Übersetzung",
+        "UI font size" | "UI zoom" => {
+            "text size bigger larger smaller scale größer kleiner Textgröße Schriftgröße"
+        }
+        "Editor font size" | "Preview font size" => {
+            "text size bigger larger smaller zoom größer kleiner Textgröße Schriftgröße"
+        }
+        "Editor font" | "Preview font" => "typeface family Schriftart",
+        "Animations" => "motion effects reduce slow Bewegung Effekte",
+        "Wrap long lines" => "word wrap line break soft wrap Zeilenumbruch Umbruch umbrechen",
+        "Line spacing" => "line height Zeilenhöhe Zeilenabstand",
+        "Tab width" | "Insert spaces for Tab" => "tab size indent indentation Einzug einrücken",
+        "Clear undo histories" => "delete history Verlauf",
+        "Animations: caret" | "Typewriter mode" => "cursor blink Einfügemarke",
+        "Attachment location" | "Attachment subfolder name" | "Attachment specific folder" => {
+            "image picture photo screenshot pasted folder Bilder Foto Bildschirmfoto Ordner"
+        }
+        "Show hidden files" | "Hidden folders" => {
+            "dot files invisible verborgen unsichtbar Punktdateien"
+        }
+        "Daily note name" => "date format journal diary Datumsformat Tagebuch tägliche",
+        "Calendar" | "Daily notes folder" => "journal diary Tagebuch tägliche Notiz",
+        "First day of the week" => "monday sunday Montag Sonntag",
+        "Spell check" | "Spell check languages" => {
+            "spelling typo correction dictionary Rechtschreibung Tippfehler Wörterbuch"
+        }
+        "Status bar: word and character count" => {
+            "word count count words Wörter zählen Zeichenzahl"
+        }
+        "Sidebar views" => "panel hide show icons ausblenden einblenden",
         _ => "",
     }
 }
@@ -3987,8 +4051,8 @@ pub fn places(label: &str) -> Vec<(Section, &'static str)> {
 }
 
 pub fn visible_items(search: &SettingsUi, section: Section) -> Vec<(&'static str, &'static Item)> {
-    let q = search.search.trim().to_lowercase();
-    let searching = !q.is_empty();
+    let searching = !search.search.trim().is_empty();
+    let words = search_words(&search.search);
     LAYOUT
         .iter()
         .filter(|(s, _)| searching || *s == section)
@@ -4002,12 +4066,7 @@ pub fn visible_items(search: &SettingsUi, section: Section) -> Vec<(&'static str
                 })
             })
         })
-        .filter(|(h, i)| {
-            !searching
-                || search.matches_q(&q, i)
-                || h.to_lowercase().contains(&q)
-                || tr(h).to_lowercase().contains(&q)
-        })
+        .filter(|(_, i)| !searching || matches_words(&words, i))
         .collect()
 }
 
@@ -5014,6 +5073,26 @@ mod tests {
         assert!(matching_items("") >= 18);
         assert!(matching_items("autosave") >= 2);
         assert!(matching_items("Typst") >= 2);
+    }
+
+    #[test]
+    fn everyday_german_words_find_their_setting_in_any_order() {
+        let found = |q: &str, label: &str| {
+            let words = search_words(q);
+            let mut hits = ITEMS.iter().filter(|i| matches_words(&words, i));
+            assert!(hits.any(|i| i.label.trim() == label), "{q}: {label}");
+        };
+        found("größer", "Editor font size");
+        found("schriftgrösse", "Editor font size");
+        found("Backup", "Export settings");
+        found("einzug", "Tab width");
+        found("Zeilenumbruch", "Wrap long lines");
+        found("bilder ordner", "Attachment location");
+        found("verborgen", "Show hidden files");
+        assert!(means_keyboard("Tastatur") && means_keyboard("hotkey"));
+        assert!(means_keyboard("key bind") && means_keyboard("Kürzel"));
+        assert!(!means_keyboard("dark") && !means_keyboard(" "));
+        assert!(!means_keyboard("cut") && !means_keyboard("ding"));
     }
 
     #[test]

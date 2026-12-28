@@ -17,6 +17,7 @@ pub struct SearchPanel {
     scroll_to: Option<f32>,
     pending_focus_row: Option<usize>,
     pub painted_rows: usize,
+    roots: Vec<std::path::PathBuf>,
 }
 
 impl Deref for SearchPanel {
@@ -73,7 +74,16 @@ impl SearchPanel {
         let mut cmds = Vec::new();
         let input_id = ui.scope_id().with("search_query_input");
         let (qchanged, row_step, row_enter) = self.query_row(ui, state, input_id, focus, run_now);
-        if qchanged {
+        let roots = &state.workspace.roots;
+        let mut moved = self.roots != *roots;
+        if moved {
+            if self.roots.iter().any(|r| roots.contains(r)) {
+                self.model.search_again_after_scan();
+                moved = false;
+            }
+            self.roots.clone_from(roots);
+        }
+        if qchanged || (moved && !self.model.query.is_empty()) {
             self.model.query_edited(Instant::now());
         }
         if let Some(nt) = row_enter {
@@ -90,6 +100,8 @@ impl SearchPanel {
 
         if self.model.error().is_some() {
             ui.colored_label(ui.visuals().error_fg_color, self.model.status_text());
+        } else if self.roots.is_empty() {
+            ui.weak(tr("No folders in this workspace yet."));
         } else {
             ui.weak(self.model.status_text());
         }

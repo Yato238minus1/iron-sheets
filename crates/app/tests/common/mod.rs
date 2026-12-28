@@ -126,6 +126,61 @@ pub fn make_vault(base: &Path) -> (PathBuf, PathBuf) {
     (notes, journal)
 }
 
+pub const RUN_PREFIX: &str = ".ist-";
+
+fn one_temp_dir_for_this_run() {
+    static HELD: std::sync::LazyLock<std::fs::File> = std::sync::LazyLock::new(|| {
+        let temp = std::env::temp_dir();
+        remove_finished_runs(&temp);
+        let run = tempfile::Builder::new()
+            .prefix(RUN_PREFIX)
+            .tempdir_in(&temp)
+            .expect("run folder")
+            .keep();
+        let lock = std::fs::File::create(run.join("lock")).expect("lock file");
+        lock.try_lock().expect("a new file is free");
+        tempfile::env::override_temp_dir(&run).expect("set once");
+        #[cfg(target_os = "linux")]
+        // SAFETY: runs from `BEFORE_MAIN`, while the process has only its first thread.
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", run.join("data"));
+        }
+        lock
+    });
+    std::sync::LazyLock::force(&HELD);
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn before_main() {
+    one_temp_dir_for_this_run();
+}
+
+#[cfg(target_os = "linux")]
+#[used]
+// SAFETY: the loader calls each entry of this section once, before `main`; the type is the one it expects.
+#[unsafe(link_section = ".init_array")]
+static BEFORE_MAIN: extern "C" fn() = before_main;
+
+pub fn remove_finished_runs(temp: &Path) {
+    let old = std::time::Duration::from_secs(60);
+    for e in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let settled = e.metadata().is_ok_and(|m| {
+            m.is_dir() && (m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > old))
+        });
+        if !name.starts_with(RUN_PREFIX) || !settled {
+            continue;
+        }
+        let Ok(lock) = std::fs::File::open(e.path().join("lock")) else {
+            continue;
+        };
+        if lock.try_lock().is_ok() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+        drop(lock);
+    }
+}
+
 impl Fx {
     pub fn new() -> Fx {
         keep_gpu_driver_loaded();
@@ -167,6 +222,7 @@ impl Fx {
 }
 
 pub fn keep_gpu_driver_loaded() {
+    one_temp_dir_for_this_run();
     static INSTANCE: std::sync::LazyLock<egui_wgpu::wgpu::Instance> =
         std::sync::LazyLock::new(|| {
             pollster::block_on(egui_kittest::wgpu::default_wgpu_setup().new_instance())
