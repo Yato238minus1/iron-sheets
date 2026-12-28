@@ -5,6 +5,9 @@
 *.rej
 crates/ui-egui/assets/syntax/
 
-# Agent worktrees (local checkouts, never committed)
+# Agent worktrees and settings of one computer (never committed)
 .claude/worktrees/
+.zcode/
+AGENTS.local.md
+CLAUDE.local.md
 /dist

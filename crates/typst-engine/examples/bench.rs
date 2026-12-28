@@ -84,7 +84,7 @@ fn median(v: &mut [f64]) -> f64 {
 
 fn out_dir() -> PathBuf {
     let dir = std::env::var_os("BENCH_OUT")
-        .map_or_else(|| PathBuf::from("target/agents/typst/out"), PathBuf::from);
+        .map_or_else(|| PathBuf::from("target/typst-bench"), PathBuf::from);
     std::fs::create_dir_all(&dir).ok();
     dir
 }

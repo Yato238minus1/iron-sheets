@@ -1784,14 +1784,14 @@ mod tests {
         let d = dicts();
         std::fs::write(
             d.path().join("words.txt"),
-            "Yato\nzeilenbasiert/e, es,en,,er\n",
+            "Zorbix\nzeilenbasiert/e, es,en,,er\n",
         )
         .expect("words");
         let (mut e, _) = engine(&d, &[]);
         assert!(
             bad(
                 &mut e,
-                "Yato zeilenbasiert Zeilenbasierte zeilenbasiertes zeilenbasierten Zeilenbasierter"
+                "Zorbix zeilenbasiert Zeilenbasierte zeilenbasiertes zeilenbasierten Zeilenbasierter"
             )
             .is_empty()
         );
@@ -1801,7 +1801,7 @@ mod tests {
         );
         assert_eq!(
             e.words(WordList::Everywhere),
-            ["Yato", "zeilenbasiert/e, es,en,,er"]
+            ["Zorbix", "zeilenbasiert/e, es,en,,er"]
         );
         e.add_word(WordList::Everywhere, "Gitarre/n");
         assert!(bad(&mut e, "Gitarren").is_empty());
@@ -1809,7 +1809,7 @@ mod tests {
         assert_eq!(bad(&mut e, "zeilenbasierte"), ["zeilenbasierte"]);
         assert_eq!(
             std::fs::read_to_string(d.path().join("words.txt")).expect("words"),
-            "Yato\nGitarre/n\n"
+            "Zorbix\nGitarre/n\n"
         );
     }
 
@@ -1950,37 +1950,37 @@ mod tests {
     fn personal_words_are_kept_in_a_file_and_match_any_case_of_a_lowercase_entry() {
         let d = dicts();
         let (mut e, _) = engine(&d, &[]);
-        assert_eq!(bad(&mut e, "Yato"), ["Yato"]);
-        e.add_word(WordList::Everywhere, "yato");
-        e.add_word(WordList::Everywhere, "yato");
-        assert!(bad(&mut e, "yato Yato YATO").is_empty());
+        assert_eq!(bad(&mut e, "Zorbix"), ["Zorbix"]);
+        e.add_word(WordList::Everywhere, "zorbix");
+        e.add_word(WordList::Everywhere, "zorbix");
+        assert!(bad(&mut e, "zorbix Zorbix ZORBIX").is_empty());
         assert_eq!(
             std::fs::read_to_string(d.path().join("words.txt")).expect("words file"),
-            "yato\n"
+            "zorbix\n"
         );
         let (mut again, _) = engine(&d, &[]);
-        assert!(bad(&mut again, "yato").is_empty(), "loaded from the file");
+        assert!(bad(&mut again, "zorbix").is_empty(), "loaded from the file");
     }
 
     #[test]
     fn a_workspace_word_goes_to_its_own_file_and_counts_only_there() {
         let d = dicts();
         let (mut e, _) = engine(&d, &[]);
-        e.add_word(WordList::Workspace, "yato");
+        e.add_word(WordList::Workspace, "zorbix");
         e.add_word(WordList::Everywhere, "blorp");
-        assert!(bad(&mut e, "Yato blorp").is_empty());
+        assert!(bad(&mut e, "Zorbix blorp").is_empty());
         let read = |n: &str| std::fs::read_to_string(d.path().join(n)).unwrap_or_default();
         assert_eq!(
             (read("words.txt"), read("ws.txt")),
-            ("blorp\n".into(), "yato\n".into())
+            ("blorp\n".into(), "zorbix\n".into())
         );
-        assert_eq!(e.words(WordList::Workspace), ["yato"]);
+        assert_eq!(e.words(WordList::Workspace), ["zorbix"]);
         e.configure(
             &[d.path().to_string_lossy().into_owned()],
             &[],
             [d.path().join("words.txt"), d.path().join("other.txt")],
         );
-        assert_eq!(bad(&mut e, "Yato blorp"), ["Yato"], "another workspace");
+        assert_eq!(bad(&mut e, "Zorbix blorp"), ["Zorbix"], "another workspace");
         e.remove_word(WordList::Workspace, "blorp");
         assert!(bad(&mut e, "blorp").is_empty(), "each list keeps its words");
     }

@@ -1,12 +1,12 @@
 #!/bin/bash
 # Release size and first-frame time of one feature set (docs/plans/minimal-build.md).
 # usage: scripts/size-matrix.sh default | scripts/size-matrix.sh <cargo features list, e.g. ui-egui,wayland,x11>
-# CARGO picks the cargo command (default `cargo`; agents use target/agents/mcargo with CARGO_TARGET_DIR=target/agents/slot-a).
+# CARGO picks the cargo command (default `cargo`), CARGO_TARGET_DIR the build directory, CARGO_BUILD_JOBS the number of jobs.
 # Fat LTO, ~10 min: run one feature set at a time.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-args=(build --release -p iron-sheets -j 2)
+args=(build --release -p iron-sheets)
 [ "${1:-default}" = default ] || args+=(--no-default-features --features "$1")
 ${CARGO:-cargo} "${args[@]}"
 bin=$CARGO_TARGET_DIR/release/iron-sheets

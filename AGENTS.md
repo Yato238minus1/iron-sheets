@@ -4,6 +4,8 @@ Native Markdown + Typst note editor written in Rust.
 
 Where to look: how things work today `docs/guide.md` and `docs/features.md`, why they are that way `docs/adr/`, known limits and unstated contracts `docs/issues/` (read the ones of the module you touch), status vocabulary `docs/README.md`. When this file and the code disagree, the code is right: fix this file in the same change.
 
+This file holds for every checkout. Settings of one computer (paths, memory limits, launch scripts, build slots) go to `AGENTS.local.md`, which git ignores; read it too if it exists.
+
 ## Goals (acceptance criteria)
 
 - **Performance first, everywhere**: app start, opening notes, typing. Function and layout matter; visual design does not.
@@ -123,19 +125,18 @@ Run what applies, read the whole output, and report each as passed, failed or no
 - `cargo test -p iron-sheets-app-core` needs `--features pdf-view`; without it a palette test fails on an unchanged tree.
 - Run a new perf test in the debug profile too: only there egui's `debug_assert`s fire.
 - Tests never touch the user's clipboard, screen, browser or config; programs and links open through `opener::launch`, which stays off in tests.
-- UI tests leave `/tmp/.tmp??????`, `/tmp/iron-sheets-newtab-*` and entries in `/tmp/.Trash-<uid>`. Look at them, then remove what your run made.
+- UI tests leave folders in the temp directory (`.tmp??????`, `iron-sheets-newtab-*`) and entries in its trash. Look at them, then remove what your run made.
 - Input from files can be hostile: give new parsers and layouts a limit on size, depth and time, and a test with an extreme file.
 
-## Orchestrating feature agents
+## Working with several agents
 
-- Run at most two building agents at once and keep orchestrator turns few. Agents that only read may run beside them.
-- Memory is the limit, not the processor: an uncapped build can take the desktop down. If `target/agents/capped.sh` exists on this machine, every cargo call and every other heavy program (image tools, scripts on large files) goes through it. Never use a small kernel memory limit (`MemoryMax`) to stop a test program: the desktop reports each such kill to the user as a memory shortage.
+- Run only as many building agents at once as the memory allows: a full build with tests takes several GB of RAM and well over 10 GB of disk per build directory. Limit jobs with `CARGO_BUILD_JOBS` and `--test-threads`. Agents that only read may run beside them.
 - Each implementation agent gets its own git worktree on its own branch, so a half-edited file never breaks another agent's build: `git worktree add target/agents/<name>/repo -b batch/<name>` (`target/` is ignored, so the worktrees never show up in `git status`).
-- Build output goes to a few fixed, reused directories, one per concurrently running agent (`CARGO_TARGET_DIR=<repo>/target/agents/slot-a`, `slot-b`, ...), never a new directory per agent: a full build with tests takes well over 10 GB.
+- Build output goes to a few fixed, reused directories, one per concurrently running agent (`CARGO_TARGET_DIR`), never a new one per agent. Worktrees that share one can get each other's program without a warning: touch the sources before the first build and compare the files before measuring.
 - Each agent keeps `target/agents/<name>/PROGRESS.md` while working (done, half done, next step with its command, what was tested on which commit), so that someone else can go on at any time, and ends with a report (in `target/agents/<name>/REPORT.md` or its final message).
 - The orchestrator keeps `target/agents/RESUME.md`: packages, branches, states, decisions, open questions to the user. When the user says stop: agents save and commit on their branch, nothing keeps running, RESUME.md is brought up to date. Work goes on only when the user says so.
 - A report is a claim: check the commit, the diff and the test output before you build on it or tell the user.
-- Merge: commit the agent's worktree on its branch, merge it into main with `--no-ff`, resolve conflicts, then build and test in the main tree before committing the merge.
+- Merge: commit the agent's worktree on its branch, bring it up to date with main, run the checks on that state, then merge it into main with `--no-ff`.
 - Do not run `cargo clean`: `target/agents/` holds the agent worktrees, progress files and reports.
 
 ## Working style for implementation agents
@@ -148,7 +149,7 @@ Run what applies, read the whole output, and report each as passed, failed or no
 ## Rules for subagents
 
 - You own only the files named in your brief. Do not edit other crates, the root `Cargo.toml`, or `AGENTS.md`; if you need a change there, say so in your report.
-- Several agents build at the same time. Always use the build directory from your brief and a job limit: `CARGO_TARGET_DIR=<build dir> cargo <cmd> -p <your-crate> -j <N>`, run from your worktree root, through `target/agents/capped.sh` if it exists. After editing a `Cargo.toml`, run `cargo metadata --no-deps >/dev/null` at once so a broken manifest never blocks the others.
+- Several agents may build at the same time. Always use the build directory and job limit from your brief, and run from your worktree root. After editing a `Cargo.toml`, run `cargo metadata --no-deps >/dev/null` at once so a broken manifest is found right away.
 - Never wait for a process with a loop like `until ! pgrep -f "cargo test"`: `pgrep -f` matches the loop's own command line, so it never ends. Run the long command in the background and wait for its notification. If you must poll a file, give the loop a time limit (`timeout 1800 bash -c 'until ...; do sleep 15; done'`) and start at most one such loop per job.
 - No network use other than cargo fetching crates. No system package installs. No commits outside your own branch, no push, no bare `git stash` (worktrees share it).
 - Stop only processes you started. On a stop message: save PROGRESS.md, commit on your branch, end.
