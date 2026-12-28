@@ -43,6 +43,9 @@ mod d2_export;
 #[path = "md/d2_files.rs"]
 mod d2_files;
 #[cfg(feature = "d2")]
+#[path = "md/d2_film.rs"]
+mod d2_film;
+#[cfg(feature = "d2")]
 #[path = "md/d2_fonts.rs"]
 mod d2_fonts;
 #[cfg(feature = "d2")]
@@ -57,6 +60,9 @@ mod d2_layers;
 #[cfg(feature = "d2")]
 #[path = "md/d2_limits.rs"]
 mod d2_limits;
+#[cfg(feature = "d2")]
+#[path = "md/d2_motion.rs"]
+mod d2_motion;
 #[cfg(feature = "d2")]
 #[path = "md/d2_moving.rs"]
 mod d2_moving;
@@ -88,11 +94,17 @@ mod d2_scene;
 #[path = "md/d2_sequence.rs"]
 mod d2_sequence;
 #[cfg(feature = "d2")]
+#[path = "md/d2_sheet.rs"]
+mod d2_sheet;
+#[cfg(feature = "d2")]
 #[path = "md/d2_sizes.rs"]
 mod d2_sizes;
 #[cfg(feature = "d2")]
 #[path = "md/d2_slide.rs"]
 mod d2_slide;
+#[cfg(feature = "d2")]
+#[path = "md/d2_smil.rs"]
+mod d2_smil;
 #[cfg(feature = "d2")]
 #[path = "md/d2_spots.rs"]
 mod d2_spots;
@@ -108,6 +120,9 @@ mod d2_tie;
 #[cfg(feature = "d2")]
 #[path = "md/d2_tree.rs"]
 mod d2_tree;
+#[cfg(feature = "d2")]
+#[path = "md/d2_values.rs"]
+mod d2_values;
 #[cfg(feature = "d2")]
 #[path = "md/d2_ways.rs"]
 mod d2_ways;

@@ -407,7 +407,7 @@ impl Player {
                 assets: builder.assets,
                 bitmaps: builder.bitmaps,
                 kept: None,
-                shown: vec![0; builder.films.len()],
+                shown: vec![usize::MAX; builder.films.len()],
             }),
             films: builder.films,
             playing: Vec::new(),
@@ -631,8 +631,9 @@ impl Player {
     }
 
     fn frame(&self, film: usize, clock: u64) -> (usize, Option<u64>) {
-        let own = clock.saturating_sub(self.begins[film]);
-        self.films[film].1.at(own)
+        let moving = &self.films[film].1;
+        let (frame, next) = moving.at(clock.saturating_sub(self.begins[film]));
+        (if clock == 0 { moving.at_rest() } else { frame }, next)
     }
 
     fn turn_pictures(&self, film: &mut Film, clock: u64, scenes: &[usize]) {

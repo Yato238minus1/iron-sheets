@@ -1,4 +1,6 @@
+use super::d2_film::film;
 use super::d2_images::png;
+use d2_rs_core::CancellationToken;
 use d2_rs_scene::Asset;
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
@@ -10,6 +12,7 @@ use image::{
 use parking_lot::Mutex;
 use std::hash::BuildHasher;
 use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -25,25 +28,36 @@ pub(super) const FORGET: Duration = Duration::from_secs(60);
 pub(super) const GIF_LOOPS: [&[u8]; 2] = [b"NETSCAPE2.0", b"ANIMEXTS1.0"];
 
 pub struct Moving {
-    frames: Vec<Vec<u8>>,
+    pub frames: Vec<Vec<u8>>,
     pub size: [u32; 2],
-    ends: Vec<u64>,
-    turns: Option<u64>,
+    pub ends: Vec<u64>,
+    pub turns: Option<u64>,
+    pub lead: u64,
+    pub still: Option<Asset>,
 }
 
 impl Moving {
     pub fn at(&self, time: u64) -> (usize, Option<u64>) {
         let turn = self.turn();
-        if self.turns.is_some_and(|n| time / turn >= n) {
+        if self.turns.is_some_and(|n| time / turn.max(1) >= n) {
             return (self.ends.len() - 1, None);
         }
-        let time = time % turn;
+        let time = if time < turn {
+            time
+        } else {
+            self.lead + time.saturating_sub(self.lead) % turn.saturating_sub(self.lead).max(1)
+        };
         let i = self.ends.partition_point(|end| *end <= time);
-        (i, Some(self.ends[i] - time))
+        let i = i.min(self.ends.len() - 1);
+        (i, Some(self.ends[i].saturating_sub(time)))
     }
 
     pub fn turn(&self) -> u64 {
         self.ends[self.ends.len() - 1]
+    }
+
+    pub fn at_rest(&self) -> usize {
+        self.still.as_ref().map_or(0, |_| self.frames.len())
     }
 
     pub fn weight(&self) -> usize {
@@ -55,6 +69,9 @@ impl Moving {
     }
 
     pub fn asset(&self, frame: usize) -> Asset {
+        if let Some(still) = self.still.as_ref().filter(|_| frame == self.frames.len()) {
+            return still.clone();
+        }
         let [w, h] = self.size.map(i64::from);
         Asset::RasterAsset {
             mime_type: "image/png".into(),
@@ -67,16 +84,26 @@ impl Moving {
 }
 
 pub struct Budget {
-    until: Instant,
-    bytes: usize,
+    pub until: Instant,
+    pub bytes: usize,
+    cancel: CancellationToken,
 }
 
 impl Budget {
-    pub fn new() -> Self {
+    pub fn new(cancel: &CancellationToken) -> Self {
         Budget {
             until: Instant::now() + MAX_TIME,
             bytes: MAX_BYTES,
+            cancel: cancel.clone(),
         }
+    }
+
+    pub fn left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
+    pub fn goes_on(&self) -> bool {
+        !self.left().is_zero() && self.cancel.error().is_none()
     }
 }
 
@@ -138,8 +165,12 @@ fn opened(data: &[u8]) -> Option<(Reel<'_>, Orientation)> {
 }
 
 fn decoded(data: &[u8], side: f64, budget: &Budget) -> Option<Moving> {
-    if Instant::now() > budget.until {
+    if !budget.goes_on() {
         return None;
+    }
+    if guess_format(data).is_err() {
+        let film = || film(data, side, budget);
+        return catch_unwind(AssertUnwindSafe(film)).ok().flatten();
     }
     let (Reel { frames, turns }, turn) = opened(data)?;
     let mut out = Moving {
@@ -147,6 +178,8 @@ fn decoded(data: &[u8], side: f64, budget: &Budget) -> Option<Moving> {
         size: [0; 2],
         ends: Vec::new(),
         turns,
+        lead: 0,
+        still: None,
     };
     let (mut end, mut bytes) = (0, 0);
     for f in frames.map_while(Result::ok) {
@@ -162,7 +195,7 @@ fn decoded(data: &[u8], side: f64, budget: &Budget) -> Option<Moving> {
         }
         let data = png(&img)?;
         bytes += data.len();
-        if bytes > budget.bytes || out.ends.len() == MAX_FRAMES || Instant::now() > budget.until {
+        if bytes > budget.bytes || out.ends.len() == MAX_FRAMES || !budget.goes_on() {
             return None;
         }
         out.size = [img.width(), img.height()];
@@ -192,10 +225,10 @@ pub fn moving(data: &[u8], side: f64, budget: &mut Budget) -> Option<Arc<Moving>
     let found = match known {
         Some(m) => m,
         None => {
-            let whole = budget.bytes == MAX_BYTES;
+            let whole = budget.bytes == MAX_BYTES && budget.left() > MAX_TIME / 2;
             let made = decoded(data, side, budget).map(Arc::new);
             let entry = made.as_ref().map(Arc::downgrade).ok_or_else(Instant::now);
-            if entry.is_ok() || whole {
+            if entry.is_ok() || (whole && budget.cancel.error().is_none()) {
                 KNOWN.lock().push((key, entry));
             }
             made?

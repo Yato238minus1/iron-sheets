@@ -2,8 +2,10 @@ use super::d2_layers::{Levels, levels};
 use super::d2_moving::{Budget, Moving, moving};
 use super::d2_render::{Files, MAX_PICTURE_BYTES};
 use super::d2_scene::imported;
+use super::d2_sheet::crowded;
 use super::mermaid_render::usvg_options;
 use super::svgfonts;
+use d2_rs_core::CancellationToken;
 use d2_rs_scene::{Asset, AssetId};
 use d2_rs_scenebuild::{
     ImageAssetLimits, ImageKind, ImageResource, RasterImageResolver, UnrestrictedImageFiles,
@@ -70,7 +72,7 @@ pub fn load(
     wanted: &BTreeMap<String, f64>,
     files: &dyn Files,
     known: Option<&Pictures>,
-    motion: bool,
+    motion: Option<&CancellationToken>,
 ) -> Result<Pictures, String> {
     let most = MAX_PICTURE_BYTES as i64;
     let limits = ImageAssetLimits {
@@ -91,7 +93,7 @@ pub fn load(
     let share = MAX_PIXELS / wanted.len().clamp(1, MAX_PICTURES) as f64;
     let mut left = 4 * MAX_PIXELS as i64;
     let mut out = Pictures::new();
-    let mut budget = motion.then(Budget::new);
+    let mut budget = motion.map(Budget::new);
     for (source, side) in wanted.iter().take(MAX_PICTURES) {
         let picture = known.and_then(|k| k.get(source)).cloned().or_else(|| {
             let data = if source.starts_with("data:") {
@@ -126,6 +128,7 @@ fn half(side: f64) -> f64 {
 
 fn played(own: &ImageResource, film: Arc<Moving>) -> Option<Picture> {
     let first = resource(PNG, film.first().to_vec(), film.size);
+    let asset = film.asset(film.at_rest());
     Some(Picture {
         resource: ImageResource {
             decoded_bytes: first.decoded_bytes,
@@ -133,12 +136,21 @@ fn played(own: &ImageResource, film: Arc<Moving>) -> Option<Picture> {
         },
         levels: None,
         moving: Some(film),
+        asset,
         ..picture(first, None)?
     })
 }
 
+pub fn at_rest(svg: &str, side: f64) -> Option<Asset> {
+    let own = resource(SVG, svg.into(), [0, 0]);
+    Some(fitted(own, side * 2.0)?.asset)
+}
+
 fn fitted(own: ImageResource, side: f64) -> Option<Picture> {
     if own.kind == ImageKind::Svg {
+        if crowded(&own.data) {
+            return None;
+        }
         return picture(own.clone(), None).or_else(move || {
             let options = usvg_options(svgfonts::fonts());
             let tree = usvg::Tree::from_data(&own.data, &options).ok()?;
@@ -243,7 +255,7 @@ fn simpler(tree: &usvg::Tree) -> Vec<u8> {
     (first + &rest.collect::<String>()).into_bytes()
 }
 
-fn drawn(tree: &usvg::Tree, side: f64) -> Option<RgbaImage> {
+pub fn drawn(tree: &usvg::Tree, side: f64) -> Option<RgbaImage> {
     let (w, h) = (tree.size().width(), tree.size().height());
     let k = side as f32 / w.max(h);
     let at = |v: f32| ((v * k).round() as u32).max(1);

@@ -249,9 +249,55 @@ fn an_animated_drawing_stays_whole_in_an_exported_svg() {
     let src = PICTURE.replace("p.gif", "p.svg");
     let r = drawn(t.path(), &job(&src));
     assert_eq!(color(&r.image), Some(0), "at rest");
-    assert!(r.extras.film.is_none());
+    assert!(r.extras.film.is_some());
     let made = String::from_utf8(exported(t.path(), &src, Format::Svg)).unwrap();
     assert!(made.contains(&base64_of(svg.as_bytes())), "{made}");
+}
+
+const DRAWING: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><rect width='40' height='40' fill='#0000dc'><animate attributeName='fill' values='#dc0000;#00b400' calcMode='discrete' dur='0.6s' repeatCount='indefinite'/></rect></svg>";
+
+#[test]
+fn an_animated_drawing_moves_in_the_app_and_in_an_exported_gif() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("p.svg"), DRAWING).unwrap();
+    let src = PICTURE.replace("p.gif", "p.svg");
+    let r = drawn(t.path(), &job(&src));
+    assert_eq!(
+        color(&r.image),
+        Some(2),
+        "at rest it looks as without motion"
+    );
+    let quiet = drawn(t.path(), &still(&src));
+    assert!(quiet.extras.film.is_none());
+    assert_eq!(r.image, quiet.image);
+    let f = r.extras.film.clone().unwrap();
+    for (at, want) in [(1, 0), (299, 0), (301, 1), (599, 1), (601, 0), (60_301, 1)] {
+        assert_eq!(seen(&r, at), Some(want), "{at}");
+    }
+    assert_eq!(f.next_change(10 * MS), 290 * MS);
+    let made = exported(t.path(), &src, Format::Gif);
+    let frames = GifDecoder::new(std::io::Cursor::new(made)).unwrap();
+    let frames = frames.into_frames().collect_frames().unwrap();
+    let shown = frames.iter().map(|f| {
+        let img = f.buffer();
+        let size = [img.width() as usize, img.height() as usize];
+        color(&ColorImage::from_rgba_unmultiplied(size, img))
+    });
+    assert_eq!(shown.collect::<Vec<_>>(), [Some(0), Some(1)]);
+    let quiet = DRAWING.replace("animate ", "desc ");
+    std::fs::write(t.path().join("p.svg"), quiet).unwrap();
+    assert!(drawn(t.path(), &job(&src)).extras.film.is_none());
+}
+
+#[test]
+fn a_stopped_drawing_is_not_remembered_as_a_failure() {
+    use super::super::d2_moving::{Budget, moving};
+    let svg = DRAWING.replace("0.6s", "0.7s");
+    let stop = CancellationToken::default();
+    stop.cancel();
+    assert!(moving(svg.as_bytes(), 64.0, &mut Budget::new(&stop)).is_none());
+    let go = CancellationToken::default();
+    assert!(moving(svg.as_bytes(), 64.0, &mut Budget::new(&go)).is_some());
 }
 
 #[test]
@@ -335,8 +381,10 @@ fn many_large_gifs_all_have_a_place() {
         wanted.insert(name, 100.0);
     }
     let files = files_in(t.path());
+    let stop = CancellationToken::default();
     for motion in [false, true] {
-        let got = super::super::d2_images::load(&wanted, &*files, None, motion).unwrap();
+        let got =
+            super::super::d2_images::load(&wanted, &*files, None, motion.then_some(&stop)).unwrap();
         assert_eq!(got.len(), 5, "motion {motion}");
     }
 }
@@ -362,10 +410,20 @@ fn a_picture_that_plays_once_begins_with_the_board_that_brings_it() {
 fn a_picture_that_was_too_much_is_not_read_again_at_once() {
     use super::super::d2_moving::{Budget, moving};
     let many = gif(Some(Repeat::Infinite), &[20; 2100]);
-    assert!(moving(&many, 64.0, &mut Budget::new()).is_none());
+    assert!(moving(&many, 64.0, &mut Budget::new(&CancellationToken::default())).is_none());
     let began = Instant::now();
-    assert!(moving(&many, 64.0, &mut Budget::new()).is_none());
+    assert!(moving(&many, 64.0, &mut Budget::new(&CancellationToken::default())).is_none());
     assert!(began.elapsed() < Duration::from_millis(20));
+}
+
+#[test]
+fn a_picture_without_time_is_not_remembered_as_a_failure() {
+    use super::super::d2_moving::{Budget, moving};
+    let data = gif(Some(Repeat::Infinite), &[110, 120]);
+    let mut late = Budget::new(&CancellationToken::default());
+    late.until = Instant::now();
+    assert!(moving(&data, 64.0, &mut late).is_none());
+    assert!(moving(&data, 64.0, &mut Budget::new(&CancellationToken::default())).is_some());
 }
 
 #[test]

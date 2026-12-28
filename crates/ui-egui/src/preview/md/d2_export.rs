@@ -732,7 +732,7 @@ impl Reel {
         if let Some(e) = self.cancel.error() {
             return Err(e.to_string());
         }
-        Ok(self.player.paint(at, self.width)?.rgba)
+        Ok(self.player.paint(at.max(1), self.width)?.rgba)
     }
 
     fn sampled(&self, most: usize) -> Result<Vec<u8>, String> {

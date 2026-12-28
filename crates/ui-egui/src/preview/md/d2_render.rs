@@ -929,7 +929,8 @@ fn compile_text(
         let board = tree.get_board(&d2_tree::keys(&b.path)?);
         b.drawn = board.is_some_and(|t| !t.is_folder_only());
     }
-    let pictures = d2_images::load(&pictures, files.as_ref(), view.known, view.moving)?;
+    let motion = view.moving.then_some(cancel);
+    let pictures = d2_images::load(&pictures, files.as_ref(), view.known, motion)?;
     #[cfg(test)]
     options.asset_data.extend(
         pictures
