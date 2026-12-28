@@ -1,5 +1,6 @@
 use iron_sheets_core::tree::{TreeEntry, TreeRow};
-use std::path::Path;
+use rustc_hash::FxHashSet;
+use std::path::{Path, PathBuf};
 
 pub fn range(rows: &[TreeRow], from: &Path, to: &Path) -> Vec<TreeEntry> {
     let at = |p: &Path| rows.iter().position(|r| !r.skeleton && r.entry.path == p);
@@ -14,30 +15,60 @@ pub fn range(rows: &[TreeRow], from: &Path, to: &Path) -> Vec<TreeEntry> {
         .collect()
 }
 
-pub fn toggle(marked: &mut Vec<TreeEntry>, e: &TreeEntry) {
-    match marked.iter().position(|m| m.path == e.path) {
-        Some(i) => drop(marked.remove(i)),
-        None => marked.push(e.clone()),
-    }
+#[derive(Default)]
+pub struct Marks {
+    list: Vec<TreeEntry>,
+    paths: FxHashSet<PathBuf>,
 }
 
-pub fn outermost(marked: &[TreeEntry]) -> Vec<TreeEntry> {
-    marked
-        .iter()
-        .filter(|e| {
-            !marked
-                .iter()
-                .any(|o| o.path != e.path && e.path.starts_with(&o.path))
-        })
-        .cloned()
-        .collect()
+impl Marks {
+    pub fn list(&self) -> &[TreeEntry] {
+        &self.list
+    }
+
+    pub fn has(&self, path: &Path) -> bool {
+        self.paths.contains(path)
+    }
+
+    pub fn set(&mut self, mut list: Vec<TreeEntry>) {
+        self.paths.clear();
+        list.retain(|e| self.paths.insert(e.path.clone()));
+        self.list = list;
+    }
+
+    pub fn toggle(&mut self, e: &TreeEntry) {
+        if self.paths.remove(&e.path) {
+            self.list.retain(|m| m.path != e.path);
+        } else {
+            self.paths.insert(e.path.clone());
+            self.list.push(e.clone());
+        }
+    }
+
+    pub fn keep_shown(&mut self, rows: &[TreeRow]) {
+        if self.list.is_empty() {
+            return;
+        }
+        let shown = rows.iter().map(|r| r.entry.path.as_path());
+        let shown: FxHashSet<&Path> = shown.filter(|p| self.has(p)).collect();
+        let mut list = std::mem::take(&mut self.list);
+        list.retain(|m| shown.contains(m.path.as_path()));
+        self.set(list);
+    }
+
+    pub fn picked(&self, e: &TreeEntry) -> Vec<TreeEntry> {
+        if !self.has(&e.path) {
+            return vec![e.clone()];
+        }
+        let inside = |m: &&TreeEntry| m.path.ancestors().skip(1).any(|a| self.has(a));
+        self.list.iter().filter(|m| !inside(m)).cloned().collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use iron_sheets_core::FileKind;
-    use std::path::PathBuf;
 
     fn row(path: &str, depth: u16, is_dir: bool) -> TreeRow {
         TreeRow {
@@ -96,22 +127,51 @@ mod tests {
 
     #[test]
     fn toggle_adds_and_removes_one_entry() {
-        let mut m = Vec::new();
-        toggle(&mut m, &entry("/r/a", true));
-        toggle(&mut m, &entry("/r/b.md", false));
-        assert_eq!(paths(&m), ["/r/a", "/r/b.md"]);
-        toggle(&mut m, &entry("/r/a", true));
-        assert_eq!(paths(&m), ["/r/b.md"]);
+        let mut m = Marks::default();
+        m.toggle(&entry("/r/a", true));
+        m.toggle(&entry("/r/b.md", false));
+        assert_eq!(paths(m.list()), ["/r/a", "/r/b.md"]);
+        assert!(m.has(Path::new("/r/a")));
+        m.toggle(&entry("/r/a", true));
+        assert_eq!(paths(m.list()), ["/r/b.md"]);
+        assert!(!m.has(Path::new("/r/a")));
     }
 
     #[test]
-    fn outermost_drops_entries_inside_a_marked_folder() {
-        let m = [
+    fn picked_drops_entries_inside_a_marked_folder() {
+        let mut m = Marks::default();
+        let folder = entry("/r/a", true);
+        m.set(vec![
             entry("/r/a/x.md", false),
-            entry("/r/a", true),
+            folder.clone(),
             entry("/r/ab.md", false),
             entry("/r/a/sub", true),
-        ];
-        assert_eq!(paths(&outermost(&m)), ["/r/a", "/r/ab.md"]);
+        ]);
+        assert_eq!(paths(&m.picked(&folder)), ["/r/a", "/r/ab.md"]);
+        let other = entry("/r/c.md", false);
+        assert_eq!(paths(&m.picked(&other)), ["/r/c.md"], "not marked: alone");
+    }
+
+    #[test]
+    fn a_file_shown_under_two_roots_is_marked_once() {
+        let mut m = Marks::default();
+        let note = entry("/r/a/x.md", false);
+        m.set(vec![note.clone(), entry("/r/b.md", false), note.clone()]);
+        assert_eq!(paths(&m.picked(&note)), ["/r/a/x.md", "/r/b.md"]);
+        m.toggle(&note);
+        assert_eq!(paths(m.list()), ["/r/b.md"]);
+    }
+
+    #[test]
+    fn marks_of_rows_that_are_gone_are_dropped_in_order() {
+        let mut m = Marks::default();
+        m.set(vec![
+            entry("/r/c.md", false),
+            entry("/gone.md", false),
+            entry("/r/a", true),
+        ]);
+        m.keep_shown(&rows());
+        assert_eq!(paths(m.list()), ["/r/c.md", "/r/a"]);
+        assert!(!m.has(Path::new("/gone.md")));
     }
 }

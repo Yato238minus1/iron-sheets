@@ -616,8 +616,8 @@ fn prompt(
             .interact_size
             .y
             .max(ui.text_style_height(&egui::TextStyle::Body) + 2.0 * sp.button_padding.y);
-        let pitch = row_h + sp.item_spacing.y;
-        let view_h = list_h.min(pitch * 8.0);
+        let gap = sp.item_spacing.y;
+        let view_h = list_h.min((row_h + gap) * 8.0);
         let mut reveal = reveal_dirs;
         let typing = ui.memory(|m| m.has_focus(name_id) || m.has_focus(filter_id));
         if typing && !dir_shown.is_empty() {
@@ -703,7 +703,7 @@ fn prompt(
                     if let Some(off) = dir_shown
                         .iter()
                         .position(|&i| i == *dir_sel)
-                        .and_then(|row| crate::sidebar::outline::reveal(row, pitch, y, view_h))
+                        .and_then(|row| crate::sidebar::outline::reveal(row, row_h, gap, y, view_h))
                     {
                         area = area.vertical_scroll_offset(off);
                     }
@@ -1019,6 +1019,7 @@ impl FolderBrowser<'_> {
             usize::from(has_parent) + subdirs.len()
         };
         let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(20.0);
+        let gap = ui.spacing().item_spacing.y;
         let mut fb_sel: Option<usize> = ctx.data(|data| data.get_temp(fb_sel_id()));
         let mut fb_scroll_to: Option<f32> =
             ctx.data_mut(|data| data.remove_temp::<f32>(fb_scroll_to_id));
@@ -1057,8 +1058,7 @@ impl FolderBrowser<'_> {
                 move_focus_to_list = true;
             } else if up {
                 fb_sel = Some(n - 1);
-                let top = (n - 1) as f32 * row_h;
-                fb_scroll_to = Some((top + row_h - fb_view_h).max(0.0));
+                fb_scroll_to = Some((n as f32 * (row_h + gap) - gap - fb_view_h).max(0.0));
                 move_focus_to_list = true;
             }
         }
@@ -1113,12 +1113,12 @@ impl FolderBrowser<'_> {
                     },
                 );
             });
-            let page = ((fb_view_h / row_h).floor() as usize).max(1);
+            let page = ((fb_view_h / (row_h + gap)).floor() as usize).max(1);
             let keys = list_keys(ui, n, page, &mut fb_sel, path_id);
             if keys.moved {
                 fb_scroll_to = fb_sel
                     .and_then(|row| {
-                        crate::sidebar::outline::reveal(row, row_h, fb_scroll_y, fb_view_h)
+                        crate::sidebar::outline::reveal(row, row_h, gap, fb_scroll_y, fb_view_h)
                     })
                     .or(fb_scroll_to);
             }

@@ -325,8 +325,11 @@ fn planned_many(state: &mut CoreMut<'_>, group: Group, mut plan: Plan) {
             back.push((to, from));
         }
     }
-    if back.is_empty() {
+    let Some((last, _)) = back.last() else {
         return;
+    };
+    if dnd {
+        show_in_tree(state, last);
     }
     let done = Report {
         prefix: trn("Moved {n} item", "Moved {n} items", back.len()),
@@ -602,6 +605,9 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
         state.docs.remove(&to);
     }
     moved(state, &from, &to, dnd);
+    if dnd {
+        show_in_tree(state, &to);
+    }
     if reload {
         state.docs.reload_discarding(&to, state.waker.clone());
     }
@@ -678,11 +684,11 @@ fn moved(state: &mut CoreMut<'_>, from: &Path, to: &Path, dnd: bool) {
     state.copies.index_behind = true;
     state.modules.on_save(from);
     state.modules.on_save(to);
-    if dnd {
-        state.tree.set_expanded(&parent(to), true);
-        state.tree.reveal(to);
-        *state.reveal_request = Some(to.into());
-    }
+}
+
+fn show_in_tree(state: &mut CoreMut<'_>, to: &Path) {
+    state.tree.reveal(to);
+    *state.reveal_request = Some(to.into());
 }
 
 fn update_links(state: &mut CoreMut<'_>, plan: Arc<Plan>, update: bool, mut done: Report) {

@@ -1,4 +1,5 @@
 use crate::palette_model::{Nav, RowKind, unavailable};
+use crate::sidebar::outline::reveal;
 use crate::state::AppState;
 use egui::{
     Align2, Color32, Key, Modifiers, Sense, TextFormat, WidgetInfo, pos2, text::LayoutJob, vec2,
@@ -171,12 +172,9 @@ impl Palette {
             }
         });
         if moved {
-            let top = model.selected() as f32 * ROW_H;
-            if top < self.scroll_y {
-                self.scroll_to = Some(top);
-            } else if top + ROW_H > self.scroll_y + list_h {
-                self.scroll_to = Some(top + ROW_H - list_h);
-            }
+            let gap = ctx.global_style().spacing.item_spacing.y;
+            self.scroll_to =
+                reveal(model.selected(), ROW_H, gap, self.scroll_y, list_h).or(self.scroll_to);
         }
         match model.selected_file() {
             Some(p) if state.docs.get(p).is_none() => match &self.dwell {

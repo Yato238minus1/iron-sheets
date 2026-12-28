@@ -4909,6 +4909,7 @@ pub(crate) fn user_input(ctx: &egui::Context) -> bool {
     })
 }
 
+#[cfg(all(feature = "pdf", feature = "pdf-view"))]
 pub(crate) fn typed_anywhere(ctx: &egui::Context) -> bool {
     use egui::{Event, ImeEvent};
     ctx.input(|i| {

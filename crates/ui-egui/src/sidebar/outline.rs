@@ -88,8 +88,8 @@ pub(super) fn panel_keys(ui: &mut egui::Ui, id: egui::Id) -> PanelNav {
     })
 }
 
-pub(crate) fn reveal(row: usize, row_h: f32, scroll_y: f32, view_h: f32) -> Option<f32> {
-    let top = row as f32 * row_h;
+pub(crate) fn reveal(row: usize, row_h: f32, gap: f32, scroll_y: f32, view_h: f32) -> Option<f32> {
+    let top = row as f32 * (row_h + gap);
     let vh = view_h.max(row_h);
     if top < scroll_y {
         Some(top)
@@ -151,7 +151,8 @@ impl OutlinePanel {
         if let Some(s) = self.sel.as_mut() {
             *s = (*s).min(n - 1);
         }
-        let page = ((self.view_h / ROW_H).floor() as usize).max(1);
+        let gap = ui.spacing().item_spacing.y;
+        let page = ((self.view_h / (ROW_H + gap)).floor() as usize).max(1);
         let next_sel = match (nav.jump, nav.step) {
             (Some(Jump::Home), _) => Some(0),
             (Some(Jump::End), _) => Some(n - 1),
@@ -183,7 +184,7 @@ impl OutlinePanel {
         };
         if let Some(next) = next_sel {
             self.sel = Some(next);
-            self.scroll_to = reveal(next, ROW_H, self.scroll_y, self.view_h);
+            self.scroll_to = reveal(next, ROW_H, gap, self.scroll_y, self.view_h);
         }
         if nav.enter {
             if let Some(h) = self.sel.or(cur_head).and_then(|i| headings.get(i)) {

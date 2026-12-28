@@ -115,7 +115,7 @@ impl PluginsPanel {
         };
         if let Some(next) = next {
             self.sel = Some(next);
-            self.scroll_to = super::outline::reveal(next, ROW_H, self.scroll_y, self.view_h);
+            self.scroll_to = super::outline::reveal(next, ROW_H, 0.0, self.scroll_y, self.view_h);
         }
         if nav.enter {
             out.extend(

@@ -5,7 +5,7 @@ use egui::{Id, Sense, WidgetInfo, pos2, vec2};
 use iron_sheets_app_core::command::CopyHow;
 use iron_sheets_app_core::docs::DocStore;
 use iron_sheets_app_core::i18n::{fill, tr, trn};
-use iron_sheets_app_core::sidebar::tree_select;
+use iron_sheets_app_core::sidebar::tree_select::{self, Marks};
 use iron_sheets_core::FileKind;
 use iron_sheets_core::config::by_others;
 use iron_sheets_core::tree::{SortKey, TreeEntry, TreeRow, TreeSort};
@@ -25,7 +25,7 @@ pub struct FilesPanel {
     pub salt: u64,
     pub open_right: Option<PathBuf>,
     name_tag: bool,
-    marked: Vec<TreeEntry>,
+    marked: Marks,
     anchor: Option<PathBuf>,
     marks_gen: u64,
     gen_seen: u64,
@@ -36,6 +36,8 @@ pub struct FilesPanel {
     trashing: Option<Trashing>,
     pending_reveal: Option<PathBuf>,
     visible: std::ops::Range<usize>,
+    scroll_y: f32,
+    in_view: Vec<(usize, u16, PathBuf)>,
     hover: Option<(PathBuf, std::time::Instant)>,
     dates: RowDates,
     scroll_top: bool,
@@ -76,6 +78,10 @@ impl FilesPanel {
 
     pub fn visible_rows(&self) -> usize {
         self.visible.len()
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll_y
     }
 
     pub fn drag_name_tag(&self) -> bool {
@@ -301,18 +307,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
     let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
-    let rows_gen = state.tree.rows_gen();
-    if state.ui.files.marks_gen != rows_gen {
-        state.ui.files.marks_gen = rows_gen;
-        let rows = state.tree.rows();
-        state
-            .ui
-            .files
-            .marked
-            .retain(|m| rows.iter().any(|r| r.entry.path == m.path));
-    }
+    let pitch = row_h + ui.spacing().item_spacing.y;
     focus_after_trash(ui.ctx(), state);
-    let mut scroll_to = take_reveal(state, row_h);
+    let revealed = take_reveal(state);
+    let mut scroll_to = follow_rows(state, pitch);
+    let visible = &state.ui.files.visible;
+    if let Some(r) = revealed.filter(|r| *r < visible.start || r + 1 >= visible.end) {
+        scroll_to = Some((r as f32 - 3.0).max(0.0) * pitch);
+    }
     let ctx = ui.ctx().clone();
     let frame = ctx.cumulative_frame_nr();
     drag_upkeep(&mut state.ui.files, &ctx, frame);
@@ -435,12 +437,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         pending,
         ..Default::default()
     };
-    let vis = area
-        .show_viewport(ui, |ui, viewport| {
-            viewport_ui(ui, viewport, state, &f, &mut o)
-        })
-        .inner;
-    state.ui.files.visible = vis;
+    let rubber = ui.spacing().scroll.kinetic.rubber_band;
+    ui.spacing_mut().scroll.kinetic.rubber_band &= scroll_to.is_none();
+    let shown = area.show_viewport(ui, |ui, viewport| {
+        viewport_ui(ui, viewport, state, &f, &mut o)
+    });
+    ui.spacing_mut().scroll.kinetic.rubber_band = rubber;
+    let rows = state.tree.rows().iter().enumerate();
+    let in_view = rows.skip(shown.inner.start).take(shown.inner.len());
+    let in_view = in_view.filter(|(_, r)| f.block.is_none() && !r.skeleton && r.note.is_none());
+    state.ui.files.in_view = in_view
+        .map(|(i, r)| (i, r.depth, r.entry.path.clone()))
+        .collect();
+    state.ui.files.scroll_y = shown.state.clamped_offset().y;
+    state.ui.files.visible = shown.inner;
     state.ui.files.os_rect = Some((f.tree_rect, frame));
     let in_text = state.ui.editor.shows_tree_ghost(frame);
     drag_end(
@@ -479,7 +489,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     apply_marks(state, &ctx, o.clear_marks, o.mark.take());
     clip(state, &ctx, o.copy.take(), o.paste.take(), &mut o.out);
     if let Some((i, e, row)) = o.trash.take() {
-        let items = picked(&state.ui.files.marked, &e);
+        let items = state.ui.files.marked.picked(&e);
         let next = row_after_trash(state.tree.rows(), i, &items);
         if let Some(c) = trash_cmd(items, &f.roots) {
             let path = e.path;
@@ -488,7 +498,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
     if let Some(dirs) = o.go {
-        state.ui.files.marked.clear();
+        state.ui.files.marked = Marks::default();
         state.tree.set_focuses(dirs);
         state.ui.files.scroll_top = true;
     }
@@ -511,7 +521,7 @@ fn apply_marks(
     mark: Option<(TreeEntry, bool)>,
 ) {
     if clear {
-        state.ui.files.marked.clear();
+        state.ui.files.marked = Marks::default();
     }
     let Some((e, range)) = mark else {
         return;
@@ -520,17 +530,17 @@ fn apply_marks(
     let files = &mut state.ui.files;
     if range {
         let a = files.anchor.get_or_insert_with(|| e.path.clone());
-        files.marked = tree_select::range(rows, a, &e.path);
+        files.marked.set(tree_select::range(rows, a, &e.path));
     } else {
-        if files.marked.is_empty() {
+        if files.marked.list().is_empty() {
             if let Some(r) = files.anchor.as_ref().and_then(|a| {
                 rows.iter()
                     .find(|r| !r.skeleton && !r.is_root && r.entry.path == *a && *a != e.path)
             }) {
-                files.marked.push(r.entry.clone());
+                files.marked.toggle(&r.entry);
             }
         }
-        tree_select::toggle(&mut files.marked, &e);
+        files.marked.toggle(&e);
         files.anchor = Some(e.path);
     }
     ctx.request_repaint();
@@ -565,14 +575,6 @@ fn clip(
                 how: CopyHow::Paste,
             });
         }
-    }
-}
-
-fn picked(marked: &[TreeEntry], e: &TreeEntry) -> Vec<TreeEntry> {
-    if marked.iter().any(|m| m.path == e.path) {
-        tree_select::outermost(marked)
-    } else {
-        vec![e.clone()]
     }
 }
 
@@ -710,7 +712,39 @@ fn link_row(rows: &[TreeRow], target: &Path) -> Option<PathBuf> {
         .map(|r| r.entry.path.clone())
 }
 
-fn take_reveal(state: &mut AppState, row_h: f32) -> Option<f32> {
+fn follow_rows(state: &mut AppState, pitch: f32) -> Option<f32> {
+    let _ = state.tree.rows();
+    let rows_gen = state.tree.rows_gen();
+    let files = &mut state.ui.files;
+    if files.marks_gen == rows_gen {
+        return None;
+    }
+    files.marks_gen = rows_gen;
+    let rows = state.tree.rows();
+    files.marked.keep_shown(rows);
+    if files.scroll_y <= 0.0 {
+        return None;
+    }
+    let was = files
+        .in_view
+        .iter()
+        .map(|(i, d, p)| ((*d, p.as_os_str()), *i));
+    let was: FxHashMap<_, _> = was.collect();
+    let shift = rows.iter().enumerate().filter_map(|(i, r)| {
+        let was = was.get(&(r.depth, r.entry.path.as_os_str()))?;
+        Some((*was, i as isize - *was as isize))
+    });
+    let mut shift: Vec<(usize, isize)> = shift.collect();
+    shift.sort_unstable();
+    let shared = |s: isize| s == 0 || shift.iter().filter(|(_, o)| *o == s).count() > 1;
+    let top = shift.iter().find(|(_, s)| shared(*s)).or(shift.first());
+    let shift = top?.1;
+    let visible = &mut files.visible;
+    *visible = visible.start.saturating_add_signed(shift)..visible.end.saturating_add_signed(shift);
+    (shift != 0).then_some((files.scroll_y + shift as f32 * pitch).max(0.0))
+}
+
+fn take_reveal(state: &mut AppState) -> Option<usize> {
     if let Some(p) = state.reveal_request.take() {
         state.ui.files.pending_reveal = Some(p);
     }
@@ -726,9 +760,7 @@ fn take_reveal(state: &mut AppState, row_h: f32) -> Option<f32> {
             state.ui.files.clicked_dir = Some(p.clone());
             state.ui.files.pending_focus = Some((p, 4));
         }
-        if r < state.ui.files.visible.start || r + 1 >= state.ui.files.visible.end {
-            return Some((r as f32 - 3.0).max(0.0) * row_h);
-        }
+        return Some(r);
     } else if !state.tree.has_pending_loads() {
         state.ui.files.pending_reveal = None;
     }
@@ -795,8 +827,8 @@ fn drag_out(state: &mut AppState, ctx: &egui::Context) {
 }
 
 fn row_after_trash(rows: &[TreeRow], at: usize, gone: &[TreeEntry]) -> Option<PathBuf> {
-    let stays =
-        |r: &&TreeRow| !r.skeleton && !gone.iter().any(|g| r.entry.path.starts_with(&g.path));
+    let gone: FxHashSet<&Path> = gone.iter().map(|g| g.path.as_path()).collect();
+    let stays = |r: &&TreeRow| !r.skeleton && !r.entry.path.ancestors().any(|a| gone.contains(a));
     let (before, after) = rows.split_at(at);
     let next = after.iter().find(stays);
     next.or_else(|| before.iter().rev().find(stays))
@@ -1275,7 +1307,7 @@ fn item_row(
     }
     let selected = f.active.as_ref() == Some(&e.path)
         || (row.folder_note.is_some() && row.folder_note == f.active)
-        || files.marked.iter().any(|m| m.path == e.path);
+        || files.marked.has(&e.path);
     let is_active_dir = e.is_dir && f.active_dir.as_ref() == Some(&e.path);
     let (git_badge, git_dot, git_desc, is_ignored) = f.git_mark(ui, &e.path, e.is_dir);
     resp.widget_info(|| {
@@ -1329,7 +1361,13 @@ fn item_row(
     }
     if resp.has_focus() {
         o.keyboard = true;
-        let (key, extend) = row_keys(ui, resp.id, f.has_focus_dir, !files.marked.is_empty(), o);
+        let (key, extend) = row_keys(
+            ui,
+            resp.id,
+            f.has_focus_dir,
+            !files.marked.list().is_empty(),
+            o,
+        );
         let (del, copy, paste) = ui.input_mut(|i| {
             let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
             let paste = i
@@ -1346,12 +1384,7 @@ fn item_row(
             o.trash = Some((i, e.clone(), resp.id));
         }
         if copy {
-            o.copy = Some(
-                picked(&files.marked, e)
-                    .into_iter()
-                    .map(|e| e.path)
-                    .collect(),
-            );
+            o.copy = Some(files.marked.picked(e).into_iter().map(|e| e.path).collect());
         }
         if paste {
             o.paste = Some(dir_of(e));
@@ -1474,7 +1507,7 @@ fn start_drag(
     roots: &[PathBuf],
 ) {
     if files.drag.is_none() && drag_moved(ctx, resp, rect) {
-        let items = picked(&files.marked, e);
+        let items = files.marked.picked(e);
         let lead = items
             .iter()
             .find(|m| e.path.starts_with(&m.path) && !roots.contains(&m.path))
@@ -1775,13 +1808,11 @@ fn row_click(
         o.clear_marks = true;
         files.anchor = Some(e.path.clone());
     }
-    if enter
-        && files.marked.iter().any(|m| m.path == e.path)
-        && files.marked.iter().any(|m| !m.is_dir)
-    {
+    if enter && files.marked.has(&e.path) && files.marked.list().iter().any(|m| !m.is_dir) {
         o.out.extend(
             files
                 .marked
+                .list()
                 .iter()
                 .filter(|m| !m.is_dir)
                 .map(|m| Command::OpenPath {
@@ -1979,10 +2010,10 @@ fn key_nav(
         let files = &mut state.ui.files;
         if extend {
             let a = files.anchor.get_or_insert(path);
-            files.marked = tree_select::range(rows, a, &t);
+            files.marked.set(tree_select::range(rows, a, &t));
         } else {
             files.anchor = Some(t.clone());
-            files.marked.clear();
+            files.marked = Marks::default();
         }
         files.pending_focus = Some((t.clone(), 4));
         state.reveal_request = Some(t);
@@ -2177,12 +2208,12 @@ impl TreeFrame {
         resp: &egui::Response,
         e: &TreeEntry,
         root_idx: Option<usize>,
-        marked: &[TreeEntry],
+        marked: &Marks,
         o: &mut TreeOut,
     ) {
         let dir_for_new = dir_of(e);
         crate::anim::context_menu(resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-            let items = picked(marked, e);
+            let items = marked.picked(e);
             let mut extra: Vec<Command> = Vec::new();
             let open_external = |ui: &mut egui::Ui, o: &mut TreeOut| {
                 if ui.button(tr("Open in default app")).clicked() {

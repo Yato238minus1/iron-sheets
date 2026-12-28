@@ -235,3 +235,22 @@ fn a_journal_read_error_is_shown_with_retry_and_not_retried_every_frame() {
             .is_some()
     );
 }
+
+#[test]
+fn the_end_key_shows_the_oldest_step_of_a_long_history() {
+    let fx = Fx::new();
+    std::fs::write(fx.notes().join("H.md"), "x\n").unwrap();
+    let (mut h, p) = open(&fx, "H.md");
+    edit(&mut h, &p, 0..0, "the first and longest step\n");
+    for _ in 0..80 {
+        edit(&mut h, &p, 0..0, "step\n");
+    }
+    show_history(&mut h);
+    st(&mut h).focus_sidebar = true;
+    settle(&mut h);
+    assert!(!row(&h, |l| l.contains("+27 -0")), "a long list");
+    h.key_press(Key::End);
+    settle(&mut h);
+    let last = h.get_by_label_contains("+27 -0").rect();
+    assert!(h.ctx.content_rect().contains_rect(last), "{last}");
+}

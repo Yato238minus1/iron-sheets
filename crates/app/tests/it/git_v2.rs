@@ -1121,3 +1121,30 @@ fn git_file_history_shows_a_failed_state_for_a_note_outside_a_repo() {
             .is_some()));
     shot(&mut h, "git_history_empty");
 }
+
+#[test]
+fn the_end_key_shows_the_last_of_many_changes() {
+    if !has_git() {
+        return;
+    }
+    let fx = Fx::new();
+    let notes = fx.notes();
+    init_repo(&notes);
+    for n in 0..200 {
+        std::fs::write(notes.join(format!("zz{n:03}.md")), "").unwrap();
+    }
+    let mut h = harness(fx.opts(vec![notes]));
+    assert!(wait(&mut h, 10, |h| availability(h) == GitAvailability::Ready));
+    open_git_panel(&mut h);
+    st(&mut h).focus_sidebar = true;
+    settle(&mut h);
+    assert!(
+        h.query_by_label_contains("zz199.md").is_none(),
+        "a long list"
+    );
+    h.key_press(egui::Key::End);
+    settle(&mut h);
+    let mut last = h.query_all_by_label_contains("zz199.md");
+    let screen = h.ctx.content_rect();
+    assert!(last.any(|n| screen.contains_rect(n.rect())));
+}

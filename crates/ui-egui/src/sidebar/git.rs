@@ -593,7 +593,8 @@ impl GitPanel {
         let pid_focused = ui.memory(|m| m.has_focus(pid));
         let space = pid_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space));
         let del = pid_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
-        let page = ((self.view_h / ROW_H).floor() as usize).max(1);
+        let gap = ui.spacing().item_spacing.y;
+        let page = ((self.view_h / (ROW_H + gap)).floor() as usize).max(1);
         let next = match (nav.jump, nav.step) {
             (Some(Jump::Home), _) => step_file(&self.rows, None, 1),
             (Some(Jump::End), _) => step_file(&self.rows, None, -1),
@@ -615,7 +616,7 @@ impl GitPanel {
         };
         if let Some(i) = next {
             self.sel = Some(i);
-            self.scroll_to = reveal(i, ROW_H, self.scroll_y, self.view_h);
+            self.scroll_to = reveal(i, ROW_H, gap, self.scroll_y, self.view_h);
         }
         let mut ask = None;
         if let Some(Row::File {

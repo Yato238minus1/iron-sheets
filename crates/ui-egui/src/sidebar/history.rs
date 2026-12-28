@@ -84,7 +84,8 @@ impl HistoryPanel {
         if let Some(s) = self.sel.as_mut() {
             *s = (*s).min(n.saturating_sub(1));
         }
-        let page = ((self.view_h / ROW_H).floor() as usize).max(1);
+        let gap = ui.spacing().item_spacing.y;
+        let page = ((self.view_h / (ROW_H + gap)).floor() as usize).max(1);
         let at = self.sel.unwrap_or(0);
         let next = match (nav.jump, nav.step) {
             _ if n == 0 => None,
@@ -98,7 +99,7 @@ impl HistoryPanel {
         };
         if let Some(i) = next {
             self.sel = Some(i);
-            self.scroll_to = reveal(i, ROW_H, self.scroll_y, self.view_h);
+            self.scroll_to = reveal(i, ROW_H, gap, self.scroll_y, self.view_h);
         }
         Nav {
             sel: self.sel,
