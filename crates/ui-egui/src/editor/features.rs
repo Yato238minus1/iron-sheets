@@ -1,5 +1,8 @@
 #[path = "ctxmenu.rs"]
 pub(crate) mod ctxmenu;
+#[cfg(feature = "d2")]
+#[path = "d2_ide.rs"]
+mod d2_ide;
 #[path = "find.rs"]
 mod find;
 pub(crate) use find::PreviewFind;
@@ -32,6 +35,8 @@ pub struct EditorFeatures {
     math: math_popup::MathPopup,
     #[cfg(feature = "typst")]
     typst: typst_ide::TypstIde,
+    #[cfg(feature = "d2")]
+    d2: d2_ide::D2Ide,
     pasting: paste_image::Pasting,
     menu_at: usize,
     #[cfg(feature = "spell")]
@@ -117,6 +122,17 @@ fn finish_paste(state: &mut AppState, d: paste_image::Done) {
             &[("name", &name)],
         ));
     }
+}
+
+fn complete_pressed(ui: &Ui, state: &AppState) -> bool {
+    ui.input_mut(|i| {
+        let hit = crate::keys_egui::editor_pressed(&state.keymap, i, "editor.complete");
+        if hit && (i.modifiers.ctrl || i.modifiers.command) {
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Text(t) if t == " " || t == "\0"));
+        }
+        hit
+    })
 }
 
 fn apply(state: &mut AppState, ti: usize, op: EditOp) -> Option<u64> {
@@ -316,6 +332,11 @@ pub fn note_link_at(text: &str, at: usize) -> Option<String> {
 }
 
 impl EditorFeatures {
+    #[cfg(feature = "d2")]
+    pub fn d2_problems(&self, version: u64) -> &[iron_sheets_app_core::d2::Problem] {
+        self.d2.problems(version)
+    }
+
     pub(crate) fn find_model(&self) -> &crate::editor::find_model::FindModel {
         &self.find.model
     }
@@ -489,14 +510,7 @@ impl EditorFeatures {
         let kind = doc.kind;
         #[cfg(feature = "typst")]
         if kind == FileKind::Typst {
-            let manual = ui.input_mut(|i| {
-                let hit = crate::keys_egui::editor_pressed(&state.keymap, i, "editor.complete");
-                if hit && (i.modifiers.ctrl || i.modifiers.command) {
-                    i.events
-                        .retain(|e| !matches!(e, egui::Event::Text(t) if t == " " || t == "\0"));
-                }
-                hit
-            });
+            let manual = complete_pressed(ui, state);
             if let Some(r) = self
                 .typst
                 .stop_key(ui, state.tabs.tabs[ti].sel.ranges().len())
@@ -512,6 +526,17 @@ impl EditorFeatures {
             self.wiki.close();
             self.math.close();
             return;
+        }
+        #[cfg(feature = "d2")]
+        if self.d2.active() || d2_ide::D2Ide::wants(state, ti) {
+            let manual = kind == FileKind::D2 && complete_pressed(ui, state);
+            if let Some(op) = self.d2.keys(ui, state, ti, manual) {
+                if let Some(ver) = apply(state, ti, op) {
+                    self.d2.applied(ver);
+                    self.wiki.note_doc(&path, ver);
+                }
+                return;
+            }
         }
         if kind != FileKind::Markdown {
             self.wiki.close();
@@ -546,14 +571,11 @@ impl EditorFeatures {
             return;
         }
 
-        let manual = ui.input_mut(|i| {
-            let hit = crate::keys_egui::editor_pressed(&state.keymap, i, "editor.complete");
-            if hit && (i.modifiers.ctrl || i.modifiers.command) {
-                i.events
-                    .retain(|e| !matches!(e, egui::Event::Text(t) if t == " " || t == "\0"));
-            }
-            hit
-        });
+        let manual = complete_pressed(ui, state);
+        #[cfg(feature = "d2")]
+        if manual && d2_ide::D2Ide::wants(state, ti) {
+            self.d2.keys(ui, state, ti, true);
+        }
         self.wiki.set_focused(id);
         self.wiki
             .sync_range(state, &doc.text, &sel, &path, doc.version, manual);
@@ -666,7 +688,7 @@ impl EditorFeatures {
             super::view::paint_range(
                 &ui.painter_at(out.viewport),
                 canvas,
-                visible,
+                visible.start..visible.end,
                 start..end,
                 fill,
                 0.0,
@@ -705,13 +727,31 @@ impl EditorFeatures {
                 ui.memory_mut(|m| m.request_focus(id));
             }
         }
+        #[cfg(feature = "d2")]
+        {
+            let focused = ui.memory(|m| m.has_focus(id));
+            let painter = ui.painter_at(out.viewport);
+            let mut paint = |r: Range<usize>, c| {
+                super::view::paint_range(&painter, canvas, visible.clone(), r, c, 0.0);
+            };
+            if let Some(op) = self.d2.after(ui, state, ti, out, &mut paint, focused)
+                && let Some(ver) = apply(state, ti, op)
+            {
+                self.d2.applied(ver);
+                self.wiki.note_doc(&path, ver);
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
         ctxmenu::show(ui, state, ti, out, &mut self.menu_at);
         #[cfg(feature = "spell")]
         ctxmenu::spell_fix(ui, state, ti, out, &mut self.spell_fix);
         let Some(doc) = state.docs.get(&path) else {
             return;
         };
-        if matches!(doc.kind, FileKind::Other | FileKind::Svg | FileKind::Html) {
+        if matches!(
+            doc.kind,
+            FileKind::Other | FileKind::Svg | FileKind::Html | FileKind::D2
+        ) {
             return;
         }
         let (cmd, shift, clicked, middle, pos) = ui.input(|i| {

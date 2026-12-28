@@ -338,3 +338,142 @@ fn the_folder_of_an_embedded_note_decides_its_trust() {
     assert_eq!(st(&mut h).remote_images.get(&other), None);
     assert_eq!(s.hits.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(feature = "d2")]
+#[test]
+fn a_web_picture_in_a_diagram_loads_from_the_preview_live_and_the_viewer() {
+    let greens = |h: &mut H, view: &str| {
+        let img = image::open(shot(h, &format!("d2-web-{view}"))).expect("png");
+        let img = img.into_rgba8();
+        let green = |p: &&image::Rgba<u8>| p.0[..3] == [40, 160, 90];
+        img.pixels().filter(green).count()
+    };
+    for view in ["preview", "live", "viewer"] {
+        let s = serve(64, 64);
+        let fx = Fx::new();
+        let text = format!(
+            "Start\n\n```d2\na: Aaa {{icon: {}/logo.png}}\n```\n",
+            s.base
+        );
+        let mode = match view {
+            "live" => ViewMode::Live,
+            _ => ViewMode::Preview,
+        };
+        let (mut h, _) = open(&fx, &text, mode, false);
+        if view != "live" {
+            wait(&mut h, "the line", |h| hit(h, "diagram-ask").is_some());
+        }
+        if view == "viewer" {
+            let pic = hit(&mut h, "diagram").expect("a diagram");
+            h.hover_at(pic.center());
+            wait(&mut h, "a button", |h| hit(h, "view-fullscreen").is_some());
+            let full = hit(&mut h, "view-fullscreen").expect("a button");
+            click_at(&mut h, full.center());
+        }
+        if view == "preview" {
+            let at = hit(&mut h, "diagram-ask").expect("a line");
+            click_at(&mut h, at.left_center() + egui::vec2(8.0, 0.0));
+        } else {
+            let line = "logo.png (load from";
+            wait(&mut h, "the line", |h| {
+                h.query_by_label_contains(line).is_some()
+            });
+            settle(&mut h);
+            assert_eq!(greens(&mut h, view), 0);
+            h.get_by_label_contains(line).click();
+        }
+        wait(&mut h, "question", |h| st(h).dialogs.current.is_some());
+        settle(&mut h);
+        shot(&mut h, &format!("d2-web-{view}-question"));
+        choose(&mut h, "Load");
+        wait(&mut h, "the picture", |h| greens(h, view) > 100);
+        settle(&mut h);
+        assert!(h.query_by_label_contains("logo.png").is_none(), "{view}");
+    }
+}
+
+#[cfg(feature = "d2")]
+#[test]
+fn an_export_holds_the_web_pictures_of_the_preview_and_names_the_others() {
+    let s = serve(64, 64);
+    let fx = Fx::new();
+    let url = format!("{}/logo.png", s.base);
+    let text = format!("Start\n\n```d2\na: Aaa {{icon: {url}}}\n```\n");
+    let (mut h, p) = open(&fx, &text, ViewMode::Preview, false);
+    let greens = |p: &Path| {
+        let img = image::open(p).expect("png").into_rgba8();
+        let green = |p: &&image::Rgba<u8>| p.0[..3] == [40, 160, 90];
+        img.pixels().filter(green).count()
+    };
+    let export = |h: &mut H, format: &str, file: &str| {
+        if let Some(t) = st(h).tabs.active_tab_mut() {
+            t.cursor = Some(20..20);
+        }
+        st(h).commands.push(Command::ExportD2);
+        wait(h, "dialog", |h| h.query_by_label(format).is_some());
+        settle(h);
+        h.get_by_label(format).click();
+        settle(h);
+        h.get_by_label("Export...").click();
+        let file = p.with_file_name(file);
+        wait(h, "message", |h| {
+            let said = |m: &str| m.contains("Exported") && m.contains(&*file.to_string_lossy());
+            st(h).status.msgs.iter().any(|m| said(&m.text))
+        });
+        let last = st(h).status.msgs.iter().rev();
+        let last = last
+            .map(|m| m.text.clone())
+            .find(|m| m.contains("Exported"));
+        (file, last.unwrap_or_default())
+    };
+    wait(&mut h, "the line", |h| hit(h, "diagram-ask").is_some());
+    let (png, said) = export(&mut h, "PNG", "Remote.png");
+    assert_eq!(greens(&png), 0);
+    assert!(said.contains(&url), "{said}");
+    let (_, said) = export(&mut h, "SVG", "Remote.svg");
+    assert!(said.contains(&url), "{said}");
+    assert_eq!(s.hits.load(Ordering::SeqCst), 0, "nothing is fetched");
+
+    let at = hit(&mut h, "diagram-ask").expect("a line");
+    click_at(&mut h, at.left_center() + egui::vec2(8.0, 0.0));
+    choose(&mut h, "Load");
+    wait(&mut h, "the picture", |h| ready(h, &url));
+    settle(&mut h);
+    let (png, said) = export(&mut h, "PNG", "Remote 1.png");
+    assert!(greens(&png) > 100);
+    assert!(!said.contains(&url), "{said}");
+    let (svg, said) = export(&mut h, "SVG", "Remote 1.svg");
+    let svg = std::fs::read_to_string(svg).expect("svg");
+    assert!(svg.contains("data:image/png;base64"), "{svg}");
+    assert!(!svg.contains(&url) && !said.contains(&url), "{said}");
+}
+
+#[cfg(feature = "d2")]
+#[test]
+fn a_diagram_in_live_keeps_its_shape_while_its_pictures_are_missing() {
+    let fx = Fx::new();
+    let icon = |i| format!("a{i}: {{icon: http://127.0.0.1:9/{i}.png}}\n");
+    let icons: String = (0..9).map(icon).collect();
+    let row = (0..9).map(|i| format!("a{i}")).collect::<Vec<_>>();
+    let row = row.join(" -> ");
+    let text = format!("Start\n\n```d2\ndirection: right\n{icons}{row}\n```\n");
+    let (mut h, _) = open(&fx, &text, ViewMode::Live, false);
+    wait(&mut h, "the lines", |h| {
+        h.query_all_by_label_contains("(load from").count() == 9
+    });
+    settle(&mut h);
+    let textures = h.ctx.tex_manager();
+    let textures = textures.read();
+    let pictures = h.output().shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Mesh(m) if m.texture_id != Default::default() => Some(m),
+        _ => None,
+    });
+    let widest = pictures.max_by_key(|m| m.calc_bounds().width() as u32);
+    let widest = widest.expect("a diagram");
+    let [w, h] = textures
+        .meta(widest.texture_id)
+        .expect("its size")
+        .resolution;
+    let ratio = widest.calc_bounds().aspect_ratio() * h as f32 / w as f32;
+    assert!((ratio - 1.0).abs() < 0.02, "stretched by {ratio}");
+}

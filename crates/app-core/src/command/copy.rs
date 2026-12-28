@@ -391,6 +391,7 @@ fn is_embed(p: &Path) -> bool {
         iron_sheets_core::FileKind::from_path(p),
         iron_sheets_core::FileKind::Image
             | iron_sheets_core::FileKind::Svg
+            | iron_sheets_core::FileKind::D2
             | iron_sheets_core::FileKind::Excalidraw
     )
 }

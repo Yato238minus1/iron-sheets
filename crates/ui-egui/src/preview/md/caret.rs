@@ -173,14 +173,21 @@ pub fn locate(
                     return Some(Mark::Path(
                         edge.points
                             .iter()
-                            .map(|p| pos2(bx + p.x, by + p.y))
+                            .map(|p| pos2(bx + d.dx + p.x, by + p.y))
                             .collect(),
                     ));
                 }
             }
+            let shape = |s: &&super::mermaid::Spot| s.line == Some(n) && ls >= body;
+            if label.is_none_or(|(k, s, e, _)| {
+                (col < s || col > e) && d.label_edges.get(k).copied().flatten() != Some(n)
+            }) && let Some(s) = d.spots.iter().find(shape)
+            {
+                return Some(Mark::Outline(s.rect.translate(vec2(bx + d.dx, by))));
+            }
             let Some((k, s, e, off)) = label else {
                 return Some(Mark::Outline(Rect::from_min_size(
-                    pos2(bx, by + d.bar),
+                    pos2(bx + d.dx, by + d.bar),
                     d.size,
                 )));
             };
@@ -190,7 +197,7 @@ pub fn locate(
                 off + align(&line[s..(at - ls).clamp(s, e)], &shown),
             ));
             Some(Mark::Caret(Rect::from_min_size(
-                pos2(bx + p.x, by + p.y) + r.min.to_vec2(),
+                pos2(bx + d.dx + p.x, by + p.y) + r.min.to_vec2(),
                 vec2(1.5, r.height()),
             )))
         }

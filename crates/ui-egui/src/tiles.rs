@@ -81,6 +81,16 @@ pub fn split(img: ColorImage, side: usize) -> Tiled<ColorImage> {
     Tiled { size, parts }
 }
 
+impl Tiled<TextureHandle> {
+    pub fn whole(t: TextureHandle) -> Self {
+        let [w, h] = t.resolution();
+        Tiled {
+            size: [w, h],
+            parts: vec![([0, 0, w, h], t)],
+        }
+    }
+}
+
 impl<T> Tiled<T> {
     pub fn layout(&self, rect: Rect) -> impl Iterator<Item = (Rect, &T)> {
         let [w, h] = self.size.map(|v| v.max(1) as f32);
@@ -110,9 +120,13 @@ impl Tiled<ColorImage> {
 
 impl Tiled<TextureHandle> {
     pub fn paint(&self, painter: &Painter, rect: Rect) {
+        self.paint_tinted(painter, rect, Color32::WHITE);
+    }
+
+    pub fn paint_tinted(&self, painter: &Painter, rect: Rect, tint: Color32) {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         for (r, t) in self.layout(rect) {
-            painter.image(t.id(), r, uv, Color32::WHITE);
+            painter.image(t.id(), r, uv, tint);
         }
     }
 }

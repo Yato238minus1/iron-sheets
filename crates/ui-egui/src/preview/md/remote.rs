@@ -11,7 +11,7 @@ use iron_sheets_app_core::remote_images::{RemoteImage, RemoteImages};
 use iron_sheets_core::{config::AppConfig, paths::AppDirs};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RemoteLook {
     Image(PathBuf),
     Ask,
@@ -96,6 +96,22 @@ impl ImageCache {
     pub(crate) fn remote_look(&mut self, _: &str, _: &Path) -> Option<RemoteLook> {
         None
     }
+
+    #[cfg(feature = "d2")]
+    pub(crate) fn web_pictures(
+        &mut self,
+        note: &Path,
+    ) -> std::collections::BTreeMap<String, PathBuf> {
+        #[cfg(feature = "remote-images")]
+        let known = self.remote.images.known();
+        #[cfg(not(feature = "remote-images"))]
+        let known = Vec::<String>::new();
+        let look = |u: String| match self.remote_look(&u, note)? {
+            RemoteLook::Image(p) => Some((u, p)),
+            _ => None,
+        };
+        known.into_iter().filter_map(look).collect()
+    }
 }
 
 impl RemoteLook {
@@ -120,6 +136,11 @@ impl RemoteLook {
         };
         let host = iron_sheets_md::url_host(url);
         fill(text, &[("name", name), ("host", host)])
+    }
+
+    pub(crate) fn line_text(&self, url: &str) -> String {
+        let name = url.rsplit('/').next().unwrap_or("");
+        self.inline_text(url, &iron_sheets_md::embed::percent_decode(name))
     }
 
     pub(crate) fn tip(&self, url: &str) -> String {
@@ -148,6 +169,31 @@ pub(crate) fn box_size(want: Option<iron_sheets_md::ImageSize>, w: f32) -> Vec2 
     match want {
         Some(_) => image_size([16, 9], want, w),
         None => vec2(w.min(320.0), 120.0),
+    }
+}
+
+pub(crate) fn line(
+    ui: &egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    (look, url): (&RemoteLook, &str),
+    note: &Path,
+) -> Option<Command> {
+    let font = egui::FontId::new(rect.height() * 0.6, crate::theme::families().preview);
+    let color = ui.visuals().hyperlink_color;
+    let mut job = egui::text::LayoutJob::simple_singleline(look.line_text(url), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+    let g = ui.painter().layout_job(job);
+    let at = rect.left_center() - vec2(0.0, g.size().y / 2.0);
+    let resp = ui.interact(Rect::from_min_size(at, g.size()), id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, g.text()));
+    ui.painter().galley(at, g, color);
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(look.tip(url));
+    match resp.clicked() {
+        true => look.clicked(url, note),
+        false => look.auto_load(url, note),
     }
 }
 

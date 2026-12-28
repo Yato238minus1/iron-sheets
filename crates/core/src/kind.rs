@@ -13,6 +13,7 @@ pub enum FileKind {
     Html,
     Sheet,
     Document,
+    D2,
 }
 
 fn strip_excalidraw_md(name: &str) -> Option<&str> {
@@ -68,6 +69,8 @@ impl FileKind {
             #[cfg(feature = "excalidraw")]
             b"excalidraw" => FileKind::Excalidraw,
             b"png" | b"jpg" | b"jpeg" | b"gif" | b"webp" | b"bmp" => FileKind::Image,
+            #[cfg(feature = "d2")]
+            b"d2" => FileKind::D2,
             #[cfg(feature = "svg")]
             b"svg" => FileKind::Svg,
             #[cfg(not(feature = "svg"))]
@@ -100,7 +103,7 @@ impl FileKind {
 pub fn code_lang(path: &Path, first_line: &str) -> Option<String> {
     if !matches!(
         FileKind::from_path(path),
-        FileKind::Other | FileKind::Svg | FileKind::Html
+        FileKind::Other | FileKind::Svg | FileKind::Html | FileKind::D2
     ) {
         return None;
     }
@@ -221,6 +224,22 @@ mod tests {
             assert_eq!(code_lang(Path::new("a.svg"), "<svg>"), None);
         }
         assert!(!FileKind::Svg.is_note());
+    }
+
+    #[test]
+    fn d2_files_are_text_with_a_preview_only_with_the_feature() {
+        let k = FileKind::from_path(Path::new("dir/Arch.D2"));
+        let want = if cfg!(feature = "d2") {
+            FileKind::D2
+        } else {
+            FileKind::Other
+        };
+        assert_eq!(k, want);
+        assert_eq!(
+            code_lang(Path::new("Arch.D2"), "a -> b").as_deref(),
+            Some("d2")
+        );
+        assert!(!k.is_note() && !k.is_viewed());
     }
 
     #[cfg(feature = "excalidraw")]

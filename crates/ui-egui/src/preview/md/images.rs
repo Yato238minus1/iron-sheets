@@ -1,12 +1,11 @@
-use super::mermaid;
+use super::play::{Act, BarState, Plays, Poses, ZOOM_SECONDS, Zoom, is_shown};
+use super::{diagram, mermaid};
 #[cfg(feature = "excalidraw")]
 use crate::preview::excalidraw::{self, RenderError};
 use crate::tiles::{self, Tiled};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
-#[cfg(feature = "excalidraw")]
 use iron_sheets_core::index::Index;
-#[cfg(feature = "excalidraw")]
 use parking_lot::RwLock;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -52,8 +51,9 @@ enum Msg {
         Tiled<ColorImage>,
         Option<[u32; 2]>,
         Option<Arc<mermaid::DiagramText>>,
+        mermaid::Extras,
     ),
-    Failed(PathBuf, String),
+    Failed(PathBuf, String, Vec<PathBuf>),
     Retry(PathBuf),
 }
 
@@ -69,6 +69,7 @@ enum Entry {
         bytes: usize,
         used: u64,
         text: Option<Arc<mermaid::DiagramText>>,
+        extras: mermaid::Extras,
     },
     Failed(String),
 }
@@ -98,6 +99,7 @@ type UploadItem = (
     Tiled<ColorImage>,
     Option<[u32; 2]>,
     Option<Arc<mermaid::DiagramText>>,
+    mermaid::Extras,
 );
 
 pub struct ImageCache {
@@ -111,6 +113,17 @@ pub struct ImageCache {
     decoding: FxHashMap<PathBuf, u32>,
     slots: FxHashMap<u64, Slot>,
     boards: FxHashMap<u64, String>,
+    pressed: FxHashSet<u64>,
+    revs: FxHashMap<u64, u64>,
+    wants: FxHashMap<u64, Vec<String>>,
+    failed_files: FxHashMap<PathBuf, Vec<PathBuf>>,
+    late: FxHashMap<PathBuf, Vec<Option<PathBuf>>>,
+    motion: bool,
+    #[cfg(feature = "d2")]
+    program: Option<iron_sheets_app_core::d2::own::Program>,
+    pub(crate) plays: Plays,
+    zooms: FxHashMap<(u64, usize), (PathBuf, Zoom)>,
+    portals: FxHashMap<(u64, String), egui::Rect>,
     zoom: [Option<PathBuf>; 2],
     mark: u64,
     pass: u64,
@@ -147,6 +160,17 @@ impl Default for ImageCache {
             delayed: Vec::new(),
             slots: Default::default(),
             boards: Default::default(),
+            pressed: Default::default(),
+            revs: Default::default(),
+            wants: Default::default(),
+            failed_files: Default::default(),
+            late: Default::default(),
+            motion: true,
+            #[cfg(feature = "d2")]
+            program: None,
+            plays: Default::default(),
+            zooms: Default::default(),
+            portals: Default::default(),
             sizes: Default::default(),
             want_w: Default::default(),
             decoding: Default::default(),
@@ -215,10 +239,28 @@ impl ImageCache {
         self.wait_left = wait;
     }
 
+    #[cfg(feature = "d2")]
+    pub fn set_program(&mut self, program: Option<iron_sheets_app_core::d2::own::Program>) {
+        if program != self.program {
+            self.program = program;
+            self.look_rev += 1;
+        }
+    }
+
     pub fn poll(&mut self, ctx: &Context) -> bool {
         let _ = self.waker.set(ctx.clone());
         self.wait_left = PROBE_WAIT;
-        let mut changed = false;
+        let motion = ctx.global_style().animation_time > 0.0;
+        let mut changed = motion != self.motion;
+        if changed {
+            self.motion = motion;
+            self.look_rev += 1;
+        }
+        self.plays.poll(ctx);
+        if self.plays.take_news() {
+            changed = true;
+            self.look_rev += 1;
+        }
         while let Ok(m) = self.probe_in.try_recv() {
             changed = true;
             self.probed(m);
@@ -231,11 +273,19 @@ impl ImageCache {
                         *dims = Some(d);
                     }
                 }
-                Msg::Done(p, img, dims_pts, text) => {
+                Msg::Done(p, img, dims_pts, text, extras) => {
                     self.running = self.running.saturating_sub(1);
-                    self.uploads.push_back((p, img, dims_pts, text));
+                    self.changed_meanwhile(&p, &extras.files);
+                    self.uploads.push_back((p, img, dims_pts, text, extras));
                 }
-                Msg::Failed(p, e) => {
+                Msg::Failed(p, e, files) => {
+                    self.changed_meanwhile(&p, &files);
+                    if self.failed_files.len() > 256 {
+                        self.failed_files.clear();
+                    }
+                    if !files.is_empty() {
+                        self.failed_files.insert(p.clone(), files);
+                    }
                     self.running = self.running.saturating_sub(1);
                     if self.read_again(&p) {
                         continue;
@@ -256,7 +306,7 @@ impl ImageCache {
         }
         let mut uploaded = 0;
         while uploaded < UPLOAD_BYTES_PER_FRAME {
-            let Some((p, img, dims_pts, text)) = self.uploads.pop_front() else {
+            let Some((p, img, dims_pts, text, extras)) = self.uploads.pop_front() else {
                 break;
             };
             if self.read_again(&p) || !self.entries.contains_key(&p) {
@@ -290,8 +340,9 @@ impl ImageCache {
                     self.mark_resized();
                 }
             }
-            let bytes = img.size[0] * img.size[1] * 4;
-            uploaded += bytes;
+            let pixels = img.size[0] * img.size[1] * 4;
+            uploaded += pixels;
+            let bytes = pixels + extras.film.as_ref().map_or(0, |f| f.weight());
             let options = if decoded {
                 TextureOptions::LINEAR
             } else {
@@ -313,6 +364,7 @@ impl ImageCache {
                     bytes,
                     used: self.tick,
                     text,
+                    extras,
                 },
             );
             if decoded {
@@ -365,7 +417,7 @@ impl ImageCache {
                         None => decode(&p, want_w, &tx, &ctx2),
                     }));
                     if r.is_err() {
-                        let _ = tx.send(Msg::Failed(p, "the worker crashed".into()));
+                        let _ = tx.send(Msg::Failed(p, "the worker crashed".into(), vec![]));
                     }
                     crate::platform_egui::wake_root(&ctx2);
                 });
@@ -480,7 +532,58 @@ impl ImageCache {
         }
     }
 
+    fn outdate(&mut self, path: Option<&Path>) -> bool {
+        let changed = |files: &[PathBuf]| match path {
+            Some(p) => files.iter().any(|f| f == p),
+            None => !files.is_empty(),
+        };
+        for s in self.slots.values() {
+            let loading = matches!(self.entries.get(&s.key), Some(Entry::Loading { .. }));
+            if loading && self.jobs.contains_key(&s.key) {
+                let late = self.late.entry(s.key.clone()).or_default();
+                late.push(path.filter(|_| late.len() < 64).map(Path::to_path_buf));
+                late.truncate(65);
+            }
+        }
+        let old: Vec<u64> = self
+            .slots
+            .iter()
+            .filter(|(_, s)| {
+                matches!(self.entries.get(&s.key), Some(Entry::Ready { extras, .. })
+                    if changed(&extras.files))
+                    || self.failed_files.get(&s.key).is_some_and(|f| changed(f))
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        self.redraw(&old);
+        !old.is_empty()
+    }
+
+    fn redraw(&mut self, slots: &[u64]) {
+        for slot in slots {
+            *self.revs.entry(*slot).or_default() += 1;
+        }
+        if !slots.is_empty() {
+            self.look_rev += 1;
+        }
+    }
+
+    fn changed_meanwhile(&mut self, key: &Path, files: &[PathBuf]) {
+        let late = self.late.remove(key).unwrap_or_default();
+        let hit = |c: &Option<PathBuf>| c.as_ref().is_none_or(|c| files.contains(c));
+        if !files.is_empty() && late.iter().any(hit) {
+            let slots = self.slots.iter().filter(|(_, s)| s.key == key);
+            let slots: Vec<u64> = slots.map(|(k, _)| *k).collect();
+            self.redraw(&slots);
+        }
+    }
+
     pub fn forget(&mut self, path: &Path) -> bool {
+        let used = self.outdate(Some(path));
+        self.forget_entry(path) || used
+    }
+
+    fn forget_entry(&mut self, path: &Path) -> bool {
         let Some(entry) = self.entries.get(path) else {
             return false;
         };
@@ -509,7 +612,8 @@ impl ImageCache {
             .filter(|p| p.is_absolute() && !self.jobs.contains_key(*p))
             .cloned()
             .collect();
-        files.iter().filter(|p| self.forget(p)).count() > 0
+        let used = self.outdate(None);
+        files.iter().filter(|p| self.forget_entry(p)).count() > 0 || used
     }
 
     pub fn take_resized(&mut self) -> bool {
@@ -538,6 +642,7 @@ impl ImageCache {
         self.queue.retain(|q| q != k);
         self.delayed.retain(|(_, q)| q != k);
         self.jobs.remove(k);
+        self.late.remove(k);
         if let Some(Entry::Ready { bytes, .. }) = self.entries.remove(k) {
             self.bytes = self.bytes.saturating_sub(bytes);
         }
@@ -568,6 +673,289 @@ impl ImageCache {
         job: impl FnOnce() -> mermaid::Job,
     ) -> Mer {
         self.slot_render(key, slot, hold, || RenderJob::Mermaid(job()))
+    }
+
+    pub fn diagram(
+        &mut self,
+        slot: u64,
+        hold: bool,
+        (syntax, src): (mermaid::Syntax, &str),
+        (note, index): (&Path, &Arc<RwLock<Index>>),
+        (dark, w, ppp, scale): (bool, f32, f32, f32),
+    ) -> Mer {
+        for _ in 0..3 {
+            let context = self.diagram_context(syntax, slot, note, index);
+            let board = self.board(slot).to_string();
+            let (key, job) = mermaid::job(syntax, (src, &board), dark, w, ppp, (scale, context));
+            if self.keep_board(slot, &key) {
+                continue;
+            }
+            let m = self.mermaid(&key, slot, hold, || job);
+            let Some(Entry::Ready { extras, .. }) = self.entries.get(&m.path) else {
+                return m;
+            };
+            if !m.pending && self.wants.get(&slot) != Some(&extras.remote) {
+                let remote = extras.remote.clone();
+                self.wants.insert(slot, remote.clone());
+                if !remote.is_empty() {
+                    continue;
+                }
+            }
+            return m;
+        }
+        let context = self.diagram_context(syntax, slot, note, index);
+        let board = self.board(slot).to_string();
+        let (key, job) = mermaid::job(syntax, (src, &board), dark, w, ppp, (scale, context));
+        self.mermaid(&key, slot, hold, || job)
+    }
+
+    fn keep_board(&mut self, slot: u64, key: &Path) -> bool {
+        let Some(Entry::Ready { extras, text, .. }) = self.entries.get(key) else {
+            return false;
+        };
+        let known = text.as_ref().map_or(&[][..], |t| &t.boards);
+        let Some(board) = self.plays.board(slot).filter(|b| {
+            extras.film.is_none() && *b != self.board(slot) && known.iter().any(|k| k == b)
+        }) else {
+            return false;
+        };
+        let board = board.to_owned();
+        self.set_board(slot, board);
+        if let Some(s) = self.slots.get_mut(&slot)
+            && let Some(film) = s.good.take()
+        {
+            let main = std::mem::replace(&mut s.key, film);
+            self.release(&main);
+        }
+        true
+    }
+
+    fn diagram_context(
+        &mut self,
+        syntax: mermaid::Syntax,
+        slot: u64,
+        note: &Path,
+        index: &Arc<RwLock<Index>>,
+    ) -> mermaid::Context {
+        if syntax != mermaid::Syntax::D2 {
+            return Default::default();
+        }
+        let looks = self.wanted(slot, note);
+        mermaid::Context {
+            note: note.to_path_buf(),
+            index: Some(index.clone()),
+            remote: looks
+                .into_iter()
+                .filter_map(|(u, l)| match l {
+                    super::remote::RemoteLook::Image(p) => Some((u, p)),
+                    _ => None,
+                })
+                .collect(),
+            rev: self.revs.get(&slot).copied().unwrap_or(0),
+            motion: self.motion,
+            play: self.pressed.contains(&slot),
+            #[cfg(feature = "d2")]
+            program: self.program.clone(),
+        }
+    }
+
+    pub fn missing(&mut self, slot: u64, note: &Path) -> Vec<(String, super::remote::RemoteLook)> {
+        let mut looks = self.wanted(slot, note);
+        looks.retain(|(_, l)| !matches!(l, super::remote::RemoteLook::Image(_)));
+        looks
+    }
+
+    fn wanted(&mut self, slot: u64, note: &Path) -> Vec<(String, super::remote::RemoteLook)> {
+        let urls = self.wants.get(&slot).cloned().unwrap_or_default();
+        urls.into_iter()
+            .filter_map(|u| self.remote_look(&u, note).map(|l| (u, l)))
+            .collect()
+    }
+
+    pub fn stamp(&self, slot: u64) -> u64 {
+        let remote = self.wants.get(&slot).is_some_and(|w| !w.is_empty());
+        std::hash::BuildHasher::hash_one(
+            &rustc_hash::FxBuildHasher,
+            (
+                self.board(slot),
+                self.revs.get(&slot),
+                remote.then_some(self.remote.rev),
+                self.motion,
+                #[cfg(feature = "d2")]
+                &self.program,
+                self.pressed.contains(&slot),
+                self.plays.stop(slot),
+                self.plays.troubled(slot),
+            ),
+        )
+    }
+
+    fn sync_play(&mut self, slot: u64, path: &Path) {
+        if let Some(Entry::Ready { extras, .. }) = self.entries.get(path) {
+            let film = extras.film.clone();
+            let board = self.boards.get(&slot).map_or("", String::as_str);
+            self.plays.load(slot, film, board);
+        }
+    }
+
+    pub fn play(
+        &mut self,
+        (slot, surface): (u64, usize),
+        path: &Path,
+        still: Option<Tiled<TextureHandle>>,
+        width: f32,
+        ctx: &Context,
+    ) -> Option<Tiled<TextureHandle>> {
+        self.sync_play(slot, path);
+        let window = match surface {
+            2 => diagram::window(ctx),
+            _ => ctx.viewport_id(),
+        };
+        let size = self.dims(path).map(|d| d.map(|v| v as f32));
+        let look = size.map(|size| (width, size));
+        match look.and_then(|l| self.plays.show((slot, surface), l, window, ctx)) {
+            Some(t) => Some(Tiled::whole(t)),
+            None => still.filter(|_| self.plays.board(slot).is_none_or(|b| b == self.board(slot))),
+        }
+    }
+
+    pub fn tidy(&mut self, ctx: &Context) {
+        self.zooms.retain(|_, (_, z)| is_shown(&z.seen, ctx));
+        if let Some(wait) = self.plays.retire(ctx) {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
+    }
+
+    pub fn bar(&mut self, slot: u64, path: &Path) -> Option<BarState> {
+        self.sync_play(slot, path);
+        let film = self.plays.bar(slot);
+        let boards = self.texts(path).map(|t| t.boards.clone());
+        let boards = boards.unwrap_or_default();
+        if boards.is_empty() || film.as_ref().is_some_and(|b| b.boards.len() > 1) {
+            return film;
+        }
+        let at = boards.iter().position(|b| b == self.board(slot));
+        let (playing, trouble) = match film {
+            Some(b) => (b.playing, b.trouble),
+            None => (self.motion.then_some(false), None),
+        };
+        Some(BarState {
+            at: at.unwrap_or(0),
+            boards,
+            playing,
+            line: None,
+            trouble,
+        })
+    }
+
+    pub fn act(&mut self, slot: u64, bar: &BarState, act: Act) {
+        self.look_rev += 1;
+        if self.plays.act(slot, act) {
+            return;
+        }
+        match act {
+            Act::Board(i) => {
+                if let Some(b) = bar.boards.get(i) {
+                    self.set_board(slot, b.clone());
+                }
+            }
+            Act::Toggle => {
+                self.pressed.insert(slot);
+            }
+            Act::Seek(_) => {}
+        }
+    }
+
+    pub fn follow(
+        &mut self,
+        (slot, surface): (u64, usize),
+        path: &Path,
+        board: &str,
+        portal: egui::Rect,
+        ctx: &Context,
+    ) {
+        let shown = self.plays.board(slot);
+        let here = shown.unwrap_or_else(|| self.board(slot)).to_string();
+        if here == board {
+            return;
+        }
+        let inward = board.len() > here.len();
+        let key = (slot, if inward { board } else { here.as_str() }.to_string());
+        let portal = if inward {
+            self.portals.insert(key, portal);
+            Some(portal)
+        } else {
+            self.portals.get(&key).copied()
+        };
+        let bar = self.bar(slot, path);
+        let at = bar
+            .as_ref()
+            .and_then(|b| b.boards.iter().position(|b| b == board));
+        let (Some(b), Some(i)) = (bar, at) else {
+            return;
+        };
+        let own = self.plays.open(slot, i);
+        if let Some(portal) = portal.filter(|_| self.motion && own != Some(true))
+            && let Some(from) = self
+                .plays
+                .take_texture((slot, surface))
+                .or_else(|| self.tiles(path))
+        {
+            let own = match self.entries.get(path) {
+                Some(Entry::Ready { extras, .. }) => extras.zoom_ms,
+                _ => 0,
+            };
+            let zoom = Zoom {
+                from,
+                portal,
+                inward,
+                seconds: match own {
+                    0 => ZOOM_SECONDS,
+                    ms => ms as f64 / 1000.0,
+                },
+                start: None,
+                seen: (ctx.viewport_id(), ctx.cumulative_pass_nr()),
+            };
+            self.zooms
+                .insert((slot, surface), (path.to_path_buf(), zoom));
+        }
+        if own.is_none() {
+            self.act(slot, &b, Act::Board(i));
+        }
+        self.look_rev += 1;
+    }
+
+    pub fn zoom_poses(
+        &mut self,
+        (slot, surface): (u64, usize),
+        path: &Path,
+        pic: egui::Rect,
+        ctx: &Context,
+    ) -> Option<Poses> {
+        let at = (slot, surface);
+        let (from, zoom) = self.zooms.get_mut(&at)?;
+        zoom.seen = (ctx.viewport_id(), ctx.cumulative_pass_nr());
+        let now = ctx.input(|i| i.time);
+        let failed = |s: &Slot| matches!(self.entries.get(&s.key), Some(Entry::Failed(_)));
+        let failed = self.slots.get(&slot).is_none_or(failed) || self.plays.troubled(slot);
+        if zoom.start.is_none() && failed {
+            self.zooms.remove(&at);
+            return None;
+        }
+        let fresh = !self.plays.waiting(at);
+        if zoom.start.is_none() && fresh && (from != path || self.plays.known(slot)) {
+            zoom.start = Some(now);
+        }
+        if zoom.start.is_none() {
+            return Some((zoom.from.clone(), true, [(pic, 1.0), (pic, 0.0)]));
+        }
+        let poses = zoom.poses(pic, now);
+        let (from, inward) = (zoom.from.clone(), zoom.inward);
+        if poses.is_none() {
+            self.zooms.remove(&at);
+        }
+        ctx.request_repaint();
+        poses.map(|p| (from, inward, p))
     }
 
     #[cfg(feature = "excalidraw")]
@@ -669,6 +1057,16 @@ impl ImageCache {
         match self.entries.get(path) {
             Some(Entry::Ready { text, .. }) => text.clone(),
             _ => None,
+        }
+    }
+
+    pub fn slot_texts(&self, slot: u64, path: &Path) -> Option<Arc<mermaid::DiagramText>> {
+        let Some(Entry::Ready { extras, text, .. }) = self.entries.get(path) else {
+            return None;
+        };
+        match (&extras.film, self.plays.stop(slot)) {
+            (Some(f), Some(stop)) => Some(f.text(stop)),
+            _ => text.clone(),
         }
     }
 
@@ -1021,7 +1419,7 @@ pub fn check(p: &Path) -> Result<(), String> {
 
 fn decode(p: &Path, want_w: Option<u32>, tx: &Sender<Msg>, ctx: &Context) {
     let fail = |e: String| {
-        let _ = tx.send(Msg::Failed(p.to_path_buf(), e));
+        let _ = tx.send(Msg::Failed(p.to_path_buf(), e, vec![]));
         crate::platform_egui::wake_root(ctx);
     };
     #[cfg(feature = "svg")]
@@ -1029,7 +1427,13 @@ fn decode(p: &Path, want_w: Option<u32>, tx: &Sender<Msg>, ctx: &Context) {
         let w = want_w.map(|w| w.min(MAX_SIDE));
         return match crate::preview::excalidraw::svg_file_image(p, w) {
             Ok(img) => {
-                let _ = tx.send(Msg::Done(p.to_path_buf(), split(img, ctx), None, None));
+                let _ = tx.send(Msg::Done(
+                    p.to_path_buf(),
+                    split(img, ctx),
+                    None,
+                    None,
+                    Default::default(),
+                ));
             }
             Err(e) => fail(e),
         };
@@ -1053,6 +1457,7 @@ fn decode(p: &Path, want_w: Option<u32>, tx: &Sender<Msg>, ctx: &Context) {
         split(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), ctx),
         None,
         None,
+        Default::default(),
     ));
 }
 
@@ -1100,10 +1505,11 @@ fn render_mermaid(key: &Path, job: &mermaid::Job, tx: &Sender<Msg>, ctx: &Contex
                 split(r.image, ctx),
                 Some(r.dims),
                 Some(r.text),
+                r.extras,
             ))
         }
         Err(f) if f.transient => tx.send(Msg::Retry(k)),
-        Err(f) => tx.send(Msg::Failed(k, f.msg)),
+        Err(f) => tx.send(Msg::Failed(k, f.msg, f.files)),
     };
     crate::platform_egui::wake_root(ctx);
 }
@@ -1124,13 +1530,21 @@ fn render_excalidraw(key: &Path, job: &ExcalidrawEmbedJob, tx: &Sender<Msg>, ctx
     let _ = match excalidraw::rasterise_job(&rjob) {
         Ok(r) => {
             let _ = tx.send(Msg::Dims(k.clone(), r.dims));
-            tx.send(Msg::Done(k, split(r.image, ctx), Some(r.dims), None))
+            tx.send(Msg::Done(
+                k,
+                split(r.image, ctx),
+                Some(r.dims),
+                None,
+                Default::default(),
+            ))
         }
-        Err(RenderError::Empty) => tx.send(Msg::Failed(k, "Empty Excalidraw drawing".into())),
+        Err(RenderError::Empty) => {
+            tx.send(Msg::Failed(k, "Empty Excalidraw drawing".into(), vec![]))
+        }
         Err(RenderError::Failed {
             transient: true, ..
         }) => tx.send(Msg::Retry(k)),
-        Err(RenderError::Failed { message, .. }) => tx.send(Msg::Failed(k, message)),
+        Err(RenderError::Failed { message, .. }) => tx.send(Msg::Failed(k, message, vec![])),
     };
     crate::platform_egui::wake_root(ctx);
 }
@@ -1244,6 +1658,7 @@ mod tests {
         );
     }
 
+    use super::super::play::{Film, Open, Stop, Way};
     use super::*;
 
     fn job(s: &str) -> mermaid::Job {
@@ -1255,6 +1670,7 @@ mod tests {
             ppp: 1.0,
             px_w: None,
             board: String::new(),
+            context: Default::default(),
         }
     }
 
@@ -1272,6 +1688,7 @@ mod tests {
                 bytes: 4,
                 used: 0,
                 text: None,
+                extras: Default::default(),
             },
         );
     }
@@ -1328,6 +1745,7 @@ mod tests {
             tiles::split(ColorImage::example(), 4096),
             None,
             None,
+            Default::default(),
         ));
         c.poll(&ctx);
         assert_eq!(
@@ -1420,6 +1838,7 @@ mod tests {
             tiles::split(ColorImage::filled([99, 99], egui::Color32::RED), 4096),
             None,
             None,
+            Default::default(),
         ));
         for _ in 0..1000 {
             c.poll(&ctx);
@@ -1622,6 +2041,7 @@ mod tests {
                 ),
                 None,
                 None,
+                Default::default(),
             ));
         }
         let ready = |c: &ImageCache| {
@@ -1655,6 +2075,7 @@ mod tests {
                 ),
                 None,
                 None,
+                Default::default(),
             ));
         }
         c.poll(&ctx);
@@ -1672,18 +2093,14 @@ mod tests {
         );
         let text = Some(Arc::new(mermaid::DiagramText {
             size: [94.9, 163.2],
-            labels: vec![],
-            edges: vec![],
-            flows: vec![],
-            motions: vec![],
-            boards: vec![],
-            notes: vec![],
+            ..Default::default()
         }));
         let _ = c.tx.send(Msg::Done(
             "mermaid:a".into(),
             tiles::split(ColorImage::example(), 4096),
             None,
             text,
+            Default::default(),
         ));
         c.poll(&ctx);
         c.drop_entry(Path::new("mermaid:a"));
@@ -1874,6 +2291,7 @@ mod tests {
             tiles::split(ColorImage::example(), 4096),
             None,
             None,
+            Default::default(),
         ));
         c.poll(&ctx);
         let img = ColorImage::example();
@@ -1909,12 +2327,7 @@ mod tests {
         let text = || {
             Some(Arc::new(mermaid::DiagramText {
                 size: [94.9, 163.2],
-                labels: vec![],
-                edges: vec![],
-                flows: vec![],
-                motions: vec![],
-                boards: vec![],
-                notes: vec![],
+                ..Default::default()
             }))
         };
         for _ in 0..2 {
@@ -1927,6 +2340,7 @@ mod tests {
                 ),
                 None,
                 text(),
+                Default::default(),
             ));
             c.poll(&ctx);
         }
@@ -1962,10 +2376,319 @@ mod tests {
         c.want(&k);
         assert_eq!(c.in_flight(), 1);
         c.queue.clear();
-        c.uploads
-            .push_back((k, tiles::split(ColorImage::example(), 4096), None, None));
+        c.uploads.push_back((
+            k,
+            tiles::split(ColorImage::example(), 4096),
+            None,
+            None,
+            Default::default(),
+        ));
         assert_eq!(c.in_flight(), 1);
         c.poll(&ctx);
         assert_eq!(c.in_flight(), 0);
+    }
+
+    fn diagram(c: &mut ImageCache, src: &str) -> Mer {
+        let ix = Arc::new(RwLock::new(Index::new()));
+        let d2 = mermaid::Syntax::D2;
+        let at = (Path::new("/w/n.md"), &ix);
+        c.diagram(1, false, (d2, src), at, (true, 100.0, 1.0, 1.0))
+    }
+
+    fn drawn(c: &mut ImageCache, k: &Path, files: &[&str], boards: &[&str]) {
+        ready(c, &k.to_string_lossy());
+        if let Some(Entry::Ready { extras, text, .. }) = c.entries.get_mut(k) {
+            extras.files = files.iter().map(PathBuf::from).collect();
+            *text = Some(Arc::new(mermaid::DiagramText {
+                boards: boards.iter().map(ToString::to_string).collect(),
+                ..Default::default()
+            }));
+        }
+    }
+
+    #[test]
+    fn a_changed_import_draws_its_diagram_again_behind_the_old_picture() {
+        let mut c = ImageCache::default();
+        let a = diagram(&mut c, "x: @part").path;
+        drawn(&mut c, &a, &["/w/part.d2"], &[]);
+        assert_eq!(diagram(&mut c, "x: @part").path, a);
+        let stamp = c.stamp(1);
+        assert!(!c.forget(Path::new("/w/other.d2")));
+        assert_eq!(c.stamp(1), stamp);
+        assert!(c.forget(Path::new("/w/part.d2")));
+        assert_ne!(c.stamp(1), stamp, "the layout is made again");
+        let m = diagram(&mut c, "x: @part");
+        assert!(m.pending && m.path == a, "{m:?}");
+        assert_ne!(c.slot_key(1), Some(a.as_path()));
+        let b = c.slot_key(1).map(Path::to_path_buf).unwrap();
+        let failed = Msg::Failed(b, "no such file".into(), vec!["/w/new.d2".into()]);
+        let _ = c.tx.send(failed);
+        c.poll(&Context::default());
+        assert!(c.forget(Path::new("/w/new.d2")), "a missing import appears");
+        assert!(c.forget_files());
+    }
+
+    #[test]
+    fn a_file_that_changes_while_its_diagram_is_drawn_is_read_again() {
+        for (change, again) in [
+            (Some("/w/part.d2"), true),
+            (Some("/w/other.d2"), false),
+            (None, true),
+        ] {
+            let mut c = ImageCache::default();
+            let a = diagram(&mut c, "x: @part").path;
+            match change {
+                Some(p) => c.forget(Path::new(p)),
+                None => c.forget_files(),
+            };
+            let img = tiles::split(ColorImage::example(), 4096);
+            let extras = mermaid::Extras {
+                files: vec!["/w/part.d2".into()],
+                ..Default::default()
+            };
+            let _ = c.tx.send(Msg::Done(a.clone(), img, None, None, extras));
+            c.poll(&Context::default());
+            let m = diagram(&mut c, "x: @part");
+            assert_eq!((m.path, m.pending), (a, again), "{change:?}");
+            assert!(c.late.is_empty(), "nothing is asked twice");
+        }
+    }
+
+    struct Boards {
+        stops: Vec<Stop>,
+        fails: bool,
+    }
+
+    impl Film for Boards {
+        fn period(&self) -> u64 {
+            self.stops.len() as u64 * 100
+        }
+        fn stops(&self) -> &[Stop] {
+            &self.stops
+        }
+        fn stop_at(&self, at: u64) -> usize {
+            (at / 100) as usize
+        }
+        fn next_change(&self, at: u64) -> u64 {
+            100 - at % 100
+        }
+        fn open(&self, to: usize, _: Open) -> Way {
+            let own = self.stops[to].arrive..self.stops[to].end;
+            Way::new(None, Vec::new(), vec![own.clone()], own)
+        }
+        fn text(&self, _: usize) -> Arc<mermaid::DiagramText> {
+            Default::default()
+        }
+        fn line(&self) -> Option<[egui::Color32; 2]> {
+            None
+        }
+        fn weight(&self) -> usize {
+            0
+        }
+        fn paint(&self, _: u64, _: u32) -> Result<ColorImage, String> {
+            if self.fails {
+                return Err("no".into());
+            }
+            Ok(ColorImage::example())
+        }
+    }
+
+    fn filmed(c: &mut ImageCache, k: &Path, boards: &[&str], fails: bool) {
+        drawn(c, k, &[], boards);
+        let stop = |(i, b): (usize, &&str)| Stop {
+            path: b.to_string(),
+            arrive: i as u64 * 100,
+            end: (i as u64 + 1) * 100,
+        };
+        if let Some(Entry::Ready { extras, .. }) = c.entries.get_mut(k) {
+            let stops = boards.iter().enumerate().map(stop).collect();
+            extras.film = Some(Arc::new(Boards { stops, fails }));
+        }
+    }
+
+    fn shown(ctx: &Context, c: &mut ImageCache, at: (u64, usize), k: &Path) -> bool {
+        let still = c.tiles(k);
+        assert!(still.is_some());
+        let mut got = None;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            got = c.play(at, k, still.clone(), 100.0, ui.ctx());
+        });
+        out.textures_delta.clear();
+        while c.plays.busy() {
+            c.plays.poll(ctx);
+        }
+        got.is_some()
+    }
+
+    #[test]
+    fn a_diagram_that_loses_its_film_stays_on_its_board() {
+        let boards = ["", "steps.1", "steps.2"];
+        let mut c = ImageCache::default();
+        let a = diagram(&mut c, "a").path;
+        filmed(&mut c, &a, &boards, false);
+        let bar = c.bar(1, &a).unwrap();
+        c.act(1, &bar, Act::Board(2));
+        c.motion = false;
+        let m = diagram(&mut c, "a");
+        assert_eq!((&m.path, m.pending), (&a, true));
+        let main = c.slot_key(1).map(Path::to_path_buf).unwrap();
+        drawn(&mut c, &main, &[], &boards);
+        let m = diagram(&mut c, "a");
+        assert_eq!(
+            (&m.path, m.pending),
+            (&a, true),
+            "the film stays until then"
+        );
+        assert_eq!(c.bar(1, &m.path).unwrap().at, 2);
+        assert!(
+            !c.entries.contains_key(&main),
+            "nobody shows the main board"
+        );
+        let second = c.slot_key(1).map(Path::to_path_buf).unwrap();
+        drawn(&mut c, &second, &[], &boards);
+        let m = diagram(&mut c, "a");
+        assert_eq!((&m.path, m.pending), (&second, false));
+        let bar = c.bar(1, &m.path).unwrap();
+        assert_eq!((bar.at, bar.playing), (2, None));
+        assert!(!c.entries.contains_key(&a), "the film is given back");
+    }
+
+    #[test]
+    fn a_film_of_one_board_leaves_the_choice_to_the_buttons_and_links() {
+        let ctx = Context::default();
+        let boards = ["", "layers.x"];
+        for (fails, by_link) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut c = ImageCache::default();
+            let a = diagram(&mut c, "a").path;
+            filmed(&mut c, &a, &boards[..1], fails);
+            if let Some(Entry::Ready { text, .. }) = c.entries.get_mut(&a) {
+                let boards = boards.map(str::to_owned).into();
+                *text = Some(Arc::new(mermaid::DiagramText {
+                    boards,
+                    ..Default::default()
+                }));
+            }
+            shown(&ctx, &mut c, (1, 0), &a);
+            let bar = c.bar(1, &a).unwrap();
+            assert_eq!((bar.at, bar.boards.len()), (0, 2));
+            assert_eq!((bar.trouble.is_some(), bar.playing), (fails, Some(false)));
+            if by_link {
+                c.follow((1, 0), &a, "layers.x", egui::Rect::ZERO, &ctx);
+            } else {
+                c.act(1, &bar, Act::Board(1));
+            }
+            assert!(diagram(&mut c, "a").pending, "{fails} {by_link}");
+            let b = c.slot_key(1).map(Path::to_path_buf).unwrap();
+            drawn(&mut c, &b, &[], &boards);
+            let m = diagram(&mut c, "a");
+            assert_eq!((&m.path, m.pending), (&b, false));
+            let bar = c.bar(1, &m.path).unwrap();
+            assert_eq!((bar.at, bar.trouble), (1, None));
+        }
+    }
+
+    #[test]
+    fn a_picture_drawn_again_for_another_pane_leaves_the_kept_one_in_this_one() {
+        let mut c = ImageCache::default();
+        ready(&mut c, "mermaid:new");
+        let kept = c.tiles(Path::new("mermaid:new"));
+        assert!(kept.is_some());
+        let gone = Path::new("mermaid:old");
+        let got = c.play((1, 0), gone, kept, 100.0, &Context::default());
+        assert!(got.is_some(), "no blank frame");
+    }
+
+    #[test]
+    fn a_film_at_another_board_waits_with_a_blank_instead_of_the_main_board() {
+        let ctx = Context::default();
+        let mut c = ImageCache::default();
+        let a = diagram(&mut c, "a").path;
+        filmed(&mut c, &a, &["", "steps.1"], false);
+        let shown = |c: &mut ImageCache| shown(&ctx, c, (1, 0), &a);
+        assert!(shown(&mut c), "the main board is what the still shows");
+        let bar = c.bar(1, &a).unwrap();
+        c.plays = Default::default();
+        c.bar(1, &a);
+        c.act(1, &bar, Act::Board(1));
+        assert!(!shown(&mut c));
+        assert!(shown(&mut c), "its own frame");
+    }
+
+    #[test]
+    fn a_zoom_belongs_to_the_place_of_the_click_and_ends_when_the_board_fails() {
+        let ctx = Context::default();
+        let pic = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 50.0));
+        let portal = egui::Rect::from_min_size(egui::pos2(0.2, 0.2), egui::vec2(0.2, 0.2));
+        let mut c = ImageCache::default();
+        let a = diagram(&mut c, "a").path;
+        drawn(&mut c, &a, &[], &["", "layers.x"]);
+        c.follow((1, 2), &a, "layers.x", portal, &ctx);
+        assert_eq!(c.board(1), "layers.x");
+        assert!(diagram(&mut c, "a").pending);
+        assert!(c.zoom_poses((1, 0), &a, pic, &ctx).is_none());
+        let (_, _, poses) = c.zoom_poses((1, 2), &a, pic, &ctx).unwrap();
+        assert_eq!(poses, [(pic, 1.0), (pic, 0.0)], "waits for the board");
+        let b = c.slot_key(1).map(Path::to_path_buf).unwrap();
+        let _ = c.tx.send(Msg::Failed(b, "no".into(), vec![]));
+        c.poll(&ctx);
+        diagram(&mut c, "a");
+        assert!(c.zoom_poses((1, 2), &a, pic, &ctx).is_none());
+        assert!(c.zooms.is_empty(), "its texture is given back");
+    }
+
+    #[test]
+    fn a_zoom_ends_when_nobody_looks_at_it_any_more() {
+        let ctx = Context::default();
+        let pic = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 50.0));
+        let mut c = ImageCache::default();
+        let a = diagram(&mut c, "a").path;
+        drawn(&mut c, &a, &[], &["", "layers.x"]);
+        for (what, left) in [("click", 1), ("look", 1), ("look", 1), ("closed", 0)] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                match what {
+                    "click" => c.follow((1, 0), &a, "layers.x", pic, ui.ctx()),
+                    "look" => assert!(c.zoom_poses((1, 0), &a, pic, ui.ctx()).is_some()),
+                    _ => {}
+                }
+                c.tidy(ui.ctx());
+            });
+            out.textures_delta.clear();
+            assert_eq!(c.zooms.len(), left, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_zoom_ends_when_the_first_frame_of_the_board_fails() {
+        let ctx = Context::default();
+        let pic = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 50.0));
+        let mut c = ImageCache::default();
+        let a = diagram(&mut c, "a").path;
+        filmed(&mut c, &a, &["", "layers.x"], true);
+        c.bar(1, &a);
+        c.follow((1, 0), &a, "layers.x", pic, &ctx);
+        let waits = c.zoom_poses((1, 0), &a, pic, &ctx);
+        assert!(waits.is_some(), "waits for the board");
+        shown(&ctx, &mut c, (1, 0), &a);
+        assert!(c.zoom_poses((1, 0), &a, pic, &ctx).is_none());
+        assert!(c.zooms.is_empty(), "its texture is given back");
+    }
+
+    #[test]
+    fn boards_are_picked_by_hand_and_play_asks_for_all_of_them() {
+        let mut c = ImageCache::default();
+        let a = diagram(&mut c, "a").path;
+        drawn(&mut c, &a, &[], &["", "layers.x"]);
+        let bar = c.bar(1, &a).unwrap();
+        assert_eq!((bar.at, bar.playing), (0, Some(false)));
+        c.act(1, &bar, Act::Board(1));
+        assert_eq!(c.board(1), "layers.x");
+        let m = diagram(&mut c, "a");
+        assert!(m.pending);
+        let key = c.slot_key(1).map(Path::to_path_buf).unwrap();
+        c.act(1, &bar, Act::Toggle);
+        diagram(&mut c, "a");
+        assert_ne!(c.slot_key(1), Some(key.as_path()), "play is a new picture");
+        c.motion = false;
+        assert_eq!(c.bar(1, &a).unwrap().playing, None, "nothing to play");
     }
 }

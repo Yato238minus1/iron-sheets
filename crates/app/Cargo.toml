@@ -41,7 +41,7 @@ typst-packages = ["typst", "iron-sheets-app-core/typst-packages"]
 codehl = ["iron-sheets-app-core/codehl", "iron-sheets-ui-egui?/codehl"]
 # Mermaid diagrams as images.
 mermaid = ["iron-sheets-app-core/mermaid", "iron-sheets-ui-egui?/mermaid"]
-# D2 diagrams as images (off by default; d2-rs adds about 24-29 MB and needs Rust >= 1.98.1).
+# D2 diagrams with their animations (off by default; d2-rs adds about 35 MB and needs Rust >= 1.98.1).
 d2 = ["mermaid", "iron-sheets-app-core/d2", "iron-sheets-ui-egui?/d2"]
 
 # UI translations (German) and the Language setting.

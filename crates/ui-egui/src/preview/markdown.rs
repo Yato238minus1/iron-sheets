@@ -31,11 +31,92 @@ pub mod codehl {
 #[path = "md/caret.rs"]
 mod caret;
 #[cfg(feature = "d2")]
+#[path = "md/d2_arrange.rs"]
+mod d2_arrange;
+#[cfg(feature = "d2")]
+#[path = "md/d2_ends.rs"]
+mod d2_ends;
+#[cfg(feature = "d2")]
+#[path = "md/d2_export.rs"]
+mod d2_export;
+#[cfg(feature = "d2")]
+#[path = "md/d2_files.rs"]
+mod d2_files;
+#[cfg(feature = "d2")]
+#[path = "md/d2_fonts.rs"]
+mod d2_fonts;
+#[cfg(feature = "d2")]
+#[path = "md/d2_images.rs"]
+mod d2_images;
+#[cfg(feature = "d2")]
+#[path = "md/d2_ink.rs"]
+mod d2_ink;
+#[cfg(feature = "d2")]
+#[path = "md/d2_layers.rs"]
+mod d2_layers;
+#[cfg(feature = "d2")]
+#[path = "md/d2_limits.rs"]
+mod d2_limits;
+#[cfg(feature = "d2")]
+#[path = "md/d2_newer.rs"]
+mod d2_newer;
+#[cfg(feature = "d2")]
+#[path = "md/d2_own.rs"]
+mod d2_own;
+#[cfg(feature = "d2")]
+#[path = "md/d2_picture.rs"]
+mod d2_picture;
+#[cfg(feature = "d2")]
+#[path = "md/d2_play.rs"]
+mod d2_play;
+#[cfg(feature = "d2")]
 #[path = "md/d2_render.rs"]
 mod d2_render;
+#[cfg(feature = "d2")]
+#[path = "md/d2_round.rs"]
+mod d2_round;
+#[cfg(feature = "d2")]
+#[path = "md/d2_route.rs"]
+mod d2_route;
+#[cfg(feature = "d2")]
+#[path = "md/d2_scene.rs"]
+mod d2_scene;
+#[cfg(feature = "d2")]
+#[path = "md/d2_sequence.rs"]
+mod d2_sequence;
+#[cfg(feature = "d2")]
+#[path = "md/d2_sizes.rs"]
+mod d2_sizes;
+#[cfg(feature = "d2")]
+#[path = "md/d2_slide.rs"]
+mod d2_slide;
+#[cfg(feature = "d2")]
+#[path = "md/d2_steady.rs"]
+mod d2_steady;
+#[cfg(feature = "d2")]
+#[path = "md/d2_tags.rs"]
+mod d2_tags;
+#[cfg(feature = "d2")]
+#[path = "md/d2_tie.rs"]
+mod d2_tie;
+#[cfg(feature = "d2")]
+#[path = "md/d2_tree.rs"]
+mod d2_tree;
+#[cfg(feature = "d2")]
+#[path = "md/d2_ways.rs"]
+mod d2_ways;
 #[path = "md/diagram.rs"]
 mod diagram;
-pub(crate) use diagram::paint_flows;
+#[cfg(feature = "d2")]
+pub(crate) use d2_export::{
+    Exported as D2Exported, Format as D2Format, Request as D2Request, export as export_d2,
+};
+#[path = "md/d2_file.rs"]
+pub(crate) mod d2_file;
+#[cfg(feature = "d2")]
+pub(crate) use d2_file::note_files;
+#[cfg(feature = "d2")]
+pub(crate) use d2_render::Files as D2Files;
 #[path = "md/embed.rs"]
 pub(crate) mod embed;
 #[path = "md/html_file.rs"]
@@ -55,6 +136,8 @@ mod mermaid_render;
 #[cfg(feature = "mermaid")]
 #[path = "md/mermaid_svg.rs"]
 mod mermaid_svg;
+#[path = "md/play.rs"]
+pub(crate) mod play;
 #[cfg(feature = "plugins")]
 #[path = "md/plugin_decos.rs"]
 mod plugin_decos;
@@ -408,6 +491,7 @@ struct PeerMarks {
 
 #[derive(Default)]
 pub struct MarkdownPreview {
+    d2_file: Option<(PathBuf, u64, String)>,
     docs: FxHashMap<PathBuf, DocView>,
     carets: Vec<(usize, std::ops::Range<usize>, usize, Option<Color32>)>,
     hit: Option<(usize, std::ops::Range<usize>, std::ops::Range<usize>, f32)>,
@@ -1593,13 +1677,25 @@ fn view_area(pic: Rect) -> Rect {
     ))
 }
 
+fn view_button(pic: Rect, k: usize) -> Rect {
+    let right = pic.max.x - 4.0 - 28.0 * k as f32;
+    Rect::from_min_size(pos2(right - 24.0, pic.min.y + 4.0), vec2(24.0, 18.0))
+}
+
+fn over_picture(ui: &egui::Ui, d: &DiagramBody, r: Rect) -> Option<Pos2> {
+    let pic = r.with_min_y(r.min.y + d.bar);
+    let p = ui.input(|i| i.pointer.hover_pos())?;
+    let free = ui.rect_contains_pointer(r) && ui.ctx().dragged_id().is_none();
+    let button = |k| view_button(pic, k).contains(p);
+    (free && pic.contains(p) && !button(0) && !button(1)).then_some(p)
+}
+
 fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<bool> {
     if !ui.rect_contains_pointer(view_area(pic)) {
         return None;
     }
     let st = pc.style;
     let mut clicked = None;
-    let mut x = pic.max.x - 4.0;
     for (k, (tip, icon)) in [
         (tr("Open in new window"), Icon::Window),
         (tr("Fullscreen"), Icon::Fullscreen),
@@ -1607,9 +1703,7 @@ fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<boo
     .into_iter()
     .enumerate()
     {
-        x -= 24.0;
-        let r = Rect::from_min_size(pos2(x, pic.min.y + 4.0), vec2(24.0, 18.0));
-        x -= 4.0;
+        let r = view_button(pic, k);
         let rs = ui
             .interact(r, id.with(("diagram-btn", k)), Sense::click())
             .on_hover_text(tip);
@@ -2480,34 +2574,58 @@ fn paint_diagram(
     (at, first_line): (Pos2, u32),
     id: Id,
 ) {
+    let at = at + vec2(d.dx, 0.0);
     let r = Rect::from_min_size(at, d.size + vec2(0.0, d.bar));
     let pic = Rect::from_min_max(at + vec2(0.0, d.bar), r.max);
-    let tex = pc
+    let mut tex = pc
         .images
         .tiles(&d.path)
         .or_else(|| same_shape(pc.images, d.slot, d.size));
-    match tex {
-        Some(t) => t.paint(ui.painter(), pic),
-        None => {
+    let (here, px) = ((d.slot, 0), pic.width() * ui.ctx().pixels_per_point());
+    if ui.clip_rect().intersects(pic) {
+        tex = pc.images.play(here, &d.path, tex, px, ui.ctx());
+    }
+    match (pc.images.zoom_poses(here, &d.path, pic, ui.ctx()), tex) {
+        (Some(zoom), tex) => play::paint_zoom(ui.painter(), pic, &zoom, tex.as_ref()),
+        (None, Some(t)) => t.paint(ui.painter(), pic),
+        (None, None) => {
             ui.painter().rect_filled(pic, 2.0, pc.style.code_bg);
             pc.hits.push((pic, "diagram-blank".into()));
         }
     }
     plugin_under_at(ui, pc, at, 0.35);
-    if let Some(t) = pc.images.texts(&d.path) {
-        diagram::paint_flows(ui.painter(), pic, &t);
-        if d.bar > 0.0 {
-            board_bar(
-                ui,
-                pc,
-                d,
-                Rect::from_min_max(at, pos2(r.max.x, pic.min.y)),
-                &t.boards,
-                id,
-            );
+    if d.bar > 0.0
+        && let Some(state) = pc.images.bar(d.slot, &d.path)
+    {
+        let bar = Rect::from_min_max(at, pos2(r.max.x.max(at.x + d.bar * 6.0), pic.min.y));
+        let look = play::Look {
+            text: pc.style.text,
+            fill: pc.style.rule,
+        };
+        if let Some(a) = play::bar(ui, bar, &state, id, &look, pc.hits) {
+            pc.images.act(d.slot, &state, a);
+            ui.ctx().request_repaint();
         }
     }
     pc.hits.push((r, "diagram".into()));
+    for (k, s) in d.spots.iter().enumerate() {
+        if let Some(tip) = s.link.as_ref().and_then(|_| diagram::spot_tip(s)) {
+            let area = s.rect.translate(r.min.to_vec2());
+            let rs = ui.interact(area, id.with(("diagram-spot", k)), Sense::click());
+            rs.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &tip));
+            if rs.has_focus() {
+                ui.painter().rect_stroke(
+                    area,
+                    2.0,
+                    ui.visuals().selection.stroke,
+                    egui::StrokeKind::Outside,
+                );
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    follow_spot(ui, pc, d, s);
+                }
+            }
+        }
+    }
     let sel_color = pc.sel_color;
     pc.sel_color = sel_color.gamma_multiply(0.4);
     for (sh, k) in &d.shapes {
@@ -2537,68 +2655,104 @@ fn paint_diagram(
     if pc.text_ok && pc.embed.is_none() {
         diagram_edges(ui, pc, d, r, first_line);
     }
+    diagram_spots(ui, pc, d, r, first_line);
+    let mut y = r.max.y + 4.0;
     if let Some(g) = &d.err {
         ui.painter()
-            .galley(pos2(at.x, r.max.y + 4.0), g.clone(), Color32::PLACEHOLDER);
+            .galley(pos2(at.x, y), g.clone(), Color32::PLACEHOLDER);
+        y += g.size().y + 4.0;
     }
+    let sel = pc.sel.take();
+    for (k, tb) in d.asks.iter().enumerate() {
+        let p = pos2(at.x, y);
+        pc.hits
+            .push((Rect::from_min_size(p, tb.size()), "diagram-ask".into()));
+        paint_tb(ui, pc, p, tb, id.with(("diagram-ask", k)), 0);
+        for l in &tb.links {
+            if let LinkAction::Remote { url, look } = &l.action {
+                let load = look.auto_load(url, pc.note());
+                pc.cmds.extend(load);
+            }
+        }
+        y += tb.size().y + 4.0;
+    }
+    pc.sel = sel;
     if let Some(w) = view_buttons(ui, pc, pic, id) {
         pc.open_diagram = Some((d.slot, w));
     }
 }
 
-fn board_bar(ui: &egui::Ui, pc: &mut Pc, d: &DiagramBody, bar: Rect, boards: &[String], id: Id) {
-    let st = pc.style;
-    let at = boards
+fn follow_spot(ui: &egui::Ui, pc: &mut Pc, d: &DiagramBody, s: &mermaid::Spot) {
+    match &s.link {
+        Some(mermaid::Link::Board(b)) => {
+            let rect = s.rect.translate(vec2(0.0, -d.bar));
+            let portal = diagram::portal(rect, d.size);
+            pc.images.follow((d.slot, 0), &d.path, b, portal, ui.ctx());
+            ui.ctx().request_repaint();
+        }
+        Some(l) => {
+            if let Some(l) = diagram::link_span(l) {
+                click_link(pc, &l, ui.input(|i| i.modifiers.command));
+            }
+        }
+        None => {}
+    }
+}
+
+fn diagram_spots(ui: &egui::Ui, pc: &mut Pc, d: &DiagramBody, r: Rect, first_line: u32) {
+    const NEAR: f32 = 6.0;
+    if d.spots.is_empty() {
+        return;
+    }
+    for s in &d.spots {
+        let kind = if s.link.is_some() { "link" } else { "spot" };
+        pc.hits.push((
+            s.rect.translate(r.min.to_vec2()),
+            format!("diagram-{kind}:{}", s.tip),
+        ));
+    }
+    let Some(p) = over_picture(ui, d, r) else {
+        return;
+    };
+    let on_text = d
+        .texts
         .iter()
-        .position(|b| *b == d.board)
-        .map_or(0, |i| i + 1);
-    let n = boards.len() + 1;
-    let side = bar.height() - 4.0;
-    let mut x = bar.min.x;
-    let mut pick = None;
-    for (k, (tip, icon, to)) in [
-        (tr("Previous board"), Icon::Left, (at + n - 1) % n),
-        (tr("Next board"), Icon::Right, (at + 1) % n),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let b = Rect::from_min_size(pos2(x, bar.min.y + 2.0), vec2(side * 1.3, side));
-        x = b.max.x + 4.0;
-        let rs = ui
-            .interact(b, id.with(("diagram-board", k)), Sense::click())
-            .on_hover_text(tip)
-            .on_hover_cursor(CursorIcon::PointingHand);
-        crate::icons::name(&rs, tip);
-        let fill = if rs.hovered() { 0.7 } else { 0.45 };
-        ui.painter()
-            .rect_filled(b, 3.0, st.rule.gamma_multiply(fill));
-        crate::icons::paint(ui.painter(), b, icon, st.text);
-        pc.hits.push((b, format!("diagram-board-{k}")));
-        if rs.clicked() {
-            pick = Some(to);
+        .any(|(o, tb)| Rect::from_min_size(r.min + *o, tb.size()).contains(p));
+    let Some(k) = diagram::spot_at(&d.spots, p - r.min.to_vec2(), NEAR, on_text) else {
+        return;
+    };
+    let s = &d.spots[k];
+    if s.link.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if s.route.is_empty() {
+            ui.painter().rect_stroke(
+                s.rect.translate(r.min.to_vec2()),
+                2.0,
+                Stroke::new(2.0, pc.style.link.gamma_multiply(0.8)),
+                egui::StrokeKind::Outside,
+            );
         }
     }
-    let name = match at {
-        0 => tr("Main board").to_string(),
-        i => boards[i - 1].clone(),
-    };
-    let line = bar.with_max_x(bar.max.x.max(ui.max_rect().max.x));
-    ui.painter()
-        .with_clip_rect(line.intersect(ui.clip_rect()))
-        .text(
-            pos2(x + 4.0, bar.center().y),
-            egui::Align2::LEFT_CENTER,
-            format!("{name}  {}/{n}", at + 1),
-            FontId::new(bar.height() * 0.5, crate::theme::families().preview),
-            st.text,
+    if let Some(tip) = diagram::spot_tip(s) {
+        let layer = ui.layer_id();
+        let id = ui.scope_id().with(("diagram-tip", d.slot, k));
+        egui::Tooltip::always_open(ui.ctx().clone(), layer, id, egui::PopupAnchor::Pointer).show(
+            |ui| {
+                crate::theme::tip_label(ui, tip);
+            },
         );
-    if let Some(i) = pick {
-        let b = i
-            .checked_sub(1)
-            .map_or_else(String::new, |i| boards[i].clone());
-        pc.images.set_board(d.slot, b);
-        ui.ctx().request_repaint();
+    }
+    if ui.input(|i| i.pointer.primary_clicked() && !i.modifiers.shift) {
+        if s.link.is_some() {
+            follow_spot(ui, pc, d, s);
+        } else if let Some(line) = s.line
+            && !on_text
+            && s.route.is_empty()
+            && pc.text_ok
+            && pc.embed.is_none()
+        {
+            pc.cmds.push(Command::ScrollToLine(first_line + line));
+        }
     }
 }
 
@@ -2614,9 +2768,7 @@ fn diagram_edges(ui: &egui::Ui, pc: &mut Pc, d: &DiagramBody, r: Rect, first_lin
             ));
         }
     }
-    let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| {
-        ui.rect_contains_pointer(r) && ui.ctx().dragged_id().is_none() && r.contains(*p)
-    }) else {
+    let Some(p) = over_picture(ui, d, r) else {
         return;
     };
     let on_text = d
@@ -2635,12 +2787,16 @@ fn diagram_edges(ui: &egui::Ui, pc: &mut Pc, d: &DiagramBody, r: Rect, first_lin
     let Some((_, e)) = hit.filter(|_| !on_text) else {
         return;
     };
+    let linked = d
+        .spots
+        .iter()
+        .any(|s| s.link.is_some() && s.route == e.points);
     ui.painter().add(egui::Shape::line(
         path(e),
         Stroke::new(3.0, pc.style.link.gamma_multiply(0.8)),
     ));
     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    if ui.input(|i| i.pointer.primary_clicked() && !i.modifiers.any()) {
+    if !linked && ui.input(|i| i.pointer.primary_clicked() && !i.modifiers.any()) {
         pc.cmds.push(Command::ScrollToLine(first_line + e.line));
     }
 }
@@ -3727,6 +3883,10 @@ impl MarkdownPreview {
             let r = ctx.fonts_mut(|f| f.glyph_width(&egui::FontId::new(100.0, fam), NBSP)) / 100.0;
             self.core.nbsp_ratio = if r > 0.01 { r } else { 0.25 };
         }
+        #[cfg(feature = "d2")]
+        self.core
+            .images
+            .set_program(iron_sheets_app_core::d2::own::chosen(&state.config));
         self.core.images.poll(ctx);
         if self.core.images.take_resized() {
             self.core.embeds.bump_resolution();
@@ -4401,6 +4561,11 @@ impl MarkdownPreview {
     }
 
     pub fn show_viewers(&mut self, ctx: &Context, config_gen: u64, cmds: &mut Vec<Command>) {
+        self.viewers(ctx, config_gen, cmds);
+        self.core.images.tidy(ctx);
+    }
+
+    fn viewers(&mut self, ctx: &Context, config_gen: u64, cmds: &mut Vec<Command>) {
         let open = self.image_full.is_some()
             || self.image_win.is_some()
             || self.diagram_full.is_some()

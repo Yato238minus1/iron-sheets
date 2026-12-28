@@ -61,6 +61,11 @@ impl OutlineModel {
         }
         let scan = match kind {
             FileKind::Typst => scan_typst(text),
+            #[cfg(feature = "d2")]
+            FileKind::D2 => iron_sheets_core::links::NoteScan {
+                headings: crate::d2::outline(text),
+                ..Default::default()
+            },
             FileKind::Image | FileKind::Pdf | FileKind::Svg | FileKind::Html | FileKind::Sheet => {
                 Default::default()
             }

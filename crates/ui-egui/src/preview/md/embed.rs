@@ -113,10 +113,10 @@ pub fn typ_source_md(text: &str) -> String {
 }
 
 fn parse_for(path: &Path, text: &str) -> Arc<Document> {
-    Arc::new(if FileKind::from_path(path) == FileKind::Typst {
-        iron_sheets_md::parse(&typ_source_md(text))
-    } else {
-        iron_sheets_md::parse(text)
+    Arc::new(match FileKind::from_path(path) {
+        FileKind::Typst => iron_sheets_md::parse(&typ_source_md(text)),
+        FileKind::D2 => iron_sheets_md::parse(&super::d2_file::fenced(text)),
+        _ => iron_sheets_md::parse(text),
     })
 }
 

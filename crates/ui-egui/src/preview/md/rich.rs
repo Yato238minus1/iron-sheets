@@ -706,14 +706,34 @@ impl Assets<'_> {
         )
     }
 
-    fn diagram(&mut self, lang: &str, text: &str) -> Option<Picture> {
+    fn diagram(&mut self, block: usize, lang: &str, text: &str) -> Option<Picture> {
         let syntax = self.tools.diagrams.syntax(lang)?;
         if self.over() {
             self.left_out += 1;
             return None;
         }
-        let (_, job) = mermaid::job(syntax, (text, ""), false, PAGE_W, DENSITY, 1.0);
-        let r = mermaid::render(&job).ok()?;
+        let draw = |remote| {
+            let context = mermaid::Context {
+                note: self
+                    .notes
+                    .get(block)
+                    .map(|n| n.to_path_buf())
+                    .unwrap_or_default(),
+                index: Some(self.tools.index.clone()),
+                remote,
+                ..Default::default()
+            };
+            let scale = (1.0, context);
+            let (_, job) = mermaid::job(syntax, (text, ""), false, PAGE_W, DENSITY, scale);
+            mermaid::render(&job).ok()
+        };
+        let mut r = draw(Default::default())?;
+        let loaded = |u: &String| Some((u.clone(), (self.tools.remote)(u)?));
+        let pictures: std::collections::BTreeMap<_, _> =
+            r.extras.remote.iter().filter_map(loaded).collect();
+        if !pictures.is_empty() {
+            r = draw(pictures)?;
+        }
         let size = mermaid::shown_size(r.dims, PAGE_W, 1.0);
         let data = png(&rgba(&r.image)?)?;
         self.take("image/png", &data, size.x, size.y, 0.0)
@@ -828,7 +848,7 @@ impl Hooks for Assets<'_> {
     fn picture(&mut self, block: usize, o: &Object<'_>) -> Option<Picture> {
         match *o {
             Object::Math { source, display } => self.formula(source, display),
-            Object::Code { lang, text } => self.diagram(lang, text),
+            Object::Code { lang, text } => self.diagram(block, lang, text),
             Object::Image {
                 src, wiki, size, ..
             } => {
@@ -1131,6 +1151,29 @@ mod tests {
         let text = "---\na: b\n---\n\n<!-- secret -->\n\nx\n\ny\n";
         let r = build(&Source::Note, text.into(), tools(None), ROOM, &|| true);
         assert_eq!((body(&r), &*r.plain), ("<p>x</p><p>y</p>", text));
+    }
+
+    #[cfg(feature = "d2")]
+    #[test]
+    fn a_loaded_web_picture_is_part_of_a_copied_diagram() {
+        let dir = std::env::temp_dir().join(format!("iron-rich-web-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("logo.png");
+        let logo = image::RgbaImage::from_pixel(64, 64, image::Rgba([40, 160, 90, 255]));
+        logo.save(&file).expect("png");
+        let html = |loaded: bool| {
+            let mut t = tools(None);
+            t.diagrams.d2 = true;
+            let file = file.clone();
+            t.remote =
+                Box::new(move |u| (loaded && u == "https://a.b/logo.png").then(|| file.clone()));
+            let md = "```d2\na: {icon: https://a.b/logo.png}\n```\n";
+            build(&Source::Note, md.into(), t, ROOM, &|| true).html
+        };
+        let (without, again, with) = (html(false), html(false), html(true));
+        std::fs::remove_dir_all(&dir).expect("clean");
+        assert!(without.contains("data:image/png") && without == again);
+        assert!(with.contains("data:image/png") && with != without);
     }
 
     fn noise(alpha: u8) -> image::RgbaImage {

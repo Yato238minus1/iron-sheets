@@ -20,6 +20,7 @@ use E::{C, L, Sep, Sub};
 const EXPORT: &[E] = &[
     L("file.export_pdf", tr_noop!("PDF...")),
     L("file.export", tr_noop!("Other formats...")),
+    L("d2.export", tr_noop!("D2 diagram...")),
 ];
 const ACTIVE_NOTE: &[E] = &[
     L("file.rename", tr_noop!("Rename...")),

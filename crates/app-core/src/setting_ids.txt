@@ -35,6 +35,9 @@ setting:Counted in=starts
 setting:Ctrl+E skips hidden view buttons
 setting:Custom title bar
 setting:Cycling skips hidden view modes
+setting:D2 program=
+setting:D2 program=always
+setting:D2 program=unsupported
 setting:Daily notes in subfolders
 setting:Dark mode=
 setting:Dark mode=dark

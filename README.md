@@ -80,7 +80,7 @@ On by default unless marked off. Build a subset with `--no-default-features --fe
 | `pdf` | PDF export |
 | `typst-packages` | `@preview` Typst packages, downloaded |
 | `mermaid` | Mermaid diagrams |
-| `d2` | D2 diagrams in ` ```d2 ` fences (off; +27 MB, Rust 1.98.1) |
+| `d2` | D2 diagrams: ` ```d2 ` fences and `.d2` files, editing help, export (off; +35 MB, Rust 1.98.1) |
 | `codehl` | syntax colours in code blocks |
 | `font-lilex` | the Lilex font, default in the editor and preview (else Hack and Ubuntu) |
 | `kanban` | Kanban boards |

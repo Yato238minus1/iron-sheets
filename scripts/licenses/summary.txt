@@ -9,3 +9,11 @@ egui icons font (egui default fonts): MIT
 Lilex 2.630 editor font: OFL-1.1
 Typst math font (New Computer Modern Math Book, from typst-assets 0.15.1, vendored in crates/typst-engine/assets/fonts/NewCMMath-Book.otf): GUST Font License Version 1.0, see NOTICE below.
 Syntax definitions (two-face): see the section at the end.
+
+Code ported into iron sheets
+----------------------------
+
+D2 boards in motion (feature `d2`; crates/ui-egui/src/preview/md/d2_play.rs, d2_scene.rs and d2_tree.rs): MPL-2.0.
+Changed ports of src/video_display.rs (crate d2-rs 0.1.14), src/paged_admission.rs (d2-rs-export 0.1.14) and src/lib.rs
+(d2-rs-render 0.1.14). Copyright 2022 Terrastruct Inc. (D2), Copyright 2026 Nelson Chen (d2-rs). The changed source is
+those three files in the iron sheets repository; the license text is [std:MPL-2.0] below.

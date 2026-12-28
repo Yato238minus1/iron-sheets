@@ -53,6 +53,10 @@ impl RemoteImages {
         self.0.lock().generation
     }
 
+    pub fn known(&self) -> Vec<String> {
+        self.0.lock().images.keys().cloned().collect()
+    }
+
     pub fn ready_since(&self, generation: u64) -> Vec<PathBuf> {
         let g = self.0.lock();
         let new = g.images.values().filter(|(at, _)| *at > generation);

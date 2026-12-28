@@ -221,6 +221,7 @@ fn kind_to_u8(k: FileKind) -> u8 {
         FileKind::Html => 7,
         FileKind::Sheet => 8,
         FileKind::Document => 9,
+        FileKind::D2 => 10,
     }
 }
 
@@ -236,6 +237,7 @@ fn kind_from_u8(v: u8) -> Option<FileKind> {
         7 => Some(FileKind::Html),
         8 => Some(FileKind::Sheet),
         9 => Some(FileKind::Document),
+        10 => Some(FileKind::D2),
         _ => None,
     }
 }
@@ -2571,10 +2573,11 @@ mod tests {
             FileKind::Html,
             FileKind::Sheet,
             FileKind::Document,
+            FileKind::D2,
         ] {
             assert_eq!(kind_from_u8(kind_to_u8(kind)), Some(kind));
         }
-        assert_eq!(kind_from_u8(10), None);
+        assert_eq!(kind_from_u8(11), None);
     }
 
     #[test]

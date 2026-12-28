@@ -214,6 +214,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
             p.show_html(ui, state, tab_index);
             state.ui.md_preview = p;
         }
+        FileKind::D2 => {
+            let mut p = std::mem::take(&mut state.ui.md_preview);
+            p.show_d2(ui, state, tab_index);
+            state.ui.md_preview = p;
+        }
         #[cfg(feature = "office")]
         FileKind::Sheet => {
             let mut p = std::mem::take(&mut state.ui.sheets);

@@ -11,7 +11,7 @@ egui_phosphor::subset! {
             CODE, COPY, CORNERS_OUT, DOTS_SIX, DOTS_SIX_VERTICAL, DOTS_THREE, EYE, FOLDER,
             FRAME_CORNERS, GIT_BRANCH, GRAPH, HARD_DRIVES, LINK, LIST_BULLETS, LIST_PLUS,
             MAGNIFYING_GLASS, MAGNIFYING_GLASS_MINUS, MAGNIFYING_GLASS_PLUS, MINUS, NOTE_PENCIL,
-            PENCIL_SIMPLE, PLUS, SIDEBAR_SIMPLE, SIGMA, SORT_ASCENDING, SQUARE,
+            PAUSE, PENCIL_SIMPLE, PLAY, PLUS, SIDEBAR_SIMPLE, SIGMA, SORT_ASCENDING, SQUARE,
             SQUARE_SPLIT_HORIZONTAL, TEXT_AA, TRASH, TRAY_ARROW_DOWN, X,
         };
     }
@@ -46,6 +46,8 @@ pub enum Icon {
     Plus,
     Minus,
     Left,
+    Play,
+    Pause,
     Right,
     Back,
     Forward,
@@ -174,6 +176,8 @@ fn glyph(icon: Icon) -> Option<&'static str> {
         Icon::GripH => g::DOTS_SIX,
         Icon::Plus => g::PLUS,
         Icon::Left => g::CARET_LEFT,
+        Icon::Play => g::PLAY,
+        Icon::Pause => g::PAUSE,
         Icon::Right => g::CARET_RIGHT,
         Icon::Back => g::ARROW_LEFT,
         Icon::Forward => g::ARROW_RIGHT,

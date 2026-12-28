@@ -1595,6 +1595,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "d2-rs-editor"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3c86a885ae3c81a0e307a8eeba4da085659d67f4e7ab13628ec1ed428dec279"
+dependencies = [
+ "d2-rs-core",
+ "d2-rs-language",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "d2-rs-elk"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1606,6 +1619,32 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "web-time",
+]
+
+[[package]]
+name = "d2-rs-export"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da802515077c9cf25b9d151fdbfccc6a853c20347848f0f95486b165f37db2f"
+dependencies = [
+ "d2-rs-core",
+ "d2-rs-goflate",
+ "d2-rs-language",
+ "d2-rs-math",
+ "d2-rs-raster",
+ "d2-rs-render",
+ "d2-rs-scene",
+ "d2-rs-scenebuild",
+ "d2-rs-tala",
+ "d2-rs-target",
+ "d2-rs-text",
+ "flate2",
+ "gif 0.13.3",
+ "libc",
+ "png",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -1682,6 +1721,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "d2-rs-raster"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "610c3d9a9789293ddc122a7a7c6236c1c928c9bd9427535934a5a3b2b94f803f"
+dependencies = [
+ "d2-rs-core",
+ "d2-rs-fontface",
+ "d2-rs-goflate",
+ "d2-rs-math",
+ "d2-rs-render",
+ "d2-rs-scene",
+ "gif 0.13.3",
+ "image-webp",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
+ "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "d2-rs-render"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1720,6 +1781,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "d2-rs-scene"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71b477a259b40423ea9edbc32c8f7c3da8398b5a731a337c979b11d802bf7abf"
+dependencies = [
+ "base64 0.22.1",
+ "d2-rs-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "d2-rs-scenebuild"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d60e0a2dee0c47bc3eda8f29a8d4b263d5d32f23b7d42ab69d7bf474ab532d7a"
+dependencies = [
+ "base64 0.22.1",
+ "brotli-decompressor",
+ "d2-rs-core",
+ "d2-rs-fontface",
+ "d2-rs-language",
+ "d2-rs-math",
+ "d2-rs-render",
+ "d2-rs-scene",
+ "d2-rs-sketch",
+ "d2-rs-target",
+ "d2-rs-text",
+ "libc",
+ "reqwest 0.12.28",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "d2-rs-sketch"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1739,6 +1840,17 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "d2-rs-target"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "607cd3df8198e8176b106678099a6e3b44dfb53708e3d30e0890babab4528ab0"
+dependencies = [
+ "d2-rs-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3066,6 +3178,16 @@ dependencies = [
 
 [[package]]
 name = "gif"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
+name = "gif"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
@@ -3745,6 +3867,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4034,7 +4157,7 @@ dependencies = [
  "bytemuck",
  "byteorder-lite",
  "color_quant",
- "gif",
+ "gif 0.14.2",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -4185,7 +4308,7 @@ dependencies = [
  "pin-project",
  "portable-atomic",
  "rand 0.10.4",
- "reqwest",
+ "reqwest 0.13.5",
  "rustc-hash 2.1.4",
  "rustls",
  "rustls-pki-types",
@@ -4299,7 +4422,7 @@ dependencies = [
  "pin-project",
  "postcard",
  "rand 0.10.4",
- "reqwest",
+ "reqwest 0.13.5",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -4351,6 +4474,9 @@ dependencies = [
  "chrono",
  "criterion",
  "crossbeam-channel",
+ "d2-rs-core",
+ "d2-rs-editor",
+ "d2-rs-language",
  "fluent-bundle",
  "fluent-syntax",
  "getrandom 0.4.4",
@@ -4467,9 +4593,17 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "d2-rs-core",
+ "d2-rs-dagre",
+ "d2-rs-export",
  "d2-rs-language",
  "d2-rs-layout",
+ "d2-rs-math",
+ "d2-rs-raster",
  "d2-rs-render",
+ "d2-rs-scene",
+ "d2-rs-scenebuild",
+ "d2-rs-tala",
+ "d2-rs-target",
  "d2-rs-text",
  "eframe",
  "egui",
@@ -4487,12 +4621,16 @@ dependencies = [
  "resvg",
  "rfd",
  "rustc-hash 2.1.4",
+ "serde",
  "serde_json",
+ "subsetter",
  "syntect",
+ "tempfile",
  "two-face",
  "unicode-script",
  "windows-sys 0.61.2",
  "wl-clipboard-rs",
+ "write-fonts",
  "wry",
 ]
 
@@ -4684,9 +4822,9 @@ dependencies = [
 
 [[package]]
 name = "js-sys"
-version = "0.3.107"
+version = "0.3.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
+checksum = "ce57d20d1ea864ce2ac172ab472d409214f4fd359f0b2a2775abdf522e2af99e"
 dependencies = [
  "cfg-if",
  "futures-util",
@@ -4770,7 +4908,7 @@ dependencies = [
  "comemo",
  "flate2",
  "float-cmp",
- "gif",
+ "gif 0.14.2",
  "hayro-write",
  "image-webp",
  "imagesize 0.14.0",
@@ -5528,7 +5666,7 @@ dependencies = [
  "n0-future",
  "ndk-context",
  "rand 0.10.4",
- "reqwest",
+ "reqwest 0.13.5",
  "rustc-hash 2.1.4",
  "rustls",
  "simple-dns",
@@ -7231,6 +7369,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "quinn"
+version = "0.11.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4051e23e9185c255a7e33ef59cdbca87a22d359052eecd22fc6b901fb37d9d11"
+dependencies = [
+ "bytes",
+ "cfg_aliases",
+ "pin-project-lite",
+ "quinn-proto",
+ "quinn-udp",
+ "rustc-hash 2.1.4",
+ "rustls",
+ "socket2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "web-time",
+]
+
+[[package]]
+name = "quinn-proto"
+version = "0.11.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
+dependencies = [
+ "bytes",
+ "getrandom 0.4.4",
+ "lru-slab",
+ "rand 0.10.4",
+ "rand_pcg",
+ "ring",
+ "rustc-hash 2.1.4",
+ "rustls",
+ "rustls-pki-types",
+ "slab",
+ "thiserror 2.0.21",
+ "tinyvec",
+ "tracing",
+ "web-time",
+]
+
+[[package]]
+name = "quinn-udp"
+version = "0.5.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
+dependencies = [
+ "cfg_aliases",
+ "libc",
+ "once_cell",
+ "socket2",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7438,6 +7632,44 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "reqwest"
+version = "0.12.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-core",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "js-sys",
+ "log",
+ "percent-encoding",
+ "pin-project-lite",
+ "quinn",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sync_wrapper",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tower-http",
+ "tower-service",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "webpki-roots",
+]
+
+[[package]]
+name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
@@ -7480,7 +7712,7 @@ version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9be183ad6a216aa96f33e4c8033b0988b8b3ea6fd2359d19af5bac4643fd8e81"
 dependencies = [
- "gif",
+ "gif 0.14.2",
  "image-webp",
  "log",
  "pico-args",
@@ -7920,6 +8152,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "serde_urlencoded"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+dependencies = [
+ "form_urlencoded",
+ "itoa",
+ "ryu",
+ "serde",
 ]
 
 [[package]]
@@ -9969,11 +10213,12 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.130"
+version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
+checksum = "aecb87a33d3b0c5e3b7aa46336eaf486cffafbd281b195e4c8b80d50df2351bf"
 dependencies = [
  "cfg-if",
+ "once_cell",
  "rustversion",
  "wasm-bindgen-macro",
  "wasm-bindgen-shared",
@@ -9981,20 +10226,19 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-futures"
-version = "0.4.80"
+version = "0.4.78"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501"
+checksum = "6ef4c5d3d2cdf5c54f4231181768f5510842e350db025faf1f7163b1030ed928"
 dependencies = [
  "js-sys",
- "tokio",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.130"
+version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
+checksum = "a690d511e3c1a8b3a55e33511e3c2c00c78415cd23650f32b808627f5696b9ed"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -10002,9 +10246,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.130"
+version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
+checksum = "411e4887f0071ef2d2164a9d5fdf2d20efbef78fccd3a78b0c10a1dc5295e48a"
 dependencies = [
  "bumpalo",
  "proc-macro2",
@@ -10015,9 +10259,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.130"
+version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
+checksum = "81941cd78d0c92026c33e5e01312845a4cb1e9af3407f9134b100dd03144103e"
 dependencies = [
  "unicode-ident",
 ]
@@ -10254,9 +10498,9 @@ dependencies = [
 
 [[package]]
 name = "web-sys"
-version = "0.3.107"
+version = "0.3.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
+checksum = "9fbddc4a036f00ec4f18c83445bd3115cb306a91da554919a099d9222fe4a7f8"
 dependencies = [
  "js-sys",
  "wasm-bindgen",

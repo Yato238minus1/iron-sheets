@@ -14,9 +14,13 @@ pub mod applink;
 #[cfg(feature = "calendar")]
 pub mod calendar;
 pub mod change_history;
+#[cfg(any(feature = "d2", feature = "git"))]
+pub mod child;
 #[cfg(feature = "collab")]
 pub mod collab;
 pub mod command;
+#[cfg(feature = "d2")]
+pub mod d2;
 pub mod dialogs;
 pub mod docs;
 pub mod editor;

@@ -469,6 +469,7 @@ fn link_file(name: &str) -> (&str, &str) {
                 iron_sheets_core::kind::FileKind::from_ext(ext),
                 iron_sheets_core::kind::FileKind::Markdown
                     | iron_sheets_core::kind::FileKind::Typst
+                    | iron_sheets_core::kind::FileKind::D2
             ) =>
         {
             (stem, ext)

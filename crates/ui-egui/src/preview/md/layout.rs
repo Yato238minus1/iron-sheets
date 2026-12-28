@@ -284,9 +284,12 @@ pub struct DiagramBody {
     pub label_edges: Vec<Option<u32>>,
     pub shapes: Vec<(Rect, usize)>,
     pub edges: Vec<DiagramEdge>,
+    pub spots: Vec<mermaid::Spot>,
     pub err: Option<Arc<Galley>>,
+    pub asks: Vec<TextBox>,
     pub bar: f32,
-    pub board: String,
+    pub dx: f32,
+    pub stamp: u64,
 }
 
 pub const BOARD_BAR: f32 = 1.8;
@@ -358,7 +361,7 @@ impl BlockLayout {
     pub fn diagrams_current(&self, images: &ImageCache) -> bool {
         match &self.body {
             Body::Diagram(d) => {
-                images.slot_key(d.slot) == Some(d.key.as_path()) && images.board(d.slot) == d.board
+                images.slot_key(d.slot) == Some(d.key.as_path()) && images.stamp(d.slot) == d.stamp
             }
             #[cfg(feature = "excalidraw")]
             Body::Excalidraw(e) => images.slot_key(e.slot) == Some(e.key.as_path()),
@@ -1691,7 +1694,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
             )
         }
         BlockKind::Code { lang, text } if let Some(syntax) = env.mermaid.syntax(lang) => {
-            let (body, h, err) = mermaid_body(env, (syntax, lang), text, w, &mut pending);
+            let (body, h, err) = mermaid_body(env, env.note, (syntax, lang), text, w, &mut pending);
             if let Some(e) = err {
                 let note = mermaid::failed_msg(syntax, &e);
                 let o = TextOpts {
@@ -1964,6 +1967,7 @@ fn math_pending_size(source: &str, size: f32) -> (f32, f32) {
 
 fn mermaid_body(
     env: &mut Env,
+    note_path: &Path,
     (syntax, lang): (mermaid::Syntax, &str),
     src: &str,
     w: f32,
@@ -1973,10 +1977,15 @@ fn mermaid_body(
     let (dark, ppp) = (env.style.dark, env.ppp);
     let scale = mermaid::scale(env.style.body_size);
     let slot =
-        rustc_hash::FxBuildHasher.hash_one((env.note, env.mermaid_ordinal, !env.stack.is_empty()));
-    let board = env.images.board(slot).to_string();
-    let (path, job) = mermaid::job(syntax, (src, &board), dark, w, ppp, scale);
-    let m = env.images.mermaid(&path, slot, env.mermaid_hold, || job);
+        rustc_hash::FxBuildHasher.hash_one((note_path, env.mermaid_ordinal, !env.stack.is_empty()));
+    let m = env.images.diagram(
+        slot,
+        env.mermaid_hold,
+        (syntax, src),
+        (note_path, env.index),
+        (dark, w, ppp, scale),
+    );
+    let bar_state = env.images.bar(slot, &m.path);
     *pending |= m.pending;
     match m.info {
         ImgInfo::Known(dims) => {
@@ -1985,15 +1994,21 @@ fn mermaid_body(
             let (mut nodes, mut edges, mut label_edges) = (Vec::new(), Vec::new(), Vec::new());
             let mut bar = 0.0;
             let mut note = m.err.map(|e| mermaid::failed_msg(syntax, &e));
-            if let Some(t) = env.images.texts(&m.path) {
-                note = note.or_else(|| mermaid::incomplete_msg(&t.notes));
+            let (mut spots, mut dx) = (Vec::new(), 0.0);
+            if let Some(t) = env.images.slot_texts(slot, &m.path) {
+                note = note.or_else(|| mermaid::incomplete_msg(&t));
                 nodes = t.labels.iter().map(|l| l.node.clone()).collect();
                 let sc = size.x / t.size[0].max(1.0);
-                let lines = diagram::edge_lines(src, t.edges.iter().map(|e| (&*e.from, &*e.to)));
+                let lines = match syntax {
+                    mermaid::Syntax::D2 => t.edges.iter().map(|e| e.at.clone()).collect(),
+                    mermaid::Syntax::Mermaid => {
+                        diagram::edge_lines(src, t.edges.iter().map(|e| (&*e.from, &*e.to)))
+                    }
+                };
                 label_edges = t
                     .labels
                     .iter()
-                    .map(|l| Some(lines.get(l.edge?)?.as_ref()?.0))
+                    .map(|l| l.line.or_else(|| Some(lines.get(l.edge?)?.as_ref()?.0)))
                     .collect();
                 edges = t
                     .edges
@@ -2013,7 +2028,11 @@ fn mermaid_body(
                     .map(|(p, tb)| (p.to_vec2(), tb))
                     .collect();
                 shapes = diagram::label_shapes(&t, sc);
-                if !t.boards.is_empty() {
+                spots = diagram::scaled_spots(&t, sc);
+                if t.center {
+                    dx = ((w - size.x) / 2.0).max(0.0);
+                }
+                if bar_state.is_some() {
                     bar = env.style.body_size * BOARD_BAR;
                     let d = vec2(0.0, bar);
                     texts.iter_mut().for_each(|(p, _)| *p += d);
@@ -2021,6 +2040,10 @@ fn mermaid_body(
                     edges
                         .iter_mut()
                         .for_each(|e| e.points.iter_mut().for_each(|p| *p += d));
+                    spots.iter_mut().for_each(|s| {
+                        s.rect = s.rect.translate(d);
+                        s.route.iter_mut().for_each(|p| *p += d);
+                    });
                     h += bar;
                 }
             }
@@ -2039,6 +2062,15 @@ fn mermaid_body(
                 h += g.size().y + 4.0;
                 g
             });
+            let missing = env.images.missing(slot, note_path);
+            let asks: Vec<TextBox> = missing
+                .into_iter()
+                .map(|(url, look)| {
+                    let tb = remote_line(env, url, look, w);
+                    h += tb.size().y + 4.0;
+                    tb
+                })
+                .collect();
             let key = env
                 .images
                 .slot_key(slot)
@@ -2055,9 +2087,12 @@ fn mermaid_body(
                     label_edges,
                     shapes,
                     edges,
+                    spots,
                     err,
+                    asks,
                     bar,
-                    board,
+                    dx,
+                    stamp: env.images.stamp(slot),
                 })),
                 h,
                 None,
@@ -2067,7 +2102,7 @@ fn mermaid_body(
             *pending = true;
             (
                 Body::Image {
-                    path,
+                    path: m.path,
                     size: Vec2::new(w.min(200.0), 80.0),
                 },
                 80.0,
@@ -2078,6 +2113,80 @@ fn mermaid_body(
             let (body, h) = code_body(env, src, lang, env.style.text, w, None);
             (body, h, Some(e))
         }
+    }
+}
+
+fn d2_body(
+    env: &mut Env,
+    b: &Block,
+    file: &Path,
+    w: f32,
+    base: &TextOpts,
+    pending: &mut bool,
+) -> (Body, f32) {
+    use std::hash::BuildHasher;
+    if env.stack.is_empty() {
+        env.embeds.register(b, Some(file), env.open, env.ctx);
+    }
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let link = Some(LinkTarget::Url(file.to_string_lossy().into_owned()));
+    let d = match env.embeds.doc(file, env.open, env.ctx) {
+        Lookup::Ready(d) => d,
+        Lookup::Missing => return embed_row(env, &format!("\u{BB} {name}"), link, base),
+        Lookup::Waiting => {
+            *pending = true;
+            let label = fill(tr("» {target} (loading)"), &[("target", &name)]);
+            return embed_row(env, &label, link, base);
+        }
+    };
+    let Some(BlockKind::Code { lang, text }) = d.blocks.first().map(|b| &b.kind) else {
+        return embed_row(env, &format!("\u{BB} {name}"), link, base);
+    };
+    let Some(syntax) = env.mermaid.syntax(lang) else {
+        return highlighted(env, lang, text, w, pending);
+    };
+    let slot = rustc_hash::FxBuildHasher.hash_one((env.note, b.lines.start)) as u32 | 1 << 31;
+    let ordinal = std::mem::replace(&mut env.mermaid_ordinal, slot);
+    let (mut body, h, err) = mermaid_body(env, file, (syntax, lang), text, w, pending);
+    env.mermaid_ordinal = ordinal;
+    if let Body::Diagram(d) = &mut body {
+        d.edges.clear();
+        d.label_edges.fill(None);
+        d.spots.iter_mut().for_each(|s| s.line = None);
+    }
+    match err {
+        Some(e) => embed_row(
+            env,
+            &format!("\u{BB} {name}: {}", mermaid::failed_msg(syntax, &e)),
+            link,
+            base,
+        ),
+        None => (body, h),
+    }
+}
+
+fn remote_line(env: &Env, url: String, look: RemoteLook, w: f32) -> TextBox {
+    let mut job = LayoutJob::single_section(
+        look.line_text(&url),
+        TextFormat {
+            font_id: FontId::new(env.style.body_size * 0.9, families().preview),
+            color: env.style.link,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = w;
+    let galley = layout_job(env.ctx, job);
+    let link = LinkSpan {
+        chars: 0..galley.text().chars().count(),
+        tip: look.tip(&url),
+        action: LinkAction::Remote { url, look },
+    };
+    TextBox {
+        galley,
+        links: vec![link],
+        slots: vec![],
+        kbds: vec![],
+        objs: vec![],
     }
 }
 
@@ -2761,6 +2870,12 @@ fn image_block(
     }) {
         return excalidraw_body(env, b, p.clone(), want, w, pending);
     }
+    if let Some(p) = local
+        .as_ref()
+        .filter(|p| FileKind::from_path(p) == FileKind::D2)
+    {
+        return d2_body(env, b, p, w, base, pending);
+    }
     match local.as_ref().map(|p| (p, env.images.info(p))) {
         Some((p, ImgInfo::Known(dims))) => {
             let size = image_size(dims, want, w);
@@ -2936,6 +3051,15 @@ fn embed_body(
             env.ctx,
         );
         *env.budget = EMBED_MAX_BLOCKS;
+    }
+    if let Some(p) = env
+        .index
+        .try_read()
+        .filter(|_| found.is_none())
+        .and_then(|ix| ix.resolve_file(&t.name, Some(env.note)))
+        .filter(|p| FileKind::from_path(p) == FileKind::D2)
+    {
+        return d2_body(env, b, &p, w, base, pending);
     }
     #[cfg(feature = "excalidraw")]
     if let Some((path, FileKind::Excalidraw)) = found {

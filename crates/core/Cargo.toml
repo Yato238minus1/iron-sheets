@@ -18,6 +18,8 @@ excalidraw = []
 pdf-view = []
 # Classifies `.svg` files as SVG text notes (source + rendered preview); off: they are images.
 svg = []
+# Classifies `.d2` files as D2 diagrams (source + rendered preview); off: they are plain other files.
+d2 = []
 # Reads `.xlsx`/`.xls`/`.ods` as spreadsheets and `.docx`/`.odt`/`.pptx` as documents (read-only); off: they are plain other files.
 office = ["dep:calamine", "dep:cfb", "dep:quick-xml", "dep:roxmltree", "dep:zip"]
 

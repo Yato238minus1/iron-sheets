@@ -57,6 +57,19 @@ n-more-lines-2 =
 
 target-loading = » { $target } (wird geladen)
 
+## crates/ui-egui/src/preview/md/play.rs
+
+board-n-of-count = Ansicht { $n } von { $count }
+next-board = Nächste Ansicht
+not-animated-error = Nicht animiert: { $error }
+pause = Anhalten
+paused-because-drawing-it-takes-too = Angehalten, weil das Zeichnen zu lange dauert
+play-the-boards = Ansichten abspielen
+position = Position
+previous-board = Vorherige Ansicht
+the-drawing-library-crashed = die Zeichenbibliothek ist abgestürzt
+the-drawing-thread-did-not-start = der Zeichen-Thread ist nicht gestartet
+
 ## crates/ui-egui/src/settings.rs
 
 reset-every-option-and-shortcut-to-3 = Alle Optionen und Tastenkürzel auf den Standard zurücksetzen und die eigenen Werte dieses Arbeitsbereichs löschen? Das lässt sich nicht rückgängig machen.
@@ -1724,12 +1737,42 @@ full-width = Volle Breite
 fullscreen = Vollbild
 image = Bild
 main-board = Hauptansicht
-next-board = Nächste Ansicht
 open-in-new-window = In neuem Fenster öffnen
-previous-board = Vorherige Ansicht
 rendered-as-name = Dargestellt als { $name }
 show-in-source = Im Quelltext zeigen
 updating-preview = Vorschau wird aktualisiert …
+
+## crates/ui-egui/src/preview/md/d2_files.rs
+
+the-workspace-folders-have-no-such = die Arbeitsbereichsordner haben keine solche Datei, oder sie ist größer als 1 MB
+
+## crates/ui-egui/src/preview/md/d2_limits.rs
+
+a-formula-in-the-diagram-is = eine Formel im Diagramm ist zu tief verschachtelt
+a-text-in-the-diagram-has = ein Text im Diagramm hat zu viele ineinander liegende Zitate oder Listen
+a-text-in-the-diagram-is = ein Text im Diagramm ist länger als 8 kB, 1000 Zeilen oder 20000 Tabellenzellen
+a-text-with-variables-cannot-itself = ein Text mit Variablen kann nicht selbst in einer Variable stehen
+a-text-with-variables-in-an = ein Text mit Variablen in einer importierten Datei kann nicht zu mehreren Formen oder Verbindungen gehören
+the-diagram-has-too-many-or = das Diagramm hat zu viele oder zu lange Namen
+the-diagram-is-nested-too-deeply = das Diagramm ist zu tief verschachtelt
+the-texts-and-tables-in-the = die Texte und Tabellen im Diagramm sind zusammen länger als 32 kB
+
+## crates/ui-egui/src/preview/md/d2_picture.rs
+
+drawing-it-takes-too-long = das Zeichnen dauert zu lange
+only-one-board-is-shown-without = Nur eine Ansicht ist zu sehen, ohne die Animation: { $error }
+the-boards-change-without-a-transition = Die Ansichten wechseln ohne Übergang: { $error }
+there-is-nothing-to-draw = es gibt nichts zu zeichnen
+
+## crates/ui-egui/src/preview/md/d2_render.rs
+
+a-diagram-can-import-64-files = ein Diagramm kann höchstens 64 Dateien importieren
+the-imported-files-are-larger-than = die importierten Dateien sind zusammen größer als 1 MB
+there-is-no-theme-id = es gibt kein Farbschema { $id }
+
+## crates/ui-egui/src/preview/md/d2_scene.rs
+
+the-diagram-is-too-large = das Diagramm ist zu groß
 
 ## crates/ui-egui/src/preview/md/diagram.rs
 
@@ -2252,6 +2295,7 @@ export-2 = Exportieren
 export-failed-error = Export fehlgeschlagen: { $error }
 export-works-on-typst-and-markdown = Exportieren ist nur für Typst- und Markdown-Notizen möglich
 exported-path = Exportiert: { $path }
+not-in-the-file-because-they = Nicht in der Datei, weil sie nicht geladen sind: { $names }
 markdown-from-the-html-export-equations = Markdown aus dem HTML-Export; Formeln als SVG-Dateien daneben
 none-3 = Keiner
 one-file-with-all-pages = Eine Datei mit allen Seiten
@@ -3124,3 +3168,58 @@ the-clipboard-cannot-be-read = die Zwischenablage lässt sich nicht lesen
 ## crates/ui-egui/src/dock/area.rs
 
 title-not-saved-any-more = { $title }, wird nicht mehr gespeichert
+too-large-to-draw-as-a = Zu groß zum Zeichnen; die Quellansicht zeigt die Datei
+empty-diagram-write-for-example-a = Leeres Diagramm. Zum Beispiel: a -> b
+too-many-connections-from-lists = zu viele Verbindungen aus Listen
+the-map-of-a-grid-does = die Karte eines Rasters passt nicht: { $name }
+the-maps-of-all-layouts-together = die Karten aller Layouts zusammen sind zu groß
+the-text-holds-signs-that-only = der Text enthält Zeichen, die nur iron sheets schreibt
+a-list-has-to-be-a = eine Liste muss ein ganzes Ende einer Verbindung sein
+what-not-in-the-built-in = { $what }: nicht im eingebauten D2 (neu in D2 0.11 oder 0.12)
+what-the-built-in-d2-has = { $what }: diese Einstellung hat das eingebaute D2 nicht; weggelassen
+
+cancelled = Abgebrochen
+program-did-not-finish-its-output = { $program } hat seine Ausgabe nicht beendet
+program-does-not-start-error = { $program } startet nicht: { $error }
+program-error = { $program }: { $error }
+program-returned-too-much-data = { $program } lieferte zu viele Daten
+program-took-too-long-and-was = { $program } brauchte zu lange und wurde beendet
+d2-is-already-formatted = D2 ist schon formatiert
+d2-not-formatted-error = D2 nicht formatiert: { $error }
+no-d2-diagram-at-the-caret = Kein D2-Diagramm am Cursor
+too-large-to-format = Zu groß zum Formatieren
+export-d2-diagram = D2-Diagramm exportieren...
+format-d2 = D2 formatieren
+no-d2-program-was-found-on = kein d2-Programm im PATH gefunden
+the-chosen-program-does-not-answer = das gewählte Programm antwortet nicht wie D2
+the-d2-program-is-version-version = das D2-Programm hat Version { $version }; nötig ist 0.10 oder neuer
+the-d2-program-returned-no-picture = das D2-Programm lieferte kein Bild
+the-path-of-the-d2-program = der Pfad des D2-Programms muss absolut sein
+d2-program = D2-Programm
+d2-program-file = Datei des D2-Programms
+empty-the-d2-found-on-path = Leer = das d2 aus dem PATH
+only-for-diagrams-the-built-in = Nur für Diagramme, die die eingebaute Version nicht lesen kann
+your-own-d2-program-draws-diagrams = Dein eigenes d2-Programm zeichnet Diagramme; es kann keine lokalen Dateien lesen, lädt aber Bilder aus dem Web
+a-diagram-is-still-being-exported = Ein Diagramm wird noch exportiert
+stop-the-export = Export stoppen
+export-cancelled = Export abgebrochen
+export-d2-diagram-2 = D2-Diagramm exportieren
+exported-n-files-path-and-next = { $n } Dateien exportiert: { $path } und daneben
+exporting-the-diagram = Das Diagramm wird exportiert...
+moves-when-the-diagram-sets-animate = Bewegt sich, wenn das Diagramm animate-interval setzt; sonst eine Datei pro Board
+mp4-and-webm-need-ffmpeg-which = MP4 und WebM brauchen ffmpeg, das nicht gefunden wurde
+one-file-per-board = Eine Datei pro Board
+one-page-per-board-with-links = Eine Seite pro Board, mit Links
+plays-all-boards-and-moving-edges = Spielt alle Boards und bewegte Kanten ab
+the-export-stopped = der Export wurde beendet
+ffmpeg-was-not-found-on-path = ffmpeg wurde im PATH nicht gefunden
+the-animation-would-be-longer-than = Die Animation wäre länger als 10 Minuten
+too-short-to-be-seen-as = Als Text zu kurz, um sichtbar zu sein: { $lines }
+too-large-to-be-drawn-as = Zu groß, um als Text gezeichnet zu werden
+error-your-d2-program-may-draw = { $error }. Dein d2-Programm kann es vielleicht zeichnen: Einstellungen, D2-Programm
+the-animation-is-too-large = die Animation ist zu groß
+d2-diagram = D2-Diagramm...
+a-port-shows-its-label-as = ein Port zeigt seine Beschriftung als einfachen Text
+what-d2-0-12-may-match = { $what }: D2 0.12 trifft hier vielleicht andere Formen als das eingebaute D2; schreibe den Wert direkt an die Form
+style-fill-pattern-color-color-is = style.fill-pattern.color: { $color } ist keine Farbe
+what-this-layout-draws-no-line = { $what }: dieses Layout zeichnet hier keine Linie
