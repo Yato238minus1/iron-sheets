@@ -14,6 +14,8 @@ mod d2_typing_perf;
 mod dock_perf;
 #[path = "perf/editor_perf.rs"]
 mod editor_perf;
+#[path = "perf/feel_perf.rs"]
+mod feel_perf;
 #[path = "perf/general.rs"]
 mod general;
 #[cfg(feature = "graph")]

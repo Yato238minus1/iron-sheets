@@ -138,6 +138,8 @@ mod links_dnd;
 mod lists_big;
 #[path = "it/live.rs"]
 mod live;
+#[path = "it/long_tables.rs"]
+mod long_tables;
 #[cfg(feature = "typst")]
 #[path = "it/math_auto.rs"]
 mod math_auto;

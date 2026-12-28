@@ -21,9 +21,10 @@ use iron_sheets_core::index::Index;
 use iron_sheets_md::model::*;
 use iron_sheets_md::{ImageSize, Width};
 use parking_lot::RwLock;
+use rustc_hash::FxHashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub const NBSP: char = '\u{A0}';
 pub const OBJ: char = '\u{FFFC}';
@@ -54,6 +55,7 @@ pub struct Env<'a> {
     pub stack: Vec<PathBuf>,
     pub budget: &'a mut u32,
     pub vlinks: Option<&'a iron_sheets_app_core::vlinks::Dict>,
+    pub cells: &'a mut CellCache,
 }
 
 #[derive(Debug, Clone)]
@@ -179,10 +181,34 @@ impl TextBox {
     }
 }
 
+#[derive(Clone)]
+pub struct Cell {
+    natural: f32,
+    width: f32,
+    tb: Arc<TextBox>,
+}
+
+pub type CellMap = FxHashMap<u64, Cell>;
+
+#[derive(Default)]
+pub struct CellCache {
+    pub state: u64,
+    tables: Vec<Weak<CellMap>>,
+}
+
+impl CellCache {
+    fn recent(&mut self) -> Vec<Arc<CellMap>> {
+        self.tables.retain(|t| t.strong_count() > 0);
+        let newest = self.tables.iter().rev();
+        newest.filter_map(Weak::upgrade).take(4).collect()
+    }
+}
+
 pub struct TableLayout {
     pub cols: Vec<f32>,
     pub rows_h: Vec<f32>,
-    pub cells: Vec<TextBox>,
+    pub cells: Vec<Arc<TextBox>>,
+    pub made: Arc<CellMap>,
     pub aligns: Vec<Align>,
     pub total_w: f32,
     pub spans: Vec<(usize, usize)>,
@@ -940,16 +966,19 @@ fn url_missing(env: &mut Env, url: &str, pending: &mut bool) -> bool {
     let base = env.note.parent().unwrap_or_else(|| Path::new(""));
     let path = iron_sheets_core::index::lexical_join(base, &file);
     file_missing(env, &path, pending)
-        && !wiki_resolved(env, file.strip_suffix(".md").unwrap_or(&file))
+        && !wiki_resolved(env, file.strip_suffix(".md").unwrap_or(&file), pending)
 }
 
-fn wiki_resolved(env: &Env, note: &str) -> bool {
+fn wiki_resolved(env: &Env, note: &str, pending: &mut bool) -> bool {
     if note.is_empty() || !env.embeds.names_known() {
         return true;
     }
     match env.index.try_read() {
         Some(ix) => ix.resolve_file(note, Some(env.note)).is_some(),
-        None => true,
+        None => {
+            *pending = true;
+            true
+        }
     }
 }
 
@@ -1000,7 +1029,7 @@ fn build_text_with(
         }
         let link = sp.link.and_then(|i| inl.links.get(i as usize));
         let unresolved = match link.map(|l| &l.target) {
-            Some(LinkTarget::Wiki { note, .. }) => !wiki_resolved(env, note),
+            Some(LinkTarget::Wiki { note, .. }) => !wiki_resolved(env, note, pending),
             Some(LinkTarget::Url(u)) => url_missing(env, u, pending),
             _ => false,
         };
@@ -2375,6 +2404,11 @@ fn code_body(
     )
 }
 
+fn hash_of(v: &impl std::hash::Hash) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(v)
+}
+
 type TableRef<'a> = (
     &'a [iron_sheets_md::model::Align],
     &'a [Inlines],
@@ -2430,14 +2464,38 @@ fn table_body(
         size: base.size,
         ..*base
     };
+    let state = {
+        let first = (env.cells.state, env.note, env.ppp.to_bits(), base.color);
+        let sizes = [base.size, base.line, base.first].map(f32::to_bits);
+        hash_of(&(first, sizes, base.italic, base.objects))
+    };
+    let keys: Vec<u64> = all.iter().map(|cell| hash_of(&(state, cell))).collect();
+    let old = env.cells.recent();
+    let mut made = CellMap::default();
     let mut wide = Vec::new();
     for (i, (inl, bold)) in all.iter().enumerate() {
         let (cs, _) = span(i);
         if cs == 0 {
             continue;
         }
-        let tb = build_text(env, inl, &o_nowrap(*bold), pending);
-        let w = tb.size().x + 2.0 * TABLE_PAD_X;
+        let key = keys[i];
+        let known = made.get(&key).map(|m| m.natural).or_else(|| {
+            let m = old.iter().find_map(|t| t.get(&key))?;
+            made.insert(key, m.clone());
+            Some(m.natural)
+        });
+        let natural = known.unwrap_or_else(|| {
+            let mut waits = false;
+            let tb = build_text(env, inl, &o_nowrap(*bold), &mut waits);
+            let natural = tb.size().x;
+            if !waits && inl.objects.is_empty() {
+                let (tb, width) = (Arc::new(tb), f32::INFINITY);
+                made.insert(key, Cell { natural, width, tb });
+            }
+            *pending |= waits;
+            natural
+        });
+        let w = natural + 2.0 * TABLE_PAD_X;
         if cs == 1 {
             cols[i % ncols] = cols[i % ncols].max(w);
         } else {
@@ -2463,7 +2521,17 @@ fn table_body(
             bold: *bold,
             ..*base
         };
-        let tb = build_text(env, inl, &o, pending);
+        let kept = made
+            .get(&keys[i])
+            .filter(|m| m.width == o.width || (m.width == f32::INFINITY && m.natural <= o.width))
+            .map(|m| m.tb.clone());
+        let tb = kept.unwrap_or_else(|| {
+            let tb = Arc::new(build_text(env, inl, &o, pending));
+            if let Some(m) = made.get_mut(&keys[i]) {
+                (m.width, m.tb) = (o.width, tb.clone());
+            }
+            tb
+        });
         let h = tb.size().y + 2.0 * TABLE_PAD_Y;
         match rs {
             0 => {}
@@ -2494,11 +2562,14 @@ fn table_body(
         .collect();
     let total_w: f32 = cols.iter().sum();
     let h: f32 = rows_h.iter().sum();
+    let made = Arc::new(made);
+    env.cells.tables.push(Arc::downgrade(&made));
     (
         Body::Table(TableLayout {
             cols,
             rows_h,
             cells,
+            made,
             aligns: al,
             total_w,
             spans,
@@ -3228,6 +3299,7 @@ fn embed_body(
             stack: sub_stack,
             budget: &mut *env.budget,
             vlinks: env.vlinks,
+            cells: &mut *env.cells,
         };
         let folds = folds(&edoc.blocks[range.clone()], &sub.embeds.open);
         let folds = |k: usize| folds[k - range.start];
@@ -3386,6 +3458,14 @@ pub(super) mod tests {
     use super::*;
 
     pub fn laid(texts: &[&str], edit: impl Fn(&mut Block)) -> Vec<(Block, BlockLayout)> {
+        laid_with(texts, edit, |_, _, _| {})
+    }
+
+    fn laid_with(
+        texts: &[&str],
+        edit: impl Fn(&mut Block),
+        check: impl Fn(&mut Env, &Block, &BlockLayout),
+    ) -> Vec<(Block, BlockLayout)> {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx, &crate::theme::FontChoice::default());
         ctx.run_ui(egui::RawInput::default(), |_| {})
@@ -3401,6 +3481,7 @@ pub(super) mod tests {
         #[cfg(feature = "pdf-view")]
         let mut pdf = PdfPreview::default();
         let docs = DocStore::new(PathBuf::new());
+        let mut cells = CellCache::default();
         let mut out = Vec::new();
         for t in texts {
             let mut found = iron_sheets_md::parse(t).blocks;
@@ -3432,8 +3513,10 @@ pub(super) mod tests {
                 stack: Vec::new(),
                 budget: &mut budget,
                 vlinks: None,
+                cells: &mut cells,
             };
             let l = layout_block(&mut env, &b, 800.0, None);
+            check(&mut env, &b, &l);
             out.push((b, l));
         }
         out
@@ -3481,6 +3564,65 @@ pub(super) mod tests {
             },
         };
         assert_eq!(selected_text(&doc, &sel, |_| Some(l.clone())), "a\tb\n \tc");
+    }
+
+    #[test]
+    fn a_table_laid_out_again_is_the_same_as_a_new_one_and_keeps_its_cells() {
+        let long = "words that wrap in a narrow column ".repeat(4);
+        let table = |rows: &[&str]| format!("| A | B |\n|-|-|\n{}\n", rows.join("\n"));
+        let row = format!("| `x` and **y** | {long} |");
+        let first = table(&["| one | [a](https://a.org) |", &row, "| same | same |"]);
+        let steps = [
+            table(&["| one! | [a](https://a.org) |", &row, "| same | same |"]),
+            table(&["| new | row |", "| one! | [a](https://b.org) |", &row]),
+            table(&["| *one!* | wide enough to move the column |", &row]),
+            table(&["| one | [a](https://a.org) |", &row, "| same | same |"]),
+            table(&["| A | B |", &row, "| B | **A** |"]),
+        ];
+        let texts: Vec<&str> = std::iter::once(&first)
+            .chain(&steps)
+            .map(String::as_str)
+            .collect();
+        let direct = |env: &mut Env, b: &Block, l: &BlockLayout| {
+            let (Body::Table(t), BlockKind::Table { header, rows, .. }) = (&l.body, &b.kind) else {
+                panic!("not a table");
+            };
+            let cells = std::iter::once(header).chain(rows).flatten();
+            for (i, (inl, tb)) in cells.zip(&t.cells).enumerate() {
+                let o = TextOpts {
+                    size: env.style.body_size,
+                    bold: i < t.cols.len(),
+                    italic: false,
+                    color: env.style.text,
+                    width: t.cell_size(i).x - 2.0 * TABLE_PAD_X,
+                    objects: true,
+                    line: 1.0,
+                    first: 1.0,
+                };
+                let new = build_text(env, inl, &o, &mut false);
+                assert_eq!(tb.galley.job.sections, new.galley.job.sections);
+                assert_eq!(tb.galley.rows, new.galley.rows, "cell {i}: {}", inl.text);
+                assert_eq!(format!("{:?}", tb.links), format!("{:?}", new.links));
+            }
+        };
+        let again: Vec<_> = laid_with(&texts, |_| {}, direct)
+            .into_iter()
+            .map(|(_, l)| match l.body {
+                Body::Table(t) => t,
+                _ => panic!("not a table body"),
+            })
+            .collect();
+        for (text, t) in texts.iter().zip(&again) {
+            let new = &tables(&[text], |_| {})[0].1;
+            assert_eq!((&t.cols, &t.rows_h), (&new.cols, &new.rows_h), "{text}");
+        }
+        let kept = |a: usize, i: usize, b: usize, k: usize| {
+            Arc::ptr_eq(&again[a].cells[i], &again[b].cells[k])
+        };
+        assert!(!kept(0, 2, 1, 2), "the edited cell is new");
+        assert!(kept(0, 3, 1, 3) && kept(0, 4, 1, 4) && kept(0, 5, 1, 5));
+        assert!(kept(1, 4, 2, 6), "a row that moved keeps its cells");
+        assert!(kept(0, 6, 0, 7), "equal cells share one layout");
     }
 
     #[test]

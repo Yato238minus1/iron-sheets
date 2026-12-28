@@ -496,6 +496,7 @@ struct Core {
     textures: FxHashMap<u64, egui::TextureHandle>,
     nbsp_ratio: f32,
     embeds: EmbedCache,
+    cells: layout::CellCache,
     copied: Option<(Id, Instant)>,
 }
 
@@ -998,6 +999,12 @@ fn get_layout(
         });
     let hit = cached.is_some();
     let l = cached.unwrap_or_else(|| {
+        let g = Geom {
+            width: 0,
+            ..dv.geom
+        };
+        let state = (g, c.embeds.names_key());
+        c.cells.state = std::hash::BuildHasher::hash_one(&rustc_hash::FxBuildHasher, state);
         let mut env = Env {
             ctx,
             style,
@@ -1020,6 +1027,7 @@ fn get_layout(
             stack: Vec::new(),
             budget: &mut 0,
             vlinks,
+            cells: &mut c.cells,
         };
         *laid += 1;
         let fold = dv.folds.get(i).copied().flatten();
@@ -1580,6 +1588,15 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
             #[cfg(feature = "excalidraw")]
             SlotContent::Excalidraw { tex_key: p, .. } => pc.images.texture(p).map(|t| t.id()),
         };
+        let waits = tex.is_none()
+            && match &s.content {
+                SlotContent::Image(p) => !matches!(pc.images.info(p), images::ImgInfo::Failed(_)),
+                _ => true,
+            };
+        if waits {
+            ui.painter().rect_filled(rect, 2.0, pc.style.code_bg);
+            pc.hits.push((rect, "slot-blank".into()));
+        }
         if let Some(t) = tex {
             pc.painted += 1;
             ui.painter().image(
@@ -1799,6 +1816,33 @@ fn view_buttons(ui: &mut egui::Ui, pc: &mut Pc, pic: Rect, id: Id) -> Option<boo
     clicked
 }
 
+fn prefetch_slots(images: &mut ImageCache, tb: &TextBox, ppp: f32) {
+    for s in &tb.slots {
+        match &s.content {
+            SlotContent::Image(p) => {
+                images.hint(p, s.w * ppp);
+                images.prefetch(p);
+            }
+            #[cfg(feature = "excalidraw")]
+            SlotContent::Excalidraw { tex_key: p, .. } => images.prefetch(p),
+            _ => {}
+        }
+    }
+}
+
+fn prefetch_rows(images: &mut ImageCache, t: &TableLayout, top: f32, view: egui::Rangef, ppp: f32) {
+    let near = view.expand(view.span());
+    for below in [true, false] {
+        let mut y = top;
+        for (cells, h) in t.cells.chunks(t.cols.len()).zip(&t.rows_h) {
+            if (y > view.max) == below && y <= near.max && y + h >= near.min {
+                cells.iter().for_each(|tb| prefetch_slots(images, tb, ppp));
+            }
+            y += h;
+        }
+    }
+}
+
 fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id: Id) {
     let st = pc.style;
     let ncols = t.cols.len();
@@ -1824,7 +1868,12 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
         st.code_bg,
     );
     plugin_under(ui, pc, origin);
+    let all = pc.find.is_some() || !t.spans.is_empty();
     for (r, rh) in t.rows_h.iter().enumerate() {
+        if !all && (y > clip.max.y || y + rh + 1.0 < clip.min.y) {
+            y += rh;
+            continue;
+        }
         let mut x = origin.x;
         for c in 0..ncols {
             let i = r * ncols + c;
@@ -1852,6 +1901,13 @@ fn paint_table(ui: &mut egui::Ui, pc: &mut Pc, origin: Pos2, t: &TableLayout, id
                 .hline(origin.x..=origin.x + t.total_w, y, stroke);
         }
     }
+    prefetch_rows(
+        pc.images,
+        t,
+        origin.y,
+        clip.y_range(),
+        ui.pixels_per_point(),
+    );
     if t.spans.is_empty() {
         ui.painter()
             .hline(origin.x..=origin.x + t.total_w, origin.y, stroke);
@@ -4759,19 +4815,17 @@ impl MarkdownPreview {
             );
             let imgs = &mut self.core.images;
             match &l.body {
-                Body::Image { path, .. } => imgs.prefetch(path),
+                Body::Image { path, size } => {
+                    imgs.hint(path, size.x * lc.ppp);
+                    imgs.prefetch(path);
+                }
                 Body::Diagram(d) => imgs.prefetch(&d.path),
                 #[cfg(feature = "excalidraw")]
                 Body::Excalidraw(e) => imgs.prefetch(&e.path),
-                Body::Text { tb, .. } => {
-                    for s in &tb.slots {
-                        match &s.content {
-                            SlotContent::Image(p) => imgs.prefetch(p),
-                            #[cfg(feature = "excalidraw")]
-                            SlotContent::Excalidraw { tex_key: p, .. } => imgs.prefetch(p),
-                            _ => {}
-                        }
-                    }
+                Body::Text { tb, .. } => prefetch_slots(imgs, tb, lc.ppp),
+                Body::Table(t) => {
+                    let view = egui::Rangef::new(off, off + vh);
+                    prefetch_rows(imgs, t, dv.tops[i] + l.head_h, view, lc.ppp);
                 }
                 _ => {}
             }

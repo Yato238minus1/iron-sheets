@@ -176,6 +176,44 @@ fn a_link_to_a_file_the_index_does_not_know_follows_the_file() {
     }
 }
 
+#[test]
+fn the_links_in_a_table_follow_the_files_after_other_cells_were_edited() {
+    let fx = Fx::new();
+    let host = fx.notes().join("Host.md");
+    std::fs::write(
+        &host,
+        "| a | b |\n|-|-|\n| [[Nowhere]] | one |\n| [x](Welcome.md) | two |\n",
+    )
+    .expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    open_as(&mut h, &host, ViewMode::Preview);
+    let edit = |h: &mut H, word: &str, new: &str| {
+        let at = active_text(h).find(word).expect("the cell");
+        let path = active(h);
+        st(h).commands.push(Command::ApplyEdit {
+            path,
+            range: at..at + word.len(),
+            insert: new.into(),
+            select: None,
+        });
+        settle(h);
+    };
+    let gone = ["Nowhere (not found)", "Welcome.md"];
+    wait(&mut h, "a missing link", |h| links(h) == gone);
+    edit(&mut h, "one", "first");
+    assert_eq!(links(&mut h), gone);
+    let made = fx.notes().join("Nowhere.md");
+    std::fs::write(&made, "text").expect("write");
+    st(&mut h).indexer.file_changed(made);
+    wait(&mut h, "a found link", |h| {
+        links(h) == ["Nowhere", "Welcome.md"]
+    });
+    edit(&mut h, "Welcome.md", "gone.md");
+    wait(&mut h, "the edited link", |h| {
+        links(h) == ["Nowhere", "gone.md (not found)"]
+    });
+}
+
 fn popup(h: &mut H) -> bool {
     st(h).ui.page_popup.is_open()
 }
