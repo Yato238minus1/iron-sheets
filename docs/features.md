@@ -395,6 +395,15 @@ Markdown link targets (2026-12-19): inside `[t](`, `![t](` and `[t](<` the same 
 Folders (2026-12-22): the popup offers folders (`name/`); accepting one keeps it open for that folder. A typed `folder/` restricts the list to the direct children of that folder (Markdown: relative to the note; `[[`: from the root, `./` and `../` from the note, else any folder whose path ends that way), taken from the candidate list, no file system access. Tests: `a_typed_folder_lists_only_that_folder_and_a_folder_row_opens_it`, `a_big_workspace_lists_a_typed_folder_in_the_background`, `md_embeds::accepting_a_folder_keeps_the_list_open_for_it`.
 Measured 2026-12-22 (perf profile, shared machine, before / after interleaved, three runs each): 1M files, cold `[[` ready 0.28-0.30 -> 0.33-0.34 s and build after the lock 0.45-0.46 -> 0.49-0.50 s, both on the worker (the folders are collected in the same parallel chunks as the files; 0.44-0.49 s on one thread); 50 000 notes `refresh_cands` 28-30 -> 38-40 ms, also on the worker; UI-thread worst frame unchanged (51-66 -> 52-56 µs).
 
+Callouts, front matter, emoji and snippets (2026-12-23): `crates/app-core/src/editor/surfaces.rs` finds the context on the caret's line and gives the popup a fixed list, before the index lock is touched. No list is a setting; emoji come from the `emojis` crate comrak already uses. A key at the end of a 5 MB note costs 0.03-0.07 ms in the model (`fixed_list_cost_in_a_5mb_note`, dev profile, half of the calls with the popup open), the tag popup 0.06 ms.
+
+Typst preview, files on disk (2026-12-23): the compile worker keeps time and size of every file a document read (included
+files, images, data). When the folder watcher reports a change, a thread compares them once and the preview compiles again
+only if one differs; without a watcher report nothing runs.
+
+File tree, names that would read the same (2026-12-23): the rows that keep their hidden extension are found once per
+rebuilt listing, in any sort order: 12-17 ms for 50 000 rows in one folder (dev profile), nothing on other frames.
+
 Above `SYNC_MAX` (512) indexed files, candidate rebuilds and broad queries (`scan_len > SYNC_POOL_MAX`, 4096) run on a single persistent background worker (`wiki-complete`) fed by a latest-request mailbox that coalesces stale queries and frees replaced candidate indexes off the UI thread. Both client and worker keep a 16-entry prefix `pool_stack` so Backspace and narrowed follow-up keystrokes (`scan_len <= 4096`, when no rebuild is in flight) rank synchronously via `fuzzy_rank_scores` (skipping match-position backtracking) in 0 extra frames. When a broad query on a warm large index goes to the worker, the UI thread narrows the previous list (`keep_matching`) or falls back to O(log N) binary-searched `prefix_items` on frame 0 until the worker answers. After frame 1, when an editable Markdown note is open and the index scan is idle (`!indexer.partial()`) — or immediately when typing `[` or `#` — `WikiModel::prefetch` warms `cands`, cached `top_items` (50 items), and `#` `tags` silently on `wiki-complete` without calling `waker.wake()` (0 idle repaints). Once warm, `[[` or `Ctrl+Space` with an empty query clones `top_items` synchronously on the UI thread with `listing() == false`, and `#` tag completion reuses the prefetched `tags` without calling `Index::all_tags()`. Measured with `perf` profile (`cargo test -p iron-sheets-app-core --profile perf --lib wiki_ -- --ignored --nocapture --test-threads 1` and `cargo test -p iron-sheets --profile perf --test perf wiki_completion_cold_vs_prefetched_50k -- --nocapture --test-threads 1`):
 - 5 000 candidates (`wiki_rank_time_at_5k_candidates`): first open 17.99 -> 15.29 -> **3.47 ms** (backgrounded above 512 in the app), rank per query 491.4 -> **405.6 µs**, unchanged query 637 ns; 50 000 notes `refresh_cands` 42.8 -> **35.3 ms**.
 - 50 000 candidates (`wiki_query_time_at_50k_candidates`): build 142.3 -> 41.7 -> **14.2 ms**, O(1) empty query 49.9 µs, cold `"no"` 8.27 ms, pooled `"note_42"` 4.74 -> **2.70 ms**, 6-step `"pasted"` 2.45 -> **0.16 ms** total (15x faster).
@@ -773,6 +782,23 @@ Split view of a big note: the idle layout pass no longer runs in the 150 ms afte
 The before values are single runs; the idle pass resumes by itself once the user pauses. Also measured, unchanged:
 typing at the end of a 1 MB and a 5 MB Markdown note is 0.5 ms, at the end of a 100 000-line note 0.5 ms (1.5 ms at
 its start), and typing at the end of a 1 MB `.typ` note 0.48 ms against 0.47 ms in a tiny one.
+
+### Applying an edit to the text of a big note
+
+`Doc::apply_raw` puts all edits of one step into the text with one move of the tail: a single edit replaces its range,
+several rebuild only the part from the first to the last one. 20 MB note, median per key, dev profile
+(`edit_cost_in_a_20mb_note`; before: two runs, after: three runs, 2026-12-23):
+
+|carets|before|after|
+|-|-|-|
+|1|1.84 / 1.71 ms|1.85 / 1.72 / 1.79 ms|
+|4|6.38 / 7.56 ms|1.78 / 1.72 / 1.79 ms|
+|5|1.73 / 1.83 ms|1.80 / 1.78 / 1.78 ms|
+|40 close together|2.29 / 1.81 ms|1.79 / 1.79 / 1.79 ms|
+|40 all over the note|3.18 / 4.82 ms|2.75 / 2.77 / 2.73 ms|
+
+A step is kept for undo whatever its size: the byte bound drops older steps, and the newest one may exceed it alone, so
+replace-all in a huge note can be undone.
 
 ### Index generation, tag index and completion triggers
 

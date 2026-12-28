@@ -172,6 +172,7 @@ pub(crate) fn mv_inner(
     if let Some(plan) = plan {
         return planned(state, pending(plan, from, to, over), links, dnd);
     }
+    state.status.info(moving(&from));
     let (tx, waker) = (state.relink_tx.clone(), state.waker.clone());
     let runtime = *state.runtime_gen;
     std::thread::spawn(move || {
@@ -180,6 +181,11 @@ pub(crate) fn mv_inner(
         let _ = tx.send(Done::Planned(runtime, p, links, dnd));
         waker.wake();
     });
+}
+
+fn moving(from: &Path) -> String {
+    let name = from.file_name().unwrap_or_default().to_string_lossy();
+    fill(tr("Moving {name}…"), &[("name", &name)])
 }
 
 fn tell_apart(from: &Path, to: &Path) {
@@ -579,6 +585,7 @@ fn poll_inner(state: &mut CoreMut<'_>) {
                 continue;
             }
             Done::Planned(_, p, links, dnd) => {
+                state.status.clear(&moving(&p.from));
                 planned(state, p, links, dnd);
                 continue;
             }
@@ -732,12 +739,38 @@ mod tests {
         st.config.update_links = UpdateLinks::Always;
         mv(&mut st, old.clone(), new.clone(), None, false);
         assert!(old.exists(), "the plan comes first");
+        assert_eq!(
+            st.status.current().map(|m| m.text.as_str()),
+            Some("Moving Note Ünï 00000.md…")
+        );
         pump(&mut st);
         assert!(new.exists() && !old.exists());
         assert_eq!(std::fs::read_to_string(&linking).unwrap(), "[[new]]");
         st.notice = None;
         mv(&mut st, new, old.clone(), Some(false), false);
         assert!(old.exists(), "no links to update, no plan");
+    }
+
+    #[test]
+    fn the_moving_line_goes_when_the_links_question_opens() {
+        let (_t, mut st) = crate::test_support::state_with_many(SYNC_NOTES + 1);
+        let old = st.vault_path("f000/Note \u{dc}n\u{ef} 00000.md");
+        let linking = st.vault_path("f001/Note \u{dc}n\u{ef} 00001.md");
+        std::fs::write(&linking, "[[Note \u{dc}n\u{ef} 00000]]").unwrap();
+        st.indexer.file_changed(linking);
+        assert!(st.indexer.wait_idle(std::time::Duration::from_secs(10)));
+        st.config.update_links = UpdateLinks::Ask;
+        let new = st.vault_path("new.md");
+        mv(&mut st, old.clone(), new, None, false);
+        assert!(st.status.current().is_some());
+        let t = std::time::Instant::now();
+        while st.dialogs.current.is_none() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            poll(&mut st);
+        }
+        assert!(st.status.current().is_none(), "nothing moves yet");
+        assert!(old.exists());
     }
 
     #[test]

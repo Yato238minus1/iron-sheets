@@ -301,6 +301,34 @@ fn escape(text: &str) -> String {
     out
 }
 
+fn escape_starts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 1);
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let at = line.len() - line.trim_start().len();
+        let start = line.split_whitespace().next().unwrap_or_default();
+        let number = start.strip_suffix(['.', ')']).unwrap_or_default();
+        let mark = if matches!(start, "-" | "+")
+            || (1..7).contains(&start.len()) && start.bytes().all(|b| b == b'#')
+        {
+            Some(at)
+        } else if (1..10).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit()) {
+            Some(at + number.len())
+        } else {
+            None
+        };
+        let (a, b) = line.split_at(mark.unwrap_or(0));
+        out.push_str(a);
+        if mark.is_some() {
+            out.push('\\');
+        }
+        out.push_str(b);
+    }
+    out
+}
+
 fn fence(code: &str, min: usize) -> String {
     let mut longest = 0;
     let mut run = 0;
@@ -350,14 +378,14 @@ impl Markdown<'_> {
         for node in nodes {
             match node {
                 HtmlNode::Element(e) if is_block(e) => {
-                    parts.push(self.inline(&run)?.trim().to_string());
+                    parts.push(escape_starts(self.inline(&run)?.trim()));
                     run.clear();
                     parts.push(self.block(e)?);
                 }
                 _ => run.push(node.clone()),
             }
         }
-        parts.push(self.inline(&run)?.trim().to_string());
+        parts.push(escape_starts(self.inline(&run)?.trim()));
         parts.retain(|p| !p.is_empty());
         Ok(parts.join(sep))
     }

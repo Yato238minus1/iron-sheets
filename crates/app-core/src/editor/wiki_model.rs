@@ -1,3 +1,4 @@
+use super::surfaces;
 use crate::latest::Latest;
 use crate::palette_model::fold as fold_char;
 use crate::platform::Waker;
@@ -27,6 +28,7 @@ const FLAG_NOTE: u8 = 1;
 const FLAG_DUP: u8 = 2;
 const FLAG_HAS_FILE: u8 = 4;
 const FLAG_DIR: u8 = 8;
+const FLAG_TWIN: u8 = 16;
 
 struct Cand {
     label: String,
@@ -68,6 +70,7 @@ impl Cand {
             insert: self.insert_target(),
             rel: Some((self.root, self.rel.clone())),
             dir: self.is_dir(),
+            twin: self.flags & FLAG_TWIN != 0,
         }
     }
 }
@@ -368,14 +371,18 @@ fn cands_of(all: &mut [Entry]) -> CandIndex {
             j += 1;
         }
         let dup = j - i > 1;
-        for e in &mut all[i..j] {
+        for k in i..j {
+            let twin = (k + 1 < j && all[k + 1].rel == all[k].rel)
+                || cands.last().is_some_and(|c: &Cand| c.rel == all[k].rel);
+            let e = &mut all[k];
             if bad(if dup || e.dir { &e.rel } else { &e.label }) {
                 continue;
             }
             let flags = (u8::from(e.note) * FLAG_NOTE)
                 | (u8::from(dup) * FLAG_DUP)
                 | (u8::from(has_file) * FLAG_HAS_FILE)
-                | (u8::from(e.dir) * FLAG_DIR);
+                | (u8::from(e.dir) * FLAG_DIR)
+                | (u8::from(twin) * FLAG_TWIN);
             let label = std::mem::take(&mut e.label);
             let key = std::mem::take(&mut e.key);
             let ascii_exact = label.is_ascii() && label.trim().len() == label.len();
@@ -694,9 +701,10 @@ fn spawn_worker() -> Option<Worker> {
     })
 }
 
-pub fn dropped_link(ix: &Index, path: &Path) -> Option<String> {
+pub fn dropped_link(ix: &Index, path: &Path, from: &Path) -> Option<String> {
     let kind = FileKind::from_path(path);
     let target = ix.wiki_target(path);
+    let target = way_around(ix, &target, path, from).unwrap_or(target);
     if target.contains(['#', '|', '^', '[', ']']) {
         return None;
     }
@@ -708,6 +716,19 @@ pub fn dropped_link(ix: &Index, path: &Path) -> Option<String> {
             ""
         }
     ))
+}
+
+fn way_around(ix: &Index, target: &str, path: &Path, from: &Path) -> Option<String> {
+    ix.resolve_file(target, Some(from)).filter(|p| p != path)?;
+    let rel = iron_sheets_core::relink::rel_path(from.parent()?, path)?;
+    let kind = FileKind::from_path(path);
+    let short = kind.is_note() && FileKind::from_path(Path::new(target)) != kind;
+    let rel = if short { strip_rel_note_ext(&rel) } else { rel };
+    Some(if rel.starts_with("../") {
+        rel
+    } else {
+        format!("./{rel}")
+    })
 }
 
 fn strip_rel_note_ext(rel: &str) -> String {
@@ -725,6 +746,20 @@ pub struct Item {
     pub insert: String,
     rel: Option<(u16, Arc<str>)>,
     dir: bool,
+    twin: bool,
+}
+
+impl Item {
+    pub(super) fn fixed(label: String, dim: String, insert: String) -> Item {
+        Item {
+            label,
+            dim,
+            insert,
+            rel: None,
+            dir: false,
+            twin: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -732,6 +767,8 @@ struct Ctx {
     start: usize,
     end: usize,
     tag: bool,
+    soft: bool,
+    suffix: &'static str,
     rest_follows: bool,
     md: Option<(bool, usize)>,
 }
@@ -794,7 +831,7 @@ pub enum Trigger {
     Manual,
 }
 
-const TAG_KEY: &str = "#";
+pub(super) const TAG_KEY: &str = "#";
 
 type RankKey = (u64, usize);
 
@@ -830,6 +867,8 @@ pub struct WikiModel {
     ctx: Option<Ctx>,
     dismissed: Option<usize>,
     chosen: bool,
+    inner_hits: bool,
+    index: Option<Arc<RwLock<Index>>>,
     fences: crate::editor::autoclose::Fences,
     fences_synced: bool,
     md_from: PathBuf,
@@ -862,7 +901,7 @@ impl WikiModel {
     }
 
     pub fn takes_accept_keys(&self) -> bool {
-        !self.ctx.is_some_and(|c| c.tag) || self.chosen
+        !self.ctx.is_some_and(|c| c.soft) || self.chosen
     }
 
     pub fn selected(&self) -> usize {
@@ -1061,9 +1100,13 @@ impl WikiModel {
             }
             return;
         };
+        if self.rank_fixed(note, query) {
+            return;
+        }
         let idx = indexer.index();
         self.index_partial = indexer.partial();
         self.md_from = from.to_path_buf();
+        self.index = Some(idx.clone());
         let Some(g) = idx.try_read() else {
             let (folder, query) = self.split_folder(note, query);
             self.keep_matching(note, folder.as_ref(), &query);
@@ -1369,7 +1412,9 @@ impl WikiModel {
         trigger: Trigger,
     ) {
         self.fences_synced = false;
-        if let Some((note, query)) = self.enter(text, cursor, trigger) {
+        if let Some((note, query)) = self.enter(text, cursor, trigger)
+            && !self.rank_fixed(note, query)
+        {
             self.md_from = from.to_path_buf();
             self.note_md_roots(ix);
             let (folder, query) = self.split_folder(note, query);
@@ -1396,6 +1441,8 @@ impl WikiModel {
                     start,
                     end: cursor,
                     tag: false,
+                    soft: false,
+                    suffix: "",
                     rest_follows: false,
                     md: None,
                 },
@@ -1410,6 +1457,8 @@ impl WikiModel {
                     start: c.start,
                     end: cursor,
                     tag: false,
+                    soft: false,
+                    suffix: "",
                     rest_follows: false,
                     md: None,
                 },
@@ -1429,6 +1478,8 @@ impl WikiModel {
                     start,
                     end,
                     tag: false,
+                    soft: false,
+                    suffix: "",
                     rest_follows: skip > 0,
                     md: Some((c.angle, skip)),
                 },
@@ -1443,11 +1494,27 @@ impl WikiModel {
                     start: c.start,
                     end: cursor,
                     tag: true,
+                    soft: true,
+                    suffix: "",
                     rest_follows: false,
                     md: None,
                 },
                 Some(TAG_KEY),
                 c.query,
+            )
+        } else if let Some(f) = surfaces::find(text, cursor, |text, at| self.in_code(text, at)) {
+            (
+                Ctx {
+                    start: f.start,
+                    end: f.end,
+                    tag: true,
+                    soft: f.soft,
+                    suffix: f.suffix,
+                    rest_follows: false,
+                    md: None,
+                },
+                Some(f.list),
+                f.query,
             )
         } else {
             self.ctx = None;
@@ -1489,6 +1556,32 @@ impl WikiModel {
         }
         self.ctx = Some(ctx);
         Some((note, query))
+    }
+
+    fn rank_fixed(&mut self, list: Option<&str>, query: &str) -> bool {
+        let Some(list) = list.filter(|n| n.starts_with('#') && *n != TAG_KEY) else {
+            return false;
+        };
+        self.pending = None;
+        if self.ranked_note.as_deref() != Some(list) || self.ranked_query != query {
+            let at = self.ctx.map_or(0, |c| c.start);
+            self.items = surfaces::items(list, query, at, LIMIT);
+            self.inner_hits = list == surfaces::EMOJI
+                && (self.items.first()).is_some_and(|i| {
+                    let name = i.insert.trim_start_matches(':');
+                    !name.starts_with(&query.to_ascii_lowercase())
+                });
+            self.ranked_note = Some(list.to_string());
+            self.ranked_query = query.to_string();
+            self.ranked_for = None;
+            self.ranked_folder = None;
+            self.sel = 0;
+            self.chosen = false;
+        }
+        if let Some(c) = &mut self.ctx {
+            c.soft |= self.inner_hits;
+        }
+        true
     }
 
     fn rank(
@@ -1547,6 +1640,7 @@ impl WikiModel {
                         insert: t.clone(),
                         rel: None,
                         dir: false,
+                        twin: false,
                     });
                 }
             }
@@ -1589,6 +1683,7 @@ impl WikiModel {
                             },
                             rel: None,
                             dir: false,
+                            twin: false,
                         });
                     }
                 }
@@ -1609,6 +1704,24 @@ impl WikiModel {
             .and_then(|r| iron_sheets_core::relink::rel_path(self.md_from.parent()?, &r.join(rel)))
             .unwrap_or_else(|| rel.replace('\\', "/"));
         md_dest(&path, angle)
+    }
+
+    pub fn dim<'a>(&self, item: &'a Item) -> Cow<'a, str> {
+        let root = item.rel.as_ref().filter(|_| item.twin);
+        match root.and_then(|(r, _)| self.md_roots.get(*r as usize)?.file_name()) {
+            Some(r) => Cow::Owned(format!("{}/{}", r.to_string_lossy(), item.dim)),
+            None => Cow::Borrowed(&item.dim),
+        }
+    }
+
+    fn wiki_insert(&self, item: &Item) -> String {
+        let around = || {
+            let (root, rel) = item.rel.as_ref()?;
+            let path = self.md_roots.get(*root as usize)?.join(rel.as_ref());
+            let ix = self.index.as_ref()?.read();
+            way_around(&ix, &item.insert, &path, &self.md_from)
+        };
+        around().unwrap_or_else(|| item.insert.clone())
     }
 
     pub fn accept(&mut self, i: usize) -> Option<EditOp> {
@@ -1658,19 +1771,23 @@ impl WikiModel {
             });
         }
         if ctx.tag {
-            let at = ctx.start + item.insert.len();
+            let (mut insert, stops) = match self.ranked_note.as_deref() {
+                Some(surfaces::SNIPPET) => super::math_complete::expand(&item.insert),
+                _ => (item.insert.clone(), Vec::new()),
+            };
+            insert.push_str(ctx.suffix);
+            let at = ctx.start + stops.first().map_or(insert.len(), |s| *s);
             self.ctx = None;
             return Some(EditOp {
                 range: ctx.start..ctx.end,
-                insert: item.insert.clone(),
+                insert,
                 select: at..at,
             });
         }
-        let insert = if ctx.rest_follows {
-            item.insert.clone()
-        } else {
-            format!("{}]]", item.insert)
-        };
+        let mut insert = self.wiki_insert(item);
+        if !ctx.rest_follows {
+            insert.push_str("]]");
+        }
         let at = ctx.start + insert.len();
         self.ctx = None;
         self.dismissed = None;
@@ -1723,6 +1840,30 @@ mod tests {
                 "PERF tag trigger, wiki model update in a {mb} MB note: {:.3} ms per call",
                 t.elapsed().as_secs_f64() * 1e3 / 100.0
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "perf measurement"]
+    fn fixed_list_cost_in_a_5mb_note() {
+        let (_d, mut state) = state_with(&[("hub.md", "x\n")]);
+        let from = state.vault_path("hub.md");
+        let note = "A paragraph with some words in it.\n\n".repeat((5 << 20) / 36);
+        for typed in ["so :smil", "> [!war", "/tab", "so plain"] {
+            let text = format!("---\ntags: [a]\n---\n{note}{typed}");
+            std::fs::write(&from, &text).expect("write");
+            let _ = state.docs.open(&from);
+            let _ = state.docs.reload(&from);
+            let text = state.docs.get(&from).expect("doc").text.as_str();
+            let mut m = WikiModel::default();
+            m.update(&state, text, text.len(), &from);
+            let t = std::time::Instant::now();
+            for i in 0..100 {
+                m.update(&state, text, text.len() - i % 2, &from);
+            }
+            let us = t.elapsed().as_secs_f64() * 1e4;
+            assert_eq!(m.items().is_empty(), typed == "so plain");
+            println!("PERF completion after {typed:?} in a 5 MB note: {us:.0} us per key");
         }
     }
 
@@ -1932,14 +2073,18 @@ mod tests {
         let (_d, state) = state_with(&files);
         let idx = state.indexer.index();
         let ix = idx.read();
-        let link = |rel: &str| dropped_link(&ix, &state.vault_path(rel)).unwrap_or_default();
+        let from = state.vault_path("Reading.md");
+        let link = |rel: &str| dropped_link(&ix, &state.vault_path(rel), &from).unwrap_or_default();
         assert_eq!(link("Reading.md"), "[[Reading]]");
         assert_eq!(link("Projects/Plan.md"), "[[Projects/Plan]]");
         assert_eq!(link("img/pic.png"), "![[pic.png]]");
         assert_eq!(link("a/doc.pdf"), "[[a/doc.pdf]]");
         assert_eq!(link("nowhere/x.txt"), "[[x.txt]]");
         assert_eq!(link("a/Mix.md"), "[[a/Mix]]");
-        assert_eq!(dropped_link(&ix, &state.vault_path("C# basics.md")), None);
+        assert_eq!(
+            dropped_link(&ix, &state.vault_path("C# basics.md"), &from),
+            None
+        );
     }
 
     #[test]
@@ -2332,6 +2477,59 @@ mod tests {
                     it.insert
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_file_of_the_same_path_in_another_root_gets_a_link_that_finds_it() {
+        let (_d, state) = crate::test_support::state_with_roots(
+            &["a", "b"],
+            &[
+                ("a/assets/x.png", "x"),
+                ("b/assets/x.png", "x"),
+                ("a/sub/Plan.md", "# P\n"),
+                ("b/sub/Plan.md", "# P\n"),
+                ("a/Here.md", "x\n"),
+            ],
+        );
+        let root = |n: &str| {
+            state
+                .workspace
+                .roots
+                .iter()
+                .find(|r| r.ends_with(n))
+                .cloned()
+        };
+        let (a, b) = (root("a").expect("a"), root("b").expect("b"));
+        let from = a.join("Here.md");
+        for (typed, rel) in [("![[x.pn", "assets/x.png"), ("[[Pla", "sub/Plan.md")] {
+            let mut m = WikiModel::default();
+            m.update(&state, typed, typed.len(), &from);
+            let dims: Vec<_> = m.items().iter().map(|i| m.dim(i)).collect();
+            assert!(
+                dims.len() == 2 && dims[0] != dims[1],
+                "told apart: {dims:?}"
+            );
+            let mut found: Vec<PathBuf> = (0..2)
+                .map(|i| {
+                    m.update(&state, typed, typed.len(), &from);
+                    let op = m.accept(i).expect("item");
+                    let target = op.insert.trim_end_matches("]]").to_string();
+                    let ix = state.indexer.index();
+                    let ix = ix.read();
+                    let hit = ix.resolve_file(&target, Some(&from));
+                    hit.unwrap_or_else(|| panic!("{target} finds nothing"))
+                })
+                .collect();
+            found.sort();
+            assert_eq!(found, [a.join(rel), b.join(rel)]);
+        }
+        let ix = state.indexer.index();
+        let ix = ix.read();
+        for p in [a.join("sub/Plan.md"), b.join("sub/Plan.md")] {
+            let link = dropped_link(&ix, &p, &from).expect("link");
+            let target = link.trim_matches(['[', ']']);
+            assert_eq!(ix.resolve_file(target, Some(&from)), Some(p), "{link}");
         }
     }
 
@@ -2993,5 +3191,304 @@ mod tests {
             *(if shown { &mut links } else { &mut none }) += 1;
         }
         assert!(links > 500 && none > 300, "{links} links, {none} not");
+    }
+
+    fn offered(text: &str) -> (WikiModel, AppState, tempfile::TempDir) {
+        let (d, state) = state_with(&[("Welcome.md", "# W\n#project/a #person\n")]);
+        let mut m = WikiModel::default();
+        let at = text.find('|').expect("caret mark");
+        update(&mut m, &state, &text.replacen('|', "", 1), at);
+        (m, state, d)
+    }
+
+    fn accepted(text: &str) -> String {
+        let (mut m, _s, _d) = offered(text);
+        let mut t = text.replacen('|', "", 1);
+        let op = m
+            .accept(0)
+            .unwrap_or_else(|| panic!("nothing offered for {text:?}"));
+        t.replace_range(op.range, &op.insert);
+        t.insert(op.select.start, '|');
+        t
+    }
+
+    #[test]
+    fn a_caret_at_every_boundary_of_multi_byte_text_is_safe() {
+        let (_d, state) = state_with(&[(
+            "Gr\u{fc}\u{df}e \u{1f600}.md",
+            "# \u{dc}\n#\u{e4}\u{1f600}/b\n",
+        )]);
+        let odd = "\u{1f600}\u{a0}\u{201e}e\u{301}\u{4e16}-\u{fc}";
+        let mut texts = Vec::new();
+        for (a, b) in [
+            ("tags: ", "\n"),
+            ("tags:\n  - ", "\n"),
+            ("tags: [", ", x]\n"),
+            ("publish: ", "\n"),
+            ("kanban-plugin: ", "\n"),
+            ("", ": x\n"),
+        ] {
+            texts.push(format!("---\n{a}{odd}{b}---\n"));
+            texts.push(format!("---\n{a}{odd}{b}"));
+        }
+        for (a, b) in [
+            ("> [!", "]"),
+            (":", ":"),
+            ("/", ""),
+            ("[[", "]]"),
+            ("![[", "|x]]"),
+            ("[[a#", "]]"),
+            ("[a](", ")"),
+            ("[a](<", ">)"),
+            ("#", ""),
+        ] {
+            texts.push(format!("{odd} {a}{odd}{b} {odd}"));
+            texts.push(format!("{a}{odd}{b}"));
+        }
+        for text in &texts {
+            for at in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                let mut m = WikiModel::default();
+                update(&mut m, &state, text, at);
+                for i in 0..m.items().len() {
+                    let mut m = WikiModel::default();
+                    update(&mut m, &state, text, at);
+                    let op = m.accept(i).expect("item");
+                    let mut t = text.clone();
+                    t.replace_range(op.range, &op.insert);
+                    assert!(t.is_char_boundary(op.select.start), "{text:?} {at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_picked_note_is_the_one_the_link_opens() {
+        let (_d, state) = crate::test_support::state_with_roots(
+            &["a", "b"],
+            &[
+                ("a/sub/Plan.md", "# P\n"),
+                ("b/Plan.md", "# P\n"),
+                ("b/Alone.md", "# P\n"),
+                ("a/Here.md", "x\n"),
+            ],
+        );
+        let roots = state.workspace.roots.clone();
+        let root = |n: &str| {
+            roots
+                .iter()
+                .find(|r| r.ends_with(n))
+                .cloned()
+                .expect("root")
+        };
+        let (a, b) = (root("a"), root("b"));
+        let from = a.join("Here.md");
+        let mut got = Vec::new();
+        for typed in ["[[Pla", "[[Alon"] {
+            let mut m = WikiModel::default();
+            m.update(&state, typed, typed.len(), &from);
+            for i in 0..m.items().len() {
+                m.update(&state, typed, typed.len(), &from);
+                let op = m.accept(i).expect("item");
+                let target = op.insert.trim_end_matches("]]").to_string();
+                let hit = state
+                    .indexer
+                    .index()
+                    .read()
+                    .resolve_file(&target, Some(&from));
+                got.push((target, hit.expect("found")));
+            }
+        }
+        got.sort();
+        let want = [
+            ("../b/Plan", b.join("Plan.md")),
+            ("Alone", b.join("Alone.md")),
+            ("sub/Plan", a.join("sub/Plan.md")),
+        ];
+        assert_eq!(got, want.map(|(t, p)| (t.to_string(), p)));
+    }
+
+    #[test]
+    fn a_markdown_target_is_right_after_a_locked_index_and_without_a_common_start() {
+        let (_d, state) = crate::test_support::state_with_roots(
+            &["a", "b"],
+            &[("a/n/Here.md", "x\n"), ("b/sub/Plan.md", "# P\n")],
+        );
+        let roots = state.workspace.roots.clone();
+        let root = |n: &str| {
+            roots
+                .iter()
+                .find(|r| r.ends_with(n))
+                .cloned()
+                .expect("root")
+        };
+        let from = root("a").join("n/Here.md");
+        let ix = state.indexer.index();
+        let typed = "[t](Pla";
+        let mut m = WikiModel::default();
+        {
+            let _busy = ix.write();
+            m.update(&state, typed, typed.len(), &from);
+            assert!(m.accept(0).is_none(), "nothing to pick without the roots");
+        }
+        m.update(&state, typed, typed.len(), &from);
+        assert_eq!(m.accept(0).expect("item").insert, "../../b/sub/Plan.md)");
+
+        let apart = WikiModel {
+            md_roots: vec!["other".into()],
+            md_from: "drive/n/Here.md".into(),
+            ..WikiModel::default()
+        };
+        let target = apart.md_target(0, "sub/Plan.md", false);
+        assert_eq!(target, "sub/Plan.md", "no relative path between them");
+        let hit = ix.read().resolve_file(&target, Some(&from));
+        assert_eq!(
+            hit,
+            Some(root("b").join("sub/Plan.md")),
+            "the name finds it"
+        );
+    }
+
+    #[test]
+    fn prose_after_an_unclosed_rule_is_no_front_matter() {
+        for t in [
+            "---\nprose\nal|",
+            "---\na: b\n\nal|",
+            "---\n# Title\nal|",
+            "---\n- item\nal|",
+            "---\n\nal|",
+        ] {
+            assert!(!offered(t).0.active(), "{t:?}");
+        }
+        assert_eq!(accepted("---\nprose\n\n:smil|"), "---\nprose\n\n:smile:|");
+        assert_eq!(accepted("---\n:smil|"), "---\n:smile:|");
+        assert_eq!(accepted("---\na: b\nal|"), "---\na: b\naliases: |");
+        assert_eq!(accepted("---\ntags:\n  - per|"), "---\ntags:\n  - person|");
+    }
+
+    #[test]
+    fn callout_types_complete_after_the_quote_marker() {
+        assert_eq!(accepted("> [!no|te]"), "> [!note]|");
+        assert_eq!(accepted("> [!|warning] x"), "> [!note]| x");
+        assert!(!offered("> [!no|te").0.active());
+        assert_eq!(accepted("> [!no|"), "> [!note]|");
+        assert_eq!(accepted("> [!WAR|]"), "> [!warning]|");
+        assert_eq!(accepted("> > [!ti|"), "> > [!tip]|");
+        assert_eq!(accepted("> [!|"), "> [!note]|");
+        for t in ["[!no|", "```\n> [!no|\n```", "> [!note] x|", "a > [!no|"] {
+            assert!(!offered(t).0.active(), "{t:?}");
+        }
+        assert!(offered("> [!no|").0.takes_accept_keys());
+    }
+
+    #[test]
+    fn front_matter_keys_and_known_values_complete() {
+        assert_eq!(accepted("---\nal|\n---\n"), "---\naliases: |\n---\n");
+        assert_eq!(accepted("---\nal|: x\n---\n"), "---\naliases|: x\n---\n");
+        assert_eq!(
+            accepted("---\nkanban-plugin: |\n---\n"),
+            "---\nkanban-plugin: board|\n---\n"
+        );
+        assert_eq!(
+            accepted("---\npublish: f|\n---\n"),
+            "---\npublish: false|\n---\n"
+        );
+        assert_eq!(
+            accepted("---\ntags: [x, per|]\n---\n"),
+            "---\ntags: [x, person|]\n---\n"
+        );
+        assert_eq!(
+            accepted("---\ntags:\n  - x\n  - proj|\n---\n"),
+            "---\ntags:\n  - x\n  - project/a|\n---\n"
+        );
+        for t in [
+            "---\ntitle: al|\n---\n",
+            "---\na: 1\n---\nal|",
+            "al|",
+            "---\ntags|: x\n---\n",
+            "---\naliases:\n  - per|\n---\n",
+        ] {
+            assert!(!offered(t).0.active(), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn enter_stays_a_line_break_where_the_text_may_be_meant_as_typed() {
+        for t in [
+            "---\nal|",
+            "---\ntags: per|\n---\n",
+            "---\npublish: |\n---\n",
+            "/|",
+        ] {
+            let (mut m, _s, _d) = offered(t);
+            assert!(m.active() && !m.takes_accept_keys(), "{t:?}");
+            m.move_sel(1);
+            assert!(m.takes_accept_keys(), "{t:?}");
+        }
+        assert!(offered("---\nal|\n---\n").0.takes_accept_keys());
+        assert!(offered("/tab|").0.takes_accept_keys());
+    }
+
+    #[test]
+    fn emoji_shortcodes_complete_and_show_the_emoji() {
+        let (m, _s, _d) = offered("so :smil|");
+        assert_eq!(m.items()[0].label, "\u{1f604} :smile:");
+        assert_eq!(accepted("so :smil|"), "so :smile:|");
+        assert_eq!(accepted("(:tad|:)"), "(:tada:|)");
+        assert_eq!(accepted("so :+1|"), "so :+1:|");
+        assert!(offered("so :smil|").0.takes_accept_keys());
+        let part = offered("so :eur|").0;
+        assert!(part.active() && part.takes_accept_keys());
+        let inner = offered("so :leur|").0;
+        assert!(
+            inner.active() && !inner.takes_accept_keys(),
+            "only inside a name"
+        );
+        for t in [
+            "at 12:30|",
+            "ha :-D|",
+            "ha :-|",
+            "ha :_a|",
+            "Kolleg:in|",
+            "a :s|",
+            "x :10|",
+            "`:smil|",
+            "$a :smil|$",
+            "std::smil|",
+            "---\nx: :smil|\n---\n",
+        ] {
+            assert!(!offered(t).0.active(), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn snippets_open_with_a_slash_at_the_line_start() {
+        assert_eq!(
+            accepted("a\n/tabl|\nb"),
+            "a\n| | |  |\n| --- | --- |\n|  |  |\nb"
+        );
+        assert_eq!(accepted("/math|"), "$$\n|\n$$");
+        assert_eq!(accepted("/front|"), "---\ntags: |\n---\n");
+        for t in [
+            "a /tab|",
+            "/etc/tab|",
+            "```\n/tab|\n```",
+            "x\n/front|",
+            "/tab|x",
+        ] {
+            assert!(!offered(t).0.active(), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_list_does_not_leave_its_items_to_the_next_popup() {
+        let (d, state) = state_with(VAULT);
+        let mut m = WikiModel::default();
+        update(&mut m, &state, "> [!no", 6);
+        assert!(m.active());
+        update(&mut m, &state, "[[Wel", 5);
+        assert!(labels(&m).contains(&"Welcome"), "{:?}", labels(&m));
+        update(&mut m, &state, "> [!no", 6);
+        assert_eq!(labels(&m)[0], "note");
+        drop(d);
     }
 }

@@ -168,7 +168,8 @@ fn abs(state: &AppState, p: &str) -> PathBuf {
     if p.trim().is_empty() {
         PathBuf::new()
     } else {
-        state.dirs.config.join(p.trim())
+        let p = iron_sheets_app_core::settings_model::expand_home(p.trim());
+        state.dirs.config.join(p)
     }
 }
 

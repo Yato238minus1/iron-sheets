@@ -24,6 +24,8 @@ rustc-hash = { workspace = true }
 memchr = { workspace = true }
 # The HTML5 named character references (comrak already builds with it).
 entities = "1.0.1"
+# Emoji shortcodes, the same table comrak renders them from.
+emojis = "0.9"
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 

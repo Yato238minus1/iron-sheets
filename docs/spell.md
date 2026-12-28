@@ -81,4 +81,8 @@ sentence). The second accepts only Gitarre and Gitarren: an entry that starts wi
 spelling. Type an entry like this
 into the add field in Settings or into the file. An entry without a slash is just that word, as before. Settings > "Personal word list" shows the path, lists the words
 (× removes one) and has a field to add words; "Open file" opens it in your editor and "Reveal in file manager" shows
-the folder. After editing the file by hand, change any spell setting or restart to reload it.
+the folder. A file edited by hand is read again at the next check.
+
+"Add to workspace dictionary" writes the word to a list of the open workspace instead (`workspaces/<name>.words.txt` in the
+settings folder, same format): it counts only there, in addition to the personal list, and moves and goes with the
+workspace. Settings > "Personal word list" shows and edits that list while "Changes apply to" is set to This workspace.

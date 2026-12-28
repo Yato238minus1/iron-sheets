@@ -237,14 +237,15 @@ impl Wiki {
                                     0.0,
                                     egui::TextFormat::simple(f.clone(), txt),
                                 );
-                                if !it.dim.is_empty() {
+                                let dim = self.model.dim(it);
+                                if !dim.is_empty() {
                                     job.append(
                                         "   ",
                                         0.0,
                                         egui::TextFormat::simple(f.clone(), weak),
                                     );
                                     job.append(
-                                        &it.dim,
+                                        &dim,
                                         0.0,
                                         egui::TextFormat::simple(f.clone(), weak),
                                     );

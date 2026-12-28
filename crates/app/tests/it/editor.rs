@@ -271,6 +271,44 @@ fn tag_autocomplete_inserts_existing_tag() {
 }
 
 #[test]
+fn callouts_front_matter_emoji_and_snippets_complete_in_the_popup() {
+    let fx = Fx::new();
+    let path = fx.notes().join("T.md");
+    std::fs::write(&path, "").expect("write note");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.get_all_by_label("T.md")
+        .next()
+        .expect("file in tree")
+        .click();
+    settle(&mut h);
+    let step = |h: &mut H, typed: &str, name: &str, want: &str| {
+        h.get_by_role(Role::MultilineTextInput).type_text(typed);
+        settle(h);
+        shot(h, name);
+        key(h, Key::Enter);
+        assert_eq!(text(h, &path), want);
+    };
+    let h = &mut h;
+    step(h, "/front", "complete_snippet", "---\ntags: \n---\n");
+    step(h, "a", "complete_plain_enter", "---\ntags: a\n\n---\n");
+    let head = "---\ntags: a\naliases: \n---\n";
+    step(h, "al", "complete_key", head);
+    key(h, Key::ArrowDown);
+    key(h, Key::ArrowDown);
+    step(
+        h,
+        "so :smil",
+        "complete_emoji",
+        &format!("{head}so :smile:"),
+    );
+    key(h, Key::Enter);
+    let want = format!("{head}so :smile:\n> [!warning]");
+    step(h, "> [!wa", "complete_callout", &want);
+}
+
+#[test]
 fn tag_popup_needs_an_arrow_key_before_enter_accepts() {
     let fx = Fx::new();
     std::fs::write(fx.notes().join("Tagged.md"), "#meetings\n").expect("write note");

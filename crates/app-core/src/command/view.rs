@@ -100,16 +100,22 @@ pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
             state.touch_config();
             crate::settings_model::apply_inner(state, false);
         }
-        OpenThemesFolder => open_folder(
-            state,
-            iron_sheets_core::themes::themes_dir(state.dirs),
-            tr("Cannot open themes folder: {error}"),
-        ),
-        OpenSnippetsFolder => open_folder(
-            state,
-            iron_sheets_core::themes::snippets_dir(state.dirs),
-            tr("Cannot open snippets folder: {error}"),
-        ),
+        OpenThemesFolder => {
+            open_folder(
+                state,
+                iron_sheets_core::themes::themes_dir(state.dirs),
+                tr("Cannot open themes folder: {error}"),
+            );
+            state.settings.theme_live.rewatch = true;
+        }
+        OpenSnippetsFolder => {
+            open_folder(
+                state,
+                iron_sheets_core::themes::snippets_dir(state.dirs),
+                tr("Cannot open snippets folder: {error}"),
+            );
+            state.settings.theme_live.rewatch = true;
+        }
         ReloadThemes => crate::theme_load::reload(state),
         OpenSettings => {
             state.settings.open = true;

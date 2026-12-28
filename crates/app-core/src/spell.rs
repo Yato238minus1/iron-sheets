@@ -13,8 +13,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+pub const EXIT_BUDGET: Duration = Duration::from_secs(2);
 const DEBOUNCE: Duration = Duration::from_millis(400);
 const HOLD: Duration = Duration::from_millis(60);
 const MAX_CACHED: usize = 8192;
@@ -427,13 +428,44 @@ fn expand_home(dir: &str) -> PathBuf {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordList {
+    Everywhere,
+    Workspace,
+}
+
+#[derive(Default)]
+struct List {
+    path: PathBuf,
+    entries: Vec<String>,
+    mtime: Option<SystemTime>,
+}
+
+impl List {
+    fn load(&mut self, path: PathBuf) {
+        self.mtime = file_time(&path);
+        match std::fs::read_to_string(&path) {
+            Ok(t) => {
+                let lines = t.lines().map(str::trim).filter(|l| !l.is_empty());
+                self.entries = lines.map(String::from).collect();
+            }
+            Err(e) if path == self.path && e.kind() != std::io::ErrorKind::NotFound => {}
+            Err(_) => self.entries.clear(),
+        }
+        self.path = path;
+    }
+}
+
+fn file_time(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 #[derive(Default)]
 struct Engine {
     pool: FxHashMap<PathBuf, Dictionary>,
     active: Vec<(String, PathBuf)>,
     personal: FxHashSet<String>,
-    entries: Vec<String>,
-    personal_path: Option<PathBuf>,
+    lists: [List; 2],
     notices: Vec<String>,
     verdicts: FxHashMap<String, bool>,
 }
@@ -513,22 +545,15 @@ fn load_dictionary(dic: &Path) -> Result<Dictionary, String> {
 }
 
 impl Engine {
-    fn configure(&mut self, dirs: &[String], off: &[String], personal: PathBuf) -> Vec<LangInfo> {
-        self.entries = std::fs::read_to_string(&personal)
-            .map(|t| {
-                t.lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
+    fn configure(&mut self, dirs: &[String], off: &[String], words: [PathBuf; 2]) -> Vec<LangInfo> {
+        for (l, path) in self.lists.iter_mut().zip(words) {
+            l.load(path);
+        }
         self.expand_entries();
-        self.personal_path = Some(personal);
         self.verdicts.clear();
         let mut found: Vec<(String, PathBuf)> = Vec::new();
-        let own = self.personal_path.as_deref().map(dict_dir);
-        for d in own.into_iter().chain(dirs.iter().map(|d| expand_home(d))) {
+        let own = dict_dir(&self.lists[0].path);
+        for d in std::iter::once(own).chain(dirs.iter().map(|d| expand_home(d))) {
             let Ok(rd) = std::fs::read_dir(d) else {
                 continue;
             };
@@ -591,7 +616,8 @@ impl Engine {
     }
 
     fn expand_entries(&mut self) {
-        self.personal = self.entries.iter().flat_map(|e| forms(e)).collect();
+        let all = self.lists.iter().flat_map(|l| &l.entries);
+        self.personal = all.flat_map(|e| forms(e)).collect();
     }
 
     fn fail(&mut self, i: usize) {
@@ -724,24 +750,44 @@ impl Engine {
         Some(fine)
     }
 
-    fn words(&self) -> Vec<String> {
-        let mut w = self.entries.clone();
+    fn lists_changed(&mut self) -> bool {
+        let mut changed = false;
+        for l in &mut self.lists {
+            let now = file_time(&l.path);
+            changed |= now != l.mtime;
+            l.mtime = now;
+        }
+        changed
+    }
+
+    fn words(&self, list: WordList) -> Vec<String> {
+        let mut w = self.lists[list as usize].entries.clone();
         w.sort();
         w.dedup();
         w
     }
 
-    fn remove_word(&mut self, word: &str) {
-        let n = self.entries.len();
-        self.entries.retain(|e| e != word);
-        if self.entries.len() == n {
+    fn reread(&mut self, list: WordList) {
+        let l = &mut self.lists[list as usize];
+        if file_time(&l.path) != l.mtime {
+            l.load(l.path.clone());
+            self.expand_entries();
+            self.verdicts.clear();
+        }
+    }
+
+    fn remove_word(&mut self, list: WordList, word: &str) {
+        self.reread(list);
+        let l = &mut self.lists[list as usize];
+        let n = l.entries.len();
+        l.entries.retain(|e| e != word);
+        if l.entries.len() == n {
             return;
         }
         self.expand_entries();
         self.verdicts.clear();
-        let Some(path) = &self.personal_path else {
-            return;
-        };
+        let l = &mut self.lists[list as usize];
+        let path = &l.path;
         let r = std::fs::read_to_string(path).and_then(|text| {
             let kept: String = text
                 .lines()
@@ -750,6 +796,7 @@ impl Engine {
                 .collect();
             iron_sheets_core::textio::atomic_write(path, kept.as_bytes())
         });
+        l.mtime = file_time(path);
         if let Err(e) = r {
             self.notices.push(fill(
                 tr("Spell check: cannot remove \"{word}\" from {path}: {error}"),
@@ -762,18 +809,18 @@ impl Engine {
         }
     }
 
-    fn add_word(&mut self, word: &str) {
+    fn add_word(&mut self, list: WordList, word: &str) {
         let word = plain(word.trim());
         let word = word.as_ref();
-        if word.is_empty() || self.entries.iter().any(|e| e == word) {
+        self.reread(list);
+        let l = &mut self.lists[list as usize];
+        if word.is_empty() || l.entries.iter().any(|e| e == word) {
             return;
         }
-        self.entries.push(word.to_string());
+        l.entries.push(word.to_string());
         self.personal.extend(forms(word));
         self.verdicts.clear();
-        let Some(path) = &self.personal_path else {
-            return;
-        };
+        let path = &l.path;
         use std::io::Write;
         let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
         let lead = if std::fs::read(path).is_ok_and(|b| b.last().is_some_and(|&c| c != b'\n')) {
@@ -789,6 +836,7 @@ impl Engine {
                     .open(path)
             })
             .and_then(|mut f| writeln!(f, "{lead}{word}"));
+        l.mtime = file_time(path);
         if let Err(e) = r {
             self.notices.push(fill(
                 tr("Spell check: cannot save \"{word}\" to {path}: {error}"),
@@ -807,7 +855,7 @@ enum Job {
         era: u64,
         dirs: Vec<String>,
         off: Vec<String>,
-        personal: PathBuf,
+        words: [PathBuf; 2],
     },
     Check {
         era: u64,
@@ -822,10 +870,12 @@ enum Job {
     },
     Add {
         era: u64,
+        list: WordList,
         word: String,
     },
     Remove {
         era: u64,
+        list: WordList,
         word: String,
     },
     Typing,
@@ -843,7 +893,8 @@ enum Msg {
         list: Option<Vec<String>>,
     },
     Langs(Vec<LangInfo>),
-    Words(Vec<String>),
+    Words([Vec<String>; 2]),
+    ListsChanged,
     Notice(String),
 }
 
@@ -854,6 +905,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>) {
     let mut era = 0u64;
     let mut quiet = Instant::now();
     let mut pending: Vec<Job> = Vec::new();
+    let both = |e: &Engine| [WordList::Everywhere, WordList::Workspace].map(|l| e.words(l));
     loop {
         fn when(j: &Job, quiet: Instant) -> Instant {
             if let Job::Check { due, .. } = j {
@@ -880,22 +932,22 @@ fn worker(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>) {
                     era: g,
                     dirs,
                     off,
-                    personal,
+                    words,
                 } => {
                     era = g;
-                    let langs = eng.configure(&dirs, &off, personal);
+                    let langs = eng.configure(&dirs, &off, words);
                     sent |= tx.send(Msg::Langs(langs)).is_ok();
-                    sent |= tx.send(Msg::Words(eng.words())).is_ok();
+                    sent |= tx.send(Msg::Words(both(&eng))).is_ok();
                 }
-                Job::Add { era: g, word } => {
+                Job::Add { era: g, list, word } => {
                     era = g;
-                    eng.add_word(&word);
-                    sent |= tx.send(Msg::Words(eng.words())).is_ok();
+                    eng.add_word(list, &word);
+                    sent |= tx.send(Msg::Words(both(&eng))).is_ok();
                 }
-                Job::Remove { era: g, word } => {
+                Job::Remove { era: g, list, word } => {
                     era = g;
-                    eng.remove_word(&word);
-                    sent |= tx.send(Msg::Words(eng.words())).is_ok();
+                    eng.remove_word(list, &word);
+                    sent |= tx.send(Msg::Words(both(&eng))).is_ok();
                 }
                 Job::Suggest { era: g, word } => {
                     let list = eng.suggestions(&word);
@@ -909,6 +961,9 @@ fn worker(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>) {
         let (ready, later): (Vec<Job>, Vec<Job>) =
             pending.drain(..).partition(|j| when(j, quiet) <= now);
         pending = later;
+        if !ready.is_empty() && eng.lists_changed() {
+            sent |= tx.send(Msg::ListsChanged).is_ok();
+        }
         for j in ready {
             if let Job::Check {
                 era: g,
@@ -957,7 +1012,7 @@ pub enum WordMenu {
 pub struct SpellModule {
     tx: Option<Sender<Job>>,
     rx: Option<Receiver<Msg>>,
-    cfg: Option<(Vec<String>, Vec<String>, PathBuf)>,
+    cfg: Option<(Vec<String>, Vec<String>, [PathBuf; 2])>,
     era: u64,
     cache: ParaCache,
     queued: RefCell<FxHashSet<u64>>,
@@ -970,8 +1025,9 @@ pub struct SpellModule {
     join: bool,
     scope_gen: u64,
     last_doc: Option<(PathBuf, u64)>,
+    unsaved: bool,
     langs: Option<Vec<LangInfo>>,
-    words: Option<Vec<String>>,
+    words: Option<[Vec<String>; 2]>,
     notices: VecDeque<String>,
     waker: Option<Arc<dyn Waker>>,
     #[cfg(feature = "spell-download")]
@@ -1021,6 +1077,7 @@ impl SpellModule {
             join: true,
             scope_gen: 0,
             last_doc: None,
+            unsaved: false,
             langs: None,
             words: None,
             notices: VecDeque::new(),
@@ -1038,8 +1095,8 @@ impl SpellModule {
         }
     }
 
-    pub fn configure(&mut self, dirs: &[String], off: &[String], personal: PathBuf) {
-        self.cfg = Some((dirs.to_vec(), off.to_vec(), personal));
+    pub fn configure(&mut self, dirs: &[String], off: &[String], words: [PathBuf; 2]) {
+        self.cfg = Some((dirs.to_vec(), off.to_vec(), words));
         self.reset();
         self.send_config();
     }
@@ -1058,12 +1115,12 @@ impl SpellModule {
     }
 
     fn send_config(&self) {
-        if let (Some(tx), Some((dirs, off, personal))) = (&self.tx, &self.cfg) {
+        if let (Some(tx), Some((dirs, off, words))) = (&self.tx, &self.cfg) {
             let _ = tx.send(Job::Config {
                 era: self.era,
                 dirs: dirs.clone(),
                 off: off.clone(),
-                personal: personal.clone(),
+                words: words.clone(),
             });
         }
     }
@@ -1114,38 +1171,50 @@ impl SpellModule {
         WordMenu::Pending
     }
 
-    pub fn add_word(&mut self, word: &str) {
+    pub fn finish(&mut self, budget: Duration) {
+        self.tx = None;
+        let until = Instant::now() + budget;
+        if let Some(rx) = self.rx.take().filter(|_| self.unsaved) {
+            while rx.recv_deadline(until).is_ok() {}
+        }
+    }
+
+    pub fn add_word(&mut self, list: WordList, word: &str) {
+        self.unsaved = true;
         let era = self.era + 1;
         if let Some(tx) = &self.tx {
             let _ = tx.send(Job::Add {
                 era,
+                list,
                 word: word.to_string(),
             });
         }
         self.reset();
     }
 
-    pub fn remove_word(&mut self, word: &str) {
+    pub fn remove_word(&mut self, list: WordList, word: &str) {
+        self.unsaved = true;
         let era = self.era + 1;
         if let Some(tx) = &self.tx {
             let _ = tx.send(Job::Remove {
                 era,
+                list,
                 word: word.to_string(),
             });
         }
         self.reset();
     }
 
-    pub fn words(&self) -> Option<&[String]> {
-        self.words.as_deref()
+    pub fn words(&self, list: WordList) -> Option<&[String]> {
+        self.words.as_ref().map(|w| &*w[list as usize])
     }
 
-    pub fn words_path(&self) -> Option<&Path> {
-        self.cfg.as_ref().map(|c| c.2.as_path())
+    pub fn words_path(&self, list: WordList) -> Option<&Path> {
+        self.cfg.as_ref().map(|c| &*c.2[list as usize])
     }
 
     pub fn dict_dir(&self) -> Option<PathBuf> {
-        self.words_path().map(dict_dir)
+        self.words_path(WordList::Everywhere).map(dict_dir)
     }
 
     #[cfg(feature = "spell-download")]
@@ -1283,8 +1352,13 @@ impl Module for SpellModule {
     }
 
     fn on_command(&mut self, id: &str, _path: &Path, arg: &str, _cx: &mut ModuleCx) {
-        if id == "spell.add" && !arg.is_empty() {
-            self.add_word(arg);
+        let list = match id {
+            "spell.add" => WordList::Everywhere,
+            "spell.add_workspace" => WordList::Workspace,
+            _ => return,
+        };
+        if !arg.is_empty() {
+            self.add_word(list, arg);
         }
     }
 
@@ -1326,6 +1400,10 @@ impl Module for SpellModule {
                     self.langs = Some(l);
                 }
                 Msg::Words(w) => self.words = Some(w),
+                Msg::ListsChanged => {
+                    self.reset();
+                    self.send_config();
+                }
                 Msg::Notice(n) => self.notices.push_back(n),
                 _ => {}
             }
@@ -1467,7 +1545,7 @@ mod tests {
         let langs = e.configure(
             &[d.path().to_string_lossy().into_owned()],
             &off,
-            d.path().join("words.txt"),
+            [d.path().join("words.txt"), d.path().join("ws.txt")],
         );
         (e, langs)
     }
@@ -1721,10 +1799,13 @@ mod tests {
             bad(&mut e, "zeilenbasiertem zeilenbasiertee"),
             ["zeilenbasiertem", "zeilenbasiertee"]
         );
-        assert_eq!(e.words(), ["Yato", "zeilenbasiert/e, es,en,,er"]);
-        e.add_word("Gitarre/n");
+        assert_eq!(
+            e.words(WordList::Everywhere),
+            ["Yato", "zeilenbasiert/e, es,en,,er"]
+        );
+        e.add_word(WordList::Everywhere, "Gitarre/n");
         assert!(bad(&mut e, "Gitarren").is_empty());
-        e.remove_word("zeilenbasiert/e, es,en,,er");
+        e.remove_word(WordList::Everywhere, "zeilenbasiert/e, es,en,,er");
         assert_eq!(bad(&mut e, "zeilenbasierte"), ["zeilenbasierte"]);
         assert_eq!(
             std::fs::read_to_string(d.path().join("words.txt")).expect("words"),
@@ -1842,7 +1923,7 @@ mod tests {
         let (mut e, _) = engine(&d, &[]);
         assert_eq!(bad(&mut e, "hello wrld hello"), ["wrld"]);
         assert_eq!(e.verdicts.len(), 2);
-        e.add_word("wrld");
+        e.add_word(WordList::Everywhere, "wrld");
         assert!(e.verdicts.is_empty());
         assert!(bad(&mut e, "hello wrld").is_empty());
         engine_reconfigure(&mut e, &d);
@@ -1853,7 +1934,7 @@ mod tests {
         e.configure(
             &[d.path().to_string_lossy().into_owned()],
             &[],
-            d.path().join("words.txt"),
+            [d.path().join("words.txt"), d.path().join("ws.txt")],
         );
     }
 
@@ -1870,8 +1951,8 @@ mod tests {
         let d = dicts();
         let (mut e, _) = engine(&d, &[]);
         assert_eq!(bad(&mut e, "Yato"), ["Yato"]);
-        e.add_word("yato");
-        e.add_word("yato");
+        e.add_word(WordList::Everywhere, "yato");
+        e.add_word(WordList::Everywhere, "yato");
         assert!(bad(&mut e, "yato Yato YATO").is_empty());
         assert_eq!(
             std::fs::read_to_string(d.path().join("words.txt")).expect("words file"),
@@ -1882,11 +1963,75 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_word_goes_to_its_own_file_and_counts_only_there() {
+        let d = dicts();
+        let (mut e, _) = engine(&d, &[]);
+        e.add_word(WordList::Workspace, "yato");
+        e.add_word(WordList::Everywhere, "blorp");
+        assert!(bad(&mut e, "Yato blorp").is_empty());
+        let read = |n: &str| std::fs::read_to_string(d.path().join(n)).unwrap_or_default();
+        assert_eq!(
+            (read("words.txt"), read("ws.txt")),
+            ("blorp\n".into(), "yato\n".into())
+        );
+        assert_eq!(e.words(WordList::Workspace), ["yato"]);
+        e.configure(
+            &[d.path().to_string_lossy().into_owned()],
+            &[],
+            [d.path().join("words.txt"), d.path().join("other.txt")],
+        );
+        assert_eq!(bad(&mut e, "Yato blorp"), ["Yato"], "another workspace");
+        e.remove_word(WordList::Workspace, "blorp");
+        assert!(bad(&mut e, "blorp").is_empty(), "each list keeps its words");
+    }
+
+    #[test]
+    fn a_word_list_edited_by_hand_is_read_again_at_the_next_check() {
+        let d = dicts();
+        let mut m = module(&d);
+        ask(&m, "the wrld");
+        wait(&mut m, |m| {
+            ask(m, "the wrld") == (vec!["wrld".into()], false)
+        });
+        std::fs::write(d.path().join("words.txt"), "wrld\n").expect("words");
+        ask(&m, "the wrld is");
+        wait(&mut m, |m| ask(m, "the wrld is") == (vec![], false));
+        assert_eq!(ask(&m, "the wrld").0, Vec::<String>::new());
+        assert_eq!(
+            m.words(WordList::Everywhere),
+            Some(&["wrld".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn a_word_from_another_window_counts_after_an_own_edit_too() {
+        let d = dicts();
+        let (mut e, _) = engine(&d, &[]);
+        let file = d.path().join("words.txt");
+        let other = |text: &str| {
+            std::fs::write(&file, text).expect("words");
+            let later = SystemTime::now() + Duration::from_secs(5);
+            let f = std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .expect("open");
+            f.set_modified(later).expect("time");
+        };
+        other("wrld\n");
+        e.add_word(WordList::Everywhere, "blorp");
+        assert!(bad(&mut e, "wrld blorp").is_empty());
+        other("wrld\nblorp\nqwzx\n");
+        e.remove_word(WordList::Everywhere, "blorp");
+        assert_eq!(bad(&mut e, "wrld blorp qwzx"), ["blorp"]);
+        assert_eq!(e.words(WordList::Everywhere), ["qwzx", "wrld"]);
+    }
+
+    #[test]
     fn a_word_is_added_on_its_own_line_even_when_the_file_lacks_the_final_newline() {
         let d = dicts();
         std::fs::write(d.path().join("words.txt"), "alpha").expect("words");
         let (mut e, _) = engine(&d, &[]);
-        e.add_word("beta");
+        e.add_word(WordList::Everywhere, "beta");
         assert_eq!(
             std::fs::read_to_string(d.path().join("words.txt")).expect("words"),
             "alpha\nbeta\n"
@@ -1928,7 +2073,7 @@ mod tests {
         m.configure(
             &[d.path().to_string_lossy().into_owned()],
             &[],
-            d.path().join("words.txt"),
+            [d.path().join("words.txt"), d.path().join("ws.txt")],
         );
         m.start(&mut ModuleCx {
             waker: &waker,
@@ -2116,7 +2261,7 @@ mod tests {
             m.word_menu("hello wrld", 6..10) != WordMenu::Pending
         });
         assert!(matches!(m.word_menu("hello wrld", 6..10), WordMenu::Bad(_)));
-        m.add_word("wrld");
+        m.add_word(WordList::Everywhere, "wrld");
         wait(&mut m, |m| !ask(m, "hello wrld").1);
         assert!(ask(&m, "hello wrld").0.is_empty());
     }
@@ -2313,7 +2458,7 @@ mod tests {
                     .filter(|i| **i != name)
                     .cloned()
                     .collect::<Vec<String>>(),
-                PathBuf::from("/nonexistent/words.txt"),
+                ["words.txt", "ws.txt"].map(|n| Path::new("/nonexistent").join(n)),
             );
             eprintln!(
                 "{name}: scan + load {:.1} ms ({:?})",
@@ -2392,17 +2537,32 @@ mod tests {
         let list = d.path().join("words.txt");
         std::fs::write(&list, "Zork\nqwzx\nFrob").expect("words");
         let (mut e, _) = engine(&d, &[]);
-        assert_eq!(e.words(), ["Frob", "Zork", "qwzx"]);
+        assert_eq!(e.words(WordList::Everywhere), ["Frob", "Zork", "qwzx"]);
         assert!(bad(&mut e, "qwzx Zork").is_empty());
-        e.remove_word("qwzx");
+        e.remove_word(WordList::Everywhere, "qwzx");
         assert_eq!(bad(&mut e, "qwzx Zork"), ["qwzx"]);
         assert_eq!(
             std::fs::read_to_string(&list).expect("list"),
             "Zork\nFrob\n"
         );
-        e.add_word("blorp");
-        assert_eq!(e.words(), ["Frob", "Zork", "blorp"]);
+        e.add_word(WordList::Everywhere, "blorp");
+        assert_eq!(e.words(WordList::Everywhere), ["Frob", "Zork", "blorp"]);
         assert!(e.notices.is_empty(), "{:?}", e.notices);
+    }
+
+    #[test]
+    fn an_unreadable_word_list_keeps_its_words_until_it_is_gone() {
+        let d = dicts();
+        let list = d.path().join("words.txt");
+        std::fs::write(&list, "Zork\n").expect("words");
+        let (mut e, _) = engine(&d, &[]);
+        std::fs::write(&list, b"Zork\n\xFF\n").expect("not UTF-8");
+        engine_reconfigure(&mut e, &d);
+        assert_eq!(e.words(WordList::Everywhere), ["Zork"]);
+        assert!(bad(&mut e, "Zork").is_empty());
+        std::fs::remove_file(&list).expect("remove");
+        engine_reconfigure(&mut e, &d);
+        assert_eq!(bad(&mut e, "Zork"), ["Zork"]);
     }
 
     #[test]
@@ -2412,7 +2572,7 @@ mod tests {
         std::fs::write(&list, "Zork\n").expect("words");
         let (mut e, _) = engine(&d, &[]);
         std::fs::write(&list, b"Zork\n\xFF\n").expect("not UTF-8");
-        e.remove_word("Zork");
+        e.remove_word(WordList::Everywhere, "Zork");
         assert_eq!(std::fs::read(&list).expect("list"), b"Zork\n\xFF\n");
         assert_eq!(e.notices.len(), 1);
     }

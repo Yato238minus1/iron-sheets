@@ -9,6 +9,7 @@ use iron_sheets_app_core::sidebar::tree_select;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::config::by_others;
 use iron_sheets_core::tree::{SortKey, TreeEntry, TreeRow, TreeSort};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,7 @@ pub struct FilesPanel {
     root_labels: Vec<(String, String)>,
     root_drag: Option<(PathBuf, u64)>,
     link: LinkMark,
+    twins: (Option<u64>, Vec<String>, FxHashSet<usize>),
 }
 
 #[derive(Default)]
@@ -901,7 +903,13 @@ fn viewport_ui(
         ui.available_width(),
     );
     let base_clip = ui.clip_rect();
+    let rows_gen = Some(state.tree.rows_gen());
+    let mut seen = std::mem::take(&mut state.ui.files.twins);
     let all_rows = state.tree.rows();
+    if seen.0 != rows_gen || seen.1 != f.hide_exts {
+        seen = (rows_gen, f.hide_exts.clone(), twins(all_rows, &f.hide_exts));
+    }
+    let twins = &seen.2;
     let mut skel_fill: Option<egui::Color32> = None;
     let mut shown_root = all_rows[..range.end.min(range.start + 1)]
         .iter()
@@ -936,12 +944,13 @@ fn viewport_ui(
                 o,
                 &mut state.ui.files,
                 &mut state.docs,
-                (row, shown_root),
+                (row, shown_root, twins.contains(&i)),
                 i,
                 rect,
             );
         }
     }
+    state.ui.files.twins = seen;
     match o.tip_dir.take() {
         Some(dir)
             if state
@@ -1153,7 +1162,7 @@ fn item_row(
     o: &mut TreeOut,
     files: &mut FilesPanel,
     docs: &mut DocStore,
-    (row, shown_root): (&TreeRow, Option<&Path>),
+    (row, shown_root, twin): (&TreeRow, Option<&Path>, bool),
     i: usize,
     rect: egui::Rect,
 ) {
@@ -1332,7 +1341,7 @@ fn item_row(
     }
     let label = match root_idx {
         Some(idx) => &f.root_labels[idx].1,
-        None if e.is_dir => name,
+        None if e.is_dir || twin => name,
         None => shown_name(name, &f.hide_exts),
     };
     let link_w = if shared.is_some() { LINK_W } else { 0.0 };
@@ -1570,6 +1579,34 @@ pub(crate) fn shown_name<'a>(name: &'a str, hide: &[String]) -> &'a str {
         }
         _ => name,
     }
+}
+
+fn twins(rows: &[TreeRow], hide: &[String]) -> FxHashSet<usize> {
+    let mut out = FxHashSet::default();
+    if hide.is_empty() {
+        return out;
+    }
+    let mut first: FxHashMap<(usize, &str), usize> = FxHashMap::default();
+    first.reserve(rows.len());
+    let mut folders: Vec<usize> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        folders.truncate(usize::from(r.depth));
+        if r.entry.is_dir {
+            folders.push(i);
+            continue;
+        }
+        let shown = shown_name(&r.entry.name, hide);
+        if shown.is_empty() {
+            continue;
+        }
+        let folder = folders.last().copied().unwrap_or_default();
+        if let Some(&other) = first.get(&(folder, shown)) {
+            out.extend([other, i]);
+        } else {
+            first.insert((folder, shown), i);
+        }
+    }
+    out
 }
 
 fn paint_name(
@@ -2399,7 +2436,7 @@ mod tests {
         TreeRow {
             depth,
             entry: TreeEntry {
-                name: String::new(),
+                name: path.rsplit('/').next().unwrap_or_default().to_string(),
                 path: PathBuf::from(path),
                 is_dir,
                 kind: FileKind::from_path(Path::new(path)),
@@ -2466,6 +2503,37 @@ mod tests {
         assert_eq!(shown_name(".md", &hide), ".md");
         assert_eq!(shown_name("README", &hide), "README");
         assert_eq!(shown_name("note.md", &[]), "note.md");
+    }
+
+    #[test]
+    fn rows_that_would_read_the_same_keep_their_extension() {
+        let rows = [
+            row("/r", 0, true, false),
+            row("/r/paper", 1, true, false),
+            row("/r/paper.md", 1, false, false),
+            row("/r/paper.pdf", 1, false, false),
+            row("/r/paper.typ", 1, false, false),
+            row("/r/plan.md", 1, false, false),
+        ];
+        let hide = ["md".to_string(), "typ".to_string()];
+        let twins = |rows: &[TreeRow]| {
+            let mut v: Vec<usize> = twins(rows, &hide).into_iter().collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(twins(&rows), [2, 4]);
+        let by_date = [
+            row("/r", 0, true, false),
+            row("/r/paper.md", 1, false, false),
+            row("/r/sub", 1, true, false),
+            row("/r/sub/paper.md", 2, false, false),
+            row("/r/README", 1, false, false),
+            row("/r/plan.md", 1, false, false),
+            row("/r/paper.typ", 1, false, false),
+            row("/r/README.md", 1, false, false),
+        ];
+        assert_eq!(twins(&by_date), [1, 4, 6, 7]);
+        assert!(super::twins(&by_date, &[]).is_empty());
     }
 
     #[test]

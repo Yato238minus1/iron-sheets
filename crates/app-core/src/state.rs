@@ -180,6 +180,10 @@ impl Status {
         }
     }
 
+    pub fn clear(&mut self, text: &str) {
+        self.msgs.retain(|m| m.text != text);
+    }
+
     pub fn current(&self) -> Option<&StatusMsg> {
         let now = Instant::now();
         self.msgs.iter().rev().find(|m| m.until > now)

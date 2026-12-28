@@ -488,6 +488,24 @@ fn paste_fills_cells_from_a_spreadsheet_and_escapes_pipes() {
 }
 
 #[test]
+fn paste_keeps_a_quoted_spreadsheet_cell_with_a_line_break_in_one_cell() {
+    let t = tab(F);
+    let apple = F.find("apple").unwrap_or(0);
+    assert_eq!(
+        show(
+            F,
+            &paste(F, &t, apple, "\"a\r\nb\"\t\"say \"\"hi\"\"\"\r\nz\tw\r\n")
+        ),
+        "| Name   |      Qty |\n| :----- | -------: |\n| a<br>b | say \"hi\" |\n| z      |        w‸ |\n"
+    );
+    assert_eq!(
+        show(F, &paste(F, &t, apple, "\"a\"\tb\"c\n\"open\tw")),
+        "| Name  | Qty |\n| :---- | --: |\n| \"a\"   | b\"c |\n| \"open |   w‸ |\n",
+        "quotes that no spreadsheet wrote stay"
+    );
+}
+
+#[test]
 fn ops_keep_crlf_and_indent() {
     let s = "  | a |\r\n  |---|\r\n  | b |\r\n";
     let t = tab(s);

@@ -349,6 +349,7 @@ pub(super) fn rename(state: &mut CoreMut<'_>, value: String) {
         Ok(()) => {
             state.workspace.name = value.clone();
             state.workspace_renamed();
+            crate::settings_model::apply_inner(state, false);
             state.config.last_workspace = Some(value);
             state.touch_config();
             state.invalidate_workspace_list();

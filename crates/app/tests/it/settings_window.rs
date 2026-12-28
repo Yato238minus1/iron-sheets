@@ -538,6 +538,32 @@ fn an_edit_survives_a_click_on_another_rows_button() {
     assert!(st.settings.editing.as_ref().is_some_and(|e| e.orig == "a"));
 }
 
+#[test]
+fn text_in_a_list_field_is_kept_when_settings_closes() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    three_excludes(&mut h);
+    let close = |h: &mut H| {
+        h.state_mut().app().state.settings.open = false;
+        settle(h);
+    };
+    h.get_by_label("Edit a").click();
+    settle(&mut h);
+    replace_text(&mut h, "Edit a", "a2");
+    close(&mut h);
+    assert_eq!(excludes(&mut h), ["a2", "b", "c"], "an edited entry");
+
+    exclude_rows(&mut h);
+    h.get_by_role_and_label(egui::Role::TextInput, "Exclude patterns")
+        .focus();
+    settle(&mut h);
+    h.event(Event::Text("new".into()));
+    settle(&mut h);
+    assert_eq!(excludes(&mut h).len(), 3, "still being typed");
+    close(&mut h);
+    assert_eq!(excludes(&mut h), ["a2", "b", "c", "new"], "an added entry");
+}
+
 fn longest_section() -> (Section, &'static str) {
     Section::ALL
         .into_iter()

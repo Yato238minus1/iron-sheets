@@ -727,6 +727,7 @@ impl WorkspaceStore {
             _ => {
                 let _ = std::fs::remove_file(self.index_cache_file(name));
                 let _ = std::fs::remove_file(self.tree_cache_file(name));
+                let _ = std::fs::remove_file(self.words_file(name));
                 Ok(())
             }
         }
@@ -746,10 +747,22 @@ impl WorkspaceStore {
             io::Error::new(io::ErrorKind::NotFound, "workspace missing or corrupt")
         })?;
         ws.name = new.to_string();
-        self.save(&ws)?;
+        let (list, moved) = (self.words_file(old), self.words_file(new));
+        match std::fs::rename(&list, &moved) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        if let Err(e) = self.save(&ws) {
+            let _ = std::fs::rename(&moved, &list);
+            return Err(e);
+        }
         let _ = std::fs::rename(self.index_cache_file(old), self.index_cache_file(new));
         let _ = std::fs::rename(self.tree_cache_file(old), self.tree_cache_file(new));
         self.delete(old)
+    }
+
+    pub fn words_file(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{}.words.txt", slug(name)))
     }
 
     pub fn index_cache_file(&self, name: &str) -> PathBuf {
@@ -1387,14 +1400,36 @@ mod tests {
         store.save(&Workspace::new("Gamma")).unwrap();
         std::fs::create_dir_all(&dirs.cache).unwrap();
         std::fs::write(store.tree_cache_file("Gamma"), b"tree-bytes").unwrap();
+        std::fs::write(store.words_file("Gamma"), "word\n").unwrap();
         store.rename("Gamma", "Delta").unwrap();
+        assert!(!store.words_file("Gamma").exists());
+        assert_eq!(
+            std::fs::read_to_string(store.words_file("Delta")).unwrap(),
+            "word\n"
+        );
         assert!(!store.tree_cache_file("Gamma").exists());
         assert_eq!(
             std::fs::read(store.tree_cache_file("Delta")).unwrap(),
             b"tree-bytes"
         );
         store.delete("Delta").unwrap();
+        assert!(!store.words_file("Delta").exists());
         assert!(!store.tree_cache_file("Delta").exists());
+    }
+
+    #[test]
+    fn a_rename_that_cannot_take_the_word_list_leaves_one_workspace() {
+        let t = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(&AppDirs::at(t.path()));
+        store.save(&Workspace::new("old")).unwrap();
+        std::fs::write(store.words_file("old"), "word\n").unwrap();
+        std::fs::create_dir_all(store.words_file("new").join("in the way")).unwrap();
+        assert!(store.rename("old", "new").is_err());
+        assert_eq!(store.list(), ["old"]);
+        std::fs::remove_dir_all(store.words_file("new")).unwrap();
+        store.rename("old", "new").unwrap();
+        assert_eq!(store.list(), ["new"]);
+        assert!(store.words_file("new").exists());
     }
 
     #[test]

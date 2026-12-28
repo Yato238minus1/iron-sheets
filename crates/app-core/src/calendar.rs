@@ -572,7 +572,7 @@ pub(crate) fn open_daily(state: &mut CoreMut<'_>, date: Option<Ymd>) {
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-daily".into())
         .spawn(move || {
-            let (made, template_error) = create(&path, template, heading);
+            let (made, template_error) = create(&path, date, template, heading);
             jobs.lock().push(Created {
                 path,
                 root,
@@ -607,8 +607,17 @@ pub struct DailyJobs(
     std::collections::HashSet<PathBuf>,
 );
 
+fn filled(template: &str, path: &Path, date: Ymd) -> String {
+    let title = path.file_stem().unwrap_or_default().to_string_lossy();
+    let day = format!("{:04}-{:02}-{:02}", date.y, date.m, date.d);
+    template
+        .replace("{{date}}", &day)
+        .replace("{{title}}", &title)
+}
+
 fn create(
     path: &Path,
+    date: Ymd,
     template: Result<Option<PathBuf>, String>,
     heading: String,
 ) -> (std::io::Result<bool>, Option<String>) {
@@ -619,7 +628,7 @@ fn create(
     }
     let (text, template_error) =
         match template.and_then(|t| t.map(|t| read_template(&t)).transpose()) {
-            Ok(Some(t)) => (t, None),
+            Ok(Some(t)) => (filled(&t, path, date), None),
             Ok(None) => (heading, None),
             Err(e) => (heading, Some(e)),
         };
@@ -868,6 +877,15 @@ mod tests {
         wait_daily(&mut st);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "## Plan\n");
         assert_eq!(st.tabs.active_path(), Some(p.as_path()));
+        let tpl = "---\ndate: {{date}}\n---\n# {{title}}\n{{time}} {{date\n";
+        std::fs::write(st.vault_path("tpl.md"), tpl).unwrap();
+        st.config.daily_format = "[Log] DD.MM.YYYY".into();
+        open_daily_and_wait(&mut st, day);
+        assert_eq!(
+            std::fs::read_to_string(st.vault_path("Logs/Daily/Log 24.11.2026.md")).unwrap(),
+            "---\ndate: 2026-11-24\n---\n# Log 24.11.2026\n{{time}} {{date\n"
+        );
+        st.config.daily_format = "DD.MM.YYYY".into();
         std::fs::write(&p, "mine").unwrap();
         open_daily_and_wait(&mut st, day);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine");

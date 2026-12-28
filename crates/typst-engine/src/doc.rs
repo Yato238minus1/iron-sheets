@@ -10,7 +10,7 @@ use typst::syntax::{DiagSpan, DiagSpanKind, FileId, RootedPath, Source, VirtualP
 use typst_layout::PagedDocument;
 
 use crate::shared::Shared;
-use crate::world::{DocFiles, DocWorld};
+use crate::world::{DocFiles, DocWorld, Stamp, file_stamp};
 use crate::{Anchor, Diagnostic};
 
 pub struct Input {
@@ -22,6 +22,7 @@ pub struct Input {
 }
 
 pub type FileAnchors = FxHashMap<PathBuf, Vec<Anchor>>;
+pub type Stamps = FxHashMap<PathBuf, Option<Stamp>>;
 
 pub struct Good {
     pub version: u64,
@@ -38,6 +39,7 @@ pub struct Outcome {
     pub diagnostics: Vec<Diagnostic>,
     pub anchors: Vec<Anchor>,
     pub files: FileAnchors,
+    pub stamps: Stamps,
     pub no_main: bool,
     pub good: Option<GoodParts>,
 }
@@ -107,24 +109,29 @@ pub fn compile(
 ) -> Outcome {
     let (id, root) = main_id(&input.path, &input.root);
     let read;
+    let mut main_stamp = None;
     let text = match &input.text {
         Some(text) => text,
-        None => match read_main(input.path.as_deref()) {
-            Ok(text) => {
-                read = text;
-                &read
+        None => {
+            main_stamp = input.path.as_deref().map(file_stamp);
+            match read_main(input.path.as_deref()) {
+                Ok(text) => {
+                    read = text;
+                    &read
+                }
+                Err(message) => {
+                    return Outcome {
+                        ok: false,
+                        diagnostics: vec![Diagnostic::plain(message)],
+                        anchors: Vec::new(),
+                        files: FileAnchors::default(),
+                        stamps: Stamps::default(),
+                        no_main: true,
+                        good: None,
+                    };
+                }
             }
-            Err(message) => {
-                return Outcome {
-                    ok: false,
-                    diagnostics: vec![Diagnostic::plain(message)],
-                    anchors: Vec::new(),
-                    files: FileAnchors::default(),
-                    no_main: true,
-                    good: None,
-                };
-            }
-        },
+        }
     };
     let source = reuse(sources, id, text);
     let overlays: FxHashMap<FileId, Source> = input
@@ -185,9 +192,16 @@ pub fn compile(
             )
         })
         .collect();
+    let mut stamps: Stamps = (world.stamps().into_iter())
+        .map(|(f, s)| (world.display_path(f), s))
+        .collect();
+    if let Some(s) = main_stamp {
+        stamps.insert(world.display_path(id), s);
+    }
     Outcome {
         ok,
         diagnostics,
+        stamps,
         anchors: anchors.remove(&id).unwrap_or_default(),
         files,
         no_main: false,

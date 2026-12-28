@@ -2947,8 +2947,26 @@ pub fn path_state(
             )
         })
         .and_then(|v| v.into_iter().next())
-        .map(|(f, _)| f.clone());
+        .map(|(f, _)| f)
+        .or_else(|| {
+            let mut all = folders.iter().filter(|_| kind == PathKind::WsFolder);
+            all.find(|f| one_typo(rel, f))
+        })
+        .cloned();
     PathState::Outside(near)
+}
+
+fn one_typo(a: &str, b: &str) -> bool {
+    let chars = |s: &str| s.to_lowercase().chars().collect::<Vec<_>>();
+    let (a, b) = (chars(a), chars(b));
+    let same = |n: usize, m: usize| a.get(n..) == b.get(m..);
+    let i = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let swapped = i + 1 < a.len().min(b.len()) && a[i] == b[i + 1] && a[i + 1] == b[i];
+    a.len().min(b.len()) > 2
+        && (same(i + 1, i + 1)
+            || same(i + 1, i)
+            || same(i, i + 1)
+            || (swapped && same(i + 2, i + 2)))
 }
 
 pub fn picked_value(p: &Path, kind: PathKind, roots: &[PathBuf]) -> String {
@@ -3189,20 +3207,25 @@ pub(crate) fn apply_inner(state: &mut CoreMut<'_>, force: bool) {
         state.modules.sync(crate::modules::DEFS, state.config, cx);
     }
     #[cfg(feature = "spell")]
+    let words = [
+        state.dirs.config.join("spell-words.txt"),
+        state.store.words_file(&state.workspace.name),
+    ];
+    #[cfg(feature = "spell")]
     if force
         || old.module_spell != now.module_spell
         || old.spell_dirs != now.spell_dirs
         || old.spell_langs_off != now.spell_langs_off
+        || state
+            .modules
+            .get::<crate::spell::SpellModule>(crate::modules::SPELL)
+            .is_some_and(|m| m.words_path(crate::spell::WordList::Workspace) != Some(&words[1]))
     {
         if let Some(sp) = state
             .modules
             .get_mut::<crate::spell::SpellModule>(crate::modules::SPELL)
         {
-            sp.configure(
-                &now.spell_dirs,
-                &now.spell_langs_off,
-                state.dirs.config.join("spell-words.txt"),
-            );
+            sp.configure(&now.spell_dirs, &now.spell_langs_off, words);
         }
     }
     #[cfg(feature = "spell")]
@@ -4294,6 +4317,11 @@ mod tests {
         assert_eq!(ws("notes/"), PathState::Ok);
         assert_eq!(ws("note"), PathState::Outside(Some("notes".into())));
         assert_eq!(ws("zzz"), PathState::Outside(None));
+        for typo in ["ntoes", "nodes", "Nottes", "noets"] {
+            let near = PathState::Outside(Some("notes".into()));
+            assert_eq!(ws(typo), near, "{typo}");
+        }
+        assert_eq!(ws("motel"), PathState::Outside(None), "two letters off");
         assert_eq!(ws("/"), PathState::Outside(None));
         assert_eq!(ws("/notes"), PathState::Ok, "vlinks trims the slashes too");
         assert_eq!(ws("notes/.."), PathState::Outside(None));

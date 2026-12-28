@@ -674,6 +674,30 @@ fn exported(h: &Harness, id: u64, out: PathBuf, format: ExportFormat) -> PathBuf
         .expect("export works")
 }
 
+#[test]
+fn markdown_export_escapes_text_that_would_start_a_block() {
+    let h = harness(false);
+    let text = "\\# no heading\n\n\\- no item\n\n\\+ no item \\\n1986\\. was a year\n\n#1 stays, -1 too\n\n- \\- in a list\n";
+    h.engine
+        .set_document(1, None, None, text.replace("#1", "\\#1"), 1);
+    h.doc(1, 1);
+    let dir = std::env::temp_dir().join(format!("isheets-md-starts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let out = exported(&h, 1, dir.join("t.md"), ExportFormat::Markdown);
+    let md = std::fs::read_to_string(out).expect("markdown");
+    for want in [
+        "\\# no heading",
+        "\\- no item",
+        "\\+ no item",
+        "1986\\. was a year",
+        "#1 stays, ",
+        "- \\- in a list",
+    ] {
+        assert!(md.contains(want), "{want:?} in {md}");
+    }
+    assert!(!md.contains("\\#1"), "{md}");
+}
+
 fn export_harness() -> Harness {
     let h = harness(false);
     h.engine
@@ -1210,6 +1234,28 @@ fn a_document_reads_open_buffers_and_reports_lines_and_errors_per_file() {
     assert!(!snap.ok && snap.diagnostics.iter().any(|d| d.error));
     assert_eq!(h.engine.compiles(), 4);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_footnote_of_a_repeated_table_header_can_be_used_again() {
+    let h = harness(false);
+    let rows = "[a], [b], ".repeat(40);
+    let doc = |id: u64, repeat: &str| {
+        let (note, later) = ("#footnote[Note.]<md-fn-0>", "#footnote(<md-fn-0>)");
+        let text = format!(
+            "#set page(width: 300pt, height: 200pt)\n#table(columns: 2, table.header({repeat}[A{note}], [B]), {rows})\n\nlater{later}\n"
+        );
+        h.engine.set_document(id, None, None, text, 1);
+        h.doc(id, 1)
+    };
+    assert!(!doc(1, "").ok, "Typst repeats the label with the header");
+    let once = doc(2, "repeat: false, ");
+    assert!(once.ok, "{:?}", once.diagnostics);
+    assert!(once.pages.len() > 1);
+    let linked = "#link(<md-h-2>)[c];\n\n#quote(block: true)[#heading(level: 1)[One]<md-h-2>];";
+    h.engine.set_document(3, None, None, linked.into(), 1);
+    let linked = h.doc(3, 1);
+    assert!(linked.ok, "{:?}", linked.diagnostics);
 }
 
 #[test]

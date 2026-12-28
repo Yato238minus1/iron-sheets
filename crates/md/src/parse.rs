@@ -792,15 +792,7 @@ impl Cx<'_> {
                     text.end.line = sp.end.line.saturating_sub(1);
                     bullet.start = sp.end;
                     self.paragraph(node, text);
-                    let item = ContainerKind::ListItem {
-                        ordered: None,
-                        bullet: b'-',
-                        digits: 0,
-                        task: None,
-                    };
-                    self.push_frame(item, bullet);
-                    self.emit(BlockKind::Paragraph(Inlines::default()), lines_of(bullet));
-                    self.pop_frame();
+                    self.emit_empty_item(b"-", bullet);
                     Act::Leaf
                 }
                 NodeValue::Heading(h) => {
@@ -976,7 +968,54 @@ impl Cx<'_> {
             .is_some_and(|rest| !rest.ends_with('-'))
     }
 
+    fn emit_empty_item(&mut self, marker: &[u8], sp: Sourcepos) {
+        let number = marker[0].is_ascii_digit();
+        let item = ContainerKind::ListItem {
+            ordered: number.then_some(1),
+            bullet: if number { 0 } else { marker[0] },
+            digits: u8::from(number),
+            task: None,
+        };
+        self.push_frame(item, sp);
+        self.emit(BlockKind::Paragraph(Inlines::default()), lines_of(sp));
+        self.pop_frame();
+    }
+
+    fn lazy_sub_bullet(&mut self, node: Node<'_>, sp: Sourcepos) -> Option<&'static str> {
+        let last = node.last_child()?;
+        let marker = match &last.data().value {
+            NodeValue::Text(t) => ["*", "+", "1.", "1)"]
+                .into_iter()
+                .find(|m| t.trim() == *m)?,
+            _ => return None,
+        };
+        let item = |f: &Frame| matches!(f.kind, ContainerKind::ListItem { .. });
+        let own_line = matches!(
+            last.previous_sibling()?.data().value,
+            NodeValue::SoftBreak | NodeValue::LineBreak
+        );
+        if !own_line || self.title_depth > 0 || !self.stack.last().is_some_and(item) {
+            return None;
+        }
+        let start = self.line_start(sp.end.line.checked_sub(1)?)?;
+        let line = self.text[start..].split(['\n', '\r']).next()?.trim_end();
+        let before = line.strip_suffix(marker)?;
+        before.ends_with([' ', '\t']).then_some(marker)
+    }
+
     fn paragraph<'a>(&mut self, node: Node<'a>, sp: Sourcepos) {
+        let kids: Vec<Node<'a>> = node.children().collect();
+        let Some(marker) = self.lazy_sub_bullet(node, sp) else {
+            return self.paragraph_of(node, &kids, sp);
+        };
+        let (mut text, mut bullet) = (sp, sp);
+        text.end.line = sp.end.line.saturating_sub(1);
+        bullet.start = sp.end;
+        self.paragraph_of(node, &kids[..kids.len().saturating_sub(2)], text);
+        self.emit_empty_item(marker.as_bytes(), bullet);
+    }
+
+    fn paragraph_of<'a>(&mut self, node: Node<'a>, kids: &[Node<'a>], sp: Sourcepos) {
         let lines = lines_of(sp);
         if self.title_depth > 0 {
             let inl = build(node, false);
@@ -991,9 +1030,7 @@ impl Cx<'_> {
             }
             return;
         }
-        if let Some(only) = node.first_child()
-            && only.next_sibling().is_none()
-        {
+        if let &[only] = kids {
             let special = match &only.data().value {
                 NodeValue::Math(m) if m.dollar_math && m.display_math => Some(BlockKind::Math {
                     source: crate::math::unmask(&m.literal).trim().to_owned(),
@@ -1013,8 +1050,7 @@ impl Cx<'_> {
                 && is_break(n.previous_sibling())
                 && is_break(n.next_sibling())
         };
-        if node.children().any(embed_line) {
-            let kids: Vec<Node<'a>> = node.children().collect();
+        if kids.iter().any(|&n| embed_line(n)) {
             let (mut start, mut line) = (0, lines.start);
             for (i, &n) in kids.iter().enumerate() {
                 let Some(k) = Some(n).filter(|&n| embed_line(n)).and_then(embed_kind) else {
@@ -1035,7 +1071,7 @@ impl Cx<'_> {
             }
             return;
         }
-        self.emit_para(inline::build_lines(node.children()), lines);
+        self.emit_run(kids, lines);
     }
 
     fn emit_run(&mut self, nodes: &[Node<'_>], lines: std::ops::Range<u32>) {

@@ -33,6 +33,10 @@ pub mod table;
 pub mod to_html;
 pub mod typst_out;
 
+pub fn emoji_shortcodes() -> impl Iterator<Item = (&'static str, &'static str)> {
+    emojis::iter().flat_map(|e| e.shortcodes().map(move |c| (c, e.as_str())))
+}
+
 pub use edit::*;
 pub use from_html::{
     html_file_to_markdown, html_matches_text, html_to_markdown, html_to_markdown_with,

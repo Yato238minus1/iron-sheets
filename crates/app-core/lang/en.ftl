@@ -605,6 +605,17 @@ the-save-thread-is-not-running = the save thread is not running
 bad-regex = bad regex
 no-matches = No matches
 
+## crates/app-core/src/editor/surfaces.rs
+
+callout = Callout
+code-block = Code block
+foldable-section = Foldable section
+formula-block = Formula block
+front-matter = Front matter
+mermaid-diagram = Mermaid diagram
+table = Table
+task = Task
+
 ## crates/app-core/src/git/backup.rs
 
 could-not-back-up-path-error = could not back up { $path }: { $error }; nothing was discarded
@@ -1526,6 +1537,7 @@ could-not-update-links-in-n =
 don-t-update = Don't update
 links-not-checked-still-indexing = Links not checked: still indexing
 moved-name-to-folder = Moved { $name } to { $folder }
+moving-name = Moving { $name }…
 n-links =
     { $n ->
         [one] { $n } link
@@ -1886,6 +1898,7 @@ could-not-open-a-window-its =
 ## crates/ui-egui/src/editor/ctxmenu.rs
 
 add-to-dictionary = Add to dictionary
+add-to-workspace-dictionary = Add to workspace dictionary
 align-center = Align center
 align-left = Align left
 align-right = Align right
@@ -1913,7 +1926,6 @@ open-in-new-tab = Open in new tab
 open-link = Open link
 paste-as-plain-text = Paste as plain text
 strikethrough = Strikethrough
-table = Table
 
 ## crates/ui-egui/src/editor/embed.rs
 

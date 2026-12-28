@@ -184,7 +184,7 @@ pub fn default_helper() -> (PathBuf, Option<&'static str>) {
     if let Some(p) = std::env::var_os("IRON_SHEETS_WEBVIEW").filter(|p| !p.is_empty()) {
         return (p.into(), None);
     }
-    let exe = std::env::current_exe().ok().filter(|p| p.is_file());
+    let exe = (std::env::current_exe().ok()).and_then(crate::restart::existing);
     let exe = if cfg!(target_os = "linux") {
         exe.unwrap_or_else(|| PathBuf::from("/proc/self/exe"))
     } else {

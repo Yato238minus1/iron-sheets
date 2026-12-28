@@ -1382,6 +1382,7 @@ view-panel = Bereich { $view }
 
 ## crates/ui-egui/src/editor/ctxmenu.rs
 
+add-to-workspace-dictionary = Zum Wörterbuch des Arbeitsbereichs hinzufügen
 add-to-dictionary = Zum Wörterbuch hinzufügen
 align-center = Zentriert ausrichten
 align-left = Links ausrichten
@@ -1415,6 +1416,14 @@ paste-as-plain-text = Als reinen Text einfügen
 select-all = Alles auswählen
 strikethrough = Durchgestrichen
 table = Tabelle
+callout = Callout
+code-block = Codeblock
+foldable-section = Ausklappbarer Abschnitt
+formula-block = Formelblock
+front-matter = Front-Matter
+mermaid-diagram = Mermaid-Diagramm
+task = Aufgabe
+moving-name = { $name } wird verschoben…
 
 ## crates/ui-egui/src/editor/embed.rs
 

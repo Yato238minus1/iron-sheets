@@ -132,6 +132,28 @@ const NOTE: &str =
     "quikc the brown fox\n\n`quikc` and 42 and https://quikc.example are not checked\n";
 
 #[test]
+fn a_word_added_to_the_workspace_is_kept_apart_from_the_personal_list() {
+    let (fx, mut h, _) = setup(NOTE);
+    until(&mut h, "the squiggle", |h| {
+        word_menu(h, "quikc") != WordMenu::Fine
+    });
+    right_click_word(&mut h);
+    until(&mut h, "the menu", |h| {
+        button(h, "Add to workspace dictionary").is_some()
+    });
+    shot(&mut h, "spell_menu_workspace");
+    h.get_by_label("Add to workspace dictionary").click();
+    settle(&mut h);
+    until(&mut h, "the squiggle to go", |h| {
+        spell(h).in_flight() == 0 && word_menu(h, "quikc") == WordMenu::Fine
+    });
+    let state = &h.state_mut().app().state;
+    let list = state.store.words_file(&state.workspace.name);
+    assert_eq!(std::fs::read_to_string(list).expect("words"), "quikc\n");
+    assert!(!fx.dirs().config.join("spell-words.txt").exists());
+}
+
+#[test]
 fn a_misspelled_word_is_underlined_and_the_menu_offers_suggestions_and_add() {
     let (fx, mut h, p) = setup(NOTE);
     until(&mut h, "the squiggle", |h| {

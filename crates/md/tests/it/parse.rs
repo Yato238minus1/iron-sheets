@@ -702,6 +702,29 @@ fn empty_sub_bullet_is_not_a_setext_heading() {
     assert_eq!(d.blocks[0].lines, 0..2);
     assert_eq!(d.blocks[1].lines, 2..3);
 
+    for (marker, ordered) in [("*", None), ("+", None), ("1.", Some(1)), ("1)", Some(1))] {
+        let d = parse_checked(&format!("- item\n  text\n  {marker} \n- next\n"));
+        assert_eq!(kinds(&d), ["p", "p", "p"], "{d:#?}");
+        assert_eq!(para(&d, 0).text, "item\ntext");
+        assert_eq!(d.blocks[0].lines, 0..2);
+        assert!(para(&d, 1).is_empty());
+        assert_eq!(d.blocks[1].lines, 2..3);
+        assert_eq!(d.blocks[1].containers.len(), 2);
+        assert!(matches!(
+            d.blocks[1].containers[1].kind,
+            ContainerKind::ListItem { ordered: o, bullet, .. }
+                if o == ordered && bullet == ordered.map_or(marker.as_bytes()[0], |_| 0)
+        ));
+    }
+    for t in [
+        "item\n*\n",
+        "- item\n  2 *\n",
+        "- item\n  \\*\n",
+        "- in\n  1986.\n",
+    ] {
+        assert_eq!(kinds(&parse_checked(t)), ["p"], "{t:?}");
+    }
+
     assert_eq!(kinds(&parse_checked("item\n-\n")), ["h"]);
     assert_eq!(kinds(&parse_checked("- item\n  ===\n")), ["h"]);
     assert_eq!(kinds(&parse_checked("- item\n  ---\n")), ["h"]);

@@ -344,6 +344,11 @@ mod tests {
         c.attachment_mode = AttachmentMode::Folder;
         c.attachment_folder = "/x/y".into();
         assert_eq!(attachment_dir(&c, note, &roots).0, Path::new("/x/y"));
+        c.attachment_folder = "~/pics".into();
+        assert_eq!(
+            attachment_dir(&c, note, &roots).0,
+            iron_sheets_app_core::settings_model::expand_home("~/pics")
+        );
         c.attachment_folder = "rel/dir".into();
         let (d, msg) = attachment_dir(&c, note, &roots);
         assert!(d == Path::new("/ws/a/sub/assets") && msg.is_some());
