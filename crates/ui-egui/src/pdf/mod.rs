@@ -2025,6 +2025,14 @@ fn draw_main_pages(
     tab_st.last_eff_zoom = eff_zoom;
 
     let target_bucket = zoom_bucket(eff_zoom, ppp);
+    if tab_st.active_bucket == Some(target_bucket) {
+        tab_st.pending_zoom = None;
+    } else if !matches!(tab_st.zoom, ZoomMode::Scale(_))
+        && tab_st.active_bucket.is_some_and(|b| b != target_bucket)
+        && tab_st.pending_zoom.is_none_or(|(b, _)| b != target_bucket)
+    {
+        tab_st.pending_zoom = Some((target_bucket, Instant::now()));
+    }
     let active_bucket = match tab_st.pending_zoom {
         Some((b, since)) => {
             let el = since.elapsed();

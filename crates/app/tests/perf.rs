@@ -25,6 +25,8 @@ mod palette_perf;
 mod plugins_perf;
 #[path = "perf/preview_perf.rs"]
 mod preview_perf;
+#[path = "perf/resize_perf.rs"]
+mod resize_perf;
 #[cfg(feature = "svg")]
 #[path = "perf/svg_perf.rs"]
 mod svg_perf;

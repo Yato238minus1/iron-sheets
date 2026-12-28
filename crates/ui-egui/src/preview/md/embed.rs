@@ -204,6 +204,7 @@ pub struct EmbedCache {
     pub page_w: u32,
     pub page_h: u32,
     pub expanded: FxHashSet<u64>,
+    pub toggles: u64,
     nested_gen: u64,
     docs: FxHashMap<PathBuf, (u64, Option<Arc<Document>>, u64)>,
     tick: u64,
@@ -277,6 +278,7 @@ impl EmbedCache {
     }
 
     pub fn toggle(&mut self, key: u64, top_level: bool) {
+        self.toggles += 1;
         if !self.expanded.remove(&key) {
             self.expanded.insert(key);
         }

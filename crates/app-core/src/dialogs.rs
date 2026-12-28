@@ -28,6 +28,7 @@ pub enum PromptAction {
     Rename {
         path: PathBuf,
     },
+    Clash(crate::command::Clash),
     NewWorkspace,
     RenameWorkspace,
     RenameRoot {
@@ -41,6 +42,8 @@ pub struct ExtPick {
     pub sel: usize,
     pub custom: String,
 }
+
+pub type DontAsk = Option<(bool, Vec<Command>, Vec<Vec<Command>>)>;
 
 pub enum Dialog {
     Prompt {
@@ -63,7 +66,7 @@ pub enum Dialog {
         ok_label: String,
         on_ok: Vec<Command>,
         alt: Vec<(String, Vec<Command>)>,
-        dont_ask: Option<(bool, Vec<Command>, Vec<Command>)>,
+        dont_ask: DontAsk,
         details: String,
         focus: bool,
         safe: bool,
@@ -403,6 +406,17 @@ impl Dialogs {
         }
     }
 
+    pub fn also_remember(&mut self, label: &str, cmds: Vec<Command>, remember: Vec<Command>) {
+        self.also(label, cmds);
+        if let Some(Dialog::Confirm {
+            dont_ask: Some((.., alts)),
+            ..
+        }) = &mut self.current
+        {
+            alts.push(remember);
+        }
+    }
+
     pub fn set_details(&mut self, text: String) {
         if let Some(Dialog::Confirm { details, .. }) = &mut self.current {
             *details = text;
@@ -452,7 +466,7 @@ impl Dialogs {
             ok_label: ok_label.into(),
             on_ok,
             alt: vec![(alt_label.into(), alt)],
-            dont_ask: Some((false, remember_ok, remember_alt)),
+            dont_ask: Some((false, remember_ok, vec![remember_alt])),
             details: String::new(),
             focus: true,
             safe: false,

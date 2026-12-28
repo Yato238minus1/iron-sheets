@@ -687,7 +687,7 @@ tower-service 0.3.3  MIT  [e91bf1be86]
 tracing 0.1.44  MIT  [3c8e7847ca]
 tracing-attributes 0.1.31  MIT  [3c8e7847ca]
 tracing-core 0.1.36  MIT  [3c8e7847ca]
-trash 5.4.0  MIT  [650d868fcf]
+trash 5.4.2  MIT  [650d868fcf]
 tree_magic_mini 3.2.2  MIT  [7d22620478]
 try-lock 0.2.5  MIT  [51910b946b]
 ttf-parser 0.25.1  MIT  [de68d3c39e]
@@ -14770,7 +14770,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [650d868fcf] used by: trash 5.4.0
+=== [650d868fcf] used by: trash 5.4.2
 
 Copyright 2019 Artúr Barnabás Kovács
 

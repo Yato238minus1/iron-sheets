@@ -105,6 +105,11 @@ fn ctrl_click_marks_rows_then_ctrl_c_and_ctrl_v_copy_them_into_the_focused_folde
     wait_for(&mut h, &to.join("Reading.md"));
     assert!(fx.notes().join("Ideas.md").exists(), "a copy, not a move");
     h.key_press_modifiers(Modifiers::COMMAND, Key::V);
+    settle(&mut h);
+    h.get_by_label("Decide for each one");
+    shot(&mut h, "tree_paste_names_taken");
+    h.get_by_label("Keep both").click();
+    settle(&mut h);
     wait_for(&mut h, &to.join("Ideas (2).md"));
     shot(&mut h, "tree_select_pasted");
 }
@@ -323,6 +328,7 @@ fn plain_arrows_drop_the_selection_and_moved_items_leave_it() {
             to: fx.notes().join("Projects").join("Ideas.md"),
             links: Some(false),
             dnd: false,
+            over: iron_sheets::core::sidebar::moves::Over::No,
         });
     wait_for(&mut h, &fx.notes().join("Projects").join("Ideas.md"));
     st(&mut h).focus_sidebar = true;

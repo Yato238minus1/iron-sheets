@@ -203,6 +203,13 @@ pub const DROP_EXTERNAL: &[(&str, &str)] = &[
     ("link", crate::tr_noop!("Link the original file")),
 ];
 
+pub const NAME_CONFLICT: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Ask")),
+    ("keep", crate::tr_noop!("Keep both")),
+    ("replace", crate::tr_noop!("Replace")),
+    ("rename", crate::tr_noop!("Rename")),
+];
+
 pub const SOURCE_CODE_BG: &[(&str, &str)] = &[
     ("", crate::tr_noop!("Behind the text only")),
     ("line", crate::tr_noop!("Whole line")),
@@ -1995,6 +2002,15 @@ pub static ITEMS: &[Item] = &[
         ),
         false,
         Kind::Choice(|c| &mut c.drop_external, DROP_EXTERNAL),
+    ),
+    item(
+        S::Files,
+        crate::tr_noop!("Dropped or pasted name already exists"),
+        crate::tr_noop!(
+            "Keep both adds a number, Replace moves the old file to the trash; folders are never replaced"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.name_conflict, NAME_CONFLICT),
     ),
     item(
         S::Files,

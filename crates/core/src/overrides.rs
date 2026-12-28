@@ -20,6 +20,7 @@ pub const RUNTIME_KEYS: &[&str] = &[
     "update_checked",
     "collab_seed",
     "collab_closed",
+    "collab_hidden_roots",
     "excludes_rev",
     "themes_rev",
 ];
@@ -125,6 +126,7 @@ pub const WORKSPACE_KEYS: &[&str] = &[
     "update_links",
     "attachment_mode",
     "drop_external",
+    "name_conflict",
     "attachment_subfolder",
     "attachment_folder",
     "tree_follow_active",

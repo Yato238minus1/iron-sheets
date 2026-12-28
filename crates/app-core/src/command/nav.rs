@@ -385,7 +385,7 @@ pub(super) fn open_link(
             } else if let Some(p) = g.resolve_file(note, from.as_deref()) {
                 if FileKind::from_path(&p) == FileKind::Other {
                     drop(g);
-                    let _ = crate::opener::launch(&p);
+                    files::open_external(state, &p);
                     return;
                 }
                 found = Some((p, None));
@@ -532,13 +532,14 @@ pub(super) fn create_linked_note(
 pub(super) fn open_url(state: &mut CoreMut<'_>, url: &str) {
     let l = url.to_ascii_lowercase();
     if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") {
-        if let Err(e) = crate::opener::launch(url) {
-            state.status.error_with(
-                fill(tr("Cannot open URL: {error}"), &[("error", &e.to_string())]),
-                crate::tr_noop!("Copy link"),
-                Command::CopyText(url.to_string()),
-            );
-        }
+        let url = url.to_string();
+        let copy = Command::CopyText(url.clone());
+        view::in_background(
+            state,
+            tr("Cannot open URL: {error}"),
+            Some(copy),
+            move || crate::opener::launch(&url),
+        );
     } else {
         state
             .status

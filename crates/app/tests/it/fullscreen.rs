@@ -25,6 +25,52 @@ fn diff(a: &image::RgbaImage, b: &image::RgbaImage) -> (usize, [u32; 4]) {
     (n, bb)
 }
 
+#[test]
+fn a_preview_dragged_to_a_width_ends_up_as_one_opened_at_that_width() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Long.md");
+    std::fs::write(&p, note()).expect("write");
+    let open = |size: egui::Vec2| {
+        let mut h = harness(fx.opts(vec![fx.notes()]));
+        h.set_size(size);
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: p.clone(),
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Preview));
+        settle(&mut h);
+        h
+    };
+    let height = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let t0 = Instant::now();
+        let mut quiet = Instant::now();
+        while quiet.elapsed() < Duration::from_millis(400) {
+            h.step();
+            if h.state_mut().app().state.ui.md_preview.unlaid > 0 {
+                quiet = Instant::now();
+            }
+            assert!(t0.elapsed() < Duration::from_secs(60), "never laid out");
+        }
+        let st = &h.state_mut().app().state;
+        st.tabs.active_tab().expect("tab").preview_scroll.content_h
+    };
+    let narrow = height(&mut open(egui::vec2(700.0, 720.0)));
+    let mut h = open(egui::vec2(1000.0, 720.0));
+    let wide = height(&mut h);
+    assert!(narrow > wide + 1000.0, "{narrow} {wide}");
+    for (from, to, want) in [(1000.0, 700.0, narrow), (700.0, 1000.0, wide)] {
+        for k in 1..=30 {
+            let w = from + (to - from) * k as f32 / 30.0;
+            h.set_size(egui::vec2(w, 720.0));
+            h.step();
+        }
+        let got = height(&mut h);
+        assert!((got - want).abs() < 1.0, "{got} {want}");
+    }
+}
+
 fn resize(wheel: bool) -> (usize, Vec<String>) {
     let fx = Fx::new();
     let p = fx.notes().join("Long.md");

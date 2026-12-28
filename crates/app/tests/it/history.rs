@@ -172,6 +172,7 @@ fn files_view_lists_a_rename_and_enter_renames_it_back() {
         to: b.clone(),
         links: Some(false),
         dnd: false,
+        over: iron_sheets::core::sidebar::moves::Over::No,
     });
     settle(&mut h);
     assert!(b.exists());

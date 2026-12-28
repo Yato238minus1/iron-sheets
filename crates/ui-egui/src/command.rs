@@ -92,6 +92,9 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
         return;
     };
     let w = platform.waker();
+    if matches!(cmd, Command::AddRootDialog | Command::OpenFileDialog) && !state.dialogs.picking {
+        state.status.info(tr("Opening the system dialog..."));
+    }
     match cmd {
         Command::AddRootDialog => dialogs::pick_folder(&mut state.dialogs, &w),
         #[cfg(feature = "collab")]

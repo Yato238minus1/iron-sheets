@@ -141,10 +141,11 @@ pub(super) fn add_root_by_path(state: &mut CoreMut<'_>) {
     state.dialogs.folder_browser(&start);
 }
 
-pub(super) fn remove_root(state: &mut CoreMut<'_>, i: usize) {
-    let Some(path) = state.workspace.roots.get(i).cloned() else {
+pub(super) fn remove_root(state: &mut CoreMut<'_>, root: &Path) {
+    let Some(i) = state.workspace.roots.iter().position(|r| r == root) else {
         return;
     };
+    let path = root.to_path_buf();
     let expanded = state
         .tree
         .expanded()

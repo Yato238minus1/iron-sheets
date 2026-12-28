@@ -64,7 +64,11 @@ impl Plan {
                 (f.path.to_path_buf(), new)
             })
             .collect();
-        let olds: FxHashSet<PathBuf> = moves.keys().cloned().collect();
+        let olds: FxHashSet<PathBuf> = moves
+            .keys()
+            .cloned()
+            .chain(std::iter::once(to.to_path_buf()))
+            .collect();
         let names: FxHashSet<String> = moves
             .keys()
             .flat_map(|p| {
@@ -118,6 +122,19 @@ impl Plan {
         }
         plan.notes.sort();
         plan
+    }
+
+    pub fn links_to(index: &Index, path: &Path) -> FxHashSet<(PathBuf, String)> {
+        Plan::build(index, path, path)
+            .resolved
+            .into_iter()
+            .filter(|((note, _), file)| note != path && file == path)
+            .map(|(link, _)| link)
+            .collect()
+    }
+
+    pub fn leave(&mut self, links: &FxHashSet<(PathBuf, String)>) {
+        self.resolved.retain(|link, _| !links.contains(link));
     }
 
     fn may_change(&self, target: &str, old: &Path) -> bool {

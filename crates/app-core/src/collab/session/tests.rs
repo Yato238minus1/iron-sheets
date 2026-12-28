@@ -6,6 +6,8 @@ use crate::test_support::state_with;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+mod files;
+
 struct Counting(AtomicUsize);
 impl crate::platform::Waker for Counting {
     fn wake(&self) {
@@ -107,8 +109,8 @@ fn share_join_edit_both_ways_reconnect_and_leave() {
     let gp = g.collab.sessions[0].path.clone();
     assert_eq!(
         gp,
-        g.dirs.config.join("shared").join("Plan.md"),
-        "a new file in the shared folder"
+        g.dirs.config.join("shared").join("Plan").join("Plan.md"),
+        "a new file in a folder named after the share"
     );
     assert!(
         matches!(g.commands.last(), Some(Command::OpenPath { path, .. }) if *path == gp),
@@ -193,8 +195,8 @@ fn presence_shows_the_peers_caret_and_follows_edits() {
     put_caret(&mut h, &hp, 7);
     run(&mut g, Op::Join(ticket));
     assert!(
-        matches!(&g.commands[..], [.., Command::AddRoot(d), Command::OpenPath { .. }] if *d == g.dirs.config.join("shared")),
-        "Shared with me"
+        matches!(&g.commands[..], [.., Command::AddRoot(d), Command::OpenPath { .. }] if *d == g.dirs.config.join("shared").join("Plan")),
+        "a root named after the share"
     );
     let gp = g.collab.sessions[0].path.clone();
     assert!(
@@ -600,7 +602,7 @@ fn guests_converge_through_the_host_and_one_leaving_spares_the_others() {
         names(&b)
     );
 
-    let dir = b.dirs.config.join("shared");
+    let dir = b.dirs.config.join("shared").join("Plan");
     assert!(
         matches!(&b.commands[..], [.., Command::AddRoot(d), _] if *d == dir),
         "the shared folder was added by this join"
@@ -620,14 +622,9 @@ fn guests_converge_through_the_host_and_one_leaving_spares_the_others() {
         "the copy and the empty folder are gone"
     );
     assert!(b.docs.get(&bp).is_none());
-    let i = b
-        .workspace
-        .roots
-        .iter()
-        .position(|r| *r == dir)
-        .expect("root");
+    assert!(b.workspace.roots.contains(&dir));
     assert!(
-        matches!(&b.commands[..], [Command::CloseTabByPath { path, discard: true }, Command::CloseTabByPath { .. }, Command::RemoveRoot(j)] if *path == bp && *j == i),
+        matches!(&b.commands[..], [Command::CloseTabByPath { path, discard: true }, Command::CloseTabByPath { .. }, Command::RemoveRoot(j)] if *path == bp && *j == dir),
         "{:?}",
         b.commands
     );
@@ -793,7 +790,10 @@ fn a_shared_folder_arrives_as_a_folder_with_paths_and_extensions_and_grows() {
 
     let id = g.collab.sessions[0].id;
     run(&mut g, Op::Stop(id));
-    assert!(!root.exists(), "the copied folder is gone after leaving");
+    assert!(
+        pump(&mut h, &mut g, 10, |_, _| !root.exists()),
+        "the copied folder is gone after leaving"
+    );
     assert!(g.docs.get(&gl).is_none());
     assert!(pump(&mut h, &mut g, 10, |h, _| conn(h) == Conn::Waiting));
     let hid = h.collab.sessions[0].id;
@@ -836,6 +836,190 @@ fn guests_never_write_outside_their_folder() {
     );
     assert!(!root.parent().expect("p").join("escape.md").exists());
     assert!(said(&g).contains("bad path"));
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+
+fn roots_added(st: &mut AppState) -> usize {
+    let dirs: Vec<PathBuf> = st
+        .commands
+        .drain(..)
+        .filter_map(|c| match c {
+            Command::AddRoot(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    for d in &dirs {
+        st.workspace.add_root(d);
+    }
+    dirs.len()
+}
+
+#[test]
+fn a_removed_share_root_stays_away_until_the_user_brings_it_back() {
+    let ((_hd, mut h), (_gd, mut g), _, ticket) = host_and_guest(Arc::new(Memory::default()));
+    let mut join = |g: &mut AppState| {
+        run(g, Op::Join(ticket.clone()));
+        assert_eq!(g.collab.join_error, None);
+        let added = roots_added(g);
+        assert!(pump(&mut h, g, 10, |_, g| conn(g) == Conn::Connected));
+        (added, g.collab.sessions[0].id)
+    };
+    let (added, id) = join(&mut g);
+    assert_eq!(added, 1);
+    run(&mut g, Op::Stop(id));
+    assert!(matches!(g.commands.last(), Some(Command::RemoveRoot(_))));
+    let i = g.workspace.roots.len() - 1;
+    g.workspace.remove_root(i);
+    g.commands.clear();
+    let (added, id) = join(&mut g);
+    assert_eq!(added, 1, "leaving is not a removal by the user");
+
+    let i = g.workspace.roots.len() - 1;
+    let dir = g.workspace.roots[i].clone();
+    g.workspace.remove_root(i);
+    poll(&mut g);
+    assert_eq!(g.config.collab_hidden_roots, ["Plan"]);
+    run(&mut g, Op::Stop(id));
+    let (added, _) = join(&mut g);
+    assert_eq!(added, 0, "remembered");
+    assert_eq!(g.config.collab_hidden_roots, ["Plan"]);
+
+    g.workspace.add_root(&dir);
+    poll(&mut g);
+    assert!(
+        g.config.collab_hidden_roots.is_empty(),
+        "the user added it again"
+    );
+}
+
+#[test]
+fn images_and_pdfs_of_a_shared_folder_arrive_and_follow_changes() {
+    let net: Arc<dyn Transport> = Arc::new(Memory::default());
+    let ((_hd, mut h), dir, ticket) =
+        host_folder(net.clone(), &[("Project/a.md", "![](img/p.png)\n")]);
+    std::fs::create_dir(dir.join("img")).expect("mkdir");
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"4\" height=\"4\"/></svg>";
+    let (png, pdf) = (dir.join("img").join("p.png"), dir.join("doc.PDF"));
+    std::fs::write(&png, PNG).expect("write");
+    std::fs::write(&pdf, "%PDF-1.7 x").expect("write");
+    std::fs::write(dir.join("d.svg"), svg).expect("write");
+    std::fs::write(dir.join("run.exe"), b"MZ\0\xff").expect("write");
+    let id = h.collab.sessions[0].id;
+    run(&mut h, Op::Stop(id));
+    run(&mut h, Op::ShareFolder(dir.clone()));
+    let _ = ticket;
+    let (_gd, mut g) = state_with(&[]);
+    g.collab.transport = Some(net);
+    assert!(pump(&mut h, &mut g, 10, |h, _| conn(h) == Conn::Waiting));
+    let ticket = h.collab.sessions[0].ticket.clone().expect("ticket");
+    run(&mut g, Op::Join(ticket));
+    let root = g.collab.sessions[0].path.clone();
+    let read = |p: &str| std::fs::read(root.join(p)).unwrap_or_default();
+    assert!(
+        pump(&mut h, &mut g, 10, |_, g| g.collab.sessions[0].blobs() == 3),
+        "{}",
+        said(&g)
+    );
+    assert_eq!(read("img/p.png"), PNG);
+    assert_eq!(read("doc.PDF"), b"%PDF-1.7 x");
+    assert_eq!(read("d.svg"), svg.as_bytes());
+    assert_eq!(rels(&g), ["a.md"], "no text notes made of them");
+    assert_eq!(g.collab.sessions[0].skipped, 0, "{}", said(&g));
+
+    let changed = [PNG, b" changed"].concat();
+    std::fs::write(&png, &changed).expect("write");
+    fs_changed(&mut h, &png);
+    let new = dir.join("img").join("new.png");
+    std::fs::write(&new, PNG).expect("write");
+    fs_changed(&mut h, &new);
+    assert!(pump(&mut h, &mut g, 10, |_, _| read("img/p.png")
+        == changed
+        && read("img/new.png") == PNG));
+
+    let id = g.collab.sessions[0].id;
+    run(&mut g, Op::Stop(id));
+    assert!(
+        pump(&mut h, &mut g, 10, |_, _| !root.exists()),
+        "nothing is left after leaving"
+    );
+}
+
+#[test]
+fn hostile_images_are_refused_and_never_leave_the_folder() {
+    let net = Memory::default();
+    let ((_hd, mut h), _dir, ticket) =
+        host_folder(Arc::new(net.clone()), &[("Project/a.md", "a\n")]);
+    let (_gd, mut g) = state_with(&[]);
+    g.collab.transport = Some(Arc::new(net));
+    run(&mut g, Op::Join(ticket));
+    let root = g.collab.sessions[0].path.clone();
+    assert!(pump(&mut h, &mut g, 10, |_, g| rels(g) == ["a.md"]));
+    std::fs::write(root.join("mine.png"), "the guest's own").expect("write");
+    let bad: &[(&str, &[u8])] = &[
+        ("../up.png", PNG),
+        ("x/../../up.png", PNG),
+        ("/abs.png", PNG),
+        ("C:/win.png", PNG),
+        ("..\\up.png", PNG),
+        ("CON.png", PNG),
+        (".hidden.png", PNG),
+        ("trail.png.", PNG),
+        ("run.exe", b"MZ"),
+        ("run.png.exe", PNG),
+        ("a.md", b"text"),
+        ("fake.png", b"MZ\x90"),
+        ("fake.pdf", b"<html>"),
+        ("fake.jpg", PNG),
+        ("fake.svg", PNG),
+        ("mine.png", PNG),
+        ("rtl\u{202e}gnp.png", PNG),
+        (
+            "script.svg",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>x</script></svg>",
+        ),
+    ];
+    for (rel, b) in bad {
+        h.collab.sessions[0].send(Frame::File((*rel).into(), b.to_vec()));
+    }
+    h.collab.sessions[0].send(Frame::File("ok.png".into(), PNG.to_vec()));
+    assert!(pump(&mut h, &mut g, 10, |_, g| g.collab.sessions[0]
+        .blobs()
+        == 1));
+    assert_eq!(g.collab.sessions[0].skipped, bad.len());
+    let mut left: Vec<String> = std::fs::read_dir(&root)
+        .expect("dir")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["a.md", "mine.png", "ok.png"]);
+    assert_eq!(
+        std::fs::read(root.join("mine.png")).expect("read"),
+        b"the guest's own"
+    );
+    let up = root.parent().expect("shared");
+    assert_eq!(std::fs::read_dir(up).expect("dir").count(), 1);
+    assert_eq!(text(&g, &root.join("a.md")), "a\n");
+}
+
+#[test]
+fn a_guest_cannot_send_files_to_the_host() {
+    let net = Memory::default();
+    let ((_hd, mut h), dir, ticket) =
+        host_folder(Arc::new(net.clone()), &[("Project/a.md", "a\n")]);
+    let (_gd, mut g) = state_with(&[]);
+    g.collab.transport = Some(Arc::new(net));
+    run(&mut g, Op::Join(ticket));
+    let root = g.collab.sessions[0].path.clone();
+    assert!(pump(&mut h, &mut g, 10, |_, g| text(g, &root.join("a.md"))
+        == "a\n"));
+    g.collab.sessions[0].send(Frame::File("evil.png".into(), PNG.to_vec()));
+    type_in(&mut g, &root.join("a.md"), 0, "after ");
+    assert!(pump(&mut h, &mut g, 10, |h, _| text(h, &dir.join("a.md"))
+        == "after a\n"));
+    assert!(!dir.join("evil.png").exists());
+    assert_eq!(h.collab.sessions[0].blobs(), 0);
 }
 
 #[test]

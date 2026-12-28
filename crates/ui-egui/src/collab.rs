@@ -233,6 +233,9 @@ fn actions(ui: &mut egui::Ui, st: &mut AppState, out: &mut Vec<Command>) {
             out.push(Command::Collab(Op::PickFolder));
         }
     });
+    ui.weak(tr(
+        "Sharing a folder also sends the images and PDFs in it and its subfolders",
+    ));
 }
 
 fn status(s: &Session) -> (String, bool) {
@@ -427,6 +430,10 @@ fn session_ui(ui: &mut egui::Ui, st: &AppState, s: &Session, out: &mut Vec<Comma
         .id_salt(("collab_details", s.id))
         .show(ui, |ui| {
             let mut line = trn("{n} note", "{n} notes", s.items.len());
+            if s.blobs() > 0 {
+                line.push_str(", ");
+                line.push_str(&trn("{n} image or PDF", "{n} images and PDFs", s.blobs()));
+            }
             if s.skipped > 0 {
                 line.push_str(", ");
                 line.push_str(&trn("{n} skipped", "{n} skipped", s.skipped));
@@ -459,6 +466,12 @@ fn session_ui(ui: &mut egui::Ui, st: &AppState, s: &Session, out: &mut Vec<Comma
             }
             if s.items.len() > 200 {
                 ui.weak(trn("and {n} more", "and {n} more", s.items.len() - 200));
+            }
+            for rel in s.blob_names().take(200) {
+                ui.weak(rel);
+            }
+            if s.blobs() > 200 {
+                ui.weak(trn("and {n} more", "and {n} more", s.blobs() - 200));
             }
         });
 }

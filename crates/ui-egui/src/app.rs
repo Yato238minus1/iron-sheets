@@ -179,6 +179,7 @@ impl App {
         let saved_window = state.config.window;
         #[cfg(feature = "mermaid")]
         crate::preview::markdown::mermaid_cache::set_dir(state.dirs.cache.join("mermaid"));
+        crate::preview::markdown::images::set_shared_dir(state.dirs.shared_dir());
         let choice = theme::FontChoice::of(&iron_sheets_app_core::effective::effective(
             &state.config,
             state.settings.theme.as_ref(),
@@ -1674,11 +1675,14 @@ pub fn run(args: RunArgs) -> RunResult {
     if let Some(icon) = app_icon() {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         system_font_fallback: false,
         ..Default::default()
     };
+    if std::env::var_os("IRON_NO_VSYNC").is_some() {
+        options.glow_options.vsync = false;
+    }
     if bench {
         println!(
             "MILESTONE before run_native {:.1}",

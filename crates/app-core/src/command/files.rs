@@ -1,4 +1,5 @@
 use super::*;
+use crate::sidebar::moves::Over;
 use std::ops::Range;
 
 pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: std::io::Result<()>) {
@@ -286,9 +287,19 @@ pub(super) fn rename_prompt(state: &mut CoreMut<'_>, path: PathBuf) {
     } else {
         FileKind::note_stem(&path).map(std::borrow::Cow::into_owned)
     };
-    let v = v.unwrap_or_default();
+    let action = PromptAction::Rename { path: path.clone() };
+    prompt_for_name(state, &path, is_dir, &v.unwrap_or_default(), action);
+}
+
+pub(super) fn prompt_for_name(
+    state: &mut CoreMut<'_>,
+    path: &Path,
+    is_dir: bool,
+    v: &str,
+    action: PromptAction,
+) {
     let mut list = note_ext_list(&state.config.note_exts);
-    let sel = (!is_dir && !FileKind::is_excalidraw_md(&path))
+    let sel = (!is_dir && !FileKind::is_excalidraw_md(path))
         .then(|| {
             path.extension()
                 .and_then(|e| clean_ext(&e.to_string_lossy()))
@@ -302,12 +313,9 @@ pub(super) fn rename_prompt(state: &mut CoreMut<'_>, path: PathBuf) {
                     list.len() - 1
                 })
         });
-    state.dialogs.prompt(
-        tr("Rename"),
-        tr("New name"),
-        &v,
-        PromptAction::Rename { path },
-    );
+    state
+        .dialogs
+        .prompt(tr("Rename"), tr("New name"), v, action);
     if let Some(sel) = sel {
         state.dialogs.set_hint("", Some((list, sel)));
     }
@@ -401,17 +409,42 @@ pub(super) fn reveal(state: &mut CoreMut<'_>, p: PathBuf) {
     if !crate::opener::allowed() {
         return;
     }
-    if let Err(e) = select_in_file_manager(p) {
-        state.status.error(fill(
-            tr("Cannot open file manager: {error}"),
-            &[("error", &e.to_string())],
-        ));
-    }
+    state.status.info(tr("Opening the file manager..."));
+    let failed = tr("Cannot open file manager: {error}");
+    view::in_background(state, failed, None, move || select_in_file_manager(&p));
 }
 
 #[cfg(windows)]
-fn select_in_file_manager(p: PathBuf) -> std::io::Result<()> {
+fn select_in_file_manager(p: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+    let p: PathBuf = p.components().collect();
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` ends in NUL and outlives the calls; the item list is freed once, and COM is closed only when this
+    // thread's own start of it succeeded.
+    let shown = unsafe {
+        let com = CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        );
+        let item = ILCreateFromPathW(wide.as_ptr());
+        let shown =
+            !item.is_null() && SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0) >= 0;
+        if !item.is_null() {
+            ILFree(item);
+        }
+        if com >= 0 {
+            CoUninitialize();
+        }
+        shown
+    };
+    if shown {
+        return Ok(());
+    }
     let mut cmd = std::process::Command::new("explorer");
     if p.parent().is_some() {
         let mut arg = std::ffi::OsString::from("/select,\"");
@@ -425,15 +458,11 @@ fn select_in_file_manager(p: PathBuf) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn select_in_file_manager(p: PathBuf) -> std::io::Result<()> {
-    std::thread::Builder::new()
-        .name("iron-sheets-reveal".into())
-        .spawn(move || {
-            if !show_items(&p) {
-                let _ = crate::opener::launch(parent_of(&p));
-            }
-        })
-        .map(drop)
+fn select_in_file_manager(p: &Path) -> std::io::Result<()> {
+    if show_items(p) {
+        return Ok(());
+    }
+    crate::opener::launch(parent_of(p))
 }
 
 #[cfg(target_os = "linux")]
@@ -477,8 +506,8 @@ fn show_items(p: &Path) -> bool {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn select_in_file_manager(p: PathBuf) -> std::io::Result<()> {
-    crate::opener::launch(parent_of(&p))
+fn select_in_file_manager(p: &Path) -> std::io::Result<()> {
+    crate::opener::launch(parent_of(p))
 }
 
 #[cfg(unix)]
@@ -497,9 +526,10 @@ pub(super) fn file_uri(p: &Path) -> String {
 }
 
 pub(super) fn open_external(state: &mut CoreMut<'_>, p: &Path) {
-    if let Err(e) = std::fs::metadata(p).and_then(|_| crate::opener::launch(p)) {
-        state.status.error(cannot_open(p, &e.to_string()));
-    }
+    let p = p.to_path_buf();
+    view::in_background(state, &cannot_open(&p, "{error}"), None, move || {
+        std::fs::metadata(&p).and_then(|_| crate::opener::launch(&p))
+    });
 }
 
 pub(super) fn create_note(state: &mut CoreMut<'_>, dir: &Path, value: &str) {
@@ -570,9 +600,20 @@ pub(super) fn create_folder(state: &mut CoreMut<'_>, parent: &Path, value: &str)
 
 pub(super) fn rename(state: &mut CoreMut<'_>, path: PathBuf, value: String) {
     let is_dir = state.docs.get(&path).is_none() && !state.tabs.is_open(&path) && path.is_dir();
-    let mut name = value;
+    if let Some(name) = full_name(state, &path, is_dir, value) {
+        let to = parent_of(&path).join(&name);
+        crate::sidebar::moves::mv_inner(state, path, to, None, false, Over::No);
+    }
+}
+
+pub(super) fn full_name(
+    state: &mut CoreMut<'_>,
+    path: &Path,
+    is_dir: bool,
+    mut name: String,
+) -> Option<String> {
     if !is_dir {
-        if FileKind::is_excalidraw_md(&path) {
+        if FileKind::is_excalidraw_md(path) {
             if !name.to_ascii_lowercase().ends_with(".excalidraw.md")
                 && Path::new(&name).extension().is_none()
             {
@@ -586,10 +627,9 @@ pub(super) fn rename(state: &mut CoreMut<'_>, path: PathBuf, value: String) {
     }
     if name.contains(['/', '\\']) || name == "." || name == ".." {
         state.status.error(tr("Invalid name"));
-        return;
+        return None;
     }
-    let to = parent_of(&path).join(&name);
-    crate::sidebar::moves::mv_inner(state, path, to, None, false);
+    Some(name)
 }
 
 pub(crate) fn focus_editor_on(state: &mut CoreMut<'_>, path: &Path) {

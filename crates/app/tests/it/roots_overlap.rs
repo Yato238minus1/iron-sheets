@@ -117,7 +117,8 @@ fn a_nested_root_shows_twice_but_counts_searches_and_opens_once() {
     assert_eq!(st(&mut h).indexer.index().read().len(), 8);
     shot(&mut h, "roots-overlap-tree");
 
-    st(&mut h).commands.push(Command::RemoveRoot(0));
+    let outer = st(&mut h).workspace.roots[0].clone();
+    st(&mut h).commands.push(Command::RemoveRoot(outer));
     settle(&mut h);
     wait(&mut h, "outer removed", |s| {
         !s.indexer.status().scanning && s.indexer.index().read().roots() == [projects.clone()]

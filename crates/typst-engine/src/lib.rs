@@ -46,7 +46,7 @@ use crate::world::DocFiles;
 
 pub use crate::complete::{MathCompletion, math_completions};
 pub use crate::highlight::{IncrementalTypstHighlighter, highlight, in_math};
-pub use crate::ide::{IdeAnswer, IdeAsk, IdeItem, IdeReply, IdeRequest};
+pub use crate::ide::{FOLDER, IdeAnswer, IdeAsk, IdeItem, IdeReply, IdeRequest};
 pub use crate::latex::{latex_command, latex_for, latex_symbol_char, latex_to_typst};
 pub use crate::math_hl::math_tokens;
 pub use crate::shared::EMBEDDED_FONTS;

@@ -26,7 +26,7 @@ fn removed_folder_can_be_undone_from_the_toast() {
     settle(&mut h);
     let st = &mut h.state_mut().app().state;
     st.tree.set_expanded(&fx.journal(), true);
-    st.commands.push(Command::RemoveRoot(0));
+    st.commands.push(Command::RemoveRoot(fx.notes()));
     settle(&mut h);
     {
         let st = &mut h.state_mut().app().state;

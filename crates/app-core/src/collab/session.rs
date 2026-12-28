@@ -3,7 +3,7 @@ use super::wire::{self, Frame, Incoming, Presence, Ticket};
 use super::{CollabError, MAX_SHARED_BYTES, MAX_UPDATE_BYTES};
 use crate::command::Command;
 use crate::docs::DocStore;
-use crate::i18n::{fill, tr};
+use crate::i18n::{fill, tr, trn};
 use crate::state::AppState;
 use crossbeam_channel::Receiver;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use yrs::updates::encoder::Encode;
 
+mod blobs;
 mod talk;
+use blobs::Blobs;
 pub use talk::{
     ChatMsg, Comment, Draft, MAX_CHAT, MAX_COMMENTS, MAX_PDF_BYTES, MAX_REPLIES, MAX_SESSION_NOTES,
     PLACE_BUDGET, PdfKey, TALK_PER_SEC, pdf_comments, pdf_key, pdf_key_failed, pdf_session,
@@ -19,6 +21,7 @@ pub use talk::{
 
 pub const PRESENCE_EVERY: Duration = Duration::from_millis(50);
 pub const MAX_FOLDER_FILES: usize = 500;
+const MAX_DIRS: usize = 2000;
 const PACE: Duration = Duration::from_millis(20);
 const SV_BUDGET: usize = net::MAX_QUEUED - wire::MAX_FRAME;
 
@@ -108,6 +111,8 @@ pub struct Session {
     joined: bool,
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
+    blobs: Blobs,
+    roots: Vec<GuestRoot>,
     next_item: u32,
     pub chat: std::collections::VecDeque<ChatMsg>,
     pub unread: usize,
@@ -122,6 +127,21 @@ pub struct Session {
     )>,
 }
 
+struct Leaving {
+    clean: std::thread::JoinHandle<blobs::Cleaned>,
+    name: String,
+    path: PathBuf,
+    dirs: Vec<PathBuf>,
+    roots: Vec<GuestRoot>,
+}
+
+struct GuestRoot {
+    workspace: String,
+    dir: PathBuf,
+    share: String,
+    shown: bool,
+}
+
 struct Pending {
     link: u64,
     item: u32,
@@ -134,6 +154,8 @@ struct Remote {
     link: u64,
     answered: Vec<u32>,
     wanted: std::collections::VecDeque<(u32, Vec<u8>)>,
+    blobs: std::collections::VecDeque<usize>,
+    blob_sent: bool,
     id: Option<u64>,
     who: [u8; 32],
     talk: (Instant, usize),
@@ -181,7 +203,7 @@ pub struct Collab {
     pub reply_input: String,
     pub pdf_keys: talk::PdfKeys,
     next_id: u64,
-    added_root: Option<(String, PathBuf)>,
+    leaving: Vec<Leaving>,
     key: [u8; 32],
 }
 
@@ -213,6 +235,7 @@ impl Session {
         let (tx, rx) = crossbeam_channel::unbounded();
         self.link = None;
         self.forget_peer();
+        self.blobs.waker = Some(waker.clone());
         self.conn = Conn::Connecting;
         let ev = Events { tx, waker };
         let auth = wire::Auth {
@@ -256,6 +279,8 @@ impl Session {
             joined: false,
             files: Vec::new(),
             dirs: Vec::new(),
+            blobs: Blobs::default(),
+            roots: Vec::new(),
             next_item: 0,
             chat: Default::default(),
             unread: 0,
@@ -281,6 +306,44 @@ impl Session {
 
     pub fn name(&self) -> String {
         name(&self.path)
+    }
+
+    pub fn blobs(&self) -> usize {
+        self.blobs.list.len()
+    }
+
+    pub fn blob_names(&self) -> impl Iterator<Item = &str> {
+        self.blobs.list.iter().map(|b| b.rel.as_str())
+    }
+
+    fn take_written(&mut self, written: Vec<blobs::Wrote>, status: &mut crate::state::Status) {
+        let mut bad = Vec::new();
+        for w in written {
+            self.send(Frame::Took);
+            match w.done {
+                Ok(p) if self.blobs.list.iter().any(|b| b.path == p) => {}
+                Ok(path) => {
+                    self.blobs.list.push(blobs::Blob { rel: w.rel, path });
+                }
+                Err(e) => bad.push(format!("{}: {e}", w.rel)),
+            }
+        }
+        self.not_taken(&bad, status);
+    }
+
+    fn not_taken(&mut self, bad: &[String], status: &mut crate::state::Status) {
+        let Some(first) = bad.first() else {
+            return;
+        };
+        self.skipped += bad.len();
+        status.error(fill(
+            tr("{name}: {n} files not taken in, first: {first}"),
+            &[
+                ("name", &self.name()),
+                ("n", &bad.len().to_string()),
+                ("first", first),
+            ],
+        ));
     }
 
     fn push_item(&mut self, rel: String, path: PathBuf) -> u32 {
@@ -553,7 +616,7 @@ fn keep<U>(st: &mut AppState<U>, id: u64) {
     ));
 }
 
-fn leave<U>(st: &mut AppState<U>, s: Session) {
+fn leave<U>(st: &mut AppState<U>, mut s: Session) {
     if s.host {
         s.send(Frame::Ended(None));
     }
@@ -569,7 +632,10 @@ fn leave<U>(st: &mut AppState<U>, s: Session) {
     if s.host {
         return;
     }
-    for f in &s.files {
+    let written = s.blobs.written();
+    s.take_written(written, &mut st.status);
+    let images = s.blobs.list.iter().map(|b| &b.path).chain(&s.blobs.past);
+    for f in s.files.iter().chain(images) {
         st.docs.remove(f);
         for _ in st.tabs.tabs.iter().filter(|t| t.path == *f) {
             st.commands.push(Command::CloseTabByPath {
@@ -577,6 +643,8 @@ fn leave<U>(st: &mut AppState<U>, s: Session) {
                 discard: true,
             });
         }
+    }
+    for f in &s.files {
         if let Err(e) = std::fs::remove_file(f)
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -589,17 +657,102 @@ fn leave<U>(st: &mut AppState<U>, s: Session) {
             ));
         }
     }
-    for d in s.dirs.iter().rev() {
+    let writers = s.blobs.stop();
+    let (name, path) = (s.name(), s.path);
+    if writers.is_empty() {
+        return left(st, s.dirs, &s.roots);
+    }
+    let waker = st.waker.clone();
+    let clean = std::thread::Builder::new()
+        .name("iron-sheets-share-clean".into())
+        .spawn(move || {
+            let mut out = blobs::Cleaned::default();
+            for t in writers.into_iter().filter_map(|w| w.join().ok()) {
+                t.delete(&mut out);
+            }
+            waker.wake();
+            out
+        });
+    match clean {
+        Ok(clean) => st.collab.leaving.push(Leaving {
+            clean,
+            name,
+            path,
+            dirs: s.dirs,
+            roots: s.roots,
+        }),
+        Err(e) => st
+            .status
+            .error(failed(tr("cannot delete {path}: {error}"), &path, &e)),
+    }
+}
+
+fn finish_leaving<U>(st: &mut AppState<U>) {
+    while let Some(i) = st.collab.leaving.iter().position(|l| l.clean.is_finished()) {
+        let mut l = st.collab.leaving.remove(i);
+        let done = l.clean.join().unwrap_or_default();
+        l.dirs.extend(done.dirs);
+        left(st, l.dirs, &l.roots);
+        if done.kept > 0 {
+            st.status.info(fill(
+                &trn(
+                    "{name}: {n} file you changed stays in {path}",
+                    "{name}: {n} files you changed stay in {path}",
+                    done.kept,
+                ),
+                &[("name", &l.name), ("path", &l.path.display().to_string())],
+            ));
+        }
+        if let Some((p, e)) = done.failed {
+            st.status
+                .error(failed(tr("cannot delete {path}: {error}"), &p, &e));
+        }
+    }
+}
+
+fn left<U>(st: &mut AppState<U>, mut dirs: Vec<PathBuf>, shown: &[GuestRoot]) {
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in &dirs {
         let _ = std::fs::remove_dir(d);
     }
-    let Some((workspace, dir)) = st.collab.added_root.clone() else {
-        return;
+    let _ = std::fs::remove_dir(st.dirs.shared_dir());
+    let gone = |r: &PathBuf| {
+        shown
+            .iter()
+            .any(|g| g.dir == *r && g.workspace == st.workspace.name)
+            && !r.exists()
     };
-    if workspace == st.workspace.name && std::fs::remove_dir(&dir).is_ok() {
-        st.collab.added_root = None;
-        if let Some(i) = st.workspace.roots.iter().position(|r| *r == dir) {
-            st.commands.push(Command::RemoveRoot(i));
+    let gone = st.workspace.roots.iter().filter(|r| gone(r)).cloned();
+    st.commands.extend(gone.map(Command::RemoveRoot));
+}
+
+const MAX_HIDDEN_ROOTS: usize = 50;
+
+fn remember_removed_roots<U>(st: &mut AppState<U>) {
+    let hidden = &mut st.config.collab_hidden_roots;
+    let mut changed = false;
+    for s in &mut st.collab.sessions {
+        for g in s
+            .roots
+            .iter_mut()
+            .filter(|g| g.workspace == st.workspace.name)
+        {
+            let shown = st.workspace.roots.contains(&g.dir);
+            if shown == g.shown {
+                continue;
+            }
+            g.shown = shown;
+            hidden.retain(|h| *h != g.share);
+            if !shown {
+                hidden.push(g.share.clone());
+                let over = hidden.len().saturating_sub(MAX_HIDDEN_ROOTS);
+                hidden.drain(..over);
+            }
+            changed = true;
         }
+    }
+    if changed {
+        st.touch_config();
     }
 }
 
@@ -677,6 +830,7 @@ fn host<U>(st: &mut AppState<U>, mut s: Session) {
 
 pub struct Scan {
     pub found: Vec<(String, PathBuf)>,
+    blobs: Vec<blobs::Blob>,
     pub skipped: usize,
     pub truncated: bool,
 }
@@ -684,6 +838,7 @@ pub struct Scan {
 fn scan_folder(root: &Path, limit: usize) -> Scan {
     let mut scan = Scan {
         found: Vec::new(),
+        blobs: Vec::new(),
         skipped: 0,
         truncated: false,
     };
@@ -706,6 +861,16 @@ fn scan_folder(root: &Path, limit: usize) -> Scan {
             }
             if m.is_dir() {
                 stack.push(p);
+            } else if m.is_file() && blobs::sendable(&p) {
+                match wire::rel_of(root, &p) {
+                    Some(rel)
+                        if m.len() <= wire::MAX_BLOB as u64
+                            && scan.blobs.len() < blobs::MAX_BLOBS =>
+                    {
+                        scan.blobs.push(blobs::Blob { rel, path: p });
+                    }
+                    _ => scan.skipped += 1,
+                }
             } else if m.is_file() && shareable(&p) {
                 match wire::rel_of(root, &p) {
                     Some(_) if m.len() > MAX_SHARED_BYTES as u64 => scan.skipped += 1,
@@ -744,6 +909,7 @@ fn share_folder<U>(st: &mut AppState<U>, dir: PathBuf) {
     let scan = scan_folder(&dir, MAX_FOLDER_FILES);
     let mut s = Session::new(dir.clone(), true, true);
     (s.skipped, s.truncated) = (scan.skipped, scan.truncated);
+    s.blobs.list = scan.blobs;
     for (rel, path) in scan.found {
         if session_of(&st.collab, &path).is_some()
             || open_shared(&mut st.docs, &st.tabs, &path).is_err()
@@ -788,6 +954,12 @@ fn scratch_name(path: &Path) -> bool {
 }
 
 pub fn fs_changed<U>(st: &mut AppState<U>, path: &Path) {
+    if blobs::sendable(path) {
+        for s in st.collab.sessions.iter_mut().filter(|s| s.host && s.folder) {
+            s.blob_changed(path);
+        }
+        return;
+    }
     let Some(i) =
         st.collab.sessions.iter().position(|s| {
             s.host && s.folder && path.starts_with(&s.path) && s.item_of(path).is_none()
@@ -856,15 +1028,20 @@ fn join<U>(st: &mut AppState<U>, ticket: &str, password: Option<&str>) -> Result
     let dir = st.dirs.shared_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| failed(tr("cannot create {path}: {error}"), &dir, &e))?;
-    let mut s = if t.folder {
-        let root = wire::create_guest_dir(&dir, &t.name)
-            .map_err(|e| failed(tr("cannot create a folder in {path}: {error}"), &dir, &e))?;
-        let mut s = Session::new(root.clone(), false, true);
-        s.dirs.push(root);
-        s
+    let share = if t.folder {
+        t.name.as_str()
     } else {
-        let path = wire::create_guest_file(&dir, &t.name)
-            .map_err(|e| failed(tr("cannot create a file in {path}: {error}"), &dir, &e))?;
+        wire::split_ext(&t.name).0
+    };
+    let root = wire::create_guest_dir(&dir, share)
+        .map_err(|e| failed(tr("cannot create a folder in {path}: {error}"), &dir, &e))?;
+    let mut s = if t.folder {
+        Session::new(root.clone(), false, true)
+    } else {
+        let path = wire::create_guest_file(&root, &t.name).map_err(|e| {
+            let _ = std::fs::remove_dir(&root);
+            failed(tr("cannot create a file in {path}: {error}"), &root, &e)
+        })?;
         let joined = match st.docs.open(&path) {
             Ok(doc) => doc.join().map_err(|e| e.to_string()),
             Err(e) => Err(failed(tr("cannot open {path}: {error}"), &path, &e)),
@@ -872,6 +1049,7 @@ fn join<U>(st: &mut AppState<U>, ticket: &str, password: Option<&str>) -> Result
         if let Err(e) = joined {
             st.docs.remove(&path);
             let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir(&root);
             return Err(e);
         }
         let mut s = Session::new(path.clone(), false, false);
@@ -887,18 +1065,31 @@ fn join<U>(st: &mut AppState<U>, ticket: &str, password: Option<&str>) -> Result
     (s.ticket, s.note, s.token, s.addr) = (Some(ticket), t.note, t.token, t.addr);
     s.key = st.collab.key;
     s.password = password.filter(|_| t.password).map(str::to_string);
+    s.dirs.push(root.clone());
+    let share = wire::clean_name(share);
+    let hidden = st.config.collab_hidden_roots.contains(&share);
+    if !hidden && st.workspace.root_of(&root).is_none() {
+        let at = st.commands.len() - usize::from(!t.folder);
+        st.commands.insert(at, Command::AddRoot(root.clone()));
+    }
+    if hidden {
+        st.notify(
+            fill(
+                tr("{name} is not in the file list: you removed a shared folder of this name before"),
+                &[("name", &share)],
+            ),
+            Some((tr("Add folder"), Command::AddRoot(root.clone()))),
+            20,
+        );
+    }
+    s.roots.push(GuestRoot {
+        workspace: st.workspace.name.clone(),
+        dir: root,
+        share,
+        shown: false,
+    });
     s.start(&*net, st.waker.clone());
     add(st, s);
-    if !st
-        .workspace
-        .roots
-        .iter()
-        .any(|r| dir.starts_with(r) || r.starts_with(&dir))
-    {
-        st.collab.added_root = Some((st.workspace.name.clone(), dir.clone()));
-        let at = st.commands.len() - usize::from(!t.folder);
-        st.commands.insert(at, Command::AddRoot(dir));
-    }
     Ok(())
 }
 
@@ -912,27 +1103,38 @@ fn failed(template: &str, p: &Path, e: &dyn std::fmt::Display) -> String {
     )
 }
 
-fn guest_file(s: &mut Session, docs: &mut DocStore, id: u32, rel: &str) -> Result<(), String> {
-    let path = wire::guest_path(&s.path, rel).ok_or_else(|| format!("bad path {rel:?}"))?;
-    let mut dir = s.path.clone();
-    let parents: Vec<_> = path
-        .strip_prefix(&s.path)
-        .map_err(|e| e.to_string())?
-        .components()
-        .collect();
-    for c in &parents[..parents.len().saturating_sub(1)] {
+fn make_parents(root: &Path, path: &Path, made: &mut Vec<PathBuf>) -> Result<(), String> {
+    let inside = path.strip_prefix(root).map_err(|e| e.to_string())?;
+    let mut dir = root.to_path_buf();
+    for c in inside.parent().into_iter().flat_map(Path::components) {
         dir.push(c);
+        if made.len() >= MAX_DIRS && !dir.exists() {
+            return Err(tr("too many files").into());
+        }
         match std::fs::create_dir(&dir) {
-            Ok(()) => s.dirs.push(dir.clone()),
+            Ok(()) => made.push(dir.clone()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
             Err(e) => return Err(e.to_string()),
         }
     }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn new_file(root: &Path, path: &Path, made: &mut Vec<PathBuf>) -> Result<(), String> {
+    let before = made.len();
+    let r = make_parents(root, path, made)
+        .and_then(|()| wire::create_new_file(path).map_err(|e| e.to_string()));
+    if r.is_err() {
+        for d in made.drain(before..).rev() {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+    r
+}
+
+fn guest_file(s: &mut Session, docs: &mut DocStore, id: u32, rel: &str) -> Result<(), String> {
+    let path = wire::guest_path(&s.path, rel).ok_or_else(|| format!("bad path {rel:?}"))?;
+    new_file(&s.path, &path, &mut s.dirs)?;
     s.files.push(path.clone());
     docs.open(&path)
         .map_err(|e| e.to_string())?
@@ -985,8 +1187,15 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
         let password = s.password.clone();
         match join(st, &ticket, password.as_deref()) {
             Ok(()) => {
-                let old = st.collab.sessions.remove(i);
+                let mut old = st.collab.sessions.remove(i);
+                let written = old.blobs.written();
+                old.take_written(written, &mut st.status);
+                let images = std::mem::take(&mut old.blobs.list);
+                old.blobs.past.extend(images.into_iter().map(|b| b.path));
                 if let Some(n) = st.collab.sessions.last_mut() {
+                    n.roots.append(&mut old.roots);
+                    n.blobs.stopped = old.blobs.stop();
+                    n.blobs.past = old.blobs.past;
                     n.files.extend(old.files);
                     n.joined |= old.joined;
                     n.dirs.splice(0..0, old.dirs);
@@ -999,6 +1208,8 @@ fn retry<U>(st: &mut AppState<U>, id: u64) {
 
 pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
     talk::poll_keys(&mut st.collab);
+    remember_removed_roots(st);
+    finish_leaving(st);
     if let Some(rx) = &st.collab.picking
         && let Ok(picked) = rx.try_recv()
     {
@@ -1016,7 +1227,7 @@ pub fn poll<U>(st: &mut AppState<U>) -> Option<Duration> {
         config: &st.config,
         tabs: &st.tabs,
     };
-    let mut next: Option<Duration> = None;
+    let mut next = (!st.collab.leaving.is_empty()).then_some(PACE);
     for s in &mut st.collab.sessions {
         let before = s.conn.clone();
         if let Some(d) = poll_one(s, &mut st.docs, &mut st.status, &me) {
@@ -1163,6 +1374,8 @@ fn poll_one(
         s.rx.as_ref()
             .map(|rx| rx.try_iter().collect())
             .unwrap_or_default();
+    let written = s.blobs.written();
+    s.take_written(written, status);
     if s.conn == Conn::Ended {
         return None;
     }
@@ -1215,6 +1428,8 @@ fn poll_one(
                     link: p,
                     answered: Vec::new(),
                     wanted: Default::default(),
+                    blobs: Default::default(),
+                    blob_sent: false,
                     id: None,
                     who,
                     talk: (Instant::now(), 0),
@@ -1230,6 +1445,8 @@ fn poll_one(
                     link: p,
                     answered: Vec::new(),
                     wanted: Default::default(),
+                    blobs: (0..s.blobs.list.len()).collect(),
+                    blob_sent: false,
                     id: None,
                     who,
                     talk: (Instant::now(), 0),
@@ -1279,7 +1496,7 @@ fn poll_one(
                     }
                 }
                 Incoming::Files(list) if !s.host && s.folder => {
-                    let mut bad: Option<(usize, String)> = None;
+                    let mut bad = Vec::new();
                     for (i, rel) in list {
                         if s.item(i).is_some() || s.items.len() >= MAX_FOLDER_FILES {
                             continue;
@@ -1290,31 +1507,30 @@ fn poll_one(
                                     s.send(Frame::Sv(i, sv));
                                 }
                             }
-                            Err(e) => {
-                                s.skipped += 1;
-                                match &mut bad {
-                                    Some((n, _)) => *n += 1,
-                                    None => bad = Some((1, format!("{rel}: {e}"))),
-                                }
-                            }
+                            Err(e) => bad.push(format!("{rel}: {e}")),
                         }
                     }
-                    if let Some((n, first)) = bad {
-                        status.error(fill(
-                            tr("{name}: {n} files not taken in, first: {first}"),
-                            &[
-                                ("name", &name(&s.path)),
-                                ("n", &n.to_string()),
-                                ("first", &first),
-                            ],
-                        ));
-                    }
+                    s.not_taken(&bad, status);
                     if s.conn != Conn::Connected {
                         s.conn = Conn::Connected;
                         status.info(fill(
                             tr("{name}: connected to the host"),
                             &[("name", &name(&s.path))],
                         ));
+                    }
+                }
+                Incoming::File(rel, bytes) if !s.host && s.folder => {
+                    if !s.blobs.write(&s.path, rel, bytes) {
+                        s.fail(
+                            tr("the host sends files faster than this computer can store them")
+                                .into(),
+                        );
+                        return None;
+                    }
+                }
+                Incoming::Took if s.host => {
+                    if let Some(r) = s.remote(p) {
+                        r.blob_sent = false;
                     }
                 }
                 Incoming::Update(i, from, update) if s.item(i).is_some() => {
@@ -1382,6 +1598,8 @@ fn poll_one(
                 Incoming::Hello { .. }
                 | Incoming::Update(..)
                 | Incoming::Files(_)
+                | Incoming::File(..)
+                | Incoming::Took
                 | Incoming::Refused(_)
                 | Incoming::Presence(_)
                 | Incoming::Left(_)
@@ -1488,6 +1706,7 @@ fn poll_one(
     }
     let placing = s.place_comments(docs);
     let waiting = answer(s, docs, status) || placing;
+    let waiting = s.send_blobs() || waiting;
     let connected = s.conn == Conn::Connected;
     for it in &s.items {
         let own = docs

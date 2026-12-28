@@ -257,3 +257,59 @@ fn after_a_resize_the_heights_settle_without_input_and_repaints_stop() {
         "every unit laid out or estimated at the new width: {got} vs {want}"
     );
 }
+
+fn preview_panes(same: bool) -> Vec<(f32, [f32; 3])> {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.set_size(egui::vec2(1500.0, 720.0));
+    h.ctx
+        .all_styles_mut(|s| s.visuals.text_cursor.blink = false);
+    let paths = ["P1.md", "P2.md"].map(|n| fx.notes().join(n));
+    for p in &paths {
+        std::fs::write(p, &big_note(1)[..60_000]).expect("write");
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: p.clone(),
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Preview));
+        settle(&mut h);
+    }
+    let st = &mut h.state_mut().app().state;
+    st.config.sidebar_visible = false;
+    if same {
+        st.tabs.tabs[1].path = paths[0].clone();
+    }
+    let ids = [st.tabs.tabs[0].id, st.tabs.tabs[1].id];
+    use iron_sheets_app_core::layout::{Area, Place, Side};
+    let place = Place::Edge {
+        area: Area::Main,
+        side: Side::Right,
+    };
+    st.ui.dock.layout.move_tabs(&ids[..1], place, 0.3);
+    h.step();
+    h.set_size(egui::vec2(1000.0, 720.0));
+    let n = (0..400).find(|_| {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+        h.ctx.repaint_causes().is_empty()
+    });
+    assert!(n.is_some(), "{:?}", h.ctx.repaint_causes());
+    shot(&mut h, "preview_two_widths_one_note");
+    let st = &h.state_mut().app().state;
+    ids.iter()
+        .map(|id| {
+            let t = st.tabs.tabs.iter().find(|t| t.id == *id).expect("tab");
+            let s = &t.preview_scroll;
+            (s.content_h, [3.0, 20.0, 60.0].map(|l| s.map.y_for_line(l)))
+        })
+        .collect()
+}
+
+#[test]
+fn one_note_in_two_previews_of_different_width_settles_with_a_layout_for_each() {
+    let two = preview_panes(true);
+    assert_ne!(two[0].0, two[1].0, "the panes differ");
+    assert_eq!(two, preview_panes(false));
+}

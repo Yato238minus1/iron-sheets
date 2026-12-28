@@ -683,6 +683,7 @@ fn copy_into_copies_in_background_and_offers_retry_on_failure() {
                 Command::CopyInto {
                     dir: dir.clone(),
                     paths,
+                    how: CopyHow::Keep,
                 },
             )
             .is_none()
@@ -2309,6 +2310,34 @@ fn open_folder_creates_a_missing_folder_and_reports_opener_errors_later() {
     );
 }
 
+fn wait_for_message(state: &mut crate::state::AppState) {
+    let t0 = std::time::Instant::now();
+    while state.status.current().is_none() && t0.elapsed().as_secs() < 30 {
+        poll_trash(state);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_slow_system_program_never_holds_the_ui_up_and_its_error_still_shows() {
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("slow-to-open fail-to-open.bin", "x")]);
+    let file = state.vault_path("slow-to-open fail-to-open.bin");
+    for cmd in [
+        Command::OpenExternal(file),
+        Command::OpenUrl("https://example.invalid/slow-to-open/fail-to-open".into()),
+    ] {
+        let t0 = std::time::Instant::now();
+        let _ = execute(&mut state, &mut TestPlatform, cmd);
+        assert!(t0.elapsed().as_millis() < 500, "{:?}", t0.elapsed());
+        assert!(state.status.current().is_none(), "not known yet");
+        wait_for_message(&mut state);
+        let m = state.status.current().expect("message");
+        assert!(m.error && m.text.contains("no opener"), "{}", m.text);
+        state.status = Default::default();
+    }
+}
+
 #[test]
 fn opening_a_missing_file_in_the_default_app_reports_it_and_launches_nothing() {
     let (d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
@@ -2318,6 +2347,7 @@ fn opening_a_missing_file_in_the_default_app_reports_it_and_launches_nothing() {
         &mut TestPlatform,
         Command::OpenExternal(gone.clone()),
     );
+    wait_for_message(&mut state);
     assert!(
         state.status.current().is_some_and(|m| m.error),
         "a missing file is reported"
@@ -2332,8 +2362,16 @@ fn a_link_is_launched_through_the_switch_that_is_off_in_tests() {
     let url = "https://example.invalid/never-opened";
     let _ = execute(&mut state, &mut TestPlatform, Command::OpenUrl(url.into()));
     assert!(!crate::opener::allowed());
-    let launched = crate::opener::LAUNCHED.lock().expect("log");
-    assert!(launched.iter().any(|u| u == url));
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_secs() < 30 {
+        let launched = crate::opener::LAUNCHED.lock().expect("log");
+        if launched.iter().any(|u| u == url) {
+            return;
+        }
+        drop(launched);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("never launched");
 }
 
 #[test]
@@ -2503,7 +2541,7 @@ fn an_external_file_dropped_into_a_note_is_copied_or_linked() {
         [Command::SetDropExternal(DropExternal::Copy)]
     ));
     assert!(matches!(
-        alt_remember.as_slice(),
+        alt_remember.concat().as_slice(),
         [Command::SetDropExternal(DropExternal::Link)]
     ));
     state.dialogs.current = None;
@@ -2685,7 +2723,8 @@ fn move_root_reorders_tree_and_workspace_file() {
 fn remove_root_drops_its_label_and_undo_restores_it() {
     let (_d, mut state) = crate::test_support::state_with_roots(&["work", "home"], &[]);
     state.workspace.set_root_label(1, "Private");
-    let _ = execute(&mut state, &mut TestPlatform, Command::RemoveRoot(1));
+    let root = state.workspace.roots[1].clone();
+    let _ = execute(&mut state, &mut TestPlatform, Command::RemoveRoot(root));
     assert!(state.workspace.labels.is_empty());
     let _ = execute(&mut state, &mut TestPlatform, Command::UndoRemoveRoot);
     assert_eq!(state.workspace.root_label(1), "Private");
@@ -3403,4 +3442,26 @@ fn a_remote_image_is_not_fetched_before_the_user_agrees() {
     };
     let _ = execute(&mut state, &mut TestPlatform, file);
     assert_eq!(state.remote_images.get("file:///etc/passwd"), None);
+}
+
+#[test]
+fn quitting_saves_the_link_of_a_file_whose_copy_was_still_running() {
+    use iron_sheets_core::config::DropExternal;
+    let (d, mut state) = crate::test_support::state_with(&[("n.md", "ab")]);
+    let note = state.vault_path("n.md");
+    state.docs.open(&note).unwrap();
+    state.config.autosave = true;
+    state.config.drop_external = DropExternal::Copy;
+    let pic = d.path().join("pic.png");
+    std::fs::write(&pic, b"png").unwrap();
+    let c = Command::DropExternal {
+        doc: note.clone(),
+        at: 1,
+        paths: vec![pic],
+        copy: None,
+    };
+    let _ = execute(&mut state, &mut TestPlatform, c);
+    assert!(state.has_pending_copies());
+    let _ = execute(&mut state, &mut TestPlatform, Command::Quit);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "a![[pic.png]]b");
 }

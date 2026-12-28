@@ -2996,3 +2996,49 @@ offers-to-move-untitled-notes-to = Bietet an, unbenannte Notizen, die so lange n
 select-folder = Ordner auswählen
 unsaved-changes = Nicht gespeicherte Änderungen
 name-second-window = { $name } (zweites Fenster)
+
+## crates/app-core/src/collab/session/blobs.rs
+
+not-a-plain-svg-image-scripts-2 = kein einfaches SVG-Bild (Skripte, Verweise nach außen und Tags mit Hunderten Attributen werden abgelehnt)
+not-an-image-or-a-pdf = weder ein Bild noch ein PDF
+the-content-does-not-match-the = der Inhalt passt nicht zum Dateityp
+too-large = zu groß
+too-many-files = zu viele Dateien
+
+## crates/app-core/src/command/clash.rs
+
+cannot-replace-name-error = { $name } kann nicht ersetzt werden: { $error }
+decide-for-each-one = Einzeln entscheiden
+folders-are-never-replaced = Ordner werden nie ersetzt
+it-has-unsaved-changes-save-or = die Datei hat nicht gespeicherte Änderungen, zuerst speichern oder schließen
+keep-both = Beide behalten
+n-names-already-exist-in-folder =
+    { $n ->
+        [one] { $n } Name ist in { $folder } schon vorhanden.
+       *[other] { $n } Namen sind in { $folder } schon vorhanden.
+    }
+name-already-exists = Name schon vorhanden
+name-already-exists-in-folder = „{ $name }“ ist in { $folder } schon vorhanden.
+replace-moves-the-old-file-to = Ersetzen verschiebt die alte Datei in den Papierkorb.
+opening-the-file-manager = Dateimanager wird geöffnet...
+dropped-or-pasted-name-already-exists = Name beim Ablegen oder Einfügen schon vorhanden
+keep-both-adds-a-number-replace = „Beide behalten“ hängt eine Zahl an, „Ersetzen“ verschiebt die alte Datei in den Papierkorb; Ordner werden nie ersetzt
+n-images-and-pdfs =
+    { $n ->
+        [one] { $n } Bild oder PDF
+       *[other] { $n } Bilder und PDFs
+    }
+opening-the-system-dialog = Systemdialog wird geöffnet...
+
+## live share: files
+
+name-n-files-you-changed-stay =
+    { $n ->
+        [one] { $name }: { $n } hier geänderte Datei bleibt in { $path }
+       *[other] { $name }: { $n } hier geänderte Dateien bleiben in { $path }
+    }
+name-is-not-in-the-file = { $name } steht nicht in der Dateiliste: ein geteilter Ordner dieses Namens wurde früher entfernt
+the-host-sends-files-faster-than = der Host sendet Dateien schneller, als dieser Computer sie speichern kann
+you-changed-this-file-so-the = die Datei wurde hier geändert, die Fassung des Hosts wird nicht übernommen
+sharing-a-folder-also-sends-the = Beim Teilen eines Ordners werden auch die Bilder und PDFs darin und in Unterordnern gesendet
+it-is-shared-live-stop-sharing = es wird gerade live geteilt, zuerst die Freigabe beenden

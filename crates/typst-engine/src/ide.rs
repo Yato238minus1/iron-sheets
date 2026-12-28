@@ -12,6 +12,8 @@ use crate::SourceTarget;
 use crate::shared::Shared;
 use crate::world::{DocFiles, DocWorld};
 
+pub const FOLDER: &str = "folder";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdeAsk {
     Complete { explicit: bool },
@@ -154,6 +156,26 @@ fn rooted(dir: &VirtualPath, quoted: &str) -> Option<String> {
     Some(format!("\"{}{close}", dir.join(rel).ok()?.get_with_slash()))
 }
 
+fn folders(items: &[IdeItem]) -> Vec<IdeItem> {
+    let mut found = std::collections::BTreeSet::new();
+    for it in items.iter().filter(|it| it.kind == "path") {
+        for (i, _) in it.label.match_indices('/').filter(|&(i, _)| i > 1) {
+            found.insert(&it.label[..=i]);
+        }
+    }
+    found
+        .into_iter()
+        .map(|dir| IdeItem {
+            label: dir.into(),
+            insert: dir.into(),
+            select: dir.len()..dir.len(),
+            detail: None,
+            kind: FOLDER,
+            glyph: None,
+        })
+        .collect()
+}
+
 pub(crate) fn answer(
     shared: &Arc<Shared>,
     cache: &mut IdeCache,
@@ -206,7 +228,7 @@ pub(crate) fn answer(
                 .is_some_and(|typed| typed.starts_with("\"/"))
                 .then(|| id.vpath().parent())
                 .flatten();
-            let items = list
+            let mut items: Vec<IdeItem> = list
                 .into_iter()
                 .map(|c| {
                     let mut label = c.label.to_string();
@@ -231,6 +253,8 @@ pub(crate) fn answer(
                     }
                 })
                 .collect();
+            let folders = folders(&items);
+            items.splice(0..0, folders);
             IdeAnswer::Complete { from, items }
         }
         IdeAsk::Tooltip => match typst_ide::tooltip(&world, doc, &source, cursor, Side::After) {
@@ -277,7 +301,7 @@ pub(crate) fn answer(
 
 #[cfg(test)]
 mod tests {
-    use super::{close_string, expand_snippet, rooted};
+    use super::{IdeItem, close_string, expand_snippet, folders, rooted};
     use typst::syntax::VirtualPath;
 
     #[test]
@@ -301,6 +325,26 @@ mod tests {
             close_string("#f(\"(\") #image(\"im", 18).as_deref(),
             Some("#f(\"(\") #image(\"im\")")
         );
+    }
+
+    #[test]
+    fn every_folder_on_the_way_to_a_file_is_offered_once() {
+        let item = |label: &str, kind| IdeItem {
+            label: label.into(),
+            insert: label.into(),
+            select: 0..0,
+            detail: None,
+            kind,
+            glyph: None,
+        };
+        let items = [
+            item("\"a/b/x.png\"", "path"),
+            item("\"a/y.png\"", "path"),
+            item("\"/r/z.png\"", "path"),
+            item("\"@preview/pkg:1.0.0\"", "package"),
+        ];
+        let got: Vec<String> = folders(&items).into_iter().map(|f| f.insert).collect();
+        assert_eq!(got, ["\"/r/", "\"a/", "\"a/b/"]);
     }
 
     #[test]

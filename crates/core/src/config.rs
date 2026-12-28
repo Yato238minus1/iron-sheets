@@ -138,6 +138,9 @@ choice!(
     DropExternal { Ask = "", Copy = "copy", Link = "link" }
 );
 choice!(
+    NameConflict { Ask = "", Keep = "keep", Replace = "replace", Rename = "rename" }
+);
+choice!(
     TreeHoverLink { Both = "", Source = "source", Preview = "preview", Off = "off" }
 );
 choice!(
@@ -497,6 +500,7 @@ pub struct AppConfig {
     pub attachment_subfolder: String,
     pub attachment_folder: String,
     pub drop_external: DropExternal,
+    pub name_conflict: NameConflict,
     pub confirm_drop_folder: bool,
     pub tree_follow_active: bool,
     pub tree_hover_link: TreeHoverLink,
@@ -546,6 +550,7 @@ pub struct AppConfig {
     pub collab_seed: u64,
     pub collab_on_end: String,
     pub collab_closed: Vec<String>,
+    pub collab_hidden_roots: Vec<String>,
     pub collab_preview_carets: bool,
     pub collab_scrollbar_marks: bool,
     pub language: String,
@@ -826,6 +831,7 @@ impl Default for AppConfig {
             attachment_subfolder: "assets".into(),
             attachment_folder: String::new(),
             drop_external: DropExternal::default(),
+            name_conflict: NameConflict::default(),
             confirm_drop_folder: true,
             tree_follow_active: false,
             tree_hover_link: TreeHoverLink::default(),
@@ -872,6 +878,7 @@ impl Default for AppConfig {
             collab_caret_anim: true,
             collab_seed: 0,
             collab_on_end: String::new(),
+            collab_hidden_roots: Vec::new(),
             collab_closed: Vec::new(),
             collab_preview_carets: true,
             collab_scrollbar_marks: false,

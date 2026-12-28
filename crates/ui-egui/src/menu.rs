@@ -411,7 +411,8 @@ fn entries(ui: &mut egui::Ui, cx: &mut Ctx<'_>, list: &[E]) {
                 sub_menu(ui, gutter, tr_noop!("Remove folder"), |ui| {
                     for i in 0..cx.state.workspace.roots.len() {
                         if ui.button(cx.state.workspace.root_label(i)).clicked() {
-                            cx.out.push(Command::RemoveRoot(i));
+                            cx.out
+                                .push(Command::RemoveRoot(cx.state.workspace.roots[i].clone()));
                             ui.close();
                         }
                     }

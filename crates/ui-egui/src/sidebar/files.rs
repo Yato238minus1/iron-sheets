@@ -2,6 +2,7 @@ use crate::command::Command;
 use crate::state::AppState;
 use crate::theme::{RowKind, focus_ring, row_text_color, selected_bg};
 use egui::{Id, Sense, WidgetInfo, pos2, vec2};
+use iron_sheets_app_core::command::CopyHow;
 use iron_sheets_app_core::docs::DocStore;
 use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::sidebar::tree_select;
@@ -123,7 +124,7 @@ struct Drag {
 }
 
 impl Drag {
-    fn items(&self) -> impl Iterator<Item = (&Path, &str)> {
+    fn items(&self) -> impl Iterator<Item = (&Path, &str)> + Clone {
         std::iter::once((self.path.as_path(), self.name.as_str())).chain(
             self.extra
                 .iter()
@@ -537,6 +538,7 @@ fn clip(
             out.push(Command::CopyInto {
                 dir,
                 paths: state.ui.tree_clip.clone(),
+                how: CopyHow::Paste,
             });
         }
     }
@@ -886,6 +888,7 @@ fn viewport_ui(
                 o.out.push(Command::CopyInto {
                     dir: dir.clone(),
                     paths,
+                    how: CopyHow::Drop,
                 });
             }
             let block = block_of(rows, &dir).map_or(0..0, |(i, k)| i..i + k + 1);
@@ -1789,16 +1792,8 @@ fn drag_end(
         match (d.cancelled, drop_target) {
             (false, Some((dir, _))) => {
                 let links = (links_ask && !d.extra.is_empty()).then_some(true);
-                out.extend(
-                    d.items()
-                        .filter(|(p, _)| p.parent() != Some(dir.as_path()))
-                        .map(|(p, name)| Command::Move {
-                            to: dir.join(name),
-                            from: p.to_path_buf(),
-                            links,
-                            dnd: true,
-                        }),
-                );
+                let moves = iron_sheets_app_core::sidebar::moves::drop_moves;
+                out.extend(moves(d.items(), &dir, links));
             }
             (false, None) if !d.is_dir => {
                 files.released = ctx.pointer_latest_pos().map(|p| (d.path, p, frame));
@@ -2295,13 +2290,13 @@ impl TreeFrame {
                     ui.close();
                 }
             }
-            if let Some(i) = root_idx {
+            if root_idx.is_some() {
                 ui.separator();
                 if ui
                     .button(tr("Remove from workspace (files stay on disk)"))
                     .clicked()
                 {
-                    o.out.push(Command::RemoveRoot(i));
+                    o.out.push(Command::RemoveRoot(e.path.clone()));
                     ui.close();
                 }
             }

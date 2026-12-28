@@ -110,6 +110,7 @@ fn drag_moves_a_note_and_updates_links_then_undo() {
         to: plan.clone(),
         links: Some(true),
         dnd: false,
+        over: iron_sheets::core::sidebar::moves::Over::No,
     });
     wait_for(&mut h, "undo", |_| {
         std::fs::read_to_string(fx.notes().join("Welcome.md"))

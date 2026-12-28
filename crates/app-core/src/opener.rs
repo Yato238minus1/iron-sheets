@@ -23,6 +23,9 @@ pub(crate) fn launch(target: impl AsRef<OsStr>) -> std::io::Result<()> {
         if let Ok(mut l) = LAUNCHED.lock() {
             l.push(target.to_owned());
         }
+        if target.to_string_lossy().contains("slow-to-open") {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
         if target.to_string_lossy().contains("fail-to-open") {
             return Err(std::io::Error::other("no opener"));
         }

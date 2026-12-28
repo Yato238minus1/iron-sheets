@@ -106,6 +106,7 @@ const NEAR: usize = 64;
 const IDLE_BUDGET: Duration = Duration::from_millis(2);
 const TYPING_HOLD: Duration = Duration::from_millis(150);
 const MAX_DOCS: usize = 8;
+const RESIZE_REST: Duration = Duration::from_millis(200);
 const STALE_CUE_AFTER: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -291,13 +292,15 @@ impl Drop for ParseWorker {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct DocView {
     doc: Option<Arc<Document>>,
     parsed_version: u64,
     submitted: Option<(u64, Instant)>,
     dirty_since: Option<Instant>,
     geom: Geom,
+    widened: Option<Instant>,
+    rough: bool,
     heights: Vec<f32>,
     exact: Vec<bool>,
     folds: Vec<Option<usize>>,
@@ -315,10 +318,43 @@ struct DocView {
     used: u64,
     hold: bool,
     tabs: FxHashMap<u64, TabView>,
+    shown: u64,
+    laid_version: u64,
+    toggles: u64,
 }
 
-#[derive(Default)]
+impl DocView {
+    fn turn_to(&mut self, tab_id: u64) {
+        if self.shown == tab_id {
+            return;
+        }
+        let mut tabs = std::mem::take(&mut self.tabs);
+        let doc = self.doc.take();
+        let parked = tabs.get_mut(&tab_id).and_then(|t| t.parked.take());
+        let mut next = parked.unwrap_or_else(|| {
+            Box::new(DocView {
+                map_dirty: true,
+                ..self.clone()
+            })
+        });
+        next.parsed_version = self.parsed_version;
+        next.submitted = self.submitted;
+        next.dirty_since = self.dirty_since;
+        next.used = self.used;
+        next.hold = self.hold;
+        next.shown = tab_id;
+        std::mem::swap(self, &mut next);
+        if let Some(t) = tabs.get_mut(&next.shown) {
+            t.parked = Some(next);
+        }
+        self.doc = doc;
+        self.tabs = tabs;
+    }
+}
+
+#[derive(Default, Clone)]
 struct TabView {
+    parked: Option<Box<DocView>>,
     used: u64,
     sel: Option<Sel>,
     sel_version: u64,
@@ -597,7 +633,8 @@ fn rebuild_heights(
         .map(|(i, b)| b.hash ^ u64::from(is_hidden(dv, i)).wrapping_mul(0x5851_F42D_4C95_7F2D))
         .collect();
     let folds = folds(doc, &c.embeds.expanded);
-    let reuse = reuse && folds == dv.folds;
+    let reuse = reuse && folds == dv.folds && dv.toggles == c.embeds.toggles;
+    dv.toggles = c.embeds.toggles;
     dv.folds = folds;
     let (p, suf) = if reuse && old.len() == old_hashes.len() && old.len() == old_exact.len() {
         common_ends(&old_hashes, &dv.hashes)
@@ -3118,6 +3155,7 @@ impl MarkdownPreview {
         let hl_on = self.begin_frame(&ctx, state);
 
         let mut dv = self.docs.remove(&path).unwrap_or_default();
+        dv.turn_to(tab_id);
         dv.used = self.frame;
         dv.hold = state.config.mermaid_render == MermaidRender::OnSave
             && state
@@ -3243,7 +3281,10 @@ impl MarkdownPreview {
                 dv.hidden = hidden;
             }
         }
+        let doc_changed = doc_changed || dv.laid_version != dv.parsed_version;
+        dv.laid_version = dv.parsed_version;
         let regeom = dv.geom != geom;
+        refold |= dv.toggles != self.core.embeds.toggles;
         if refold && !doc_changed && dv.heights.len() == docp.blocks.len() && dv.geom == geom {
             rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, true);
         }
@@ -3252,9 +3293,32 @@ impl MarkdownPreview {
             dv.geom = geom;
             rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, false, same);
         } else if dv.geom != geom {
+            let width_only = dv.geom
+                == Geom {
+                    width: dv.geom.width,
+                    ..geom
+                };
+            let resting = dv.widened.is_none_or(|t| t.elapsed() >= RESIZE_REST);
             dv.geom = geom;
-            rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
+            dv.widened = width_only.then(Instant::now);
+            dv.rough = width_only && !resting;
+            if dv.rough {
+                dv.exact.clear();
+                dv.exact
+                    .extend((0..docp.blocks.len()).map(|i| dv.hidden.get(i).is_some_and(|h| *h)));
+            } else {
+                rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
+            }
+        } else if dv.rough {
+            let rest = dv.widened.map_or(RESIZE_REST, |t| t.elapsed());
+            if rest >= RESIZE_REST {
+                dv.rough = false;
+                rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
+            } else {
+                ctx.request_repaint_after(RESIZE_REST.saturating_sub(rest));
+            }
         }
+        let regeom = regeom || dv.rough;
         self.carets.clear();
         self.hit = None;
         let mut hit_reveal = None;
