@@ -540,7 +540,7 @@ pub(super) fn create_linked_note(
         }
         Err(e) => state.status.error(fill(
             tr("Cannot create note: {error}"),
-            &[("error", &e.to_string())],
+            &[("error", &write_error_text(&e.to_string()))],
         )),
     }
 }

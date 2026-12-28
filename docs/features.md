@@ -1435,3 +1435,16 @@ Measured (same command with `rich_perf`): a note of 381 KB with 200 formulas and
 within the 11 MiB for X11; Wayland and Windows allow 32 MiB. A note with 1 400 different formulas took 9.4 s in the
 background: each is rendered at print colour and size once.
 What a program makes of the pasted HTML is its own matter; no word processor or mail program has been tried yet.
+
+### First hours of use (2026-12-26)
+
+What a new user meets, played headless in English and German: [guide.md](guide.md) has the behaviour, the tests are in
+`crates/app/tests/it/first_use.rs`, what is left is in [issues/ui-first-use-findings.md](issues/ui-first-use-findings.md).
+
+- Settings search compares each word of the search with label, help, page, headings and the extra words of
+  `settings_model::keywords`, folded like quick open. Settings frame while a search is typed, perf profile, base and
+  this branch alternately three times (`settings_sections_cost_and_idle_repaints`): "e" 0.36 -> 0.65 ms, "font size"
+  0.43 -> 0.60 ms, no match 0.40 -> 0.58 ms median. No cost without a search, so there is no cache.
+- Known file errors are shown in plain, translated words (`command::error_text`); others keep the text of the system.
+- The workspace search runs again when the folders of the workspace change: what is
+  indexed is searched at once, and once more when the new folder is indexed; the selected hit stays selected.

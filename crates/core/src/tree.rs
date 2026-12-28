@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SKELETON_ROWS: usize = 3;
 const TREE_CACHE_MAGIC: &[u8; 8] = b"MDXTRE\0\x01";
-const TREE_CACHE_VERSION: u32 = 3;
+const TREE_CACHE_VERSION: u32 = 4;
 const MAX_TREE_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CACHED_DIRS: usize = 256;
 const MAX_CACHED_ENTRIES: usize = 25_000;
@@ -119,6 +119,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
         }
     }
     (a.len() - i).cmp(&(b.len() - j))
+}
+
+fn name_cmp(a: &str, b: &str) -> Ordering {
+    let split = |s| str::rsplit_once(s, '.').unwrap_or((s, ""));
+    let ((a, x), (b, y)) = (split(a), split(b));
+    natural_cmp(a, b).then_with(|| natural_cmp(x, y))
 }
 
 fn trim_zeros(s: &[u8]) -> &[u8] {
@@ -452,13 +458,14 @@ fn read_dir_with_meta(
     }
     v.sort_by(|(ka, ta, a), (kb, tb, b)| {
         b.is_dir.cmp(&a.is_dir).then_with(|| {
+            let by_name = if a.is_dir { natural_cmp } else { name_cmp };
             let o = if sort.key == SortKey::Name {
-                natural_cmp(ka, kb)
+                by_name(ka, kb)
             } else {
                 ta.cmp(tb)
             };
             let o = if sort.desc { o.reverse() } else { o };
-            o.then_with(|| natural_cmp(ka, kb))
+            o.then_with(|| by_name(ka, kb))
                 .then_with(|| a.name.cmp(&b.name))
         })
     });
@@ -2624,6 +2631,47 @@ mod tests {
         let mut v = vec!["a10", "a2", "B", "a02x", "a1"];
         v.sort_by(|a, b| natural_cmp(&a.to_lowercase(), &b.to_lowercase()));
         assert_eq!(v, vec!["a1", "a2", "a02x", "a10", "B"]);
+    }
+
+    #[test]
+    fn a_name_comes_before_the_longer_names_that_start_with_it() {
+        let mut v = vec![
+            "note 1.md",
+            "note-old.md",
+            "note.typ",
+            "note.md",
+            "v1.10",
+            "v1.2",
+        ];
+        v.sort_by(|a, b| name_cmp(a, b));
+        assert_eq!(
+            v,
+            [
+                "note.md",
+                "note.typ",
+                "note 1.md",
+                "note-old.md",
+                "v1.2",
+                "v1.10"
+            ]
+        );
+    }
+
+    #[test]
+    fn numbered_folders_are_in_the_order_of_their_numbers() {
+        let t = tempfile::tempdir().unwrap();
+        for d in ["1.2", "1.1.1", "1.10", "1.1", "1"] {
+            std::fs::create_dir(t.path().join(d)).unwrap();
+        }
+        for f in ["1.1 b.md", "1.1.md"] {
+            std::fs::write(t.path().join(f), "").unwrap();
+        }
+        let v = read_dir_sorted(t.path(), false, TreeSort::default()).unwrap();
+        let v: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            v,
+            ["1", "1.1", "1.1.1", "1.2", "1.10", "1.1.md", "1.1 b.md"]
+        );
     }
 
     #[test]

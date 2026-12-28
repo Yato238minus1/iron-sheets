@@ -64,7 +64,6 @@ fn wait_nonblank_drawing(h: &mut H) -> image::RgbaImage {
 #[cfg(feature = "excalidraw")]
 #[test]
 fn t1_f10_open_excalidraw_json_renders() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let p = fx.notes().join("diagram.excalidraw");
     std::fs::write(&p, SAMPLE_EXCALIDRAW).expect("write diagram.excalidraw");
@@ -86,7 +85,6 @@ fn t1_f10_open_excalidraw_json_renders() {
 #[cfg(feature = "excalidraw")]
 #[test]
 fn t1_f10_open_excalidraw_md_compressed_and_legacy() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let comp_p = fx.notes().join("Compressed.excalidraw.md");
     std::fs::write(
@@ -116,7 +114,6 @@ fn t1_f10_open_excalidraw_md_compressed_and_legacy() {
 #[cfg(feature = "excalidraw")]
 #[test]
 fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let p = fx.notes().join("diagram.excalidraw");
     std::fs::write(&p, BOX_EXCALIDRAW).expect("write");
@@ -213,7 +210,6 @@ fn t1_f10_excalidraw_toolbar_source_zoom_pan_export() {
 #[cfg(feature = "excalidraw")]
 #[test]
 fn t1_f10_excalidraw_markdown_embed_and_click_open() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let diag = fx.notes().join("diagram.excalidraw");
     std::fs::write(&diag, BOX_EXCALIDRAW).expect("write diagram");
@@ -274,7 +270,6 @@ fn t1_f10_excalidraw_markdown_embed_and_click_open() {
 #[cfg(feature = "excalidraw")]
 #[test]
 fn t1_f10_excalidraw_text_search_and_rename_relink() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let exc_md = fx.notes().join("ArchDiagram.excalidraw.md");
     std::fs::write(
@@ -342,7 +337,6 @@ fn t1_f10_excalidraw_text_search_and_rename_relink() {
 #[cfg(not(feature = "excalidraw"))]
 #[test]
 fn t1_f10_non_excalidraw_fallback() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let raw = fx.notes().join("diagram.excalidraw");
     std::fs::write(&raw, r#"{"type":"excalidraw","elements":[]}"#).expect("write");

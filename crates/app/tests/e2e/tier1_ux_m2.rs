@@ -6,7 +6,6 @@ use std::time::Duration;
 
 #[test]
 fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
     wait_indexed(&mut h);
@@ -75,7 +74,6 @@ fn t1_f9_focus_sidebar_and_view_switch_autofocus() {
 
 #[test]
 fn t1_f9_search_outline_links_row_keyboard_nav() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
     wait_indexed(&mut h);
@@ -138,7 +136,6 @@ fn t1_f9_search_outline_links_row_keyboard_nav() {
 
 #[test]
 fn t1_f9_statusbar_dots_and_conflict_accent() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut opts = fx.opts(vec![fx.notes()]);
     opts.config.autosave = false;
@@ -236,7 +233,6 @@ fn t1_f9_statusbar_dots_and_conflict_accent() {
 
 #[test]
 fn t1_f9_accessibility_tree_check_enabled() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch_a11y(fx.opts(vec![fx.notes(), fx.journal()]));
     wait_indexed(&mut h);

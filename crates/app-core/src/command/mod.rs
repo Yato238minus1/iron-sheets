@@ -519,14 +519,52 @@ macro_rules! cmd {
 pub(super) fn cannot_reload(path: &Path, error: &str) -> String {
     fill(
         tr("Cannot reload {path}: {error}"),
-        &[("path", &path.display().to_string()), ("error", error)],
+        &[
+            ("path", &path.display().to_string()),
+            ("error", &error_text(error)),
+        ],
     )
+}
+
+pub fn error_text(e: &str) -> String {
+    let parts = e.split_once(" (os error ");
+    let (text, code, more) = match parts.and_then(|(t, r)| Some((t, r.split_once(')')?))) {
+        Some((text, (code, more))) => (text, code.parse().ok(), more),
+        None => (e, None, ""),
+    };
+    let known = match (text, code) {
+        ("binary file, not opened", _) => tr("binary file, not opened"),
+        ("file is too large to open", _) => tr("file is too large to open"),
+        ("read-only file", _) => tr("read-only file"),
+        (_, Some(2)) => tr("it does not exist (any more)"),
+        (_, Some(3)) if cfg!(windows) => tr("it does not exist (any more)"),
+        (_, Some(5)) if cfg!(windows) => tr("no permission"),
+        (_, Some(13)) if cfg!(unix) => tr("no permission"),
+        (_, Some(28)) if cfg!(unix) => tr("the disk is full"),
+        (_, Some(112)) if cfg!(windows) => tr("the disk is full"),
+        _ => text,
+    };
+    format!("{known}{more}")
+}
+
+pub fn write_error_text(e: &str) -> String {
+    let text = error_text(e);
+    match text.strip_prefix(tr("it does not exist (any more)")) {
+        Some(more) => format!(
+            "{}{more}",
+            tr("the file or its folder does not exist (any more)")
+        ),
+        None => text,
+    }
 }
 
 fn cannot_open(path: &Path, error: &str) -> String {
     fill(
         tr("Cannot open {path}: {error}"),
-        &[("path", &path.display().to_string()), ("error", error)],
+        &[
+            ("path", &path.display().to_string()),
+            ("error", &error_text(error)),
+        ],
     )
 }
 

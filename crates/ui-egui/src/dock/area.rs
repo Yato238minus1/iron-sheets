@@ -642,7 +642,7 @@ impl Dock {
         out: &mut Vec<Command>,
     ) {
         let id = Id::NULL.with(("dock_free", group.id));
-        let r = ui.interact(rect, id, Sense::click_and_drag());
+        let r = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
         if r.double_clicked() {
             out.push(Command::NewTab);
         }

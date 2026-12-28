@@ -28,7 +28,10 @@ pub(super) fn after_save_parts(
 fn cannot_save(path: &Path, error: &str) -> String {
     fill(
         tr("Cannot save {path}: {error}"),
-        &[("path", &path.display().to_string()), ("error", error)],
+        &[
+            ("path", &path.display().to_string()),
+            ("error", &write_error_text(error)),
+        ],
     )
 }
 
@@ -450,7 +453,7 @@ fn write_copy(state: &mut CoreMut<'_>, from: &Path, to: &Path) -> bool {
                 tr("Cannot open {path}: {error}"),
                 &[
                     ("path", &from.display().to_string()),
-                    ("error", &e.to_string()),
+                    ("error", &error_text(&e.to_string())),
                 ],
             ));
         }

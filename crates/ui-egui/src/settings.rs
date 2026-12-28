@@ -778,20 +778,23 @@ fn content(
                     ui.label(tr("No option differs from its default"));
                 }
                 if searching {
-                    if shown == 0 && !changed_only {
+                    let kb = matching_commands(&ui_state.search);
+                    let whole = means_keyboard(&ui_state.search);
+                    if shown == 0 && !changed_only && !whole {
                         ui.label(tr("No matching option"));
                     }
-                    let kb = matching_commands(&ui_state.search);
-                    if kb > 0
-                        && ui
-                            .link(trn(
-                                "{n} matching shortcut in Keyboard",
-                                "{n} matching shortcuts in Keyboard",
-                                kb,
-                            ))
-                            .clicked()
-                    {
-                        let q = ui_state.search.trim().to_string();
+                    let link = if whole {
+                        let page = tr(Section::Keyboard.title());
+                        fill(tr("Open settings: {page}"), &[("page", page)])
+                    } else {
+                        trn(
+                            "{n} matching shortcut in Keyboard",
+                            "{n} matching shortcuts in Keyboard",
+                            kb,
+                        )
+                    };
+                    if (kb > 0 || whole) && ui.link(link).clicked() {
+                        let q = if whole { "" } else { ui_state.search.trim() }.to_string();
                         ui_state.go(Section::Keyboard, None, ui.input(|i| i.time));
                         ui_state.search = q;
                     }

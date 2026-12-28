@@ -690,7 +690,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         .active_path()
                         .and_then(|p| state.docs.get(&p)?.save_error.clone())
                         .unwrap_or_default();
-                    let tip = format!("{why}\n{}", tr("Try saving again"));
+                    let tip = format!(
+                        "{}\n{}",
+                        iron_sheets_app_core::command::write_error_text(&why),
+                        tr("Try saving again")
+                    );
                     if retry.on_hover_text(tip).clicked() {
                         out.push(Command::Save);
                     }

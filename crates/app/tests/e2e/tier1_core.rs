@@ -6,7 +6,6 @@ use std::time::Duration;
 
 #[test]
 fn t1_f1_multi_root_launch() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
 
@@ -27,7 +26,6 @@ fn t1_f1_multi_root_launch() {
 
 #[test]
 fn t1_f1_add_root_drop_and_remove_undo() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let extra = fx.dir.path().join("extra");
     std::fs::create_dir_all(&extra).expect("mkdir extra");
@@ -68,7 +66,6 @@ fn t1_f1_add_root_drop_and_remove_undo() {
 
 #[test]
 fn t1_f1_workspace_switch_create_rename() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
 
@@ -109,17 +106,7 @@ fn t1_f1_workspace_switch_create_rename() {
 
 #[test]
 fn t1_f1_tree_crud_new_rename_trash() {
-    #[cfg(target_os = "linux")]
-    let _env = write_env_lock();
-    #[cfg(not(target_os = "linux"))]
-    let _env = read_env_lock();
     let fx = new_fx();
-    #[cfg(target_os = "linux")]
-    let _xdg = {
-        let xdg = fx.dir.path().join("xdg_data");
-        std::fs::create_dir_all(&xdg).expect("mkdir xdg_data");
-        EnvVarGuard::set("XDG_DATA_HOME", &xdg)
-    };
     let mut h = launch(fx.opts(vec![fx.notes()]));
 
     h.get_by_role_and_label(Role::TreeItem, "notes")
@@ -201,7 +188,6 @@ fn t1_f1_tree_crud_new_rename_trash() {
 
 #[test]
 fn t1_f1_tree_sort_and_focus_folder() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
 
@@ -239,7 +225,6 @@ fn t1_f1_tree_sort_and_focus_folder() {
 
 #[test]
 fn t1_f2_untitled_type_autosave_saveas() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut opts = fx.opts(vec![fx.notes()]);
     opts.config.autosave_delay_ms = 250;
@@ -286,7 +271,6 @@ fn t1_f2_untitled_type_autosave_saveas() {
 
 #[test]
 fn t1_f2_crlf_bom_roundtrip() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let p = fx.notes().join("CrlfBom.md");
     std::fs::write(&p, "\u{FEFF}# Title\r\nLine two\r\n").expect("write BOM+CRLF");
@@ -318,7 +302,6 @@ fn t1_f2_crlf_bom_roundtrip() {
 
 #[test]
 fn t1_f2_tabs_open_switch_close_reopen() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
 
@@ -362,7 +345,6 @@ fn t1_f2_tabs_open_switch_close_reopen() {
 
 #[test]
 fn t1_f2_history_back_forward() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
 
@@ -387,7 +369,6 @@ fn t1_f2_history_back_forward() {
 
 #[test]
 fn t1_f2_close_other_and_right_preserves_dirty() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut opts = fx.opts(vec![fx.notes()]);
     opts.config.autosave = false;
@@ -449,7 +430,6 @@ fn t1_f2_close_other_and_right_preserves_dirty() {
 
 #[test]
 fn t1_f3_gfm_blocks_render_and_task_toggle() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let gfm_note = fx.notes().join("GfmAll.md");
     std::fs::write(
@@ -544,7 +524,6 @@ fn t1_f3_gfm_blocks_render_and_task_toggle() {
 
 #[test]
 fn t1_f3_editor_shortcuts_and_auto_close() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let p = fx.notes().join("EdKeys.md");
     std::fs::write(&p, "").expect("write empty");
@@ -633,7 +612,6 @@ fn t1_f3_editor_shortcuts_and_auto_close() {
 #[cfg(feature = "mermaid")]
 #[test]
 fn t1_f3_mermaid_diagram_renders() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("FlowPlain.md"), "# Flow\n").expect("write FlowPlain.md");
     let p = fx.notes().join("Mermaid.md");
@@ -673,7 +651,6 @@ fn t1_f3_mermaid_diagram_renders() {
 #[cfg(not(feature = "mermaid"))]
 #[test]
 fn t1_f3_mermaid_disabled_fallback() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let p = fx.notes().join("Mermaid.md");
     std::fs::write(&p, "# Flow\n\n```mermaid\nflowchart LR\n  A --> B\n```\n").expect("write");
@@ -688,7 +665,6 @@ fn t1_f3_mermaid_disabled_fallback() {
 #[cfg(feature = "kanban")]
 #[test]
 fn t1_f3_kanban_board_card_toggle_edit_drag() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let board = "---\nkanban-plugin: basic\n---\n\n## Todo\n\n- [ ] Alpha task\n- [ ] Beta task\n\n## Doing\n\n- [ ] Gamma task\n";
     let p = fx.notes().join("Board.md");
@@ -761,7 +737,6 @@ fn t1_f3_kanban_board_card_toggle_edit_drag() {
 #[cfg(not(feature = "kanban"))]
 #[test]
 fn t1_f3_kanban_disabled_fallback() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let p = fx.notes().join("Board.md");
     std::fs::write(
@@ -778,7 +753,6 @@ fn t1_f3_kanban_disabled_fallback() {
 
 #[test]
 fn t1_f3_image_preview_and_md_inline_image() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("PicPlain.md"), "# Pic\n").expect("write PicPlain.md");
     let host = fx.notes().join("ImgNote.md");
@@ -834,7 +808,6 @@ fn t1_f3_image_preview_and_md_inline_image() {
 
 #[test]
 fn t1_f4_wikilink_basic_and_alias() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let p = fx.notes().join("WikiHost.md");
     std::fs::write(&p, "[[Ideas]]\n[[Ideas|My Ideas]]\n").expect("write");
@@ -873,7 +846,6 @@ fn t1_f4_wikilink_basic_and_alias() {
 
 #[test]
 fn t1_f4_wikilink_heading_jump() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut plan = String::from("# Plan\n\n");
     for i in 1..=30 {
@@ -910,7 +882,6 @@ fn t1_f4_wikilink_heading_jump() {
 
 #[test]
 fn t1_f4_embed_note_and_image_inline() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(
         fx.notes().join("EmbedBoth.md"),
@@ -943,7 +914,6 @@ fn t1_f4_embed_note_and_image_inline() {
 
 #[test]
 fn t1_f4_links_panel_backlinks_outgoing_tags() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(
         fx.notes().join("Ideas.md"),
@@ -983,7 +953,6 @@ fn t1_f4_links_panel_backlinks_outgoing_tags() {
 
 #[test]
 fn t1_f4_tree_move_rewrites_links() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
     wait_indexed(&mut h);
@@ -1032,7 +1001,6 @@ fn viewer_ready(h: &H) -> bool {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f5_typst_note_live_compile_and_zoom() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.journal()]));
     h.ctx
@@ -1071,7 +1039,6 @@ fn t1_f5_typst_note_live_compile_and_zoom() {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f5_typst_diagnostic_click_jumps_to_line() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.journal()]));
     h.ctx
@@ -1121,7 +1088,6 @@ fn t1_f5_typst_diagnostic_click_jumps_to_line() {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f5_markdown_inline_and_display_math() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("MathPlain.md"), "# Math\n").expect("write MathPlain.md");
     std::fs::write(
@@ -1165,7 +1131,6 @@ fn t1_f5_markdown_inline_and_display_math() {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f5_typst_page_click_jumps_to_source() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut doc =
         String::from("#set page(width: 14cm, height: 14cm, margin: 0.5cm)\n= Heading Top\n\n");
@@ -1214,7 +1179,6 @@ fn t1_f5_typst_page_click_jumps_to_source() {
 #[cfg(not(feature = "typst"))]
 #[test]
 fn t1_f5_non_typst_fallback_build() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
 
@@ -1266,7 +1230,6 @@ fn draw_plus(h: &mut H, r: egui::Rect) {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f6_symbols_panel_open_and_draw_candidate() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.journal()]));
     click_tree_item(&mut h, "Report.typ");
@@ -1281,7 +1244,6 @@ fn t1_f6_symbols_panel_open_and_draw_candidate() {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f6_symbol_insert_modes() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
 
@@ -1323,7 +1285,6 @@ fn t1_f6_symbol_insert_modes() {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f6_symbol_search_by_name_and_insert() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.journal()]));
     click_tree_item(&mut h, "Report.typ");
@@ -1346,7 +1307,6 @@ fn t1_f6_symbol_search_by_name_and_insert() {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f6_canvas_undo_stroke_and_clear_esc() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.journal()]));
     click_tree_item(&mut h, "Report.typ");
@@ -1389,7 +1349,6 @@ fn t1_f6_canvas_undo_stroke_and_clear_esc() {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f6_canvas_keyboard_candidate_nav() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.journal()]));
     click_tree_item(&mut h, "Report.typ");
@@ -1412,7 +1371,6 @@ fn t1_f6_canvas_keyboard_candidate_nav() {
 #[cfg(not(feature = "typst"))]
 #[test]
 fn t1_f6_non_typst_symbols_fallback() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
     switch_sidebar(&mut h, "Symbols");
@@ -1429,7 +1387,6 @@ fn long_markdown_doc() -> String {
 
 #[test]
 fn t1_f7_md_split_editor_scroll_drives_preview() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("LongSync.md"), long_markdown_doc()).expect("write");
 
@@ -1449,7 +1406,6 @@ fn t1_f7_md_split_editor_scroll_drives_preview() {
 
 #[test]
 fn t1_f7_md_split_preview_scroll_drives_editor() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("LongSyncRev.md"), long_markdown_doc()).expect("write");
 
@@ -1471,7 +1427,6 @@ fn t1_f7_md_split_preview_scroll_drives_editor() {
 #[cfg(feature = "typst")]
 #[test]
 fn t1_f7_typst_split_syncs_scroll_both_ways() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let doc = "#set page(width: 12cm, height: 6cm, margin: 1cm)\n".to_string()
         + &(0..4)
@@ -1524,7 +1479,6 @@ fn t1_f7_typst_split_syncs_scroll_both_ways() {
 
 #[test]
 fn t1_f7_toggle_sync_scroll_decouples() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("Decouple.md"), long_markdown_doc()).expect("write");
 
@@ -1555,7 +1509,6 @@ fn t1_f7_toggle_sync_scroll_decouples() {
 
 #[test]
 fn t1_f7_heading_outline_jump_syncs_both_panes() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("OutlineSync.md"), long_markdown_doc()).expect("write");
 
@@ -1580,7 +1533,6 @@ fn t1_f7_heading_outline_jump_syncs_both_panes() {
 
 #[test]
 fn t1_f8_quick_switcher_files_tags_and_create() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("TagNote.md"), "# Tagged\n\n#research\n").expect("write");
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
@@ -1626,7 +1578,6 @@ fn t1_f8_quick_switcher_files_tags_and_create() {
 
 #[test]
 fn t1_f8_command_palette_executes_command() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
 
@@ -1644,7 +1595,6 @@ fn t1_f8_command_palette_executes_command() {
 
 #[test]
 fn t1_f8_workspace_search_case_word_jump() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes(), fx.journal()]));
     wait_indexed(&mut h);
@@ -1673,7 +1623,6 @@ fn t1_f8_workspace_search_case_word_jump() {
 
 #[test]
 fn t1_f8_find_replace_next_prev_regex_all() {
-    let _env = read_env_lock();
     let fx = new_fx();
     std::fs::write(fx.notes().join("FindRep.md"), "k1=v1\nk2=v2\nplain\n").expect("write");
 
@@ -1708,7 +1657,6 @@ fn t1_f8_find_replace_next_prev_regex_all() {
 
 #[test]
 fn t1_f8_settings_modify_and_persist_restart() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
     click_tree_item(&mut h, "Welcome.md");
@@ -1733,7 +1681,6 @@ fn t1_f8_settings_modify_and_persist_restart() {
 
 #[test]
 fn t1_f12_cli_paths_attach_roots_and_open_tabs() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let h = launch(fx.opts(vec![fx.notes(), fx.journal().join("2024-01-01.md")]));
 
@@ -1747,7 +1694,6 @@ fn t1_f12_cli_paths_attach_roots_and_open_tabs() {
 
 #[test]
 fn t1_f12_session_restore_lazy_tabs_across_restart() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
 
@@ -1778,7 +1724,6 @@ fn t1_f12_session_restore_lazy_tabs_across_restart() {
 
 #[test]
 fn t1_f12_theme_light_dark_high_contrast_switch() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
     click_tree_item(&mut h, "Welcome.md");
@@ -1818,7 +1763,6 @@ fn t1_f12_theme_light_dark_high_contrast_switch() {
 
 #[test]
 fn t1_f12_zoom_in_out_reset_shortcuts() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
     let z0 = h.ctx.zoom_factor();
@@ -1841,7 +1785,6 @@ fn t1_f12_zoom_in_out_reset_shortcuts() {
 
 #[test]
 fn t1_f12_perf_overlay_f12_and_idle_zero_repaints() {
-    let _env = read_env_lock();
     let fx = new_fx();
     let mut h = launch(fx.opts(vec![fx.notes()]));
     click_tree_item(&mut h, "Welcome.md");

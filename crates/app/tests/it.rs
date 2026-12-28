@@ -29,6 +29,8 @@ mod calendar;
 mod caret_anim;
 #[path = "it/caret_width.rs"]
 mod caret_width;
+#[path = "it/cleanup.rs"]
+mod cleanup;
 #[path = "it/code_marks.rs"]
 mod code_marks;
 #[cfg(feature = "codehl")]
@@ -410,6 +412,8 @@ mod wiki_nonblock;
 
 #[path = "e2e/driver.rs"]
 mod driver;
+#[path = "it/first_use.rs"]
+mod first_use;
 #[path = "it/pipe_image.rs"]
 mod pipe_image;
 #[path = "e2e/tier1_core.rs"]

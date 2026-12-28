@@ -9,50 +9,9 @@ use iron_sheets::{App, AppOptions};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command as SysCommand;
-use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 pub type H = Harness<'static, Slot>;
-
-pub static ENV_LOCK: RwLock<()> = RwLock::new(());
-
-pub fn read_env_lock() -> RwLockReadGuard<'static, ()> {
-    ENV_LOCK
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub fn write_env_lock() -> RwLockWriteGuard<'static, ()> {
-    ENV_LOCK
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub struct EnvVarGuard {
-    key: &'static str,
-    prev: Option<std::ffi::OsString>,
-}
-
-impl EnvVarGuard {
-    pub fn set(key: &'static str, val: impl AsRef<std::ffi::OsStr>) -> Self {
-        let prev = std::env::var_os(key);
-        // SAFETY: callers hold `ENV_LOCK.write()`, serializing against all `ENV_LOCK.read()` tests.
-        unsafe { std::env::set_var(key, val) };
-        Self { key, prev }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        // SAFETY: `ENV_LOCK.write()` is still held until after `EnvVarGuard` drops.
-        unsafe {
-            match &self.prev {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-}
 
 pub fn launch(opts: AppOptions) -> H {
     common::harness(opts)

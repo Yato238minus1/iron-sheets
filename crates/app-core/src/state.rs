@@ -931,6 +931,7 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
     st.docs.set_waker(&st.waker.clone());
     st.restore_session();
     st.tabs.ensure_one();
+    st.focus_empty_page = files_arg.is_empty() && links_arg.is_empty() && st.tabs.active_is_empty();
     crate::instances::sync_claims(&mut st.core_mut());
     if files_arg.is_empty() {
         if let Some(active) = st.tabs.active_path().map(Path::to_path_buf) {
@@ -1293,6 +1294,7 @@ impl CoreMut<'_> {
         crate::settings_model::apply_inner(self, false);
         self.restore_session();
         self.tabs.ensure_one();
+        *self.focus_empty_page = self.tabs.active_is_empty();
         crate::instances::sync_claims(self);
         if self.instance.session_elsewhere {
             self.status.info(self.instance.elsewhere_note());
@@ -2065,6 +2067,22 @@ mod tests {
             st.workspace_list(),
             &["Alpha".to_string(), "Default".to_string()]
         );
+    }
+
+    #[test]
+    fn the_start_page_takes_the_keyboard_only_when_nothing_else_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("a.md");
+        std::fs::write(&note, "a").unwrap();
+        let start = |paths: Vec<std::path::PathBuf>| {
+            let mut o = AppOptions::new(AppDirs::at(&dir.path().join("home")));
+            o.paths = paths;
+            let waker = Arc::new(crate::test_support::NoopWaker);
+            AppState::new(waker, o, ()).focus_empty_page
+        };
+        assert!(start(vec![]));
+        assert!(!start(vec![note]));
+        assert!(!start(vec!["iron-sheets://open?file=a.md".into()]));
     }
 
     #[test]
