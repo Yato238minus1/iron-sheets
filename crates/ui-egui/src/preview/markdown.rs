@@ -58,6 +58,9 @@ mod d2_layers;
 #[path = "md/d2_limits.rs"]
 mod d2_limits;
 #[cfg(feature = "d2")]
+#[path = "md/d2_moving.rs"]
+mod d2_moving;
+#[cfg(feature = "d2")]
 #[path = "md/d2_newer.rs"]
 mod d2_newer;
 #[cfg(feature = "d2")]
@@ -90,6 +93,9 @@ mod d2_sizes;
 #[cfg(feature = "d2")]
 #[path = "md/d2_slide.rs"]
 mod d2_slide;
+#[cfg(feature = "d2")]
+#[path = "md/d2_spots.rs"]
+mod d2_spots;
 #[cfg(feature = "d2")]
 #[path = "md/d2_steady.rs"]
 mod d2_steady;

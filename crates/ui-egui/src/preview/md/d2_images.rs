@@ -1,4 +1,5 @@
 use super::d2_layers::{Levels, levels};
+use super::d2_moving::{Budget, Moving, moving};
 use super::d2_render::{Files, MAX_PICTURE_BYTES};
 use super::d2_scene::imported;
 use super::mermaid_render::usvg_options;
@@ -23,6 +24,7 @@ const MAX_SOURCE_BYTES: i64 = 256 << 20;
 const MAX_SIDE: f64 = 2048.0;
 const ICON: f64 = 64.0;
 const SHARPNESS: f64 = 4.0;
+const MAX_MOVING_SIDE: f64 = 1024.0;
 const SVG: &str = "image/svg+xml";
 const PNG: &str = "image/png";
 
@@ -32,6 +34,7 @@ pub struct Picture {
     pub id: AssetId,
     pub asset: Asset,
     pub levels: Option<Arc<Levels>>,
+    pub moving: Option<Arc<Moving>>,
 }
 
 pub type Pictures = HashMap<String, Arc<Picture>>;
@@ -67,6 +70,7 @@ pub fn load(
     wanted: &BTreeMap<String, f64>,
     files: &dyn Files,
     known: Option<&Pictures>,
+    motion: bool,
 ) -> Result<Pictures, String> {
     let most = MAX_PICTURE_BYTES as i64;
     let limits = ImageAssetLimits {
@@ -87,6 +91,7 @@ pub fn load(
     let share = MAX_PIXELS / wanted.len().clamp(1, MAX_PICTURES) as f64;
     let mut left = 4 * MAX_PIXELS as i64;
     let mut out = Pictures::new();
+    let mut budget = motion.then(Budget::new);
     for (source, side) in wanted.iter().take(MAX_PICTURES) {
         let picture = known.and_then(|k| k.get(source)).cloned().or_else(|| {
             let data = if source.starts_with("data:") {
@@ -100,7 +105,11 @@ pub fn load(
                 return None;
             }
             let side = (side * SHARPNESS).clamp(ICON, MAX_SIDE).min(share.sqrt());
-            fitted(own, side).map(Arc::new)
+            let films = budget.as_mut();
+            let film = films.and_then(|b| moving(&own.data, half(side), b));
+            film.and_then(|m| played(&own, m))
+                .or_else(|| fitted(own, side))
+                .map(Arc::new)
         });
         let Some(p) = picture.filter(|p| p.resource.decoded_bytes <= left) else {
             continue;
@@ -111,13 +120,34 @@ pub fn load(
     Ok(out)
 }
 
+fn half(side: f64) -> f64 {
+    (side / 2.0).clamp(ICON, MAX_MOVING_SIDE)
+}
+
+fn played(own: &ImageResource, film: Arc<Moving>) -> Option<Picture> {
+    let first = resource(PNG, film.first().to_vec(), film.size);
+    Some(Picture {
+        resource: ImageResource {
+            decoded_bytes: first.decoded_bytes,
+            ..own.clone()
+        },
+        levels: None,
+        moving: Some(film),
+        ..picture(first, None)?
+    })
+}
+
 fn fitted(own: ImageResource, side: f64) -> Option<Picture> {
     if own.kind == ImageKind::Svg {
-        return picture(own.clone(), None).or_else(|| {
+        return picture(own.clone(), None).or_else(move || {
             let options = usvg_options(svgfonts::fonts());
             let tree = usvg::Tree::from_data(&own.data, &options).ok()?;
-            picture(resource(SVG, simpler(&tree), [0, 0]), None)
-                .or_else(|| bitmap(drawn(&tree, side)?.into()))
+            let shown = picture(resource(SVG, simpler(&tree), [0, 0]), None)
+                .or_else(|| bitmap(drawn(&tree, side)?.into()))?;
+            Some(Picture {
+                resource: own,
+                ..shown
+            })
         });
     }
     let small = own.decoded_bytes as f64 <= side * side * 4.0;
@@ -141,11 +171,18 @@ fn bitmap(img: DynamicImage) -> Option<Picture> {
     } else {
         DynamicImage::ImageRgb8(img.into_rgb8())
     };
+    picture(
+        resource(PNG, png(&img)?, [img.width(), img.height()]),
+        Some(&img),
+    )
+}
+
+pub fn png(img: &DynamicImage) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     let encoder =
         PngEncoder::new_with_quality(&mut data, CompressionType::Fast, FilterType::Adaptive);
     img.write_with_encoder(encoder).ok()?;
-    picture(resource(PNG, data, [img.width(), img.height()]), Some(&img))
+    Some(data)
 }
 
 fn picture(own: ImageResource, img: Option<&DynamicImage>) -> Option<Picture> {
@@ -156,6 +193,7 @@ fn picture(own: ImageResource, img: Option<&DynamicImage>) -> Option<Picture> {
     let (id, _) = imported(stand_in.clone(), false)?;
     Some(Picture {
         levels: img.map(|i| Arc::new(levels(i.to_rgba8()))),
+        moving: None,
         resource: own,
         stand_in,
         id,

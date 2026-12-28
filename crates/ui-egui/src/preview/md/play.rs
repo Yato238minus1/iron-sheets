@@ -606,6 +606,9 @@ impl Plays {
                 p.playing = !runs;
                 if p.playing {
                     (p.at, p.way) = (p.on_tour(), None);
+                    if p.film.next_change(p.at) >= NEVER {
+                        p.at = 0;
+                    }
                 }
             }
             Act::Board(i) => {
@@ -711,7 +714,8 @@ impl Plays {
         let side = ctx.input(|i| i.max_texture_side);
         let width = frame_width(want, size, side, pixels);
         let current = face.shown.is_some_and(|(shown, w)| {
-            w == width && (shown == at || (shown < at && at - shown < p.film.next_change(shown)))
+            (w == width || (p.playing && w > width))
+                && (shown == at || (shown < at && at - shown < p.film.next_change(shown)))
         });
         let wait = if p.playing && next > 0 {
             Some((next as f64 / NS / self.speed).min(3600.0))

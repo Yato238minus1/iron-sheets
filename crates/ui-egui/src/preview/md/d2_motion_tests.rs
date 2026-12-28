@@ -1358,3 +1358,42 @@ pub(super) fn rests_as_still(name: &str, src: &str) {
         before = Some(one);
     }
 }
+
+#[test]
+fn dashes_and_animated_shapes_run_on_from_board_to_board_and_into_the_next_round() {
+    let head = "vars: {d2-config: {animate-interval: 1230; animate-duration: 0; layout-engine: tala}}\ndirection: right\n";
+    let at = "{top: 0; left: 0}";
+    for (name, first, off) in [
+        (
+            "line",
+            format!("a: Aaa {at}\nb: Bbb {{top: 0; left: 400}}\na -> b: {{style.animated: true}}"),
+            260,
+        ),
+        (
+            "shape",
+            "a: Aaa {top: 0; left: 0; width: 200; height: 80; style.animated: true}".into(),
+            500,
+        ),
+    ] {
+        let src = format!(
+            "{head}{first}\nc: Ccc {{top: 300; left: 0; width: 460; height: 60}}\nsteps: {{\n  1: {{ c.style.fill: red }}\n  2: {{ c.style.fill: blue }}\n}}\n"
+        );
+        let (r, f) = film(&src, false);
+        let w = r.image.width() as u32;
+        let differ = |a: u64, b: u64| {
+            let (a, b) = (f.paint(a, w).unwrap(), f.paint(b, w).unwrap());
+            let above = a.pixels().len() / 2;
+            let pairs = a.pixels()[..above].iter().zip(&b.pixels()[..above]);
+            pairs
+                .filter(|(a, b)| a.r().abs_diff(b.r()) > 24 || a.b().abs_diff(b.b()) > 24)
+                .count()
+        };
+        assert_eq!(f.stops().len(), 3, "{name}");
+        for (i, s) in f.stops().iter().enumerate() {
+            let next = f.stops().get(i + 1).map_or(0, |n| n.arrive);
+            let step = differ(s.end - 2 * MS, next);
+            let far = differ(s.end - off * MS, next);
+            assert!(step * 4 < far, "{name} after {i}: {step} of {far}");
+        }
+    }
+}

@@ -8,6 +8,7 @@ struct Fake {
     painted: AtomicUsize,
     widths: Mutex<Vec<u32>>,
     moving: bool,
+    rests_from: u64,
     takes: Duration,
     fails: AtomicBool,
 }
@@ -30,7 +31,9 @@ impl Film for Fake {
         Way::new(zoom, Vec::new(), vec![own.clone()], own)
     }
     fn next_change(&self, at: u64) -> u64 {
-        if self.moving {
+        if at >= self.rests_from {
+            u64::MAX
+        } else if self.moving {
             0
         } else {
             self.stops[self.stop_at(at)].end - at
@@ -64,19 +67,24 @@ fn film(paths: &[&str], moving: bool) -> Arc<Fake> {
 }
 
 fn slow_film(paths: &[&str], moving: bool, ms: u64) -> Arc<Fake> {
+    Arc::new(fake(paths, moving, ms))
+}
+
+fn fake(paths: &[&str], moving: bool, ms: u64) -> Fake {
     let stop = |(i, p): (usize, &&str)| Stop {
         path: (*p).to_string(),
         arrive: i as u64 * 1_000_000_000,
         end: (i as u64 + 1) * 1_000_000_000,
     };
-    Arc::new(Fake {
+    Fake {
         stops: paths.iter().enumerate().map(stop).collect(),
         painted: AtomicUsize::new(0),
         widths: Mutex::default(),
         moving,
+        rests_from: u64::MAX,
         takes: Duration::from_millis(ms),
         fails: AtomicBool::new(false),
-    })
+    }
 }
 
 struct Pass<'a> {
@@ -271,6 +279,18 @@ fn a_moving_picture_is_smaller_than_a_resting_one() {
 }
 
 #[test]
+fn a_frame_that_rests_for_long_is_painted_once() {
+    let (ctx, mut plays) = (Context::default(), Plays::default());
+    let f = film(&["", "x"], false);
+    plays.load(1, Some(f.clone()), "");
+    for t in 0..19 {
+        panes(&ctx, &mut plays, f64::from(t) * 0.05, &[4000.0]);
+    }
+    settle(&ctx, &mut plays);
+    assert_eq!(*f.widths.lock().unwrap(), [4000]);
+}
+
+#[test]
 fn a_picture_that_was_not_shown_goes_on_where_it_stopped() {
     let (ctx, mut plays) = (Context::default(), Plays::default());
     plays.load(1, Some(film(&["", "x", "y"], true)), "");
@@ -281,6 +301,25 @@ fn a_picture_that_was_not_shown_goes_on_where_it_stopped() {
     pass(&ctx, &mut plays, 60.0);
     let gone = plays.slots[&1].at - before;
     assert!(gone < 1_200_000_000, "{gone}");
+}
+
+#[test]
+fn play_starts_a_diagram_again_that_has_run_to_its_end() {
+    let (ctx, mut plays) = (Context::default(), Plays::default());
+    let f = Fake {
+        rests_from: 100_000_000,
+        ..fake(&[""], true, 0)
+    };
+    plays.load(1, Some(Arc::new(f)), "");
+    for t in 0..20 {
+        pass(&ctx, &mut plays, f64::from(t) * 0.016);
+    }
+    assert!(!plays.slots[&1].playing, "stops by itself");
+    assert!(plays.slots[&1].at >= 100_000_000);
+    assert!(plays.act(1, Act::Toggle));
+    assert_eq!(plays.slots[&1].at, 0);
+    pass(&ctx, &mut plays, 0.4);
+    assert!(plays.slots[&1].playing);
 }
 
 #[test]

@@ -5,8 +5,10 @@ use super::d2_fonts;
 use super::d2_ink;
 use super::d2_layers::{Bitmaps, Layers};
 use super::d2_limits::Code;
+use super::d2_moving::Moving;
 use super::d2_render::Drawing;
 use super::d2_round;
+use super::d2_spots::{Masks, thin_masks};
 use d2_rs_core::CancellationToken;
 use d2_rs_export::VideoSceneBuilder;
 use d2_rs_raster::SceneDocument;
@@ -40,6 +42,7 @@ fn limit() -> usize {
 }
 
 pub type Assets = BTreeMap<AssetId, Asset>;
+pub type Films = Vec<(AssetId, Arc<Moving>)>;
 
 pub struct Scene {
     pub document: SceneDocument,
@@ -47,6 +50,7 @@ pub struct Scene {
     pub footer: [u8; 4],
     pub animated: bool,
     pub layers: Option<Layers>,
+    pub moves: bool,
     pub assets: Vec<AssetId>,
 }
 
@@ -102,6 +106,7 @@ pub struct Builder {
     json: Vec<u8>,
     pub assets: Assets,
     pub bitmaps: Bitmaps,
+    pub films: Films,
     pub asset_bytes: usize,
     pub node_bytes: usize,
 }
@@ -180,6 +185,10 @@ impl Builder {
             .clone()
             .filter_map(|(_, p)| Some((p.id.clone(), p.levels.clone()?)))
             .collect();
+        let films: Films = pictures
+            .clone()
+            .filter_map(|(_, p)| Some((p.id.clone(), p.moving.clone()?)))
+            .collect();
         let raw = bitmaps.values().flat_map(|l| l.iter());
         let assets: Assets = pictures
             .map(|(_, p)| (p.id.clone(), p.asset.clone()))
@@ -198,9 +207,11 @@ impl Builder {
             colors,
             json: Vec::new(),
             asset_bytes: assets.values().map(size).sum::<usize>()
-                + raw.map(|l| l.as_raw().len()).sum::<usize>(),
+                + raw.map(|l| l.as_raw().len()).sum::<usize>()
+                + films.iter().map(|f| f.1.weight()).sum::<usize>(),
             assets,
             bitmaps,
+            films,
             node_bytes: 0,
         })
     }
@@ -268,6 +279,9 @@ impl Builder {
         {
             d2_ink::paint(root, ink);
         }
+        if let Some(root) = document.root.as_deref_mut() {
+            thin_masks(root, &mut Masks::new());
+        }
         self.node_bytes += document.root.as_deref_mut().map_or(0, trimmed);
         let assets = std::mem::take(&mut document.assets);
         let ids = assets.keys().cloned().collect();
@@ -301,6 +315,7 @@ impl Builder {
                     .any(|c| c.animated),
             document,
             layers: None,
+            moves: false,
             assets: ids,
         })
     }

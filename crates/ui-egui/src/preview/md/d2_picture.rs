@@ -296,7 +296,8 @@ fn shoot(
     cancel: &CancellationToken,
 ) -> Result<Shot, String> {
     let d = d2_render::compile(source, view, files, cancel)?;
-    let player = Player::new(&d, cancel)?;
+    let mut player = Player::new(&d, cancel)?;
+    player.run_on();
     Ok((d, player))
 }
 
@@ -474,6 +475,14 @@ mod hostile;
 #[cfg(test)]
 #[path = "d2_motion_tests.rs"]
 mod motion;
+
+#[cfg(test)]
+#[path = "d2_moving_tests.rs"]
+mod moving;
+
+#[cfg(test)]
+#[path = "d2_spots_tests.rs"]
+mod spots;
 
 #[cfg(test)]
 #[path = "d2_large_tests.rs"]

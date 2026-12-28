@@ -1,6 +1,6 @@
 use super::d2_ink;
 use super::d2_picture::{self, text};
-use super::d2_play::{Player, progress_colors};
+use super::d2_play::{DASHES_PER_TURN, Player, progress_colors};
 use super::d2_render::{Boards, Drawing, Files, View, compile};
 use super::d2_tags::points;
 use super::mermaid::Link;
@@ -37,7 +37,7 @@ const MAX_BOARD_BYTES: usize = 80;
 const SHORTEST_VIDEO: u64 = 4 * SECOND;
 const LONGEST_FILM: u64 = 10 * 60 * SECOND;
 const HUNDREDTH: u64 = SECOND / 100;
-const DASHES_PER_TURN: u64 = 10;
+const TURN_SAMPLES: u64 = 24;
 const PALETTE_PIXELS: usize = 8_000_000;
 const DISPOSE_KEEP: u8 = 1;
 const MAX_SIDE: f64 = 16_000.0;
@@ -697,6 +697,7 @@ impl Reel {
                 let root = doc.root.iter();
                 root.for_each(|n| longest_loop(n, &mut length));
             });
+            length = length.max(player.longest_turn().min(LONGEST_FILM));
             if length > 0 { length } else { SECOND }
         };
         let fps = match rate {
@@ -736,10 +737,17 @@ impl Reel {
 
     fn sampled(&self, most: usize) -> Result<Vec<u8>, String> {
         let stops = &self.player.stops;
-        let step = (stops.len() * self.size[0] * self.size[1]).div_ceil(most);
+        let more = if self.player.longest_turn() > 0 {
+            TURN_SAMPLES
+        } else {
+            0
+        };
+        let within = (0..more).map(|i| i * self.length / more);
+        let times: Vec<u64> = stops.iter().map(|s| s.arrive).chain(within).collect();
+        let step = (times.len() * self.size[0] * self.size[1]).div_ceil(most);
         let mut out = Vec::new();
-        for s in stops {
-            let rgba = self.paint(s.arrive)?;
+        for at in times {
+            let rgba = self.paint(at)?;
             out.extend(rgba.as_chunks::<4>().0.iter().step_by(step).flatten());
         }
         out.extend(self.colors.as_flattened());

@@ -876,6 +876,37 @@ fn a_diagram_that_only_moves_waits_for_play_and_can_be_paused() {
 }
 
 #[test]
+fn a_moving_picture_waits_for_play_and_moves_in_preview_live_and_viewer() {
+    let gif = "R0lGODlhAgABAJEAANwAAAAA3P///wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQEFAAAACwAAAAAAgABAAACAgQKACH5BAQUAAAALAAAAAACAAEAAAICTAoAOw==";
+    let note = format!(
+        "intro\n\n```d2\na: \"\" {{shape: image; icon: \"data:image/gif;base64,{gif}\"}}\n```\n"
+    );
+    let light = |c: &mut AppConfig| c.theme = ThemePref::Light;
+    let (_fx, mut h) = open_set(&note, light, |h| count(h, "diagram-board-play") == 1);
+    still(&mut h, "before play");
+    shot(&mut h, "d2-moving-picture");
+    h.get_by_label("Play").click();
+    moves(&mut h, "the picture");
+    let part = |h: &mut H| {
+        let img = image::open(shot(h, &of_test("viewer"))).expect("png");
+        img.into_rgba8().pixels().copied().collect()
+    };
+    open_viewer(&mut h);
+    moves_in(&mut h, "the picture in the viewer", part);
+    h.key_press(egui::Key::Escape);
+    run(&mut h, 0.3);
+    h.get_by_label("Pause").click();
+    run(&mut h, 0.3);
+    still(&mut h, "after pause");
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::SetViewMode(ViewMode::Live));
+    until(&mut h, "the bar", |h| h.query_by_label("Play").is_some());
+    h.get_by_label("Play").click();
+    moves_in(&mut h, "the picture in Live", part);
+    shot(&mut h, "d2-moving-picture-live");
+}
+
+#[test]
 fn a_tour_waits_for_play_and_starts_with_the_autoplay_setting() {
     let (_fx, mut h) = open_set(TOUR, |_| {}, |h| count(h, "diagram-scrub") == 1);
     still(&mut h, "before play");
