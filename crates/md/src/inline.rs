@@ -244,6 +244,9 @@ impl Builder {
 
     pub fn finish(mut self, paragraph: bool) -> Inlines {
         self.post_process(paragraph);
+        self.spans.shrink_to_fit();
+        self.links.shrink_to_fit();
+        self.objects.shrink_to_fit();
         Inlines {
             text: self.text,
             spans: self.spans,

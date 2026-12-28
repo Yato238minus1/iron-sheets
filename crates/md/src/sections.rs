@@ -1,24 +1,30 @@
 use crate::model::*;
 use crate::parse::{Pre, assign_slugs, fix_lines, parse_full, parse_inner};
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHasher};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::Arc;
 
 const MAX_MISSES: usize = 4;
 
 #[derive(Default)]
 pub struct IncrementalParser {
+    last: Arc<Document>,
     sections: FxHashMap<u64, Section>,
     full: u64,
 }
 
+#[derive(Clone)]
 struct Section {
-    blocks: Vec<Block>,
-    plains: Vec<String>,
+    blocks: Range<usize>,
+    at: Cut,
+    ids: u32,
+    plains: Arc<[String]>,
     frames: u32,
     clean: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Cut {
     line: u32,
     orig: usize,
@@ -29,7 +35,7 @@ struct Slice<'t> {
     orig: &'t str,
     src: &'t str,
     fenced: &'t str,
-    lines: std::ops::Range<u32>,
+    lines: Range<u32>,
 }
 
 impl IncrementalParser {
@@ -41,7 +47,7 @@ impl IncrementalParser {
         self.full
     }
 
-    pub fn parse(&mut self, text: &str) -> Document {
+    pub fn parse(&mut self, text: &str) -> Arc<Document> {
         let pre = Pre::new(text);
         let cuts = cuts(text, &pre);
         if let Some(cuts) = &cuts
@@ -51,57 +57,59 @@ impl IncrementalParser {
             return doc;
         }
         self.full += 1;
-        let (doc, plains, html_open) = parse_full(text, &pre, true);
         self.sections.clear();
+        self.last = Arc::default();
+        let (doc, plains, html_open) = parse_full(text, &pre, true);
+        let doc = Arc::new(doc);
         if let Some(cuts) = cuts
             && !cuts
                 .iter()
                 .any(|c| html_open.binary_search(&c.line).is_ok())
         {
-            self.store(text, &pre, &cuts, &doc.blocks, &plains);
+            self.store(text, &pre, &cuts, &doc, plains);
         }
         doc
     }
 
-    fn cached(&mut self, text: &str, pre: &Pre, cuts: &[Cut]) -> Option<Document> {
-        let mut fresh: FxHashMap<u64, Section> = FxHashMap::default();
+    fn cached(&mut self, text: &str, pre: &Pre, cuts: &[Cut]) -> Option<Arc<Document>> {
+        let mut fresh: FxHashMap<u64, (Section, Vec<Block>)> = FxHashMap::default();
         let mut keys = Vec::with_capacity(cuts.len());
-        let mut misses = 0;
         for k in 0..cuts.len() {
             let sl = slice(text, pre, cuts, k);
             let last = k + 1 == cuts.len();
             let key = key(&sl, k == 0, last);
             if !self.sections.contains_key(&key) && !fresh.contains_key(&key) {
-                misses += 1;
-                if misses > MAX_MISSES {
+                if fresh.len() == MAX_MISSES {
                     return None;
                 }
-                let s = parse_section(&sl, pre, k == 0, last)?;
-                fresh.insert(key, s);
+                fresh.insert(key, parse_section(&sl, pre, k == 0, last)?);
             }
-            let sec = self.sections.get(&key).or_else(|| fresh.get(&key))?;
-            if !last && !sec.clean {
+            let fresh = fresh.get(&key).map(|f| &f.0);
+            if !last && !self.sections.get(&key).or(fresh)?.clean {
                 return None;
             }
             keys.push(key);
         }
-        self.sections.extend(fresh);
-        let mut blocks = Vec::new();
+        let mut blocks = Vec::with_capacity(self.last.blocks.len());
+        let mut sections = FxHashMap::default();
+        let mut plains = Vec::with_capacity(keys.len());
         let mut id_off = 0;
-        for (k, key) in keys.iter().enumerate() {
-            let sec = &self.sections[key];
-            let cut = cuts[k];
+        for (key, &cut) in keys.into_iter().zip(cuts) {
+            let (sec, from) = match self.sections.get(&key) {
+                Some(s) => (s, &self.last.blocks),
+                None => fresh.get(&key).map(|(s, b)| (s, b))?,
+            };
             let first = blocks.len();
-            blocks.extend(sec.blocks.iter().cloned().map(|mut b| {
+            blocks.extend(from[sec.blocks.clone()].iter().cloned().map(|mut b| {
                 shift(
                     &mut b,
-                    i64::from(cut.line),
-                    i64::from(id_off),
-                    cut.orig as i64,
+                    i64::from(cut.line) - i64::from(sec.at.line),
+                    i64::from(id_off) - i64::from(sec.ids),
+                    cut.orig as i64 - sec.at.orig as i64,
                 );
                 b
             }));
-            if k > 0
+            if cut.line > 0
                 && let Some(b) = blocks.get_mut(first)
             {
                 b.spacing = if first > 0 {
@@ -110,85 +118,115 @@ impl IncrementalParser {
                     Spacing::None
                 };
             }
+            let sec = Section {
+                blocks: first..blocks.len(),
+                at: cut,
+                ids: id_off,
+                ..sec.clone()
+            };
             id_off += sec.frames;
+            plains.push(sec.plains.clone());
+            sections.insert(key, sec);
         }
-        let sections = &self.sections;
         assign_slugs(
             &mut blocks,
-            keys.iter()
-                .flat_map(|k| sections[k].plains.iter().map(String::as_str)),
+            plains.iter().flat_map(|p| p.iter().map(String::as_str)),
         );
         fix_lines(&mut blocks, pre.line_count);
-        let used: FxHashSet<u64> = keys.into_iter().collect();
-        self.sections.retain(|k, _| used.contains(k));
-        Some(Document {
+        self.sections = sections;
+        self.last = Arc::new(Document {
             blocks,
             line_count: pre.line_count,
-        })
+        });
+        Some(self.last.clone())
     }
 
-    fn store(&mut self, text: &str, pre: &Pre, cuts: &[Cut], blocks: &[Block], plains: &[String]) {
-        let starts: Vec<(Cut, usize)> = cuts
+    fn store(
+        &mut self,
+        text: &str,
+        pre: &Pre,
+        cuts: &[Cut],
+        doc: &Arc<Document>,
+        plains: Vec<String>,
+    ) {
+        let blocks = &doc.blocks;
+        let Some(starts) = cuts
             .iter()
-            .filter_map(|c| {
-                let i = blocks.partition_point(|b| b.lines.start < c.line);
-                let top = c.line == 0
-                    || blocks.get(i).is_some_and(|b| {
-                        b.lines.start == c.line
-                            && b.containers.is_empty()
-                            && matches!(b.kind, BlockKind::Heading { .. })
-                    });
-                top.then_some((*c, i))
-            })
-            .collect();
-        if starts.len() < cuts.len() {
+            .map(|c| section_start(blocks, c))
+            .collect::<Option<Vec<usize>>>()
+        else {
             return;
-        }
-        let cuts: Vec<Cut> = starts.iter().map(|s| s.0).collect();
-        let (mut id_base, mut heads) = (0u32, 0usize);
-        for (k, &(cut, i)) in starts.iter().enumerate() {
-            let end = starts.get(k + 1).map_or(blocks.len(), |s| s.1);
+        };
+        let mut plains = plains.into_iter();
+        let mut ids = 0u32;
+        for (k, &i) in starts.iter().enumerate() {
             let last = k + 1 == starts.len();
-            let key = key(&slice(text, pre, &cuts, k), k == 0, last);
+            let end = starts.get(k + 1).map_or(blocks.len(), |s| *s);
+            let key = key(&slice(text, pre, cuts, k), k == 0, last);
             let own = &blocks[i..end];
             let max_id = own
                 .iter()
                 .flat_map(|b| b.containers.iter().map(|c| c.id))
-                .fold(id_base, u32::max);
-            let n_heads = own
-                .iter()
-                .filter(|b| matches!(b.kind, BlockKind::Heading { .. }))
-                .count();
-            let local: Vec<Block> = own
-                .iter()
-                .cloned()
-                .map(|mut b| {
-                    shift(
-                        &mut b,
-                        -i64::from(cut.line),
-                        -i64::from(id_base),
-                        -(cut.orig as i64),
-                    );
-                    b
-                })
-                .collect();
-            let plains = plains
-                .get(heads..heads + n_heads)
-                .map(<[String]>::to_vec)
-                .unwrap_or_default();
-            self.sections.insert(
-                key,
-                Section {
-                    blocks: local,
-                    plains,
-                    frames: max_id - id_base,
-                    clean: !last,
-                },
-            );
-            id_base = max_id;
-            heads += n_heads;
+                .fold(ids, u32::max);
+            let section = Section {
+                blocks: i..end,
+                at: cuts[k],
+                ids,
+                plains: plains.by_ref().take(headings(own)).collect(),
+                frames: max_id - ids,
+                clean: !last,
+            };
+            self.sections.insert(key, section);
+            ids = max_id;
         }
+        self.last = doc.clone();
     }
+}
+
+pub fn parse_head(text: &str, max: usize) -> Option<Document> {
+    let b = text.as_bytes();
+    let end = memchr::memrchr(b'\n', &b[..max.min(b.len())])? + 1;
+    if whole_only(text) {
+        return None;
+    }
+    let head = &text[..end];
+    let pre = Pre::new(head);
+    let cut = *cuts(head, &pre)?.last()?;
+    let opens = |(n, line): (u32, &str)| {
+        let math = line.trim_start().strip_prefix("$$");
+        math.is_some_and(|l| !l.contains("$$")) && !pre.display.iter().any(|d| d.lines.contains(&n))
+    };
+    if pre.masked.is_some() || (0..).zip(text[..cut.orig].lines()).any(opens) {
+        return None;
+    }
+    let long = head[cut.orig..].find('\n')? + 1;
+    let head = &head[..cut.orig + long];
+    let pre = Pre::new(head);
+    if pre.masked.is_some() {
+        return None;
+    }
+    let (mut doc, _, html_open) = parse_full(head, &pre, true);
+    if html_open.binary_search(&cut.line).is_ok() {
+        return None;
+    }
+    doc.blocks.truncate(section_start(&doc.blocks, &cut)?);
+    doc.line_count = memchr::memchr_iter(b'\n', b).count() as u32 + 1;
+    Some(doc)
+}
+
+fn section_start(blocks: &[Block], c: &Cut) -> Option<usize> {
+    let i = blocks.partition_point(|b| b.lines.start < c.line);
+    let heading = |b: &Block| {
+        b.lines.start == c.line
+            && b.containers.is_empty()
+            && matches!(b.kind, BlockKind::Heading { .. })
+    };
+    (c.line == 0 || blocks.get(i).is_some_and(heading)).then_some(i)
+}
+
+fn headings(blocks: &[Block]) -> usize {
+    let heading = |b: &&Block| matches!(b.kind, BlockKind::Heading { .. });
+    blocks.iter().filter(heading).count()
 }
 
 fn shift(b: &mut Block, lines: i64, ids: i64, bytes: i64) {
@@ -232,7 +270,7 @@ fn key(sl: &Slice, first: bool, last: bool) -> u64 {
     h.finish()
 }
 
-fn parse_section(sl: &Slice, pre: &Pre, first: bool, last: bool) -> Option<Section> {
+fn parse_section(sl: &Slice, pre: &Pre, first: bool, last: bool) -> Option<(Section, Vec<Block>)> {
     let n = sl.lines.end - sl.lines.start;
     let display: Vec<_> = pre
         .display
@@ -253,10 +291,7 @@ fn parse_section(sl: &Slice, pre: &Pre, first: bool, last: bool) -> Option<Secti
         .into_iter()
         .filter(|b| b.lines.start < n)
         .collect();
-    let heads = blocks
-        .iter()
-        .filter(|b| matches!(b.kind, BlockKind::Heading { .. }))
-        .count();
+    let heads = headings(&blocks);
     let starts_with_heading = blocks.first().is_some_and(|b| {
         b.lines.start == 0 && b.containers.is_empty() && matches!(b.kind, BlockKind::Heading { .. })
     });
@@ -265,12 +300,15 @@ fn parse_section(sl: &Slice, pre: &Pre, first: bool, last: bool) -> Option<Secti
     }
     let mut plains = out.plains;
     plains.truncate(heads);
-    Some(Section {
-        blocks,
-        plains,
+    let section = Section {
+        blocks: 0..blocks.len(),
+        at: Cut::default(),
+        ids: 0,
+        plains: plains.into(),
         frames: out.frames,
         clean: !out.open_leaf,
-    })
+    };
+    Some((section, blocks))
 }
 
 fn is_atx(line: &str) -> bool {
@@ -285,14 +323,17 @@ fn has_link_def(b: &[u8]) -> bool {
     })
 }
 
-fn cuts(text: &str, pre: &Pre) -> Option<Vec<Cut>> {
+fn whole_only(text: &str) -> bool {
     let b = text.as_bytes();
-    if text.starts_with('\u{feff}')
+    text.starts_with('\u{feff}')
         || memchr::memchr(b'\r', b).is_some()
         || memchr::memmem::find(b, b"%%").is_some()
         || memchr::memmem::find(b, b"[^").is_some()
         || has_link_def(b)
-    {
+}
+
+fn cuts(text: &str, pre: &Pre) -> Option<Vec<Cut>> {
+    if whole_only(text) {
         return None;
     }
     let mut out = vec![Cut {
@@ -301,7 +342,9 @@ fn cuts(text: &str, pre: &Pre) -> Option<Vec<Cut>> {
         fenced: 0,
     }];
     let mut fence: Option<(u8, usize)> = None;
-    let mut front = text.starts_with("---\n");
+    let rule = |line: &str| line.trim_end() == "---";
+    let mut front = text.lines().next().is_some_and(rule);
+    let display = pre.display.first().map(|d| d.lines.start);
     let mut prev_blank = false;
     let mut di = 0;
     let mut at = 0;
@@ -309,7 +352,10 @@ fn cuts(text: &str, pre: &Pre) -> Option<Vec<Cut>> {
         let (start, n) = (at, n as u32);
         at += line.len() + 1;
         if front {
-            front = !(n > 0 && line == "---");
+            if display.is_some_and(|d| d <= n) {
+                return None;
+            }
+            front = !(n > 0 && rule(line));
             continue;
         }
         let t = line.trim_start();

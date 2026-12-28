@@ -100,6 +100,13 @@ fn open(mb: usize, mode: ViewMode) -> (Fx, H, std::path::PathBuf, String) {
 fn measure(mb: usize, mode: ViewMode) {
     let (_fx, mut h, _p, text) = open(mb, mode);
     let tag = format!("[{mb} MB {mode:?}]");
+    for _ in crate::common::wait_frames() {
+        frame(&mut h, vec![]);
+        let md = &h.state_mut().app().state.ui.md_preview;
+        if mode != ViewMode::Split || (md.parse_count > 0 && md.unlaid == 0) {
+            break;
+        }
+    }
     for _ in 0..200 {
         frame(&mut h, vec![]);
     }

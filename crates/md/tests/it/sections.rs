@@ -1,4 +1,4 @@
-use iron_sheets_md::{IncrementalParser, parse};
+use iron_sheets_md::{IncrementalParser, parse, parse_head};
 
 struct Rng(u64);
 impl Rng {
@@ -45,6 +45,7 @@ const PIECES: &[&str] = &[
     "</details>",
     "|",
     "---\n",
+    "--- \n",
     "*",
     "**",
     "`",
@@ -86,7 +87,7 @@ fn corpus(n: usize) -> String {
 fn check(p: &mut IncrementalParser, text: &str, ctx: &str) {
     let got = p.parse(text);
     let want = parse(text);
-    if got != want {
+    if *got != want {
         let at = got
             .blocks
             .iter()
@@ -294,5 +295,116 @@ fn a_misnested_close_after_a_heading_aligns_the_same_in_cache_and_full_parse() {
         check(&mut p, &text.replace("intro", "intros"), "edit before");
         check(&mut p, &text.replace("y\n", "ys\n"), "edit after");
         check(&mut p, &text.replace("end", "ends"), "edit last");
+    }
+}
+
+#[test]
+fn the_parser_shares_the_document_instead_of_copying_it() {
+    let mut text = corpus(20);
+    let mut p = IncrementalParser::new();
+    for _ in 0..2 {
+        let doc = p.parse(&text);
+        assert_eq!(
+            std::sync::Arc::strong_count(&doc),
+            2,
+            "ours and the parser's"
+        );
+        text.push('x');
+    }
+    let doc = p.parse(&format!("{text}\r\n"));
+    assert_eq!(std::sync::Arc::strong_count(&doc), 1, "nothing to reuse");
+}
+
+fn check_head(text: &str, max: usize) -> usize {
+    let Some(head) = parse_head(text, max) else {
+        return 0;
+    };
+    let whole = parse(text);
+    let n = head.blocks.len();
+    assert_eq!(head.line_count, whole.line_count);
+    if let Some(i) = (0..n).find(|&i| whole.blocks.get(i) != Some(&head.blocks[i])) {
+        panic!(
+            "max {max}: block {i} of {n}\n got  {:?}\n want {:?}\ntext {text:?}",
+            head.blocks[i],
+            whole.blocks.get(i)
+        );
+    }
+    n
+}
+
+#[test]
+fn the_head_is_the_start_of_the_whole_parse() {
+    assert!(check_head(&corpus(20), 4000) > 50);
+    let all: Vec<&str> = PIECES.iter().chain(FULL_PATH).copied().collect();
+    let mut shown = 0;
+    for seed in 1..=400u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x2545F4914F6CDD1D) | 1);
+        let pieces = if seed % 4 == 0 { &all[..] } else { PIECES };
+        let mut text = corpus(6);
+        for _ in 0..12 {
+            let mut at = rng.below(text.len() + 1);
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            text.insert_str(at, pieces[rng.below(pieces.len())]);
+            let max = rng.below(text.len() + 100);
+            shown += usize::from(check_head(&text, max) > 0);
+        }
+    }
+    eprintln!("{shown} of 4800 heads");
+    assert!(shown > 1000, "{shown} heads");
+}
+
+#[test]
+fn no_head_where_the_rest_of_the_note_could_change_it() {
+    let rest = "word\n".repeat(100);
+    assert_eq!(parse_head(&rest, 100), None, "no heading to cut at");
+    assert_eq!(parse_head("", 100), None);
+    let note = format!("a [b] c\n\n# H\n\n{rest}");
+    assert!(parse_head(&note, 100).is_some());
+    for end in ["[b]: /u\n", "[^1]: note\n", "%%", "\r\n"] {
+        assert_eq!(parse_head(&format!("{note}{end}"), 100), None, "{end:?}");
+    }
+    for open in ["$$\nx", "<!-- x", "```\nx", "<details>"] {
+        assert_eq!(
+            parse_head(&format!("{open}\n\n{note}"), 100),
+            None,
+            "{open:?}"
+        );
+    }
+}
+
+#[test]
+fn equal_sections_share_one_entry_and_keep_their_own_places() {
+    let same = "# Same\n\n- [ ] task\n  - nested\n\n> quote\n\n";
+    let mut text = same.repeat(6);
+    let mut p = IncrementalParser::new();
+    check(&mut p, &text, "first");
+    for at in [0, 3, 5] {
+        text.insert(at * same.len() + 2, 'x');
+        check(&mut p, &text, "edit");
+        text.insert_str(at * same.len(), "new line above\n\n");
+        check(&mut p, &text, "line above");
+    }
+    assert_eq!(p.full_parses(), 1);
+}
+
+#[test]
+fn front_matter_that_ends_late_or_loosely_is_not_shown_as_text() {
+    let rest = "word\n".repeat(100);
+    for (open, inside) in [("--- ", "a: 1"), ("---\t", "a: 1"), ("---", "a: 1\n$$")] {
+        let note =
+            |end: &str| format!("{open}\n{inside}\n\n# note\n\n{rest}\n{end}\n\n# H\n\n{rest}");
+        for end in ["---", "--- "] {
+            check_head(&note(end), 100);
+            check_head(&note(end), 700);
+            let mut p = IncrementalParser::new();
+            let mut text = note(end);
+            check(&mut p, &text, "first");
+            text.push('x');
+            check(&mut p, &text, "edit at the end");
+            text.insert(open.len() + 2, 'x');
+            check(&mut p, &text, "edit inside");
+        }
     }
 }

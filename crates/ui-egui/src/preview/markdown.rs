@@ -208,6 +208,7 @@ const TOP_PAD: f32 = 14.0;
 const BOTTOM_PAD: f32 = 60.0;
 const BIG_TEXT: usize = 200 * 1024;
 const SYNC_PARSE_MAX: usize = 24 * 1024;
+const HEAD_VERSION: u64 = u64::MAX;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const NEAR: usize = 64;
 const STILL: f32 = 0.01;
@@ -243,7 +244,7 @@ struct ParseDone {
     path: PathBuf,
     version: u64,
     rules: (bool, bool),
-    doc: Document,
+    doc: Arc<Document>,
     took: Duration,
     latency: Duration,
 }
@@ -416,6 +417,7 @@ struct DocView {
     fold_key: (u64, u64, u64),
     tops: Vec<f32>,
     total: f32,
+    rest: f32,
     end_pad: f32,
     top_pad: f32,
     ppp: f32,
@@ -665,6 +667,9 @@ fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
         dv.tops.push(y);
         y += dv.heights[i];
     }
+    if dv.parsed_version == HEAD_VERSION {
+        y += y * dv.rest;
+    }
     dv.total = on_pixel(y, dv.ppp) + BOTTOM_PAD + dv.end_pad;
     dv.map_dirty = true;
     dv.tops_dirty = false;
@@ -817,13 +822,13 @@ fn apply_results(
             if t.submitted.is_some_and(|(v, _)| v == r.version) {
                 t.submitted = None;
             }
-            worker.discard(Arc::new(r.doc));
+            worker.discard(r.doc);
             continue;
         }
         perf.record("md.parse", r.took);
         perf.record("md.parse.latency", r.latency);
         *parse_count += 1;
-        if let Some(old) = t.doc.replace(Arc::new(r.doc)) {
+        if let Some(old) = t.doc.replace(r.doc) {
             worker.discard(old);
         }
         t.parsed_version = r.version;
@@ -856,6 +861,7 @@ fn update_parse(
     perf: &mut crate::perf::Perf,
     parse_count: &mut usize,
     prefetched: Option<Arc<Document>>,
+    at_start: bool,
 ) -> bool {
     let mut changed = false;
     if let Some(w) = worker {
@@ -890,6 +896,15 @@ fn update_parse(
                         w.submit(path, version, text, ctx);
                         dv.submitted = Some((version, Instant::now()));
                         dv.dirty_since = None;
+                        if dv.doc.is_none()
+                            && at_start
+                            && let Some((d, rest)) = head(text)
+                        {
+                            dv.doc = Some(Arc::new(d));
+                            dv.parsed_version = HEAD_VERSION;
+                            dv.rest = rest;
+                            changed = true;
+                        }
                     }
                     None => {
                         let d = iron_sheets_md::parse(text);
@@ -906,6 +921,28 @@ fn update_parse(
         }
     }
     changed
+}
+
+fn head(text: &str) -> Option<(Document, f32)> {
+    let d = iron_sheets_md::parse_head(text, SYNC_PARSE_MAX)?;
+    let shown = d.blocks.last()?.lines.end.max(1);
+    let rest = d.line_count.saturating_sub(shown) as f32 / shown as f32;
+    Some((d, rest))
+}
+
+fn sent_down(tab: &iron_sheets_app_core::tabs::Tab) -> bool {
+    let restored = tab.restore.and_then(|r| r.preview.or(r.editor));
+    tab.hit.is_some()
+        || tab.pending_cursor.as_ref().is_some_and(|c| c.start > 0)
+        || restored.is_some_and(|line| line > 0.0)
+}
+
+fn at_start(tab: &iron_sheets_app_core::tabs::Tab, preview: &PaneScroll) -> bool {
+    let top = |s: &PaneScroll| s.offset <= 0.0 && s.force.is_none() && s.restore_line.is_none();
+    top(preview)
+        && top(&tab.editor_scroll)
+        && !sent_down(tab)
+        && tab.cursor.as_ref().is_none_or(|c| c.start == 0)
 }
 
 struct LayCtx<'a> {
@@ -3280,12 +3317,14 @@ impl MarkdownPreview {
     pub fn parsed(&self, path: &Path) -> Option<(u64, &Document)> {
         self.docs
             .get(path)
+            .filter(|d| d.parsed_version != HEAD_VERSION)
             .and_then(|d| Some((d.parsed_version, d.doc.as_deref()?)))
     }
 
     pub(crate) fn parsed_arc(&self, path: &Path) -> Option<(u64, Arc<Document>)> {
         self.docs
             .get(path)
+            .filter(|d| d.parsed_version != HEAD_VERSION)
             .and_then(|d| Some((d.parsed_version, d.doc.clone()?)))
     }
 
@@ -3398,6 +3437,9 @@ impl MarkdownPreview {
         } else {
             None
         };
+        let tab = state.tabs.tabs.iter().find(|t| own && t.id == tab_id);
+        let at_start = tab.is_some_and(|t| at_start(t, scroll));
+        let sent_down = tab.is_some_and(sent_down);
         let callouts = dv
             .doc
             .as_ref()
@@ -3414,6 +3456,7 @@ impl MarkdownPreview {
             &mut state.perf,
             &mut self.parse_count,
             prefetched,
+            at_start,
         );
         if let (Some(old), Some(new)) = (callouts, dv.doc.as_ref().filter(|_| doc_changed)) {
             carry_fold(&old, &layout::callout_keys(new), &mut self.core.embeds.open);
@@ -3697,6 +3740,13 @@ impl MarkdownPreview {
             }
         }
         let off = scroll.force.unwrap_or(scroll.offset);
+        let end = dv.tops.last().zip(dv.heights.last()).map(|(t, h)| t + h);
+        if dv.parsed_version == HEAD_VERSION && (sent_down || end.is_none_or(|end| off + vh > end))
+        {
+            loading_skeleton(ui, state.config.animations);
+            self.docs.insert(path, dv);
+            return None;
+        }
         let scrolling = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
         let (r, anchor_force) = self.lay_out(
             &mut dv,
