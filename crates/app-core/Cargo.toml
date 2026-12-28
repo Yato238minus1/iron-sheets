@@ -126,7 +126,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 tempfile = "3"
 # WAT text fixtures for the plugin host tests (not shipped).
-wat = { version = "=1.239.0", default-features = false }
+wat = { version = "=1.264.0", default-features = false }
 criterion = { workspace = true }
 
 [[bench]]

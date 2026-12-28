@@ -115,17 +115,17 @@ webkit2gtk = { version = "3.0.0", features = ["v2_38"], optional = true }
 memmap2 = { version = "0.9", optional = true }
 
 [dev-dependencies]
-egui_kittest = { version = "=0.38.0", features = ["wgpu"] }
-egui-wgpu = { version = "=0.38.0", default-features = false }
+egui_kittest = { version = "=0.38.1", features = ["wgpu"] }
+egui-wgpu = { version = "=0.38.1", default-features = false }
 pollster = "1"
-egui = { version = "=0.38.0", default-features = false, features = ["default_fonts"] }
+egui = { version = "=0.38.1", default-features = false, features = ["default_fonts"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 tempfile = "3"
 # Writes the office files of the `office` tests; the version calamine locks.
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 criterion = { workspace = true }
 # WAT text fixtures for the plugin UI tests (not shipped; same version as app-core's).
-wat = { version = "=1.239.0", default-features = false }
+wat = { version = "=1.264.0", default-features = false }
 
 # The UI tests and the bench drive the egui frontend.
 [[test]]
