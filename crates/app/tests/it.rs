@@ -275,6 +275,8 @@ mod sidecollapse;
 mod sidepane_dock;
 #[path = "it/small_ux.rs"]
 mod small_ux;
+#[path = "it/spaces.rs"]
+mod spaces;
 #[path = "it/spacing.rs"]
 mod spacing;
 #[cfg(feature = "spell")]

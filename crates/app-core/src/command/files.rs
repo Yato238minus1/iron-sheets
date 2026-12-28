@@ -2,6 +2,7 @@ use super::*;
 use std::ops::Range;
 
 pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: std::io::Result<()>) {
+    crate::instances::release_claim(state, &path);
     match res {
         Ok(()) => {
             crate::change_history::record(
@@ -117,22 +118,27 @@ pub(super) fn new_note_prompt(state: &mut CoreMut<'_>, dir: Option<PathBuf>) {
         );
         return;
     };
-    let (dirs, sel) = super::save::folder_choices(state, Some(dir.clone()));
-    state.dialogs.prompt_in_folders(
-        tr("New note"),
-        tr("Name"),
-        "",
-        PromptAction::NewNote { dir },
-        dirs,
-        sel,
-    );
+    let want = Some(dir.clone());
+    name_prompt(state, want, tr("Untitled"), PromptAction::NewNote { dir });
+}
+
+pub(super) fn name_prompt(
+    state: &mut CoreMut<'_>,
+    want: Option<PathBuf>,
+    hint: &str,
+    action: PromptAction,
+) {
+    let (dirs, sel) = super::save::folder_choices(state, want);
+    state
+        .dialogs
+        .prompt_in_folders(tr("New note"), tr("Name"), "", action, dirs, sel);
     let list = note_ext_list(&state.config.note_exts);
     let last = clean_ext(&state.config.note_ext);
     let sel = list
         .iter()
         .position(|e| Some(e) == last.as_ref())
         .unwrap_or(0);
-    state.dialogs.set_hint("Untitled", Some((list, sel)));
+    state.dialogs.set_hint(hint, Some((list, sel)));
 }
 
 pub(super) fn note_ext_list(exts: &[String]) -> Vec<String> {
@@ -353,6 +359,26 @@ pub(super) fn trash_confirmed(state: &mut CoreMut<'_>, path: PathBuf) {
         }
     }
     state.tabs.forget(&path);
+    send_to_trash(state, path);
+}
+
+pub(crate) fn trash_untitled(state: &mut CoreMut<'_>, path: &Path) {
+    crate::instances::keep_claim(state, path);
+    send_to_trash(state, path.to_path_buf());
+}
+
+pub(super) fn finish_trash(state: &mut CoreMut<'_>) {
+    while *state.pending_trash > 0
+        && let Ok((path, res)) = state
+            .trash_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+    {
+        *state.pending_trash -= 1;
+        apply_trash_result(state, path, res);
+    }
+}
+
+fn send_to_trash(state: &mut CoreMut<'_>, path: PathBuf) {
     *state.pending_trash += 1;
     let tx = state.trash_tx.clone();
     let waker = state.waker.clone();

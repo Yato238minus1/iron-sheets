@@ -52,6 +52,7 @@ Each release has a per-user MSI (no admin rights): Start menu entry, "Open with"
 **Files and workspaces**
 - Several root folders per workspace, background indexing, quick open
 - Tabs in split leaves and extra windows; the session is restored on start
+- Several windows at once, each on its own workspace ([guide](docs/guide.md#workspaces-and-windows))
 - Settings per workspace on top of the global ones, settings export and import ([guide](docs/guide.md#settings))
 - Undo history kept across restarts, a timeline per note with undo of any earlier step, a file-change list with restore from the trash
 - Git panel, calendar with daily notes, Kanban boards, PDF and Excalidraw viewers
@@ -110,6 +111,7 @@ On by default unless marked off. Build a subset with `--no-default-features --fe
 |---|---|
 | Ctrl+O | Quick open (`>` commands, `#` tags) |
 | Ctrl+P | Command palette |
+| Ctrl+R | Switch workspace |
 | Ctrl+N / Ctrl+S | New note / save |
 | Ctrl+W / Ctrl+Shift+T | Close tab / reopen closed tab |
 | Ctrl+E, Alt+1..4 | Cycle view mode, pick Source / Live / Split / Preview |

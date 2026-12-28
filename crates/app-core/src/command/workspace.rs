@@ -1,46 +1,103 @@
 use super::*;
 
-pub(super) fn switch_workspace(state: &mut CoreMut<'_>, name: &str, force: bool) {
-    if name == state.workspace.name {
+pub(super) fn switch_workspace(state: &mut CoreMut<'_>, name: &str, discard: bool, unstored: bool) {
+    if name == state.workspace.name && !state.instance.session_elsewhere {
         return;
     }
-    if !force {
+    if !discard {
         if state.config.autosave {
             save_all_inner(state);
         }
         state.docs.flush();
         if !state.docs.dirty_paths().is_empty() {
-            state.dialogs.current = Some(Dialog::Unsaved {
-                message: tr("Save changes before switching workspace?").into(),
-                save: vec![Command::SaveAll, Command::SwitchWorkspace(name.into())],
-                discard: vec![Command::SwitchWorkspaceForce(name.into())],
-            });
+            save::ask_unsaved(
+                state,
+                tr("Save changes before switching workspace?"),
+                Command::SwitchWorkspace(name.into()),
+                Command::SwitchWorkspaceForce(name.into()),
+            );
             return;
         }
     } else {
         state.docs.drop_chains();
     }
-    let ws = if name == "Default" {
+    let ws = match state.store.load_checked(name) {
+        Ok(Some(w)) => w,
+        Ok(None) if name == "Default" => Workspace::new(name),
+        Ok(None) => {
+            state.status.error(fill(
+                tr("Workspace \"{name}\" not found"),
+                &[("name", name)],
+            ));
+            return;
+        }
+        Err(e) => return crate::instances::tell_unread(state, name, &e),
+    };
+    if !unstored && !state.flush_session() {
+        ask_unstored(
+            state,
+            tr("Switch anyway"),
+            Command::SwitchWorkspaceUnstored(name.into()),
+        );
+        return;
+    }
+    state.load_workspace(ws);
+    if !state.instance.session_elsewhere {
         state
-            .store
-            .load(name)
-            .unwrap_or_else(|| Workspace::new(name))
-    } else {
-        match state.store.load(name) {
-            Some(w) => w,
-            None => {
-                state.status.error(fill(
-                    tr("Workspace \"{name}\" not found"),
-                    &[("name", name)],
-                ));
-                return;
+            .status
+            .info(fill(tr("Workspace \"{name}\""), &[("name", name)]));
+    }
+}
+
+pub(super) fn ask_unstored(state: &mut CoreMut<'_>, label: &str, go_on: Command) {
+    state.dialogs.confirm_safe(
+        tr("Workspace not saved"),
+        fill(
+            tr("The folders and tabs of workspace \"{name}\" could not be saved. Going on loses their latest changes; your notes are not touched."),
+            &[("name", &state.workspace.name)],
+        ),
+        label,
+        vec![go_on],
+    );
+}
+
+pub(super) fn reset(state: &mut CoreMut<'_>, name: String) {
+    match state.store.reset_broken(&name) {
+        Ok(()) => state.commands.push(Command::SwitchWorkspace(name)),
+        Err(e) => {
+            crate::instances::tell_unread(state, &name, &e);
+            if let Some(Dialog::Confirm { message, .. }) = &mut state.dialogs.current {
+                *message = fill(
+                    tr(
+                        "Cannot keep a copy and start empty: {error}. The file of workspace \"{name}\" is left as it is.",
+                    ),
+                    &[("name", &name), ("error", &e.to_string())],
+                );
             }
         }
-    };
-    state.load_workspace(ws);
-    state
-        .status
-        .info(fill(tr("Workspace \"{name}\""), &[("name", name)]));
+    }
+}
+
+pub(super) fn list(state: &mut CoreMut<'_>, new_window: bool) {
+    state.refresh_workspace_list();
+    let mut names = state.workspace_names().to_vec();
+    let current = state.workspace.name.clone();
+    if !names.contains(&current) {
+        names.insert(0, current.clone());
+    }
+    state.palette.begin_workspaces(names, current, new_window);
+}
+
+fn open_elsewhere(state: &mut CoreMut<'_>, name: &str) -> bool {
+    let taken = state
+        .instance
+        .open_elsewhere(state.store, name, &state.workspace.name);
+    if taken {
+        state.status.error(tr(
+            "The workspace is open in another window; close that one first",
+        ));
+    }
+    taken
 }
 
 pub(super) fn add_root(state: &mut CoreMut<'_>, path: &Path) {
@@ -205,14 +262,12 @@ pub(super) fn delete_confirmed(state: &mut CoreMut<'_>, n: String) {
             save_all_inner(state);
         }
         if !state.docs.dirty_paths().is_empty() {
-            state.dialogs.current = Some(Dialog::Unsaved {
-                message: tr("Save changes before deleting this workspace?").into(),
-                save: vec![
-                    Command::SaveAll,
-                    Command::DeleteWorkspaceConfirmed(n.clone()),
-                ],
-                discard: vec![Command::DeleteWorkspaceForce(n)],
-            });
+            save::ask_unsaved(
+                state,
+                tr("Save changes before deleting this workspace?"),
+                Command::DeleteWorkspaceConfirmed(n.clone()),
+                Command::DeleteWorkspaceForce(n),
+            );
             return;
         }
     }
@@ -220,7 +275,11 @@ pub(super) fn delete_confirmed(state: &mut CoreMut<'_>, n: String) {
 }
 
 pub(super) fn delete_force(state: &mut CoreMut<'_>, n: &str) {
+    if open_elsewhere(state, n) {
+        return;
+    }
     state.cancel_pending_workspace(n);
+    state.instance.parked.remove(n);
     if let Err(e) = state.store.delete(n) {
         state.status.error(fill(
             tr("Cannot delete workspace: {error}"),
@@ -273,12 +332,22 @@ pub(super) fn create(state: &mut CoreMut<'_>, value: String) {
 }
 
 pub(super) fn rename(state: &mut CoreMut<'_>, value: String) {
+    if state.instance.session_elsewhere {
+        state.status.error(state.instance.elsewhere_note());
+        return;
+    }
     let old = state.workspace.name.clone();
-    state.flush_session();
+    if open_elsewhere(state, &old) {
+        return;
+    }
+    if !state.flush_session() {
+        return;
+    }
     state.flush_tree_cache();
     match state.store.rename(&old, &value) {
         Ok(()) => {
             state.workspace.name = value.clone();
+            state.workspace_renamed();
             state.config.last_workspace = Some(value);
             state.touch_config();
             state.invalidate_workspace_list();

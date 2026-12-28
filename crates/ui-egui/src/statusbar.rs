@@ -182,9 +182,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         counts = Some((t.clone(), text_w(ui, &t)));
     }
     let ws_name = state.workspace.name.clone();
+    let ws_text = if state.instance.unread {
+        fill(tr("{name} (not read)"), &[("name", &ws_name)])
+    } else if state.instance.session_elsewhere {
+        fill(tr("{name} (second window)"), &[("name", &ws_name)])
+    } else {
+        ws_name.clone()
+    };
     let show_ws = state.config.status_workspace;
     let ws_full = if show_ws {
-        text_w(ui, &ws_name) + pad + 14.0
+        text_w(ui, &ws_text) + pad + 14.0
     } else {
         0.0
     };
@@ -408,7 +415,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             if show_ws {
                 need_gap = true;
                 let ws_label =
-                    crate::elide::elide_end(&ws_name, (ws_avail - pad - 14.0).max(20.0), |t| {
+                    crate::elide::elide_end(&ws_text, (ws_avail - pad - 14.0).max(20.0), |t| {
                         text_w_cached(ui, font_gen, t)
                     });
                 let ws = ui.menu_button(ws_label, |ui| {
@@ -420,6 +427,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                     ui.separator();
                     for (t, c) in [
+                        (
+                            tr("Open workspace in new window..."),
+                            Command::ListWorkspaces { new_window: true },
+                        ),
                         (tr("New workspace..."), Command::NewWorkspace),
                         (tr("Rename workspace..."), Command::RenameWorkspace),
                         (tr("Delete workspace..."), Command::DeleteWorkspace),
@@ -436,10 +447,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     "Status bar: workspace name",
                     &mut out,
                 );
-                ws.response.on_hover_text(fill(
+                let mut tip = fill(
                     tr("Workspace \"{name}\": switch or manage workspaces"),
                     &[("name", &ws_name)],
-                ));
+                );
+                if state.instance.session_elsewhere {
+                    tip = format!("{tip}\n{}", state.instance.elsewhere_note());
+                }
+                ws.response.on_hover_text(tip);
             }
             if let (true, Some((g, _))) = (git_shown, git_seg.as_ref()) {
                 if need_gap {

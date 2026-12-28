@@ -361,7 +361,10 @@ impl Palette {
                         let mid = resp.middle_clicked()
                             && matches!(
                                 row.kind,
-                                RowKind::File(_) | RowKind::Create(_) | RowKind::Hit { .. }
+                                RowKind::File(_)
+                                    | RowKind::Create(_)
+                                    | RowKind::Workspace(_)
+                                    | RowKind::Hit { .. }
                             );
                         if (resp.clicked() || mid) && model.rebind.is_none() {
                             clicked = Some((i, mid || ui.input(|i| i.modifiers.command)));

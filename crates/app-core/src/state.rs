@@ -2,6 +2,7 @@ use crate::command::Command;
 use crate::dialogs::Dialogs;
 use crate::docs::DocStore;
 use crate::i18n::{fill, tr};
+use crate::instances::Instance;
 use crate::palette_model::PaletteModel;
 use crate::perf::Perf;
 use crate::platform::Waker;
@@ -11,7 +12,7 @@ use crate::services::NoMath;
 use crate::settings_model::{InsertMode, SettingsUi};
 use crate::tabs::Tabs;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use iron_sheets_core::config::{AppConfig, ViewMode};
+use iron_sheets_core::config::{AppConfig, ConfigBase, ViewMode};
 use iron_sheets_core::glob::ExcludeSet;
 use iron_sheets_core::index::Indexer;
 use iron_sheets_core::overrides::workspace_key;
@@ -208,6 +209,8 @@ pub struct RemovedRoot {
     pub expanded: Vec<PathBuf>,
 }
 
+const SAVE_RETRY: Duration = Duration::from_secs(30);
+
 pub struct AppOptions {
     pub dirs: AppDirs,
     pub config: AppConfig,
@@ -217,11 +220,13 @@ pub struct AppOptions {
     pub print_milestones: bool,
     pub index_start_timeout: Duration,
     pub config_error: Option<String>,
+    pub config_base: ConfigBase,
+    pub counts: bool,
 }
 
 impl AppOptions {
     pub fn new(dirs: AppDirs) -> Self {
-        let (config, config_error) = AppConfig::load_checked(&dirs);
+        let (config, config_base, config_error) = AppConfig::load_with_base(&dirs);
         AppOptions {
             dirs,
             config,
@@ -231,6 +236,8 @@ impl AppOptions {
             print_milestones: false,
             index_start_timeout: Duration::ZERO,
             config_error,
+            config_base,
+            counts: true,
         }
     }
 }
@@ -297,6 +304,7 @@ pub struct AppState<U = ()> {
     pub stats: crate::statusbar_model::StatusBarModel,
     pub modules: crate::modules::Registry,
     persist: PersistWorker,
+    pub instance: Instance,
     workspace_list: Vec<String>,
     workspace_list_at: Option<Instant>,
     pub pending_link: Option<crate::command::PendingLink>,
@@ -318,7 +326,7 @@ pub struct AppState<U = ()> {
 const WORKSPACE_LIST_TTL: Duration = Duration::from_secs(2);
 
 struct PersistInner {
-    workspace: Option<(WorkspaceStore, Workspace)>,
+    workspace: Option<(WorkspaceStore, Workspace, bool)>,
     config: Option<(AppDirs, AppConfig)>,
     tree_cache: Option<(String, PathBuf, TreeCacheSnapshot)>,
     in_flight: bool,
@@ -331,6 +339,8 @@ struct PersistShared {
     wake_worker: Condvar,
     wake_done: Condvar,
     workspace_saved: AtomicBool,
+    config_base: Mutex<ConfigBase>,
+    workspace_base: Mutex<Option<Workspace>>,
 }
 
 struct PersistWorker {
@@ -353,6 +363,8 @@ impl Default for PersistWorker {
                 wake_worker: Condvar::new(),
                 wake_done: Condvar::new(),
                 workspace_saved: AtomicBool::new(false),
+                config_base: Default::default(),
+                workspace_base: Default::default(),
             }),
             thread: None,
         }
@@ -372,16 +384,28 @@ impl Drop for PersistWorker {
     }
 }
 
-fn save_workspace_if_needed(store: &WorkspaceStore, ws: &Workspace) -> std::io::Result<bool> {
-    if !ws.roots.is_empty()
-        || !ws.session.tabs.is_empty()
-        || !ws.settings.is_empty()
-        || store.list().contains(&ws.name)
-    {
-        store.save(ws)?;
-        return Ok(true);
+impl PersistShared {
+    fn save_workspace(
+        &self,
+        store: &WorkspaceStore,
+        ws: &Workspace,
+        owns_session: bool,
+    ) -> std::io::Result<bool> {
+        if !ws.roots.is_empty()
+            || !ws.session.tabs.is_empty()
+            || !ws.session.closed.is_empty()
+            || !ws.settings.is_empty()
+            || store.list().contains(&ws.name)
+        {
+            store.save_merged(ws, &mut self.workspace_base.lock(), owns_session)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
-    Ok(false)
+
+    fn save_config(&self, dirs: &AppDirs, config: &AppConfig) -> std::io::Result<()> {
+        config.save_merged(dirs, &mut self.config_base.lock())
+    }
 }
 
 fn persist_loop(sh: Arc<PersistShared>, waker: Arc<dyn Waker>) {
@@ -402,8 +426,8 @@ fn persist_loop(sh: Arc<PersistShared>, waker: Arc<dyn Waker>) {
             }
         };
         let mut errs = Vec::new();
-        if let Some((store, ws)) = ws {
-            match save_workspace_if_needed(&store, &ws) {
+        if let Some((store, ws, owns)) = ws {
+            match sh.save_workspace(&store, &ws, owns) {
                 Ok(true) => sh.workspace_saved.store(true, Ordering::Release),
                 Ok(false) => {}
                 Err(e) => errs.push(fill(
@@ -413,7 +437,7 @@ fn persist_loop(sh: Arc<PersistShared>, waker: Arc<dyn Waker>) {
             }
         }
         if let Some((dirs, cfg)) = cfg {
-            if let Err(e) = cfg.save(&dirs) {
+            if let Err(e) = sh.save_config(&dirs, &cfg) {
                 errs.push(fill(
                     tr("Cannot save settings: {error}"),
                     &[("error", &e.to_string())],
@@ -449,9 +473,15 @@ impl PersistWorker {
         }
     }
 
-    fn enqueue_workspace(&mut self, store: WorkspaceStore, ws: Workspace, waker: &Arc<dyn Waker>) {
+    fn enqueue_workspace(
+        &mut self,
+        store: WorkspaceStore,
+        ws: Workspace,
+        owns_session: bool,
+        waker: &Arc<dyn Waker>,
+    ) {
         if !self.ensure_started(waker) {
-            match save_workspace_if_needed(&store, &ws) {
+            match self.shared.save_workspace(&store, &ws, owns_session) {
                 Ok(true) => self.shared.workspace_saved.store(true, Ordering::Release),
                 Ok(false) => {}
                 Err(e) => self.shared.mu.lock().errors.push(fill(
@@ -461,13 +491,13 @@ impl PersistWorker {
             }
             return;
         }
-        self.shared.mu.lock().workspace = Some((store, ws));
+        self.shared.mu.lock().workspace = Some((store, ws, owns_session));
         self.shared.wake_worker.notify_one();
     }
 
     fn enqueue_config(&mut self, dirs: AppDirs, config: AppConfig, waker: &Arc<dyn Waker>) {
         if !self.ensure_started(waker) {
-            if let Err(e) = config.save(&dirs) {
+            if let Err(e) = self.shared.save_config(&dirs, &config) {
                 self.shared.mu.lock().errors.push(fill(
                     tr("Cannot save settings: {error}"),
                     &[("error", &e.to_string())],
@@ -496,7 +526,7 @@ impl PersistWorker {
 
     fn drain_workspace_only(&self, name: &str) {
         let mut g = self.shared.mu.lock();
-        if g.workspace.as_ref().is_some_and(|(_, w)| w.name == name) {
+        if g.workspace.as_ref().is_some_and(|(_, w, _)| w.name == name) {
             g.workspace = None;
         }
         while g.in_flight || g.workspace.is_some() {
@@ -522,7 +552,7 @@ impl PersistWorker {
 
     fn cancel_and_drain_workspace(&self, name: &str) {
         let mut g = self.shared.mu.lock();
-        if g.workspace.as_ref().is_some_and(|(_, w)| w.name == name) {
+        if g.workspace.as_ref().is_some_and(|(_, w, _)| w.name == name) {
             g.workspace = None;
         }
         if g.tree_cache.as_ref().is_some_and(|(n, _, _)| n == name) {
@@ -685,6 +715,7 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) focus_editor: &'a mut bool,
     pub(crate) modules: &'a mut crate::modules::Registry,
     persist: &'a mut PersistWorker,
+    pub(crate) instance: &'a mut Instance,
     workspace_list: &'a mut Vec<String>,
     workspace_list_at: &'a mut Option<Instant>,
     pub(crate) pending_link: &'a mut Option<crate::command::PendingLink>,
@@ -704,6 +735,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         print_milestones,
         index_start_timeout,
         config_error,
+        config_base,
+        counts,
     } = opts;
     let store = WorkspaceStore::new(&dirs);
     let (mut dirs_arg, mut files_arg, mut links_arg) = (Vec::new(), Vec::new(), Vec::new());
@@ -722,35 +755,38 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
             files_arg.push(abs);
         }
     }
-    let ws = if !dirs_arg.is_empty() {
-        let name = workspace.clone().unwrap_or_else(|| {
-            dirs_arg[0]
-                .file_name()
-                .map_or_else(|| "Default".into(), |n| n.to_string_lossy().into_owned())
-        });
-        let mut ws = store
-            .load(&name)
-            .unwrap_or_else(|| Workspace::new(name.clone()));
+    let name = workspace
+        .or_else(|| {
+            let d = dirs_arg.first()?.file_name()?;
+            Some(d.to_string_lossy().into_owned())
+        })
+        .or_else(|| {
+            let last = config.last_workspace.clone();
+            last.filter(|n| dirs_arg.is_empty() && !matches!(store.load_checked(n), Ok(None)))
+        })
+        .unwrap_or_else(|| "Default".into());
+    let mut instance = Instance::new(&dirs, counts);
+    let mut on_disk = None;
+    let (stored, load_error) = match instance.enter_at_start(&store, &name) {
+        Ok(w) => (w, None),
+        Err(e) => (None, Some(e)),
+    };
+    let mut ws = stored.unwrap_or_else(|| Workspace::new(name.clone()));
+    if !dirs_arg.is_empty() {
         let mut fresh = Workspace::new(name);
         for d in &dirs_arg {
             fresh.add_root(d);
         }
         if fresh.roots != ws.roots {
+            on_disk = Some(ws);
             ws = fresh;
         }
-        ws
-    } else if let Some(name) = workspace {
-        store.load(&name).unwrap_or_else(|| Workspace::new(name))
-    } else if let Some(ws) = config.last_workspace.as_deref().and_then(|n| store.load(n)) {
-        ws
-    } else {
-        store
-            .load("Default")
-            .unwrap_or_else(|| Workspace::new("Default"))
-    };
+    }
+    let persist = PersistWorker::default();
+    *persist.shared.config_base.lock() = config_base;
+    *persist.shared.workspace_base.lock() = Some(on_disk.unwrap_or_else(|| ws.clone()));
     let mut config_global = config;
     config_global.last_workspace = Some(ws.name.clone());
-    let mut ws = ws;
     let (config, ignored) = effective_config(&config_global, &mut ws);
     let (tree, indexer, watcher, fs_rx) =
         start_runtime(&waker, &store, &ws, &config, index_start_timeout);
@@ -837,7 +873,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         focus_editor: false,
         stats: Default::default(),
         modules: Default::default(),
-        persist: PersistWorker::default(),
+        persist,
+        instance,
         workspace_list: Vec::new(),
         workspace_list_at: None,
         pending_link: None,
@@ -855,15 +892,23 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         #[cfg(feature = "updater")]
         update: Default::default(),
     };
+    st.docs.locks = st.dirs.locks();
     st.docs.set_waker(&st.waker.clone());
     st.restore_session();
     st.tabs.ensure_one();
+    crate::instances::sync_claims(&mut st.core_mut());
     if files_arg.is_empty() {
         if let Some(active) = st.tabs.active_path().map(Path::to_path_buf) {
             st.docs.prefetch.request_open(&active, st.waker.clone());
         }
     }
     crate::settings_model::apply(&mut st, true);
+    if let Some(e) = load_error {
+        let name = st.workspace.name.clone();
+        crate::instances::tell_unread(&mut st.core_mut(), &name, &e);
+    } else if st.instance.session_elsewhere {
+        st.status.info(st.instance.elsewhere_note());
+    }
     st.keymap = crate::keymap::Keymap::build(&st.config.keybindings);
     st.modules.set_roots(&st.workspace.roots);
     st.sidebar_view = st.first_sidebar_view();
@@ -957,6 +1002,7 @@ impl AppState<()> {
             stats: self.stats,
             modules: self.modules,
             persist: self.persist,
+            instance: self.instance,
             workspace_list: self.workspace_list,
             workspace_list_at: self.workspace_list_at,
             pending_link: self.pending_link,
@@ -1027,7 +1073,8 @@ fn session_parts(
             .tabs
             .iter()
             .filter(|t| stored_parts(tabs, docs, t))
-            .map(|t| TabState {
+            .map(|t| (t, t.stored_history()))
+            .map(|(t, (history, spots, hist_pos))| TabState {
                 path: t.path.clone(),
                 view: t.view,
                 cursor: t
@@ -1045,12 +1092,9 @@ fn session_parts(
                 blocks_x: t.preview_scroll.blocks_x.clone(),
                 url: t.web.as_ref().map(|w| w.url.clone()),
                 pane: t.pane.clone(),
-                history: if t.history.len() > 1 {
-                    t.history.clone()
-                } else {
-                    Vec::new()
-                },
-                hist_pos: if t.history.len() > 1 { t.hist_pos } else { 0 },
+                history,
+                spots,
+                hist_pos,
                 preview_line: (t.view == ViewMode::Preview)
                     .then(|| t.spot().preview_line)
                     .flatten(),
@@ -1069,6 +1113,7 @@ fn session_parts(
         recent: tabs.recent.clone(),
         focus: tree.focus().map(Path::to_path_buf),
         focus_more: tree.focuses().iter().skip(1).cloned().collect(),
+        closed: tabs.closed.iter().map(crate::tabs::stored_closed).collect(),
     }
 }
 
@@ -1155,6 +1200,14 @@ impl CoreMut<'_> {
         self.route_config(false);
         self.flush_session();
         self.flush_tree_cache();
+        if !self.workspace.name.is_empty()
+            && (self.instance.session_elsewhere || !self.config.restore_session)
+        {
+            let left = std::mem::take(&mut self.workspace.session);
+            self.instance
+                .parked
+                .insert(self.workspace.name.clone(), left);
+        }
         self.invalidate_workspace_list();
         *self.removed_root = None;
         *self.notice = None;
@@ -1162,13 +1215,25 @@ impl CoreMut<'_> {
         let undo = self.docs.undo_dir().map(Path::to_path_buf);
         let gate = self.docs.undo_gate.clone();
         self.docs.flush();
+        let drops = |c: &mut Command| matches!(c, Command::DropUntitled(_));
+        self.commands.extend(self.after_saves.extract_if(.., drops));
         self.after_saves.clear();
         *self.pending_move = None;
         *self.docs = DocStore::new(untitled_dir.clone());
         self.docs.undo_gate = gate;
+        self.docs.locks = self.dirs.locks();
         self.docs.set_undo_dir(undo, self.waker);
         self.docs.set_waker(self.waker);
         *self.tabs = Tabs::new(untitled_dir);
+        crate::instances::sync_claims(self);
+        let ws = match self.instance.enter(self.store, &ws.name) {
+            Ok(stored) => stored.unwrap_or(ws),
+            Err(e) => {
+                crate::instances::tell_unread(self, &ws.name, &e);
+                ws
+            }
+        };
+        *self.persist.shared.workspace_base.lock() = Some(ws.clone());
         *self.workspace = ws;
         self.config_global.last_workspace = Some(self.workspace.name.clone());
         let (config, ignored) = effective_config(self.config_global, self.workspace);
@@ -1181,6 +1246,10 @@ impl CoreMut<'_> {
         crate::settings_model::apply_inner(self, false);
         self.restore_session();
         self.tabs.ensure_one();
+        crate::instances::sync_claims(self);
+        if self.instance.session_elsewhere {
+            self.status.info(self.instance.elsewhere_note());
+        }
         if let Some(active) = self.tabs.active_path().map(Path::to_path_buf) {
             self.docs.prefetch.request_open(&active, self.waker.clone());
         }
@@ -1237,6 +1306,10 @@ impl CoreMut<'_> {
         }
     }
 
+    pub(crate) fn workspace_names(&self) -> &[String] {
+        self.workspace_list
+    }
+
     pub(crate) fn invalidate_workspace_list(&mut self) {
         *self.workspace_list_at = None;
     }
@@ -1246,6 +1319,8 @@ impl CoreMut<'_> {
     }
 
     fn restore_session(&mut self) {
+        self.instance.skipped.clear();
+        let patience = Instant::now() + Duration::from_millis(200);
         *self.dock_layout = None;
         *self.dock_restore = Some(DockLayout {
             main: iron_sheets_core::workspace::DockNode::Leaf {
@@ -1266,12 +1341,28 @@ impl CoreMut<'_> {
             .filter(|p| p.exists())
             .cloned()
             .collect();
-        if !self.config.restore_session {
-            return;
-        }
-        let s = self.workspace.session.clone();
+        let kept = self.config.restore_session && !self.instance.session_elsewhere;
+        let stored = kept.then(|| self.workspace.session.clone());
+        let s = match (self.instance.parked.remove(&self.workspace.name), stored) {
+            (Some(here), Some(stored)) => crate::instances::join_sessions(stored, here),
+            (Some(s), None) | (None, Some(s)) => s,
+            (None, None) => return,
+        };
+        self.tabs.closed = s.closed.into_iter().filter(|c| c.path.exists()).collect();
         let mut ids = Vec::with_capacity(s.tabs.len());
         for t in &s.tabs {
+            if let Some(n) = iron_sheets_core::untitled::number_of(&self.tabs.untitled_dir, &t.path)
+                && !self.instance.take_soon(n, patience)
+            {
+                ids.push(None);
+                self.instance.skipped.push(t.clone());
+                let title = crate::command::untitled_title(&t.path);
+                self.status.error(fill(
+                    tr("{name} is open in another window and was left out here"),
+                    &[("name", &title)],
+                ));
+                continue;
+            }
             let i = self.tabs.push_tab(t.path.clone(), t.view, true);
             let tab = &mut self.tabs.tabs[i];
             tab.pending_cursor = Some(t.cursor as usize..t.cursor as usize);
@@ -1285,7 +1376,7 @@ impl CoreMut<'_> {
             });
             tab.pane.clone_from(&t.pane);
             if !t.history.is_empty() {
-                tab.set_history(t.history.clone(), Vec::new(), t.hist_pos);
+                tab.set_history(t.history.clone(), t.spots.clone(), t.hist_pos);
             }
             tab.split_ratio = t.split_ratio;
             tab.split_modes = t.split_modes;
@@ -1297,20 +1388,21 @@ impl CoreMut<'_> {
                 frames: crate::tabs::RESTORE_FRAMES,
                 fresh: true,
             });
-            ids.push(tab.id);
+            ids.push(Some(tab.id));
         }
         *self.dock_layout = s.dock.as_ref().and_then(|l| {
             l.map(|i| {
                 (SidebarView::from_tab_id(i).is_some() || SidebarView::is_tree(i))
                     .then_some(i)
-                    .or_else(|| usize::try_from(i).ok().and_then(|i| ids.get(i).copied()))
+                    .or_else(|| usize::try_from(i).ok().and_then(|i| *ids.get(i)?))
             })
         });
         if let Some(l) = self.dock_layout.clone() {
             *self.dock_restore = Some(l);
         }
-        self.tabs.active = match s.active {
-            Some(a) if a < self.tabs.tabs.len() => Some(a),
+        let active = s.active.and_then(|a| *ids.get(a)?);
+        self.tabs.active = match self.tabs.tabs.iter().position(|t| Some(t.id) == active) {
+            Some(a) => Some(a),
             _ if !self.tabs.tabs.is_empty() => Some(0),
             _ => None,
         };
@@ -1320,13 +1412,18 @@ impl CoreMut<'_> {
         self.tabs.ensure_one();
     }
 
-    pub(crate) fn start_untitled(&mut self, text: &str) -> bool {
-        let dir = self.tabs.untitled_dir.clone();
-        let tabs = &*self.tabs;
-        let n = iron_sheets_core::untitled::next_number(&dir, |n| {
-            tabs.is_open(&iron_sheets_core::untitled::path_for(&dir, n))
+    fn next_untitled(&mut self) -> PathBuf {
+        let dir = &self.tabs.untitled_dir;
+        let n = iron_sheets_core::untitled::next_number(dir, |n| {
+            self.tabs
+                .is_open(&iron_sheets_core::untitled::path_for(dir, n))
+                || !self.instance.claims.take(n)
         });
-        let path = iron_sheets_core::untitled::path_for(&dir, n);
+        iron_sheets_core::untitled::path_for(dir, n)
+    }
+
+    pub(crate) fn start_untitled(&mut self, text: &str) -> bool {
+        let path = self.next_untitled();
         match self.docs.open(&path) {
             Ok(d) => {
                 if !text.is_empty() {
@@ -1354,12 +1451,7 @@ impl CoreMut<'_> {
     }
 
     pub(crate) fn new_untitled(&mut self) -> bool {
-        let dir = self.tabs.untitled_dir.clone();
-        let tabs = &*self.tabs;
-        let n = iron_sheets_core::untitled::next_number(&dir, |n| {
-            tabs.is_open(&iron_sheets_core::untitled::path_for(&dir, n))
-        });
-        let path = iron_sheets_core::untitled::path_for(&dir, n);
+        let path = self.next_untitled();
         if let Err(e) = self.docs.open(&path) {
             self.status.error(fill(
                 tr("Cannot open a new note: {error}"),
@@ -1373,34 +1465,60 @@ impl CoreMut<'_> {
     }
 
     pub(crate) fn session(&self) -> Session {
-        session_parts(self.tabs, self.docs, self.tree, self.dock_layout.as_ref())
+        let mut s = session_parts(self.tabs, self.docs, self.tree, self.dock_layout.as_ref());
+        s.tabs.extend(self.instance.skipped.iter().cloned());
+        s
     }
 
     pub(crate) fn compute_session_sig(&self) -> u64 {
         compute_session_sig_parts(self.tabs, self.docs, self.tree, self.dock_layout.as_ref())
     }
 
-    pub(crate) fn flush_session(&mut self) {
+    pub(crate) fn flush_session(&mut self) -> bool {
+        if self.workspace.name.is_empty() {
+            return true;
+        }
         self.workspace.session = self.session();
         *self.session_sig = self.compute_session_sig();
-        self.persist.drain_workspace_only(&self.workspace.name);
-        match save_workspace_if_needed(self.store, self.workspace) {
-            Ok(true) => self.invalidate_workspace_list(),
-            Ok(false) => {}
-            Err(e) => self.status.error(fill(
-                tr("Cannot save workspace: {error}"),
-                &[("error", &e.to_string())],
-            )),
-        }
         *self.session_dirty_at = None;
+        self.persist.drain_workspace_only(&self.workspace.name);
+        match self.persist.shared.save_workspace(
+            self.store,
+            self.workspace,
+            !self.instance.session_elsewhere,
+        ) {
+            Ok(changed) => {
+                self.instance.save_told = false;
+                if changed {
+                    self.invalidate_workspace_list();
+                }
+                true
+            }
+            Err(e) => {
+                *self.session_dirty_at = Some(Instant::now() + SAVE_RETRY);
+                self.status.error(fill(
+                    tr("Cannot save workspace: {error}"),
+                    &[("error", &e.to_string())],
+                ));
+                false
+            }
+        }
     }
 
     pub(crate) fn flush_session_async(&mut self) {
+        if self.workspace.name.is_empty() {
+            return;
+        }
         self.workspace.session = self.session();
         *self.session_sig = self.compute_session_sig();
         *self.session_dirty_at = None;
-        self.persist
-            .enqueue_workspace(self.store.clone(), self.workspace.clone(), self.waker);
+        let owns = !self.instance.session_elsewhere;
+        self.persist.enqueue_workspace(
+            self.store.clone(),
+            self.workspace.clone(),
+            owns,
+            self.waker,
+        );
     }
 
     pub(crate) fn flush_tree_cache(&mut self) {
@@ -1438,6 +1556,19 @@ impl CoreMut<'_> {
         self.persist.cancel_and_drain_workspace(name);
     }
 
+    pub(crate) fn workspace_renamed(&mut self) {
+        let stored = match self.instance.enter(self.store, &self.workspace.name) {
+            Ok(stored) => stored,
+            Err(e) => {
+                let name = self.workspace.name.clone();
+                crate::instances::tell_unread(self, &name, &e);
+                None
+            }
+        };
+        let base = stored.unwrap_or_else(|| self.workspace.clone());
+        *self.persist.shared.workspace_base.lock() = Some(base);
+    }
+
     pub(crate) fn wait_persist_idle(&self) {
         self.persist.wait_idle();
     }
@@ -1467,14 +1598,19 @@ impl CoreMut<'_> {
         if self.route_config(false) {
             self.flush_session();
         }
+        *self.config_dirty_at = None;
         self.persist.drain_for_config();
-        if let Err(e) = self.config_global.save(self.dirs) {
+        if let Err(e) = self
+            .persist
+            .shared
+            .save_config(self.dirs, self.config_global)
+        {
+            *self.config_dirty_at = Some(Instant::now() + SAVE_RETRY);
             self.status.error(fill(
                 tr("Cannot save settings: {error}"),
                 &[("error", &e.to_string())],
             ));
         }
-        *self.config_dirty_at = None;
     }
 
     pub(crate) fn save_config_async(&mut self) {
@@ -1488,6 +1624,10 @@ impl CoreMut<'_> {
         let (saved, errs) = self.persist.take_updates();
         if saved {
             self.invalidate_workspace_list();
+        }
+        if !errs.is_empty() {
+            let at = Some(Instant::now() + SAVE_RETRY);
+            (*self.session_dirty_at, *self.config_dirty_at) = (at, at);
         }
         for e in errs {
             self.status.error(e);
@@ -1582,6 +1722,7 @@ impl<U> AppState<U> {
             focus_editor: &mut self.focus_editor,
             modules: &mut self.modules,
             persist: &mut self.persist,
+            instance: &mut self.instance,
             workspace_list: &mut self.workspace_list,
             workspace_list_at: &mut self.workspace_list_at,
             pending_link: &mut self.pending_link,
@@ -1671,8 +1812,8 @@ impl<U> AppState<U> {
         )
     }
 
-    pub fn flush_session(&mut self) {
-        self.core_mut().flush_session();
+    pub fn flush_session(&mut self) -> bool {
+        self.core_mut().flush_session()
     }
 
     pub fn flush_session_async(&mut self) {

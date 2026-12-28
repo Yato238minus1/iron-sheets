@@ -257,6 +257,11 @@ pub const UNTITLED_VIEWS: &[(&str, &str)] = &[
     ("split", crate::tr_noop!("Split")),
 ];
 
+pub const UNTITLED_UNITS: &[(&str, &str)] = &[
+    ("starts", crate::tr_noop!("App starts")),
+    ("days", crate::tr_noop!("Days")),
+];
+
 pub struct Item {
     pub section: Section,
     pub label: &'static str,
@@ -296,6 +301,8 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
                     "Restore session",
                     "Default view mode",
                     "View for untitled notes",
+                    "Ask about unused untitled notes after",
+                    "    Counted in",
                 ],
             ),
             (
@@ -907,6 +914,22 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("View for new untitled notes while the default is Preview"),
         false,
         Kind::Choice(|c| &mut c.untitled_view, UNTITLED_VIEWS),
+    ),
+    item(
+        S::General,
+        crate::tr_noop!("Ask about unused untitled notes after"),
+        crate::tr_noop!(
+            "Offers to move untitled notes to the trash that were not opened or changed for so long; 0 = never"
+        ),
+        false,
+        Kind::U32(|c| &mut c.untitled_keep, 0, 10_000),
+    ),
+    item(
+        S::General,
+        crate::tr_noop!("    Counted in"),
+        crate::tr_noop!("Count app starts or days since an untitled note was last used"),
+        false,
+        Kind::Choice(|c| &mut c.untitled_keep_unit, UNTITLED_UNITS),
     ),
     #[cfg(feature = "updater")]
     item(

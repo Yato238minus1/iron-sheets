@@ -29,6 +29,7 @@ pub mod git_hunks;
 #[cfg(feature = "graph")]
 pub mod graph;
 pub mod i18n;
+pub mod instances;
 pub mod keymap;
 pub mod keys;
 mod latest;

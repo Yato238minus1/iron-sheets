@@ -93,9 +93,8 @@ pub fn install(
     let io = |err: std::io::Error| err.to_string();
     std::fs::create_dir_all(dir).map_err(io)?;
     for (ext, bytes) in [("aff", &aff), ("dic", &dic)] {
-        let part = dir.join(format!("{}.{ext}.part", e.id));
-        std::fs::write(&part, bytes).map_err(io)?;
-        std::fs::rename(&part, dir.join(format!("{}.{ext}", e.id))).map_err(io)?;
+        let file = dir.join(format!("{}.{ext}", e.id));
+        iron_sheets_core::textio::atomic_write(&file, bytes).map_err(io)?;
     }
     Ok(())
 }

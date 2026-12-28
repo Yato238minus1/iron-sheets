@@ -3,7 +3,7 @@ use crate::editor::history::History;
 use crate::editor::selection::Selections;
 use crate::editor::transaction::{EditError, Origin, Transaction};
 use crate::platform::Waker;
-use crate::saver::{self, Done, SaveDone, SaveJob, Saver, hash_text};
+use crate::saver::{self, Done, Expect, SaveDone, SaveJob, Saver, hash_text};
 use crossbeam_channel::TryRecvError;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::textio::{self, LineEnding};
@@ -530,6 +530,14 @@ impl Doc {
         self.saved_hash = hash_text(&self.text);
     }
 
+    fn expect(&self) -> Expect {
+        Expect {
+            mtime: self.disk_mtime,
+            len: self.saved_len,
+            hash: self.saved_hash,
+        }
+    }
+
     fn mark_written(&mut self, version: u64, len: usize, hash: u64) {
         self.saved_len = len;
         self.saved_hash = hash;
@@ -617,6 +625,7 @@ impl Doc {
 pub struct DocStore {
     docs: FxHashMap<PathBuf, Doc>,
     pub untitled_dir: PathBuf,
+    pub(crate) locks: PathBuf,
     pub loads: usize,
     pub sync_loads: usize,
     pub prefetch: crate::prefetch::Prefetch,
@@ -638,7 +647,7 @@ struct InFlight {
     announce: bool,
     next: Option<Next>,
     started: Option<Instant>,
-    delete: bool,
+    check: bool,
 }
 
 #[derive(Default)]
@@ -811,6 +820,9 @@ impl DocStore {
             version: doc.version,
             mkdir: untitled,
             remove: untitled && doc.text.is_empty(),
+            expect: (!shared).then(|| doc.expect()),
+            lock: (!self.locks.as_os_str().is_empty())
+                .then(|| iron_sheets_core::instance::save_lock(&self.locks, path).into()),
         })
     }
 
@@ -829,6 +841,7 @@ impl DocStore {
                 Ok(())
             }
             Err(e) => {
+                doc.external_change |= d.conflict;
                 doc.save_error = Some(e.to_string());
                 doc.last_save_fail = Some(Instant::now());
                 Err(e)
@@ -857,20 +870,29 @@ impl DocStore {
                 self.save_async(&path, next.force, next.announce, &w);
             }
         }
-        if closing && flight.delete {
-            let _ = std::fs::remove_file(&path);
-        }
         if closing && !self.saving.contains_key(&path) {
             self.closing.remove(&path);
             if error.is_none() {
                 self.docs.remove(&path);
             }
         }
+        if flight.check && self.docs.contains_key(&path) {
+            self.verify(&path);
+        }
     }
 
     pub fn verify(&mut self, path: &Path) {
+        if let Some(flight) = self.saving.get_mut(path) {
+            flight.check = true;
+            return;
+        }
         if let Some(w) = self.waker.clone() {
-            if self.saver.check(path.to_path_buf(), &w) {
+            let expect = self
+                .docs
+                .get(path)
+                .filter(|d| !matches!(d.kind, FileKind::Image | FileKind::Pdf))
+                .map(Doc::expect);
+            if self.saver.check(path.to_path_buf(), expect, &w) {
                 self.checks.push_back(self.sync_saves);
             }
         }
@@ -880,7 +902,7 @@ impl DocStore {
         self.checks.len()
     }
 
-    fn on_checked(&mut self, path: PathBuf, mtime: Option<std::time::SystemTime>) {
+    fn on_checked(&mut self, path: PathBuf, mtime: Option<std::time::SystemTime>, changed: bool) {
         let Some(doc) = self.docs.get_mut(&path) else {
             return;
         };
@@ -891,7 +913,7 @@ impl DocStore {
         let Some(m) = mtime.filter(|m| doc.disk_mtime != Some(*m)) else {
             return;
         };
-        if matches!(doc.kind, FileKind::Image | FileKind::Pdf) {
+        if !changed || matches!(doc.kind, FileKind::Image | FileKind::Pdf) {
             doc.disk_mtime = Some(m);
         } else if doc.is_dirty() {
             doc.external_change = true;
@@ -958,7 +980,7 @@ impl DocStore {
                         announce,
                         next: None,
                         started: Some(Instant::now()),
-                        delete: false,
+                        check: false,
                     },
                 );
             }
@@ -970,6 +992,7 @@ impl DocStore {
                         len: 0,
                         hash: 0,
                         hist_error: None,
+                        conflict: false,
                         result: Err(io::Error::other(crate::i18n::tr(
                             "the save thread is not running",
                         ))),
@@ -993,9 +1016,9 @@ impl DocStore {
         loop {
             match self.saver.try_recv() {
                 Ok(Done::Saved(d)) => self.finish_background(d),
-                Ok(Done::Checked(p, m)) => {
+                Ok(Done::Checked(p, m, changed)) => {
                     if self.checks.pop_front() == Some(self.sync_saves) {
-                        self.on_checked(p, m);
+                        self.on_checked(p, m, changed);
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -1195,7 +1218,6 @@ impl DocStore {
     pub fn discard(&mut self, path: &Path) {
         if let Some(flight) = self.saving.get_mut(path) {
             flight.next = None;
-            flight.delete = true;
         }
         self.remove(path);
     }

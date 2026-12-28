@@ -1,6 +1,7 @@
 use crate::editor::selection::Selections;
 use crate::scrollsync::PaneScroll;
 use iron_sheets_core::config::ViewMode;
+pub use iron_sheets_core::workspace::{ClosedTab, Spot};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -53,15 +54,6 @@ pub struct Tab {
     pub pdf: Option<iron_sheets_core::workspace::PdfView>,
     pub image: Option<iron_sheets_core::workspace::ImageView>,
     pub seed: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Spot {
-    pub cursor: usize,
-    pub editor: f32,
-    pub editor_line: Option<f32>,
-    pub preview_line: Option<f32>,
-    pub view: ViewMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -324,6 +316,13 @@ impl Tab {
         (self.history, self.hist_state, self.hist_pos) = (history, hist_state, pos);
     }
 
+    pub fn stored_history(&self) -> (Vec<PathBuf>, HistState, usize) {
+        if self.history.len() < 2 {
+            return Default::default();
+        }
+        stored_history(&self.history, &self.hist_state, self.hist_pos)
+    }
+
     pub fn restore_history_entry(&mut self, pos: usize, path: PathBuf, view: ViewMode) {
         self.hist_pos = pos.min(self.history.len().saturating_sub(1));
         self.path = path;
@@ -351,31 +350,28 @@ impl Tab {
 
 pub const RECENT_MAX: usize = 50;
 pub const SPOTS_MAX: usize = 2000;
+const STORED_HISTORY: usize = 30;
 
 pub type HistState = Vec<Option<Spot>>;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ClosedTab {
-    pub path: PathBuf,
-    pub history: Vec<PathBuf>,
-    hist_state: HistState,
-    pub hist_pos: usize,
+fn stored_history(
+    history: &[PathBuf],
+    spots: &[Option<Spot>],
+    pos: usize,
+) -> (Vec<PathBuf>, HistState, usize) {
+    let end = history.len().min(pos + STORED_HISTORY / 2 + 1);
+    let from = end.saturating_sub(STORED_HISTORY);
+    let spots = spots.iter().take(end).skip(from).copied().collect();
+    (history[from..end].to_vec(), spots, pos.saturating_sub(from))
 }
 
-impl ClosedTab {
-    pub fn into_history(self) -> (Vec<PathBuf>, HistState, usize) {
-        (self.history, self.hist_state, self.hist_pos)
-    }
-}
-
-impl From<PathBuf> for ClosedTab {
-    fn from(path: PathBuf) -> ClosedTab {
-        ClosedTab {
-            history: vec![path.clone()],
-            hist_state: vec![None],
-            hist_pos: 0,
-            path,
-        }
+pub fn stored_closed(c: &ClosedTab) -> ClosedTab {
+    let (history, spots, hist_pos) = stored_history(&c.history, &c.spots, c.hist_pos);
+    ClosedTab {
+        path: c.path.clone(),
+        history,
+        spots,
+        hist_pos,
     }
 }
 
@@ -660,7 +656,7 @@ impl Tabs {
             let c = ClosedTab {
                 path: t.path.clone(),
                 history: t.history.clone(),
-                hist_state: t.hist_state.clone(),
+                spots: t.hist_state.clone(),
                 hist_pos: t.hist_pos,
             };
             self.closed.push(c);

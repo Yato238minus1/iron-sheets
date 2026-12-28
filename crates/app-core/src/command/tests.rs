@@ -285,28 +285,25 @@ fn save_target_names() {
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir(t.path().join("sub")).unwrap();
     let d = t.path();
-    assert_eq!(save_target(d, "idea", None).unwrap(), d.join("idea.md"));
+    assert_eq!(save_target(d, "idea", &[]).unwrap(), d.join("idea.md"));
+    assert_eq!(save_target(d, "idea.typ", &[]).unwrap(), d.join("idea.typ"));
+    assert_eq!(save_target(d, "v1.2", &[]).unwrap(), d.join("v1.2.md"));
     assert_eq!(
-        save_target(d, "idea.typ", None).unwrap(),
-        d.join("idea.typ")
-    );
-    assert_eq!(save_target(d, "v1.2", None).unwrap(), d.join("v1.2.md"));
-    assert_eq!(
-        save_target(d, "sub/idea", None).unwrap(),
+        save_target(d, "sub/idea", &[]).unwrap(),
         d.join("sub").join("idea.md")
     );
     assert_eq!(
-        save_target(d, "sub\\idea", None).unwrap(),
+        save_target(d, "sub\\idea", &[]).unwrap(),
         d.join("sub").join("idea.md")
     );
-    assert!(save_target(d, "../idea", None).is_err());
-    assert!(save_target(d, "/idea", None).is_err());
-    assert!(save_target(d, "missing/idea", None).is_err());
-    assert!(save_target(d, "sub/", None).is_err());
-    let txt = Some(std::ffi::OsStr::new("txt"));
+    assert!(save_target(d, "../idea", &[]).is_err());
+    assert!(save_target(d, "/idea", &[]).is_err());
+    assert!(save_target(d, "missing/idea", &[]).is_err());
+    assert!(save_target(d, "sub/", &[]).is_err());
+    let txt = &["txt".to_string()];
     assert_eq!(save_target(d, "a.txt", txt).unwrap(), d.join("a.txt"));
     assert_eq!(save_target(d, "a.rs", txt).unwrap(), d.join("a.rs.md"));
-    let upper = Some(std::ffi::OsStr::new("TXT"));
+    let upper = &["TXT".to_string()];
     assert_eq!(save_target(d, "b.txt", upper).unwrap(), d.join("b.txt"));
 }
 
@@ -341,11 +338,11 @@ fn suggested_names_come_from_the_first_line() {
         .open(&p)
         .unwrap()
         .apply_edit(0..0, "\n## My: plan / v2?\nbody");
-    assert_eq!(suggested_name(&state, &p), "My plan  v2");
+    assert_eq!(save::suggested_name_parts(&state.docs, &p), "My plan  v2");
     state.docs.get_mut(&p).unwrap().apply_edit(0..0, "");
     let q = iron_sheets_core::untitled::path_for(&state.tabs.untitled_dir, 2);
     state.docs.open(&q).unwrap();
-    assert_eq!(suggested_name(&state, &q), "Untitled");
+    assert_eq!(save::suggested_name_parts(&state.docs, &q), "Untitled");
 }
 
 fn four_tabs() -> (tempfile::TempDir, crate::state::AppState) {
@@ -1652,10 +1649,14 @@ fn save_as_folders_never_hold_an_empty_path() {
         "{dirs:?}"
     );
     let d = PathBuf::from("x");
-    assert_eq!(
-        save::save_as_dirs(Ok(d.clone())),
-        vec![("Current folder".to_string(), d)]
-    );
+    let dirs = save::save_as_dirs(Ok(d.clone()));
+    let (last, home) = dirs.split_last().unwrap();
+    assert_eq!(last, &("Current folder".to_string(), d));
+    assert!(home.len() <= 1, "{home:?}");
+    for (label, dir) in home {
+        assert_eq!(label, "Home folder");
+        assert_eq!(save::save_as_dirs(Ok(dir.clone())), home, "listed once");
+    }
 }
 
 #[test]
@@ -2747,7 +2748,10 @@ fn a_discarded_untitled_note_leaves_no_file_behind_its_write() {
     autosave_async(&mut state, &u);
     state.tabs.tabs.clear();
     drop_untitled(&mut state.core_mut(), &u);
-    state.docs.flush();
+    wait_saves(&mut state, &u);
+    run_queued(&mut state);
+    let (gone, _) = state.trash_rx.recv().unwrap();
+    assert_eq!(gone, u);
     assert!(
         !u.exists(),
         "the write in flight must not leave the discarded text on disk"

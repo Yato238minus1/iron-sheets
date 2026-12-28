@@ -737,30 +737,54 @@ fn without_folders_the_empty_page_keeps_the_workspace_reachable() {
     );
     assert!(h.query_by_label("Open note... Ctrl+O").is_none());
     shot(&mut h, "untitled_no_roots");
-    type_text(&mut h, "x");
-    let p = st(&mut h).tabs.tabs[0].path.clone();
-    let routed = iron_sheets::core::command::execute(
-        st(&mut h),
-        &mut NoPlatform,
-        Command::SaveAs {
-            path: p,
-            after: iron_sheets::dialogs::AfterSave::Nothing,
-        },
-    );
-    assert!(matches!(routed, Some(Command::SaveAsDialog { .. })));
 }
 
-struct NoPlatform;
-impl iron_sheets::platform::Platform for NoPlatform {
-    fn clipboard_set(&mut self, _: &str) {}
-    fn set_title(&mut self, _: &str) {}
-    fn close_window(&mut self) {}
-    fn waker(&self) -> std::sync::Arc<dyn iron_sheets::platform::Waker> {
-        struct W;
-        impl iron_sheets::platform::Waker for W {
-            fn wake(&self) {}
+fn prompt_texts(h: &mut H) -> (String, String, String) {
+    let Some(Dialog::Prompt {
+        title, label, hint, ..
+    }) = &st(h).dialogs.current
+    else {
+        panic!("our own prompt opens, not the system dialog");
+    };
+    (title.clone(), label.clone(), hint.clone())
+}
+
+#[test]
+fn saving_an_empty_note_asks_like_new_note_in_the_app_language_even_without_folders() {
+    use iron_sheets::core::i18n;
+    i18n::isolate_thread();
+    for (lang, name, save, cancel) in [
+        ("en", "Untitled", "Save", "Cancel"),
+        ("de", "Unbenannt", "Speichern", "Abbrechen"),
+    ] {
+        let fx = Fx::new();
+        let mut o = fx.opts(vec![fx.notes()]);
+        o.config.language = lang.into();
+        let mut h = harness(o);
+        st(&mut h).commands.push(Command::NewNote { dir: None });
+        settle(&mut h);
+        let new_note = prompt_texts(&mut h);
+        assert_eq!(new_note.2, name);
+        shot(&mut h, &format!("empty_note_create_{lang}"));
+        st(&mut h).dialogs.current = None;
+        for roots in [true, false] {
+            if !roots {
+                st(&mut h).commands.push(Command::RemoveRoot(0));
+            }
+            st(&mut h).commands.push(Command::StartUntitled {
+                text: String::new(),
+            });
+            settle(&mut h);
+            st(&mut h).commands.push(Command::Save);
+            settle(&mut h);
+            assert_eq!(prompt_texts(&mut h), new_note, "{lang}, folders: {roots}");
+            for button in [save, cancel] {
+                h.get_by_role_and_label(Role::Button, button);
+            }
+            shot(&mut h, &format!("empty_note_save_{lang}_{roots}"));
+            h.get_by_label(cancel).click();
+            settle(&mut h);
         }
-        std::sync::Arc::new(W)
     }
 }
 
@@ -793,4 +817,24 @@ fn a_background_untitled_tab_that_failed_to_load_still_closes() {
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("the tab never closed");
+}
+
+#[test]
+fn the_save_prompt_saves_under_the_shown_name_and_comes_back_from_browse() {
+    let fx = Fx::new();
+    let mut h = start(&fx, vec![fx.notes()], 50);
+    type_text(&mut h, "My plan");
+    st(&mut h).commands.push(Command::Save);
+    settle(&mut h);
+    assert!(dialog_is_save_prompt(&mut h));
+    h.get_by_label("Browse…").click();
+    settle(&mut h);
+    assert!(dialog_is_save_prompt(&mut h), "no system dialog in tests");
+    h.get_by_label_contains("No native file dialog available");
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    assert!(st(&mut h).dialogs.current.is_none());
+    let p = st(&mut h).active_path().expect("a note");
+    assert_eq!(p.file_name().expect("name"), "My plan.md");
+    assert_eq!(std::fs::read_to_string(p).expect("read"), "My plan");
 }

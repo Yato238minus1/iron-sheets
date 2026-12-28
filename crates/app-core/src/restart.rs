@@ -7,6 +7,8 @@ use std::sync::Mutex;
 
 pub(crate) static RESTART: Mutex<Option<(PathBuf, Vec<OsString>)>> = Mutex::new(None);
 
+pub const NEW_WINDOW: &str = "--new-window";
+
 pub fn restart_if_requested() {
     let next = RESTART.lock().ok().and_then(|mut g| g.take());
     if let Some((exe, args)) = next
@@ -16,7 +18,8 @@ pub fn restart_if_requested() {
     }
 }
 
-pub(crate) fn request<U>(st: &mut AppState<U>, exe: PathBuf, args: Vec<OsString>) {
+pub(crate) fn request<U>(st: &mut AppState<U>, exe: PathBuf) {
+    let args = crate::instances::window_args(&st.workspace.name).to_vec();
     if let Ok(mut g) = RESTART.lock() {
         *g = Some((exe, args));
     }
@@ -29,7 +32,7 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
         return Some(cmd);
     };
     match std::env::current_exe().map(existing) {
-        Ok(Some(exe)) => request(st, exe, again(std::env::args_os().skip(1))),
+        Ok(Some(exe)) => request(st, exe),
         Ok(None) => st
             .status
             .error(tr("Cannot restart: the program file is gone")),
@@ -39,19 +42,6 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
         )),
     }
     None
-}
-
-fn again(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
-    let mut out = Vec::new();
-    let mut args = args.into_iter();
-    while let Some(a) = args.next() {
-        if a == iron_sheets_core::applink::OPEN_ARG {
-            args.next();
-        } else {
-            out.push(a);
-        }
-    }
-    out
 }
 
 pub(crate) fn existing(exe: PathBuf) -> Option<PathBuf> {
@@ -85,11 +75,12 @@ mod tests {
     use crate::test_support::state_with;
 
     #[test]
-    fn restart_quits_then_starts_this_program_with_its_arguments() {
+    fn restart_quits_then_starts_this_program_with_the_workspace_shown_now() {
         let _serial = SERIAL.lock();
         let (_dir, mut st) = state_with(&[]);
         assert!(execute(&mut st, Command::Restart).is_none());
         assert!(matches!(st.commands.pop(), Some(Command::Quit)));
+        st.workspace.name = "Now shown".into();
         poll(&mut st);
         assert_eq!(*RESTART.lock().unwrap(), None, "a cancelled quit drops it");
         assert!(execute(&mut st, Command::Restart).is_none());
@@ -101,21 +92,8 @@ mod tests {
         st.quit_ok = true;
         poll(&mut st);
         let exe = std::env::current_exe().unwrap();
-        let args = again(std::env::args_os().skip(1));
-        assert_eq!(RESTART.lock().unwrap().take(), Some((exe, args)));
-    }
-
-    #[test]
-    fn the_link_argument_is_not_opened_again() {
-        let a = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
-        assert_eq!(
-            again(a(&["--open-link", "iron-sheets://open?root=A&path=b.md"]).into_iter()),
-            a(&[])
-        );
-        assert_eq!(
-            again(a(&["notes", "--workspace", "W"]).into_iter()),
-            a(&["notes", "--workspace", "W"])
-        );
+        let args = ["--new-window", "--workspace", "Now shown"].map(OsString::from);
+        assert_eq!(RESTART.lock().unwrap().take(), Some((exe, args.to_vec())));
     }
 
     #[test]

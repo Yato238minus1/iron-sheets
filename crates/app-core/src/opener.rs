@@ -11,7 +11,7 @@ pub fn allow_other_programs() {
     REAL.store(true, Ordering::Relaxed);
 }
 
-pub(crate) fn allowed() -> bool {
+pub fn allowed() -> bool {
     REAL.load(Ordering::Relaxed)
 }
 

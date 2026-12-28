@@ -197,7 +197,10 @@ fn check_then_install_then_restart() {
     crate::restart::poll(&mut st);
     assert_eq!(
         crate::restart::RESTART.lock().expect("lock").take(),
-        Some((exe, Vec::new()))
+        Some((
+            exe,
+            crate::instances::window_args(&st.workspace.name).to_vec()
+        ))
     );
     run(&mut st, Op::Later);
     assert!(!st.update.visible);

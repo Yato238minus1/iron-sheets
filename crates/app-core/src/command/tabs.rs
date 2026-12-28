@@ -9,21 +9,50 @@ pub(super) fn drop_untitled(state: &mut CoreMut<'_>, path: &Path) {
     if state.tabs.is_open(path) || !state.tabs.is_untitled(path) {
         return;
     }
+    let ours = state.docs.get(path).is_some_and(|d| !d.external_change);
+    let saving = state.docs.is_saving(path);
     state.docs.discard(path);
-    if let Err(e) = std::fs::remove_file(path) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            state.status.error_with(
-                fill(
-                    tr("Cannot delete {path}: {error}"),
-                    &[
-                        ("path", &path.display().to_string()),
-                        ("error", &e.to_string()),
-                    ],
-                ),
-                crate::tr_noop!("Reveal in file manager"),
-                Command::RevealInFileManager(path.to_path_buf()),
-            );
-        }
+    if saving {
+        crate::instances::keep_claim(state, path);
+        state
+            .after_saves
+            .push(Command::DropUntitled(path.to_path_buf()));
+    } else {
+        drop_file(state, path, ours);
+    }
+}
+
+pub(super) fn drop_written(state: &mut CoreMut<'_>, path: &Path) {
+    if state.docs.is_saving(path) {
+        state
+            .after_saves
+            .push(Command::DropUntitled(path.to_path_buf()));
+        return;
+    }
+    crate::instances::release_claim(state, path);
+    if state.docs.get(path).is_none() && !state.tabs.is_open(path) {
+        drop_file(state, path, true);
+    }
+}
+
+fn drop_file(state: &mut CoreMut<'_>, path: &Path, ours: bool) {
+    if !crate::instances::claim(state, path) {
+        return;
+    }
+    match iron_sheets_core::untitled::remove_empty(path) {
+        Ok(false) if ours => files::trash_untitled(state, path),
+        Ok(_) => {}
+        Err(e) => state.status.error_with(
+            fill(
+                tr("Cannot delete {path}: {error}"),
+                &[
+                    ("path", &path.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ),
+            crate::tr_noop!("Reveal in file manager"),
+            Command::RevealInFileManager(path.to_path_buf()),
+        ),
     }
 }
 
@@ -149,9 +178,12 @@ pub(super) fn request_close(state: &mut CoreMut<'_>, i: usize) {
 }
 
 pub fn untitled_title(path: &Path) -> String {
-    path.file_stem()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    let stem = path.file_stem().map(|n| n.to_string_lossy());
+    let stem = stem.unwrap_or_default();
+    match stem.strip_prefix("Untitled-") {
+        Some(n) => format!("{}-{n}", tr("Untitled")),
+        None => stem.into_owned(),
+    }
 }
 
 pub(super) fn do_close(state: &mut CoreMut<'_>, i: usize, discard: bool) {

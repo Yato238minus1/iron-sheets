@@ -602,8 +602,12 @@ impl App {
     fn poll_modules(st: &mut AppState, ctx: &egui::Context) {
         crate::preview::typst::poll(st, ctx);
         if iron_sheets_app_core::applink::poll(st) {
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            use egui::{UserAttentionType::Informational, ViewportCommand as Cmd};
+            for cmd in [Cmd::Focus, Cmd::RequestUserAttention(Informational)] {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, cmd);
+            }
         }
+        iron_sheets_app_core::instances::poll(st);
         #[cfg(feature = "pdf-view")]
         {
             st.ui.pdf_preview.professional = st.config.professional;
@@ -831,6 +835,9 @@ impl App {
         let focused = root_focused || st.ui.dock.any_window_focused();
         if !focused && st.had_focus && st.config.autosave {
             command::save_all_async(st);
+        }
+        if focused && !st.had_focus {
+            iron_sheets_app_core::instances::focused(st);
         }
         if focused && !st.had_focus && st.modules.any() {
             st.modules.on_focus_gained();
@@ -1408,6 +1415,7 @@ impl App {
             self.state.indexer.start_now();
             #[cfg(feature = "updater")]
             iron_sheets_app_core::update::on_start(&mut self.state);
+            iron_sheets_app_core::instances::check_idle_notes(&mut self.state);
         }
         let failed = self.state.indexer.status().failed;
         if failed && !self.index_failed {

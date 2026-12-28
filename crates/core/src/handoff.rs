@@ -28,12 +28,17 @@ fn token() -> String {
     format!("{:016x}{:016x}", a.finish(), b.finish())
 }
 
-pub fn serve(file: &Path, wake: impl Fn() + Send + 'static) -> io::Result<LinkServer> {
+fn accepted(item: &str) -> bool {
+    is_app_link(item) || Path::new(item).is_absolute()
+}
+
+pub fn serve(dir: &Path, wake: impl Fn() + Send + 'static) -> io::Result<LinkServer> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let addr = listener.local_addr()?;
     let tok = token();
     let text = format!("{} {tok}\n", addr.port());
-    let (path, body) = (file.to_path_buf(), text.clone());
+    let file = dir.join(addr.port().to_string());
+    let (path, body) = (file.clone(), text.clone());
     let (tx, links) = unbounded();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
@@ -52,8 +57,8 @@ pub fn serve(file: &Path, wake: impl Fn() + Send + 'static) -> io::Result<LinkSe
                     return;
                 }
                 let Ok(mut conn) = conn else { continue };
-                if let Some(link) = receive(&mut conn, &tok) {
-                    if tx.send(link).is_err() {
+                if let Some(items) = receive(&mut conn, &tok) {
+                    if items.into_iter().any(|i| tx.send(i).is_err()) {
                         return;
                     }
                     wake();
@@ -64,7 +69,7 @@ pub fn serve(file: &Path, wake: impl Fn() + Send + 'static) -> io::Result<LinkSe
     Ok(LinkServer {
         links,
         addr,
-        file: file.to_path_buf(),
+        file,
         text,
         stop,
     })
@@ -85,13 +90,22 @@ fn write_private(file: &Path, text: &str) -> io::Result<()> {
     })
 }
 
-fn receive(conn: &mut TcpStream, tok: &str) -> Option<String> {
+fn receive(conn: &mut TcpStream, tok: &str) -> Option<Vec<String>> {
     conn.set_read_timeout(Some(TIMEOUT)).ok()?;
     let mut lines = BufReader::new(conn.take(MAX_MSG)).lines();
     if lines.next()?.ok()? != tok {
         return None;
     }
-    lines.next()?.ok().filter(|l| is_app_link(l))
+    let items = lines.collect::<io::Result<Vec<_>>>().ok()?;
+    (!items.is_empty() && items.iter().all(|i| accepted(i))).then_some(items)
+}
+
+impl LinkServer {
+    pub fn prefer(&self) {
+        if let Ok(f) = std::fs::File::options().write(true).open(&self.file) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+    }
 }
 
 impl Drop for LinkServer {
@@ -104,25 +118,63 @@ impl Drop for LinkServer {
     }
 }
 
-pub fn hand_over(file: &Path, link: &str) -> bool {
-    let send = || -> Option<()> {
-        let text = std::fs::read_to_string(file).ok()?;
-        let (port, tok) = text.trim().split_once(' ')?;
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port.parse::<u16>().ok()?));
-        let mut conn = TcpStream::connect_timeout(&addr, TIMEOUT).ok()?;
-        conn.set_read_timeout(Some(TIMEOUT)).ok()?;
-        conn.write_all(format!("{tok}\n{}\n", link.trim()).as_bytes())
-            .ok()?;
-        let mut reply = String::new();
-        BufReader::new(conn.take(16)).read_line(&mut reply).ok()?;
-        (reply == "ok\n").then_some(())
-    };
-    send().is_some()
+pub fn hand_over(dir: &Path, items: &[&str]) -> bool {
+    let size: usize = items.iter().map(|i| i.len() + 1).sum();
+    if size as u64 + 64 > MAX_MSG || items.iter().any(|i| i.contains('\n') || !accepted(i)) {
+        return false;
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter(|(_, p)| p.extension().is_none())
+        .collect();
+    entries.sort();
+    entries.iter().rev().any(|(_, file)| {
+        let Some((port, tok)) = std::fs::read_to_string(file).ok().and_then(|t| {
+            let (port, tok) = t.trim().split_once(' ')?;
+            Some((port.parse::<u16>().ok()?, tok.to_string()))
+        }) else {
+            return false;
+        };
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        match TcpStream::connect_timeout(&addr, TIMEOUT) {
+            Ok(conn) => send(conn, &tok, items).is_ok(),
+            Err(_) => {
+                let _ = std::fs::remove_file(file);
+                false
+            }
+        }
+    })
+}
+
+fn send(mut conn: TcpStream, tok: &str, items: &[&str]) -> io::Result<()> {
+    conn.set_read_timeout(Some(TIMEOUT))?;
+    conn.write_all(format!("{tok}\n{}\n", items.join("\n")).as_bytes())?;
+    conn.shutdown(std::net::Shutdown::Write)?;
+    let mut reply = String::new();
+    BufReader::new(conn.take(16)).read_line(&mut reply)?;
+    if reply == "ok\n" {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LINK: &str = "iron-sheets://open?root=a&path=b.md";
+
+    fn until_handed(dir: &Path, items: &[&str]) {
+        let t0 = std::time::Instant::now();
+        while !hand_over(dir, items) {
+            assert!(t0.elapsed().as_secs() < 5, "server never listened");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[test]
     fn serve_writes_its_file_off_the_caller_thread_and_private() {
@@ -133,52 +185,72 @@ mod tests {
             serve(&blocker.join("links"), || {}).is_ok(),
             "no file IO in serve"
         );
-        let file = t.path().join("cache").join("links");
-        let _server = serve(&file, || {}).unwrap();
-        let t0 = std::time::Instant::now();
-        while !hand_over(&file, "iron-sheets://x") && t0.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let dir = t.path().join("cache").join("links");
+        let _server = serve(&dir, || {}).unwrap();
+        until_handed(&dir, &[LINK]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            let mode = std::fs::metadata(&_server.file)
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
     }
 
     #[test]
-    fn a_second_process_hands_its_link_to_the_first() {
+    fn a_message_that_would_be_cut_is_not_sent() {
         let t = tempfile::tempdir().unwrap();
-        let file = t.path().join("cache").join("links");
-        assert!(!hand_over(&file, "iron-sheets://open?root=a&path=b.md"));
+        let one = serve(t.path(), || {}).unwrap();
+        until_handed(t.path(), &[LINK]);
+        let long = t.path().join("x".repeat(70_000)).display().to_string();
+        assert!(!hand_over(t.path(), &[&long]));
+        assert_eq!(one.links.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn links_and_files_go_to_the_instance_used_last_and_a_dead_one_is_skipped() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("cache").join("links");
+        assert!(!hand_over(&dir, &[LINK]));
         let woken = Arc::new(AtomicBool::new(false));
         let w = woken.clone();
-        let server = serve(&file, move || w.store(true, Ordering::SeqCst)).unwrap();
-        let t0 = std::time::Instant::now();
-        while !hand_over(&file, "iron-sheets://open?root=a&path=b.md") {
-            assert!(
-                t0.elapsed() < Duration::from_secs(5),
-                "server never listened"
-            );
+        let one = serve(&dir, move || w.store(true, Ordering::SeqCst)).unwrap();
+        until_handed(&dir, &[LINK]);
+        assert_eq!(one.links.recv_timeout(TIMEOUT).unwrap(), LINK);
+        assert!(woken.load(Ordering::SeqCst));
+        let two = serve(&dir, || {}).unwrap();
+        while !two.file.exists() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(
-            server.links.recv_timeout(TIMEOUT).unwrap(),
-            "iron-sheets://open?root=a&path=b.md"
-        );
-        assert!(woken.load(Ordering::SeqCst));
-        assert!(!hand_over(&file, "https://example.org"), "only app links");
+        let note = t.path().join("a note.md").display().to_string();
+        std::thread::sleep(Duration::from_millis(20));
+        one.prefer();
+        until_handed(&dir, &[&note, LINK]);
+        let got: Vec<String> = one.links.try_iter().collect();
+        assert_eq!(got, [note.as_str(), LINK]);
+        std::thread::sleep(Duration::from_millis(20));
+        two.prefer();
+        until_handed(&dir, &[&note]);
+        assert_eq!(two.links.try_iter().count(), 1);
+        for refused in ["https://example.org", "relative.md", "/a\n/b"] {
+            assert!(!hand_over(&dir, &[refused]), "{refused:?}");
+        }
 
-        let text = std::fs::read_to_string(&file).unwrap();
-        let port = text.split_once(' ').unwrap().0;
-        std::fs::write(&file, format!("{port} wrong-token\n")).unwrap();
-        assert!(!hand_over(&file, "iron-sheets://open?root=a&path=b.md"));
-        assert!(server.links.try_recv().is_err());
-
-        std::fs::write(&file, &text).unwrap();
-        drop(server);
+        std::thread::sleep(Duration::from_millis(20));
+        let dead = dir.join("1");
+        std::fs::write(&dead, "1 token\n").unwrap();
+        until_handed(&dir, &[LINK]);
+        assert!(!dead.exists(), "nobody listens there any more");
+        let file = two.file.clone();
+        drop(two);
         assert!(!file.exists(), "the server removes its file");
-        assert!(!hand_over(&file, "iron-sheets://open?root=a&path=b.md"));
+        until_handed(&dir, &[LINK]);
+        assert_eq!(one.links.try_iter().count(), 1, "the other one takes over");
+
+        std::fs::write(&one.file, format!("{} wrong-token\n", one.addr.port())).unwrap();
+        assert!(!hand_over(&dir, &[LINK]));
+        assert!(one.links.try_recv().is_err());
     }
 }

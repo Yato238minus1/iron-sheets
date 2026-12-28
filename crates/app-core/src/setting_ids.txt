@@ -30,6 +30,8 @@ setting:Code highlighting
 setting:Complete links and tags while typing
 setting:Confirm before adding a dropped folder
 setting:Confirm before moving to trash
+setting:Counted in=days
+setting:Counted in=starts
 setting:Ctrl+E skips hidden view buttons
 setting:Custom title bar
 setting:Cycling skips hidden view modes

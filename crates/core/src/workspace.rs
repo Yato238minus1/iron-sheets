@@ -29,6 +29,8 @@ pub struct TabState {
     pub history: Vec<PathBuf>,
     #[serde(skip_serializing_if = "is_zero")]
     pub hist_pos: usize,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    pub spots: Vec<Option<Spot>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_line: Option<f32>,
     pub split_ratio: f32,
@@ -37,6 +39,40 @@ pub struct TabState {
     pub pdf: Option<PdfView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    pub cursor: usize,
+    pub editor: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_line: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_line: Option<f32>,
+    pub view: ViewMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClosedTab {
+    #[serde(serialize_with = "lossy")]
+    pub path: PathBuf,
+    #[serde(serialize_with = "lossy_list")]
+    pub history: Vec<PathBuf>,
+    pub spots: Vec<Option<Spot>>,
+    pub hist_pos: usize,
+}
+
+impl From<PathBuf> for ClosedTab {
+    fn from(path: PathBuf) -> ClosedTab {
+        ClosedTab {
+            history: vec![path.clone()],
+            spots: vec![None],
+            hist_pos: 0,
+            path,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -93,6 +129,7 @@ impl Default for TabState {
             pane: None,
             history: Vec::new(),
             hist_pos: 0,
+            spots: Vec::new(),
             preview_line: None,
             split_ratio: 0.5,
             split_modes: (ViewMode::Source, ViewMode::Preview),
@@ -109,10 +146,7 @@ pub struct Session {
     pub active: Option<usize>,
     #[serde(serialize_with = "lossy_list")]
     pub expanded: Vec<PathBuf>,
-    #[serde(
-        deserialize_with = "lenient_dock",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub dock: Option<DockLayout>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[serde(serialize_with = "lossy_list")]
@@ -123,6 +157,8 @@ pub struct Session {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[serde(serialize_with = "lossy_list")]
     pub focus_more: Vec<PathBuf>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<ClosedTab>,
 }
 
 fn lossy<S: Serializer>(p: &Path, s: S) -> Result<S::Ok, S::Error> {
@@ -141,9 +177,13 @@ fn lossy_opt<S: Serializer>(p: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error
     p.as_ref().map(|p| p.to_string_lossy()).serialize(s)
 }
 
-fn lenient_dock<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DockLayout>, D::Error> {
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + serde::de::DeserializeOwned,
+{
     let v = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(v).ok())
+    Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -503,6 +543,8 @@ impl Workspace {
 pub struct WorkspaceStore {
     dir: PathBuf,
     cache: PathBuf,
+    locks: PathBuf,
+    write_lock: PathBuf,
 }
 
 fn slug(name: &str) -> String {
@@ -545,14 +587,20 @@ impl WorkspaceStore {
         WorkspaceStore {
             dir: dirs.config.join("workspaces"),
             cache: dirs.cache.clone(),
+            locks: dirs.locks(),
+            write_lock: dirs.write_lock(),
         }
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub fn file(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{}.json", slug(name)))
     }
 
     pub fn list(&self) -> Vec<String> {
+        self.list_checked().unwrap_or_default()
+    }
+
+    fn list_checked(&self) -> io::Result<Vec<String>> {
         let mut v: Vec<String> = match std::fs::read_dir(&self.dir) {
             Ok(rd) => rd
                 .filter_map(std::result::Result::ok)
@@ -564,25 +612,113 @@ impl WorkspaceStore {
                     unslug(p.file_stem()?.to_str()?)
                 })
                 .collect(),
-            Err(_) => Vec::new(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
         };
         v.sort_by_cached_key(|s| s.to_lowercase());
-        v
+        Ok(v)
     }
 
     pub fn load(&self, name: &str) -> Option<Workspace> {
-        let bytes = std::fs::read(self.file(name)).ok()?;
-        let mut ws: Workspace = serde_json::from_slice(&bytes).ok()?;
-        ws.name = name.to_string();
-        let roots = &ws.roots;
-        ws.labels.retain(|r, _| roots.contains(r));
-        Some(ws)
+        self.load_checked(name).ok().flatten()
+    }
+
+    pub fn load_checked(&self, name: &str) -> io::Result<Option<Workspace>> {
+        let ws: Option<Workspace> = crate::merge::read_stored(&self.file(name), false)?;
+        Ok(ws.map(|mut ws| {
+            ws.name = name.to_string();
+            let roots = &ws.roots;
+            ws.labels.retain(|r, _| roots.contains(r));
+            ws
+        }))
+    }
+
+    pub fn reset_broken(&self, name: &str) -> io::Result<()> {
+        crate::instance::locked(&self.write_lock, || {
+            match crate::merge::read_stored::<Workspace>(&self.file(name), true)? {
+                Some(_) => Ok(()),
+                None => self.save(&Workspace::new(name)),
+            }
+        })
     }
 
     pub fn save(&self, ws: &Workspace) -> io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let json = serde_json::to_vec_pretty(ws).map_err(io::Error::other)?;
         crate::textio::atomic_write(&self.file(&ws.name), &json)
+    }
+
+    pub fn save_merged(
+        &self,
+        ws: &Workspace,
+        base: &mut Option<Workspace>,
+        owns_session: bool,
+    ) -> io::Result<()> {
+        let value = |w: &Workspace| serde_json::to_value(w).map_err(io::Error::other);
+        crate::instance::locked(&self.write_lock, || {
+            let disk: Option<Workspace> =
+                crate::merge::read_stored(&self.file(&ws.name), owns_session)?;
+            let old = base.as_ref().filter(|b| b.name == ws.name);
+            let session = match &disk {
+                _ if owns_session => ws.session.clone(),
+                Some(d) => d.session.clone(),
+                None => Session::default(),
+            };
+            let bare = |w: &Workspace| Workspace {
+                session: Session::default(),
+                ..w.clone()
+            };
+            let mut out = match &disk {
+                None => bare(ws),
+                Some(d) => {
+                    let old = old.map_or(Ok(serde_json::Value::Null), |b| value(&bare(b)))?;
+                    let merged = crate::merge::merge(&old, &value(&bare(ws))?, &value(&bare(d))?);
+                    serde_json::from_value(merged).unwrap_or_else(|_| bare(ws))
+                }
+            };
+            out.session = session;
+            if disk.as_ref() != Some(&out) {
+                self.save(&out)?;
+            }
+            *base = Some(bare(ws));
+            Ok(())
+        })
+    }
+
+    pub fn hold_session(&self, name: &str) -> crate::instance::Hold {
+        crate::instance::hold(&self.locks.join(format!("ws-{}", slug(name))))
+    }
+
+    fn shown_lock(&self, name: &str) -> PathBuf {
+        self.locks.join(format!("show-{}", slug(name)))
+    }
+
+    pub fn hold_shown(&self, name: &str) -> Option<std::fs::File> {
+        crate::instance::hold_shared(&self.shown_lock(name))
+    }
+
+    pub fn shown_elsewhere(&self, name: &str) -> bool {
+        matches!(
+            crate::instance::hold(&self.shown_lock(name)),
+            crate::instance::Hold::Taken
+        )
+    }
+
+    pub fn untitled_tabs(
+        &self,
+        untitled: &Path,
+    ) -> io::Result<std::collections::HashMap<PathBuf, String>> {
+        let mut out = std::collections::HashMap::new();
+        for name in self.list_checked()? {
+            let ws = self.load_checked(&name)?;
+            let tabs = ws.map(|w| w.session.tabs).unwrap_or_default();
+            for t in tabs {
+                if crate::untitled::number_of(untitled, &t.path).is_some() {
+                    out.insert(t.path, name.clone());
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn delete(&self, name: &str) -> io::Result<()> {
@@ -628,6 +764,118 @@ impl WorkspaceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_programs_on_one_workspace_keep_each_others_folders_and_one_owns_the_session() {
+        let t = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(&AppDirs::at(t.path()));
+        let mut one = Workspace::new("w");
+        one.roots = vec!["/a".into()];
+        one.session.recent = vec!["/a/one.md".into()];
+        store.save(&one).unwrap();
+        let mut two = store.load("w").unwrap();
+        let (mut base1, mut base2) = (Some(one.clone()), Some(two.clone()));
+        let crate::instance::Hold::Mine(_owner) = store.hold_session("w") else {
+            panic!("free")
+        };
+        assert!(matches!(
+            store.hold_session("w"),
+            crate::instance::Hold::Taken
+        ));
+        two.roots.push("/two".into());
+        two.session.recent = vec!["/two/x.md".into()];
+        store.save_merged(&two, &mut base2, false).unwrap();
+        one.roots.push("/one".into());
+        one.labels.insert("/one".into(), "One".into());
+        one.session.recent = vec!["/a/last.md".into()];
+        store.save_merged(&one, &mut base1, true).unwrap();
+        store.save_merged(&two, &mut base2, false).unwrap();
+        let got = store.load("w").unwrap();
+        let roots: Vec<PathBuf> = ["/a", "/one", "/two"].map(PathBuf::from).into();
+        assert_eq!(got.roots, roots);
+        assert_eq!(got.labels.len(), 1);
+        assert_eq!(got.session.recent, [PathBuf::from("/a/last.md")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_folder_stays_removed_after_a_failed_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(&AppDirs::at(t.path()));
+        let mut ws = Workspace::new("w");
+        ws.roots = vec!["/a".into(), "/b".into()];
+        store.save(&ws).unwrap();
+        let mut base = Some(ws.clone());
+        ws.roots.pop();
+        let file = store.file("w");
+        let dir = file.parent().unwrap();
+        let mode = |m| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        let failed = store.save_merged(&ws, &mut base, true).is_err();
+        mode(0o755);
+        assert!(failed, "a folder without write permission");
+        store.save_merged(&ws, &mut base, true).unwrap();
+        assert_eq!(store.load("w").unwrap().roots, [PathBuf::from("/a")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_workspace_folder_that_cannot_be_listed_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(&AppDirs::at(t.path()));
+        assert!(
+            store.untitled_tabs(t.path()).unwrap().is_empty(),
+            "none yet"
+        );
+        store.save(&Workspace::new("w")).unwrap();
+        let mode =
+            |m| std::fs::set_permissions(&store.dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let listed = store.untitled_tabs(t.path());
+        mode(0o755);
+        assert!(listed.is_err());
+    }
+
+    #[test]
+    fn a_workspace_file_that_cannot_be_read_is_never_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(&AppDirs::at(t.path()));
+        let mut ws = Workspace::new("w");
+        store.save(&ws).unwrap();
+        ws.roots.push("/a".into());
+        let file = store.file("w");
+        let aside = file.with_extension("json.broken");
+        std::fs::write(&file, "{ half a file").unwrap();
+        assert!(store.save_merged(&ws, &mut None, false).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ half a file");
+        store.save_merged(&ws, &mut None, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ half a file");
+        assert_eq!(store.load("w").unwrap().roots, ws.roots);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+            mode(0o000).unwrap();
+            ws.roots.push("/b".into());
+            let failed = store.save_merged(&ws, &mut None, true).is_err();
+            mode(0o644).unwrap();
+            assert!(failed && store.load("w").unwrap().roots.len() == 1);
+        }
+    }
+
+    #[test]
+    fn unreadable_history_data_never_costs_the_workspace() {
+        let t = tempfile::tempdir().unwrap();
+        let store = WorkspaceStore::new(&AppDirs::at(t.path()));
+        store.save(&Workspace::new("w")).unwrap();
+        let text = r#"{"name":"w","session":{"tabs":[{"path":"/a.md","spots":[{"editor":null}]}],"closed":3}}"#;
+        std::fs::write(store.file("w"), text).unwrap();
+        let s = store.load("w").expect("still loads").session;
+        assert_eq!((s.tabs.len(), s.closed.len()), (1, 0));
+        assert!(s.tabs[0].spots.is_empty());
+    }
 
     #[test]
     fn settings_overrides_round_trip_and_a_broken_value_loads_as_none() {

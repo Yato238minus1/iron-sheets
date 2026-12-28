@@ -29,6 +29,17 @@ fn cannot_save(path: &Path, error: &str) -> String {
     )
 }
 
+fn save_failed(state: &mut CoreMut<'_>, path: &Path, error: &str) {
+    let msg = cannot_save(path, error);
+    if state.docs.get(path).is_some_and(|d| d.external_change) {
+        state.status.error(msg);
+    } else {
+        state
+            .status
+            .error_with(msg, crate::tr_noop!("Retry"), Command::SaveAll);
+    }
+}
+
 pub fn save_path<U>(state: &mut AppState<U>, path: &Path, announce: bool) -> bool {
     save_path_inner(&mut state.core_mut(), path, announce)
 }
@@ -48,11 +59,7 @@ pub(super) fn save_path_inner(state: &mut CoreMut<'_>, path: &Path, announce: bo
         }
         Ok(false) => true,
         Err(e) => {
-            state.status.error_with(
-                cannot_save(path, &e.to_string()),
-                crate::tr_noop!("Retry"),
-                Command::SaveAll,
-            );
+            save_failed(state, path, &e.to_string());
             false
         }
     }
@@ -180,11 +187,7 @@ pub(super) fn poll_saves_inner(state: &mut CoreMut<'_>) {
                 }
             }
             Some(e) => {
-                state.status.error_with(
-                    cannot_save(&f.path, &e),
-                    crate::tr_noop!("Retry"),
-                    Command::SaveAll,
-                );
+                save_failed(state, &f.path, &e);
                 if f.reopen {
                     state.commands.push(Command::OpenPath {
                         path: f.path,
@@ -226,10 +229,6 @@ pub(super) fn save_all_force_inner(state: &mut CoreMut<'_>) {
     }
 }
 
-pub fn suggested_name<U>(state: &AppState<U>, path: &Path) -> String {
-    suggested_name_parts(&state.docs, path)
-}
-
 pub(super) fn suggested_name_parts(docs: &DocStore, path: &Path) -> String {
     let first = docs
         .get(path)
@@ -245,17 +244,13 @@ pub(super) fn suggested_name_parts(docs: &DocStore, path: &Path) -> String {
         .collect();
     let cleaned = cleaned.trim().trim_end_matches('.').trim().to_string();
     if cleaned.is_empty() {
-        "Untitled".into()
+        tr("Untitled").into()
     } else {
         cleaned
     }
 }
 
-pub(super) fn save_target(
-    dir: &Path,
-    value: &str,
-    keep: Option<&std::ffi::OsStr>,
-) -> Result<PathBuf, String> {
+pub(super) fn save_target(dir: &Path, value: &str, exts: &[String]) -> Result<PathBuf, String> {
     use std::path::Component;
     let value = value.trim().replace('\\', "/");
     let mut target = dir.to_path_buf();
@@ -277,11 +272,10 @@ pub(super) fn save_target(
             target.push(part);
         } else {
             let p = Path::new(part);
-            let ext_ok = keep
-                .is_some_and(|k| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(k)))
-                || p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ")
-                });
+            let ext_ok = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ")
+                    || exts.iter().any(|x| x.eq_ignore_ascii_case(e))
+            });
             target.push(if ext_ok {
                 part.to_string()
             } else {
@@ -346,7 +340,8 @@ fn write_copy(state: &mut CoreMut<'_>, from: &Path, to: &Path) -> bool {
 }
 
 pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, after: AfterSave) {
-    let untitled = state.tabs.is_untitled(from);
+    let untitled =
+        state.tabs.is_untitled(from) && !state.docs.get(from).is_some_and(|d| d.external_change);
     if !untitled && !state.tabs.is_open(from) {
         return;
     }
@@ -368,12 +363,15 @@ pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, 
         ));
         return;
     }
+    let mut moved = false;
     if untitled {
         let Ok(doc) = state.docs.open(from) else {
             state.status.error(tr("Cannot read the untitled note"));
             return;
         };
-        if doc.text.is_empty() {
+        let empty = doc.text.is_empty();
+        moved = save_path_inner(state, from, false);
+        if moved && empty {
             let made = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -382,17 +380,15 @@ pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, 
                 state.status.error(cannot_save(to, &e.to_string()));
                 return;
             }
-            let _ = std::fs::remove_file(from);
-        } else {
-            if !save_path_inner(state, from, false) {
-                return;
-            }
+            let _ = iron_sheets_core::untitled::remove_empty(from);
+        } else if moved {
             if let Err(e) = iron_sheets_core::untitled::move_file(from, to) {
                 state.status.error(cannot_save(to, &e.to_string()));
                 return;
             }
         }
-    } else if !write_copy(state, from, to) {
+    }
+    if !moved && !write_copy(state, from, to) {
         return;
     }
     if matches!(
@@ -401,7 +397,7 @@ pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, 
     ) {
         state.dialogs.current = None;
     }
-    if untitled {
+    if moved {
         state.docs.rename(from, to);
         state.tabs.rename_path(from, to);
     }
@@ -432,15 +428,22 @@ pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, 
     }
 }
 
+fn has_text(docs: &DocStore, path: &Path) -> bool {
+    match docs.get(path) {
+        Some(d) => !d.text.is_empty(),
+        None => match std::fs::metadata(path) {
+            Ok(m) => m.len() > 0,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        },
+    }
+}
+
 pub(super) fn untitled_with_text(state: &CoreMut<'_>) -> Vec<PathBuf> {
     state
         .tabs
         .tabs
         .iter()
-        .filter(|t| {
-            state.tabs.is_untitled(&t.path)
-                && state.docs.get(&t.path).is_some_and(|d| !d.text.is_empty())
-        })
+        .filter(|t| state.tabs.is_untitled(&t.path) && has_text(state.docs, &t.path))
         .map(|t| t.path.clone())
         .collect()
 }
@@ -473,16 +476,16 @@ pub(super) fn prompt_save_as(
     if let Some(i) = state.tabs.find(&path) {
         execute_core(state, platform, Command::ActivateTab(i));
     }
-    let (name, exts) = if untitled {
-        (
-            suggested_name_parts(state.docs, &path),
-            vec!["md".into(), "typ".into()],
-        )
-    } else {
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-        let ext = path.extension().map(|s| s.to_string_lossy().into_owned());
-        (stem.unwrap_or_default(), ext.into_iter().collect())
-    };
+    if untitled {
+        let hint = suggested_name_parts(state.docs, &path);
+        let dir = PathBuf::new();
+        let action = PromptAction::SaveUntitled { path, dir, after };
+        super::files::name_prompt(state, want, &hint, action);
+        return;
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let ext = path.extension().map(|s| s.to_string_lossy().into_owned());
+    let (name, exts): (_, Vec<_>) = (stem.unwrap_or_default(), ext.into_iter().collect());
     let (dirs, sel) = folder_choices(state, want);
     let dir = dirs.get(sel).map(|d| d.1.clone()).unwrap_or_default();
     state.dialogs.prompt_in_folders(
@@ -567,14 +570,14 @@ pub(super) fn save_folders<'a>(
 }
 
 pub(super) fn save_as_dirs(cwd: std::io::Result<PathBuf>) -> Vec<(String, PathBuf)> {
-    if let Ok(d) = cwd {
-        return vec![(tr("Current folder").into(), d)];
-    }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|h| !h.is_empty());
-    home.map(|h| (tr("Home folder").into(), PathBuf::from(h)))
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let cwd = cwd.ok().filter(|d| Some(d) != home.as_ref());
+    home.map(|h| (tr("Home folder").into(), h))
         .into_iter()
+        .chain(cwd.map(|d| (tr("Current folder").into(), d)))
         .collect()
 }
 
@@ -609,64 +612,162 @@ pub(super) fn keep_mine(state: &mut CoreMut<'_>, p: &Path) {
     }
 }
 
+fn session_kept(state: &CoreMut<'_>) -> bool {
+    state.config.restore_session && !state.instance.session_elsewhere
+}
+
+fn note_line(state: &CoreMut<'_>, path: &Path) -> String {
+    if !state.tabs.is_untitled(path) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return name.unwrap_or_default();
+    }
+    let title = untitled_title(path);
+    let text = state.docs.get(path).map(|d| d.text.as_str());
+    match text.and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty())) {
+        Some(l) => format!("{title}: {}", l.chars().take(60).collect::<String>()),
+        None => title,
+    }
+}
+
+fn add_names<'a>(
+    state: &CoreMut<'_>,
+    message: &mut String,
+    mut notes: impl Iterator<Item = &'a PathBuf>,
+) {
+    for p in notes.by_ref().take(10) {
+        message.push('\n');
+        message.push_str(&note_line(state, p));
+    }
+    if notes.next().is_some() {
+        message.push_str("\n…");
+    }
+}
+
+fn is_stuck(docs: &DocStore, path: &Path) -> bool {
+    docs.get(path)
+        .is_some_and(|d| d.external_change || d.save_error.is_some())
+}
+
+pub(super) fn ask_unsaved(
+    state: &mut CoreMut<'_>,
+    question: &str,
+    go_on: Command,
+    discard: Command,
+) {
+    let mut dirty = state.docs.dirty_paths();
+    dirty.sort_by_key(|p| (!is_stuck(state.docs, p), p.clone()));
+    let mut message = question.to_string();
+    add_names(state, &mut message, dirty.iter());
+    let next = match dirty.into_iter().next().filter(|p| is_stuck(state.docs, p)) {
+        Some(path) => {
+            message.push('\n');
+            message.push_str(&fill(
+                tr("{name} was changed elsewhere or cannot be saved; \"Save\" opens it."),
+                &[("name", &note_line(state, &path))],
+            ));
+            Command::OpenPath {
+                path,
+                new_tab: true,
+                line: None,
+            }
+        }
+        None => go_on,
+    };
+    state.dialogs.current = Some(Dialog::Unsaved {
+        message,
+        save: vec![Command::SaveAll, next],
+        discard: vec![discard],
+    });
+}
+
 pub(super) fn quit(state: &mut CoreMut<'_>) {
+    state.instance.save_told = false;
     if state.config.autosave {
         save_all_inner(state);
     }
     state.docs.flush();
-    let keep_untitled = state.config.restore_session;
-    let at_risk = if keep_untitled {
-        Vec::new()
-    } else {
-        untitled_with_text(state)
-    };
-    let unsaved = state
-        .docs
-        .dirty_paths()
+    let kept = session_kept(state);
+    let mut at_risk = untitled_with_text(state);
+    if kept {
+        let loaded: Vec<PathBuf> = state.docs.iter().map(|d| d.path.clone()).collect();
+        at_risk = loaded
+            .into_iter()
+            .filter(|p| state.tabs.is_untitled(p) && !save_path_inner(state, p, false))
+            .collect();
+    }
+    let dirty = state.docs.dirty_paths();
+    let unsaved: Vec<&PathBuf> = dirty
         .iter()
-        .any(|p| !state.tabs.is_untitled(p));
-    if !unsaved && at_risk.is_empty() {
-        state.commands.push(Command::QuitNow);
-    } else {
-        let mut save = vec![Command::SaveAll];
-        save.push(match at_risk.first() {
-            Some(p) => Command::SaveAs {
-                path: p.clone(),
-                after: AfterSave::Quit,
-            },
-            None => Command::Quit,
-        });
-        let message = if at_risk.is_empty() {
-            tr("You have unsaved changes. Save before quitting?")
+        .filter(|p| !state.tabs.is_untitled(p))
+        .collect();
+    let conflict = |p: &Path| state.docs.get(p).is_some_and(|d| d.external_change);
+    let (stuck, others): (Vec<&PathBuf>, Vec<_>) =
+        unsaved.iter().partition(|p| is_stuck(state.docs, p));
+    at_risk.extend(stuck.into_iter().cloned());
+    at_risk.sort_by_key(|p| !conflict(p));
+    let Some(first) = at_risk.first() else {
+        if unsaved.is_empty() {
+            crate::instances::ask_parked(state);
         } else {
-            tr(
-                "Untitled notes are not kept because \"Restore session\" is off. Save before quitting?",
-            )
-        };
-        state.dialogs.current = Some(Dialog::Unsaved {
-            message: message.into(),
-            save,
-            discard: vec![Command::QuitNow],
+            state.dialogs.current = Some(Dialog::Unsaved {
+                message: tr("You have unsaved changes. Save before quitting?").into(),
+                save: vec![Command::SaveAll, Command::Quit],
+                discard: vec![Command::QuitNow],
+            });
+        }
+        return;
+    };
+    let mut message = if conflict(first) {
+        tr("Another program or window changed these notes. Save yours under another name before quitting?")
+    } else if kept || is_stuck(state.docs, first) {
+        tr("These notes could not be saved. Save them somewhere else before quitting?")
+    } else if !state.config.restore_session {
+        tr("Untitled notes are not kept because \"Restore session\" is off. Save before quitting?")
+    } else {
+        tr("The untitled notes of this window are not kept. Save before quitting?")
+    }
+    .to_string();
+    add_names(state, &mut message, at_risk.iter());
+    if !others.is_empty() {
+        message.push('\n');
+        message.push_str(tr("Also unsaved:"));
+        add_names(state, &mut message, others.into_iter());
+    }
+    let mut save = vec![Command::SaveAll];
+    if !state.tabs.is_open(first) {
+        save.push(Command::OpenPath {
+            path: first.clone(),
+            new_tab: true,
+            line: None,
         });
     }
+    save.push(Command::SaveAs {
+        path: first.clone(),
+        after: AfterSave::Quit,
+    });
+    state.dialogs.current = Some(Dialog::Unsaved {
+        message,
+        save,
+        discard: vec![Command::QuitNow],
+    });
 }
 
 pub(super) fn quit_now(state: &mut CoreMut<'_>, platform: &mut dyn Platform) {
-    let untitled: Vec<usize> = (0..state.tabs.tabs.len())
-        .filter(|&i| state.tabs.is_untitled(&state.tabs.tabs[i].path))
-        .collect();
-    if state.config.restore_session {
-        for i in untitled {
-            let p = state.tabs.tabs[i].path.clone();
-            save_path_inner(state, &p, false);
-        }
-    } else {
-        for i in untitled.into_iter().rev() {
-            do_close(state, i, true);
-        }
+    if !state.instance.save_told && !state.flush_session() {
+        state.instance.save_told = true;
+        super::workspace::ask_unstored(state, tr("Quit anyway"), Command::QuitNow);
+        return;
     }
     state.docs.drop_chains();
     state.docs.flush();
+    if !session_kept(state) {
+        for i in (0..state.tabs.tabs.len()).rev() {
+            if state.tabs.is_untitled(&state.tabs.tabs[i].path) {
+                do_close(state, i, true);
+            }
+        }
+        files::finish_trash(state);
+    }
     *state.quit_ok = true;
     platform.close_window();
 }

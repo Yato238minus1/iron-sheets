@@ -1,8 +1,10 @@
 use crate::platform::Waker;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use iron_sheets_core::textio::{self, LineEnding};
+use iron_sheets_core::untitled::remove_empty;
+use std::cell::Cell;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -14,7 +16,30 @@ pub(crate) struct SaveJob {
     pub version: u64,
     pub mkdir: bool,
     pub remove: bool,
+    pub expect: Option<Expect>,
+    pub lock: Option<Box<Path>>,
     pub hist: Option<Box<crate::undo_store::HistJob>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Expect {
+    pub mtime: Option<SystemTime>,
+    pub len: usize,
+    pub hash: u64,
+}
+
+impl Expect {
+    fn changed(self, path: &Path) -> bool {
+        let missing = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        match std::fs::metadata(path).and_then(|m| m.modified()) {
+            Err(e) => !missing(&e),
+            Ok(now) if self.mtime == Some(now) => false,
+            Ok(_) => match textio::load_text(path) {
+                Ok(l) => l.text.len() != self.len || hash_text(&l.text) != self.hash,
+                Err(e) => !missing(&e),
+            },
+        }
+    }
 }
 
 pub(crate) struct SaveDone {
@@ -23,6 +48,7 @@ pub(crate) struct SaveDone {
     pub len: usize,
     pub hash: u64,
     pub result: io::Result<Option<SystemTime>>,
+    pub conflict: bool,
     pub hist_error: Option<String>,
 }
 
@@ -33,16 +59,35 @@ pub(crate) fn hash_text(s: &str) -> u64 {
     h.finish()
 }
 
-pub(crate) fn run(job: SaveJob) -> SaveDone {
-    let result = if job.remove {
-        match std::fs::remove_file(&job.path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(None),
+fn write(job: &SaveJob, conflict: &Cell<bool>) -> io::Result<Option<SystemTime>> {
+    let check = || {
+        conflict.set(job.expect.is_some_and(|e| e.changed(&job.path)));
+        if conflict.get() {
+            return Err(io::Error::other(crate::i18n::tr(
+                "the file was changed by another program",
+            )));
         }
-    } else {
-        let dir = job.path.parent().filter(|_| job.mkdir);
-        dir.map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| textio::save_text(&job.path, &job.text, job.ending, job.bom))
+        Ok(())
+    };
+    if job.remove {
+        if !remove_empty(&job.path)? {
+            textio::write_checked(&job.path, b"", check)?;
+            remove_empty(&job.path)?;
+        }
+        return Ok(None);
+    }
+    if let Some(dir) = job.path.parent().filter(|_| job.mkdir) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let bytes = textio::encode_text(&job.text, job.ending, job.bom);
+    textio::write_checked(&job.path, &bytes, check)
+}
+
+pub(crate) fn run(job: SaveJob) -> SaveDone {
+    let conflict = Cell::new(false);
+    let result = match &job.lock {
+        Some(l) => iron_sheets_core::instance::locked(l, || write(&job, &conflict)),
+        None => write(&job, &conflict),
     };
     let hist_error = match (&job.hist, &result) {
         (Some(h), Ok(mtime)) => crate::undo_store::write(h, &job.path, &job.text, *mtime)
@@ -52,6 +97,7 @@ pub(crate) fn run(job: SaveJob) -> SaveDone {
     };
     SaveDone {
         hist_error,
+        conflict: conflict.get(),
         len: job.text.len(),
         hash: hash_text(&job.text),
         path: job.path,
@@ -62,12 +108,12 @@ pub(crate) fn run(job: SaveJob) -> SaveDone {
 
 pub(crate) enum Job {
     Save(SaveJob),
-    Check(PathBuf),
+    Check(PathBuf, Option<Expect>),
 }
 
 pub(crate) enum Done {
     Saved(SaveDone),
-    Checked(PathBuf, Option<SystemTime>),
+    Checked(PathBuf, Option<SystemTime>, bool),
 }
 
 #[derive(Default)]
@@ -87,8 +133,8 @@ impl Saver {
         }
     }
 
-    pub fn check(&mut self, path: PathBuf, waker: &Arc<dyn Waker>) -> bool {
-        self.push(Job::Check(path), waker).is_ok()
+    pub fn check(&mut self, path: PathBuf, expect: Option<Expect>, waker: &Arc<dyn Waker>) -> bool {
+        self.push(Job::Check(path, expect), waker).is_ok()
     }
 
     fn push(&mut self, job: Job, waker: &Arc<dyn Waker>) -> Result<(), Job> {
@@ -106,9 +152,10 @@ impl Saver {
                     for job in jobs {
                         let done = match job {
                             Job::Save(j) => Done::Saved(run(j)),
-                            Job::Check(p) => {
+                            Job::Check(p, expect) => {
                                 let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
-                                Done::Checked(p, m)
+                                let changed = expect.is_none_or(|e| e.changed(&p));
+                                Done::Checked(p, m, changed)
                             }
                         };
                         if done_tx.send(done).is_err() {
@@ -144,5 +191,66 @@ impl Drop for Saver {
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_two_windows_that_save_at_once_one_wins_and_one_is_told() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("n.md");
+        for _ in 0..40 {
+            std::fs::write(&p, "base").unwrap();
+            let gate = std::sync::Barrier::new(2);
+            let save = |text: &str| {
+                let job = SaveJob {
+                    expect: Some(Expect {
+                        mtime: None,
+                        len: 4,
+                        hash: hash_text("base"),
+                    }),
+                    lock: Some(t.path().join("lock").into()),
+                    path: p.clone(),
+                    text: text.into(),
+                    ending: LineEnding::Lf,
+                    bom: false,
+                    version: 1,
+                    mkdir: false,
+                    remove: false,
+                    hist: None,
+                };
+                gate.wait();
+                run(job)
+            };
+            let (a, b) = std::thread::scope(|s| {
+                let a = s.spawn(|| save("one"));
+                let b = s.spawn(|| save("two"));
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            assert!(a.conflict != b.conflict && a.result.is_ok() != b.result.is_ok());
+            let kept = if b.conflict { "one" } else { "two" };
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), kept);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_a_conflict_and_a_missing_one_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("n.md");
+        let e = Expect {
+            mtime: None,
+            len: 4,
+            hash: hash_text("mine"),
+        };
+        assert!(!e.changed(&p));
+        std::fs::write(&p, "mine").unwrap();
+        assert!(!e.changed(&p), "the text we know");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(e.changed(&p));
     }
 }

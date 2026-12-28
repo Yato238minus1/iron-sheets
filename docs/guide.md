@@ -20,7 +20,7 @@ Details, limits and measurements per feature: [features.md](features.md). What e
 
 A config file that sets `module_kanban`, `module_git` or `module_calendar` (or `newtab_quotes`) still loads in a build without that feature; the setting is ignored.
 
-Folders given on the command line become roots of the current workspace; files open as tabs. Config, workspaces and the session live in the platform config folder (override with `IRON_SHEETS_HOME`). If the app crashes or cannot start, it says so in a message and the reason is in `crash.log` in the platform cache folder (kept on this computer, at most about 256 KB).
+Folders given on the command line become roots of the current workspace; files open as tabs, in the window used last when iron sheets runs already (`--new-window` or `--workspace NAME` start a new one). Config, workspaces and the session live in the platform config folder (override with `IRON_SHEETS_HOME`). If the app crashes or cannot start, it says so in a message and the reason is in `crash.log` in the platform cache folder (kept on this computer, at most about 256 KB).
 
 Linux desktop install: `scripts/install-linux.sh` installs the binary, the desktop entry (`assets/iron-sheets.desktop`) and the icons (`assets/icon.{png,svg}`) to `~/.local`, so launchers and Wayland task bars pick up the app and its icon. Set `PREFIX` / `DESTDIR` for system-wide or package installs (e.g. `PREFIX=/usr DESTDIR="$pkgdir" scripts/install-linux.sh`), or pass `--uninstall` to remove it.
 
@@ -61,7 +61,7 @@ Inline HTML (module "Inline HTML", Settings > Modules, on by default): `<kbd>Ctr
 Instead of the usual `()[]`, `[[]]` is also supported. Hovering with CTRL also shows a popup to the linked file.
 
 ### iron-sheets links
-"Copy iron-sheets link" (file tree context menu, editor context menu, palette `file.copy_app_link`) copies a link such as `iron-sheets://open?root=Notes&path=Projects/Plan.md&line=12`: the name of the workspace folder (its name on disk, not a label given to it in the workspace), the path inside it (always `/`, percent-encoded) and, from the editor or palette, the caret's line. Someone with a workspace folder of the same name and the same layout opens the same note with it, wherever the folder is on their disk. A `#Heading` at the end opens at that heading instead of a line. A tab's right-click menu has "Copy iron-sheets link" (without a line) and "Reveal in file tree" too. Such a link opens when clicked in a note (`[text](iron-sheets://open?...)`, `<iron-sheets://open?...>`; `iron-sheets:open?...` and a trailing `/` after `open` work too) or passed on the command line (`iron-sheets --open-link "iron-sheets://open?..."`, which takes nothing else, or as a plain argument; in the workspace that would open anyway). A missing folder or file is a notice with the next step (add the folder, show the folder); a path with `..` or an absolute path is refused. To open them from a browser or another program, press Settings > General > "Register iron-sheets links" once: on Windows it writes `HKCU\Software\Classes\iron-sheets` (current user only), on Linux `~/.local/share/applications/iron-sheets-links.desktop` plus `xdg-mime default`. Nothing is registered without that button; "Unregister" next to it removes the registration again (the desktop file, or the registry key; only while links open in this program, another program's registration is left alone), and the line below the buttons says where such links open now (this program, another program with its command, or not registered; checked in the background when the row is shown). A link opened from outside while iron sheets runs goes to the running program (it opens there and its window is raised; the second process exits at once); only when none runs does it start a new one. The running program listens on a loopback port named, with a random token, in the file `link-handoff` of its cache folder. Limits: [issues/appcore-applink-limits.md](issues/appcore-applink-limits.md).
+"Copy iron-sheets link" (file tree context menu, editor context menu, palette `file.copy_app_link`) copies a link such as `iron-sheets://open?root=Notes&path=Projects/Plan.md&line=12`: the name of the workspace folder (its name on disk, not a label given to it in the workspace), the path inside it (always `/`, percent-encoded) and, from the editor or palette, the caret's line. Someone with a workspace folder of the same name and the same layout opens the same note with it, wherever the folder is on their disk. A `#Heading` at the end opens at that heading instead of a line. A tab's right-click menu has "Copy iron-sheets link" (without a line) and "Reveal in file tree" too. Such a link opens when clicked in a note (`[text](iron-sheets://open?...)`, `<iron-sheets://open?...>`; `iron-sheets:open?...` and a trailing `/` after `open` work too) or passed on the command line (`iron-sheets --open-link "iron-sheets://open?..."`, which takes nothing else, or as a plain argument; in the workspace that would open anyway). A missing folder or file is a notice with the next step (add the folder, show the folder); a path with `..` or an absolute path is refused. To open them from a browser or another program, press Settings > General > "Register iron-sheets links" once: on Windows it writes `HKCU\Software\Classes\iron-sheets` (current user only), on Linux `~/.local/share/applications/iron-sheets-links.desktop` plus `xdg-mime default`. Nothing is registered without that button; "Unregister" next to it removes the registration again (the desktop file, or the registry key; only while links open in this program, another program's registration is left alone), and the line below the buttons says where such links open now (this program, another program with its command, or not registered; checked in the background when the row is shown). A link or file opened from outside while iron sheets runs goes to the running program, with several windows to the one that had the focus last (it opens there and its window is raised; the second process exits at once); only when none runs does it start a new one. Each running program listens on a loopback port named, with a random token, in a file in the folder `instances` of its cache folder. Limits: [issues/appcore-applink-limits.md](issues/appcore-applink-limits.md).
 
 **Restart.** "Restart iron sheets" (palette `app.restart`, no default key; bind one in Settings > Keyboard) quits like Quit (unsaved notes are saved or asked about; cancelling that question cancels the restart) and then starts the same program file with the same command-line arguments (except `--open-link` and its link). When the program file cannot be found the app stays open and says so in the status bar.
 
@@ -355,6 +355,27 @@ not enough; after 10 wrong passwords in a minute everyone has to wait, longer ea
 to update). The host passes edits between the guests. A guest's new notes, renames and deletes are not sent (see
 [issues/appcore-collab-folder-shares.md](issues/appcore-collab-folder-shares.md)).
 
+## Workspaces and windows
+
+"Switch workspace..." (Ctrl+R, Workspace menu, palette) lists the workspaces; the open one is marked. Each workspace keeps
+its tabs, layout, the Back / Forward history of every tab with caret and scroll, and its closed tabs (Ctrl+Shift+T),
+also after a restart (with "Restore session" off: until the program ends).
+
+"Open workspace in new window..." starts a second iron sheets on a workspace. Settings and folder lists changed in
+several windows are merged when they are saved; a window sees the settings of another one at its next start. A second
+window on the *same* workspace starts with an empty tab and shows "(second window)" in the status bar: its tabs are not
+kept, and it asks about untitled notes when it closes. When the first window is gone it offers "Open its tabs". A note
+open in two windows is never overwritten unasked, not even with Ctrl+S: the later one shows "Changed on disk" with Reload
+and Keep mine. An untitled note is open in one window only. A workspace shown in another window cannot be renamed or
+deleted. A link or file opened from outside goes to the window used last; on Wayland that window is only marked as
+wanting attention.
+
+**Untitled notes** that were not opened or changed for 30 app starts are listed in a question at start: Open, Keep, Move
+to trash, or ask at the next start. Nothing with text is moved without that answer. Notes that are in
+no saved session, for example after a crash of a second window, are offered at the next start. A discarded untitled note
+goes to the trash. Settings > General > "Ask about
+unused untitled notes after" sets the number (0 = never) and "Counted in" switches from app starts to days.
+
 ## Shortcuts
 
 Naming dialogs (new note, new folder, save an untitled note, rename) share one layout: a name field, a faint default
@@ -371,6 +392,7 @@ AltGr counts as Ctrl+Alt for shortcuts on every platform (the app adds Ctrl+Alt 
 |---|---|
 | Ctrl+O | Quick open (type `>` for commands, `#` for tags) |
 | Ctrl+P | Command palette |
+| Ctrl+R | Switch workspace: type to filter, Enter switches, Ctrl+Enter opens it in a new window |
 | Ctrl+Alt+O | Search file names and note contents in one list (file matches first, then each matching line) |
 | Ctrl+N | New note (the name field starts empty and shows `Untitled` faintly, used when you confirm it empty; the box next to it picks the extension: the list from Settings > Files > "New note extensions", default md, typ, txt; "Other extension" + `+` adds one to that list; the last one used is preselected; a typed known extension such as `x.typ` wins) |
 | Ctrl+S | Save |

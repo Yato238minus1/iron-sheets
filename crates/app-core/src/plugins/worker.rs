@@ -568,12 +568,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), HostError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| HostError::Unavailable)?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|_| HostError::Unavailable)?;
-    std::fs::rename(&tmp, path).map_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-        HostError::Unavailable
-    })
+    iron_sheets_core::textio::atomic_write(path, bytes).map_err(|_| HostError::Unavailable)
 }
 
 fn read_bounded(path: &Path, cap: usize) -> Result<Vec<u8>, HostError> {
@@ -639,21 +634,23 @@ fn kv_set(dir: &Path, key: &str, value: serde_json::Value) -> Result<Answer, Hos
     if key.is_empty() || key.len() > 128 || key.chars().any(char::is_control) {
         return Err(HostError::BadRequest);
     }
-    let mut map = load_kv_map(dir)?;
-    if value.is_null() {
-        map.remove(key);
-    } else {
-        if !map.contains_key(key) && map.len() >= MAX_KV_KEYS {
+    iron_sheets_core::instance::locked(&dir.join("kv.lock"), || {
+        let mut map = load_kv_map(dir)?;
+        if value.is_null() {
+            map.remove(key);
+        } else {
+            if !map.contains_key(key) && map.len() >= MAX_KV_KEYS {
+                return Err(HostError::TooLarge);
+            }
+            map.insert(key.to_string(), value);
+        }
+        let bytes = serde_json::to_vec(&map).map_err(|_| HostError::BadRequest)?;
+        if bytes.len() > MAX_STATE {
             return Err(HostError::TooLarge);
         }
-        map.insert(key.to_string(), value);
-    }
-    let bytes = serde_json::to_vec(&map).map_err(|_| HostError::BadRequest)?;
-    if bytes.len() > MAX_STATE {
-        return Err(HostError::TooLarge);
-    }
-    atomic_write(&dir.join("kv.json"), &bytes)?;
-    Ok(Answer::Done)
+        atomic_write(&dir.join("kv.json"), &bytes)?;
+        Ok(Answer::Done)
+    })
 }
 
 fn kv_list(dir: &Path) -> Result<Answer, HostError> {
@@ -2311,5 +2308,26 @@ pub fn run(rx: Receiver<Job>, tx: Sender<Msg>, waker: Arc<dyn Waker>, sp: Spawn)
         if std::mem::take(&mut w.sent) {
             waker.wake();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_set_by_two_windows_at_once_are_all_kept() {
+        let t = tempfile::tempdir().unwrap();
+        std::thread::scope(|s| {
+            for w in 0..4 {
+                let dir = t.path();
+                s.spawn(move || {
+                    for i in 0..20 {
+                        assert!(kv_set(dir, &format!("{w}-{i}"), i.into()).is_ok());
+                    }
+                });
+            }
+        });
+        assert_eq!(load_kv_map(t.path()).map(|m| m.len()).ok(), Some(80));
     }
 }

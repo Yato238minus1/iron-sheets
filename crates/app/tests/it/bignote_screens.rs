@@ -246,9 +246,11 @@ fn after_a_resize_the_heights_settle_without_input_and_repaints_stop() {
     h.set_size(egui::vec2(700.0, 720.0));
     h.step();
     let frames = quiet(&mut h);
+    let got = rows(&mut h) as f32;
+    drop(h);
     let mut fresh = open(700.0);
     quiet(&mut fresh);
-    let (got, want) = (rows(&mut h) as f32, rows(&mut fresh) as f32);
+    let want = rows(&mut fresh) as f32;
     eprintln!("after the resize: {frames} frames, rows {got} vs {want} opened at that width");
     assert!(
         (got - want).abs() < want * 0.02,

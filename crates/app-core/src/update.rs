@@ -142,7 +142,7 @@ pub fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
         Op::Restart => {
             if let Phase::Ready(exe) = &st.update.phase {
                 let exe = exe.clone();
-                crate::restart::request(st, exe, Vec::new());
+                crate::restart::request(st, exe);
             }
         }
     }
