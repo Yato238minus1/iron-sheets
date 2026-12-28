@@ -33,7 +33,7 @@ pub struct TreeEntry {
 #[derive(Debug, Clone)]
 pub struct TreeRow {
     pub depth: u16,
-    pub entry: TreeEntry,
+    pub entry: Arc<TreeEntry>,
     pub expanded: bool,
     pub is_root: bool,
     pub skeleton: bool,
@@ -42,7 +42,7 @@ pub struct TreeRow {
     pub empty: bool,
 }
 
-pub fn folder_note<'a>(dir_name: &str, children: &'a [TreeEntry]) -> Option<&'a Path> {
+pub fn folder_note<'a>(dir_name: &str, children: &'a [Arc<TreeEntry>]) -> Option<&'a Path> {
     let mut found = None;
     for e in children.iter().filter(|e| {
         !e.is_dir
@@ -75,12 +75,12 @@ fn note_row(depth: u16, note: RowNote) -> TreeRow {
 fn skeleton_row(depth: u16) -> TreeRow {
     TreeRow {
         depth,
-        entry: TreeEntry {
+        entry: Arc::new(TreeEntry {
             name: String::new(),
             path: PathBuf::new(),
             is_dir: false,
             kind: FileKind::Other,
-        },
+        }),
         expanded: false,
         is_root: false,
         skeleton: true,
@@ -248,7 +248,7 @@ fn kind_from_u8(v: u8) -> Option<FileKind> {
     }
 }
 
-fn entries_content_hash(entries: &[TreeEntry]) -> u64 {
+fn entries_content_hash(entries: &[Arc<TreeEntry>]) -> u64 {
     let mut h = DetHasher::new();
     h.write_u64(entries.len() as u64);
     for e in entries {
@@ -335,7 +335,7 @@ pub fn read_dir_sorted(
     dir: &Path,
     show_hidden: bool,
     sort: TreeSort,
-) -> io::Result<Vec<TreeEntry>> {
+) -> io::Result<Vec<Arc<TreeEntry>>> {
     read_dir_sorted_filtered(dir, show_hidden, true, &ExcludeSet::default(), "", sort)
 }
 
@@ -346,7 +346,7 @@ pub fn read_dir_sorted_filtered(
     excludes: &ExcludeSet,
     rel_base: &str,
     sort: TreeSort,
-) -> io::Result<Vec<TreeEntry>> {
+) -> io::Result<Vec<Arc<TreeEntry>>> {
     read_dir_with_meta(
         dir,
         (show_hidden, false),
@@ -386,7 +386,7 @@ fn read_dir_with_meta(
     excludes: &ExcludeSet,
     rel_base: &str,
     sort: TreeSort,
-) -> io::Result<(Vec<TreeEntry>, DirMeta)> {
+) -> io::Result<(Vec<Arc<TreeEntry>>, DirMeta)> {
     let dir_mtime_ms = std::fs::metadata(dir)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -469,7 +469,7 @@ fn read_dir_with_meta(
                 .then_with(|| a.name.cmp(&b.name))
         })
     });
-    let entries: Vec<TreeEntry> = v.into_iter().map(|(.., e)| e).collect();
+    let entries: Vec<Arc<TreeEntry>> = v.into_iter().map(|(.., e)| Arc::new(e)).collect();
     let content_hash = entries_content_hash(&entries);
     Ok((
         entries,
@@ -502,7 +502,7 @@ enum LoadPriority {
 enum LoadOutcome {
     Unchanged,
     Loaded {
-        entries: Vec<TreeEntry>,
+        entries: Vec<Arc<TreeEntry>>,
         meta: DirMeta,
         missing: bool,
         error: Option<String>,
@@ -897,7 +897,7 @@ pub struct TreeModel {
     unfocused_expanded: Option<HashSet<PathBuf>>,
     expanded_hash: u64,
     sorted_expanded: OnceLock<Vec<PathBuf>>,
-    children: HashMap<PathBuf, Vec<TreeEntry>>,
+    children: HashMap<PathBuf, Vec<Arc<TreeEntry>>>,
     errors: HashMap<PathBuf, String>,
     dir_meta: FxHashMap<PathBuf, DirMeta>,
     rows: Vec<TreeRow>,
@@ -1104,7 +1104,7 @@ impl TreeModel {
             return 0;
         }
         let mut total_entries = 0usize;
-        let mut validated: Vec<(PathBuf, Vec<TreeEntry>, DirMeta)> =
+        let mut validated: Vec<(PathBuf, Vec<Arc<TreeEntry>>, DirMeta)> =
             Vec::with_capacity(snap.dirs.len());
         let mut any_young = false;
         for cd in snap.dirs {
@@ -1120,12 +1120,12 @@ impl TreeModel {
                 if !ce.is_dir && kind != FileKind::from_path(Path::new(&ce.path)) {
                     return 0;
                 }
-                entries.push(TreeEntry {
+                entries.push(Arc::new(TreeEntry {
                     name: ce.name,
                     path: PathBuf::from(ce.path),
                     is_dir: ce.is_dir,
                     kind,
-                });
+                }));
             }
             if entries_content_hash(&entries) != cd.content_hash {
                 return 0;
@@ -1312,7 +1312,7 @@ impl TreeModel {
     }
 
     pub fn cache_snapshot(&self) -> Option<(u64, TreeCacheSnapshot)> {
-        let (hash, dirs) = self.collect_cache_dirs(true);
+        let (hash, dirs) = self.collect_cache_dirs(false);
         if dirs.is_empty() && self.last_persisted_hash.is_none() {
             return None;
         }
@@ -1327,7 +1327,7 @@ impl TreeModel {
                 saved_at_ms: now_ms(),
                 config_hash: self.config_hash(),
                 roots_hash: self.roots_hash(),
-                dirs,
+                dirs: self.collect_cache_dirs(true).1,
             },
         ))
     }
@@ -1718,7 +1718,7 @@ impl TreeModel {
         n
     }
 
-    fn shown_children(&mut self, dir: &Path) -> Vec<TreeEntry> {
+    fn shown_children(&mut self, dir: &Path) -> Vec<Arc<TreeEntry>> {
         let mut kids = self.children.get(dir).cloned().unwrap_or_default();
         if self.folder_note_hide {
             if let Some(n) = self.folder_note_of(dir) {
@@ -1728,14 +1728,15 @@ impl TreeModel {
         kids
     }
 
-    fn entry_row(&mut self, depth: u16, entry: TreeEntry) -> TreeRow {
+    fn entry_row(&mut self, depth: u16, entry: Arc<TreeEntry>) -> TreeRow {
         let expanded = entry.is_dir && self.expanded.contains(&entry.path);
         let folder_note = if entry.is_dir {
             self.folder_note_of(&entry.path)
         } else {
             None
         };
-        let empty = !expanded
+        let empty = entry.is_dir
+            && !expanded
             && !self.errors.contains_key(&entry.path)
             && self.children.get(&entry.path).is_some_and(|c| {
                 c.iter()
@@ -1887,7 +1888,7 @@ impl TreeModel {
                 let expanded = self.expanded.contains(&r);
                 out.push(TreeRow {
                     depth: 0,
-                    entry: Self::root_entry(&r),
+                    entry: Arc::new(Self::root_entry(&r)),
                     expanded,
                     is_root: true,
                     skeleton: false,
@@ -1933,7 +1934,8 @@ impl TreeModel {
     }
 
     pub fn loaded_files(&self) -> impl Iterator<Item = &TreeEntry> {
-        self.children.values().flatten().filter(|e| !e.is_dir)
+        let all = self.children.values().flatten();
+        all.map(|e| &**e).filter(|e| !e.is_dir)
     }
 
     pub fn toggle(&mut self, path: &Path) {
@@ -2261,13 +2263,14 @@ mod tests {
         let mut dirs = Vec::new();
         for d in 0..n_dirs {
             let dir = root.join(format!("dir{d:03}"));
-            let entries: Vec<TreeEntry> = (0..per_dir)
+            let entries: Vec<Arc<TreeEntry>> = (0..per_dir)
                 .map(|i| TreeEntry {
                     name: format!("note {i:03}.md"),
                     path: dir.join(format!("note {i:03}.md")),
                     is_dir: false,
                     kind,
                 })
+                .map(Arc::new)
                 .collect();
             let entries_c = entries
                 .iter()
@@ -2447,8 +2450,8 @@ mod tests {
             .collect()
     }
 
-    fn entry(name: &str, is_dir: bool) -> TreeEntry {
-        TreeEntry {
+    fn entry(name: &str, is_dir: bool) -> Arc<TreeEntry> {
+        Arc::new(TreeEntry {
             name: name.into(),
             path: PathBuf::from("/r/Foo").join(name),
             is_dir,
@@ -2457,7 +2460,7 @@ mod tests {
             } else {
                 FileKind::from_path(Path::new(name))
             },
-        }
+        })
     }
 
     #[test]
@@ -2712,7 +2715,7 @@ mod tests {
             read_dir_sorted(t.path(), false, TreeSort { key, desc })
                 .unwrap()
                 .into_iter()
-                .map(|e| e.name)
+                .map(|e| e.name.clone())
                 .collect()
         };
         assert_eq!(
@@ -3318,12 +3321,12 @@ mod tests {
                 seq: 999,
                 dir: r.clone(),
                 outcome: LoadOutcome::Loaded {
-                    entries: vec![TreeEntry {
+                    entries: vec![Arc::new(TreeEntry {
                         name: "stale.md".into(),
                         path: r.join("stale.md"),
                         is_dir: false,
                         kind: FileKind::Markdown,
-                    }],
+                    })],
                     meta: DirMeta {
                         dir_mtime_ms: None,
                         content_hash: 0,

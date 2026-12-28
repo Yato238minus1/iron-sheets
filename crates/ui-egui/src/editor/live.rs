@@ -1999,7 +1999,11 @@ pub(super) fn diagram_look(
     };
     let missing = images.missing(slot, note);
     let below = row_h * missing.len() as f32;
-    match (m.err, m.info) {
+    let info = match m.info {
+        ImgInfo::Failed(_) if m.pending => ImgInfo::Unknown,
+        info => info,
+    };
+    match (m.err, info) {
         (Some(e), _) | (None, ImgInfo::Failed(e)) => {
             Look::Failed(Arc::from(mermaid::failed_msg(syntax, &e)))
         }

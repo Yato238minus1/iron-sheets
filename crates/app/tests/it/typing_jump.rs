@@ -162,3 +162,30 @@ fn an_unfinished_d2_block_moves_nothing_below() {
         assert_eq!(moves.len(), 1, "{c:?}: {moves:?}");
     }
 }
+
+fn typed_without_a_picture(name: &str, before: &str, fails: &str, renders: &str) {
+    let typed = format!("{fails}{renders}");
+    let keys = type_and_watch(MathSyntax::Typst, (name, before, &typed, "\n```"));
+    for (i, (c, moves)) in keys.iter().enumerate() {
+        let line = i > 0 && keys[i - 1].0 == '\n' && moves.len() == 2 && moves[1] > moves[0];
+        let still = moves.len() == 1 || line;
+        let once = i >= fails.len() && moves.len() == 2;
+        assert!(still || once, "{name}, {c:?}: {moves:?}");
+    }
+    if let Some((_, first)) = keys.get(fails.len()) {
+        assert_eq!(first.len(), 2, "{name}: the picture arrives: {first:?}");
+    }
+}
+
+#[test]
+fn a_mermaid_block_typed_from_nothing_moves_only_for_new_lines_and_pictures() {
+    let empty = "Top\n\n```mermaid\n";
+    typed_without_a_picture("new-mermaid", empty, "grap", "h TD\nA-->B");
+    typed_without_a_picture("new-lines", empty, "gra\np\n", "");
+}
+
+#[cfg(feature = "d2")]
+#[test]
+fn a_d2_block_without_a_picture_moves_only_for_new_lines_and_the_first_one() {
+    typed_without_a_picture("new-d2", "Top\n\n```d2\na: {", "b\nc", "}");
+}

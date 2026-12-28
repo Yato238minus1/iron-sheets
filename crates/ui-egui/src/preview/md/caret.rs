@@ -116,6 +116,9 @@ pub fn locate(
                 src.start..text.get(src.clone())?.trim_end_matches(['\n', '\r']).len() + src.start,
             )?;
             let (mut r, c) = iron_sheets_md::table::cell_at(&tab, at)?;
+            if c >= t.cols.len() {
+                return None;
+            }
             let mut at = at;
             if r == tab.delim {
                 (r, at) = (r - 1, usize::MAX);
@@ -127,8 +130,9 @@ pub fn locate(
             let BlockKind::Table { header, rows, .. } = &b.kind else {
                 return None;
             };
+            let empty = Inlines::default();
             let inl = match row.checked_sub(1) {
-                Some(r) => rows.get(r)?.get(c)?,
+                Some(r) => rows.get(r)?.get(c).unwrap_or(&empty),
                 None => header.get(c)?,
             };
             let at = at.clamp(cell.start, cell.end) - cell.start;
