@@ -76,7 +76,12 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 pub fn trash(path: &Path) -> io::Result<()> {
-    trash::delete(path).map_err(io::Error::other)
+    trash::delete(path).map_err(|e| match e {
+        trash::Error::Unknown { description } | trash::Error::Os { description, .. } => {
+            io::Error::other(description)
+        }
+        e => io::Error::other(e),
+    })
 }
 
 #[cfg(any(
@@ -95,10 +100,20 @@ pub fn restore_from_trash(path: &Path) -> io::Result<()> {
             "a file with this name exists",
         ));
     }
+    let place = |p: &Path| {
+        let dir = p
+            .parent()
+            .map(|d| (d.canonicalize().ok(), d.to_path_buf()))?;
+        Some((dir.0.unwrap_or(dir.1), p.file_name()?.to_os_string()))
+    };
+    let wanted = place(path);
     let item = trash::os_limited::list()
         .map_err(io::Error::other)?
         .into_iter()
-        .filter(|i| i.original_path() == path)
+        .filter(|i| {
+            let from = i.original_path();
+            from == path || (from.file_name() == path.file_name() && place(&from) == wanted)
+        })
         .max_by_key(|i| i.time_deleted)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not in the trash"))?;
     trash::os_limited::restore_all([item]).map_err(io::Error::other)
@@ -131,6 +146,85 @@ fn numbered(name: &str, is_dir: bool, n: u32) -> String {
         }
         _ => format!("{name} ({n})"),
     }
+}
+
+pub fn occupied(to: &Path) -> Option<PathBuf> {
+    std::fs::symlink_metadata(to).ok()?;
+    let name = to.file_name()?;
+    let names: Vec<_> = std::fs::read_dir(to.parent()?)
+        .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    Some(to.with_file_name(spelled(&names, name)))
+}
+
+fn spelled<'a>(names: &'a [std::ffi::OsString], name: &'a std::ffi::OsStr) -> &'a std::ffi::OsStr {
+    if names.iter().any(|n| n == name) {
+        return name;
+    }
+    let lc = name.to_string_lossy().to_lowercase();
+    names
+        .iter()
+        .find(|n| n.to_string_lossy().to_lowercase() == lc)
+        .map_or(name, |n| n)
+}
+
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        same_place(a, b)
+    }
+}
+
+pub fn free_path(to: &Path, is_dir: bool) -> PathBuf {
+    free_path_but(to, is_dir, |_| false)
+}
+
+pub fn free_path_but(to: &Path, is_dir: bool, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let name = to
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (1..10_000)
+        .map(|n| to.with_file_name(numbered(&name, is_dir, n)))
+        .find(|p| std::fs::symlink_metadata(p).is_err() && !taken(p))
+        .unwrap_or_else(|| to.to_path_buf())
+}
+
+pub fn copy_over(from: &Path, to: &Path, progress: &mut dyn FnMut(u64)) -> io::Result<()> {
+    copy_over_with(from, to, progress, &trash)
+}
+
+fn copy_over_with(
+    from: &Path,
+    to: &Path,
+    progress: &mut dyn FnMut(u64),
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    if !std::fs::metadata(from)?.is_file() || to.is_dir() {
+        return Err(invalid("only a file can replace a file"));
+    }
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = format!(".{name}.{}.tmp", std::process::id());
+    let tmp = free_path(&to.with_file_name(tmp), false);
+    copy_file(from, &tmp, progress)?;
+    let res = trash(to).and_then(|()| {
+        rename(&tmp, to).map_err(|e| match restore_from_trash(to) {
+            Ok(()) => e,
+            Err(_) => io::Error::new(e.kind(), format!("{e}; the old file is in the trash")),
+        })
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 fn copy_file(from: &Path, to: &Path, progress: &mut dyn FnMut(u64)) -> io::Result<()> {
@@ -208,6 +302,16 @@ pub fn copy_into(from: &Path, dir: &Path, progress: &mut dyn FnMut(u64)) -> io::
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| invalid("invalid file name"))?;
+    copy_as(from, dir, &name, progress)
+}
+
+pub fn copy_as(
+    from: &Path,
+    dir: &Path,
+    name: &str,
+    progress: &mut dyn FnMut(u64),
+) -> io::Result<PathBuf> {
+    check_name(name)?;
     let md = std::fs::metadata(from)?;
     let is_dir = md.is_dir();
     if !is_dir && !md.is_file() {
@@ -217,7 +321,7 @@ pub fn copy_into(from: &Path, dir: &Path, progress: &mut dyn FnMut(u64)) -> io::
         return Err(invalid("cannot copy a folder into itself"));
     }
     for n in 1..10_000 {
-        let to = dir.join(numbered(&name, is_dir, n));
+        let to = dir.join(numbered(name, is_dir, n));
         let res = if is_dir {
             match std::fs::create_dir(&to) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -320,6 +424,44 @@ mod tests {
         assert!(d3.is_err(), "a folder is never copied into itself");
     }
 
+    #[test]
+    fn a_failed_replace_leaves_both_files_and_no_leftovers() {
+        let t = tempfile::tempdir().unwrap();
+        let (from, dst) = (t.path().join("a.md"), t.path().join("d"));
+        let to = dst.join("a.md");
+        std::fs::create_dir(&dst).unwrap();
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "old").unwrap();
+        let no_trash = |_: &Path| Err(io::Error::other("no trash here"));
+        assert!(copy_over_with(&from, &to, &mut |_| {}, &no_trash).is_err());
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+        assert_eq!((read(&from), read(&to)), ("new".into(), "old".into()));
+        assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 1);
+        let came_back = |p: &Path| std::fs::write(p, "written meanwhile");
+        let e = copy_over_with(&from, &to, &mut |_| {}, &came_back).unwrap_err();
+        assert!(e.to_string().contains("in the trash"), "{e}");
+        assert_eq!(read(&to), "written meanwhile", "never overwritten");
+        assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 1);
+        assert!(copy_over(&dst, &to, &mut |_| {}).is_err(), "no folders");
+        assert!(copy_over(&from, &dst, &mut |_| {}).is_err(), "no folders");
+        assert_eq!(read(&to), "written meanwhile");
+    }
+
+    #[test]
+    fn an_occupied_name_is_found_in_the_spelling_on_disk() {
+        let names = ["Note.md".into(), "other.md".into(), "NOTE.txt".into()];
+        assert_eq!(spelled(&names, "note.md".as_ref()), "Note.md");
+        let both = ["Note.md".into(), "note.md".into()];
+        assert_eq!(spelled(&both, "note.md".as_ref()), "note.md");
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        assert_eq!(occupied(&p), None);
+        assert_eq!(free_path(&p, false), p);
+        std::fs::write(&p, "").unwrap();
+        assert_eq!(occupied(&p), Some(p.clone()));
+        assert_eq!(free_path(&p, false), t.path().join("a (2).md"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn copy_into_skips_broken_links_and_fifos() {
@@ -345,5 +487,20 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_under_a_linked_folder_comes_back_from_the_trash() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, d.path().join("link")).unwrap();
+        let p = d.path().join("link").join("a.md");
+        std::fs::write(&p, "one").unwrap();
+        trash(&p).unwrap();
+        assert!(!p.exists());
+        restore_from_trash(&p).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "one");
     }
 }

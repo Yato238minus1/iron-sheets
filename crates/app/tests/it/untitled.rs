@@ -769,7 +769,8 @@ fn saving_an_empty_note_asks_like_new_note_in_the_app_language_even_without_fold
         st(&mut h).dialogs.current = None;
         for roots in [true, false] {
             if !roots {
-                st(&mut h).commands.push(Command::RemoveRoot(0));
+                let root = st(&mut h).workspace.roots[0].clone();
+                st(&mut h).commands.push(Command::RemoveRoot(root));
             }
             st(&mut h).commands.push(Command::StartUntitled {
                 text: String::new(),

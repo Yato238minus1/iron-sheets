@@ -41,6 +41,10 @@ setting:Dark mode=dark
 setting:Dark mode=light
 setting:Default fonts and sizes
 setting:Double-click on a table opens its source
+setting:Dropped or pasted name already exists=
+setting:Dropped or pasted name already exists=keep
+setting:Dropped or pasted name already exists=rename
+setting:Dropped or pasted name already exists=replace
 setting:Editor font=
 setting:Editor font=hack
 setting:Editor font=lilex

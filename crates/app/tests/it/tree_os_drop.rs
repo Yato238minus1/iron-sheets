@@ -73,6 +73,9 @@ fn os_files_dropped_on_a_tree_folder_are_copied_there() {
     );
     assert!(src.exists(), "the original stays");
     drop_at(&mut h, journal_row, &src);
+    settle(&mut h);
+    h.get_by_label("Keep both").click();
+    settle(&mut h);
     let second = fx.journal().join("Dropped (2).md");
     wait_for(&mut h, &second);
     assert!(second.exists());
@@ -271,4 +274,60 @@ fn several_os_files_on_the_editor_link_the_workspace_ones_and_open_the_rest() {
         st.tabs.tabs.iter().any(|t| t.path == outside),
         "the outside file opens"
     );
+}
+
+fn dialog_open(h: &mut H) -> bool {
+    h.state_mut().app().state.dialogs.current.is_some()
+}
+
+#[test]
+fn a_taken_name_dropped_on_the_tree_asks_and_the_choice_is_carried_out() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));
+    settle(&mut h);
+    let outside = fx.dir.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("mkdir");
+    let src = outside.join("2024-01-02.md");
+    std::fs::write(&src, "# Other day\n").expect("write");
+    let there = fx.journal().join("2024-01-02.md");
+    let before = std::fs::read_to_string(&there).expect("read");
+    let row = |h: &mut H| {
+        h.get_all_by_label("2024-01-02.md")
+            .next()
+            .expect("row")
+            .rect()
+            .center()
+    };
+    let at = row(&mut h);
+    drop_at(&mut h, at, &src);
+    let t0 = std::time::Instant::now();
+    while !dialog_open(&mut h) && t0.elapsed() < Duration::from_secs(10) {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    settle(&mut h);
+    shot(&mut h, "tree_drop_name_taken");
+    assert!(h.query_by_label("Always use this option").is_some());
+    h.get_by_label("Rename").click();
+    settle(&mut h);
+    shot(&mut h, "tree_drop_name_taken_rename");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    let second = fx.journal().join("2024-01-02 (2).md");
+    wait_for(&mut h, &second);
+    assert_eq!(
+        std::fs::read_to_string(&second).expect("copied"),
+        "# Other day\n"
+    );
+    assert_eq!(std::fs::read_to_string(&there).expect("kept"), before);
+    let count = || std::fs::read_dir(fx.journal()).expect("dir").count();
+    let files = count();
+    let at = row(&mut h);
+    drop_at(&mut h, at, &there);
+    settle(&mut h);
+    assert!(
+        !dialog_open(&mut h),
+        "a drop onto its own folder is no question"
+    );
+    assert_eq!(count(), files);
 }

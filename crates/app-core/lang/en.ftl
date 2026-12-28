@@ -123,8 +123,14 @@ following-name-scroll-or-press-esc = Following { $name }: scroll or press Esc to
 name-a-peer-joined = { $name }: a peer joined
 name-connected-to-the-host = { $name }: connected to the host
 name-could-not-sync-reason = { $name } could not sync: { $reason }
+name-is-not-in-the-file = { $name } is not in the file list: you removed a shared folder of this name before
 name-left-stopped-following = { $name } left: stopped following
 name-n-files-not-taken-in = { $name }: { $n } files not taken in, first: { $first }
+name-n-files-you-changed-stay =
+    { $n ->
+        [one] { $name }: { $n } file you changed stays in { $path }
+       *[other] { $name }: { $n } files you changed stay in { $path }
+    }
 name-no-longer-shared-reason = { $name }: no longer shared: { $reason }
 name-some-files-are-not-shared-2 = { $name }: some files are not shared (binary, too large, already shared, unsafe name or over the limit of { $max })
 name-the-host-left-reason = { $name }: the host left ({ $reason })
@@ -144,6 +150,7 @@ take-back = Take back
 the-active-note-is-not-shared = The active note is not shared
 the-host-refused-reason = the host refused: { $reason }
 the-host-runs-an-older-version = the host runs an older version of iron sheets: both sides need the same version
+the-host-sends-files-faster-than = the host sends files faster than this computer can store them
 the-note-was-closed = the note was closed
 the-note-with-its-edit-history = the note with its edit history is too large to send
 the-password-needs-at-least-n = the password needs at least { $n } characters
@@ -152,6 +159,18 @@ this-share-needs-a-newer-version = this share needs a newer version of iron shee
 this-share-needs-a-password-enter = This share needs a password: enter it and press Join
 too-many-wrong-passwords-wait-a = too many wrong passwords: wait a minute and try again
 wrong-password = wrong password
+
+## crates/app-core/src/collab/session/blobs.rs
+
+not-a-plain-svg-image-scripts-2 = not a plain SVG image (scripts, links to other places and tags with hundreds of attributes are refused)
+not-an-image-or-a-pdf = not an image or a PDF
+the-content-does-not-match-the = the content does not match the file type
+too-many-files = too many files
+you-changed-this-file-so-the = you changed this file, so the host's version is not taken in
+
+## crates/app-core/src/collab/session/blobs/tests.rs
+
+too-large = too large
 
 ## crates/app-core/src/collab/session/talk.rs
 
@@ -175,6 +194,24 @@ the-ticket-is-cut = the ticket is cut
 the-ticket-is-cut-or-damaged = the ticket is cut or damaged
 the-ticket-is-damaged = the ticket is damaged
 the-ticket-is-from-an-older = the ticket is from an older version of iron sheets
+
+## crates/app-core/src/command/clash.rs
+
+cannot-replace-name-error = Cannot replace { $name }: { $error }
+decide-for-each-one = Decide for each one
+folders-are-never-replaced = Folders are never replaced
+it-has-unsaved-changes-save-or = it has unsaved changes, save or close it first
+it-is-shared-live-stop-sharing = it is shared live, stop sharing it first
+keep-both = Keep both
+n-names-already-exist-in-folder =
+    { $n ->
+        [one] { $n } name already exists in { $folder }.
+       *[other] { $n } names already exist in { $folder }.
+    }
+name-already-exists = Name already exists
+name-already-exists-in-folder = "{ $name }" already exists in { $folder }.
+rename = Rename
+replace-moves-the-old-file-to = Replace moves the old file to the trash.
 
 ## crates/app-core/src/command/copy.rs
 
@@ -239,7 +276,7 @@ new-name = New name
 new-note = New note
 not-a-file-extension-ext = Not a file extension: { $ext }
 not-allowed-in-a-name-chars = Not allowed in a name: { $chars }
-rename = Rename
+opening-the-file-manager = Opening the file manager...
 reserved-name-on-windows = Reserved name on Windows
 reveal-in-file-manager = Reveal in file manager
 untitled = Untitled
@@ -446,7 +483,6 @@ zoom-out = Zoom out
 ## crates/app-core/src/command/nav.rs
 
 cannot-open-url-error = Cannot open URL: { $error }
-copy-link = Copy link
 create = Create
 create-note = Create note
 created-path = Created { $path }
@@ -514,6 +550,7 @@ appearance-is-fixed-while-professional-mode = Appearance is fixed while professi
 cannot-open-snippets-folder-error = Cannot open snippets folder: { $error }
 cannot-open-themes-folder-error = Cannot open themes folder: { $error }
 close = Close
+copy-link = Copy link
 copy-version = Copy version
 font-size-pt = Font { $size } pt
 iron-sheets-version-license-gpl-3-2 = iron sheets { $version }{"\u000A"}License: GPL-3.0-only.
@@ -1014,6 +1051,7 @@ download-dictionaries = {"    "}Download dictionaries
 draw-as-one-glyph-the-editor = Draw -> => != as one glyph (the editor needs a ligature font)
 draw-the-editor-caret-in-the = Draw the editor caret in the preview too
 dropdown-arrows-and-the-fade-in = Dropdown arrows and the fade-in of menus
+dropped-or-pasted-name-already-exists = Dropped or pasted name already exists
 editable-embed-depth = Editable embed depth
 editor = Editor
 editor-and-preview = Editor and preview
@@ -1116,6 +1154,7 @@ interface = Interface
 iron-sheets-links = iron-sheets links
 italic-text-in-the-editor = Italic text in the editor
 kanban-boards = Kanban boards
+keep-both-adds-a-number-replace = Keep both adds a number, Replace moves the old file to the trash; folders are never replaced
 keep-the-caret-line-at-a-2 = Keep the caret line at a fixed height while typing
 keep-the-copy = Keep the copy
 keep-the-tab-of-a-deleted = Keep the tab of a deleted note
@@ -1706,6 +1745,11 @@ n-here =
         [one] { $n } here
        *[other] { $n } here
     }
+n-images-and-pdfs =
+    { $n ->
+        [one] { $n } image or PDF
+       *[other] { $n } images and PDFs
+    }
 n-more-on-other-files-of =
     { $n ->
         [one] { $n } more on other files of this share
@@ -1751,6 +1795,7 @@ share-this-note = Share this note
 share-this-note-live = Share this note live
 shared-live-by-host-share = Shared live by { $host }: { $share }
 shared-live-by-you-share = Shared live by you: { $share }
+sharing-a-folder-also-sends-the = Sharing a folder also sends the images and PDFs in it and its subfolders
 show-name-s-caret = Show { $name }'s caret
 starting-the-network = Starting the network...
 stop-following = Stop following
@@ -1766,6 +1811,7 @@ you = You
 
 cannot-copy-to-the-clipboard-error = Cannot copy to the clipboard: { $error }
 copied-as-file = Copied as file
+opening-the-system-dialog = Opening the system dialog...
 
 ## crates/ui-egui/src/dialogs.rs
 

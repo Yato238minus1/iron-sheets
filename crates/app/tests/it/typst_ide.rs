@@ -265,6 +265,69 @@ fn typing_a_path_in_image_offers_files_of_that_kind_and_enter_accepts() {
     shot(&mut h, "typst-complete-path");
     h.key_press_modifiers(Modifiers::NONE, Key::Enter);
     settle(&mut h);
+    h.key_press_modifiers(Modifiers::NONE, Key::Enter);
+    settle(&mut h);
     let t = text(&mut h, &p);
     assert!(t.starts_with("#image(\"img/a.png\")"), "{t:?}");
+}
+
+#[test]
+fn accepting_a_folder_keeps_the_list_open_inside_it_and_a_typed_folder_restricts_it() {
+    let (fx, mut h, p) = setup(&[("P.typ", "#let a = 1\n\n\n")]);
+    for f in ["im gs/deep/in.png", "im gs/one.png", "imother.png"] {
+        let f = fx.notes().join(f);
+        std::fs::create_dir_all(f.parent().expect("parent")).expect("mkdir");
+        std::fs::write(f, "x").expect("write");
+    }
+    at(&mut h, "#let a = 1\n".len());
+    typ(&mut h, "#image(\"im");
+    let shows = |h: &mut H, l: &str| h.query_all_by_label_contains(l).next().is_some();
+    wait(&mut h, "the folder is offered", |h| {
+        shows(h, "im gs/folder")
+    });
+    assert!(shows(&mut h, "\"imother.png"));
+    shot(&mut h, "typst-path-folder");
+    h.key_press_modifiers(Modifiers::NONE, Key::Enter);
+    settle(&mut h);
+    let t = text(&mut h, &p);
+    assert!(t.contains("#image(\"im gs/"), "{t:?}");
+    assert!(!t.contains("#image(\"im gs/\"\""), "{t:?}");
+    assert!(shows(&mut h, "im gs/one.png"), "the list stays open");
+    assert!(shows(&mut h, "im gs/deep/"), "with the folders inside");
+    assert!(!shows(&mut h, "\"imother.png"), "and nothing from outside");
+    shot(&mut h, "typst-path-inside-folder");
+    typ(&mut h, "one");
+    settle(&mut h);
+    assert!(!shows(&mut h, "deep"));
+    h.key_press_modifiers(Modifiers::NONE, Key::Enter);
+    settle(&mut h);
+    let t = text(&mut h, &p);
+    assert!(
+        t.starts_with("#let a = 1\n#image(\"im gs/one.png\")\n"),
+        "{t:?}"
+    );
+    assert!(!shows(&mut h, "deep"), "a file ends it");
+    let end = t.len();
+    at(&mut h, end);
+    typ(&mut h, "#image(\"im gs/");
+    wait(&mut h, "a typed folder opens the list", |h| {
+        shows(h, "gs/deep/folder")
+    });
+    assert!(!shows(&mut h, "\"imother.png"));
+    let row = h.get_by_label_contains("gs/deep/folder").rect().center();
+    h.event(Event::PointerMoved(row));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    settle(&mut h);
+    let t = text(&mut h, &p);
+    assert!(t.contains("\"im gs/deep/"), "{t:?}");
+    assert!(shows(&mut h, "deep/in.png"), "a click keeps it open too");
 }

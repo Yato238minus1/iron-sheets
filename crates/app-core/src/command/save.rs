@@ -682,6 +682,7 @@ pub(super) fn ask_unsaved(
 
 pub(super) fn quit(state: &mut CoreMut<'_>) {
     state.instance.save_told = false;
+    super::copy::finish_copies(state);
     if state.config.autosave {
         save_all_inner(state);
     }
@@ -760,6 +761,7 @@ pub(super) fn quit_now(state: &mut CoreMut<'_>, platform: &mut dyn Platform) {
     }
     state.docs.drop_chains();
     state.docs.flush();
+    super::copy::finish_copies(state);
     if !session_kept(state) {
         for i in (0..state.tabs.tabs.len()).rev() {
             if state.tabs.is_untitled(&state.tabs.tabs[i].path) {

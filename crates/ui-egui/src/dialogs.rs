@@ -24,6 +24,19 @@ pub fn show_stopped(reason: &str, log: &Path) {
         .show();
 }
 
+const START_FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn answers(dir: PathBuf, exists: impl FnOnce(&Path) -> bool + Send + 'static) -> Option<PathBuf> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("iron-sheets-pick-start".into())
+        .spawn(move || {
+            let _ = tx.send(exists(&dir).then_some(dir));
+        })
+        .ok()?;
+    rx.recv_timeout(START_FOLDER_WAIT).ok()?
+}
+
 pub fn pick_folder(d: &mut Dialogs, waker: &Arc<dyn Waker>) {
     if d.picking {
         return;
@@ -63,7 +76,7 @@ pub fn pick_path(
         .name("iron-sheets-pick".into())
         .spawn(move || {
             let mut d = rfd::FileDialog::new().set_title(title);
-            if let Some(dir) = start {
+            if let Some(dir) = start.and_then(|d| answers(d, Path::is_dir)) {
                 d = d.set_directory(dir);
             }
             let r = if folder {
@@ -147,7 +160,7 @@ pub fn pick_save(
                 .set_title(tr("Save note as"))
                 .set_file_name(name)
                 .add_filter(tr("Notes"), &exts);
-            if let Some(dir) = start {
+            if let Some(dir) = start.and_then(|d| answers(d, Path::is_dir)) {
                 dlg = dlg.set_directory(dir);
             }
             let r = dlg.save_file();
@@ -484,7 +497,8 @@ fn prompt(
         PromptAction::SaveUntitled { .. } => Some(true),
         PromptAction::NewNote { .. }
         | PromptAction::NewFolder { .. }
-        | PromptAction::Rename { .. } => Some(false),
+        | PromptAction::Rename { .. }
+        | PromptAction::Clash(_) => Some(false),
         PromptAction::NewWorkspace
         | PromptAction::RenameWorkspace
         | PromptAction::RenameRoot { .. } => None,
@@ -522,7 +536,7 @@ fn prompt(
                     .desired_width((field_w - ext_w).clamp(60.0, 320.0)),
             );
             if let Some(x) = ext {
-                let add = !matches!(action, PromptAction::Rename { .. });
+                let add = !matches!(action, PromptAction::Rename { .. } | PromptAction::Clash(_));
                 refocus = ext_picker(ui, x, error, add.then_some(&mut *out));
             }
             r
@@ -683,6 +697,7 @@ fn prompt(
         PromptAction::NewFolder { .. } => tr("Create folder"),
         PromptAction::NewWorkspace => tr("Create workspace"),
         PromptAction::Rename { .. }
+        | PromptAction::Clash(_)
         | PromptAction::RenameWorkspace
         | PromptAction::RenameRoot { .. } => tr("Rename"),
     };
@@ -812,8 +827,8 @@ fn confirm(
     (message, details, link): (&str, &str, Option<&(String, Vec<Command>)>),
     (ok_label, cancel_label): (&str, &str),
     on_ok: &mut Vec<Command>,
-    alt: &mut Vec<(String, Vec<Command>)>,
-    dont_ask: &mut Option<(bool, Vec<Command>, Vec<Command>)>,
+    alt: &mut [(String, Vec<Command>)],
+    dont_ask: &mut iron_sheets_app_core::dialogs::DontAsk,
     (focus, safe): (&mut bool, bool),
     out: &mut Vec<Command>,
 ) -> bool {
@@ -852,10 +867,12 @@ fn confirm(
             }
             close = true;
         }
-        for (label, cmds) in alt {
+        for (i, (label, cmds)) in alt.iter_mut().enumerate() {
             if ui.button(label.as_str()).clicked() {
                 out.append(cmds);
-                if let Some((true, _, remember)) = dont_ask {
+                if let Some((true, _, alts)) = dont_ask
+                    && let Some(remember) = alts.get_mut(i)
+                {
                     out.append(remember);
                 }
                 close = true;
@@ -1311,6 +1328,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_start_folder_that_does_not_answer_is_left_out() {
+        let t0 = std::time::Instant::now();
+        let hang = |_: &Path| {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            true
+        };
+        assert_eq!(answers(PathBuf::from("net"), hang), None);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+        let d = std::env::temp_dir();
+        assert_eq!(answers(d.clone(), Path::is_dir), Some(d.clone()));
+        assert_eq!(answers(d.join("no-such-folder-here"), Path::is_dir), None);
     }
 
     #[test]

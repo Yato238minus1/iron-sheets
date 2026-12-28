@@ -1,3 +1,4 @@
+use super::clash::Clash;
 use crate::command::Command;
 use crate::i18n::{fill, tr, trn};
 use crate::state::{AppState, CoreMut};
@@ -8,16 +9,32 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyHow {
+    Drop,
+    Paste,
+    Keep,
+    Replace,
+    Named(String),
+}
+
 pub struct Done {
     dir: PathBuf,
+    how: CopyHow,
     copied: Vec<PathBuf>,
+    replaced: Vec<PathBuf>,
+    clashes: Vec<Clash>,
     failed: Vec<(PathBuf, String)>,
     link_into: Option<(PathBuf, usize)>,
 }
 
+pub(super) type OpenError = (String, Option<Command>);
+
 pub struct CopyJobs {
+    pub(super) clashes: Vec<Clash>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
+    pub(super) open_errors: (Sender<OpenError>, Receiver<OpenError>),
     pending: usize,
     done: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
@@ -27,8 +44,10 @@ impl Default for CopyJobs {
     fn default() -> Self {
         let (tx, rx) = unbounded();
         CopyJobs {
+            clashes: Vec::new(),
             tx,
             rx,
+            open_errors: unbounded(),
             pending: 0,
             done: Arc::default(),
             total: Arc::default(),
@@ -51,7 +70,7 @@ impl CopyJobs {
     }
 }
 
-fn name_of(p: &Path) -> String {
+pub(super) fn name_of(p: &Path) -> String {
     p.file_name().map_or_else(
         || p.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -62,6 +81,7 @@ pub(super) fn copy_into(
     state: &mut CoreMut<'_>,
     dir: PathBuf,
     paths: Vec<PathBuf>,
+    how: CopyHow,
     link_into: Option<(PathBuf, usize)>,
 ) {
     if paths.is_empty() {
@@ -86,7 +106,10 @@ pub(super) fn copy_into(
             let mut last = Instant::now();
             let mut out = Done {
                 dir,
+                how,
                 copied: Vec::new(),
+                replaced: Vec::new(),
+                clashes: Vec::new(),
                 failed: Vec::new(),
                 link_into,
             };
@@ -104,9 +127,8 @@ pub(super) fn copy_into(
                         waker.wake();
                     }
                 };
-                match ops::copy_into(&p, &out.dir, &mut tick) {
-                    Ok(to) => out.copied.push(to),
-                    Err(e) => out.failed.push((p, e.to_string())),
+                if let Err(e) = copy_one(&p, &mut out, &mut tick) {
+                    out.failed.push((p, e.to_string()));
                 }
             }
             let _ = tx.send(out);
@@ -121,52 +143,102 @@ pub(super) fn copy_into(
     }
 }
 
+fn copy_one(p: &Path, out: &mut Done, tick: &mut dyn FnMut(u64)) -> std::io::Result<()> {
+    let name = match &out.how {
+        CopyHow::Named(name) => name.clone(),
+        _ => name_of(p),
+    };
+    let to = out.dir.join(&name);
+    let there = ops::occupied(&to).filter(|t| !out.copied.contains(t));
+    let itself = there.as_ref().is_some_and(|t| ops::same_file(p, t));
+    match (&out.how, there) {
+        (CopyHow::Drop, Some(_)) if itself => return Ok(()),
+        (CopyHow::Drop | CopyHow::Paste | CopyHow::Named(_), Some(to)) if !itself => {
+            out.clashes.push(Clash::new(p.to_path_buf(), to, None));
+            return Ok(());
+        }
+        (CopyHow::Replace, Some(to)) if !itself => {
+            ops::copy_over(p, &to, tick)?;
+            out.replaced.push(to.clone());
+            out.copied.push(to);
+        }
+        _ => out.copied.push(ops::copy_as(p, &out.dir, &name, tick)?),
+    }
+    Ok(())
+}
+
 pub fn poll_copies<U>(state: &mut AppState<U>) {
     poll_copies_inner(&mut state.core_mut());
 }
 
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+
+pub(super) fn finish_copies(state: &mut CoreMut<'_>) {
+    let end = Instant::now() + QUIT_WAIT;
+    while state.copies.busy()
+        && let Ok(d) = state.copies.rx.recv_deadline(end)
+    {
+        landed(state, d);
+    }
+}
+
 fn poll_copies_inner(state: &mut CoreMut<'_>) {
     while let Ok(d) = state.copies.rx.try_recv() {
-        let jobs = &mut *state.copies;
-        jobs.pending = jobs.pending.saturating_sub(1);
-        if jobs.pending == 0 {
-            jobs.done.store(0, Ordering::Relaxed);
-            jobs.total.store(0, Ordering::Relaxed);
-        }
-        state.tree.invalidate(&d.dir);
-        for p in &d.copied {
-            state.indexer.file_changed(p.clone());
-            state.modules.on_save(p);
-        }
-        if let Some((doc, at)) = &d.link_into {
-            let links: Vec<String> = d.copied.iter().map(|p| wiki_link(p)).collect();
-            insert_links(state, doc, *at, &links.join(" "));
-        } else if let Some(last) = d.copied.last() {
-            state.tree.reveal(last);
-            *state.reveal_request = Some(last.clone());
-        }
-        let folder = name_of(&d.dir);
-        match d.failed.first() {
-            None => state.status.info(fill(
-                &trn(
-                    "Copied {n} item into {folder}",
-                    "Copied {n} items into {folder}",
-                    d.copied.len(),
-                ),
-                &[("folder", &folder)],
-            )),
-            Some((p, e)) => {
-                let msg = fill(
-                    tr("Cannot copy {name} into {folder}: {error}"),
-                    &[("name", &name_of(p)), ("folder", &folder), ("error", e)],
-                );
-                state.status.error(msg.clone());
-                let retry = Command::CopyInto {
-                    dir: d.dir.clone(),
-                    paths: d.failed.iter().map(|(p, _)| p.clone()).collect(),
-                };
-                state.notify(msg, Some((tr("Retry"), retry)), 10);
-            }
+        landed(state, d);
+    }
+    super::clash::poll(state);
+}
+
+fn landed(state: &mut CoreMut<'_>, d: Done) {
+    let jobs = &mut *state.copies;
+    jobs.pending = jobs.pending.saturating_sub(1);
+    if jobs.pending == 0 {
+        jobs.done.store(0, Ordering::Relaxed);
+        jobs.total.store(0, Ordering::Relaxed);
+    }
+    state.copies.clashes.extend(d.clashes);
+    if d.copied.is_empty() && d.failed.is_empty() {
+        return;
+    }
+    state.tree.invalidate(&d.dir);
+    for p in d.replaced {
+        let event = crate::change_history::FileEvent::Trashed(p.clone());
+        crate::change_history::record(state, event);
+        state.docs.reload_async(&p, state.waker.clone());
+    }
+    for p in &d.copied {
+        state.indexer.file_changed(p.clone());
+        state.modules.on_save(p);
+    }
+    if let Some((doc, at)) = &d.link_into {
+        let links: Vec<String> = d.copied.iter().map(|p| wiki_link(p)).collect();
+        insert_links(state, doc, *at, &links.join(" "));
+    } else if let Some(last) = d.copied.last() {
+        state.tree.reveal(last);
+        *state.reveal_request = Some(last.clone());
+    }
+    let folder = name_of(&d.dir);
+    match d.failed.first() {
+        None => state.status.info(fill(
+            &trn(
+                "Copied {n} item into {folder}",
+                "Copied {n} items into {folder}",
+                d.copied.len(),
+            ),
+            &[("folder", &folder)],
+        )),
+        Some((p, e)) => {
+            let msg = fill(
+                tr("Cannot copy {name} into {folder}: {error}"),
+                &[("name", &name_of(p)), ("folder", &folder), ("error", e)],
+            );
+            state.status.error(msg.clone());
+            let retry = Command::CopyInto {
+                dir: d.dir.clone(),
+                paths: d.failed.iter().map(|(p, _)| p.clone()).collect(),
+                how: d.how.clone(),
+            };
+            state.notify(msg, Some((tr("Retry"), retry)), 10);
         }
     }
 }
@@ -264,7 +336,7 @@ pub(super) fn drop_external(
             if let Some(w) = warn {
                 state.status.info(w);
             }
-            copy_into(state, dir, files, Some((doc, at)));
+            copy_into(state, dir, files, CopyHow::Keep, Some((doc, at)));
         }
         Some(false) => {
             let links: Vec<String> = files.iter().map(|p| original_link(p)).collect();

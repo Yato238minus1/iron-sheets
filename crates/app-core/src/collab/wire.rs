@@ -4,7 +4,7 @@ use yrs::StickyIndex;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 
-pub const VERSION: u8 = 7;
+pub const VERSION: u8 = 8;
 pub const MAX_FRAME: usize = MAX_UPDATE_BYTES + 512;
 const TICKET_PREFIX: &str = "iron-sheets-share-3-";
 const HEX_TICKET_PREFIX: &str = "iron-sheets-share-2-";
@@ -22,6 +22,8 @@ const ENDED: u8 = 8;
 const CHAT: u8 = 9;
 const COMMENT: u8 = 10;
 const REVERTED: u8 = 11;
+const FILE: u8 = 12;
+const TOOK: u8 = 13;
 pub const MAX_WHAT: usize = 200;
 pub const MAX_TARGETS: usize = 32;
 pub const MAX_TEXT: usize = 2000;
@@ -31,6 +33,7 @@ pub const MAX_PRESENCE: usize = 1024;
 pub const MAX_NAME: usize = 40;
 pub const MAX_FILES: usize = 2000;
 pub const MAX_REL: usize = 1024;
+pub const MAX_BLOB: usize = MAX_UPDATE_BYTES - MAX_REL;
 const NO_ITEM: u32 = u32::MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +146,7 @@ pub enum Frame {
     Sv(u32, Vec<u8>),
     Update(u32, u64, Vec<u8>),
     Files(Vec<(u32, String)>),
+    File(String, Vec<u8>),
     Refused(String),
     Presence(Presence),
     Left(u64),
@@ -150,6 +154,7 @@ pub enum Frame {
     Chat(Note),
     Comment(CommentOp),
     Reverted(Reverted<Vec<u8>>),
+    Took,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +176,7 @@ pub enum Incoming {
     Sv(u32, Vec<u8>),
     Update(u32, u64, yrs::Update),
     Files(Vec<(u32, String)>),
+    File(String, Vec<u8>),
     Refused(String),
     Presence(Presence),
     Left(u64),
@@ -178,6 +184,7 @@ pub enum Incoming {
     Chat(Note),
     Comment(CommentOp),
     Reverted(Reverted<yrs::Update>),
+    Took,
 }
 
 fn with_item(item: u32, b: &[u8]) -> std::borrow::Cow<'static, [u8]> {
@@ -201,6 +208,13 @@ impl Frame {
                     .into(),
             ),
             Frame::Files(f) => (FILES, encode_files(f).into()),
+            Frame::File(rel, b) => (
+                FILE,
+                [&(rel.len() as u16).to_le_bytes()[..], rel.as_bytes(), b]
+                    .concat()
+                    .into(),
+            ),
+            Frame::Took => (TOOK, Vec::new().into()),
             Frame::Refused(r) => (REFUSED, r.as_bytes().into()),
             Frame::Presence(p) => (PRESENCE, encode_presence(p).into()),
             Frame::Left(id) => (LEFT, id.to_le_bytes().to_vec().into()),
@@ -305,6 +319,19 @@ pub fn decode(body: &[u8]) -> Result<Incoming, String> {
             })
         }
         FILES => Incoming::Files(decode_files(p)?),
+        FILE => {
+            let mut p = p;
+            let n = u16::from_le_bytes(take_n(&mut p)?) as usize;
+            if n > MAX_REL || p.len() > n + MAX_BLOB {
+                return Err(format!("bad file ({} bytes)", p.len()));
+            }
+            let rel = std::str::from_utf8(take(&mut p, n)?).map_err(|e| e.to_string())?;
+            Incoming::File(rel.to_string(), p.to_vec())
+        }
+        TOOK => {
+            done(p, "file receipt")?;
+            Incoming::Took
+        }
         REFUSED => Incoming::Refused(
             String::from_utf8_lossy(p)
                 .chars()
@@ -731,17 +758,28 @@ const TEXT_EXT: &[&str] = &[
     "yaml",
     "yml",
 ];
+const BLOB_EXT: &[&str] = &["gif", "jpeg", "jpg", "pdf", "png", "svg", "webp"];
 pub const MAX_DEPTH: usize = 16;
+const MAX_PART: usize = 200;
+
+pub fn blob_ext(name: &str) -> Option<&'static str> {
+    let ext = split_ext(name).1?;
+    BLOB_EXT
+        .iter()
+        .find(|e| ext.eq_ignore_ascii_case(e))
+        .copied()
+}
 
 fn strip_name(name: &str) -> String {
     let clean: String = name
         .chars()
         .filter(|c| !c.is_control() && !r#"/\:*?"<>|"#.contains(*c))
+        .filter(|c| !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
         .collect();
     clean.trim().trim_end_matches('.').trim().to_string()
 }
 
-fn split_ext(name: &str) -> (&str, Option<&str>) {
+pub fn split_ext(name: &str) -> (&str, Option<&str>) {
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext)),
         _ => (name, None),
@@ -810,7 +848,7 @@ fn create_unique(
     ))
 }
 
-fn create_new_file(p: &std::path::Path) -> std::io::Result<()> {
+pub fn create_new_file(p: &std::path::Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -827,6 +865,12 @@ pub fn create_guest_dir(dir: &std::path::Path, name: &str) -> std::io::Result<st
 }
 
 pub fn guest_path(root: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+    let p = plain_path(root, rel)?;
+    let name = inert_name(p.file_name()?.to_str()?).into_owned();
+    Some(p.with_file_name(name))
+}
+
+pub fn plain_path(root: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
     if rel.is_empty() || rel.len() > MAX_REL {
         return None;
     }
@@ -835,15 +879,11 @@ pub fn guest_path(root: &std::path::Path, rel: &str) -> Option<std::path::PathBu
         return None;
     }
     let mut p = root.to_path_buf();
-    for (i, part) in parts.iter().enumerate() {
-        if strip_name(part) != *part || !safe_stem(split_ext(part).0) || part.len() > 255 {
+    for part in &parts {
+        if strip_name(part) != *part || !safe_stem(split_ext(part).0) || part.len() > MAX_PART {
             return None;
         }
-        if i + 1 == parts.len() {
-            p.push(&*inert_name(part));
-        } else {
-            p.push(part);
-        }
+        p.push(part);
     }
     Some(p)
 }

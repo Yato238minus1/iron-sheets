@@ -436,6 +436,8 @@ fn a_shared_folder_arrives_with_its_paths_and_remote_carets_wear_their_owners_co
         "= Typst\n\nhello\n",
     )
     .expect("write");
+    let gif = fh.notes().join("Projects").join("dot.gif");
+    std::fs::write(&gif, b"GIF89a").expect("write");
     let mut h = harness(fh.opts(vec![fh.notes()]));
     let mut g = harness(fg.opts(vec![fg.notes()]));
     h.set_size(egui::vec2(1100.0, 760.0));
@@ -466,6 +468,17 @@ fn a_shared_folder_arrives_with_its_paths_and_remote_carets_wear_their_owners_co
     until(&mut h, &mut g, "the folder", |_, g| {
         conn(g) == Some(Conn::Connected) && st(g).collab.sessions[0].items.len() == 5
     });
+    until(&mut h, &mut g, "the picture", |_, g| {
+        st(g).collab.sessions[0].blobs() == 1
+    });
+    settle(&mut h);
+    let hint = "Sharing a folder also sends the images and PDFs";
+    assert!(h.query_by_label_contains(hint).is_some());
+    h.get_by_label("Details").click();
+    settle(&mut h);
+    settle(&mut h);
+    assert!(h.query_all_by_label("dot.gif").count() > 0, "named");
+    shot(&mut h, "collab_host_folder_details");
     let root = st(&mut g).collab.sessions[0].path.clone();
     let typ = root.join("main.typ");
     assert!(typ.is_file() && root.join("Plan.md").is_file() && root.join("Tasks.md").is_file());
@@ -527,8 +540,12 @@ fn a_shared_folder_arrives_with_its_paths_and_remote_carets_wear_their_owners_co
     );
     let id = st(&mut g).collab.sessions[0].id;
     st(&mut g).commands.push(Command::Collab(Op::Stop(id)));
-    settle(&mut g);
-    assert!(!root.exists(), "leaving removes the copied folder");
+    until(
+        &mut h,
+        &mut g,
+        "leaving removes the copied folder",
+        |_, _| !root.exists(),
+    );
 }
 
 fn has_color_in(h: &mut H, c: [u8; 3], area: egui::Rect) -> bool {

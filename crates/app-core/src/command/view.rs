@@ -163,29 +163,28 @@ pub(crate) fn open_folder(state: &mut CoreMut<'_>, dir: std::path::PathBuf, fail
     }
 }
 
-type OpenErrors = (
-    crossbeam_channel::Sender<String>,
-    crossbeam_channel::Receiver<String>,
-);
-
-fn open_errors() -> &'static OpenErrors {
-    static CHANNEL: std::sync::OnceLock<OpenErrors> = std::sync::OnceLock::new();
-    CHANNEL.get_or_init(crossbeam_channel::unbounded)
-}
-
 pub(crate) fn open_in_background(
     state: &mut CoreMut<'_>,
     target: std::ffi::OsString,
     failed: &str,
 ) {
-    let tx = open_errors().0.clone();
+    in_background(state, failed, None, move || crate::opener::launch(&target));
+}
+
+pub(super) fn in_background(
+    state: &mut CoreMut<'_>,
+    failed: &str,
+    copy: Option<Command>,
+    job: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) {
+    let tx = state.copies.open_errors.0.clone();
     let waker = state.waker.clone();
     let msg = failed.to_string();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-open".into())
         .spawn(move || {
-            if let Err(e) = crate::opener::launch(&target) {
-                let _ = tx.send(fill(&msg, &[("error", &e.to_string())]));
+            if let Err(e) = job() {
+                let _ = tx.send((fill(&msg, &[("error", &e.to_string())]), copy));
                 waker.wake();
             }
         });
@@ -197,8 +196,13 @@ pub(crate) fn open_in_background(
 }
 
 pub(super) fn poll_open_errors(state: &mut CoreMut<'_>) {
-    while let Ok(msg) = open_errors().1.try_recv() {
-        state.status.error(msg);
+    while let Ok((msg, copy)) = state.copies.open_errors.1.try_recv() {
+        match copy {
+            Some(cmd) => state
+                .status
+                .error_with(msg, crate::tr_noop!("Copy link"), cmd),
+            None => state.status.error(msg),
+        }
     }
 }
 

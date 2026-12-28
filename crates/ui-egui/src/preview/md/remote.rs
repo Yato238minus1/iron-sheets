@@ -11,9 +11,6 @@ use iron_sheets_app_core::remote_images::{RemoteImage, RemoteImages};
 use iron_sheets_core::{config::AppConfig, paths::AppDirs};
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "remote-images")]
-const MAX_PIXELS: u64 = 64_000_000;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteLook {
     Image(PathBuf),
@@ -85,7 +82,9 @@ impl ImageCache {
             Some(RemoteImage::Failed(e)) => RemoteLook::Failed(e),
             Some(RemoteImage::Ready(p)) => match self.info_from_header(&p) {
                 ImgInfo::Failed(e) => RemoteLook::Failed(e),
-                ImgInfo::Known([w, h]) if u64::from(w) * u64::from(h) > MAX_PIXELS => {
+                ImgInfo::Known([w, h])
+                    if u64::from(w) * u64::from(h) > super::images::MAX_FOREIGN_PIXELS =>
+                {
                     RemoteLook::Failed(tr("the image has too many pixels").to_string())
                 }
                 _ => RemoteLook::Image(p),

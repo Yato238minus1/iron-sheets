@@ -601,6 +601,7 @@ fn action(e: &FileEvent) -> (&'static str, Command) {
                 to: from.clone(),
                 links: None,
                 dnd: false,
+                over: iron_sheets_app_core::sidebar::moves::Over::No,
             },
         ),
         FileEvent::Created(p) | FileEvent::Restored(p) => (

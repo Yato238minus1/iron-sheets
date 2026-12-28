@@ -1235,6 +1235,63 @@ fn laid(h: &mut Harness<'static, Slot>) {
 }
 
 #[test]
+fn a_callout_folds_in_every_pane_that_shows_the_note() {
+    let fx = Fx::new();
+    let text = "Top\n\n> [!faq]- Closed\n> hidden one\n>\n> hidden two\n\nEnd\n";
+    write(&fx, "Fold.md", text);
+    write(&fx, "Other.md", "x\n");
+    let mut h = open(&fx, "Fold.md", ViewMode::Preview);
+    let path = fx.notes().join("Fold.md");
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: fx.notes().join("Other.md"),
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    settle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    let ids: Vec<u64> = st.tabs.tabs.iter().map(|t| t.id).collect();
+    st.tabs.tabs[1].path = path;
+    split_off(st, ids[0]);
+    laid(&mut h);
+    let heights = |h: &mut Harness<'static, Slot>| {
+        let tabs = &h.state_mut().app().state.tabs.tabs;
+        [
+            tabs[0].preview_scroll.content_h,
+            tabs[1].preview_scroll.content_h,
+        ]
+    };
+    let folded = heights(&mut h);
+    let titles: Vec<egui::Rect> = prev(&mut h)
+        .block_rects
+        .iter()
+        .filter(|r| r.0 == 1)
+        .map(|r| r.1)
+        .collect();
+    assert_eq!(titles.len(), 2);
+    let mut last = folded;
+    for (k, t) in titles.iter().enumerate() {
+        click(&mut h, t.left_top() + vec2(30.0, 8.0), Modifiers::NONE);
+        laid(&mut h);
+        if k == 0 {
+            shot(&mut h, "callout_open_in_two_panes");
+        }
+        let now = heights(&mut h);
+        for i in 0..2 {
+            assert_eq!(
+                now[i] > last[i],
+                k == 0,
+                "click {k}, pane {i}: {last:?} {now:?}"
+            );
+            assert_ne!(now[i], last[i], "click {k}, pane {i}");
+        }
+        last = now;
+    }
+    assert_eq!(last, folded);
+}
+
+#[test]
 fn two_preview_panes_over_the_layout_budget_keep_each_others_layouts() {
     let fx = Fx::new();
     let para = "word ".repeat(30_000);

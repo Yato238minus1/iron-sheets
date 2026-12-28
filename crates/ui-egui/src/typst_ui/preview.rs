@@ -22,6 +22,7 @@ const GAP: f32 = 10.0;
 const DEBOUNCE: Duration = Duration::from_millis(60);
 const ONE_HUNDRED: f32 = 96.0 / 72.0;
 const MAX_UPLOADS_PER_FRAME: usize = 2;
+const RESIZE_REST: Duration = Duration::from_millis(200);
 const JUMP_WAIT: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -37,11 +38,34 @@ struct PageTex {
     ppp_bits: u32,
 }
 
+#[derive(Default)]
+struct Raster {
+    want: f32,
+    used: f32,
+    changed: Option<Instant>,
+}
+
+impl Raster {
+    fn settle(&mut self, want: f32, now: Instant) -> (f32, Option<Duration>) {
+        let rest = self.changed.map_or(RESIZE_REST, |t| now - t);
+        if self.want != want {
+            self.want = want;
+            self.changed = Some(now);
+        }
+        if self.used == want || rest >= RESIZE_REST {
+            self.used = want;
+            return (want, None);
+        }
+        (self.used, Some(RESIZE_REST))
+    }
+}
+
 struct TabView {
     path: PathBuf,
     main: Result<PathBuf, Receiver<Option<PathBuf>>>,
     zoom: Zoom,
     last_scale: f32,
+    raster: Raster,
     tex: FxHashMap<u32, PageTex>,
     diag_open: bool,
     jump_waiting: Option<(Instant, u64)>,
@@ -65,6 +89,7 @@ impl TabView {
             main,
             zoom: Zoom::Fit,
             last_scale: ONE_HUNDRED,
+            raster: Raster::default(),
             tex: FxHashMap::default(),
             diag_open: true,
             jump_waiting: None,
@@ -1178,6 +1203,10 @@ fn draw_pages(
         .round()
         .max(2.0)
         / 8.0;
+    let (ppp, wait) = view.raster.settle(ppp, Instant::now());
+    if let Some(wait) = wait {
+        ctx.request_repaint_after(wait);
+    }
 
     let geo = PageGeo {
         tops: &tops,
@@ -1756,7 +1785,32 @@ fn free_path(note: &Path, ext: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{free_path, line_col_to_byte, outside, parse_pages};
+    use super::{RESIZE_REST, Raster, free_path, line_col_to_byte, outside, parse_pages};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pages_are_drawn_again_once_the_width_rests() {
+        let t0 = Instant::now();
+        let mut r = Raster::default();
+        assert_eq!(r.settle(1.0, t0), (1.0, None));
+        let t1 = t0 + Duration::from_secs(5);
+        let mut drawn = Vec::new();
+        for k in 0..60u32 {
+            let now = t1 + Duration::from_millis(16) * k;
+            drawn.push(r.settle(1.0 + k as f32 * 0.125, now).0);
+        }
+        drawn.dedup();
+        assert_eq!(drawn, [1.0, 1.125]);
+        let last = t1 + Duration::from_millis(16) * 59;
+        assert!(
+            r.settle(8.375, last + Duration::from_millis(50))
+                .1
+                .is_some()
+        );
+        assert_eq!(r.settle(8.375, last + RESIZE_REST), (8.375, None));
+        let later = last + Duration::from_secs(3);
+        assert_eq!(r.settle(2.0, later), (2.0, None));
+    }
 
     #[test]
     fn an_error_in_a_package_opens_no_tab() {

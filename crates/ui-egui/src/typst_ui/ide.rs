@@ -65,11 +65,16 @@ fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
     Some(start..end)
 }
 
+fn in_string(head: &str) -> bool {
+    let line = head.rsplit('\n').next().unwrap_or(head);
+    line.matches('"').count() % 2 == 1
+}
+
 fn implicit(text: &str, caret: usize) -> bool {
     let head = &text[..crate::editor::floor_boundary(text, caret.min(text.len()))];
     let word = head.chars().rev().take_while(|&c| word_char(c)).count();
     let before = head.chars().rev().nth(word);
-    word >= 2 || matches!(before, Some('#' | '.'))
+    word >= 2 || matches!(before, Some('#' | '.')) || (before == Some('/') && in_string(head))
 }
 
 fn keeps_open(text: &str, from: usize, at: usize, caret: usize) -> bool {
@@ -81,9 +86,12 @@ fn keeps_open(text: &str, from: usize, at: usize, caret: usize) -> bool {
 
 pub(crate) fn filter(items: &[IdeItem], prefix: &str) -> Vec<usize> {
     let p = prefix.to_lowercase();
-    let mut out: Vec<usize> = (0..items.len())
-        .filter(|&i| items[i].label.to_lowercase().starts_with(&p))
-        .collect();
+    let in_folder = p.rfind('/').map_or("", |i| &p[..=i]);
+    let fits = |i: &usize, start: &str| {
+        let label = items[*i].label.to_lowercase();
+        label.starts_with(start) && label != in_folder
+    };
+    let mut out: Vec<usize> = (0..items.len()).filter(|i| fits(i, &p)).collect();
     if p.chars().count() >= 2 {
         let mut taken = vec![false; items.len()];
         for &i in &out {
@@ -92,7 +100,7 @@ pub(crate) fn filter(items: &[IdeItem], prefix: &str) -> Vec<usize> {
         let more = iron_sheets_core::fuzzy::fuzzy_rank(
             prefix,
             (0..items.len())
-                .filter(|&i| !taken[i])
+                .filter(|i| !taken[*i] && fits(i, in_folder))
                 .map(|i| (i, items[i].label.as_str())),
             FUZZY_LIMIT,
         );
@@ -125,7 +133,15 @@ impl TypstIde {
     fn accept(&mut self, i: usize, caret: usize) -> Option<EditOp> {
         let from = self.list.as_ref()?.from;
         let it = self.item(i)?.clone();
-        self.close();
+        match &mut self.list {
+            Some(list) if it.kind == iron_sheets_typst::FOLDER => {
+                list.at = from + it.insert.len();
+                self.shown.clear();
+                self.sel = 0;
+                self.moved = true;
+            }
+            _ => self.close(),
+        }
         Some(EditOp {
             range: from..caret.max(from),
             insert: it.insert,
@@ -262,6 +278,16 @@ impl TypstIde {
         let tab = state.tabs.tabs.get(ti)?;
         let doc = state.docs.get(&tab.path)?;
 
+        let pressed = self.rect.is_some_and(|r| {
+            ui.input(|i| {
+                (i.pointer.any_down() || i.pointer.any_released())
+                    && i.pointer.latest_pos().is_some_and(|p| r.contains(p))
+            })
+        });
+        if pressed {
+            ui.memory_mut(|m| m.request_focus(out.response.id));
+        }
+        let focused = focused || pressed;
         if !focused || !caret.is_empty() {
             self.list = None;
             self.shown.clear();
@@ -574,6 +600,9 @@ mod tests {
         assert_eq!(filter(&items, "im"), vec![0, 2]);
         assert_eq!(filter(&items, ""), vec![0, 1, 2, 3]);
         assert_eq!(filter(&items, "sk").first(), Some(&3), "fuzzy after prefix");
+        let items = ["\"a/", "\"a/x.png\"", "\"b/a/x.png\""].map(item);
+        assert_eq!(filter(&items, "\"a/"), vec![1], "only what is inside");
+        assert_eq!(filter(&items, "\"a/x"), vec![1]);
     }
 
     #[test]
@@ -585,6 +614,8 @@ mod tests {
         assert!(ask("#i"));
         assert!(ask("x."));
         assert!(ask("emoji.f"));
+        assert!(ask("#image(\"img/"));
+        assert!(!ask("a/"));
         assert!(!ask("a "));
         assert!(!ask(""));
     }

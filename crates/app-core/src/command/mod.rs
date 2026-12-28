@@ -19,6 +19,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod clash;
 mod copy;
 mod edit;
 mod files;
@@ -31,7 +32,9 @@ pub(crate) use save::wait_for_saves;
 pub(crate) use view::keep_top_lines;
 mod workspace;
 
-pub use copy::{CopyJobs, attachment_dir, poll_copies};
+pub use clash::Clash;
+pub(crate) use clash::{add as add_clash, refuse_replace};
+pub use copy::{CopyHow, CopyJobs, attachment_dir, poll_copies};
 use edit::apply_transaction;
 pub use edit::nth_line_start;
 pub(crate) use files::focus_editor_on;
@@ -170,6 +173,7 @@ pub enum Command {
         to: PathBuf,
         links: Option<bool>,
         dnd: bool,
+        over: crate::sidebar::moves::Over,
     },
     Trash {
         path: PathBuf,
@@ -178,7 +182,10 @@ pub enum Command {
     CopyInto {
         dir: PathBuf,
         paths: Vec<PathBuf>,
+        how: CopyHow,
     },
+    AnswerClash(Vec<Clash>, Option<iron_sheets_core::config::NameConflict>),
+    SetNameConflict(iron_sheets_core::config::NameConflict),
     DropFolders(Vec<PathBuf>),
     DropExternal {
         doc: PathBuf,
@@ -240,7 +247,7 @@ pub enum Command {
     AddRootDialog,
     AddRootByPath,
     AddRoot(PathBuf),
-    RemoveRoot(usize),
+    RemoveRoot(PathBuf),
     UndoRemoveRoot,
     RenameRoot(usize),
     MoveRoot {
@@ -1752,6 +1759,7 @@ fn prompt_submit(state: &mut CoreMut<'_>, action: PromptAction, value: String) {
         PromptAction::NewNote { dir } => files::create_note(state, &dir, &value),
         PromptAction::NewFolder { parent } => files::create_folder(state, &parent, &value),
         PromptAction::Rename { path } => files::rename(state, path, value),
+        PromptAction::Clash(c) => clash::named(state, c, value),
         PromptAction::NewWorkspace => workspace::create(state, value),
         PromptAction::RenameWorkspace => workspace::rename(state, value),
         PromptAction::RenameRoot { root } => workspace::set_root_label(state, &root, &value),
@@ -2001,10 +2009,16 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             to,
             links,
             dnd,
-        } => crate::sidebar::moves::mv_inner(state, from, to, links, dnd),
+            over,
+        } => crate::sidebar::moves::mv_inner(state, from, to, links, dnd, over),
         Trash { path } => files::trash(state, vec![path]),
         TrashMany(paths) => files::trash(state, paths),
-        CopyInto { dir, paths } => copy::copy_into(state, dir, paths, None),
+        CopyInto { dir, paths, how } => copy::copy_into(state, dir, paths, how, None),
+        AnswerClash(group, answer) => clash::answer(state, group, answer),
+        SetNameConflict(c) => {
+            state.config.name_conflict = c;
+            state.touch_config();
+        }
         DropFolders(paths) => copy::drop_folders(state, paths),
         DropExternal {
             doc,
@@ -2048,7 +2062,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         PromptSubmit(a, v) => prompt_submit(state, a, v),
         AddRootByPath => workspace::add_root_by_path(state),
         AddRoot(p) => add_root(state, &p),
-        RemoveRoot(i) => workspace::remove_root(state, i),
+        RemoveRoot(root) => workspace::remove_root(state, &root),
         UndoRemoveRoot => workspace::undo_remove_root(state),
         RenameRoot(_) if state.dialogs.current.is_some() => {}
         RenameRoot(i) => workspace::rename_root_prompt(state, i),

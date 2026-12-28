@@ -47,7 +47,7 @@ quotes = []
 # Browser tabs: pages in a separate helper window process (the app binary in helper mode); this crate links no WebKit. Off by default.
 webview = ["dep:serde_json"]
 # Live collaboration on one note: a yrs (Yjs CRDT) mirror of the document (docs/plans/collaboration.md). Off by default.
-collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:getrandom", "dep:ring"]
+collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:getrandom", "dep:ring", "dep:roxmltree"]
 # Sandboxed WASM plugins from `<config>/plugins` (docs/plans/plugins.md). Off by default.
 plugins = ["dep:wasmi", "dep:serde_json", "dep:ureq", "dep:chrono"]
 # Integrated terminal tabs: VT emulation, scrollback and the PTY (ConPTY on Windows) from alacritty_terminal.
@@ -93,6 +93,8 @@ yrs = { version = "0.28.2", features = ["sync"], optional = true } # sync: updat
 iroh = { version = "1.5.0", default-features = false, features = ["tls-ring"], optional = true }
 # The share password: PBKDF2 key and HMAC proof bound to the QUIC session; the ring iroh's TLS already uses.
 ring = { version = "0.17.14", optional = true }
+# Checks a shared SVG before it is written (no scripts, no outside references); the version usvg already uses.
+roxmltree = { version = "0.21.2", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"], optional = true }
 # Stored undo histories; the share ticket's endpoint address (iroh's serde types).
 postcard = { workspace = true }
@@ -110,6 +112,10 @@ sys-locale = { version = "0.3.2", optional = true }
 # The terminal's busy check (`tcgetpgrp` on the PTY); already in the tree through alacritty_terminal and std users.
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
+
+# "Reveal in file manager" through the running Explorer; the version ui-egui uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 
 [dev-dependencies]
 tempfile = "3"

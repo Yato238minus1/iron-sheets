@@ -837,8 +837,30 @@ fn turned(o: image::ImageResult<image::metadata::Orientation>) -> bool {
     )
 }
 
+const MAX_DECODED_BYTES: u64 = 1 << 30;
+pub(super) const MAX_FOREIGN_PIXELS: u64 = 64_000_000;
+static SHARED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn set_shared_dir(dir: PathBuf) {
+    let _ = SHARED.set(dir);
+}
+
+fn too_big([w, h]: [u32; 2], bytes: u64, p: &Path, shared: Option<&Path>) -> bool {
+    let pixels = u64::from(w) * u64::from(h);
+    let foreign = shared.is_some_and(|d| p.starts_with(d));
+    bytes.max(pixels.saturating_mul(4)) > MAX_DECODED_BYTES
+        || (foreign && pixels > MAX_FOREIGN_PIXELS)
+}
+
 pub(crate) fn open(p: &Path) -> image::ImageResult<image::DynamicImage> {
     let mut d = image::ImageReader::open(p)?.into_decoder()?;
+    let (w, h) = image::ImageDecoder::dimensions(&d);
+    let bytes = image::ImageDecoder::total_bytes(&d);
+    if too_big([w, h], bytes, p, SHARED.get().map(PathBuf::as_path)) {
+        use image::error::{LimitError, LimitErrorKind};
+        let kind = LimitErrorKind::DimensionError;
+        return Err(image::ImageError::Limits(LimitError::from_kind(kind)));
+    }
     let o = image::ImageDecoder::orientation(&mut d);
     let mut img = image::DynamicImage::from_decoder(d)?;
     img.apply_orientation(o.unwrap_or(image::metadata::Orientation::NoTransforms));
@@ -1009,6 +1031,56 @@ mod tests {
         let got = open(&p).expect("decode");
         assert_eq!((got.width(), got.height()), (2, 4));
         let _ = std::fs::remove_file(p);
+    }
+
+    fn png_claiming(name: &str, side: u32, kind: image::ExtendedColorType) -> PathBuf {
+        let mut png = Vec::new();
+        let enc = image::codecs::png::PngEncoder::new(&mut png);
+        image::ImageEncoder::write_image(enc, &[0; 4][..kind.channel_count() as usize], 1, 1, kind)
+            .expect("png");
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend([side.to_be_bytes(), side.to_be_bytes()].concat());
+        ihdr.extend(&png[24..29]);
+        let crc = ihdr.iter().fold(!0u32, |c, b| {
+            (0..8).fold(c ^ u32::from(*b), |c, _| {
+                (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+            })
+        });
+        png.splice(12..33, ihdr.into_iter().chain((!crc).to_be_bytes()));
+        let p = std::env::temp_dir().join(format!("{name}-{}.png", std::process::id()));
+        std::fs::write(&p, png).expect("write");
+        p
+    }
+
+    #[test]
+    fn a_small_file_with_huge_dimensions_is_refused_before_decoding() {
+        for (side, kind) in [
+            (60_000, image::ExtendedColorType::Rgba8),
+            (32_768, image::ExtendedColorType::L8),
+        ] {
+            let p = png_claiming("bomb", side, kind);
+            let got = open(&p);
+            let _ = std::fs::remove_file(&p);
+            assert!(matches!(got, Err(image::ImageError::Limits(_))), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn large_photos_of_ones_own_open_and_a_shared_one_has_a_smaller_limit() {
+        let (own, dir) = (Path::new("/n/p.jpg"), Path::new("/c/shared"));
+        let shared = dir.join("Team").join("p.jpg");
+        let big = |size: [u32; 2], p: &Path| {
+            too_big(
+                size,
+                u64::from(size[0]) * u64::from(size[1]) * 3,
+                p,
+                Some(dir),
+            )
+        };
+        assert!(!big([16_320, 12_240], own), "a 200 megapixel phone photo");
+        assert!(big([16_320, 12_240], &shared));
+        assert!(!big([9_000, 7_000], &shared));
+        assert!(big([32_768, 32_768], own));
     }
 
     #[test]

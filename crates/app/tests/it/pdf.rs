@@ -1077,6 +1077,76 @@ fn pdf_copy_link_to_page_and_selection_roundtrip() {
 }
 
 #[test]
+fn a_pdf_is_drawn_again_once_after_the_window_was_dragged() {
+    let fx = Fx::new();
+    let pdf = fx.notes().join("One.pdf");
+    let page = [("One", (0.25, 0.55, 0.90))];
+    std::fs::write(&pdf, test_pdf_bytes(&page, [612.0, 792.0])).expect("write");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.set_size(egui::vec2(1200.0, 720.0));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: pdf.clone(),
+        new_tab: true,
+        line: None,
+    });
+    let drawn = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let pdfs = &h.state_mut().app().state.ui.pdf_preview;
+        (pdfs.in_flight() == 0).then(|| pdfs.cached_page_textures(&pdf))
+    };
+    wait_until(&mut h, "page drawn", |h| drawn(h) == Some(1));
+    settle(&mut h);
+    assert_eq!(drawn(&mut h), Some(1));
+    for k in 0..40 {
+        h.set_size(egui::vec2(1200.0 - 12.0 * k as f32, 720.0));
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let during = h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .pdf_preview
+        .cached_page_textures(&pdf);
+    assert!(during <= 2, "{during} sizes drawn while dragging");
+    wait_until(&mut h, "page drawn at the last width", |h| {
+        drawn(h) == Some(during + 1)
+    });
+}
+
+#[test]
+fn a_pdf_dragged_narrower_and_straight_back_is_not_drawn_again() {
+    let fx = Fx::new();
+    let pdf = fx.notes().join("One.pdf");
+    let page = [("One", (0.25, 0.55, 0.90))];
+    std::fs::write(&pdf, test_pdf_bytes(&page, [612.0, 792.0])).expect("write");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.set_size(egui::vec2(1200.0, 720.0));
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: pdf.clone(),
+        new_tab: true,
+        line: None,
+    });
+    let drawn = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let pdfs = &h.state_mut().app().state.ui.pdf_preview;
+        (pdfs.in_flight() == 0).then(|| pdfs.cached_page_textures(&pdf))
+    };
+    wait_until(&mut h, "page drawn", |h| drawn(h) == Some(1));
+    settle(&mut h);
+    std::thread::sleep(Duration::from_millis(200));
+    settle(&mut h);
+    for w in [700.0, 1200.0] {
+        h.set_size(egui::vec2(w, 720.0));
+        h.step();
+    }
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(drawn(&mut h), Some(1));
+}
+
+#[test]
 fn each_pdf_reopens_at_the_page_it_was_left_on() {
     let fx = Fx::new();
     let pages = [

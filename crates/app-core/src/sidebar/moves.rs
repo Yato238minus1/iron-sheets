@@ -2,6 +2,7 @@ use crate::command::Command;
 use crate::i18n::{fill, tr, trn};
 use crate::state::{AppState, CoreMut};
 use iron_sheets_core::config::UpdateLinks;
+use iron_sheets_core::index::Index;
 use iron_sheets_core::ops;
 use iron_sheets_core::relink::{self, Plan};
 use std::ops::Range;
@@ -10,8 +11,21 @@ use std::sync::Arc;
 
 const SYNC_NOTES: usize = 1_000;
 
+type Kept = Arc<rustc_hash::FxHashSet<(PathBuf, String)>>;
+
+#[derive(Debug, Clone)]
+pub enum Over {
+    No,
+    Keep,
+    Kept(PathBuf),
+    Replace,
+    Replaced(Kept),
+    Restore(Kept),
+}
+
 pub enum Done {
     Planned(u64, Pending, Option<bool>, bool),
+    Cleared(u64, Pending, bool, bool, std::io::Result<()>),
     Rewritten(Report),
     Details(PathBuf, PathBuf, String),
 }
@@ -31,6 +45,8 @@ pub struct Pending {
     to: PathBuf,
     plan: Arc<Plan>,
     incomplete: bool,
+    over: Over,
+    kept: Kept,
 }
 
 fn changed_range<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
@@ -69,16 +85,48 @@ pub fn can_drop(from: &Path, dir: &Path) -> bool {
     from.parent() != Some(dir) && !dir.starts_with(from)
 }
 
+pub fn drop_moves<'a>(
+    items: impl Iterator<Item = (&'a Path, &'a str)> + Clone,
+    dir: &Path,
+    links: Option<bool>,
+) -> Vec<Command> {
+    let low = |p: &Path| name_of(p).to_lowercase();
+    let mut taken: rustc_hash::FxHashSet<String> = items
+        .clone()
+        .filter(|(p, _)| p.parent() == Some(dir))
+        .map(|(_, name)| name.to_lowercase())
+        .collect();
+    let moving = items.filter(|(p, _)| can_drop(p, dir));
+    let (first, again): (Vec<_>, Vec<_>) =
+        moving.partition(|(_, name)| taken.insert(name.to_lowercase()));
+    let mut to: Vec<_> = first.into_iter().map(|(p, n)| (p, dir.join(n))).collect();
+    for (p, name) in again {
+        let free = ops::free_path_but(&dir.join(name), p.is_dir(), |q| taken.contains(&low(q)));
+        taken.insert(low(&free));
+        to.push((p, free));
+    }
+    to.into_iter()
+        .map(|(from, to)| Command::Move {
+            from: from.to_path_buf(),
+            to,
+            links,
+            dnd: true,
+            over: Over::No,
+        })
+        .collect()
+}
+
 pub fn mv<U>(state: &mut AppState<U>, from: PathBuf, to: PathBuf, links: Option<bool>, dnd: bool) {
-    mv_inner(&mut state.core_mut(), from, to, links, dnd);
+    mv_inner(&mut state.core_mut(), from, to, links, dnd, Over::No);
 }
 
 pub(crate) fn mv_inner(
     state: &mut CoreMut<'_>,
     from: PathBuf,
-    to: PathBuf,
+    mut to: PathBuf,
     links: Option<bool>,
     dnd: bool,
+    mut over: Over,
 ) {
     if from == to {
         return;
@@ -86,41 +134,88 @@ pub(crate) fn mv_inner(
     if to.starts_with(&from) {
         return state.status.error(tr("Cannot move a folder into itself"));
     }
-    let asked = state
-        .pending_move
-        .take()
-        .filter(|p| p.from == from && p.to == to && links.is_some());
+    let asked = state.pending_move.take().filter(|p| {
+        let same = std::mem::discriminant(&p.over) == std::mem::discriminant(&over);
+        p.from == from && p.to == to && links.is_some() && same
+    });
     if let Some(p) = asked {
         return planned(state, p, links, dnd);
+    }
+    match &over {
+        Over::Keep => {
+            let free = ops::free_path(&to, from.is_dir());
+            over = Over::Kept(std::mem::replace(&mut to, free));
+        }
+        Over::No if dnd && name_taken(state, &from, &to, links) => return,
+        _ => {}
     }
     let incomplete = state.indexer.status().scanning;
     let index = state.indexer.index();
     let keep = links == Some(false)
         || (links.is_none() && state.config.update_links == UpdateLinks::Never);
     let plan = if keep {
-        Some(Plan::default())
+        Some(Default::default())
     } else {
         index
             .try_read()
             .filter(|g| g.len() <= SYNC_NOTES)
-            .map(|g| Plan::build(&g, &from, &to))
+            .map(|g| make_plan(&g, &from, &to, &over))
     };
-    let pending = move |plan, from, to| Pending {
+    let pending = move |(plan, kept): (Plan, _), from, to, over| Pending {
         from,
         to,
         plan: Arc::new(plan),
         incomplete,
+        over,
+        kept: Arc::new(kept),
     };
     if let Some(plan) = plan {
-        return planned(state, pending(plan, from, to), links, dnd);
+        return planned(state, pending(plan, from, to, over), links, dnd);
     }
     let (tx, waker) = (state.relink_tx.clone(), state.waker.clone());
     let runtime = *state.runtime_gen;
     std::thread::spawn(move || {
-        let plan = Plan::build(&index.read(), &from, &to);
-        let _ = tx.send(Done::Planned(runtime, pending(plan, from, to), links, dnd));
+        let plan = make_plan(&index.read(), &from, &to, &over);
+        let p = pending(plan, from, to, over);
+        let _ = tx.send(Done::Planned(runtime, p, links, dnd));
         waker.wake();
     });
+}
+
+fn tell_apart(from: &Path, to: &Path) {
+    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if time(from) == time(to)
+        && let Ok(f) = std::fs::File::options().append(true).open(from)
+    {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+}
+
+fn name_taken(state: &mut CoreMut<'_>, from: &Path, to: &Path, links: Option<bool>) -> bool {
+    let Some(there) = ops::occupied(to) else {
+        return false;
+    };
+    if !ops::same_file(from, &there) {
+        let clash = crate::command::Clash::new(from.to_path_buf(), there, Some(links));
+        crate::command::add_clash(state, clash);
+    }
+    true
+}
+
+fn make_plan(
+    index: &Index,
+    from: &Path,
+    to: &Path,
+    over: &Over,
+) -> (Plan, rustc_hash::FxHashSet<(PathBuf, String)>) {
+    let mut plan = Plan::build(index, from, to);
+    let mut kept = Default::default();
+    match over {
+        Over::Replace => kept = Plan::links_to(index, to),
+        Over::Restore(links) => plan.leave(links),
+        _ => {}
+    }
+    (plan, kept)
 }
 
 fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: bool) {
@@ -129,6 +224,8 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
         to,
         plan,
         incomplete,
+        over,
+        kept,
     } = pending;
     let update = match links {
         Some(b) => b,
@@ -147,12 +244,14 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
                     to: to.clone(),
                     links: Some(true),
                     dnd,
+                    over: over.clone(),
                 };
                 let alt = Command::Move {
                     from: from.clone(),
                     to: to.clone(),
                     links: Some(false),
                     dnd,
+                    over: over.clone(),
                 };
                 spawn_preview(state, &from, &to, &plan);
                 *state.pending_move = Some(Pending {
@@ -160,6 +259,8 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
                     to,
                     plan,
                     incomplete,
+                    over,
+                    kept,
                 });
                 state.dialogs.confirm_choice(
                     tr("Update links"),
@@ -176,29 +277,96 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
             }
         },
     };
+    match &over {
+        Over::No if dnd && name_taken(state, &from, &to, Some(update)) => return,
+        Over::Kept(base) if ops::occupied(&to).is_some() => {
+            return state.commands.push(Command::Move {
+                from,
+                to: base.clone(),
+                links: Some(update),
+                dnd,
+                over: Over::Keep,
+            });
+        }
+        _ => {}
+    }
     let again = Command::Move {
         from: from.clone(),
         to: to.clone(),
         links: Some(update),
         dnd,
+        over: over.clone(),
     };
-    if crate::command::wait_for_saves(state, &from, again) {
+    let replace = matches!(over, Over::Replace) && ops::occupied(&to).is_some();
+    if replace && crate::command::refuse_replace(state, &from, &to) {
+        return;
+    }
+    if crate::command::wait_for_saves(state, &from, again.clone())
+        || (replace && crate::command::wait_for_saves(state, &to, again))
+    {
         *state.pending_move = Some(Pending {
             from,
             to,
             plan,
             incomplete,
+            over,
+            kept,
         });
         return;
     }
-    if let Err(e) = ops::rename(&from, &to) {
+    if replace {
+        let (tx, waker, runtime) = (
+            state.relink_tx.clone(),
+            state.waker.clone(),
+            *state.runtime_gen,
+        );
+        std::thread::spawn(move || {
+            let res = match std::fs::symlink_metadata(&from) {
+                Ok(_) => {
+                    tell_apart(&from, &to);
+                    ops::trash(&to)
+                }
+                Err(e) => Err(e),
+            };
+            let p = Pending {
+                from,
+                to,
+                plan,
+                incomplete,
+                over: Over::Replaced(kept.clone()),
+                kept,
+            };
+            let _ = tx.send(Done::Cleared(runtime, p, update, dnd, res));
+            waker.wake();
+        });
+        return;
+    }
+    let replaced = matches!(over, Over::Replaced(_));
+    let res = if replaced && state.docs.get(&to).is_some_and(crate::docs::Doc::is_dirty) {
+        Err(std::io::Error::other(tr(
+            "it has unsaved changes, save or close it first",
+        )))
+    } else {
+        ops::rename(&from, &to)
+    };
+    if let Err(e) = res {
+        if replaced {
+            state.commands.push(Command::RestoreFromTrash(to));
+        }
         return state.status.error_with(
             fill(tr("Cannot move: {error}"), &[("error", &e.to_string())]),
             crate::tr_noop!("Reveal in file manager"),
             Command::RevealInFileManager(from),
         );
     }
+    let reload = replaced && state.docs.get(&from).is_none();
+    if replaced && !reload {
+        state.docs.remove(&to);
+    }
     state.docs.rename(&from, &to);
+    if reload {
+        state.docs.reload_discarding(&to, state.waker.clone());
+    }
     crate::change_history::record(
         state,
         crate::change_history::FileEvent::Renamed(from.clone(), to.clone()),
@@ -239,7 +407,13 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
             to: from,
             links: Some(update),
             dnd: false,
+            over: match over {
+                Over::Replaced(kept) => Over::Restore(kept),
+                _ => Over::No,
+            },
         });
+    } else if let Over::Restore(_) = over {
+        state.commands.push(Command::RestoreFromTrash(from));
     }
     let mut closed = Vec::new();
     if update {
@@ -378,6 +552,26 @@ fn poll_inner(state: &mut CoreMut<'_>) {
                 state
                     .status
                     .error(tr("Not moved: the workspace changed meanwhile"));
+                continue;
+            }
+            Done::Cleared(_, p, _, _, Err(e)) => {
+                state.status.error(fill(
+                    tr("Cannot replace {name}: {error}"),
+                    &[("name", &name_of(&p.to)), ("error", &e.to_string())],
+                ));
+                continue;
+            }
+            Done::Cleared(runtime, p, update, dnd, Ok(())) => {
+                if runtime != *state.runtime_gen {
+                    state.commands.push(Command::RestoreFromTrash(p.to));
+                    state
+                        .status
+                        .error(tr("Not moved: the workspace changed meanwhile"));
+                    continue;
+                }
+                let event = crate::change_history::FileEvent::Trashed(p.to.clone());
+                crate::change_history::record(state, event);
+                planned(state, p, Some(update), dnd);
                 continue;
             }
             Done::Planned(..) if state.dialogs.current.is_some() => {
