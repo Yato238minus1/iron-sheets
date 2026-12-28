@@ -808,6 +808,34 @@ pub fn toggle_task(text: &str, offset: usize) -> Option<EditOp> {
     })
 }
 
+pub fn toggle_task_line(text: &str, pos: usize) -> EditOp {
+    let pos = clamp(text, pos);
+    let (ls, le) = (line_start(text, pos), line_end(text, pos));
+    let line = parse_line(text, ls, le);
+    let checked = if line.task {
+        text[line.marker_end..le]
+            .find('[')
+            .and_then(|i| toggle_task(text, line.marker_end + i + 1))
+    } else {
+        None
+    };
+    let (range, insert) = match (checked, line.marker) {
+        (Some(op), _) => (op.range, op.insert),
+        (None, Some(_)) => (line.marker_end..line.marker_end, " [ ]".to_owned()),
+        (None, None) => (line.marker_start..line.marker_start, "- [ ] ".to_owned()),
+    };
+    let at = if pos < range.start || range.len() == insert.len() {
+        pos
+    } else {
+        pos + insert.len()
+    };
+    EditOp {
+        range,
+        insert,
+        select: at..at,
+    }
+}
+
 pub fn insert_link(text: &str, sel: Range<usize>) -> EditOp {
     let (mut s, mut e) = (clamp(text, sel.start), clamp(text, sel.end));
     if s > e {

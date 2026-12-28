@@ -4,6 +4,7 @@ pub use iron_sheets_app_core::command::*;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::layout::Area;
 use iron_sheets_app_core::platform::Platform;
+use iron_sheets_core::config::ViewMode;
 
 pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let (handled, changed) = crate::settings::handle_recording(
@@ -92,6 +93,15 @@ fn opens_palette(commands: &[Command]) -> bool {
     })
 }
 
+pub(crate) fn not_here(state: &mut AppState, key: &str) {
+    if let Some(e) = state.keymap.index_of(key) {
+        state.status.info(fill(
+            tr("{command} is not available here"),
+            &[("command", tr(crate::keymap::id_and_title(e).1))],
+        ));
+    }
+}
+
 pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) {
     if let (Command::Save, Some(p)) = (
         &cmd,
@@ -148,6 +158,20 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
         Command::ExportSettings => dialogs::transfer_settings(state, &w, true),
         Command::ImportSettings => dialogs::transfer_settings(state, &w, false),
         Command::RegexHelp => state.ui.regex_help = true,
+        Command::EditorKey(key) => {
+            let at = state.ui.focus_tab;
+            let tab = (state.tabs.active_tab()).filter(|t| at == Some((t.id, t.nav_gen)));
+            let entry = state.keymap.index_of(key);
+            let fits = entry.is_some_and(|e| crate::keymap::command_of(e, &state.tabs).is_some());
+            if let Some(tab) = tab.filter(|_| fits) {
+                let right = state.ui.split_shadows.get(&tab.id);
+                let right = right.filter(|_| tab.view == ViewMode::Split);
+                let focus = state.ui.return_focus;
+                state.ui.editor.run_key(key, focus, tab, right);
+            } else {
+                not_here(state, key);
+            }
+        }
         #[cfg(feature = "graph")]
         Command::OpenGraph => {
             let dock = &mut state.ui.dock;

@@ -188,6 +188,7 @@ pub enum Command {
         path: PathBuf,
     },
     TrashMany(Vec<PathBuf>),
+    Duplicate(PathBuf),
     CopyInto {
         dir: PathBuf,
         paths: Vec<PathBuf>,
@@ -195,6 +196,7 @@ pub enum Command {
     },
     AnswerClash(Vec<Clash>, Option<iron_sheets_core::config::NameConflict>),
     SetNameConflict(iron_sheets_core::config::NameConflict),
+    EditorKey(&'static str),
     DropFolders(Vec<PathBuf>),
     DropExternal {
         doc: PathBuf,
@@ -754,6 +756,13 @@ static COMMANDS: &[CommandInfo] = &[
         Some("File"),
         None,
         |s| active_real(s).map(Command::OpenExternal)
+    ),
+    cmd!(
+        "file.duplicate",
+        crate::tr_noop!("Duplicate"),
+        Some("File"),
+        None,
+        |s| active_real(s).map(Command::Duplicate)
     ),
     cmd!(
         "file.copy_path",
@@ -1957,6 +1966,7 @@ fn execute_inner(
         | Command::Export
         | Command::CopyAsFile(_)
         | Command::CopyRich
+        | Command::EditorKey(_)
         | Command::RegexHelp
         | Command::Dock(_)) => Some(c),
         #[cfg(feature = "collab")]
@@ -2181,6 +2191,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         Trash { path } => files::trash(state, vec![path]),
         TrashMany(paths) => files::trash(state, paths),
         CopyInto { dir, paths, how } => copy::copy_into(state, dir, paths, how, None),
+        Duplicate(path) => copy::duplicate(state, path),
         AnswerClash(group, answer) => clash::answer(state, group, answer),
         SetNameConflict(c) => {
             state.config.name_conflict = c;

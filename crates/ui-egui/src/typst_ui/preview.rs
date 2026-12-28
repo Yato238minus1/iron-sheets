@@ -1,4 +1,5 @@
 use super::md_feed::{Job, MdFeed};
+use crate::command::Command;
 use crate::scrollsync::{PageLine, PageLines, PageSpot, PaneScroll};
 use crate::scrollsync_egui::scroll_pane;
 use crate::state::AppState;
@@ -21,6 +22,9 @@ use std::time::{Duration, Instant};
 const MARGIN: f32 = 12.0;
 const GAP: f32 = 10.0;
 const DEBOUNCE: Duration = Duration::from_millis(60);
+const UNSEEN_DEBOUNCE: Duration = Duration::from_millis(500);
+const UNSEEN_MAX: usize = 128 * 1024;
+const UNSEEN_PAGES: usize = 100;
 const ONE_HUNDRED: f32 = 96.0 / 72.0;
 const MAX_UPLOADS_PER_FRAME: usize = 2;
 const RESIZE_REST: Duration = Duration::from_millis(200);
@@ -842,6 +846,7 @@ impl TypstPreview {
         tab: u64,
         env: &Env,
         debounce: Duration,
+        unseen: bool,
     ) -> Result<Option<Duration>, ()> {
         if let Some(v) = self.views.get(&tab)
             && let Ok(main) = &v.main
@@ -861,6 +866,9 @@ impl TypstPreview {
         let Ok(main) = &view.main else {
             return Ok(None);
         };
+        if unseen && !light(self.docs.get(main), main, &view.path, env.docs, env.engine) {
+            return Ok(again);
+        }
         if !self.docs.contains_key(main) {
             self.next_doc += 1;
             self.docs.insert(
@@ -886,6 +894,28 @@ impl TypstPreview {
                 .map(|wait| wait.into_iter().chain(again).min()),
             None => Ok(None),
         }
+    }
+
+    pub fn first_error(&self, state: &AppState) -> Option<(usize, Result<Command, String>)> {
+        let tab = state.tabs.active_tab().filter(|t| is_typst(&t.path))?;
+        let main = self.views.get(&tab.id)?.main.as_ref().ok()?;
+        let shared = self.docs.get(main);
+        if !shows_pages(tab) && !light(shared, main, &tab.path, &state.docs, &state.typst) {
+            return None;
+        }
+        let snap = state.typst.document(shared?.id)?;
+        let mut errors = snap.diagnostics.iter().filter(|d| d.error);
+        let first = errors.next()?;
+        let path = first.file.as_ref().unwrap_or(main);
+        let why = outside(&state.workspace, path).filter(|_| *path != tab.path);
+        let go = Command::OpenHit {
+            path: path.clone(),
+            new_tab: true,
+            line: first.line,
+            col: first.column,
+            text: String::new(),
+        };
+        Some((errors.count() + 1, why.map_or(Ok(go), Err)))
     }
 
     pub fn exporting(&self, tab: u64) -> bool {
@@ -955,7 +985,7 @@ impl TypstPreview {
             disk_events: self.disk_events,
         };
         self.open_view(tab_id, doc, &env);
-        match self.feed_tab(tab_id, &env, DEBOUNCE) {
+        match self.feed_tab(tab_id, &env, DEBOUNCE, false) {
             Ok(Some(wait)) => ctx.request_repaint_after(wait),
             Ok(None) => {}
             Err(()) => status.error(tr(
@@ -1095,7 +1125,7 @@ impl TypstPreview {
                     ));
                 }
                 crate::editor::flash_line(&ctx, &path, line);
-                commands.push(crate::command::Command::OpenPath {
+                commands.push(Command::OpenPath {
                     path,
                     new_tab: true,
                     line: Some(line),
@@ -1772,6 +1802,28 @@ fn request_page(
     pending
 }
 
+fn shows_pages(tab: &Tab) -> bool {
+    match tab.view {
+        ViewMode::Preview => true,
+        ViewMode::Split => tab.split_shown.1,
+        _ => false,
+    }
+}
+
+fn light(
+    shared: Option<&Shared>,
+    main: &Path,
+    open: &Path,
+    docs: &crate::docs::DocStore,
+    engine: &Engine,
+) -> bool {
+    match shared.and_then(|s| engine.document(s.id)) {
+        Some(s) if s.pages.len() > UNSEEN_PAGES => false,
+        None if main != open => false,
+        _ => main != open || (docs.get(open)).is_some_and(|d| d.text.len() <= UNSEEN_MAX),
+    }
+}
+
 pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     let mut me = std::mem::take(&mut state.ui.typst_preview);
     let engine = state.typst.clone();
@@ -1823,6 +1875,18 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     for (main, s) in &mut me.docs {
         s.stale |= s.changed(main, &env).is_some();
     }
+    let unseen = (state.tabs.active_tab())
+        .filter(|t| !shows_pages(t))
+        .filter(|_| !state.indexer.status().scanning);
+    if let Some(tab) = unseen
+        && let Some(doc) = state.docs.get(&tab.path)
+        && doc.kind == FileKind::Typst
+    {
+        me.open_view(tab.id, doc, &env);
+        if let Ok(Some(wait)) = me.feed_tab(tab.id, &env, UNSEEN_DEBOUNCE, true) {
+            ctx.request_repaint_after(wait);
+        }
+    }
     while let Ok((id, path, format)) = me.export.rx.try_recv() {
         me.export.dialog_open = false;
         if let Some(p) = path {
@@ -1831,7 +1895,7 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     }
     let mut waiting = std::mem::take(&mut me.export.waiting);
     waiting.retain(|(id, path, format)| {
-        let _ = me.feed_tab(*id, &env, Duration::ZERO);
+        let _ = me.feed_tab(*id, &env, Duration::ZERO, false);
         if me.views.get(id).is_some_and(|v| v.main.is_err()) {
             return true;
         }
@@ -2086,7 +2150,7 @@ fn start_export(
         disk_events: me.disk_events,
     };
     me.open_view(tab_id, doc, &env);
-    if me.feed_tab(tab_id, &env, Duration::ZERO).is_err() {
+    if me.feed_tab(tab_id, &env, Duration::ZERO, false).is_err() {
         state.status.error(tr(
             "The preview could not convert this note: edit it to try again",
         ));

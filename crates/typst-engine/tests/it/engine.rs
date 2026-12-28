@@ -475,6 +475,25 @@ fn page_rendering_and_stale_while_revalidate() {
 }
 
 #[test]
+fn the_compiler_cache_is_given_back_when_the_last_document_closes() {
+    let h = harness(false);
+    for id in [1, 2] {
+        h.engine.set_document(id, None, None, DOC.into(), 1);
+        h.doc(id, 1);
+    }
+    h.engine.close_document(1);
+    h.engine.set_document(2, None, None, DOC.into(), 2);
+    h.doc(2, 2);
+    assert_eq!(h.engine.cache_clears(), 0, "one is still open");
+    h.engine.close_document(2);
+    h.engine.close_document(2);
+    h.wait(|| (h.engine.cache_clears() == 1).then_some(()));
+    h.engine.set_document(1, None, None, DOC.into(), 1);
+    assert!(h.doc(1, 1).ok);
+    assert_eq!(h.engine.cache_clears(), 1);
+}
+
+#[test]
 fn click_jumps_to_source_line() {
     let h = harness(false);
     let text = "#set page(width: 200pt, height: 100pt, margin: 10pt)\nfirst line\n\nsecond paragraph here\n";

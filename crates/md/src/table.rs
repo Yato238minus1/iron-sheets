@@ -405,11 +405,10 @@ pub fn next_cell(text: &str, t: &Table, at: usize, back: bool) -> Move {
         .filter(|&i| i != t.delim)
         .flat_map(|i| (0..t.rows[i].cells.len()).map(move |k| (i, k)))
         .collect();
-    let here = order.iter().position(|&p| p == (r, c)).unwrap_or(0);
     let to = if back {
-        here.checked_sub(1)
+        order.partition_point(|&p| p < (r, c)).checked_sub(1)
     } else {
-        Some(here + 1)
+        Some(order.partition_point(|&p| p <= (r, c)))
     };
     match to.and_then(|i| order.get(i)) {
         Some(&(i, k)) => Move::Caret(t.rows[i].cells[k].content.end),

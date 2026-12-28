@@ -1,6 +1,6 @@
 use crate::command::{Command, all_commands};
 use crate::i18n::{Lang, fill, tr, trn};
-use crate::keymap::Keymap;
+use crate::keymap::{EDITOR_KEYS, Keymap, changes_text, command_of, id_and_title};
 use crate::latest::Latest;
 use crate::platform::Waker;
 use crate::sidebar::search_model::{SearchModel, SearchRow, hit_text};
@@ -62,7 +62,7 @@ pub enum RowKind {
 }
 
 pub fn unavailable(kind: &RowKind, tabs: &Tabs) -> bool {
-    matches!(kind, RowKind::Cmd(c) if (all_commands()[*c].make)(tabs).is_none())
+    matches!(kind, RowKind::Cmd(c) if command_of(*c, tabs).is_none())
 }
 
 #[derive(Debug, Clone)]
@@ -789,7 +789,7 @@ impl PaletteModel {
         if let Some(c) = self.rebind {
             return Some(fill(
                 tr("Press the new shortcut for {command} (Esc cancels)"),
-                &[("command", tr(all_commands()[c].title))],
+                &[("command", tr(id_and_title(c).1))],
             ));
         }
         self.note
@@ -838,7 +838,7 @@ impl PaletteModel {
     }
 
     fn done(&mut self, cmd: usize, text: &str) {
-        self.note = Some(fill(text, &[("command", tr(all_commands()[cmd].title))]));
+        self.note = Some(fill(text, &[("command", tr(id_and_title(cmd).1))]));
         self.last = None;
     }
 
@@ -1159,9 +1159,10 @@ impl PaletteModel {
                             .find(|c| c.id == *id)
                             .map(|c| (c.title.clone(), c.plugin.clone()))
                             .unwrap_or_default(),
-                        RowKind::Cmd(i) => {
-                            (tr(cmds[*i].title).to_string(), keymap.hint(*i).to_string())
-                        }
+                        RowKind::Cmd(i) => (
+                            tr(id_and_title(*i).1).to_string(),
+                            keymap.hint(*i).to_string(),
+                        ),
                         _ => Default::default(),
                     };
                     Row {
@@ -1180,11 +1181,20 @@ impl PaletteModel {
                             .position(|c| c.id == *id && !crate::command::hidden(config, c.id))
                             .map(|i| ((RowKind::Cmd(i), true), tr(old)))
                     });
-                let shown = cmds
+                let editor = EDITOR_KEYS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| changes_text(e.id))
+                    .map(|(i, e)| (cmds.len() + i, e.title));
+                let titles = cmds
                     .iter()
                     .enumerate()
                     .filter(|(_, c)| !crate::command::hidden(config, c.id))
-                    .map(|(i, c)| ((RowKind::Cmd(i), false), tr(c.title)))
+                    .map(|(i, c)| (i, c.title))
+                    .chain(editor);
+                let shown = titles
+                    .clone()
+                    .map(|(i, t)| ((RowKind::Cmd(i), false), tr(t)))
                     .chain(
                         set_titles
                             .iter()
@@ -1198,14 +1208,9 @@ impl PaletteModel {
                         .iter()
                         .map(|c| ((RowKind::PluginCmd(c.id.clone()), false), c.title.as_str())),
                 );
-                let english = cmds
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| {
-                        crate::i18n::current() != crate::i18n::Lang::En
-                            && !crate::command::hidden(config, c.id)
-                    })
-                    .map(|(i, c)| ((RowKind::Cmd(i), true), c.title));
+                let english = titles
+                    .filter(|_| crate::i18n::current() != crate::i18n::Lang::En)
+                    .map(|(i, t)| ((RowKind::Cmd(i), true), t));
                 let shown = shown.chain(aliases.chain(english).filter(|_| !q.trim().is_empty()));
                 let mut seen = rustc_hash::FxHashSet::default();
                 let ranked: Vec<(RowKind, Vec<u32>)> = fuzzy_rank(&q, shown, LIMIT)
@@ -1226,14 +1231,11 @@ impl PaletteModel {
                     let top: Vec<RowKind> = recent
                         .iter()
                         .filter_map(|id| {
-                            cmds.iter()
-                                .position(|c| c.id == id)
-                                .map(RowKind::Cmd)
-                                .or_else(|| {
-                                    sets.iter()
-                                        .position(|c| c.id == *id && c.offered())
-                                        .map(RowKind::Setting)
-                                })
+                            keymap.index_of(id).map(RowKind::Cmd).or_else(|| {
+                                sets.iter()
+                                    .position(|c| c.id == *id && c.offered())
+                                    .map(RowKind::Setting)
+                            })
                         })
                         .collect();
                     let mut rows: Vec<Row> = top
@@ -1370,17 +1372,17 @@ impl PaletteModel {
 
     pub fn activate<U>(&mut self, i: usize, new_tab: bool, state: &mut AppState<U>) {
         if let Some(RowKind::Cmd(c)) = self.rows.get(i).map(|r| &r.kind)
-            && (all_commands()[*c].make)(&state.tabs).is_none()
+            && command_of(*c, &state.tabs).is_none()
         {
             state.status.info(fill(
                 tr("{command} is not available here"),
-                &[("command", tr(all_commands()[*c].title))],
+                &[("command", tr(id_and_title(*c).1))],
             ));
             self.close();
             return;
         }
         let id = match self.rows.get(i).map(|r| &r.kind) {
-            Some(RowKind::Cmd(c)) => Some(all_commands()[*c].id),
+            Some(RowKind::Cmd(c)) => Some(id_and_title(*c).0),
             Some(RowKind::Setting(c)) => Some(crate::setting_cmds::setting_cmds()[*c].id.as_str()),
             _ => None,
         };
@@ -1435,7 +1437,7 @@ impl PaletteModel {
                 });
             }
             RowKind::Cmd(c) => {
-                if let Some(cmd) = (all_commands()[*c].make)(tabs) {
+                if let Some(cmd) = command_of(*c, tabs) {
                     commands.push(cmd);
                 }
             }
@@ -1524,6 +1526,38 @@ mod tests {
                 .map(|s| &s.text)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn editor_actions_are_listed_with_their_key_and_run_only_where_they_fit() {
+        use crate::keymap::editor_index;
+        use iron_sheets_core::config::ViewMode;
+        let (_d, mut state) = state_with(&[("a.md", ""), ("b.typ", "")]);
+        let mut m = PaletteModel::default();
+        let mut row = |state: &AppState, query: &str| {
+            m.begin(PaletteMode::Commands);
+            m.query = query.into();
+            m.refresh(state);
+            m.rows()[0].clone()
+        };
+        activate_tab(&mut state, "a.md");
+        let bold = row(&state, "bold");
+        let entry = all_commands().len() + editor_index("editor.bold").expect("key");
+        assert_eq!(bold.kind, RowKind::Cmd(entry));
+        assert_eq!((&*bold.name, &*bold.hint), ("Editor: bold", "Ctrl+Shift+B"));
+        assert!(!unavailable(&bold.kind, &state.tabs));
+        assert_eq!(row(&state, "checkbox").name, "Editor: toggle checkbox");
+        let down = row(&state, "editor move line down").kind;
+        activate_tab(&mut state, "b.typ");
+        assert!(unavailable(&bold.kind, &state.tabs), "no bold in Typst");
+        assert!(!unavailable(&down, &state.tabs));
+        state.tabs.active_tab_mut().expect("tab").view = ViewMode::Preview;
+        assert!(unavailable(&down, &state.tabs), "no editor in Preview");
+        for e in EDITOR_KEYS.iter().filter(|e| !changes_text(e.id)) {
+            assert_ne!(row(&state, e.title).name, e.title);
+        }
+        m.start_rebind(entry, &mut state);
+        assert!(m.status().is_some_and(|s| s.contains("Editor: bold")));
     }
 
     #[test]

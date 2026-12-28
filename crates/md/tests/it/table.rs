@@ -336,6 +336,16 @@ fn tab_and_enter_walk_the_cells_and_add_a_row_at_the_end() {
         Move::Caret(at("Name")),
         "before the first cell: stays"
     );
+    assert_eq!(
+        next_cell(F, &t, at("---"), false),
+        Move::Caret(at("apple") + 5),
+        "from the delimiter row on to the first row"
+    );
+    assert_eq!(
+        next_cell(F, &t, at("---"), true),
+        Move::Caret(at("Qty") + 3),
+        "from the delimiter row back to the header"
+    );
     assert_eq!(enter(F, &t, at("Name")), Move::Caret(at("apple") + 5));
     assert_eq!(enter(F, &t, at("3")), Move::Caret(at("10") + 2));
     let Move::Edit(e) = next_cell(F, &t, at("10"), false) else {

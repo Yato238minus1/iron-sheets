@@ -48,9 +48,30 @@ pub enum Format {
     Italic,
     Code,
     Link,
+    Task,
 }
 
 pub fn table_at(text: &str, at: usize) -> Option<iron_sheets_md::table::Table> {
+    near_delimiter_row(text, at)
+        .then(|| find_table(text, at))
+        .flatten()
+}
+
+fn near_delimiter_row(text: &str, at: usize) -> bool {
+    let is_row = |l: &str| l.contains('|');
+    let is_delimiter = |l: &str| {
+        is_row(l)
+            && l.contains('-')
+            && l.chars()
+                .all(|c| matches!(c, '|' | '-' | ':' | '>') || c.is_whitespace())
+    };
+    let start = edit::line_start(text, super::floor_boundary(text, at));
+    let (above, below) = text.split_at(start);
+    below.lines().take(2).any(is_delimiter)
+        || (above.lines().rev().take_while(|l| is_row(l))).any(is_delimiter)
+}
+
+fn find_table(text: &str, at: usize) -> Option<iron_sheets_md::table::Table> {
     let mut h = iron_sheets_md::IncrementalHighlighter::new();
     h.update(text);
     let b = iron_sheets_md::live::blocks(&h).into_iter().find(|b| {
@@ -151,6 +172,7 @@ pub fn plan(
                     Format::Italic => edit::toggle_wrap(text, r, "*"),
                     Format::Code => edit::toggle_wrap(text, r, "`"),
                     Format::Link => edit::insert_link(text, r),
+                    Format::Task => edit::toggle_task_line(text, r.start),
                 },
                 Origin::Command,
             )
@@ -423,6 +445,78 @@ mod tests {
             "in a fence"
         );
         assert!(table_at(text, 0).is_none());
+    }
+
+    #[test]
+    fn a_caret_that_is_out_of_date_finds_no_table_or_the_one_it_is_in() {
+        let text = "é | b\n--- | ---\né | c";
+        for at in 0..text.len() + 90 {
+            let rows = |t: Option<iron_sheets_md::table::Table>| t.map(|t| t.rows.len());
+            assert_eq!(
+                rows(table_at(text, at)),
+                rows(find_table(text, at)),
+                "at {at}"
+            );
+        }
+        assert!(table_at(text, text.len() + 90).is_none());
+    }
+
+    #[test]
+    fn looking_at_the_lines_nearby_first_finds_the_same_tables() {
+        const LINES: &[&str] = &[
+            "| a | b |",
+            "| - | - |",
+            "|:-:|---|",
+            "a | b",
+            "--- | ---",
+            "|-|",
+            "| x \\| y | `|` |",
+            "word",
+            "",
+            "```",
+            "~~~",
+            "---",
+            "> | q | r |",
+            "> | - | - |",
+            "> ```",
+            "- | l | m |",
+            "  | - | - |",
+            "  | n | o |",
+            "    | a | b |",
+            "    |---|---|",
+            "1. a | b",
+            "   --- | ---",
+            "# h | i",
+            "$$",
+            "<div>",
+            "\u{a0}| - |",
+        ];
+        let mut seed = 7u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let (mut found, mut skipped) = (0, 0);
+        for _ in 0..4000 {
+            let lines: Vec<_> = (0..2 + next(9)).map(|_| LINES[next(LINES.len())]).collect();
+            let text = lines.join("\n");
+            for at in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                let old = find_table(&text, at);
+                let same = table_at(&text, at).map(|t| (t.rows.len(), t.rows[0].line.clone()))
+                    == old.as_ref().map(|t| (t.rows.len(), t.rows[0].line.clone()));
+                assert!(
+                    same,
+                    "at {at} in\n{text}\n(old finds one: {})",
+                    old.is_some()
+                );
+                found += usize::from(old.is_some());
+                skipped += usize::from(!near_delimiter_row(&text, at));
+            }
+        }
+        assert!(found > 1000 && skipped > 1000, "{found} {skipped}");
+        assert!(!near_delimiter_row("cat a | grep b\n", 3));
     }
 
     fn ins(s: &str) -> EditAction {

@@ -931,12 +931,7 @@ fn split(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
         (true, true)
     };
     if narrow {
-        with_view(
-            state,
-            i,
-            if l == ViewMode::Preview { r } else { l },
-            |state| crate::editor::show(ui, state, i),
-        );
+        show_mode(ui, state, i, shown);
         return;
     }
     let div_w = 7.0;

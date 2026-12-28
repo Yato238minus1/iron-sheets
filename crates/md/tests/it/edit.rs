@@ -257,6 +257,28 @@ fn wrap_edges() {
 }
 
 #[test]
+fn a_line_gets_a_checkbox_or_changes_the_one_it_has() {
+    for (from, to) in [
+        ("a\nb‸c\nd", "a\n- [ ] b‸c\nd"),
+        ("  ‸", "  - [ ] ‸"),
+        ("", "- [ ] ‸"),
+        ("  * it‸em", "  * [ ] it‸em"),
+        ("‸2. item", "‸2. [ ] item"),
+        ("> 1) q‸", "> 1) [ ] q‸"),
+        ("- [ ] é‸", "- [x] é‸"),
+        ("- [X] [a]‸(b)", "- [ ] [a]‸(b)"),
+        ("- [l‸ink](u)", "- [ ] [l‸ink](u)"),
+    ] {
+        let pos = from.find('‸').unwrap_or(0);
+        let mut text = from.replace('‸', "");
+        let op = toggle_task_line(&text, pos);
+        text.replace_range(op.range.clone(), &op.insert);
+        text.insert(op.select.start, '‸');
+        assert_eq!(text, to);
+    }
+}
+
+#[test]
 fn task_toggle() {
     let t = "- [ ] a\n- [x] b\n- [X] c\n";
     let op = toggle_task(t, 3).unwrap();

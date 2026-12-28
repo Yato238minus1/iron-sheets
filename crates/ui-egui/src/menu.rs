@@ -25,6 +25,7 @@ const EXPORT: &[E] = &[
 const ACTIVE_NOTE: &[E] = &[
     L("file.rename", tr_noop!("Rename...")),
     L("file.move", tr_noop!("Move to folder...")),
+    C("file.duplicate"),
     C("file.copy_path"),
     C("file.copy_app_link"),
     Sep,
