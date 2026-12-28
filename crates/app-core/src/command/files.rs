@@ -5,6 +5,7 @@ use std::ops::Range;
 
 pub(super) fn apply_trash_result(state: &mut CoreMut<'_>, path: PathBuf, res: std::io::Result<()>) {
     crate::instances::release_claim(state, &path);
+    state.copies.trashing.remove(&path);
     match res {
         Ok(()) => {
             crate::change_history::record(
@@ -125,6 +126,7 @@ pub fn poll_trash<U>(state: &mut AppState<U>) {
 
 pub(super) fn poll_trash_inner(state: &mut CoreMut<'_>) {
     super::view::poll_open_errors(state);
+    state.copies.trash = None;
     while let Ok((path, res)) = state.trash_rx.try_recv() {
         *state.pending_trash = state.pending_trash.saturating_sub(1);
         apply_trash_result(state, path, res);
@@ -458,21 +460,34 @@ pub(super) fn finish_trash(state: &mut CoreMut<'_>) {
 
 fn send_to_trash(state: &mut CoreMut<'_>, path: PathBuf) {
     *state.pending_trash += 1;
-    let tx = state.trash_tx.clone();
-    let waker = state.waker.clone();
-    let p = path.clone();
-    let spawned = std::thread::Builder::new()
-        .name("iron-sheets-trash".into())
-        .spawn(move || {
-            let res = ops::trash(&p);
-            let _ = tx.send((p, res));
-            waker.wake();
-        });
-    if spawned.is_err() {
+    state.copies.trashing.insert(path.clone());
+    if state.copies.trash.is_none() {
+        state.copies.trash = start_trash(state);
+    }
+    let unsent = match &state.copies.trash {
+        Some(jobs) => jobs.send(path).err().map(|e| e.0),
+        None => Some(path),
+    };
+    if let Some(path) = unsent {
         *state.pending_trash = state.pending_trash.saturating_sub(1);
         let res = ops::trash(&path);
         apply_trash_result(state, path, res);
     }
+}
+
+fn start_trash(state: &CoreMut<'_>) -> Option<crossbeam_channel::Sender<PathBuf>> {
+    let (jobs, paths) = crossbeam_channel::unbounded::<PathBuf>();
+    let (tx, waker) = (state.trash_tx.clone(), state.waker.clone());
+    let work = move || {
+        for p in paths {
+            let res = std::panic::catch_unwind(|| ops::trash(&p))
+                .unwrap_or_else(|_| Err(std::io::Error::other(tr("internal error"))));
+            let _ = tx.send((p, res));
+            waker.wake();
+        }
+    };
+    let thread = std::thread::Builder::new().name("iron-sheets-trash".into());
+    thread.spawn(work).ok().map(|_| jobs)
 }
 
 pub(super) fn reveal(state: &mut CoreMut<'_>, p: PathBuf) {

@@ -130,10 +130,9 @@ fn share_join_edit_and_the_host_leaving() {
     );
     shot(&mut g, "collab_guest_connected");
     shot(&mut h, "collab_host_connected");
-    assert!(
-        !wants_immediate_repaint(&h) && !wants_immediate_repaint(&g),
-        "connected and idle: no repaint loop"
-    );
+    until(&mut h, &mut g, "idle, no repaint loop", |h, g| {
+        !wants_immediate_repaint(h) && !wants_immediate_repaint(g)
+    });
 
     let p = st(&mut h).collab.sessions[0].path.clone();
     let hs = st(&mut h);

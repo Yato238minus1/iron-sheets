@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 const SYNC_NOTES: usize = 1_000;
 const WRITERS: usize = 16;
 const NAMED: usize = 200;
+const SLICE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 8 });
 
 type Kept = Arc<rustc_hash::FxHashSet<(PathBuf, String)>>;
 
@@ -54,6 +55,22 @@ pub struct Group {
     update: bool,
     dnd: bool,
     incomplete: bool,
+}
+
+pub(crate) struct Running {
+    runtime: u64,
+    left: std::vec::IntoIter<(PathBuf, PathBuf)>,
+    update: bool,
+    dnd: bool,
+    incomplete: bool,
+    plan: Plan,
+    back: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Running {
+    pub(crate) fn left(&self) -> usize {
+        self.left.len()
+    }
 }
 
 pub struct Pending {
@@ -300,40 +317,76 @@ impl Group {
     }
 }
 
-fn planned_many(state: &mut CoreMut<'_>, group: Group, mut plan: Plan) {
-    let saving = |(from, _): &(PathBuf, PathBuf)| {
-        crate::command::wait_for_saves(state, from, group.command())
-    };
-    if group.moves.iter().any(saving) || waits_for_links(state, || group.command()) {
+fn planned_many(state: &mut CoreMut<'_>, group: Group, plan: Plan) {
+    let mut froms = group.moves.iter().map(|(from, _)| from);
+    let saving = froms.find(|from| state.docs.saving_under(from));
+    if saving.is_some_and(|from| crate::command::wait_for_saves(state, from, group.command()))
+        || waits_for_links(state, || group.command())
+    {
         return;
     }
-    let Group {
-        moves,
+    state.copies.moving += 1;
+    state.copies.group = Some(Running {
+        runtime: *state.runtime_gen,
+        left: group.moves.into_iter(),
+        update: group.update,
+        dnd: group.dnd,
+        incomplete: group.incomplete,
+        plan,
+        back: Vec::new(),
+    });
+    move_some(state);
+}
+
+fn move_some(state: &mut CoreMut<'_>) {
+    let Some(mut run) = state.copies.group.take() else {
+        return;
+    };
+    let start = Instant::now();
+    let here = run.runtime == *state.runtime_gen;
+    while let Some((from, to)) = run.left.as_slice().first().cloned() {
+        if here && state.docs.saving_under(&from) {
+            state.copies.group = Some(run);
+            return;
+        }
+        run.left.next();
+        if !here || name_taken(state, &from, &to, Some(run.update), run.dnd) {
+            run.plan.stays(&from);
+        } else if let Err(e) = rename_file(state, &from, &to, false) {
+            run.plan.stays(&from);
+            cannot_move(state, from, &e);
+        } else {
+            moved(state, &from, &to, run.dnd);
+            run.back.push((to, from));
+        }
+        if start.elapsed() >= SLICE && run.left() > 0 {
+            state.copies.group = Some(run);
+            state.waker.wake();
+            return;
+        }
+    }
+    state.copies.moving = state.copies.moving.saturating_sub(1);
+    if !here {
+        let text = tr("Not moved: the workspace changed meanwhile");
+        state.status.error(text);
+    }
+    let Running {
         update,
         dnd,
         incomplete,
-    } = group;
-    let mut back = Vec::new();
-    for (from, to) in moves {
-        if name_taken(state, &from, &to, Some(update), dnd) {
-            plan.stays(&from);
-        } else if let Err(e) = ops::rename(&from, &to) {
-            plan.stays(&from);
-            cannot_move(state, from, &e);
-        } else {
-            moved(state, &from, &to, dnd);
-            back.push((to, from));
-        }
-    }
+        plan,
+        back,
+        ..
+    } = run;
     let Some((last, _)) = back.last() else {
         return;
     };
-    if dnd {
+    if dnd && here {
         show_in_tree(state, last);
     }
     let done = Report {
         prefix: trn("Moved {n} item", "Moved {n} items", back.len()),
-        undo: Some(Command::MoveMany {
+        undo: here.then_some(Command::MoveMany {
             moves: back,
             links: Some(update),
             dnd: false,
@@ -587,14 +640,7 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
         return;
     }
     let replaced = matches!(over, Over::Replaced(_));
-    let res = if replaced && state.docs.get(&to).is_some_and(crate::docs::Doc::is_dirty) {
-        Err(std::io::Error::other(tr(
-            "it has unsaved changes, save or close it first",
-        )))
-    } else {
-        ops::rename(&from, &to)
-    };
-    if let Err(e) = res {
+    if let Err(e) = rename_file(state, &from, &to, replaced) {
         if replaced {
             state.commands.push(Command::RestoreFromTrash(vec![to]));
         }
@@ -653,6 +699,27 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
         incomplete,
     };
     update_links(state, plan, update, done);
+}
+
+fn rename_file(state: &CoreMut<'_>, from: &Path, to: &Path, replaced: bool) -> std::io::Result<()> {
+    let part = |t: &PathBuf| from.starts_with(t) || to.starts_with(t) || t.starts_with(from);
+    if state.copies.trashing.iter().any(part) {
+        let text = tr("a delete is still running there, try again");
+        return Err(std::io::Error::other(text));
+    }
+    let only_copy = |d: &&crate::docs::Doc| {
+        let shown = !d.kind.is_viewed() && state.tabs.is_open(&d.path);
+        let gone = d.deleted && !replaced && shown;
+        d.path.starts_with(to) && !d.path.starts_with(from) && (d.is_dirty() || gone)
+    };
+    if let Some(d) = state.docs.iter().find(only_copy) {
+        let name = state.workspace.display_path(&d.path);
+        return Err(std::io::Error::other(fill(
+            tr("the open note {name} has unsaved text, save or close it first"),
+            &[("name", &name)],
+        )));
+    }
+    ops::rename(from, to)
 }
 
 fn cannot_move(state: &mut CoreMut<'_>, from: PathBuf, error: &std::io::Error) {
@@ -863,6 +930,7 @@ pub fn poll<U>(state: &mut AppState<U>) {
 
 pub(crate) fn poll_inner(state: &mut CoreMut<'_>) {
     index_caught_up(state);
+    move_some(state);
     let mut held = Vec::new();
     while let Ok(done) = state.relink_rx.try_recv() {
         if matches!(
@@ -1001,6 +1069,9 @@ fn finish(state: &mut CoreMut<'_>, done: Report) {
         state.notify(text, done.undo.map(|c| (tr("Undo"), c)), 8);
     }
 }
+
+#[cfg(test)]
+mod group_tests;
 
 #[cfg(test)]
 mod tests {

@@ -14,6 +14,7 @@ setting:Auto-close brackets and quotes
 setting:Automatic updates=
 setting:Automatic updates=auto
 setting:Automatic updates=off
+setting:Autoplay D2 animations
 setting:Autosave
 setting:Back and forward buttons
 setting:Calendar
@@ -35,9 +36,53 @@ setting:Counted in=starts
 setting:Ctrl+E skips hidden view buttons
 setting:Custom title bar
 setting:Cycling skips hidden view modes
+setting:D2 layout engine=
+setting:D2 layout engine=dagre
+setting:D2 layout engine=tala
 setting:D2 program=
 setting:D2 program=always
 setting:D2 program=unsupported
+setting:D2 theme (dark)=
+setting:D2 theme (dark)=0
+setting:D2 theme (dark)=1
+setting:D2 theme (dark)=100
+setting:D2 theme (dark)=101
+setting:D2 theme (dark)=102
+setting:D2 theme (dark)=103
+setting:D2 theme (dark)=104
+setting:D2 theme (dark)=105
+setting:D2 theme (dark)=201
+setting:D2 theme (dark)=3
+setting:D2 theme (dark)=300
+setting:D2 theme (dark)=301
+setting:D2 theme (dark)=302
+setting:D2 theme (dark)=303
+setting:D2 theme (dark)=4
+setting:D2 theme (dark)=5
+setting:D2 theme (dark)=6
+setting:D2 theme (dark)=7
+setting:D2 theme (dark)=8
+setting:D2 theme (light)=
+setting:D2 theme (light)=0
+setting:D2 theme (light)=1
+setting:D2 theme (light)=100
+setting:D2 theme (light)=101
+setting:D2 theme (light)=102
+setting:D2 theme (light)=103
+setting:D2 theme (light)=104
+setting:D2 theme (light)=105
+setting:D2 theme (light)=200
+setting:D2 theme (light)=201
+setting:D2 theme (light)=3
+setting:D2 theme (light)=300
+setting:D2 theme (light)=301
+setting:D2 theme (light)=302
+setting:D2 theme (light)=303
+setting:D2 theme (light)=4
+setting:D2 theme (light)=5
+setting:D2 theme (light)=6
+setting:D2 theme (light)=7
+setting:D2 theme (light)=8
 setting:Daily notes in subfolders
 setting:Dark mode=
 setting:Dark mode=dark
@@ -70,6 +115,7 @@ setting:Graph: attachments and missing notes
 setting:Graph: colour by tag
 setting:Graph: show orphans
 setting:Graph: tag gravity
+setting:Hand-drawn D2 diagrams
 setting:Hide folder notes
 setting:Hide new-tab images and quotes
 setting:Hide the caret trail

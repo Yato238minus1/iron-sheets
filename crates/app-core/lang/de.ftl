@@ -296,6 +296,8 @@ copied-n-items-into-folder =
 [one] { $n } Element nach { $folder } kopiert
 *[other] { $n } Elemente nach { $folder } kopiert
 }
+moving-files-n-left = Dateien werden verschoben… noch { $n }
+moving-to-the-trash-n-left = Wird in den Papierkorb verschoben… noch { $n }
 copying-files-percent = Dateien werden kopiert … { $percent } %
 updating-links-n-notes-left =
     { $n ->
@@ -817,6 +819,8 @@ unresolved = {" "}(nicht aufgelöst)
 
 ## crates/app-core/src/sidebar/moves.rs
 
+a-delete-is-still-running-there = dort läuft noch ein Löschvorgang, bitte noch einmal versuchen
+the-open-note-name-has-unsaved = die offene Notiz { $name } enthält nicht gespeicherten Text, zuerst speichern oder schließen
 a-link-was-left-unchanged-the = ein Link blieb unverändert: der neue Name enthält # | [ ] ^ oder < >
 a-path-was-left-unchanged-it = ein Pfad blieb unverändert: er entsteht erst beim Übersetzen oder seine Datei liegt jetzt in einem anderen Arbeitsbereichsordner
 and-n-more-notes =

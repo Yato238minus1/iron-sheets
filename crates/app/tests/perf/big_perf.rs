@@ -269,6 +269,45 @@ fn big_search() {
     }
 }
 
+#[test]
+fn big_search_typing() {
+    let b = big_workspace();
+    let mut h = started(&b);
+    let note = b.fx.notes().join("d000").join("n000-000.md");
+    open(&mut h, &note, false);
+    for query in ["ordinary", "typed"] {
+        let query = Some(query.to_string());
+        st(&mut h).commands.push(Command::GlobalSearch { query });
+        frame(&mut h, vec![]);
+        until(&mut h, "search", |h| {
+            st(h).ui.search.model.status_finished()
+        });
+        st(&mut h).focus_editor = true;
+        quiet(&mut h);
+        for pause in [10, 63, 100] {
+            let (mut keys, mut rest) = (Vec::new(), Vec::new());
+            for (n, c) in "typed words ".chars().cycle().take(120).enumerate() {
+                keys.push(frame(&mut h, vec![Event::Text(c.into())]));
+                let wait = if n % 12 == 11 { pause } else { 10 };
+                for _ in 0..wait {
+                    std::thread::sleep(Duration::from_millis(8));
+                    rest.push(frame(&mut h, vec![]));
+                }
+            }
+            let counts = st(&mut h).ui.search.model.counts();
+            say(
+                "typing with results",
+                &format!(
+                    "{counts:?}, a word then {} ms: keys {}; between {}",
+                    pause * 8,
+                    stats(keys),
+                    stats(rest)
+                ),
+            );
+        }
+    }
+}
+
 fn mark_flat(h: &mut H, b: &Big, first: usize, last: usize) -> Vec<Duration> {
     st(h).tree.set_expanded(&b.flat, true);
     until(h, "folder", |h| !st(h).tree.has_pending_loads());

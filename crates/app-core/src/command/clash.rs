@@ -64,7 +64,8 @@ pub(crate) fn add(state: &mut CoreMut<'_>, clash: Clash) {
 }
 
 pub(super) fn poll(state: &mut CoreMut<'_>) {
-    if state.dialogs.current.is_some() || state.copies.clashes.is_empty() {
+    let moving = state.copies.group.is_some();
+    if moving || state.dialogs.current.is_some() || state.copies.clashes.is_empty() {
         return;
     }
     if !state.commands.is_empty() {

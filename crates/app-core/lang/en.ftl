@@ -254,6 +254,8 @@ copy-names-into-folder-and-link =
 copying-files-percent = Copying files… { $percent }%
 invalid-attachment-subfolder-name-using-assets = Invalid attachment subfolder name; using assets
 link-the-original = Link the original
+moving-files-n-left = Moving files… { $n } left
+moving-to-the-trash-n-left = Moving to the trash… { $n } left
 name-is-not-moved-yet = { $name } is not moved yet.
 not-everything-could-be-done = Not everything could be done.
 not-finished-yet = Not finished yet
@@ -296,6 +298,7 @@ cannot-open-file-manager-error = Cannot open file manager: { $error }
 excluded-pattern-settings-exclude-patterns = Excluded: { $pattern } (Settings > Exclude patterns)
 folder-name = Folder name
 hidden-pattern-settings-hidden-folders = Hidden: { $pattern } (Settings > Hidden folders)
+internal-error = internal error
 invalid-name = Invalid name
 move-n-items-to-the-trash =
     { $n ->
@@ -1664,6 +1667,7 @@ unresolved = {" "}(unresolved)
 
 ## crates/app-core/src/sidebar/moves.rs
 
+a-delete-is-still-running-there = a delete is still running there, try again
 a-link-was-left-unchanged-the = a link was left unchanged: the new name has # | [ ] ^ or < >
 a-path-was-left-unchanged-it = a path was left unchanged: it is put together at run time or its file is now in another workspace folder
 and-n-more-notes =
@@ -1680,7 +1684,6 @@ could-not-update-links-in-n =
        *[other] Could not update links in { $n } notes: { $list }
     }
 don-t-update = Don't update
-internal-error = internal error
 its-paths-were-left-unchanged-a = its paths were left unchanged: a bracket, a quote, $ or ` in this note is not closed; undo, close it and move the file again
 links-not-checked-still-indexing = Links not checked: still indexing
 moved-n-items =
@@ -1700,6 +1703,7 @@ opened-and-edited-meanwhile-its-file = opened and edited meanwhile; its file cha
 read-only = read-only
 reading-the-notes = Reading the notes…
 renamed-from-to-to = Renamed { $from } to { $to }
+the-open-note-name-has-unsaved = the open note { $name } has unsaved text, save or close it first
 update = Update
 update-links = Update links
 update-links-in-n-notes =
