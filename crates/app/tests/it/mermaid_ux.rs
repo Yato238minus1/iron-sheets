@@ -127,6 +127,32 @@ fn syntax_error_keeps_the_last_render_and_shows_the_message_below() {
 }
 
 #[test]
+fn what_a_diagram_leaves_out_is_named_below_it() {
+    let (_fx, mut h, p) = open(false);
+    edit(&mut h, &p, "A[Start]", "A[fa:fa-car Start]");
+    let below = |h: &mut H| {
+        let block = prev(h).block_rects.iter().find(|(i, _)| *i == 1);
+        let block = block.map_or(0.0, |(_, r)| r.height());
+        hit(h, "diagram").is_some_and(|r| block > r.height() + 8.0)
+    };
+    wait(&mut h, "the note below the picture", below);
+    shot(&mut h, "mermaid-incomplete-note");
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::SetViewMode(ViewMode::Live));
+    run(&mut h, 1200);
+    let img = shot(&mut h, "mermaid-incomplete-live");
+    let img = image::open(img).expect("shot").into_rgba8();
+    let red = img.pixels().filter(|p| p.0 == [220, 70, 70, 255]).count();
+    assert!(red > 10, "the badge on the picture: {red} red pixels");
+    hover(&mut h, Pos2::new(600.0, 150.0));
+    let tip = |h: &mut H| {
+        h.query_by_label_contains("not drawn completely: fa:fa-car")
+            .is_some()
+    };
+    wait(&mut h, "the note as hover text", tip);
+}
+
+#[test]
 fn on_save_the_render_waits_for_the_save() {
     let (_fx, mut h, p) = open(true);
     let before = hit(&mut h, "diagram").expect("rect");

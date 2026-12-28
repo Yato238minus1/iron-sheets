@@ -51,6 +51,16 @@ pub fn failed_msg(syntax: Syntax, error: &str) -> String {
     fill(msg, &[("error", &short(error))])
 }
 
+pub fn incomplete_msg(notes: &[String]) -> Option<String> {
+    use iron_sheets_app_core::i18n::{fill, tr};
+    let mut what: Vec<String> = notes.iter().take(5).map(|n| short(n)).collect();
+    if notes.len() > what.len() {
+        what.push("...".into());
+    }
+    let msg = tr("Mermaid diagram is not drawn completely: {what}");
+    (!what.is_empty()).then(|| fill(msg, &[("what", &what.join(", "))]))
+}
+
 #[derive(Clone, Debug)]
 pub struct Job {
     pub syntax: Syntax,
@@ -87,6 +97,7 @@ pub struct DiagramText {
     pub flows: Vec<Flow>,
     pub motions: Vec<Motion>,
     pub boards: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

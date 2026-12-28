@@ -1973,7 +1973,9 @@ fn mermaid_body(
             let (mut texts, mut shapes, mut h) = (Vec::new(), Vec::new(), size.y);
             let (mut nodes, mut edges, mut label_edges) = (Vec::new(), Vec::new(), Vec::new());
             let mut bar = 0.0;
+            let mut note = m.err.map(|e| mermaid::failed_msg(syntax, &e));
             if let Some(t) = env.images.texts(&m.path) {
+                note = note.or_else(|| mermaid::incomplete_msg(&t.notes));
                 nodes = t.labels.iter().map(|l| l.node.clone()).collect();
                 let sc = size.x / t.size[0].max(1.0);
                 let lines = diagram::edge_lines(src, t.edges.iter().map(|e| (&*e.from, &*e.to)));
@@ -2011,10 +2013,10 @@ fn mermaid_body(
                     h += bar;
                 }
             }
-            let err = m.err.map(|e| {
+            let err = note.map(|note| {
                 let f = FontId::new(env.style.body_size * 0.9, families().preview);
                 let mut job = LayoutJob::single_section(
-                    mermaid::failed_msg(syntax, &e),
+                    note,
                     TextFormat {
                         font_id: f,
                         color: Color32::from_rgb(220, 70, 70),

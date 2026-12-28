@@ -46,8 +46,8 @@ remote-images = ["iron-sheets-app-core/remote-images"]
 excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-md/excalidraw", "dep:resvg"]
 # Colours fenced code blocks (syntect with the two-face syntax set).
 codehl = ["iron-sheets-app-core/codehl", "dep:syntect", "dep:two-face"]
-# Mermaid diagrams as images (mermaid-rs-renderer, rasterised by resvg).
-mermaid = ["iron-sheets-app-core/mermaid", "dep:mermaid-rs-renderer", "dep:resvg", "dep:serde_json", "dep:serde_yaml"]
+# Mermaid diagrams as images (merman, rasterised by resvg).
+mermaid = ["iron-sheets-app-core/mermaid", "dep:merman", "dep:resvg", "dep:serde_json"]
 # D2 diagrams (d2-rs, MPL-2.0, +24-29 MB, Rust >= 1.98.1) through the Mermaid render pipeline. Off by default.
 d2 = ["mermaid", "iron-sheets-app-core/d2", "dep:d2-rs-core", "dep:d2-rs-language", "dep:d2-rs-layout", "dep:d2-rs-render", "dep:d2-rs-text"]
 # Browser tabs, the page in a separate helper window process (the app binary in helper mode); this crate links no WebKit.
@@ -90,7 +90,17 @@ rustc-hash = { workspace = true }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "dump-load"], optional = true }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"], optional = true }
 # Mermaid diagrams: pure-Rust SVG renderer, rasterised by resvg (same 0.47 as typst-render, so nothing is built twice).
-mermaid-rs-renderer = { version = "0.3.1", default-features = false, optional = true }
+# Pinned: the layout JSON it returns is read by field name. No `all-diagrams`: agentflow, json, usecase, info and event
+# modeling stay out (size).
+merman = { version = "=0.13.1", default-features = false, features = [
+    "diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state", "diagram-er", "diagram-gantt",
+    "diagram-pie", "diagram-mindmap", "diagram-timeline", "diagram-git-graph", "diagram-journey",
+    "diagram-quadrant-chart", "diagram-xychart", "diagram-sankey", "diagram-kanban", "diagram-block",
+    "diagram-c4", "diagram-requirement", "diagram-packet", "diagram-architecture", "diagram-radar",
+    "diagram-treemap", "diagram-cynefin", "diagram-ishikawa", "diagram-railroad", "diagram-swimlane",
+    "diagram-tree-view", "diagram-venn", "diagram-wardley", "diagram-zenuml", "svg", "layout-shoal",
+    "parity-svg",
+], optional = true }
 serde_json = { workspace = true, optional = true }
 # D2 diagrams (feature `d2`): parser/compiler, ELK/dagre/TALA layout, SVG target, bundled fonts; versions pinned together.
 d2-rs-core = { version = "=0.1.14", optional = true }
@@ -98,7 +108,6 @@ d2-rs-language = { version = "=0.1.14", optional = true }
 d2-rs-layout = { version = "=0.1.14", optional = true }
 d2-rs-render = { version = "=0.1.14", optional = true }
 d2-rs-text = { version = "=0.1.14", optional = true }
-serde_yaml = { version = "0.9", optional = true }
 resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }
 # Pure-Rust PDF rasterizer (matches typst-render's hayro version; embeds the 14 standard PDF fonts).
 hayro = { version = "0.7.1", default-features = false, features = ["embed-fonts"], optional = true }

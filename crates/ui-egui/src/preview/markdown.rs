@@ -52,6 +52,9 @@ pub(crate) mod mermaid_cache;
 #[cfg(feature = "mermaid")]
 #[path = "md/mermaid_render.rs"]
 mod mermaid_render;
+#[cfg(feature = "mermaid")]
+#[path = "md/mermaid_svg.rs"]
+mod mermaid_svg;
 #[cfg(feature = "plugins")]
 #[path = "md/plugin_decos.rs"]
 mod plugin_decos;

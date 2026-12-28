@@ -2153,11 +2153,16 @@ target-loading = » { $target } (loading)
 
 d2-diagram-could-not-be-rendered = D2 diagram could not be rendered: { $error }
 mermaid-diagram-could-not-be-rendered = Mermaid diagram could not be rendered: { $error }
+mermaid-diagram-is-not-drawn-completely = Mermaid diagram is not drawn completely: { $what }
 mermaid-is-not-built-in-cargo = Mermaid is not built in (cargo feature `mermaid`)
 
 ## crates/ui-egui/src/preview/md/mermaid_render.rs
 
 d2-is-not-built-in-cargo = D2 is not built in (cargo feature `d2`)
+
+## crates/ui-egui/src/preview/md/mermaid_svg.rs
+
+no-diagram = no diagram
 
 ## crates/ui-egui/src/preview/md/remote.rs
 
