@@ -11,6 +11,7 @@ use crate::services::{
     CodeHighlighter, CodeHl, CodeRun, MATH_SOURCE_LIMIT, MathBitmap, MathRenderer, MathResult,
 };
 use crate::theme::{PreviewLigatureMode, PreviewStyle, families};
+use egui::emath::GuiRounding as _;
 use egui::epaint::text::Galley;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Color32, Context, FontFamily, FontId, Pos2, Rect, Stroke, Vec2, pos2, vec2};
@@ -3203,7 +3204,7 @@ fn embed_body(
             }
             *sub.budget -= 1;
             if k > range.start {
-                y += gap_at(&edoc, k, env.style.body_size);
+                y += gap_at(&edoc, k, env.style.body_size, env.ppp);
             }
             sub.mermaid_ordinal = mermaid_ordinal(&edoc, k);
             sub.block_index = k;
@@ -3311,7 +3312,7 @@ fn page_embed(
     (Body::Pdf(p), th + if open { 4.0 + h } else { 0.0 })
 }
 
-pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {
+pub fn gap_at(doc: &Document, i: usize, size: f32, ppp: f32) -> f32 {
     if i == 0 {
         return 0.0;
     }
@@ -3336,7 +3337,7 @@ pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {
     } else {
         sp
     };
-    gap(sp, size)
+    gap(sp, size).round_to_pixels(ppp)
 }
 
 #[cfg(test)]
@@ -3496,8 +3497,9 @@ pub(super) mod tests {
     fn html_items_on_one_line_get_list_spacing() {
         let one = iron_sheets_md::parse("<ul><li>One</li><li>Two</li></ul>\n");
         let md = iron_sheets_md::parse("- One\n- Two\n");
-        assert_eq!(gap_at(&one, 1, 16.0), gap_at(&md, 1, 16.0));
-        assert!(gap_at(&one, 1, 16.0) > 0.0);
+        let gap = |d| gap_at(d, 1, 16.0, 1.0);
+        assert_eq!(gap(&one), gap(&md));
+        assert!(gap(&one) > 0.0);
     }
 
     #[test]

@@ -497,6 +497,26 @@ syntax tree instead of one tree whose UTF-16 line table was recomputed to the en
 errors; while the note has a diagnostic every keystroke parses the whole note again, as before. Two dock leaves on one note keep their own
 code-block scroll, copy target and drag auto-scroll (kittest `md_preview::two_leaves_on_one_note_keep_their_own_code_scroll`).
 
+### Frames with nothing going on
+
+With the focus in an editor only the caret blink paints: 2 frames for each change, 1 with the caret animation off; without
+focus, minimised, or with no caret nothing paints ([adr](adr/ui-animation.md)). Tests: `idle_frames::*`,
+`settings::an_open_settings_window_adds_no_idle_frames`. The built program in a virtual KWin session, a folder of 330 notes open,
+6 s for the frames, 3 x 10 s in turn for the CPU, other builds running beside it (2026-12-26), before -> after:
+
+|state|frames/s|CPU %|
+|-|-|-|
+|one-line note, Source|18.0 -> 4.0|1.8-2.9 -> 0.6-0.7|
+|same, caret animation or all animations off|18 -> 2.0| |
+|one-line note, Live or Split|18 -> 4.0| |
+|100 KB note, Split|17.8 -> 4.0|2.9-3.2 -> 0.6-0.7|
+|calendar, outline or search in the sidebar|18.0 -> 4.0|2.3-2.5 -> 0.5 (calendar)|
+|Markdown preview only, terminal, no focus, minimised|0 -> 0|0 -> 0 (no focus)|
+
+Blocks of the Markdown preview on whole pixels, 100 KB note, medians of three runs in turn (`general::perf_typing_100k_*`,
+machine busy): keystroke frame Preview 0.61 / 0.66 / 0.74 -> 0.59 / 0.65 / 0.98 ms, Split 1.19 / 1.29 / 1.42 -> 1.01 /
+1.12 / 1.76 ms: within noise.
+
 ### Tabs and split leaves
 
 One layout model and one widget draw the main area, both sidebars and every window ([adr](adr/ui-one-dock.md), limits:

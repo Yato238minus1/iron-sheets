@@ -739,8 +739,9 @@ fn the_separate_window_repaints_for_main_changes_and_not_for_typing() {
     });
     settle(&mut h);
     open_native(&mut h, Section::Editor);
+    let plain = "# Welcome\n\nStart".len();
     if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
-        t.pending_cursor = Some(0..0);
+        t.pending_cursor = Some(plain..plain);
     }
     nsettle(&mut h);
     let frames = NATIVE.with(|n| n.borrow().frames);
@@ -763,6 +764,14 @@ fn the_separate_window_repaints_for_main_changes_and_not_for_typing() {
     }
     assert_eq!(asked, 0, "typing and idle frames leave Settings alone");
     assert_eq!(NATIVE.with(|n| n.borrow().frames), frames);
+    for _ in wait_frames() {
+        if h.state_mut().app().state.docs.dirty_paths().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        nstep(&mut h);
+    }
+    wait_background_idle(&mut h);
     h.state_mut()
         .app()
         .state

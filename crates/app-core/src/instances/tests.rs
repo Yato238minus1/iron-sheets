@@ -256,7 +256,7 @@ fn a_note_that_was_opened_or_changed_since_the_question_is_not_trashed() {
     assert!(p.exists(), "open in the other window");
     drop(other);
     std::fs::write(&p, "newer").unwrap();
-    let f = File::options().write(true).open(&p).unwrap();
+    let f = std::fs::File::options().write(true).open(&p).unwrap();
     f.set_modified(std::time::SystemTime::now() + Duration::from_secs(3))
         .unwrap();
     st.commands.extend(trash.clone());

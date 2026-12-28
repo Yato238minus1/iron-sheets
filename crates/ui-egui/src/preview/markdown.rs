@@ -160,6 +160,7 @@ use crate::scrollsync::{PaneScroll, ScrollMap};
 use crate::scrollsync_egui::scroll_pane;
 use crate::state::AppState;
 use crate::theme::PreviewStyle;
+use egui::emath::GuiRounding as _;
 use egui::epaint::text::Galley;
 use egui::{
     Align2, Color32, Context, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, TextureId,
@@ -188,6 +189,7 @@ const BIG_TEXT: usize = 200 * 1024;
 const SYNC_PARSE_MAX: usize = 24 * 1024;
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const NEAR: usize = 64;
+const STILL: f32 = 0.01;
 const IDLE_BUDGET: Duration = Duration::from_millis(2);
 const TYPING_HOLD: Duration = Duration::from_millis(150);
 const MAX_DOCS: usize = 8;
@@ -395,6 +397,7 @@ struct DocView {
     total: f32,
     end_pad: f32,
     top_pad: f32,
+    ppp: f32,
     map_dirty: bool,
     tops_dirty: bool,
     urgent: bool,
@@ -635,12 +638,13 @@ fn recompute_tops(dv: &mut DocView, doc: &Document, size: f32) {
     dv.tops.clear();
     for i in 0..doc.blocks.len() {
         if !fold_hidden(&doc.blocks[i], dv.folds.get(i).copied().flatten()) && !is_hidden(dv, i) {
-            y += gap_at(doc, i, size);
+            y += gap_at(doc, i, size, dv.ppp);
         }
+        y = y.round_to_pixels(dv.ppp);
         dv.tops.push(y);
         y += dv.heights[i];
     }
-    dv.total = y + BOTTOM_PAD + dv.end_pad;
+    dv.total = y.round_to_pixels(dv.ppp) + BOTTOM_PAD + dv.end_pad;
     dv.map_dirty = true;
     dv.tops_dirty = false;
     dv.urgent = false;
@@ -2267,7 +2271,7 @@ fn paint_containers(
     let st = pc.style;
     let b = &doc.blocks[i];
     let bottom = top + l.height;
-    let gap_before = gap_at(doc, i, st.body_size);
+    let gap_before = gap_at(doc, i, st.body_size, ui.pixels_per_point());
     let mut lx = x0;
     let mut lxs = Vec::with_capacity(b.containers.len());
     let mut list_depth = 0;
@@ -3460,6 +3464,7 @@ impl MarkdownPreview {
         } else {
             ui.available_height()
         };
+        dv.ppp = ctx.pixels_per_point();
         let end_pad = if popup.is_none() && state.config.end_space.is_finite() {
             vh * state.config.end_space.clamp(0.0, 0.9)
         } else {
@@ -3470,7 +3475,7 @@ impl MarkdownPreview {
             dv.end_pad = end_pad;
         }
         let top_pad = if popup.is_none() && state.config.top_space.is_finite() {
-            (vh * state.config.top_space.clamp(0.0, 0.9)).round()
+            (vh * state.config.top_space.clamp(0.0, 0.9)).round_to_pixels(dv.ppp)
         } else {
             0.0
         };
@@ -4031,7 +4036,7 @@ impl MarkdownPreview {
         let mut anchor_force = None;
         if !had_force && off > 1.0 {
             let d = dv.tops.get(anchor).copied().unwrap_or(0.0) - anchor_top;
-            if d.abs() > 0.5 {
+            if d.abs() > STILL {
                 anchor_force = Some(off + d);
             }
         }
@@ -4808,7 +4813,7 @@ fn update_scroll_map(
             if (map_rebuilt || vh_changed) && (tab.force.is_some() || !scrolling) {
                 let max = (dv.total - vh).max(0.0);
                 let target = tab.follow_offset(f, max);
-                if (target - off).abs() > 0.5 || tab.force.is_some() {
+                if (target - off).abs() > STILL || tab.force.is_some() {
                     tab.force = Some(target);
                 }
             }

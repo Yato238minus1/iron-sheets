@@ -1000,7 +1000,8 @@ fn hostile_images_are_refused_and_never_leave_the_folder() {
     );
     let up = root.parent().expect("shared");
     assert_eq!(std::fs::read_dir(up).expect("dir").count(), 1);
-    assert_eq!(text(&g, &root.join("a.md")), "a\n");
+    assert!(pump(&mut h, &mut g, 10, |_, g| text(g, &root.join("a.md"))
+        == "a\n"));
 }
 
 #[test]
@@ -2401,6 +2402,14 @@ fn a_left_guests_id_stays_reserved_for_that_guest() {
             .any(|p| p.id == bob && p.name == who)
     };
     assert!(pump(&mut h, &mut g, 10, |h, _| named(h, "Bob")));
+    let in_history = |h: &AppState| {
+        let known = h.docs.get(&hp).and_then(|d| d.history()?.peer_name(bob));
+        known == Some("Bob")
+    };
+    assert!(
+        in_history(&h),
+        "a guest who leaves at once is known by name"
+    );
     let id = g.collab.sessions[0].id;
     run(&mut g, Op::Stop(id));
     assert!(pump(&mut h, &mut g, 10, |h, _| h.collab.sessions[0]
@@ -2414,10 +2423,7 @@ fn a_left_guests_id_stays_reserved_for_that_guest() {
         !pump(&mut h, &mut g, 1, |h, _| named(h, "raw")),
         "another connection cannot take Bob's id"
     );
-    assert_eq!(
-        h.docs.get(&hp).and_then(|d| d.history()?.peer_name(bob)),
-        Some("Bob")
-    );
+    assert!(in_history(&h));
     run(&mut g, Op::Join(ticket));
     assert!(
         pump(&mut h, &mut g, 10, |h, _| named(h, "Bob")),
@@ -2433,4 +2439,20 @@ fn an_unnamed_peer_is_guest_with_a_short_id_from_its_seed() {
     assert_eq!(super::my_name(&c), "Guest 1234");
     c.collab_name = "Ada".into();
     assert_eq!(super::my_name(&c), "Ada");
+}
+
+#[test]
+fn a_guest_who_comes_and_goes_between_two_frames_is_known_by_name() {
+    let net = Memory::default();
+    let ((_hd, mut h), (_gd, _g), hp, ticket) = host_and_guest(Arc::new(net.clone()));
+    let t = Ticket::parse(&ticket).expect("ticket");
+    let (x, _xrx) = raw_peer(&net, &t.addr);
+    x.send(0, &hello(&t));
+    x.send(0, &presence_of(77));
+    std::thread::sleep(Duration::from_millis(100));
+    drop(x);
+    std::thread::sleep(Duration::from_millis(100));
+    poll(&mut h);
+    let doc = h.docs.get(&hp).expect("doc");
+    assert_eq!(doc.history().and_then(|d| d.peer_name(77)), Some("raw"));
 }

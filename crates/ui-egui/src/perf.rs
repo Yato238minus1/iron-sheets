@@ -55,8 +55,10 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
     let typst = usize::from(st.typst.warming().is_some());
     #[cfg(feature = "typst")]
     let compiles = st.typst.compiles_pending();
+    #[cfg(feature = "typst")]
+    let maths = st.typst.maths_pending();
     #[cfg(not(feature = "typst"))]
-    let (typst, compiles) = (0, 0);
+    let (typst, compiles, maths) = (0, 0, 0);
     let code_hl = crate::preview::markdown::codehl::SyntectHighlighter::shared(&st.waker);
     let syntax = usize::from(code_hl.is_loading());
     let code_runs = code_hl.in_flight();
@@ -78,8 +80,11 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
     let pdfs = st.ui.pdf_preview.in_flight();
     #[cfg(not(feature = "pdf-view"))]
     let pdfs = 0;
-    let decodes =
-        st.ui.image_preview.in_flight() + drawings + pdfs + st.ui.md_preview.in_flight_decodes();
+    let decodes = st.ui.image_preview.in_flight()
+        + drawings
+        + pdfs
+        + st.ui.md_preview.in_flight_decodes()
+        + st.ui.newtab.in_flight_decodes();
     let md_parses = st.ui.md_preview.in_flight_parses();
     let git_scans = st.modules.in_flight();
     #[cfg(feature = "graph")]
@@ -95,6 +100,7 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
         ("link opens", usize::from(st.pending_link.is_some())),
         ("typst warm-up", typst),
         ("typst compiles", compiles),
+        ("formulas", maths),
         ("syntax load", syntax),
         ("code highlights", code_runs),
         ("system fonts", fonts),

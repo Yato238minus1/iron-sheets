@@ -265,13 +265,13 @@ impl Transport for Memory {
             }
         });
         let pipe = mem_pipe(host.clone(), id, Some(gate), self.bytes_per_sec);
+        events.send(NetEvent::Connected(0, [0; 32]));
         if let Some(f) = first {
             let b = f.encode();
             pipe.1.fetch_add(b.len(), Ordering::Relaxed);
             let _ = pipe.0.send(b);
         }
         peers.lock().insert(0, pipe);
-        events.send(NetEvent::Connected(0, [0; 32]));
         Box::new(MemLink { peers, addr: None })
     }
 }

@@ -282,15 +282,21 @@ pub fn wait_background_idle(h: &mut Harness<'static, Slot>) {
 }
 
 pub fn wait_quiet_frames(h: &mut Harness<'static, Slot>, frames: usize) {
-    let start = std::time::Instant::now();
-    let mut quiet = 0;
+    let mut start = std::time::Instant::now();
+    let (mut quiet, mut fewest) = (0, usize::MAX);
     while quiet < frames {
         h.step();
         let busy = background_work(h);
+        let left = h.state_mut().app().state.ui.md_preview.unlaid;
+        if (1..fewest).contains(&left) {
+            (start, fewest) = (std::time::Instant::now(), left);
+        }
         assert!(
             start.elapsed() < std::time::Duration::from_secs(120),
-            "background work did not finish: {busy:?}, immediate repaint: {}",
-            wants_immediate_repaint(h)
+            "background work did not finish: {busy:?}, immediate repaint: {}, asked by {:?}, blocks not laid out: {}",
+            wants_immediate_repaint(h),
+            h.ctx.repaint_causes(),
+            left
         );
         if busy.is_empty() && !wants_immediate_repaint(h) {
             quiet += 1;

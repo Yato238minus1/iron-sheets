@@ -112,6 +112,8 @@ mod hover;
 mod i18n;
 #[path = "it/icons.rs"]
 mod icons;
+#[path = "it/idle_frames.rs"]
+mod idle_frames;
 #[path = "it/images.rs"]
 mod images;
 #[path = "it/indent_guides.rs"]
@@ -228,6 +230,8 @@ mod preview_c2;
 mod preview_look;
 #[path = "it/preview_p5.rs"]
 mod preview_p5;
+#[path = "it/preview_pixels.rs"]
+mod preview_pixels;
 #[cfg(feature = "typst")]
 #[path = "it/preview_stable.rs"]
 mod preview_stable;

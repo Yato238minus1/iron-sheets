@@ -254,6 +254,7 @@ copy-names-into-folder-and-link =
 copying-files-percent = Copying files… { $percent }%
 invalid-attachment-subfolder-name-using-assets = Invalid attachment subfolder name; using assets
 link-the-original = Link the original
+name-is-not-moved-yet = { $name } is not moved yet.
 not-everything-could-be-done = Not everything could be done.
 not-finished-yet = Not finished yet
 quit-anyway = Quit anyway
@@ -2500,6 +2501,7 @@ d2-is-not-built-in-cargo = D2 is not built in (cargo feature `d2`)
 
 ## crates/ui-egui/src/preview/md/mermaid_svg.rs
 
+a-line-of-text-in-it = a line of text in it is longer than { $n } characters
 no-diagram = no diagram
 
 ## crates/ui-egui/src/preview/md/play.rs

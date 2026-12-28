@@ -299,8 +299,18 @@ fn open_many(jump_to_end: bool, view: ViewMode, tail: usize) -> (Fx, H, std::pat
         550.0
     };
     if jump_to_end {
-        for _ in 0..3 {
+        for _ in wait_frames() {
             h.step();
+            if h.state_mut()
+                .app()
+                .state
+                .ui
+                .md_preview
+                .tops_of(&p)
+                .is_some()
+            {
+                break;
+            }
         }
         let st = &mut h.state_mut().app().state;
         st.tabs.active_tab_mut().expect("tab").preview_scroll.force = Some(1e6);

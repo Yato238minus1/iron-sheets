@@ -96,36 +96,44 @@ fn caret_glides_after_a_move_then_repaints_stop_until_the_fade() {
 }
 
 #[test]
-fn blink_fades_and_repaints_every_frame_inside_a_fade() {
+fn a_blink_steps_and_never_repaints_at_once() {
     let (_fx, mut h) = setup(|_| {});
     h.get_by_role(Role::MultilineTextInput).type_text("X");
-    run(&mut h, 10);
-    let mut seen_mid = false;
+    run(&mut h, 12);
+    let mut seen = Vec::new();
     for _ in 0..90 {
         h.step();
-        let (_, _, a) = caret(&mut h);
-        if a > 0.2 && a < 0.8 {
-            assert!(wants_immediate_repaint(&h), "fading repaints every frame");
-            seen_mid = true;
+        assert!(
+            !caret_repaints(&mut h),
+            "a blink only asks for timed frames"
+        );
+        let a = caret(&mut h).2;
+        if seen.last() != Some(&a) {
+            seen.push(a);
         }
     }
-    assert!(seen_mid, "a frame inside a fade was seen");
+    assert!(seen.starts_with(&[1.0, 0.5, 0.0, 0.5, 1.0]), "{seen:?}");
 }
 
 #[test]
 fn blink_shots() {
-    let (_fx, mut h) = setup(|_| {});
-    h.get_by_role(Role::MultilineTextInput).type_text("X");
-    run(&mut h, 10);
-    shot(&mut h, "caret_rest");
-    for _ in 0..90 {
+    use iron_sheets_core::config::ThemePref;
+    for (theme, name) in [(ThemePref::Dark, "dark"), (ThemePref::Light, "light")] {
+        let (_fx, mut h) = setup(|c| c.theme = theme);
+        h.get_by_role(Role::MultilineTextInput).type_text("X");
         h.step();
-        if (0.2..0.8).contains(&caret(&mut h).2) {
-            shot(&mut h, "caret_mid_fade");
-            return;
+        for _ in 0..20 {
+            assert_eq!(caret(&mut h).2, 1.0, "fully visible after a key");
+            h.step();
         }
+        shot(&mut h, &format!("caret_rest_{name}"));
+        let step = (0..90).any(|_| {
+            h.step();
+            (0.2..0.8).contains(&caret(&mut h).2)
+        });
+        assert!(step, "no half-bright step");
+        shot(&mut h, &format!("caret_step_{name}"));
     }
-    panic!("no frame inside a fade");
 }
 
 #[test]
@@ -160,10 +168,7 @@ fn idle_repaints_and_glide_frame_time() {
         eprintln!(
             "CARET smooth={smooth}: idle 3 s: {now} of 180 frames repaint at once; typing+glide frame {ms:.2} ms"
         );
-        assert!(
-            now < 60,
-            "only the fade windows repaint at once: {now} of 180"
-        );
+        assert!(now < 10, "a blink only asks for timed frames: {now} of 180");
     }
 }
 

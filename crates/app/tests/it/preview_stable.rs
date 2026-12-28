@@ -51,7 +51,7 @@ fn images_and_math_load_without_jumping() {
     }
     h.event(egui::Event::PointerMoved(egui::pos2(700.0, 400.0)));
     let mut first_image = None;
-    let (mut scrolled, mut tail) = (0usize, 0usize);
+    let (mut scrolled, mut tail, mut quiet) = (0usize, 0usize, 0usize);
     let mut settled: std::collections::HashMap<usize, usize> = Default::default();
     let mut jumps = 0usize;
     let mut seen: std::collections::HashSet<usize> = Default::default();
@@ -63,7 +63,12 @@ fn images_and_math_load_without_jumping() {
             "first image after {first_image:?} frames, scrolled {scrolled}, in flight {:?}",
             background_work(&mut h)
         );
-        if first_image.is_some() && background_work(&mut h).is_empty() {
+        quiet = if background_work(&mut h).is_empty() {
+            quiet + 1
+        } else {
+            0
+        };
+        if first_image.is_some() && quiet > 1 {
             if scrolled < 105 {
                 scrolled += 1;
                 h.event(egui::Event::MouseWheel {
@@ -101,7 +106,7 @@ fn images_and_math_load_without_jumping() {
                 }
             }
         }
-        seen.extend(m.block_rects.iter().map(|(b, _)| *b));
+        seen = m.block_rects.iter().map(|(b, _)| *b).collect();
         last = tops;
         if tail > 35 {
             break;
@@ -155,5 +160,65 @@ fn images_just_below_the_viewport_decode_before_they_are_scrolled_to() {
         m.images_started() < 15,
         "far images are not decoded ahead: {}",
         m.images_started()
+    );
+}
+
+#[test]
+fn what_is_read_stays_in_place_while_the_blocks_above_load() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Host.md");
+    let words = "**consectetur** adipiscing `sed do` eiusmod ".repeat(9);
+    let text: String = (0..3000)
+        .map(|i| format!("## Part {i}\n\n{words}\n\n> {words}\n\n"))
+        .collect();
+    std::fs::write(&p, text).expect("write");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.016);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    for _ in wait_frames() {
+        h.step();
+        if !prev(&mut h).block_rects.is_empty() {
+            break;
+        }
+    }
+    let tab = h.state_mut().app().state.tabs.active_tab_mut();
+    tab.expect("tab").preview_scroll.force = Some(150_000.0);
+    for _ in 0..5 {
+        h.step();
+    }
+    let first = |h: &mut H| prev(h).block_rects.first().map(|(b, r)| (*b, r.top()));
+    let (mut last, mut quiet, mut grown) = (first(&mut h).expect("shown"), 0, 0.0f32);
+    let start = prev(&mut h).tops_of(&p).expect("tops")[last.0];
+    for f in wait_frames() {
+        h.step();
+        let rects = &prev(&mut h).block_rects;
+        let now = rects
+            .iter()
+            .find(|(b, _)| *b == last.0)
+            .map(|(_, r)| r.top());
+        assert!(
+            now.is_some_and(|y| (y - last.1).abs() < 0.01),
+            "frame {f}: block {} {} -> {now:?}",
+            last.0,
+            last.1
+        );
+        let tops = prev(&mut h).tops_of(&p).expect("tops");
+        grown = grown.max((tops[last.0] - start).abs());
+        last = first(&mut h).expect("shown");
+        let idle = background_work(&mut h).is_empty() && prev(&mut h).unlaid == 0;
+        quiet = if idle { quiet + 1 } else { 0 };
+        if quiet > 10 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert!(
+        grown > 50.0,
+        "the blocks above changed their height: {grown}"
     );
 }

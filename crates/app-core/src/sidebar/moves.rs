@@ -1,4 +1,5 @@
 use crate::command::{Command, asks_to_wait};
+use crate::dialogs::Dialog;
 use crate::i18n::{fill, tr, trn};
 use crate::platform::Waker;
 use crate::state::{AppState, CoreMut};
@@ -188,7 +189,15 @@ pub(crate) fn mv_inner(
     if waits_for_links(state, again) {
         return;
     }
-    let asked = state.pending_move.take().filter(|p| {
+    let asks = links.is_none()
+        && !matches!(
+            state.config.update_links,
+            UpdateLinks::Always | UpdateLinks::Never
+        );
+    if asks && another_dialog(state) {
+        return state.after_saves.push(again());
+    }
+    let asked = state.pending_move.take_if(|p| {
         let same = std::mem::discriminant(&p.over) == std::mem::discriminant(&over);
         p.from == from && p.to == to && links.is_some() && same
     });
@@ -335,6 +344,23 @@ fn planned_many(state: &mut CoreMut<'_>, group: Group, mut plan: Plan) {
     update_links(state, Arc::new(plan), update, done);
 }
 
+fn another_dialog(state: &CoreMut<'_>) -> bool {
+    let current = state.dialogs.current.as_ref();
+    state.dialogs.picking || (current.is_some() && asks_to_wait(current).is_none())
+}
+
+pub fn waits_for_index<U>(state: &AppState<U>) -> bool {
+    state.copies.index_wait.is_some() && !state.after_saves.is_empty()
+}
+
+pub(crate) fn waiting(after_saves: &[Command]) -> Option<&Path> {
+    after_saves.iter().find_map(|c| match c {
+        Command::Move { from, .. } => Some(from.as_path()),
+        Command::MoveMany { moves, .. } => moves.first().map(|(from, _)| from.as_path()),
+        _ => None,
+    })
+}
+
 fn waits_for_links(state: &mut CoreMut<'_>, again: impl FnOnce() -> Command) -> bool {
     let relinking = state.copies.relinking() || state.copies.moving > 0;
     index_caught_up(state);
@@ -354,17 +380,21 @@ fn waits_for_links(state: &mut CoreMut<'_>, again: impl FnOnce() -> Command) -> 
             let text = tr("Waiting until the index has read the last changes…");
             state.status.info(text);
         }
-        state.waker.wake();
     }
-    *state.pending_move = None;
-    state.after_saves.push(again());
+    let again = again();
+    if matches!(again, Command::Move { links: Some(_), .. }) {
+        *state.pending_move = None;
+    }
+    state.after_saves.push(again);
     true
 }
 
 fn index_caught_up(state: &mut CoreMut<'_>) {
-    if state.indexer.idle() || state.indexer.status().scanning {
+    if state.indexer.idle() {
         state.copies.index_behind = false;
         state.copies.index_wait = None;
+    } else if state.indexer.status().scanning {
+        state.copies.index_behind = true;
     }
 }
 
@@ -452,6 +482,8 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
                     over: over.clone(),
                 };
                 spawn_preview(state, &from, &to, &plan);
+                let rows = PREVIEW_ROWS * plan.linking.min(PREVIEW_NOTES)
+                    + usize::from(plan.linking > PREVIEW_NOTES);
                 *state.pending_move = Some(Pending {
                     from,
                     to,
@@ -470,7 +502,14 @@ fn planned(state: &mut CoreMut<'_>, pending: Pending, links: Option<bool>, dnd: 
                         vec![Command::SetUpdateLinks(UpdateLinks::Never)],
                     ),
                 );
-                set_details(state, tr("Reading the notes…").to_string());
+                if let Some(Dialog::Confirm {
+                    details,
+                    details_rows,
+                    ..
+                }) = &mut state.dialogs.current
+                {
+                    (*details, *details_rows) = (tr("Reading the notes…").into(), rows);
+                }
                 return;
             }
         },
@@ -742,6 +781,7 @@ fn rewrite_all(
 }
 
 const PREVIEW_NOTES: usize = 8;
+const PREVIEW_ROWS: usize = 7;
 const PREVIEW_READS: usize = 12;
 const PREVIEW_BYTES: u64 = 256 * 1024;
 
@@ -749,12 +789,6 @@ fn clip(s: &str) -> String {
     match s.char_indices().nth(160) {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_string(),
-    }
-}
-
-fn set_details(state: &mut CoreMut<'_>, text: String) {
-    if let Some(crate::dialogs::Dialog::Confirm { details, .. }) = state.dialogs.current.as_mut() {
-        *details = text;
     }
 }
 
@@ -860,10 +894,7 @@ pub(crate) fn poll_inner(state: &mut CoreMut<'_>) {
                 planned(state, p, Some(update), dnd);
                 continue;
             }
-            Done::Planned(..)
-                if state.dialogs.current.is_some()
-                    && asks_to_wait(state.dialogs.current.as_ref()).is_none() =>
-            {
+            Done::Planned(..) if another_dialog(state) => {
                 held.push(done);
                 continue;
             }
@@ -885,7 +916,7 @@ pub(crate) fn poll_inner(state: &mut CoreMut<'_>) {
                     .as_ref()
                     .is_some_and(|p| p.from == from && p.to == to)
                 {
-                    set_details(state, text);
+                    state.dialogs.set_details(text);
                 }
                 continue;
             }
@@ -1027,6 +1058,28 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_move_during_a_scan_waits_and_then_updates_the_links() {
+        let (_t, mut st) = crate::test_support::state_with(&[("old.md", "x"), ("a.md", "[[old]]")]);
+        st.config.update_links = UpdateLinks::Always;
+        let (old, new) = (st.vault_path("old.md"), st.vault_path("new.md"));
+        let index = st.indexer.index();
+        let stuck = index.read();
+        st.indexer.rescan();
+        mv(&mut st, old.clone(), new.clone(), None, false);
+        assert!(old.exists() && st.after_saves.len() == 1);
+        drop(stuck);
+        assert!(st.indexer.wait_idle(Duration::from_secs(10)));
+        st.after_saves.clear();
+        mv(&mut st, old, new.clone(), None, false);
+        assert!(new.exists());
+        pump(&mut st);
+        let linked = std::fs::read_to_string(st.vault_path("a.md")).unwrap();
+        assert_eq!(linked, "[[new]]");
+        let text = &st.notice.as_ref().unwrap().text;
+        assert!(!text.contains("not checked"), "{text}");
     }
 
     #[test]

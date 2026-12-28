@@ -113,6 +113,7 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
         alt: Vec::new(),
         dont_ask: None,
         details: String::new(),
+        details_rows: 0,
         focus: true,
         safe: false,
         cancel_label: String::new(),

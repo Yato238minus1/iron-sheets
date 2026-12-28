@@ -1687,7 +1687,11 @@ fn a_note_that_is_not_saved_any_more_says_so_once() {
     state.docs.get_mut(&p).unwrap().external_change = false;
     tell_stuck(&mut state);
     state.docs.get_mut(&p).unwrap().deleted = true;
-    tell_stuck(&mut state);
+    state.status.msgs.clear();
+    let wait = tell_stuck(&mut state).expect("asks to be called again");
+    assert!(state.status.current().is_none(), "it may have been moved");
+    std::thread::sleep(wait);
+    assert_eq!(tell_stuck(&mut state), None);
     let m = state.status.current().expect("a message");
     assert!(m.text.contains("deleted"), "{}", m.text);
     let (_, show) = m

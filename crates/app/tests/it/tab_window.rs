@@ -724,6 +724,7 @@ fn every_button_can_be_reached_in_the_smallest_window() {
                 alt: vec![],
                 dont_ask: None,
                 details: lines(30),
+                details_rows: 0,
                 focus: true,
                 safe: false,
                 cancel_label: String::new(),

@@ -373,7 +373,7 @@ impl Session {
         self.remotes.iter_mut().find(|r| r.link == link)
     }
 
-    fn take_presence(&mut self, link: u64, mut p: Presence, me: u64) {
+    fn take_presence(&mut self, link: u64, mut p: Presence, me: u64, docs: &mut DocStore) {
         if p.id == me {
             return;
         }
@@ -383,6 +383,11 @@ impl Session {
                 return;
             }
             self.send_except(Some(link), &Frame::Presence(p.clone()));
+        }
+        for it in &self.items {
+            if let Some(d) = docs.get_mut(&it.path) {
+                d.history.name_peer(p.id, &p.name);
+            }
         }
         match self.inbox.iter_mut().find(|q| q.id == p.id) {
             Some(q) => *q = p,
@@ -1581,7 +1586,9 @@ fn poll_one(
                         ));
                     }
                 }
-                Incoming::Presence(q) if s.conn == Conn::Connected => s.take_presence(p, q, me.id),
+                Incoming::Presence(q) if s.conn == Conn::Connected => {
+                    s.take_presence(p, q, me.id, docs);
+                }
                 Incoming::Chat(n) if s.conn == Conn::Connected => {
                     s.take_talk(p, Frame::Chat(n), me);
                 }
@@ -1611,7 +1618,7 @@ fn poll_one(
                 if let Some(q) = newest
                     .filter(|_| s.conn == Conn::Connected && s.remotes.iter().any(|r| r.link == p))
                 {
-                    s.take_presence(p, q, me.id);
+                    s.take_presence(p, q, me.id, docs);
                 }
             }
             NetEvent::Closed(p, why) if s.remotes.iter().any(|r| r.link == p) => {

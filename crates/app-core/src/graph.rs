@@ -714,7 +714,7 @@ mod tests {
         };
         assert_eq!(only("tag:idea"), "C,Lonely");
         assert_eq!(only("#work"), "B");
-        assert_eq!(only("path:sub"), "C");
+        assert_eq!(only("path:/sub"), "C");
         assert_eq!(only("lon"), "Lonely");
         let a = ix
             .notes()
@@ -776,11 +776,15 @@ mod tests {
         }
         let ix = index(FILES);
         let mut w = Worker::spawn(ix.indexer.index(), Arc::new(Nop)).expect("thread");
-        let wait = |w: &mut Worker| {
+        let wait = |w: &mut Worker, nodes: usize| {
             let t = Instant::now();
             loop {
                 w.poll();
-                if !w.busy() {
+                let built = w
+                    .latest
+                    .as_ref()
+                    .is_some_and(|s| s.graph.nodes.len() == nodes);
+                if built && !w.busy() {
                     break;
                 }
                 assert!(t.elapsed() < Duration::from_secs(10), "settles");
@@ -789,12 +793,12 @@ mod tests {
         };
         w.send(Msg::Build(opts()));
         assert!(w.busy());
-        wait(&mut w);
+        wait(&mut w, 5);
         let s = w.latest.as_ref().expect("snapshot");
         assert_eq!(s.pos.len(), 5);
         let before = s.pos.to_vec();
         w.send(Msg::Build(opts()));
-        wait(&mut w);
+        wait(&mut w, 5);
         assert_eq!(
             w.latest.as_ref().expect("snapshot").pos.to_vec(),
             before,
@@ -814,7 +818,7 @@ mod tests {
             filter: "D".into(),
             ..opts()
         }));
-        wait(&mut w);
+        wait(&mut w, 1);
         let s = w.latest.as_ref().expect("snapshot");
         assert_eq!(s.graph.nodes.len(), 1, "the graph shrank under the pin");
         assert_eq!(
@@ -824,7 +828,7 @@ mod tests {
         );
         w.send(Msg::Unpin(d));
         w.send(Msg::Build(opts()));
-        wait(&mut w);
+        wait(&mut w, 5);
         let s = w.latest.as_ref().expect("snapshot");
         assert_eq!(s.graph.nodes.len(), 5);
         assert!(s.pinned.iter().all(|p| !p), "released");

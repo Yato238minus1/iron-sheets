@@ -804,10 +804,7 @@ fn own_editor_idle_repaints_only_for_the_blink() {
         eprintln!(
             "OWN idle 3 s, line numbers {numbers}: {r:?} (frames repainting at once, timed wakeups)"
         );
-        assert!(
-            r.0 < 60,
-            "only the blink's fade windows repaint at once: {r:?}"
-        );
+        assert!(r.0 < 10, "a blink only asks for timed frames: {r:?}");
     }
 }
 

@@ -413,7 +413,12 @@ impl App {
         let st = &mut self.state;
         st.ui.md_preview.rich.poll(&ctx, &mut st.status);
         self.run_commands(&ctx);
-        command::tell_stuck(&mut self.state);
+        if let Some(wait) = command::tell_stuck(&mut self.state) {
+            ctx.request_repaint_after(wait);
+        }
+        if iron_sheets_app_core::sidebar::moves::waits_for_index(&self.state) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         #[cfg(feature = "remote-images")]
         {
             let st = &mut self.state;
