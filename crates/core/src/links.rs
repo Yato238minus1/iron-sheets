@@ -123,6 +123,7 @@ pub struct NoteScan {
     pub links: Vec<OutLink>,
     pub tags: Vec<String>,
     pub aliases: Vec<String>,
+    pub file_args: Vec<crate::typst_paths::FileArg>,
     #[serde(skip)]
     pub spans: Vec<LinkSpan>,
     #[serde(skip)]
@@ -744,7 +745,15 @@ fn drop_references(text: &str, scan: &mut NoteScan) {
 }
 
 pub fn scan_typst(text: &str) -> NoteScan {
-    let mut scan = NoteScan::default();
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut scan = NoteScan {
+        file_args: crate::typst_paths::scan(text)
+            .into_iter()
+            .map(|(_, arg)| arg)
+            .filter(|arg| seen.insert(arg.clone()))
+            .collect(),
+        ..Default::default()
+    };
     let mut in_raw = false;
     for (idx, line) in text.split('\n').enumerate() {
         let t = line.trim_start();

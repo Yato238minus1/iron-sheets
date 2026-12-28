@@ -6,6 +6,7 @@ use crate::state::AppState;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::fuzzy::{fuzzy_match, fuzzy_rank_scores};
 use iron_sheets_core::index::{Index, Indexer, fold, lexical_join};
+use iron_sheets_core::typst_paths;
 use iron_sheets_md::edit::{EditOp, in_math, md_link_context, tag_context_with, wikilink_context};
 use parking_lot::RwLock;
 use rustc_hash::FxHashSet;
@@ -702,6 +703,9 @@ fn spawn_worker() -> Option<Worker> {
 }
 
 pub fn dropped_link(ix: &Index, path: &Path, from: &Path) -> Option<String> {
+    if FileKind::from_path(from) == FileKind::Typst {
+        return Some(typst_paths::reference(path, from, ix.roots()));
+    }
     let kind = FileKind::from_path(path);
     let target = ix.wiki_target(path);
     let target = way_around(ix, &target, path, from).unwrap_or(target);

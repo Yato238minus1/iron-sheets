@@ -812,6 +812,7 @@ unresolved = {" "}(nicht aufgelöst)
 ## crates/app-core/src/sidebar/moves.rs
 
 a-link-was-left-unchanged-the = ein Link blieb unverändert: der neue Name enthält # | [ ] ^ oder < >
+a-path-was-left-unchanged-it = ein Pfad blieb unverändert: er entsteht erst beim Übersetzen oder seine Datei liegt jetzt in einem anderen Arbeitsbereichsordner
 and-n-more-notes =
     { $n ->
         [one] … und { $n } weitere Notiz
@@ -844,6 +845,7 @@ update-links-in-n-notes =
     }
 updated-links-in-notes = { $links } in { $notes } aktualisiert
 internal-error = interner Fehler
+its-paths-were-left-unchanged-a = die Pfade darin blieben unverändert: eine Klammer, ein Anführungszeichen, $ oder ` ist in dieser Notiz nicht geschlossen; rückgängig machen, schließen und die Datei noch einmal verschieben
 waiting-until-the-index-has-read = Warten, bis der Index die letzten Änderungen gelesen hat…
 waiting-until-the-links-of-the = Warten, bis die Links der letzten Verschiebung aktualisiert sind…
 moved-n-items = 
@@ -1499,6 +1501,7 @@ not-a-markdown-note-ctrl-click = Keine Markdown-Notiz: Strg+Klick auf den Titel 
 ## crates/ui-egui/src/editor/features.rs
 
 could-not-save-the-pasted-image = Das eingefügte Bild konnte nicht gespeichert werden: { $error }
+images-can-be-pasted-into-markdown = Bilder lassen sich nur in Markdown- und Typst-Notizen einfügen
 save-the-note-first-to-paste = Speichere die Notiz zuerst, um Bilder einzufügen
 saved-name-but-its-note-is = { $name } gespeichert, aber die Notiz ist nicht mehr da oder schreibgeschützt: Link nicht eingefügt
 saved-name-but-the-link-could = { $name } gespeichert, aber der Link konnte nicht eingefügt werden

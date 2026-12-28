@@ -35,6 +35,7 @@ pub mod textio;
 pub mod themes;
 pub mod tree;
 pub mod typst_main;
+pub mod typst_paths;
 pub mod untitled;
 pub mod watch;
 pub mod workspace;

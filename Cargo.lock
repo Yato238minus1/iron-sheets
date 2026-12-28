@@ -4568,6 +4568,7 @@ dependencies = [
  "comemo",
  "criterion",
  "ecow",
+ "iron-sheets-core",
  "parking_lot",
  "rustc-hash 2.1.4",
  "tex2typst-rs",

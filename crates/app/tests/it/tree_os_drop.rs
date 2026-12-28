@@ -208,6 +208,75 @@ fn an_os_file_from_the_workspace_dropped_on_the_editor_is_linked_with_a_ghost_fi
 }
 
 #[test]
+fn files_dropped_on_a_typst_note_become_typst_calls() {
+    let fx = Fx::new();
+    let note = fx.journal().join("Report.typ");
+    let mut h = harness(fx.opts(vec![fx.journal()]));
+    let state = &mut h.state_mut().app().state;
+    state
+        .commands
+        .push(iron_sheets::command::Command::OpenPath {
+            path: note.clone(),
+            new_tab: false,
+            line: None,
+        });
+    settle(&mut h);
+    let source = iron_sheets_core::config::ViewMode::Source;
+    let source = iron_sheets::command::Command::SetViewMode(source);
+    h.state_mut().app().state.commands.push(source);
+    settle(&mut h);
+    wait_background_idle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    let tab = st.tabs.active_tab().expect("tab").id;
+    let at = "= Report\n\n".len();
+    let target = st.ui.editor.caret_rect(tab, at).expect("caret").center();
+    let inside = fx.journal().join("part.typ");
+    std::fs::write(&inside, "Part\n").expect("write");
+    hover(&mut h, target, &inside);
+    shot(&mut h, "typst-drop-ghost");
+    drop_at(&mut h, target, &inside);
+    let text = |h: &mut H| {
+        let docs = &h.state_mut().app().state.docs;
+        docs.get(&note).map(|d| d.text.clone()).unwrap_or_default()
+    };
+    let now = text(&mut h);
+    assert!(now.contains("\n\n#include \"part.typ\";Some"), "{now}");
+    let outside = fx.dir.path().join("far.png");
+    std::fs::write(&outside, "x").expect("write");
+    drop_at(&mut h, target, &outside);
+    h.get_by_label("Copy into workspace").click();
+    settle(&mut h);
+    wait_for(&mut h, &fx.journal().join("assets").join("far.png"));
+    let now = text(&mut h);
+    assert!(now.contains("#image(\"assets/far.png\")"), "{now}");
+    let more = ["one.typ", "two.typ"].map(|n| fx.journal().join(n));
+    for p in &more {
+        std::fs::write(p, "More\n").expect("write");
+    }
+    h.input_mut().hovered_files = more
+        .iter()
+        .map(|p| egui::HoveredFile {
+            path: Some(p.clone()),
+            ..Default::default()
+        })
+        .collect();
+    h.event(Event::PointerMoved(target));
+    settle(&mut h);
+    h.input_mut().hovered_files.clear();
+    h.input_mut().dropped_files = more
+        .iter()
+        .map(|p| std::sync::Arc::new(OsFile(p.clone())) as _)
+        .collect();
+    h.step();
+    settle(&mut h);
+    let now = text(&mut h);
+    assert!(
+        now.contains("#include \"one.typ\"; #include \"two.typ\";"),
+        "{now}"
+    );
+}
+
+#[test]
 fn several_os_files_on_the_editor_link_the_workspace_ones_and_open_the_rest() {
     let fx = Fx::new();
     let mut h = harness(fx.opts(vec![fx.notes(), fx.journal()]));

@@ -91,6 +91,17 @@ fn lock_index(h: &mut H) -> Lock {
 }
 
 fn paste(h: &mut H, at: usize) -> String {
+    let note = paste_only(h, at);
+    wait(h, "embed inserted", |h| {
+        st(h)
+            .docs
+            .get(&note)
+            .is_some_and(|d| d.text.contains("![[Pasted image "))
+    });
+    st(h).docs.get(&note).expect("doc").text.clone()
+}
+
+fn paste_only(h: &mut H, at: usize) -> std::path::PathBuf {
     h.get_by_role(Role::MultilineTextInput).click();
     settle(h);
     if let Some(t) = st(h).tabs.active_tab_mut() {
@@ -99,14 +110,78 @@ fn paste(h: &mut H, at: usize) -> String {
     settle(h);
     let img = egui::ColorImage::filled([120, 90], egui::Color32::from_rgb(200, 40, 40));
     h.event(Event::PasteImage(Arc::new(img)));
-    let note = st(h).tabs.active_path().expect("note").to_path_buf();
-    wait(h, "embed inserted", |h| {
-        st(h)
-            .docs
-            .get(&note)
-            .is_some_and(|d| d.text.contains("![[Pasted image "))
+    st(h).tabs.active_path().expect("note").to_path_buf()
+}
+
+fn open_file(fx: &Fx, name: &str, text: &str) -> H {
+    let p = fx.notes().join(name);
+    std::fs::write(&p, text).expect("write");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    st(&mut h).indexer.wait_idle(Duration::from_secs(10));
+    st(&mut h).commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
     });
-    st(h).docs.get(&note).expect("doc").text.clone()
+    settle(&mut h);
+    wait_background_idle(&mut h);
+    h
+}
+
+#[cfg(feature = "typst")]
+#[test]
+fn a_picture_pasted_into_a_typst_note_is_written_and_shown() {
+    let fx = Fx::new();
+    let mut h = open_file(&fx, "Paper.typ", "= Paper\n\n");
+    let note = paste_only(&mut h, "= Paper\n\n".len());
+    wait(&mut h, "image call inserted", |h| {
+        let d = st(h).docs.get(&note);
+        d.is_some_and(|d| d.text.contains("#image(\""))
+    });
+    let text = st(&mut h).docs.get(&note).expect("doc").text.clone();
+    let rel = text
+        .split('"')
+        .nth(1)
+        .expect("a plain string as path")
+        .to_string();
+    assert!(rel.starts_with("assets/Pasted image "), "{text}");
+    assert!(fx.notes().join(&rel).is_file(), "{rel}");
+    wait_background_idle(&mut h);
+    settle(&mut h);
+    wait(&mut h, "compiled", |h| {
+        let s = st(h);
+        let tab = s.tabs.active_tab().expect("tab");
+        let at = s.docs.get(&tab.path).map(|d| d.version);
+        let doc = s.ui.typst_preview.doc_id(tab.id);
+        let snap = doc.and_then(|id| s.typst.document(id));
+        snap.is_some_and(|d| d.ok && Some(d.version) == at)
+    });
+    wait_background_idle(&mut h);
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    shot(&mut h, "u11-typst-paste");
+    assert!(
+        h.query_by_label_contains("file not found").is_none(),
+        "the picture compiles"
+    );
+}
+
+#[test]
+fn a_picture_pasted_into_another_kind_of_file_says_why_nothing_happened() {
+    let fx = Fx::new();
+    let mut h = open_file(&fx, "code.rs", "fn main() {}\n");
+    let note = paste_only(&mut h, 0);
+    settle(&mut h);
+    let said = st(&mut h).status.current().map(|m| m.text.clone());
+    assert_eq!(
+        said.as_deref(),
+        Some("Images can be pasted into Markdown and Typst notes only")
+    );
+    let text = &st(&mut h).docs.get(&note).expect("doc").text;
+    assert_eq!(text, "fn main() {}\n");
+    assert!(!fx.notes().join("assets").exists());
 }
 
 #[test]

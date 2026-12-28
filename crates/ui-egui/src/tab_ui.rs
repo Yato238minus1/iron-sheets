@@ -171,7 +171,7 @@ pub(crate) fn view_controls(
         && t.view == ViewMode::Split
         && !matches!(
             kind,
-            FileKind::Excalidraw | FileKind::Typst | FileKind::Svg | FileKind::Html | FileKind::D2
+            FileKind::Excalidraw | FileKind::Svg | FileKind::Html | FileKind::D2
         );
     if !matches!(
         kind,
@@ -1075,7 +1075,7 @@ fn editor_and_preview(
     let sync_on = state.config.sync_scroll
         && !matches!(
             FileKind::from_path(&state.tabs.tabs[i].path),
-            FileKind::Typst | FileKind::Html | FileKind::D2
+            FileKind::Html | FileKind::D2
         );
     let sync_align = state.config.sync_align;
     let show_editor = |ui: &mut egui::Ui, state: &mut AppState| {

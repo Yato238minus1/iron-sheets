@@ -547,6 +547,38 @@ fn main() {
         median(&mut walls)
     );
 
+    let long = sample_doc(190);
+    let (mut compiles, mut maps) = (Vec::new(), Vec::new());
+    for ver in 1..12u64 {
+        let mut edited = long.clone();
+        edited.insert_str(
+            edited.find("Paragraph 3.2").unwrap(),
+            &"X".repeat(ver as usize),
+        );
+        engine.set_document(3, None, None, edited, ver);
+        let snap = wait_for(&waker, Duration::from_secs(120), || {
+            engine.document(3).filter(|s| s.version == ver)
+        })
+        .unwrap();
+        if ver == 1 {
+            println!(
+                "long document: {} pages, first compile {:.0} ms, line map {:.2} ms",
+                snap.pages.len(),
+                snap.compile_ms,
+                snap.anchors_ms
+            );
+            continue;
+        }
+        compiles.push(f64::from(snap.compile_ms));
+        maps.push(f64::from(snap.anchors_ms));
+    }
+    println!(
+        "long document, one-character edit: compile median {:.1} ms, line map {:.2} ms",
+        median(&mut compiles),
+        median(&mut maps)
+    );
+    engine.close_document(3);
+
     let mut v = Vec::new();
     for page in 0..3 {
         let t = Instant::now();
@@ -576,12 +608,9 @@ fn main() {
         v.iter().map(|x| x.round()).collect::<Vec<_>>()
     );
     let snap = engine.document(1).unwrap();
-    let sorted = snap
-        .anchors
-        .windows(2)
-        .all(|w| w[0].line < w[1].line && (w[0].page, w[0].y_pt) <= (w[1].page, w[1].y_pt));
+    let sorted = snap.anchors.windows(2).all(|w| w[0].line < w[1].line);
     println!(
-        "anchors: {} entries, sorted & monotonic = {sorted}; first {:?}, last {:?}",
+        "anchors: {} entries, sorted = {sorted}; first {:?}, last {:?}",
         snap.anchors.len(),
         snap.anchors.first(),
         snap.anchors.last()

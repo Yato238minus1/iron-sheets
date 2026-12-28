@@ -1634,6 +1634,7 @@ unresolved = {" "}(unresolved)
 ## crates/app-core/src/sidebar/moves.rs
 
 a-link-was-left-unchanged-the = a link was left unchanged: the new name has # | [ ] ^ or < >
+a-path-was-left-unchanged-it = a path was left unchanged: it is put together at run time or its file is now in another workspace folder
 and-n-more-notes =
     { $n ->
         [one] … and { $n } more note
@@ -1649,6 +1650,7 @@ could-not-update-links-in-n =
     }
 don-t-update = Don't update
 internal-error = internal error
+its-paths-were-left-unchanged-a = its paths were left unchanged: a bracket, a quote, $ or ` in this note is not closed; undo, close it and move the file again
 links-not-checked-still-indexing = Links not checked: still indexing
 moved-n-items =
     { $n ->
@@ -2093,6 +2095,7 @@ open-externally = Open externally
 ## crates/ui-egui/src/editor/features.rs
 
 could-not-save-the-pasted-image = Could not save the pasted image: { $error }
+images-can-be-pasted-into-markdown = Images can be pasted into Markdown and Typst notes only
 save-the-note-first-to-paste = Save the note first to paste images
 saved-name-but-its-note-is = Saved { $name }, but its note is gone or read-only: link not inserted
 saved-name-but-the-link-could = Saved { $name }, but the link could not be inserted

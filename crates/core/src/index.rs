@@ -30,6 +30,7 @@ pub struct NoteMeta {
     pub links: Vec<OutLink>,
     pub tags: Vec<String>,
     pub aliases: Vec<String>,
+    pub file_args: Vec<crate::typst_paths::FileArg>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +99,7 @@ impl Prepared {
                 links,
                 tags,
                 aliases,
+                file_args,
                 ..
             } = nd.scan;
             let aliases_lc = aliases.iter().map(|a| fold(a)).collect();
@@ -115,6 +117,7 @@ impl Prepared {
                 links,
                 tags,
                 aliases,
+                file_args,
             };
             PreparedNote {
                 slot: Slot {
@@ -151,6 +154,7 @@ fn same_scan(m: &NoteMeta, s: &NoteScan) -> bool {
         && m.links == s.links
         && m.tags == s.tags
         && m.aliases == s.aliases
+        && m.file_args == s.file_args
 }
 
 #[derive(Default)]
@@ -1202,7 +1206,7 @@ fn build_pool() -> Option<rayon::ThreadPool> {
 }
 
 const CACHE_MAGIC: &[u8; 8] = b"MDXIDX\0\x01";
-const CACHE_VERSION: u32 = 4;
+const CACHE_VERSION: u32 = 5;
 const MAX_NOTE_BYTES: u64 = 16 * 1024 * 1024;
 const NOTIFY_INTERVAL: Duration = Duration::from_millis(50);
 const SECTION: usize = 1024;
@@ -1229,6 +1233,7 @@ struct ScanRef<'a> {
     links: &'a [OutLink],
     tags: &'a [String],
     aliases: &'a [String],
+    file_args: &'a [crate::typst_paths::FileArg],
 }
 
 #[derive(Serialize)]
@@ -1325,6 +1330,7 @@ fn persist_disk_cache(
             links: &n.links,
             tags: &n.tags,
             aliases: &n.aliases,
+            file_args: &n.file_args,
         };
         items.push(ItemRef {
             root: n.root,
@@ -1628,6 +1634,7 @@ fn data_from_meta(m: &NoteMeta) -> NoteData {
             links: m.links.clone(),
             tags: m.tags.clone(),
             aliases: m.aliases.clone(),
+            file_args: m.file_args.clone(),
             ..Default::default()
         },
     }

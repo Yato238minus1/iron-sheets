@@ -1,7 +1,7 @@
 use crate::editor::buffer::LineIndex;
 use crate::editor::history::History;
 use crate::editor::selection::Selections;
-use crate::editor::transaction::{EditError, Origin, Transaction};
+use crate::editor::transaction::{Assoc, EditError, Origin, Transaction};
 use crate::platform::Waker;
 use crate::saver::{self, Done, Expect, SaveDone, SaveJob, Saver, hash_text};
 use crossbeam_channel::TryRecvError;
@@ -448,6 +448,21 @@ impl Doc {
         let whole = steps.clone().zip(since..).all(|(c, v)| c.0 == v)
             && since + steps.len() as u64 == self.version;
         whole.then(|| steps.map(|c| &*c.1))
+    }
+
+    pub fn changed_since(&self, since: u64) -> Option<Range<usize>> {
+        let mut all: Option<Range<usize>> = None;
+        for edits in self.changes_since(since)? {
+            let at = |p, a| crate::editor::transaction::map_pos(edits.iter().cloned(), p, a);
+            all = all.map(|r| at(r.start, Assoc::Before)..at(r.end, Assoc::After));
+            let mut shift = 0isize;
+            for (r, n) in edits {
+                let s = r.start.saturating_add_signed(shift);
+                all = Some(all.map_or(s..s + n, |a| a.start.min(s)..a.end.max(s + n)));
+                shift += *n as isize - r.len() as isize;
+            }
+        }
+        all
     }
 
     pub fn history(&self) -> Option<&History> {

@@ -2,6 +2,7 @@ use crate::index::{Index, fold, lexical_join};
 use crate::kind::FileKind;
 use crate::links::{LinkSpan, scan_markdown_spans};
 use crate::textio;
+use crate::typst_paths;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -12,6 +13,8 @@ pub struct Plan {
     resolved: FxHashMap<(PathBuf, String), PathBuf>,
     taken: FxHashSet<PathBuf>,
     roots: Vec<PathBuf>,
+    wanted: FxHashMap<PathBuf, PathBuf>,
+    names: Vec<String>,
     pub notes: Vec<PathBuf>,
     pub linking: usize,
 }
@@ -48,6 +51,12 @@ pub fn rel_path(from_dir: &Path, to: &Path) -> Option<String> {
         .collect::<Vec<_>>()
         .join("/"),
     )
+}
+
+fn sorted_names<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Vec<String> {
+    let mut names: Vec<_> = paths.map(|p| p.to_string_lossy().into_owned()).collect();
+    names.sort_unstable();
+    names
 }
 
 impl Plan {
@@ -104,6 +113,8 @@ impl Plan {
             moves,
             taken,
             roots: index.roots().to_vec(),
+            wanted: wanted.iter().cloned().collect(),
+            names: sorted_names(wanted.iter().map(|w| &w.0)),
             ..Default::default()
         };
         let mut buf = [0u8; 64];
@@ -134,6 +145,35 @@ impl Plan {
                 plan.notes.push(n.path.clone());
             }
         }
+        for n in index.notes().filter(|n| !n.file_args.is_empty()) {
+            let moved_note = plan.moves.contains_key(&n.path);
+            let (mut hit, mut any) = (false, false);
+            for arg in &n.file_args {
+                if arg.built {
+                    any |= plan.breaks(&n.path, &arg.target);
+                    continue;
+                }
+                let Some(mut p) = plan.typst_file(&n.path, &arg.target) else {
+                    continue;
+                };
+                if let Some((file, _)) = arg.target.split_once('#')
+                    && !index.has_file(&p)
+                {
+                    p = plan.typst_file(&n.path, file).unwrap_or(p);
+                }
+                let moves_p = plan.moves.contains_key(&p);
+                if moves_p || (moved_note && index.has_file(&p)) {
+                    hit |= moves_p && !moved_note;
+                    any = true;
+                    plan.resolved
+                        .insert((n.path.clone(), arg.target.clone()), p);
+                }
+            }
+            plan.linking += usize::from(hit);
+            if any {
+                plan.notes.push(n.path.clone());
+            }
+        }
         plan.notes.sort();
         plan
     }
@@ -153,6 +193,12 @@ impl Plan {
 
     pub fn stays(&mut self, from: &Path) {
         self.moves.retain(|p, _| !p.starts_with(from));
+        let name = from.to_string_lossy().into_owned();
+        if self.wanted.remove(from).is_some()
+            && let Ok(i) = self.names.binary_search(&name)
+        {
+            self.names.remove(i);
+        }
     }
 
     fn may_change(&self, target: &str, old: &Path) -> bool {
@@ -170,12 +216,73 @@ impl Plan {
             .unwrap_or_else(|| p.to_path_buf())
     }
 
-    fn root_rel(&self, p: &Path) -> Option<String> {
-        let root = self
-            .roots
+    fn root_of(&self, p: &Path) -> Option<&PathBuf> {
+        self.roots
             .iter()
             .filter(|r| p.starts_with(r))
-            .max_by_key(|r| r.components().count())?;
+            .max_by_key(|r| r.components().count())
+    }
+
+    fn typst_file(&self, note: &Path, target: &str) -> Option<PathBuf> {
+        Some(match target.strip_prefix('/') {
+            Some(t) => lexical_join(self.root_of(note)?, t),
+            None => lexical_join(note.parent()?, target),
+        })
+    }
+
+    fn typst_target(&self, target: &str, old: &Path, note_old: &Path) -> Result<String, ()> {
+        let (new, note_new) = (self.place(old), self.place(note_old));
+        let rel = |note: &Path, file: &Path| {
+            if target.starts_with('/') {
+                Some(format!("/{}", self.root_rel(file)?))
+            } else {
+                rel_path(note.parent()?, file)
+            }
+        };
+        let apart = |note: &Path, file: &Path| self.root_of(note) != self.root_of(file);
+        if apart(&note_new, &new) && !apart(note_old, old) {
+            return Err(());
+        }
+        let path = rel(&note_new, &new).ok_or(())?;
+        if rel(note_old, old).as_deref() == Some(path.as_str()) {
+            return Ok(target.to_string());
+        }
+        let dot = target.starts_with("./") && !path.starts_with("../");
+        Ok(if dot { format!("./{path}") } else { path })
+    }
+
+    fn breaks(&self, note: &Path, prefix: &str) -> bool {
+        let Some(start) = self.typst_file(note, prefix) else {
+            return false;
+        };
+        let whole = prefix.is_empty() || prefix.ends_with('/');
+        let folder = if whole { Some(&*start) } else { start.parent() };
+        let stays = folder.is_some_and(|dir| {
+            self.typst_target(prefix, dir, note)
+                .is_ok_and(|now| now == prefix)
+        });
+        let start = start.to_string_lossy();
+        let first = self.names.partition_point(|n| **n < *start);
+        let mut near = self.names[first..]
+            .iter()
+            .take_while(|n| n.starts_with(&*start))
+            .filter(|n| !whole || Path::new(n).starts_with(&*start));
+        !stays || (!prefix.is_empty() && near.any(|from| !note.starts_with(from)))
+    }
+
+    fn place(&self, p: &Path) -> PathBuf {
+        let moved = |from: &Path| {
+            let rest = p.strip_prefix(from).ok()?;
+            let to = self.wanted.get(from)?;
+            Some(to.components().chain(rest.components()).collect())
+        };
+        p.ancestors()
+            .find_map(moved)
+            .unwrap_or_else(|| p.to_path_buf())
+    }
+
+    fn root_rel(&self, p: &Path) -> Option<String> {
+        let root = self.root_of(p)?;
         Some(
             p.strip_prefix(root)
                 .ok()?
@@ -286,6 +393,7 @@ pub struct Rewrite {
     pub text: Option<String>,
     pub links: usize,
     pub skipped: usize,
+    pub unclosed: bool,
 }
 
 fn names_file(target: &str, note: &Path, file: &Path) -> bool {
@@ -312,6 +420,9 @@ fn encode_fragment(s: &str) -> String {
 }
 
 pub fn rewrite(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
+    if FileKind::from_path(note_old) == FileKind::Typst {
+        return rewrite_typst(text, note_old, plan);
+    }
     let scan = scan_markdown_spans(text);
     let note_new = plan.new_of(note_old);
     let mut starts = vec![0usize];
@@ -361,6 +472,57 @@ pub fn rewrite(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
             edits.push((s, e, r));
         }
     }
+    apply(text, edits, skipped)
+}
+
+fn rewrite_typst(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
+    let (mut edits, mut skipped) = (Vec::new(), 0);
+    let typst_paths::Found {
+        args,
+        imports,
+        unclosed,
+    } = typst_paths::find(text);
+    for (span, arg) in args {
+        if arg.built {
+            skipped += usize::from(plan.breaks(note_old, &arg.target));
+            continue;
+        }
+        let Some(old) = plan
+            .resolved
+            .get(&(note_old.to_path_buf(), arg.target.clone()))
+        else {
+            continue;
+        };
+        let whole = plan.typst_file(note_old, &arg.target).as_ref() == Some(old);
+        let cut = arg.target.find('#').filter(|_| !whole);
+        let (file, part) = arg.target.split_at(cut.unwrap_or(arg.target.len()));
+        match plan.typst_target(file, old, note_old) {
+            Ok(new) if new == file => {}
+            Ok(new) if part.is_empty() || !new.contains('#') => {
+                let mut put = typst_paths::escape(&(new.clone() + part));
+                let mut end = span.end;
+                if let Ok(i) = imports.binary_search_by_key(&span.start, |i| i.path.start) {
+                    let alias = &imports[i].alias;
+                    put.push('"');
+                    put += &typst_paths::alias_after_rename(&text[alias.clone()], file, &new);
+                    end = alias.end;
+                }
+                edits.push((span.start, end, put));
+            }
+            _ => skipped += 1,
+        }
+    }
+    if unclosed {
+        return Rewrite {
+            skipped: skipped + edits.len(),
+            unclosed,
+            ..Default::default()
+        };
+    }
+    apply(text, edits, skipped)
+}
+
+fn apply(text: &str, mut edits: Vec<(usize, usize, String)>, skipped: usize) -> Rewrite {
     edits.sort_by_key(|e| e.0);
     let mut out = String::with_capacity(text.len() + 32);
     let (mut at, mut links) = (0, 0);
@@ -378,6 +540,7 @@ pub fn rewrite(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
         text: (links > 0).then_some(out),
         links,
         skipped,
+        unclosed: false,
     }
 }
 
@@ -393,7 +556,7 @@ pub fn changed_lines(text: &str, note_old: &Path, plan: &Plan) -> Vec<(usize, St
         .collect()
 }
 
-pub fn rewrite_file(note_old: &Path, plan: &Plan) -> io::Result<(usize, usize)> {
+pub fn rewrite_file(note_old: &Path, plan: &Plan) -> io::Result<Rewrite> {
     rewrite_file_with(note_old, plan, || ())
 }
 
@@ -401,7 +564,7 @@ fn rewrite_file_with(
     note_old: &Path,
     plan: &Plan,
     before_swap: impl FnOnce(),
-) -> io::Result<(usize, usize)> {
+) -> io::Result<Rewrite> {
     let path = plan.new_of(note_old);
     let stamp = |m: &std::fs::Metadata| (m.modified().ok(), m.len());
     let meta = std::fs::symlink_metadata(&path)?;
@@ -421,9 +584,9 @@ fn rewrite_file_with(
             "not valid UTF-8",
         ));
     }
-    let r = rewrite(&l.text, note_old, plan);
-    let Some(text) = r.text else {
-        return Ok((0, r.skipped));
+    let mut r = rewrite(&l.text, note_old, plan);
+    let Some(text) = r.text.take() else {
+        return Ok(r);
     };
     let bytes = textio::encode_text(&text, l.line_ending, l.bom);
     textio::write_checked(&path, &bytes, |file| {
@@ -434,13 +597,13 @@ fn rewrite_file_with(
         }
         Ok(())
     })?;
-    Ok((r.links, r.skipped))
+    Ok(r)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::links::scan_markdown;
+    use crate::links::{scan_markdown, scan_typst};
 
     const R: &str = "/r";
 
@@ -453,7 +616,11 @@ mod tests {
             let note = kind.is_note().then(|| crate::index::NoteData {
                 mtime_ms: 1,
                 size: 1,
-                scan: scan_markdown(text),
+                scan: if kind == FileKind::Typst {
+                    scan_typst(text)
+                } else {
+                    scan_markdown(text)
+                },
             });
             ix.insert(path, 0, rel.to_string(), kind, note);
         }
@@ -510,6 +677,211 @@ mod tests {
             "a [[new name]] b [[new name|Alias]] c [[new name#Head]] d ![[new name]] e [[new name.md]] f [[new name#H|x]]"
         );
         assert_eq!(run(&f, "old.md", "new.md", "n.md").unwrap().1, 6);
+    }
+
+    #[test]
+    fn typst_paths_follow_a_file_and_a_folder() {
+        let text = "#include \"ch/a.typ\"\n#import \"./lib.typ\": x\n#image(\"/img/p.png\")\n#image(\"gone.png\") img/p.png";
+        let f = [
+            ("ch/a.typ", "#image(\"../img/p.png\") #import \"b.typ\": y"),
+            ("ch/b.typ", ""),
+            ("lib.typ", ""),
+            ("img/p.png", ""),
+            ("main.typ", text),
+        ];
+        assert_eq!(
+            out(&f, "ch/a.typ", "parts/one.typ", "main.typ"),
+            text.replace("ch/a.typ", "parts/one.typ")
+        );
+        assert_eq!(
+            out(&f, "ch/a.typ", "parts/deep/one.typ", "ch/a.typ"),
+            "#image(\"../../img/p.png\") #import \"../../ch/b.typ\": y"
+        );
+        assert_eq!(out(&f, "ch", "parts", "ch/a.typ"), "UNCHANGED");
+        assert_eq!(
+            out(&f, "img", "pic \"q\"", "main.typ"),
+            text.replace("\"/img/p.png", "\"/pic \\\"q\\\"/p.png")
+        );
+        assert_eq!(
+            out(&f, "main.typ", "sub/main.typ", "main.typ"),
+            text.replace("ch/a.typ", "../ch/a.typ")
+                .replace("./lib.typ", "../lib.typ")
+        );
+        assert_eq!(
+            out(&f, "lib.typ", "base.typ", "main.typ"),
+            text.replace("./lib.typ", "./base.typ")
+        );
+        assert_eq!(build(&ix(&f), &p("img/p.png"), &p("q.png")).linking, 2);
+    }
+
+    #[test]
+    #[ignore = "measurement"]
+    fn measure_run_time_paths_in_a_thousand_files() {
+        let text = "#image(\"figs/\" + n + \".png\") #image(name) #read(\"d/\" + n)\n".repeat(5);
+        let names: Vec<String> = (0..1000).map(|i| format!("n/{i}.typ")).collect();
+        let pics: Vec<String> = (0..500).map(|i| format!("m/{i}.png")).collect();
+        let mut files: Vec<(&str, &str)> = names.iter().map(|n| (&**n, &*text)).collect();
+        files.extend(pics.iter().map(|n| (&**n, "")));
+        let index = ix(&files);
+        for moved in [1, 500] {
+            let wanted: Vec<_> = pics[..moved]
+                .iter()
+                .map(|n| (p(n), p(&n.replace("m/", "x/"))))
+                .collect();
+            let t = std::time::Instant::now();
+            let plan = Plan::build(&index, &wanted);
+            println!(
+                "{moved} moved: {:?}, {} notes",
+                t.elapsed(),
+                plan.notes.len()
+            );
+        }
+    }
+
+    #[test]
+    fn a_module_keeps_the_name_its_import_gave_it() {
+        for (to, before, after) in [
+            (
+                "base.typ",
+                "#import \"lib.typ\"\n#lib.f()",
+                "#import \"base.typ\" as lib\n#lib.f()",
+            ),
+            (
+                "my lib.typ",
+                "#{ import \"lib.typ\"; lib.f() }",
+                "#{ import \"my lib.typ\" as lib; lib.f() }",
+            ),
+            (
+                "base.typ",
+                "#import \"lib.typ\": f",
+                "#import \"base.typ\": f",
+            ),
+            (
+                "base.typ",
+                "#import \"lib.typ\" as l: f",
+                "#import \"base.typ\" as l: f",
+            ),
+            (
+                "base.typ",
+                "#import \"lib.typ\" as l",
+                "#import \"base.typ\" as l",
+            ),
+            (
+                "base.typ",
+                "#import \"lib.typ\" as base",
+                "#import \"base.typ\"",
+            ),
+            (
+                "sub/lib.typ",
+                "#import \"lib.typ\"",
+                "#import \"sub/lib.typ\"",
+            ),
+        ] {
+            let f = [("lib.typ", ""), ("main.typ", before)];
+            assert_eq!(out(&f, "lib.typ", to, "main.typ"), after);
+        }
+    }
+
+    #[test]
+    fn a_typst_link_with_a_place_in_the_file_follows() {
+        let f = [
+            ("a.md", ""),
+            ("b#c.md", ""),
+            ("b", ""),
+            ("main.typ", "#link(\"a.md#part\") #link(\"b#c.md\")"),
+        ];
+        assert_eq!(
+            out(&f, "a.md", "n/x.md", "main.typ"),
+            "#link(\"n/x.md#part\") #link(\"b#c.md\")"
+        );
+        assert_eq!(
+            out(&f, "b#c.md", "d.md", "main.typ"),
+            "#link(\"a.md#part\") #link(\"d.md\")"
+        );
+        assert_eq!(out(&f, "b", "e", "main.typ"), "UNCHANGED");
+        let plan = build(&ix(&f), &p("a.md"), &p("x#y.md"));
+        assert_eq!(rewrite(f[3].1, &p("main.typ"), &plan).skipped, 1);
+    }
+
+    #[test]
+    fn typst_paths_built_at_run_time_stay_and_are_counted() {
+        let text = "#image(\"figs/\" + n + \".png\") #image(name)";
+        let f = [
+            ("figs/a.png", ""),
+            ("figs2/a.png", ""),
+            ("s/lib.typ", text),
+            ("lib.typ", text),
+        ];
+        let skipped = |from: &str, to: &str, note: &str| {
+            let plan = build(&ix(&f), &p(from), &p(to));
+            let r = rewrite(text, &p(note), &plan);
+            assert!(r.text.is_none());
+            assert_eq!(plan.linking, 0);
+            assert_eq!(plan.notes.contains(&p(note)), r.skipped > 0);
+            r.skipped
+        };
+        assert_eq!(skipped("figs/a.png", "figs/b.png", "lib.typ"), 1);
+        assert_eq!(skipped("figs", "pics", "lib.typ"), 1);
+        assert_eq!(skipped("figs2/a.png", "b.png", "lib.typ"), 0);
+        assert_eq!(skipped("figs/a.png", "b.png", "s/lib.typ"), 0);
+        assert_eq!(skipped("lib.typ", "lib2.typ", "lib.typ"), 0);
+        assert_eq!(skipped("lib.typ", "t/lib.typ", "lib.typ"), 2);
+        assert_eq!(skipped("s", "t", "s/lib.typ"), 0);
+    }
+
+    #[test]
+    fn a_typst_note_with_an_open_bracket_is_left_alone_and_counted() {
+        let prose = "The call image(\"b.png\") shows b. We import \"lib.typ\" here.\n";
+        for open in [
+            "#figure(image(\"a.png\"), caption: [x]\n\n",
+            "#{\n  let x = 1\n\n",
+            "#f(x]\n\n",
+        ] {
+            let text = format!("#import \"lib.typ\"\n#image(\"b.png\")\n{open}{prose}");
+            let f = [
+                ("a.png", ""),
+                ("b.png", ""),
+                ("lib.typ", ""),
+                ("n.typ", &text),
+            ];
+            for (from, to) in [("lib.typ", "base.typ"), ("b.png", "c.png")] {
+                let plan = build(&ix(&f), &p(from), &p(to));
+                let r = rewrite(&text, &p("n.typ"), &plan);
+                assert_eq!((r.text, r.links), (None, 0), "{text}");
+                assert!(r.skipped > 0 && r.unclosed, "{text}");
+            }
+        }
+        let text = "Prices in [0, 1) and 5\" ] or ) here #image(\"b.png\")\n";
+        let f = [("b.png", ""), ("n.typ", text)];
+        let plan = build(&ix(&f), &p("b.png"), &p("c.png"));
+        let r = rewrite(text, &p("n.typ"), &plan);
+        assert_eq!((r.links, r.skipped, r.unclosed), (1, 0, false));
+    }
+
+    #[test]
+    fn an_item_that_could_not_be_moved_leaves_the_plan() {
+        let f = [("a.png", ""), ("b.png", ""), ("n.typ", "#image(\"a\" + x)")];
+        let moves = [(p("a.png"), p("d/a.png")), (p("b.png"), p("d/b.png"))];
+        let mut plan = Plan::build(&ix(&f), &moves);
+        let skipped = |plan: &Plan| rewrite(f[2].1, &p("n.typ"), plan).skipped;
+        assert_eq!((plan.names.len(), skipped(&plan)), (2, 1));
+        plan.stays(&p("a.png"));
+        assert_eq!(
+            (plan.names.clone(), skipped(&plan)),
+            (vec!["/r/b.png".into()], 0)
+        );
+        plan.stays(&p("a.png"));
+        assert_eq!(plan.names.len(), 1);
+    }
+
+    #[test]
+    fn a_typst_path_out_of_its_workspace_folder_is_not_written() {
+        let text = "#image(\"p.png\")";
+        let mut ix = ix(&[("p.png", ""), ("main.typ", text)]);
+        ix.set_roots(vec![PathBuf::from(R), PathBuf::from("/other")]);
+        let plan = build(&ix, &p("p.png"), Path::new("/other/p.png"));
+        let r = rewrite(text, &p("main.typ"), &plan);
+        assert_eq!((r.text, r.links, r.skipped), (None, 0, 1));
     }
 
     #[test]
@@ -796,12 +1168,13 @@ mod tests {
     fn rewrite_file_keeps_crlf_and_bom() {
         let t = tempfile::tempdir().unwrap();
         let (n, plan) = renamed(t.path(), b"\xEF\xBB\xBFa [[old]]\r\nb\r\n");
-        assert_eq!(rewrite_file(&n, &plan).unwrap(), (1, 0));
+        let done = || rewrite_file(&n, &plan).map(|r| (r.links, r.skipped));
+        assert_eq!(done().unwrap(), (1, 0));
         assert_eq!(
             std::fs::read(&n).unwrap(),
             b"\xEF\xBB\xBFa [[new]]\r\nb\r\n"
         );
-        assert_eq!(rewrite_file(&n, &plan).unwrap(), (0, 0));
+        assert_eq!(done().unwrap(), (0, 0));
     }
 
     #[test]

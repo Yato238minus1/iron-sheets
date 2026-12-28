@@ -1,5 +1,5 @@
 use super::md_feed::{Job, MdFeed};
-use crate::scrollsync::ScrollMap;
+use crate::scrollsync::{PageLine, PageLines, PageSpot, PaneScroll};
 use crate::scrollsync_egui::scroll_pane;
 use crate::state::AppState;
 use crate::tiles::{Tiled, grid};
@@ -8,6 +8,7 @@ use egui::{Color32, Rect, Sense, TextureHandle, TextureOptions, pos2, vec2};
 use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tabs::Tab;
 use iron_sheets_core::FileKind;
+use iron_sheets_core::config::{SyncAlign, ViewMode};
 use iron_sheets_typst::{
     Anchor, DocSnapshot, Engine, ExportFormat, PageState, PdfStandardChoice, SourceTarget, Stamp,
 };
@@ -34,7 +35,7 @@ enum Zoom {
 #[derive(Clone)]
 struct PageTex {
     tiles: Tiled<TextureHandle>,
-    version: u64,
+    layout: u64,
     ppp_bits: u32,
 }
 
@@ -71,15 +72,23 @@ struct TabView {
     jump_waiting: Option<(Instant, u64)>,
     jump_to: Option<(PathBuf, u32, Instant)>,
     map_key: Option<(u64, u32, u32)>,
+    lines: PageLines,
+    lines_of: Option<u64>,
+    map_of: u64,
+    caret: CaretFollow,
     #[cfg(all(feature = "pdf", feature = "pdf-view"))]
-    sync: Option<(u64, crate::pdf::SyncIo)>,
+    sync: crate::pdf::SyncIo,
     #[cfg(all(feature = "pdf", feature = "pdf-view"))]
     pdf: Option<(iron_sheets_core::workspace::PdfView, bool)>,
     x: f32,
+    width: f32,
     force_x: Option<f32>,
     offset: f32,
+    along: f32,
+    mode: Option<ViewMode>,
     shown: u64,
     moved: bool,
+    arrives: bool,
     looked: Option<(u64, Instant)>,
     again: Option<Receiver<Option<PathBuf>>>,
 }
@@ -97,15 +106,23 @@ impl TabView {
             jump_waiting: None,
             jump_to: None,
             map_key: None,
+            lines: PageLines::default(),
+            lines_of: None,
+            map_of: 0,
+            caret: CaretFollow::default(),
             #[cfg(all(feature = "pdf", feature = "pdf-view"))]
-            sync: None,
+            sync: Default::default(),
             #[cfg(all(feature = "pdf", feature = "pdf-view"))]
             pdf: None,
             x: 0.0,
+            width: 0.0,
             force_x: None,
             offset: 0.0,
+            along: 0.0,
+            mode: None,
             shown: 0,
             moved: false,
+            arrives: true,
             looked: None,
             again: None,
         }
@@ -114,10 +131,20 @@ impl TabView {
     fn set_main(&mut self, main: Result<PathBuf, Receiver<Option<PathBuf>>>) {
         self.main = main;
         self.moved = true;
-        self.map_key = None;
-        #[cfg(all(feature = "pdf", feature = "pdf-view"))]
-        {
-            self.sync = None;
+        self.lines_of = None;
+    }
+
+    fn arrive(&mut self, tab: &mut crate::tabs::Tab, synced: bool, ctx: &egui::Context) {
+        let scroll = &tab.preview_scroll;
+        if !self.arrives || scroll.map.is_empty() || scroll.force.is_some() {
+            return;
+        }
+        self.arrives = false;
+        if synced && scroll.restore_line.is_none() && !scroll.shows_part() {
+            tab.resync = true;
+            self.caret.hold = None;
+            tab.preview_scroll.hold = false;
+            ctx.request_repaint();
         }
     }
 
@@ -134,7 +161,72 @@ impl TabView {
     }
 }
 
+#[derive(Default)]
+struct CaretFollow {
+    head: Option<usize>,
+    editor_at: f32,
+    live: bool,
+    due: Option<Instant>,
+    hold: Option<Instant>,
+}
+
+impl CaretFollow {
+    fn watch(&mut self, head: usize, editor_at: f32, new_map: bool, now: Instant) {
+        let scrolled = self.editor_at != editor_at;
+        self.editor_at = editor_at;
+        if scrolled {
+            self.hold = self.hold.map(|h| h.max(now + DEBOUNCE));
+        }
+        self.hold = self.hold.filter(|h| *h > now);
+        if self.head != Some(head) {
+            self.live = self.head.is_some();
+            self.head = Some(head);
+            self.due = self.live.then_some(now + DEBOUNCE);
+        } else if scrolled && self.due.is_some() {
+            self.due = Some(now + DEBOUNCE);
+        } else if scrolled {
+            self.live = false;
+        } else if new_map && self.live && self.due.is_none() {
+            self.due = Some(now);
+        }
+    }
+
+    fn take_due(&mut self, now: Instant) -> bool {
+        self.due.take_if(|d| *d <= now).is_some()
+    }
+
+    fn stop(&mut self) {
+        self.live = false;
+        self.due = None;
+        self.hold = None;
+    }
+}
+
+fn caret_line(doc: &crate::docs::Doc, head: usize) -> Option<f32> {
+    let index = doc.current_lines()?;
+    let line = index.line_of(head);
+    let start = index.start_of(line);
+    let end = if line + 1 < index.lines() {
+        index.start_of(line + 1)
+    } else {
+        doc.text.len()
+    };
+    let along = head.saturating_sub(start) as f32 / end.saturating_sub(start).max(1) as f32;
+    Some(line as f32 + along.min(0.99))
+}
+
+fn caret_height(editor: &PaneScroll, line: f32) -> Option<f32> {
+    if editor.map.is_empty() || editor.viewport_h <= 0.0 || editor.force.is_some() {
+        return None;
+    }
+    let y = editor.map.y_for_line(line.floor()) - editor.offset;
+    let end = editor.map.y_for_line(line.floor() + 1.0) - editor.offset;
+    (end > 0.0 && y < editor.viewport_h).then(|| (y / editor.viewport_h).clamp(0.0, 0.9))
+}
+
 type Stamped = (PathBuf, Option<Stamp>);
+
+type FedDocs = FxHashMap<PathBuf, (u64, usize)>;
 
 struct Shared {
     id: u64,
@@ -143,6 +235,7 @@ struct Shared {
     disk: FxHashMap<PathBuf, std::time::SystemTime>,
     stale: bool,
     disk_seen: u64,
+    feeds: Vec<(u64, FedDocs)>,
     check: Option<Receiver<Vec<Stamped>>>,
     md_lines: Option<Vec<u32>>,
     last: Option<u64>,
@@ -161,6 +254,43 @@ struct Env<'a> {
 }
 
 impl Shared {
+    fn saw(&mut self, d: &crate::docs::Doc) {
+        self.seen.insert(d.path.clone(), (d.version, d.is_dirty()));
+        if let Some((_, docs)) = self.feeds.last_mut() {
+            docs.insert(d.path.clone(), (d.version, line_count(d)));
+        }
+    }
+
+    fn page_lines(
+        &self,
+        snap: &DocSnapshot,
+        main: &Path,
+        doc: &crate::docs::Doc,
+        (revision, copy): (u64, usize),
+    ) -> PageLines {
+        let line = |a: &Anchor| PageLine {
+            line: self.to_src(a.line, 0).0 as f32,
+            last: if self.md_lines.is_some() {
+                f32::INFINITY
+            } else {
+                a.last as f32
+            },
+            from: (a.page as usize, a.y_pt),
+            to: (a.end_page as usize, a.end_y_pt),
+            flow: a.flow,
+        };
+        let fed = (self.feeds.iter()).find(|f| f.0 == snap.anchors_version);
+        let (version, count) = (fed.and_then(|f| f.1.get(&doc.path).copied()))
+            .unwrap_or_else(|| (doc.version, line_count(doc)));
+        if doc.path == main {
+            let lines = snap.anchors.iter().map(line).collect();
+            return PageLines::new(lines, count, version, revision);
+        }
+        let copies = snap.files.get(&doc.path).into_iter().flatten();
+        let copies = copies.map(|c| c.iter().map(line).collect()).collect();
+        PageLines::new(Vec::new(), count, version, revision).part(copies, copy)
+    }
+
     fn to_src(&self, line: u32, column: u32) -> (u32, u32) {
         match &self.md_lines {
             Some(m) => (m.get(line as usize).or(m.last()).copied().unwrap_or(0), 0),
@@ -278,10 +408,14 @@ impl Shared {
         self.fed = Some((version, std::time::SystemTime::now()));
         self.seen.clear();
         self.stale = false;
+        let snap = env.engine.document(self.id);
+        if let Some(s) = &snap {
+            (self.feeds).retain(|f| f.0 >= s.version || f.0 == s.anchors_version);
+        }
+        self.feeds.push((version, FxHashMap::default()));
         let root = root_for(env.workspace, main);
         if let Some(doc) = main_doc.filter(|d| d.kind == FileKind::Markdown) {
-            self.seen
-                .insert(main.to_path_buf(), (doc.version, doc.is_dirty()));
+            self.saw(doc);
             self.md_lines.get_or_insert_with(Vec::new);
             let sent = md_feed.send(Job {
                 tab: self.id,
@@ -295,7 +429,6 @@ impl Shared {
             });
             return if sent { Ok(None) } else { Err(()) };
         }
-        let snap = env.engine.document(self.id);
         let mut files = Vec::new();
         for d in env.docs.iter().filter(|d| d.kind == FileKind::Typst) {
             let used =
@@ -303,7 +436,7 @@ impl Shared {
             if !used {
                 continue;
             }
-            self.seen.insert(d.path.clone(), (d.version, d.is_dirty()));
+            self.saw(d);
             if d.path != main {
                 files.push((d.path.clone(), d.text.clone()));
             }
@@ -317,6 +450,13 @@ impl Shared {
             files,
         );
         Ok(None)
+    }
+}
+
+fn line_count(d: &crate::docs::Doc) -> usize {
+    match d.current_lines() {
+        Some(l) => l.lines(),
+        None => d.text.bytes().filter(|&b| b == b'\n').count() + 1,
     }
 }
 
@@ -679,11 +819,8 @@ impl TypstPreview {
         {
             v.path.clone_from(&doc.path);
             v.moved = true;
-            v.map_key = None;
-            #[cfg(all(feature = "pdf", feature = "pdf-view"))]
-            {
-                v.sync = None;
-            }
+            v.lines_of = None;
+            v.caret = CaretFollow::default();
             return;
         }
         self.drop_view(tab);
@@ -735,6 +872,7 @@ impl TypstPreview {
                     disk: FxHashMap::default(),
                     stale: false,
                     disk_seen: self.disk_events,
+                    feeds: Vec::new(),
                     check: None,
                     md_lines: None,
                     last: None,
@@ -760,6 +898,17 @@ impl TypstPreview {
     #[doc(hidden)]
     pub fn export_text(&self, tab: u64, out: PathBuf) {
         let _ = self.export.tx.send((tab, Some(out), ExportFormat::Text));
+    }
+
+    #[doc(hidden)]
+    pub fn up_to_date(&self, tab: u64, docs: &crate::docs::DocStore, engine: &Engine) -> bool {
+        let main = self.views.get(&tab).and_then(|v| v.main.as_ref().ok());
+        main.and_then(|m| self.docs.get(m)).is_some_and(|s| {
+            let done = engine.document(s.id).map(|d| d.version);
+            let same =
+                |(p, (v, _)): (&PathBuf, &(u64, bool))| docs.get(p).is_none_or(|d| d.version == *v);
+            done.is_some() && done == s.fed.map(|f| f.0) && s.seen.iter().all(same)
+        })
     }
 
     pub fn texture_count(&self) -> usize {
@@ -854,7 +1003,10 @@ impl TypstPreview {
             tab.preview_scroll.force_x = at.map(|a| a.0);
             tab.preview_scroll.force = at.map(|a| a.1);
             tab.preview_scroll.follow = None;
+            tab.preview_scroll.lead = 0.0;
+            view.caret.hold = Some(Instant::now() + JUMP_WAIT);
             tab.preview_scroll.restore_line = None;
+            view.arrives = true;
             if let Some(r) = &mut tab.restore {
                 r.preview = None;
             }
@@ -881,6 +1033,7 @@ impl TypstPreview {
             crate::editor::quiet_cursor(&ctx, tab_id, off);
             crate::editor::flash_line(&ctx, &tab.path, line);
             new_cursor = Some(off..off);
+            view.caret.hold = Some(Instant::now() + JUMP_WAIT);
         }
 
         let snap = engine.document(doc_id);
@@ -954,24 +1107,46 @@ impl TypstPreview {
             page_skeleton(ui, state_animations);
             return;
         };
-        let anchors: &[Anchor] = if tab.path == main {
-            &snap.anchors
-        } else {
-            snap.files.get(&tab.path).map_or(&[], Vec::as_slice)
-        };
+        #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+        let laid_out = pdf.as_ref().is_none_or(|p| p.0 == snap.layout);
+        #[cfg(not(all(feature = "pdf", feature = "pdf-view")))]
+        let laid_out = true;
+        if laid_out && view.lines_of != Some(snap.layout) {
+            view.lines_of = Some(snap.layout);
+            let next = (view.lines.revision() + 1, view.lines.copy());
+            view.lines = shared.page_lines(&snap, &main, doc, next);
+        }
+        view.lines.follow_edits(doc, &mut tab.preview_scroll);
+        let paged = doc.kind == FileKind::Typst;
+        let synced = paged && config.sync_scroll && tab.view == ViewMode::Split;
+        tab.preview_scroll.paged = paged;
+        if paged && !synced {
+            tab.preview_scroll.follow = None;
+        }
+        let now = Instant::now();
+        let mut caret = None;
+        if synced && config.sync_align != SyncAlign::Caret {
+            let head = tab.sel.primary().head;
+            let new_map = view.map_of != view.lines.revision();
+            let editor = &tab.editor_scroll;
+            if editor.input {
+                view.caret.hold = None;
+            }
+            (view.caret).watch(head, editor.offset, new_map, now);
+            if view.caret.take_due(now) {
+                caret = caret_line(doc, head)
+                    .and_then(|line| caret_height(editor, line).map(|h| (line, h)));
+            } else if let Some(due) = view.caret.due {
+                ctx.request_repaint_after(due - now);
+            }
+        }
+        view.map_of = view.lines.revision();
+        tab.preview_scroll.hold = view.caret.hold.is_some();
         #[cfg(all(feature = "pdf", feature = "pdf-view"))]
         if let Some(pdf) = pdf {
-            let mut io = match view.sync.take() {
-                Some((v, io)) if v == snap.version => io,
-                _ => {
-                    let anchors = anchors
-                        .iter()
-                        .map(|a| (shared.to_src(a.line, 0).0 as f32, a.page as usize, a.y_pt))
-                        .collect();
-                    let lines = doc.text.bytes().filter(|&b| b == b'\n').count() as f32 + 1.0;
-                    crate::pdf::SyncIo::new(Default::default(), anchors, lines)
-                }
-            };
+            let mut io = std::mem::take(&mut view.sync);
+            std::mem::swap(&mut io.lines, &mut view.lines);
+            io.caret = caret.map(|c| c.0);
             std::mem::swap(&mut io.scroll, &mut tab.preview_scroll);
             let touched = crate::preview::markdown::user_input(&ctx);
             let mut viewer = std::mem::take(&mut state.ui.pdf_preview);
@@ -979,10 +1154,24 @@ impl TypstPreview {
             let thumbs = viewer.shows_thumbs(tab_id);
             state.ui.pdf_preview = viewer;
             let mut at = None;
+            let mut moved = false;
+            let mut ask_again = false;
             if let Some(tab) = state.tabs.tabs.get_mut(tab_index) {
                 at = tab.pdf.map(|p| (p, thumbs));
                 std::mem::swap(&mut io.scroll, &mut tab.preview_scroll);
+                moved = tab.preview_scroll.user_scrolled;
                 if tab.preview_scroll.hold_restored_line(touched) {
+                    ctx.request_repaint();
+                }
+                let caret_y = io.caret_y.take();
+                ask_again = caret.is_some() && caret_y.is_none();
+                if let Some(v) = self.views.get_mut(&tab_id) {
+                    v.arrive(tab, synced, &ctx);
+                }
+                if let (Some((_, frac)), Some(y)) = (caret, caret_y)
+                    && tab.preview_scroll.force.is_none()
+                    && tab.preview_scroll.reveal(y, frac)
+                {
                     ctx.request_repaint();
                 }
             }
@@ -994,7 +1183,14 @@ impl TypstPreview {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
             if let Some(v) = self.views.get_mut(&tab_id) {
-                v.sync = Some((snap.version, io));
+                if ask_again {
+                    v.caret.due = Some(now);
+                }
+                if moved {
+                    v.caret.stop();
+                }
+                std::mem::swap(&mut io.lines, &mut v.lines);
+                v.sync = io;
                 v.pdf = at;
             }
             return;
@@ -1008,22 +1204,41 @@ impl TypstPreview {
             view.pdf = None;
         }
         let mut click: Option<(u32, f32, f32)> = None;
-        let mut map: Option<ScrollMap> = None;
+        let mut geo = None;
         if let Some(x) = tab.preview_scroll.force_x.take() {
             view.force_x = Some(x);
         }
         let touched = crate::preview::markdown::user_input(&ctx);
-        scroll_pane(ui, (tab_id, "typ_preview"), &mut tab.preview_scroll, |ui| {
-            map = draw_pages(
-                ui, &ctx, engine, view, &snap, doc_id, anchors, &doc.text, &mut click,
-            );
-        });
-        tab.preview_scroll.x = view.x;
-        view.offset = tab.preview_scroll.offset;
-        if let Some(m) = map {
-            tab.preview_scroll.map = m;
+        view.along = tab.preview_scroll.offset / tab.preview_scroll.content_h.max(1.0);
+        if view.width > 0.0 {
+            let pages = PageTops::new(view.width, view.zoom, &snap);
+            pages.fit(view, &mut tab.preview_scroll);
         }
-        if tab.preview_scroll.hold_restored_line(touched) {
+        if view.mode.replace(tab.view).is_some_and(|m| m != tab.view) {
+            let offset = tab.preview_scroll.offset;
+            tab.preview_scroll.force.get_or_insert(offset);
+        }
+        scroll_pane(ui, (tab_id, "typ_preview"), &mut tab.preview_scroll, |ui| {
+            geo = Some(draw_pages(
+                ui, &ctx, engine, view, &snap, doc_id, &mut click,
+            ));
+        });
+        let scroll = &mut tab.preview_scroll;
+        scroll.x = view.x;
+        view.offset = scroll.offset;
+        if scroll.user_scrolled {
+            view.caret.stop();
+        }
+        if let Some(pages) = geo {
+            pages.fit(view, scroll);
+            if let Some((line, frac)) = caret.filter(|_| scroll.force.is_none()) {
+                let y = (view.lines).place(line, &scroll.map, |spot| pages.place(spot));
+                scroll.reveal(y, frac);
+            }
+        }
+        view.arrive(tab, synced, &ctx);
+        let scroll = &mut tab.preview_scroll;
+        if scroll.hold_restored_line(touched) || scroll.force.is_some() {
             ctx.request_repaint();
         }
         if let Some((page, x, y)) = click {
@@ -1283,6 +1498,60 @@ fn diagnostics_strip(
 }
 
 #[allow(clippy::too_many_arguments)]
+struct PageTops {
+    tops: Vec<f32>,
+    scale: f32,
+    total_h: f32,
+}
+
+impl PageTops {
+    fn new(avail_w: f32, zoom: Zoom, snap: &DocSnapshot) -> PageTops {
+        let max_w = snap.pages.iter().map(|p| p[0]).fold(1.0f32, f32::max);
+        let scale = match zoom {
+            Zoom::Fit => ((avail_w - 2.0 * MARGIN) / max_w).clamp(0.05, 8.0),
+            Zoom::Scale(s) => s,
+        };
+        let mut tops = Vec::with_capacity(snap.pages.len());
+        let mut y = MARGIN;
+        for p in &snap.pages {
+            tops.push(y);
+            y += p[1] * scale + GAP;
+        }
+        PageTops {
+            tops,
+            scale,
+            total_h: (y - GAP + MARGIN).max(MARGIN * 2.0),
+        }
+    }
+
+    fn place(&self, (page, y): PageSpot) -> Option<f32> {
+        self.tops.get(page).map(|top| top + y * self.scale)
+    }
+
+    fn fit(&self, view: &mut TabView, scroll: &mut PaneScroll) {
+        let place = |spot| self.place(spot);
+        if (scroll.follow.is_none() || scroll.user_scrolled) && scroll.force.is_none() {
+            let at = scroll.offset;
+            view.lines.choose(at..at + scroll.viewport_h, place);
+        }
+        let (scale, total_h) = (self.scale.to_bits(), self.total_h.to_bits());
+        let key = (view.lines.revision(), scale, total_h);
+        if view.map_key == Some(key) {
+            return;
+        }
+        let scaled = view.map_key.is_some_and(|k| k.1 != key.1);
+        let keeps = scaled && scroll.part != crate::scrollsync::Part::Whole;
+        view.map_key = Some(key);
+        view.lines.fit(scroll, self.total_h, place);
+        scroll.content_h = self.total_h;
+        if !scroll.user_scrolled {
+            let max = (self.total_h - scroll.viewport_h).max(0.0);
+            let place = keeps.then_some((view.along * self.total_h).min(max));
+            scroll.force = scroll.refollow(max).or(scroll.force).or(place);
+        }
+    }
+}
+
 fn draw_pages(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -1290,25 +1559,15 @@ fn draw_pages(
     view: &mut TabView,
     snap: &DocSnapshot,
     tab_id: u64,
-    anchors: &[Anchor],
-    text: &str,
     click: &mut Option<(u32, f32, f32)>,
-) -> Option<ScrollMap> {
+) -> PageTops {
     let avail_w = ui.available_width();
     let max_w = snap.pages.iter().map(|p| p[0]).fold(1.0f32, f32::max);
     let max_h = snap.pages.iter().map(|p| p[1]).fold(1.0f32, f32::max);
-    let scale = match view.zoom {
-        Zoom::Fit => ((avail_w - 2.0 * MARGIN) / max_w).clamp(0.05, 8.0),
-        Zoom::Scale(s) => s,
-    };
+    let pages = PageTops::new(avail_w, view.zoom, snap);
+    let (scale, total_h) = (pages.scale, pages.total_h);
+    view.width = avail_w;
     view.last_scale = scale;
-    let mut tops = Vec::with_capacity(snap.pages.len());
-    let mut y = MARGIN;
-    for p in &snap.pages {
-        tops.push(y);
-        y += p[1] * scale + GAP;
-    }
-    let total_h = (y - GAP + MARGIN).max(MARGIN * 2.0);
     let content_w = (max_w * scale + 2.0 * MARGIN).max(avail_w);
 
     let side = ctx.input(|i| i.max_texture_side) as f32;
@@ -1337,7 +1596,7 @@ fn draw_pages(
     }
 
     let geo = PageGeo {
-        tops: &tops,
+        tops: &pages.tops,
         scale,
         content_w,
         total_h,
@@ -1366,12 +1625,7 @@ fn draw_pages(
         }
     }
 
-    let key = (snap.version, scale.to_bits(), total_h.to_bits());
-    if view.map_key == Some(key) {
-        return None;
-    }
-    view.map_key = Some(key);
-    Some(page_map(anchors, &tops, scale, total_h, text))
+    pages
 }
 
 struct PageGeo<'a> {
@@ -1463,8 +1717,8 @@ fn request_page(
     let mut pending = false;
     match engine.page(tab_id, p, ppp) {
         PageState::Ready(img) => {
-            let cur = view.tex.get(&p).map(|t| (t.version, t.ppp_bits));
-            let new = (img.version, img.pixels_per_pt.to_bits());
+            let cur = view.tex.get(&p).map(|t| (t.layout, t.ppp_bits));
+            let new = (img.layout, img.pixels_per_pt.to_bits());
             if cur != Some(new) {
                 if *uploads < MAX_UPLOADS_PER_FRAME {
                     *uploads += 1;
@@ -1501,7 +1755,7 @@ fn request_page(
                                 size: [w, h],
                                 parts,
                             },
-                            version: img.version,
+                            layout: img.layout,
                             ppp_bits: img.pixels_per_pt.to_bits(),
                         },
                     );
@@ -1509,33 +1763,13 @@ fn request_page(
                     pending = true;
                 }
             }
-            if snap.ok && img.version < snap.version {
+            if snap.ok && img.layout < snap.layout {
                 pending = true;
             }
         }
         PageState::Pending => pending = true,
     }
     pending
-}
-
-fn page_map(anchors: &[Anchor], tops: &[f32], scale: f32, total_h: f32, text: &str) -> ScrollMap {
-    let n_lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
-    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(anchors.len() + 2);
-    for a in anchors {
-        let Some(top) = tops.get(a.page as usize) else {
-            continue;
-        };
-        if pts.last().is_some_and(|l| l.0 >= a.line as f32) {
-            continue;
-        }
-        pts.push((a.line as f32, top + a.y_pt * scale));
-    }
-    if pts.first().is_none_or(|p| p.0 > 0.0) {
-        pts.insert(0, (0.0, 0.0));
-    }
-    let last_line = pts.last().map_or(0.0, |p| p.0);
-    pts.push((((n_lines as f32).max(last_line + 1.0)), total_h));
-    ScrollMap::from_points(pts)
 }
 
 pub fn poll(state: &mut AppState, ctx: &egui::Context) {

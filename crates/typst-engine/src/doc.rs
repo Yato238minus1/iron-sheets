@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 use rustc_hash::FxHashMap;
 use typst::World;
 use typst::WorldExt;
 use typst::diag::{Severity, SourceDiagnostic, Warned};
-use typst::layout::{Frame, FrameItem, Point, Transform};
-use typst::syntax::{DiagSpan, DiagSpanKind, FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst_layout::PagedDocument;
 
 use crate::shared::Shared;
@@ -21,7 +21,7 @@ pub struct Input {
     pub files: Vec<(PathBuf, String)>,
 }
 
-pub type FileAnchors = FxHashMap<PathBuf, Vec<Anchor>>;
+pub type FileAnchors = FxHashMap<PathBuf, Vec<Vec<Anchor>>>;
 pub type Stamps = FxHashMap<PathBuf, Option<Stamp>>;
 
 pub struct Good {
@@ -38,6 +38,7 @@ pub struct Outcome {
     pub ok: bool,
     pub diagnostics: Vec<Diagnostic>,
     pub anchors: Vec<Anchor>,
+    pub anchors_ms: f32,
     pub files: FileAnchors,
     pub stamps: Stamps,
     pub no_main: bool,
@@ -124,6 +125,7 @@ pub fn compile(
                         ok: false,
                         diagnostics: vec![Diagnostic::plain(message)],
                         anchors: Vec::new(),
+                        anchors_ms: 0.0,
                         files: FileAnchors::default(),
                         stamps: Stamps::default(),
                         no_main: true,
@@ -155,6 +157,7 @@ pub fn compile(
     let ok;
     let mut good = None;
     let mut anchors = FxHashMap::default();
+    let mut anchors_ms = 0.0;
     match output {
         Ok(doc) => {
             ok = true;
@@ -166,7 +169,9 @@ pub fn compile(
                     [s.x.to_pt() as f32, s.y.to_pt() as f32]
                 })
                 .collect();
-            anchors = build_anchors(&doc, &world);
+            let started = Instant::now();
+            anchors = crate::anchors::build(&doc, &world);
+            anchors_ms = started.elapsed().as_secs_f32() * 1000.0;
             good = Some((Arc::new(doc), world.clone(), pages));
         }
         Err(errors) => {
@@ -202,7 +207,8 @@ pub fn compile(
         ok,
         diagnostics,
         stamps,
-        anchors: anchors.remove(&id).unwrap_or_default(),
+        anchors: (anchors.remove(&id).into_iter().flatten().next()).unwrap_or_default(),
+        anchors_ms,
         files,
         no_main: false,
         good,
@@ -232,126 +238,4 @@ fn convert(world: &DocWorld, d: &SourceDiagnostic) -> Diagnostic {
         line,
         column,
     }
-}
-
-struct Collector<'a> {
-    world: &'a DocWorld,
-    page: u32,
-    files: FxHashMap<FileId, Lines>,
-}
-
-struct Lines {
-    source: Option<Source>,
-    best: FxHashMap<u32, (u32, f32)>,
-}
-
-impl Collector<'_> {
-    fn walk(&mut self, frame: &Frame, ts: Transform) {
-        for (pos, item) in frame.items() {
-            match item {
-                FrameItem::Group(group) => {
-                    let inner = ts
-                        .pre_concat(Transform::translate(pos.x, pos.y).pre_concat(group.transform));
-                    self.walk(&group.frame, inner);
-                }
-                FrameItem::Text(text) => {
-                    let origin =
-                        Point::zero().transform(ts.pre_concat(Transform::translate(pos.x, pos.y)));
-                    let ascent = text.font.metrics().ascender.at(text.size);
-                    let y = (origin.y - ascent).to_pt().max(0.0) as f32;
-                    let mut last = None;
-                    for glyph in &text.glyphs {
-                        let span = glyph.span.0;
-                        if last == Some(span) {
-                            continue;
-                        }
-                        last = Some(span);
-                        let DiagSpanKind::Number { id, num, .. } =
-                            DiagSpan::from_span(span, None).get()
-                        else {
-                            continue;
-                        };
-                        let lines = self.files.entry(id).or_insert_with(|| Lines {
-                            source: matches!(id.root(), VirtualRoot::Project)
-                                .then(|| self.world.source(id).ok())
-                                .flatten(),
-                            best: FxHashMap::default(),
-                        });
-                        let Some(source) = &lines.source else {
-                            continue;
-                        };
-                        let Some(range) = source.range(num, None) else {
-                            continue;
-                        };
-                        let Some(line) = source.lines().byte_to_line(range.start) else {
-                            continue;
-                        };
-                        let key = (self.page, y);
-                        let entry = lines.best.entry(line as u32).or_insert(key);
-                        if key.0 < entry.0 || (key.0 == entry.0 && key.1 < entry.1) {
-                            *entry = key;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-fn build_anchors(doc: &PagedDocument, world: &DocWorld) -> FxHashMap<FileId, Vec<Anchor>> {
-    let mut collector = Collector {
-        world,
-        page: 0,
-        files: FxHashMap::default(),
-    };
-    for (index, page) in doc.pages().iter().enumerate() {
-        collector.page = index as u32;
-        collector.walk(&page.frame, Transform::identity());
-    }
-    collector
-        .files
-        .into_iter()
-        .map(|(id, lines)| {
-            let mut all: Vec<Anchor> = lines
-                .best
-                .into_iter()
-                .map(|(line, (page, y_pt))| Anchor { line, page, y_pt })
-                .collect();
-            all.sort_by_key(|a| a.line);
-            (id, longest_non_decreasing(all))
-        })
-        .collect()
-}
-
-fn key(a: &Anchor) -> f64 {
-    f64::from(a.page) * 1.0e6 + f64::from(a.y_pt)
-}
-
-fn longest_non_decreasing(items: Vec<Anchor>) -> Vec<Anchor> {
-    if items.is_empty() {
-        return items;
-    }
-    let mut tails: Vec<usize> = Vec::new();
-    let mut prev: Vec<Option<usize>> = vec![None; items.len()];
-    for i in 0..items.len() {
-        let k = key(&items[i]);
-        let pos = tails.partition_point(|&t| key(&items[t]) <= k);
-        if pos > 0 {
-            prev[i] = Some(tails[pos - 1]);
-        }
-        if pos == tails.len() {
-            tails.push(i);
-        } else {
-            tails[pos] = i;
-        }
-    }
-    let mut out = Vec::with_capacity(tails.len());
-    let mut cur = tails.last().copied();
-    while let Some(i) = cur {
-        out.push(items[i].clone());
-        cur = prev[i];
-    }
-    out.reverse();
-    out
 }

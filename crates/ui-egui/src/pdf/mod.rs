@@ -55,6 +55,7 @@ enum PdfDocState {
 struct PdfDoc {
     version_key: VersionKey,
     generation: u64,
+    sized: u64,
     meta_requested: bool,
     state: PdfDocState,
     page_textures: LruCache<RenderKey, TextureHandle>,
@@ -65,34 +66,21 @@ struct PdfDoc {
     seen: std::cell::Cell<u64>,
 }
 
+#[derive(Default)]
 pub struct SyncIo {
     pub scroll: crate::scrollsync::PaneScroll,
-    pub anchors: Vec<(f32, usize, f32)>,
-    pub lines: f32,
+    pub lines: crate::scrollsync::PageLines,
+    pub caret: Option<f32>,
+    pub caret_y: Option<f32>,
     pub click: Option<(usize, [f32; 2])>,
-    map_key: Option<(u64, u32)>,
-}
-
-impl SyncIo {
-    pub fn new(
-        scroll: crate::scrollsync::PaneScroll,
-        anchors: Vec<(f32, usize, f32)>,
-        lines: f32,
-    ) -> SyncIo {
-        SyncIo {
-            scroll,
-            anchors,
-            lines,
-            click: None,
-            map_key: None,
-        }
-    }
+    map_key: Option<(u64, u32, u64)>,
 }
 
 struct Extra<'a> {
     stale: &'a FxHashMap<usize, TextureHandle>,
     sync: Option<&'a mut SyncIo>,
     doc_gen: u64,
+    sized: bool,
     #[cfg(feature = "collab")]
     talk: &'a mut crate::collab::PdfCollab,
 }
@@ -102,6 +90,7 @@ impl PdfDoc {
         Self {
             version_key,
             generation,
+            sized: 0,
             meta_requested: false,
             state: PdfDocState::Loading,
             page_textures: LruCache::new(MAX_PAGE_TEXTURES),
@@ -768,6 +757,7 @@ impl PdfPreview {
                     if doc.generation != generation {
                         continue;
                     }
+                    doc.sized = generation;
                     doc.state = match res {
                         Ok(meta) => PdfDocState::Ready(meta),
                         Err(PdfError::Encrypted) => PdfDocState::Encrypted,
@@ -1233,6 +1223,7 @@ impl PdfPreview {
                             stale: &doc.stale,
                             sync: memory.as_mut().map(|m| &mut *m.1),
                             doc_gen,
+                            sized: doc.sized == doc_gen,
                             #[cfg(feature = "collab")]
                             talk: &mut talk,
                         };
@@ -2186,6 +2177,7 @@ fn draw_main_pages(
             tab_st.pending_thumb_scroll = Some(m.page_idx);
         }
     }
+    let walked = forced.is_some() || tab_st.pending_offset.is_some();
     if let Some(off) = tab_st.pending_offset.take().or_else(|| {
         tab_st
             .pending_pos
@@ -2197,26 +2189,39 @@ fn draw_main_pages(
         ));
     }
 
+    let place = |(page, y): crate::scrollsync::PageSpot| {
+        let span = layout.pages.get(page)?;
+        Some(span.y + y * eff_zoom * state::BASE_DPI_SCALE)
+    };
     if let Some(s) = extra.sync.as_deref_mut() {
-        let key = (extra.doc_gen, eff_zoom.to_bits());
-        if s.map_key != Some(key) {
-            let top = (s.map_key.is_some_and(|k| k.0 == key.0) && !s.scroll.map.is_empty())
-                .then(|| s.scroll.map.line_for_y(s.scroll.offset));
+        if extra.sized && forced.is_none() && s.scroll.follow.is_none() {
+            let at = s.scroll.offset;
+            s.lines.choose(at..at + s.scroll.viewport_h, place);
+        }
+        let key = (extra.doc_gen, eff_zoom.to_bits(), s.lines.revision());
+        if extra.sized && s.map_key != Some(key) {
+            let zoomed =
+                s.map_key.is_some_and(|k| k.0 == key.0 && k.1 != key.1) && !s.scroll.map.is_empty();
+            let whole = s.scroll.part == crate::scrollsync::Part::Whole;
+            let line = s.scroll.map.line_for_y(s.scroll.offset);
+            let along = s.scroll.offset / s.scroll.content_h.max(1.0);
             s.map_key = Some(key);
-            let mut pts = vec![(0.0, 0.0)];
-            for &(line, page, y_pt) in &s.anchors {
-                if let Some(span) = layout.pages.get(page)
-                    && pts.last().is_none_or(|l: &(f32, f32)| l.0 < line)
-                {
-                    pts.push((line, span.y + y_pt * eff_zoom));
+            s.lines.fit(&mut s.scroll, layout.total_height, place);
+            if forced.is_none() {
+                let max = (layout.total_height - ui.available_height()).max(0.0);
+                let place = s.scroll.refollow(max);
+                if place.is_some() {
+                    s.scroll.force = None;
                 }
+                let top = zoomed.then(|| match whole {
+                    true => s.scroll.map.y_for_line(line),
+                    false => along * layout.total_height,
+                });
+                forced = place.or(top.filter(|_| s.scroll.force.is_none()));
             }
-            let last = pts.last().map_or(0.0, |p| p.0);
-            pts.push((s.lines.max(last + 1.0), layout.total_height));
-            s.scroll.map = crate::scrollsync::ScrollMap::from_points(pts);
-            if let Some(line) = top.filter(|_| forced.is_none() && s.scroll.force.is_none()) {
-                forced = Some(s.scroll.map.y_for_line(line));
-            }
+        }
+        if extra.sized {
+            s.caret_y = (s.caret.take()).map(|line| s.lines.place(line, &s.scroll.map, place));
         }
     }
     let stale = extra.stale;
@@ -2381,8 +2386,6 @@ fn draw_main_pages(
             }
         }
 
-        let pulse = ui.style().animation_time > 0.0 && animations;
-        let skel_fill = crate::skeleton::fill(ui, pulse);
         let paper_bg = if tab_st.dark_invert {
             Color32::from_rgb(20, 20, 20)
         } else {
@@ -2422,6 +2425,8 @@ fn draw_main_pages(
                     Color32::WHITE,
                 );
             } else {
+                let pulse = ui.style().animation_time > 0.0 && animations;
+                let skel_fill = crate::skeleton::fill(ui, pulse);
                 crate::skeleton::text_rows(
                     ui,
                     page_rect,
@@ -2592,6 +2597,15 @@ fn draw_main_pages(
                     body(ui, vp);
                 },
             );
+            s.scroll.user_scrolled |= walked && s.scroll.paged;
+            let at = s.scroll.offset;
+            if extra.sized
+                && s.scroll.user_scrolled
+                && s.lines.choose(at..at + s.scroll.viewport_h, place)
+            {
+                s.map_key = Some((extra.doc_gen, eff_zoom.to_bits(), s.lines.revision()));
+                s.lines.fit(&mut s.scroll, layout.total_height, place);
+            }
             s.click = click;
         }
         None => {

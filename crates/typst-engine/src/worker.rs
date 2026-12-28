@@ -118,6 +118,7 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
                 panic_message(&*payload)
             ))],
             anchors: Vec::new(),
+            anchors_ms: 0.0,
             files: Default::default(),
             stamps: Default::default(),
             no_main: false,
@@ -129,6 +130,9 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
             pages: Vec::new(),
             diagnostics: outcome.diagnostics,
             anchors: outcome.anchors,
+            anchors_version: input.version,
+            layout: 0,
+            anchors_ms: outcome.anchors_ms,
             files: Arc::new(outcome.files),
             stamps: Arc::new(outcome.stamps),
             no_main: outcome.no_main,
@@ -137,6 +141,7 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
         match (outcome.good, &entry.snapshot) {
             (Some((doc, world, pages)), _) => {
                 docs.generation = new_generation;
+                snapshot.layout = new_generation;
                 snapshot.pages.clone_from(&pages);
                 entry.good = Some(Arc::new(Good {
                     version: input.version,
@@ -149,6 +154,8 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
             (None, Some(last)) => {
                 snapshot.pages.clone_from(&last.pages);
                 snapshot.anchors.clone_from(&last.anchors);
+                snapshot.anchors_version = last.anchors_version;
+                snapshot.layout = last.layout;
                 let files = Arc::make_mut(&mut snapshot.files);
                 files.extend(last.files.iter().map(|(p, a)| (p.clone(), a.clone())));
             }
@@ -229,7 +236,7 @@ pub(crate) fn render_worker(inner: Arc<Inner>) {
                     .is_some_and(|g| Arc::ptr_eq(g, &good));
                 if same_doc {
                     let result = result.map(Arc::new).map_err(Arc::from);
-                    docs.pdfs.insert(id, (good.version, result));
+                    docs.pdfs.insert(id, (good.generation, result));
                 }
                 drop(docs);
                 inner.notify();
@@ -306,6 +313,7 @@ fn render_page_task(inner: &Arc<Inner>, key: PageKey) {
         let pixmap = typst_render::render(&good.doc.pages()[page as usize], &opts);
         PageImage {
             version: good.version,
+            layout: good.generation,
             page,
             pixels_per_pt: ppp,
             width: pixmap.width(),
