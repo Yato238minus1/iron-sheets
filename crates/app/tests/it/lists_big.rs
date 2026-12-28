@@ -256,6 +256,12 @@ fn the_end_key_shows_the_last_row_of_a_long_outline_and_link_list() {
     for view in [SidebarView::Outline, SidebarView::Links] {
         st(&mut h).commands.push(Command::SetSidebarView(view));
         wait_background_idle(&mut h);
+        let begun = Instant::now();
+        while st(&mut h).ui.links.model.is_pending() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "links found");
+            std::thread::sleep(Duration::from_millis(2));
+            h.step();
+        }
         st(&mut h).focus_sidebar = true;
         settle(&mut h);
         h.key_press(Key::End);

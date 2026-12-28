@@ -122,6 +122,8 @@ struct ScrollAnchor {
 }
 
 const WHEEL_STEP: f32 = 0.18;
+#[cfg(feature = "typst")]
+const EXPORT_EXIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub fn wheel_owner_id() -> egui::Id {
     egui::Id::NULL.with("iron_sheets_wheel_zoom_owner")
@@ -1677,6 +1679,8 @@ impl App {
         if let Some(sp) = crate::settings::spell_module(&mut st.modules) {
             sp.finish(iron_sheets_app_core::spell::EXIT_BUDGET);
         }
+        #[cfg(feature = "typst")]
+        st.typst.finish_exports(EXPORT_EXIT);
         #[cfg(feature = "d2")]
         st.ui.d2_export.finish();
         #[cfg(feature = "collab")]

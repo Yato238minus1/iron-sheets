@@ -1644,6 +1644,18 @@ Measured headless with `crates/app/tests/perf/pdf_perf.rs` (`--profile perf`, fi
 - Pictures in view are decoded before those scrolled past. A picture above 16 megapixels in its own tab shows an averaged
   smaller version first, at its final size.
 - The status bar says "Exporting..." while an export runs (700 sections: PDF 1.0 s, PNG 2.3 s, Markdown 0.6 s; longest
-  frame 0.7 ms).
+  frame 0.7 ms), with "Cancel export" beside it (`Engine::cancel_exports`, checked between pages and before each file).
+- Every export (PDF, PNG, SVG, HTML, Markdown, text, D2, settings) writes each file under a temporary name in the target
+  folder and renames it (`textio::atomic_write`, as notes are saved): a full disk, a cancel or a quit leaves the old file or
+  the new one, never a cut one. So the folder has to be writable, not only the file. One file per page: the pages finished
+  before a failure or cancel stay and the message says how many ("Export cancelled after 9 of 201 files"). Markdown
+  writes its equations and the text together at the end. Quitting waits up to 2 s for the file that is being written.
+  The file with the chosen name is also flushed to the disk (about 5 ms); page files and equations are not
+  (`atomic_write_unflushed`): 200 pages as SVG 1012 -> 49 ms, as PNG 2476 -> 1284 ms against a flush for each (written
+  straight to the target: 25 and 1476 ms; medians of 7 alternating runs, NVMe with btrfs).
+- The end message counts the pictures of the note that were not found and names the first; a failure gives its reason
+  before the path.
+- A PDF page that cannot be drawn says so in its place, with Retry; one whose text cannot be read says so while the
+  pointer is on it. Neither is asked for again until Retry, another zoom (drawing only) or a new version of the file. Retry reads the file from the disk again.
 
 What is left: [issues/ui-pdf-pictures-export-gaps.md](issues/ui-pdf-pictures-export-gaps.md).

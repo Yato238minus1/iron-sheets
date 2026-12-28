@@ -2,7 +2,7 @@ use iron_sheets_md::typst_out::{Hooks, TypstOut, to_typst};
 
 fn resolve(t: &str) -> Option<String> {
     let t = t.strip_prefix("./").unwrap_or(t);
-    (!t.starts_with("missing")).then(|| format!("sub/{t}"))
+    (!t.starts_with("missing") && !t.contains('#')).then(|| format!("sub/{t}"))
 }
 
 fn latex(s: &str) -> Result<String, String> {
@@ -85,6 +85,9 @@ fn images() {
         "#link(\"https://e.com/p.png\")[pic];"
     );
     assert_eq!(body("![pic](missing.png)"), "#md-missing[pic];");
+    let part = run("![](v.svg#part)\n\n![x]() ![](#y)\n", false);
+    assert!(part.source.contains("#image(\"sub/v.svg\");"));
+    assert_eq!(part.missing, ["./#y"], "an empty address names no picture");
     assert_eq!(
         body("x ![i](a.png) y"),
         "x #box(image(\"sub/a.png\", alt: \"i\")); y"
@@ -193,6 +196,8 @@ fn wiki_links_and_embeds() {
     assert_eq!(body("![[a.png]]"), "#image(\"sub/a.png\");");
     assert_eq!(body("![[Doc]]"), "#link(\"sub/Doc\")[Doc];");
     assert_eq!(body("![[missing.png]]"), "#md-missing[missing.png];");
+    let md = "![](missing%20a.png)\n\n![](b.png) ![[missing.svg]] [[missing]]\n\n![[missing note]] ![](https://e.org/missing.png)\n";
+    assert_eq!(run(md, false).missing, ["./missing a.png", "missing.svg"]);
 }
 
 #[test]

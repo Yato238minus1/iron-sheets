@@ -6,6 +6,7 @@ use std::fmt::Write;
 pub struct TypstOut {
     pub source: String,
     pub lines: Vec<(u32, usize)>,
+    pub missing: Vec<String>,
 }
 
 pub struct Hooks<'a> {
@@ -65,6 +66,7 @@ pub fn to_typst(markdown: &str, hooks: &Hooks<'_>) -> TypstOut {
         doc: &doc,
         heads: RefCell::default(),
         linked: RefCell::default(),
+        missing: RefCell::default(),
     };
     let mut defs: Vec<(&str, Vec<Item>)> = Vec::new();
     for (at, b) in doc.blocks.iter().enumerate() {
@@ -102,7 +104,11 @@ pub fn to_typst(markdown: &str, hooks: &Hooks<'_>) -> TypstOut {
         }
     }
     source.push('\n');
-    TypstOut { source, lines }
+    TypstOut {
+        source,
+        lines,
+        missing: w.missing.into_inner(),
+    }
 }
 
 fn footnote_of(b: &Block) -> Option<(usize, &str)> {
@@ -125,6 +131,7 @@ struct W<'h, 'a> {
     doc: &'h Document,
     heads: RefCell<Vec<(usize, usize)>>,
     linked: RefCell<rustc_hash::FxHashSet<usize>>,
+    missing: RefCell<Vec<String>>,
 }
 
 impl W<'_, '_> {
@@ -550,10 +557,18 @@ impl W<'_, '_> {
         } else {
             crate::embed::relative(&crate::embed::percent_decode(src))
         };
-        let Some(path) = (self.hooks.resolve)(&target) else {
+        let part = src.split_once('#').filter(|p| !wiki && !p.0.is_empty());
+        let whole = || {
+            let file = crate::embed::percent_decode(part?.0);
+            (self.hooks.resolve)(&crate::embed::relative(&file))
+        };
+        let Some(path) = (self.hooks.resolve)(&target).or_else(whole) else {
             out.push_str("#md-missing[");
             shown(out);
             out.push_str("];");
+            if !src.is_empty() {
+                self.missing.borrow_mut().push(target);
+            }
             return;
         };
         if !typst_image(&path) {

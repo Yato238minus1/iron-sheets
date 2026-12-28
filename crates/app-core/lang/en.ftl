@@ -2404,6 +2404,8 @@ page-number = Page number
 password-protected-pdf-files-are-not = Password-protected PDF files are not supported.
 pdf-has-no-pages = PDF has no pages
 previous-page = Previous page
+the-text-of-this-page-cannot = The text of this page cannot be read
+this-page-cannot-be-drawn = This page cannot be drawn
 thumbnails = Thumbnails
 toggle-page-thumbnails = Toggle page thumbnails
 
@@ -3020,6 +3022,7 @@ loading-image = Loading image
 
 ## crates/ui-egui/src/statusbar.rs
 
+cancel-export = Cancel export
 changed-on-disk = Changed on disk
 click-scroll-or-press-esc-to = Click, scroll or press Esc to stop following
 click-to-switch-branch = Click to switch branch
@@ -3066,6 +3069,7 @@ recent-messages = Recent messages
 reload-the-file-from-disk-and = Reload the file from disk and discard my changes
 save-failed-retry = Save failed – retry
 scan-the-workspace-and-register-the = Scan the workspace and register the folders again
+stopping-the-export = Stopping the export...
 switch-git-branch = Switch Git branch
 take-the-version-on-disk-undo = Take the version on disk; undo brings mine back
 this-file-changed-on-disk = This file changed on disk
@@ -3199,9 +3203,16 @@ compile-failed-n-errors =
 compiled-in-ms-ms = Compiled in { $ms } ms
 compiling = compiling...
 copy-message = Copy message
+export-cancelled-after-n-of-m = Export cancelled after { $n } of { $m } files
 export-cancelled-the-note-was-closed = Export cancelled: the note was closed
+export-failed-after-n-of-m = Export failed after { $n } of { $m } files: { $error }
 export-stopped-the-note-has-compile = Export stopped: the note has compile errors (see the preview)
 export-works-on-typst-and-markdown = Export works on Typst and Markdown notes
+exported-n-pictures-not-found-first =
+    { $n ->
+        [one] Exported, { $n } picture not found ({ $name }): { $path }
+       *[other] Exported, { $n } pictures not found (first: { $name }): { $path }
+    }
 fit-the-width-of-the-pane = Fit the width of the pane
 markdown-from-the-html-export-equations = Markdown from the HTML export; equations as SVG files next to it
 n-warnings =

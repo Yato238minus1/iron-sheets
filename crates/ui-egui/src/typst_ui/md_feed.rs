@@ -23,6 +23,7 @@ pub struct Job {
 struct Slot {
     seq: u64,
     lines: Option<Vec<u32>>,
+    missing: Vec<String>,
 }
 
 type Slots = Arc<Mutex<FxHashMap<u64, Slot>>>;
@@ -63,6 +64,13 @@ impl MdFeed {
         self.worker.as_ref()?.1.lock().get_mut(&tab)?.lines.take()
     }
 
+    pub fn missing(&self, tab: u64) -> Vec<String> {
+        let slots = self.worker.as_ref().map(|w| w.1.lock());
+        slots
+            .and_then(|s| Some(s.get(&tab)?.missing.clone()))
+            .unwrap_or_default()
+    }
+
     pub fn forget(&self, tab: u64) {
         if let Some((_, slots)) = &self.worker {
             slots.lock().remove(&tab);
@@ -85,10 +93,11 @@ fn run(rx: &Receiver<(u64, Job)>, slots: &Slots) {
             if checked.len() > 4096 {
                 checked.clear();
             }
-            let (source, lines) = convert(&job, &mut checked);
+            let (source, lines, missing) = convert(&job, &mut checked);
             let mut slots = slots.lock();
             if let Some(slot) = slots.get_mut(&job.tab).filter(|s| s.seq == seq) {
                 slot.lines = Some(lines);
+                slot.missing = missing;
                 job.engine.set_document(
                     job.tab,
                     Some(job.path.clone()),
@@ -101,7 +110,7 @@ fn run(rx: &Receiver<(u64, Job)>, slots: &Slots) {
     }
 }
 
-fn convert(job: &Job, checked: &mut FxHashMap<String, bool>) -> (String, Vec<u32>) {
+fn convert(job: &Job, checked: &mut FxHashMap<String, bool>) -> Converted {
     let run = |ok: &dyn Fn(&str) -> bool| {
         let index = job.index.read();
         let md = MdSource {
@@ -132,6 +141,8 @@ fn convert(job: &Job, checked: &mut FxHashMap<String, bool>) -> (String, Vec<u32
     run(&|eq| checked.get(eq).copied().unwrap_or(true))
 }
 
+type Converted = (String, Vec<u32>, Vec<String>);
+
 pub struct MdSource<'a> {
     pub index: &'a Index,
     pub math: MathSyntax,
@@ -143,7 +154,7 @@ pub fn markdown_source(
     root: Option<&Path>,
     md: &MdSource<'_>,
     math_ok: &dyn Fn(&str) -> bool,
-) -> (String, Vec<u32>) {
+) -> Converted {
     let dir = path.parent().unwrap_or(Path::new(""));
     let resolve = |target: &str| -> Option<String> {
         let near = Some(target)
@@ -198,7 +209,7 @@ pub fn markdown_source(
         at += line.len();
     }
     lines.push(lines.last().copied().unwrap_or(0));
-    (out.source, lines)
+    (out.source, lines, out.missing)
 }
 
 #[cfg(test)]
@@ -215,7 +226,7 @@ mod tests {
         let mut text = String::from("$$\n");
         text.push_str(&"x + 1\n".repeat(1_500));
         text.push_str("\\alpha\n$$\n");
-        let (out, _) = markdown_source(&text, Path::new("a.md"), None, &md, &|_| true);
+        let (out, ..) = markdown_source(&text, Path::new("a.md"), None, &md, &|_| true);
         assert!(
             out.contains("\\alpha"),
             "kept as Typst like the editor and the badge"
@@ -224,8 +235,8 @@ mod tests {
 
     #[test]
     fn a_path_that_goes_up_from_the_note_is_found() {
-        let root = std::env::temp_dir().join(format!("iron-sheets-feed-up-{}", std::process::id()));
-        let root = root.as_path();
+        let root = tempfile::tempdir().expect("folder");
+        let root = root.path();
         for d in ["sub", "assets"] {
             std::fs::create_dir_all(root.join(d)).expect("mkdir");
         }
@@ -244,7 +255,7 @@ mod tests {
         };
         let text = "![](../assets/p.png)\n\n![](../sub/../assets/my pic.png)\n\n![](./q.png)\n\n![[../Other.typ]]\n";
         let note = root.join("sub").join("Host.md");
-        let (out, _) = markdown_source(text, &note, Some(root), &md, &|_| true);
+        let (out, ..) = markdown_source(text, &note, Some(root), &md, &|_| true);
         for want in [
             "/assets/p.png",
             "/assets/my pic.png",
@@ -310,7 +321,7 @@ mod tests {
         {
             let id = id as u64 + 1;
             let note = root.join("n.md");
-            let (out, _) = markdown_source(text, &note, Some(&root), &md, &|_| true);
+            let (out, ..) = markdown_source(text, &note, Some(&root), &md, &|_| true);
             engine.set_document(id, Some(root.join("n.typ")), Some(root.clone()), out, 1);
             let got = wait(text, &mut || {
                 let iron_sheets_typst::PageState::Ready(p) = engine.page(id, 0, 1.0) else {

@@ -31,7 +31,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Once, OnceLock};
 use std::time::{Duration, Instant};
@@ -131,6 +131,15 @@ pub enum ExportFormat {
     Html,
     Markdown,
     Text,
+}
+
+pub type WriteFile = Arc<dyn Fn(&Path, &[u8]) -> std::io::Result<()> + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportError {
+    pub reason: Option<String>,
+    pub written: usize,
+    pub files: usize,
 }
 
 impl ExportFormat {
@@ -332,6 +341,8 @@ enum Action {
         id: DocId,
         out: PathBuf,
         format: ExportFormat,
+        write: WriteFile,
+        stops: usize,
     },
     Pdf {
         id: DocId,
@@ -352,7 +363,7 @@ struct Docs {
     actions: VecDeque<Action>,
     jumps: FxHashMap<DocId, (u64, SourceTarget)>,
     clicks: u64,
-    exports: FxHashMap<DocId, Result<PathBuf, String>>,
+    exports: FxHashMap<DocId, Result<PathBuf, ExportError>>,
     pdfs: FxHashMap<DocId, PdfBytes>,
     pdf_pending: FxHashSet<DocId>,
     all_closed: bool,
@@ -398,6 +409,8 @@ struct Inner {
     html_compiles: AtomicUsize,
     cache_clears: AtomicUsize,
     compiles: AtomicUsize,
+    export_stops: AtomicUsize,
+    writing: Mutex<()>,
 }
 
 impl Inner {
@@ -551,6 +564,8 @@ impl Engine {
                 html_compiles: AtomicUsize::new(0),
                 cache_clears: AtomicUsize::new(0),
                 compiles: AtomicUsize::new(0),
+                export_stops: AtomicUsize::new(0),
+                writing: Mutex::new(()),
             }),
         }
     }
@@ -841,7 +856,7 @@ impl Engine {
         self.inner.docs.lock().ide.remove(&id)
     }
 
-    pub fn export_pdf(&self, id: DocId, out: PathBuf) {
+    pub fn export_pdf(&self, id: DocId, out: PathBuf, write: WriteFile) {
         self.export(
             id,
             out,
@@ -849,17 +864,30 @@ impl Engine {
                 standard: None,
                 pages: None,
             },
+            write,
         );
     }
 
-    pub fn export(&self, id: DocId, out: PathBuf, format: ExportFormat) {
-        self.inner
-            .docs
-            .lock()
-            .actions
-            .push_back(Action::Export { id, out, format });
+    pub fn export(&self, id: DocId, out: PathBuf, format: ExportFormat, write: WriteFile) {
+        let stops = self.inner.export_stops.load(Ordering::SeqCst);
+        self.inner.docs.lock().actions.push_back(Action::Export {
+            id,
+            out,
+            format,
+            write,
+            stops,
+        });
         self.start_render();
         self.inner.cv_render.notify_one();
+    }
+
+    pub fn cancel_exports(&self) {
+        self.inner.export_stops.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn finish_exports(&self, max: Duration) {
+        self.cancel_exports();
+        drop(self.inner.writing.try_lock_for(max));
     }
 
     #[doc(hidden)]
@@ -890,7 +918,7 @@ impl Engine {
         docs.pdfs.get(&id).cloned()
     }
 
-    pub fn take_export_result(&self, id: DocId) -> Option<Result<PathBuf, String>> {
+    pub fn take_export_result(&self, id: DocId) -> Option<Result<PathBuf, ExportError>> {
         self.inner.docs.lock().exports.remove(&id)
     }
 }

@@ -10,7 +10,7 @@ mod md_feed;
 #[cfg(feature = "pdf")]
 pub use imp::export_pdf;
 #[cfg(feature = "typst")]
-pub use imp::{TypstPreview, export_dialog, line_col_to_byte, poll};
+pub use imp::{TypstPreview, cancel_exports, export_dialog, line_col_to_byte, poll};
 #[cfg(feature = "typst")]
 pub use iron_sheets_typst::ExportFormat;
 

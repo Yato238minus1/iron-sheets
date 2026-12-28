@@ -201,6 +201,10 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_checked(path, bytes, |_| Ok(())).map(drop)
 }
 
+pub fn atomic_write_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    swap_in(path, bytes, |_| Ok(()), |_| Ok(())).map(drop)
+}
+
 pub fn write_checked(
     path: &Path,
     bytes: &[u8],
@@ -370,6 +374,22 @@ mod tests {
         assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
         let m = write_checked(&p, b"mine", |_| Ok(())).unwrap();
         assert_eq!(m, std::fs::metadata(&p).unwrap().modified().ok());
+    }
+
+    #[test]
+    fn a_write_without_a_flush_still_swaps_the_whole_file_in() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("page.svg");
+        std::fs::write(&p, "old").unwrap();
+        let mut old = File::open(&p).unwrap();
+        atomic_write_unflushed(&p, b"new").unwrap();
+        let mut kept = String::new();
+        std::io::Read::read_to_string(&mut old, &mut kept).unwrap();
+        if cfg!(unix) {
+            assert_eq!(kept, "old", "replaced by a rename");
+        }
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
