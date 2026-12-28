@@ -1381,7 +1381,7 @@ fn item_row(
             )
         });
         if del {
-            o.trash = Some((i, e.clone(), resp.id));
+            o.trash = Some((i, (**e).clone(), resp.id));
         }
         if copy {
             o.copy = Some(files.marked.picked(e).into_iter().map(|e| e.path).collect());
@@ -1801,7 +1801,7 @@ fn row_click(
     let enter = clicked && resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
     let new_tab = (cmd && enter) || resp.middle_clicked();
     if clicked && !enter && (cmd || shift) {
-        o.mark = Some((e.clone(), shift));
+        o.mark = Some(((**e).clone(), shift));
         return;
     }
     if clicked && !enter {
@@ -2559,7 +2559,8 @@ mod tests {
                 path: PathBuf::from(path),
                 is_dir,
                 kind: FileKind::from_path(Path::new(path)),
-            },
+            }
+            .into(),
             expanded: false,
             is_root: depth == 0,
             skeleton,

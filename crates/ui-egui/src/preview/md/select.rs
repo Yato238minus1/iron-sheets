@@ -285,8 +285,16 @@ pub fn block_text(b: &Block) -> String {
         | BlockKind::FrontMatter { text } => text.trim_end_matches('\n').to_string(),
         BlockKind::Typst { source } => source.clone(),
         BlockKind::Math { source } => format!("$${source}$$"),
-        BlockKind::Table { header, rows, .. } => {
-            let row = |r: &Vec<Inlines>| r.iter().map(inl_text).collect::<Vec<_>>().join("\t");
+        BlockKind::Table {
+            aligns,
+            header,
+            rows,
+            ..
+        } => {
+            let row = |r: &Vec<Inlines>| {
+                let left_out = "\t".repeat(aligns.len().saturating_sub(r.len().max(1)));
+                r.iter().map(inl_text).collect::<Vec<_>>().join("\t") + &left_out
+            };
             std::iter::once(header)
                 .filter(|h| !h.is_empty())
                 .chain(rows.iter())
@@ -591,6 +599,15 @@ mod tests {
         assert_eq!(match_block(&starts, &ms, 2), Some((1, 1)));
         assert_eq!(match_block(&starts, &ms, 4), Some((3, 1)));
         assert_eq!(match_block(&starts, &ms, 5), None);
+    }
+
+    #[test]
+    fn a_copied_table_keeps_the_cells_nobody_wrote() {
+        let doc = iron_sheets_md::parse(
+            "| a | b | c |\n|-|-|-|\n| 1 |\n|  | 2 | |\n| | | |\n| | | 3 |\n",
+        );
+        let want = "a\tb\tc\n1\t\t\n\t2\t\n\t\t\n\t\t3";
+        assert_eq!(block_text(&doc.blocks[0]), want);
     }
 
     #[test]

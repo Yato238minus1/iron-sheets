@@ -1,5 +1,6 @@
 use super::{Hl, LINE_START, LineState, ListCtx, State, Tok, diff_texts};
 use memchr::memmem::Finder;
+use std::cell::Cell;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub struct WindowHighlighter {
     fm_open: bool,
     regions: Vec<Region>,
     built: bool,
+    asked: Cell<Option<(usize, bool)>>,
 }
 
 fn line_bounds(b: &[u8], ls: usize) -> (usize, usize) {
@@ -378,6 +380,7 @@ impl WindowHighlighter {
         known: Option<(usize, usize)>,
         window: usize,
     ) -> Range<usize> {
+        self.asked.set(None);
         let n = new.len();
         let old = match old.filter(|o| self.built && o.len() == self.len) {
             Some(o) => o,
@@ -475,7 +478,7 @@ impl WindowHighlighter {
                 in_table: r.tbl,
                 ..LINE_START
             },
-            None => state_in(&self.regions[..k], &mut h, fm_end, anchor),
+            None => state_in(&self.regions[..k], &mut h, fm_end, anchor, None),
         };
         let sync = Sync {
             new_end,
@@ -589,8 +592,11 @@ impl WindowHighlighter {
         let list = list_at(&self.regions, &mut h, fm_end, ls);
         let mut st = LineState {
             list,
-            ..state_in(&self.regions, &mut h, fm_end, ls)
+            ..state_in(&self.regions, &mut h, fm_end, ls, self.asked.get())
         };
+        if st.state == State::Normal {
+            self.asked.set(Some((ls, st.in_table)));
+        }
         while ls < n && ls <= end {
             let (e, next) = step(&mut h, ls, st);
             h.emit(e, Tok::Text);
@@ -649,7 +655,13 @@ fn list_at(regions: &[Region], h: &mut Hl, fm_end: usize, ls: usize) -> ListCtx 
     st.list
 }
 
-fn state_in(regions: &[Region], h: &mut Hl, fm_end: usize, ls: usize) -> LineState {
+fn state_in(
+    regions: &[Region],
+    h: &mut Hl,
+    fm_end: usize,
+    ls: usize,
+    asked: Option<(usize, bool)>,
+) -> LineState {
     let i = regions.partition_point(|r| r.b < ls);
     if let Some(r) = regions.get(i).filter(|r| r.a <= ls) {
         return LineState {
@@ -662,6 +674,9 @@ fn state_in(regions: &[Region], h: &mut Hl, fm_end: usize, ls: usize) -> LineSta
         Some(r) => (line_bounds(h.b, r.b).1.max(fm_end), r.tbl_after()),
         None => (fm_end, false),
     };
+    let (lo, init) = asked
+        .filter(|a| (lo..=ls).contains(&a.0))
+        .unwrap_or((lo, init));
     if ls <= lo {
         return LineState {
             state: State::Normal,

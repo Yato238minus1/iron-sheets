@@ -11,7 +11,7 @@ pub fn range(rows: &[TreeRow], from: &Path, to: &Path) -> Vec<TreeEntry> {
     rows[i.min(j)..=i.max(j)]
         .iter()
         .filter(|r| !r.skeleton && !r.is_root)
-        .map(|r| r.entry.clone())
+        .map(|r| (*r.entry).clone())
         .collect()
 }
 
@@ -73,7 +73,7 @@ mod tests {
     fn row(path: &str, depth: u16, is_dir: bool) -> TreeRow {
         TreeRow {
             depth,
-            entry: entry(path, is_dir),
+            entry: entry(path, is_dir).into(),
             expanded: false,
             is_root: depth == 0,
             skeleton: false,

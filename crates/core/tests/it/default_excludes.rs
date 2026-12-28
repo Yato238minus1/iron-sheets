@@ -37,7 +37,7 @@ fn tree_hides_default_junk_at_any_depth() {
         read_dir_sorted_filtered(&dir, false, true, &ex, rel, TreeSort::default())
             .unwrap()
             .into_iter()
-            .map(|e| e.name)
+            .map(|e| e.name.clone())
             .collect()
     };
     assert_eq!(names(""), vec!["a", "top.md"]);

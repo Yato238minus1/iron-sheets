@@ -77,6 +77,7 @@ enum Entry {
 struct Slot {
     key: PathBuf,
     good: Option<PathBuf>,
+    err: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1031,6 +1032,7 @@ impl ImageCache {
         let mut cur = Slot {
             key: key.to_path_buf(),
             good: None,
+            err: None,
         };
         let mut edited = false;
         if let Some(p) = prev {
@@ -1046,6 +1048,10 @@ impl ImageCache {
                     }
                     cur.good = Some(p.key);
                 } else {
+                    cur.err = match self.entries.get(&p.key) {
+                        Some(Entry::Failed(e)) => Some(e.clone()),
+                        _ => p.err,
+                    };
                     cur.good = p.good.filter(|g| self.ready(g).is_some());
                     self.release(&p.key);
                 }
@@ -1075,6 +1081,8 @@ impl ImageCache {
         let ready =
             self.ready(&k).is_some() || matches!(self.entries.get(&k), Some(Entry::Sized(_)));
         let stale = if ready { cur.good.take() } else { None };
+        cur.err = cur.err.filter(|_| !ready);
+        let err = cur.err.clone();
         self.slots.insert(slot, cur);
         if let Some(g) = stale {
             self.release(&g);
@@ -1089,6 +1097,12 @@ impl ImageCache {
             (Some((g, d)), _) if !ready => Mer {
                 path: g,
                 info: ImgInfo::Known(d),
+                err: None,
+                pending: true,
+            },
+            (None, ImgInfo::Unknown) if let Some(e) = err => Mer {
+                path: k,
+                info: ImgInfo::Failed(e),
                 err: None,
                 pending: true,
             },
@@ -2313,6 +2327,29 @@ mod tests {
             .insert("mermaid:a".into(), Entry::Failed("bad".into()));
         let m = c.mermaid(Path::new("mermaid:a"), 1, false, || job("a"));
         assert!(matches!(m.info, ImgInfo::Failed(_)) && m.err.is_none() && !m.pending);
+    }
+
+    #[test]
+    fn the_last_error_stays_while_the_next_source_renders_until_the_first_picture() {
+        let mut c = ImageCache::default();
+        let show = |c: &mut ImageCache, k: &str| c.mermaid(Path::new(k), 1, false, || job(k));
+        assert_eq!(show(&mut c, "mermaid:a").info, ImgInfo::Unknown);
+        c.fail("mermaid:a".into(), "bad".into());
+        show(&mut c, "mermaid:a");
+        for k in ["mermaid:b", "mermaid:c"] {
+            let m = show(&mut c, k);
+            assert_eq!(m.info, ImgInfo::Failed("bad".into()), "{k}");
+            assert!(m.pending, "{k}");
+        }
+        c.fail("mermaid:c".into(), "worse".into());
+        let m = show(&mut c, "mermaid:c");
+        assert_eq!(m.info, ImgInfo::Failed("worse".into()));
+        assert!(!m.pending);
+        show(&mut c, "mermaid:d");
+        ready(&mut c, "mermaid:d");
+        assert!(matches!(show(&mut c, "mermaid:d").info, ImgInfo::Known(_)));
+        c.entries.remove(Path::new("mermaid:d"));
+        assert_eq!(show(&mut c, "mermaid:e").info, ImgInfo::Unknown);
     }
 
     #[test]

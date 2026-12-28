@@ -2658,7 +2658,14 @@ fn table_body(
         let sizes = [base.size, base.line, base.first].map(f32::to_bits);
         hash_of(&(first, sizes, base.italic, base.objects))
     };
-    let keys: Vec<u64> = all.iter().map(|cell| hash_of(&(state, cell))).collect();
+    let blank = hash_of(&(state, (&empty, false)));
+    let keys: Vec<u64> = all
+        .iter()
+        .map(|cell| match cell {
+            (inl, false) if std::ptr::eq(*inl, &empty) => blank,
+            _ => hash_of(&(state, cell)),
+        })
+        .collect();
     let old = env.cells.recent();
     let mut made = CellMap::default();
     let mut wide = Vec::new();
@@ -3753,6 +3760,30 @@ pub(super) mod tests {
             },
         };
         assert_eq!(selected_text(&doc, &sel, |_| Some(l.clone())), "a\tb\n \tc");
+    }
+
+    #[test]
+    fn the_caret_is_shown_in_an_empty_last_cell() {
+        let text = "| a | b |\n|---|---|\n| 1 |   |\n";
+        let (b, l) = laid(&[text], |_| {}).remove(0);
+        let at = text.rfind("  |").expect("cell") + 1;
+        let mark = super::super::caret::locate(text, &b, 0..text.len(), &l, (0.0, 0.0), at);
+        let Some(super::super::caret::Mark::Caret(r)) = mark else {
+            panic!("{mark:?}");
+        };
+        let Body::Table(t) = &l.body else {
+            panic!("not a table body");
+        };
+        assert_eq!(r.min.x, t.cols[0] + TABLE_PAD_X);
+    }
+
+    #[test]
+    fn a_cell_beyond_the_columns_has_no_caret_in_the_preview() {
+        let text = "| a | b |\n|---|---|\n| 1 | 2 | extra |\n| 3 | 4 |\n";
+        let (b, l) = laid(&[text], |_| {}).remove(0);
+        let at = text.find("extra").expect("cell") + 2;
+        let mark = super::super::caret::locate(text, &b, 0..text.len(), &l, (0.0, 0.0), at);
+        assert!(mark.is_none(), "{mark:?}");
     }
 
     #[test]

@@ -310,6 +310,70 @@ fn a_window_low_in_a_table_does_not_highlight_the_rows_above() {
     assert!(windows < full * 5, "200 windows {windows:?}, all {full:?}");
 }
 
+fn open_rows(rows: usize) -> String {
+    format!("a | b\n- | -\n{}", "some *words* | `code`\n".repeat(rows))
+}
+
+fn ask_last_lines(w: &WindowHighlighter, text: &str, lines: usize) -> std::time::Duration {
+    let mut starts: Vec<usize> = text.match_indices('\n').map(|(p, _)| p + 1).collect();
+    starts.pop();
+    let mut toks = Vec::new();
+    let t = std::time::Instant::now();
+    for &ls in &starts[starts.len() - lines..] {
+        w.tokens(text, ls, ls + 5, &mut toks);
+        assert!(toks.iter().any(|t| t.1 == Tok::TableSep));
+    }
+    t.elapsed()
+}
+
+#[test]
+fn a_screen_of_lines_low_in_open_rows_goes_up_once() {
+    let text = open_rows(20_000);
+    let mut w = WindowHighlighter::new();
+    w.update(None, &text);
+    let first = ask_last_lines(&w, &text, 1);
+    w.update(None, &text);
+    let all = ask_last_lines(&w, &text, 400);
+    assert!(all < first * 100, "400 lines {all:?}, the first {first:?}");
+}
+
+#[test]
+fn an_edit_above_open_rows_reaches_a_line_that_was_asked_before() {
+    let table = open_rows(50);
+    let mut w = WindowHighlighter::new();
+    w.update(None, &table);
+    let ls = table.trim_end().rfind('\n').expect("lines") + 1;
+    let mut toks = Vec::new();
+    let mut is_table = |w: &WindowHighlighter, text: &str| {
+        w.tokens(text, ls, ls + 5, &mut toks);
+        toks.iter().any(|t| t.1 == Tok::TableSep)
+    };
+    assert!(is_table(&w, &table) && is_table(&w, &table));
+    let words = table.replacen("- | -", "- . -", 1);
+    w.update(Some(&table), &words);
+    assert!(!is_table(&w, &words) && !is_table(&w, &words));
+    w.update(Some(&words), &table);
+    assert!(is_table(&w, &table));
+}
+
+#[test]
+#[ignore = "perf measurement"]
+fn asked_line_time_low_in_100000_open_rows() {
+    let text = open_rows(100_000);
+    let mut w = WindowHighlighter::new();
+    let mut ms: Vec<f64> = (0..15)
+        .map(|_| {
+            w.update(None, &text);
+            ask_last_lines(&w, &text, 40).as_secs_f64() * 1000.0
+        })
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    println!(
+        "PERF 40 lines asked in one frame: median {:.2} ms, {:.2}-{:.2}",
+        ms[7], ms[0], ms[14]
+    );
+}
+
 #[test]
 fn unterminated_fence_reaches_the_end_and_closing_fixes_it() {
     let mut text = String::from("intro\n\n");

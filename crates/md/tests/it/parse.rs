@@ -29,6 +29,20 @@ fn styles_of(i: &Inlines, s: Style) -> Vec<&str> {
 }
 
 #[test]
+fn a_table_row_ends_with_its_last_written_cell() {
+    let text = format!("|{}\n|{}\n", "a|".repeat(1000), "-|".repeat(1000));
+    let d = parse(&format!("{text}{}| |x|\n| | |\n", "a|\n".repeat(400)));
+    let BlockKind::Table { header, rows, .. } = &d.blocks[0].kind else {
+        panic!("{:?}", d.blocks[0].kind);
+    };
+    assert_eq!((header.len(), rows.len()), (1000, 402));
+    let texts = |r: &[Inlines]| r.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&rows[399]), ["a"]);
+    assert_eq!(texts(&rows[400]), ["", "x"]);
+    assert_eq!((rows[0].capacity(), rows[401].capacity()), (1, 0));
+}
+
+#[test]
 fn rich_document_invariants() {
     let d = parse_checked(RICH);
     assert!(d.blocks.len() > 30);

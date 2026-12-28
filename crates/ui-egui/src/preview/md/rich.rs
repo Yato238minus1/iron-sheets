@@ -397,13 +397,14 @@ impl Cut {
                 Body::Table(t),
             ) => {
                 let n = t.cols.len();
+                let empty = Inlines::default();
                 let cell = |k: usize| {
                     let r = part(k)?;
                     let (row, c) = (k / n, k % n);
                     let i = if row == 0 {
                         header.get(c)
                     } else {
-                        rows.get(row - 1).and_then(|r| r.get(c))
+                        rows.get(row - 1).map(|r| r.get(c).unwrap_or(&empty))
                     }?;
                     Some(slice(i, source_range(i, &t.cells[k], &r)))
                 };
@@ -990,6 +991,9 @@ mod tests {
         );
         let r = part(md, (5, 0), (5, 1));
         assert_eq!(body(&r), "<strong>4</strong>");
+        let short = part("|a|b|\n|-|-|\n|1|\n|3|4|\n", (2, 0), (4, 1));
+        let row = "<tr><td>1</td><td></td></tr>";
+        assert!(body(&short).contains(row), "{}", body(&short));
         let spans =
             "<table><tr><td>x</td><td>y</td></tr><tr><td colspan=\"2\">z</td></tr></table>\n";
         let r = part(spans, (3, 0), (4, 1));

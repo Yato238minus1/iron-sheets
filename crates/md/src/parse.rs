@@ -513,6 +513,14 @@ struct Cx<'t> {
     html_open: Vec<u32>,
 }
 
+fn written_cells(row: impl Iterator<Item = Inlines>) -> Vec<Inlines> {
+    let mut cells: Vec<Inlines> = row.collect();
+    let last = cells.iter().rposition(|c| *c != Inlines::default());
+    cells.truncate(last.map_or(0, |i| i + 1));
+    cells.shrink_to_fit();
+    cells
+}
+
 fn lines_of(sp: Sourcepos) -> std::ops::Range<u32> {
     let s = sp.start.line.saturating_sub(1) as u32;
     let e = (sp.end.line as u32).max(s + 1);
@@ -882,11 +890,11 @@ impl Cx<'_> {
                     for row in node.children() {
                         let is_header =
                             matches!(row.data().value, NodeValue::TableRow(ref r) if r.header);
-                        let cells: Vec<Inlines> = row.children().map(|c| build(c, false)).collect();
+                        let cells = row.children().map(|c| build(c, false));
                         if is_header {
-                            header = cells;
+                            header = cells.collect();
                         } else {
-                            rows.push(cells);
+                            rows.push(written_cells(cells));
                         }
                     }
                     self.emit(
