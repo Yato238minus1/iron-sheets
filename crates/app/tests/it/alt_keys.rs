@@ -395,3 +395,75 @@ fn windows_ctrl_alt_without_text_still_runs_its_shortcut() {
         "AltGr+Q without text is Ctrl+Alt+Q"
     );
 }
+
+#[test]
+fn a_line_taken_whole_pastes_above_the_current_line() {
+    let (_fx, mut h, p) = setup("P.md", "öne\ntwo\nthree");
+    select(&mut h, 1..1);
+    alt_press(&mut h, Modifiers::ALT, Key::X, Some("x"));
+    select(&mut h, 7..7);
+    h.event(Event::Paste("öne\r\n".into()));
+    settle(&mut h);
+    assert_eq!(text(&mut h, &p), "two\nöne\nthree");
+    assert_eq!(
+        cursor(&mut h),
+        Some(12..12),
+        "the caret keeps its place in the line"
+    );
+    h.event(Event::Paste("öne".into()));
+    settle(&mut h);
+    assert_eq!(
+        text(&mut h, &p),
+        "two\nöne\nthröneee",
+        "other text goes in at the caret"
+    );
+}
+
+#[test]
+fn a_whole_line_paste_undoes_to_its_caret_and_ends_with_the_next_copy() {
+    let (_fx, mut h, p) = setup("P.md", "öne\ntwo\nthree");
+    select(&mut h, 1..1);
+    alt_press(&mut h, Modifiers::ALT, Key::C, Some("c"));
+    settle(&mut h);
+    select(&mut h, 7..7);
+    h.event(Event::Paste("öne\n".into()));
+    settle(&mut h);
+    assert_eq!(text(&mut h, &p), "öne\nöne\ntwo\nthree");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    settle(&mut h);
+    assert_eq!(text(&mut h, &p), "öne\ntwo\nthree");
+    assert_eq!(cursor(&mut h), Some(7..7), "back at the caret of the paste");
+    select(&mut h, 0..5);
+    h.event(Event::Copy);
+    settle(&mut h);
+    select(&mut h, 7..7);
+    h.event(Event::Paste("öne\n".into()));
+    settle(&mut h);
+    assert_eq!(
+        text(&mut h, &p),
+        "öne\ntwöne\no\nthree",
+        "the same text, selected, goes in at the caret"
+    );
+}
+
+#[test]
+fn a_whole_line_pasted_on_the_heading_below_a_fold_stays_visible() {
+    use iron_sheets_app_core::fold::FoldOp;
+    let (_fx, mut h, p) = setup("P.md", "x\n# A\na\n# B\nb\n");
+    select(&mut h, 0..0);
+    alt_press(&mut h, Modifiers::ALT, Key::C, Some("c"));
+    settle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::Fold(FoldOp::At(p.clone(), 2)));
+    settle(&mut h);
+    select(&mut h, 10..10);
+    let heads = |h: &mut H| {
+        let st = &h.state_mut().app().state;
+        st.docs.get(&p).expect("doc").folds.heads().to_vec()
+    };
+    assert_eq!(heads(&mut h), [2]);
+    h.event(Event::Paste("x\n".into()));
+    settle(&mut h);
+    assert_eq!(text(&mut h, &p), "x\n# A\na\nx\n# B\nb\n");
+    assert!(heads(&mut h).is_empty(), "the pasted line is shown");
+}

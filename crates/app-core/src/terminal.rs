@@ -13,7 +13,7 @@ use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode, point_to_viewport, viewport_to_point};
 use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
@@ -47,7 +48,38 @@ pub struct Screen {
     pub app_cursor: bool,
     pub bracketed_paste: bool,
     pub alt_screen: bool,
+    pub mouse: Mouse,
     pub scrolled: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MouseMode {
+    #[default]
+    Off,
+    Clicks,
+    Drags,
+    Moves,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mouse {
+    pub mode: MouseMode,
+    pub sgr: bool,
+}
+
+impl Mouse {
+    pub fn report(self, button: u8, down: bool, row: usize, col: usize) -> Vec<u8> {
+        if self.sgr {
+            let end = if down { 'M' } else { 'm' };
+            return format!("\x1b[<{button};{};{}{end}", col + 1, row + 1).into_bytes();
+        }
+        if row.max(col) >= 223 {
+            return Vec::new();
+        }
+        let button = if down { button } else { button | 3 };
+        let at = |n: usize| (n + 33) as u8;
+        vec![0x1b, b'[', b'M', 32 + button, at(col), at(row)]
+    }
 }
 
 impl Screen {
@@ -87,12 +119,59 @@ struct Shared {
     waker: Arc<dyn Waker>,
     exit: Mutex<Option<Option<i32>>>,
     tx: OnceLock<EventLoopSender>,
+    look: Mutex<Look>,
+    title: Mutex<String>,
+    title_wake: Mutex<Option<Instant>>,
+}
+
+const TITLE_MAX: usize = 80;
+const TITLE_WAKES: Duration = Duration::from_millis(250);
+
+fn clean_title(raw: &str) -> String {
+    let hidden = |c: char| matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let shown = raw.chars().filter(|&c| !c.is_control() && !hidden(c));
+    let t: String = shown.take(TITLE_MAX).collect();
+    t.trim().to_owned()
+}
+
+struct Look {
+    fg: [u8; 3],
+    bg: [u8; 3],
+    size: WindowSize,
 }
 
 impl Shared {
     fn wake(&self) {
         if !self.dirty.swap(true, Ordering::AcqRel) {
             self.waker.wake();
+        }
+    }
+
+    fn set_title(&self, title: String) {
+        let old = std::mem::replace(&mut *self.title.lock(), title.clone());
+        if old == title {
+            return;
+        }
+        let now = Instant::now();
+        let mut last = self.title_wake.lock();
+        match last.map(|t| t + TITLE_WAKES) {
+            Some(due) if due > now => {
+                if last.is_some_and(|t| t <= now) {
+                    *last = Some(due);
+                    self.waker.wake_after(due - now);
+                }
+            }
+            _ => {
+                *last = Some(now);
+                self.waker.wake();
+            }
+        }
+    }
+
+    fn keep_title_wake(&self) {
+        let now = Instant::now();
+        if let Some(due) = self.title_wake.lock().filter(|t| *t > now) {
+            self.waker.wake_after(due - now);
         }
     }
 
@@ -132,7 +211,23 @@ impl EventListener for Listener {
                 s.exit.lock().get_or_insert(None);
                 s.wake();
             }
+            Event::Title(t) => s.set_title(clean_title(&t)),
+            Event::ResetTitle => s.set_title(String::new()),
             Event::PtyWrite(text) => s.send(Msg::Input(text.into_bytes().into())),
+            Event::ColorRequest(i, answer) => {
+                let look = s.look.lock();
+                let [r, g, b] = match i {
+                    0..256 => palette(i),
+                    _ if i == NamedColor::Background as usize => look.bg,
+                    _ => look.fg,
+                };
+                drop(look);
+                s.send(Msg::Input(answer(Rgb { r, g, b }).into_bytes().into()));
+            }
+            Event::TextAreaSizeRequest(answer) => {
+                let size = s.look.lock().size;
+                s.send(Msg::Input(answer(size).into_bytes().into()));
+            }
             _ => {}
         }
     }
@@ -150,10 +245,18 @@ pub struct Session {
     size: (usize, usize),
     colors: ([u8; 3], [u8; 3]),
     pub screen: Screen,
+    pub pressed: (u8, Option<(usize, usize)>),
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        let out = self.releases();
+        #[cfg(unix)]
+        if let Some(mut tty) = self.tty.as_ref() {
+            let _ = std::io::Write::write(&mut tty, &out);
+        }
+        #[cfg(not(unix))]
+        self.send_mouse(out);
         self.shared.send(Msg::Shutdown);
     }
 }
@@ -179,12 +282,20 @@ fn window_size(cols: usize, rows: usize, cell: (u16, u16)) -> WindowSize {
 impl Session {
     pub fn spawn(sp: Spawn, waker: Arc<dyn Waker>) -> Session {
         let (cols, rows) = (sp.cols.max(2), sp.rows.max(1));
+        let ws = window_size(cols, rows, sp.cell);
         let shared = Arc::new(Shared {
             dirty: AtomicBool::new(true),
             queue: Mutex::new(Vec::new()),
             waker,
             exit: Mutex::new(None),
             tx: OnceLock::new(),
+            look: Mutex::new(Look {
+                fg: [0xd3; 3],
+                bg: [0; 3],
+                size: ws,
+            }),
+            title: Mutex::default(),
+            title_wake: Mutex::default(),
         });
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
@@ -206,7 +317,6 @@ impl Session {
             #[cfg(windows)]
             escape_args: true,
         };
-        let ws = window_size(cols, rows, sp.cell);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (t2, s2) = (term.clone(), shared.clone());
         let spawned = std::thread::Builder::new()
@@ -227,12 +337,17 @@ impl Session {
             size: (cols, rows),
             colors: ([0; 3], [0; 3]),
             screen: Screen::default(),
+            pressed: (0, None),
         };
         if let Err(e) = spawned {
             s.started = None;
             s.phase = Phase::Failed(e.to_string());
         }
         s
+    }
+
+    pub fn title(&self) -> Option<String> {
+        Some(self.shared.title.lock().clone()).filter(|t| !t.is_empty())
     }
 
     pub fn update(&mut self) {
@@ -268,7 +383,11 @@ impl Session {
         if !dirty && self.colors == (fg, bg) && !self.screen.cells.is_empty() {
             return false;
         }
-        self.colors = (fg, bg);
+        if self.colors != (fg, bg) {
+            self.colors = (fg, bg);
+            let mut look = self.shared.look.lock();
+            (look.fg, look.bg) = (fg, bg);
+        }
         let term = self.term.lock();
         snapshot(&term, fg, bg, &mut self.screen);
         true
@@ -292,6 +411,29 @@ impl Session {
         self.shared.send(Msg::Input(bytes));
     }
 
+    pub fn send_mouse(&self, report: Vec<u8>) {
+        if !report.is_empty() {
+            self.shared.send(Msg::Input(report.into()));
+        }
+    }
+
+    pub fn release_buttons(&mut self) {
+        let out = self.releases();
+        self.send_mouse(out);
+    }
+
+    fn releases(&mut self) -> Vec<u8> {
+        let (held, last) = std::mem::take(&mut self.pressed);
+        if held == 0 || self.phase != Phase::Running || self.screen.mouse.mode == MouseMode::Off {
+            return Vec::new();
+        }
+        let (r, c) = last.unwrap_or_default();
+        (0..3)
+            .filter(|b| held & 1 << b != 0)
+            .flat_map(|b| self.screen.mouse.report(b, false, r, c))
+            .collect()
+    }
+
     pub fn paste(&self, text: &str) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         if self.screen.bracketed_paste {
@@ -309,7 +451,9 @@ impl Session {
         }
         self.size = (cols, rows);
         self.term.lock().resize(TermSize::new(cols, rows));
-        self.shared.send(Msg::Resize(window_size(cols, rows, cell)));
+        let ws = window_size(cols, rows, cell);
+        self.shared.look.lock().size = ws;
+        self.shared.send(Msg::Resize(ws));
         self.shared.wake();
     }
 
@@ -419,6 +563,18 @@ fn snapshot(term: &Term<Listener>, fg: [u8; 3], bg: [u8; 3], out: &mut Screen) {
     out.app_cursor = content.mode.contains(TermMode::APP_CURSOR);
     out.bracketed_paste = content.mode.contains(TermMode::BRACKETED_PASTE);
     out.alt_screen = content.mode.contains(TermMode::ALT_SCREEN);
+    out.mouse = Mouse {
+        mode: if content.mode.contains(TermMode::MOUSE_MOTION) {
+            MouseMode::Moves
+        } else if content.mode.contains(TermMode::MOUSE_DRAG) {
+            MouseMode::Drags
+        } else if content.mode.contains(TermMode::MOUSE_REPORT_CLICK) {
+            MouseMode::Clicks
+        } else {
+            MouseMode::Off
+        },
+        sgr: content.mode.contains(TermMode::SGR_MOUSE),
+    };
     let sel = content.selection;
     let colors = content.colors;
     for ind in content.display_iter {
@@ -565,6 +721,14 @@ impl Terminals {
         self.sessions.entry(tab).or_insert_with(make)
     }
 
+    pub fn release_hidden(&mut self, shown: impl Fn(u64) -> bool) {
+        for (id, s) in &mut self.sessions {
+            if s.pressed.0 != 0 && !shown(*id) {
+                s.release_buttons();
+            }
+        }
+    }
+
     pub fn restart(&mut self, tab: u64) {
         self.sessions.remove(&tab);
     }
@@ -632,6 +796,7 @@ pub fn poll<U>(st: &mut AppState<U>) {
         .retain(|id, _| tabs.iter().any(|t| t.id == *id && t.term.is_some()));
     for s in st.terms.sessions.values_mut() {
         s.update();
+        s.shared.keep_title_wake();
     }
 }
 
@@ -657,6 +822,10 @@ pub(crate) fn execute<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> 
         }
         Command::CloseTab(i) => ask_close(st, Some(i), cmd),
         Command::CloseActiveTab => ask_close(st, st.tabs.active, cmd),
+        Command::CloseOtherTabs(_)
+        | Command::CloseTabsToRight(_)
+        | Command::CloseTabs(_)
+        | Command::CloseAllTabs => ask_close_many(st, cmd),
         Command::CloseTerminal(id) => {
             st.terms.restart(id);
             st.tabs
@@ -685,9 +854,68 @@ fn ask_close<U>(st: &mut AppState<U>, i: Option<usize>, cmd: Command) -> Option<
     None
 }
 
+fn ask_close_many<U>(st: &mut AppState<U>, cmd: Command) -> Option<Command> {
+    let ids: Vec<u64> = st
+        .tabs
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(j, t)| match &cmd {
+            Command::CloseOtherTabs(keep) => j != keep,
+            Command::CloseTabsToRight(i) => j > i,
+            Command::CloseTabs(ids) => ids.contains(&t.id),
+            _ => true,
+        })
+        .map(|(_, t)| t.id)
+        .collect();
+    let busy = |id: &&u64| st.terms.get(**id).is_some_and(Session::busy);
+    let mut then: Vec<Command> = ids
+        .iter()
+        .filter(busy)
+        .map(|&id| Command::CloseTerminal(id))
+        .collect();
+    if then.is_empty() {
+        return Some(cmd);
+    }
+    then.push(Command::CloseTabs(ids));
+    st.dialogs.confirm_safe(
+        tr("Close terminal?"),
+        tr("A program is still running in a terminal. Closing these tabs ends it.").into(),
+        tr("Close"),
+        then,
+    );
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_is_short_plain_text() {
+        assert_eq!(
+            clean_title("ü ~/bau\u{202E}\x07\n\u{2066}x\u{061C}"),
+            "ü ~/baux"
+        );
+        assert_eq!(clean_title(" \u{200B}\t "), "");
+        assert_eq!(clean_title(&"ü".repeat(500)), "ü".repeat(TITLE_MAX));
+    }
+
+    #[test]
+    fn the_old_mouse_encoding_ends_at_cell_223() {
+        let old = Mouse {
+            mode: MouseMode::Clicks,
+            sgr: false,
+        };
+        assert_eq!(
+            old.report(0, true, 222, 222),
+            [0x1b, b'[', b'M', 32, 255, 255]
+        );
+        assert!(old.report(0, true, 223, 0).is_empty());
+        assert!(old.report(0, false, 0, 223).is_empty());
+        let sgr = Mouse { sgr: true, ..old };
+        assert_eq!(sgr.report(0, true, 0, 223), b"\x1b[<0;224;1M");
+    }
 
     #[test]
     fn a_start_folder_that_is_gone_falls_back_to_home() {
@@ -733,17 +961,114 @@ mod tests {
         fn wake(&self) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
+        fn wake_after(&self, d: Duration) {
+            assert!(d <= TITLE_WAKES);
+            self.0.fetch_add(1000, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn many_titles_wake_the_ui_now_and_once_later() {
+        let n = Arc::new(Count(Default::default()));
+        let shared = Arc::new(Shared {
+            title: Mutex::default(),
+            title_wake: Mutex::default(),
+            dirty: AtomicBool::new(false),
+            queue: Mutex::new(Vec::new()),
+            waker: n.clone(),
+            exit: Mutex::new(None),
+            tx: OnceLock::new(),
+            look: look(),
+        });
+        let l = Listener(shared.clone());
+        for k in 0..500 {
+            l.send_event(Event::Title(format!("ü {k}")));
+        }
+        assert_eq!(*shared.title.lock(), "ü 499");
+        assert_eq!(n.0.load(Ordering::Relaxed), 1001);
+        shared.keep_title_wake();
+        assert_eq!(n.0.load(Ordering::Relaxed), 2001, "a frame in between");
+        n.0.store(1001, Ordering::Relaxed);
+        l.send_event(Event::Title("ü 499".into()));
+        *shared.title_wake.lock() = Some(Instant::now() - TITLE_WAKES);
+        assert_eq!(n.0.load(Ordering::Relaxed), 1001, "the same title");
+        shared.keep_title_wake();
+        assert_eq!(n.0.load(Ordering::Relaxed), 1001, "nothing is due");
+        l.send_event(Event::ResetTitle);
+        assert_eq!(n.0.load(Ordering::Relaxed), 1002);
+    }
+
+    fn look() -> Mutex<Look> {
+        Mutex::new(Look {
+            fg: [1, 2, 3],
+            bg: [4, 5, 6],
+            size: window_size(80, 24, (8, 16)),
+        })
+    }
+
+    #[test]
+    fn programs_get_the_colours_and_the_size_they_ask_for() {
+        let shared = Arc::new(Shared {
+            title: Mutex::default(),
+            title_wake: Mutex::default(),
+            dirty: AtomicBool::new(false),
+            queue: Mutex::new(Vec::new()),
+            waker: Arc::new(Count(Default::default())),
+            exit: Mutex::new(None),
+            tx: OnceLock::new(),
+            look: look(),
+        });
+        let l = Listener(shared.clone());
+        for i in [
+            NamedColor::Foreground as usize,
+            NamedColor::Background as usize,
+            9,
+        ] {
+            l.send_event(Event::ColorRequest(
+                i,
+                Arc::new(|c| format!("{} {} {}", c.r, c.g, c.b)),
+            ));
+        }
+        l.send_event(Event::TextAreaSizeRequest(Arc::new(|s| {
+            format!("{}x{}", s.num_cols, s.num_lines)
+        })));
+        let sent: Vec<String> = shared
+            .queue
+            .lock()
+            .iter()
+            .map(|m| match m {
+                Msg::Input(b) => String::from_utf8_lossy(b).into_owned(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(sent, ["1 2 3", "4 5 6", "239 41 41", "80x24"]);
+    }
+
+    #[test]
+    fn mouse_reports_in_both_encodings() {
+        let sgr = Mouse {
+            mode: MouseMode::Clicks,
+            sgr: true,
+        };
+        assert_eq!(sgr.report(0, true, 4, 9), b"\x1b[<0;10;5M");
+        assert_eq!(sgr.report(2, false, 0, 299), b"\x1b[<2;300;1m");
+        let old = Mouse { sgr: false, ..sgr };
+        assert_eq!(old.report(0, true, 4, 9), b"\x1b[M \x2a\x25");
+        assert_eq!(old.report(0, false, 0, 222), b"\x1b[M#\xff!");
     }
 
     #[test]
     fn a_burst_of_output_wakes_the_ui_once_until_it_snapshots() {
         let n = Arc::new(Count(Default::default()));
         let shared = Arc::new(Shared {
+            title: Mutex::default(),
+            title_wake: Mutex::default(),
             dirty: AtomicBool::new(false),
             queue: Mutex::new(Vec::new()),
             waker: n.clone(),
             exit: Mutex::new(None),
             tx: OnceLock::new(),
+            look: look(),
         });
         let l = Listener(shared.clone());
         for _ in 0..10_000 {
@@ -759,7 +1084,6 @@ mod tests {
 #[cfg(all(test, unix))]
 mod shell_tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     struct Nop;
     impl Waker for Nop {
@@ -791,6 +1115,27 @@ mod shell_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         false
+    }
+
+    #[test]
+    fn closing_a_terminal_releases_the_held_button() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let script = format!(
+            "trap '' HUP; stty -echo -icanon; printf '\\033[?1002h\\033[?1006hready'; dd bs=1 count=9 of='{}' 2>/dev/null",
+            out.display()
+        );
+        let mut s = run("sh", &["-c", &script]);
+        assert!(wait(&mut s, |s| s.screen.mouse.sgr
+            && s.screen.text().contains("ready")));
+        s.pressed = (1, Some((2, 4)));
+        drop(s);
+        let t = Instant::now();
+        let read = || std::fs::read(&out).unwrap_or_default();
+        while read().len() < 9 && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(String::from_utf8_lossy(&read()), "\u{1b}[<0;5;3m");
     }
 
     #[test]

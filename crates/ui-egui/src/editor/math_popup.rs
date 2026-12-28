@@ -19,6 +19,27 @@ pub struct MathPopup {
     moved: bool,
 }
 
+pub(crate) enum StopKey {
+    Step { back: bool },
+    Leave,
+}
+
+pub(crate) fn stop_key(ui: &Ui, at_first: bool, carets: usize) -> Option<StopKey> {
+    ui.input_mut(|i| {
+        let tab = i.key_pressed(Key::Tab) && (i.modifiers.is_none() || i.modifiers.shift_only());
+        let back = i.modifiers.shift;
+        if i.key_pressed(Key::Escape) || tab && (carets > 1 || back && at_first) {
+            return Some(StopKey::Leave);
+        }
+        let m = if back {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        (tab && i.consume_key(m, Key::Tab)).then_some(StopKey::Step { back })
+    })
+}
+
 impl MathPopup {
     pub fn close(&mut self) {
         self.model.close();
@@ -48,7 +69,7 @@ impl MathPopup {
         self.model.applied(version, len, cursor);
     }
 
-    pub fn keys(&mut self, ui: &Ui, config: &AppConfig) -> Option<MathKey> {
+    pub fn keys(&mut self, ui: &Ui, config: &AppConfig, carets: usize) -> Option<MathKey> {
         if self.model.active() {
             let arrows = config.completion_arrow_keys;
             let (up, down, accept, esc) = ui.input_mut(|i| {
@@ -91,18 +112,14 @@ impl MathPopup {
         if !self.model.in_session() {
             return None;
         }
-        let (fwd, back, esc) = ui.input_mut(|i| {
-            let back = i.consume_key(Modifiers::SHIFT, Key::Tab);
-            let fwd = i.modifiers.is_none() && i.consume_key(Modifiers::NONE, Key::Tab);
-            (fwd, back, i.key_pressed(Key::Escape))
-        });
-        if esc {
-            self.model.end_session();
+        match stop_key(ui, self.model.at_first_stop(), carets) {
+            Some(StopKey::Step { back }) => self.model.tab(back).map(MathKey::Jump),
+            Some(StopKey::Leave) => {
+                self.model.end_session();
+                None
+            }
+            None => None,
         }
-        if fwd || back {
-            return self.model.tab(back).map(MathKey::Jump);
-        }
-        None
     }
 
     pub fn dismiss_if_clicked_outside(&mut self, ui: &Ui) {

@@ -256,6 +256,88 @@ mod tests {
     }
 
     #[test]
+    fn sized_images_keep_their_shape_on_the_page() {
+        let root =
+            std::env::temp_dir().join(format!("iron-sheets-feed-size-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        for (name, w, h) in [("wide.png", 200, 100), ("tall.png", 50, 200)] {
+            let red = image::Rgba([255, 0, 0, 255]);
+            let img = image::RgbaImage::from_pixel(w, h, red);
+            img.save(root.join(name)).expect("png");
+        }
+        let engine = Engine::new(iron_sheets_typst::EngineConfig {
+            system_fonts: false,
+            notify: Arc::new(|| {}),
+        });
+        let index = Index::default();
+        let md = MdSource {
+            index: &index,
+            math: MathSyntax::Auto,
+        };
+        let wait = |what: &str, f: &mut dyn FnMut() -> Option<(f32, f32)>| {
+            for _ in 0..6000 {
+                if let Some(v) = f() {
+                    return v;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("no answer: {what}");
+        };
+        let (column, page) = (453.5, 700.2);
+        for (id, (text, want)) in [
+            ("![[wide.png|400]]", (300.0, 150.0)),
+            ("ü ![[wide.png|400]] x", (300.0, 150.0)),
+            ("<img src=\"wide.png\" height=\"100\">", (150.0, 75.0)),
+            (
+                "<img src=\"wide.png\" height=\"800\">",
+                (column, column / 2.0),
+            ),
+            ("![[wide.png|900]]", (column, column / 2.0)),
+            (
+                "<img src=\"wide.png\" width=\"50%\">",
+                (column / 2.0, column / 4.0),
+            ),
+            ("![[tall.png|400]]", (page / 4.0, page)),
+            ("![[wide.png|400x400]]", (300.0, 300.0)),
+            ("> [!note] ü\n> ![[wide.png|400]]", (300.0, 150.0)),
+            ("|ä|b|\n|-|-|\n|![[wide.png\\|200]]|c|", (150.0, 75.0)),
+            ("![[wide.png|0x0]]", (200.0, 100.0)),
+            ("![[wide.png|1000x500]]", (column, column / 2.0)),
+            ("![[wide.png|400x1600]]", (page / 4.0, page)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = id as u64 + 1;
+            let note = root.join("n.md");
+            let (out, _) = markdown_source(text, &note, Some(&root), &md, &|_| true);
+            engine.set_document(id, Some(root.join("n.typ")), Some(root.clone()), out, 1);
+            let got = wait(text, &mut || {
+                let iron_sheets_typst::PageState::Ready(p) = engine.page(id, 0, 1.0) else {
+                    return None;
+                };
+                let (mut lo, mut hi) = ([u32::MAX; 2], [0; 2]);
+                for (i, px) in p.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    if px[0] > 200 && px[1] < 60 {
+                        let at = [i as u32 % p.width, i as u32 / p.width];
+                        lo = [lo[0].min(at[0]), lo[1].min(at[1])];
+                        hi = [hi[0].max(at[0] + 1), hi[1].max(at[1] + 1)];
+                    }
+                }
+                Some((
+                    hi[0].wrapping_sub(lo[0]) as f32,
+                    hi[1].wrapping_sub(lo[1]) as f32,
+                ))
+            });
+            assert!(
+                (got.0 - want.0).abs() < 2.5 && (got.1 - want.1).abs() < 2.5,
+                "{text}: {got:?}, wanted {want:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_dead_worker_is_dropped_and_the_next_send_starts_a_new_one() {
         let engine = Arc::new(Engine::new(iron_sheets_typst::EngineConfig {
             system_fonts: false,

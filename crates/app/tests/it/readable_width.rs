@@ -65,6 +65,17 @@ fn source_view_wraps_in_a_centred_column_and_clicks_hit_it() {
     settle(&mut h);
     assert_eq!(sel(&mut h).0, long..long);
 
+    st(&mut h).config.show_line_numbers = true;
+    settle(&mut h);
+    click_at(&mut h, b);
+    settle(&mut h);
+    assert_eq!(sel(&mut h).0, b..b);
+    let y = caret(&mut h, long).center().y;
+    click(&mut h, egui::pos2(pane.left() + 5.0, y));
+    settle(&mut h);
+    assert_eq!(sel(&mut h).0, long..long, "left of the line numbers too");
+    st(&mut h).config.show_line_numbers = false;
+
     st(&mut h).config.preview_full_width = true;
     settle(&mut h);
     let x_full = caret(&mut h, long).left();

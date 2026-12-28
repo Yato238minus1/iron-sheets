@@ -127,6 +127,11 @@ pub struct ImageCache {
     bytes: usize,
     tick: u64,
     created: FxHashMap<String, PathBuf>,
+    stale: FxHashMap<PathBuf, Option<[u32; 2]>>,
+    outdated: FxHashSet<PathBuf>,
+    retried: FxHashSet<PathBuf>,
+    resized: bool,
+    look_rev: u64,
     pub(crate) remote: super::remote::Remote,
 }
 
@@ -161,6 +166,11 @@ impl Default for ImageCache {
             bytes: 0,
             tick: 0,
             created: Default::default(),
+            stale: Default::default(),
+            outdated: Default::default(),
+            retried: Default::default(),
+            resized: false,
+            look_rev: 0,
             remote: Default::default(),
         }
     }
@@ -169,6 +179,32 @@ impl Default for ImageCache {
 impl ImageCache {
     pub fn in_flight(&self) -> usize {
         self.running + self.probing + self.queue.len() + self.uploads.len()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.in_flight() + self.delayed.len() > 0
+    }
+
+    pub fn look_rev(&self) -> u64 {
+        self.look_rev + self.remote.rev
+    }
+
+    fn mark_resized(&mut self) {
+        self.resized = true;
+        self.look_rev += 1;
+    }
+
+    fn fail(&mut self, p: PathBuf, e: String) {
+        if self.stale.contains_key(&p) && self.retried.insert(p.clone()) {
+            self.delayed.push((Instant::now() + RETRY, p));
+            return;
+        }
+        let file = !self.jobs.contains_key(&p);
+        self.drop_entry(&p);
+        self.entries.insert(p, Entry::Failed(e));
+        if file {
+            self.mark_resized();
+        }
     }
 
     pub fn take_wait(&mut self) -> Duration {
@@ -201,9 +237,12 @@ impl ImageCache {
                 }
                 Msg::Failed(p, e) => {
                     self.running = self.running.saturating_sub(1);
+                    if self.read_again(&p) {
+                        continue;
+                    }
                     self.decoding.remove(&p);
                     if self.entries.contains_key(&p) {
-                        self.entries.insert(p, Entry::Failed(e));
+                        self.fail(p, e);
                     }
                 }
                 Msg::Retry(p) => {
@@ -220,11 +259,14 @@ impl ImageCache {
             let Some((p, img, dims_pts, text)) = self.uploads.pop_front() else {
                 break;
             };
-            if !self.entries.contains_key(&p) {
+            if self.read_again(&p) || !self.entries.contains_key(&p) {
                 continue;
             }
             let decoded = self.decoding.remove(&p).is_some() || !self.jobs.contains_key(&p);
+            let fresh = self.stale.remove(&p);
+            self.retried.remove(&p);
             if decoded
+                && fresh.is_none()
                 && let Some(Entry::Ready { tex, .. }) = self.entries.get(&p)
                 && tex.size[0] > img.size[0]
             {
@@ -235,11 +277,18 @@ impl ImageCache {
             let dims = match (dims_pts, &text, self.entries.get(&p)) {
                 (Some(d), _, _) => d,
                 (_, Some(t), _) => [t.size[0].ceil() as u32, t.size[1].ceil() as u32],
+                _ if let Some(Some(d)) = fresh => d,
                 (_, _, Some(Entry::Loading { dims: Some(d) } | Entry::Ready { dims: d, .. })) => *d,
                 _ => [img.size[0] as u32, img.size[1] as u32],
             };
-            if let Some(Entry::Ready { bytes, .. }) = self.entries.get(&p) {
+            if let Some(Entry::Ready {
+                bytes, dims: old, ..
+            }) = self.entries.get(&p)
+            {
                 self.bytes = self.bytes.saturating_sub(*bytes);
+                if *old != dims {
+                    self.mark_resized();
+                }
             }
             let bytes = img.size[0] * img.size[1] * 4;
             uploaded += bytes;
@@ -281,7 +330,13 @@ impl ImageCache {
         if let Some(t) = self.delayed.iter().map(|(t, _)| *t).min() {
             ctx.request_repaint_after_for(t - now, egui::ViewportId::ROOT);
         }
-        self.queue.extend(due.into_iter().map(|(_, p)| p));
+        for (_, p) in due {
+            if self.retried.contains(&p) {
+                self.probe(p);
+            } else {
+                self.queue.push_back(p);
+            }
+        }
         let pass = ctx.cumulative_pass_nr();
         if pass != self.pass {
             self.pass = pass;
@@ -335,6 +390,7 @@ impl ImageCache {
                 ImgInfo::Unknown
             }
             None => {
+                self.entries.insert(path.to_path_buf(), Entry::Probing);
                 self.probe(path.to_path_buf());
                 self.await_probe(path);
                 match self.entries.get(path) {
@@ -349,13 +405,39 @@ impl ImageCache {
     #[cfg(feature = "remote-images")]
     pub(crate) fn info_from_header(&mut self, path: &Path) -> ImgInfo {
         if is_network(path) && !self.entries.contains_key(path) {
+            self.entries.insert(path.to_path_buf(), Entry::Probing);
             self.probe(path.to_path_buf());
         }
         self.info(path)
     }
 
+    fn read_again(&mut self, p: &Path) -> bool {
+        if !self.outdated.remove(p) {
+            return false;
+        }
+        self.decoding.remove(p);
+        let known = matches!(self.stale.get(p), Some(Some(_)))
+            || matches!(self.entries.get(p), Some(Entry::Loading { .. }));
+        if known {
+            self.queue.push_back(p.to_path_buf());
+        }
+        true
+    }
+
     fn probed(&mut self, (p, r): Probe) {
         self.probing = self.probing.saturating_sub(1);
+        if self.stale.contains_key(&p) {
+            match r {
+                Ok(dims) => {
+                    self.stale.insert(p.clone(), Some(dims));
+                    if !self.decoding.contains_key(&p) && !self.queue.contains(&p) {
+                        self.queue.push_back(p);
+                    }
+                }
+                Err(e) => self.fail(p, e),
+            }
+            return;
+        }
         if let Some(entry @ (Entry::Probing | Entry::Sized(_) | Entry::Failed(_))) =
             self.entries.get_mut(&p)
         {
@@ -376,7 +458,6 @@ impl ImageCache {
     }
 
     fn probe(&mut self, p: PathBuf) {
-        self.entries.insert(p.clone(), Entry::Probing);
         self.probing += 1;
         let p = match &self.probe_tx {
             Some(tx) => match tx.send(p) {
@@ -400,14 +481,39 @@ impl ImageCache {
     }
 
     pub fn forget(&mut self, path: &Path) -> bool {
-        if self.entries.contains_key(path) {
+        let Some(entry) = self.entries.get(path) else {
+            return false;
+        };
+        let keep = matches!(entry, Entry::Ready { .. }) && !self.jobs.contains_key(path);
+        if self.decoding.contains_key(path) {
+            self.outdated.insert(path.to_path_buf());
+        }
+        self.retried.remove(path);
+        if keep {
+            self.queue.retain(|q| q != path);
+            self.delayed.retain(|(_, q)| q != path);
+            self.stale.insert(path.to_path_buf(), None);
+        } else {
             self.drop_entry(path);
             self.sizes.remove(path);
-            self.probe(path.to_path_buf());
-            true
-        } else {
-            false
+            self.entries.insert(path.to_path_buf(), Entry::Probing);
         }
+        self.probe(path.to_path_buf());
+        true
+    }
+
+    pub fn forget_files(&mut self) -> bool {
+        let files: Vec<PathBuf> = self
+            .entries
+            .keys()
+            .filter(|p| p.is_absolute() && !self.jobs.contains_key(*p))
+            .cloned()
+            .collect();
+        files.iter().filter(|p| self.forget(p)).count() > 0
+    }
+
+    pub fn take_resized(&mut self) -> bool {
+        std::mem::take(&mut self.resized)
     }
 
     pub fn note_created(&mut self, path: PathBuf) {
@@ -427,6 +533,8 @@ impl ImageCache {
 
     fn drop_entry(&mut self, k: &Path) {
         self.cold.remove(k);
+        self.stale.remove(k);
+        self.retried.remove(k);
         self.queue.retain(|q| q != k);
         self.delayed.retain(|(_, q)| q != k);
         self.jobs.remove(k);
@@ -678,6 +786,7 @@ impl ImageCache {
             && !self.jobs.contains_key(path)
             && !self.decoding.contains_key(path)
             && (tex.size[0] as u32) < w.min(dims[0]).min(MAX_SIDE)
+            && !self.stale.contains_key(path)
             && !self.queue.iter().any(|q| q == path)
         {
             self.queue.push_back(path.to_path_buf());
@@ -715,7 +824,9 @@ impl ImageCache {
             let d = *d;
             self.entries
                 .insert(path.to_path_buf(), Entry::Loading { dims: Some(d) });
-            self.queue.push_back(path.to_path_buf());
+            if !self.outdated.contains(path) {
+                self.queue.push_back(path.to_path_buf());
+            }
         }
     }
 
@@ -1259,6 +1370,99 @@ mod tests {
         c.note_created(p.clone());
         assert_eq!(c.created(name), Some(p.as_path()));
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_failed_diagram_does_not_lay_the_note_out_again() {
+        let mut c = ImageCache::default();
+        let p = PathBuf::from("mermaid:ü");
+        let job = RenderJob::Mermaid(job("a"));
+        c.slot_render(&p, 1, false, || job);
+        c.fail(p.clone(), "bad".into());
+        assert!(!c.take_resized() && c.look_rev == 0);
+        assert!(matches!(c.info(&p), ImgInfo::Failed(_)));
+        c.fail(PathBuf::from("ü.png"), "bad".into());
+        assert!(c.take_resized() && c.look_rev == 1);
+    }
+
+    #[test]
+    fn a_rewritten_image_stays_until_the_new_pixels_are_there_and_old_ones_never_return() {
+        let p = png("rewrite", 8, 4);
+        let ctx = Context::default();
+        let mut c = ImageCache::default();
+        settled(&mut c, &ctx, &p);
+        let shown = |c: &mut ImageCache| c.texture(&p).map(|t| t.resolution());
+        let until = |c: &mut ImageCache, want: [usize; 2]| {
+            for _ in 0..1000 {
+                c.poll(&ctx);
+                match shown(c) {
+                    Some(s) if s == want => return,
+                    None if want != [8, 4] => panic!("the image blinked out"),
+                    _ => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+            panic!("never showed {want:?}");
+        };
+        until(&mut c, [8, 4]);
+        image::RgbaImage::new(6, 9).save(&p).expect("png");
+        assert!(c.forget_files());
+        assert_eq!(c.info(&p), ImgInfo::Known([8, 4]));
+        until(&mut c, [6, 9]);
+        assert_eq!(c.info(&p), ImgInfo::Known([6, 9]));
+        assert!(c.take_resized() && !c.take_resized());
+
+        c.decoding.insert(p.clone(), 64);
+        c.running += 1;
+        image::RgbaImage::new(5, 5).save(&p).expect("png");
+        c.forget(&p);
+        let _ = c.tx.send(Msg::Done(
+            p.clone(),
+            tiles::split(ColorImage::filled([99, 99], egui::Color32::RED), 4096),
+            None,
+            None,
+        ));
+        for _ in 0..1000 {
+            c.poll(&ctx);
+            let s = shown(&mut c);
+            assert_ne!(s, Some([99, 99]), "a decode of the old file");
+            if s == Some([5, 5]) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(shown(&mut c), Some([5, 5]));
+        std::fs::write(&p, b"half").expect("write");
+        c.forget(&p);
+        for _ in 0..200 {
+            c.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(shown(&mut c), Some([5, 5]), "a half-written file");
+        image::RgbaImage::new(7, 3).save(&p).expect("png");
+        until(&mut c, [7, 3]);
+        assert_eq!(c.info(&p), ImgInfo::Known([7, 3]), "read once more");
+
+        c.queue.push_back(p.clone());
+        c.forget(&p);
+        assert!(!c.queue.contains(&p), "no decode ahead of the header");
+        until(&mut c, [7, 3]);
+        let _ = c.take_resized();
+        let rev = c.look_rev;
+        let _ = std::fs::remove_file(&p);
+        c.forget(&p);
+        for _ in 0..1000 {
+            c.poll(&ctx);
+            if matches!(c.info(&p), ImgInfo::Failed(_)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(c.take_resized() && c.look_rev > rev);
+        assert!(
+            matches!(c.info(&p), ImgInfo::Failed(_)),
+            "a deleted image goes"
+        );
+        assert_eq!((c.bytes, c.in_flight()), (0, 0));
     }
 
     #[test]

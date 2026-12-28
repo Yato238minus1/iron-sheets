@@ -1,10 +1,12 @@
-use super::layout::{BlockLayout, Body, OBJ, Slot, SlotContent};
+use super::layout::{BlockLayout, Body, Slot, SlotContent, TextBox};
 use super::select::{glyph_rects, math_min, segs};
 use crate::services::MathBitmap;
 use egui::text::CCursor;
 use egui::{Pos2, Rect, pos2, vec2};
-use iron_sheets_md::model::{Block, BlockKind};
+use iron_sheets_md::model::{Block, BlockKind, InlineObject, Inlines, ObjectKind};
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mark {
@@ -82,21 +84,19 @@ pub fn locate(
         ))
     };
     match (&l.body, &b.kind) {
-        (Body::Text { .. }, _) => {
-            let s = segs(l, bx, by);
-            let seg = s.first()?;
-            if let Some(m) = in_inline(text, src.clone(), at, seg) {
-                return Some(m);
-            }
-            let shown = with_formulas(seg);
-            Some(caret_in(
-                seg,
-                align_seg(
-                    &slotted(text, src.start..src.end, at, &shown)?,
-                    &shown,
-                    seg.slots,
-                ),
-            ))
+        (
+            Body::Text { tb, .. },
+            BlockKind::Paragraph(inl) | BlockKind::Heading { content: inl, .. },
+        ) => in_text(
+            text.get(src.clone())?,
+            inl,
+            false,
+            at - src.start,
+            (tb, pos2(bx, by)),
+        ),
+        (Body::Text { tb, .. }, _) => {
+            let k = align_seg(text.get(src.start..at)?, tb.galley.text(), &tb.slots);
+            Some(caret_in(segs(l, bx, by).first()?, k))
         }
         (Body::Code { .. }, _) => {
             let body = text
@@ -122,21 +122,17 @@ pub fn locate(
             }
             let row = if r > tab.delim { r - 1 } else { r };
             let cell = tab.rows[r].cells.get(c)?.content.clone();
-            let s = segs(l, bx, by);
-            let seg = s.get(row * t.cols.len() + c)?;
-            let at = at.clamp(cell.start, cell.end);
-            if let Some(m) = in_inline(text, cell.clone(), at, seg) {
-                return Some(m);
-            }
-            let shown = with_formulas(seg);
-            Some(caret_in(
-                seg,
-                align_seg(
-                    &slotted(text, cell.clone(), at.clamp(cell.start, cell.end), &shown)?,
-                    &shown,
-                    seg.slots,
-                ),
-            ))
+            let k = row * t.cols.len() + c;
+            let pos = segs(l, bx, by).get(k)?.pos;
+            let BlockKind::Table { header, rows, .. } = &b.kind else {
+                return None;
+            };
+            let inl = match row.checked_sub(1) {
+                Some(r) => rows.get(r)?.get(c)?,
+                None => header.get(c)?,
+            };
+            let at = at.clamp(cell.start, cell.end) - cell.start;
+            in_text(text.get(cell)?, inl, true, at, (t.cells.get(k)?, pos))
         }
         (Body::Math { bm, w, .. }, BlockKind::Math { source }) => {
             let min = math_min(bx, by);
@@ -269,81 +265,117 @@ fn formula(bm: &MathBitmap, min: Pos2, w: f32, source: &str, before: &str) -> Op
     }
 }
 
-fn in_inline(
-    text: &str,
-    src: Range<usize>,
+thread_local! {
+    static LAST: RefCell<Vec<SourceMap>> = const { RefCell::new(Vec::new()) };
+}
+
+const SOURCE_MAPS: usize = 16;
+
+struct SourceMap {
+    src: String,
+    shown: String,
+    cell: bool,
+    ranges: Option<Rc<Vec<Range<usize>>>>,
+}
+
+fn sources(src: &str, inl: &Inlines, cell: bool) -> Option<Rc<Vec<Range<usize>>>> {
+    LAST.with_borrow_mut(|last| {
+        let key = (cell, src, inl.text.as_str());
+        let same = |m: &SourceMap| (m.cell, m.src.as_str(), m.shown.as_str()) == key;
+        if let Some(i) = last.iter().position(same) {
+            last[..=i].rotate_right(1);
+            return last[0].ranges.clone();
+        }
+        let ranges = iron_sheets_md::shown_sources(src, inl, cell).map(Rc::new);
+        last.truncate(SOURCE_MAPS - 1);
+        last.insert(
+            0,
+            SourceMap {
+                src: src.to_owned(),
+                shown: inl.text.clone(),
+                cell,
+                ranges: ranges.clone(),
+            },
+        );
+        ranges
+    })
+}
+
+fn in_text(
+    src: &str,
+    inl: &Inlines,
+    cell: bool,
     at: usize,
-    seg: &super::select::Seg<'_>,
+    (tb, pos): (&TextBox, Pos2),
 ) -> Option<Mark> {
-    let b = text.as_bytes();
-    let (mut i, mut n) = (src.start, 0);
-    while i < at {
-        let m = (b[i] == b'$' && !iron_sheets_md::math::escaped(b, src.start, i))
-            .then(|| iron_sheets_md::math::inline_end(b, i, src.end))
-            .flatten();
-        let Some(m) = m else {
-            i += 1;
-            continue;
-        };
-        if m.end > at {
-            let inner = text.get(i + 1..m.end - 1)?;
-            let base = i + 1 + (inner.len() - inner.trim_start().len());
-            let slot = seg
-                .slots
-                .iter()
-                .filter(|s| matches!(s.content, SlotContent::Math(..)))
-                .nth(n)?;
-            let SlotContent::Math(bm, _) = &slot.content else {
-                return None;
-            };
-            let r = super::slot_rect(seg.galley, slot, seg.pos)?;
-            return formula(
-                bm,
-                r.min,
-                r.width(),
-                inner.trim(),
-                text.get(base.min(at)..at)?,
-            );
+    let caret = |k: usize| {
+        let r = tb.galley.pos_from_cursor(CCursor::new(k));
+        Some(Mark::Caret(Rect::from_min_size(
+            pos + r.min.to_vec2(),
+            vec2(1.5, r.height()),
+        )))
+    };
+    let Some(ranges) = sources(src, inl, cell) else {
+        return caret(align_seg(src.get(..at)?, tb.galley.text(), &tb.slots));
+    };
+    let (mut k, mut g, mut best, mut oi) = (0, 0, 0, 0);
+    let mut chars = inl.text.char_indices();
+    let mut typed = tb
+        .slots
+        .iter()
+        .filter(|s| matches!(s.content, SlotContent::Text))
+        .peekable();
+    while let (Some(r), Some((byte, _))) = (ranges.get(k), chars.next()) {
+        if r.start >= at {
+            break;
         }
-        (i, n) = (m.end, n + 1);
+        let object = inl.objects.get(oi).zip(tb.objs.get(oi));
+        let (mut end, mut width) = (r.end, 1);
+        if let Some((ob, shown)) = object.filter(|(ob, _)| ob.at as usize == byte) {
+            if at < r.end {
+                return in_object(src, r, ob, shown, at, (tb, pos)).or_else(|| caret(g));
+            }
+            (oi, width) = (oi + 1, shown.len());
+        } else if let Some(s) = typed.next_if(|s| s.ch == g) {
+            let more = s.text.chars().count().saturating_sub(1);
+            if more > 0 {
+                chars.nth(more - 1);
+            }
+            k += more;
+            end = ranges.get(k)?.end;
+        }
+        (k, g) = (k + 1, g + width);
+        if end <= at {
+            best = g;
+        }
     }
-    None
+    caret(best)
 }
 
-fn with_formulas(seg: &super::select::Seg<'_>) -> String {
-    let mut t: Vec<char> = seg.galley.text().chars().collect();
-    for s in seg.slots {
-        if let (SlotContent::Math(..), Some(c)) = (&s.content, t.get_mut(s.ch)) {
-            *c = OBJ;
-        }
+fn in_object(
+    src: &str,
+    r: &Range<usize>,
+    ob: &InlineObject,
+    shown: &Range<usize>,
+    at: usize,
+    (tb, pos): (&TextBox, Pos2),
+) -> Option<Mark> {
+    let ObjectKind::Math { source } = &ob.kind else {
+        return None;
+    };
+    let base = r.start + src.get(r.clone())?.find(source.as_str())?;
+    let before = src.get(base.min(at)..at)?;
+    let slot = tb.slots.iter().find(|s| s.ch == shown.start);
+    if let Some((slot, SlotContent::Math(bm, _))) = slot.map(|s| (s, &s.content)) {
+        let r = super::slot_rect(&tb.galley, slot, pos)?;
+        return formula(bm, r.min, r.width(), source, before);
     }
-    t.into_iter().collect()
-}
-
-fn slotted(text: &str, src: Range<usize>, at: usize, shown: &str) -> Option<String> {
-    let before = text.get(src.start..at)?;
-    if !shown.contains(OBJ) {
-        return Some(before.to_owned());
-    }
-    let b = text.as_bytes();
-    let (mut out, mut i, mut last) = (String::new(), src.start, src.start);
-    while i < at {
-        let m = (b[i] == b'$' && !iron_sheets_md::math::escaped(b, src.start, i))
-            .then(|| iron_sheets_md::math::inline_end(b, i, src.end))
-            .flatten();
-        let Some(m) = m else {
-            i += 1;
-            continue;
-        };
-        out.push_str(&text[last..i]);
-        if m.end > at {
-            return Some(out);
-        }
-        out.push(OBJ);
-        (i, last) = (m.end, m.end);
-    }
-    out.push_str(text.get(last..at)?);
-    Some(out)
+    let k = (shown.start + before.chars().count()).min(shown.end);
+    let r = tb.galley.pos_from_cursor(CCursor::new(k));
+    Some(Mark::Caret(Rect::from_min_size(
+        pos + r.min.to_vec2(),
+        vec2(1.5, r.height()),
+    )))
 }
 
 fn without_commands(s: &str) -> String {
@@ -439,6 +471,26 @@ fn diagram_label<'a>(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn two_carets_in_two_blocks_keep_both_maps() {
+        let inl = |s: &str| match iron_sheets_md::parse(s).blocks.remove(0).kind {
+            super::BlockKind::Paragraph(i) => i,
+            _ => panic!("a paragraph"),
+        };
+        let (a, b) = ("**ü** a", "*b* c");
+        let (ia, ib) = (inl(a), inl(b));
+        let first = super::sources(a, &ia, false).expect("map");
+        let other = super::sources(b, &ib, false).expect("map");
+        assert!(std::rc::Rc::ptr_eq(
+            &first,
+            &super::sources(a, &ia, false).expect("map")
+        ));
+        assert!(std::rc::Rc::ptr_eq(
+            &other,
+            &super::sources(b, &ib, false).expect("map")
+        ));
+    }
+
+    #[test]
     fn markup_is_skipped_when_aligning() {
         let shown = "bold and code here";
         assert_eq!(
@@ -467,17 +519,6 @@ mod tests {
         assert_eq!(super::align("foo\t\nb", shown), 5);
         assert_eq!(super::align("foo ", "foo bar"), 4);
         assert_eq!(super::align("foo \nb", "foo bar"), 5);
-    }
-
-    #[test]
-    fn an_inline_formula_is_its_picture() {
-        let t = "test $NN$ t and";
-        let shown = "test \u{FFFC} t and";
-        let k = |at: usize| super::align(&super::slotted(t, 0..t.len(), at, shown).unwrap(), shown);
-        assert_eq!(k(11), 8);
-        assert_eq!(k(9), 6);
-        assert_eq!(k(7), 5);
-        assert_eq!(super::slotted(t, 0..t.len(), 11, t).unwrap(), "test $NN$ t");
     }
 
     #[test]
@@ -590,15 +631,6 @@ mod tests {
         assert_eq!(
             super::align_seg(multi, shown_multi, &multi_slots),
             shown_multi.chars().count()
-        );
-
-        let mixed = "x $NN$ y -> z";
-        let shown_mixed = "x \u{FFFC} y → z";
-        let mixed_slots = [super::Slot::typed(6, "->")];
-        let slotted = super::slotted(mixed, 0..mixed.len(), mixed.len(), shown_mixed).unwrap();
-        assert_eq!(
-            super::align_seg(&slotted, shown_mixed, &mixed_slots),
-            shown_mixed.chars().count()
         );
     }
 }

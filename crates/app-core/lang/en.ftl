@@ -1639,6 +1639,7 @@ unsaved = Unsaved
 ## crates/app-core/src/terminal.rs
 
 a-program-is-still-running-in = A program is still running in this terminal. Closing the tab ends it.
+a-program-is-still-running-in-2 = A program is still running in a terminal. Closing these tabs ends it.
 close-terminal = Close terminal?
 the-shell-did-not-start = The shell did not start
 

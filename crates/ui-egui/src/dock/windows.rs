@@ -174,6 +174,12 @@ impl Dock {
             for p in [&t.editor_scroll, &t.preview_scroll] {
                 (p.offset.to_bits(), p.force.map(f32::to_bits)).hash(&mut h);
             }
+            #[cfg(feature = "terminal")]
+            state
+                .terms
+                .get(t.id)
+                .and_then(iron_sheets_app_core::terminal::Session::title)
+                .hash(&mut h);
             if let Some(d) = state.docs.get(&t.path) {
                 (d.version, d.is_dirty(), d.deleted, d.read_only).hash(&mut h);
             }

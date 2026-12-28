@@ -7,6 +7,10 @@ impl Waker for EguiWaker {
     fn wake(&self) {
         wake_root(&self.0);
     }
+
+    fn wake_after(&self, d: std::time::Duration) {
+        self.0.request_repaint_after_for(d, egui::ViewportId::ROOT);
+    }
 }
 
 fn wakes_id() -> egui::Id {

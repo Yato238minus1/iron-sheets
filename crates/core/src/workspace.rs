@@ -20,6 +20,8 @@ pub struct TabState {
     pub preview_x: f32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocks_x: Vec<(u32, f32)>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    pub folds: Vec<(u32, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,6 +127,7 @@ impl Default for TabState {
             scroll_x: 0.0,
             preview_x: 0.0,
             blocks_x: Vec::new(),
+            folds: Vec::new(),
             url: None,
             pane: None,
             history: Vec::new(),

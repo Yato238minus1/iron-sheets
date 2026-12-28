@@ -548,8 +548,9 @@ fn fold(
     file: &str,
 ) -> bool {
     let key = egui::Id::NULL.with(("embed_fold", id));
-    let toggled = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-    let open = (config.embed_mode != EmbedMode::Collapsed) != toggled;
+    let open = ui
+        .data(|d| d.get_temp::<bool>(key))
+        .unwrap_or(config.embed_mode != EmbedMode::Collapsed);
     let r = egui::Rect::from_min_size(rect.min + egui::vec2(PAD, PAD), egui::vec2(row_h, row_h));
     let label = match open {
         true => fill(tr("Collapse {name}"), &[("name", file)]),
@@ -571,7 +572,7 @@ fn fold(
         color,
     ));
     if resp.clicked() {
-        ui.data_mut(|d| d.insert_temp(key, !toggled));
+        ui.data_mut(|d| d.insert_temp(key, !open));
         ui.ctx().request_repaint();
         return !open;
     }

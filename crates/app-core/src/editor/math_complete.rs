@@ -153,9 +153,53 @@ fn context(text: &str, cursor: usize, syntax: MathSyntax, manual: bool) -> Optio
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Session {
-    stops: Vec<usize>,
+pub struct TabStops {
+    stops: Vec<Range<usize>>,
     cur: usize,
+}
+
+impl TabStops {
+    pub fn new(stops: Vec<Range<usize>>) -> Option<TabStops> {
+        (stops.len() > 1).then_some(TabStops { stops, cur: 0 })
+    }
+
+    pub fn follow(&mut self, doc: &crate::docs::Doc, since: u64) -> bool {
+        use super::transaction::{Assoc, map_pos};
+        let Some(changes) = doc.changes_since(since) else {
+            return false;
+        };
+        for edits in changes {
+            for (k, r) in self.stops.iter_mut().enumerate() {
+                let side = |after| if after { Assoc::After } else { Assoc::Before };
+                let map = |p, after| map_pos(edits.iter().cloned(), p, side(after));
+                *r = map(r.start, k > self.cur)..map(r.end, k >= self.cur);
+            }
+        }
+        true
+    }
+
+    pub fn holds(&self, cursor: usize) -> bool {
+        let lo = self.stops.iter().map(|r| r.start).min().unwrap_or(0);
+        let hi = self.stops.iter().map(|r| r.end).max().unwrap_or(0);
+        let last = self.stops.last();
+        (lo..=hi).contains(&cursor) && !last.is_some_and(|r| (r.start..=r.end).contains(&cursor))
+    }
+
+    pub fn at_first(&self) -> bool {
+        self.cur == 0
+    }
+
+    pub fn step(&mut self, back: bool) -> (Range<usize>, bool) {
+        self.cur = if back {
+            self.cur.saturating_sub(1)
+        } else {
+            (self.cur + 1).min(self.stops.len() - 1)
+        };
+        (
+            self.stops[self.cur].clone(),
+            self.cur + 1 >= self.stops.len(),
+        )
+    }
 }
 
 #[derive(Default)]
@@ -164,7 +208,7 @@ pub struct MathComplete {
     ctx: Option<Ctx>,
     sel: usize,
     dismissed: Option<usize>,
-    session: Option<Session>,
+    session: Option<TabStops>,
     seen: Option<(u64, usize, usize)>,
 }
 
@@ -230,10 +274,10 @@ impl MathComplete {
         let edited = self.seen.is_some_and(|(v, _, _)| v != version);
         let moved = self.seen.is_some_and(|(_, _, c)| c != cursor);
         if let Some((v, ..)) = self.seen.filter(|_| edited) {
-            self.follow(doc, v);
+            self.session = self.session.take_if(|s| s.follow(doc, v));
         }
         self.seen = Some((version, text.len(), cursor));
-        self.track(cursor);
+        self.session = self.session.take_if(|s| s.holds(cursor));
         if !edited && !manual {
             if moved {
                 self.close();
@@ -263,38 +307,6 @@ impl MathComplete {
         self.ctx = Some(ctx);
     }
 
-    fn follow(&mut self, doc: &crate::docs::Doc, since: u64) {
-        use super::transaction::{Assoc, map_pos};
-        let Some(s) = &mut self.session else {
-            return;
-        };
-        let Some(changes) = doc.changes_since(since) else {
-            self.session = None;
-            return;
-        };
-        for edits in changes {
-            for (k, p) in s.stops.iter_mut().enumerate() {
-                let assoc = if k <= s.cur {
-                    Assoc::Before
-                } else {
-                    Assoc::After
-                };
-                *p = map_pos(edits.iter().cloned(), *p, assoc);
-            }
-        }
-    }
-
-    fn track(&mut self, cursor: usize) {
-        let out = self.session.as_ref().is_some_and(|s| {
-            let lo = s.stops.iter().min().copied().unwrap_or(0);
-            let hi = s.stops.iter().max().copied().unwrap_or(0);
-            cursor < lo || cursor > hi
-        });
-        if out {
-            self.session = None;
-        }
-    }
-
     pub fn accept(&mut self, i: usize) -> Option<EditOp> {
         let ctx = self.ctx.clone()?;
         let e = self.item(i)?;
@@ -305,7 +317,7 @@ impl MathComplete {
         };
         let stops: Vec<usize> = stops.into_iter().map(|p| ctx.start + p).collect();
         let first = stops[0];
-        self.session = (stops.len() > 1).then_some(Session { stops, cur: 0 });
+        self.session = TabStops::new(stops.into_iter().map(|p| p..p).collect());
         Some(EditOp {
             range: ctx.start..ctx.end,
             insert,
@@ -317,18 +329,16 @@ impl MathComplete {
         self.seen = Some((version, len, cursor));
     }
 
+    pub fn at_first_stop(&self) -> bool {
+        self.session.as_ref().is_some_and(TabStops::at_first)
+    }
+
     pub fn tab(&mut self, back: bool) -> Option<Range<usize>> {
-        let s = self.session.as_mut()?;
-        if back {
-            s.cur = s.cur.saturating_sub(1);
-        } else {
-            s.cur += 1;
-        }
-        let at = s.stops[s.cur.min(s.stops.len() - 1)];
-        if s.cur + 1 >= s.stops.len() {
+        let (r, last) = self.session.as_mut()?.step(back);
+        if last {
             self.session = None;
         }
-        Some(at..at)
+        Some(r.start..r.start)
     }
 
     pub fn end_session(&mut self) {
@@ -449,6 +459,36 @@ mod tests {
             Some(11..11),
             "the second stop moved by the typing only"
         );
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn typing_past_the_snippet_or_undoing_it_ends_the_session() {
+        let accepted = |typed: &str| {
+            let mut m = MathComplete::default();
+            let mut d = Doc::scratch("ü $ $");
+            m.update(&d, 4, MathSyntax::Typst, false);
+            d.apply_edit(4..4, typed);
+            m.update(&d, 4 + typed.len(), MathSyntax::Typst, false);
+            let op = m.accept(0).expect("op");
+            d.apply_edit(op.range.clone(), &op.insert);
+            m.applied(d.version, d.text.len(), op.select.start);
+            assert!(m.in_session());
+            (m, d)
+        };
+        let (mut m, mut d) = accepted("fra");
+        assert_eq!(d.text, "ü $frac(, ) $");
+        d.apply_edit(9..9, "ä");
+        m.update(&d, 11, MathSyntax::Typst, false);
+        assert!(m.in_session());
+        m.update(&d, 13, MathSyntax::Typst, false);
+        assert!(m.in_session(), "at the second stop by the arrow keys");
+        m.update(&d, 14, MathSyntax::Typst, false);
+        assert!(!m.in_session(), "after the closing bracket");
+        let (mut m, mut d) = accepted("fra");
+        d.apply_edit(4..12, "fra");
+        m.update(&d, 7, MathSyntax::Typst, false);
+        assert!(!m.in_session(), "the snippet is gone");
     }
 
     #[cfg(feature = "typst")]

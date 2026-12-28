@@ -21,6 +21,13 @@ const PREAMBLE: &str = r##"#let md-callout(kind, title, body) = block(
 )[#strong(title)
 
 #body]
+#let md-image(w, h, img) = layout(area => {
+  let w = if type(w) == ratio { w * area.width } else { w }
+  let own = measure(img(auto, auto))
+  let (w, h) = if w == auto and h == auto { (own.width, own.height) } else if h == auto { (w, w * (own.height / own.width)) } else if w == auto { (h * (own.width / own.height), h) } else { (w, h) }
+  let k = calc.min(1, area.width / w, area.height / h)
+  img(w * k, h * k)
+})
 #let md-missing(body) = text(fill: rgb("#a33"), body)
 #let md-task(done) = box(width: 0.7em, height: 0.7em, baseline: 0.05em, stroke: 0.6pt, radius: 1pt, fill: if done { luma(90) } else { none })
 
@@ -227,7 +234,13 @@ impl W<'_, '_> {
                 spans,
             } => self.table(aligns, header, rows, spans, out),
             BlockKind::Rule => out.push_str("#line(length: 100%);"),
-            BlockKind::Image { src, alt, wiki, .. } => self.image(src, alt, *wiki, false, out),
+            BlockKind::Image {
+                src,
+                alt,
+                wiki,
+                size,
+                ..
+            } => self.image((src, alt, *size), *wiki, false, out),
             BlockKind::Embed { target } => {
                 let (note, _, _) = crate::inline::split_wiki(target);
                 self.link_to(&note, |o| esc(crate::embed::shown(target), o), out);
@@ -506,11 +519,23 @@ impl W<'_, '_> {
                 self.math(source, false, out);
                 self.mark(source.matches('\n').count(), out.len());
             }
-            ObjectKind::Image { src, alt, wiki, .. } => self.image(src, alt, *wiki, true, out),
+            ObjectKind::Image {
+                src,
+                alt,
+                wiki,
+                size,
+                ..
+            } => self.image((src, alt, *size), *wiki, true, out),
         }
     }
 
-    fn image(&self, src: &str, alt: &str, wiki: bool, inline: bool, out: &mut String) {
+    fn image(
+        &self,
+        (src, alt, size): (&str, &str, Option<crate::ImageSize>),
+        wiki: bool,
+        inline: bool,
+        out: &mut String,
+    ) {
         let shown = |o: &mut String| esc(if alt.is_empty() { src } else { alt }, o);
         if !wiki && (src.contains("://") || src.starts_with("data:")) {
             out.push_str("#link(");
@@ -539,11 +564,25 @@ impl W<'_, '_> {
             out.push_str("];");
             return;
         }
-        out.push_str(if inline { "#box(image(" } else { "#image(" });
+        out.push_str(if inline { "#box(" } else { "#" });
+        if let Some(size) = size {
+            let pt = |px: u32| format!("{}pt", f64::from(px) * 0.75);
+            let w = match size.width {
+                crate::Width::Px(w) => pt(w),
+                crate::Width::Percent(p) => format!("{p}%"),
+                crate::Width::Auto => "auto".to_owned(),
+            };
+            let h = size.height.map_or("auto".to_owned(), pt);
+            let _ = write!(out, "md-image({w}, {h}, (w, h) => ");
+        }
+        out.push_str("image(");
         str_lit(&path, out);
         if !alt.is_empty() {
             out.push_str(", alt: ");
             str_lit(alt, out);
+        }
+        if size.is_some() {
+            out.push_str(", width: w, height: h, fit: \"stretch\")");
         }
         out.push_str(if inline { "));" } else { ");" });
     }

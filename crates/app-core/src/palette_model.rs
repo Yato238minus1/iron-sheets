@@ -1159,7 +1159,15 @@ impl PaletteModel {
                         .iter()
                         .map(|c| ((RowKind::PluginCmd(c.id.clone()), false), c.title.as_str())),
                 );
-                let shown = shown.chain(aliases.filter(|_| !q.trim().is_empty()));
+                let english = cmds
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| {
+                        crate::i18n::current() != crate::i18n::Lang::En
+                            && !crate::command::hidden(config, c.id)
+                    })
+                    .map(|(i, c)| ((RowKind::Cmd(i), true), c.title));
+                let shown = shown.chain(aliases.chain(english).filter(|_| !q.trim().is_empty()));
                 let mut seen = rustc_hash::FxHashSet::default();
                 let ranked: Vec<(RowKind, Vec<u32>)> = fuzzy_rank(&q, shown, LIMIT)
                     .into_iter()
@@ -1940,6 +1948,25 @@ mod tests {
         m.refresh(&state);
         assert_eq!(m.effective(), Effective::Commands);
         assert!(m.rows()[0].name.to_lowercase().contains("save"));
+    }
+
+    #[test]
+    #[cfg(feature = "i18n")]
+    fn commands_are_found_by_their_english_title_in_german() {
+        crate::i18n::isolate_thread();
+        let (_d, state) = state_with(VAULT);
+        crate::i18n::set_language("de").expect("German loads");
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Commands);
+        let rows = |m: &mut PaletteModel, q: &str| {
+            m.query = q.into();
+            m.refresh(&state);
+            names(m).iter().filter(|n| *n == "Speichern").count()
+        };
+        assert_eq!(rows(&mut m, "speichern"), 1);
+        assert_eq!(rows(&mut m, "save"), 1, "listed once, by its German title");
+        crate::i18n::set_language("en").expect("English loads");
+        assert_eq!(rows(&mut m, "speichern"), 0);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use iron_sheets_app_core::i18n::tr;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::config::PagePreview;
 use iron_sheets_md::model::LinkTarget;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const SIZE: egui::Vec2 = vec2(520.0, 360.0);
@@ -82,6 +82,16 @@ pub struct PagePopup {
 impl PagePopup {
     pub fn offer(&mut self, h: LinkHover) {
         self.offered = Some(h);
+    }
+
+    pub fn fs_changed(&mut self, path: Option<&Path>) {
+        match path {
+            Some(p) => self.preview.file_changed(p),
+            None => self.preview.files_changed(),
+        }
+        if let Some(c) = &mut self.child {
+            c.fs_changed(path);
+        }
     }
 
     pub fn child(&self) -> Option<&PagePopup> {

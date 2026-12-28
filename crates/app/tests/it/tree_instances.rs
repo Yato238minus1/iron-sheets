@@ -182,6 +182,23 @@ fn another_tree_opens_below_and_tree_commands_go_to_the_tree_used_last() {
         "the copy keeps its own"
     );
 
+    let copy = rect_of(&mut h, TREE);
+    h.query_all_by_label("Archive")
+        .find(|n| copy.contains(n.rect().center()))
+        .expect("a row of the copy")
+        .focus();
+    settle(&mut h);
+    let notes = fx.notes();
+    st(&mut h)
+        .commands
+        .push(Command::ShowOnlyFolder(notes.clone()));
+    settle(&mut h);
+    assert_eq!(
+        saved(&mut h, TREE).map(|t| t.focus),
+        Some(vec![notes]),
+        "keyboard focus in the copy makes it the tree used last"
+    );
+
     let tab = h
         .query_all_by_label("File tree 2")
         .find(|n| n.accesskit_node().role() == egui::Role::Tab)
@@ -227,4 +244,30 @@ fn a_reveal_into_a_tree_in_a_hidden_sidebar_shows_the_sidebar() {
         focused.is_some_and(|r| copy.contains(r.rect.center())),
         "the keyboard lands in the copy"
     );
+}
+
+#[test]
+fn focus_sidebar_goes_to_the_tree_used_last() {
+    let fx = Fx::new();
+    let mut h = files_view(&fx);
+    st(&mut h).commands.push(Command::Dock(DockOp::AnotherTree));
+    settle(&mut h);
+    let focused_in = |h: &H, area: egui::Rect| {
+        let f = h.ctx.memory(egui::Memory::focused);
+        f.and_then(|f| h.ctx.read_response(f))
+            .is_some_and(|r| area.contains(r.rect.center()))
+    };
+    let base = SidebarView::Files.tab_id();
+    for tree in [TREE, base] {
+        let area = rect_of(&mut h, tree);
+        let at = label_in(&h, "Ideas.md", area);
+        click_at(&mut h, at, PointerButton::Primary);
+        st(&mut h).focus_editor = true;
+        settle(&mut h);
+        assert!(!focused_in(&h, area));
+        st(&mut h).commands.push(Command::FocusSidebar);
+        settle(&mut h);
+        let area = rect_of(&mut h, tree);
+        assert!(focused_in(&h, area), "tree {tree}");
+    }
 }

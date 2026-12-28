@@ -1178,3 +1178,74 @@ fn a_selection_on_the_embed_line_stays_on_that_line() {
         .count();
     assert_eq!(below, 0, "no selection colour inside the embed box");
 }
+
+#[test]
+fn callouts_in_an_embed_fold_and_a_changed_default_keeps_folded_embeds() {
+    use iron_sheets_core::config::EmbedMode;
+    let fx = Fx::new();
+    std::fs::write(
+        fx.notes().join("C.md"),
+        "> [!note]- Zu\n> eins\n>\n> zwei\n>\n> drei\n\nEnde\n",
+    )
+    .expect("c");
+    std::fs::write(
+        fx.notes().join("D.md"),
+        "> [!note]- Zu\n> vier\n>\n> fünf ^id\n",
+    )
+    .expect("d");
+    let mut h = open(&fx, "Start.md", "start\n", true);
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, "top\n\n![[C]]\n\nafter\n").expect("host");
+    show_host(&mut h, &host, ViewMode::Preview);
+    assert!(until(&mut h, |h| fold_rects(h, "Collapse C.md").len() == 1));
+    settle(&mut h);
+    let rect = |h: &mut H| {
+        st(h)
+            .ui
+            .md_preview
+            .block_rects
+            .iter()
+            .find(|(k, _)| *k == 1)
+            .map(|(_, r)| *r)
+            .expect("the embed is shown")
+    };
+    shot(&mut h, "def2-embed-callout-folded");
+    let shut = rect(&mut h);
+    click_at(&mut h, shut.left_top() + egui::vec2(50.0, 45.0));
+    settle(&mut h);
+    shot(&mut h, "def2-embed-callout-open");
+    let open = rect(&mut h).height();
+    assert!(
+        open > shut.height() + 60.0,
+        "three lines more: {} -> {open}",
+        shut.height()
+    );
+    let arrow = fold_rects(&h, "Collapse C.md")[0];
+    click_at(&mut h, arrow.center());
+    settle(&mut h);
+    assert_eq!(fold_rects(&h, "Expand C.md").len(), 1);
+    st(&mut h).config.embed_mode = EmbedMode::Collapsed;
+    settle(&mut h);
+    assert_eq!(
+        fold_rects(&h, "Expand C.md").len(),
+        1,
+        "a folded embed stays folded when folded becomes the default"
+    );
+    st(&mut h).config.embed_mode = EmbedMode::Inline;
+    let part = fx.notes().join("Part.md");
+    let height = |h: &mut H, text: &str| {
+        std::fs::write(&part, text).expect("part");
+        st(h).docs.reload(&part).ok();
+        show_host(h, &part, ViewMode::Preview);
+        settle(h);
+        rect(h).height()
+    };
+    let (some, none) = (
+        height(&mut h, "top\n\n![[D#^id]]\n\nafter\n"),
+        height(&mut h, "top\n\n![[D#^no]]\n\nafter\n"),
+    );
+    shot(&mut h, "def2-embed-callout-part-missing");
+    height(&mut h, "top\n\n![[D#^id]]\n\nafter\n");
+    shot(&mut h, "def2-embed-callout-part");
+    assert!(some > 45.0, "the block is shown: {some} (missing: {none})");
+}

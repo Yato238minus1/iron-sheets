@@ -192,6 +192,100 @@ pub fn link_at(text: &str, at: usize) -> Option<Link> {
 
 pub fn md_link_at(text: &str, at: usize) -> Option<Link> {
     let (line, col) = line_at(text, at)?;
+    let Some(label) = label_at(line, col) else {
+        return dest_at(line, col).or_else(|| reference(text, &line[shortcut_at(line, col)?]));
+    };
+    let after = label.end + 1;
+    if line[after..].starts_with('(') {
+        let dest = after + 1 + usize::from(line[after + 1..].starts_with('<'));
+        return dest_at(line, dest).or_else(|| link_at(line, dest));
+    }
+    let name = line[after..]
+        .strip_prefix('[')
+        .and_then(|r| r.split_once(']'))
+        .map(|(name, _)| name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&line[label]);
+    reference(text, name)
+}
+
+fn shortcut_at(line: &str, col: usize) -> Option<Range<usize>> {
+    let b = line.as_bytes();
+    let bracket =
+        |i: &usize| matches!(b[*i], b'[' | b']') && !iron_sheets_md::math::escaped(b, 0, *i);
+    let from = col + usize::from(b.get(col) == Some(&b'['));
+    let open = (0..from).rev().find(bracket).filter(|&i| b[i] == b'[')?;
+    let close = (open + 1..b.len())
+        .find(bracket)
+        .filter(|&i| b[i] == b']' && i >= col)?;
+    let around = (open.checked_sub(1).map(|i| b[i]), b.get(close + 1));
+    let link = !matches!(
+        around,
+        (Some(b'[' | b']'), _) | (_, Some(b'[' | b']' | b'(' | b':'))
+    );
+    link.then_some(open + 1..close)
+}
+
+fn reference(text: &str, name: &str) -> Option<Link> {
+    let key = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let name = key(name);
+    text.match_indices("]:").find_map(|(i, _)| {
+        let start = text[..i].rfind('\n').map_or(0, |n| n + 1);
+        let defined = text[start..i].trim_start().strip_prefix('[')?;
+        if defined.starts_with('^') || key(defined) != name {
+            return None;
+        }
+        let dest = text[i + 2..].split('\n').next()?.trim();
+        let dest = match dest.strip_prefix('<') {
+            Some(d) => d.split('>').next()?,
+            None => dest.split([' ', '\t']).next()?,
+        };
+        let inline = format!("[](<{dest}>)");
+        dest_at(&inline, 4).or_else(|| link_at(&inline, 4))
+    })
+}
+
+fn label_at(line: &str, col: usize) -> Option<Range<usize>> {
+    let b = line.as_bytes();
+    let plain = |i: usize| !iron_sheets_md::math::escaped(b, 0, i);
+    let mut from = col + usize::from(b.get(col) == Some(&b'['));
+    loop {
+        let mut depth = 0;
+        let open = (0..from).rev().find(|&i| match b[i] {
+            b']' if plain(i) => {
+                depth += 1;
+                false
+            }
+            b'[' if plain(i) => {
+                depth -= 1;
+                depth < 0
+            }
+            _ => false,
+        })?;
+        let mut depth = 0;
+        let close = (open..b.len()).find(|&i| {
+            depth += match b[i] {
+                b'[' if plain(i) => 1,
+                b']' if plain(i) => -1,
+                _ => 0,
+            };
+            depth == 0
+        })?;
+        if close >= col && matches!(b.get(close + 1), Some(b'(' | b'[')) {
+            return Some(open + 1..close);
+        }
+        from = open;
+    }
+}
+
+fn dest_at(line: &str, col: usize) -> Option<Link> {
+    let lead = line.len() - line.trim_start().len();
+    let (line, col) = (&line[lead..], col.checked_sub(lead)?);
     let scan = iron_sheets_core::links::scan_markdown_spans(line);
     let (sp, l) = scan
         .spans
@@ -253,6 +347,7 @@ impl EditorFeatures {
         }
         self.find.preview_paint(
             preview_only,
+            state.docs.get(&path).map(|d| d.version),
             state.config.animations && state.config.anim_search_hit,
         )
     }
@@ -402,6 +497,13 @@ impl EditorFeatures {
                 }
                 hit
             });
+            if let Some(r) = self
+                .typst
+                .stop_key(ui, state.tabs.tabs[ti].sel.ranges().len())
+                && let Some(t) = state.tabs.tabs.get_mut(ti)
+            {
+                t.pending_cursor = Some(r);
+            }
             if let Some(op) = self.typst.keys(ui, state, ti, manual)
                 && let Some(ver) = apply(state, ti, op)
             {
@@ -482,12 +584,13 @@ impl EditorFeatures {
             return;
         };
         iron_sheets_app_core::editor::math_complete::warm();
+        let carets = tab.sel.ranges().len();
         if manual {
             let sel = cursor_range(tab, doc);
             self.math
                 .sync(doc, &sel, &tab.path, state.config.math_syntax, true);
         }
-        match self.math.keys(ui, &state.config) {
+        match self.math.keys(ui, &state.config, carets) {
             Some(math_popup::MathKey::Accept(op)) => self.math_apply(state, ti, op),
             Some(math_popup::MathKey::Jump(r)) => {
                 if let Some(t) = state.tabs.tabs.get_mut(ti) {
@@ -746,7 +849,7 @@ mod tests {
         let ml = |at: usize| link_at(m, at).or_else(|| md_link_at(m, at));
         assert_eq!(ml(8), w("my note 1.md", Some("Sec 1")));
         assert_eq!(ml(40), w("sub dir/v1.2 x.md", Some("Sec 2")));
-        assert_eq!(ml(1), None, "the label");
+        assert_eq!(ml(1), w("my note 1.md", Some("Sec 1")), "the label");
         assert_eq!(ml(68), Some(Link::Url("https://x.y".into())));
         assert_eq!(ml(83), None, "a heading of this note");
         assert_eq!(ml(93), w("n.md", Some("h")));
@@ -758,12 +861,43 @@ mod tests {
     }
 
     #[test]
+    fn the_label_and_reference_links_lead_to_their_target() {
+        let t = "ü [lä\u{301}bel 🎉](a.md#h) x\n    - [ref][R 1] [web] [w][] [no](\n[r  1]: <b c.md> \"t\"\n[w]: https://x.y\n[^f]: z";
+        let note = |at: usize| note_link_at(t, at);
+        let of = |s: &str| t.find(s).expect("in text");
+        assert_eq!(note(of("bel")).as_deref(), Some("a.md"));
+        assert_eq!(note(of("[l")).as_deref(), Some("a.md"));
+        assert_eq!(note(of("ref")).as_deref(), Some("b c.md"));
+        assert_eq!(
+            md_link_at(t, of("w][")),
+            Some(Link::Url("https://x.y".into()))
+        );
+        assert_eq!(note(of("web")), None, "no such reference");
+        assert_eq!(note_link_at("    - [a](b.md)", 11).as_deref(), Some("b.md"));
+        for at in 0..=t.len() {
+            let _ = (md_link_at(t, at), link_at(t, at));
+        }
+        let t = "ü [Wéb x] [no] [x][no] \\[wéb x] - [ ] [[wéb x]] [wéb x](a.md)\n[wéb x]: b.md\n";
+        let note = |s: &str| note_link_at(t, t.find(s).expect("in text"));
+        assert_eq!(note("[Wéb").as_deref(), Some("b.md"));
+        assert_eq!(note("éb x]").as_deref(), Some("b.md"));
+        assert_eq!(note("no] [x"), None);
+        assert_eq!(note("wéb x] -"), None, "escaped");
+        assert_eq!(note("wéb x]]").as_deref(), Some("wéb x"), "a wiki link");
+        assert_eq!(note("wéb x](").as_deref(), Some("a.md"));
+        assert_eq!(note("wéb x]: b"), None, "the definition itself");
+        for at in 0..=t.len() {
+            let _ = md_link_at(t, at);
+        }
+    }
+
+    #[test]
     fn note_link_at_wiki_embed_and_markdown() {
         let t = "a [[Plan#Goals|x]] ![[pic.png]] [m](sub/My%20Note.md#h) [[#Top]] https://x.y\nb";
         assert_eq!(note_link_at(t, 14).as_deref(), Some("Plan"));
         assert_eq!(note_link_at(t, 23).as_deref(), Some("pic.png"));
         assert_eq!(note_link_at(t, 40).as_deref(), Some("sub/My Note.md"));
-        assert_eq!(note_link_at(t, 34), None, "the label of a Markdown link");
+        assert_eq!(note_link_at(t, 34).as_deref(), Some("sub/My Note.md"));
         assert_eq!(note_link_at(t, 62), None, "a heading of this note");
         assert_eq!(note_link_at(t, 72), None, "a web link");
         assert_eq!(note_link_at(t, t.len()), None);

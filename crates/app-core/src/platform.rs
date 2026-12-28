@@ -2,6 +2,9 @@ use std::sync::Arc;
 
 pub trait Waker: Send + Sync {
     fn wake(&self);
+    fn wake_after(&self, _: std::time::Duration) {
+        self.wake();
+    }
 }
 
 pub trait Platform {

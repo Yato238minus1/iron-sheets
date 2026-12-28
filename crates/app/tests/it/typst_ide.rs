@@ -178,8 +178,8 @@ fn ctrl_space_opens_completion_and_ctrl_click_goes_to_the_definition() {
     settle(&mut h);
     assert_eq!(
         caret(&mut h),
-        Some("// tools\n".len()),
-        "on the definition's line"
+        Some("// tools\n#let ".len()),
+        "on the defined name"
     );
 }
 
@@ -330,4 +330,30 @@ fn accepting_a_folder_keeps_the_list_open_inside_it_and_a_typed_folder_restricts
     let t = text(&mut h, &p);
     assert!(t.contains("\"im gs/deep/"), "{t:?}");
     assert!(shows(&mut h, "deep/in.png"), "a click keeps it open too");
+}
+
+#[test]
+fn tab_walks_the_placeholders_of_an_accepted_snippet() {
+    let (_fx, mut h, p) = setup(&[("S.typ", "\n")]);
+    at(&mut h, 0);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+    wait(&mut h, "Ctrl+Space lists something", |h| {
+        h.query_by_label_contains("heading").is_some()
+    });
+    typ(&mut h, "term");
+    wait(&mut h, "the term list item", |h| {
+        h.query_by_label_contains("term list item").is_some()
+    });
+    h.key_press_modifiers(Modifiers::NONE, Key::Enter);
+    settle(&mut h);
+    assert_eq!(text(&mut h, &p), "/ term: description\n");
+    typ(&mut h, "größe");
+    h.key_press_modifiers(Modifiers::NONE, Key::Tab);
+    settle(&mut h);
+    typ(&mut h, "2");
+    settle(&mut h);
+    assert_eq!(text(&mut h, &p), "/ größe: 2\n");
+    h.key_press_modifiers(Modifiers::NONE, Key::Tab);
+    settle(&mut h);
+    assert_ne!(text(&mut h, &p), "/ größe: 2\n", "Tab indents again");
 }

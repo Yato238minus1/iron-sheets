@@ -85,6 +85,7 @@ pub fn take_command(state: &mut AppState, cmd: &Command) -> bool {
             t.focus = true;
         }
         Command::ShowOnlyFolder(p) => t.model.set_focus(Some(p.clone())),
+        Command::FocusSidebar => t.focus = true,
         _ => return false,
     }
     state.ui.dock.layout.show(id);

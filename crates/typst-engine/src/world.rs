@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -309,8 +310,14 @@ impl IdeWorld for DocWorld {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let mut dirs = vec![root.path().to_path_buf()];
-        while let Some(dir) = dirs.pop() {
+        let near = root.resolve(self.main.vpath()).ok();
+        let near = near.as_deref().and_then(std::path::Path::parent);
+        let mut dirs: VecDeque<PathBuf> = near.map(Into::into).into_iter().collect();
+        let near = dirs.front().cloned();
+        if near.as_deref() != Some(root.path()) {
+            dirs.push_back(root.path().to_path_buf());
+        }
+        while let Some(dir) = dirs.pop_front() {
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
             };
@@ -320,7 +327,11 @@ impl IdeWorld for DocWorld {
                 }
                 let path = e.path();
                 match e.file_type() {
-                    Ok(t) if t.is_dir() => dirs.push(path),
+                    Ok(t) if t.is_dir() => {
+                        if near.as_ref() != Some(&path) {
+                            dirs.push_back(path);
+                        }
+                    }
                     Ok(t) if t.is_file() => {
                         if let Ok(v) = VirtualPath::virtualize(root.path(), &path) {
                             out.push(FileId::new(RootedPath::new(VirtualRoot::Project, v)));

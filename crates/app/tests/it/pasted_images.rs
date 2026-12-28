@@ -230,3 +230,24 @@ fn an_image_rewritten_on_disk_shows_its_new_pixels() {
     });
     shot(&mut h, "u5-rewritten");
 }
+
+#[test]
+fn an_image_rewritten_on_disk_shows_its_new_pixels_in_live_without_a_preview() {
+    let fx = Fx::new();
+    let pic = fx.notes().join("pic.png");
+    png(&pic, 64, 48);
+    let text = "# T\n\n![[pic.png]]\n\nend\n";
+    let mut h = open(&fx, text, ViewMode::Live);
+    let at = text.find("![[").expect("link");
+    wait(&mut h, "the image is shown", |h| {
+        (caret(h, at).height() - 56.0).abs() < 1.5
+    });
+    settle(&mut h);
+    std::thread::sleep(Duration::from_millis(20));
+    png(&pic, 100, 30);
+    wait(&mut h, "the new aspect ratio", |h| {
+        (caret(h, at).height() - 38.0).abs() < 1.5
+    });
+    settle(&mut h);
+    shot(&mut h, "def2-rewritten-live");
+}

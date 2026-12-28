@@ -30,6 +30,7 @@ pub(crate) struct Mark {
     pub len: u32,
     pub src_len: u32,
     pub skip: u32,
+    pub end: (u32, u32),
 }
 
 const ALL_STYLES: [Style; Style::COUNT] = [
@@ -225,7 +226,6 @@ impl Builder {
                 if !tag.closing
                     && let Some(src) = tag.attr("src")
                 {
-                    let px = |k: &str| tag.attr(k).and_then(crate::imgsize::html_px);
                     self.push_object(ObjectKind::Image {
                         src: src.to_owned(),
                         alt: tag.attr("alt").unwrap_or("").to_owned(),
@@ -234,10 +234,7 @@ impl Builder {
                             .filter(|t| !t.is_empty())
                             .map(str::to_owned),
                         wiki: false,
-                        size: px("width").map(|width| crate::ImageSize {
-                            width,
-                            height: px("height"),
-                        }),
+                        size: crate::ImageSize::html(tag.attr("width"), tag.attr("height")),
                     });
                 }
             }
@@ -509,6 +506,7 @@ fn mark(b: &mut Builder, value: &NodeValue, sp: comrak::nodes::Sourcepos) {
         len,
         src_len,
         skip,
+        end: (sp.end.line.saturating_sub(1) as u32, sp.end.column as u32),
     });
 }
 

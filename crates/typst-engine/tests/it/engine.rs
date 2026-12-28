@@ -1028,6 +1028,20 @@ fn ide_completes_paths_by_function_relative_and_rooted() {
 }
 
 #[test]
+fn path_completion_starts_next_to_the_document_in_a_big_folder() {
+    let h = harness(false);
+    let root = tmp_dir("ide-many");
+    let sub = root.join("a/b/c");
+    std::fs::create_dir_all(&sub).unwrap();
+    for i in 0..2100 {
+        std::fs::write(root.join(format!("n{i}.txt")), "").unwrap();
+    }
+    std::fs::write(sub.join("bild ü.png"), "").unwrap();
+    let l = path_labels(&h, &root, &sub.join("main.typ"), "#image(\"|\")");
+    assert_eq!(l, ["\"bild ü.png\""]);
+}
+
+#[test]
 fn ide_completes_describes_and_finds_definitions() {
     let h = harness(false);
     let dir = tmp_dir("ide");

@@ -36,7 +36,7 @@ pub struct IdeRequest {
 pub struct IdeItem {
     pub label: String,
     pub insert: String,
-    pub select: Range<usize>,
+    pub stops: Vec<Range<usize>>,
     pub detail: Option<String>,
     pub kind: &'static str,
     pub glyph: Option<char>,
@@ -67,9 +67,9 @@ pub(crate) struct IdeCache {
     epoch: u64,
 }
 
-fn expand_snippet(apply: &str) -> (String, Range<usize>) {
+fn expand_snippet(apply: &str) -> (String, Vec<Range<usize>>) {
     let mut out = String::with_capacity(apply.len());
-    let mut first: Option<Range<usize>> = None;
+    let mut stops = Vec::new();
     let mut rest = apply;
     while let Some(i) = rest.find("${") {
         let Some(j) = rest[i + 2..].find('}') else {
@@ -83,12 +83,19 @@ fn expand_snippet(apply: &str) -> (String, Range<usize>) {
             _ => inner,
         };
         out.push_str(inner);
-        first.get_or_insert(start..out.len());
+        stops.push(start..out.len());
         rest = &rest[i + 3 + j..];
     }
     out.push_str(rest);
     let end = out.len();
-    (out, first.unwrap_or(end..end))
+    if stops.last().is_none_or(|r| r.end < end) {
+        stops.push(end..end);
+    }
+    (out, stops)
+}
+
+fn end_stop(insert: &str) -> Vec<Range<usize>> {
+    std::iter::once(insert.len()..insert.len()).collect()
 }
 
 fn kind_tag(kind: &CompletionKind) -> (&'static str, Option<char>) {
@@ -168,7 +175,7 @@ fn folders(items: &[IdeItem]) -> Vec<IdeItem> {
         .map(|dir| IdeItem {
             label: dir.into(),
             insert: dir.into(),
-            select: dir.len()..dir.len(),
+            stops: end_stop(dir),
             detail: None,
             kind: FOLDER,
             glyph: None,
@@ -237,16 +244,16 @@ pub(crate) fn answer(
                         label = rooted(dir, &label).unwrap_or(label);
                         apply = rooted(dir, &apply).unwrap_or(apply);
                     }
-                    let (mut insert, mut select) = expand_snippet(&apply);
+                    let (mut insert, mut stops) = expand_snippet(&apply);
                     if retried && label.starts_with('"') && !insert.ends_with('"') {
                         insert.push('"');
-                        select = insert.len()..insert.len();
+                        stops = end_stop(&insert);
                     }
                     let (kind, glyph) = kind_tag(&c.kind);
                     IdeItem {
                         label,
                         insert,
-                        select,
+                        stops,
                         detail: c.detail.map(|d| d.to_string()),
                         kind,
                         glyph,
@@ -301,7 +308,7 @@ pub(crate) fn answer(
 
 #[cfg(test)]
 mod tests {
-    use super::{IdeItem, close_string, expand_snippet, folders, rooted};
+    use super::{IdeItem, close_string, end_stop, expand_snippet, folders, rooted};
     use typst::syntax::VirtualPath;
 
     #[test]
@@ -332,7 +339,7 @@ mod tests {
         let item = |label: &str, kind| IdeItem {
             label: label.into(),
             insert: label.into(),
-            select: 0..0,
+            stops: Vec::new(),
             detail: None,
             kind,
             glyph: None,
@@ -360,18 +367,19 @@ mod tests {
     }
 
     #[test]
-    fn snippets_keep_placeholder_text_and_select_the_first() {
-        assert_eq!(expand_snippet("list(${})"), ("list()".into(), 5..5));
+    fn snippets_keep_placeholder_text_and_stop_at_each_and_the_end() {
+        let got = |s: &str| expand_snippet(s);
+        assert_eq!(got("list(${})"), ("list()".into(), vec![5..5, 6..6]));
         assert_eq!(
-            expand_snippet("#let ${name} = ${value}"),
-            ("#let name = value".into(), 5..9)
+            got("#let ${name} = ${value}"),
+            ("#let name = value".into(), vec![5..9, 12..17])
         );
         assert_eq!(
-            expand_snippet("linebreak()"),
-            ("linebreak()".into(), 11..11)
+            got("linebreak()"),
+            ("linebreak()".into(), end_stop("linebreak()"))
         );
-        assert_eq!(expand_snippet("a ${b"), ("a ${b".into(), 5..5));
-        assert_eq!(expand_snippet("${x}_${2:2}"), ("x_2".into(), 0..1));
-        assert_eq!(expand_snippet("${12:ab}"), ("ab".into(), 0..2));
+        assert_eq!(got("a ${b"), ("a ${b".into(), end_stop("a ${b")));
+        assert_eq!(got("${x}_${2:2}"), ("x_2".into(), vec![0..1, 2..3]));
+        assert_eq!(got("${12:ab} "), ("ab ".into(), vec![0..2, 3..3]));
     }
 }

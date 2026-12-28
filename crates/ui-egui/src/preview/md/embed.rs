@@ -203,7 +203,7 @@ pub struct EmbedCache {
     pub max_rows: u32,
     pub page_w: u32,
     pub page_h: u32,
-    pub expanded: FxHashSet<u64>,
+    pub open: FxHashMap<u64, bool>,
     pub toggles: u64,
     nested_gen: u64,
     docs: FxHashMap<PathBuf, (u64, Option<Arc<Document>>, u64)>,
@@ -259,7 +259,7 @@ impl EmbedCache {
                 self.max_rows,
                 self.page_w,
                 self.page_h,
-                self.expanded.contains(&self.slot(b)),
+                self.is_open(self.slot(b)),
             ),
         );
         let nested = match b.kind {
@@ -274,14 +274,16 @@ impl EmbedCache {
     }
 
     pub fn is_open(&self, key: u64) -> bool {
-        (self.mode == Mode::Collapsed) == self.expanded.contains(&key)
+        self.open
+            .get(&key)
+            .copied()
+            .unwrap_or(self.mode != Mode::Collapsed)
     }
 
-    pub fn toggle(&mut self, key: u64, top_level: bool) {
+    pub fn toggle(&mut self, (key, default): (u64, bool), top_level: bool) {
         self.toggles += 1;
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
-        }
+        let open = self.open.entry(key).or_insert(default);
+        *open = !*open;
         if !top_level {
             self.nested_gen += 1;
         }

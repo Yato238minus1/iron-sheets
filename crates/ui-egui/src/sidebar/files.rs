@@ -258,6 +258,7 @@ struct TreeOut {
     pending: Option<(PathBuf, u8)>,
     reveal_active: bool,
     escape_to_editor: bool,
+    keyboard: bool,
     tip_dir: Option<PathBuf>,
     mark: Option<(TreeEntry, bool)>,
     clear_marks: bool,
@@ -472,6 +473,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         state.ui.files.marked.clear();
         state.tree.set_focuses(dirs);
         state.ui.files.scroll_top = true;
+    }
+    if o.keyboard {
+        state.ui.trees.recent = state.ui.files.salt;
     }
     if o.escape_to_editor {
         state.focus_editor = true;
@@ -1247,6 +1251,7 @@ fn item_row(
             .data_mut(|d| d.insert_temp(root_focus_id(), (resp.id, e.path.clone())));
     }
     if resp.has_focus() {
+        o.keyboard = true;
         let (key, extend) = row_keys(ui, resp.id, f.has_focus_dir, !files.marked.is_empty(), o);
         let (del, copy, paste) = ui.input_mut(|i| {
             let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));

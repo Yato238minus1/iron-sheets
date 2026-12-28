@@ -304,7 +304,7 @@ impl Src<'_> {
     }
 }
 
-fn step(lit: &[u8], src: &[u8], li: usize, si: usize) -> Option<(usize, usize)> {
+pub(crate) fn step(lit: &[u8], src: &[u8], li: usize, si: usize) -> Option<(usize, usize)> {
     let (l, s) = (lit.get(li..)?, src.get(si..)?);
     let first = *l.first()?;
     if s.first() == Some(&b'\\') && s.get(1).is_some_and(u8::is_ascii_punctuation) {

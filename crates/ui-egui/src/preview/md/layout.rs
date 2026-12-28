@@ -19,6 +19,7 @@ use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::FileKind;
 use iron_sheets_core::index::Index;
 use iron_sheets_md::model::*;
+use iron_sheets_md::{ImageSize, Width};
 use parking_lot::RwLock;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -438,9 +439,25 @@ pub fn callout_key(b: &Block) -> u64 {
     b.hash ^ 0x000C_4110_u64.rotate_left(40)
 }
 
-pub fn folds(doc: &Document, toggled: &rustc_hash::FxHashSet<u64>) -> Vec<Option<usize>> {
+pub fn callout_keys(doc: &Document) -> Vec<u64> {
+    let folds = |c: &Container| {
+        c.first
+            && matches!(
+                c.kind,
+                ContainerKind::Alert {
+                    folded: Some(_),
+                    ..
+                }
+            )
+    };
+    let heads = doc.blocks.iter();
+    let heads = heads.filter(|b| b.containers.iter().any(folds));
+    heads.map(callout_key).collect()
+}
+
+pub fn folds(blocks: &[Block], open: &rustc_hash::FxHashMap<u64, bool>) -> Vec<Option<usize>> {
     let mut heads = rustc_hash::FxHashMap::default();
-    doc.blocks
+    blocks
         .iter()
         .map(|b| {
             b.containers.iter().position(|c| {
@@ -455,7 +472,7 @@ pub fn folds(doc: &Document, toggled: &rustc_hash::FxHashSet<u64>) -> Vec<Option
                 }
                 heads
                     .get(&c.id)
-                    .is_some_and(|h| init != toggled.contains(h))
+                    .is_some_and(|h| !open.get(h).copied().unwrap_or(!init))
             })
         })
         .collect()
@@ -1079,7 +1096,7 @@ fn build_text_with(
                         &mut out,
                         &mut links,
                         ob,
-                        (local, want_size(*size)),
+                        (local, *size),
                         src,
                         alt,
                         &fmt,
@@ -1385,7 +1402,7 @@ fn push_image(
     out: &mut Out,
     links: &mut Vec<LinkSpan>,
     ob: &InlineObject,
-    (local, want): (Option<PathBuf>, Option<(f32, Option<f32>)>),
+    (local, want): (Option<PathBuf>, Option<ImageSize>),
     src: &str,
     alt: &str,
     fmt: &TextFormat,
@@ -1843,7 +1860,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
                 src,
                 alt,
                 wiki: *wiki,
-                size: want_size(*size),
+                size: *size,
             },
             w,
             &base,
@@ -2418,7 +2435,7 @@ fn excalidraw_body(
     env: &mut Env,
     b: &Block,
     target_path: PathBuf,
-    want: Option<(f32, Option<f32>)>,
+    want: Option<ImageSize>,
     w: f32,
     pending: &mut bool,
 ) -> (Body, f32) {
@@ -2494,19 +2511,7 @@ fn excalidraw_body(
     };
     match m.info {
         ImgInfo::Known([iw, ih]) => {
-            let (mut sw, mut sh) = match want {
-                Some((tw, Some(th))) => (tw, th),
-                Some((tw, None)) => (tw, ih as f32 * tw / iw.max(1) as f32),
-                None => {
-                    let k = (w / iw.max(1) as f32).min(1.0);
-                    (iw as f32 * k, ih as f32 * k)
-                }
-            };
-            if sw > w {
-                sh *= w / sw;
-                sw = w;
-            }
-            let size = Vec2::new(sw.max(1.0), sh.max(1.0));
+            let size = image_size([iw, ih], want, w).max(Vec2::splat(1.0));
             let mut h = size.y;
             let err = m.err.map(|e| {
                 let g = err_galley(&e);
@@ -2564,7 +2569,7 @@ fn pdf_body(
     b: &Block,
     target_path: PathBuf,
     frag: iron_sheets_core::links::PdfFragment,
-    want: Option<(f32, Option<f32>)>,
+    want: Option<ImageSize>,
     w: f32,
     pending: &mut bool,
 ) -> (Body, f32) {
@@ -2577,9 +2582,11 @@ fn pdf_body(
         page_1based,
         !env.stack.is_empty(),
     ));
-    let height_opt = frag.height.or_else(|| want.and_then(|(_, th)| th));
+    let height_opt = frag
+        .height
+        .or_else(|| want.and_then(|s| s.height).map(|h| h as f32));
     let max_w = match want {
-        Some((tw, None)) if frag.height.is_none() => w.min(tw),
+        Some(s) if height_opt.is_none() => width_px(s, w).map_or(w, |tw| w.min(tw)),
         _ => w,
     };
     let invert = env.pdf.embed_invert(&target_path);
@@ -2702,11 +2709,7 @@ struct ImageRef<'a> {
     src: &'a str,
     alt: &'a str,
     wiki: bool,
-    size: Option<(f32, Option<f32>)>,
-}
-
-pub(crate) fn want_size(s: Option<iron_sheets_md::ImageSize>) -> Option<(f32, Option<f32>)> {
-    s.map(|s| (s.width as f32, s.height.map(|h| h as f32)))
+    size: Option<ImageSize>,
 }
 
 #[cfg_attr(not(feature = "excalidraw"), allow(unused_variables))]
@@ -2806,12 +2809,22 @@ fn image_block(
     }
 }
 
-pub(crate) fn image_size([iw, ih]: [u32; 2], want: Option<(f32, Option<f32>)>, w: f32) -> Vec2 {
+fn width_px(s: ImageSize, column: f32) -> Option<f32> {
+    match s.width {
+        Width::Px(w) => Some(w as f32),
+        Width::Percent(p) => Some(column * p as f32 / 100.0),
+        Width::Auto => None,
+    }
+}
+
+pub(crate) fn image_size([iw, ih]: [u32; 2], want: Option<ImageSize>, w: f32) -> Vec2 {
     let (iw, ih) = (iw.max(1) as f32, ih as f32);
-    let (mut sw, mut sh) = match want {
-        Some((tw, Some(th))) => (tw, th),
-        Some((tw, None)) => (tw, ih * tw / iw),
-        None => {
+    let height = want.and_then(|s| s.height).map(|h| h as f32);
+    let (mut sw, mut sh) = match (want.and_then(|s| width_px(s, w)), height) {
+        (Some(tw), Some(th)) => (tw, th),
+        (Some(tw), None) => (tw, ih * tw / iw),
+        (None, Some(th)) => (iw * th / ih.max(1.0), th),
+        (None, None) => {
             let k = (w / iw).min(1.0);
             (iw * k, ih * k)
         }
@@ -2824,8 +2837,8 @@ pub(crate) fn image_size([iw, ih]: [u32; 2], want: Option<(f32, Option<f32>)>, w
 }
 
 #[cfg(any(feature = "excalidraw", feature = "pdf-view"))]
-pub(crate) fn wiki_size(alt: &str) -> Option<(f32, Option<f32>)> {
-    want_size(iron_sheets_md::imgsize::parse(alt))
+pub(crate) fn wiki_size(alt: &str) -> Option<ImageSize> {
+    iron_sheets_md::imgsize::parse(alt)
 }
 
 fn row_tb(env: &mut Env, label: &str, action: Option<LinkTarget>, base: &TextOpts) -> TextBox {
@@ -3055,7 +3068,12 @@ fn embed_body(
             budget: &mut *env.budget,
             vlinks: env.vlinks,
         };
+        let folds = folds(&edoc.blocks[range.clone()], &sub.embeds.open);
+        let folds = |k: usize| folds[k - range.start];
         for k in range.clone() {
+            if fold_hidden(&edoc.blocks[k], folds(k)) {
+                continue;
+            }
             if y > max_h || *sub.budget == 0 {
                 break;
             }
@@ -3065,13 +3083,14 @@ fn embed_body(
             }
             sub.mermaid_ordinal = mermaid_ordinal(&edoc, k);
             sub.block_index = k;
-            let l = layout_block(&mut sub, &edoc.blocks[k], inner_w, None);
+            let l = layout_block(&mut sub, &edoc.blocks[k], inner_w, folds(k));
             *pending |= l.pending;
             let h = l.height;
             items.push((k, y, l));
             y += h;
         }
-        if items.last().is_some_and(|(k, ..)| *k + 1 < range.end) {
+        let last = items.last().map_or(range.start, |(k, ..)| *k + 1);
+        if (last..range.end).any(|k| !fold_hidden(&edoc.blocks[k], folds(k))) {
             more_y = y + 4.0;
             let tb = row_tb(env, "\u{BB} Show more in the note", Some(wiki(&t)), base);
             y = more_y + tb.size().y;
@@ -3118,7 +3137,7 @@ fn page_embed(
     b: &Block,
     (name, path): (&str, PathBuf),
     mut frag: iron_sheets_core::links::PdfFragment,
-    want: Option<(f32, Option<f32>)>,
+    want: Option<ImageSize>,
     w: f32,
     base: &TextOpts,
     pending: &mut bool,

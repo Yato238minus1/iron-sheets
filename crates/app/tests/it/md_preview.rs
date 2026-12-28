@@ -1802,3 +1802,91 @@ fn the_caret_finds_its_chunk_on_a_huge_line_with_wiki_links_to_headings() {
         "the caret at {word} sits in chunk {k} {r:?}: {caret:?}"
     );
 }
+
+#[test]
+fn a_drag_in_a_scrolled_block_of_an_embed_selects_the_visible_chars() {
+    let fx = Fx::new();
+    let line: String = (0..200).map(|k| format!("|{k:03}")).collect();
+    let cells = |c: &str| {
+        (0..60)
+            .map(|k| format!("{c}{k:02}"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    write(
+        &fx,
+        "Inner.md",
+        &format!(
+            "| {} |\n|{}\n| {} |\n\n```\n{line}\n```\n",
+            cells("ü"),
+            "---|".repeat(60),
+            cells("v")
+        ),
+    );
+    write(&fx, "Wide.md", "![[Inner]]\n\nEnde\n");
+    let mut h = open(&fx, "Wide.md", ViewMode::Preview);
+    wait_idle(&mut h);
+    let embed = block_rects(&mut h, 0)[0];
+    let code_y = embed.max.y - 24.0;
+    let row_y = embed.min.y + 70.0;
+    for y in [code_y, row_y] {
+        h.event(Event::PointerMoved(pos2(embed.center().x, y)));
+        h.step();
+        for _ in 0..6 {
+            h.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(-4000.0, 0.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            h.step();
+        }
+        settle(&mut h);
+    }
+    for (y, mark) in [(code_y, "|18"), (row_y, "v45")] {
+        drag(
+            &mut h,
+            pos2(embed.min.x + 40.0, y),
+            pos2(embed.min.x + 240.0, y),
+        );
+        shot(
+            &mut h,
+            &format!("def2-embed-hscroll-{}", &mark[mark.len() - 1..]),
+        );
+        let got = copies(&mut h);
+        let text = got.first().expect("copy");
+        assert!(
+            text.contains(mark) && !text.contains("|00") && !text.contains("v0"),
+            "the scrolled-to end is selected: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn editing_a_callouts_first_paragraph_keeps_the_clicked_fold() {
+    let t = "> [!note]- Zu\n> eins\n>\n> zwei\n\nEnde\n";
+    let fx = Fx::new();
+    let mut h = super::own_editor::open(&fx, "Callout.md", t, true);
+    let st = super::own_editor::st;
+    st(&mut h)
+        .commands
+        .push(Command::SetViewMode(ViewMode::Split));
+    settle(&mut h);
+    let shown = |h: &mut super::own_editor::H| {
+        let r = &st(h).ui.md_preview.block_rects;
+        r.iter().any(|(k, r)| *k == 1 && r.height() > 0.0)
+    };
+    assert!(!shown(&mut h), "folded");
+    let title = st(&mut h).ui.md_preview.block_rects[0].1.left_top();
+    super::own_editor::click(&mut h, title + egui::vec2(40.0, 8.0));
+    settle(&mut h);
+    assert!(shown(&mut h), "opened");
+    let p = fx.notes().join("Callout.md");
+    let at = t.find("eins").expect("eins");
+    let d = st(&mut h).docs.get_mut(&p).expect("doc");
+    assert!(d.apply_edit(at..at, "ü"));
+    settle(&mut h);
+    shot(&mut h, "def2-callout-edited");
+    assert!(shown(&mut h), "still open");
+}

@@ -26,6 +26,7 @@ pub mod kanban;
 pub mod live;
 pub mod math;
 pub mod model;
+mod offsets;
 pub mod parse;
 mod sections;
 mod spaced;
@@ -46,8 +47,9 @@ pub use highlight::{
     HlSpan, IncrementalHighlighter, Tok, WindowHighlighter, diff_texts, highlight,
 };
 pub use html::{RemoteEmbed, inline_html, inline_style, remote_embed, set_inline_html, url_host};
-pub use imgsize::ImageSize;
+pub use imgsize::{ImageSize, Width};
 pub use model::*;
+pub use offsets::shown_sources;
 pub use parse::parse;
 pub use sections::IncrementalParser;
 pub use spaced::spaced_dest;

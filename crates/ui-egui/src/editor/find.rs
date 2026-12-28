@@ -29,6 +29,7 @@ const PREVIEW_VERSION: u64 = 1 << 63;
 pub struct PreviewFind {
     pub hl: iron_sheets_app_core::editor::find_model::Highlighter,
     pub current: Option<(usize, usize)>,
+    pub source: Option<std::ops::Range<usize>>,
     pub reveal: Option<usize>,
     pub pulse_since: Option<f64>,
 }
@@ -184,12 +185,21 @@ impl Find {
         }
     }
 
-    pub fn preview_paint(&mut self, preview_only: bool, pulse: bool) -> Option<PreviewFind> {
+    pub fn preview_paint(
+        &mut self,
+        preview_only: bool,
+        version: Option<u64>,
+        pulse: bool,
+    ) -> Option<PreviewFind> {
+        let fresh = match preview_only {
+            true => !self.stale,
+            false => version.is_some_and(|v| !self.model.stale(v)),
+        };
         let hl = self.model.highlighter()?;
         let current = self
             .preview
             .as_ref()
-            .filter(|_| preview_only)
+            .filter(|_| preview_only && fresh)
             .and_then(|r| {
                 crate::preview::markdown::match_block(
                     &r.starts,
@@ -200,9 +210,11 @@ impl Find {
         let reveal = current
             .map(|c| c.0)
             .filter(|_| std::mem::take(&mut self.reveal));
+        let source = self.model.current().filter(|_| !preview_only && fresh);
         Some(PreviewFind {
             hl,
             current,
+            source: source.map(|m| m.b.clone()),
             reveal,
             pulse_since: self.pulse_since.filter(|_| pulse),
         })
