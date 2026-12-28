@@ -104,26 +104,24 @@ fn syntax_error_keeps_the_last_render_and_shows_the_message_below() {
     run(&mut h, 1200);
     let after = hit(&mut h, "diagram").expect("still the picture, not the source");
     assert_eq!(before.size(), after.size());
-    let block = prev(&mut h)
-        .block_rects
-        .iter()
-        .find(|(i, _)| *i == 1)
-        .map(|(_, r)| *r)
-        .expect("block");
+    let height = |h: &mut H| {
+        let block = prev(h).block_rects.iter().find(|(i, _)| *i == 1);
+        block.expect("block").1.height()
+    };
+    let error = hit(&mut h, "diagram-error").expect("the error shows");
     assert!(
-        block.height() > after.height() + 8.0,
-        "error line below the picture: {block:?} {after:?}"
+        error.top() >= after.bottom() - 6.0 && error.bottom() < after.bottom() + 20.0,
+        "error line at the lower edge of the picture: {error:?} {after:?}"
+    );
+    assert!(
+        (height(&mut h) - after.height()).abs() < 1.0,
+        "the error moves nothing below"
     );
     shot(&mut h, "mermaid-error-keeps-render");
     edit(&mut h, &p, "flowchrt LR", "flowchart LR");
     run(&mut h, 1200);
-    let block = prev(&mut h)
-        .block_rects
-        .iter()
-        .find(|(i, _)| *i == 1)
-        .map(|(_, r)| *r)
-        .expect("block");
-    assert!((block.height() - hit(&mut h, "diagram").expect("rect").height()).abs() < 1.0);
+    assert!(hit(&mut h, "diagram-error").is_none());
+    assert!((height(&mut h) - after.height()).abs() < 1.0);
 }
 
 #[test]
@@ -137,6 +135,13 @@ fn what_a_diagram_leaves_out_is_named_below_it() {
     };
     wait(&mut h, "the note below the picture", below);
     shot(&mut h, "mermaid-incomplete-note");
+    edit(&mut h, &p, "flowchart LR", "flowchrt LR");
+    wait(&mut h, "the error", |h| hit(h, "diagram-error").is_some());
+    shot(&mut h, "mermaid-incomplete-error");
+    let error = hit(&mut h, "diagram-error").expect("error");
+    assert!(error.width() <= 14.0, "a badge, not a line: {error:?}");
+    edit(&mut h, &p, "flowchrt LR", "flowchart LR");
+    wait(&mut h, "no error", |h| hit(h, "diagram-error").is_none());
     let st = &mut h.state_mut().app().state;
     st.commands.push(Command::SetViewMode(ViewMode::Live));
     run(&mut h, 1200);

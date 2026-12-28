@@ -42,6 +42,8 @@ mod preview_perf;
 mod resize_perf;
 #[path = "perf/rich_perf.rs"]
 mod rich_perf;
+#[path = "perf/start_perf.rs"]
+mod start_perf;
 #[cfg(feature = "svg")]
 #[path = "perf/svg_perf.rs"]
 mod svg_perf;

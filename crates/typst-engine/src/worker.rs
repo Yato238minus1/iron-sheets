@@ -54,7 +54,12 @@ pub(crate) fn math_worker(inner: Arc<Inner>) {
                 }
             }
         }
-        inner.evict_cache(64 / MATH_BATCH.max(1), 20);
+        let age = if inner.docs.lock().map.is_empty() {
+            2
+        } else {
+            20
+        };
+        inner.evict_cache(64 / MATH_BATCH.max(1), age);
         inner.notify();
     }
 }

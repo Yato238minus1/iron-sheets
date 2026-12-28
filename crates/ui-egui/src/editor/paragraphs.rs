@@ -37,6 +37,7 @@ pub trait Sections {
 const KEEP_SCREENS: f32 = 5.0;
 
 pub const CHUNK_CHARS: usize = 20_000;
+const KEPT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct View {
@@ -142,6 +143,7 @@ struct Metrics {
 #[derive(Default)]
 pub struct LineCache {
     map: FxHashMap<u64, (Arc<Galley>, u32)>,
+    made: usize,
     ppp: u32,
     generation: u32,
     prog: Option<Prog>,
@@ -1191,6 +1193,7 @@ impl LineCache {
                 };
                 let g = ui.fonts_mut(|f| f.layout_job(pj));
                 self.map.insert(key, (g.clone(), generation));
+                self.made += end - start;
                 g
             }
         };
@@ -1312,7 +1315,8 @@ impl LineCache {
             }
         }
         let live = prog.paras.len() - prog.missing;
-        if self.map.len() > live + 1024 {
+        if self.map.len() > live + 1024 || self.made > n.max(KEPT_BYTES) {
+            self.made = 0;
             let keep: rustc_hash::FxHashSet<u64> = prog
                 .paras
                 .iter()
@@ -1631,6 +1635,21 @@ mod tests {
             fresh.layout_big(ui, &edited, 300.0, &Plain, 0..0, &View::all());
             assert_eq!(c.ys(), fresh.ys());
             assert_eq!(c.placeholders(), fresh.placeholders());
+        });
+    }
+
+    #[test]
+    fn typing_in_a_long_line_keeps_few_of_its_old_layouts() {
+        run(|ui| {
+            let mut text = "word ".repeat(600);
+            let mut cache = LineCache::default();
+            for _ in 0..200 {
+                text.push('x');
+                cache.layout_big(ui, &text, 300.0, &Plain, 0..0, &View::all());
+            }
+            let kept: usize = cache.map.values().map(|g| g.0.job.text.len()).sum();
+            assert!(kept < 2 * KEPT_BYTES, "{kept} bytes of old lines");
+            assert_eq!(cache.placeholders(), 0);
         });
     }
 
