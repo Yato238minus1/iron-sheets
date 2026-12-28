@@ -4666,6 +4666,30 @@ fn a_drag_with_a_folder_and_a_failing_item_covers_what_moved() {
     }
 }
 
+#[test]
+fn a_group_move_reveals_the_last_item_that_moved() {
+    let names = ["w.md", "x.md", "y.md", "z.md"];
+    for gone in [None, Some("z.md")] {
+        let files = names.map(|n| (format!("a/{n}"), ""));
+        let mut files: Vec<_> = files.iter().map(|(p, t)| (&**p, *t)).collect();
+        files.push(("b/other.md", ""));
+        let (_t, mut st) = crate::test_support::state_with(&files);
+        if let Some(n) = gone {
+            std::fs::remove_file(st.vault_path("a").join(n)).unwrap();
+        }
+        let from = names.map(|n| (st.vault_path("a").join(n), n));
+        let b = st.vault_path("b");
+        let items = from.iter().map(|(p, n)| (&**p, *n));
+        run_moves(
+            &mut st,
+            crate::sidebar::moves::drop_moves(items, &b, Some(false)),
+        );
+        let last = if gone.is_some() { "y.md" } else { "z.md" };
+        assert_eq!(st.reveal_request, Some(b.join(last)), "gone: {gone:?}");
+        assert!(st.tree.is_expanded(&b));
+    }
+}
+
 fn run_moves(st: &mut AppState, moves: Vec<Command>) {
     st.commands.extend(moves);
     let t = std::time::Instant::now();

@@ -49,7 +49,8 @@ impl LinksPanel {
         }
         let nav = super::outline::panel_keys(ui, pid);
         let pid_focused = ui.memory(|m| m.has_focus(pid));
-        self.keys(&nav, path.as_deref(), nt, &mut out);
+        let gap = ui.spacing().item_spacing.y;
+        self.keys(&nav, gap, path.as_deref(), nt, &mut out);
         if nav.esc {
             state.focus_editor = true;
         }
@@ -61,7 +62,14 @@ impl LinksPanel {
         state.commands.extend(out);
     }
 
-    fn keys(&mut self, nav: &PanelNav, path: Option<&Path>, nt: bool, out: &mut Vec<Command>) {
+    fn keys(
+        &mut self,
+        nav: &PanelNav,
+        gap: f32,
+        path: Option<&Path>,
+        nt: bool,
+        out: &mut Vec<Command>,
+    ) {
         let rows = self.model.rows();
         if self
             .sel
@@ -71,7 +79,7 @@ impl LinksPanel {
             self.sel = None;
         }
         let at = self.sel.as_ref().map(|s| s.0);
-        let page = ((self.view_h / ROW_H).floor() as usize).max(1);
+        let page = ((self.view_h / (ROW_H + gap)).floor() as usize).max(1);
         let next = match nav.jump {
             Some(Jump::Home) => self.model.step_sel(None, 1),
             Some(Jump::End) => self.model.step_sel(None, -1),
@@ -98,7 +106,7 @@ impl LinksPanel {
         };
         if let Some(next) = next {
             self.sel = Some((next, rows[next].clone()));
-            self.scroll_to = super::outline::reveal(next, ROW_H, self.scroll_y, self.view_h);
+            self.scroll_to = super::outline::reveal(next, ROW_H, gap, self.scroll_y, self.view_h);
         }
         if nav.enter {
             if let Some((_, row)) = &self.sel {

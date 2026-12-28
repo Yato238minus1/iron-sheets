@@ -539,7 +539,8 @@ impl SymbolsPanel {
             ui.memory_mut(|m| m.request_focus(grid_id()));
             self.grid_scroll_to = crate::sidebar::outline::reveal(
                 self.grid_sel / cols,
-                CELL + SPACING,
+                CELL,
+                SPACING,
                 self.grid_scroll_y,
                 self.grid_view_h,
             );
@@ -703,7 +704,8 @@ impl SymbolsPanel {
             if moved {
                 self.grid_scroll_to = crate::sidebar::outline::reveal(
                     self.grid_sel / cols,
-                    CELL + SPACING,
+                    CELL,
+                    SPACING,
                     self.grid_scroll_y,
                     self.grid_view_h,
                 );

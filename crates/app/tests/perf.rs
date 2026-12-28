@@ -2,6 +2,8 @@ mod common;
 
 #[path = "perf/aux_perf.rs"]
 mod aux_perf;
+#[path = "perf/big_perf.rs"]
+mod big_perf;
 #[path = "perf/bignote_perf.rs"]
 mod bignote_perf;
 #[cfg(feature = "d2")]

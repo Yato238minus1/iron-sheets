@@ -1,4 +1,5 @@
 use crate::command::Command;
+use crate::sidebar::outline::reveal;
 use crate::state::AppState;
 use egui::{Align2, Key, Modifiers, Sense, WidgetInfo, pos2, vec2};
 use iron_sheets_app_core::git::{
@@ -251,12 +252,8 @@ fn show_picker(p: &mut Picker, ctx: &egui::Context, state: &mut AppState) -> boo
             }
         });
         if p.sel != before {
-            let top = p.sel as f32 * ROW_H;
-            if top < p.scroll_y {
-                p.scroll_to = Some(top);
-            } else if top + ROW_H > p.scroll_y + list_h {
-                p.scroll_to = Some(top + ROW_H - list_h);
-            }
+            let gap = ctx.global_style().spacing.item_spacing.y;
+            p.scroll_to = reveal(p.sel, ROW_H, gap, p.scroll_y, list_h).or(p.scroll_to);
         }
     }
 
@@ -678,14 +675,11 @@ fn list_keys(
             }
         }
     });
-    let top = *sel as f32 * ROW_H;
     if *sel == before {
-        None
-    } else if top < scroll_y {
-        Some(top)
-    } else {
-        (top + ROW_H > scroll_y + list_h).then_some(top + ROW_H - list_h)
+        return None;
     }
+    let gap = ctx.global_style().spacing.item_spacing.y;
+    reveal(*sel, ROW_H, gap, scroll_y, list_h)
 }
 
 fn list_row(ui: &mut egui::Ui, selected: bool, name: &str) -> (egui::Rect, egui::Response) {
