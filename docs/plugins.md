@@ -2,7 +2,7 @@
 
 A plugin is a WebAssembly module plus a `plugin.toml` manifest inside `<plugins>/<id>/`. The host sends it one event at a time as JSON and acts on the JSON it answers with. A plugin never runs on a frame, never paints, and never touches files directly: it asks the host, which checks every request against the permissions you approved.
 
-Design and decisions: [plans/plugins.md](plans/plugins.md), [adr/appcore-plugins-host.md](adr/appcore-plugins-host.md), [adr/plugins-extensible-api.md](adr/plugins-extensible-api.md). Complete extensible API reference (GPU shaders, draw lists, UI surfaces, theme/assets, network, editor queries, input events): **[plugin-api.md](plugin-api.md)**; open limits: [issues/appcore-plugins-unstated-contracts.md](issues/appcore-plugins-unstated-contracts.md).
+Architecture record: [adr/plugins-extensible-api.md](adr/plugins-extensible-api.md). Complete extensible API reference (GPU shaders, draw lists, UI surfaces, theme/assets, network, editor queries, input events): **[plugin-api.md](plugin-api.md)**.
 
 ## 1. Enable the `plugins` build feature
 

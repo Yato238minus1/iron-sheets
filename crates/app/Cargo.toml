@@ -73,9 +73,9 @@ excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-ui-egui?/excalidraw"]
 # shared memory; other non-Windows systems: a tao window), so the binary links WebKitGTK/GTK when the feature is on.
 # Windows has no helper: ui-egui shows the page as an in-process WebView2 child window (webtab_win.rs).
 webview = ["iron-sheets-app-core/webview", "iron-sheets-ui-egui?/webview", "dep:tao", "dep:wry", "dep:libc", "dep:gtk", "dep:webkit2gtk", "dep:memmap2"]
-# Live collaboration (off by default): share a note by a ticket over iroh P2P, join one (yrs CRDT; docs/plans/collaboration.md C1-C2).
+# Live collaboration (off by default): share a note by a ticket over iroh P2P, join one (yrs CRDT).
 collab = ["iron-sheets-app-core/collab", "iron-sheets-ui-egui?/collab"]
-# Sandboxed WASM plugins from `<config>/plugins` (off by default; docs/plans/plugins.md).
+# Sandboxed WASM plugins from `<config>/plugins` (off by default).
 plugins = ["iron-sheets-app-core/plugins", "iron-sheets-ui-egui?/plugins"]
 # Terminal tabs running the user's shell (alacritty_terminal: VT emulation and PTY, ConPTY on Windows).
 terminal = ["iron-sheets-app-core/terminal", "iron-sheets-ui-egui?/terminal"]

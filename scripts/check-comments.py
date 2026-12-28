@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ratchet lint: no comments in Rust code under crates/ (decisions go to docs/adr/, known limits to docs/issues/).
+"""Ratchet lint: no comments in Rust code under crates/ (design rationale belongs in docs/ or commit messages).
 
 usage: scripts/check-comments.py                    fail if a file has more comment lines than scripts/comment-baseline.txt
        scripts/check-comments.py --update           lower the baseline to the current counts (never raises it)
@@ -146,8 +146,8 @@ def main(args):
     worse = sorted(p for p, c in now.items() if c > base.get(p, 0))
     better = sorted(p for p, c in base.items() if now.get(p, 0) < c)
     for p in worse:
-        print(f"{p}: {now[p]} comment lines, baseline {base.get(p, 0)}. No new comments: put decisions in "
-              f"docs/adr/, known limits in docs/issues/ (scripts/check-comments.py --list {p})")
+        print(f"{p}: {now[p]} comment lines, baseline {base.get(p, 0)}. No new comments: put design notes in "
+              f"docs/ or commit messages (scripts/check-comments.py --list {p})")
     for p in better:
         print(f"{p}: {now.get(p, 0)} comment lines, baseline {base[p]}: run scripts/check-comments.py --update")
     if not worse and not better:

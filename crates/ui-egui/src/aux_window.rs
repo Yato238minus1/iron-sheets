@@ -244,7 +244,7 @@ pub fn prepare(
             ..
         }) => {
             ctx.data_mut(|d| d.remove::<Activation>(akey));
-            // SAFETY: set on the UI thread right before egui-winit creates this window and removes it again; C `getenv` on other threads can still race (docs/issues/ui-aux-window-wayland-raise.md).
+            // SAFETY: set on the UI thread right before egui-winit creates this window and removes it again; C `getenv` on other threads can still race.
             unsafe { std::env::set_var("XDG_ACTIVATION_TOKEN", t) };
         }
         _ => {}
