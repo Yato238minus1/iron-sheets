@@ -33,7 +33,7 @@ enum Cover {
     Origin(CellSpan),
 }
 
-type Item<'b> = (&'b Block, &'b [Container]);
+type Item<'b> = (usize, &'b Block, &'b [Container]);
 
 const STYLES: [(Style, &str); 8] = [
     (Style::ITALIC, "emph"),
@@ -51,14 +51,18 @@ pub fn to_typst(markdown: &str, hooks: &Hooks<'_>) -> TypstOut {
     let mut w = W {
         hooks,
         notes: FxHashMap::default(),
+        labels: RefCell::new(None),
         line: Cell::new(None),
         marks: RefCell::new(Vec::new()),
         abbrs: RefCell::default(),
+        doc: &doc,
+        heads: RefCell::default(),
+        linked: RefCell::default(),
     };
     let mut defs: Vec<(&str, Vec<Item>)> = Vec::new();
-    for b in &doc.blocks {
+    for (at, b) in doc.blocks.iter().enumerate() {
         if let Some((i, label)) = footnote_of(b) {
-            let item = (b, &b.containers[i + 1..]);
+            let item = (at, b, &b.containers[i + 1..]);
             match defs.iter_mut().find(|d| d.0 == label) {
                 Some(d) => d.1.push(item),
                 None => defs.push((label, vec![item])),
@@ -70,15 +74,26 @@ pub fn to_typst(markdown: &str, hooks: &Hooks<'_>) -> TypstOut {
         w.blocks(items.into_iter(), &mut s, None);
         w.notes.insert(label.to_owned(), s);
     }
+    w.labels = RefCell::new(Some(FxHashMap::default()));
     let mut source = String::with_capacity(PREAMBLE.len() + markdown.len() * 5 / 4);
     source.push_str(PREAMBLE);
     let mut lines = Vec::with_capacity(doc.blocks.len());
     let main = doc
         .blocks
         .iter()
-        .filter(|b| footnote_of(b).is_none())
-        .map(|b| (b, &b.containers[..]));
+        .enumerate()
+        .filter(|(_, b)| footnote_of(b).is_none())
+        .map(|(i, b)| (i, b, &b.containers[..]));
     w.blocks(main, &mut source, Some(&mut lines));
+    for (i, at) in w.heads.into_inner().into_iter().rev() {
+        if w.linked.borrow().contains(&i) {
+            let label = format!("<md-h-{i}>");
+            source.replace_range(at..=at, &label);
+            for l in lines.iter_mut().rev().take_while(|l| l.1 > at) {
+                l.1 += label.len() - 1;
+            }
+        }
+    }
     source.push('\n');
     TypstOut { source, lines }
 }
@@ -96,9 +111,13 @@ fn footnote_of(b: &Block) -> Option<(usize, &str)> {
 struct W<'h, 'a> {
     hooks: &'h Hooks<'a>,
     notes: FxHashMap<String, String>,
+    labels: RefCell<Option<FxHashMap<String, usize>>>,
     line: Cell<Option<(u32, u32)>>,
     marks: RefCell<Vec<(u32, usize)>>,
     abbrs: RefCell<rustc_hash::FxHashSet<String>>,
+    doc: &'h Document,
+    heads: RefCell<Vec<(usize, usize)>>,
+    linked: RefCell<rustc_hash::FxHashSet<usize>>,
 }
 
 impl W<'_, '_> {
@@ -125,7 +144,7 @@ impl W<'_, '_> {
     ) {
         let mut open: Vec<u32> = Vec::new();
         let mut first = true;
-        for (b, cs) in items {
+        for (i, b, cs) in items {
             match &b.kind {
                 BlockKind::FrontMatter { .. } => continue,
                 BlockKind::Html { text } if text.trim_start().starts_with("<!--") => continue,
@@ -168,6 +187,9 @@ impl W<'_, '_> {
                 let _ = write!(out, "#align({a})[");
             }
             self.block(&b.kind, out);
+            if lines.is_some() && matches!(b.kind, BlockKind::Heading { .. }) {
+                self.heads.borrow_mut().push((i, out.len() - 1));
+            }
             if align.is_some() {
                 out.push_str("];");
             }
@@ -257,8 +279,13 @@ impl W<'_, '_> {
         }
         let row_grid = |r: usize| grid.get(r * n..(r + 1) * n).unwrap_or_default();
         if !header.is_empty() {
+            let notes = || self.labels.borrow().as_ref().map(FxHashMap::len);
             out.push_str(", table.header(");
+            let (seen, at) = (notes(), out.len());
             self.cells(header, true, n, row_grid(0), out);
+            if notes() != seen {
+                out.insert_str(at, "repeat: false, ");
+            }
             out.push(')');
         }
         for (r, cells) in rows.iter().enumerate() {
@@ -321,7 +348,10 @@ impl W<'_, '_> {
     fn link(&self, il: &Inlines, spans: &[Span], l: &Link, out: &mut String) {
         let inner = |o: &mut String| self.spans(il, spans, o);
         match &l.target {
-            LinkTarget::Url(u) if !u.is_empty() && !u.starts_with('#') => {
+            LinkTarget::Url(u) if u.starts_with('#') => {
+                self.link_here(&crate::embed::percent_decode(&u[1..]), inner, out);
+            }
+            LinkTarget::Url(u) if !u.is_empty() => {
                 out.push_str("#link(");
                 str_lit(u, out);
                 out.push_str(")[");
@@ -329,11 +359,30 @@ impl W<'_, '_> {
                 out.push_str("];");
             }
             LinkTarget::Wiki { note, .. } if !note.is_empty() => self.link_to(note, inner, out),
+            LinkTarget::Wiki {
+                heading: Some(h), ..
+            } => self.link_here(h, inner, out),
             LinkTarget::Footnote(name) => match self.notes.get(name) {
                 Some(n) => {
-                    out.push_str("#footnote[");
-                    out.push_str(n);
-                    out.push_str("];");
+                    let mut labels = self.labels.borrow_mut();
+                    let new = labels.as_ref().map(FxHashMap::len);
+                    match labels.as_mut().and_then(|l| l.get(name)) {
+                        Some(i) => {
+                            let _ = write!(out, "#footnote(<md-fn-{i}>);");
+                        }
+                        None => {
+                            out.push_str("#footnote[");
+                            out.push_str(n);
+                            out.push(']');
+                            match (labels.as_mut(), new) {
+                                (Some(l), Some(i)) => {
+                                    let _ = write!(out, "<md-fn-{i}>");
+                                    l.insert(name.clone(), i);
+                                }
+                                _ => out.push(';'),
+                            }
+                        }
+                    }
                 }
                 None => inner(out),
             },
@@ -349,6 +398,17 @@ impl W<'_, '_> {
             }
             _ => inner(out),
         }
+    }
+
+    fn link_here(&self, heading: &str, inner: impl FnOnce(&mut String), out: &mut String) {
+        let found = self.doc.find_heading(heading);
+        let Some(i) = found.filter(|&i| footnote_of(&self.doc.blocks[i]).is_none()) else {
+            return inner(out);
+        };
+        self.linked.borrow_mut().insert(i);
+        let _ = write!(out, "#link(<md-h-{i}>)[");
+        inner(out);
+        out.push_str("];");
     }
 
     fn link_to(&self, target: &str, inner: impl FnOnce(&mut String), out: &mut String) {

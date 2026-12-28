@@ -119,6 +119,7 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
             ))],
             anchors: Vec::new(),
             files: Default::default(),
+            stamps: Default::default(),
             no_main: false,
             good: None,
         });
@@ -129,6 +130,7 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
             diagnostics: outcome.diagnostics,
             anchors: outcome.anchors,
             files: Arc::new(outcome.files),
+            stamps: Arc::new(outcome.stamps),
             no_main: outcome.no_main,
             compile_ms,
         };

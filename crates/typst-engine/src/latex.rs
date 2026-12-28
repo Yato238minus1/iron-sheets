@@ -11,7 +11,7 @@ pub fn latex_to_typst(src: &str) -> Result<String, String> {
         depth: 0,
     };
     let toks = p.seq(&End::Eof)?;
-    Ok(toks.join(" "))
+    Ok(join(&toks))
 }
 
 const MAX_DEPTH: u32 = 64;
@@ -154,10 +154,16 @@ impl<'a> Parser<'a> {
             }
             Tok::Char('\'') => {
                 self.i += 1;
-                match out.last_mut() {
+                match out.last_mut().filter(|l| !l.starts_with(COLOR)) {
                     Some(last) => last.push('\''),
                     None => out.push("'".into()),
                 }
+                return Ok(());
+            }
+            Tok::Cmd(st, e) if self.cmd_name(st, e) == "color" => {
+                self.i = e;
+                let color = self.color()?;
+                out.push(format!("{COLOR}{}", color.unwrap_or_default()));
                 return Ok(());
             }
             Tok::Cmd(st, e) if self.cmd_name(st, e) == "\\" => {
@@ -236,7 +242,7 @@ impl<'a> Parser<'a> {
             Tok::Eof => Err("missing argument".into()),
             Tok::Char('{') => {
                 self.i += 1;
-                Ok(self.seq(&End::Brace)?.join(" "))
+                Ok(join(&self.seq(&End::Brace)?))
             }
             Tok::Char('}') => Err("missing argument".into()),
             Tok::Char(c) if c.is_ascii_digit() => {
@@ -258,7 +264,7 @@ impl<'a> Parser<'a> {
         self.skip_ws();
         if self.s.get(self.i) == Some(&b'[') {
             self.i += 1;
-            return Ok(Some(self.seq(&End::Bracket)?.join(" ")));
+            return Ok(Some(join(&self.seq(&End::Bracket)?)));
         }
         Ok(None)
     }
@@ -317,7 +323,7 @@ impl<'a> Parser<'a> {
 
     fn char_atom(&mut self, c: char) -> Result<String, String> {
         Ok(match c {
-            '{' => self.seq(&End::Brace)?.join(" "),
+            '{' => join(&self.seq(&End::Brace)?),
             c if c.is_ascii_digit() => {
                 let mut s = String::from(c);
                 while let Some(&d) = self.s.get(self.i) {
@@ -481,12 +487,15 @@ impl<'a> Parser<'a> {
             }
             "begin" => self.environment(),
             "color" | "textcolor" => {
-                let _ = self.raw_group()?;
-                if name == "textcolor" {
-                    let a = self.arg()?;
-                    return Ok(Some(Atom::new(a)));
+                let color = self.color()?;
+                if name == "color" {
+                    return Ok(None);
                 }
-                Ok(None)
+                let a = self.arg()?;
+                Ok(Some(Atom::new(match color {
+                    Some(c) => colored(&c, &a),
+                    None => a,
+                })))
             }
             "boxed" => {
                 let a = self.arg()?;
@@ -578,6 +587,25 @@ impl<'a> Parser<'a> {
         })))
     }
 
+    fn color(&mut self) -> Result<Option<String>, String> {
+        self.skip_ws();
+        let mut model = "";
+        if self.s.get(self.i) == Some(&b'[')
+            && let Some(p) = self.src[self.i..].find(']')
+        {
+            model = &self.src[self.i + 1..self.i + p];
+            self.i += p + 1;
+        }
+        let value = self.raw_group()?.trim();
+        if model.is_empty()
+            && value == "black"
+            && self.src.matches("color").count() > self.src.matches("black").count()
+        {
+            return Ok(Some("black".into()));
+        }
+        Ok(typst_color(model.trim(), value))
+    }
+
     fn upright(&mut self, name: &str) -> Result<Option<Atom>, String> {
         let star = name == "operatorname" && self.s.get(self.i) == Some(&b'*');
         if star {
@@ -597,13 +625,13 @@ impl<'a> Parser<'a> {
 
     fn left_right(&mut self) -> Result<Option<Atom>, String> {
         let open = self.delim()?;
-        let body = self.seq(&End::Right)?;
+        let body = join(&self.seq(&End::Right)?);
         let close = self.delim()?;
         let mut parts: Vec<String> = Vec::new();
         if !open.is_empty() {
             parts.push(open);
         }
-        parts.extend(body);
+        parts.push(body);
         if !close.is_empty() {
             parts.push(close);
         }
@@ -716,7 +744,7 @@ impl<'a> Parser<'a> {
             let _ = self.raw_group()?;
         }
         let mut rows: Vec<Vec<Vec<String>>> = vec![vec![Vec::new()]];
-        let mut gap = None;
+        let mut gaps = Vec::new();
         loop {
             match self.peek() {
                 Tok::Eof if brace => return Err("missing `}`".into()),
@@ -741,7 +769,8 @@ impl<'a> Parser<'a> {
                         && self.s.get(self.i) == Some(&b'[')
                         && let Some(p) = self.src[self.i..].find(']')
                     {
-                        gap = gap.or_else(|| length(&self.src[self.i + 1..self.i + p]).ok());
+                        let gap = length(&self.src[self.i + 1..self.i + p]);
+                        gaps.extend(gap.map(|g| (rows.len(), g)));
                         self.i += p + 1;
                     }
                     rows.push(vec![Vec::new()]);
@@ -778,10 +807,11 @@ impl<'a> Parser<'a> {
         if rows.len() > 1 && rows.last().is_some_and(|r| r.len() == 1 && r[0].is_empty()) {
             rows.pop();
         }
-        let cell = |c: &Vec<String>| c.join(" ");
+        let gap = gaps.into_iter().find(|(row, _)| *row < rows.len());
+        let cell = |c: &Vec<String>| join(c);
         let gap_arg = |name: &str| {
             gap.as_ref()
-                .map_or_else(String::new, |g| format!("{name}: #(0.2em + {g}), "))
+                .map_or_else(String::new, |(_, g)| format!("{name}: #(0.2em + {g}), "))
         };
         let text = if let Some(delim) = matrix_delim {
             let body: Vec<String> = rows
@@ -829,6 +859,93 @@ fn negated(a: &str) -> String {
         }
         t => format!("cancel({t})"),
     }
+}
+
+const COLOR: char = '\0';
+
+fn colored(color: &str, body: &str) -> String {
+    format!("#text(fill: {color}, ${body}$)")
+}
+
+fn join(toks: &[String]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    let mut color = "";
+    let mut flush = |run: &mut Vec<&str>, color: &str| {
+        if !run.is_empty() {
+            let body = std::mem::take(run).join(" ");
+            out.push(if color.is_empty() {
+                body
+            } else {
+                colored(color, &body)
+            });
+        }
+    };
+    for t in toks {
+        if let Some(next) = t.strip_prefix(COLOR) {
+            flush(&mut run, color);
+            color = next;
+        } else if !color.is_empty() && matches!(t.as_str(), "&" | "\\") {
+            flush(&mut run, color);
+            run.push(t);
+            flush(&mut run, "");
+        } else {
+            run.push(t);
+        }
+    }
+    flush(&mut run, color);
+    out.join(" ")
+}
+
+fn typst_color(model: &str, value: &str) -> Option<String> {
+    let rgb = |v: [f64; 3]| {
+        let [r, g, b] = v.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        format!("rgb({r}, {g}, {b})")
+    };
+    let parts = |scale: f64| -> Option<[f64; 3]> {
+        let v: Vec<f64> = value
+            .split(',')
+            .map(|p| p.trim().parse::<f64>().map(|c| c / scale))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        v.try_into().ok()
+    };
+    let hex = |h: &str| {
+        let n = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6)?;
+        let [_, r, g, b] = n.to_be_bytes();
+        Some(format!("rgb({r}, {g}, {b})"))
+    };
+    match model {
+        "HTML" => return hex(value),
+        "RGB" => return parts(255.0).map(rgb),
+        "rgb" => return parts(1.0).map(rgb),
+        "gray" => return value.parse().ok().map(|g| rgb([g; 3])),
+        _ => {}
+    }
+    if let Some(h) = value.strip_prefix('#') {
+        return hex(h);
+    }
+    Some(rgb(match value {
+        "red" => [1.0, 0.0, 0.0],
+        "green" => [0.0, 1.0, 0.0],
+        "blue" => [0.0, 0.0, 1.0],
+        "cyan" => [0.0, 1.0, 1.0],
+        "magenta" => [1.0, 0.0, 1.0],
+        "yellow" => [1.0, 1.0, 0.0],
+        "white" => [1.0; 3],
+        "gray" => [0.5; 3],
+        "darkgray" => [0.25; 3],
+        "lightgray" => [0.75; 3],
+        "brown" => [0.75, 0.5, 0.25],
+        "lime" => [0.75, 1.0, 0.0],
+        "olive" => [0.5, 0.5, 0.0],
+        "orange" => [1.0, 0.5, 0.0],
+        "pink" => [1.0, 0.75, 0.75],
+        "purple" => [0.75, 0.0, 0.25],
+        "teal" => [0.0, 0.5, 0.5],
+        "violet" => [0.5, 0.0, 0.5],
+        _ => return None,
+    }))
 }
 
 fn length(raw: &str) -> Result<String, String> {
@@ -1368,6 +1485,15 @@ mod tests {
     }
 
     #[test]
+    fn a_row_gap_after_the_last_row_adds_nothing() {
+        assert_eq!(
+            c(r"\begin{matrix} a \\ b \\[10pt] \end{matrix}"),
+            c(r"\begin{matrix} a \\ b \end{matrix}")
+        );
+        assert!(c(r"\begin{matrix} a \\[2pt] b \\[9pt] \end{matrix}").contains("2pt"));
+    }
+
+    #[test]
     fn one_sided_phantoms() {
         assert_eq!(c("\\phantom{x}"), "#hide($x$)");
         assert_eq!(c("\\mathstrut"), "#hide($paren.l$)");
@@ -1481,7 +1607,6 @@ mod tests {
             c("\\mathit{x}\\mathsf{A}\\mathtt{t}\\boldsymbol{\\mu}"),
             "italic(x) sans(A) mono(t) bold(mu)"
         );
-        assert_eq!(c("\\color{red}{x} + \\textcolor{blue}{y}"), "x + y");
         assert_eq!(
             c("\\left. \\frac{a}{b} \\right|_0"),
             "lr(frac(a, b) bar.v)_(0)"
@@ -1551,5 +1676,47 @@ mod tests {
         assert!(latex_to_typst(&deep).is_err());
         let deep = "\\frac".repeat(5000);
         let _ = latex_to_typst(&deep);
+    }
+
+    #[test]
+    fn colours_reach_typst_with_the_scope_latex_gives_them() {
+        let red = |b: &str| format!("#text(fill: rgb(255, 0, 0), ${b}$)");
+        assert_eq!(
+            c(r"a + \textcolor{red}{x}^2"),
+            format!("a + {}^(2)", red("x"))
+        );
+        assert_eq!(c(r"a \color{red} x + y"), format!("a {}", red("x + y")));
+        assert_eq!(c(r"{\color{red} x} y"), format!("{} y", red("x")));
+        assert_eq!(
+            c(r"\color{red} x \color{black} y"),
+            format!("{} #text(fill: black, $y$)", red("x"))
+        );
+        assert_eq!(
+            c(r"\textcolor{red}{x \textcolor{black}{y}}"),
+            red("x #text(fill: black, $y$)")
+        );
+        assert_eq!(c(r"\textcolor{black}{x} + \color{black} y"), "x + y");
+        assert_eq!(
+            c(r"\color{red} x \color{blue} y"),
+            format!("{} #text(fill: rgb(0, 0, 255), $y$)", red("x"))
+        );
+        assert_eq!(
+            c(r"\begin{pmatrix} \color{red} a & b \\ c & d \end{pmatrix}"),
+            format!("mat(delim: \"(\", {}, b; c, d)", red("a"))
+        );
+        assert_eq!(
+            c(r"\color{red} a &= b \\ c"),
+            format!("{} & {} \\ {}", red("a"), red("= b"), red("c"))
+        );
+        for same in [
+            r"\textcolor{#ff0000}{x}",
+            r"\textcolor[HTML]{FF0000}{x}",
+            r"\textcolor[RGB]{255, 0, 0}{x}",
+            r"\textcolor[rgb]{1,0,0}{x}",
+        ] {
+            assert_eq!(c(same), red("x"), "{same}");
+        }
+        assert_eq!(c(r"\textcolor{mycolour}{x} + \color{mycolour} y"), "x + y");
+        assert_eq!(c(r"\color{red}"), "");
     }
 }

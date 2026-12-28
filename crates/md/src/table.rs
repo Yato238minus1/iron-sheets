@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -528,6 +529,52 @@ pub fn format(text: &str, t: &Table) -> Edits {
     rebuild(text, t, &grid(text, t), &t.aligns, None)
 }
 
+fn tsv_rows(clip: &str) -> Vec<Vec<Cow<'_, str>>> {
+    let mut rows = vec![Vec::new()];
+    let mut rest = clip;
+    loop {
+        let (cell, end) = quoted_cell(rest).unwrap_or_else(|| {
+            let end = rest.find(['\t', '\n']).unwrap_or(rest.len());
+            let cell = &rest[..end];
+            (Cow::Borrowed(cell.strip_suffix('\r').unwrap_or(cell)), end)
+        });
+        if let Some(r) = rows.last_mut() {
+            r.push(cell);
+        }
+        match rest.as_bytes().get(end) {
+            None => return rows,
+            Some(b'\n') => rows.push(Vec::new()),
+            Some(_) => {}
+        }
+        rest = &rest[end + 1..];
+    }
+}
+
+fn quoted_cell(s: &str) -> Option<(Cow<'_, str>, usize)> {
+    let body = s.strip_prefix('"')?;
+    let mut from = 0;
+    let close = loop {
+        let q = from + body[from..].find('"')?;
+        if body.as_bytes().get(q + 1) != Some(&b'"') {
+            break q;
+        }
+        from = q + 2;
+    };
+    let after = &body[close + 1..];
+    let cr = usize::from(after.starts_with("\r\n"));
+    let cell = &body[..close];
+    if !(after.is_empty() || after[cr..].starts_with(['\t', '\n']))
+        || !cell.contains(['"', '\n', '\t'])
+    {
+        return None;
+    }
+    let cell = cell.replace("\"\"", "\"").replace("\r\n", "\n");
+    Some((
+        Cow::Owned(cell.trim().replace('\n', "<br>")),
+        close + 2 + cr,
+    ))
+}
+
 pub fn paste(text: &str, t: &Table, at: usize, clip: &str) -> Edits {
     let clip = clip.trim_end_matches(['\n', '\r']);
     if !clip.contains(['\t', '\n']) {
@@ -541,13 +588,9 @@ pub fn paste(text: &str, t: &Table, at: usize, clip: &str) -> Edits {
     let r0 = if r == t.delim { 1 } else { gi(t, r) };
     let mut g = grid(text, t);
     let mut aligns = t.aligns.clone();
-    let lines: Vec<&str> = clip
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .collect();
     let mut last = (r0, c);
-    for (i, l) in lines.iter().enumerate() {
-        for (k, v) in l.split('\t').enumerate() {
+    for (i, l) in tsv_rows(clip).iter().enumerate() {
+        for (k, v) in l.iter().enumerate() {
             let (gr, gc) = (r0 + i, c + k);
             while g.len() <= gr {
                 g.push(vec![String::new(); aligns.len()]);

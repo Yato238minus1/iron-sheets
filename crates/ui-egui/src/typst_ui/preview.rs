@@ -9,7 +9,7 @@ use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tabs::Tab;
 use iron_sheets_core::FileKind;
 use iron_sheets_typst::{
-    Anchor, DocSnapshot, Engine, ExportFormat, PageState, PdfStandardChoice, SourceTarget,
+    Anchor, DocSnapshot, Engine, ExportFormat, PageState, PdfStandardChoice, SourceTarget, Stamp,
 };
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -80,6 +80,8 @@ struct TabView {
     offset: f32,
     shown: u64,
     moved: bool,
+    looked: Option<(u64, Instant)>,
+    again: Option<Receiver<Option<PathBuf>>>,
 }
 
 impl TabView {
@@ -104,6 +106,18 @@ impl TabView {
             offset: 0.0,
             shown: 0,
             moved: false,
+            looked: None,
+            again: None,
+        }
+    }
+
+    fn set_main(&mut self, main: Result<PathBuf, Receiver<Option<PathBuf>>>) {
+        self.main = main;
+        self.moved = true;
+        self.map_key = None;
+        #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+        {
+            self.sync = None;
         }
     }
 
@@ -120,12 +134,16 @@ impl TabView {
     }
 }
 
+type Stamped = (PathBuf, Option<Stamp>);
+
 struct Shared {
     id: u64,
     fed: Option<(u64, std::time::SystemTime)>,
     seen: FxHashMap<PathBuf, (u64, bool)>,
     disk: FxHashMap<PathBuf, std::time::SystemTime>,
     stale: bool,
+    disk_seen: u64,
+    check: Option<Receiver<Vec<Stamped>>>,
     md_lines: Option<Vec<u32>>,
     last: Option<u64>,
     parked: Option<TabView>,
@@ -139,6 +157,7 @@ struct Env<'a> {
     indexer: &'a iron_sheets_core::index::Indexer,
     config: &'a iron_sheets_core::config::AppConfig,
     waker: &'a Arc<dyn crate::platform::Waker>,
+    disk_events: u64,
 }
 
 impl Shared {
@@ -149,10 +168,52 @@ impl Shared {
         }
     }
 
+    fn changed_on_disk(
+        &mut self,
+        main: &Path,
+        env: &Env,
+        fed: (u64, std::time::SystemTime),
+    ) -> bool {
+        let snap = env.engine.document(self.id).filter(|s| s.version == fed.0);
+        let Some(snap) = snap else {
+            self.check = None;
+            return false;
+        };
+        let found = match self.check.as_ref().map(Receiver::try_recv) {
+            Some(Err(crossbeam_channel::TryRecvError::Empty)) => return false,
+            Some(Ok(found)) => found,
+            _ => Vec::new(),
+        };
+        self.check = None;
+        let buffers = self.md_lines.is_none();
+        let from_buffer = |p: &Path| {
+            let open = env.docs.get(p);
+            open.is_some_and(|d| p == main || (buffers && d.kind == FileKind::Typst))
+        };
+        let mut new = false;
+        for (p, now) in found {
+            if from_buffer(&p) {
+                continue;
+            }
+            new |= match (snap.stamps.get(&p), now) {
+                (Some(then), now) => *then != now,
+                (None, Some((at, _))) => at > fed.1 && self.disk.insert(p, at) != Some(at),
+                _ => false,
+            };
+        }
+        if !new && self.disk_seen != env.disk_events {
+            self.disk_seen = env.disk_events;
+            let paths = snap.files.keys().filter(|p| !from_buffer(p));
+            self.check = Some(check_files(paths.cloned().collect(), env.waker.clone()));
+        }
+        new
+    }
+
     fn changed(&mut self, main: &Path, env: &Env) -> Option<Option<Instant>> {
-        let Some((_, fed_at)) = self.fed else {
+        let Some(fed) = self.fed else {
             return Some(None);
         };
+        let fed_at = fed.1;
         let snap = env.engine.document(self.id);
         let used = |p: &Path| p == main || snap.as_ref().is_none_or(|s| s.files.contains_key(p));
         let mut last = None;
@@ -183,6 +244,9 @@ impl Shared {
         }
         if last.is_some() {
             return Some(last);
+        }
+        if self.changed_on_disk(main, env, fed) {
+            return Some(None);
         }
         let open = |p: &Path| env.docs.get(p).is_some();
         self.seen
@@ -357,6 +421,7 @@ pub struct TypstPreview {
     views: FxHashMap<u64, TabView>,
     docs: FxHashMap<PathBuf, Shared>,
     next_doc: u64,
+    disk_events: u64,
     md: MdFeed,
     export: Export,
     #[cfg(all(feature = "pdf", feature = "pdf-view"))]
@@ -483,6 +548,38 @@ pub fn line_col_to_byte(text: &str, line: u32, column: u32) -> usize {
             .map_or(line_text.len(), |(i, _)| i)
 }
 
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+fn is_typst(path: &Path) -> bool {
+    FileKind::from_path(path) == FileKind::Typst
+}
+
+fn look_up(path: &Path, env: &Env) -> Receiver<Option<PathBuf>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let (path, index, waker) = (path.to_path_buf(), env.indexer.index(), env.waker.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(iron_sheets_core::typst_main::find_main_in(&index, &path));
+        waker.wake();
+    });
+    rx
+}
+
+fn check_files(
+    paths: Vec<PathBuf>,
+    waker: Arc<dyn crate::platform::Waker>,
+) -> Receiver<Vec<Stamped>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let stamps = paths.into_iter().map(|p| {
+            let s = iron_sheets_typst::file_stamp(&p);
+            (p, s)
+        });
+        let _ = tx.send(stamps.collect());
+        waker.wake();
+    });
+    rx
+}
+
 fn root_for(workspace: &iron_sheets_core::workspace::Workspace, path: &Path) -> Option<PathBuf> {
     workspace
         .root_of(path)
@@ -491,6 +588,10 @@ fn root_for(workspace: &iron_sheets_core::workspace::Workspace, path: &Path) -> 
 }
 
 impl TypstPreview {
+    pub fn fs_changed(&mut self) {
+        self.disk_events += 1;
+    }
+
     pub fn doc_id(&self, tab: u64) -> Option<u64> {
         let main = self.views.get(&tab)?.main.as_ref().ok()?;
         self.docs.get(main).map(|s| s.id)
@@ -518,16 +619,43 @@ impl TypstPreview {
         kind: FileKind,
         env: &Env,
     ) -> Result<PathBuf, Receiver<Option<PathBuf>>> {
-        if let Some(main) = self.known_main(path, kind, env.engine) {
-            return Ok(main);
+        match self.known_main(path, kind, env.engine) {
+            Some(main) => Ok(main),
+            None => Err(look_up(path, env)),
         }
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        let (path, index, waker) = (path.to_path_buf(), env.indexer.index(), env.waker.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(iron_sheets_core::typst_main::find_main_in(&index, &path));
-            waker.wake();
-        });
-        Err(rx)
+    }
+
+    fn look_again(&mut self, tab: u64, env: &Env) -> Option<Duration> {
+        let v = self.views.get_mut(&tab)?;
+        if !is_typst(&v.path) {
+            return None;
+        }
+        let now = env.indexer.index().try_read()?.changes();
+        let (seen, at) = *v.looked.get_or_insert((now, Instant::now()));
+        if v.main.as_ref().ok()? != &v.path {
+            return None;
+        }
+        if let Some(rx) = &v.again {
+            let found = match rx.try_recv() {
+                Err(crossbeam_channel::TryRecvError::Empty) => return None,
+                r => r.ok().flatten().filter(|m| *m != v.path),
+            };
+            v.again = None;
+            if let Some(main) = found {
+                v.set_main(Ok(main));
+                return None;
+            }
+        }
+        if seen == now {
+            return None;
+        }
+        let wait = LOOK_AGAIN.saturating_sub(at.elapsed());
+        if !wait.is_zero() {
+            return Some(wait);
+        }
+        v.looked = Some((now, Instant::now()));
+        v.again = Some(look_up(&v.path, env));
+        None
     }
 
     fn lost_main(&self, main: &Path, env: &Env) -> bool {
@@ -584,15 +712,10 @@ impl TypstPreview {
         {
             let found = self.main_of(&v.path, FileKind::Typst, env);
             if let Some(v) = self.views.get_mut(&tab) {
-                v.main = found;
-                v.moved = true;
-                v.map_key = None;
-                #[cfg(all(feature = "pdf", feature = "pdf-view"))]
-                {
-                    v.sync = None;
-                }
+                v.set_main(found);
             }
         }
+        let again = self.look_again(tab, env);
         let Some(view) = self.views.get_mut(&tab) else {
             return Ok(None);
         };
@@ -610,6 +733,8 @@ impl TypstPreview {
                     seen: FxHashMap::default(),
                     disk: FxHashMap::default(),
                     stale: false,
+                    disk_seen: self.disk_events,
+                    check: None,
                     md_lines: None,
                     last: None,
                     parked: None,
@@ -618,7 +743,8 @@ impl TypstPreview {
             );
         }
         match self.docs.get_mut(main) {
-            Some(s) => s.feed(main, env, &mut self.md, debounce),
+            Some(s) => (s.feed(main, env, &mut self.md, debounce))
+                .map(|wait| wait.into_iter().chain(again).min()),
             None => Ok(None),
         }
     }
@@ -676,6 +802,7 @@ impl TypstPreview {
             indexer,
             config,
             waker,
+            disk_events: self.disk_events,
         };
         self.open_view(tab_id, doc, &env);
         match self.feed_tab(tab_id, &env, DEBOUNCE) {
@@ -1456,6 +1583,7 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
         indexer: &state.indexer,
         config: &state.config,
         waker: &state.waker,
+        disk_events: me.disk_events,
     };
     for (main, s) in &mut me.docs {
         s.stale |= s.changed(main, &env).is_some();
@@ -1720,6 +1848,7 @@ fn start_export(
         indexer: &state.indexer,
         config: &state.config,
         waker,
+        disk_events: me.disk_events,
     };
     me.open_view(tab_id, doc, &env);
     if me.feed_tab(tab_id, &env, Duration::ZERO).is_err() {

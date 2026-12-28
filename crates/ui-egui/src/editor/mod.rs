@@ -752,7 +752,7 @@ fn tree_drop(
             None => state.indexer.index().try_read().map(|ix| {
                 let (mut paths, mut links) = (Vec::new(), Vec::new());
                 for d in &dragged {
-                    if let Some(l) = wiki_model::dropped_link(&ix, d) {
+                    if let Some(l) = wiki_model::dropped_link(&ix, d, &path) {
                         paths.push(d.clone());
                         links.push(l);
                     }
@@ -805,7 +805,7 @@ fn tree_drop(
         .indexer
         .index()
         .try_read()
-        .map(|ix| wiki_model::dropped_link(&ix, &dropped));
+        .map(|ix| wiki_model::dropped_link(&ix, &dropped, &path));
     let Some(link) = link else {
         return state
             .status

@@ -260,7 +260,7 @@ pub(crate) fn display_blocks(text: &str) -> Vec<DisplayBlock> {
     if memchr::memmem::find(text.as_bytes(), b"$$").is_none() {
         return out;
     }
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence: Option<(u8, usize, usize)> = None;
     let mut open: Option<(u32, usize, usize, usize)> = None;
     let mut ls = 0usize;
     for (n, raw) in text.split('\n').enumerate() {
@@ -289,17 +289,50 @@ pub(crate) fn display_blocks(text: &str) -> Vec<DisplayBlock> {
         let t = line.trim_start();
         let indent = line.len() - t.len();
         let run = |c: u8| t.bytes().take_while(|&b| b == c).count();
-        if let Some((c, len)) = fence {
+        if fence.is_some_and(|f| !t.is_empty() && columns(&line[..indent]) < f.2) {
+            fence = None;
+        }
+        if let Some((c, len, _)) = fence {
             if run(c) >= len && t[run(c)..].trim().is_empty() {
                 fence = None;
             }
-        } else if let Some(c) = b"`~".iter().copied().find(|&c| run(c) >= 3) {
-            fence = Some((c, run(c)));
+        } else if let Some((c, len, at)) = fence_open(t) {
+            let content = if at == 0 {
+                0
+            } else {
+                columns(&line[..indent + at])
+            };
+            fence = Some((c, len, content));
         } else if t.starts_with("$$") && !t[2..].contains("$$") {
             open = Some((n, start, indent, start + indent + 2));
         }
     }
     out
+}
+
+fn columns(s: &str) -> usize {
+    s.bytes()
+        .fold(0, |n, b| if b == b'\t' { n / 4 * 4 + 4 } else { n + 1 })
+}
+
+fn fence_open(line: &str) -> Option<(u8, usize, usize)> {
+    let mut t = line;
+    loop {
+        let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+        let marker = match t.as_bytes().get(digits)? {
+            b'-' | b'*' | b'+' if digits == 0 => 1,
+            b'.' | b')' if (1..10).contains(&digits) => digits + 1,
+            _ => break,
+        };
+        let rest = &t[marker..];
+        if !rest.starts_with([' ', '\t']) {
+            break;
+        }
+        t = rest.trim_start();
+    }
+    let c = *t.as_bytes().first().filter(|c| b"`~".contains(c))?;
+    let len = t.bytes().take_while(|&b| b == c).count();
+    (len >= 3 && (c == b'~' || !t[len..].contains('`'))).then_some((c, len, line.len() - t.len()))
 }
 
 pub(crate) fn unmask(s: &str) -> Cow<'_, str> {
@@ -327,6 +360,46 @@ mod tests {
         mask_relaxed(s)
             .unwrap_or_else(|| s.to_owned())
             .replace(MASK as char, "_")
+    }
+
+    #[test]
+    fn a_fence_opened_on_a_list_marker_line_hides_its_dollars() {
+        let found =
+            |s: &str| -> Vec<String> { display_blocks(s).into_iter().map(|b| b.source).collect() };
+        let after = "\n\n$$\nx\n$$\n";
+        for open in ["- ```sh", "1. ~~~", "* - ```"] {
+            let s = format!(
+                "{open}\n    $$\n    echo\n    {}{after}",
+                open[open.len() - 3..].replace("`sh", "```")
+            );
+            assert_eq!(found(&s), ["x"], "{s:?}");
+        }
+        assert_eq!(found("- ```a``` b\n$$\nw\n$$\n"), ["w"], "inline code");
+        assert_eq!(found("- item\n  $$\n  y\n  $$\n"), ["y"]);
+        assert_eq!(
+            found("-```\n$$\nz\n$$\n"),
+            ["z"],
+            "no marker without a blank"
+        );
+    }
+
+    #[test]
+    fn an_unclosed_fence_on_a_list_line_ends_with_its_item() {
+        let found =
+            |s: &str| -> Vec<String> { display_blocks(s).into_iter().map(|b| b.source).collect() };
+        for s in [
+            "- ```sh\n  $$\n\n  echo\nback\n\n$$\nx\n$$\n",
+            "- ```sh\n  echo\n$$\nx\n$$\n",
+            "10. ~~~\n    $$\n- next\n\n$$\nx\n$$\n",
+        ] {
+            assert_eq!(found(s), ["x"], "{s:?}");
+        }
+        assert_eq!(
+            found("-\t```\n\t$$\n\ta\n\t$$\n\t```\n$$\nx\n$$\n"),
+            ["x"],
+            "a tab reaches the content"
+        );
+        assert!(found("```\n$$\nx\n$$\n").is_empty(), "a plain one runs on");
     }
 
     #[test]

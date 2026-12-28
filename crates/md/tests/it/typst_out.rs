@@ -126,11 +126,44 @@ fn table() {
 }
 
 #[test]
+fn links_to_a_heading_of_the_same_note_reach_it() {
+    let t = body("[[#Two x]] [[#two *x*|b]] [[#Gone]] [c](#one)\n\n# One\n\n# Two *x*\n\n# One\n");
+    assert!(t.contains("#link(<md-h-2>)["), "{t}");
+    assert!(t.contains("#link(<md-h-2>)[b];"), "{t}");
+    assert!(t.contains("#link(<md-h-1>)[c];"), "{t}");
+    assert_eq!(t.matches("[One]<md-h-1>\n").count(), 1, "first of two: {t}");
+    assert!(t.ends_with("[One];"), "{t}");
+    assert_eq!(t.matches("#link").count(), 3, "{t}");
+    let t = body("[[#A]] [[#B]]\n\n<ul><li><h2>A</h2></li><li><h2>B</h2></li></ul>\n");
+    assert_eq!(t.matches("[A]<md-h-1>").count(), 1, "{t}");
+    assert_eq!(t.matches("[B]<md-h-2>").count(), 1, "{t}");
+    let r = run("[[#A]]\n\n> # A\n\nend *x*\n", false);
+    let end = r.lines.iter().find(|l| l.0 == 4).expect("line");
+    assert!(r.source[end.1..].starts_with("end"), "{:?}", r.lines);
+}
+
+#[test]
+fn a_header_that_opens_a_footnote_is_not_repeated() {
+    let t = body("|a[^1]|b|\n|-|-|\n|c|d[^1]|\n\n[^1]: N.\n");
+    assert!(
+        t.contains("table.header(repeat: false, [a#footnote[N.]<md-fn-0>]"),
+        "{t}"
+    );
+    let t = body("|a|b|\n|-|-|\n|c[^1]|d|\n\n[^1]: N.\n");
+    assert!(t.contains("table.header([a]"), "{t}");
+}
+
+#[test]
 fn rule_footnote_html_frontmatter() {
     assert_eq!(body("a\n\n---\n\nb"), "a\n\n#line(length: 100%);\n\nb");
     assert_eq!(
         body("x[^1] y\n\n[^1]: The *note*."),
-        "x#footnote[The #emph[note];.]; y"
+        "x#footnote[The #emph[note];.]<md-fn-0> y"
+    );
+    assert_eq!(
+        body("x[^1] y[^b] z[^1]\n\n[^1]: One.\n\n[^b]: Two."),
+        "x#footnote[One.]<md-fn-0> y#footnote[Two.]<md-fn-1> z#footnote(<md-fn-0>);",
+        "one note, one number"
     );
     assert_eq!(body("---\ntitle: x\n---\n\ntext"), "text");
     assert_eq!(body("<!-- c -->\n\ntext"), "text");

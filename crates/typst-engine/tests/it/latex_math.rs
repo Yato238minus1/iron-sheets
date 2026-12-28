@@ -39,6 +39,8 @@ pub const FORMULAS: &[&str] = &[
     "\\forall x \\exists y : x < y",
     "\\hbar \\omega \\ell \\infty \\emptyset",
     "\\color{red} x + y",
+    "\\begin{aligned} \\color{red} a &= \\color{blue} b \\\\ c &= \\textcolor[HTML]{00AA00}{d}^2 \\end{aligned}",
+    "\\left( \\color{teal} \\frac{a}{b} \\right)_1 \\color{red} a &= b \\\\ &= c",
     "\\boxed{a = b}",
     "x \\pmod{n} + y \\bmod n",
     "\\overset{!}{=} \\underset{x}{\\min}",
@@ -91,6 +93,52 @@ fn every_formula_compiles() {
         }
     }
     assert!(bad.is_empty(), "failed:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn coloured_parts_are_drawn_in_their_colour_and_keep_the_layout() {
+    let shared = Arc::new(Shared::new());
+    let render = |f: &str| match render_one(&shared, &job(f, true, true), 1) {
+        Ok(m) => m,
+        Err(e) => panic!("{f}: {e}"),
+    };
+    let ink = |m: &iron_sheets_typst::MathImage, red: bool| {
+        m.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 200 && (p[0] > 200 && p[1] < 60) == red)
+            .count()
+    };
+    let plain = render(r"a + \sum_{i=1}^n x = b");
+    assert_eq!(ink(&plain, true), 0);
+    for f in [
+        r"a \textcolor{red}{+ \sum_{i=1}^n x} = b",
+        r"a + {\color{red} \sum_{i=1}^n x} = b",
+        r"a + \color{red} \sum_{i=1}^n x \color{black} = b",
+    ] {
+        let m = render(f);
+        assert!(ink(&m, true) > 50 && ink(&m, false) > 50, "{f}");
+        assert_eq!(m.size_pt, plain.size_pt, "{f}");
+    }
+}
+
+#[test]
+fn black_inside_a_colour_is_the_text_colour() {
+    let shared = Arc::new(Shared::new());
+    let light = MathJob {
+        color: [250, 250, 250, 255],
+        ..job(r"\textcolor{red}{a \textcolor{black}{b}}", true, true)
+    };
+    let m = render_one(&shared, &light, 1).expect("renders");
+    let px = m.rgba.as_chunks::<4>().0;
+    let count = |f: fn(&[u8; 4]) -> bool| px.iter().filter(|p| p[3] > 200 && f(p)).count();
+    assert!(
+        count(|p| p[0] > 200 && p[1] > 200) > 20,
+        "b in the text colour"
+    );
+    assert!(count(|p| p[0] > 200 && p[1] < 60) > 20, "a in red");
+    assert_eq!(count(|p| p[0] < 60), 0, "nothing black");
 }
 
 #[test]

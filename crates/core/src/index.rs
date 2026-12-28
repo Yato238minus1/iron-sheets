@@ -165,6 +165,7 @@ pub struct Index {
     n_notes: usize,
     generation: u64,
     link_generation: u64,
+    changes: u64,
     backlink_cache: Mutex<Option<(u64, Arc<BacklinkMap>)>>,
     tag_cache: Mutex<Option<(u64, TagList)>>,
     path_cache: Mutex<Option<(u64, Arc<[PathBuf]>)>>,
@@ -315,6 +316,10 @@ impl Index {
         self.generation
     }
 
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
     pub fn link_generation(&self) -> u64 {
         self.link_generation
     }
@@ -420,6 +425,7 @@ impl Index {
 
     pub(crate) fn bump(&mut self) {
         self.generation += 1;
+        self.changes += 1;
     }
 
     fn restamp(&mut self, path: &Path, mtime_ms: u64, size: u64) {
@@ -428,6 +434,7 @@ impl Index {
         {
             slot.meta.mtime_ms = mtime_ms;
             slot.meta.size = size;
+            self.changes += 1;
         }
     }
 
@@ -2339,6 +2346,7 @@ impl Worker {
                         || guard.roots() != fresh.roots();
                     fresh.generation = guard.generation + 1;
                     fresh.link_generation = guard.link_generation + 1;
+                    fresh.changes = guard.changes + 1;
                     (notes_changed, std::mem::replace(&mut *guard, fresh))
                 };
                 self.pool.spawn(move || drop(old));

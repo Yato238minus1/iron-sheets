@@ -103,7 +103,7 @@ struct Picked {
     #[cfg(feature = "collab")]
     comment: bool,
     #[cfg(feature = "spell")]
-    add_word: Option<String>,
+    add_word: Option<(&'static str, String)>,
     #[cfg(feature = "plugins")]
     plugin_ctx: Option<(String, String, String, String)>,
 }
@@ -320,9 +320,9 @@ pub fn show(
         });
     }
     #[cfg(feature = "spell")]
-    if let Some(arg) = p.add_word.take() {
+    if let Some((id, arg)) = p.add_word.take() {
         state.commands.push(Command::Module {
-            id: "spell.add",
+            id,
             path: std::path::PathBuf::new(),
             arg,
         });
@@ -567,9 +567,9 @@ pub fn spell_fix(
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| spell_items(ui, !doc.read_only, &target, &mut p, focus_first));
     let refocus = p.op.is_some() || p.add_word.is_some() || (!open && esc);
-    if let Some(arg) = p.add_word.take() {
+    if let Some((id, arg)) = p.add_word.take() {
         state.commands.push(Command::Module {
-            id: "spell.add",
+            id,
             path: std::path::PathBuf::new(),
             arg,
         });
@@ -615,7 +615,11 @@ fn spell_items(
                 ui.add_enabled(false, egui::Button::new(tr("No suggestions")));
             }
             if item(ui, true, tr("Add to dictionary"), String::new()) {
-                p.add_word = Some(word.clone());
+                p.add_word = Some(("spell.add", word.clone()));
+            }
+            let label = tr("Add to workspace dictionary");
+            if item(ui, true, label, String::new()) {
+                p.add_word = Some(("spell.add_workspace", word.clone()));
             }
         }
         _ => {

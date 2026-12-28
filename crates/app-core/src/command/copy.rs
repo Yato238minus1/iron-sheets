@@ -119,6 +119,7 @@ pub(super) fn copy_into(
                 waker.wake();
                 return;
             }
+            ops::clear_leftovers(&out.dir);
             for p in paths {
                 let mut tick = |n| {
                     done.fetch_add(n, Ordering::Relaxed);
@@ -396,9 +397,9 @@ pub fn attachment_dir(
             None,
         ),
         AttachmentMode::Folder => {
-            let f = Path::new(cfg.attachment_folder.trim());
+            let f = crate::settings_model::expand_home(cfg.attachment_folder.trim());
             if f.is_absolute() {
-                (f.to_path_buf(), None)
+                (f, None)
             } else {
                 (
                     default,

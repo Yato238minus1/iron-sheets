@@ -52,6 +52,7 @@ pub use crate::math_hl::math_tokens;
 pub use crate::shared::EMBEDDED_FONTS;
 pub use crate::symbols::symbols;
 pub use crate::tolatex::typst_math_to_latex;
+pub use crate::world::{Stamp, file_stamp};
 
 #[doc(hidden)]
 pub mod internals {
@@ -163,6 +164,7 @@ pub struct DocSnapshot {
     pub diagnostics: Vec<Diagnostic>,
     pub anchors: Vec<Anchor>,
     pub files: Arc<FxHashMap<PathBuf, Vec<Anchor>>>,
+    pub stamps: Arc<FxHashMap<PathBuf, Option<Stamp>>>,
     pub no_main: bool,
     pub compile_ms: f32,
 }

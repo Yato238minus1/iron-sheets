@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.to_string())
@@ -211,9 +212,7 @@ fn copy_over_with(
     if !std::fs::metadata(from)?.is_file() || to.is_dir() {
         return Err(invalid("only a file can replace a file"));
     }
-    let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = format!(".{name}.{}.tmp", std::process::id());
-    let tmp = free_path(&to.with_file_name(tmp), false);
+    let tmp = temp_path(to);
     copy_file(from, &tmp, progress)?;
     let res = trash(to).and_then(|()| {
         rename(&tmp, to).map_err(|e| match restore_from_trash(to) {
@@ -320,23 +319,106 @@ pub fn copy_as(
     if is_dir && dir.starts_with(from) {
         return Err(invalid("cannot copy a folder into itself"));
     }
+    let tmp = temp_path(&dir.join(name));
+    if !is_dir {
+        copy_file(from, &tmp, progress)?;
+        return give_name(&tmp, dir, name, false).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        });
+    }
+    std::fs::create_dir(&tmp)?;
+    copy_tree(from, &tmp, &tmp, progress)
+        .and_then(|()| give_name(&tmp, dir, name, true))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&tmp);
+        })
+}
+
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+fn temp_owner(name: &str) -> Option<u32> {
+    let inner = name.strip_prefix('.')?.strip_suffix(".tmp")?;
+    let inner = match inner.strip_suffix(')').and_then(|n| n.rsplit_once(" (")) {
+        Some((n, k)) if k.bytes().all(|b| b.is_ascii_digit()) => n,
+        _ => inner,
+    };
+    let (n, pid) = inner.strip_suffix(".copy")?.rsplit_once('.')?;
+    pid.parse().ok().filter(|_| !n.is_empty())
+}
+
+fn touched_lately(path: &Path, now: SystemTime) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(path) else {
+        return true;
+    };
+    let age = m.modified().ok().and_then(|t| now.duration_since(t).ok());
+    age.is_none_or(|a| a < LEFTOVER_AGE)
+        || (m.is_dir()
+            && std::fs::read_dir(path).map_or(true, |rd| {
+                rd.flatten().any(|e| touched_lately(&e.path(), now))
+            }))
+}
+
+fn folder_clock(dir: &Path) -> io::Result<SystemTime> {
+    let probe = temp_path(&dir.join("clock"));
+    let time = std::fs::File::create_new(&probe)
+        .and_then(|mut f| f.write_all(b"x"))
+        .and_then(|()| std::fs::metadata(&probe)?.modified());
+    let _ = std::fs::remove_file(&probe);
+    time
+}
+
+pub fn clear_leftovers(dir: &Path) {
+    let foreign = |e: &std::fs::DirEntry| {
+        temp_owner(&e.file_name().to_string_lossy()).is_some_and(|pid| pid != std::process::id())
+    };
+    let rd = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let left: Vec<_> = rd.filter(foreign).collect();
+    if left.is_empty() {
+        return;
+    }
+    if let Ok(now) = folder_clock(dir) {
+        remove_old(&left, now);
+    }
+}
+
+fn remove_old(left: &[std::fs::DirEntry], now: SystemTime) {
+    for e in left.iter().filter(|e| !touched_lately(&e.path(), now)) {
+        let _ = match e.file_type() {
+            Ok(t) if t.is_dir() => std::fs::remove_dir_all(e.path()),
+            _ => std::fs::remove_file(e.path()),
+        };
+    }
+}
+
+fn temp_path(to: &Path) -> PathBuf {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let name: String = name.chars().take(40).collect();
+    let tmp = format!(".{name}.{}.copy.tmp", std::process::id());
+    free_path(&to.with_file_name(tmp), false)
+}
+
+fn give_name(tmp: &Path, dir: &Path, name: &str, is_dir: bool) -> io::Result<PathBuf> {
     for n in 1..10_000 {
         let to = dir.join(numbered(name, is_dir, n));
-        let res = if is_dir {
-            match std::fs::create_dir(&to) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => Err(e),
-                Ok(()) => copy_tree(from, &to, &to, progress).inspect_err(|_| {
-                    let _ = std::fs::remove_dir_all(&to);
-                }),
+        if is_dir {
+            if std::fs::symlink_metadata(&to).is_ok() {
+                continue;
             }
         } else {
-            match copy_file(from, &to, progress) {
+            match std::fs::File::create_new(&to) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                r => r,
+                r => drop(r?),
             }
+        }
+        return match std::fs::rename(tmp, &to) {
+            Err(e) => {
+                if !is_dir {
+                    let _ = std::fs::remove_file(&to);
+                }
+                Err(e)
+            }
+            Ok(()) => Ok(to),
         };
-        return res.map(|()| to);
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
@@ -385,6 +467,92 @@ mod tests {
         assert_eq!(std::fs::read_to_string(a.join("y.md")).unwrap(), "2");
         rename(&a.join("y.md"), &a.join("y.md")).unwrap();
         assert!(a.join("y.md").exists());
+    }
+
+    #[test]
+    fn a_copy_gets_its_name_only_when_it_is_complete() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, dst) = (
+            create_dir(t.path(), "src").unwrap(),
+            create_dir(t.path(), "dst").unwrap(),
+        );
+        std::fs::write(src.join("note.md"), "hello").unwrap();
+        let names = |d: &Path| -> Vec<String> {
+            std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        for (from, name) in [(src.join("note.md"), "note.md"), (src.clone(), "src")] {
+            let mut during = Vec::new();
+            copy_into(&from, &dst, &mut |_| during = names(&dst)).unwrap();
+            assert!(
+                during.iter().any(|n| n.ends_with(".tmp")) && !during.iter().any(|n| n == name),
+                "{during:?}"
+            );
+            assert!(names(&dst).iter().any(|n| n == name));
+        }
+        assert!(names(&dst).iter().all(|n| !n.ends_with(".tmp")));
+        let long = src.join(format!("{}.md", "n".repeat(250)));
+        std::fs::write(&long, "x").unwrap();
+        assert!(copy_into(&long, &dst, &mut |_| {}).is_ok());
+        std::fs::remove_file(&long).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dst.join("src").join("note.md")).unwrap(),
+            "hello"
+        );
+    }
+
+    #[test]
+    fn leftovers_of_an_interrupted_copy_go_and_nothing_else_does() {
+        let t = tempfile::tempdir().unwrap();
+        let at = |n: &str| t.path().join(n);
+        let old = SystemTime::now() - std::time::Duration::from_secs(25 * 3600);
+        let age = |p: &Path| std::fs::File::open(p).unwrap().set_modified(old).unwrap();
+        let other = std::process::id() + 1;
+        let foreign = |n: &str| at(&format!(".{n}.{other}.copy.tmp"));
+        let (left, folder, busy) = (foreign("note.md"), foreign("dir"), foreign("busy"));
+        let own = temp_path(&at("note.md"));
+        std::fs::write(&left, "half").unwrap();
+        std::fs::write(&own, "running").unwrap();
+        for d in [&folder, &busy] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("x"), "x").unwrap();
+            age(&d.join("x"));
+        }
+        std::fs::write(busy.join("now"), "x").unwrap();
+        let keep = [
+            ".note.md.12.tmp",
+            ".note.md.x.copy.tmp",
+            "note.12.copy.tmp",
+            ".note.md.12.copy.tmp.md",
+            ".12.copy.tmp",
+        ];
+        for k in keep {
+            std::fs::write(at(k), "mine").unwrap();
+            age(&at(k));
+        }
+        clear_leftovers(t.path());
+        assert!(left.exists(), "fresh");
+        for p in [&left, &folder, &busy, &own] {
+            age(p);
+        }
+        let entries: Vec<_> = std::fs::read_dir(t.path()).unwrap().flatten().collect();
+        remove_old(&entries, old + std::time::Duration::from_secs(60));
+        assert!(
+            left.exists() && folder.exists(),
+            "fresh by a clock a day behind"
+        );
+        clear_leftovers(t.path());
+        assert!(!left.exists() && !folder.exists());
+        assert!(own.exists(), "a copy of this process");
+        assert_eq!(
+            std::fs::read_dir(t.path()).unwrap().count(),
+            keep.len() + 2,
+            "the clock file is gone"
+        );
+        assert!(busy.exists(), "a file in it is fresh");
+        assert!(keep.iter().all(|k| at(k).exists()));
     }
 
     #[test]

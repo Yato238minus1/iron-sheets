@@ -261,7 +261,8 @@ fn undo_then_redo_is_identity_and_the_bound_holds() {
             ref_apply(&mut chars, &edits);
             doc.apply(to_tx(&edits, &offs, origin)).expect("valid");
             assert!(
-                doc.history.undo_bytes() <= 3000 || doc.history.undo_groups() == 1,
+                doc.history.undo_groups() <= 1
+                    || doc.history.undo_bytes() - doc.history.oldest_bytes() <= 3000,
                 "seed {seed}: bytes {}",
                 doc.history.undo_bytes()
             );
@@ -301,22 +302,65 @@ fn undo_then_redo_is_identity_and_the_bound_holds() {
 }
 
 #[test]
-fn an_oversized_edit_clears_the_history_instead_of_keeping_it() {
+fn an_edit_larger_than_the_bound_stays_undoable_while_typing_goes_on() {
     let mut doc = Doc::scratch("ab");
     doc.history = History::with_limits(4000, 10);
-    doc.apply(Transaction::one(0..0, "x", Origin::Command))
+    doc.apply(Transaction::one(0..0, "x".repeat(5000), Origin::Command))
         .expect("valid");
-    doc.apply(Transaction::one(1..3, "y".repeat(100), Origin::Replace))
+    let before = doc.text.clone();
+    doc.apply(Transaction::one(0..5000, "z".repeat(5000), Origin::Replace))
         .expect("valid");
-    assert_eq!(doc.history.undo_groups(), 2);
-    doc.apply(Transaction::one(1..101, "z".repeat(5000), Origin::Replace))
-        .expect("valid");
-    assert_eq!(
-        (doc.history.undo_groups(), doc.history.undo_bytes()),
-        (0, 0)
-    );
-    assert!(doc.undo().is_none());
-    assert_eq!(doc.text.len(), 5001);
+    assert_eq!(doc.history.undo_groups(), 1, "older steps make room");
+    for i in 0..3 {
+        doc.apply(Transaction::one(i..i, "a ", Origin::Command))
+            .expect("valid");
+    }
+    for _ in 0..3 {
+        assert!(doc.undo().is_some());
+    }
+    assert!(doc.undo().is_some(), "the replace-all itself");
+    assert_eq!(doc.text, before);
+    while doc.redo().is_some() {}
+    assert_eq!(doc.text.len(), 5008);
+}
+
+#[test]
+#[ignore = "measurement, run in release"]
+fn edit_cost_in_a_20mb_note() {
+    let line = "some words of a long note\n";
+    let text = line.repeat((20 << 20) / line.len());
+    for (name, carets, gap) in [
+        ("1 caret", 1usize, 0usize),
+        ("4 carets", 4, 26),
+        ("5 carets", 5, 26),
+        ("40 carets", 40, 26),
+        ("40 carets all over", 40, 500_000),
+    ] {
+        let mut doc = Doc::scratch(&text);
+        let mut t: Vec<_> = (0..41)
+            .map(|k| {
+                let edits = (0..carets)
+                    .map(|c| Edit {
+                        range: k + c * (gap + k)..k + c * (gap + k),
+                        insert: "x".into(),
+                    })
+                    .collect();
+                let tx = Transaction {
+                    edits,
+                    select: None,
+                    origin: Origin::Command,
+                };
+                let t = std::time::Instant::now();
+                doc.apply(tx).expect("valid");
+                t.elapsed()
+            })
+            .collect();
+        t.sort();
+        eprintln!(
+            "EDIT 20 MB, {name}: median {:.2?}, max {:.2?}",
+            t[20], t[40]
+        );
+    }
 }
 
 #[test]

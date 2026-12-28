@@ -573,6 +573,11 @@ impl History {
         self.undo_bytes
     }
 
+    #[cfg(test)]
+    pub(crate) fn oldest_bytes(&self) -> usize {
+        self.undo.front().map_or(0, |e| e.bytes)
+    }
+
     pub fn redo_bytes(&self) -> usize {
         self.redo_bytes
     }
@@ -600,10 +605,6 @@ impl History {
     ) {
         self.redo.clear();
         self.redo_bytes = 0;
-        if cost(&inverse) > self.max_bytes / 4 {
-            self.clear();
-            return;
-        }
         let typing = matches!(forward.origin, Origin::Typing | Origin::Remote(_));
         let breaks = forward
             .edits
@@ -777,16 +778,13 @@ impl History {
     }
 
     fn trim(&mut self) {
-        for (q, bytes) in [
-            (&mut self.undo, &mut self.undo_bytes),
-            (&mut self.redo, &mut self.redo_bytes),
-        ] {
-            while q.len() > self.max_groups || (*bytes > self.max_bytes && q.len() > 1) {
-                if let Some(e) = q.pop_front() {
-                    *bytes -= e.bytes;
-                    self.lost += 1;
-                }
+        while let Some(e) = self.undo.front() {
+            if self.undo.len() <= self.max_groups && self.undo_bytes - e.bytes <= self.max_bytes {
+                break;
             }
+            self.undo_bytes -= e.bytes;
+            self.undo.pop_front();
+            self.lost += 1;
         }
     }
 }

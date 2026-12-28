@@ -616,7 +616,7 @@ fn font_err(p: &std::path::Path, why: &str) -> String {
 }
 
 pub fn load_font_file(path: &str) -> Result<Arc<egui::FontData>, String> {
-    let p = std::path::Path::new(path.trim());
+    let p = &iron_sheets_app_core::settings_model::expand_home(path.trim());
     let meta = std::fs::metadata(p).map_err(|e| font_err(p, &e.to_string()))?;
     if !meta.is_file() || meta.len() > MAX_FONT_FILE {
         return Err(font_err(p, tr("not a file, or larger than 64 MB")));

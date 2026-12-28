@@ -181,13 +181,15 @@ fn typing_in_one_section_reuses_the_others() {
 
 #[test]
 fn an_empty_sub_bullet_stays_a_bullet_in_a_reused_section() {
-    let text = "# A\n\n- item\n  -\n- next\n\n# B\n\ntext\n";
-    let mut p = IncrementalParser::new();
-    check(&mut p, text, "first");
-    check(&mut p, &text.replace("text", "texts"), "edit below");
-    check(&mut p, &text.replace("next", "nexts"), "edit in the list");
-    assert_eq!(p.full_parses(), 1);
-    assert_eq!(p.parse(text).outline().count(), 2);
+    for marker in ["-", "*"] {
+        let text = format!("# A\n\n- item\n  {marker}\n- next\n\n# B\n\ntext\n");
+        let mut p = IncrementalParser::new();
+        check(&mut p, &text, "first");
+        check(&mut p, &text.replace("text", "texts"), "edit below");
+        check(&mut p, &text.replace("next", "nexts"), "edit in the list");
+        assert_eq!(p.full_parses(), 1);
+        assert_eq!(p.parse(&text).outline().count(), 2);
+    }
 }
 
 #[test]

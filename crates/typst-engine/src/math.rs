@@ -423,7 +423,12 @@ impl MathJob {
         if !self.latex {
             return Ok(self.clone());
         }
-        let source = crate::latex::latex_to_typst(&self.source)?;
+        let mut source = crate::latex::latex_to_typst(&self.source)?;
+        if source.contains("(fill: black") {
+            let [r, g, b, a] = self.color;
+            let ink = format!("(fill: rgb({r}, {g}, {b}, {a})");
+            source = source.replace("(fill: black", &ink);
+        }
         Ok(MathJob {
             source,
             ..self.clone()

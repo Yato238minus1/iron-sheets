@@ -569,6 +569,64 @@ fn a_click_on_an_error_in_another_file_opens_it_there() {
 }
 
 #[test]
+fn a_changed_image_data_or_function_file_refreshes_the_preview_once() {
+    let (_fx, mut h, main, _ch) = book(true);
+    let dir = main.with_file_name("");
+    let at = |n: &str| dir.join(n);
+    std::fs::write(at("w.csv"), "200\n").expect("csv");
+    std::fs::write(at("lib.typ"), "#let tall = 150pt\n").expect("lib");
+    let svg =
+        |w: u32| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"10\"/>");
+    std::fs::write(at("p.svg"), svg(10)).expect("svg");
+    let text = "#import \"lib.typ\": tall\n#set page(width: float(csv(\"w.csv\").at(0).at(0)) * 1pt, height: tall, margin: 0pt)\n#context [#metadata(measure(image(\"p.svg\")).width) #if measure(image(\"p.svg\")).width > 50pt { pagebreak() } x]\n";
+    let len = std::fs::read_to_string(&main).expect("main").len();
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: main.clone(),
+        new_tab: true,
+        line: None,
+    });
+    until(&mut h, "main is active", |h| is_active(h, &main));
+    edit(&mut h, &main, 0..len, text);
+    let pages = |h: &mut H| active_snap(&h.state_mut().app().state).unwrap_or_default();
+    until(&mut h, "the first pages", |h| pages(h) == [[200.0, 150.0]]);
+    settle(&mut h);
+    std::fs::write(at("w.csv"), "300\n").expect("csv");
+    until(&mut h, "the data file", |h| pages(h) == [[300.0, 150.0]]);
+    std::fs::write(at("lib.typ"), "#let tall = 180pt\n").expect("lib");
+    until(&mut h, "the functions", |h| pages(h) == [[300.0, 180.0]]);
+    std::fs::write(at("p.svg"), svg(100)).expect("svg");
+    until(&mut h, "the image", |h| pages(h).len() == 2);
+    std::fs::remove_file(at("p.svg")).expect("remove");
+    let failed = |h: &mut H| !snap(h, 0).ok;
+    until(&mut h, "a missing image fails", failed);
+    std::fs::write(at("p.svg"), svg(10)).expect("svg");
+    until(&mut h, "the image is back", |h| pages(h).len() == 1);
+    settle(&mut h);
+    let compiles = h.state_mut().app().state.typst.compiles();
+    std::fs::write(at("other.txt"), "not read\n").expect("other");
+    for _ in 0..60 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let after = h.state_mut().app().state.typst.compiles();
+    assert_eq!(after, compiles, "nothing it reads changed");
+    for p in [at("w.csv"), main.clone()] {
+        h.state_mut().app().state.commands.push(Command::OpenPath {
+            path: p.clone(),
+            new_tab: true,
+            line: None,
+        });
+        until(&mut h, "the tab", |h| is_active(h, &p));
+    }
+    let open = h.state_mut().app().state.docs.get(&at("w.csv")).is_some();
+    assert!(open, "the data file is open too");
+    std::fs::write(at("w.csv"), "250\n").expect("csv");
+    until(&mut h, "an open data file", |h| {
+        pages(h) == [[250.0, 180.0]]
+    });
+}
+
+#[test]
 fn a_renamed_main_file_is_found_again() {
     for keep_main_open in [false, true] {
         let (_fx, mut h, main, ch) = long_book();

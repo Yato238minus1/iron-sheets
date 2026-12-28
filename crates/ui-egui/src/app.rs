@@ -217,6 +217,8 @@ impl App {
 
     fn handle_fs(state: &mut AppState, evs: Vec<FsEvent>) {
         state.modules.on_fs_event(&evs);
+        #[cfg(feature = "typst")]
+        state.ui.typst_preview.fs_changed();
         for ev in &evs {
             state.ui.newtab.fs_changed(match ev {
                 FsEvent::Changed(p) | FsEvent::Removed(p) => Some(p),
@@ -1554,6 +1556,10 @@ impl App {
             st.config.window = Some(g);
         }
         st.save_config_now();
+        #[cfg(feature = "spell")]
+        if let Some(sp) = crate::settings::spell_module(&mut st.modules) {
+            sp.finish(iron_sheets_app_core::spell::EXIT_BUDGET);
+        }
         #[cfg(feature = "collab")]
         iron_sheets_app_core::collab::session::shutdown(
             st,

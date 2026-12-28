@@ -10,6 +10,7 @@ mod model_tests;
 pub mod motion;
 pub mod multi;
 pub mod selection;
+mod surfaces;
 pub mod transaction;
 pub mod wiki_model;
 

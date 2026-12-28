@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 
@@ -18,6 +18,13 @@ use typst_kit::files::FsRoot;
 
 use crate::shared::{Fonts, Shared};
 
+pub type Stamp = (SystemTime, u64);
+
+pub fn file_stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok().filter(|m| !m.is_dir())?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 #[derive(Default)]
 pub struct DocFiles {
     slots: Mutex<FxHashMap<FileId, Slot>>,
@@ -25,7 +32,7 @@ pub struct DocFiles {
 
 struct Slot {
     epoch: u64,
-    stamp: Option<(SystemTime, u64)>,
+    stamp: Option<Stamp>,
     data: FileResult<Bytes>,
     source: Option<Source>,
     source_fresh: bool,
@@ -112,6 +119,15 @@ impl DocWorld {
         std::iter::once(self.main)
             .chain(self.read.lock().iter().copied())
             .filter(|id| matches!(id.root(), VirtualRoot::Project))
+            .collect()
+    }
+
+    pub fn stamps(&self) -> Vec<(FileId, Option<Stamp>)> {
+        let slots = self.files.slots.lock();
+        self.files_read()
+            .into_iter()
+            .filter(|id| *id != self.main && !self.overlays.contains_key(id))
+            .map(|id| (id, slots.get(&id).and_then(|s| s.stamp)))
             .collect()
     }
 

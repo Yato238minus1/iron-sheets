@@ -293,7 +293,10 @@ fn live_sig(state: &AppState, h: &mut impl Hasher) {
         for (id, f) in sp.fetches() {
             (id, std::mem::discriminant(f)).hash(h);
         }
-        sp.words().hash(h);
+        use iron_sheets_app_core::spell::WordList;
+        for l in [WordList::Everywhere, WordList::Workspace] {
+            sp.words(l).hash(h);
+        }
     }
     #[cfg(feature = "plugins")]
     if let Some(host) = state
@@ -347,8 +350,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             apply(state, false);
         }
         state.settings.browse = None;
-        state.settings.editing = None;
-        state.settings.edits_done.clear();
         sync_open(state, false);
         crate::aux_window::reset(ctx, &SPEC);
         if ctx.data(|d| d.get_temp::<bool>(opened_key())).is_some() {
@@ -1959,7 +1960,52 @@ fn text_field(
     (r, commit)
 }
 
+#[cfg(feature = "spell")]
+fn word_list(ui_state: &SettingsUi) -> iron_sheets_app_core::spell::WordList {
+    use iron_sheets_app_core::spell::WordList;
+    if ui_state.scope_workspace {
+        WordList::Workspace
+    } else {
+        WordList::Everywhere
+    }
+}
+
+fn commit_line_edits(state: &mut AppState) -> bool {
+    state.settings.finish_edit();
+    let edits = std::mem::take(&mut state.settings.edits_done);
+    let typed = std::mem::take(&mut state.settings.lines_text);
+    let kind = |label: &str| ITEMS.iter().find(|it| it.label == label).map(|it| &it.kind);
+    let mut changed = false;
+    for e in &edits {
+        changed |= match kind(e.label) {
+            Some(Kind::Lines(f, _)) => commit_line(f(&mut state.config), e),
+            Some(Kind::WsLines(f, _)) => commit_line(f(&mut state.workspace), e),
+            _ => false,
+        };
+    }
+    for (label, text) in &typed {
+        changed |= match kind(label) {
+            Some(Kind::Lines(f, _)) => add_line(f(&mut state.config), text),
+            Some(Kind::WsLines(f, _)) => add_line(f(&mut state.workspace), text),
+            #[cfg(feature = "spell")]
+            Some(Kind::SpellWords) => {
+                let list = word_list(&state.settings);
+                if let Some(sp) = spell_module(&mut state.modules) {
+                    text.split_whitespace().for_each(|w| sp.add_word(list, w));
+                }
+                false
+            }
+            _ => false,
+        };
+    }
+    if changed {
+        state.session_dirty_at = Some(Instant::now());
+    }
+    changed
+}
+
 pub fn commit_text_edits(state: &mut AppState) -> bool {
+    let lines = commit_line_edits(state);
     let edits = std::mem::take(&mut state.settings.text_edits);
     for (label, text) in &edits {
         if let Some(Kind::Text(f) | Kind::Path(f, _)) = ITEMS
@@ -1970,10 +2016,11 @@ pub fn commit_text_edits(state: &mut AppState) -> bool {
             *f(&mut state.config) = text.clone();
         }
     }
-    if !edits.is_empty() {
+    let changed = lines || !edits.is_empty();
+    if changed {
         state.route_config(state.settings.scope_workspace);
     }
-    !edits.is_empty()
+    changed
 }
 
 fn lines_row(
@@ -2421,7 +2468,7 @@ fn spawn_plugin_picker(
 }
 
 #[cfg(feature = "spell")]
-fn spell_module(
+pub(crate) fn spell_module(
     modules: &mut iron_sheets_app_core::modules::Registry,
 ) -> Option<&mut iron_sheets_app_core::spell::SpellModule> {
     modules.get_mut(iron_sheets_app_core::modules::SPELL)
@@ -2571,17 +2618,18 @@ fn spell_words_row(
     (ui_state, item): (&mut SettingsUi, &'static str),
     label: egui::Id,
 ) {
+    let list = word_list(ui_state);
     ui.vertical(|ui| {
         let Some(sp) = spell_module(modules) else {
             ui.weak(tr("Turn Spell check on to edit the word list."));
             return;
         };
-        if let Some(p) = sp.words_path() {
-            let exists = sp.words().is_some_and(|w| !w.is_empty());
+        if let Some(p) = sp.words_path(list) {
+            let exists = sp.words(list).is_some_and(|w| !w.is_empty());
             path_actions(ui, commands, p, exists);
         }
         let mut remove: Option<String> = None;
-        match sp.words() {
+        match sp.words(list) {
             None => {
                 ui.weak(tr("Reading the word list..."));
             }
@@ -2618,14 +2666,14 @@ fn spell_words_row(
         }
         for e in ui_state.take_done(item) {
             if e.orig != e.text.trim() {
-                sp.remove_word(&e.orig);
+                sp.remove_word(list, &e.orig);
                 for w in e.text.split_whitespace() {
-                    sp.add_word(w);
+                    sp.add_word(list, w);
                 }
             }
         }
         if let Some(w) = remove {
-            sp.remove_word(&w);
+            sp.remove_word(list, &w);
         }
         let text = ui_state.lines_text.entry(item).or_default();
         let r = ui
@@ -2644,7 +2692,7 @@ fn spell_words_row(
             });
             if !esc {
                 for w in std::mem::take(text).split_whitespace() {
-                    sp.add_word(w);
+                    sp.add_word(list, w);
                 }
             }
             text.clear();

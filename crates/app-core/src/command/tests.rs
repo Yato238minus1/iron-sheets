@@ -2281,10 +2281,15 @@ fn open_folder_creates_a_missing_folder_and_reports_opener_errors_later() {
     };
     let snippets = iron_sheets_core::themes::snippets_dir(&state.dirs);
     assert!(!snippets.exists());
+    state.settings.theme_live.rewatch = false;
     let _ = execute(&mut state, &mut TestPlatform, Command::OpenSnippetsFolder);
     assert!(
         snippets.is_dir(),
         "the folder is created before it is opened"
+    );
+    assert!(
+        state.settings.theme_live.rewatch,
+        "the new folder is watched"
     );
     wait_launch(&snippets);
     assert!(state.status.current().is_none());

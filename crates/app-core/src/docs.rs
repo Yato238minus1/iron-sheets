@@ -509,19 +509,27 @@ impl Doc {
         let window = (base.version == from).then(|| line_window(&self.text, start, end));
         let before = window.map(|(a, b)| count_text(&self.text[a..b]));
         let index_current = self.lines.0 == from;
-        if tx.edits.len() > 4 {
-            let mut out = String::with_capacity(new_len as usize);
-            let mut at = 0;
+        if let [only] = &tx.edits[..] {
+            self.text.replace_range(only.range.clone(), &only.insert);
+        } else {
+            let whole = end - start > self.text.len() / 2;
+            let (from, to) = if whole {
+                (0, self.text.len())
+            } else {
+                (start, end)
+            };
+            let mut out = String::with_capacity(((to - from) as isize + tx.delta()) as usize);
+            let mut at = from;
             for e in &tx.edits {
                 out.push_str(&self.text[at..e.range.start]);
                 out.push_str(&e.insert);
                 at = e.range.end;
             }
-            out.push_str(&self.text[at..]);
-            self.text = out;
-        } else {
-            for e in tx.edits.iter().rev() {
-                self.text.replace_range(e.range.clone(), &e.insert);
+            out.push_str(&self.text[at..to]);
+            if whole {
+                self.text = out;
+            } else {
+                self.text.replace_range(from..to, &out);
             }
         }
         self.touch();

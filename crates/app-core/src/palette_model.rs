@@ -219,27 +219,20 @@ fn snapshot(ix: &Index, opts: &CandOpts) -> Vec<RawCand> {
                 note: true,
             }),
     );
-    if opts.other {
-        cands.extend(
-            ix.files()
-                .filter(|f| {
-                    matches!(
-                        FileKind::from_path(f.path),
-                        FileKind::Other | FileKind::Html | FileKind::Sheet | FileKind::Document
-                    ) && !hidden.matches_within(f.rel)
-                })
-                .map(|f| RawCand {
-                    path: f.path.to_path_buf(),
-                    rel: with_root(f.root, f.rel),
-                    stem: f
-                        .path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    note: true,
-                }),
-        );
-    }
+    cands.extend(ix.files().filter_map(|f| {
+        let viewed = match FileKind::from_path(f.path) {
+            k if k.is_viewed() || k == FileKind::Svg => true,
+            FileKind::Other | FileKind::Html if opts.other => false,
+            _ => return None,
+        };
+        let stem = f.path.file_stem().filter(|_| !viewed);
+        (!hidden.matches_within(f.rel)).then(|| RawCand {
+            path: f.path.to_path_buf(),
+            rel: with_root(f.root, f.rel),
+            stem: stem.map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+            note: true,
+        })
+    }));
     if opts.folders {
         let mut seen = rustc_hash::FxHashSet::default();
         for f in ix.files().filter(|f| !hidden.matches_within(f.rel)) {
@@ -2351,6 +2344,36 @@ mod tests {
         m.begin(PaletteMode::Files);
         query(&mut m, &state, "main");
         assert_eq!(first_file(&m), None);
+    }
+
+    #[test]
+    fn viewed_files_are_found_behind_notes() {
+        let (_d, mut state) = state_with(&[
+            ("assets/Plan.png", "x"),
+            ("assets/Plan.pdf", "x"),
+            ("assets/Plan.docx", "x"),
+            ("assets/Plan.xlsx", "x"),
+            ("Plan notes.md", "x\n"),
+        ]);
+        state.config.show_other_files = false;
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        query(&mut m, &state, "plan");
+        assert_eq!(first_file(&m), Some(state.vault_path("Plan notes.md")));
+        let office = cfg!(feature = "office");
+        for (name, offered) in [
+            ("assets/Plan.png", true),
+            ("assets/Plan.pdf", true),
+            ("assets/Plan.docx", office),
+            ("assets/Plan.xlsx", office),
+        ] {
+            let p = state.vault_path(name);
+            let rows = m.rows();
+            let found = rows
+                .iter()
+                .any(|r| matches!(&r.kind, RowKind::File(f) if *f == p));
+            assert_eq!(found, offered, "{name}");
+        }
     }
 
     #[test]

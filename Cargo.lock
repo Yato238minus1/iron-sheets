@@ -4417,6 +4417,7 @@ version = "0.8.0"
 dependencies = [
  "comrak",
  "criterion",
+ "emojis",
  "entities",
  "memchr",
  "rustc-hash 2.1.4",

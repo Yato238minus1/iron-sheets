@@ -558,6 +558,32 @@ fn a_broken_formula_does_not_fail_the_markdown_preview() {
 }
 
 #[test]
+fn a_link_to_one_of_two_headings_on_a_line_compiles() {
+    let (fx, mut h) = setup();
+    let path = fx.notes().join("Two.md");
+    std::fs::write(
+        &path,
+        "[[#A]] and [[#B|b]]\n\n<ul><li><h2>A</h2></li><li><h2>B</h2></li></ul>\n\n# A\n",
+    )
+    .expect("write md");
+    let st = &mut h.state_mut().app().state;
+    st.config.md_preview_engine = iron_sheets_core::config::MdPreviewEngine::Typst;
+    st.commands.push(Command::OpenPath {
+        path,
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(
+        iron_sheets_core::config::ViewMode::Split,
+    ));
+    assert!(
+        wait(&mut h, 60, |h| snapshot_pages(h).is_some_and(|s| s.1)),
+        "compiles without errors"
+    );
+    wait_background_idle(&mut h);
+}
+
+#[test]
 fn a_markdown_note_previews_through_typst_when_chosen() {
     let (fx, mut h) = setup();
     std::fs::write(fx.notes().join("Md.md"), MD).expect("write md");
@@ -720,6 +746,51 @@ fn click_at(h: &mut H, at: egui::Pos2) {
         });
         h.step();
     }
+}
+
+#[test]
+fn an_include_written_later_and_a_change_on_disk_reach_the_open_preview() {
+    let fx = Fx::new();
+    let main = fx.notes().join("Main.typ");
+    let part = fx.notes().join("Part.typ");
+    std::fs::write(&main, "Alone\n").expect("main");
+    std::fs::write(&part, "Part text\n").expect("part");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: part,
+        new_tab: false,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(
+        iron_sheets_core::config::ViewMode::Split,
+    ));
+    assert!(
+        wait(&mut h, 60, |h| snapshot_pages(h) == Some((1, true, 0))),
+        "previewed alone"
+    );
+    let save = |h: &mut H, text: &str| {
+        std::fs::write(&main, text).expect("write main");
+        h.state_mut().app().state.indexer.file_changed(main.clone());
+    };
+    save(&mut h, "One\n#pagebreak()\n#include \"Part.typ\"\n");
+    assert!(
+        wait(&mut h, 30, |h| snapshot_pages(h) == Some((2, true, 0))),
+        "the file that includes it now is the document: {:?}",
+        snapshot_pages(&mut h)
+    );
+    settle(&mut h);
+    save(
+        &mut h,
+        "One\n#pagebreak()\nTwo\n#pagebreak()\n#include \"Part.typ\"\n",
+    );
+    assert!(
+        wait(&mut h, 30, |h| snapshot_pages(h) == Some((3, true, 0))),
+        "a change on disk compiles again: {:?}",
+        snapshot_pages(&mut h)
+    );
 }
 
 #[test]

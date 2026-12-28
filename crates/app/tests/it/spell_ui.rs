@@ -6,7 +6,7 @@ use iron_sheets::command::Command;
 use iron_sheets::settings::Section;
 use iron_sheets::state::AppState;
 use iron_sheets_app_core::modules::{Module, SPELL};
-use iron_sheets_app_core::spell::{SpellModule, WordMenu};
+use iron_sheets_app_core::spell::{SpellModule, WordList, WordMenu};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -204,7 +204,9 @@ fn the_personal_word_list_is_shown_and_edited_in_settings() {
     checked_again(&mut h, "recheck with the word list");
     assert!(!flagged(&mut h, "quikc"));
     until(&mut h, "word listed", |h| {
-        spell(h).words().is_some_and(|w| w == ["quikc/s,er"])
+        spell(h)
+            .words(WordList::Everywhere)
+            .is_some_and(|w| w == ["quikc/s,er"])
     });
     settle(&mut h);
     shot(&mut h, "spell_words_added");
@@ -216,6 +218,28 @@ fn the_personal_word_list_is_shown_and_edited_in_settings() {
     until(&mut h, "quikc flagged again", |h| flagged(h, "quikc"));
     settle(&mut h);
     shot(&mut h, "spell_words_removed");
+}
+
+#[test]
+fn a_word_typed_before_quitting_is_saved_while_a_dictionary_loads() {
+    let (fx, mut h, _) = setup("the fox\n");
+    checked_again(&mut h, "the first check");
+    let slow = fx.dir.path().join("slow");
+    std::fs::create_dir_all(&slow).expect("dir");
+    std::fs::write(slow.join("big.aff"), "SET UTF-8\n").expect("aff");
+    let words: String = (0..200_000).map(|i| format!("word{i}\n")).collect();
+    std::fs::write(slow.join("big.dic"), format!("200000\n{words}")).expect("dic");
+    let s = st(&mut h);
+    s.config
+        .spell_dirs
+        .push(slow.to_string_lossy().into_owned());
+    iron_sheets_app_core::settings_model::apply(s, true);
+    s.settings
+        .lines_text
+        .insert("    Personal word list", "quikc".into());
+    h.state_mut().app().on_quit();
+    let list = fx.dirs().config.join("spell-words.txt");
+    assert_eq!(std::fs::read_to_string(list).expect("list"), "quikc\n");
 }
 
 #[test]
