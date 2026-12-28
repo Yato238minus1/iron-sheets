@@ -30,7 +30,7 @@
     <StandardDirectory Id="ProgramMenuFolder" />
 
     <Feature Id="Main">
-      <Component Id="App" Directory="INSTALLFOLDER">
+      <Component Id="App" Guid="99D40092-88D6-4697-AB09-1D87DF6418A1" Directory="INSTALLFOLDER">
         <File Id="Exe" Source="$(var.Exe)" Name="iron-sheets.exe" KeyPath="no" />
         <File Id="License" Source="$(sys.SOURCEFILEDIR)..\..\LICENSE" Name="LICENSE.txt" KeyPath="no" />
         <File Id="ThirdParty" Source="$(sys.SOURCEFILEDIR)..\..\THIRD-PARTY-LICENSES.txt" KeyPath="no" />
