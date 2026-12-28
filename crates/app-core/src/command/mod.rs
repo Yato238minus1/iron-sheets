@@ -35,6 +35,7 @@ pub use copy::{CopyJobs, attachment_dir, poll_copies};
 use edit::apply_transaction;
 pub use edit::nth_line_start;
 pub(crate) use files::focus_editor_on;
+pub(crate) use files::trash_untitled;
 pub use files::{clean_ext, name_problem, poll_trash};
 pub(crate) use nav::open_created;
 pub use nav::{
@@ -44,7 +45,7 @@ pub use nav::{
 use nav::{create_linked_note, open_hit, open_link, open_path};
 pub use save::{
     after_save, autosave_async, autosave_path, fix_cursors, poll_saves, save_all, save_all_async,
-    save_all_force, save_one, save_path, save_path_async, suggested_name,
+    save_all_force, save_one, save_path, save_path_async,
 };
 use save::{
     autosave_active, autosave_path_inner, fix_cursors_parts, save_all_force_inner, save_all_inner,
@@ -146,10 +147,6 @@ pub enum Command {
     HistoryForward,
     Save,
     SaveAs {
-        path: PathBuf,
-        after: AfterSave,
-    },
-    SaveAsDialog {
         path: PathBuf,
         after: AfterSave,
     },
@@ -272,6 +269,15 @@ pub enum Command {
     HideButton(&'static str),
     SwitchWorkspace(String),
     SwitchWorkspaceForce(String),
+    SwitchWorkspaceUnstored(String),
+    ListWorkspaces {
+        new_window: bool,
+    },
+    OpenWorkspaceWindow(String),
+    IdleNotes(
+        crate::instances::IdleAnswer,
+        Vec<iron_sheets_core::instance::IdleNote>,
+    ),
     NewWorkspace,
     RenameWorkspace,
     DeleteWorkspace,
@@ -334,6 +340,7 @@ pub enum Command {
     SpellFix,
     PromptSubmit(PromptAction, String),
     TrashConfirmed(PathBuf),
+    DropUntitled(PathBuf),
     SetConfirmTrash(bool),
     SetConfirmDropFolder(bool),
     SetDropExternal(iron_sheets_core::config::DropExternal),
@@ -342,6 +349,7 @@ pub enum Command {
     AddNoteExt(String),
     DeleteWorkspaceConfirmed(String),
     DeleteWorkspaceForce(String),
+    ResetWorkspace(String),
     CloseTabByPath {
         path: PathBuf,
         discard: bool,
@@ -1570,6 +1578,20 @@ static COMMANDS: &[CommandInfo] = &[
         |_| Some(Command::UndoRemoveRoot)
     ),
     cmd!(
+        "ws.switch",
+        crate::tr_noop!("Switch workspace..."),
+        Some("Workspace"),
+        sc(C, Key::R),
+        |_| Some(Command::ListWorkspaces { new_window: false })
+    ),
+    cmd!(
+        "ws.new_window",
+        crate::tr_noop!("Open workspace in new window..."),
+        Some("Workspace"),
+        None,
+        |_| Some(Command::ListWorkspaces { new_window: true })
+    ),
+    cmd!(
         "ws.new",
         crate::tr_noop!("New workspace..."),
         Some("Workspace"),
@@ -1707,16 +1729,26 @@ fn parent_of(p: &Path) -> PathBuf {
 
 fn prompt_submit(state: &mut CoreMut<'_>, action: PromptAction, value: String) {
     match action {
-        PromptAction::SaveUntitled { path, dir, after } => match save_target(
-            &dir,
-            &value,
-            path.extension().filter(|_| !state.tabs.is_untitled(&path)),
-        ) {
-            Ok(to) => save_untitled_as(state, &path, &to, after),
-            Err(e) => state
-                .status
-                .error(fill(tr("Cannot save: {error}"), &[("error", &e)])),
-        },
+        PromptAction::SaveUntitled { path, dir, after } => {
+            let exts = if state.tabs.is_untitled(&path) {
+                files::note_ext_list(&state.config.note_exts)
+            } else {
+                let own = path.extension().map(|e| e.to_string_lossy().into_owned());
+                own.into_iter().collect()
+            };
+            match save_target(&dir, &value, &exts) {
+                Ok(to) => {
+                    let ext = to.extension().and_then(|e| e.to_str());
+                    if let Some(e) = ext.filter(|_| state.tabs.is_untitled(&path)) {
+                        files::note_ext(state, e, true);
+                    }
+                    save_untitled_as(state, &path, &to, after);
+                }
+                Err(e) => state
+                    .status
+                    .error(fill(tr("Cannot save: {error}"), &[("error", &e)])),
+            }
+        }
         PromptAction::NewNote { dir } => files::create_note(state, &dir, &value),
         PromptAction::NewFolder { parent } => files::create_folder(state, &parent, &value),
         PromptAction::Rename { path } => files::rename(state, path, value),
@@ -1760,8 +1792,7 @@ fn execute_inner(
         | Command::Export
         | Command::CopyAsFile(_)
         | Command::RegexHelp
-        | Command::Dock(_)
-        | Command::SaveAsDialog { .. }) => Some(c),
+        | Command::Dock(_)) => Some(c),
         #[cfg(feature = "collab")]
         c @ Command::Collab(_) => Some(c),
         #[cfg(feature = "graph")]
@@ -1770,14 +1801,10 @@ fn execute_inner(
         c @ Command::ExcalidrawToMath => Some(c),
         #[cfg(feature = "spell")]
         c @ Command::SpellFix => Some(c),
-        Command::SaveAs { path, after }
-            if state.workspace.roots.is_empty() && state.dialogs.native_ok =>
-        {
-            Some(Command::SaveAsDialog { path, after })
-        }
         cmd => {
             execute_core(state, platform, cmd);
             state.ensure_tab();
+            crate::instances::sync_claims(state);
             None
         }
     }
@@ -1923,8 +1950,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
                     .and_then(|a| state.tabs.tabs.get_mut(a))
                     .filter(|t| t.path == c.path)
                 {
-                    let (history, hist_state, pos) = c.into_history();
-                    t.set_history(history, hist_state, pos);
+                    t.set_history(c.history, c.spots, c.hist_pos);
                 }
             }
         }
@@ -2005,6 +2031,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         NoteExt(ext) => files::note_ext(state, &ext, true),
         AddNoteExt(ext) => files::note_ext(state, &ext, false),
         TrashConfirmed(path) => files::trash_confirmed(state, path),
+        DropUntitled(path) => tabs::drop_written(state, &path),
         RevealInFileManager(p) => files::reveal(state, p),
         OpenExternal(p) => files::open_external(state, &p),
         ToggleFullscreen => platform.toggle_fullscreen(),
@@ -2042,8 +2069,12 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         TrustRemote { dir, on } => nav::trust_remote(state, &dir, on),
         TrustRemoteWorkspace => nav::trust_remote_workspace(state),
         HideButton(label) => crate::settings_model::hide_button(state, label),
-        SwitchWorkspace(n) => switch_workspace(state, &n, false),
-        SwitchWorkspaceForce(n) => switch_workspace(state, &n, true),
+        SwitchWorkspace(n) => switch_workspace(state, &n, false, false),
+        SwitchWorkspaceForce(n) => switch_workspace(state, &n, true, false),
+        SwitchWorkspaceUnstored(n) => switch_workspace(state, &n, true, true),
+        ListWorkspaces { new_window } => workspace::list(state, new_window),
+        OpenWorkspaceWindow(n) => crate::instances::open_window(state, &n),
+        IdleNotes(answer, notes) => crate::instances::answer(state, answer, notes),
         NewWorkspace => state.dialogs.prompt(
             tr("New workspace"),
             tr("Workspace name"),
@@ -2062,6 +2093,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         DeleteWorkspace => workspace::delete_prompt(state),
         DeleteWorkspaceConfirmed(n) => workspace::delete_confirmed(state, n),
         DeleteWorkspaceForce(n) => workspace::delete_force(state, &n),
+        ResetWorkspace(n) => workspace::reset(state, n),
         Rescan => workspace::rescan(state),
         InsertText(text) => edit::insert_text(state, text),
         ApplyEdit {

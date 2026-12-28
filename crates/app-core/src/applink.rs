@@ -219,8 +219,9 @@ pub fn status_line<U>(st: &AppState<U>) -> Option<String> {
 pub fn poll<U>(st: &mut AppState<U>) -> bool {
     if st.link_server.is_none() {
         let waker = st.waker.clone();
+        let _ = std::fs::remove_file(st.dirs.cache.join("link-handoff"));
         st.link_server = Some(iron_sheets_core::handoff::serve(
-            &st.dirs.link_handoff(),
+            &st.dirs.handoff(),
             move || waker.wake(),
         ));
     }
@@ -231,7 +232,16 @@ pub fn poll<U>(st: &mut AppState<U>) -> bool {
         .flat_map(|s| s.links.try_iter())
         .collect();
     let raise = !links.is_empty();
-    st.commands.extend(links.into_iter().map(Command::OpenUrl));
+    st.commands.extend(links.into_iter().map(|l| {
+        if iron_sheets_core::applink::is_app_link(&l) {
+            return Command::OpenUrl(l);
+        }
+        Command::OpenPath {
+            path: l.into(),
+            new_tab: true,
+            line: None,
+        }
+    }));
     poll_registration(st);
     raise
 }
@@ -714,7 +724,7 @@ mod tests {
         assert!(!poll(&mut st));
         let url = "iron-sheets://open?root=Notes&path=a.md";
         let t0 = std::time::Instant::now();
-        while !iron_sheets_core::handoff::hand_over(&st.dirs.link_handoff(), url) {
+        while !iron_sheets_core::handoff::hand_over(&st.dirs.handoff(), &[url]) {
             assert!(t0.elapsed().as_secs() < 5, "the link server never listened");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

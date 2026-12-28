@@ -189,13 +189,20 @@ pub fn save_text(
     ending: LineEnding,
     bom: bool,
 ) -> io::Result<Option<SystemTime>> {
-    atomic_write(path, &encode_text(text, ending, bom))?;
-    Ok(std::fs::metadata(path).and_then(|m| m.modified()).ok())
+    write_checked(path, &encode_text(text, ending, bom), || Ok(()))
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_checked(path, bytes, || Ok(())).map(drop)
+}
+
+pub fn write_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<SystemTime>> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -213,11 +220,14 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all().ok();
+        let mtime = f.metadata().and_then(|m| m.modified()).ok();
         drop(f);
         if let Ok(meta) = std::fs::metadata(path) {
             let _ = std::fs::set_permissions(&tmp, meta.permissions());
         }
-        std::fs::rename(&tmp, path)
+        check()?;
+        std::fs::rename(&tmp, path)?;
+        Ok(mtime)
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -294,6 +304,22 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 1, "no temp files left: {names:?}");
+    }
+
+    #[test]
+    fn a_check_that_fails_right_before_the_swap_keeps_the_file() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.md");
+        std::fs::write(&p, "old").unwrap();
+        let r = write_checked(&p, b"mine", || {
+            std::fs::write(&p, "theirs").unwrap();
+            Err(io::Error::other("changed"))
+        });
+        assert!(r.is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs");
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+        let m = write_checked(&p, b"mine", || Ok(())).unwrap();
+        assert_eq!(m, std::fs::metadata(&p).unwrap().modified().ok());
     }
 
     #[test]

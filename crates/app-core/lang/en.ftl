@@ -242,6 +242,7 @@ not-allowed-in-a-name-chars = Not allowed in a name: { $chars }
 rename = Rename
 reserved-name-on-windows = Reserved name on Windows
 reveal-in-file-manager = Reveal in file manager
+untitled = Untitled
 
 ## crates/app-core/src/command/github.rs
 
@@ -349,6 +350,7 @@ open-readme = Open README
 open-snippets-folder = Open snippets folder
 open-themes-folder = Open themes folder
 open-today-s-daily-note = Open today's daily note
+open-workspace-in-new-window = Open workspace in new window...
 path-copied = Path copied
 performance-overlay = Performance overlay
 plugins-open-folder = Plugins: open folder
@@ -406,6 +408,7 @@ split-mode = Split mode
 split-right = Split right
 split-up = Split up
 stop-sharing-or-leave-this-note = Stop sharing or leave this note
+switch-workspace-2 = Switch workspace...
 synchronized-scrolling = Synchronized scrolling
 table-align-column-center = Table: align column center
 table-align-column-left = Table: align column left
@@ -471,16 +474,22 @@ trust-this-workspace-and-open = Trust this workspace and open
 
 ## crates/app-core/src/command/save.rs
 
+also-unsaved = Also unsaved:
+another-program-or-window-changed-these = Another program or window changed these notes. Save yours under another name before quitting?
 cannot-read-the-untitled-note = Cannot read the untitled note
 cannot-save-path-error = Cannot save { $path }: { $error }
 cannot-store-the-undo-history-error = Cannot store the undo history: { $error }
 current-folder = Current folder
 home-folder = Home folder
+name-was-changed-elsewhere-or-cannot = { $name } was changed elsewhere or cannot be saved; "Save" opens it.
 path-already-exists-pick-another-name = { $path } already exists; pick another name
+quit-anyway = Quit anyway
 save-note-as = Save note as
 saved = Saved
 saved-as-path = Saved as { $path }
 the-folder-does-not-exist = The folder does not exist
+the-untitled-notes-of-this-window = The untitled notes of this window are not kept. Save before quitting?
+these-notes-could-not-be-saved = These notes could not be saved. Save them somewhere else before quitting?
 this-file-cannot-be-written-back = This file cannot be written back
 this-file-was-opened-read-only = This file was opened read-only (invalid UTF-8)
 untitled-notes-are-not-kept-because = Untitled notes are not kept because "Restore session" is off. Save before quitting?
@@ -519,6 +528,7 @@ a-workspace-with-that-name-exists = A workspace with that name exists
 added-path = Added { $path }
 cannot-create-workspace-error = Cannot create workspace: { $error }
 cannot-delete-workspace-error = Cannot delete workspace: { $error }
+cannot-keep-a-copy-and-start = Cannot keep a copy and start empty: { $error }. The file of workspace "{ $name }" is left as it is.
 cannot-rename-workspace-error = Cannot rename workspace: { $error }
 delete-workspace-2 = Delete workspace
 delete-workspace-name-your-files-are = Delete workspace "{ $name }"? Your files are not touched.
@@ -533,9 +543,13 @@ rename-folder-in-workspace = Rename folder in workspace
 rescanning = Rescanning...
 save-changes-before-deleting-this-workspace = Save changes before deleting this workspace?
 save-changes-before-switching-workspace = Save changes before switching workspace?
+switch-anyway = Switch anyway
 the-folder-is-already-in-the = The folder is already in the workspace
+the-folders-and-tabs-of-workspace = The folders and tabs of workspace "{ $name }" could not be saved. Going on loses their latest changes; your notes are not touched.
+the-workspace-is-open-in-another = The workspace is open in another window; close that one first
 workspace-name-2 = Workspace "{ $name }"
 workspace-name-not-found = Workspace "{ $name }" not found
+workspace-not-saved = Workspace not saved
 
 ## crates/app-core/src/dialogs.rs
 
@@ -692,6 +706,39 @@ the-committed-version-is-a-binary = The committed version is a binary file
 the-note-changed-since-this-change = The note changed since this change was shown; try again
 the-staged-version-is-a-binary = The staged version is a binary file
 
+## crates/app-core/src/instances.rs
+
+ask-at-the-next-start = Ask at the next start
+cannot-open-a-new-window-error = Cannot open a new window: { $error }
+keep = Keep
+n-app-starts =
+    { $n ->
+        [one] { $n } app start
+       *[other] { $n } app starts
+    }
+n-days =
+    { $n ->
+        [one] { $n } day
+       *[other] { $n } days
+    }
+open-its-tabs = Open its tabs
+open-workspace-name = Open workspace "{ $name }"
+opened-the-first-n-the-others = Opened the first { $n }; the others are offered at the next start
+start-empty-keep-a-copy = Start empty, keep a copy
+the-file-of-this-workspace-cannot = The file of this workspace cannot be read. The tabs of this window are not kept.
+the-file-of-workspace-name-cannot = The file of workspace "{ $name }" cannot be read: { $error }. It is left as it is.
+the-other-window-of-this-workspace = The other window of this workspace is closed. Its tabs can be opened here.
+these-untitled-notes-are-in-no = These untitled notes are in no saved session, for example after a crash. Open them?
+these-untitled-notes-were-not-opened = These untitled notes were not opened or changed for { $time }. Move them to the trash?
+this-untitled-note-is-open-in = This untitled note is open in another window
+this-window-leaves-untitled-notes-in = This window leaves untitled notes in workspaces it showed before. They stay on disk and are offered at the next start.
+this-workspace-is-also-open-in = This workspace is also open in another window. The tabs of this window are not kept.
+try-again = Try again
+untitled-notes-found = Untitled notes found
+untitled-notes-in-other-workspaces = Untitled notes in other workspaces
+unused-untitled-notes = Unused untitled notes
+workspace-cannot-be-read = Workspace cannot be read
+
 ## crates/app-core/src/keymap.rs
 
 add-a-caret = Add a caret
@@ -753,9 +800,12 @@ closed = closed
 command-is-not-available-here = { $command } is not available here
 command-uses-its-default-shortcut-again = { $command } uses its default shortcut again
 create-note-name = Create note '{ $name }'
+current-2 = current
 enter-open-ctrl-enter-new-tab = Enter open  |  Ctrl+Enter new tab  |  Esc close
+enter-open-esc-close = Enter open  |  Esc close
 enter-run-alt-enter-set-shortcut = Enter run  |  Alt+Enter set shortcut  |  right-click more  |  Esc close
 enter-search-esc-close = Enter search  |  Esc close
+enter-switch-ctrl-enter-new-window = Enter switch  |  Ctrl+Enter new window  |  Esc close
 folder = Folder
 in-folder-2 = in { $folder }
 indexing-n-notes =
@@ -771,6 +821,7 @@ n-notes =
 not-indexed = not indexed
 not-saved-to-a-folder = not saved to a folder
 open = open
+open-a-workspace-in-a-new = Open a workspace in a new window...
 open-note-type-for-commands-for = Open note (type > for commands, # for tags)
 press-the-new-shortcut-for-command = Press the new shortcut for { $command } (Esc cancels)
 recent = recent
@@ -779,6 +830,7 @@ search-a-tag = Search a tag...
 search-file-names-and-note-contents = Search file names and note contents
 search-notes-for-text = Search notes for '{ $text }'
 shortcuts-of-command-removed = Shortcuts of { $command } removed
+switch-to-a-workspace = Switch to a workspace...
 the-search-stopped-type-to-try = The search stopped. Type to try again.
 
 ## crates/app-core/src/plugins/module.rs
@@ -815,6 +867,10 @@ too-many-redirects = too many redirects
 
 cannot-restart-error = Cannot restart: { $error }
 cannot-restart-the-program-file-is = Cannot restart: the program file is gone
+
+## crates/app-core/src/saver.rs
+
+the-file-was-changed-by-another = the file was changed by another program
 
 ## crates/app-core/src/services.rs
 
@@ -853,9 +909,11 @@ animations-menus = Animations: menus
 animations-sidebar-slide = Animations: sidebar slide
 animations-zoom = Animations: zoom
 any-part-of-a-word = Any part of a word
+app-starts = App starts
 appearance = Appearance
 arrow-keys-navigate-completion-popup = Arrow keys navigate completion popup
 ask = Ask
+ask-about-unused-untitled-notes-after = Ask about unused untitled notes after
 ask-before-a-folder-dropped-on = Ask before a folder dropped on the window becomes a workspace folder
 ask-first-the-dialog-s-checkbox = Ask first; the dialog's checkbox turns this off
 attachment-location = Attachment location
@@ -925,6 +983,8 @@ confirm-before-moving-to-trash = Confirm before moving to trash
 conflict-shortcut-is-also-used-by = Conflict: { $shortcut } is also used by { $commands }
 copy-into-the-attachment-location = Copy into the attachment location
 copy-them-to-the-attachment-location = Copy them to the attachment location, link the original, or ask each time
+count-app-starts-or-days-since = Count app starts or days since an untitled note was last used
+counted-in = {"    "}Counted in
 custom = Custom
 custom-search-address = {"    "}Custom search address
 custom-title-bar = Custom title bar
@@ -939,6 +999,7 @@ daily-notes-workspace-folder = {"    "}Daily notes workspace folder
 dark-2 = Dark
 dark-mode = Dark mode
 dark-mode-while-professional-mode-is = Dark mode while professional mode is on
+days = Days
 default-page-embed-height-px-0 = Default page embed height (px, 0 = natural)
 default-view-mode = Default view mode
 delete-the-copy = Delete the copy
@@ -1163,6 +1224,7 @@ off-other-people-s-carets-do = Off: other people's carets do not animate
 off-the-system-browser-on-a-2 = Off: the system browser. On: a browser tab in its own window
 off-the-tree-stays-put-ctrl = Off: the tree stays put; Ctrl+Shift+R reveals the note on demand
 off-unfocused-panes-show-only-the = Off: unfocused panes show only the preview
+offers-to-move-untitled-notes-to = Offers to move untitled notes to the trash that were not opened or changed for so long; 0 = never
 on-a-block-per-word-in = On: a block per word in its colour. Off: a bar per line
 on-save = On save
 on-tab-types-spaces-off-tab = On: Tab types spaces. Off: Tab types a tab character
@@ -1487,6 +1549,7 @@ cannot-save-settings-error = Cannot save settings: { $error }
 cannot-save-workspace-error = Cannot save workspace: { $error }
 ignored-keybindings-list = Ignored keybindings: { $list }
 ignored-workspace-settings-list = Ignored workspace settings: { $list }
+name-is-open-in-another-window = { $name } is open in another window and was left out here
 
 ## crates/app-core/src/statusbar_model.rs
 
@@ -1732,8 +1795,11 @@ no-folder-matches-the-filter = No folder matches the filter
 no-native-file-dialog-available-pick = No native file dialog available; pick a folder from the list
 not-a-folder = Not a folder
 notes = Notes
+open-file-2 = Open file
 other-extension = Other extension
+select-folder = Select folder
 select-this-folder = Select this folder
+unsaved-changes = Unsaved changes
 
 ## crates/ui-egui/src/dock/area.rs
 
@@ -2307,7 +2373,6 @@ not-available-on-the-new-tab = not available on the new-tab page
 not-in-this-workspace = not in this workspace
 not-usable-error = {" "}(not usable: { $error })
 open-a-new-tab-to-see = Open a new tab to see the new-tab page
-open-file-2 = Open file
 open-folder = Open folder
 open-plugins-folder = Open plugins folder
 open-the-folder-with-your-snippet = Open the folder with your snippet files in the file manager
@@ -2625,7 +2690,6 @@ following-name = Following { $name }
 git-branch-branch-note-repo-repo = Git branch: { $branch }{ $note }{"\u000A"}Repo: { $repo }{"\u000A"}Status: { $status }
 git-not-found-install-it-for = git not found: install it for branch and file status
 git-unavailable = Git unavailable
-keep = Keep
 keep-mine = Keep mine
 keep-my-version-and-ignore-the = Keep my version and ignore the change on disk
 n-pages =
@@ -2643,6 +2707,8 @@ n-uncommitted-changes =
         [one] { $n } uncommitted change
        *[other] { $n } uncommitted changes
     }
+name-not-read = { $name } (not read)
+name-second-window = { $name } (second window)
 no-commits-yet = {" "}(no commits yet)
 reload-the-file-from-disk-and = Reload the file from disk and discard my changes
 save-again = Save again

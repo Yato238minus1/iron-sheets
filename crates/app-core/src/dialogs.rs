@@ -403,6 +403,12 @@ impl Dialogs {
         }
     }
 
+    pub fn set_details(&mut self, text: String) {
+        if let Some(Dialog::Confirm { details, .. }) = &mut self.current {
+            *details = text;
+        }
+    }
+
     pub fn cancel_label(&mut self, label: &str) {
         if let Some(Dialog::Confirm { cancel_label, .. }) = &mut self.current {
             *cancel_label = label.into();

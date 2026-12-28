@@ -76,6 +76,9 @@ pub(super) fn open_path_ex(
         ));
         return None;
     }
+    if !crate::instances::may_open(state, &path) {
+        return None;
+    }
     autosave_active(state);
     let ready = if sync {
         state.docs.open(&path).map(|_| true)
@@ -717,6 +720,9 @@ pub(super) fn history(state: &mut CoreMut<'_>, back: bool) {
     }) else {
         return;
     };
+    if !crate::instances::may_open(state, &target) {
+        return;
+    }
     autosave_active(state);
     if target.as_os_str().is_empty() {
         if let Some((_, old, _)) = state.tabs.go_history(back) {

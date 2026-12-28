@@ -191,6 +191,10 @@ choice!(
     UntitledView { Live = "live", Source = "source", Split = "split" }
 );
 
+choice!(
+    UntitledUnit { Starts = "starts", Days = "days" }
+);
+
 impl UntitledView {
     pub fn view(self) -> ViewMode {
         match self {
@@ -558,6 +562,8 @@ pub struct AppConfig {
     pub vlinks_exclude_folders: Vec<String>,
     pub cycle_skips_hidden: bool,
     pub untitled_view: UntitledView,
+    pub untitled_keep: u32,
+    pub untitled_keep_unit: UntitledUnit,
     pub newtab_random_note: bool,
     pub newtab_recent: u32,
     pub update_mode: UpdateMode,
@@ -883,6 +889,8 @@ impl Default for AppConfig {
             vlinks_exclude_folders: Vec::new(),
             cycle_skips_hidden: true,
             untitled_view: UntitledView::Live,
+            untitled_keep: 30,
+            untitled_keep_unit: UntitledUnit::Starts,
             newtab_random_note: true,
             newtab_recent: 5,
             update_mode: UpdateMode::Notify,
@@ -923,13 +931,21 @@ impl AppConfig {
     }
 
     pub fn load_checked(dirs: &AppDirs) -> (Self, Option<String>) {
+        let (c, _, note) = Self::load_with_base(dirs);
+        (c, note)
+    }
+
+    pub fn load_with_base(dirs: &AppDirs) -> (Self, ConfigBase, Option<String>) {
         let file = Self::file(dirs);
         let bytes = match std::fs::read(&file) {
             Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return (Self::default(), ConfigBase::default(), None);
+            }
             Err(e) => {
                 return (
                     Self::default(),
+                    ConfigBase::default(),
                     Some(format!(
                         "Cannot read {}: {e}; using default settings",
                         file.display()
@@ -937,9 +953,14 @@ impl AppConfig {
                 );
             }
         };
-        Self::from_json_with(&bytes, &file.display().to_string(), |id| {
+        let (c, note) = Self::from_json_with(&bytes, &file.display().to_string(), |id| {
             crate::themes::load(dirs, id).ok()
-        })
+        });
+        let base = ConfigBase {
+            mine: c.clone(),
+            loaded: Some(bytes),
+        };
+        (c, base, note)
     }
 
     pub fn from_json(bytes: &[u8], what: &str) -> (Self, Option<String>) {
@@ -1086,9 +1107,146 @@ impl AppConfig {
     }
 }
 
+#[derive(Default)]
+pub struct ConfigBase {
+    mine: AppConfig,
+    loaded: Option<Vec<u8>>,
+}
+
+fn json_object(bytes: &[u8]) -> Option<crate::overrides::Overrides> {
+    serde_json::from_slice(bytes).ok()
+}
+
+impl AppConfig {
+    pub fn save_merged(&self, dirs: &AppDirs, base: &mut ConfigBase) -> io::Result<()> {
+        let mine = self.stored().map_err(io::Error::other)?;
+        crate::instance::locked(&dirs.write_lock(), || {
+            let disk: Option<crate::overrides::Overrides> =
+                crate::merge::read_stored(&Self::file(dirs), true)?;
+            let out = match &disk {
+                None => mine,
+                Some(d) => {
+                    let old = base.mine.stored().map_err(io::Error::other)?;
+                    let mut out = crate::merge::merge_maps(&old, &mine, d);
+                    if let Some(first) = base.loaded.as_deref().and_then(json_object) {
+                        let same =
+                            |k: &String| old.get(k) == mine.get(k) && first.get(k) == d.get(k);
+                        out.retain(|k, _| !same(k) || mine.contains_key(k));
+                        out.extend(
+                            mine.iter()
+                                .filter(|(k, _)| same(k))
+                                .map(|(k, v)| (k.clone(), v.clone())),
+                        );
+                    }
+                    let whole = serde_json::Value::Object(out.clone());
+                    if serde_json::from_value::<AppConfig>(whole).is_ok() {
+                        out
+                    } else {
+                        mine
+                    }
+                }
+            };
+            if disk.as_ref() != Some(&out) {
+                let json = serde_json::to_vec_pretty(&out).map_err(io::Error::other)?;
+                std::fs::create_dir_all(&dirs.config)?;
+                crate::textio::atomic_write(&Self::file(dirs), &json)?;
+            }
+            *base = ConfigBase {
+                mine: self.clone(),
+                loaded: None,
+            };
+            Ok(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_programs_on_one_config_file_keep_each_others_changes() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(t.path());
+        let start = AppConfig {
+            trusted_folders: vec!["/a".into(), "/b".into()],
+            ..AppConfig::default()
+        };
+        start.save(&dirs).unwrap();
+        let (mut one, mut one_base, _) = AppConfig::load_with_base(&dirs);
+        let (mut two, mut two_base, _) = AppConfig::load_with_base(&dirs);
+        one.editor_font_size = 21.0;
+        one.trusted_folders = vec!["/a".into(), "/b".into(), "/one".into()];
+        one.save_merged(&dirs, &mut one_base).unwrap();
+        two.show_line_numbers = !two.show_line_numbers;
+        two.trusted_folders = vec!["/b".into(), "/two".into()];
+        two.save_merged(&dirs, &mut two_base).unwrap();
+        one.tab_width += 1;
+        one.save_merged(&dirs, &mut one_base).unwrap();
+        two.save_merged(&dirs, &mut two_base).unwrap();
+        let end = AppConfig::load(&dirs);
+        assert_eq!(end.editor_font_size, 21.0);
+        assert_eq!(end.show_line_numbers, two.show_line_numbers);
+        assert_eq!(end.tab_width, one.tab_width);
+        assert_eq!(
+            end.trusted_folders,
+            ["/b", "/two", "/one"],
+            "/a stays removed"
+        );
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(t.path());
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let file = AppConfig::file(&dirs);
+        std::fs::write(&file, "{ half").unwrap();
+        let c = AppConfig {
+            tab_width: 7,
+            ..AppConfig::default()
+        };
+        c.save_merged(&dirs, &mut ConfigBase::default()).unwrap();
+        let aside = file.with_extension("json.broken");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "{ half");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+            mode(0o000).unwrap();
+            let failed = c.save_merged(&dirs, &mut ConfigBase::default()).is_err();
+            mode(0o644).unwrap();
+            assert!(failed);
+        }
+        assert_eq!(AppConfig::load(&dirs).tab_width, 7);
+    }
+
+    #[test]
+    fn a_setting_goes_back_to_its_default_and_a_broken_or_missing_file_is_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(t.path());
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let file = AppConfig::file(&dirs);
+        std::fs::write(&file, r#"{"tab_width": 7, "editor_wrap": "maybe"}"#).unwrap();
+        let (mut c, mut base, note) = AppConfig::load_with_base(&dirs);
+        assert!(note.is_some());
+        c.tab_width = AppConfig::default().tab_width;
+        c.save_merged(&dirs, &mut base).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !text.contains("tab_width") && !text.contains("maybe"),
+            "{text}"
+        );
+        for broken in [Some("{"), None] {
+            match broken {
+                Some(b) => std::fs::write(&file, b).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            c.editor_font_size += 1.0;
+            c.save_merged(&dirs, &mut base).unwrap();
+            assert_eq!(AppConfig::load_checked(&dirs), (c.clone(), None));
+        }
+    }
 
     #[test]
     fn trusted_folder_entries_are_normalised_and_fail_safe() {

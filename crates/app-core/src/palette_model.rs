@@ -28,6 +28,9 @@ pub enum PaletteMode {
     Files,
     Commands,
     Search,
+    Workspaces {
+        new_window: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +38,7 @@ pub enum Effective {
     Files,
     Commands,
     Tags,
+    Workspaces,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -47,6 +51,7 @@ pub enum RowKind {
     #[cfg(feature = "plugins")]
     PluginCmd(Arc<str>),
     Tag(String),
+    Workspace(String),
     Search(String),
     Hit {
         path: PathBuf,
@@ -615,6 +620,7 @@ pub struct PaletteModel {
     hits_rev: u64,
     name_n: usize,
     wake: Option<std::time::Duration>,
+    workspaces: (Vec<String>, String),
     #[cfg(feature = "plugins")]
     plugin_cmds: Vec<crate::plugins::PluginCmd>,
     #[cfg(feature = "plugins")]
@@ -635,6 +641,45 @@ impl PaletteModel {
         self.rebind = None;
         self.note = None;
         self.reset_search();
+    }
+
+    pub fn begin_workspaces(&mut self, names: Vec<String>, current: String, new_window: bool) {
+        self.begin(PaletteMode::Workspaces { new_window });
+        self.sel = names
+            .iter()
+            .position(|n| !new_window && *n != current)
+            .unwrap_or(0);
+        self.workspaces = (names, current);
+    }
+
+    fn refresh_workspaces(&mut self) {
+        let shown = Some((Effective::Workspaces, self.query.clone()));
+        if self.shown == shown {
+            return;
+        }
+        let (names, current) = &self.workspaces;
+        let ranked = fuzzy_rank(
+            self.query.trim(),
+            names.iter().map(|n| (n, n.as_str())),
+            names.len(),
+        );
+        self.rows = ranked
+            .into_iter()
+            .map(|(n, m)| Row {
+                kind: RowKind::Workspace(n.clone()),
+                name: n.clone(),
+                dir: String::new(),
+                name_pos: m.positions.to_vec(),
+                dir_pos: Vec::new(),
+                hint: if n == current {
+                    tr("current").into()
+                } else {
+                    String::new()
+                },
+            })
+            .collect();
+        self.shown = shown;
+        self.sel = self.sel.min(self.rows.len().saturating_sub(1));
     }
 
     pub fn close(&mut self) {
@@ -665,6 +710,7 @@ impl PaletteModel {
         match self.mode {
             PaletteMode::Commands => (Effective::Commands, q.strip_prefix('>').unwrap_or(q)),
             PaletteMode::Search => (Effective::Files, q),
+            PaletteMode::Workspaces { .. } => (Effective::Workspaces, q),
             PaletteMode::Files => {
                 if let Some(r) = q.strip_prefix('>') {
                     (Effective::Commands, r)
@@ -681,9 +727,13 @@ impl PaletteModel {
         if self.mode == PaletteMode::Search {
             return tr("Search file names and note contents");
         }
+        if self.mode == (PaletteMode::Workspaces { new_window: true }) {
+            return tr("Open a workspace in a new window...");
+        }
         match self.eff().0 {
             Effective::Commands => tr("Run a command..."),
             Effective::Tags => tr("Search a tag..."),
+            Effective::Workspaces => tr("Switch to a workspace..."),
             Effective::Files => tr("Open note (type > for commands, # for tags)"),
         }
     }
@@ -694,6 +744,12 @@ impl PaletteModel {
                 tr("Enter run  |  Alt+Enter set shortcut  |  right-click more  |  Esc close")
             }
             Effective::Tags => tr("Enter search  |  Esc close"),
+            Effective::Workspaces
+                if self.mode == (PaletteMode::Workspaces { new_window: true }) =>
+            {
+                tr("Enter open  |  Esc close")
+            }
+            Effective::Workspaces => tr("Enter switch  |  Ctrl+Enter new window  |  Esc close"),
             Effective::Files => tr("Enter open  |  Ctrl+Enter new tab  |  Esc close"),
         }
     }
@@ -828,6 +884,9 @@ impl PaletteModel {
     }
 
     pub fn refresh<U>(&mut self, state: &AppState<U>) {
+        if matches!(self.mode, PaletteMode::Workspaces { .. }) {
+            return self.refresh_workspaces();
+        }
         #[cfg(feature = "plugins")]
         {
             let cmds = state
@@ -1173,6 +1232,7 @@ impl PaletteModel {
                     ranked.into_iter().map(|(k, pos)| mk(k, pos)).collect()
                 }
             }
+            Effective::Workspaces => return,
             Effective::Tags => ix
                 .as_deref()
                 .map(|ix| {
@@ -1352,6 +1412,14 @@ impl PaletteModel {
             RowKind::Tag(t) => commands.push(Command::GlobalSearch {
                 query: Some(format!("#{t}")),
             }),
+            RowKind::Workspace(n) => {
+                let new_window = self.mode == (PaletteMode::Workspaces { new_window: true });
+                commands.push(if new_window || new_tab {
+                    Command::OpenWorkspaceWindow(n.clone())
+                } else {
+                    Command::SwitchWorkspace(n.clone())
+                });
+            }
             RowKind::Search(q) => commands.push(Command::GlobalSearch {
                 query: Some(q.clone()),
             }),

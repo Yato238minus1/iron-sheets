@@ -97,10 +97,7 @@ pub fn tab_title<'a>(
     if t.is_empty() {
         tr("New tab").into()
     } else if tabs.is_untitled(&t.path) {
-        t.path
-            .file_stem()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default()
+        iron_sheets_app_core::command::untitled_title(&t.path).into()
     } else {
         t.path
             .file_name()

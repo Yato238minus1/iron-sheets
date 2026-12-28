@@ -932,7 +932,7 @@ Cost, perf profile, 5 000 notes in 50 folders, queries "t" ... "topic 42" typed 
 
 ### Restart
 
-`Command::Restart` (palette `app.restart`, `crates/app-core/src/restart.rs`) resolves `std::env::current_exe()` (on Linux a program file replaced by a build reads `<path> (deleted)`; the path without that suffix is used when it exists), stores it with `std::env::args_os()` (without `--open-link <url>`, so a restart does not open that link again) and runs the normal Quit. `main` starts it after `eframe` has returned, so the session, config and link-handoff file of the old process are written and gone before the new one reads them; a quit cancelled at the unsaved-changes question drops the restart (`restart::poll`; it waits while the save picker of that question is open). The updater's "Restart now" uses the same path with no arguments. If `current_exe` fails or the file is gone the app stays open with a status-bar error; a spawn that fails after the window closed is printed to stderr (the window is gone by then). Tests: `restart_quits_then_starts_this_program_with_its_arguments`, `a_replaced_program_file_is_found_under_its_old_name`.
+`Command::Restart` (palette `app.restart`, `crates/app-core/src/restart.rs`) resolves `std::env::current_exe()` (on Linux a program file replaced by a build reads `<path> (deleted)`; the path without that suffix is used when it exists), stores it with `std::env::args_os()` (without `--open-link <url>`, so a restart does not open that link again; with `--new-window` before any others, so its files are not handed to another window) and runs the normal Quit. `main` starts it after `eframe` has returned, so the session, config, locks and hand-off file of the old process are written and gone before the new one reads them; a quit cancelled at the unsaved-changes question drops the restart (`restart::poll`; it waits while the save picker of that question is open). The updater's "Restart now" uses the same path with no arguments. If `current_exe` fails or the file is gone the app stays open with a status-bar error; a spawn that fails after the window closed is printed to stderr (the window is gone by then). Tests: `restart_quits_then_starts_this_program_with_its_arguments`, `a_replaced_program_file_is_found_under_its_old_name`.
 
 ### iron-sheets links
 
@@ -1238,3 +1238,21 @@ spans lines or has a blank line inside (up to 32 lines). Keystroke in a 100 KB n
 0.006 ms; window highlighter at 1 / 5 / 10 MB: 0.059 / 0.292 / 1.128 -> 0.051 / 0.276 / 1.177 ms; first window at 10 MB:
 6.61 -> 6.42 ms. A note full of tags (every line a candidate) costs 0.055 / 0.482 / 1.689 ms per keystroke and 37.8 ms
 for the first window at 10 MB.
+
+### Several windows, workspace switching, unused untitled notes (2026-12-22)
+
+Several processes share one config folder: [adr/appcore-several-instances.md](adr/appcore-several-instances.md), limits:
+[issues/appcore-several-instances-limits.md](issues/appcore-several-instances-limits.md). Cost (dev build, best of 50,
+`cargo test -p iron-sheets-app-core --lib -- --ignored --nocapture instances::tests::timing`, this Linux box; a session
+of 55 tabs with 30 history entries each, 49 KB):
+
+| | before | after |
+|-|-|-|
+| app start: count the start, lock the session | - | 0.027 ms |
+| each command: hold the open untitled notes | - | 0.010 ms |
+| save a workspace file (background worker; UI thread on a switch or quit) | 1.03 ms | 1.47 ms (read, merge, write under the lock) |
+| save the settings | 0.45 ms | 0.90 ms |
+| save a note of 10 KB on NVMe (save worker, with fsync) | 8.47-8.69 ms (no lock) | 8.53-8.84 ms (lock per path) |
+
+Another window that holds the save lock delays a save by its own save time, at most 2 s. The search for unused untitled
+notes starts after frame 3 on its own thread.

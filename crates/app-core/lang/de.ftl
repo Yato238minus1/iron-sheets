@@ -2936,3 +2936,63 @@ not-available = nicht verfügbar
 open-to-the-right = Rechts öffnen
 choose-folder = Ordner wählen …
 daily-notes-folder-and-name-in = Ordner und Name der täglichen Notizen in den Einstellungen
+untitled = Unbenannt
+open-workspace-in-new-window = Arbeitsbereich in neuem Fenster öffnen …
+switch-workspace-2 = Arbeitsbereich wechseln …
+another-program-or-window-changed-these = Ein anderes Programm oder Fenster hat diese Notizen geändert. Deine Fassung vor dem Beenden unter einem anderen Namen speichern?
+also-unsaved = Ebenfalls nicht gespeichert:
+name-was-changed-elsewhere-or-cannot = { $name } wurde anderswo geändert oder lässt sich nicht speichern; „Speichern“ öffnet die Notiz.
+switch-anyway = Trotzdem wechseln
+the-folders-and-tabs-of-workspace = Die Ordner und Tabs des Arbeitsbereichs „{ $name }“ konnten nicht gespeichert werden. Beim Fortfahren gehen ihre letzten Änderungen verloren; deine Notizen bleiben unberührt.
+cannot-keep-a-copy-and-start = Kopie behalten und leer beginnen ging nicht: { $error }. Die Datei des Arbeitsbereichs „{ $name }“ bleibt unverändert.
+workspace-not-saved = Arbeitsbereich nicht gespeichert
+start-empty-keep-a-copy = Leer beginnen, Kopie behalten
+the-file-of-this-workspace-cannot = Die Datei dieses Arbeitsbereichs kann nicht gelesen werden. Die Tabs dieses Fensters werden nicht behalten.
+the-file-of-workspace-name-cannot = Die Datei des Arbeitsbereichs „{ $name }“ kann nicht gelesen werden: { $error }. Sie bleibt unverändert.
+try-again = Erneut versuchen
+workspace-cannot-be-read = Arbeitsbereich nicht lesbar
+name-not-read = { $name } (nicht gelesen)
+these-notes-could-not-be-saved = Diese Notizen konnten nicht gespeichert werden. Vor dem Beenden woanders speichern?
+open-its-tabs = Seine Tabs öffnen
+open-workspace-name = Arbeitsbereich „{ $name }“ öffnen
+opened-the-first-n-the-others = Die ersten { $n } geöffnet; die anderen werden beim nächsten Start angeboten
+quit-anyway = Trotzdem beenden
+the-other-window-of-this-workspace = Das andere Fenster dieses Arbeitsbereichs ist geschlossen. Seine Tabs können hier geöffnet werden.
+these-untitled-notes-are-in-no = Diese unbenannten Notizen stehen in keiner gespeicherten Sitzung, etwa nach einem Absturz. Öffnen?
+this-untitled-note-is-open-in = Diese unbenannte Notiz ist in einem anderen Fenster offen
+this-window-leaves-untitled-notes-in = Dieses Fenster lässt unbenannte Notizen in zuvor gezeigten Arbeitsbereichen zurück. Sie bleiben auf der Platte und werden beim nächsten Start angeboten.
+untitled-notes-found = Unbenannte Notizen gefunden
+untitled-notes-in-other-workspaces = Unbenannte Notizen in anderen Arbeitsbereichen
+name-is-open-in-another-window = { $name } ist in einem anderen Fenster offen und wurde hier ausgelassen
+the-untitled-notes-of-this-window = Die unbenannten Notizen dieses Fensters werden nicht behalten. Vor dem Beenden speichern?
+the-workspace-is-open-in-another = Der Arbeitsbereich ist in einem anderen Fenster offen; schließe zuerst jenes Fenster
+ask-at-the-next-start = Beim nächsten Start fragen
+cannot-open-a-new-window-error = Neues Fenster kann nicht geöffnet werden: { $error }
+n-app-starts =
+    { $n ->
+        [one] { $n } Programmstart
+       *[other] { $n } Programmstarts
+    }
+n-days =
+    { $n ->
+        [one] { $n } Tag
+       *[other] { $n } Tagen
+    }
+these-untitled-notes-were-not-opened = Diese unbenannten Notizen wurden seit { $time } nicht geöffnet oder geändert. In den Papierkorb verschieben?
+this-workspace-is-also-open-in = Dieser Arbeitsbereich ist auch in einem anderen Fenster offen. Die Tabs dieses Fensters werden nicht behalten.
+unused-untitled-notes = Ungenutzte unbenannte Notizen
+current-2 = aktuell
+enter-open-esc-close = Eingabe: öffnen  |  Esc: schließen
+enter-switch-ctrl-enter-new-window = Eingabe: wechseln  |  Strg+Eingabe: neues Fenster  |  Esc: schließen
+open-a-workspace-in-a-new = Arbeitsbereich in neuem Fenster öffnen …
+switch-to-a-workspace = Zu einem Arbeitsbereich wechseln …
+the-file-was-changed-by-another = die Datei wurde von einem anderen Programm geändert
+app-starts = Programmstarts
+ask-about-unused-untitled-notes-after = Ungenutzte unbenannte Notizen melden nach
+count-app-starts-or-days-since = Programmstarts oder Tage seit der letzten Nutzung einer unbenannten Notiz zählen
+counted-in = {"    "}Gezählt in
+days = Tage
+offers-to-move-untitled-notes-to = Bietet an, unbenannte Notizen, die so lange nicht geöffnet oder geändert wurden, in den Papierkorb zu verschieben; 0 = nie
+select-folder = Ordner auswählen
+unsaved-changes = Nicht gespeicherte Änderungen
+name-second-window = { $name } (zweites Fenster)

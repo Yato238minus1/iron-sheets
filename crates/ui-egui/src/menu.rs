@@ -180,6 +180,8 @@ const WORKSPACE: &[E] = &[
     C("ws.undo_remove"),
     C("ws.rescan"),
     Sep,
+    C("ws.switch"),
+    C("ws.new_window"),
     C("ws.new"),
     C("ws.rename"),
     C("ws.delete"),

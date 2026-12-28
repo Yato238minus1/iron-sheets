@@ -84,12 +84,12 @@ fn every_link_the_app_makes_opens_from_the_command_line_the_preview_and_the_edit
     }
     let mut h = harness(fx.opts(vec![fx.notes()]));
     settle(&mut h);
-    let handoff = st(&mut h).dirs.link_handoff();
+    let handoff = st(&mut h).dirs.handoff();
     for (url, line) in &links {
         st(&mut h).commands.push(Command::CloseActiveTab);
         settle(&mut h);
         let t0 = std::time::Instant::now();
-        while !iron_sheets_core::handoff::hand_over(&handoff, url) {
+        while !iron_sheets_core::handoff::hand_over(&handoff, &[url.as_str()]) {
             assert!(t0.elapsed().as_secs() < 5, "the link server never listened");
             h.step();
         }

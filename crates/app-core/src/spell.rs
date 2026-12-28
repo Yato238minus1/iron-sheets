@@ -742,15 +742,13 @@ impl Engine {
         let Some(path) = &self.personal_path else {
             return;
         };
-        let part = path.with_extension("txt.part");
         let r = std::fs::read_to_string(path).and_then(|text| {
             let kept: String = text
                 .lines()
                 .filter(|l| l.trim() != word)
                 .flat_map(|l| [l, "\n"])
                 .collect();
-            std::fs::write(&part, kept)?;
-            std::fs::rename(&part, path)
+            iron_sheets_core::textio::atomic_write(path, kept.as_bytes())
         });
         if let Err(e) = r {
             self.notices.push(fill(

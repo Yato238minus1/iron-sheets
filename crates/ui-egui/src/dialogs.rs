@@ -101,7 +101,9 @@ pub fn pick_files(d: &mut Dialogs, waker: &Arc<dyn Waker>) {
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-pick".into())
         .spawn(move || {
-            let r = rfd::FileDialog::new().set_title("Open file").pick_files();
+            let r = rfd::FileDialog::new()
+                .set_title(tr("Open file"))
+                .pick_files();
             let msg = classify_pick_files(r, started.elapsed());
             let _ = tx.send(msg);
             ctx.wake();
@@ -126,11 +128,17 @@ pub fn pick_save(
     }
     d.picking = true;
     let (tx, ctx) = (d.save_tx.clone(), waker.clone());
-    let name = if name.contains('.') {
-        name.to_string()
-    } else {
-        format!("{name}.md")
-    };
+    if !iron_sheets_app_core::opener::allowed() {
+        let _ = tx.send(SavePick::Unavailable { from, after });
+        ctx.wake();
+        return;
+    }
+    let ext = Path::new(name).extension().and_then(|e| e.to_str());
+    let ext = ext.unwrap_or("md").to_string();
+    let mut exts = vec![ext.clone()];
+    exts.extend(["md", "markdown", "typ"].map(String::from));
+    exts.dedup();
+    let name = name.to_string();
     let started = std::time::Instant::now();
     let spawned = std::thread::Builder::new()
         .name("iron-sheets-pick".into())
@@ -138,7 +146,7 @@ pub fn pick_save(
             let mut dlg = rfd::FileDialog::new()
                 .set_title(tr("Save note as"))
                 .set_file_name(name)
-                .add_filter(tr("Notes"), &["md", "markdown", "typ"]);
+                .add_filter(tr("Notes"), &exts);
             if let Some(dir) = start {
                 dlg = dlg.set_directory(dir);
             }
@@ -146,7 +154,7 @@ pub fn pick_save(
             let msg = match r {
                 Some(mut to) => {
                     if to.extension().is_none() {
-                        to.set_extension("md");
+                        to.set_extension(&ext);
                     }
                     SavePick::To { from, to, after }
                 }
@@ -160,6 +168,22 @@ pub fn pick_save(
         });
     if spawned.is_err() {
         d.picking = false;
+    }
+}
+
+fn typed_name(value: &str, hint: &str, ext: Option<&ExtPick>) -> String {
+    let name = match value.trim() {
+        "" => hint,
+        v => v,
+    };
+    let Some((list, chosen)) = ext.and_then(|x| Some((&x.list, x.list.get(x.sel)?))) else {
+        return name.to_string();
+    };
+    let own = Path::new(name).extension().and_then(|e| e.to_str());
+    if own.is_some_and(|o| list.iter().any(|l| l.eq_ignore_ascii_case(o))) {
+        name.to_string()
+    } else {
+        format!("{name}.{chosen}")
     }
 }
 
@@ -286,8 +310,8 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
     let mut browse = None;
     let title = match &dlg {
         Dialog::Prompt { title, .. } | Dialog::Confirm { title, .. } => title.clone(),
-        Dialog::Unsaved { .. } => "Unsaved changes".into(),
-        Dialog::FolderBrowser { .. } => "Select folder".into(),
+        Dialog::Unsaved { .. } => tr("Unsaved changes").into(),
+        Dialog::FolderBrowser { .. } => tr("Select folder").into(),
     };
     let room = ctx.content_rect().shrink(6.0);
     let field_w = (room.width() - 60.0).clamp(80.0, 360.0);
@@ -336,7 +360,8 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
                 if picking && !d.picking {
                     if let PromptAction::SaveUntitled { path, after, .. } = action {
                         let start = dirs.get(*dir_sel).map(|x| x.1.clone());
-                        browse = Some((path.clone(), *after, value.trim().to_string(), start));
+                        let name = typed_name(value, hint, ext.as_ref());
+                        browse = Some((path.clone(), *after, name, start));
                     }
                 }
                 close
@@ -565,25 +590,22 @@ fn prompt(
             }
         }
         let open_id = egui::Id::NULL.with("iron_sheets_prompt_dirs_open");
-        let collapsible = matches!(action, PromptAction::NewNote { .. });
-        let mut open = !collapsible || ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-        if collapsible {
-            let cur = dirs.get(*dir_sel).map_or("", |d| d.0.as_str());
-            let color = ui.visuals().weak_text_color();
-            let t = if open { 1.0 } else { 0.0 };
-            let chev = egui::Atom::paint(
-                egui::vec2(crate::anim::CHEVRON_SIZE, crate::anim::CHEVRON_SIZE),
-                move |ui, args| crate::anim::arrow(ui.painter(), args.rect.center(), t, color),
-            );
-            let text = fill(tr("Folder: {folder}"), &[("folder", cur)]);
-            let r = ui.add(egui::Button::new((text.clone(), chev)));
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
-            if r.clicked() {
-                open = !open;
-                ui.data_mut(|d| d.insert_temp(open_id, open));
-            }
-        } else {
-            ui.label(tr("Folder"));
+        let mut open = ui
+            .data(|d| d.get_temp::<bool>(open_id))
+            .unwrap_or(!matches!(action, PromptAction::NewNote { .. }));
+        let cur = dirs.get(*dir_sel).map_or("", |d| d.0.as_str());
+        let color = ui.visuals().weak_text_color();
+        let t = if open { 1.0 } else { 0.0 };
+        let chev = egui::Atom::paint(
+            egui::vec2(crate::anim::CHEVRON_SIZE, crate::anim::CHEVRON_SIZE),
+            move |ui, args| crate::anim::arrow(ui.painter(), args.rect.center(), t, color),
+        );
+        let text = fill(tr("Folder: {folder}"), &[("folder", cur)]);
+        let r = ui.add(egui::Button::new((text.clone(), chev)));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+        if r.clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(open_id, open));
         }
         if open {
             ui.horizontal(|ui| {
@@ -687,23 +709,14 @@ fn prompt(
                 {
                     *dir = chosen.clone();
                 }
-                let mut name = match value.trim() {
-                    "" => hint.to_string(),
-                    v => v.to_string(),
-                };
-                if let Some(x) = ext.as_ref()
+                let new_note = matches!(action, PromptAction::NewNote { .. });
+                if let Some(x) = ext.as_ref().filter(|_| new_note)
                     && let Some(e) = x.list.get(x.sel)
                 {
-                    if matches!(action, PromptAction::NewNote { .. }) {
-                        out.push(Command::NoteExt(e.clone()));
-                    } else if !Path::new(&name)
-                        .extension()
-                        .and_then(|t| t.to_str())
-                        .is_some_and(|t| x.list.iter().any(|l| l.eq_ignore_ascii_case(t)))
-                    {
-                        name = format!("{name}.{e}");
-                    }
+                    out.push(Command::NoteExt(e.clone()));
                 }
+                let ext = ext.as_ref().filter(|_| !new_note);
+                let name = typed_name(value, hint, ext);
                 out.push(Command::PromptSubmit(action.clone(), name));
                 close = true;
             }
@@ -1298,6 +1311,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_name_for_browse_is_the_grey_default_with_the_chosen_extension() {
+        let pick = |sel| ExtPick {
+            list: vec!["md".into(), "typ".into()],
+            sel,
+            custom: String::new(),
+        };
+        let name = |v, x: Option<&ExtPick>| typed_name(v, "My plan", x);
+        assert_eq!(name("  ", Some(&pick(1))), "My plan.typ");
+        assert_eq!(name("v1.2 plan", Some(&pick(0))), "v1.2 plan.md");
+        assert_eq!(name("a.MD", Some(&pick(1))), "a.MD");
+        assert_eq!(name("a.txt", None), "a.txt");
     }
 
     #[test]

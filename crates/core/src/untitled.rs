@@ -20,12 +20,22 @@ pub fn number_of(dir: &Path, path: &Path) -> Option<u32> {
     n.parse().ok()
 }
 
-pub fn next_number(dir: &Path, taken: impl Fn(u32) -> bool) -> u32 {
+pub fn next_number(dir: &Path, mut taken: impl FnMut(u32) -> bool) -> u32 {
     let mut n = 1;
-    while taken(n) || std::fs::symlink_metadata(path_for(dir, n)).is_ok() {
+    let exists = |n| std::fs::symlink_metadata(path_for(dir, n)).is_ok();
+    while exists(n) || taken(n) || exists(n) {
         n += 1;
     }
     n
+}
+
+pub fn remove_empty(path: &Path) -> io::Result<bool> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+        Ok(m) if m.len() == 0 => std::fs::remove_file(path).map(|()| true),
+        Ok(_) => Ok(false),
+    }
 }
 
 pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
@@ -60,6 +70,17 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_empty_file_is_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let p = path_for(t.path(), 1);
+        assert!(remove_empty(&p).unwrap());
+        std::fs::write(&p, "x").unwrap();
+        assert!(!remove_empty(&p).unwrap() && p.exists());
+        std::fs::write(&p, "").unwrap();
+        assert!(remove_empty(&p).unwrap() && !p.exists());
+    }
 
     #[test]
     fn numbers_and_paths() {

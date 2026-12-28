@@ -82,9 +82,9 @@ fn share_join_edit_and_the_host_leaving() {
     st(&mut g).collab.join_text = "iron-sheets-share-3-another".into();
     st(&mut g).collab.join_password = "stale".into();
     let link = iron_sheets::core::collab::wire::join_link(&ticket).replace("://join?", ":join/?");
-    let handoff = st(&mut g).dirs.link_handoff();
+    let handoff = st(&mut g).dirs.handoff();
     let t0 = Instant::now();
-    while !iron_sheets_core::handoff::hand_over(&handoff, &link) {
+    while !iron_sheets_core::handoff::hand_over(&handoff, &[&link]) {
         assert!(t0.elapsed().as_secs() < 5, "the link server never listened");
         g.step();
     }
@@ -110,7 +110,7 @@ fn share_join_edit_and_the_host_leaving() {
         "Esc cancels"
     );
     let t0 = Instant::now();
-    while !iron_sheets_core::handoff::hand_over(&handoff, &link) {
+    while !iron_sheets_core::handoff::hand_over(&handoff, &[&link]) {
         assert!(t0.elapsed().as_secs() < 5, "the link server never listened");
         g.step();
     }
