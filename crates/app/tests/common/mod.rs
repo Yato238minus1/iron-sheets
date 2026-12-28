@@ -1,10 +1,13 @@
 #![allow(dead_code)]
 #[cfg(feature = "plugins")]
 pub mod plugins;
+#[path = "../../../app-core/src/run_folder.rs"]
+mod run_folder;
 use egui_kittest::Harness;
 use iron_sheets::{App, AppOptions};
 use iron_sheets_core::config::AppConfig;
 use iron_sheets_core::paths::AppDirs;
+pub use run_folder::*;
 use std::path::{Path, PathBuf};
 
 pub struct Fx {
@@ -126,41 +129,6 @@ pub fn make_vault(base: &Path) -> (PathBuf, PathBuf) {
     (notes, journal)
 }
 
-pub const RUN_PREFIX: &str = ".ist-";
-
-fn one_temp_dir_for_this_run() {
-    static HELD: std::sync::LazyLock<std::fs::File> = std::sync::LazyLock::new(|| {
-        let temp = std::env::temp_dir();
-        remove_finished_runs(&temp);
-        let run = tempfile::Builder::new()
-            .prefix(RUN_PREFIX)
-            .tempdir_in(&temp)
-            .expect("run folder")
-            .keep();
-        let lock = std::fs::File::create(run.join("lock")).expect("lock file");
-        lock.try_lock().expect("a new file is free");
-        tempfile::env::override_temp_dir(&run).expect("set once");
-        #[cfg(target_os = "linux")]
-        // SAFETY: runs from `BEFORE_MAIN`, while the process has only its first thread.
-        unsafe {
-            std::env::set_var("XDG_DATA_HOME", run.join("data"));
-        }
-        lock
-    });
-    std::sync::LazyLock::force(&HELD);
-}
-
-#[cfg(target_os = "linux")]
-extern "C" fn before_main() {
-    one_temp_dir_for_this_run();
-}
-
-#[cfg(target_os = "linux")]
-#[used]
-// SAFETY: the loader calls each entry of this section once, before `main`; the type is the one it expects.
-#[unsafe(link_section = ".init_array")]
-static BEFORE_MAIN: extern "C" fn() = before_main;
-
 pub fn remove_finished_runs(temp: &Path) {
     let old = std::time::Duration::from_secs(60);
     for e in std::fs::read_dir(temp).into_iter().flatten().flatten() {
@@ -225,6 +193,9 @@ pub fn keep_gpu_driver_loaded() {
     one_temp_dir_for_this_run();
     static INSTANCE: std::sync::LazyLock<egui_wgpu::wgpu::Instance> =
         std::sync::LazyLock::new(|| {
+            if let Some(temp) = tempfile::env::temp_dir().parent() {
+                remove_finished_runs(temp);
+            }
             pollster::block_on(egui_kittest::wgpu::default_wgpu_setup().new_instance())
         });
     std::sync::LazyLock::force(&INSTANCE);
@@ -338,17 +309,19 @@ pub fn wait_background_idle(h: &mut Harness<'static, Slot>) {
 }
 
 pub fn wait_quiet_frames(h: &mut Harness<'static, Slot>, frames: usize) {
-    let mut start = std::time::Instant::now();
-    let (mut quiet, mut fewest) = (0, usize::MAX);
+    let begun = std::time::Instant::now();
+    let mut progress = begun;
+    let (mut quiet, mut last) = (0, 0);
     while quiet < frames {
         h.step();
         let busy = background_work(h);
         let left = h.state_mut().app().state.ui.md_preview.unlaid;
-        if (1..fewest).contains(&left) {
-            (start, fewest) = (std::time::Instant::now(), left);
+        if left < last {
+            progress = std::time::Instant::now();
         }
+        last = left;
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(120),
+            progress.elapsed().as_secs() < 120 && begun.elapsed().as_secs() < 600,
             "background work did not finish: {busy:?}, immediate repaint: {}, asked by {:?}, blocks not laid out: {}",
             wants_immediate_repaint(h),
             h.ctx.repaint_causes(),

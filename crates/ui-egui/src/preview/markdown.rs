@@ -4909,6 +4909,22 @@ pub(crate) fn user_input(ctx: &egui::Context) -> bool {
     })
 }
 
+pub(crate) fn typed_anywhere(ctx: &egui::Context) -> bool {
+    use egui::{Event, ImeEvent};
+    ctx.input(|i| {
+        i.raw.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Key { pressed: true, .. }
+                    | Event::Text(_)
+                    | Event::Paste(_)
+                    | Event::Cut
+                    | Event::Ime(ImeEvent::Commit(_))
+            )
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_scroll_map(
     dv: &mut DocView,

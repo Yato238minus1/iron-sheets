@@ -73,6 +73,7 @@ fn give_back_memory() {
 pub(crate) fn compile_worker(inner: Arc<Inner>) {
     inner.wait_fonts(FONT_WAIT);
     loop {
+        comemo::evict(10);
         let (id, instance, input, files, mut sources, epoch) = {
             let mut docs = inner.docs.lock();
             loop {
@@ -120,7 +121,6 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
             doc::compile(&shared, &input, files, &mut sources, epoch)
         }));
         let compile_ms = started.elapsed().as_secs_f32() * 1000.0;
-        comemo::evict(10);
 
         let mut docs = inner.docs.lock();
         let docs = &mut *docs;

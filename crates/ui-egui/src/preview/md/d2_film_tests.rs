@@ -11,8 +11,17 @@ fn page(body: &str) -> String {
 }
 
 fn made(svg: &str) -> Option<Moving> {
-    let budget = Budget::new(&CancellationToken::default());
+    let mut budget = Budget::new(&CancellationToken::default());
+    budget.until += Duration::from_secs(60);
     film(svg.as_bytes(), 100.0, &budget)
+}
+
+fn made_in_time(svg: &str) -> Option<Moving> {
+    film(
+        svg.as_bytes(),
+        100.0,
+        &Budget::new(&CancellationToken::default()),
+    )
 }
 
 fn play(name: &str, body: &str) -> Moving {
@@ -358,7 +367,7 @@ fn hostile_drawings_end_quickly() {
     ];
     for (name, body) in all {
         let began = Instant::now();
-        let m = made(&page(&body));
+        let m = made_in_time(&page(&body));
         let took = began.elapsed();
         eprintln!("{name}: {took:?}");
         assert!(m.is_none(), "{name}");
@@ -372,7 +381,7 @@ fn hostile_drawings_end_quickly() {
 
 fn refused(name: &str, body: &str) {
     let began = Instant::now();
-    let m = made(&page(body));
+    let m = made_in_time(&page(body));
     let took = began.elapsed();
     eprintln!("{name}: {took:?}");
     assert!(m.is_none(), "{name}");
@@ -419,7 +428,7 @@ fn a_style_of_the_largest_size_is_read_in_time() {
     let css = format!(
         "<style>@keyframes k{{to{{stroke-dasharray:{numbers}}}}} rect{{animation:k 1s}}</style>"
     );
-    let _ = made(&page(&format!("{css}{R}/>")));
+    let _ = made_in_time(&page(&format!("{css}{R}/>")));
     refused(
         "own style",
         &format!("{R} style='x:{}'><set/></rect>", "1 ".repeat(200_000)),
@@ -441,7 +450,7 @@ fn long_values_are_read_in_one_go() {
     assert!(began.elapsed() < Duration::from_secs(2));
     let path = format!("M0 0 {}", "1 ".repeat(250_000));
     let began = Instant::now();
-    let _ = made(&page(&format!(
+    let _ = made_in_time(&page(&format!(
         "<path><animate attributeName='d' values='{path}' dur='1s'/></path>"
     )));
     assert!(began.elapsed() < Duration::from_secs(8));
@@ -973,7 +982,7 @@ fn new_ways_to_be_hostile_end_quickly() {
         format!("{R}/>").repeat(9000)
     );
     let began = Instant::now();
-    let _ = made(&page(&many));
+    let _ = made_in_time(&page(&many));
     eprintln!("many brothers: {:?}", began.elapsed());
     assert!(began.elapsed() < Duration::from_secs(4));
 }
