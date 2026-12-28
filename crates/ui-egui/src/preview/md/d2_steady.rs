@@ -1,8 +1,10 @@
 use super::d2_picture::flattened;
-use super::d2_render::Laid;
+use super::d2_render::{Laid, in_sequence};
+use super::d2_tie::stroke;
 use super::diagram::{on_path, path_at, path_length};
 use super::play::eased;
-use d2_rs_core::{EdgeId, Graph, NodeId, Point, Rect as Frame, ShapeKind, Size};
+use d2_rs_core::route_label::top_left;
+use d2_rs_core::{EdgeId, Graph, LayoutResult, NodeId, Point, Rect as Frame, ShapeKind, Size};
 use egui::emath::normalized_angle;
 use egui::{Pos2, Rect, Vec2, lerp, pos2, vec2};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,9 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 const SLACK: f32 = 2.0;
 const FASTER: f32 = 1.5;
 
+type Mark = (NodeId, String, usize);
+type Marks = BTreeMap<Mark, Vec<Pos2>>;
+
 struct Places {
     boxes: BTreeMap<NodeId, Rect>,
     lines: BTreeMap<EdgeId, Vec<Pos2>>,
+    marks: Marks,
 }
 
 impl Places {
@@ -28,12 +34,68 @@ impl Places {
             boxes: (r.boxes.iter())
                 .map(|(id, r)| (*id, Rect::from_min_size(at(&r.origin), size(&r.size))))
                 .collect(),
+            marks: if r.sequence_lifelines.is_empty() && r.sequence_v2.is_empty() {
+                Marks::new()
+            } else {
+                marks(&mut r.clone(), None)
+            },
         }
+    }
+
+    fn line(&self, id: EdgeId) -> Option<&[Pos2]> {
+        self.lines.get(&id).map(Vec::as_slice)
     }
 }
 
 fn size(s: &Size) -> Vec2 {
     vec2(s.width as f32, s.height as f32)
+}
+
+fn marks(r: &mut LayoutResult, to: Option<&Marks>) -> Marks {
+    let mut out = Marks::new();
+    let mut mark = |key: Mark, from: Point, points: &mut [Point]| {
+        let wanted = to.and_then(|t| t.get(&key));
+        for (p, to) in points.iter_mut().zip(wanted.into_iter().flatten()) {
+            let to = point(*to);
+            (p.x, p.y) = (to.x - from.x, to.y - from.y);
+        }
+        let at = |p: &Point| pos2((p.x + from.x) as f32, (p.y + from.y) as f32);
+        out.insert(key, points.iter().map(at).collect());
+    };
+    for l in &mut r.sequence_lifelines {
+        let key = (l.actor, l.target_id.clone(), 0);
+        mark(key, Point { x: 0.0, y: 0.0 }, &mut l.route);
+    }
+    for shown in r.sequence_v2.values_mut() {
+        for p in &mut shown.repeats {
+            if let Some(b) = r.boxes.get(&p.actor) {
+                let far = Point {
+                    x: p.rect.right(),
+                    y: p.rect.bottom(),
+                };
+                let mut ends = [p.rect.origin, far];
+                mark((p.actor, p.id.clone(), 0), b.origin, &mut ends);
+                if to.is_some() {
+                    let off = r.node_motion_offsets.get(&p.actor).copied();
+                    let off = off.unwrap_or_default();
+                    ends = ends.map(|e| Point {
+                        x: (e.x - off.x).round(),
+                        y: (e.y - off.y).round(),
+                    });
+                }
+                p.rect.origin = ends[0];
+                p.rect.size.width = ends[1].x - ends[0].x;
+                p.rect.size.height = ends[1].y - ends[0].y;
+            }
+        }
+        for l in shown.lines.iter_mut().filter(|l| l.target.is_none()) {
+            if let Some(b) = r.boxes.get(&l.source) {
+                let key = (l.source, l.lifeline_id.clone(), l.index);
+                mark(key, b.origin, &mut l.route);
+            }
+        }
+    }
+    out
 }
 
 pub fn steady(samples: &mut [Laid], end: &Laid) {
@@ -47,28 +109,57 @@ pub fn steady(samples: &mut [Laid], end: &Laid) {
         .map(Places::of)
         .collect();
     let (first, last) = (&poses[0], &poses[poses.len() - 1]);
-    let inner: BTreeSet<NodeId> = end.graph.nodes().filter_map(|(_, n)| n.parent).collect();
-    let curve = progress(start, rest, end, &inner);
+    let same = |p: &Places| {
+        let mut pairs = p.marks.iter().zip(&last.marks);
+        p.marks.len() == last.marks.len()
+            && pairs.all(|(a, b)| a.0 == b.0 && a.1.len() == b.1.len())
+    };
+    if !poses.iter().all(same) {
+        return;
+    }
+    let g = &end.graph;
+    let inner: BTreeSet<NodeId> = g.nodes().filter_map(|(_, n)| n.parent).collect();
+    let timed = g.nodes().map(|n| n.0).filter(|id| in_sequence(g, *id, *id));
+    let timed: BTreeSet<NodeId> = timed.collect();
+    let whole = |id: &NodeId| inner.contains(id) || timed.contains(id);
+    let boxes = inner.difference(&timed).copied().collect();
+    let curve = progress(start, rest, end, &boxes);
     let jumps = |far: &dyn Fn(&Places, &Places) -> f32| {
         let way = far(first, last);
         let mut steps = poses.windows(2).zip(curve.windows(2));
         steps.any(|(w, p)| far(&w[0], &w[1]) > FASTER * way * (p[1] - p[0]) + SLACK)
     };
     let shapes = (last.boxes.keys())
-        .any(|id| jumps(&|a, b| boxes_apart(a, b, *id, inner.contains(id)).unwrap_or(0.0)));
+        .any(|id| jumps(&|a, b| boxes_apart(a, b, *id, whole(id)).unwrap_or(0.0)));
+    let ends = |id: EdgeId| g.edge(id).map(|e| [e.source, e.target]);
+    let bent = |id: EdgeId| jumps(&|a, b| lines_apart(a, b, id, ends(id)).unwrap_or(0.0));
+    let shapes = shapes
+        || (last.marks.keys()).any(|m| jumps(&|a, b| marks_apart(&a.marks[m], &b.marks[m])))
+        || (!timed.is_empty() && last.lines.keys().any(|id| bent(*id)));
     let mut all: Vec<EdgeId> = last.lines.keys().copied().collect();
     all.sort_by_key(|id| end.rank(*id));
     let mut lines: Vec<EdgeId> = Vec::new();
     for id in all {
-        let ends = end.graph.edge(id).map(|e| [e.source, e.target]);
-        if shapes
-            || (0..2).any(|k| end.host(id, k).is_some_and(|h| lines.contains(&h)))
-            || jumps(&|a, b| lines_apart(a, b, id, ends).unwrap_or(0.0))
+        if shapes || (0..2).any(|k| end.host(id, k).is_some_and(|h| lines.contains(&h))) || bent(id)
         {
             lines.push(id);
         }
     }
-    if !shapes && lines.is_empty() {
+    let labels = last.lines.keys().filter_map(|id| {
+        let ends = [center(start, *id)?, center(end, *id)?];
+        let moved = ends[0] != ends[1] || first.lines.get(id) != last.lines.get(id);
+        (moved || lines.contains(id)).then_some((*id, ends))
+    });
+    let labels: Vec<(EdgeId, [Pos2; 2])> = labels.collect();
+    for (sample, &p) in rest.iter_mut().zip(&curve[1..]) {
+        let near = &(if p < 0.5 { &*start } else { end }).result;
+        for (id, title) in &mut sample.result.node_labels {
+            if let Some(rest) = near.node_labels.get(id) {
+                (title.position, title.icon_position) = (rest.position, rest.icon_position);
+            }
+        }
+    }
+    if !shapes && lines.is_empty() && labels.is_empty() {
         return;
     }
     for (sample, &p) in rest.iter_mut().zip(&curve[1..]) {
@@ -78,12 +169,15 @@ pub fn steady(samples: &mut [Laid], end: &Laid) {
                 if let Some(from) = first.boxes.get(id)
                     && let Some(now) = r.boxes.get_mut(id)
                 {
-                    let own = (!inner.contains(id)).then_some(now.size);
+                    let own = (!whole(id)).then_some(now.size);
                     let (frame, rest) = moved(*from, *to, own, p);
                     *now = frame;
                     r.node_motion_offsets.insert(*id, point(rest.to_pos2()));
                 }
             }
+            let way = first.marks.iter().zip(last.marks.values());
+            let way = way.map(|((m, a), b)| (m.clone(), lerped(a, b, p)));
+            marks(&mut sample.result, Some(&way.collect()));
         }
         let mut now = Places::of(sample);
         for id in &lines {
@@ -92,27 +186,50 @@ pub fn steady(samples: &mut [Laid], end: &Laid) {
             };
             let r = &mut sample.result;
             r.route_curves.insert(*id, false);
-            r.routes
-                .insert(*id, route.iter().copied().map(point).collect());
+            let mut points: Vec<Point> = route.iter().copied().map(point).collect();
+            if let Some([a, b]) = ends(*id).filter(|[a, b]| in_sequence(g, *a, *b)) {
+                let [a, b] = [a, b].map(|n| r.node_motion_offsets.get(&n).copied());
+                let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+                let last = (points.len() - 1) as f64;
+                for (i, q) in points.iter_mut().enumerate() {
+                    let u = i as f64 / last;
+                    q.x -= lerp(a.x..=b.x, u);
+                    q.y -= lerp(a.y..=b.y, u);
+                }
+            }
+            r.routes.insert(*id, points);
             now.lines.insert(*id, route);
-            if let Some(label) = r.edge_labels.get_mut(id)
+        }
+        for (id, ends) in &labels {
+            if let (Some(a), Some(b), Some(now)) = (first.line(*id), last.line(*id), now.line(*id))
+                && let Some(label) = sample.result.edge_labels.get_mut(id)
                 && let Some(from) = start.result.edge_labels.get(id)
                 && let Some(to) = end.result.edge_labels.get(id)
+                && let Some(center) = beside([a, b, now], *ends, p)
             {
-                let p = f64::from(p);
                 label.position = if p < 0.5 { from } else { to }.position;
-                label.percentage = lerp(from.percentage..=to.percentage, p);
+                label.percentage = lerp(from.percentage..=to.percentage, f64::from(p));
+                let at = center - size(&label.size) / 2.0;
+                sample.captions.insert(*id, point(at));
             }
         }
     }
 }
 
+fn center(laid: &Laid, id: EdgeId) -> Option<Pos2> {
+    let (g, r) = (&laid.graph, &laid.result);
+    let l = r.edge_labels.get(&id)?;
+    let line = stroke(g, id);
+    let at = top_left(r.routes.get(&id)?, l.position, line, l.percentage, l.size)?;
+    let center = pos2(at.x as f32, at.y as f32) + size(&l.size) / 2.0;
+    center.is_finite().then_some(center)
+}
+
 fn comparable(a: &Laid, b: &Laid) -> bool {
     let (a, b) = (&a.graph, &b.graph);
-    let sequence = b.nodes().any(|(id, _)| b.is_sequence_diagram(id));
     let names = |g| Graph::nodes(g).map(|(_, n)| &n.external_id);
     let ends = |g| Graph::edges(g).map(|(_, e)| (e.source, e.target));
-    !sequence && !b.root_sequence_diagram && names(a).eq(names(b)) && ends(a).eq(ends(b))
+    names(a).eq(names(b)) && ends(a).eq(ends(b))
 }
 
 fn progress(start: &Laid, rest: &[Laid], end: &Laid, inner: &BTreeSet<NodeId>) -> Vec<f32> {
@@ -160,6 +277,15 @@ fn lines_apart(a: &Places, b: &Places, id: EdgeId, ends: Option<[NodeId; 2]>) ->
         .try_fold(0.0, |far: f32, d| Some(far.max(d?)))
 }
 
+fn marks_apart(a: &[Pos2], b: &[Pos2]) -> f32 {
+    let apart = a.iter().zip(b).map(|(a, b)| a.distance(*b));
+    apart.fold(0.0, f32::max)
+}
+
+fn lerped(a: &[Pos2], b: &[Pos2], p: f32) -> Vec<Pos2> {
+    a.iter().zip(b).map(|(a, b)| a.lerp(*b, p)).collect()
+}
+
 fn point(p: Pos2) -> Point {
     Point {
         x: f64::from(p.x),
@@ -196,8 +322,11 @@ fn line(
     let edge = board.graph.edge(id)?;
     let end = |k: usize, node: NodeId, a: Option<&Pos2>, b: Option<&Pos2>| {
         if let Some(host) = board.host(id, k) {
-            let line = |places: &'_ Places| places.lines.get(&host).cloned();
+            let line = |places| Places::line(places, host);
             return beside([line(first)?, line(last)?, line(now)?], [*a?, *b?], p);
+        }
+        if in_sequence(&board.graph, edge.source, edge.target) {
+            return Some(a?.lerp(*b?, p));
         }
         let shape = board.graph.node(node)?.shape;
         let (from, to) = (first.boxes.get(&node)?, last.boxes.get(&node)?);
@@ -217,14 +346,14 @@ fn line(
     (out.len() > 1).then_some(out)
 }
 
-fn beside([a, b, now]: [Vec<Pos2>; 3], [from, to]: [Pos2; 2], p: f32) -> Option<Pos2> {
+fn beside([a, b, now]: [&[Pos2]; 3], [from, to]: [Pos2; 2], p: f32) -> Option<Pos2> {
     let part = |line: &[Pos2], end| {
         let (at, on) = on_path(line, end)?;
         Some((at / path_length(line).max(1e-3), end - on))
     };
-    let (from, to) = (part(&a, from)?, part(&b, to)?);
-    let at = lerp(from.0..=to.0, p) * path_length(&now);
-    Some(path_at(&now, at)? + from.1 + (to.1 - from.1) * p)
+    let (from, to) = (part(a, from)?, part(b, to)?);
+    let at = lerp(from.0..=to.0, p) * path_length(now);
+    Some(path_at(now, at)? + from.1 + (to.1 - from.1) * p)
 }
 
 fn between(a: &[Pos2], b: &[Pos2], ends: [Pos2; 2], p: f32) -> Vec<Pos2> {

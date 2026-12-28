@@ -6,7 +6,7 @@ use super::d2_tags;
 use super::d2_tree;
 use d2_rs_core::ir::NodeId as Ir;
 use d2_rs_core::{
-    CancellationToken, EdgeId, Graph, LayoutError, LayoutOptions, LayoutResult, NodeId, Size,
+    CancellationToken, EdgeId, Graph, LayoutError, LayoutOptions, LayoutResult, NodeId, Point, Size,
 };
 use d2_rs_language::compiler::{self, Compiler, GraphMeasurer, SourceNodeStyle};
 use d2_rs_layout::{EngineKind, LayoutDispatcher, layout_reuse};
@@ -20,6 +20,7 @@ use iron_sheets_app_core::d2::own::Defaults;
 use iron_sheets_app_core::d2::{self, newer::Newer};
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::config::D2Layout;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -335,6 +336,7 @@ impl GraphMeasurer for Measurer<'_> {
 pub struct Laid {
     pub graph: Graph,
     pub result: LayoutResult,
+    pub captions: BTreeMap<EdgeId, Point>,
     labels: BTreeMap<NodeId, String>,
     styles: BTreeMap<NodeId, SourceNodeStyle>,
     look: Option<Look>,
@@ -389,9 +391,29 @@ impl Laid {
                 g, r, l, s, options, sketch, config,
             )?
         };
-        match &self.look {
-            Some(look) => look.dress(json, g, r, options, (still, sketch)),
-            None => Ok(json),
+        if self.look.is_none() && self.captions.is_empty() {
+            return Ok(json);
+        }
+        let mut v: Value = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+        self.captioned(&mut v);
+        if let Some(look) = &self.look {
+            look.dress(&mut v, g, r, options, (still, sketch));
+        }
+        serde_json::to_vec(&v).map_err(|e| e.to_string())
+    }
+
+    fn captioned(&self, v: &mut Value) {
+        let edges = self.graph.edges().map(|e| e.0);
+        let drawn = edges.filter(|id| !self.result.removed_edges.contains(id));
+        let lines = v["connections"].as_array_mut().into_iter().flatten();
+        for (c, id) in lines.zip(drawn) {
+            if let Some(p) = self.captions.get(&id)
+                && c["iconAnimation"].is_null()
+                && c["label"].as_str().is_some_and(|l| !l.is_empty())
+            {
+                let [x, y] = [p.x, p.y].map(|v| v.round() as i64);
+                c["motionLabel"] = json!({"x": x, "y": y, "opacity": 1});
+            }
         }
     }
 }
@@ -490,6 +512,7 @@ impl Layouter<'_> {
         Ok(Laid {
             graph,
             result,
+            captions: BTreeMap::new(),
             labels,
             styles,
             look,
@@ -587,7 +610,7 @@ fn follow(before: &Laid, now: &mut Laid) -> Result<(), String> {
     }
 }
 
-fn in_sequence(graph: &Graph, a: NodeId, b: NodeId) -> bool {
+pub fn in_sequence(graph: &Graph, a: NodeId, b: NodeId) -> bool {
     let owner = |mut id: Option<NodeId>| {
         while let Some(n) = id.filter(|n| !graph.is_sequence_diagram(*n)) {
             id = graph.node(n).and_then(|n| n.parent);

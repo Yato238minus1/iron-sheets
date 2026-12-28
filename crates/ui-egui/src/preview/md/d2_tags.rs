@@ -113,7 +113,11 @@ pub fn caption(c: &Value, route: &[Point], line: f64) -> Option<Rect> {
         width: number("labelWidth"),
         height: number("labelHeight"),
     };
-    let origin = top_left(route, position, line, number("labelPercentage"), size)?;
+    let placed = &c["motionLabel"];
+    let origin = match (placed["x"].as_f64(), placed["y"].as_f64()) {
+        (Some(x), Some(y)) => Point { x, y },
+        _ => top_left(route, position, line, number("labelPercentage"), size)?,
+    };
     (size.width > 0.0).then_some(Rect { origin, size })
 }
 

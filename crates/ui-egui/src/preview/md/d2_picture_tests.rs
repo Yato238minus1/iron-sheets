@@ -1,3 +1,4 @@
+use super::super::d2_tags::{caption, line_width, points};
 use super::super::diagram::{path_at, spot_tip};
 use super::super::mermaid::{Context, Syntax};
 use super::super::mermaid_render;
@@ -1028,7 +1029,7 @@ fn times_are_milliseconds_and_the_line_needs_an_interval() {
     }
 }
 
-fn outlines(src: &str) -> Vec<BTreeMap<String, Vec<Pos2>>> {
+fn poses(src: &str) -> Vec<serde_json::Value> {
     let files: Arc<dyn Files> = Arc::new(NoteFiles::new(&job(src).context));
     let view = View {
         moving: true,
@@ -1037,24 +1038,37 @@ fn outlines(src: &str) -> Vec<BTreeMap<String, Vec<Pos2>>> {
     };
     let d = d2_render::compile(src, view, &files, &CancellationToken::default()).unwrap();
     let step = d.tree.steps().next().unwrap();
-    let read = |board: &d2_rs_render::target::TargetDiagram| {
-        let board = serde_json::to_value(board).unwrap();
-        let at = |p: &serde_json::Value| {
-            pos2(
-                p["x"].as_f64().unwrap() as f32,
-                p["y"].as_f64().unwrap() as f32,
-            )
-        };
+    let poses = std::iter::once(&d.tree).chain(step.tween_samples());
+    let poses = poses.chain([step]).map(serde_json::to_value);
+    poses.collect::<Result<_, _>>().unwrap()
+}
+
+fn at(p: &serde_json::Value) -> Pos2 {
+    pos2(
+        p["x"].as_f64().unwrap() as f32,
+        p["y"].as_f64().unwrap() as f32,
+    )
+}
+
+fn frame(s: &serde_json::Value) -> Rect {
+    let [w, h] = ["width", "height"].map(|k| s[k].as_f64().unwrap() as f32);
+    let off = s.get("motionOffset").filter(|o| o.is_object());
+    let off = off.map_or(Vec2::ZERO, |o| at(o).to_vec2());
+    Rect::from_min_size(at(&s["pos"]) + off, vec2(w, h))
+}
+
+fn outlines(src: &str) -> Vec<BTreeMap<String, Vec<Pos2>>> {
+    let read = |board: serde_json::Value| {
         let mut out = BTreeMap::new();
         for s in board["shapes"].as_array().unwrap() {
-            let size = vec2(
-                s["width"].as_f64().unwrap() as f32,
-                s["height"].as_f64().unwrap() as f32,
-            );
-            out.insert(
-                s["id"].to_string(),
-                vec![at(&s["pos"]), at(&s["pos"]) + size],
-            );
+            let r = frame(s);
+            out.insert(s["id"].to_string(), vec![r.min, r.max]);
+            if s["labelPosition"]
+                .as_str()
+                .is_some_and(|p| p.contains("BOTTOM"))
+            {
+                out.insert(format!("{} title below", s["id"]), Vec::new());
+            }
         }
         let eye = out["\"a\""][0] + (out["\"a\""][1] - out["\"a\""][0]) / 2.0;
         for c in board["connections"].as_array().unwrap() {
@@ -1062,23 +1076,83 @@ fn outlines(src: &str) -> Vec<BTreeMap<String, Vec<Pos2>>> {
             let long: f32 = route.windows(2).map(|w| w[0].distance(w[1])).sum();
             let along = (0..=16).map(|i| path_at(&route, long * i as f32 / 16.0).unwrap());
             out.insert(c["id"].to_string(), along.collect());
+            if let Some(r) = caption(c, &points(c), line_width(c)) {
+                let corner = pos2(r.origin.x as f32, r.origin.y as f32);
+                let size = vec2(r.size.width as f32, r.size.height as f32);
+                out.insert(format!("{} label", c["id"]), vec![corner, corner + size]);
+            }
         }
         for p in out.values_mut().flatten() {
             *p -= eye.to_vec2();
         }
         out
     };
-    let poses = std::iter::once(&d.tree).chain(step.tween_samples());
-    poses.chain([step]).map(read).collect()
+    poses(src).into_iter().map(read).collect()
+}
+
+fn far(a: &[Pos2], b: &[Pos2]) -> f32 {
+    let apart = a.iter().zip(b).map(|(a, b)| a.distance(*b));
+    apart.fold(0.0, f32::max)
+}
+
+fn assert_steady(changes: &[(&str, &str)]) {
+    let mut jumps = Vec::new();
+    for (first, then) in changes {
+        for engine in ["tala", "elk", "dagre"] {
+            let src = format!(
+                "{}{first}\nsteps: {{\n1: {{\n{then}\n}}\n}}\n",
+                TOUR.replace("tala", engine)
+            );
+            let poses = outlines(&src);
+            assert!(poses.len() > 20, "{then}: {}", poses.len());
+            let same = |a: &BTreeMap<String, _>, b: &BTreeMap<String, _>| a.keys().eq(b.keys());
+            let flips = poses.windows(2).filter(|w| !same(&w[0], &w[1])).count();
+            if flips > 1 {
+                jumps.push(format!("{engine} {then}: a title jumps {flips} times"));
+            }
+            for id in poses[0].keys() {
+                let steps = poses
+                    .windows(2)
+                    .map(|w| match (w[0].get(id), w[1].get(id)) {
+                        (Some(a), Some(b)) => far(a, b),
+                        _ => 0.0,
+                    });
+                let (way, step) = steps.fold((0.0, 0.0f32), |(way, max), s| (way + s, max.max(s)));
+                if step > 0.2 * way + 10.0 {
+                    jumps.push(format!("{engine} {then}: {id} {step:.0} of {way:.0}"));
+                }
+            }
+            if engine != "tala" {
+                continue;
+            }
+            rests_as_still("steady", &src);
+            let (tour, mut still) = (film(&src, false).1.text(1), still(&src));
+            still.board = "steps.1".to_owned();
+            let places = |t: &DiagramText| -> Vec<Vec2> {
+                let first = t.spots[0].rect.min;
+                let all = t.spots.iter();
+                all.map(|s| (s.rect.min - first).round()).collect()
+            };
+            assert_eq!(places(&tour), places(&draw(&still).text), "{then}");
+        }
+    }
+    assert!(jumps.is_empty(), "{jumps:#?}");
 }
 
 #[test]
 fn shapes_and_lines_do_not_jump_while_something_grows_or_moves() {
-    let mut jumps = Vec::new();
-    for (first, then) in [
+    assert_steady(&[
         (
             "a: {top: 0; left: 0}\nb: {top: 0; left: 200}\na -> b: go",
             "b.top: 200",
+        ),
+        (
+            "d: {top: 0; left: 0}\na: {top: 300; left: 0}\nb: {top: 300; left: 600}\nc: {top: 0; left: 300}\na -> b: go",
+            "c.top: 600",
+        ),
+        (
+            "g: Title {x: {width: 60; height: 60}; y}\na -> g\na -> b\nb -> g.y",
+            "g.x.width: 300; g.x.height: 200",
         ),
         (
             "a: {width: 80}\na -> b\na -> c\nb -> d\nc -> d",
@@ -1108,38 +1182,107 @@ fn shapes_and_lines_do_not_jump_while_something_grows_or_moves() {
             "a: {shape: circle; width: 60}\na -> b -> c -> a\na -> a",
             "a.width: 260",
         ),
+        (
+            "a: {width: 60}\na -> b: one\na -> b: two\nb -> a: three",
+            "a.width: 400",
+        ),
+        (
+            "a: {width: 60}\ng: {x -> y: in}\na -> g.x: one\na -> g.y: two\ng -> a: three",
+            "a.width: 400",
+        ),
+    ]);
+}
+
+#[test]
+fn a_sequence_diagram_holds_together_in_every_pose() {
+    let (mut wrong, mut lower) = (Vec::new(), 0);
+    for (first, then) in [
+        (
+            "shape: sequence_diagram\na: Order service {style.font-size: 12}\na.s -> b: hi",
+            "a.style.font-size: 70",
+        ),
+        (
+            "a: {width: 60}\na -> s\ns: {\nlayout: sequence {mirrored: true}\ny: {width: 100}\nx -> y.job: hi {height: 40}\ny -> z: yo\nn: Later {shape: sequence-diagram-checkpoint}\n}\ns -> e",
+            "s.y.width: 317; a.width: 211",
+        ),
     ] {
-        for engine in ["tala", "elk", "dagre"] {
-            let src = format!(
-                "{}{first}\nsteps: {{\n1: {{\n{then}\n}}\n}}\n",
-                TOUR.replace("tala", engine)
-            );
-            let poses = outlines(&src);
-            assert!(poses.len() > 20, "{then}: {}", poses.len());
-            let far = |a: &Vec<Pos2>, b: &Vec<Pos2>| {
-                let apart = a.iter().zip(b).map(|(a, b)| a.distance(*b));
-                apart.fold(0.0, f32::max)
-            };
-            for id in poses[0].keys() {
-                let steps = poses.windows(2).map(|w| far(&w[0][id], &w[1][id]));
-                let (way, step) = steps.fold((0.0, 0.0f32), |(way, max), s| (way + s, max.max(s)));
-                if step > 0.2 * way + 10.0 {
-                    jumps.push(format!("{engine} {then}: {id} {step:.0} of {way:.0}"));
+        let src = format!("{TOUR}{first}\nsteps: {{\n1: {{\n{then}\n}}\n}}\n");
+        let all = poses(&src);
+        assert!(all.len() > 20);
+        for (i, pose) in all.iter().enumerate() {
+            let shapes = pose["shapes"].as_array().unwrap();
+            let own = |id: &str| frame(shapes.iter().find(|s| s["id"] == *id).unwrap());
+            for s in shapes {
+                let r = frame(s);
+                let text = s["labelWidth"].as_f64().unwrap() as f32;
+                if s["id"] == "a" && text > r.width() + 1.0 {
+                    wrong.push(format!("{i}: text {text} in {}", r.width()));
+                }
+                let actor = ["s.x", "s.y", "s.z"]
+                    .into_iter()
+                    .find(|a| s["label"] == own_label(shapes, a));
+                if s["sequenceRole"] == "repeat"
+                    && let Some(a) = actor
+                {
+                    lower += 1;
+                    let off = r.center().x - own(a).center().x;
+                    if off.abs() > 0.6 {
+                        wrong.push(format!("{i}: the lower {a} is {off} beside"));
+                    }
                 }
             }
-            if engine != "tala" {
-                continue;
+            for c in pose["connections"].as_array().unwrap() {
+                let route = c["route"].as_array().unwrap();
+                let (from, to) = (at(&route[0]), at(&route[route.len() - 1]));
+                let [src, dst] = ["src", "dst"].map(|k| c[k].as_str().unwrap());
+                if c["label"] == "yo" {
+                    let off = [from.x - own(src).center().x, to.x - own(dst).center().x];
+                    if off.iter().any(|o| o.abs() > 0.3) || (from.y - to.y).abs() > 0.05 {
+                        wrong.push(format!("{i}: message off by {off:?} {}", from.y - to.y));
+                    }
+                }
             }
-            rests_as_still("steady", &src);
-            let (tour, mut still) = (film(&src, false).1.text(1), still(&src));
-            still.board = "steps.1".to_owned();
-            let places = |t: &DiagramText| -> Vec<Vec2> {
-                let first = t.spots[0].rect.min;
-                let all = t.spots.iter();
-                all.map(|s| (s.rect.min - first).round()).collect()
-            };
-            assert_eq!(places(&tour), places(&draw(&still).text), "{then}");
         }
     }
-    assert!(jumps.is_empty(), "{jumps:#?}");
+    assert!(lower > 60, "{lower}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn own_label(shapes: &[serde_json::Value], id: &str) -> serde_json::Value {
+    let own = shapes.iter().find(|s| s["id"] == *id);
+    own.map_or(serde_json::Value::Null, |s| s["label"].clone())
+}
+
+#[test]
+fn a_sequence_diagram_does_not_jump_while_something_grows() {
+    assert_steady(&[
+        (
+            "shape: sequence_diagram\nb: {width: 100}\na -> b: hi\nb -> c: yo\nc -> c: self\nc -> a: back",
+            "b.width: 400",
+        ),
+        (
+            "shape: sequence_diagram\na -> b: hi {style.font-size: 12}\nb -> c: yo\nc -> a: back",
+            "(a -> b)[0].style.font-size: 60",
+        ),
+        (
+            "shape: sequence_diagram\nb: {height: 60}\nc: {width: 100}\na -> b.s: hi\nb.s.t -> c: yo\nc -> b.s: ok\nb.\"a note\"\ng: Group {\na -> c: in\nc -> a: out\n}",
+            "b.height: 200; c.width: 300",
+        ),
+        (
+            "shape: sequence_diagram\na: Aaa {style.font-size: 12}\na -> b: hi\nb -> a: yo",
+            "a.style.font-size: 70",
+        ),
+        (
+            "shape: sequence_diagram\na: Order service {style.font-size: 12}\na.s -> b: hi",
+            "a.style.font-size: 70",
+        ),
+        (
+            "a: {width: 60}\na -> s\ns: {\nshape: sequence_diagram\ny: {width: 100}\nx -> y: hi\ny -> z: yo\ng: {z -> x: back}\n}\ns -> e",
+            "s.y.width: 300; a.width: 200",
+        ),
+        (
+            "a: {width: 60}\na -> s\ns: {\nlayout: sequence {mirrored: true}\ny: {width: 100}\nx -> y.job: hi {height: 40}\ny.job -> z: yo\nn: Later {shape: sequence-diagram-checkpoint}\ng: Group {shape: edge-group; z -> x: back}\n}\ns -> e",
+            "s.y.width: 300; a.width: 200",
+        ),
+    ]);
 }
