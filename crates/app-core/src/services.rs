@@ -110,9 +110,31 @@ impl Held {
 
 struct HeldRender {
     source: Box<str>,
-    bm: Arc<MathBitmap>,
+    bm: Option<Arc<MathBitmap>>,
     seq: u64,
     broken: Option<Arc<str>>,
+}
+
+impl HeldRender {
+    fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.source.len()
+            + self.bm.as_ref().map_or(0, |b| b.rgba_premul.len())
+            + self.broken.as_ref().map_or(0, |e| e.len())
+    }
+
+    fn held(&self, pending: bool) -> Option<Held> {
+        let (result, error) = match (&self.bm, &self.broken) {
+            (Some(bm), e) => (MathResult::Ready(bm.clone()), e.clone()),
+            (None, Some(e)) => (MathResult::Error(e.clone()), None),
+            (None, None) => return None,
+        };
+        Some(Held {
+            result,
+            error,
+            pending,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -120,6 +142,40 @@ struct HoldMap {
     map: rustc_hash::FxHashMap<u64, HeldRender>,
     bytes: usize,
     seq: u64,
+}
+
+impl HoldMap {
+    fn put(
+        &mut self,
+        key: u64,
+        source: &str,
+        (bm, broken): (Option<Arc<MathBitmap>>, Option<Arc<str>>),
+        budget: usize,
+    ) {
+        self.seq += 1;
+        let new = HeldRender {
+            source: source.into(),
+            bm,
+            seq: self.seq,
+            broken,
+        };
+        self.bytes += new.bytes();
+        if let Some(o) = self.map.insert(key, new) {
+            self.bytes -= o.bytes();
+        }
+        while self.bytes > budget {
+            let Some(oldest) = self.map.iter().min_by_key(|(_, e)| e.seq).map(|(k, _)| *k) else {
+                break;
+            };
+            self.drop_entry(oldest);
+        }
+    }
+
+    fn drop_entry(&mut self, key: u64) {
+        if let Some(e) = self.map.remove(&key) {
+            self.bytes -= e.bytes();
+        }
+    }
 }
 
 pub struct MathHold {
@@ -178,63 +234,29 @@ impl MathHold {
                     .any(|s| h.map.get(&key_of(s)).is_none_or(|c| c.source != o.source))
         });
         if moved && !matches!(r, MathResult::Ready(_)) {
-            if let Some(o) = h.map.remove(&key) {
-                h.bytes -= o.bm.rgba_premul.len();
-            }
+            h.drop_entry(key);
         }
-        let mine = |o: &&mut HeldRender| related(&o.source, source);
         match r {
             MathResult::Ready(bm) => {
-                h.seq += 1;
-                let seq = h.seq;
-                h.bytes += bm.rgba_premul.len();
-                let old = h.map.insert(
-                    key,
-                    HeldRender {
-                        source: source.into(),
-                        bm: bm.clone(),
-                        seq,
-                        broken: None,
-                    },
-                );
-                if let Some(o) = old {
-                    h.bytes -= o.bm.rgba_premul.len();
-                }
-                while h.bytes > self.budget {
-                    let Some(oldest) = h.map.iter().min_by_key(|(_, e)| e.seq).map(|(k, _)| *k)
-                    else {
-                        break;
-                    };
-                    if let Some(e) = h.map.remove(&oldest) {
-                        h.bytes -= e.bm.rgba_premul.len();
-                    }
-                }
+                h.put(key, source, (Some(bm.clone()), None), self.budget);
                 Held::plain(MathResult::Ready(bm))
             }
-            MathResult::Error(e) => match h.map.get_mut(&key).filter(mine) {
-                Some(o) => {
+            MathResult::Error(e) => match h.map.get_mut(&key) {
+                Some(o) if o.bm.is_some() && related(&o.source, source) => {
                     o.broken = Some(e.clone());
-                    Held {
-                        result: MathResult::Ready(o.bm.clone()),
-                        error: Some(e),
-                        pending: false,
-                    }
+                    o.held(false).unwrap_or(Held::plain(MathResult::Error(e)))
                 }
-                None => Held::plain(MathResult::Error(e)),
+                _ => {
+                    h.put(key, source, (None, Some(e.clone())), self.budget);
+                    Held::plain(MathResult::Error(e))
+                }
             },
-            MathResult::Pending => match h
+            MathResult::Pending => h
                 .map
-                .get_mut(&key)
-                .filter(|o| o.broken.is_some())
-                .filter(mine)
-            {
-                Some(o) => Held {
-                    result: MathResult::Ready(o.bm.clone()),
-                    error: o.broken.clone(),
-                    pending: true,
-                },
-                None => Held::plain(MathResult::Pending),
-            },
+                .get(&key)
+                .filter(|o| o.source.trim().is_empty() || related(&o.source, source))
+                .and_then(|o| o.held(true))
+                .unwrap_or(Held::plain(MathResult::Pending)),
             r => Held::plain(r),
         }
     }
@@ -311,7 +333,7 @@ impl CodeHighlighter for NoHighlight {
 pub struct TypstMath {
     engine: Arc<iron_sheets_typst::Engine>,
     hold: MathHold,
-    converted: parking_lot::Mutex<rustc_hash::FxHashMap<u64, Arc<MathBitmap>>>,
+    converted: parking_lot::Mutex<rustc_hash::FxHashMap<u64, std::sync::Weak<MathBitmap>>>,
     syntax: parking_lot::Mutex<MathSyntax>,
 }
 
@@ -351,30 +373,32 @@ impl TypstMath {
             MathState::Error(e) => MathResult::Error(e),
             MathState::Ready(img) => {
                 let mut map = self.converted.lock();
+                if let Some(bitmap) = map.get(&img.key).and_then(std::sync::Weak::upgrade) {
+                    return MathResult::Ready(bitmap);
+                }
                 if map.len() > 4096 {
                     map.clear();
                 }
-                let bitmap = map.entry(img.key).or_insert_with(|| {
-                    Arc::new(MathBitmap {
-                        key: img.key,
-                        width: img.width,
-                        height: img.height,
-                        rgba_premul: img.rgba.clone(),
-                        size_pt: img.size_pt,
-                        baseline_pt: img.baseline_pt,
-                        latex,
-                        glyphs: img
-                            .glyphs
-                            .iter()
-                            .map(|g| MathGlyph {
-                                rect: g.rect,
-                                range: g.range.clone(),
-                            })
-                            .collect(),
-                        glyph_text: img.glyph_text.clone(),
-                    })
+                let bitmap = Arc::new(MathBitmap {
+                    key: img.key,
+                    width: img.width,
+                    height: img.height,
+                    rgba_premul: img.rgba.clone(),
+                    size_pt: img.size_pt,
+                    baseline_pt: img.baseline_pt,
+                    latex,
+                    glyphs: img
+                        .glyphs
+                        .iter()
+                        .map(|g| MathGlyph {
+                            rect: g.rect,
+                            range: g.range.clone(),
+                        })
+                        .collect(),
+                    glyph_text: img.glyph_text.clone(),
                 });
-                MathResult::Ready(bitmap.clone())
+                map.insert(img.key, Arc::downgrade(&bitmap));
+                MathResult::Ready(bitmap)
             }
         }
     }
@@ -455,6 +479,30 @@ mod fallback_tests {
             math.math("x + 1", true, 12.0, [0; 4], 1.0),
             MathResult::Pending
         ));
+    }
+
+    #[test]
+    fn a_bitmap_nobody_shows_is_freed() {
+        let engine = iron_sheets_typst::Engine::new(iron_sheets_typst::EngineConfig {
+            system_fonts: false,
+            notify: Arc::new(|| {}),
+        });
+        let math = TypstMath::new(Arc::new(engine));
+        let start = std::time::Instant::now();
+        let shown = loop {
+            match math.math("x + 1", true, 12.0, [0; 4], 1.0) {
+                MathResult::Ready(bm) => break bm,
+                r => assert!(start.elapsed().as_secs() < 60, "{r:?}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let MathResult::Ready(again) = math.math("x + 1", true, 12.0, [0; 4], 1.0) else {
+            panic!("rendered once");
+        };
+        assert!(Arc::ptr_eq(&shown, &again), "one copy for every place");
+        let gone = Arc::downgrade(&shown);
+        drop((shown, again));
+        assert!(gone.upgrade().is_none());
     }
 
     #[test]
@@ -604,7 +652,8 @@ mod hold_tests {
 
     #[test]
     fn the_hold_stays_under_its_byte_budget() {
-        let h = MathHold::with_budget(10);
+        let budget = 2 * (size_of::<HeldRender>() + 9) + 1;
+        let h = MathHold::with_budget(budget);
         let big = |k| {
             MathResult::Ready(Arc::new(MathBitmap {
                 key: k,
@@ -621,7 +670,7 @@ mod hold_tests {
         for k in 0..5 {
             h.resolve(k, 0, "x + y", big(k), &|_| vec![]);
         }
-        assert!(h.bytes() <= 10, "{}", h.bytes());
+        assert!(h.bytes() <= budget, "{}", h.bytes());
         assert_eq!(
             key(&h.resolve(4, 0, "x + y (", err(), &|_| vec![])),
             Some(4),
@@ -644,13 +693,32 @@ mod hold_tests {
         let r = h.resolve(1, 0, "x + y + (a", MathResult::Pending, &|_| vec![]);
         assert_eq!(key(&r), Some(7), "same geometry while it re-renders");
         assert!(r.pending && r.error.is_some());
+    }
+
+    #[test]
+    fn a_working_formula_keeps_its_render_while_the_next_is_made() {
         let h = MathHold::default();
         h.resolve(1, 0, "x + y", bm(7), &|_| vec![]);
         let r = h.resolve(1, 0, "x + y + z", MathResult::Pending, &|_| vec![]);
-        assert!(
-            matches!(r.result, MathResult::Pending),
-            "a working formula waits as before"
+        assert_eq!((key(&r), r.pending), (Some(7), true));
+        assert!(r.error.is_none());
+        let r = h.resolve(1, 0, "sum_k", MathResult::Pending, &|_| vec![]);
+        assert!(matches!(r.result, MathResult::Pending), "another formula");
+    }
+
+    #[test]
+    fn a_formula_that_never_rendered_keeps_its_error_while_pending() {
+        let h = MathHold::default();
+        h.resolve(1, 0, "", bm(7), &|_| vec![]);
+        let r = h.resolve(1, 0, "\\", MathResult::Pending, &|_| vec![]);
+        assert_eq!(
+            key(&r),
+            Some(7),
+            "the empty formula waits for its first letter"
         );
+        h.resolve(1, 0, "\\fr", err(), &|_| vec![]);
+        let r = h.resolve(1, 0, "\\fra", MathResult::Pending, &|_| vec![]);
+        assert!(matches!(r.result, MathResult::Error(_)) && r.pending);
     }
 
     #[test]

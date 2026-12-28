@@ -144,7 +144,7 @@ pub struct EditorState {
     pub passive: bool,
     pub beside_preview: bool,
     caret: crate::caret::Caret,
-    live_tex: FxHashMap<u64, egui::TextureHandle>,
+    live_tex: crate::preview::markdown::MathTextures,
     pub live_painted: usize,
     pub math_labels: Vec<(egui::Rect, String)>,
     embeds: FxHashMap<u64, embed::Slot>,

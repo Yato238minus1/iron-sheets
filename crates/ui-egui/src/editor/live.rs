@@ -1070,7 +1070,7 @@ impl Live {
             (_, Some(Look::Failed(e))) => Some(e.clone()),
             _ if start != b.range.start => None,
             (_, Some(Look::Math(bm, size, err, pending))) => {
-                let tex = math_texture(p.textures, ui.ctx(), bm);
+                let tex = crate::preview::markdown::math_texture(p.textures, ui.ctx(), bm);
                 let r = crate::preview::markdown::pixel_snap(
                     Rect::from_min_size(centred(size.x), *size),
                     ui.pixels_per_point(),
@@ -1337,7 +1337,7 @@ impl Live {
                         at + egui::vec2(c.left(), base - bm.baseline_pt * 4.0 / 3.0),
                         *size,
                     );
-                    let tex = math_texture(p.textures, ui.ctx(), bm);
+                    let tex = crate::preview::markdown::math_texture(p.textures, ui.ctx(), bm);
                     p.painter.image(
                         tex,
                         crate::preview::markdown::pixel_snap(rect, ui.pixels_per_point()),
@@ -1532,7 +1532,7 @@ pub(super) struct Painting<'a> {
     pub note: &'a Path,
     pub text: &'a str,
     pub painter: &'a egui::Painter,
-    pub textures: &'a mut FxHashMap<u64, egui::TextureHandle>,
+    pub textures: &'a mut crate::preview::markdown::MathTextures,
     pub images: &'a mut ImageCache,
     pub code_bg: Color32,
     pub placeholder: Color32,
@@ -1852,11 +1852,11 @@ fn math_look(
             let s = egui::vec2(bm.size_pt[0], bm.size_pt[1]) * (4.0 / 3.0);
             Look::Math(bm, s, held.error, held.pending)
         }
-        MathResult::Pending => Look::Waiting(egui::vec2(
+        MathResult::Error(e) if !held.pending => Look::Failed(e),
+        MathResult::Error(_) | MathResult::Pending => Look::Waiting(egui::vec2(
             env.width.min(240.0),
             math_pending_height(source, size),
         )),
-        MathResult::Error(e) => Look::Failed(e),
         MathResult::Unavailable => Look::Source,
     }
 }
@@ -2079,35 +2079,6 @@ pub(super) fn paint_diagram(
             .request_repaint_after(std::time::Duration::from_millis(100));
     }
     (tex.is_some(), note)
-}
-
-fn math_texture(
-    textures: &mut FxHashMap<u64, egui::TextureHandle>,
-    ctx: &egui::Context,
-    bm: &MathBitmap,
-) -> egui::TextureId {
-    if textures.len() > 400 {
-        textures.clear();
-    }
-    textures
-        .entry(bm.key)
-        .or_insert_with(|| {
-            let tf = ctx
-                .global_style()
-                .visuals
-                .text_options
-                .color_transfer_function;
-            let img = egui::ColorImage::from_rgba_premultiplied(
-                [bm.width as usize, bm.height as usize],
-                &crate::preview::markdown::text_weight(&bm.rgba_premul, tf),
-            );
-            ctx.load_texture(
-                format!("live-math-{}", bm.key),
-                img,
-                egui::TextureOptions::LINEAR,
-            )
-        })
-        .id()
 }
 
 fn mermaid_source<'t>(

@@ -76,7 +76,7 @@ pub struct LinkSpan {
 }
 
 #[derive(Debug, Clone)]
-pub struct MathErr {
+pub struct HeldErr {
     pub line: Arc<Galley>,
     pub full: Arc<str>,
 }
@@ -271,7 +271,7 @@ pub enum Body {
         bm: Arc<MathBitmap>,
         w: f32,
         h: f32,
-        err: Option<MathErr>,
+        err: Option<HeldErr>,
     },
     Image {
         path: PathBuf,
@@ -336,6 +336,7 @@ pub struct DiagramBody {
     pub edges: Vec<DiagramEdge>,
     pub spots: Vec<mermaid::Spot>,
     pub err: Option<Arc<Galley>>,
+    pub held: Option<HeldErr>,
     pub asks: Vec<TextBox>,
     pub bar: f32,
     pub dx: f32,
@@ -398,12 +399,21 @@ pub struct BlockLayout {
 impl BlockLayout {
     pub fn text_bytes(&self) -> usize {
         let g = |g: &Galley| g.job.text.len();
+        let m = |bm: &MathBitmap| bm.rgba_premul.len() / 256;
+        let tb = |tb: &TextBox| {
+            let math = tb.slots.iter().map(|s| match &s.content {
+                SlotContent::Math(bm, _) => m(bm),
+                _ => 0,
+            });
+            g(&tb.galley) + math.sum::<usize>()
+        };
         self.titles.iter().map(|t| g(&t.1)).sum::<usize>()
             + match &self.body {
-                Body::Text { tb, .. } => g(&tb.galley),
+                Body::Text { tb: t, .. } => tb(t),
                 Body::Code { galley, .. } => g(galley),
-                Body::Table(t) => t.cells.iter().map(|c| g(&c.galley)).sum(),
+                Body::Table(t) => t.cells.iter().map(|c| tb(c)).sum(),
                 Body::Embed(e) => e.items.iter().map(|(_, _, l)| l.text_bytes()).sum(),
+                Body::Math { bm, .. } => m(bm),
                 _ => 0,
             }
     }
@@ -1645,6 +1655,18 @@ fn mono_job(env: &Env, text: &str, size: f32, color: Color32, width: f32) -> Lay
     job
 }
 
+fn held_err(env: &Env, full: Arc<str>, w: f32) -> HeldErr {
+    let first = full.lines().next().unwrap_or_default();
+    let mut job = LayoutJob::simple_singleline(
+        format!("! {first}"),
+        FontId::new(env.style.body_size * 0.85, families().preview),
+        ERROR_RED,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+    let line = layout_job(env.ctx, job);
+    HeldErr { line, full }
+}
+
 fn plain_text(env: &mut Env, s: &str, o: &TextOpts) -> TextBox {
     let inl = Inlines {
         text: s.to_string(),
@@ -1854,18 +1876,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
             match held.result {
                 MathResult::Ready(bm) => {
                     let (mw, mh) = (bm.size_pt[0] * 4.0 / 3.0, bm.size_pt[1] * 4.0 / 3.0);
-                    let err = held.error.map(|full| {
-                        let o = TextOpts {
-                            size: st.body_size * 0.85,
-                            color: ERROR_RED,
-                            width: w,
-                            ..base
-                        };
-                        let first = full.lines().next().unwrap_or_default();
-                        let line = plain_text(env, &format!("! {first}"), &o).galley;
-                        MathErr { line, full }
-                    });
-                    let eh = err.as_ref().map_or(0.0, |e| e.line.size().y + 4.0);
+                    let err = held.error.map(|full| held_err(env, full, w));
                     (
                         Body::Math {
                             bm,
@@ -1873,7 +1884,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
                             h: mh,
                             err,
                         },
-                        mh + 8.0 + eh,
+                        mh + 8.0,
                     )
                 }
                 MathResult::Error(e) => {
@@ -2100,10 +2111,13 @@ fn mermaid_body(
             let (mut texts, mut shapes, mut h) = (Vec::new(), Vec::new(), size.y);
             let (mut nodes, mut edges, mut label_edges) = (Vec::new(), Vec::new(), Vec::new());
             let mut bar = 0.0;
-            let mut note = m.err.map(|e| mermaid::failed_msg(syntax, &e));
+            let held = m
+                .err
+                .map(|e| held_err(env, mermaid::failed_msg(syntax, &e).into(), w));
+            let mut note = None;
             let (mut spots, mut dx) = (Vec::new(), 0.0);
             if let Some(t) = env.images.slot_texts(slot, &m.path) {
-                note = note.or_else(|| mermaid::incomplete_msg(&t));
+                note = mermaid::incomplete_msg(&t);
                 nodes = t.labels.iter().map(|l| l.node.clone()).collect();
                 let sc = size.x / t.size[0].max(1.0);
                 let lines = match syntax {
@@ -2196,6 +2210,7 @@ fn mermaid_body(
                     edges,
                     spots,
                     err,
+                    held,
                     asks,
                     bar,
                     dx,

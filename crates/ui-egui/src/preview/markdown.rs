@@ -497,7 +497,7 @@ struct Core {
     images: ImageCache,
     mermaid: mermaid::Kinds,
     hl: Option<Arc<codehl::SyntectHighlighter>>,
-    textures: FxHashMap<u64, egui::TextureHandle>,
+    textures: MathTextures,
     nbsp_ratio: f32,
     embeds: EmbedCache,
     cells: layout::CellCache,
@@ -1094,7 +1094,7 @@ struct Pc<'a> {
     path: &'a Path,
     tab_id: u64,
     tops: &'a [f32],
-    textures: &'a mut FxHashMap<u64, egui::TextureHandle>,
+    textures: &'a mut MathTextures,
     images: &'a mut ImageCache,
     cmds: &'a mut Vec<Command>,
     hits: &'a mut Vec<(Rect, String)>,
@@ -1188,29 +1188,38 @@ fn char_at_pos(g: &Galley, pos: egui::Vec2) -> Option<usize> {
     None
 }
 
-fn tex_for_math(pc: &mut Pc, ctx: &Context, bm: &crate::services::MathBitmap) -> TextureId {
-    if pc.textures.len() > 400 {
-        pc.textures.clear();
+const MATH_TEXTURE_BYTES: usize = 64 << 20;
+
+pub(crate) type MathTextures = FxHashMap<u64, (egui::TextureHandle, u64)>;
+
+pub(crate) fn math_texture(
+    textures: &mut MathTextures,
+    ctx: &Context,
+    bm: &crate::services::MathBitmap,
+) -> TextureId {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    if let Some((t, used)) = textures.get_mut(&bm.key) {
+        *used = pass;
+        return t.id();
     }
-    pc.textures
-        .entry(bm.key)
-        .or_insert_with(|| {
-            let tf = ctx
-                .global_style()
-                .visuals
-                .text_options
-                .color_transfer_function;
-            let img = egui::ColorImage::from_rgba_premultiplied(
-                [bm.width as usize, bm.height as usize],
-                &text_weight(&bm.rgba_premul, tf),
-            );
-            ctx.load_texture(
-                format!("md-math-{}", bm.key),
-                img,
-                egui::TextureOptions::LINEAR,
-            )
-        })
-        .id()
+    let bytes = textures.values().map(|(t, _)| t.byte_size());
+    if textures.len() > 400 || bytes.sum::<usize>() > MATH_TEXTURE_BYTES {
+        textures.retain(|_, (_, used)| *used + 1 >= pass);
+    }
+    let tf = ctx
+        .global_style()
+        .visuals
+        .text_options
+        .color_transfer_function;
+    let img = egui::ColorImage::from_rgba_premultiplied(
+        [bm.width as usize, bm.height as usize],
+        &text_weight(&bm.rgba_premul, tf),
+    );
+    let name = format!("math-{}", bm.key);
+    let t = ctx.load_texture(name, img, egui::TextureOptions::LINEAR);
+    let id = t.id();
+    textures.insert(bm.key, (t, pass));
+    id
 }
 
 pub(crate) fn text_weight(rgba: &[u8], tf: egui::epaint::FontColorTransferFunction) -> Vec<u8> {
@@ -1594,7 +1603,7 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         }
         let tex = match &s.content {
             SlotContent::Text => None,
-            SlotContent::Math(bm, _) => Some(tex_for_math(pc, &ctx, bm)),
+            SlotContent::Math(bm, _) => Some(math_texture(pc.textures, &ctx, bm)),
             SlotContent::Image(p) => {
                 pc.images.hint(p, rect.width() * ctx.pixels_per_point());
                 pc.images.texture(p).map(|t| t.id())
@@ -2218,7 +2227,7 @@ fn paint_block(
         Body::Math { bm, w, h, err } => {
             plugin_under(ui, pc, pos2(bx, by));
             let ctx = ui.ctx().clone();
-            let t = tex_for_math(pc, &ctx, bm);
+            let t = math_texture(pc.textures, &ctx, bm);
             pc.painted += 1;
             let r = pixel_snap(
                 Rect::from_min_size(select::math_min(bx, by), vec2(*w, *h)),
@@ -2252,12 +2261,10 @@ fn paint_block(
                 pc.hits.push((g, "math-glyph".into()));
             }
             if let Some(e) = err {
-                let er = Rect::from_min_size(pos2(bx, r.bottom() + 4.0), e.line.size());
-                ui.painter()
-                    .galley(er.min, e.line.clone(), layout::ERROR_RED);
-                pc.hits.push((er, "math-error".into()));
-                ui.interact(er, id.with("math-err"), Sense::hover())
-                    .on_hover_text(&*e.full);
+                let x = bx.min(right - e.line.size().x).max(x0);
+                let limit = bottom + gap_below(pc, doc, i);
+                let id = id.with("math-err");
+                held_error(ui, pc, e, (x, r, limit), "math-error", id);
             }
         }
         Body::Embed(e) => {
@@ -2327,7 +2334,19 @@ fn paint_block(
             pc.cmds.extend(asked);
             pc.hits.push((rect, "remote-image".into()));
         }
-        Body::Diagram(d) => paint_diagram(ui, pc, d, (pos2(bx, by), b.lines.start + 1), id),
+        Body::Diagram(d) => {
+            paint_diagram(ui, pc, d, (pos2(bx, by), b.lines.start + 1), id);
+            if let Some(e) = &d.held {
+                let pic = Rect::from_min_size(pos2(bx + d.dx, by + d.bar), d.size);
+                let limit = if d.asks.is_empty() && d.err.is_none() {
+                    bottom + gap_below(pc, doc, i)
+                } else {
+                    pic.bottom()
+                };
+                let id = id.with("diagram-err");
+                held_error(ui, pc, e, (bx, pic, limit), "diagram-error", id);
+            }
+        }
         #[cfg(feature = "excalidraw")]
         Body::Excalidraw(e) => paint_excalidraw(ui, pc, e, pos2(bx, by), id),
         #[cfg(feature = "pdf-view")]
@@ -2698,6 +2717,42 @@ fn paint_code(
     if ui.rect_contains_pointer(r) && !copy_btn.unwrap_or(false) {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
+}
+
+fn gap_below(pc: &Pc, doc: &Document, i: usize) -> f32 {
+    let size = pc.style.body_size;
+    if i + 1 < doc.blocks.len() {
+        layout::gap_at(doc, i + 1, size, 1.0)
+    } else {
+        layout::gap(iron_sheets_md::Spacing::Normal, size)
+    }
+}
+
+fn held_error(
+    ui: &egui::Ui,
+    pc: &mut Pc,
+    e: &layout::HeldErr,
+    (x, content, limit): (f32, Rect, f32),
+    hit: &str,
+    id: Id,
+) {
+    let (size, below) = (e.line.size(), content.bottom());
+    let mut r = Rect::from_min_size(pos2(x, below.min(limit - size.y)), size);
+    if r.top() < below - 6.0 {
+        r = error_badge(ui.painter(), content, size.y);
+    } else {
+        if r.top() < below - 3.0 {
+            let fill = match pc.embed {
+                Some(_) => pc.style.code_bg,
+                None => ui.visuals().panel_fill,
+            };
+            ui.painter().rect_filled(r, 0.0, fill);
+        }
+        ui.painter()
+            .galley(r.min, e.line.clone(), layout::ERROR_RED);
+    }
+    pc.hits.push((r, hit.into()));
+    ui.interact(r, id, Sense::hover()).on_hover_text(&*e.full);
 }
 
 fn paint_diagram(
@@ -5107,6 +5162,55 @@ mod tests {
         let block = |at| super::caret_spot(&doc, &li, text, at).map(|s| s.0);
         assert_eq!(block(9), Some(0));
         assert_eq!(block(21), Some(1));
+    }
+
+    #[test]
+    fn formula_pictures_are_limited_by_their_bytes() {
+        let ctx = egui::Context::default();
+        let mut textures = super::MathTextures::default();
+        for key in 0..12 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+            let bm = big_formula(key);
+            let id = super::math_texture(&mut textures, &ctx, &bm);
+            assert_eq!(id, super::math_texture(&mut textures, &ctx, &bm));
+            let bytes = textures.values().map(|(t, _)| t.byte_size());
+            assert!(bytes.sum::<usize>() <= super::MATH_TEXTURE_BYTES + (16 << 20));
+        }
+    }
+
+    #[test]
+    fn formula_pictures_on_screen_are_loaded_once() {
+        let ctx = egui::Context::default();
+        let mut textures = super::MathTextures::default();
+        let shown: Vec<_> = (0..8).map(big_formula).collect();
+        let mut frame = || {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+            let ids = shown
+                .iter()
+                .map(|bm| super::math_texture(&mut textures, &ctx, bm));
+            ids.collect::<Vec<_>>()
+        };
+        let first = frame();
+        assert_eq!(first, frame());
+        assert_eq!(first, frame());
+    }
+
+    fn big_formula(key: u64) -> crate::services::MathBitmap {
+        crate::services::MathBitmap {
+            key,
+            width: 2048,
+            height: 2048,
+            rgba_premul: vec![0; 16 << 20],
+            size_pt: [1.0; 2],
+            baseline_pt: 1.0,
+            latex: false,
+            glyphs: vec![],
+            glyph_text: String::new(),
+        }
     }
 
     #[test]

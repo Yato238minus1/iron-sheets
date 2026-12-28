@@ -3650,10 +3650,7 @@ fn pane(
     env: &Env<'_>,
     doc: &Doc,
     entry: &mut Cached,
-    (live_tex, images): (
-        &mut rustc_hash::FxHashMap<u64, egui::TextureHandle>,
-        &mut ImageCache,
-    ),
+    (live_tex, images): (&mut crate::preview::markdown::MathTextures, &mut ImageCache),
     tab: &Tab,
     scroll: &mut PaneScroll,
     peers: (&[RemoteCaret<'_>], &[CommentMark]),
@@ -3728,10 +3725,7 @@ fn paint(
     env: &Env<'_>,
     doc: &Doc,
     entry: &mut Cached,
-    (live_tex, images): (
-        &mut rustc_hash::FxHashMap<u64, egui::TextureHandle>,
-        &mut ImageCache,
-    ),
+    (live_tex, images): (&mut crate::preview::markdown::MathTextures, &mut ImageCache),
     sel: &Selections,
     content_h: f32,
     (peers, notes): (&[RemoteCaret<'_>], &[CommentMark]),

@@ -351,6 +351,9 @@ mod tree_ux;
 #[path = "it/typewriter.rs"]
 mod typewriter;
 #[cfg(feature = "typst")]
+#[path = "it/typing_jump.rs"]
+mod typing_jump;
+#[cfg(feature = "typst")]
 #[path = "it/typst_ide.rs"]
 mod typst_ide;
 #[cfg(all(feature = "typst", feature = "pdf-view"))]
