@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+mod html;
 mod inline;
 mod window;
 pub use window::WindowHighlighter;
@@ -25,6 +26,10 @@ pub enum Tok {
     QuoteMark,
     Rule,
     Html,
+    HtmlTag,
+    HtmlAttr,
+    HtmlValue,
+    HtmlEntity,
     Math,
     Tag,
     FrontMatter,
@@ -32,8 +37,18 @@ pub enum Tok {
     Escape,
     Comment,
     Highlight,
+    HighlightCode,
     TableSep,
     MarkupPunct,
+}
+
+impl Tok {
+    pub fn is_html(self) -> bool {
+        matches!(
+            self,
+            Tok::Html | Tok::HtmlTag | Tok::HtmlAttr | Tok::HtmlValue | Tok::HtmlEntity
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +91,7 @@ enum State {
     Math,
     HtmlComment,
     PercentComment,
+    HtmlTag { left: u8, quote: Option<u8> },
 }
 
 struct Hl<'a, 'o> {
@@ -138,7 +154,7 @@ impl ListCtx {
 
 const fn specials() -> [bool; 256] {
     let mut t = [false; 256];
-    let list = b"\\`*_~=[!<$#%h|";
+    let list = b"\\`*_~=[!<$#%h|&";
     let mut i = 0;
     while i < list.len() {
         t[list[i] as usize] = true;
@@ -163,6 +179,7 @@ fn combine(base: Tok, add: Tok) -> Tok {
         (Tok::Bold, Tok::Italic)
         | (Tok::Italic, Tok::Bold)
         | (Tok::BoldItalic, Tok::Bold | Tok::Italic) => Tok::BoldItalic,
+        (Tok::Highlight, Tok::Code) => Tok::HighlightCode,
         (_, x) => x,
     }
 }
@@ -333,6 +350,7 @@ impl Hl<'_, '_> {
                     None => self.emit(end, Tok::Comment),
                 }
             }
+            State::HtmlTag { left, quote } => self.html_line(ls, le, end, left, quote),
             State::Normal => self.block_line(ls, le, end),
         }
     }
@@ -685,7 +703,8 @@ impl IncrementalHighlighter {
 
         let (mut start, mut sidx, mut a0) = (0usize, 0usize, 0usize);
         let mut prev = (0usize, 0usize);
-        while a0 < self.lines.len() && start + self.lines[a0].len as usize <= p {
+        let whole = |end: usize| end <= p && self.text.as_bytes()[end - 1] == b'\n';
+        while a0 < self.lines.len() && whole(start + self.lines[a0].len as usize) {
             prev = (start, sidx);
             start += self.lines[a0].len as usize;
             sidx += self.lines[a0].nspans as usize;

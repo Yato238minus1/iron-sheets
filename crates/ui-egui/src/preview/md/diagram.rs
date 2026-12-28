@@ -270,7 +270,7 @@ impl DiagramView {
             let col = ui.visuals().selection.bg_fill.gamma_multiply(0.4);
             for (k, (pos, tb)) in self.boxes.iter().enumerate() {
                 if let Some(rg) = seg_range(lo, hi, 0, k) {
-                    for rc in sel_rects(&tb.galley, &rg) {
+                    for (_, rc) in sel_rects(&tb.galley, &rg) {
                         let rc = rc.translate(pos.to_vec2());
                         ui.painter().rect_filled(
                             Rect::from_min_max(to_screen(rc.min), to_screen(rc.max)),

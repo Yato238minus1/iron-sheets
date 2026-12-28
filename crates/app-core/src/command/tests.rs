@@ -1564,19 +1564,18 @@ fn history_back_failed_load_rolls_back_without_corrupting_history() {
         poll_open(&mut state);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+    assert_eq!(state.tabs.tabs.len(), 2);
+    assert_eq!(state.tabs.active_path(), Some(a.as_path()));
+    assert!(state.tabs.tabs[1].load_error.is_some());
     assert_eq!(state.tabs.tabs[0].path, b);
     assert_eq!(state.tabs.tabs[0].hist_pos, 1);
-    assert_eq!(state.tabs.tabs[0].history, vec![a.clone(), b]);
+    assert_eq!(state.tabs.tabs[0].history, vec![a, b]);
     assert!(
         state
             .status
             .current()
             .is_some_and(|m| m.error && m.text.contains("Cannot open"))
     );
-    assert!(matches!(
-        state.status.current().and_then(|m| m.action.as_ref()),
-        Some(("Retry", Command::OpenPath { path, .. })) if *path == a
-    ));
 }
 
 #[test]
@@ -3132,7 +3131,7 @@ fn remote_content_asks_outside_trusted_folders_and_opens_at_once_inside() {
 }
 
 #[test]
-fn retrying_a_failed_open_keeps_the_tab_choice_and_line() {
+fn a_failed_open_keeps_the_line_for_the_retry_in_its_tab() {
     let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
     let gone = state.vault_path("a.md").with_file_name("dir.md");
     std::fs::create_dir(&gone).unwrap();
@@ -3150,14 +3149,24 @@ fn retrying_a_failed_open_keeps_the_tab_choice_and_line() {
             line: Some(3),
         },
     );
-    assert!(
-        matches!(
-            state.status.current().and_then(|m| m.action.as_ref()),
-            Some(("Retry", Command::OpenPath { path, new_tab: true, line: Some(3) })) if *path == gone
-        ),
-        "{:?}",
-        state.status.current().map(|m| &m.text)
-    );
+    let t = state.tabs.active_tab().expect("tab");
+    assert_eq!((&t.path, t.pending_line), (&gone, Some(3)));
+    assert!(t.load_error.as_ref().is_some_and(|e| e.contains("folder")));
+    assert!(state.status.current().is_some_and(|m| m.error));
+
+    std::fs::remove_dir(&gone).unwrap();
+    std::fs::write(&gone, "0\n1\n2\n3\n4\n").unwrap();
+    let i = state.tabs.active.expect("active");
+    let _ = execute(&mut state, &mut TestPlatform, Command::RetryOpen(i));
+    let t = std::time::Instant::now();
+    while state.docs.get(&gone).is_none() && t.elapsed().as_secs() < 10 {
+        poll_open(&mut state);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    poll_open(&mut state);
+    let t = state.tabs.active_tab().expect("tab");
+    assert_eq!((&t.path, &t.load_error), (&gone, &None));
+    assert_eq!(t.pending_cursor, Some(6..6), "the retry lands on the line");
 }
 
 #[test]

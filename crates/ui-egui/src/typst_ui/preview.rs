@@ -6,12 +6,11 @@ use crate::tiles::{Tiled, grid};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Color32, Rect, Sense, TextureHandle, TextureOptions, pos2, vec2};
 use iron_sheets_app_core::i18n::{fill, tr, trn};
-use iron_sheets_core::config::MathSyntax;
-use iron_sheets_core::index::Index;
+use iron_sheets_app_core::tabs::Tab;
+use iron_sheets_core::FileKind;
 use iron_sheets_typst::{
-    DocSnapshot, Engine, ExportFormat, PageState, PdfStandardChoice, SourceTarget,
+    Anchor, DocSnapshot, Engine, ExportFormat, PageState, PdfStandardChoice, SourceTarget,
 };
-use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -23,6 +22,7 @@ const GAP: f32 = 10.0;
 const DEBOUNCE: Duration = Duration::from_millis(60);
 const ONE_HUNDRED: f32 = 96.0 / 72.0;
 const MAX_UPLOADS_PER_FRAME: usize = 2;
+const JUMP_WAIT: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Zoom {
@@ -30,33 +30,93 @@ enum Zoom {
     Scale(f32),
 }
 
+#[derive(Clone)]
 struct PageTex {
     tiles: Tiled<TextureHandle>,
     version: u64,
     ppp_bits: u32,
 }
 
-type MainFile = (PathBuf, String);
-
 struct TabView {
     path: PathBuf,
-    fed_version: Option<u64>,
+    main: Result<PathBuf, Receiver<Option<PathBuf>>>,
     zoom: Zoom,
     last_scale: f32,
     tex: FxHashMap<u32, PageTex>,
     diag_open: bool,
-    jump_waiting: Option<Instant>,
+    jump_waiting: Option<(Instant, u64)>,
+    jump_to: Option<(PathBuf, u32, Instant)>,
     map_key: Option<(u64, u32, u32)>,
     #[cfg(all(feature = "pdf", feature = "pdf-view"))]
     sync: Option<(u64, crate::pdf::SyncIo)>,
-    md_lines: Option<Vec<u32>>,
+    #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+    pdf: Option<(iron_sheets_core::workspace::PdfView, bool)>,
     x: f32,
     force_x: Option<f32>,
-    main: Result<Option<MainFile>, Receiver<Option<MainFile>>>,
-    fed_inputs: Option<(u64, u64)>,
+    offset: f32,
+    shown: u64,
+    moved: bool,
 }
 
 impl TabView {
+    fn new(path: PathBuf, main: Result<PathBuf, Receiver<Option<PathBuf>>>) -> TabView {
+        TabView {
+            path,
+            main,
+            zoom: Zoom::Fit,
+            last_scale: ONE_HUNDRED,
+            tex: FxHashMap::default(),
+            diag_open: true,
+            jump_waiting: None,
+            jump_to: None,
+            map_key: None,
+            #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+            sync: None,
+            #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+            pdf: None,
+            x: 0.0,
+            force_x: None,
+            offset: 0.0,
+            shown: 0,
+            moved: false,
+        }
+    }
+
+    fn poll_main(&mut self) {
+        if let Err(rx) = &self.main {
+            match rx.try_recv() {
+                Ok(found) => self.main = Ok(found.unwrap_or_else(|| self.path.clone())),
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.main = Ok(self.path.clone());
+                }
+            }
+        }
+    }
+}
+
+struct Shared {
+    id: u64,
+    fed: Option<(u64, std::time::SystemTime)>,
+    seen: FxHashMap<PathBuf, (u64, bool)>,
+    disk: FxHashMap<PathBuf, std::time::SystemTime>,
+    stale: bool,
+    md_lines: Option<Vec<u32>>,
+    last: Option<u64>,
+    parked: Option<TabView>,
+    used: u64,
+}
+
+struct Env<'a> {
+    engine: &'a Arc<Engine>,
+    docs: &'a crate::docs::DocStore,
+    workspace: &'a iron_sheets_core::workspace::Workspace,
+    indexer: &'a iron_sheets_core::index::Indexer,
+    config: &'a iron_sheets_core::config::AppConfig,
+    waker: &'a Arc<dyn crate::platform::Waker>,
+}
+
+impl Shared {
     fn to_src(&self, line: u32, column: u32) -> (u32, u32) {
         match &self.md_lines {
             Some(m) => (m.get(line as usize).or(m.last()).copied().unwrap_or(0), 0),
@@ -64,80 +124,110 @@ impl TabView {
         }
     }
 
-    fn new(path: PathBuf) -> TabView {
-        TabView {
-            path,
-            fed_version: None,
-            zoom: Zoom::Fit,
-            last_scale: ONE_HUNDRED,
-            tex: FxHashMap::default(),
-            diag_open: true,
-            jump_waiting: None,
-            map_key: None,
-            #[cfg(all(feature = "pdf", feature = "pdf-view"))]
-            sync: None,
-            md_lines: None,
-            x: 0.0,
-            force_x: None,
-            main: Ok(None),
-            fed_inputs: None,
-        }
-    }
-
-    fn find_main(&mut self, index: Arc<RwLock<Index>>, waker: Arc<dyn crate::platform::Waker>) {
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        let path = self.path.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(iron_sheets_core::typst_main::find_main_in(&index, &path));
-            waker.wake();
-        });
-        self.main = Err(rx);
-    }
-
-    fn poll_main(&mut self) {
-        if let Err(rx) = &self.main {
-            match rx.try_recv() {
-                Ok(found) => self.main = Ok(found),
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
-                Err(crossbeam_channel::TryRecvError::Disconnected) => self.main = Ok(None),
+    fn changed(&mut self, main: &Path, env: &Env) -> Option<Option<Instant>> {
+        let Some((_, fed_at)) = self.fed else {
+            return Some(None);
+        };
+        let snap = env.engine.document(self.id);
+        let used = |p: &Path| p == main || snap.as_ref().is_none_or(|s| s.files.contains_key(p));
+        let mut last = None;
+        for d in env.docs.iter() {
+            let typst = d.kind == FileKind::Typst && self.md_lines.is_none();
+            if d.path != main && !(typst && used(&d.path)) {
+                continue;
+            }
+            let new = match self.seen.get_mut(&d.path) {
+                Some((version, dirty)) => {
+                    *dirty = d.is_dirty();
+                    let same = *version == d.version;
+                    if let Some(at) = d.disk_mtime.filter(|_| same && !*dirty)
+                        && self.disk.get(&d.path) != Some(&at)
+                    {
+                        self.disk.insert(d.path.clone(), at);
+                    }
+                    !same
+                }
+                None => {
+                    let newer = |t| t > fed_at && self.disk.get(&d.path) != Some(&t);
+                    snap.is_some() && (d.is_dirty() || d.disk_mtime.is_some_and(newer))
+                }
+            };
+            if new {
+                last = last.max(Some(d.last_edit));
             }
         }
+        if last.is_some() {
+            return Some(last);
+        }
+        let open = |p: &Path| env.docs.get(p).is_some();
+        self.seen
+            .retain(|p, (_, dirty)| open(p) || (*dirty && used(p)));
+        self.seen.keys().any(|p| !open(p)).then_some(None)
     }
 
-    fn feed_main(
+    fn feed(
         &mut self,
-        engine: &Engine,
-        tab_id: u64,
-        doc: &crate::docs::Doc,
-        docs: &crate::docs::DocStore,
-        workspace: &iron_sheets_core::workspace::Workspace,
+        main: &Path,
+        env: &Env,
+        md_feed: &mut MdFeed,
         debounce: Duration,
-    ) -> Option<Duration> {
-        let Ok(Some((main, disk))) = &self.main else {
-            return None;
+    ) -> Result<Option<Duration>, ()> {
+        let last = match self.changed(main, env) {
+            Some(last) => last,
+            None if self.stale => None,
+            None => return Ok(None),
         };
-        let main_doc = docs.get(main);
-        let inputs = (doc.version, main_doc.map_or(0, |d| d.version));
-        if self.fed_inputs == Some(inputs) {
-            return None;
+        let since = last.map_or(debounce, |t| t.elapsed());
+        if since < debounce {
+            return Ok(Some(debounce.saturating_sub(since)));
         }
-        let last = main_doc.map_or(doc.last_edit, |m| m.last_edit.max(doc.last_edit));
-        let since = last.elapsed();
-        if self.fed_version.is_some() && since < debounce {
-            return Some(debounce.saturating_sub(since));
+        let main_doc = env.docs.get(main);
+        let version = self
+            .fed
+            .map_or(0, |f| f.0 + 1)
+            .max(main_doc.map_or(0, |d| d.version));
+        self.fed = Some((version, std::time::SystemTime::now()));
+        self.seen.clear();
+        self.stale = false;
+        let root = root_for(env.workspace, main);
+        if let Some(doc) = main_doc.filter(|d| d.kind == FileKind::Markdown) {
+            self.seen
+                .insert(main.to_path_buf(), (doc.version, doc.is_dirty()));
+            self.md_lines.get_or_insert_with(Vec::new);
+            let sent = md_feed.send(Job {
+                tab: self.id,
+                path: main.to_path_buf(),
+                root,
+                text: doc.text.clone(),
+                version,
+                index: env.indexer.index(),
+                math: env.config.math_syntax,
+                engine: env.engine.clone(),
+            });
+            return if sent { Ok(None) } else { Err(()) };
         }
-        let version = self.fed_version.map_or(doc.version, |v| v + 1);
-        self.fed_inputs = Some(inputs);
-        self.fed_version = Some(version);
-        engine.set_document_focus(
-            tab_id,
-            Some(main.clone()),
-            root_for(workspace, main),
-            main_doc.map_or_else(|| disk.clone(), |d| d.text.clone()),
+        let snap = env.engine.document(self.id);
+        let mut files = Vec::new();
+        for d in env.docs.iter().filter(|d| d.kind == FileKind::Typst) {
+            let used =
+                d.path == main || snap.as_ref().is_none_or(|s| s.files.contains_key(&d.path));
+            if !used {
+                continue;
+            }
+            self.seen.insert(d.path.clone(), (d.version, d.is_dirty()));
+            if d.path != main {
+                files.push((d.path.clone(), d.text.clone()));
+            }
+        }
+        env.engine.set_document_files(
+            self.id,
+            Some(main.to_path_buf()),
+            root,
+            main_doc.map(|d| d.text.clone()),
             version,
-            Some((self.path.clone(), doc.text.clone())),
+            files,
         );
-        None
+        Ok(None)
     }
 }
 
@@ -240,6 +330,8 @@ impl Default for Export {
 #[derive(Default)]
 pub struct TypstPreview {
     views: FxHashMap<u64, TabView>,
+    docs: FxHashMap<PathBuf, Shared>,
+    next_doc: u64,
     md: MdFeed,
     export: Export,
     #[cfg(all(feature = "pdf", feature = "pdf-view"))]
@@ -373,49 +465,151 @@ fn root_for(workspace: &iron_sheets_core::workspace::Workspace, path: &Path) -> 
         .or_else(|| path.parent().map(Path::to_path_buf))
 }
 
-fn feed(
-    engine: &Arc<Engine>,
-    md_feed: &mut MdFeed,
-    view: &mut TabView,
-    tab_id: u64,
-    doc: &crate::docs::Doc,
-    root: Option<PathBuf>,
-    md: Option<(Arc<RwLock<Index>>, MathSyntax)>,
-) -> bool {
-    view.fed_version = Some(doc.version);
-    match md {
-        Some((index, math)) => {
-            let sent = md_feed.send(Job {
-                tab: tab_id,
-                path: doc.path.clone(),
-                root,
-                text: doc.text.clone(),
-                version: doc.version,
-                index,
-                math,
-                engine: engine.clone(),
-            });
-            if !sent {
-                return false;
-            }
-            view.md_lines.get_or_insert_with(Vec::new);
+impl TypstPreview {
+    pub fn doc_id(&self, tab: u64) -> Option<u64> {
+        let main = self.views.get(&tab)?.main.as_ref().ok()?;
+        self.docs.get(main).map(|s| s.id)
+    }
+
+    fn known_main(&self, path: &Path, kind: FileKind, engine: &Engine) -> Option<PathBuf> {
+        if kind != FileKind::Typst || self.docs.contains_key(path) {
+            return Some(path.to_path_buf());
         }
-        None => {
-            md_feed.forget(tab_id);
-            view.md_lines = None;
-            engine.set_document(
-                tab_id,
-                Some(doc.path.clone()),
-                root,
-                doc.text.clone(),
-                doc.version,
-            );
+        let includes = |s: &Shared| {
+            engine
+                .document(s.id)
+                .is_some_and(|d| !d.no_main && d.files.contains_key(path))
+        };
+        self.docs
+            .iter()
+            .filter(|(_, s)| includes(s))
+            .max_by_key(|(_, s)| s.used)
+            .map(|(main, _)| main.clone())
+    }
+
+    fn main_of(
+        &self,
+        path: &Path,
+        kind: FileKind,
+        env: &Env,
+    ) -> Result<PathBuf, Receiver<Option<PathBuf>>> {
+        if let Some(main) = self.known_main(path, kind, env.engine) {
+            return Ok(main);
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (path, index, waker) = (path.to_path_buf(), env.indexer.index(), env.waker.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(iron_sheets_core::typst_main::find_main_in(&index, &path));
+            waker.wake();
+        });
+        Err(rx)
+    }
+
+    fn lost_main(&self, main: &Path, env: &Env) -> bool {
+        self.docs.get(main).is_some_and(|s| {
+            env.docs.get(main).is_none()
+                && env
+                    .engine
+                    .document(s.id)
+                    .is_some_and(|d| d.no_main && s.fed.is_some_and(|f| f.0 == d.version))
+        })
+    }
+
+    fn open_view(&mut self, tab: u64, doc: &crate::docs::Doc, env: &Env) {
+        if self.views.get(&tab).is_some_and(|v| v.path == doc.path) {
+            return;
+        }
+        let main = self.main_of(&doc.path, doc.kind, env);
+        if let (Some(v), Ok(m)) = (self.views.get_mut(&tab), &main)
+            && v.main.as_ref().is_ok_and(|old| old == m)
+        {
+            v.path.clone_from(&doc.path);
+            v.moved = true;
+            v.map_key = None;
+            #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+            {
+                v.sync = None;
+            }
+            return;
+        }
+        self.drop_view(tab);
+        self.views.insert(tab, TabView::new(doc.path.clone(), main));
+    }
+
+    fn drop_view(&mut self, tab: u64) {
+        if let Some(v) = self.views.remove(&tab)
+            && let Ok(main) = &v.main
+            && let Some(s) = self.docs.get_mut(main)
+            && s.last == Some(tab)
+        {
+            s.parked = Some(v);
         }
     }
-    true
-}
 
-impl TypstPreview {
+    fn feed_tab(
+        &mut self,
+        tab: u64,
+        env: &Env,
+        debounce: Duration,
+    ) -> Result<Option<Duration>, ()> {
+        if let Some(v) = self.views.get(&tab)
+            && let Ok(main) = &v.main
+            && *main != v.path
+            && self.lost_main(main, env)
+        {
+            let found = self.main_of(&v.path, FileKind::Typst, env);
+            if let Some(v) = self.views.get_mut(&tab) {
+                v.main = found;
+                v.moved = true;
+                v.map_key = None;
+                #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+                {
+                    v.sync = None;
+                }
+            }
+        }
+        let Some(view) = self.views.get_mut(&tab) else {
+            return Ok(None);
+        };
+        view.poll_main();
+        let Ok(main) = &view.main else {
+            return Ok(None);
+        };
+        if !self.docs.contains_key(main) {
+            self.next_doc += 1;
+            self.docs.insert(
+                main.clone(),
+                Shared {
+                    id: self.next_doc | 1 << 61,
+                    fed: None,
+                    seen: FxHashMap::default(),
+                    disk: FxHashMap::default(),
+                    stale: false,
+                    md_lines: None,
+                    last: None,
+                    parked: None,
+                    used: 0,
+                },
+            );
+        }
+        match self.docs.get_mut(main) {
+            Some(s) => s.feed(main, env, &mut self.md, debounce),
+            None => Ok(None),
+        }
+    }
+
+    pub fn exporting(&self, tab: u64) -> bool {
+        let doc = self.doc_id(tab);
+        doc.is_some_and(|d| self.export.sent.contains(&d))
+            || (self.export.waiting.iter())
+                .any(|w| w.0 == tab || (doc.is_some() && self.doc_id(w.0) == doc))
+    }
+
+    #[doc(hidden)]
+    pub fn export_text(&self, tab: u64, out: PathBuf) {
+        let _ = self.export.tx.send((tab, Some(out), ExportFormat::Text));
+    }
+
     pub fn texture_count(&self) -> usize {
         self.views
             .values()
@@ -427,6 +621,8 @@ impl TypstPreview {
     pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         let ctx = ui.ctx().clone();
         let state_animations = state.config.animations;
+        let frame = ctx.cumulative_frame_nr();
+        let is_active = state.tabs.active == Some(tab_index);
         let AppState {
             tabs,
             docs,
@@ -448,65 +644,95 @@ impl TypstPreview {
             return;
         };
         let tab_id = tab.id;
-        if self.views.get(&tab_id).is_some_and(|v| v.path != tab.path) {
-            self.views.remove(&tab_id);
-            self.md.forget(tab_id);
-            engine.close_document(tab_id);
-        }
-        let view = self.views.entry(tab_id).or_insert_with(|| {
-            let mut v = TabView::new(tab.path.clone());
-            if doc.kind == iron_sheets_core::FileKind::Typst {
-                v.find_main(indexer.index(), waker.clone());
-            }
-            v
-        });
-        if let Some(lines) = self.md.take_lines(tab_id) {
-            view.md_lines = Some(lines);
-        }
-        view.poll_main();
-        if matches!(view.main, Ok(Some(_))) {
-            if let Some(wait) = view.feed_main(engine, tab_id, doc, docs, workspace, DEBOUNCE) {
-                ctx.request_repaint_after(wait);
-            }
-        } else if view.main.is_ok() && view.fed_version != Some(doc.version) {
-            let since = doc.last_edit.elapsed();
-            if view.fed_version.is_none() || since >= DEBOUNCE {
-                let md = (doc.kind == iron_sheets_core::FileKind::Markdown)
-                    .then(|| (indexer.index(), config.math_syntax));
-                let fed = feed(
-                    engine,
-                    &mut self.md,
-                    view,
-                    tab_id,
-                    doc,
-                    root_for(workspace, &tab.path),
-                    md,
-                );
-                if !fed {
-                    status.error(tr(
-                        "The preview could not convert this note: edit it to try again",
-                    ));
-                }
-            } else {
-                ctx.request_repaint_after(DEBOUNCE.saturating_sub(since));
-            }
-        }
-        let fed = view.fed_version;
-
-        let mut new_cursor = take_jump(
-            &ctx,
+        let env = Env {
             engine,
-            view,
-            (tab_id, &tab.path),
-            &doc.text,
-            status,
+            docs,
             workspace,
-            commands,
-        );
+            indexer,
+            config,
+            waker,
+        };
+        self.open_view(tab_id, doc, &env);
+        match self.feed_tab(tab_id, &env, DEBOUNCE) {
+            Ok(Some(wait)) => ctx.request_repaint_after(wait),
+            Ok(None) => {}
+            Err(()) => status.error(tr(
+                "The preview could not convert this note: edit it to try again",
+            )),
+        }
+        let Some((main, shared)) = self
+            .views
+            .get(&tab_id)
+            .and_then(|v| v.main.clone().ok())
+            .and_then(|m| self.docs.get_mut(&m).map(|s| (m, s)))
+        else {
+            page_skeleton(ui, state_animations);
+            return;
+        };
+        if let Some(lines) = self.md.take_lines(shared.id) {
+            shared.md_lines = Some(lines);
+        }
+        let own = self.views.get(&tab_id);
+        let returns = own.is_some_and(|v| v.shown + 1 < frame);
+        let from = own
+            .filter(|v| v.moved)
+            .or_else(|| {
+                let last = shared.last.filter(|l| returns && *l != tab_id)?;
+                self.views.get(&last).or(shared.parked.as_ref())
+            })
+            .map(|v| {
+                #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+                if let Some((at, thumbs)) = v.pdf {
+                    state.ui.pdf_preview.adopt(tab_id, &main, at, thumbs);
+                    return (v.zoom, None, v.tex.clone());
+                }
+                (v.zoom, Some((v.x, v.offset)), v.tex.clone())
+            });
+        let last_shown = shared
+            .last
+            .and_then(|l| self.views.get(&l))
+            .is_some_and(|v| v.shown + 1 >= frame);
+        let Some(view) = self.views.get_mut(&tab_id) else {
+            return;
+        };
+        if let Some((zoom, at, tex)) = from {
+            view.zoom = zoom;
+            view.tex = tex;
+            tab.preview_scroll.force_x = at.map(|a| a.0);
+            tab.preview_scroll.force = at.map(|a| a.1);
+            tab.preview_scroll.follow = None;
+            tab.preview_scroll.restore_line = None;
+            if let Some(r) = &mut tab.restore {
+                r.preview = None;
+            }
+        }
+        view.moved = false;
+        if returns {
+            view.jump_waiting = None;
+            view.jump_to = None;
+        }
+        view.shown = frame;
+        shared.used = frame;
+        if is_active || !last_shown {
+            shared.last = Some(tab_id);
+            shared.parked = None;
+        }
+        let shared = &*shared;
+        let doc_id = shared.id;
+        let fed = shared.fed.map(|f| f.0);
 
-        let snap = engine.document(tab_id);
+        let mut new_cursor = None;
+        let mut go = take_jump(&ctx, engine, view, shared, &main, status);
+        if let Some((_, line, col)) = go.take_if(|g| g.0 == tab.path) {
+            let off = line_col_to_byte(&doc.text, line, col);
+            crate::editor::quiet_cursor(&ctx, tab_id, off);
+            crate::editor::flash_line(&ctx, &tab.path, line);
+            new_cursor = Some(off..off);
+        }
+
+        let snap = engine.document(doc_id);
         #[cfg(all(feature = "pdf", feature = "pdf-view"))]
-        let (pdf, own_pages) = match engine.pdf(tab_id).filter(|_| snap.is_some()) {
+        let (pdf, own_pages) = match engine.pdf(doc_id).filter(|_| snap.is_some()) {
             Some((v, Ok(bytes))) => (Some((v, bytes)), false),
             Some((_, Err(_))) => (None, true),
             None => (None, false),
@@ -515,7 +741,6 @@ impl TypstPreview {
         let own_pages = true;
         toolbar(ui, view, snap.as_deref(), fed, own_pages);
 
-        let frame = ui.ctx().cumulative_frame_nr();
         let rect = ui.max_rect();
         ui.ctx()
             .data_mut(|d| d.insert_temp(crate::app::wheel_owner_id(), (rect, frame)));
@@ -528,63 +753,106 @@ impl TypstPreview {
 
         if let Some(s) = &snap {
             if !s.diagnostics.is_empty() {
-                diagnostics_strip(ui, view, s, tab_id, &doc.text, &mut new_cursor);
+                let lines = (shared, main.as_path());
+                diagnostics_strip(
+                    ui,
+                    view,
+                    s,
+                    tab_id,
+                    lines,
+                    &doc.text,
+                    &mut new_cursor,
+                    &mut go,
+                );
+            }
+        }
+        if let Some(c) = new_cursor {
+            tab.pending_cursor = Some(c);
+        }
+        if let Some((path, line, _)) = go {
+            match outside(workspace, &path) {
+                Some(why) => status.info(why),
+                None => view.jump_to = Some((path, line, Instant::now())),
+            }
+        }
+        if let Some((path, line, since)) = view.jump_to.take() {
+            let ready = docs.get(&path).is_some() || docs.prefetch.is_ready(&path);
+            if !ready && since.elapsed() < JUMP_WAIT {
+                docs.prefetch.request_open(&path, waker.clone());
+                view.jump_to = Some((path, line, since));
+                ctx.request_repaint_after(Duration::from_millis(50));
+            } else {
+                if !ready {
+                    status.info(fill(
+                        tr("Opening {path}..."),
+                        &[("path", &path.display().to_string())],
+                    ));
+                }
+                crate::editor::flash_line(&ctx, &path, line);
+                commands.push(crate::command::Command::OpenPath {
+                    path,
+                    new_tab: true,
+                    line: Some(line),
+                });
             }
         }
 
         let Some(snap) = snap else {
             page_skeleton(ui, state_animations);
-            if let Some(c) = new_cursor {
-                tab.pending_cursor = Some(c);
-            }
             return;
+        };
+        let anchors: &[Anchor] = if tab.path == main {
+            &snap.anchors
+        } else {
+            snap.files.get(&tab.path).map_or(&[], Vec::as_slice)
         };
         #[cfg(all(feature = "pdf", feature = "pdf-view"))]
         if let Some(pdf) = pdf {
             let mut io = match view.sync.take() {
                 Some((v, io)) if v == snap.version => io,
                 _ => {
-                    let anchors = snap
-                        .anchors
+                    let anchors = anchors
                         .iter()
-                        .map(|a| (view.to_src(a.line, 0).0 as f32, a.page as usize, a.y_pt))
+                        .map(|a| (shared.to_src(a.line, 0).0 as f32, a.page as usize, a.y_pt))
                         .collect();
                     let lines = doc.text.bytes().filter(|&b| b == b'\n').count() as f32 + 1.0;
                     crate::pdf::SyncIo::new(Default::default(), anchors, lines)
                 }
             };
             std::mem::swap(&mut io.scroll, &mut tab.preview_scroll);
-            if let Some(c) = new_cursor {
-                tab.pending_cursor = Some(c);
-            }
             let touched = crate::preview::markdown::user_input(&ctx);
             let mut viewer = std::mem::take(&mut state.ui.pdf_preview);
-            viewer.show_memory(ui, state, tab_index, pdf, &mut io);
+            viewer.show_memory(ui, state, tab_index, &main, pdf, &mut io);
+            let thumbs = viewer.shows_thumbs(tab_id);
             state.ui.pdf_preview = viewer;
+            let mut at = None;
             if let Some(tab) = state.tabs.tabs.get_mut(tab_index) {
+                at = tab.pdf.map(|p| (p, thumbs));
                 std::mem::swap(&mut io.scroll, &mut tab.preview_scroll);
                 if tab.preview_scroll.hold_restored_line(touched) {
                     ctx.request_repaint();
                 }
             }
             if let Some((page, [x, y])) = io.click.take() {
-                state.typst.jump_from_click(tab_id, page as u32, x, y);
+                let click = state.typst.jump_from_click(doc_id, page as u32, x, y);
                 if let Some(v) = self.views.get_mut(&tab_id) {
-                    v.jump_waiting = Some(Instant::now());
+                    v.jump_waiting = Some((Instant::now(), click));
                 }
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
             if let Some(v) = self.views.get_mut(&tab_id) {
                 v.sync = Some((snap.version, io));
+                v.pdf = at;
             }
             return;
         }
         if !own_pages {
             page_skeleton(ui, state_animations);
-            if let Some(c) = new_cursor {
-                tab.pending_cursor = Some(c);
-            }
             return;
+        }
+        #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+        {
+            view.pdf = None;
         }
         let mut click: Option<(u32, f32, f32)> = None;
         let mut map: Option<ScrollMap> = None;
@@ -593,9 +861,12 @@ impl TypstPreview {
         }
         let touched = crate::preview::markdown::user_input(&ctx);
         scroll_pane(ui, (tab_id, "typ_preview"), &mut tab.preview_scroll, |ui| {
-            map = draw_pages(ui, &ctx, engine, view, &snap, tab_id, &doc.text, &mut click);
+            map = draw_pages(
+                ui, &ctx, engine, view, &snap, doc_id, anchors, &doc.text, &mut click,
+            );
         });
         tab.preview_scroll.x = view.x;
+        view.offset = tab.preview_scroll.offset;
         if let Some(m) = map {
             tab.preview_scroll.map = m;
         }
@@ -603,12 +874,9 @@ impl TypstPreview {
             ctx.request_repaint();
         }
         if let Some((page, x, y)) = click {
-            engine.jump_from_click(tab_id, page, x, y);
-            view.jump_waiting = Some(Instant::now());
+            let click = engine.jump_from_click(doc_id, page, x, y);
+            view.jump_waiting = Some((Instant::now(), click));
             ctx.request_repaint_after(Duration::from_millis(50));
-        }
-        if let Some(c) = new_cursor {
-            tab.pending_cursor = Some(c);
         }
     }
 }
@@ -620,19 +888,25 @@ fn page_skeleton(ui: &mut egui::Ui, animations: bool) {
     crate::skeleton::page(ui, area, MARGIN, fill);
 }
 
-#[allow(clippy::too_many_arguments)]
+fn outside(workspace: &iron_sheets_core::workspace::Workspace, path: &Path) -> Option<String> {
+    workspace.root_of(path).is_none().then(|| {
+        fill(
+            tr("{path} is outside the workspace"),
+            &[("path", &path.display().to_string())],
+        )
+    })
+}
+
 fn take_jump(
     ctx: &egui::Context,
     engine: &Engine,
     view: &mut TabView,
-    (tab_id, path): (u64, &Path),
-    text: &str,
+    shared: &Shared,
+    main: &Path,
     status: &mut crate::state::Status,
-    workspace: &iron_sheets_core::workspace::Workspace,
-    commands: &mut Vec<crate::command::Command>,
-) -> Option<Range<usize>> {
-    let t0 = view.jump_waiting?;
-    let Some(target) = engine.take_jump(tab_id) else {
+) -> Option<(PathBuf, u32, u32)> {
+    let (t0, click) = view.jump_waiting?;
+    let Some(target) = engine.take_jump(shared.id, click) else {
         if t0.elapsed() > Duration::from_secs(3) {
             view.jump_waiting = None;
             status.info(tr("No source location at that position"));
@@ -644,28 +918,10 @@ fn take_jump(
     view.jump_waiting = None;
     match target {
         SourceTarget::Main { line, column } => {
-            let (line, col) = view.to_src(line, column);
-            let off = line_col_to_byte(text, line, col);
-            crate::editor::quiet_cursor(ctx, tab_id, off);
-            crate::editor::flash_line(ctx, path, line);
-            Some(off..off)
+            let (line, col) = shared.to_src(line, column);
+            Some((main.to_path_buf(), line, col))
         }
-        SourceTarget::File { path, line, .. } if workspace.root_of(&path).is_some() => {
-            crate::editor::flash_line(ctx, &path, line);
-            commands.push(crate::command::Command::OpenPath {
-                path,
-                new_tab: true,
-                line: Some(line),
-            });
-            None
-        }
-        SourceTarget::File { path, .. } => {
-            status.info(fill(
-                tr("{path} is outside the workspace"),
-                &[("path", &path.display().to_string())],
-            ));
-            None
-        }
+        SourceTarget::File { path, line, column } => Some((path, line, column)),
         SourceTarget::Outside(name) => {
             status.info(fill(tr("That text comes from {name}"), &[("name", &name)]));
             None
@@ -748,13 +1004,16 @@ fn toolbar(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn diagnostics_strip(
     ui: &mut egui::Ui,
     view: &mut TabView,
     s: &DocSnapshot,
     tab_id: u64,
+    (shared, main): (&Shared, &Path),
     text: &str,
     new_cursor: &mut Option<Range<usize>>,
+    go: &mut Option<(PathBuf, u32, u32)>,
 ) {
     let errors = s.diagnostics.iter().filter(|d| d.error).count();
     let warnings = s.diagnostics.len() - errors;
@@ -793,18 +1052,23 @@ fn diagnostics_strip(
                             } else {
                                 ui.visuals().warn_fg_color
                             };
-                            let place = match &d.file {
+                            let (file, line, col) = match &d.file {
                                 None => {
-                                    let (l, c) = view.to_src(d.line, d.column);
-                                    format!("{}:{}", l + 1, c + 1)
+                                    let (line, col) = shared.to_src(d.line, d.column);
+                                    (main, line, col)
                                 }
-                                Some(f) => format!(
+                                Some(f) => (f.as_path(), d.line, d.column),
+                            };
+                            let here = file == view.path;
+                            let place = match file {
+                                _ if here => format!("{}:{}", line + 1, col + 1),
+                                f => format!(
                                     "{}:{}:{}",
                                     f.file_name()
                                         .map(|n| n.to_string_lossy().into_owned())
                                         .unwrap_or_default(),
-                                    d.line + 1,
-                                    d.column + 1
+                                    line + 1,
+                                    col + 1
                                 ),
                             };
                             let mut job = egui::text::LayoutJob::default();
@@ -838,10 +1102,11 @@ fn diagnostics_strip(
                                     ui.weak(format!("hint: {h}"));
                                 });
                             }
-                            if resp.clicked() && d.file.is_none() {
-                                let (line, col) = view.to_src(d.line, d.column);
+                            if resp.clicked() && here {
                                 let off = line_col_to_byte(text, line, col);
                                 *new_cursor = Some(off..off);
+                            } else if resp.clicked() {
+                                *go = Some((file.to_path_buf(), line, col));
                             }
                             crate::anim::context_menu(
                                 &resp,
@@ -872,6 +1137,7 @@ fn draw_pages(
     view: &mut TabView,
     snap: &DocSnapshot,
     tab_id: u64,
+    anchors: &[Anchor],
     text: &str,
     click: &mut Option<(u32, f32, f32)>,
 ) -> Option<ScrollMap> {
@@ -948,7 +1214,7 @@ fn draw_pages(
         return None;
     }
     view.map_key = Some(key);
-    Some(page_map(snap, &tops, scale, total_h, text))
+    Some(page_map(anchors, &tops, scale, total_h, text))
 }
 
 struct PageGeo<'a> {
@@ -1095,10 +1361,10 @@ fn request_page(
     pending
 }
 
-fn page_map(snap: &DocSnapshot, tops: &[f32], scale: f32, total_h: f32, text: &str) -> ScrollMap {
+fn page_map(anchors: &[Anchor], tops: &[f32], scale: f32, total_h: f32, text: &str) -> ScrollMap {
     let n_lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
-    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(snap.anchors.len() + 2);
-    for a in &snap.anchors {
+    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(anchors.len() + 2);
+    for a in anchors {
         let Some(top) = tops.get(a.page as usize) else {
             continue;
         };
@@ -1118,18 +1384,53 @@ fn page_map(snap: &DocSnapshot, tops: &[f32], scale: f32, total_h: f32, text: &s
 pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     let mut me = std::mem::take(&mut state.ui.typst_preview);
     let engine = state.typst.clone();
-    me.views.retain(|id, v| {
-        let keep = state
-            .tabs
-            .tabs
-            .iter()
-            .any(|t| t.id == *id && t.path == v.path);
+    let closed: Vec<u64> = me
+        .views
+        .iter()
+        .filter(|(id, v)| {
+            let tab = |t: &&Tab| t.id == **id || t.id | 1 << 62 == **id;
+            state.tabs.tabs.iter().find(tab).is_none_or(|t| {
+                t.path != v.path
+                    && match state.docs.get(&t.path) {
+                        Some(d) => {
+                            let main = me.known_main(&t.path, d.kind, &engine);
+                            main.is_none() || main.as_ref() != v.main.as_ref().ok()
+                        }
+                        None => t.load_error.is_some(),
+                    }
+            })
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in closed {
+        me.drop_view(id);
+        engine.close_document(id);
+    }
+    me.docs.retain(|main, s| {
+        let keep = me
+            .views
+            .values()
+            .any(|v| v.main.as_ref().is_ok_and(|m| m == main))
+            || me.export.sent.contains(&s.id);
         if !keep {
-            me.md.forget(*id);
-            engine.close_document(*id);
+            me.md.forget(s.id);
+            engine.close_document(s.id);
+            #[cfg(all(feature = "pdf", feature = "pdf-view"))]
+            state.ui.pdf_preview.forget(main);
         }
         keep
     });
+    let env = Env {
+        engine: &engine,
+        docs: &state.docs,
+        workspace: &state.workspace,
+        indexer: &state.indexer,
+        config: &state.config,
+        waker: &state.waker,
+    };
+    for (main, s) in &mut me.docs {
+        s.stale |= s.changed(main, &env).is_some();
+    }
     while let Ok((id, path, format)) = me.export.rx.try_recv() {
         me.export.dialog_open = false;
         if let Some(p) = path {
@@ -1138,36 +1439,27 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     }
     let mut waiting = std::mem::take(&mut me.export.waiting);
     waiting.retain(|(id, path, format)| {
-        if let (Some(v), Some(t)) = (
-            me.views.get_mut(id),
-            state.tabs.tabs.iter().find(|t| t.id == *id),
-        ) {
-            v.poll_main();
-            if v.main.is_err() {
-                return true;
-            }
-            if let Some(doc) = state.docs.get(&t.path) {
-                v.feed_main(
-                    &engine,
-                    *id,
-                    doc,
-                    &state.docs,
-                    &state.workspace,
-                    Duration::ZERO,
-                );
-            }
+        let _ = me.feed_tab(*id, &env, Duration::ZERO);
+        if me.views.get(id).is_some_and(|v| v.main.is_err()) {
+            return true;
         }
-        let fed = me.views.get(id).and_then(|v| v.fed_version);
-        let (Some(fed), true) = (fed, state.tabs.tabs.iter().any(|t| t.id == *id)) else {
+        let doc = me.doc_id(*id);
+        let fed = me
+            .docs
+            .values()
+            .find(|s| Some(s.id) == doc)
+            .and_then(|s| Some((s.id, s.fed?.0)));
+        let (Some((doc, fed)), true) = (fed, state.tabs.tabs.iter().any(|t| t.id == *id)) else {
             state
                 .status
                 .error(tr("Export cancelled: the note was closed"));
             return false;
         };
-        match engine.document(*id) {
+        match engine.document(doc) {
+            _ if me.export.sent.contains(&doc) => true,
             Some(snap) if snap.version >= fed && snap.ok => {
-                engine.export(*id, path.clone(), format.clone());
-                me.export.sent.push(*id);
+                engine.export(doc, path.clone(), format.clone());
+                me.export.sent.push(doc);
                 false
             }
             Some(snap) if snap.version >= fed => {
@@ -1382,7 +1674,7 @@ fn start_export(
         return;
     };
     let mut me = std::mem::take(&mut state.ui.typst_preview);
-    let busy = me.export.sent.contains(&tab_id) || me.export.waiting.iter().any(|w| w.0 == tab_id);
+    let busy = me.exporting(tab_id);
     if me.export.dialog_open || busy {
         if busy {
             state
@@ -1392,49 +1684,27 @@ fn start_export(
         state.ui.typst_preview = me;
         return;
     }
-    let view = me.views.entry(tab_id).or_insert_with(|| {
-        let mut v = TabView::new(path.clone());
-        if doc.kind == iron_sheets_core::FileKind::Typst {
-            v.find_main(state.indexer.index(), waker.clone());
-        }
-        v
-    });
-    view.poll_main();
-    let named = match &view.main {
-        Ok(Some((main, _))) => main.clone(),
-        _ => path.clone(),
+    let env = Env {
+        engine: &state.typst,
+        docs: &state.docs,
+        workspace: &state.workspace,
+        indexer: &state.indexer,
+        config: &state.config,
+        waker,
     };
-    if matches!(view.main, Err(_) | Ok(Some(_))) {
-        view.feed_main(
-            &state.typst,
-            tab_id,
-            doc,
-            &state.docs,
-            &state.workspace,
-            Duration::ZERO,
-        );
-    } else if view.fed_version != Some(doc.version)
-        || view.md_lines.is_some() != (doc.kind == iron_sheets_core::FileKind::Markdown)
-    {
-        let md = (doc.kind == iron_sheets_core::FileKind::Markdown)
-            .then(|| (state.indexer.index(), state.config.math_syntax));
-        let fed = feed(
-            &state.typst,
-            &mut me.md,
-            view,
-            tab_id,
-            doc,
-            root_for(&state.workspace, &path),
-            md,
-        );
-        if !fed {
-            state.status.error(tr(
-                "The preview could not convert this note: edit it to try again",
-            ));
-            state.ui.typst_preview = me;
-            return;
-        }
+    me.open_view(tab_id, doc, &env);
+    if me.feed_tab(tab_id, &env, Duration::ZERO).is_err() {
+        state.status.error(tr(
+            "The preview could not convert this note: edit it to try again",
+        ));
+        state.ui.typst_preview = me;
+        return;
     }
+    let named = me
+        .views
+        .get(&tab_id)
+        .and_then(|v| v.main.clone().ok())
+        .unwrap_or_else(|| path.clone());
     me.export.dialog_open = true;
     let (tx, ctx2) = (me.export.tx.clone(), waker.clone());
     let stem = named
@@ -1486,7 +1756,19 @@ fn free_path(note: &Path, ext: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{free_path, line_col_to_byte, parse_pages};
+    use super::{free_path, line_col_to_byte, outside, parse_pages};
+
+    #[test]
+    fn an_error_in_a_package_opens_no_tab() {
+        let root = std::env::temp_dir().join("is-outside");
+        let ws = iron_sheets_core::workspace::Workspace {
+            roots: vec![root.clone()],
+            ..Default::default()
+        };
+        let package = std::path::Path::new("@preview/foo:1.0.0/lib.typ");
+        assert!(outside(&ws, package).is_some_and(|t| t.contains("@preview/foo")));
+        assert_eq!(outside(&ws, &root.join("a.typ")), None);
+    }
 
     #[test]
     fn the_fallback_export_path_never_overwrites() {

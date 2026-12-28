@@ -99,3 +99,34 @@ fn failed_open_offers_the_default_app_only_for_an_existing_file() {
         "Open in default app hands the file to the OS"
     );
 }
+
+fn push(h: &mut egui_kittest::Harness<'static, Slot>, cmd: Command) {
+    h.state_mut().app().state.commands.push(cmd);
+    settle(h);
+}
+
+#[test]
+fn a_failed_open_in_the_current_tab_gets_its_own_tab_and_keeps_the_note() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let (note, missing) = (fx.notes().join("Ideas.md"), fx.notes().join("Nope.md"));
+    let open = |path: &std::path::Path| Command::OpenPath {
+        path: path.to_path_buf(),
+        new_tab: false,
+        line: Some(1),
+    };
+    push(&mut h, open(&note));
+    push(&mut h, open(&missing));
+    h.get_by_label("Can't open Nope.md");
+    h.get_by_label("Retry");
+    let st = &mut h.state_mut().app().state;
+    assert_eq!(st.tabs.active_path(), Some(missing.as_path()));
+    let i = st.tabs.find(&note).expect("the note keeps its tab");
+    assert_eq!(st.tabs.tabs[i].history.last(), Some(&note));
+    shot(&mut h, "open_failed_new_tab");
+    std::fs::write(&missing, "# Now here\nline\n").expect("write");
+    push(&mut h, open(&note));
+    push(&mut h, open(&missing));
+    let st = &h.state_mut().app().state;
+    assert!(st.docs.get(&missing).is_some(), "opening it again retries");
+}

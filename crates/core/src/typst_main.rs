@@ -83,7 +83,7 @@ pub fn find_main(opened: &Path, files: &[TypFile]) -> Option<usize> {
         .min_by_key(|&i| (included(i), &paths[i]))
 }
 
-pub fn find_main_in(index: &RwLock<Index>, opened: &Path) -> Option<(PathBuf, String)> {
+pub fn find_main_in(index: &RwLock<Index>, opened: &Path) -> Option<PathBuf> {
     let paths: Vec<(PathBuf, PathBuf)> = {
         let ix = index.read();
         ix.notes()
@@ -98,8 +98,7 @@ pub fn find_main_in(index: &RwLock<Index>, opened: &Path) -> Option<(PathBuf, St
             Some(TypFile { path, root, text })
         })
         .collect();
-    let f = files.swap_remove(find_main(opened, &files)?);
-    Some((f.path, f.text))
+    Some(files.swap_remove(find_main(opened, &files)?).path)
 }
 
 #[cfg(test)]

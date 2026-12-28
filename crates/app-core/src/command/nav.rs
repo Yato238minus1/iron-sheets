@@ -83,27 +83,21 @@ pub(super) fn open_path_ex(
             .take_open(&path)
             .map_or(Ok(false), |r| r.map(|_| true))
     };
-    let ready_ok = matches!(ready, Ok(true));
-    match ready {
-        Err(e) => {
-            state.status.error_with(
-                cannot_open(&path, &e.to_string()),
-                crate::tr_noop!("Retry"),
-                Command::OpenPath {
-                    path: path.clone(),
-                    new_tab,
-                    line,
-                },
-            );
-            return None;
-        }
-        Ok(false) => state.docs.prefetch.request_open(&path, state.waker.clone()),
-        Ok(true) => {}
+    let (ready_ok, failed) = match ready {
+        Ok(ready) => (ready, None),
+        Err(e) => (false, Some(e.to_string())),
+    };
+    match &failed {
+        Some(e) => state.status.error(cannot_open(&path, e)),
+        None if !ready_ok => state.docs.prefetch.request_open(&path, state.waker.clone()),
+        None => {}
     }
+    let new_tab = new_tab || failed.is_some();
     let active = state.tabs.active_path().map(Path::to_path_buf);
-    let take_over = active
-        .as_deref()
-        .is_some_and(|a| untitled_is_empty(state, a));
+    let take_over = failed.is_none()
+        && active
+            .as_deref()
+            .is_some_and(|a| untitled_is_empty(state, a));
     let can_replace = match active.as_deref().and_then(|p| state.docs.get(p)) {
         Some(d) => {
             !(d.is_dirty() && !state.config.autosave)
@@ -128,6 +122,7 @@ pub(super) fn open_path_ex(
         }
     }
     state.tabs.tabs[o.index].pending_hit = None;
+    state.tabs.tabs[o.index].load_error = failed;
     if let Some(l) = line {
         state.tabs.tabs[o.index].drop_restore();
         match state.docs.get(&path) {
@@ -291,29 +286,31 @@ pub(super) fn poll_open_inner(state: &mut CoreMut<'_>) -> bool {
         match state.docs.take_open(&path) {
             Some(Ok(_)) => {}
             Some(Err(e)) => {
-                state.status.error_with(
-                    cannot_open(&path, &e.to_string()),
-                    crate::tr_noop!("Retry"),
-                    Command::OpenPath {
-                        path: path.clone(),
-                        new_tab: false,
-                        line: None,
-                    },
-                );
-                if let Some((old_pos, old, view)) = state.tabs.tabs[i].replaced_hist.take() {
-                    state.tabs.tabs[i].restore_history_entry(old_pos, old, view);
-                    return true;
-                }
-                if let Some((old, view)) = state.tabs.tabs[i].replaced.take() {
-                    let t = &mut state.tabs.tabs[i];
+                let error = e.to_string();
+                state.status.error(cannot_open(&path, &error));
+                let t = &mut state.tabs.tabs[i];
+                let (view, line, hit) = (t.view, t.pending_line.take(), t.pending_hit.take());
+                let kept = if let Some((old_pos, old, view)) = t.replaced_hist.take() {
+                    t.restore_history_entry(old_pos, old, view);
+                    true
+                } else if let Some((old, view)) = t.replaced.take() {
                     t.pop_replaced_history();
                     t.path = old;
                     t.view = view;
                     t.reset_panes();
                     state.tabs.recall(i);
-                    return true;
-                }
-                state.tabs.tabs[i].load_error = Some(e.to_string());
+                    true
+                } else {
+                    false
+                };
+                let at = if kept {
+                    state.tabs.open(&path, true, false, view).index
+                } else {
+                    i
+                };
+                let t = &mut state.tabs.tabs[at];
+                (t.pending_line, t.pending_hit) = (line, hit);
+                t.load_error = Some(error);
                 return true;
             }
             None => {
@@ -627,8 +624,8 @@ pub(super) fn history(state: &mut CoreMut<'_>, back: bool) {
     }
     let ready_ok = match state.docs.take_open(&target) {
         Some(Ok(_)) => true,
-        Some(Err(e)) => {
-            state.status.error(cannot_open(&target, &e.to_string()));
+        Some(Err(_)) => {
+            open_path(state, target, true, None);
             return;
         }
         None => {

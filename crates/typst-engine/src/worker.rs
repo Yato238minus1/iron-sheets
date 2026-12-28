@@ -95,6 +95,7 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
         };
 
         let shared = inner.shared();
+        inner.compiles.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
         let result = catch_unwind(AssertUnwindSafe(|| {
             doc::compile(&shared, &input, files, &mut sources, epoch)
@@ -110,57 +111,48 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
         };
         entry.compiling = false;
         entry.sources = sources;
-        match result {
-            Ok(outcome) => {
-                let (pages, anchors) = match outcome.good {
-                    Some((doc, world, pages, anchors)) => {
-                        docs.generation = new_generation;
-                        entry.good = Some(Arc::new(Good {
-                            version: input.version,
-                            generation: new_generation,
-                            doc,
-                            world,
-                            pages: pages.clone(),
-                            anchors: anchors.clone(),
-                        }));
-                        (pages, anchors)
-                    }
-                    None => match &entry.good {
-                        Some(good) => (good.pages.clone(), good.anchors.clone()),
-                        None => (Vec::new(), Vec::new()),
-                    },
-                };
-                entry.snapshot = Some(Arc::new(DocSnapshot {
+        let outcome = result.unwrap_or_else(|payload| doc::Outcome {
+            ok: false,
+            diagnostics: vec![Diagnostic::plain(format!(
+                "internal compiler error: {}",
+                panic_message(&*payload)
+            ))],
+            anchors: Vec::new(),
+            files: Default::default(),
+            no_main: false,
+            good: None,
+        });
+        let mut snapshot = DocSnapshot {
+            version: input.version,
+            ok: outcome.ok,
+            pages: Vec::new(),
+            diagnostics: outcome.diagnostics,
+            anchors: outcome.anchors,
+            files: Arc::new(outcome.files),
+            no_main: outcome.no_main,
+            compile_ms,
+        };
+        match (outcome.good, &entry.snapshot) {
+            (Some((doc, world, pages)), _) => {
+                docs.generation = new_generation;
+                snapshot.pages.clone_from(&pages);
+                entry.good = Some(Arc::new(Good {
                     version: input.version,
-                    ok: outcome.ok,
+                    generation: new_generation,
+                    doc,
+                    world,
                     pages,
-                    diagnostics: outcome.diagnostics,
-                    anchors,
-                    compile_ms,
                 }));
             }
-            Err(payload) => {
-                let (pages, anchors) = match &entry.good {
-                    Some(good) => (good.pages.clone(), good.anchors.clone()),
-                    None => (Vec::new(), Vec::new()),
-                };
-                entry.snapshot = Some(Arc::new(DocSnapshot {
-                    version: input.version,
-                    ok: false,
-                    pages,
-                    diagnostics: vec![Diagnostic {
-                        error: true,
-                        message: format!("internal compiler error: {}", panic_message(&*payload)),
-                        hints: Vec::new(),
-                        file: None,
-                        line: 0,
-                        column: 0,
-                    }],
-                    anchors,
-                    compile_ms,
-                }));
+            (None, Some(last)) => {
+                snapshot.pages.clone_from(&last.pages);
+                snapshot.anchors.clone_from(&last.anchors);
+                let files = Arc::make_mut(&mut snapshot.files);
+                files.extend(last.files.iter().map(|(p, a)| (p.clone(), a.clone())));
             }
+            (None, None) => {}
         }
+        entry.snapshot = Some(Arc::new(snapshot));
         inner.notify();
     }
 }
@@ -189,14 +181,20 @@ pub(crate) fn render_worker(inner: Arc<Inner>) {
         };
         match task {
             Task::Page(key) => render_page_task(&inner, key),
-            Task::Action(Action::Jump { id, page, x, y }) => {
+            Task::Action(Action::Jump {
+                id,
+                click,
+                page,
+                x,
+                y,
+            }) => {
                 let good = inner.docs.lock().map.get(&id).and_then(|e| e.good.clone());
                 let found = good
                     .and_then(|good| {
                         catch_unwind(AssertUnwindSafe(|| jump(&good, page, x, y))).ok()
                     })
                     .unwrap_or(SourceTarget::Nothing);
-                inner.docs.lock().jumps.insert(id, found);
+                inner.docs.lock().jumps.insert(id, (click, found));
                 inner.notify();
             }
             Task::Action(Action::Export { id, out, format }) => {
@@ -257,7 +255,7 @@ pub(crate) fn ide_worker(inner: Arc<Inner>) {
             if docs.ide_latest.get(&id) != Some(&seq) {
                 continue;
             }
-            let good = docs.map.get(&id).and_then(|e| e.good.clone());
+            let good = req.doc.and_then(|d| docs.map.get(&d)?.good.clone());
             (docs.ide_cache.remove(&id).unwrap_or_default(), good)
         };
         let shared = inner.shared();

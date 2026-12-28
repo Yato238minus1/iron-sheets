@@ -421,18 +421,23 @@ fn click_jumps_to_source_line() {
         .iter()
         .find(|a| a.line == 3)
         .expect("anchor for line 3");
-    h.engine.jump_from_click(1, a.page, 20.0, a.y_pt + 5.0);
-    let target = h.wait(|| h.engine.take_jump(1));
+    let click = h.engine.jump_from_click(1, a.page, 20.0, a.y_pt + 5.0);
+    let target = h.wait(|| h.engine.take_jump(1, click));
     assert!(
         matches!(target, SourceTarget::Main { line: 3, .. }),
         "{target:?}"
     );
-    assert!(h.engine.take_jump(1).is_none());
-    h.engine.jump_from_click(1, a.page, 190.0, a.y_pt + 5.0);
-    let target = h.wait(|| h.engine.take_jump(1));
+    assert!(h.engine.take_jump(1, click).is_none());
+    let old = h.engine.jump_from_click(1, 99, 0.0, 0.0);
+    let click = h.engine.jump_from_click(1, a.page, 190.0, a.y_pt + 5.0);
+    let target = h.wait(|| h.engine.take_jump(1, click));
     assert!(
         matches!(target, SourceTarget::Main { line: 3, .. }),
         "a click right of the text lands on the nearest glyph: {target:?}"
+    );
+    assert!(
+        h.engine.take_jump(1, old).is_none(),
+        "an older click has no answer"
     );
 }
 
@@ -453,8 +458,8 @@ fn click_on_included_content_jumps_into_the_other_file() {
     let snap = h.doc(1, 1);
     assert!(snap.ok, "{:?}", snap.diagnostics);
     assert_eq!(snap.pages.len(), 2);
-    h.engine.jump_from_click(1, 1, 20.0, 15.0);
-    let target = h.wait(|| h.engine.take_jump(1));
+    let click = h.engine.jump_from_click(1, 1, 20.0, 15.0);
+    let target = h.wait(|| h.engine.take_jump(1, click));
     assert_eq!(
         target,
         SourceTarget::File {
@@ -463,8 +468,8 @@ fn click_on_included_content_jumps_into_the_other_file() {
             column: 1
         }
     );
-    h.engine.jump_from_click(1, 1, 150.0, 90.0);
-    let target = h.wait(|| h.engine.take_jump(1));
+    let click = h.engine.jump_from_click(1, 1, 150.0, 90.0);
+    let target = h.wait(|| h.engine.take_jump(1, click));
     assert_eq!(target, SourceTarget::Nothing, "far from any text");
 }
 
@@ -906,6 +911,7 @@ fn ask_in(
     h.engine.ide(
         id,
         IdeRequest {
+            doc: Some(id),
             path,
             root,
             text: text.to_string(),
@@ -1076,6 +1082,7 @@ fn a_newer_ide_request_replaces_the_queued_one() {
         h.engine.ide(
             4,
             IdeRequest {
+                doc: None,
                 path: None,
                 root: None,
                 text: text.into(),
@@ -1123,6 +1130,7 @@ fn ide_traces_never_hold_up_page_renders() {
             h.engine.ide(
                 id,
                 IdeRequest {
+                    doc: Some(id),
                     path: None,
                     root: None,
                     text: text.clone(),
@@ -1152,71 +1160,75 @@ fn ide_traces_never_hold_up_page_renders() {
 }
 
 #[test]
-fn a_focus_file_compiles_inside_its_main_with_its_own_lines() {
+fn a_document_reads_open_buffers_and_reports_lines_and_errors_per_file() {
     let h = harness(false);
-    let dir = tmp_dir("focus");
+    let dir = tmp_dir("files");
     let main = dir.join("main.typ");
     let ch = dir.join("ch").join("a.typ");
+    let other = dir.join("other.typ");
     std::fs::create_dir_all(dir.join("ch")).unwrap();
     let main_text =
-        "#set page(width: 300pt, height: 200pt)\nMain intro.\n\n#include \"ch/a.typ\"\n";
+        "\u{feff}#set page(width: 300pt, height: 200pt)\nMain intro.\n\n#include \"ch/a.typ\"\n";
     std::fs::write(&main, main_text).unwrap();
     std::fs::write(&ch, "Disk text.\n").unwrap();
-    let focus = |text: &str| Some((ch.clone(), text.to_string()));
-    h.engine.set_document_focus(
-        1,
-        Some(main.clone()),
-        Some(dir.clone()),
-        main_text.into(),
-        1,
-        focus("Line zero.\n\nLine two from the buffer.\n"),
-    );
-    let snap = h.doc(1, 1);
+    let set = |version: u64, main_text: Option<&str>, chapter: &str| {
+        h.engine.set_document_files(
+            1,
+            Some(main.clone()),
+            Some(dir.clone()),
+            main_text.map(str::to_string),
+            version,
+            vec![
+                (ch.clone(), chapter.to_string()),
+                (other.clone(), "Not included.".into()),
+            ],
+        );
+        h.doc(1, version)
+    };
+    let lines = |a: &[iron_sheets_typst::Anchor]| a.iter().map(|a| a.line).collect::<Vec<_>>();
+    let snap = set(1, None, "Line zero.\n\nLine two from the buffer.\n");
     assert!(snap.ok, "{:?}", snap.diagnostics);
-    let lines: Vec<u32> = snap.anchors.iter().map(|a| a.line).collect();
-    assert_eq!(lines, [0, 2], "anchors are lines of the focus buffer");
-    h.engine.set_document_focus(
-        1,
-        Some(main.clone()),
-        Some(dir.clone()),
-        main_text.into(),
-        2,
-        focus("ok\n#nosuchfn()\n"),
+    assert_eq!(
+        snap.pages[0],
+        [300.0, 200.0],
+        "the main file comes from disk"
     );
-    let snap = h.doc(1, 2);
+    assert_eq!(lines(&snap.anchors), [1], "anchors of the main file");
+    assert_eq!(snap.files[&main], snap.anchors);
+    assert_eq!(lines(&snap.files[&ch]), [0, 2], "lines of the open buffer");
+    assert!(!snap.files.contains_key(&other), "only files it reads");
+    let snap = set(2, None, "ok\n#nosuchfn()\n");
     let err = snap.diagnostics.iter().find(|d| d.error).unwrap();
-    assert_eq!((err.file.as_ref(), err.line), (None, 1), "{err:?}");
-    h.engine.set_document_focus(
-        1,
-        Some(main.clone()),
-        Some(dir.clone()),
-        format!("{main_text}#nosuchfn()\n"),
-        3,
-        focus("ok\n"),
-    );
-    let snap = h.doc(1, 3);
+    assert_eq!((err.file.as_ref(), err.line), (Some(&ch), 1), "{err:?}");
+    assert_eq!(lines(&snap.files[&ch]), [0, 2], "the last good lines stay");
+    let snap = set(3, Some("#nosuchfn()\n"), "ok\n");
     let err = snap.diagnostics.iter().find(|d| d.error).unwrap();
-    assert_eq!(err.file.as_deref(), Some(main.as_path()), "{err:?}");
+    assert_eq!((err.file.as_ref(), err.line), (None, 0), "{err:?}");
+    assert!(snap.files.contains_key(&ch), "still one of its files");
+    std::fs::remove_file(&main).unwrap();
+    let snap = set(4, None, "ok\n");
+    assert!(!snap.ok && snap.diagnostics.iter().any(|d| d.error));
+    assert_eq!(h.engine.compiles(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_focus_file_exports_its_main_with_alt_text_from_both_files() {
+fn an_export_has_the_open_buffers_and_alt_text_from_every_file() {
     let h = harness(false);
-    let dir = tmp_dir("focus-export");
+    let dir = tmp_dir("files-export");
     let main = dir.join("main.typ");
     let ch = dir.join("ch").join("a.typ");
     std::fs::create_dir_all(dir.join("ch")).unwrap();
     let main_text = "Main $x + 1$ text.\n\n#include \"ch/a.typ\"\n";
     std::fs::write(&main, main_text).unwrap();
     std::fs::write(&ch, "Disk.\n").unwrap();
-    h.engine.set_document_focus(
+    h.engine.set_document_files(
         1,
         Some(main),
         Some(dir.clone()),
-        main_text.into(),
+        Some(main_text.into()),
         1,
-        Some((ch, "Buffer $a + b$ here.\n".into())),
+        vec![(ch, "Buffer $a + b$ here.\n".into())],
     );
     assert!(h.doc(1, 1).ok);
     let out = exported(&h, 1, dir.join("out.md"), ExportFormat::Markdown);

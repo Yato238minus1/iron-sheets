@@ -294,8 +294,8 @@ fn math() {
 
 #[test]
 fn html_and_comments() {
-    assert!(has("a <b>x</b> c", "<b>", Tok::Html));
-    assert!(has("<img src=\"a\">", "<img src=\"a\">", Tok::Html));
+    assert!(has("a <b>x</b> c", "b", Tok::HtmlTag));
+    assert!(has("a <b>x</b> c", "</", Tok::Html));
     assert!(has("x <!-- c --> y", "<!-- c -->", Tok::Comment));
     assert!(marked("1 < 2 and 3 > 2\n").is_empty());
     let t = "a <!-- start\n**not bold**\nend --> *it*\n";
@@ -569,4 +569,76 @@ fn fence_info_skips_list_and_quote_prefixes() {
     assert_eq!(fence_info("- ```\n"), Some((2, "")));
     assert_eq!(fence_info("text ```\n"), None);
     assert_eq!(fence_info("> ``x\n"), None);
+}
+
+fn html_of<'a>(m: &[(&'a str, Tok)], tok: Tok) -> Vec<&'a str> {
+    m.iter().filter(|x| x.1 == tok).map(|x| x.0).collect()
+}
+
+#[test]
+fn html_tags_have_names_attributes_values_and_entities() {
+    let m = marked("x <a href=\"u?a=1&amp;b\" title='q > r' disabled n=4>t</a> &copy; &#169; &x\n");
+    assert_eq!(html_of(&m, Tok::HtmlTag), ["a", "a"]);
+    assert_eq!(
+        html_of(&m, Tok::HtmlAttr),
+        ["href", "title", "disabled", "n"]
+    );
+    assert_eq!(
+        html_of(&m, Tok::HtmlValue),
+        ["\"u?a=1", "b\"", "'q > r'", "4"]
+    );
+    assert_eq!(html_of(&m, Tok::HtmlEntity), ["&amp;", "&copy;", "&#169;"]);
+    assert!(has("`&amp;`", "`&amp;`", Tok::Code));
+    assert!(has(
+        "<https://a.b/?x=1>",
+        "<https://a.b/?x=1>",
+        Tok::LinkUrl
+    ));
+}
+
+const IFRAME: &str = "<iframe\n  id=\"inlineFrameExample\"\n  width=\"300\"\n\nsrc=\"https://www.openstreetmap.org/export/embed.html?bbox=-0.004%2C51.47&amp;layer=mapnik\">\n</iframe>\n\n**after**\n";
+
+#[test]
+fn an_html_tag_is_coloured_across_lines_and_one_blank_line() {
+    for t in [IFRAME.to_string(), IFRAME.replace('\n', "\r\n")] {
+        let m = marked(&t);
+        assert_eq!(html_of(&m, Tok::HtmlTag), ["iframe", "iframe"]);
+        assert_eq!(html_of(&m, Tok::HtmlAttr), ["id", "width", "src"]);
+        assert_eq!(html_of(&m, Tok::HtmlEntity), ["&amp;"]);
+        assert_eq!(html_of(&m, Tok::HtmlValue).len(), 4, "{m:?}");
+        assert!(html_of(&m, Tok::LinkUrl).is_empty());
+        assert!(html_of(&m, Tok::Bold).contains(&"after"), "{m:?}");
+    }
+    let m = marked("see <img\n  src=\"a\"\n  alt=\"two\nlines\"> *it*\n");
+    assert_eq!(html_of(&m, Tok::HtmlAttr), ["src", "alt"]);
+    assert_eq!(html_of(&m, Tok::HtmlValue), ["\"a\"", "\"two\nlines\""]);
+    assert_eq!(html_of(&m, Tok::Italic), ["it"]);
+}
+
+#[test]
+fn an_unclosed_html_tag_never_swallows_prose() {
+    for t in [
+        "<iframe\nThis is *prose* now\n",
+        "<iframe\n\nThis is *prose* now\n",
+        "<iframe\n  id=\"a\"\n\nword\n\nx=1 *prose*\n",
+        "<a href=\"x\n\n*prose*\n",
+        "if a <b and *prose*\nx=1\n",
+        "a <b\nword\n*prose*\n",
+        "if a <b\n> *prose*\n",
+        "if a <b\n> # Heading *prose*\n",
+        "> <img\n> *prose*\n",
+        "| <a | b |\n|---|---|\n| x=1 | *prose* |\n",
+    ] {
+        let m = marked(t);
+        assert_eq!(html_of(&m, Tok::Italic), ["prose"], "{t:?}: {m:?}");
+        assert!(!m.iter().any(|x| x.1 == Tok::HtmlAttr && x.0 == "This"));
+        if t.starts_with("if a <b\n>") {
+            assert!(html_of(&m, Tok::HtmlTag).is_empty(), "{t:?}: {m:?}");
+            assert!(!html_of(&m, Tok::QuoteMark).is_empty(), "{t:?}: {m:?}");
+        }
+    }
+    let t = format!("<div\n{}*prose*\n", "a=1\n".repeat(200));
+    let m = marked(&t);
+    assert!(html_of(&m, Tok::HtmlAttr).len() < 50, "capped");
+    assert_eq!(html_of(&m, Tok::Italic), ["prose"]);
 }

@@ -258,10 +258,10 @@ fn failed_replacing_open_keeps_the_previous_note() {
     let st = &mut s.h.state_mut().app().state;
     assert_eq!(
         st.tabs.active_path(),
-        Some(x.as_path()),
-        "the replaced note is back"
+        Some(missing.as_path()),
+        "the failed file has a tab of its own"
     );
-    assert!(st.tabs.find(&missing).is_none());
+    assert!(st.tabs.find(&x).is_some(), "the replaced note is back");
     assert!(
         st.status
             .msgs

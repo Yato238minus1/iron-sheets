@@ -23,9 +23,13 @@ fn first_render_shows_a_page_placeholder() {
     }
     let waiting = {
         let st = &h.state_mut().app().state;
-        st.tabs
-            .active_tab()
-            .is_some_and(|t| st.typst.document(t.id).is_none())
+        st.tabs.active_tab().is_some_and(|t| {
+            st.ui
+                .typst_preview
+                .doc_id(t.id)
+                .and_then(|d| st.typst.document(d))
+                .is_none()
+        })
     };
     let s = shot(&mut h, "typst_first_render_placeholder");
     eprintln!(

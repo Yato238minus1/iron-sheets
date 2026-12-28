@@ -355,6 +355,7 @@ impl TypstIde {
                     state.typst.ide(
                         tab_id,
                         IdeRequest {
+                            doc: state.ui.typst_preview.doc_id(tab_id),
                             path,
                             root,
                             text: doc.text.clone(),

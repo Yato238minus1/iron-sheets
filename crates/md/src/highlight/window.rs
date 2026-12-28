@@ -131,7 +131,7 @@ impl<'a> Candidates<'a> {
         let f = |p: &'static [u8]| Finder::new(p);
         Candidates {
             b,
-            finders: [f(b"```"), f(b"~~~"), f(b"$$"), f(b"<!--"), f(b"%%")],
+            finders: [f(b"```"), f(b"~~~"), f(b"$$"), f(b"<"), f(b"%%")],
             next: [0; 5],
             reach: [0; 5],
             window,

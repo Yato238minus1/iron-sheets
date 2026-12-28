@@ -14,7 +14,17 @@ impl Rng {
     }
 }
 
+const HTML: &str = "<iframe\n  id=\"a\"\n  width=\"3\"\n\nsrc=\"x&amp;y\">\n</iframe>\n\ntext <b\nclass='c'>bold</b> | x\n- item <img\n  alt=\"two\n  lines\"/>\n\n| a | b |\n|---|---|\n| <br> | 2 |\n\n";
+
 const PIECES: &[&str] = &[
+    "<iframe",
+    "<a b=\"",
+    "x=\"1\"",
+    "y='2'\n",
+    "\">",
+    ">",
+    "/>",
+    "&amp;",
     "a",
     "b",
     " ",
@@ -174,6 +184,7 @@ fn random_edits_tables_and_fences() {
     let t =
         "| a | b |\n|---|---|\n| 1 | 2 |\n\ntext\n\n```rust\nlet x = 1;\n```\n\n$$\nx^2\n$$\n\n<!-- c\nd -->\n\n%% e\nf %%\n\n> ```\n> q\n> ```\n".repeat(8);
     run(t, 4000, 99, false);
+    run(HTML.repeat(12), 4000, 13, true);
 }
 
 #[test]
@@ -216,4 +227,14 @@ fn random_edits_many_seeds() {
             false,
         );
     }
+}
+
+#[test]
+fn typing_on_a_last_line_without_a_break_redoes_the_line_above() {
+    let mut inc = IncrementalHighlighter::new();
+    check(&mut inc, "a\ntitle\n---", "setext");
+    check(&mut inc, "a\ntitle\n---x", "no setext");
+    check(&mut inc, "see <b\n", "mid-line opener");
+    check(&mut inc, "see <b\nx", "no attribute yet");
+    check(&mut inc, "see <b\nx=", "an attribute");
 }

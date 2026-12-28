@@ -21,6 +21,7 @@ pub enum IdeAsk {
 
 #[derive(Clone, Debug)]
 pub struct IdeRequest {
+    pub doc: Option<crate::DocId>,
     pub path: Option<PathBuf>,
     pub root: Option<PathBuf>,
     pub text: String,

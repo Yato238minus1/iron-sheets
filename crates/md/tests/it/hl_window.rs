@@ -14,7 +14,17 @@ impl Rng {
     }
 }
 
+const HTML: &str = "<iframe\n  id=\"a\"\n  width=\"3\"\n\nsrc=\"x&amp;y\">\n</iframe>\n\ntext <b\nclass='c'>bold</b> | x\n- item <img\n  alt=\"two\n  lines\"/>\n\n| a | b |\n|---|---|\n| <br> | 2 |\n\n";
+
 const PIECES: &[&str] = &[
+    "<iframe",
+    "<a b=\"",
+    "x=\"1\"",
+    "y='2'\n",
+    "\">",
+    ">",
+    "/>",
+    "&amp;",
     "a",
     "b",
     " ",
@@ -265,6 +275,7 @@ fn windows_front_matter_tables_fences() {
         5,
         true,
     );
+    run(HTML.repeat(12), 2500, 13, true);
 }
 
 #[test]
