@@ -1179,6 +1179,7 @@ impl TypstPreview {
             io.caret = caret.map(|c| c.0);
             std::mem::swap(&mut io.scroll, &mut tab.preview_scroll);
             let touched = crate::preview::markdown::user_input(&ctx);
+            io.moved &= !touched && !crate::preview::markdown::typed_anywhere(&ctx);
             let mut viewer = std::mem::take(&mut state.ui.pdf_preview);
             viewer.show_memory(ui, state, tab_index, &main, pdf, &mut io);
             let thumbs = viewer.shows_thumbs(tab_id);

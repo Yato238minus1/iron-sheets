@@ -125,7 +125,7 @@ Run what applies, read the whole output, and report each as passed, failed or no
 - `cargo test -p iron-sheets-app-core` needs `--features pdf-view`; without it a palette test fails on an unchanged tree.
 - Run a new perf test in the debug profile too: only there egui's `debug_assert`s fire.
 - Tests never touch the user's clipboard, screen, browser or config; programs and links open through `opener::launch`, which stays off in tests.
-- UI tests leave at most a folder `.ist-*` in the temp directory, which the next run removes; on Linux it is also their `XDG_DATA_HOME`, so what they move to the trash stays in it. Unit tests may still leave `.tmp??????` and trash entries: look at them, then remove what your run made.
+- On Linux, UI tests and app-core unit tests keep temp files and trash in one folder `.ist-*` in the temp directory (`crates/app-core/src/run_folder.rs`) and remove it at the end; only a killed run leaves one, which the next UI test run removes. Tests of other crates may still leave folders (typst-engine: `iron-sheets-typst-test-*`, `isheets-md-starts-*`): look at them, then remove what your run made.
 - Input from files can be hostile: give new parsers and layouts a limit on size, depth and time, and a test with an extreme file.
 
 ## Working with several agents

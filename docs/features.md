@@ -823,6 +823,16 @@ When the last Typst document is closed, the worker empties the compiler cache an
 |compile while switching between two open notes, median|89 ms|87 ms|
 |the same 110 KB note opened again after everything was closed|92 ms|219 ms|
 
+The worker clears old entries from that cache after it has handed out a result, no longer before. From an edit to its
+result, 106 KB notes, five interleaved runs each, 300 ms between edits (2026-12-27):
+
+|Note|before|after|
+|-|-|-|
+|different headings and text|13 ms|12 ms|
+|formulas and tables|53 ms|48 ms|
+|2800 equal headings|207 ms|193 ms|
+|outline, references, footnotes|504 ms|468 ms|
+
 Tab in a table in Source view looks for the table in the whole note, once per key press: 12 ms in a 1 MB note, 48 ms in a
 5 MB note (medians of nine). On a line with a `|` outside a table (code, list) the lines nearby decide: 47 -> 0.0001 ms in
 the 5 MB note.

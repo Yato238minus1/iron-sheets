@@ -772,15 +772,23 @@ fn the_separate_window_repaints_for_main_changes_and_not_for_typing() {
         nstep(&mut h);
     }
     wait_background_idle(&mut h);
-    h.state_mut()
-        .app()
-        .state
-        .commands
-        .push(Command::SetSetting {
-            label: "Show line numbers",
-            value: None,
-        });
-    assert!(nstep(&mut h), "a palette toggle repaints Settings");
+    let mut asked = false;
+    for _ in wait_frames() {
+        h.state_mut()
+            .app()
+            .state
+            .commands
+            .push(Command::SetSetting {
+                label: "Show line numbers",
+                value: None,
+            });
+        let woken = iron_sheets::platform_egui::wakes(&h.ctx);
+        asked = nstep(&mut h);
+        if asked || iron_sheets::platform_egui::wakes(&h.ctx) == woken {
+            break;
+        }
+    }
+    assert!(asked, "a palette toggle repaints Settings");
     assert!(NATIVE.with(|n| n.borrow().frames) > frames);
 }
 

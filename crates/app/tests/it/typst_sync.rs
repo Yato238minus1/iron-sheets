@@ -400,6 +400,7 @@ fn typing_moves_no_line_of_the_preview_even_while_it_does_not_compile() {
         let moved = insert(&mut h, t);
         assert!(moved < 3.0, "after {t:?} the heading moved {moved} px");
     }
+    rest(&mut h);
     let s = st(&mut h);
     let id = s.tabs.active_tab().map(|t| t.id).expect("tab");
     let id = s.ui.typst_preview.doc_id(id).expect("doc");
@@ -833,6 +834,66 @@ fn a_jump_into_the_second_copy_takes_the_editor_to_the_line_it_shows() {
         (line - shown).abs() < 8.0,
         "line {line}, page shows {shown}"
     );
+}
+
+#[cfg(feature = "pdf-view")]
+#[test]
+fn a_jump_before_the_new_pages_are_in_takes_the_editor_along_once_they_are() {
+    let text = pages(true) + "#include \"ch.typ\"\n\nLast words.\n";
+    let (fx, mut h, _) = open_one(&text, &chapter(150), "ch.typ");
+    let first_page = |h: &mut H| {
+        let s = st(h);
+        let tab = s.tabs.active_tab().expect("tab");
+        let id = s.ui.typst_preview.doc_id(tab.id).expect("doc");
+        let snap = s.typst.document(id).expect("compiled");
+        (snap.files[&tab.path][1][0].page, snap.pages.len())
+    };
+    let (copy, count) = first_page(&mut h);
+    h.get_by_label("Page number").click();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Page number").type_text(&count.to_string());
+    h.step();
+    let more = text.replacen('\n', &("\n".to_owned() + &"#pagebreak()\n".repeat(9)), 1);
+    std::fs::write(fx.notes().join("thesis.typ"), more).expect("write");
+    for _ in wait_frames() {
+        if first_page(&mut h).0 != copy {
+            break;
+        }
+        h.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.key_press(egui::Key::Enter);
+    rest(&mut h);
+    let (e, p) = at(&mut h);
+    let t = st(&mut h).tabs.active_tab().expect("tab");
+    let line = t.editor_scroll.map.line_for_y(e);
+    let shown = t.preview_scroll.map.line_for_y(p);
+    assert!(
+        (line - shown).abs() < 12.0,
+        "line {line}, page shows {shown}"
+    );
+}
+
+#[test]
+fn typing_after_a_scroll_in_the_preview_leaves_the_text_where_it_is() {
+    let text = pages(false);
+    let (_fx, mut h, p) = open(&text);
+    put_caret(&mut h, text.len() - 1);
+    let at_line = text.find("Paragraph 56 of the last").expect("line");
+    put_caret(&mut h, at_line);
+    wheel(&mut h, false, -20.0);
+    rest(&mut h);
+    let before = at(&mut h).0;
+    for new in ["New words.", "More words."] {
+        h.key_press(egui::Key::Enter);
+        h.key_press(egui::Key::Enter);
+        h.event(egui::Event::Text(new.into()));
+        rest(&mut h);
+        let s = st(&mut h);
+        assert!(s.docs.get(&p).expect("doc").text.contains(new), "not typed");
+        assert_eq!(at(&mut h).0, before, "after {new}");
+    }
 }
 
 #[test]

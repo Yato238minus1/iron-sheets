@@ -701,13 +701,14 @@ impl ToMath {
 
 pub fn keys(ctx: &egui::Context, state: &mut AppState) {
     let tm = &mut state.ui.to_math;
+    if !tm.open {
+        return;
+    }
     let focus_ok = ctx.memory(egui::Memory::focused).is_none_or(|id| {
-        Some(id) != tm.note_field
-            && ctx
-                .read_response(id)
-                .is_some_and(|r| Some(r.layer_id) == tm.layer)
+        let layer = ctx.viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.layer_id));
+        Some(id) != tm.note_field && layer.is_some() && layer == tm.layer
     });
-    if !tm.open || !focus_ok {
+    if !focus_ok {
         return;
     }
     tm.key_esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));

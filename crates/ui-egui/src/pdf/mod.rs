@@ -73,6 +73,7 @@ pub struct SyncIo {
     pub caret: Option<f32>,
     pub caret_y: Option<f32>,
     pub click: Option<(usize, [f32; 2])>,
+    pub moved: bool,
     map_key: Option<(u64, u32, u64)>,
 }
 
@@ -2193,6 +2194,7 @@ fn draw_main_pages(
         let span = layout.pages.get(page)?;
         Some(span.y + y * eff_zoom * state::BASE_DPI_SCALE)
     };
+    let mut new_pages = false;
     if let Some(s) = extra.sync.as_deref_mut() {
         if extra.sized && forced.is_none() && s.scroll.follow.is_none() {
             let at = s.scroll.offset;
@@ -2205,6 +2207,8 @@ fn draw_main_pages(
             let whole = s.scroll.part == crate::scrollsync::Part::Whole;
             let line = s.scroll.map.line_for_y(s.scroll.offset);
             let along = s.scroll.offset / s.scroll.content_h.max(1.0);
+            let new = s.map_key.is_some_and(|k| (k.0, k.2) != (key.0, key.2));
+            new_pages = new && forced.is_none() && s.scroll.follow.is_none();
             s.map_key = Some(key);
             s.lines.fit(&mut s.scroll, layout.total_height, place);
             if forced.is_none() {
@@ -2597,7 +2601,8 @@ fn draw_main_pages(
                     body(ui, vp);
                 },
             );
-            s.scroll.user_scrolled |= walked && s.scroll.paged;
+            s.scroll.user_scrolled |= (walked && s.scroll.paged) || (new_pages && s.moved);
+            s.moved |= s.scroll.user_scrolled;
             let at = s.scroll.offset;
             if extra.sized
                 && s.scroll.user_scrolled
