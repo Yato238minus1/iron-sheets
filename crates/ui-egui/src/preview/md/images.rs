@@ -105,6 +105,7 @@ type UploadItem = (
 pub struct ImageCache {
     entries: FxHashMap<PathBuf, Entry>,
     queue: VecDeque<PathBuf>,
+    in_view: usize,
     uploads: VecDeque<UploadItem>,
     jobs: FxHashMap<PathBuf, RenderJob>,
     delayed: Vec<(Instant, PathBuf)>,
@@ -158,6 +159,7 @@ impl Default for ImageCache {
         ImageCache {
             entries: Default::default(),
             queue: VecDeque::new(),
+            in_view: 0,
             uploads: VecDeque::new(),
             jobs: Default::default(),
             delayed: Vec::new(),
@@ -405,6 +407,7 @@ impl ImageCache {
         let pass = ctx.cumulative_pass_nr();
         if pass != self.pass {
             self.pass = pass;
+            self.in_view = 0;
             let shown = std::mem::replace(&mut self.mark, self.tick);
             self.evict(shown);
         }
@@ -412,6 +415,7 @@ impl ImageCache {
             let Some(p) = self.queue.pop_front() else {
                 break;
             };
+            self.in_view = self.in_view.saturating_sub(1);
             self.running += 1;
             let (tx, ctx2) = (self.tx.clone(), ctx.clone());
             let job = self.jobs.get(&p).cloned();
@@ -1260,6 +1264,16 @@ impl ImageCache {
                 *used = self.tick;
                 Some(tex)
             }
+            Some(Entry::Loading { .. }) => {
+                if let Some(i) = self.queue.iter().position(|q| q == path)
+                    && i >= self.in_view
+                    && let Some(p) = self.queue.remove(i)
+                {
+                    self.queue.insert(self.in_view, p);
+                    self.in_view += 1;
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -1509,33 +1523,48 @@ fn decode(p: &Path, want_w: Option<u32>, tx: &Sender<Msg>, ctx: &Context) {
 }
 
 fn shrink(img: image::DynamicImage, k: u32) -> image::DynamicImage {
-    use image::DynamicImage as D;
-    if k < 2 || img.width() < k || img.height() < k {
+    if k < 2 {
         return img;
     }
-    let rgba = match img {
-        D::ImageRgba8(i) => i,
-        other => other.to_rgba8(),
-    };
-    let (sw, k) = (rgba.width() as usize, k as usize);
-    let (w, h) = (sw / k, rgba.height() as usize / k);
-    let mut out = Vec::with_capacity(w * h * 4);
-    let mut acc = vec![[0u32; 4]; w];
-    for band in rgba.as_raw().chunks_exact(k * sw * 4).take(h) {
-        acc.fill([0; 4]);
-        for row in band.chunks_exact(sw * 4) {
-            for (a, px) in acc.iter_mut().zip(row.chunks_exact(k * 4)) {
-                for p in px.as_chunks::<4>().0 {
+    average(&img, k).map_or(img, Into::into)
+}
+
+pub(crate) fn average(img: &image::DynamicImage, k: u32) -> Option<image::RgbaImage> {
+    let (w, k) = (img.width() as usize, k as usize);
+    match img {
+        image::DynamicImage::ImageRgb8(i) => blocks::<3>(i.as_raw(), w, k),
+        image::DynamicImage::ImageRgba8(i) => blocks::<4>(i.as_raw(), w, k),
+        other => blocks::<4>(other.to_rgba8().as_raw(), w, k),
+    }
+}
+
+fn blocks<const N: usize>(raw: &[u8], sw: usize, k: usize) -> Option<image::RgbaImage> {
+    let sh = raw.len().checked_div(sw * N).unwrap_or(0);
+    let (w, h) = (sw / k, sh / k);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut out = vec![255; w * h * 4];
+    let mut acc = vec![[0u32; N]; w];
+    let n = (k * k) as u32;
+    for (band, line) in (raw.chunks_exact(k * sw * N)).zip(out.chunks_exact_mut(w * 4)) {
+        acc.fill([0; N]);
+        for row in band.chunks_exact(sw * N) {
+            for (a, px) in acc.iter_mut().zip(row.chunks_exact(k * N)) {
+                for p in px.as_chunks::<N>().0 {
                     for (s, v) in a.iter_mut().zip(p) {
                         *s += u32::from(*v);
                     }
                 }
             }
         }
-        let n = (k * k) as u32;
-        out.extend(acc.iter().flat_map(|a| a.map(|v| (v / n) as u8)));
+        for (a, px) in acc.iter().zip(line.as_chunks_mut::<4>().0) {
+            for (v, o) in a.iter().zip(px) {
+                *o = (v / n) as u8;
+            }
+        }
     }
-    image::RgbaImage::from_raw(w as u32, h as u32, out).map_or(D::ImageRgba8(rgba), D::ImageRgba8)
+    image::RgbaImage::from_raw(w as u32, h as u32, out)
 }
 
 fn split(img: ColorImage, ctx: &Context) -> Tiled<ColorImage> {
@@ -2000,6 +2029,21 @@ mod tests {
         assert!(c.texture(&b).is_none() && c.texture(&a).is_none() && c.texture(&b).is_none());
         assert_eq!(c.queue, [b, a.clone()]);
         let _ = std::fs::remove_file(a);
+    }
+
+    #[test]
+    fn a_picture_in_view_is_decoded_before_those_scrolled_past() {
+        let mut c = ImageCache::default();
+        for i in 0..20 {
+            let p = PathBuf::from(format!("{i}.png"));
+            c.entries.insert(p.clone(), Entry::Sized([9, 9]));
+            c.want(&p);
+        }
+        assert!(c.texture(Path::new("18.png")).is_none());
+        assert!(c.texture(Path::new("19.png")).is_none());
+        let first: Vec<_> = c.queue.iter().take(3).collect();
+        assert_eq!(first, ["18.png", "19.png", "0.png"].map(Path::new));
+        assert_eq!(c.queue.len(), 20);
     }
 
     #[test]

@@ -1600,3 +1600,35 @@ Second pass over the findings (2026-12-27, tests in `crates/app/tests/it/everyda
 - Before -> after, medians of three alternating runs (`--profile perf`): 600 KB note in Split keystroke 0.45 -> 0.45 ms,
   idle 0.23 -> 0.23 ms; 100 KB in Preview keystroke 0.28 -> 0.27 ms; first frame 4.77 -> 4.77 ms; idle frame with 3
   panes and 60 tabs 0.36 -> 0.38 ms.
+
+## PDFs, pictures and exports
+
+Measured headless with `crates/app/tests/perf/pdf_perf.rs` (`--profile perf`, files made by the test, textures up to
+16384 px a side), before and after alternately, medians of 5 runs with the range (2026-12-27):
+
+|what|before|after|
+|-|-|-|
+|600 page PDF, another word in the search|3911 ms (3839-3987)|3.3 ms (3.1-3.3)|
+|600 page PDF, textures after 40 pages at 400 %|1.6 GB|876 MB|
+|300 pictures in a note, those in view after a fast scroll|878 ms (787-908)|74 ms (61-82)|
+|6000 x 4000 JPEG in its own tab, seen|750 ms (717-809)|243 ms (228-252)|
+|12,000 x 9,000 JPEG in its own tab, seen|1599 ms (1549-1675)|847 ms (818-865)|
+|the same two, in full sharpness|749 / 1598 ms|868 / 1896 ms|
+|12,000 x 9,000 JPEG in a note|813 ms (760-817)|593 ms (577-623)|
+
+- PDF search reads from the page in view on and jumps to the first match from there. The worker keeps the text of the
+  pages it has read (up to 64 MB a file), so later words need no page again. The first search still reads every page:
+  about 6.3 s for 600 full pages, with frames below 3 ms (median of the longest frames).
+- Page textures: 192 MB a file, but at least 16 pages. After a rewrite the old pages come on top of that; each
+  goes when its new version is drawn or fails, all of them when the file cannot be read or is closed.
+- A page the user asks for or scrolls to wins over a search jump, also over a first match that is found later.
+  With the search open, a rewrite or an edit of a live Typst note searches again without moving the view.
+- A PDF or picture that is written again stays on screen with its place until the new one is drawn
+  (`pdf::a_pdf_written_again_keeps_its_pages_and_place_until_the_new_ones_are_drawn`,
+  `images::an_image_changed_on_disk_is_decoded_again`).
+- Pictures in view are decoded before those scrolled past. A picture above 16 megapixels in its own tab shows an averaged
+  smaller version first, at its final size.
+- The status bar says "Exporting..." while an export runs (700 sections: PDF 1.0 s, PNG 2.3 s, Markdown 0.6 s; longest
+  frame 0.7 ms).
+
+What is left: [issues/ui-pdf-pictures-export-gaps.md](issues/ui-pdf-pictures-export-gaps.md).

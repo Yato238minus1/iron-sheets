@@ -1,4 +1,4 @@
-use super::text::{PageText, extract_page_text, search_page_text};
+use super::text::{PageText, extract_page_text, has_text, search_text};
 use egui::ColorImage;
 use hayro::hayro_interpret::{InterpreterCache, InterpreterSettings};
 use hayro::hayro_syntax::{LoadPdfError, Pdf};
@@ -17,6 +17,7 @@ const MAX_RENDER_SIDE: f32 = 4096.0;
 const MAX_RENDER_PIXELS: f32 = 16.0 * 1024.0 * 1024.0;
 const WORKER_DOC_CACHE_CAP: usize = 4;
 const SEARCH_BATCH_SIZE: usize = 4;
+const MAX_SEARCH_TEXT: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PdfError {
@@ -46,7 +47,6 @@ pub struct WantedRender {
 
 pub struct SearchPageResult {
     pub page_idx: usize,
-    pub text: Option<Arc<PageText>>,
     pub matches: Vec<Range<usize>>,
     pub has_text: bool,
 }
@@ -60,7 +60,6 @@ pub struct SearchJobSpec {
     pub case_sensitive: bool,
     pub missing_pages: Vec<usize>,
     pub total_pages: usize,
-    pub cache_text: bool,
 }
 
 pub enum WorkerMsg {
@@ -342,6 +341,11 @@ impl PdfWorker {
         self.shared.wake.notify_one();
     }
 
+    #[cfg(test)]
+    pub fn answer(&self, msg: WorkerMsg) {
+        self.shared.queue.lock().results.push(msg);
+    }
+
     pub fn drain(&self) -> Vec<WorkerMsg> {
         let mut q = self.shared.queue.lock();
         std::mem::take(&mut q.results)
@@ -415,7 +419,6 @@ enum Work {
         scanned: usize,
         total: usize,
         done: bool,
-        cache_text: bool,
         ctx: egui::Context,
     },
 }
@@ -424,6 +427,8 @@ struct CachedWorkerDoc {
     path: PathBuf,
     generation: u64,
     pdf: Arc<Pdf>,
+    texts: FxHashMap<usize, Box<str>>,
+    text_bytes: usize,
 }
 
 fn pop_next_work(shared: &Shared, doc_cache: &mut Vec<CachedWorkerDoc>) -> Option<Work> {
@@ -554,7 +559,15 @@ fn pop_next_work(shared: &Shared, doc_cache: &mut Vec<CachedWorkerDoc>) -> Optio
             let mut remove_after = false;
             let work = q.active_searches.get_mut(&tab_id).map(|s| {
                 let start = s.cursor;
-                let end = (start + SEARCH_BATCH_SIZE).min(s.spec.missing_pages.len());
+                let read = doc_cache
+                    .iter()
+                    .find(|d| d.path == s.spec.path && d.generation == s.spec.generation);
+                let mut unread = 0;
+                let batch = s.spec.missing_pages[start..].iter().take_while(|p| {
+                    unread += usize::from(read.is_none_or(|d| !d.texts.contains_key(p)));
+                    unread <= SEARCH_BATCH_SIZE
+                });
+                let end = start + batch.count();
                 s.cursor = end;
                 let done = end >= s.spec.missing_pages.len();
                 remove_after = done;
@@ -573,7 +586,6 @@ fn pop_next_work(shared: &Shared, doc_cache: &mut Vec<CachedWorkerDoc>) -> Optio
                     scanned: already_cached + end,
                     total: s.spec.total_pages,
                     done,
-                    cache_text: s.spec.cache_text,
                     ctx: s.ctx.clone(),
                 }
             });
@@ -701,29 +713,36 @@ fn worker_loop(shared: Arc<Shared>) {
                 scanned,
                 total,
                 done,
-                cache_text,
                 ctx,
             } => {
                 let asked = pages.len();
                 let mut items = Vec::with_capacity(asked);
-                if let Ok(pdf) = get_or_load_doc(&mut doc_cache, &shared, &path, generation) {
+                if let Ok(pdf) = get_or_load_doc(&mut doc_cache, &shared, &path, generation)
+                    && let Some(doc) = doc_cache.last_mut()
+                {
                     let cache = InterpreterCache::new();
                     let doc_pages = pdf.pages();
                     for page_idx in pages {
-                        if let Some(page) = doc_pages.get(page_idx)
-                            && let Ok(pt) = extract_page_text(page, &cache)
-                        {
-                            let matches = search_page_text(&pt, &query, case_sensitive);
-                            let has_text = pt.has_text();
-                            let keep_text = cache_text || !matches.is_empty();
-                            let text = keep_text.then(|| Arc::new(pt));
-                            items.push(SearchPageResult {
-                                page_idx,
-                                text,
-                                matches,
-                                has_text,
-                            });
-                        }
+                        let read;
+                        let text = if let Some(t) = doc.texts.get(&page_idx) {
+                            t
+                        } else {
+                            let page = doc_pages.get(page_idx);
+                            let Some(Ok(pt)) = page.map(|p| extract_page_text(p, &cache)) else {
+                                continue;
+                            };
+                            read = pt.text.into_boxed_str();
+                            if doc.text_bytes + read.len() <= MAX_SEARCH_TEXT {
+                                doc.text_bytes += read.len();
+                                doc.texts.insert(page_idx, read.clone());
+                            }
+                            &read
+                        };
+                        items.push(SearchPageResult {
+                            page_idx,
+                            matches: search_text(text, &query, case_sensitive),
+                            has_text: has_text(text),
+                        });
                     }
                 }
                 {
@@ -758,6 +777,8 @@ fn put_doc(cache: &mut Vec<CachedWorkerDoc>, path: PathBuf, generation: u64, pdf
         path,
         generation,
         pdf,
+        texts: FxHashMap::default(),
+        text_bytes: 0,
     });
 }
 
@@ -1029,5 +1050,47 @@ mod tests {
             parse_pdf_meta(b"not a pdf at all".to_vec()),
             Err(PdfError::Failed(_))
         ));
+    }
+
+    #[test]
+    fn a_second_search_reads_no_page_again() {
+        let pages: Vec<(String, _)> = (0..30)
+            .map(|i| (format!("Title {i}"), (0.5, 0.5, 0.5)))
+            .collect();
+        let pages: Vec<_> = pages.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+        let worker = PdfWorker::spawn().expect("worker");
+        let path = Path::new("book.pdf");
+        let bytes = Arc::new(test_pdf_bytes(&pages, [612.0, 792.0]));
+        worker.set_bytes(path, Some(bytes));
+        let ctx = egui::Context::default();
+        let chunks = |search_id, query: &str| {
+            let spec = SearchJobSpec {
+                path: path.into(),
+                generation: 1,
+                search_id,
+                query: query.into(),
+                case_sensitive: false,
+                missing_pages: (0..30).collect(),
+                total_pages: 30,
+            };
+            worker.sync_search(7, Some(spec), &ctx);
+            let begun = std::time::Instant::now();
+            let (mut found, mut chunks) = (0, 0);
+            loop {
+                assert!(begun.elapsed().as_secs() < 60, "search did not finish");
+                for m in worker.drain() {
+                    if let WorkerMsg::SearchChunk { items, done, .. } = m {
+                        found += items.iter().map(|i| i.matches.len()).sum::<usize>();
+                        chunks += 1;
+                        if done {
+                            return (found, chunks);
+                        }
+                    }
+                }
+                std::thread::yield_now();
+            }
+        };
+        assert_eq!(chunks(1, "title"), (30, 8), "four pages at a time");
+        assert_eq!(chunks(2, "title 2"), (11, 1), "from the text read before");
     }
 }

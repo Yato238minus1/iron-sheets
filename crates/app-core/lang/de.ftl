@@ -3251,6 +3251,7 @@ stop-the-export = Export stoppen
 export-cancelled = Export abgebrochen
 export-d2-diagram-2 = D2-Diagramm exportieren
 exported-n-files-path-and-next = { $n } Dateien exportiert: { $path } und daneben
+exporting = Wird exportiert...
 exporting-the-diagram = Das Diagramm wird exportiert...
 moves-when-the-diagram-sets-animate = Bewegt sich, wenn das Diagramm animate-interval setzt; sonst eine Datei pro Board
 mp4-and-webm-need-ffmpeg-which = MP4 und WebM brauchen ffmpeg, das nicht gefunden wurde

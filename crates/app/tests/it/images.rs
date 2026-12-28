@@ -1,6 +1,7 @@
 use crate::common::*;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
 use iron_sheets_core::config::ViewMode;
 
@@ -599,7 +600,39 @@ fn an_image_changed_on_disk_is_decoded_again() {
         .save(&img)
         .expect("png");
     let _ = h.state_mut().app().state.docs.reload(&img);
-    wait(&mut h, "decoded again", |h| sizes(h) == vec![[24, 16]]);
+    wait(&mut h, "decoded again", |h| {
+        assert!(!sizes(h).is_empty(), "the old picture stays until then");
+        sizes(h) == vec![[24, 16]]
+    });
+
+    let mut whole = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(50, 20, image::Rgba([30, 30, 200, 255]))
+        .write_to(&mut whole, image::ImageFormat::Png)
+        .expect("png");
+    let whole = whole.into_inner();
+    let failed = |h: &H| h.query_by_label_contains("Cannot show image").is_some();
+    let write = |h: &mut H, bytes: &[u8]| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&img, bytes).expect("write");
+        let _ = h.state_mut().app().state.docs.reload(&img);
+        h.step();
+    };
+    write(&mut h, &whole[..whole.len() / 2]);
+    wait(&mut h, "half a picture is read", |h| {
+        h.state_mut().app().state.ui.image_preview.in_flight() == 0
+    });
+    h.step();
+    assert!(!failed(&h), "half a picture gets a second try");
+    std::fs::write(&img, &whole).expect("write");
+    wait(&mut h, "the second try", |h| {
+        assert!(!failed(h));
+        sizes(h) == vec![[50, 20]]
+    });
+
+    write(&mut h, b"broken");
+    wait(&mut h, "a lasting error is told", |h| failed(h));
+    let size = h.state_mut().app().state.ui.image_preview.size_of(&img);
+    assert_eq!(size, None, "no size of a picture that is gone");
 }
 
 #[test]

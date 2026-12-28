@@ -290,6 +290,20 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         evicted
     }
 
+    pub fn trim(&mut self, min: usize, limit: usize, weight: impl Fn(&V) -> usize) {
+        let mut held: usize = self.map.values().map(|(_, v)| weight(v)).sum();
+        while held > limit && self.map.len() > min {
+            let oldest = self.map.iter().min_by_key(|(_, (used, _))| *used);
+            let Some((_, v)) = oldest
+                .map(|(k, _)| k.clone())
+                .and_then(|k| self.map.remove(&k))
+            else {
+                return;
+            };
+            held -= weight(&v);
+        }
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
         self.map.retain(|k, _| keep(k));
     }

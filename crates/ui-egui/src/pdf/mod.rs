@@ -21,7 +21,7 @@ use state::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
-use text::{PageText, PdfSearchMatch, TextPos, TextSelection, search_page_text};
+use text::{PageText, PdfSearchMatch, TextPos, TextSelection, search_text};
 
 type VersionKey = (u64, Option<SystemTime>);
 type MemoryPdf = (u64, Arc<Vec<u8>>);
@@ -29,6 +29,9 @@ type MemoryPdf = (u64, Arc<Vec<u8>>);
 const EMBED_SLOT_BIT: u64 = 1 << 62;
 const EMBED_SLOT_KEEP_FRAMES: u64 = 300;
 const KEY_LINE_STEP: f32 = 40.0;
+const REREAD_AGAIN: Duration = Duration::from_secs(1);
+const TEXTURE_BYTES: usize = 192 << 20;
+const MIN_PAGE_TEXTURES: usize = 16;
 
 pub enum PdfEmbedStatus {
     Loading,
@@ -61,9 +64,17 @@ struct PdfDoc {
     page_textures: LruCache<RenderKey, TextureHandle>,
     thumb_textures: LruCache<RenderKey, TextureHandle>,
     page_texts: LruCache<usize, Arc<PageText>>,
-    stale: FxHashMap<usize, TextureHandle>,
+    stale: LruCache<usize, TextureHandle>,
+    reread: Reread,
     embeds: LruCache<RenderKey, ()>,
     seen: std::cell::Cell<u64>,
+}
+
+enum Reread {
+    No,
+    Asked,
+    At(Instant),
+    Last,
 }
 
 #[derive(Default)]
@@ -78,7 +89,7 @@ pub struct SyncIo {
 }
 
 struct Extra<'a> {
-    stale: &'a FxHashMap<usize, TextureHandle>,
+    stale: &'a LruCache<usize, TextureHandle>,
     sync: Option<&'a mut SyncIo>,
     doc_gen: u64,
     sized: bool,
@@ -97,7 +108,8 @@ impl PdfDoc {
             page_textures: LruCache::new(MAX_PAGE_TEXTURES),
             thumb_textures: LruCache::new(MAX_THUMB_TEXTURES),
             page_texts: LruCache::new(MAX_PAGE_TEXTS),
-            stale: FxHashMap::default(),
+            stale: LruCache::new(MAX_PAGE_TEXTURES),
+            reread: Reread::No,
             embeds: LruCache::new(MAX_PAGE_TEXTURES),
             seen: std::cell::Cell::new(0),
         }
@@ -106,6 +118,8 @@ impl PdfDoc {
     fn keep_only_embeds(&mut self) {
         let embeds = &self.embeds;
         self.page_textures.retain(|k| embeds.contains(k));
+        self.stale
+            .retain(|p| embeds.peek_iter().any(|(k, ())| k.page_idx == *p));
         self.thumb_textures.clear();
         self.page_texts.clear();
     }
@@ -120,9 +134,34 @@ impl PdfDoc {
         for (i, (_, t)) in best {
             self.stale.insert(i, t);
         }
+        self.stale
+            .trim(MIN_PAGE_TEXTURES, TEXTURE_BYTES, TextureHandle::byte_size);
         self.page_textures.clear();
         self.thumb_textures.clear();
         self.page_texts.clear();
+    }
+
+    fn read_again(&mut self, generation: u64) {
+        self.generation = generation;
+        self.meta_requested = false;
+        self.keep_as_stale();
+        if matches!(self.state, PdfDocState::Ready(_)) {
+            self.reread = Reread::Asked;
+        } else {
+            self.state = PdfDocState::Loading;
+        }
+    }
+
+    fn wants_meta(&mut self) -> bool {
+        if matches!(self.reread, Reread::At(t) if t <= Instant::now()) {
+            self.reread = Reread::Last;
+            self.meta_requested = false;
+        }
+        !std::mem::replace(&mut self.meta_requested, true)
+    }
+
+    fn sized(&self) -> bool {
+        self.sized == self.generation
     }
 }
 
@@ -143,6 +182,8 @@ pub struct PdfFindState {
     pub total_pages: usize,
     pub pending_jump: bool,
     pub pending_scroll_match: Option<PdfSearchMatch>,
+    waits_for_text: bool,
+    stay: bool,
     pub has_text: bool,
     pub failed_pages: usize,
 }
@@ -186,6 +227,7 @@ impl PdfFindState {
         self.scanning = false;
         self.scanned_pages = 0;
         self.pending_jump = true;
+        self.stay = false;
         self.pending_scroll_match = None;
         self.has_text = false;
         self.failed_pages = 0;
@@ -207,7 +249,18 @@ impl PdfFindState {
             return;
         }
         self.current = (self.current as isize + step).rem_euclid(n as isize) as usize;
-        self.pending_scroll_match = Some(self.matches[self.current].clone());
+        self.pending_jump = false;
+        self.scroll_to_current();
+    }
+
+    fn scroll_to_current(&mut self) {
+        self.pending_scroll_match = self.matches.get(self.current).cloned();
+        self.waits_for_text = false;
+    }
+
+    fn user_moved(&mut self) {
+        self.stay = true;
+        self.pending_scroll_match = None;
     }
 
     pub fn label(&self) -> String {
@@ -232,45 +285,40 @@ impl PdfFindState {
         }
     }
 
-    fn merge_page_matches(
-        &mut self,
-        page_idx: usize,
-        ranges: Vec<std::ops::Range<usize>>,
-        current_page: usize,
-    ) {
-        let active_key = self
-            .matches
-            .get(self.current)
-            .map(|m| (m.page_idx, m.char_range.start));
-        self.matches.retain(|m| m.page_idx != page_idx);
-        for char_range in ranges {
-            self.matches.push(PdfSearchMatch {
+    fn jump(&mut self, from: usize, unread: usize, wrap: bool) {
+        let next = (self.matches.iter())
+            .position(|m| (from..unread).contains(&m.page_idx))
+            .or((wrap && !self.matches.is_empty()).then_some(0));
+        if let Some(i) = next.filter(|_| self.pending_jump) {
+            self.current = i;
+            self.pending_jump = false;
+            if !self.stay {
+                self.scroll_to_current();
+            }
+        }
+    }
+
+    fn merge(&mut self, items: Vec<render::SearchPageResult>, current_page: usize) {
+        let place = |m: &PdfSearchMatch| (m.page_idx, m.char_range.start);
+        let active = self.matches.get(self.current).map(place);
+        let before = self.matches.len();
+        for item in items {
+            self.has_text |= item.has_text;
+            let page_idx = item.page_idx;
+            let found = item.matches.into_iter();
+            self.matches.extend(found.map(|char_range| PdfSearchMatch {
                 page_idx,
                 char_range,
-            });
+            }));
         }
-        self.matches
-            .sort_by_key(|m| (m.page_idx, m.char_range.start));
+        if self.matches.len() == before {
+            return;
+        }
+        self.matches.sort_by_key(place);
         if self.pending_jump {
-            if !self.matches.is_empty() {
-                self.current = self
-                    .matches
-                    .iter()
-                    .position(|m| m.page_idx >= current_page)
-                    .unwrap_or(0);
-                self.pending_scroll_match = Some(self.matches[self.current].clone());
-                self.pending_jump = false;
-            }
-        } else if let Some(key) = active_key {
-            if let Some(pos) = self
-                .matches
-                .iter()
-                .position(|m| (m.page_idx, m.char_range.start) == key)
-            {
-                self.current = pos;
-            } else if !self.matches.is_empty() {
-                self.current = self.current.min(self.matches.len() - 1);
-            }
+            self.jump(current_page, usize::MAX, true);
+        } else if let Some(at) = active {
+            self.current = self.matches.partition_point(|m| place(m) < at);
         }
     }
 }
@@ -458,12 +506,7 @@ impl PdfPreview {
         match self.docs.get_mut(path) {
             Some(doc) => {
                 doc.version_key = version_key;
-                doc.generation = generation;
-                if matches!(doc.state, PdfDocState::Ready(_)) {
-                    doc.keep_as_stale();
-                } else {
-                    doc.state = PdfDocState::Loading;
-                }
+                doc.read_again(generation);
                 doc.meta_requested = true;
                 if let Some(w) = &self.worker {
                     w.invalidate(path, generation);
@@ -507,12 +550,7 @@ impl PdfPreview {
         }
         if let Some(doc) = self.docs.get_mut(path) {
             self.next_gen = self.next_gen.wrapping_add(1);
-            doc.generation = self.next_gen;
-            doc.meta_requested = false;
-            doc.state = PdfDocState::Loading;
-            doc.page_textures.clear();
-            doc.thumb_textures.clear();
-            doc.page_texts.clear();
+            doc.read_again(self.next_gen);
             if let Some(w) = &self.worker {
                 w.invalidate(path, doc.generation);
             }
@@ -606,11 +644,10 @@ impl PdfPreview {
         let Some(doc) = self.docs.get_mut(path) else {
             return PdfEmbedStatus::Loading;
         };
-        if !doc.meta_requested {
-            doc.meta_requested = true;
-            if let Some(w) = &self.worker {
-                w.request_meta(path, doc.generation, ctx);
-            }
+        if doc.wants_meta()
+            && let Some(w) = &self.worker
+        {
+            w.request_meta(path, doc.generation, ctx);
         }
         doc.seen.set(frame);
         let doc_gen = doc.generation;
@@ -644,7 +681,7 @@ impl PdfPreview {
                     Some(t)
                 } else {
                     let max_side = ctx.input(|i| i.max_texture_side) as u32;
-                    if let Some(w) = &self.worker {
+                    if let Some(w) = self.worker.as_ref().filter(|_| doc.sized()) {
                         w.sync_wanted(
                             slot_key,
                             path,
@@ -658,7 +695,9 @@ impl PdfPreview {
                             ctx,
                         );
                     }
-                    find_fallback_texture(&doc.page_textures, page_idx, dark_invert).cloned()
+                    find_fallback_texture(&doc.page_textures, page_idx, dark_invert)
+                        .or(doc.stale.peek(&page_idx))
+                        .cloned()
                 };
                 PdfEmbedStatus::Ready {
                     page_idx,
@@ -758,7 +797,23 @@ impl PdfPreview {
                     if doc.generation != generation {
                         continue;
                     }
+                    let cut = match (&doc.state, &res) {
+                        (PdfDocState::Ready(old), Ok(new)) => {
+                            iron_sheets_core::FileKind::from_path(&path)
+                                == iron_sheets_core::FileKind::Pdf
+                                && new.page_sizes_pt.len() < old.page_sizes_pt.len()
+                        }
+                        (_, res) => res.is_err(),
+                    };
+                    if cut && matches!(doc.reread, Reread::Asked) {
+                        doc.reread = Reread::At(Instant::now() + REREAD_AGAIN);
+                        ctx.request_repaint_after_for(REREAD_AGAIN, egui::ViewportId::ROOT);
+                        continue;
+                    }
+                    doc.reread = Reread::No;
                     doc.sized = generation;
+                    let pages = res.as_ref().map_or(0, |m| m.page_sizes_pt.len());
+                    doc.stale.retain(|p| *p < pages);
                     doc.state = match res {
                         Ok(meta) => PdfDocState::Ready(meta),
                         Err(PdfError::Encrypted) => PdfDocState::Encrypted,
@@ -777,6 +832,9 @@ impl PdfPreview {
                     if doc.generation != generation {
                         continue;
                     }
+                    if !key.is_thumb {
+                        doc.stale.retain(|p| *p != key.page_idx);
+                    }
                     if let Ok(image) = res {
                         let name = format!(
                             "pdf_{}_{}_{}_{}",
@@ -787,6 +845,11 @@ impl PdfPreview {
                             doc.thumb_textures.insert(key, tex);
                         } else {
                             doc.page_textures.insert(key, tex);
+                            doc.page_textures.trim(
+                                MIN_PAGE_TEXTURES,
+                                TEXTURE_BYTES,
+                                TextureHandle::byte_size,
+                            );
                         }
                     }
                 }
@@ -804,6 +867,14 @@ impl PdfPreview {
                     }
                     if let Ok(pt) = res {
                         doc.page_texts.insert(page_idx, pt);
+                        continue;
+                    }
+                    for tab in self.tabs.values_mut() {
+                        if tab.shown.as_ref() != Some(&path) {
+                            continue;
+                        }
+                        let waits = &mut tab.find.pending_scroll_match;
+                        waits.take_if(|m| m.page_idx == page_idx);
                     }
                 }
                 WorkerMsg::SearchChunk {
@@ -826,26 +897,14 @@ impl PdfPreview {
                     let tab_matches = self.tabs.get(&tab_id).is_some_and(|t| {
                         t.find.open && t.find.doc_gen == generation && t.find.search_id == search_id
                     });
-                    for item in items {
-                        if tab_matches && let Some(tab_st) = self.tabs.get_mut(&tab_id) {
-                            tab_st.find.has_text |= item.has_text;
-                        }
-                        if let Some(pt) = item.text {
-                            doc.page_texts.insert(item.page_idx, pt);
-                        }
-                        if tab_matches && let Some(tab_st) = self.tabs.get_mut(&tab_id) {
-                            let cur_page = tab_st.current_page;
-                            tab_st
-                                .find
-                                .merge_page_matches(item.page_idx, item.matches, cur_page);
-                        }
-                    }
                     if tab_matches && let Some(tab_st) = self.tabs.get_mut(&tab_id) {
+                        tab_st.find.merge(items, tab_st.current_page);
                         tab_st.find.failed_pages += failed;
                         tab_st.find.scanned_pages = scanned;
                         tab_st.find.total_pages = total;
                         tab_st.find.scanning = !done;
                         if done {
+                            tab_st.find.jump(tab_st.current_page, usize::MAX, true);
                             tab_st.find.pending_jump = false;
                         }
                     }
@@ -1071,25 +1130,15 @@ impl PdfPreview {
                 } else {
                     self.next_gen = self.next_gen.wrapping_add(1);
                     doc.version_key = version_key;
-                    doc.generation = self.next_gen;
-                    doc.meta_requested = false;
-                    if memory.is_some() && matches!(doc.state, PdfDocState::Ready(_)) {
-                        doc.keep_as_stale();
-                    } else {
-                        doc.state = PdfDocState::Loading;
-                        doc.page_textures.clear();
-                        doc.thumb_textures.clear();
-                        doc.page_texts.clear();
-                    }
+                    doc.read_again(self.next_gen);
                     if let Some(w) = &self.worker {
                         w.invalidate(&path, doc.generation);
                     }
                 }
             }
-            if !doc.meta_requested
+            if doc.wants_meta()
                 && let Some(w) = &self.worker
             {
-                doc.meta_requested = true;
                 w.request_meta(&path, doc.generation, ui.ctx());
             }
         }
@@ -1192,7 +1241,8 @@ impl PdfPreview {
                             PdfDocState::Ready(m) => m.page_sizes_pt.clone(),
                             _ => Vec::new(),
                         };
-                        if let Some(target) = tab_st.pending_target.take()
+                        if doc.sized()
+                            && let Some(target) = tab_st.pending_target.take()
                             && !page_sizes.is_empty()
                         {
                             let total = page_sizes.len();
@@ -1209,22 +1259,24 @@ impl PdfPreview {
                                 target.selection.map(|(a, b)| (page_idx, a, b));
                             tab_st.pending_scroll_selection = None;
                         }
-                        sync_find_with_doc(
-                            tab_id,
-                            &path,
-                            doc_gen,
-                            page_sizes.len(),
-                            tab_st.current_page,
-                            &mut tab_st.find,
-                            &doc.page_texts,
-                            self.worker.as_ref(),
-                            ui.ctx(),
-                        );
+                        if doc.sized() {
+                            sync_find_with_doc(
+                                tab_id,
+                                &path,
+                                doc_gen,
+                                page_sizes.len(),
+                                tab_st.current_page,
+                                &mut tab_st.find,
+                                &doc.page_texts,
+                                self.worker.as_ref(),
+                                ui.ctx(),
+                            );
+                        }
                         let mut extra = Extra {
                             stale: &doc.stale,
                             sync: memory.as_mut().map(|m| &mut *m.1),
                             doc_gen,
-                            sized: doc.sized == doc_gen,
+                            sized: doc.sized(),
                             #[cfg(feature = "collab")]
                             talk: &mut talk,
                         };
@@ -1720,7 +1772,9 @@ fn sync_find_with_doc(
     if find.doc_gen != doc_gen {
         find.doc_gen = doc_gen;
         if find.open && !find.query.is_empty() {
+            let stay = find.stay || !find.pending_jump;
             find.restart_search();
+            find.stay = stay;
         }
     }
     if !find.open || find.query.is_empty() {
@@ -1751,7 +1805,7 @@ fn sync_find_with_doc(
     for page_idx in 0..total_pages {
         if let Some(pt) = page_texts.peek(&page_idx) {
             find.has_text |= pt.has_text();
-            for char_range in search_page_text(pt, &find.query, find.case) {
+            for char_range in search_text(&pt.text, &find.query, find.case) {
                 find.matches.push(PdfSearchMatch {
                     page_idx,
                     char_range,
@@ -1764,15 +1818,14 @@ fn sync_find_with_doc(
     find.scanned_pages = total_pages.saturating_sub(missing_pages.len());
     find.scanning = !missing_pages.is_empty();
 
-    if find.pending_jump && !find.matches.is_empty() {
-        find.current = find
-            .matches
-            .iter()
-            .position(|m| m.page_idx >= current_page)
-            .unwrap_or(0);
-        find.pending_scroll_match = Some(find.matches[find.current].clone());
-        find.pending_jump = false;
-    }
+    let after = missing_pages.partition_point(|p| *p < current_page);
+    missing_pages.rotate_left(after);
+    let unread = missing_pages.first().filter(|p| **p >= current_page);
+    find.jump(
+        current_page,
+        unread.copied().unwrap_or(usize::MAX),
+        missing_pages.is_empty(),
+    );
 
     if let Some(w) = worker {
         if missing_pages.is_empty() {
@@ -1788,7 +1841,6 @@ fn sync_find_with_doc(
                     case_sensitive: find.case,
                     missing_pages,
                     total_pages,
-                    cache_text: total_pages <= MAX_PAGE_TEXTS,
                 }),
                 ctx,
             );
@@ -1998,7 +2050,7 @@ fn show_ready_pdf(
         );
     }
 
-    if let Some(w) = worker {
+    if let Some(w) = worker.filter(|_| extra.sized) {
         w.sync_wanted(tab_id, path, doc_gen, wanted, max_side, ui.ctx());
         w.sync_wanted_text(tab_id, path, doc_gen, wanted_text, ui.ctx());
     }
@@ -2104,6 +2156,10 @@ fn draw_main_pages(
 
     let mut forced = None;
     let jumped_page = tab_st.pending_scroll_page.take();
+    if jumped_page.is_some() {
+        tab_st.find.user_moved();
+    }
+    let waits = tab_st.find.waits_for_text;
     if let Some((sel_page, range)) = tab_st.pending_scroll_selection.take()
         && let Some(&span) = layout.pages.get(sel_page)
     {
@@ -2142,13 +2198,20 @@ fn draw_main_pages(
     } else if let Some(target_page) = jumped_page {
         let off = page_scroll_offset(&layout.pages, target_page, PAGE_MARGIN);
         forced = Some(off);
-    } else if let Some(m) = tab_st.find.pending_scroll_match.take()
+    } else if let Some(m) =
+        (tab_st.find.pending_scroll_match).take_if(|m| !waits || page_texts.contains(&m.page_idx))
         && let Some(&span) = layout.pages.get(m.page_idx)
     {
         let (vp_top, vp_bottom) = tab_st
             .last_viewport
             .map_or((0.0, 0.0), |v| (v.min.y, v.max.y));
-        let scrolled = if let Some(pt) = page_texts.peek(&m.page_idx)
+        let text = page_texts.peek(&m.page_idx);
+        let page = m.page_idx;
+        if text.is_none() {
+            tab_st.find.pending_scroll_match = Some(m.clone());
+            tab_st.find.waits_for_text = true;
+        }
+        let scrolled = if let Some(pt) = text
             && let Some(r_pt) = pt.rects_for_char_range(m.char_range).into_iter().next()
         {
             match_scroll_offset(
@@ -2159,23 +2222,23 @@ fn draw_main_pages(
                 vp_bottom,
                 layout.total_height,
             )
-        } else if tab_st
-            .last_viewport
-            .is_some_and(|v| span.y >= v.min.y && span.y + span.h <= v.max.y)
-        {
+        } else if tab_st.last_viewport.is_some_and(|v| match text {
+            Some(_) => span.y >= v.min.y && span.y + span.h <= v.max.y,
+            None => span.y < v.max.y && span.y + span.h > v.min.y,
+        }) {
             None
         } else {
-            Some(page_scroll_offset(&layout.pages, m.page_idx, PAGE_MARGIN))
+            Some(page_scroll_offset(&layout.pages, page, PAGE_MARGIN))
         };
         if let Some(off) = scrolled {
             forced = Some(off);
         }
-        tab_st.current_page = m.page_idx;
+        tab_st.current_page = page;
         if !tab_st.page_input_editing {
-            tab_st.page_input = (m.page_idx + 1).to_string();
+            tab_st.page_input = (page + 1).to_string();
         }
         if tab_st.show_thumbs {
-            tab_st.pending_thumb_scroll = Some(m.page_idx);
+            tab_st.pending_thumb_scroll = Some(page);
         }
     }
     let walked = forced.is_some() || tab_st.pending_offset.is_some();
@@ -2248,6 +2311,7 @@ fn draw_main_pages(
 
         let vis_paint = visible_page_range(&layout.pages, vp.min.y, vp.max.y, 0);
         let vis_render = visible_page_range(&layout.pages, vp.min.y, vp.max.y, 1);
+        (tab_st.find.pending_scroll_match).take_if(|m| !vis_paint.contains(&m.page_idx));
 
         let cur = current_page_index(&layout.pages, vp.min.y, vp.max.y);
         if tab_st.current_page != cur {
@@ -2420,7 +2484,7 @@ fn draw_main_pages(
                     Color32::WHITE,
                 );
             } else if let Some(fallback) =
-                find_fallback_texture(page_textures, i, tab_st.dark_invert).or(stale.get(&i))
+                find_fallback_texture(page_textures, i, tab_st.dark_invert).or(stale.peek(&i))
             {
                 ui.painter().image(
                     fallback.id(),
@@ -2573,7 +2637,7 @@ fn draw_main_pages(
                 invert: tab_st.dark_invert,
                 is_thumb: false,
             };
-            if !page_textures.contains(&key) {
+            if page_textures.get(&key).is_none() {
                 wanted.push(WantedRender {
                     key,
                     scale: bucket_scale(active_bucket),
@@ -2585,6 +2649,10 @@ fn draw_main_pages(
             }
         }
     };
+    let by_hand = ui.input(|i| {
+        let wheel = |e: &egui::Event| matches!(e, egui::Event::MouseWheel { .. });
+        i.pointer.any_down() || i.raw.events.iter().any(wheel)
+    });
     match extra.sync.as_deref_mut() {
         Some(s) => {
             if forced.is_some() {
@@ -2601,6 +2669,9 @@ fn draw_main_pages(
                     body(ui, vp);
                 },
             );
+            if by_hand && s.scroll.user_scrolled {
+                tab_st.find.user_moved();
+            }
             s.scroll.user_scrolled |= (walked && s.scroll.paged) || (new_pages && s.moved);
             s.moved |= s.scroll.user_scrolled;
             let at = s.scroll.offset;
@@ -2620,7 +2691,15 @@ fn draw_main_pages(
             if let Some(x) = force_x {
                 scroll = scroll.horizontal_scroll_offset(x);
             }
-            scroll.show_viewport(ui, body);
+            let rubber = ui.spacing().scroll.kinetic.rubber_band;
+            ui.spacing_mut().scroll.kinetic.rubber_band &= forced.is_none();
+            let out = scroll.show_viewport(ui, body);
+            ui.spacing_mut().scroll.kinetic.rubber_band = rubber;
+            let end = (out.content_size.y - out.inner_rect.height()).max(0.0);
+            let shown = tab_st.last_viewport.map_or(0.0, |v| v.min.y);
+            if by_hand && (out.state.clamped_offset().y - shown.clamp(0.0, end)).abs() > 0.5 {
+                tab_st.find.user_moved();
+            }
         }
     }
 }
@@ -2662,6 +2741,7 @@ fn key_nav(ui: &egui::Ui, tab_st: &mut PdfTabState, pages: usize, horizontal: bo
     let dy = step(egui::Modifiers::NONE, Key::ArrowUp, Key::ArrowDown);
     if dy != 0.0 {
         tab_st.pending_offset = Some((vp.min.y + dy).max(0.0));
+        tab_st.find.user_moved();
     }
     let dx = if horizontal {
         step(egui::Modifiers::SHIFT, Key::ArrowLeft, Key::ArrowRight)
@@ -2999,5 +3079,121 @@ mod tests {
         assert!(preview.error(&bad_path).is_some());
         assert_eq!(preview.in_flight(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn answered(p: &mut PdfPreview, ctx: &egui::Context, msg: WorkerMsg) {
+        p.ensure_worker().expect("worker").answer(msg);
+        p.poll(ctx);
+    }
+
+    fn page_key(page_idx: usize) -> RenderKey {
+        RenderKey {
+            page_idx,
+            zoom_bucket: 400,
+            invert: false,
+            is_thumb: false,
+        }
+    }
+
+    fn found(page_idx: usize) -> PdfSearchMatch {
+        PdfSearchMatch {
+            page_idx,
+            char_range: 0..3,
+        }
+    }
+
+    #[test]
+    fn a_failed_page_text_ends_the_jump_only_in_its_own_file() {
+        let ctx = egui::Context::default();
+        let mut p = PdfPreview::default();
+        for (tab, file) in [(1, "a.pdf"), (2, "b.pdf")] {
+            p.docs.insert(file.into(), PdfDoc::new((0, None), 1));
+            let mut st = PdfTabState {
+                shown: Some(file.into()),
+                ..PdfTabState::default()
+            };
+            st.find.pending_scroll_match = Some(found(4));
+            p.tabs.insert(tab, st);
+        }
+        let failed = WorkerMsg::PageText {
+            path: "a.pdf".into(),
+            generation: 1,
+            page_idx: 4,
+            res: Err("broken".into()),
+        };
+        answered(&mut p, &ctx, failed);
+        let waits = |t| p.tabs[&t].find.pending_scroll_match.is_some();
+        assert_eq!([waits(1), waits(2)], [false, true]);
+    }
+
+    #[test]
+    fn next_ends_the_jump_of_a_search_that_still_reads() {
+        let mut f = PdfFindState::default();
+        f.restart_search();
+        f.matches = (0..3).map(found).collect();
+        f.go(1);
+        let more = render::SearchPageResult {
+            page_idx: 9,
+            matches: vec![0..3, 5..8],
+            has_text: true,
+        };
+        f.merge(vec![more], 0);
+        assert_eq!(f.current, 1);
+        assert_eq!(f.pending_scroll_match.map(|m| m.page_idx), Some(1));
+    }
+
+    #[test]
+    fn an_old_page_goes_with_the_answer_for_its_new_version() {
+        let ctx = egui::Context::default();
+        let mut p = PdfPreview::default();
+        let mut doc = PdfDoc::new((0, None), 1);
+        for i in 0..3 {
+            let old = ctx.load_texture("old", egui::ColorImage::example(), Default::default());
+            doc.stale.insert(i, old);
+        }
+        p.docs.insert("a.pdf".into(), doc);
+        for (i, res) in [Ok(egui::ColorImage::example()), Err("broken".into())]
+            .into_iter()
+            .enumerate()
+        {
+            let msg = WorkerMsg::Page {
+                path: "a.pdf".into(),
+                generation: 1,
+                key: page_key(i),
+                res,
+            };
+            answered(&mut p, &ctx, msg);
+        }
+        let left = |p: &PdfPreview| {
+            let stale = &p.docs[Path::new("a.pdf")].stale;
+            (0..3).filter(|i| stale.contains(i)).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&p), [2]);
+        let msg = WorkerMsg::Meta {
+            path: "a.pdf".into(),
+            generation: 1,
+            res: Err(PdfError::Failed("broken".into())),
+        };
+        answered(&mut p, &ctx, msg);
+        assert!(left(&p).is_empty());
+    }
+
+    #[test]
+    fn four_views_of_one_file_keep_all_their_large_pages() {
+        let ctx = egui::Context::default();
+        let mut p = PdfPreview::default();
+        p.docs.insert("a.pdf".into(), PdfDoc::new((0, None), 1));
+        for i in 0..20 {
+            let msg = WorkerMsg::Page {
+                path: "a.pdf".into(),
+                generation: 1,
+                key: page_key(i),
+                res: Ok(egui::ColorImage::filled([2048, 2048], Color32::TRANSPARENT)),
+            };
+            answered(&mut p, &ctx, msg);
+        }
+        let kept = &p.docs[Path::new("a.pdf")].page_textures;
+        assert!((4..20).all(|i| kept.contains(&page_key(i))));
+        assert_eq!(kept.len(), 16, "and no more than that");
     }
 }

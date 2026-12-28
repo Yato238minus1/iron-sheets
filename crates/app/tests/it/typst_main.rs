@@ -1,6 +1,7 @@
 use crate::common::*;
 use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
+use iron_sheets::preview::typst::ExportFormat;
 use iron_sheets_core::config::ViewMode;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -792,7 +793,7 @@ fn two_exports_of_one_document_both_finish() {
     };
     for (id, out) in ids.into_iter().zip(&outs) {
         let p = &h.state_mut().app().state.ui.typst_preview;
-        p.export_text(id, out.clone());
+        p.export(id, out.clone(), ExportFormat::Text);
     }
     h.step();
     let busy = |h: &mut H| ids.map(|id| h.state_mut().app().state.ui.typst_preview.exporting(id));
@@ -805,4 +806,72 @@ fn two_exports_of_one_document_both_finish() {
         busy(h) == [false, false]
     });
     assert!(outs.iter().all(|o| o.is_file()));
+}
+
+#[test]
+fn an_export_says_that_it_runs_and_how_it_ended() {
+    let (fx, mut h, _main, _ch) = book(true);
+    snap(&mut h, 0);
+    settle(&mut h);
+    let st = &h.state_mut().app().state;
+    let id = st.tabs.active_tab().expect("tab").id;
+    let good = fx.dir.path().join("out.pdf");
+    let nowhere = fx.dir.path().join("missing").join("out.pdf");
+    for (out, end) in [(&good, "Exported: "), (&nowhere, "Export failed: ")] {
+        let pdf = ExportFormat::Pdf {
+            standard: None,
+            pages: None,
+        };
+        let p = &h.state_mut().app().state.ui.typst_preview;
+        p.export(id, out.clone(), pdf);
+        let mut told = false;
+        until(&mut h, end, |h| {
+            told |= h.query_by_label("Exporting...").is_some();
+            h.query_by_label_contains(end).is_some()
+        });
+        assert!(told, "{end}");
+        assert!(h.query_by_label("Exporting...").is_none());
+        shot(&mut h, &format!("export-{}", out == &good));
+    }
+    assert!(good.is_file());
+}
+
+#[test]
+fn an_edit_with_the_search_of_the_live_preview_open_does_not_move_it() {
+    let (_fx, mut h, main, _ch) = long_book();
+    let st = &mut h.state_mut().app().state;
+    let id = st.tabs.active_tab().expect("tab").id;
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    scroll_to_page(&mut h, 1);
+    h.state_mut().app().state.find_request = true;
+    h.step();
+    h.step();
+    h.event(egui::Event::Text("Main page 3".into()));
+    let found = |h: &mut H| {
+        let pdf = &h.state_mut().app().state.ui.pdf_preview;
+        pdf.tab_find_state(id).expect("search open")
+    };
+    until(&mut h, "found", |h| found(h) == (1, 1, false));
+    let before = scroll_to_page(&mut h, 8);
+    let text = |h: &mut H| {
+        h.state_mut()
+            .app()
+            .state
+            .docs
+            .get(&main)
+            .expect("doc")
+            .text
+            .clone()
+    };
+    let at = text(&mut h).find("Some text").expect("page 1");
+    edit(&mut h, &main, at..at, "Main page 3. ");
+    until(&mut h, "searched again", |h| found(h).1 == 2);
+    for _ in 0..20 {
+        h.step();
+    }
+    until(&mut h, "all is drawn", |h| {
+        h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    let pdf = &h.state_mut().app().state.ui.pdf_preview;
+    assert_eq!(pdf.tab_page_rect(id, 8), Some(before));
 }

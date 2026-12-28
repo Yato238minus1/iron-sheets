@@ -925,9 +925,13 @@ impl TypstPreview {
                 .any(|w| w.0 == tab || (doc.is_some() && self.doc_id(w.0) == doc))
     }
 
+    pub fn exports_running(&self) -> bool {
+        !self.export.waiting.is_empty() || !self.export.sent.is_empty()
+    }
+
     #[doc(hidden)]
-    pub fn export_text(&self, tab: u64, out: PathBuf) {
-        let _ = self.export.tx.send((tab, Some(out), ExportFormat::Text));
+    pub fn export(&self, tab: u64, out: PathBuf, format: ExportFormat) {
+        let _ = self.export.tx.send((tab, Some(out), format));
     }
 
     #[doc(hidden)]
@@ -1891,6 +1895,7 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
     while let Ok((id, path, format)) = me.export.rx.try_recv() {
         me.export.dialog_open = false;
         if let Some(p) = path {
+            state.status.info(tr("Exporting..."));
             me.export.waiting.push((id, p, format));
         }
     }
@@ -1947,7 +1952,7 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
         None => true,
     });
     me.export.sent = sent;
-    if !me.export.waiting.is_empty() || !me.export.sent.is_empty() {
+    if me.exports_running() {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
     #[cfg(all(feature = "pdf", feature = "pdf-view"))]
