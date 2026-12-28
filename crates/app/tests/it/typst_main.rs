@@ -76,7 +76,7 @@ fn snap(h: &mut H, version: u64) -> Snap {
                     .tabs
                     .active_path()
                     .and_then(|p| s.files.get(p))
-                    .map_or_else(Vec::new, |a| a.iter().map(|a| a.line).collect()),
+                    .map_or_else(Vec::new, |a| a.iter().flatten().map(|a| a.line).collect()),
                 errors: format!("{:?}", s.diagnostics),
             };
         }
@@ -183,7 +183,8 @@ fn long_book() -> (Fx, H, PathBuf, PathBuf) {
         let st = &h.state_mut().app().state;
         let clean = st.docs.get(&main).is_some_and(|d| !d.is_dirty());
         let pages = active_snap(st).map_or(0, |s| s.len());
-        if clean && pages == 12 && st.tabs.active_path() == Some(main.as_path()) {
+        let calm = st.typst.warming().is_none() && st.typst.compiles_pending() == 0;
+        if clean && calm && pages == 12 && st.tabs.active_path() == Some(main.as_path()) {
             break;
         }
         assert!(

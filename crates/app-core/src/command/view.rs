@@ -1,4 +1,5 @@
 use super::*;
+use crate::scrollsync::Part;
 
 pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
     use Command::*;
@@ -255,7 +256,11 @@ fn keep_top_line(t: &mut crate::tabs::Tab, old: ViewMode, sync: bool) {
         ViewMode::Source => !editor_shown,
         _ => preview_shown,
     };
-    let line = top_line(if from_preview {
+    let p = &t.preview_scroll;
+    let nowhere = p.part == Part::Nowhere;
+    let follows = sync && !from_preview && !nowhere;
+    let preview_stays = !p.shows_part() && !follows;
+    let line = top_line(if from_preview && !nowhere {
         &t.preview_scroll
     } else {
         &t.editor_scroll
@@ -270,7 +275,8 @@ fn keep_top_line(t: &mut crate::tabs::Tab, old: ViewMode, sync: bool) {
     if let Some(l) = editor.filter(|_| t.view != ViewMode::Preview) {
         t.editor_scroll.restore(l);
     }
-    if let Some(l) = preview.filter(|_| matches!(t.view, ViewMode::Preview | ViewMode::Split)) {
+    let shown = matches!(t.view, ViewMode::Preview | ViewMode::Split);
+    if let Some(l) = preview.filter(|_| shown && !preview_stays) {
         t.preview_scroll.restore(l);
     }
 }
@@ -309,7 +315,7 @@ fn cycle_view_mode(state: &mut CoreMut<'_>) {
 pub(crate) fn keep_top_lines(tabs: &mut crate::tabs::Tabs) {
     for t in &mut tabs.tabs {
         for s in [&mut t.editor_scroll, &mut t.preview_scroll] {
-            if !s.map.is_empty() {
+            if !s.map.is_empty() && s.shows_part() {
                 let line = s.restore_line.unwrap_or_else(|| s.map.line_for_y(s.offset));
                 s.restore(line);
             }

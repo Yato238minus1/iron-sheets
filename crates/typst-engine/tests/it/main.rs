@@ -5,3 +5,4 @@ mod math_clip;
 mod math_complete;
 mod math_glyphs;
 mod math_hl;
+mod paths;

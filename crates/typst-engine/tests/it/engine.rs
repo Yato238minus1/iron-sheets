@@ -8,13 +8,13 @@ use iron_sheets_typst::{
     MathRequest, MathState, PageState, SourceTarget, TypTok, highlight, symbols,
 };
 
-struct Harness {
-    engine: Engine,
+pub(crate) struct Harness {
+    pub(crate) engine: Engine,
     count: Arc<(Mutex<u64>, Condvar)>,
     notified: Arc<AtomicUsize>,
 }
 
-fn harness(system_fonts: bool) -> Harness {
+pub(crate) fn harness(system_fonts: bool) -> Harness {
     let count = Arc::new((Mutex::new(0u64), Condvar::new()));
     let notified = Arc::new(AtomicUsize::new(0));
     let (c, n) = (count.clone(), notified.clone());
@@ -70,12 +70,12 @@ impl Harness {
         })
     }
 
-    fn doc(&self, id: u64, version: u64) -> Arc<DocSnapshot> {
+    pub(crate) fn doc(&self, id: u64, version: u64) -> Arc<DocSnapshot> {
         self.wait(|| self.engine.document(id).filter(|s| s.version >= version))
     }
 }
 
-fn tmp_dir(name: &str) -> PathBuf {
+pub(crate) fn tmp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "iron-sheets-typst-test-{}-{name}",
         std::process::id()
@@ -331,6 +331,7 @@ fn anchors_are_sorted_and_monotonic() {
     assert!(snap.ok);
     assert!(snap.pages.len() >= 3, "pages {}", snap.pages.len());
     assert!(snap.anchors.len() > 30);
+    assert!(snap.anchors.iter().all(|a| a.flow));
     for w in snap.anchors.windows(2) {
         assert!(w[0].line < w[1].line, "{w:?}");
         assert!((w[0].page, w[0].y_pt) <= (w[1].page, w[1].y_pt), "{w:?}");
@@ -342,6 +343,70 @@ fn anchors_are_sorted_and_monotonic() {
             .iter()
             .all(|a| a.y_pt >= 0.0 && a.y_pt <= snap.pages[a.page as usize][1])
     );
+}
+
+#[test]
+fn every_part_of_a_project_gets_its_place_in_the_main_file() {
+    let h = harness(false);
+    let dir = tmp_dir("anchor-map");
+    let main = dir.join("main.typ");
+    let long = "A sentence that fills the line. ".repeat(120);
+    let text = format!(
+        "#set page(width: 300pt, height: 200pt, margin: 20pt, header: context {{\n  \
+         let h = query(selector(heading).before(here()))\n  if h != () {{ h.last().body }}\n}})\n\
+         #outline()\n#pagebreak()\n= First\nIntro text.\n\n#include \"ch.typ\"\n\n\
+         = Second\n#figure(\n  rect(height: 40pt)[box],\n  placement: top,\n  \
+         caption: [Floating],\n)\nAfter the figure.\n\n#let unused = 1\n#let more = 2\n\n{long}\n\n\
+         #rect(\n  height: 90pt,\n)\n\nThe end.\n"
+    );
+    std::fs::write(&main, &text).unwrap();
+    let chapter: String = (0..40).map(|i| format!("Chapter row {i}.\n\n")).collect();
+    std::fs::write(dir.join("ch.typ"), chapter).unwrap();
+    h.engine
+        .set_document(1, Some(main), Some(dir.clone()), text.clone(), 1);
+    let snap = h.doc(1, 1);
+    assert!(snap.ok, "{:?}", snap.diagnostics);
+    let line = |what: &str| text.lines().position(|l| l.contains(what)).unwrap() as u32;
+    let at = |what: &str| {
+        let line = line(what);
+        (snap.anchors.iter().find(|a| a.line == line))
+            .unwrap_or_else(|| panic!("no anchor for {what}: {:?}", snap.anchors))
+    };
+    let first = at("= First");
+    assert_eq!((first.page, first.flow), (1, true), "not the outline entry");
+    assert!(first.y_pt >= 15.0, "not the running header: {first:?}");
+    let include = at("#include");
+    assert!(include.flow && include.page == 1, "{include:?}");
+    assert!(include.end_page >= include.page + 4, "{include:?}");
+    let second = at("= Second");
+    assert!(
+        second.flow && second.page >= include.end_page && second.y_pt >= 15.0,
+        "{second:?}"
+    );
+    assert!(!at("rect(height: 40pt)").flow, "it floats to the top");
+    let long = at("A sentence");
+    assert!(long.flow && long.end_page > long.page, "{long:?}");
+    let rect = at("#rect(");
+    assert_eq!(rect.last, rect.line + 2, "{rect:?}");
+    assert!((rect.end_y_pt - rect.y_pt - 90.0).abs() < 1.0, "{rect:?}");
+    let flow: Vec<_> = snap.anchors.iter().filter(|a| a.flow).collect();
+    for w in flow.windows(2) {
+        assert!(w[0].line < w[1].line && w[0].last < w[1].line, "{w:?}");
+        assert!((w[0].page, w[0].y_pt) <= (w[0].end_page, w[0].end_y_pt));
+        assert!((w[0].end_page, w[0].end_y_pt) <= (w[1].page, w[1].y_pt));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_anchors_of_a_failed_compile_name_the_version_they_belong_to() {
+    let h = harness(false);
+    h.engine.set_document(1, None, None, DOC.to_string(), 1);
+    assert_eq!(h.doc(1, 1).anchors_version, 1);
+    h.engine.set_document(1, None, None, "#nope()".into(), 2);
+    assert_eq!(h.doc(1, 2).anchors_version, 1);
+    h.engine.set_document(1, None, None, DOC.to_string(), 3);
+    assert_eq!(h.doc(1, 3).anchors_version, 3);
 }
 
 #[test]
@@ -657,8 +722,8 @@ fn pdf_bytes_follow_the_compiled_version() {
     for v in [1u64, 2] {
         h.engine
             .set_document(7, None, None, format!("= Version {v}\n\nText."), v);
-        let (version, bytes) = h.wait(|| h.engine.pdf(7).filter(|p| p.0 == v));
-        assert_eq!(version, v);
+        let layout = h.doc(7, v).layout;
+        let (_, bytes) = h.wait(|| h.engine.pdf(7).filter(|p| p.0 == layout));
         let bytes = bytes.expect("export works");
         assert!(bytes.starts_with(b"%PDF"), "a PDF file");
     }
@@ -1198,6 +1263,43 @@ fn ide_traces_never_hold_up_page_renders() {
 }
 
 #[test]
+fn each_include_line_gets_its_own_copy_of_a_file() {
+    let h = harness(false);
+    let dir = tmp_dir("twice");
+    let main = dir.join("main.typ");
+    let part: String = (0..12).map(|i| format!("Row {i}.\n\n")).collect();
+    std::fs::write(dir.join("part.typ"), part).unwrap();
+    std::fs::write(
+        dir.join("outer.typ"),
+        "Outer.\n#pagebreak()\n#include \"part.typ\"\n",
+    )
+    .unwrap();
+    let text = "#set page(width: 200pt, height: 120pt, margin: 10pt)\nStart.\n#pagebreak()\n#include \"part.typ\"\n#pagebreak()\nMiddle.\n#pagebreak()\n#include \"outer.typ\"\n#pagebreak()\nMore.\n#pagebreak()\n#include \"part.typ\"\n#pagebreak()\nEnd.\n#include \"outer.typ\"\n";
+    h.engine
+        .set_document(1, Some(main), Some(dir.clone()), text.into(), 1);
+    let snap = h.doc(1, 1);
+    assert!(snap.ok, "{:?}", snap.diagnostics);
+    let main = &snap.anchors;
+    let page = |line: u32| main.iter().find(|a| a.line == line).unwrap().page;
+    assert!(main.iter().all(|a| a.flow), "{main:?}");
+    let includes = [3, 7, 11, 14].map(page);
+    assert!(includes.is_sorted_by(|a, b| a < b), "{includes:?}");
+    let copies = &snap.files[&dir.join("part.typ")];
+    assert_eq!(copies.len(), 4);
+    let starts: Vec<u32> = copies.iter().map(|c| c[0].page).collect();
+    assert_eq!(starts[0], includes[0]);
+    assert_eq!(starts[2], includes[2]);
+    assert!(copies.iter().all(|c| c.len() == 12), "{copies:?}");
+    let outer = &snap.files[&dir.join("outer.typ")];
+    assert_eq!(outer.len(), 2);
+    assert_eq!(
+        [outer[0][0].page, outer[1][0].page],
+        [includes[1], includes[3]]
+    );
+    assert_eq!([outer[0][1].page, outer[1][1].page], [starts[1], starts[3]]);
+}
+
+#[test]
 fn a_document_reads_open_buffers_and_reports_lines_and_errors_per_file() {
     let h = harness(false);
     let dir = tmp_dir("files");
@@ -1231,14 +1333,26 @@ fn a_document_reads_open_buffers_and_reports_lines_and_errors_per_file() {
         [300.0, 200.0],
         "the main file comes from disk"
     );
-    assert_eq!(lines(&snap.anchors), [1], "anchors of the main file");
-    assert_eq!(snap.files[&main], snap.anchors);
-    assert_eq!(lines(&snap.files[&ch]), [0, 2], "lines of the open buffer");
+    assert_eq!(
+        lines(&snap.anchors),
+        [1, 3],
+        "the main file: its text and the include line"
+    );
+    assert_eq!(snap.files[&main], std::slice::from_ref(&snap.anchors));
+    assert_eq!(
+        lines(&snap.files[&ch][0]),
+        [0, 2],
+        "lines of the open buffer"
+    );
     assert!(!snap.files.contains_key(&other), "only files it reads");
     let snap = set(2, None, "ok\n#nosuchfn()\n");
     let err = snap.diagnostics.iter().find(|d| d.error).unwrap();
     assert_eq!((err.file.as_ref(), err.line), (Some(&ch), 1), "{err:?}");
-    assert_eq!(lines(&snap.files[&ch]), [0, 2], "the last good lines stay");
+    assert_eq!(
+        lines(&snap.files[&ch][0]),
+        [0, 2],
+        "the last good lines stay"
+    );
     let snap = set(3, Some("#nosuchfn()\n"), "ok\n");
     let err = snap.diagnostics.iter().find(|d| d.error).unwrap();
     assert_eq!((err.file.as_ref(), err.line), (None, 0), "{err:?}");
@@ -1297,5 +1411,191 @@ fn an_export_has_the_open_buffers_and_alt_text_from_every_file() {
         assert!(md.contains(want), "missing {want:?} in:\n{md}");
     }
     assert!(!md.contains("Disk"), "{md}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_line_map_of_a_long_document_is_a_small_part_of_the_compile() {
+    let h = harness(false);
+    let text: String = (0..1200)
+        .map(|i| format!("Row {i}: some *strong* and _emph_ text with $x_{i}^2$ in it.\n\n"))
+        .collect();
+    h.engine.set_document(1, None, None, text, 1);
+    let snap = h.doc(1, 1);
+    assert!(snap.pages.len() > 20, "{} pages", snap.pages.len());
+    let (map, all) = (snap.anchors_ms, snap.compile_ms);
+    assert!(map < all * 0.25, "the map took {map} of {all} ms");
+}
+
+fn project(h: &Harness, id: u64, files: &[(&str, &str)]) -> (std::path::PathBuf, Arc<DocSnapshot>) {
+    let dir = tmp_dir(&format!("project-{id}"));
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let main = dir.join("main.typ");
+    let text = files.iter().find(|f| f.0 == "main.typ").unwrap().1;
+    (h.engine).set_document(id, Some(main), Some(dir.clone()), text.into(), 1);
+    let snap = h.doc(id, 1);
+    assert!(snap.ok, "{:?}", snap.diagnostics);
+    (dir, snap)
+}
+
+#[test]
+fn a_file_that_is_only_imported_has_no_part_of_the_book() {
+    let h = harness(false);
+    let template = "#let note(b) = [*Note:* #b]\n#let conf(doc) = {\n  set page(width: 200pt, height: 120pt, header: [My thesis])\n  doc\n}\n";
+    let both = "#let mark = [Mark]\n= Both\nText of both.\n";
+    let main = "#import \"template.typ\": conf, note\n#import \"both.typ\": mark\n#show: conf\n#note[a]\n#pagebreak()\n#let name = \"ch.typ\"\n#include name\n#pagebreak()\n#include \"both.typ\"\n#pagebreak()\n#mark\n#note[b]\n#include \"lets.typ\"\n";
+    let (dir, snap) = project(
+        &h,
+        71,
+        &[
+            ("main.typ", main),
+            ("template.typ", template),
+            ("both.typ", both),
+            (
+                "ch.typ",
+                "#import \"template.typ\": note\nA chapter.\n\n#note[c]\n",
+            ),
+            ("lets.typ", "#let body = [Its only text.]\n#body\n"),
+        ],
+    );
+    let lines = |name: &str| -> Vec<Vec<u32>> {
+        let copies = &snap.files[&dir.join(name)];
+        copies
+            .iter()
+            .map(|c| c.iter().map(|a| a.line).collect())
+            .collect()
+    };
+    assert_eq!(lines("template.typ"), Vec::<Vec<u32>>::new());
+    assert_eq!(lines("ch.typ"), [[1, 3]], "a path in a variable");
+    assert_eq!(lines("both.typ"), [[0, 1, 2]], "imported and included");
+    assert_eq!(lines("lets.typ"), [[0]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_chapter_ends_in_itself_and_not_in_the_lists_at_the_ends_of_the_book() {
+    let h = harness(false);
+    let lists = "#outline()\n#pagebreak()\n#outline(target: figure)\n#pagebreak()\n";
+    let head = "#set page(width: 200pt, height: 120pt, margin: 10pt)\n";
+    let chapter = |n: u32, end: &str| {
+        let rows: String = (0..12).map(|i| format!("Row {i}.\n\n")).collect();
+        format!("= Chapter {n}\n{rows}{end}")
+    };
+    let figure = "#figure(\n  rect[F],\n  caption: [The figure],\n)\n";
+    let ends = [
+        figure.to_string(),
+        "== The last heading\n".to_string(),
+        format!("== Heading\n{figure}"),
+        format!("{figure}{figure}== End\n"),
+    ];
+    for (n, end) in ends.iter().enumerate() {
+        let text = format!(
+            "{head}{lists}#include \"a.typ\"\n#pagebreak()\n#include \"b.typ\"\n#pagebreak()\nWords.\n#pagebreak()\n{lists}"
+        );
+        let (dir, snap) = project(
+            &h,
+            80 + n as u64,
+            &[
+                ("main.typ", &text),
+                ("a.typ", &chapter(1, end)),
+                ("b.typ", &chapter(2, end)),
+            ],
+        );
+        let of = |name: &str| {
+            let flow: Vec<_> = (snap.files[&dir.join(name)][0].iter())
+                .filter(|a| a.flow)
+                .collect();
+            (flow[0].page, flow[flow.len() - 1].end_page)
+        };
+        let (a, b) = (of("a.typ"), of("b.typ"));
+        let pages = snap.pages.len() as u32;
+        println!("{end:?}: {a:?} {b:?} of {pages}");
+        assert!(a.0 >= 2 && a.1 > a.0 && a.1 < a.0 + 5, "{end:?}: {a:?}");
+        assert!(b.0 == a.1 + 1 && b.1 < b.0 + 5, "{end:?}: {a:?} {b:?}");
+        assert!(b.1 + 2 < pages, "{end:?}: {b:?} of {pages}");
+        let line = |l: u32| snap.anchors.iter().find(|a| a.line == l).unwrap();
+        assert_eq!((line(5).page, line(5).end_page), a, "the include line");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_chapter_that_ends_in_generated_output_ends_on_its_last_page() {
+    let h = harness(false);
+    let head = "#set page(width: 200pt, height: 120pt, margin: 10pt)\n";
+    let rows = "Row.\n\n".repeat(6);
+    let csv: String = (0..60).map(|i| format!("a{i},b{i}\n")).collect();
+    let float = "#figure(placement: top, rect[F], caption: [Cap])\n";
+    let ends = [
+        ("#for i in range(60) [Item #i \\ ]\n", 5),
+        ("#for i in range(20) [\n  == Head #i\n  Text of #i.\n]\n", 5),
+        ("#table(columns: 2, ..csv(\"d.csv\").flatten())\n", 5),
+        ("#raw(read(\"d.csv\"), block: true)\n", 5),
+        (
+            "#table(\n  table.header([H]),\n  ..range(60).map(i => [Cell #i]),\n)\n",
+            5,
+        ),
+        (
+            "#for i in range(20) [#figure(rect[F], caption: [Cap #i])]\n",
+            5,
+        ),
+        (float, 1),
+        ("== The last heading\n", 1),
+        ("= The only line\n", 0),
+    ];
+    let outline = "#outline()\n#outline(target: figure)\n";
+    let backs = [
+        ("no list", String::new()),
+        ("a list", format!("Words.\n#pagebreak()\n{outline}")),
+        ("a list at once", outline.to_string()),
+    ];
+    let mut wrong = Vec::new();
+    for (n, (end, least)) in ends.iter().enumerate() {
+        for (k, (what, back)) in backs.iter().enumerate() {
+            let chapter = match *least {
+                0 => end.to_string(),
+                _ => format!("= Chapter\n{rows}{end}"),
+            };
+            let text = format!("{head}#include \"a.typ\"\n#pagebreak()\n{back}");
+            let alone = format!("{head}#include \"a.typ\"\n");
+            let key = 200 + 10 * n as u64 + 2 * k as u64;
+            let files = [("a.typ", chapter.as_str()), ("d.csv", csv.as_str())];
+            let (bare, one) = project(&h, key, &[("main.typ", &alone), files[0], files[1]]);
+            let (dir, snap) = project(&h, key + 1, &[("main.typ", &text), files[0], files[1]]);
+            let flow = snap.files[&dir.join("a.typ")][0].iter().rfind(|a| a.flow);
+            let got = flow.unwrap().end_page;
+            let want = one.pages.len() as u32 - 1;
+            assert!(want >= *least, "{end:?} runs to {want}");
+            println!("{end:?}, {what}: {got}, should be {want}");
+            if got != want {
+                wrong.push((*end, *what, got, want));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&bare);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_chapter_written_as_a_let_has_its_part() {
+    let h = harness(false);
+    let main = "#set page(width: 200pt, height: 120pt)\n#import \"a.typ\": intro\n#import \"t.typ\": mark, box2\nWords.\n#pagebreak()\n#intro\n#mark #box2[x]\n";
+    let intro = format!(
+        "#let intro = [\n  = Intro\n\n{}]\n",
+        "  Some words.\n\n".repeat(12)
+    );
+    let marks = "#let mark = [\n  My *mark*\n]\n#let box2(b) = [\n  Box:\n  #b\n]\n";
+    let (dir, snap) = project(
+        &h,
+        190,
+        &[("main.typ", main), ("a.typ", &intro), ("t.typ", marks)],
+    );
+    let part = &snap.files[&dir.join("a.typ")];
+    assert_eq!(part.len(), 1);
+    assert!(part[0][0].page == 1 && part[0][part[0].len() - 1].end_page > 1);
+    assert!(snap.files[&dir.join("t.typ")].is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2013,10 +2013,7 @@ pub(super) fn show_tab(
                 syntax: config.math_syntax,
             }
         },
-        follows_preview: config.sync_scroll
-            && editor.beside_preview
-            && nested.is_none()
-            && kind != FileKind::Typst,
+        follows_preview: config.sync_scroll && editor.beside_preview && nested.is_none(),
         show_numbers,
         numbers_w,
         diff_marks,

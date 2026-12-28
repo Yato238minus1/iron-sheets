@@ -1112,8 +1112,7 @@ impl App {
                             | iron_sheets_core::FileKind::D2
                     )
                 {
-                    let on = st.config.sync_scroll && d.kind != iron_sheets_core::FileKind::Typst;
-                    crate::scrollsync::sync(t, on, st.config.sync_align);
+                    crate::scrollsync::sync(t, st.config.sync_scroll, st.config.sync_align);
                     if t.editor_scroll.force.is_some() || t.preview_scroll.force.is_some() {
                         ctx.request_repaint();
                     }

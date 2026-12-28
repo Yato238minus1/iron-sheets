@@ -34,6 +34,7 @@ fn meta(rel: &str, title: Option<&str>, aliases: &[&str], headings: &[&str]) -> 
             .iter()
             .map(std::string::ToString::to_string)
             .collect(),
+        file_args: Vec::new(),
     }
 }
 

@@ -52,6 +52,86 @@ fn switching_between_preview_and_writing_keeps_the_top_line() {
 }
 
 #[test]
+fn a_preview_outside_the_open_chapter_keeps_its_place_when_the_view_changes() {
+    use crate::scrollsync::{Part, ScrollMap};
+    let (_d, mut state) = crate::test_support::state_with(&[("a.typ", "x")]);
+    crate::test_support::activate_tab(&mut state, "a.typ");
+    let set = |state: &mut crate::state::AppState, m| {
+        let _ = execute(state, &mut TestPlatform, Command::SetViewMode(m));
+    };
+    for (part, sync, from, to, line) in [
+        (
+            Part::Between(500.0, 900.0),
+            true,
+            ViewMode::Preview,
+            ViewMode::Split,
+            None,
+        ),
+        (
+            Part::Between(500.0, 900.0),
+            true,
+            ViewMode::Split,
+            ViewMode::Preview,
+            None,
+        ),
+        (
+            Part::Between(500.0, 900.0),
+            false,
+            ViewMode::Source,
+            ViewMode::Split,
+            None,
+        ),
+        (
+            Part::Between(500.0, 900.0),
+            true,
+            ViewMode::Source,
+            ViewMode::Split,
+            Some(25.0),
+        ),
+        (
+            Part::Between(500.0, 9000.0),
+            true,
+            ViewMode::Preview,
+            ViewMode::Split,
+            Some(100.0),
+        ),
+        (Part::Nowhere, true, ViewMode::Source, ViewMode::Split, None),
+        (
+            Part::Nowhere,
+            true,
+            ViewMode::Preview,
+            ViewMode::Split,
+            None,
+        ),
+    ] {
+        state.config.sync_scroll = sync;
+        set(&mut state, from);
+        let t = state.tabs.active_tab_mut().expect("tab");
+        t.split_shown = (true, true);
+        let e = &mut t.editor_scroll;
+        e.map = ScrollMap::from_points(vec![(0.0, 0.0), (100.0, 2000.0)]);
+        (e.offset, e.restore_line) = (500.0, None);
+        let p = &mut t.preview_scroll;
+        p.map = ScrollMap::from_points(vec![(0.0, 500.0), (100.0, 900.0)]);
+        (p.offset, p.viewport_h, p.part, p.restore_line) = (3000.0, 600.0, part, None);
+        set(&mut state, to);
+        let t = state.tabs.active_tab().expect("tab");
+        let what = format!("{part:?} {sync} {from:?} {to:?}");
+        assert_eq!(t.preview_scroll.restore_line, line, "{what}");
+        if part == Part::Nowhere {
+            assert_eq!(t.editor_scroll.restore_line, Some(25.0), "{what}");
+        }
+    }
+    keep_top_lines(&mut state.tabs);
+    let t = state.tabs.active_tab_mut().expect("tab");
+    t.preview_scroll.restore_line = None;
+    t.preview_scroll.part = Part::Between(500.0, 900.0);
+    keep_top_lines(&mut state.tabs);
+    let t = state.tabs.active_tab().expect("tab");
+    assert_eq!(t.preview_scroll.restore_line, None, "zoom");
+}
+
+#[test]
 fn without_sync_scroll_split_brings_the_other_pane_back_to_its_own_line() {
     use crate::scrollsync::ScrollMap;
     let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
@@ -4418,6 +4498,84 @@ fn a_moved_note_with_links_moves_with_the_note_it_links_to() {
     let text = std::fs::read_to_string(b.join("x.md")).unwrap();
     assert_eq!(text, "[[b/y]]");
     assert!(st.status.msgs.iter().all(|m| !m.error));
+}
+
+#[test]
+fn a_moved_typst_project_part_keeps_its_paths_and_undo_brings_them_back() {
+    let old = [
+        ("main.typ", "#include \"ch/a.typ\"\n#image(\"img/\" + n)\n"),
+        ("open.typ", "#import \"/ch/a.typ\": x\n"),
+        ("ch/a.typ", "#image(\"../img/p.png\")\n"),
+        ("img/p.png", ""),
+    ];
+    let (_t, mut st) = crate::test_support::state_with(&old);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let open = st.vault_path("open.typ");
+    st.docs.open(&open).unwrap();
+    let read = |st: &AppState, p: &str| std::fs::read_to_string(st.vault_path(p)).unwrap();
+    let move_to = |st: &mut AppState, from: &str, to: &str| Command::Move {
+        from: st.vault_path(from),
+        to: st.vault_path(to),
+        links: None,
+        dnd: false,
+        over: crate::sidebar::moves::Over::No,
+    };
+    let there = move_to(&mut st, "ch/a.typ", "b.typ");
+    run_moves(&mut st, vec![there]);
+    assert_eq!(read(&st, "main.typ"), old[0].1.replace("ch/a.typ", "b.typ"));
+    assert_eq!(read(&st, "b.typ"), "#image(\"img/p.png\")\n");
+    assert_eq!(st.docs.get(&open).unwrap().text, "#import \"/b.typ\": x\n");
+    let (_, undo) = st.notice.take().and_then(|n| n.action).expect("undo");
+    run_moves(&mut st, vec![undo]);
+    assert_eq!(read(&st, "main.typ"), old[0].1);
+    assert_eq!(read(&st, "ch/a.typ"), old[2].1);
+    assert_eq!(st.docs.get(&open).unwrap().text, old[1].1);
+    assert!(st.copies.failed.is_none());
+    let picture = move_to(&mut st, "img/p.png", "img/q.png");
+    run_moves(&mut st, vec![picture]);
+    assert_eq!(read(&st, "ch/a.typ"), "#image(\"../img/q.png\")\n");
+    let failed = st.copies.failed.clone().expect("the built path is named");
+    assert!(
+        failed.contains("main.typ") && failed.contains("run time"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn a_typst_note_with_an_open_bracket_keeps_its_text_when_a_file_is_renamed() {
+    let good = "#import \"lib.typ\"\n";
+    let bad = "#import \"lib.typ\"\n#box([x]\n\nWe import \"lib.typ\" here.\n";
+    let old = [
+        ("lib.typ", ""),
+        ("closed.typ", bad),
+        ("open.typ", good),
+        ("ok.typ", good),
+    ];
+    let (_t, mut st) = crate::test_support::state_with(&old);
+    st.config.update_links = iron_sheets_core::config::UpdateLinks::Always;
+    let open = st.vault_path("open.typ");
+    st.docs.open(&open).unwrap();
+    let d = st.docs.get_mut(&open).unwrap();
+    let end = d.text.len();
+    assert!(d.apply_edit(end..end, "#box([x]\n\nWe import \"lib.typ\" here.\n"));
+    let there = Command::Move {
+        from: st.vault_path("lib.typ"),
+        to: st.vault_path("base.typ"),
+        links: None,
+        dnd: false,
+        over: crate::sidebar::moves::Over::No,
+    };
+    run_moves(&mut st, vec![there]);
+    let read = |p: &str| std::fs::read_to_string(st.vault_path(p)).unwrap();
+    assert_eq!(read("ok.typ"), "#import \"base.typ\" as lib\n");
+    assert_eq!(read("closed.typ"), bad);
+    assert_eq!(st.docs.get(&open).unwrap().text, bad);
+    let failed = st.copies.failed.clone().expect("both are named");
+    assert!(!failed.contains("ok.typ"), "{failed}");
+    for name in ["open.typ", "closed.typ"] {
+        let line = failed.lines().find(|l| l.contains(name));
+        assert!(line.is_some_and(|l| l.contains("not closed")), "{failed}");
+    }
 }
 
 #[test]

@@ -26,6 +26,7 @@ use iron_sheets_app_core::modules::VLINKS;
 use iron_sheets_app_core::vlinks::VLinks;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::config::PagePreview;
+use iron_sheets_core::typst_paths;
 use iron_sheets_md::edit::EditOp;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -94,7 +95,11 @@ fn finish_paste(state: &mut AppState, d: paste_image::Done) {
         .md_preview
         .images_mut()
         .note_created(d.dir.join(&name));
-    let insert = format!("![[{name}]]");
+    let mut insert = if FileKind::from_path(&d.note) == FileKind::Typst {
+        typst_paths::reference(&d.dir.join(&name), &d.note, &state.workspace.roots)
+    } else {
+        format!("![[{name}]]")
+    };
     let Some(doc) = state.docs.get_mut(&d.note).filter(|doc| !doc.read_only) else {
         return state.status.error(fill(
             tr("Saved {name}, but its note is gone or read-only: link not inserted"),
@@ -113,6 +118,9 @@ fn finish_paste(state: &mut AppState, d: paste_image::Done) {
         }
         at..at
     };
+    if doc.kind == FileKind::Typst {
+        insert = typst_paths::placed(&doc.text, range.clone(), &insert, 1);
+    }
     let end = range.start + insert.len();
     if doc.apply_edit(range, &insert) {
         if let Some(t) = state.tabs.tabs.iter_mut().find(|t| t.path == d.note) {
@@ -564,6 +572,43 @@ impl EditorFeatures {
         let sel = cursor_range(tab, doc);
         let path = tab.path.clone();
         let kind = doc.kind;
+        let pasted = ui.input_mut(|i| {
+            let n = i
+                .events
+                .iter()
+                .position(|e| matches!(e, egui::Event::PasteImage(_)))?;
+            match i.events.remove(n) {
+                egui::Event::PasteImage(img) => Some(img),
+                _ => None,
+            }
+        });
+        if let Some(img) = pasted {
+            if !matches!(kind, FileKind::Markdown | FileKind::Typst) {
+                let text = tr("Images can be pasted into Markdown and Typst notes only");
+                return state.status.info(text);
+            }
+            if state.docs.is_untitled(&path) {
+                state.status.info(tr("Save the note first to paste images"));
+                return;
+            }
+            let (dir, warn) =
+                paste_image::attachment_dir(&state.config, &path, &state.workspace.roots);
+            if let Some(w) = warn {
+                state.status.info(w);
+            }
+            let roots = &state.workspace.roots;
+            let shown = if kind == FileKind::Typst {
+                typst_paths::reaches(&dir, &path, roots)
+            } else {
+                roots.iter().any(|r| dir.starts_with(r))
+            };
+            if !shown {
+                state.status.info(tr("The attachment folder is outside the workspace: the image link will not resolve in the preview"));
+            }
+            self.pasting
+                .start(ui.ctx(), img, dir, path, sel, doc.version);
+            return;
+        }
         #[cfg(feature = "typst")]
         if kind == FileKind::Typst {
             let manual = complete_pressed(ui, state);
@@ -599,34 +644,6 @@ impl EditorFeatures {
             self.math.close();
             return;
         }
-        let pasted = ui.input_mut(|i| {
-            let n = i
-                .events
-                .iter()
-                .position(|e| matches!(e, egui::Event::PasteImage(_)))?;
-            match i.events.remove(n) {
-                egui::Event::PasteImage(img) => Some(img),
-                _ => None,
-            }
-        });
-        if let Some(img) = pasted {
-            if state.docs.is_untitled(&path) {
-                state.status.info(tr("Save the note first to paste images"));
-                return;
-            }
-            let (dir, warn) =
-                paste_image::attachment_dir(&state.config, &path, &state.workspace.roots);
-            if let Some(w) = warn {
-                state.status.info(w);
-            }
-            if !state.workspace.roots.iter().any(|r| dir.starts_with(r)) {
-                state.status.info(tr("The attachment folder is outside the workspace: the image link will not resolve in the preview"));
-            }
-            self.pasting
-                .start(ui.ctx(), img, dir, path, sel, doc.version);
-            return;
-        }
-
         let manual = complete_pressed(ui, state);
         #[cfg(feature = "d2")]
         if manual && d2_ide::D2Ide::wants(state, ti) {

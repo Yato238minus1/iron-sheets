@@ -20,6 +20,7 @@ use crate::theme::EditorStyle;
 use features::EditorFrame;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::FileKind;
+use iron_sheets_core::typst_paths;
 use iron_sheets_md::WindowHighlighter;
 use rustc_hash::FxHashMap;
 use std::hash::BuildHasher;
@@ -132,6 +133,8 @@ fn ghost_x(caret: f32, w: f32, area: egui::Rangef) -> f32 {
 }
 
 struct Ghost {
+    links: String,
+    version: u64,
     frame: u64,
     tab: u64,
     at: usize,
@@ -702,7 +705,7 @@ fn tree_drop(
         .tabs
         .get(ti)
         .and_then(|t| state.docs.get(&t.path))
-        .filter(|d| d.kind == FileKind::Markdown && !d.read_only)
+        .filter(|d| matches!(d.kind, FileKind::Markdown | FileKind::Typst) && !d.read_only)
     else {
         return;
     };
@@ -740,7 +743,7 @@ fn tree_drop(
             state.ui.files.accept_drop(&ctx);
         }
         let links = match old.as_ref().filter(|g| g.paths == dragged) {
-            Some(g) => Some((g.paths.clone(), g.text.clone())),
+            Some(g) => Some((g.paths.clone(), g.links.clone())),
             None if external => {
                 let names: Vec<String> = dragged
                     .iter()
@@ -760,12 +763,22 @@ fn tree_drop(
                 (paths, links.join(" "))
             }),
         };
-        if let (Some((paths, text)), Some(at)) = (
+        if let (Some((paths, links)), Some(at)) = (
             links.filter(|l| !l.0.is_empty()),
             canvas
                 .byte_at(p)
                 .map(|b| floor_boundary(&doc.text, b).min(doc.text.len())),
         ) {
+            let same = old
+                .as_ref()
+                .filter(|g| g.at == at && g.version == doc.version && g.links == links);
+            let text = match same {
+                Some(g) => g.text.clone(),
+                None if doc.kind == FileKind::Typst && !external => {
+                    typst_paths::placed(&doc.text, at..at, &links, paths.len())
+                }
+                None => links.clone(),
+            };
             if let Some(r) = canvas.caret_rect(at) {
                 paint_ghost(ui, area, r, &text);
             }
@@ -773,6 +786,8 @@ fn tree_drop(
                 frame: ctx.cumulative_frame_nr(),
                 tab: tab_id,
                 at,
+                version: doc.version,
+                links,
                 text,
                 paths,
                 os: tree.is_none(),
@@ -833,10 +848,14 @@ fn tree_drop(
     else {
         return;
     };
+    let insert = match d.kind {
+        FileKind::Typst => typst_paths::placed(&d.text, b..b, &link, 1),
+        _ => link,
+    };
     state.commands.push(Command::ApplyEdit {
         path,
         range: b..b,
-        insert: link,
+        insert,
         select: None,
     });
 }

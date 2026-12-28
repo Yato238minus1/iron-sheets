@@ -10,6 +10,7 @@
     )
 )]
 
+mod anchors;
 mod complete;
 mod doc;
 mod export;
@@ -163,7 +164,10 @@ pub struct DocSnapshot {
     pub pages: Vec<[f32; 2]>,
     pub diagnostics: Vec<Diagnostic>,
     pub anchors: Vec<Anchor>,
-    pub files: Arc<FxHashMap<PathBuf, Vec<Anchor>>>,
+    pub anchors_version: u64,
+    pub layout: u64,
+    pub anchors_ms: f32,
+    pub files: Arc<FxHashMap<PathBuf, Vec<Vec<Anchor>>>>,
     pub stamps: Arc<FxHashMap<PathBuf, Option<Stamp>>>,
     pub no_main: bool,
     pub compile_ms: f32,
@@ -195,8 +199,12 @@ impl Diagnostic {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
     pub line: u32,
+    pub last: u32,
     pub page: u32,
     pub y_pt: f32,
+    pub end_page: u32,
+    pub end_y_pt: f32,
+    pub flow: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -223,6 +231,7 @@ pub enum PageState {
 #[derive(Clone)]
 pub struct PageImage {
     pub version: u64,
+    pub layout: u64,
     pub page: u32,
     pub pixels_per_pt: f32,
     pub width: u32,
@@ -421,9 +430,9 @@ impl Inner {
                     let _ = catch_unwind(AssertUnwindSafe(|| {
                         inner.shared().install_system_fonts(system);
                     }));
+                    inner.requeue_all_documents();
                     *inner.fonts_done.lock() = true;
                     inner.cv_fonts.notify_all();
-                    inner.requeue_all_documents();
                     inner.notify();
                 });
             if spawned.is_err() {
@@ -855,8 +864,8 @@ impl Engine {
     pub fn pdf(&self, id: DocId) -> Option<PdfBytes> {
         let mut docs = self.inner.docs.lock();
         let docs = &mut *docs;
-        let version = docs.map.get(&id)?.good.as_ref()?.version;
-        let current = docs.pdfs.get(&id).is_some_and(|p| p.0 == version);
+        let layout = docs.map.get(&id)?.good.as_ref()?.generation;
+        let current = docs.pdfs.get(&id).is_some_and(|p| p.0 == layout);
         if !current && docs.pdf_pending.insert(id) {
             docs.actions.push_back(Action::Pdf { id });
             self.start_render();
@@ -903,6 +912,37 @@ mod tests {
             pixels_per_pt: 1.0,
             latex: false,
         }
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn fonts_that_arrive_late_replace_pages_and_pdf_of_the_same_text() {
+        let engine = Engine::new(EngineConfig {
+            notify: Arc::new(|| {}),
+            system_fonts: false,
+        });
+        let wait = |after: u64| {
+            let start = Instant::now();
+            loop {
+                let snap = engine.document(1).filter(|s| s.layout > after);
+                let pdf = engine.pdf(1);
+                if let (Some(s), Some((of, _))) = (snap, pdf)
+                    && of == s.layout
+                    && let PageState::Ready(img) = engine.page(1, 0, 1.0)
+                    && img.layout == of
+                {
+                    return s;
+                }
+                assert!(start.elapsed() < Duration::from_secs(60), "no new layout");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        engine.set_document(1, None, None, "Text".to_string(), 4);
+        let first = wait(0);
+        engine.inner.shared().install_system_fonts(Vec::new());
+        engine.inner.requeue_all_documents();
+        let second = wait(first.layout);
+        assert_eq!((first.version, second.version), (4, 4));
     }
 
     #[test]

@@ -341,10 +341,13 @@ mod typewriter;
 #[cfg(feature = "typst")]
 #[path = "it/typst_ide.rs"]
 mod typst_ide;
-#[cfg(feature = "typst")]
+#[cfg(all(feature = "typst", feature = "pdf-view"))]
 #[path = "it/typst_main.rs"]
 mod typst_main;
 #[cfg(feature = "typst")]
+#[path = "it/typst_sync.rs"]
+mod typst_sync;
+#[cfg(all(feature = "typst", feature = "pdf-view"))]
 #[path = "it/typst_ui.rs"]
 mod typst_ui;
 #[cfg(feature = "typst")]

@@ -555,8 +555,12 @@ fn typing_typing_end(mb: usize) {
 }
 
 fn typing_typst(mb: usize, keys: &str, what: &str) {
+    let what = format!("{mb} MB {what}");
+    typing_typst_in(typst_note(mb), ViewMode::Source, 60, keys, &what);
+}
+
+fn typing_typst_in(text: String, mode: ViewMode, wait: usize, keys: &str, what: &str) {
     let fx = Fx::new();
-    let text = typst_note(mb);
     let p = fx.notes().join("Big.typ");
     std::fs::write(&p, &text).expect("write");
     let mut h = harness(fx.opts(vec![fx.notes()]));
@@ -577,8 +581,8 @@ fn typing_typst(mb: usize, keys: &str, what: &str) {
         .app()
         .state
         .commands
-        .push(Command::SetViewMode(ViewMode::Source));
-    for _ in 0..60 {
+        .push(Command::SetViewMode(mode));
+    for _ in 0..wait {
         frame(&mut h, vec![]);
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -596,12 +600,23 @@ fn typing_typst(mb: usize, keys: &str, what: &str) {
     }
     let (mut typed, mut after) = (Vec::new(), Vec::new());
     for c in keys.chars().cycle().take(40) {
-        typed.push(frame(&mut h, vec![Event::Text(c.to_string())]));
+        let key = if c == '\n' {
+            Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }
+        } else {
+            Event::Text(c.to_string())
+        };
+        typed.push(frame(&mut h, vec![key]));
         after.push(frame(&mut h, vec![]));
         std::thread::sleep(Duration::from_millis(20));
     }
     eprintln!(
-        "[{mb} MB {what}] key frame {}; next frame {}",
+        "[{what}] key frame {}; next frame {}",
         med(typed),
         med(after)
     );
@@ -610,6 +625,20 @@ fn typing_typst(mb: usize, keys: &str, what: &str) {
 #[test]
 fn editor_typst_300kb_typing_with_completion() {
     typing_typst(0, "#imag ", "typst completion popup");
+}
+
+#[test]
+fn editor_typst_100_pages_split_typing() {
+    let text: String = (0..100)
+        .map(|i| {
+            format!(
+                "= Chapter {i}\n\n{}#pagebreak()\n",
+                "Some words.\n\n".repeat(15)
+            )
+        })
+        .collect();
+    let what = "typst split, 100 pages";
+    typing_typst_in(text, ViewMode::Split, 1000, "a\n", what);
 }
 
 #[test]

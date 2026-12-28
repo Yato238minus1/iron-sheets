@@ -1470,7 +1470,7 @@ fn t1_f7_md_split_preview_scroll_drives_editor() {
 
 #[cfg(feature = "typst")]
 #[test]
-fn t1_f7_typst_split_does_not_sync_scroll() {
+fn t1_f7_typst_split_syncs_scroll_both_ways() {
     let _env = read_env_lock();
     let fx = new_fx();
     let doc = "#set page(width: 12cm, height: 6cm, margin: 1cm)\n".to_string()
@@ -1514,18 +1514,12 @@ fn t1_f7_typst_split_does_not_sync_scroll() {
     wheel_at(&mut h, ed_c, egui::vec2(0.0, -1200.0));
     let (e1, p1) = offsets(&h);
     assert!(e1 > e0 + 100.0, "the editor scrolls: {e0} -> {e1}");
-    assert_eq!(
-        p1, p0,
-        "Typst editor scroll must not drive the preview (sync is off for .typ)"
-    );
+    assert!(p1 > p0 + 100.0, "the preview follows: {p0} -> {p1}");
 
-    wheel_at(&mut h, prev_r.center(), egui::vec2(0.0, -900.0));
+    wheel_at(&mut h, prev_r.center(), egui::vec2(0.0, 900.0));
     let (e2, p2) = offsets(&h);
-    assert!(p2 > p1 + 100.0, "the preview scrolls: {p1} -> {p2}");
-    assert_eq!(
-        e2, e1,
-        "Typst preview scroll must not drive the editor (sync is off for .typ)"
-    );
+    assert!(p2 < p1 - 100.0, "the preview scrolls back: {p1} -> {p2}");
+    assert!(e2 < e1 - 100.0, "the editor follows: {e1} -> {e2}");
 }
 
 #[test]

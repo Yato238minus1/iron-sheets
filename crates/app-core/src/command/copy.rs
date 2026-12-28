@@ -4,7 +4,7 @@ use crate::dialogs::Dialog;
 use crate::i18n::{fill, tr, trn};
 use crate::state::{AppState, CoreMut};
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use iron_sheets_core::ops;
+use iron_sheets_core::{FileKind, ops, typst_paths};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -353,8 +353,12 @@ fn landed(state: &mut CoreMut<'_>, d: Done) {
         state.modules.on_save(p);
     }
     if let Some((doc, at)) = &d.link_into {
-        let links: Vec<String> = d.copied.iter().map(|p| wiki_link(p)).collect();
-        insert_links(state, doc, *at, &links.join(" "));
+        let links: Vec<String> = d
+            .copied
+            .iter()
+            .map(|p| link_to(p, doc, &state.workspace.roots))
+            .collect();
+        insert_links(state, doc, *at, &links);
     } else if let Some(last) = d.copied.last() {
         state.tree.reveal(last);
         *state.reveal_request = Some(last.clone());
@@ -388,19 +392,22 @@ fn landed(state: &mut CoreMut<'_>, d: Done) {
 
 fn is_embed(p: &Path) -> bool {
     matches!(
-        iron_sheets_core::FileKind::from_path(p),
-        iron_sheets_core::FileKind::Image
-            | iron_sheets_core::FileKind::Svg
-            | iron_sheets_core::FileKind::D2
-            | iron_sheets_core::FileKind::Excalidraw
+        FileKind::from_path(p),
+        FileKind::Image | FileKind::Svg | FileKind::D2 | FileKind::Excalidraw
     )
 }
 
-fn wiki_link(p: &Path) -> String {
+fn link_to(p: &Path, doc: &Path, roots: &[PathBuf]) -> String {
+    if FileKind::from_path(doc) == FileKind::Typst {
+        return typst_paths::reference(p, doc, roots);
+    }
     format!("{}[[{}]]", if is_embed(p) { "!" } else { "" }, name_of(p))
 }
 
-fn original_link(p: &Path) -> String {
+fn original_link(p: &Path, doc: &Path) -> String {
+    if FileKind::from_path(doc) == FileKind::Typst {
+        return typst_paths::original(p);
+    }
     let url = p.display().to_string().replace('\\', "/");
     format!(
         "{}[{}](<{url}>)",
@@ -409,8 +416,8 @@ fn original_link(p: &Path) -> String {
     )
 }
 
-fn insert_links(state: &mut CoreMut<'_>, doc: &Path, at: usize, text: &str) {
-    if text.is_empty() {
+fn insert_links(state: &mut CoreMut<'_>, doc: &Path, at: usize, links: &[String]) {
+    if links.is_empty() {
         return;
     }
     let Some(d) = state.docs.get_mut(doc).filter(|d| !d.read_only) else {
@@ -419,8 +426,12 @@ fn insert_links(state: &mut CoreMut<'_>, doc: &Path, at: usize, text: &str) {
             .error(tr("The note is gone or read-only: link not inserted"));
     };
     let at = crate::editor::floor_boundary(&d.text, at.min(d.text.len()));
+    let mut text = links.join(" ");
+    if d.kind == FileKind::Typst {
+        text = typst_paths::placed(&d.text, at..at, &text, links.len());
+    }
     let end = at + text.len();
-    if d.apply_edit(at..at, text) {
+    if d.apply_edit(at..at, &text) {
         if let Some(t) = state.tabs.tabs.iter_mut().find(|t| t.path == doc) {
             t.pending_cursor = Some(end..end);
         }
@@ -483,8 +494,8 @@ pub(super) fn drop_external(
             copy_into(state, dir, files, CopyHow::Keep, Some((doc, at)));
         }
         Some(false) => {
-            let links: Vec<String> = files.iter().map(|p| original_link(p)).collect();
-            insert_links(state, &doc, at, &links.join(" "));
+            let links: Vec<String> = files.iter().map(|p| original_link(p, &doc)).collect();
+            insert_links(state, &doc, at, &links);
         }
         None => {
             if state.dialogs.current.is_some() {

@@ -2,6 +2,7 @@ use crate::command::{Command, asks_to_wait};
 use crate::i18n::{fill, tr, trn};
 use crate::platform::Waker;
 use crate::state::{AppState, CoreMut};
+use iron_sheets_core::FileKind;
 use iron_sheets_core::config::UpdateLinks;
 use iron_sheets_core::index::Index;
 use iron_sheets_core::ops;
@@ -91,6 +92,24 @@ const INDEX_WAIT_SHOWN: Duration = Duration::from_millis(500);
 
 const SKIPPED: &str =
     crate::tr_noop!("a link was left unchanged: the new name has # | [ ] ^ or < >");
+
+const TYPST_SKIPPED: &str = crate::tr_noop!(
+    "a path was left unchanged: it is put together at run time or its file is now in another workspace folder"
+);
+
+const TYPST_UNCLOSED: &str = crate::tr_noop!(
+    "its paths were left unchanged: a bracket, a quote, $ or ` in this note is not closed; undo, close it and move the file again"
+);
+
+fn skipped_text(note: &Path, unclosed: bool) -> String {
+    let typst = FileKind::from_path(note) == FileKind::Typst;
+    tr(match typst {
+        true if unclosed => TYPST_UNCLOSED,
+        true => TYPST_SKIPPED,
+        false => SKIPPED,
+    })
+    .into()
+}
 
 fn name_of(p: &Path) -> String {
     p.file_name()
@@ -635,7 +654,8 @@ fn update_links(state: &mut CoreMut<'_>, plan: Arc<Plan>, update: bool, mut done
                 Some(doc) if !doc.read_only => {
                     let r = relink::rewrite(&doc.text, old, &plan);
                     if r.skipped > 0 {
-                        done.failed.push((doc.path.clone(), tr(SKIPPED).into()));
+                        let why = skipped_text(old, r.unclosed);
+                        done.failed.push((doc.path.clone(), why));
                     }
                     if let Some(text) = r.text {
                         let (range, insert) = changed_range(&doc.text, &text);
@@ -666,12 +686,13 @@ fn update_links(state: &mut CoreMut<'_>, plan: Arc<Plan>, update: bool, mut done
         let results = rewrite_all(&closed, &write, &left, &*waker);
         for (old, res) in closed.iter().zip(results) {
             match res {
-                Ok((n, skipped)) => {
-                    if skipped > 0 {
-                        done.failed.push((plan.new_of(old), tr(SKIPPED).into()));
+                Ok(r) => {
+                    if r.skipped > 0 {
+                        let why = skipped_text(old, r.unclosed);
+                        done.failed.push((plan.new_of(old), why));
                     }
-                    if n > 0 {
-                        (done.links, done.notes) = (done.links + n, done.notes + 1);
+                    if r.links > 0 {
+                        (done.links, done.notes) = (done.links + r.links, done.notes + 1);
                         done.written.push(plan.new_of(old));
                     }
                 }
@@ -683,7 +704,7 @@ fn update_links(state: &mut CoreMut<'_>, plan: Arc<Plan>, update: bool, mut done
     });
 }
 
-type Rewrite = std::io::Result<(usize, usize)>;
+type Rewrite = std::io::Result<relink::Rewrite>;
 
 fn rewrite_all(
     notes: &[PathBuf],
@@ -1181,7 +1202,7 @@ mod tests {
         let notes = ["a.md", "b.md", "c.md"].map(PathBuf::from);
         let write = |p: &Path| match p.to_str() {
             Some("b.md") => panic!("odd note"),
-            _ => Ok((1, 0)),
+            _ => Ok(relink::Rewrite::default()),
         };
         let left = AtomicUsize::new(3);
         let done = rewrite_all(&notes, &write, &left, &crate::test_support::NoopWaker);

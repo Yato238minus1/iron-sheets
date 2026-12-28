@@ -43,6 +43,7 @@ unicode-normalization = "0.1.26"
 tex2typst-rs = { version = "0.4.1", default-features = false }
 
 [dev-dependencies]
+iron-sheets-core = { workspace = true }
 tiny-skia = { workspace = true }
 criterion = { workspace = true }
 
