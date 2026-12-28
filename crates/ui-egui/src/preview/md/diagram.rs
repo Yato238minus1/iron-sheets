@@ -447,6 +447,21 @@ fn token_at(line: &str, name: &str, from: usize) -> Option<usize> {
         })
 }
 
+fn before_label(line: &str) -> &str {
+    let b = line.as_bytes();
+    let single =
+        |i: &usize| b[*i] == b':' && b.get(i + 1) != Some(&b':') && (*i == 0 || b[i - 1] != b':');
+    (0..b.len()).find(single).map_or(line, |i| &line[..i])
+}
+
+fn is_message(arrow: &str) -> bool {
+    let a = arrow.trim();
+    a.contains('-')
+        && a.starts_with(['-', '<', '(', '/', '\\', '|'])
+        && a.chars().all(|c| "-<>()|/\\x+ ".contains(c))
+        && a.match_indices('x').all(|(i, _)| a[..i].ends_with('-'))
+}
+
 pub fn edge_lines<'a>(
     src: &str,
     edges: impl Iterator<Item = (&'a str, &'a str)>,
@@ -455,6 +470,15 @@ pub fn edge_lines<'a>(
         .lines()
         .map(|l| l.split("%%").next().unwrap_or(""))
         .collect();
+    let kind = |k: &[&str]| {
+        lines
+            .iter()
+            .any(|l| k.iter().any(|k| l.trim_start().starts_with(k)))
+    };
+    let (flow, sequence) = (
+        kind(&["flowchart", "graph", "swimlane", "architecture"]),
+        kind(&["sequenceDiagram"]),
+    );
     let mut used: Vec<(usize, &str, &str)> = Vec::new();
     edges
         .map(|(from, to)| {
@@ -463,13 +487,19 @@ pub fn edge_lines<'a>(
                 if used.contains(&(n, from, to)) {
                     return None;
                 }
+                let l = if flow { l } else { before_label(l) };
+                if sequence {
+                    let (start, l) = (l.len() - l.trim_start().len(), l.trim());
+                    return is_message(l.strip_prefix(from)?.strip_suffix(to)?)
+                        .then_some((n, start..start + l.len()));
+                }
                 let a = token_at(l, from, 0)?;
                 let b = token_at(l, to, a + from.len())?;
                 let mid = &l[a + from.len()..b];
-                ["--", "==", "-.", "~~"]
+                let arrow = ["--", "==", "-.", "~~", "->"]
                     .iter()
-                    .any(|t| mid.contains(t))
-                    .then_some((n, a..b + to.len()))
+                    .any(|t| mid.contains(t));
+                (arrow || !flow && mid.contains("..")).then_some((n, a..b + to.len()))
             });
             if let Some((n, _)) = &hit {
                 used.push((*n, from, to));
@@ -727,6 +757,57 @@ mod tests {
         let spans = edge_lines(src, edges[..3].iter().copied());
         assert_eq!(spans[0], Some((1, 2..16)));
         assert_eq!(spans[2], Some((3, 2..18)));
+        let seq = "sequenceDiagram\n  A->>B: hi\n  B-)A: late\n  A->>+B: again\n";
+        let edges = [("A", "B"), ("B", "A"), ("A", "B")];
+        let got: Vec<_> = edge_lines(seq, edges.into_iter())
+            .into_iter()
+            .map(|e| e.map(|(n, _)| n))
+            .collect();
+        assert_eq!(got, [Some(1), Some(2), Some(3)]);
+        let at = |src: &str, e: &[(&'static str, &'static str)]| -> Vec<_> {
+            let v = edge_lines(src, e.iter().copied());
+            v.into_iter().map(|e| e.map(|(n, _)| n)).collect()
+        };
+        assert_eq!(
+            at(
+                "sequenceDiagram\n  Alice->>Bob: ask Carol\n  Alice->>Carol: hello\n  Ax-->>B: no\n  A-xB: lost\n  A->>-B: end\n  A -->> B: x",
+                &[
+                    ("Alice", "Carol"),
+                    ("Alice", "Bob"),
+                    ("A", "B"),
+                    ("A", "B"),
+                    ("A", "B")
+                ],
+            ),
+            [Some(2), Some(1), Some(4), Some(5), Some(6)]
+        );
+        assert_eq!(
+            at(
+                "stateDiagram-v2\n  A:::hot --> B: then C\n  A --> C\n",
+                &[("A", "C"), ("A", "B")]
+            ),
+            [Some(2), Some(1)]
+        );
+        assert_eq!(
+            [
+                at(
+                    "architecture-beta\n  service db(database)[Database]\n  db:L -- R:server\n",
+                    &[("db", "server")]
+                ),
+                at("swimlane-beta\n  A[x: y] --> C\n", &[("A", "C")]),
+                at(
+                    "classDiagram\n  A ..> B : uses\n  B .. C\n  C ..|> D\n",
+                    &[("A", "B"), ("B", "C"), ("C", "D")]
+                ),
+                at("erDiagram\n  A }|..|{ B : x\n", &[("A", "B")]),
+            ],
+            [
+                vec![Some(2)],
+                vec![Some(1)],
+                vec![Some(1), Some(2), Some(3)],
+                vec![Some(1)]
+            ]
+        );
     }
 
     #[test]

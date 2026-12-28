@@ -4,7 +4,7 @@ use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-const VERSION: &str = "iron-sheets-mermaid-6 mermaid-rs-renderer-0.3.1";
+const VERSION: &str = "iron-sheets-mermaid-8 merman-0.13.1";
 const MAX_FILES: usize = 400;
 const MAX_BYTES: u64 = 200 << 20;
 
@@ -139,6 +139,11 @@ fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
     for _ in 0..n {
         boards.push(r.str()?);
     }
+    let n = r.u32()? as usize;
+    let mut notes = Vec::with_capacity(n.min(1024));
+    for _ in 0..n {
+        notes.push(r.str()?);
+    }
     let png = image::load_from_memory_with_format(r.0, image::ImageFormat::Png)
         .ok()?
         .into_rgba8();
@@ -156,6 +161,7 @@ fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
             flows,
             motions,
             boards,
+            notes,
         }),
     })
 }
@@ -246,9 +252,11 @@ fn store_to(dir: &Path, job: &Job, r: &Rendered) -> Option<()> {
         put_f32(&mut b, m.travel);
         put_f32(&mut b, m.period);
     }
-    b.extend_from_slice(&(r.text.boards.len() as u32).to_le_bytes());
-    for s in &r.text.boards {
-        put_str(&mut b, s);
+    for list in [&r.text.boards, &r.text.notes] {
+        b.extend_from_slice(&(list.len() as u32).to_le_bytes());
+        for s in list {
+            put_str(&mut b, s);
+        }
     }
     let [w, h] = r.image.resolution();
     let rgba: Vec<u8> = r
@@ -377,7 +385,7 @@ mod tests {
         ));
         let job = Job {
             syntax: super::super::mermaid::Syntax::Mermaid,
-            source: "flowchart LR\n A[x] -->B\n click A \"https://a.b\"".into(),
+            source: "flowchart LR\n A[fa:fa-car x] -->B\n click A \"https://a.b\"".into(),
             dark: true,
             w_pts: 640.0,
             ppp: 2.0,
@@ -410,6 +418,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(key(&c.text), key(&r.text));
+        assert_eq!((&c.text.notes, 1), (&r.text.notes, r.text.notes.len()));
         assert!(!r.text.edges.is_empty() && c.text.edges == r.text.edges);
         assert!(
             c.text.labels.iter().any(|l| l.link.is_some())

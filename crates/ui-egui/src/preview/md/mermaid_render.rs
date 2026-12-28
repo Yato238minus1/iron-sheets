@@ -1,9 +1,10 @@
 use super::mermaid::{
     DiagramText, Edge, Fail, Flow, Job, Label, Link, Motion, Rendered, Syntax, fail,
 };
+use super::mermaid_svg::Node;
 use super::svgfonts::fonts;
 use egui::ColorImage;
-use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::tiny_skia::{Color, Pixmap, Transform};
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -88,36 +89,24 @@ struct NodeBox {
     rect: egui::Rect,
 }
 
-fn node_boxes(
-    g: &mermaid_rs_renderer::ir::Graph,
-    layout: &mermaid_rs_renderer::layout::Layout,
-) -> Vec<NodeBox> {
-    let mut v = Vec::new();
-    for (id, node) in &g.nodes {
-        let Some(n) = layout.nodes.get(id) else {
-            continue;
-        };
-        let label = norm(&node.label);
-        let link = if let Some(l) = g.node_links.get(id) {
-            safe_url(&l.url).then(|| Link::Url(l.url.trim().to_string()))
-        } else if g
-            .node_classes
-            .get(id)
-            .is_some_and(|c| c.iter().any(|c| c == "internal-link"))
-            && !label.is_empty()
-        {
-            Some(Link::Note(label.clone()))
-        } else {
-            None
-        };
-        v.push(NodeBox {
-            id: id.clone(),
-            label,
-            link,
-            rect: egui::Rect::from_min_size(egui::pos2(n.x, n.y), egui::vec2(n.width, n.height)),
-        });
-    }
-    v
+fn node_boxes(nodes: Vec<Node>) -> Vec<NodeBox> {
+    nodes
+        .into_iter()
+        .map(|n| {
+            let label = norm(&n.label);
+            let link = match n.url {
+                Some(u) => safe_url(&u).then(|| Link::Url(u.trim().to_string())),
+                None => (n.internal && !label.is_empty()).then(|| Link::Note(label.clone())),
+            };
+            let [x, y, w, h] = n.rect;
+            NodeBox {
+                id: n.id,
+                label,
+                link,
+                rect: egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)),
+            }
+        })
+        .collect()
 }
 
 fn collect_labels(
@@ -227,68 +216,15 @@ fn content_bounds(tree: &resvg::usvg::Tree) -> Option<resvg::usvg::Rect> {
 
 type Edges = (Vec<Edge>, Vec<Option<egui::Pos2>>);
 
-fn edges(layout: &mermaid_rs_renderer::layout::Layout) -> Edges {
-    layout
-        .edges
-        .iter()
-        .filter(|e| e.points.len() >= 2)
+fn edges(v: Vec<super::mermaid_svg::Edge>) -> Edges {
+    let pos = |(x, y)| egui::pos2(x, y);
+    v.into_iter()
         .map(|e| {
-            (
-                Edge {
-                    from: e.from.clone(),
-                    to: e.to.clone(),
-                    points: e.points.iter().map(|&(x, y)| egui::pos2(x, y)).collect(),
-                },
-                e.label
-                    .as_ref()
-                    .and(e.label_anchor)
-                    .map(|(x, y)| egui::pos2(x, y)),
-            )
+            let points = e.points.into_iter().map(pos).collect();
+            let (from, to) = (e.from, e.to);
+            (Edge { from, to, points }, e.label.map(pos))
         })
         .unzip()
-}
-
-struct Deco<'a> {
-    title: Option<&'a str>,
-    theme: &'a mermaid_rs_renderer::Theme,
-}
-
-fn xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-fn titled(
-    svg: &str,
-    tree: &resvg::usvg::Tree,
-    title: &str,
-    theme: &mermaid_rs_renderer::Theme,
-) -> Option<String> {
-    let b = content_bounds(tree)?;
-    let size = theme.font_size * 1.25;
-    let text = format!(
-        "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-family=\"{}\" font-size=\"{size}\" font-weight=\"bold\" fill=\"{}\">{}</text>",
-        b.x() + b.width() / 2.0,
-        b.y() - size * 0.8,
-        xml(&theme.font_family),
-        xml(&theme.text_color),
-        xml(title),
-    );
-    let end = svg.rfind("</svg>")?;
-    Some(format!("{}{text}{}", &svg[..end], &svg[end..]))
-}
-
-fn hex_color(s: &str) -> Option<resvg::tiny_skia::Color> {
-    let h = s.trim().strip_prefix('#')?;
-    let v = |i: usize, n: usize| u8::from_str_radix(h.get(i..i + n)?, 16).ok();
-    let (r, g, b) = match h.len() {
-        3 | 4 => (v(0, 1)? * 17, v(1, 1)? * 17, v(2, 1)? * 17),
-        6 | 8 => (v(0, 2)?, v(2, 2)?, v(4, 2)?),
-        _ => return None,
-    };
-    Some(resvg::tiny_skia::Color::from_rgba8(r, g, b, 255))
 }
 
 fn flatten(path: &resvg::tiny_skia::Path, ts: Transform) -> Vec<Vec<egui::Pos2>> {
@@ -451,25 +387,15 @@ fn motions(tree: &resvg::usvg::Tree, icons: &[[f32; 2]]) -> Vec<Motion> {
 fn rasterise(
     svg: &str,
     fonts: Arc<resvg::usvg::fontdb::Database>,
-    (job, deco): (&Job, Option<Deco>),
+    (job, background): (&Job, Option<Color>),
     (nodes, (mut edges, anchors)): (&[NodeBox], Edges),
-    (speeds, icons, boards): (&[f32], &[[f32; 2]], Vec<String>),
+    (speeds, icons, [boards, notes]): (&[f32], &[[f32; 2]], [Vec<String>; 2]),
 ) -> Result<Rendered, String> {
     let opts = usvg_options(fonts);
-    let mut tree = resvg::usvg::Tree::from_str(svg, &opts).map_err(|e| e.to_string())?;
-    let pad_of = |b: resvg::usvg::Rect| b.x().min(b.y()).max(0.0);
-    let pad = content_bounds(&tree).map(pad_of);
-    if let Some(Deco {
-        title: Some(t),
-        theme,
-    }) = &deco
-        && let Some(svg) = titled(svg, &tree, t, theme)
-    {
-        tree = resvg::usvg::Tree::from_str(&svg, &opts).map_err(|e| e.to_string())?;
-    }
-    let (ox, oy, nw, nh) = match content_bounds(&tree) {
+    let tree = resvg::usvg::Tree::from_str(svg, &opts).map_err(|e| e.to_string())?;
+    let (ox, oy, nw, nh) = match content_bounds(&tree).filter(|_| background.is_none()) {
         Some(b) => {
-            let pad = pad.unwrap_or_else(|| pad_of(b));
+            let pad = b.x().min(b.y()).max(0.0);
             (
                 b.x() - pad,
                 b.y() - pad,
@@ -496,7 +422,7 @@ fn rasterise(
     };
     let (pw, ph) = ((nw * scale).ceil() as u32, (nh * scale).ceil() as u32);
     let mut pm = Pixmap::new(pw.max(1), ph.max(1)).ok_or("diagram too large")?;
-    if let Some(c) = deco.and_then(|d| hex_color(&d.theme.background)) {
+    if let Some(c) = background {
         pm.fill(c);
     }
     resvg::render(
@@ -530,6 +456,7 @@ fn rasterise(
         flows,
         motions,
         boards,
+        notes,
     });
     Ok(Rendered {
         dims: [nw.ceil() as u32, nh.ceil() as u32],
@@ -538,189 +465,14 @@ fn rasterise(
     })
 }
 
-struct Front {
-    title: Option<String>,
-    config: Option<serde_json::Value>,
-}
-
-fn front_matter(src: &str) -> Front {
-    let mut lines = src.lines().skip_while(|l| l.trim().is_empty());
-    let mut yaml = String::new();
-    let closed = lines.next().is_some_and(|l| l.trim() == "---")
-        && lines.any(|l| {
-            let end = l.trim() == "---";
-            if !end {
-                yaml.push_str(l);
-                yaml.push('\n');
-            }
-            end
-        });
-    let v: serde_json::Value = if closed {
-        serde_yaml::from_str(&yaml).unwrap_or_default()
-    } else {
-        serde_json::Value::Null
-    };
-    Front {
-        title: v
-            .get("title")
-            .and_then(|t| t.as_str())
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string),
-        config: v.get("config").cloned(),
-    }
-}
-
-fn apply_config(
-    c: &serde_json::Value,
-    theme: &mut mermaid_rs_renderer::Theme,
-    layout: &mut mermaid_rs_renderer::LayoutConfig,
-) {
-    if let Some(t) = c
-        .get("theme")
-        .and_then(|t| t.as_str())
-        .and_then(mermaid_rs_renderer::Theme::from_name)
-    {
-        *theme = t;
-    }
-    if let Some(v) = c.get("themeVariables") {
-        let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
-        for (k, f) in [
-            ("primaryColor", &mut theme.primary_color),
-            ("primaryTextColor", &mut theme.primary_text_color),
-            ("primaryBorderColor", &mut theme.primary_border_color),
-            ("lineColor", &mut theme.line_color),
-            ("secondaryColor", &mut theme.secondary_color),
-            ("tertiaryColor", &mut theme.tertiary_color),
-            ("textColor", &mut theme.text_color),
-            ("background", &mut theme.background),
-            ("edgeLabelBackground", &mut theme.edge_label_background),
-            ("clusterBkg", &mut theme.cluster_background),
-            ("clusterBorder", &mut theme.cluster_border),
-            ("fontFamily", &mut theme.font_family),
-        ] {
-            if let Some(x) = s(k) {
-                *f = x;
-            }
-        }
-        if let Some(px) = v.get("fontSize").and_then(|x| {
-            x.as_f64()
-                .or_else(|| x.as_str()?.trim_end_matches("px").parse().ok())
-        }) {
-            theme.font_size = (px as f32).clamp(6.0, 48.0);
-        }
-    }
-    let f = c.get("flowchart");
-    let num = |k: &str| f?.get(k)?.as_f64().map(|x| (x as f32).clamp(4.0, 400.0));
-    if let Some(n) = num("nodeSpacing") {
-        layout.node_spacing = n;
-    }
-    if let Some(n) = num("rankSpacing") {
-        layout.rank_spacing = n;
-    }
-}
-
-fn layout_graph(
-    g: &mermaid_rs_renderer::ir::Graph,
-    theme: &mermaid_rs_renderer::Theme,
-    config: &mermaid_rs_renderer::LayoutConfig,
-) -> mermaid_rs_renderer::layout::Layout {
-    use mermaid_rs_renderer::ir::{DiagramKind, EdgeStyle};
-    let dotted =
-        g.kind == DiagramKind::Flowchart && g.edges.iter().any(|e| e.style == EdgeStyle::Dotted);
-    if !dotted {
-        let mut l = mermaid_rs_renderer::compute_layout(g, theme, config);
-        tidy_edges(&mut l, g);
-        return l;
-    }
-    let mut solid = g.clone();
-    for e in &mut solid.edges {
-        if e.style == EdgeStyle::Dotted {
-            e.style = EdgeStyle::Solid;
-        }
-    }
-    let mut l = mermaid_rs_renderer::compute_layout(&solid, theme, config);
-    if l.edges.len() == g.edges.len() {
-        for (le, ge) in l.edges.iter_mut().zip(&g.edges) {
-            if ge.style == EdgeStyle::Dotted && le.from == ge.from && le.to == ge.to {
-                le.style = EdgeStyle::Dotted;
-            }
-        }
-    }
-    tidy_edges(&mut l, g);
-    l
-}
-
-fn tidy_edges(l: &mut mermaid_rs_renderer::layout::Layout, g: &mermaid_rs_renderer::ir::Graph) {
-    use mermaid_rs_renderer::ir::{DiagramKind, Direction};
-    if g.kind != DiagramKind::Flowchart {
-        return;
-    }
-    let (vertical, sign) = match g.direction {
-        Direction::TopDown => (true, 1.0),
-        Direction::BottomTop => (true, -1.0),
-        Direction::LeftRight => (false, 1.0),
-        Direction::RightLeft => (false, -1.0),
-    };
-    let main = |p: (f32, f32)| if vertical { p.1 } else { p.0 };
-    let at = |m: f32, c: f32| if vertical { (c, m) } else { (m, c) };
-    for e in &mut l.edges {
-        let (Some(a), Some(b)) = (l.nodes.get(&e.from), l.nodes.get(&e.to)) else {
-            continue;
-        };
-        let span = |n: &mermaid_rs_renderer::layout::NodeLayout| {
-            if vertical {
-                (n.y, n.y + n.height, n.x + n.width / 2.0)
-            } else {
-                (n.x, n.x + n.width, n.y + n.height / 2.0)
-            }
-        };
-        let ((a0, a1, ac), (b0, b1, bc)) = (span(a), span(b));
-        let (from, to) = if sign > 0.0 { (a1, b0) } else { (a0, b1) };
-        let back = e
-            .points
-            .windows(2)
-            .any(|w| (main(w[1]) - main(w[0])) * sign < -1.0);
-        if (to - from) * sign < 8.0 || !back {
-            continue;
-        }
-        let mid = (from + to) / 2.0;
-        e.points = if (ac - bc).abs() < 1.0 {
-            vec![at(from, ac), at(to, ac)]
-        } else {
-            vec![at(from, ac), at(mid, ac), at(mid, bc), at(to, bc)]
-        };
-        if e.label_anchor.is_some() {
-            e.label_anchor = Some(at(mid, (ac + bc) / 2.0));
-        }
-    }
-}
-
 fn render_now(job: &Job, fonts: Arc<resvg::usvg::fontdb::Database>) -> Result<Rendered, String> {
-    let mut theme = if job.dark {
-        mermaid_rs_renderer::Theme::dark()
-    } else {
-        mermaid_rs_renderer::Theme::modern()
-    };
-    let mut config = mermaid_rs_renderer::LayoutConfig::default();
-    let front = front_matter(&job.source);
-    let parsed =
-        mermaid_rs_renderer::parse_mermaid_strict(&job.source).map_err(|e| e.to_string())?;
-    for c in [&front.config, &parsed.init_config].into_iter().flatten() {
-        apply_config(c, &mut theme, &mut config);
-    }
-    let layout = layout_graph(&parsed.graph, &theme, &config);
-    let svg = mermaid_rs_renderer::render_svg(&layout, &theme, &config);
-    let deco = Deco {
-        title: front.title.as_deref(),
-        theme: &theme,
-    };
+    let s = super::mermaid_svg::scene(&job.source, job.dark, fonts.clone(), TIMEOUT)?;
     rasterise(
-        &svg,
+        &s.svg,
         fonts,
-        (job, Some(deco)),
-        (&node_boxes(&parsed.graph, &layout), edges(&layout)),
-        (&[], &[], vec![]),
+        (job, s.background),
+        (&node_boxes(s.nodes), edges(s.edges)),
+        (&[], &[], [vec![], s.notes]),
     )
 }
 
@@ -736,7 +488,7 @@ fn render_d2(
         fonts,
         (job, None),
         (&[], (vec![], vec![])),
-        (&d.speeds, &d.icons, d.boards),
+        (&d.speeds, &d.icons, [d.boards, vec![]]),
     )
 }
 
@@ -1037,12 +789,9 @@ mod tests {
             plain.image.pixels()[0],
             "forest is a light theme"
         );
-        let f = front_matter("---\ntitle: x\n---\nflowchart LR\n");
-        assert_eq!(f.title.as_deref(), Some("x"));
-        assert!(front_matter("flowchart LR\n---\n").title.is_none());
-        let odd = "---\ntitle: a <b> & \"c\"\nconfig:\n  themeVariables:\n    fontFamily: 'x\" onload=\"y'\n---\nflowchart LR\n  A --> B\n";
+        let odd = "---\ntitle: a < b & \"c\"\nconfig:\n  themeVariables:\n    fontFamily: 'x\" onload=\"y'\n---\nflowchart LR\n  A --> B\n";
         let r = render(&job(odd)).expect("odd theme values still render");
-        assert!(r.text.labels.iter().any(|l| l.text == "a <b> & \"c\""));
+        assert!(r.text.labels.iter().any(|l| l.text == "a < b & \"c\""));
     }
 
     #[test]
@@ -1107,7 +856,7 @@ mod tests {
                 fonts(),
                 (&job(""), None),
                 (&[], (vec![], vec![])),
-                (&[], &[], vec![])
+                (&[], &[], [vec![], vec![]])
             )
             .is_ok()
         );
@@ -1498,7 +1247,7 @@ mod tests {
                     fonts(),
                     (&j, None),
                     (&[], (vec![], vec![])),
-                    (&d.speeds, &d.icons, d.boards),
+                    (&d.speeds, &d.icons, [d.boards, vec![]]),
                 )
                 .unwrap();
                 let b = t.elapsed().as_secs_f64() * 1e3;
@@ -1527,6 +1276,372 @@ mod tests {
             "flowchart LR\n A-->B\n B-->C[Done]",
         ] {
             assert_eq!(texts(b), texts(&format!("{b}\n")), "{b:?}");
+        }
+    }
+
+    fn label(t: &DiagramText, s: &str) -> egui::Rect {
+        let l = t.labels.iter().find(|l| l.text == s);
+        l.unwrap_or_else(|| panic!("{s:?} in {:?}", t.labels)).rect
+    }
+
+    #[test]
+    fn every_message_of_a_sequence_diagram_is_drawn() {
+        let src = "sequenceDiagram\n  A->>B: solid\n  B-->>A: dotted\n  A-)B: async\n  B--)A: late\n  A-xB: lost\n  A<<->>B: both\n";
+        let t = render(&job(src)).unwrap().text;
+        let mut y = 0.0;
+        for m in ["solid", "dotted", "async", "late", "lost", "both"] {
+            let r = label(&t, m);
+            assert!(r.min.y > y, "{m} is below the message before it");
+            y = r.min.y;
+        }
+        let ends: Vec<_> = t
+            .edges
+            .iter()
+            .map(|e| (e.from.as_str(), e.to.as_str()))
+            .collect();
+        let (ab, ba) = (("A", "B"), ("B", "A"));
+        assert_eq!(ends, [ab, ba, ab, ba, ab, ab]);
+        for e in &t.edges {
+            let right = e.points[e.points.len() - 1].x > e.points[0].x;
+            assert_eq!(right, e.from == "A", "{e:?} runs to its receiver");
+        }
+    }
+
+    #[test]
+    fn common_syntax_is_not_rejected() {
+        for (src, want) in [
+            ("sequenceDiagram\n  A->>+B: go\n  B-->>-A: done\n", "done"),
+            (
+                "sequenceDiagram\n  A->>B: hi\n  create participant C\n  B->>C: new\n",
+                "new",
+            ),
+            (
+                "classDiagram\n  class Shape {\n    <<interface>>\n    +draw() void\n  }\n",
+                "Shape",
+            ),
+            (
+                "flowchart LR\n  A@{ shape: diam, label: \"Pick\" } --> B\n",
+                "Pick",
+            ),
+            (
+                "---\nconfig:\n  look: handDrawn\n---\nflowchart LR\n  A[Sketch] --> B\n",
+                "Sketch",
+            ),
+            (
+                "---\nconfig:\n  layout: elk\n---\nflowchart LR\n  A[Elk] --> B\n",
+                "Elk",
+            ),
+            ("flowchart-elk LR\n  A[Old elk] --> B\n", "Old elk"),
+        ] {
+            let t = render(&job(src)).unwrap_or_else(|e| panic!("{src}: {}", e.msg));
+            label(&t.text, want);
+        }
+    }
+
+    #[test]
+    fn what_is_not_drawn_is_named() {
+        let mut wrong = Vec::new();
+        for (src, want) in [
+            (
+                "flowchart TD\n  B[fa:fa-car Car] --> C\n",
+                &["fa:fa-car"][..],
+            ),
+            (
+                "flowchart TD\n  A@{ img: \"https://a.b/c.png\", label: \"P\" } --> C\n",
+                &["https://a.b/c.png"],
+            ),
+            (
+                "flowchart TD\n  A@{ icon: \"fa:user\", label: \"P\" } --> C\n",
+                &["fa:user"],
+            ),
+            (
+                "flowchart TD\n  A[\"<img src='x.png' /> hi\"] --> C\n",
+                &["<img src='x.png' />"],
+            ),
+            (
+                "mindmap\n  root((m))\n    X\n    ::icon(fa fa-book)\n",
+                &["fa fa-book"],
+            ),
+            (
+                "---\ntitle: T\n---\ngitGraph\n  commit id: \"1\"\n  commit id: \"1\"\n",
+                &["commit id: \"1\""],
+            ),
+            (
+                "flowchart LR\n  subgraph one\n    a\n  end\n  subgraph two\n    a\n    b\n  end\n",
+                &["a (two)"],
+            ),
+            (
+                "classDiagram\n  class Dog {\n    name\n  }\n  Animal <|-- Dog\n  Dog\n  Duck\n",
+                &["Duck"],
+            ),
+            (
+                "C4Dynamic\n  Person(a, \"A\")\n  System(b, \"B\")\n  Rel(a, b, \"first\")\n  Rel(a, b, \"second\")\n",
+                &["Rel(a, b, \"first\")"],
+            ),
+            (
+                "sequenceDiagram\n  participant A\n  link A: Docs @ https://a.b/c\n  A->>A: self\n",
+                &["A: Docs"],
+            ),
+            (
+                "flowchart\n  %% fa:fa-car\n  A --> B\n  style Q fill:#f00\n",
+                &[],
+            ),
+            ("sequenceDiagram\n  A->>B: use fa:fa-car\n", &[]),
+            (
+                "C4Dynamic\n  Person(a, \"A\")\n  System(b, \"B\")\n  Rel(a, b, \"first\")\n  Rel(b, a, \"back\")\n",
+                &[],
+            ),
+            ("architecture-beta\n  service db(database)[Database]\n", &[]),
+            (
+                "sequenceDiagram\n  participant A\n  Link A: Docs @ https://a.b/c\n  A->>A: self\n",
+                &["A: Docs"],
+            ),
+            (
+                "sequenceDiagram\n  link ->> B: hi\n  links ->> B: hi\n",
+                &[],
+            ),
+            (
+                "C4Context\n  Person(a, \"A\")\n  System(b, \"B\")\n  Rel(a, b, \"first\")\n  Rel_Back(a, b, \"second\")\n",
+                &["Rel(a, b, \"first\")"],
+            ),
+            (
+                "flowchart LR\n  subgraph one\n    a\n  end\n  subgraph two\n    b --> a\n    a --> b\n    b --> a[Text]\n  end\n",
+                &[],
+            ),
+            (
+                "flowchart LR\n  subgraph one\n    a\n  end\n  subgraph My group\n    a:::hot\n    b\n  end\n  subgraph x[Third one]\n    a[Text]\n  end\n",
+                &["a (My group)", "a (Third one)"],
+            ),
+            (
+                "sequenceDiagram\n  A->>B: <img src='x.png' /> hi\n  Note over A: <img src='y.png'>\n",
+                &[],
+            ),
+            ("pie\n  \"<img src='x.png' /> hi\" : 1\n", &[]),
+            (
+                "classDiagram\n  A --> B : <img src='x.png' /> hi\n",
+                &["<img src='x.png' />"],
+            ),
+            (
+                "stateDiagram-v2\n  A --> B : <img src='x.png' /> hi\n",
+                &["<img src='x.png' />"],
+            ),
+        ] {
+            let got = &render(&job(src)).unwrap().text.notes;
+            if got != want {
+                wrong.push(format!("{src}{got:?} instead of {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    #[test]
+    fn links_open_the_address_as_written() {
+        let link = |src: &str| {
+            let t = render(&job(src)).unwrap().text;
+            t.labels
+                .iter()
+                .find(|l| l.text == "Go")
+                .unwrap()
+                .link
+                .clone()
+        };
+        for u in [
+            "https://a.b/?q=x%26y",
+            "https://a.b/C%23?next=https%3A%2F%2Fc.d%3Fe%3D1%26f",
+            "C%23.md",
+            "Notes\\new.md",
+        ] {
+            for src in [
+                format!("flowchart LR\n  Go --> B\n  click Go \"{u}\"\n"),
+                format!("classDiagram\n  class Go\n  link Go \"{u}\"\n"),
+                format!("stateDiagram-v2\n  Go --> B\n  click Go href \"{u}\"\n"),
+            ] {
+                assert_eq!(link(&src), Some(Link::Url(u.into())), "{src}");
+            }
+        }
+        for u in [
+            "javascript:alert(1)",
+            " JavaScript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,x",
+        ] {
+            assert_eq!(
+                link(&format!("flowchart LR\n  Go --> B\n  click Go \"{u}\"\n")),
+                None,
+                "{u}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_transparent_background_stays_transparent_and_uncropped() {
+        let pixel = |c: &str| {
+            let r = render(&job(&format!(
+                "%%{{init: {{\"themeVariables\": {{\"background\": \"{c}\"}}}}}}%%\nflowchart LR\n  A --> B\n"
+            )))
+            .unwrap();
+            (r.image.pixels()[0].to_array(), r.dims)
+        };
+        let opaque = pixel("#102030");
+        assert_eq!(opaque.0, [0x10, 0x20, 0x30, 255]);
+        assert_eq!(pixel("transparent"), ([0, 0, 0, 0], opaque.1));
+        assert_eq!(pixel("#ff000080").0, [128, 0, 0, 128]);
+    }
+
+    #[test]
+    fn a_formula_in_a_note_link_keeps_its_name() {
+        let t = render(&job(
+            "flowchart LR\n  A[\"My $$x$$\"] --> B\n  class A internal-link\n",
+        ))
+        .unwrap()
+        .text;
+        assert_eq!(t.labels[0].link, Some(Link::Note("My $$x$$".into())));
+    }
+
+    #[test]
+    fn start_and_end_arrows_of_a_state_diagram_find_their_lines() {
+        let src = "stateDiagram-v2\n  my_start --> B: to C\n  [*] --> my_start\n  B --> [*]\n  my_start --> C\n  state D {\n    [*] --> d\n  }\n";
+        let t = render(&job(src)).unwrap().text;
+        let ends: Vec<_> = t.edges.iter().map(|e| (&*e.from, &*e.to)).collect();
+        let lines = super::super::diagram::edge_lines(src, ends.iter().copied());
+        let mut got: Vec<_> = lines
+            .into_iter()
+            .zip(ends)
+            .map(|(l, (from, to))| (l.map(|l| l.0), from, to))
+            .collect();
+        got.sort();
+        let want = [
+            (Some(1), "my_start", "B"),
+            (Some(2), "[*]", "my_start"),
+            (Some(3), "B", "[*]"),
+            (Some(4), "my_start", "C"),
+            (Some(6), "[*]", "d"),
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn class_and_state_links_are_followed() {
+        for (src, name) in [
+            (
+                "classDiagram\n  class Shape\n  link Shape \"https://a.b/c\"\n",
+                "Shape",
+            ),
+            (
+                "stateDiagram-v2\n  Idle --> Run\n  click Idle href \"https://a.b/c\"\n",
+                "Idle",
+            ),
+        ] {
+            let t = render(&job(src)).unwrap().text;
+            let l = t.labels.iter().find(|l| l.text == name).unwrap();
+            assert_eq!(l.link, Some(Link::Url("https://a.b/c".into())), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_longer_edge_pushes_its_target_further() {
+        let t = render(&job("flowchart TD\n  A --> B\n  A ----> C\n"))
+            .unwrap()
+            .text;
+        let (b, c) = (label(&t, "B"), label(&t, "C"));
+        assert!(c.min.y > b.max.y + 20.0, "B {b:?} C {c:?}");
+    }
+
+    #[test]
+    fn a_syntax_error_names_its_line() {
+        let e = render(&job("flowchart TD\n  A --> B\n  B --> [[\n")).unwrap_err();
+        assert!(e.msg.starts_with("line 3: "), "{}", e.msg);
+        let e = render(&job(
+            "---\ntitle: x\n---\nsequenceDiagram\n  A->>B: hi\n  ???\n",
+        ));
+        let e = e.unwrap_err();
+        assert!(e.msg.starts_with("line 6: "), "{}", e.msg);
+    }
+
+    #[test]
+    fn theme_variables_and_spacing_are_honoured() {
+        let color = |src: &str, c: [u8; 3]| {
+            let img = render(&job(src)).unwrap().image;
+            img.pixels()
+                .iter()
+                .filter(|p| p.to_array()[..3] == c)
+                .count()
+                > 200
+        };
+        let body = "flowchart LR\n  A[One] --> B[Two]\n";
+        let front = "---\nconfig:\n  themeVariables:\n    mainBkg: '#12ab34'\n---\n";
+        let init = "%%{init: {\"themeVariables\": {\"mainBkg\": \"#12ab34\"}}}%%\n";
+        let primary = front.replace("mainBkg", "primaryColor");
+        for head in [front, init, &primary] {
+            assert!(
+                color(&format!("{head}{body}"), [0x12, 0xab, 0x34]),
+                "{head}"
+            );
+        }
+        let gap = |n: u32| {
+            let src = format!("---\nconfig:\n  flowchart:\n    rankSpacing: {n}\n---\n{body}");
+            let t = render(&job(&src)).unwrap().text;
+            label(&t, "Two").min.x - label(&t, "One").max.x
+        };
+        assert!(gap(160) > gap(40) + 60.0, "{} {}", gap(160), gap(40));
+    }
+
+    #[test]
+    fn hostile_diagrams_end_in_time_without_a_crash() {
+        let dense: String = (0..1900)
+            .map(|i| format!("  n{} --> n{}\n", i * 7 % 400, i * 13 % 397))
+            .collect();
+        let nested = format!(
+            "flowchart TD\n{}{}",
+            "subgraph\n".repeat(900),
+            "end\n".repeat(900)
+        );
+        let deep: String = (1..300)
+            .map(|i| format!("{}n{i}\n", " ".repeat(i)))
+            .collect();
+        for (name, src, want) in [
+            (
+                "dense",
+                format!("flowchart TD\n{dense}"),
+                "max_layout_work_units",
+            ),
+            ("nested", nested, "max_model_nesting_depth"),
+            (
+                "brackets",
+                format!("flowchart TD\n A{}", "[".repeat(50_000)),
+                "line 2: ",
+            ),
+            (
+                "long label",
+                format!("flowchart TD\n A[{}]", "x".repeat(60_000)),
+                "drawn",
+            ),
+            (
+                "mindmap",
+                format!("mindmap\n{deep}"),
+                "max_model_nesting_depth",
+            ),
+            (
+                "binary",
+                "flowchart TD\n A\u{0}\u{202e}\u{fffd}-->\u{1f600}".into(),
+                "line 2: ",
+            ),
+            (
+                "wide gantt",
+                "gantt\n dateFormat YYYY\n a :0001, 9999\n".into(),
+                "drawn",
+            ),
+        ] {
+            let t = std::time::Instant::now();
+            let r = render(&job(&src));
+            let what = r.map_or_else(|e| e.msg, |r| format!("drawn {:?}", r.dims));
+            eprintln!(
+                "{name}: {:?} {}",
+                t.elapsed(),
+                what.lines().next().unwrap_or_default()
+            );
+            assert!(t.elapsed() < TIMEOUT + Duration::from_secs(2), "{name}");
+            assert!(what.contains(want), "{name}: {what}");
         }
     }
 }

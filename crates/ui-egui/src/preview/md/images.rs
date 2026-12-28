@@ -1367,6 +1367,7 @@ mod tests {
             flows: vec![],
             motions: vec![],
             boards: vec![],
+            notes: vec![],
         }));
         let _ = c.tx.send(Msg::Done(
             "mermaid:a".into(),
@@ -1603,6 +1604,7 @@ mod tests {
                 flows: vec![],
                 motions: vec![],
                 boards: vec![],
+                notes: vec![],
             }))
         };
         for _ in 0..2 {

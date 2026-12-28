@@ -1130,12 +1130,19 @@ impl Live {
             (_, Some(Look::Diagram(path, size, pending))) => {
                 let r = Rect::from_min_size(left, *size);
                 let tex = p.images.tiles(path);
+                let texts = p.images.texts(path);
+                let note = texts
+                    .as_ref()
+                    .and_then(|t| mermaid::incomplete_msg(&t.notes));
                 match &tex {
                     Some(t) => {
                         t.paint(p.painter, r);
                         p.painted += 1;
-                        if let Some(t) = p.images.texts(path) {
-                            crate::preview::markdown::paint_flows(p.painter, r, &t);
+                        if let Some(t) = &texts {
+                            crate::preview::markdown::paint_flows(p.painter, r, t);
+                        }
+                        if note.is_some() {
+                            crate::preview::markdown::error_badge(p.painter, r, self.row_h);
                         }
                     }
                     None => {
@@ -1147,7 +1154,7 @@ impl Live {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                None
+                note.map(Arc::from)
             }
             #[cfg(feature = "pdf-view")]
             (

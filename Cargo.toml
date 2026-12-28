@@ -379,8 +379,6 @@ opt-level = 0
 opt-level = 0
 [profile.dev.package.zvariant_utils]
 opt-level = 0
-[profile.dev.package.mermaid-rs-renderer]
-opt-level = 0
 
 # Distribution build. Fat LTO + one codegen unit: 85.6 -> 66.3 MB, startup and Typst compiles unchanged.
 # Not used: opt-level "z" for dependencies (55.4 MB, but Typst compiles 30-50% slower) and
@@ -479,6 +477,46 @@ opt-level = "s"
 [profile.release.package.d2-rs-text]
 opt-level = "s"
 
+# Mermaid renderer: 87.9 -> 81.4 MB for +4% render time.
+[profile.release.package.merman]
+opt-level = "s"
+[profile.release.package.merman-core]
+opt-level = "s"
+[profile.release.package.merman-core-flow]
+opt-level = "s"
+[profile.release.package.merman-core-graph]
+opt-level = "s"
+[profile.release.package.merman-core-preprocess]
+opt-level = "s"
+[profile.release.package.merman-core-sequence]
+opt-level = "s"
+[profile.release.package.merman-core-structured]
+opt-level = "s"
+[profile.release.package.merman-layout-shoal]
+opt-level = "s"
+[profile.release.package.merman-markup]
+opt-level = "s"
+[profile.release.package.merman-model]
+opt-level = "s"
+[profile.release.package.merman-render]
+opt-level = "s"
+[profile.release.package.merman-render-charts]
+opt-level = "s"
+[profile.release.package.merman-render-core]
+opt-level = "s"
+[profile.release.package.merman-render-flow]
+opt-level = "s"
+[profile.release.package.merman-render-graph]
+opt-level = "s"
+[profile.release.package.merman-render-sequence]
+opt-level = "s"
+[profile.release.package.merman-render-structured]
+opt-level = "s"
+[profile.release.package.merman-theme-contract]
+opt-level = "s"
+[profile.release.package.merman-unicode-linebreak]
+opt-level = "s"
+
 # Size-first release for builds without Typst (docs/plans/minimal-build.md slice 6):
 # `cargo build -p iron-sheets --profile release-min --no-default-features --features ui-egui,wayland,x11`.
 [profile.release-min]
@@ -491,4 +529,3 @@ opt-level = "s"
 inherits = "release"
 lto = "thin"
 codegen-units = 16
-

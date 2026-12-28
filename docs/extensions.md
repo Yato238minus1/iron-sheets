@@ -21,7 +21,7 @@ Defined in `crates/app/Cargo.toml` and forwarded to `app-core`, `ui-egui` (and `
 |---|---|---|---|---|
 | `typst` | on | `.typ` notes, Typst math, symbol panel | typst 0.15 | app-core, ui-egui `typst_ui/`, `preview/typst.rs` |
 | `pdf`, `typst-packages` | on | PDF export, `@preview` downloads | krilla; ureq + native-tls | typst-engine, ui-egui |
-| `mermaid` | on | mermaid diagrams | mermaid-rs-renderer, resvg | ui-egui `preview/md/mermaid.rs`, settings rows |
+| `mermaid` | on | mermaid diagrams | merman, resvg | ui-egui `preview/md/mermaid.rs`, settings rows |
 | `codehl` | on | coloured code blocks | syntect, two-face | modules.rs, ui-egui `codehl.rs` |
 | `excalidraw` | on | `.excalidraw` viewer, embeds | resvg | core, md, ui-egui |
 | `kanban`, `git`, `calendar` | on | the matching view / panel / sidebar tab | chrono (calendar) | app-core module, ui-egui view |
@@ -113,7 +113,7 @@ From `docs/plans/minimal-build.md`; all are features already, so flipping the de
 
 | Candidate | Recommendation |
 |---|---|
-| `mermaid` | Strong candidate: heavy (mermaid-rs-renderer), niche. Default off if binary size matters more than diagrams working out of the box. |
+| `mermaid` | Strong candidate: heavy (merman), niche. Default off if binary size matters more than diagrams working out of the box. |
 | `spell` | Module is already off by default and there is no bundled dictionary; the feature could be off by default too. |
 | `calendar` | Small; keep on (daily notes are common). |
 | `kanban`, `git`, `excalidraw` | Keep on; cheap or core to the target users. |
