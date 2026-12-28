@@ -11,6 +11,8 @@ mod md_feed;
 pub use imp::export_pdf;
 #[cfg(feature = "typst")]
 pub use imp::{TypstPreview, export_dialog, line_col_to_byte, poll};
+#[cfg(feature = "typst")]
+pub use iron_sheets_typst::ExportFormat;
 
 #[cfg(not(feature = "typst"))]
 #[derive(Default)]

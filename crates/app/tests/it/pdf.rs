@@ -4,6 +4,7 @@ use iron_sheets::command::Command;
 use iron_sheets::pdf::text::PageText;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::config::{ThemePref, ViewMode};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub(crate) fn test_pdf_bytes(pages: &[(&str, (f32, f32, f32))], size_pt: [f32; 2]) -> Vec<u8> {
@@ -1986,4 +1987,333 @@ fn arrow_keys_in_a_menu_over_a_pdf_leave_its_pages() {
     h.key_press(egui::Key::ArrowDown);
     settle(&mut h);
     assert_eq!(view(&mut h), before);
+}
+
+fn numbered_pdf(titles: &[String]) -> Vec<u8> {
+    let pages: Vec<_> = titles
+        .iter()
+        .map(|t| (t.as_str(), (0.3, 0.5, 0.8)))
+        .collect();
+    test_pdf_bytes(&pages, [612.0, 792.0])
+}
+
+fn show_page(h: &mut egui_kittest::Harness<'static, Slot>, p: &std::path::Path, page: usize) {
+    let st = &mut h.state_mut().app().state;
+    let tab = st.tabs.active_tab_mut().expect("tab");
+    tab.pending_pdf = Some(iron_sheets_app_core::tabs::PdfTarget {
+        page: Some(page),
+        selection: None,
+    });
+    wait_until(h, "the page is drawn", |h| {
+        let st = &h.state_mut().app().state;
+        let id = st.tabs.active_tab().expect("tab").id;
+        let pdf = &st.ui.pdf_preview;
+        pdf.page_text(p, page - 1).is_some()
+            && pdf.tab_page_rect(id, page - 1).is_some()
+            && pdf.in_flight() == 0
+    });
+}
+
+fn page_number(h: &egui_kittest::Harness<'static, Slot>) -> Option<String> {
+    h.get_by_label("Page number").value()
+}
+
+#[test]
+fn a_search_goes_on_from_the_page_in_view() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Book.pdf");
+    let title = |i: usize| match i {
+        1 | 30 => format!("needle {i}"),
+        _ => format!("Title {i}"),
+    };
+    std::fs::write(&p, numbered_pdf(&(1..=40).map(title).collect::<Vec<_>>())).expect("pdf");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    wait_until(&mut h, "pages known", |h| {
+        h.state_mut().app().state.ui.pdf_preview.page_count(&p) == Some(40)
+    });
+    show_page(&mut h, &p, 1);
+    show_page(&mut h, &p, 20);
+    h.state_mut().app().state.find_request = true;
+    h.step();
+    h.step();
+    h.event(egui::Event::Text("needle".into()));
+    wait_until(&mut h, "search done", |h| {
+        let st = &h.state_mut().app().state;
+        let id = st.tabs.active_tab().expect("tab").id;
+        st.ui.pdf_preview.tab_find_state(id) == Some((2, 2, false))
+    });
+    wait_until(&mut h, "the match after page 20", |h| {
+        page_number(h).as_deref() == Some("30")
+    });
+    settle(&mut h);
+    shot(&mut h, "pdf-search-goes-on");
+    h.key_press(egui::Key::Enter);
+    wait_until(&mut h, "then from the start", |h| {
+        page_number(h).as_deref() == Some("1")
+    });
+}
+
+#[test]
+fn a_pdf_written_again_keeps_its_pages_and_place_until_the_new_ones_are_drawn() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Paper.pdf");
+    let titles = |v: &str| (1..=9).map(|i| format!("{v} {i}")).collect::<Vec<_>>();
+    std::fs::write(&p, numbered_pdf(&titles("old"))).expect("pdf");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    wait_until(&mut h, "pages known", |h| {
+        h.state_mut().app().state.ui.pdf_preview.page_count(&p) == Some(9)
+    });
+    show_page(&mut h, &p, 6);
+    let stays = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let pdf = &h.state_mut().app().state.ui.pdf_preview;
+        assert_eq!(pdf.page_count(&p), Some(9), "no placeholder");
+        assert!(pdf.cached_page_textures(&p) > 0, "no blank page");
+        assert_eq!(page_number(h).as_deref(), Some("6"));
+    };
+    let new_text = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let pdf = &h.state_mut().app().state.ui.pdf_preview;
+        pdf.page_text(&p, 5).is_some_and(|t| t.text.contains("new"))
+    };
+
+    let whole = numbered_pdf(&titles("new"));
+    for cut in [300, whole.len() / 2] {
+        std::fs::write(&p, &whole[..cut]).expect("part of a pdf");
+        h.state_mut().app().state.ui.pdf_preview.invalidate(&p);
+        wait_until(&mut h, "the part is read", |h| {
+            stays(h);
+            h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+        });
+    }
+    std::fs::write(&p, &whole).expect("pdf");
+    h.state_mut().app().state.ui.pdf_preview.invalidate(&p);
+    wait_until(&mut h, "the new text", |h| {
+        stays(h);
+        new_text(h)
+    });
+
+    std::fs::write(&p, "broken").expect("broken pdf");
+    h.state_mut().app().state.ui.pdf_preview.invalidate(&p);
+    h.step();
+    stays(&mut h);
+    wait_until(&mut h, "a lasting error is told", |h| {
+        h.query_by_label_contains("Cannot open PDF:").is_some()
+    });
+}
+
+fn open_book(titles: &[String]) -> (Fx, egui_kittest::Harness<'static, Slot>, PathBuf, u64) {
+    let fx = Fx::new();
+    let p = fx.notes().join("Book.pdf");
+    std::fs::write(&p, numbered_pdf(titles)).expect("pdf");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    wait_until(&mut h, "pages known", |h| {
+        h.state_mut().app().state.ui.pdf_preview.page_count(&p) == Some(titles.len())
+    });
+    let tab = h.state_mut().app().state.tabs.active_tab().expect("tab").id;
+    (fx, h, p, tab)
+}
+
+fn search_for(h: &mut egui_kittest::Harness<'static, Slot>, word: &str) {
+    h.state_mut().app().state.find_request = true;
+    h.step();
+    h.step();
+    h.event(egui::Event::Text(word.into()));
+}
+
+fn link_to(h: &mut egui_kittest::Harness<'static, Slot>, page: usize) {
+    let tab = h.state_mut().app().state.tabs.active_tab_mut();
+    tab.expect("tab").pending_pdf = Some(iron_sheets_app_core::tabs::PdfTarget {
+        page: Some(page),
+        selection: None,
+    });
+}
+
+fn wheel_on(h: &mut egui_kittest::Harness<'static, Slot>, dy: f32) {
+    h.event(egui::Event::PointerMoved(egui::pos2(800.0, 400.0)));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, dy),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+}
+
+#[test]
+fn a_search_right_after_a_wheel_turn_still_jumps() {
+    let titles: Vec<_> = (1..=40)
+        .map(|i| {
+            if i == 30 {
+                "needle".into()
+            } else {
+                format!("Title {i}")
+            }
+        })
+        .collect();
+    let (_fx, mut h, _p, _tab) = open_book(&titles);
+    h.state_mut().app().state.find_request = true;
+    h.step();
+    h.step();
+    wheel_on(&mut h, -400.0);
+    h.step();
+    h.event(egui::Event::Text("needle".into()));
+    wait_until(&mut h, "the search jumps", |h| {
+        page_number(h).as_deref() == Some("30")
+    });
+}
+
+#[test]
+fn a_page_the_user_asks_for_wins_over_a_search_jump() {
+    let long = "needle and more words ".repeat(6000);
+    let title = |i: usize| match i {
+        30 => long.clone(),
+        _ => format!("Title {i}"),
+    };
+    let titles: Vec<_> = (1..=40).map(title).collect();
+    for way in ["link", "thumbnail", "page field", "wheel", "small wheel"] {
+        let (_fx, mut h, p, tab) = open_book(&titles);
+        h.get_by_label("Thumbnails").click();
+        show_page(&mut h, &p, 20);
+        search_for(&mut h, "needle");
+        let t = Instant::now();
+        while page_number(&h).as_deref() != Some("30") {
+            h.step();
+            assert!(t.elapsed() < Duration::from_secs(12), "the search jumps");
+        }
+        let top = |h: &mut egui_kittest::Harness<'static, Slot>| {
+            let pdf = &h.state_mut().app().state.ui.pdf_preview;
+            pdf.last_viewport(tab).expect("shown").min.y
+        };
+        let before = top(&mut h);
+        match way {
+            "link" => link_to(&mut h, 10),
+            "thumbnail" => {
+                while h.query_by_label("Page 29").is_none() {
+                    h.step();
+                    assert!(t.elapsed() < Duration::from_secs(12), "the strip follows");
+                }
+                for _ in 0..8 {
+                    h.step();
+                }
+                h.get_by_label("Page 29").click();
+            }
+            "page field" => {
+                h.get_by_label("Page number").click();
+                h.step();
+                h.key_press(egui::Key::End);
+                h.key_press(egui::Key::Backspace);
+                h.key_press(egui::Key::Backspace);
+                h.get_by_label("Page number").type_text("10");
+                h.key_press(egui::Key::Enter);
+            }
+            "wheel" => wheel_on(&mut h, -4000.0),
+            _ => wheel_on(&mut h, -200.0),
+        }
+        for _ in 0..8 {
+            h.step();
+        }
+        wait_until(&mut h, "all is read", |h| {
+            h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+        });
+        settle(&mut h);
+        let (page, after) = (page_number(&h).unwrap_or_default(), top(&mut h));
+        match way {
+            "link" | "page field" => assert_eq!(page, "10", "{way}"),
+            "thumbnail" => assert_eq!(page, "29"),
+            "wheel" => assert!(after > before + 3000.0, "{way}: {before} -> {after}"),
+            _ => assert!(after > before + 150.0, "{way}: {before} -> {after}"),
+        }
+    }
+}
+
+#[test]
+fn a_late_first_match_leaves_a_user_who_moved_on() {
+    let title = |i: usize| match i {
+        39 => "needle".to_string(),
+        _ => format!("Title {i} {}", "and more words ".repeat(1500)),
+    };
+    let titles: Vec<_> = (1..=40).map(title).collect();
+    for way in ["link", "wheel"] {
+        let (_fx, mut h, p, tab) = open_book(&titles);
+        show_page(&mut h, &p, 1);
+        search_for(&mut h, "needle");
+        h.step();
+        let found = |h: &mut egui_kittest::Harness<'static, Slot>| {
+            let pdf = &h.state_mut().app().state.ui.pdf_preview;
+            pdf.tab_find_state(tab).expect("search open")
+        };
+        assert_eq!(found(&mut h), (0, 0, true), "still reading");
+        match way {
+            "link" => link_to(&mut h, 5),
+            _ => wheel_on(&mut h, -1700.0),
+        }
+        wait_until(&mut h, "search done", |h| found(h) == (1, 1, false));
+        settle(&mut h);
+        let page = page_number(&h).unwrap_or_default();
+        assert!(
+            ["2", "3", "4", "5"].contains(&page.as_str()),
+            "{way}: {page}"
+        );
+        h.key_press(egui::Key::Enter);
+        wait_until(&mut h, "Enter goes there", |h| {
+            page_number(h).as_deref() == Some("39")
+        });
+    }
+}
+
+#[test]
+fn a_pdf_written_again_with_the_search_open_does_not_move() {
+    let title = |i: usize| match i % 10 {
+        0 => format!("needle {i}"),
+        _ => format!("Title {i}"),
+    };
+    let titles: Vec<_> = (1..=40).map(title).collect();
+    let (_fx, mut h, p, tab) = open_book(&titles);
+    show_page(&mut h, &p, 1);
+    search_for(&mut h, "needle");
+    let found = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let pdf = &h.state_mut().app().state.ui.pdf_preview;
+        pdf.tab_find_state(tab).expect("search open")
+    };
+    wait_until(&mut h, "the first match", |h| {
+        found(h) == (1, 4, false) && page_number(h).as_deref() == Some("10")
+    });
+    show_page(&mut h, &p, 15);
+    h.state_mut().app().state.ui.pdf_preview.invalidate(&p);
+    h.step();
+    wait_until(&mut h, "searched again", |h| {
+        found(h) == (2, 4, false) && h.state_mut().app().state.ui.pdf_preview.in_flight() == 0
+    });
+    settle(&mut h);
+    assert_eq!(page_number(&h).as_deref(), Some("15"));
+}
+
+#[test]
+fn a_link_past_the_old_end_waits_for_the_new_page_count() {
+    let titles: Vec<_> = (1..=12).map(|i| format!("Title {i}")).collect();
+    let (_fx, mut h, p, _) = open_book(&titles[..9]);
+    show_page(&mut h, &p, 1);
+    std::fs::write(&p, numbered_pdf(&titles)).expect("pdf");
+    h.state_mut().app().state.ui.pdf_preview.invalidate(&p);
+    link_to(&mut h, 12);
+    wait_until(&mut h, "the new pages", |h| {
+        let pdf = &h.state_mut().app().state.ui.pdf_preview;
+        pdf.page_count(&p) == Some(12) && pdf.in_flight() == 0
+    });
+    settle(&mut h);
+    assert_eq!(page_number(&h).as_deref(), Some("12"));
 }

@@ -30,6 +30,9 @@ mod newtab_perf;
 mod office_perf;
 #[path = "perf/palette_perf.rs"]
 mod palette_perf;
+#[cfg(all(feature = "typst", feature = "pdf", feature = "pdf-view"))]
+#[path = "perf/pdf_perf.rs"]
+mod pdf_perf;
 #[cfg(feature = "plugins")]
 #[path = "perf/plugins_perf.rs"]
 mod plugins_perf;

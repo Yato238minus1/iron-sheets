@@ -221,6 +221,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             restoring.then(|| (tr("Restoring from the trash…").to_string(), false))
         })
         .or_else(|| state.copies.progress_text().map(|t| (t, false)));
+    #[cfg(feature = "typst")]
+    let msg = msg.or_else(|| {
+        let exporting = state.ui.typst_preview.exports_running();
+        exporting.then(|| (tr("Exporting...").to_string(), false))
+    });
     let action = state
         .status
         .current()

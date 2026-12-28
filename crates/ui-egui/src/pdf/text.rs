@@ -90,7 +90,7 @@ pub struct PdfSearchMatch {
 
 impl PageText {
     pub fn has_text(&self) -> bool {
-        self.text.chars().any(|c| !c.is_whitespace())
+        has_text(&self.text)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -300,63 +300,49 @@ impl PageText {
     }
 }
 
-pub fn search_page_text(page: &PageText, query: &str, case_sensitive: bool) -> Vec<Range<usize>> {
-    if query.is_empty() || page.chars.is_empty() {
+pub fn has_text(text: &str) -> bool {
+    text.chars().any(|c| !c.is_whitespace())
+}
+
+pub fn search_text(text: &str, query: &str, case_sensitive: bool) -> Vec<Range<usize>> {
+    if query.is_empty() {
         return Vec::new();
     }
+    let exact = |hay: &str, needle: &str| {
+        let len = needle.chars().count();
+        let (mut byte, mut at) = (0, 0);
+        let found = hay.match_indices(needle).map(|(b, _)| {
+            at += hay[byte..b].chars().count();
+            byte = b;
+            at..at + len
+        });
+        found.collect()
+    };
     if case_sensitive {
-        return page
-            .text
-            .match_indices(query)
-            .filter_map(|(b, s)| byte_span_to_char_range(page, b, b + s.len()))
-            .collect();
+        return exact(text, query);
     }
-    if page.text.is_ascii() && query.is_ascii() {
-        let hay = page.text.to_ascii_lowercase();
-        let needle = query.to_ascii_lowercase();
-        return hay
-            .match_indices(&needle)
-            .filter_map(|(b, _)| byte_span_to_char_range(page, b, b + needle.len()))
-            .collect();
+    if text.is_ascii() && query.is_ascii() {
+        return exact(&text.to_ascii_lowercase(), &query.to_ascii_lowercase());
     }
     let needle = query.to_lowercase();
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    let mut hay = String::with_capacity(page.text.len());
-    let mut byte_to_orig_char: Vec<(usize, usize)> = Vec::with_capacity(page.chars.len());
-    for (orig_idx, ch) in page.text.chars().enumerate() {
+    let mut hay = String::with_capacity(text.len());
+    let mut byte_to_orig_char: Vec<(usize, usize)> = Vec::with_capacity(text.len());
+    for (orig_idx, ch) in text.chars().enumerate() {
         for lc in ch.to_lowercase() {
             byte_to_orig_char.push((hay.len(), orig_idx));
             hay.push(lc);
         }
     }
     let mut out = Vec::new();
-    let mut from = 0usize;
-    while let Some(rel) = hay[from..].find(&needle) {
-        let start_b = from + rel;
+    for (start_b, _) in hay.match_indices(&needle) {
         let end_b = start_b + needle.len();
         let c_start_pos = byte_to_orig_char.partition_point(|&(b, _)| b < start_b);
         let c_end_pos = byte_to_orig_char.partition_point(|&(b, _)| b < end_b);
-        if c_start_pos < byte_to_orig_char.len() && c_end_pos > c_start_pos {
-            let cs = byte_to_orig_char[c_start_pos].1;
-            let ce = byte_to_orig_char[c_end_pos - 1].1 + 1;
-            if cs < ce && ce <= page.chars.len() {
-                out.push(cs..ce);
-            }
+        if c_end_pos > c_start_pos {
+            out.push(byte_to_orig_char[c_start_pos].1..byte_to_orig_char[c_end_pos - 1].1 + 1);
         }
-        from = end_b.max(start_b + 1);
     }
     out
-}
-
-fn byte_span_to_char_range(page: &PageText, start_b: usize, end_b: usize) -> Option<Range<usize>> {
-    let cs = page
-        .chars
-        .binary_search_by_key(&start_b, |c| c.byte_start)
-        .ok()?;
-    let ce = page.chars.partition_point(|c| c.byte_end <= end_b);
-    (cs < ce).then_some(cs..ce)
 }
 
 pub fn extract_page_text<'a>(
@@ -738,16 +724,21 @@ mod tests {
         assert_eq!(p1.text, "Second Page\nBeta appears again");
         assert_eq!(p1.chars.len(), p1.text.chars().count());
 
-        let m0 = search_page_text(&p0, "beta", false);
+        let m0 = search_text(&p0.text, "beta", false);
         assert_eq!(m0, vec![6..10]);
         assert_eq!(p0.slice_for_char_range(m0[0].clone()), "Beta");
 
-        let m0_cs = search_page_text(&p0, "beta", true);
+        let m0_cs = search_text(&p0.text, "beta", true);
         assert!(m0_cs.is_empty());
 
-        let m1 = search_page_text(&p1, "beta", false);
+        let m1 = search_text(&p1.text, "beta", false);
         assert_eq!(m1, vec![12..16]);
         assert_eq!(p1.slice_for_char_range(m1[0].clone()), "Beta");
+
+        let mixed = "é ab É AB";
+        assert_eq!(search_text(mixed, "é", false), [0..1, 5..6]);
+        assert_eq!(search_text(mixed, "AB", true), vec![7..9]);
+        assert_eq!(search_text(mixed, "ab", false), [2..4, 7..9]);
 
         let rects = p0.rects_for_char_range(0..p0.chars.len());
         assert_eq!(rects.len(), 2);

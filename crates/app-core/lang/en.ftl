@@ -3026,6 +3026,7 @@ deleted-on-disk = Deleted on disk
 detached-head = {" "}(detached HEAD)
 dismiss-error = Dismiss error
 editing-with-you-names = Editing with you: { $names }
+exporting = Exporting...
 following-name = Following { $name }
 git-branch-branch-note-repo-repo = Git branch: { $branch }{ $note }{"\u000A"}Repo: { $repo }{"\u000A"}Status: { $status }
 git-not-found-install-it-for = git not found: install it for branch and file status

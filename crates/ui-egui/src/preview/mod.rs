@@ -113,15 +113,23 @@ impl PerTab<ImagePreview, PathBuf> {
     }
 }
 
-type Decoded = (Tiled<egui::ColorImage>, [usize; 2]);
+struct Decoded {
+    pixels: Tiled<egui::ColorImage>,
+    dims: [usize; 2],
+    size: [usize; 2],
+    last: bool,
+}
 
 #[derive(Default)]
 pub struct ImagePreview {
     version: Option<(u64, Option<std::time::SystemTime>)>,
     texture: Option<Tiled<egui::TextureHandle>>,
     dims: Option<[usize; 2]>,
+    size: [usize; 2],
     rx: Option<crossbeam_channel::Receiver<Result<Decoded, String>>>,
     error: Option<String>,
+    second_try: bool,
+    again_at: Option<std::time::Instant>,
 }
 
 impl Held for ImagePreview {
@@ -140,9 +148,8 @@ impl ImagePreview {
     }
 
     fn start_load(&mut self, ctx: &egui::Context, path: &std::path::Path) {
-        self.texture = None;
-        self.dims = None;
         self.error = None;
+        self.again_at = None;
         let (tx, rx) = crossbeam_channel::unbounded();
         self.rx = Some(rx);
         let side = ctx.input(|i| i.max_texture_side);
@@ -150,27 +157,39 @@ impl ImagePreview {
         let spawned = std::thread::Builder::new()
             .name("iron-sheets-img".into())
             .spawn(move || {
-                let r = crate::preview::markdown::images::open(&p)
-                    .map_err(|e| e.to_string())
-                    .map(|img| {
-                        let dims = [img.width() as usize, img.height() as usize];
-                        let k = (MAX_PIXELS / (f64::from(img.width()) * f64::from(img.height())))
-                            .sqrt();
-                        let img = if k < 1.0 {
-                            let (w, h) = (f64::from(img.width()) * k, f64::from(img.height()) * k);
-                            img.resize(w as u32, h as u32, image::imageops::FilterType::Triangle)
-                        } else {
-                            img
-                        };
-                        let rgba = img.to_rgba8();
-                        drop(img);
-                        let size = [rgba.width() as usize, rgba.height() as usize];
-                        let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                        drop(rgba);
-                        (tiles::split(ci, side), dims)
-                    });
-                let _ = tx.send(r);
-                crate::platform_egui::wake_root(&ctx);
+                use crate::preview::markdown::images;
+                let send = |rgba: image::RgbaImage, dims, size: [usize; 2], last| {
+                    let got = [rgba.width() as usize, rgba.height() as usize];
+                    let ci = egui::ColorImage::from_rgba_unmultiplied(got, rgba.as_raw());
+                    drop(rgba);
+                    let _ = tx.send(Ok(Decoded {
+                        pixels: tiles::split(ci, side),
+                        dims,
+                        size,
+                        last,
+                    }));
+                    crate::platform_egui::wake_root(&ctx);
+                };
+                let img = match images::open(&p) {
+                    Ok(img) => img,
+                    Err(e) => {
+                        let _ = tx.send(Err(e.to_string()));
+                        return crate::platform_egui::wake_root(&ctx);
+                    }
+                };
+                let dims = [img.width() as usize, img.height() as usize];
+                let k = (MAX_PIXELS / (dims[0] as f64 * dims[1] as f64)).sqrt();
+                if k >= 1.0 {
+                    return send(img.into_rgba8(), dims, dims, true);
+                }
+                let [w, h] = dims.map(|d| ((d as f64 * k) as u32).max(1));
+                let size = [w as usize, h as usize];
+                if let Some(quick) = images::average(&img, (1.0 / k).ceil() as u32) {
+                    send(quick, dims, size, false);
+                }
+                let sharp = img.resize_exact(w, h, image::imageops::FilterType::Triangle);
+                drop(img);
+                send(sharp.into_rgba8(), dims, size, true);
             });
         if let Err(e) = spawned {
             self.rx = None;
@@ -184,14 +203,22 @@ impl ImagePreview {
     fn poll(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.rx else { return };
         match rx.try_recv() {
-            Ok(Ok((img, dims))) => {
-                self.texture = Some(img.load(ctx, "image_preview", Default::default()));
-                self.dims = Some(dims);
+            Ok(Ok(d)) => {
+                self.texture = Some(d.pixels.load(ctx, "image_preview", Default::default()));
+                (self.dims, self.size) = (Some(d.dims), d.size);
+                if d.last {
+                    self.rx = None;
+                }
+            }
+            Ok(Err(_)) if std::mem::take(&mut self.second_try) => {
                 self.rx = None;
+                let wait = std::time::Duration::from_secs(1);
+                self.again_at = Some(std::time::Instant::now() + wait);
+                ctx.request_repaint_after(wait);
             }
             Ok(Err(e)) => {
                 self.error = Some(e);
-                self.rx = None;
+                (self.rx, self.texture, self.dims) = (None, None, None);
             }
             Err(crossbeam_channel::TryRecvError::Disconnected) => {
                 self.error = Some(tr("Image decoding failed unexpectedly").into());
@@ -338,6 +365,10 @@ fn show_image(
 ) {
     if st.version != Some(version) {
         st.version = Some(version);
+        st.second_try = st.texture.is_some();
+        st.start_load(ui.ctx(), path);
+    }
+    if (st.again_at).is_some_and(|t| t <= std::time::Instant::now()) {
         st.start_load(ui.ctx(), path);
     }
     st.poll(ui.ctx());
@@ -352,7 +383,7 @@ fn show_image(
             }
         });
     } else if let Some(tex) = &st.texture {
-        let sz = egui::vec2(tex.size[0] as f32, tex.size[1] as f32);
+        let sz = egui::vec2(st.size[0] as f32, st.size[1] as f32);
         if let Some(view) = view {
             crate::viewer::body(ui, view, sz, 1.0, &|_| true, |ui, r, _| {
                 tex.paint(ui.painter(), r);
@@ -406,6 +437,27 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_over_the_pixel_limit_comes_small_first_at_its_final_size() {
+        let p = std::env::temp_dir().join(format!("is-quick-{}.png", std::process::id()));
+        image::RgbImage::from_pixel(5000, 4000, image::Rgb([9, 9, 9]))
+            .save(&p)
+            .expect("png");
+        let mut st = ImagePreview::default();
+        st.start_load(&egui::Context::default(), &p);
+        let rx = st.rx.take().expect("loading");
+        let got: Vec<Decoded> = rx.iter().map(|r| r.expect("decoded")).collect();
+        std::fs::remove_file(&p).expect("temp file");
+        let seen: Vec<_> = (got.iter())
+            .map(|d| (d.pixels.size, d.size, d.dims, d.last))
+            .collect();
+        let (size, dims) = ([4579, 3663], [5000, 4000]);
+        assert_eq!(
+            seen,
+            [([2500, 2000], size, dims, false), (size, size, dims, true)]
+        );
+    }
+
+    #[test]
     fn ok_and_err_results_clear_rx() {
         let ctx = egui::Context::default();
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -425,11 +477,18 @@ mod tests {
             rx: Some(rx),
             ..Default::default()
         };
-        tx.send(Ok((
-            tiles::split(egui::ColorImage::example(), 4096),
-            [1, 1],
-        )))
-        .unwrap();
+        for last in [false, true] {
+            tx.send(Ok(Decoded {
+                pixels: tiles::split(egui::ColorImage::example(), 4096),
+                dims: [1, 1],
+                size: [1, 1],
+                last,
+            }))
+            .ok()
+            .unwrap();
+        }
+        st.poll(&ctx);
+        assert!(st.texture.is_some() && st.rx.is_some());
         st.poll(&ctx);
         assert!(st.rx.is_none() && st.in_flight() == 0);
         assert!(st.texture.is_some() && st.error.is_none());
