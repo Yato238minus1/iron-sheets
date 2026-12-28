@@ -896,10 +896,11 @@ const CLICK_SECS: f64 = 0.3;
 const CLICK_DIST: f32 = 6.0;
 const DRAG_SCROLL_EDGE: f32 = 24.0;
 const DRAG_SCROLL_MAX: f32 = 1200.0;
-const READABLE_W: f32 = 900.0;
 
 fn readable_inset(col_w: f32) -> f32 {
-    ((col_w - READABLE_W) / 2.0).max(0.0).floor()
+    ((col_w - crate::preview::markdown::MAX_W) / 2.0)
+        .max(0.0)
+        .floor()
 }
 
 impl TabView {
@@ -1629,7 +1630,7 @@ fn restate(
                 live.reveal_lines = long;
                 changed = true;
             }
-            if std::mem::take(&mut live.waiting) {
+            if std::mem::take(&mut live.waiting) || env.images.busy() {
                 env.images.poll(ui.ctx());
             }
             let wait = env.images.take_wait();
@@ -2603,7 +2604,7 @@ fn run_queue(p: &mut Pass<'_>, out: &mut Typed, inputs: Vec<Input>, in_cell0: bo
                     if !s.ends_with('\n') {
                         s.push('\n');
                     }
-                    ui.ctx().copy_text(s);
+                    copy_line(ui.ctx(), s);
                 }
                 if cut && !env.read_only {
                     *p.sel = lines;
@@ -2716,6 +2717,39 @@ fn run_queue(p: &mut Pass<'_>, out: &mut Typed, inputs: Vec<Input>, in_cell0: bo
             Input::ImeOff => *p.composition = None,
             Input::Do(a) => {
                 p.entry.view.caret_undo.clear();
+                let above = match &a {
+                    EditAction::Paste(t)
+                        if t.len() <= MAX_PASTE
+                            && p.sel.ranges().len() == 1
+                            && p.sel.primary().is_empty()
+                            && !env.read_only
+                            && p.composition.is_none()
+                            && ui
+                                .data(|d| d.get_temp::<LineClip>(line_clip()))
+                                .is_some_and(|c| c.0 == action::normalize_paste(t))
+                            && grid_cell(p.entry.live.as_ref().filter(|_| fresh), p.sel)
+                                .is_none() =>
+                    {
+                        let head = p.sel.primary().head;
+                        let line = iron_sheets_md::edit::line_start(&p.doc.text, head);
+                        let line = line.max(p.range.as_ref().map_or(0, |r| r.start));
+                        let t = action::normalize_paste(t);
+                        let fit = iron_sheets_md::paste_on_line(&p.doc.text, line..line, &t);
+                        let t = fit.filter(|_| env.live_mode).unwrap_or_else(|| t.into());
+                        Some((line, head + t.len(), t))
+                    }
+                    _ => None,
+                };
+                if let Some((line, caret, t)) = above {
+                    let edits = iron_sheets_md::table::Edits {
+                        edits: vec![(line..line, t)],
+                        caret,
+                    };
+                    let a = EditAction::Edits(edits, Origin::Paste);
+                    key_edit(p, out, a, fresh, now);
+                    p.doc.folds.reveal(&p.doc.text, p.doc.version, line);
+                    continue;
+                }
                 key_edit(p, out, a, fresh, now);
             }
         }
@@ -2922,6 +2956,45 @@ fn key_nav(p: &mut Pass<'_>, out: &mut Typed, nav: Nav, extend: bool, fresh: boo
     };
     doc.close_history_group();
     out.moved = true;
+}
+
+fn line_clip() -> egui::Id {
+    egui::Id::NULL.with("line-clip")
+}
+
+type LineClip = (String, bool);
+
+fn copy_line(ctx: &egui::Context, line: String) {
+    let watched = egui::Id::NULL.with("line-clip-watched");
+    ctx.data_mut(|d| d.insert_temp::<LineClip>(line_clip(), (line.clone(), true)));
+    ctx.copy_text(line);
+    if ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(watched), true)) {
+        return;
+    }
+    ctx.on_end_pass(
+        "line copy",
+        Arc::new(|ui: &mut Ui| {
+            use egui::OutputCommand::{CopyImage, CopyText};
+            let copies = ui.ctx().output(|o| {
+                let copy = |c: &&egui::OutputCommand| matches!(c, CopyText(_) | CopyImage(_));
+                o.commands.iter().filter(copy).count()
+            });
+            if copies == 0 {
+                return;
+            }
+            ui.data_mut(|d| {
+                let own = d
+                    .get_temp::<LineClip>(line_clip())
+                    .filter(|c| c.1 && copies == 1);
+                match own {
+                    Some((line, _)) => {
+                        d.insert_temp::<LineClip>(line_clip(), (line, false));
+                    }
+                    None => d.remove::<LineClip>(line_clip()),
+                }
+            });
+        }),
+    );
 }
 
 fn key_edit(
@@ -3674,7 +3747,11 @@ fn paint(
         }..=full.right(),
         clip.y_range(),
     );
-    let r = ui.interact(hit, id, Sense::click());
+    let mut r = ui.interact(hit, id, Sense::click());
+    if inset > 0.0 && gutter_w > env.fold_w {
+        let margin = hit.with_min_x(full.left()).with_max_x(pane.left());
+        r |= ui.interact(margin, id.with("margin"), Sense::click());
+    }
     if r.hovered() || vs.dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     }
@@ -3803,7 +3880,7 @@ fn paint(
     #[cfg(not(feature = "plugins"))]
     let _ = big;
     if let Some(p) = blocks {
-        if p.waiting {
+        if p.waiting || p.images.busy() {
             p.images.poll(ui.ctx());
         }
         out.live_waiting = p.waiting;

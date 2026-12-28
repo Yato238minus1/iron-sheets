@@ -9,6 +9,7 @@ use iron_sheets_app_core::command::Command;
 use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tr_noop;
 use iron_sheets_core::config::{AppConfig, AuxWindowGeom, MathSyntax, ViewMode};
+use iron_sheets_core::themes::ThemeFile;
 use iron_sheets_core::workspace::Workspace;
 use parking_lot::{Mutex, RwLock};
 use std::hash::{Hash, Hasher};
@@ -1212,12 +1213,27 @@ fn pick_row(
     changed
 }
 
-fn color_row(ui: &mut egui::Ui, cfg: &mut AppConfig, key: &'static str) -> bool {
+fn math_syntax_name(v: MathSyntax) -> &'static str {
+    match v {
+        MathSyntax::Auto => tr("Auto"),
+        MathSyntax::Typst => "Typst",
+        MathSyntax::Latex => "LaTeX",
+    }
+}
+
+fn color_row(
+    ui: &mut egui::Ui,
+    cfg: &mut AppConfig,
+    key: &'static str,
+    (theme, snippets): (Option<&ThemeFile>, &[ThemeFile]),
+) -> bool {
     let mut changed = false;
     let hc = cfg.high_contrast;
     for dark in [true, false] {
         let name = if dark { tr("Dark") } else { tr("Light") };
-        let model = crate::theme::Theme::model_for(cfg, dark, hc);
+        let eff = iron_sheets_app_core::effective::effective(cfg, theme, snippets);
+        let model = crate::theme::Theme::model_for(&eff, dark, hc);
+        drop(eff);
         let Some(shown) = model.color_of(key) else {
             continue;
         };
@@ -1270,8 +1286,7 @@ fn color_row(ui: &mut egui::Ui, cfg: &mut AppConfig, key: &'static str) -> bool 
             changed = true;
         }
         if !matches!(key, "accent" | "editor_bg") {
-            let m = crate::theme::Theme::model_for(cfg, dark, hc);
-            let ratio = contrast_ratio(m.color_of(key).unwrap_or(Rgba::BLACK), m.ui.panel_fill);
+            let ratio = contrast_ratio(shown, model.ui.panel_fill);
             if ratio < 3.0 {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -1574,11 +1589,11 @@ fn item_row_inner(
                 Kind::MathSyntax => {
                     egui::ComboBox::from_id_salt("opt_mathsyntax")
                         .icon(combo_icon("opt_mathsyntax"))
-                        .selected_text(format!("{:?}", cfg.math_syntax))
+                        .selected_text(math_syntax_name(cfg.math_syntax))
                         .show_ui(ui, |ui| {
                             for v in [MathSyntax::Auto, MathSyntax::Typst, MathSyntax::Latex] {
                                 changed |= ui
-                                    .selectable_value(&mut cfg.math_syntax, v, format!("{v:?}"))
+                                    .selectable_value(&mut cfg.math_syntax, v, math_syntax_name(v))
                                     .changed();
                             }
                         })
@@ -1658,7 +1673,8 @@ fn item_row_inner(
                     changed |= rgb_row(ui, f(cfg), auto, lab.id);
                 }
                 Kind::Color(key) => {
-                    changed |= color_row(ui, cfg, key);
+                    let files = (ui_state.theme.as_ref(), ui_state.snippets.as_slice());
+                    changed |= color_row(ui, cfg, key, files);
                 }
                 Kind::NewtabQuote => {
                     #[cfg(feature = "quotes")]

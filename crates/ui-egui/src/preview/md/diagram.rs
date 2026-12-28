@@ -13,6 +13,7 @@ use egui::{
 };
 use iron_sheets_app_core::i18n::tr;
 use iron_sheets_md::model::LinkTarget;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -463,6 +464,55 @@ fn is_message(arrow: &str) -> bool {
         && a.match_indices('x').all(|(i, _)| a[..i].ends_with('-'))
 }
 
+fn without_labels(line: &str) -> Cow<'_, str> {
+    let mut out = String::with_capacity(line.len());
+    let (mut depth, mut pipe) = (0usize, false);
+    for c in line.chars() {
+        match c {
+            '|' if depth == 0 => pipe = !pipe,
+            '[' | '(' | '{' if !pipe => depth += 1,
+            ']' | ')' | '}' if !pipe => depth = depth.saturating_sub(1),
+            _ if pipe || depth > 0 => {
+                out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    if pipe || depth > 0 {
+        return line.into();
+    }
+    without_arrow_text(&out).into()
+}
+
+fn without_arrow_text(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    loop {
+        let open = ["--", "==", "-."].map(|o| rest.find(o).map(|i| (i, o)));
+        let Some((i, open)) = open.into_iter().flatten().min() else {
+            break;
+        };
+        let (head, tail) = rest.split_at(i + 2);
+        let (close, link): (_, &[char]) = match open {
+            "-." => (".-", &['-', '.']),
+            _ => (open, &['-', '=', '>', 'x', 'o']),
+        };
+        let text = match tail.find(close) {
+            _ if tail.starts_with(link) => 0,
+            Some(n) => n,
+            None => break,
+        };
+        let arrow = tail[text..].trim_start_matches(['-', '=', '.', '>']);
+        out.push_str(head);
+        out.extend(std::iter::repeat_n(' ', text));
+        out.push_str(&tail[text..tail.len() - arrow.len()]);
+        rest = arrow;
+    }
+    out + rest
+}
+
 pub fn edge_lines<'a>(
     src: &str,
     edges: impl Iterator<Item = (&'a str, &'a str)>,
@@ -480,6 +530,10 @@ pub fn edge_lines<'a>(
         kind(&["flowchart", "graph", "swimlane", "architecture"]),
         kind(&["sequenceDiagram"]),
     );
+    let masked: Vec<Cow<str>> = match flow {
+        true => lines.iter().map(|l| without_labels(l)).collect(),
+        false => Vec::new(),
+    };
     let mut used: Vec<(usize, &str, &str)> = Vec::new();
     edges
         .map(|(from, to)| {
@@ -488,7 +542,7 @@ pub fn edge_lines<'a>(
                 if used.contains(&(n, from, to)) {
                     return None;
                 }
-                let l = if flow { l } else { before_label(l) };
+                let l = if flow { &masked[n] } else { before_label(l) };
                 if sequence {
                     let (start, l) = (l.len() - l.trim_start().len(), l.trim());
                     return is_message(l.strip_prefix(from)?.strip_suffix(to)?)
@@ -601,6 +655,22 @@ pub fn motion_spots(m: &Motion, t: f64) -> Vec<Pos2> {
         .collect()
 }
 
+fn icon_spots(m: &Motion, now: Option<f64>, (min, s): (Pos2, f32), holes: &[Rect]) -> Vec<Pos2> {
+    let mut spots = match now {
+        Some(t) => motion_spots(m, t),
+        None => [0.5, 0.25, 0.75, 0.0]
+            .into_iter()
+            .filter_map(|k| path_at(&m.route, k))
+            .collect(),
+    };
+    spots.iter_mut().for_each(|p| *p = min + p.to_vec2() * s);
+    spots.retain(|p| !holes.iter().any(|h| h.contains(*p)));
+    if now.is_none() {
+        spots.truncate(1);
+    }
+    spots
+}
+
 pub fn paint_flows(painter: &egui::Painter, r: Rect, t: &DiagramText) {
     if t.flows.is_empty() && t.motions.is_empty() {
         return;
@@ -627,12 +697,7 @@ pub fn paint_flows(painter: &egui::Painter, r: Rect, t: &DiagramText) {
         }
     }
     for m in &t.motions {
-        let mut spots = motion_spots(m, now);
-        if !live {
-            spots.truncate(1);
-        }
-        for p in spots {
-            let c = r.min + p.to_vec2() * s;
+        for c in icon_spots(m, live.then_some(now), (r.min, s), &holes) {
             let pts = m.shape.iter().map(|q| c + q.to_vec2() * s).collect();
             painter.add(egui::Shape::convex_polygon(
                 pts,
@@ -699,6 +764,15 @@ mod tests {
             ..m
         };
         assert_eq!(motion_spots(&one, 0.1), [pos2(50.0, 0.0)]);
+        let label = |a: f32, b: f32| [Rect::from_min_max(pos2(a, -5.0), pos2(b, 5.0))];
+        let at = |now, holes: &[Rect]| icon_spots(&one, now, (pos2(10.0, 0.0), 2.0), holes);
+        assert_eq!(at(Some(0.1), &[]), [pos2(110.0, 0.0)]);
+        assert!(
+            at(Some(0.1), &label(100.0, 120.0)).is_empty(),
+            "under the label"
+        );
+        assert_eq!(at(None, &[]), [pos2(110.0, 0.0)], "still: at the middle");
+        assert_eq!(at(None, &label(100.0, 120.0)), [pos2(60.0, 0.0)]);
         let sparse = Motion {
             travel: 0.5,
             period: 2.0,
@@ -781,6 +855,38 @@ mod tests {
                 ],
             ),
             [Some(2), Some(1), Some(4), Some(5), Some(6)]
+        );
+        assert_eq!(
+            at(
+                "flowchart TD\n  A -->|frag C ü| B\n  A --> B2[see C]\n  A --> C\n  C --> D[a :( b]\n",
+                &[("A", "C"), ("A", "B"), ("A", "B2"), ("C", "D")]
+            ),
+            [Some(3), Some(1), Some(2), Some(4)],
+            "a label that names another node"
+        );
+        assert_eq!(
+            at(
+                "graph LR\n  A -- ask C ü --> B\n  A == see C ==> D\n  A -. to C .-> E\n  A --- F -- C? --> G\n  A --> C\n  A --o H --x C\n",
+                &[
+                    ("A", "C"),
+                    ("A", "B"),
+                    ("A", "D"),
+                    ("A", "E"),
+                    ("A", "F"),
+                    ("F", "G"),
+                    ("H", "C")
+                ]
+            ),
+            [
+                Some(5),
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(4),
+                Some(6)
+            ],
+            "labels written inside the arrow"
         );
         assert_eq!(
             at(

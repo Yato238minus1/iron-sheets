@@ -1094,6 +1094,7 @@ fn session_parts(
                 scroll_x: t.editor_scroll.force_x.unwrap_or(t.editor_scroll.x),
                 preview_x: t.preview_scroll.force_x.unwrap_or(t.preview_scroll.x),
                 blocks_x: t.preview_scroll.blocks_x.clone(),
+                folds: docs.fold_marks(&t.path),
                 url: t.web.as_ref().map(|w| w.url.clone()),
                 pane: t.pane.clone(),
                 history,
@@ -1132,6 +1133,7 @@ fn compute_session_sig_parts(
     for t in tabs.tabs.iter().filter(|t| stored_parts(tabs, docs, t)) {
         t.path.hash(&mut h);
         (t.view as u8).hash(&mut h);
+        docs.get(&t.path).map(|d| d.folds.generation()).hash(&mut h);
         t.web.as_ref().map(|w| &w.url).hash(&mut h);
         t.pane.hash(&mut h);
         t.split_ratio.to_bits().hash(&mut h);
@@ -1374,6 +1376,9 @@ impl CoreMut<'_> {
             tab.editor_scroll.force_x = (t.scroll_x > 0.0).then_some(t.scroll_x);
             tab.preview_scroll.force_x = (t.preview_x > 0.0).then_some(t.preview_x);
             tab.preview_scroll.blocks_x.clone_from(&t.blocks_x);
+            if !t.folds.is_empty() && self.docs.get(&t.path).is_none() {
+                self.docs.folded.insert(t.path.clone(), t.folds.clone());
+            }
             tab.web = t.url.clone().map(|url| crate::tabs::Web {
                 url,
                 title: String::new(),
@@ -2175,6 +2180,44 @@ mod tests {
     }
 
     #[test]
+    fn folds_survive_a_fence_above_and_typing_does_not_touch_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut o = AppOptions::new(AppDirs::at(&dir.path().join("home")));
+        o.paths = vec![root.clone()];
+        o.workspace = Some("Folds".into());
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), o, ());
+        let p = root.join("a.md");
+        std::fs::write(&p, "é\n\n# A\na\n## Ü\nu\n").unwrap();
+        st.tabs.open(&p, true, false, ViewMode::Source);
+        let doc = st.docs.open(&p).unwrap();
+        let text = doc.text.clone();
+        doc.folds.fold_all(&text);
+        let saved = st.docs.fold_marks(&p);
+        let sig = st.compute_session_sig();
+        let doc = st.docs.get_mut(&p).unwrap();
+        for i in 0..3 {
+            assert!(doc.apply_edit(3 + i..3 + i, "`"));
+        }
+        assert!(doc.apply_edit(6..6, "\n"));
+        assert!(doc.folds.heads().is_empty());
+        assert_eq!(st.compute_session_sig(), sig, "typing is no session change");
+        st.flush_session();
+        let marks = |st: &AppState| -> Vec<(u32, u32)> {
+            let tabs = &st.workspace.session.tabs;
+            tabs.iter().find(|t| t.path == p).unwrap().folds.clone()
+        };
+        let down: Vec<_> = saved.iter().map(|m| (m.0 + 1, m.1)).collect();
+        assert_eq!(marks(&st), down, "the kept folds with their new lines");
+        let doc = st.docs.get_mut(&p).unwrap();
+        assert!(doc.apply_edit(7..7, "x\n```\n"));
+        assert_eq!(doc.folds.heads().len(), 2, "the fence is closed");
+        doc.folds.unfold_all();
+        assert_ne!(st.compute_session_sig(), sig);
+    }
+
+    #[test]
     fn horizontal_scroll_of_editor_preview_blocks_and_pdf_survives_a_restart() {
         use iron_sheets_core::workspace::PdfView;
         let dir = tempfile::tempdir().unwrap();
@@ -2201,9 +2244,24 @@ mod tests {
         st.tabs.tabs[1].editor_scroll.x = 33.0;
         st.tabs.tabs[1].preview_scroll.x = 44.0;
         st.tabs.tabs[1].preview_scroll.blocks_x = vec![(3, 55.0), (7, 66.0)];
+        st.docs.open(&md).unwrap().folds.fold_all("x\n# A\na\n");
+        std::fs::write(&md, "x\n# A\na\n").unwrap();
+        st.docs.get_mut(&md).unwrap().text = "x\n# A\na\n".into();
         st.flush_session();
         drop(st);
-        let st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        let mut st = AppState::new(Arc::new(crate::test_support::NoopWaker), opts(), ());
+        assert_eq!(
+            st.docs.fold_marks(&md)[0].0,
+            1,
+            "known before the note loads"
+        );
+        assert_eq!(st.docs.open(&md).unwrap().folds.heads(), &[2]);
+        st.docs.remove(&md);
+        assert_eq!(
+            st.docs.open(&md).unwrap().folds.heads(),
+            &[2],
+            "closing the note keeps its folds"
+        );
         let t = |p: &Path| st.tabs.tabs.iter().find(|t| t.path == p).unwrap();
         assert_eq!(t(&pdf).pdf.map(|v| v.x), Some(120.0));
         let m = t(&md);

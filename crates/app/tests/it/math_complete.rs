@@ -81,6 +81,60 @@ fn typst_prefix_opens_the_popup_and_tab_fills_the_snippet() {
 }
 
 #[test]
+fn tab_after_or_beside_the_snippet_keeps_its_meaning() {
+    use iron_sheets_app_core::editor::selection::{Sel, Selections};
+    let start = "- ü $x + $ end\n- zwei\n";
+    let accept = || {
+        let (fx, mut h, p) = setup(start, true);
+        at(&mut h, "- ü $x + ".len());
+        typ(&mut h, "fra");
+        key(&mut h, Modifiers::NONE, Key::Tab);
+        assert_eq!(text(&mut h, &p), "- ü $x + frac(, )$ end\n- zwei\n");
+        (fx, h, p)
+    };
+    let (_fx, mut h, p) = accept();
+    for _ in 0..3 {
+        key(&mut h, Modifiers::NONE, Key::ArrowRight);
+    }
+    key(&mut h, Modifiers::NONE, Key::Tab);
+    let t = text(&mut h, &p);
+    assert!(t.starts_with(['\t', ' ']), "past the end: {t:?}");
+
+    let (_fx, mut h, p) = accept();
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    let t = text(&mut h, &p);
+    key(&mut h, Modifiers::NONE, Key::Tab);
+    assert_ne!(text(&mut h, &p), t, "after undo");
+
+    let (_fx, mut h, p) = setup("ü $x + $\nzwei\n", true);
+    at(&mut h, "ü $x + ".len());
+    typ(&mut h, "fra");
+    key(&mut h, Modifiers::NONE, Key::Tab);
+    let inside = "ü $x + frac(".len();
+    let two = Selections::new(vec![Sel::new(inside, inside), Sel::new(22, 22)], 0);
+    st(&mut h).tabs.active_tab_mut().expect("tab").set_sel(two);
+    settle(&mut h);
+    key(&mut h, Modifiers::NONE, Key::Tab);
+    let t = text(&mut h, &p);
+    let tab = |l: &str| l.contains('\t') || l.contains("  ");
+    assert_eq!(t.lines().filter(|l| tab(l)).count(), 2, "{t:?}");
+    let tab = st(&mut h).tabs.active_tab().expect("tab");
+    assert_eq!(tab.sel.ranges().len(), 2);
+
+    let (_fx, mut h, p) = accept();
+    let first = "- ü".len();
+    st(&mut h)
+        .docs
+        .get_mut(&p)
+        .expect("doc")
+        .apply_edit(0..0, "\t");
+    settle(&mut h);
+    key(&mut h, Modifiers::SHIFT, Key::Tab);
+    let t = text(&mut h, &p);
+    assert_eq!(&t[..first], "- ü", "Shift+Tab at the first stop outdents");
+}
+
+#[test]
 fn latex_command_shows_glyphs_and_escape_closes() {
     let (_fx, mut h, p) = setup("Formula $\\beta + $ end\n", true);
     at(&mut h, "Formula $\\beta + ".len());

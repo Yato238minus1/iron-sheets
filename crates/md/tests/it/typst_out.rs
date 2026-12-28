@@ -89,6 +89,17 @@ fn images() {
         body("x ![i](a.png) y"),
         "x #box(image(\"sub/a.png\", alt: \"i\")); y"
     );
+    let img = "image(\"sub/a.png\", width: w, height: h, fit: \"stretch\")";
+    assert_eq!(
+        body("![[a.png|300x200]]"),
+        format!("#md-image(225pt, 150pt, (w, h) => {img});")
+    );
+    assert_eq!(
+        body("x <img src=\"a.png\" width=\"50%\"> <img src=\"a.png\" height=\"40\">"),
+        format!(
+            "x #box(md-image(50%, auto, (w, h) => {img})); #box(md-image(auto, 30pt, (w, h) => {img}));"
+        )
+    );
 }
 
 #[test]

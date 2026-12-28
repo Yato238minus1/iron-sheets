@@ -1,7 +1,7 @@
 use super::view::Canvas;
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use iron_sheets_app_core::docs::Doc;
-use iron_sheets_app_core::fold::{has_body, heading_level};
+use iron_sheets_app_core::fold::{has_body, may_head};
 use iron_sheets_app_core::i18n::tr;
 use std::ops::Range;
 
@@ -74,7 +74,7 @@ pub(super) fn paint(
         let start = r.start;
         if canvas.lines.hidden(i)
             || (start > 0 && text.as_bytes().get(start - 1) != Some(&b'\n'))
-            || heading_level(&text[r]).is_none()
+            || !may_head(&text[r])
         {
             continue;
         }

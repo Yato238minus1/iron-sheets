@@ -167,3 +167,24 @@ fn palette_commands_fold_all_and_split_scroll_sync_lands_on_the_line() {
         "preview shows ## D at {r:?}"
     );
 }
+
+#[test]
+fn a_setext_heading_folds_in_every_view() {
+    let fx = Fx::new();
+    let note = "Größe\n===\n\neins\n\nKlein\n---\n\nzwei\n\n# Ende\n\ndrei\n";
+    let mut h = open(&fx, "Setext.md", note, true);
+    for m in [ViewMode::Source, ViewMode::Live, ViewMode::Preview] {
+        mode(&mut h, m);
+        if m == ViewMode::Preview {
+            let y = block(&mut h, 0).expect("heading").center().y;
+            let x = block(&mut h, 0).expect("heading").left() - 11.0;
+            click(&mut h, pos2(x, y));
+        } else {
+            let r = caret(&mut h, 0);
+            click(&mut h, pos2(r.left() - 7.0, r.center().y));
+        }
+        assert_eq!(heads(&mut h), vec![0], "{m:?}: the toggle folds the title");
+        steps(&mut h, 300);
+        shot(&mut h, &format!("def2-setext-fold-{m:?}"));
+    }
+}

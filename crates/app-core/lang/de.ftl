@@ -2561,6 +2561,7 @@ the-shell-did-not-start = Die Shell ist nicht gestartet
 terminal = Terminal
 close-terminal = Terminal schließen?
 a-program-is-still-running-in = In diesem Terminal läuft noch ein Programm. Wenn du den Tab schließt, wird es beendet.
+a-program-is-still-running-in-2 = In einem Terminal läuft noch ein Programm. Wenn du diese Tabs schließt, wird es beendet.
 
 ## crates/ui-egui/src/terminal.rs
 

@@ -101,6 +101,8 @@ pub fn seg_hidden(l: &BlockLayout, k: usize) -> bool {
     no_header(l, k) || matches!(&l.body, Body::Table(t) if t.span(k) == (0, 0))
 }
 
+pub type EmbedOffs = rustc_hash::FxHashMap<(usize, usize), (f32, usize)>;
+
 pub fn seg_count(l: &BlockLayout) -> usize {
     match &l.body {
         Body::Text { .. } | Body::Code { .. } => 1,
@@ -386,6 +388,7 @@ pub struct Geo<'a> {
     pub origin: Pos2,
     pub x0: f32,
     pub hoff: &'a rustc_hash::FxHashMap<usize, f32>,
+    pub embed_hoff: &'a EmbedOffs,
     pub stuck: Option<(usize, Rect)>,
 }
 
@@ -417,7 +420,13 @@ fn hit(g: &Geo, layout: Layouts, mut p: Pos2, header: bool) -> Option<Pos> {
             ch: glyph_cursor(bm, math_min(bx, by), w, p),
         });
     }
-    let segs = segs(&l, bx - g.hoff.get(&i).copied().unwrap_or(0.0), by);
+    let mut segs = segs(&l, bx - g.hoff.get(&i).copied().unwrap_or(0.0), by);
+    for (&(_, first), &(dx, n)) in g.embed_hoff.iter().filter(|(k, _)| k.0 == i) {
+        segs.iter_mut()
+            .skip(first)
+            .take(n)
+            .for_each(|s| s.pos.x -= dx);
+    }
     let dist = |s: &Seg| {
         let r = Rect::from_min_size(s.pos, s.galley.size());
         let (dx, dy) = (

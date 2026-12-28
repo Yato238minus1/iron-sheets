@@ -58,7 +58,9 @@ fn copy_picture(r: &Rich, png: &[u8]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn write_rich(r: Rich, limited: bool) -> Result<(), String> {
+fn write_rich(r: Rich) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let limited = !data_control();
     #[cfg(target_os = "linux")]
     if limited && r.html.len() > X11_REQUEST {
         return Err(tr("too large for this clipboard").into());
@@ -74,15 +76,9 @@ fn write_rich(r: Rich, limited: bool) -> Result<(), String> {
 }
 
 pub fn copy_rich(r: Rich, current: Current) -> Result<bool, String> {
-    #[cfg(target_os = "linux")]
-    let limited = !data_control();
-    #[cfg(not(target_os = "linux"))]
-    let limited = false;
     std::thread::sleep(SETTLE);
     let read = || open().ok()?.get_text().ok();
-    upgrade(r.plain.clone(), current, read, move || {
-        write_rich(r, limited)
-    })
+    upgrade(r.plain.clone(), current, read, move || write_rich(r))
 }
 
 fn upgrade(

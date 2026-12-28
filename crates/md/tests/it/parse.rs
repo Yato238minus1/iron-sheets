@@ -248,7 +248,7 @@ fn image_blocks() {
         }
     );
     assert!(
-        matches!(&d.blocks[2].kind, BlockKind::Image { src, alt, wiki: true, size: Some(ImageSize { width: 300, height: None }), .. } if src == "c.png" && alt.is_empty())
+        matches!(&d.blocks[2].kind, BlockKind::Image { src, alt, wiki: true, size: Some(ImageSize { width: Width::Px(300), height: None }), .. } if src == "c.png" && alt.is_empty())
     );
     assert_eq!(
         d.blocks[3].kind,
@@ -268,6 +268,30 @@ fn image_blocks() {
 }
 
 #[test]
+fn html_images_take_a_height_alone_and_a_share_of_the_column() {
+    let d = parse_checked(
+        "<img src=\"a.png\" height=\"60\">\n\n<img src=\"b.png\" width=\"50%\">\n\n<img src=\"c.png\" width=\"2em\">\n\n<img src=\"d.png\" width=\"ü%\" height=\"0\">\n",
+    );
+    let got: Vec<_> = d
+        .blocks
+        .iter()
+        .map(|b| match &b.kind {
+            BlockKind::Image { size, .. } => size.map(|s| (s.width, s.height)),
+            k => panic!("{k:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            Some((Width::Auto, Some(60))),
+            Some((Width::Percent(50), None)),
+            None,
+            None
+        ]
+    );
+}
+
+#[test]
 fn image_sizes() {
     let d = parse_checked(
         "![[a.png|300x200]]\n\n![cat|240](b.png)\n\n![a|b](c.png)\n\n<img src=\"d.png\" width=\"120px\" height=\"60\">\n\nx ![|50](e.png) <img src=\"f.png\" width=\"70\"> ![[g.png|caption]]\n",
@@ -276,7 +300,12 @@ fn image_sizes() {
         ObjectKind::Image { alt, size, .. } => (alt.clone(), *size),
         _ => unreachable!(),
     };
-    let sz = |width, height| Some(ImageSize { width, height });
+    let sz = |width, height| {
+        Some(ImageSize {
+            width: Width::Px(width),
+            height,
+        })
+    };
     let block = |i: usize| match &d.blocks[i].kind {
         BlockKind::Image { alt, size, .. } => (alt.clone(), *size),
         k => panic!("{k:?}"),

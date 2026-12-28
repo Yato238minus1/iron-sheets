@@ -1,4 +1,4 @@
-use super::layout::{BlockLayout, Body, OBJ, Slot, SlotContent, TextBox, alert_color, want_size};
+use super::layout::{BlockLayout, Body, OBJ, Slot, SlotContent, TextBox, alert_color};
 use super::select::{self, Sel, seg_count, seg_range, segs};
 use super::{images, mermaid};
 use crate::services::{CodeClass, CodeHighlighter, CodeHl, MathRenderer, MathResult};
@@ -745,7 +745,7 @@ impl Assets<'_> {
         found.into_iter().find(|p| p.is_file())
     }
 
-    fn file(&mut self, p: &Path, want: Option<(f32, Option<f32>)>) -> Option<Picture> {
+    fn file(&mut self, p: &Path, want: Option<iron_sheets_md::ImageSize>) -> Option<Picture> {
         let kind = FileKind::from_path(p);
         if !matches!(kind, FileKind::Image | FileKind::Svg | FileKind::Excalidraw) {
             return None;
@@ -833,12 +833,12 @@ impl Hooks for Assets<'_> {
                 src, wiki, size, ..
             } => {
                 let p = self.resolve(block, src, wiki)?;
-                self.file(&p, want_size(size))
+                self.file(&p, size)
             }
             Object::Embed(target) => {
                 let (name, size) = target.split_once('|').unwrap_or((target, ""));
                 let p = self.resolve(block, name, true)?;
-                self.file(&p, want_size(iron_sheets_md::imgsize::parse(size)))
+                self.file(&p, iron_sheets_md::imgsize::parse(size))
             }
         }
     }

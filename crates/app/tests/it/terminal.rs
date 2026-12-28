@@ -220,3 +220,211 @@ fn copy_events_interrupt_only_with_ctrl_and_closing_a_busy_terminal_asks() {
     }
     assert!(!proc_dir.exists(), "shell {pid} survived its tab");
 }
+
+#[test]
+fn closing_all_tabs_asks_once_while_a_terminal_is_busy() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, "/bin/sh");
+    let tab = open_terminal(&mut h);
+    type_line(&mut h, "sleep 30");
+    wait_for(&mut h, "sleep in the foreground", |h| busy(h, tab));
+    st(&mut h).commands.push(Command::CloseAllTabs);
+    h.step();
+    h.step();
+    assert!(h.query_all_by_label("Close terminal?").count() > 0);
+    assert!(st(&mut h).tabs.tabs.iter().any(|t| t.id == tab));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Close")
+        .click_accesskit();
+    wait_for(&mut h, "the tabs to close", |h| {
+        !st(h).tabs.tabs.iter().any(|t| t.id == tab)
+    });
+}
+
+#[test]
+fn a_program_that_asks_for_the_mouse_gets_clicks_and_the_wheel() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, "/bin/sh");
+    let tab = open_terminal(&mut h);
+    type_line(
+        &mut h,
+        r"stty -echo -icanon; printf '\033[?1000h\033[?1006h'; echo ready; dd bs=1 count=28 2>/dev/null | tr '\033' E; echo",
+    );
+    wait_for(&mut h, "mouse mode", |h| {
+        st(h)
+            .terms
+            .get(tab)
+            .is_some_and(|s| s.screen.mouse.sgr && s.screen.text().lines().any(|l| l == "ready"))
+    });
+    let at = egui::pos2(600.0, 300.0);
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.step();
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    wait_for(&mut h, "the reports", |h| {
+        let t = screen(h, tab);
+        t.contains("E[<0;") && t.contains('m') && t.contains("E[<64;")
+    });
+}
+
+fn button(h: &mut H, at: egui::Pos2, button: egui::PointerButton, pressed: bool) {
+    h.input_mut().events.push(Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+}
+
+fn shift(h: &mut H, on: bool) {
+    let m = if on {
+        Modifiers::SHIFT
+    } else {
+        Modifiers::NONE
+    };
+    h.input_mut().events.push(Event::ModifiersChanged(m));
+    h.step();
+}
+
+#[test]
+fn every_button_a_program_saw_go_down_goes_up_again() {
+    use egui::PointerButton::{Primary, Secondary};
+    let fx = Fx::new();
+    let mut h = ready(&fx, "/bin/sh");
+    let tab = open_terminal(&mut h);
+    type_line(
+        &mut h,
+        r"stty -echo -icanon; printf '\033[?1002h\033[?1006h'; echo ready; cat -v",
+    );
+    wait_for(&mut h, "mouse mode", |h| {
+        let on = st(h).terms.get(tab).is_some_and(|s| s.screen.mouse.sgr);
+        on && screen(h, tab).lines().any(|l| l == "ready")
+    });
+    let at = egui::pos2(600.0, 300.0);
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.step();
+    button(&mut h, at, Primary, true);
+    shift(&mut h, true);
+    button(&mut h, at, Primary, false);
+    shift(&mut h, false);
+    button(&mut h, at, Primary, true);
+    button(&mut h, at, Secondary, true);
+    button(&mut h, at, Primary, false);
+    button(&mut h, at, Secondary, false);
+    let seen = |h: &mut H| -> Vec<String> {
+        let t = screen(h, tab).replace('\n', "");
+        let t = t.split_once("ready").map_or("", |(_, t)| t).to_owned();
+        t.split("^[[<")
+            .skip(1)
+            .map(|r| {
+                let b = r.split(';').next().unwrap_or("");
+                let end = r.find(['M', 'm']).map_or("", |i| &r[i..=i]);
+                format!("{b}{end}")
+            })
+            .collect()
+    };
+    let t = Instant::now();
+    while seen(&mut h).len() < 6 && t.elapsed() < Duration::from_secs(3) {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(seen(&mut h), ["0M", "0m", "0M", "2M", "0m", "2m"]);
+}
+
+#[test]
+fn a_button_held_while_the_program_stops_listening_is_forgotten() {
+    use egui::PointerButton::Primary;
+    let fx = Fx::new();
+    let mut h = ready(&fx, "/bin/sh");
+    let tab = open_terminal(&mut h);
+    type_line(
+        &mut h,
+        r"on() { printf '\033[?1003h\033[?1006h'; }; stty -echo -icanon; on; dd bs=1 count=1 >/dev/null 2>&1; printf '\033[?1003l\033[?1006l'; sleep 1; on; cat -v",
+    );
+    let mode = |h: &mut H, want: bool| {
+        wait_for(h, "the mode", |h| {
+            let s = st(h).terms.get(tab);
+            s.is_some_and(|s| s.screen.mouse.sgr == want)
+        });
+    };
+    mode(&mut h, true);
+    let at = egui::pos2(600.0, 300.0);
+    h.input_mut().events.push(Event::PointerMoved(at));
+    button(&mut h, at, Primary, true);
+    mode(&mut h, false);
+    button(&mut h, at, Primary, false);
+    mode(&mut h, true);
+    h.input_mut()
+        .events
+        .push(Event::PointerMoved(at + vec2(60.0, 0.0)));
+    h.step();
+    wait_for(&mut h, "a move", |h| screen(h, tab).contains("^[[<3"));
+    let t = screen(&mut h, tab);
+    assert!(t.contains("^[[<35;") && !t.contains("^[[<32;"), "{t}");
+}
+
+#[test]
+fn the_tab_is_named_by_the_shell_until_the_title_is_empty() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, "/bin/sh");
+    open_terminal(&mut h);
+    assert!(h.query_all_by_label("Terminal").count() > 0);
+    type_line(
+        &mut h,
+        r"printf '\033]0;b\303\274cher \342\200\256bauen\007'",
+    );
+    wait_for(&mut h, "the title", |h| {
+        h.query_all_by_label("bücher bauen").count() > 0
+    });
+    let _ = shot(&mut h, "terminal_title");
+    type_line(&mut h, r"printf '\033]0;\007'");
+    wait_for(&mut h, "the fixed name", |h| {
+        h.query_all_by_label("bücher bauen").count() == 0
+            && h.query_all_by_label("Terminal").count() > 0
+    });
+}
+
+#[test]
+fn hiding_a_terminal_releases_the_button_held_in_it() {
+    let fx = Fx::new();
+    let mut h = ready(&fx, "/bin/sh");
+    let tab = open_terminal(&mut h);
+    type_line(
+        &mut h,
+        r"stty -echo -icanon; printf '\033[?1002h\033[?1006h'; echo ready; cat -v",
+    );
+    wait_for(&mut h, "mouse mode", |h| {
+        let on = st(h).terms.get(tab).is_some_and(|s| s.screen.mouse.sgr);
+        on && screen(h, tab).lines().any(|l| l == "ready")
+    });
+    let at = egui::pos2(600.0, 300.0);
+    h.input_mut().events.push(Event::PointerMoved(at));
+    button(&mut h, at, egui::PointerButton::Primary, true);
+    st(&mut h).commands.push(Command::NewTab);
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_ne!(active_tab(&mut h), tab);
+    let back = st(&mut h).tabs.tabs.iter().position(|t| t.id == tab);
+    st(&mut h)
+        .commands
+        .push(Command::ActivateTab(back.expect("still open")));
+    wait_for(&mut h, "the release", |h| {
+        let t = screen(h, tab).replace('\n', "");
+        t.contains("^[[<0;") && t.trim_end().ends_with('m')
+    });
+}

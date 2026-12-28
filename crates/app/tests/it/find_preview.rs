@@ -117,7 +117,27 @@ fn find_works_in_live_mode_and_highlights_the_split_preview() {
         hits(&mut h, "find") >= 2,
         "the split preview marks the matches"
     );
-    assert_eq!(current_hits(&mut h), 0, "the editor owns the current match");
+    let current = |h: &mut H| {
+        let hits = &h.state_mut().app().state.ui.md_preview.hits;
+        let mut cur = hits.iter().filter(|(_, k)| k == "find-current");
+        let r = cur.next().expect("the current match is marked").0;
+        assert!(cur.next().is_none());
+        r
+    };
+    let first = current(&mut h);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    shot(&mut h, "def2-find-split-second");
+    let second = current(&mut h);
+    assert!(second.top() > first.bottom(), "{first:?} {second:?}");
+    assert!((20.0..120.0).contains(&second.width()), "only the word");
+    let st = &mut h.state_mut().app().state;
+    let p = st.tabs.active_path().expect("path").to_path_buf();
+    assert!(st.docs.get_mut(&p).expect("doc").apply_edit(0..0, "ü "));
+    h.step();
+    assert_eq!(hits(&mut h, "find-current"), 0, "the search is stale");
+    settle(&mut h);
+    assert!((current(&mut h).width() - second.width()).abs() < 0.5);
 }
 
 #[test]

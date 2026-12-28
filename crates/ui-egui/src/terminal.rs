@@ -2,7 +2,7 @@ use crate::state::AppState;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Event, FontId, Key, Modifiers, Sense, Stroke, UiBuilder, pos2, vec2};
 use iron_sheets_app_core::i18n::{fill, tr};
-use iron_sheets_app_core::terminal::{self as term, Cell, Phase};
+use iron_sheets_app_core::terminal::{self as term, Cell, MouseMode, Phase};
 
 const PAD: f32 = 4.0;
 
@@ -95,9 +95,12 @@ pub fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
     })
 }
 
-pub fn clipboard_event(cut: bool, m: Modifiers) -> Option<Vec<u8>> {
+const CTRL_C_COPIES: bool = cfg!(windows);
+
+pub fn clipboard_event(cut: bool, m: Modifiers, copies: bool) -> Option<Vec<u8>> {
     let letter = (m.ctrl || m.command) && !m.shift && !m.alt;
     match (cut, letter) {
+        (false, true) if copies => None,
         (false, true) => Some(vec![0x03]),
         (true, true) => Some(vec![0x18]),
         (true, false) if m.shift => key_bytes(Key::Delete, m, false),
@@ -166,26 +169,37 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize, interactive: bool
         let y = ((p.y - origin.y) / ch).max(0.0);
         (y as usize, x as usize, x.fract() >= 0.5)
     };
+    let listens = interactive && exited.is_none() && s.screen.mouse.mode != MouseMode::Off;
+    if !listens {
+        s.release_buttons();
+    }
+    let to_program = listens && (s.pressed.0 != 0 || !ui.input(|i| i.modifiers.shift));
+    if to_program {
+        report_mouse(ui, &resp, s, |p| {
+            let (r, c, _) = at(p);
+            (r.min(rows - 1), c.min(cols - 1))
+        });
+    }
     if interactive {
         if resp.clicked() || resp.drag_started() {
             resp.request_focus();
         }
-        if resp.double_clicked() {
+        if !to_program && resp.double_clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (r, c, _) = at(p);
                 s.select_start(r, c, false, true);
             }
-        } else if resp.drag_started() {
+        } else if !to_program && resp.drag_started() {
             if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                 let (r, c, right) = at(p);
                 s.select_start(r, c, right, false);
             }
-        } else if resp.dragged() {
+        } else if !to_program && resp.dragged() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (r, c, right) = at(p);
                 s.select_to(r, c, right);
             }
-        } else if resp.clicked() {
+        } else if !to_program && resp.clicked() {
             s.clear_selection();
         }
         if resp.hovered() {
@@ -199,7 +213,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize, interactive: bool
                 lines as i32
             });
             if acc != 0 {
-                if s.screen.alt_screen {
+                let pointer = ui.input(|i| i.pointer.hover_pos());
+                if let Some(p) = pointer.filter(|_| to_program) {
+                    let (r, c, _) = at(p);
+                    let b = if acc > 0 { 64 } else { 65 };
+                    let one = s
+                        .screen
+                        .mouse
+                        .report(b, true, r.min(rows - 1), c.min(cols - 1));
+                    s.send_mouse(one.repeat(acc.unsigned_abs() as usize));
+                } else if s.screen.alt_screen {
                     let k = if acc > 0 {
                         Key::ArrowUp
                     } else {
@@ -232,7 +255,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize, interactive: bool
         for e in events {
             match e {
                 Event::Text(t) if exited.is_none() => {
-                    if mods.alt && !mods.ctrl && t.len() == 1 {
+                    if mods.alt && !mods.ctrl && t.chars().count() == 1 {
                         s.write(format!("\x1b{t}").into_bytes());
                     } else {
                         s.write(t.into_bytes());
@@ -248,6 +271,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize, interactive: bool
                     if ctrl_shift && key == Key::C {
                         if let Some(t) = s.selection_text() {
                             ui.ctx().copy_text(t);
+                            if CTRL_C_COPIES {
+                                s.clear_selection();
+                            }
                         }
                     } else if ctrl_shift && key == Key::V {
                         ui.ctx()
@@ -259,12 +285,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize, interactive: bool
                     }
                 }
                 Event::Copy | Event::Cut if exited.is_none() => {
-                    match clipboard_event(matches!(e, Event::Cut), mods) {
-                        Some(b) => s.write(b),
-                        None => {
-                            if let Some(t) = s.selection_text() {
-                                ui.ctx().copy_text(t);
-                            }
+                    let text = s.selection_text();
+                    let copies = CTRL_C_COPIES && text.is_some();
+                    if let Some(b) = clipboard_event(matches!(e, Event::Cut), mods, copies) {
+                        s.write(b);
+                    } else if let Some(t) = text {
+                        ui.ctx().copy_text(t);
+                        if CTRL_C_COPIES {
+                            s.clear_selection();
                         }
                     }
                 }
@@ -352,6 +380,72 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize, interactive: bool
         state.terms.restart(tab);
         ui.ctx().request_repaint();
     }
+}
+
+const BUTTONS: [egui::PointerButton; 3] = [
+    egui::PointerButton::Primary,
+    egui::PointerButton::Middle,
+    egui::PointerButton::Secondary,
+];
+
+fn report_mouse(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    s: &mut term::Session,
+    cell: impl Fn(egui::Pos2) -> (usize, usize),
+) {
+    let (mut held, mut last) = s.pressed;
+    let mouse = s.screen.mouse;
+    let mut out = Vec::new();
+    let over = resp.contains_pointer();
+    ui.input(|i| {
+        let mods = |m: Modifiers| 8 * u8::from(m.alt) + 16 * u8::from(m.ctrl);
+        for e in &i.events {
+            match e {
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => {
+                    let Some(b) = BUTTONS.iter().position(|x| x == button) else {
+                        continue;
+                    };
+                    let b = b as u8;
+                    if if *pressed { !over } else { held & 1 << b == 0 } {
+                        continue;
+                    }
+                    let (r, c) = cell(*pos);
+                    out.extend(mouse.report(b + mods(*modifiers), *pressed, r, c));
+                    held = held & !(1 << b) | u8::from(*pressed) << b;
+                    last = Some((r, c));
+                }
+                Event::PointerMoved(pos) => {
+                    let at = cell(*pos);
+                    let wanted = match mouse.mode {
+                        MouseMode::Moves => over || held != 0,
+                        MouseMode::Drags => held != 0,
+                        _ => false,
+                    };
+                    if wanted && last != Some(at) {
+                        let b = 32 + (held.trailing_zeros() as u8).min(3) + mods(i.modifiers);
+                        out.extend(mouse.report(b, true, at.0, at.1));
+                        last = Some(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (b, button) in BUTTONS.iter().enumerate() {
+            if held & 1 << b != 0 && !i.pointer.button_down(*button) {
+                let (r, c) = last.unwrap_or_default();
+                out.extend(mouse.report(b as u8, false, r, c));
+                held &= !(1 << b);
+            }
+        }
+    });
+    s.pressed = (held, last);
+    s.send_mouse(out);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -492,14 +586,15 @@ mod tests {
 
     #[test]
     fn copy_and_cut_events_become_control_codes_only_for_ctrl_c_and_x() {
-        assert_eq!(clipboard_event(false, Modifiers::CTRL), Some(vec![3]));
-        assert_eq!(clipboard_event(true, Modifiers::CTRL), Some(vec![0x18]));
-        assert_eq!(clipboard_event(false, Modifiers::NONE), None);
-        assert_eq!(clipboard_event(true, Modifiers::NONE), None);
-        assert_eq!(
-            clipboard_event(true, Modifiers::SHIFT),
-            Some(b"\x1b[3;2~".to_vec())
-        );
+        for copies in [false, true] {
+            let ev = |cut, m| clipboard_event(cut, m, copies);
+            let interrupt = (!copies).then(|| vec![3]);
+            assert_eq!(ev(false, Modifiers::CTRL), interrupt, "{copies}");
+            assert_eq!(ev(true, Modifiers::CTRL), Some(vec![0x18]));
+            assert_eq!(ev(false, Modifiers::NONE), None);
+            assert_eq!(ev(true, Modifiers::NONE), None);
+            assert_eq!(ev(true, Modifiers::SHIFT), Some(b"\x1b[3;2~".to_vec()));
+        }
     }
 
     #[test]

@@ -902,3 +902,55 @@ fn a_click_jumps_into_included_files_and_leaves_the_focus_alone() {
         "the main file stays open in its own tab"
     );
 }
+
+#[test]
+fn image_sizes_reach_the_typst_pages_and_the_preview() {
+    let (fx, mut h) = setup();
+    let md = fx.notes().join("Sized.md");
+    image::RgbaImage::from_fn(200, 100, |x, y| {
+        image::Rgba([(x % 200) as u8, (y * 2) as u8, 90, 255])
+    })
+    .save(fx.notes().join("picture.png"))
+    .expect("save png");
+    std::fs::write(
+        &md,
+        "![[picture.png|3000x300]]\n\n![[picture.png|60]]\n\nx <img src=\"picture.png\" height=\"30\"> y <img src=\"picture.png\" width=\"40%\"> z\n\nTail\n",
+    )
+    .expect("write md");
+    st_open(
+        &mut h,
+        &md,
+        iron_sheets_core::config::MdPreviewEngine::Typst,
+    );
+    assert!(
+        wait(&mut h, 60, |h| snapshot_pages(h).is_some_and(|s| s.1)),
+        "the note compiles"
+    );
+    assert!(wait(&mut h, 60, |h| textures(h) >= 1), "pages shown");
+    shot(&mut h, "def2-image-sizes-typst");
+    st_open(
+        &mut h,
+        &md,
+        iron_sheets_core::config::MdPreviewEngine::Builtin,
+    );
+    settle(&mut h);
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(1) {
+        h.step();
+    }
+    shot(&mut h, "def2-image-sizes-builtin");
+}
+
+fn st_open(h: &mut H, path: &std::path::Path, engine: iron_sheets_core::config::MdPreviewEngine) {
+    let st = &mut h.state_mut().app().state;
+    st.config.md_preview_engine = engine;
+    st.indexer.wait_idle(Duration::from_secs(10));
+    st.commands.push(Command::OpenPath {
+        path: path.to_path_buf(),
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(
+        iron_sheets_core::config::ViewMode::Split,
+    ));
+}

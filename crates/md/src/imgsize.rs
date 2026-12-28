@@ -1,17 +1,40 @@
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Width {
+    Px(u32),
+    Percent(u32),
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageSize {
-    pub width: u32,
+    pub width: Width,
     pub height: Option<u32>,
 }
 
 impl ImageSize {
-    pub fn text(&self) -> String {
-        match self.height {
-            Some(h) => format!("{}x{h}", self.width),
-            None => self.width.to_string(),
-        }
+    pub fn html(width: Option<&str>, height: Option<&str>) -> Option<ImageSize> {
+        let height = height.and_then(html_px);
+        let percent = |v: &str| {
+            let n = v.trim().strip_suffix('%')?.trim_end().parse::<f32>().ok()?;
+            (n >= 1.0).then(|| Width::Percent(n.round().min(100.0) as u32))
+        };
+        let width = width.and_then(|v| html_px(v).map(Width::Px).or_else(|| percent(v)));
+        Some(ImageSize {
+            width: width.or(height.map(|_| Width::Auto))?,
+            height,
+        })
+    }
+
+    pub fn text(&self) -> Option<String> {
+        let Width::Px(w) = self.width else {
+            return None;
+        };
+        Some(match self.height {
+            Some(h) => format!("{w}x{h}"),
+            None => w.to_string(),
+        })
     }
 }
 
@@ -26,11 +49,11 @@ pub fn parse(s: &str) -> Option<ImageSize> {
     let s = s.trim();
     match s.split_once('x') {
         Some((w, h)) => Some(ImageSize {
-            width: num(w)?,
+            width: Width::Px(num(w)?),
             height: Some(num(h)?),
         }),
         None => Some(ImageSize {
-            width: num(s)?,
+            width: Width::Px(num(s)?),
             height: None,
         }),
     }
@@ -91,14 +114,10 @@ pub fn resize(text: &str, alt: Range<usize>, wiki: bool, w: u32, h: u32) -> (Ran
         .and_then(|a| split(a, wiki).size)
         .is_some_and(|(_, s)| s.height.is_some());
     let size = ImageSize {
-        width: w.max(1),
+        width: Width::Px(w.max(1)),
         height: had_height.then_some(h.max(1)),
     };
-    edit(text, alt, wiki, size)
-}
-
-pub fn edit(text: &str, alt: Range<usize>, wiki: bool, size: ImageSize) -> (Range<usize>, String) {
-    let new = size.text();
+    let new = size.text().unwrap_or_default();
     match text.get(alt.clone()).map(|a| split(a, wiki).size) {
         Some(Some((r, _))) => (alt.start + r.start..alt.start + r.end, new),
         _ => (alt.end..alt.end, format!("|{new}")),
@@ -110,7 +129,10 @@ mod tests {
     use super::*;
 
     fn sz(width: u32, height: Option<u32>) -> Option<ImageSize> {
-        Some(ImageSize { width, height })
+        Some(ImageSize {
+            width: Width::Px(width),
+            height,
+        })
     }
 
     #[test]
@@ -158,16 +180,13 @@ mod tests {
 
     #[test]
     fn edits_replace_or_append_the_size() {
-        let w = |width| ImageSize {
-            width,
-            height: None,
-        };
-        let apply = |t: &str, alt: Range<usize>, wiki, s| {
-            let (r, new) = edit(t, alt, wiki, s);
+        let apply = |t: &str, alt: Range<usize>, wiki, (w, h)| {
+            let (r, new) = resize(t, alt, wiki, w, h);
             let mut t = t.to_owned();
             t.replace_range(r, &new);
             t
         };
+        let w = |w| (w, 120);
         assert_eq!(apply("![[a.png]]", 8..8, true, w(240)), "![[a.png|240]]");
         assert_eq!(
             apply("![[a.png|300]]", 9..12, true, w(240)),
@@ -183,16 +202,8 @@ mod tests {
         );
         assert_eq!(
             apply("![cat|300x200](a.png)", 2..13, false, w(240)),
-            "![cat|240](a.png)"
+            "![cat|240x120](a.png)"
         );
         assert_eq!(apply("![](a.png)", 2..2, false, w(90)), "![|90](a.png)");
-        let tall = ImageSize {
-            width: 240,
-            height: Some(120),
-        };
-        assert_eq!(
-            apply("![[a.png|300x150]]", 9..16, true, tall),
-            "![[a.png|240x120]]"
-        );
     }
 }

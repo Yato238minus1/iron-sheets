@@ -144,7 +144,7 @@ fn load(_: &str, _: &Path, _: Consent) -> Option<Command> {
     None
 }
 
-pub(crate) fn box_size(want: Option<(f32, Option<f32>)>, w: f32) -> Vec2 {
+pub(crate) fn box_size(want: Option<iron_sheets_md::ImageSize>, w: f32) -> Vec2 {
     match want {
         Some(_) => image_size([16, 9], want, w),
         None => vec2(w.min(320.0), 120.0),

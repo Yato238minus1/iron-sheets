@@ -153,16 +153,56 @@ pub fn block_spans(
 const CHUNK_LINES: usize = 300;
 const CHUNK_BYTES: usize = 32 * 1024;
 
+const SPANNING: [(&str, &str); 5] = [
+    ("/*", "*/"),
+    ("\"\"\"", "\"\"\""),
+    ("'''", "'''"),
+    ("<!--", "-->"),
+    ("`", "`"),
+];
+
+fn open_after(line: &str, mut open: Option<&'static str>) -> Option<&'static str> {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let found = match open {
+            Some(close) if c == close.as_bytes()[0] => b[i..]
+                .starts_with(close.as_bytes())
+                .then_some((close, None)),
+            None if matches!(c, b'/' | b'"' | b'\'' | b'<' | b'`') => SPANNING
+                .iter()
+                .find(|(o, _)| b[i..].starts_with(o.as_bytes()))
+                .map(|&(o, close)| (o, Some(close))),
+            _ => None,
+        };
+        if let Some((mark, next)) = found {
+            open = next;
+            i += mark.len();
+        } else {
+            i += 1;
+        }
+    }
+    open
+}
+
 pub fn chunk_starts(text: &str) -> Vec<usize> {
+    let mut open = None;
     let mut out = vec![0];
     let (mut at, mut lines, mut bytes, mut prev_blank) = (0usize, 0usize, 0usize, false);
     for line in text.split_inclusive('\n') {
         let blank = line.trim().is_empty();
         let top = !blank && !line.starts_with(|c: char| c.is_whitespace() || ")]}".contains(c));
-        if lines > 0 && ((prev_blank && top) || lines >= CHUNK_LINES || bytes >= CHUNK_BYTES) {
+        if lines > 0
+            && ((prev_blank && top && open.is_none())
+                || lines >= CHUNK_LINES
+                || bytes >= CHUNK_BYTES)
+        {
             out.push(at);
             (lines, bytes) = (0, 0);
+            open = None;
         }
+        open = open_after(line, open);
         lines += 1;
         bytes += line.len();
         prev_blank = blank;
@@ -222,6 +262,28 @@ mod tests {
 
     fn texts<'a>(text: &'a str, sp: &[(usize, usize, Option<CodeClass>)]) -> Vec<&'a str> {
         sp.iter().map(|&(a, b, _)| &text[a..b]).collect()
+    }
+
+    #[test]
+    fn a_comment_or_string_with_blank_lines_stays_in_one_chunk() {
+        fn starts(t: &str) -> Vec<&str> {
+            let s = chunk_starts(t).into_iter();
+            s.map(|s| t[s..].lines().next().unwrap_or("")).collect()
+        }
+        let c = "a();\n\n/* ü\n\nstill\n\nend */ b('`');\n\nfn c() {}\n";
+        assert_eq!(starts(c), ["a();", "/* ü"]);
+        let c = "x = \"\"\"eins\n\nzwei /*\n\"\"\"\n\ny = '''a''' + '''\n\nb'''\n\nz = 1\n";
+        assert_eq!(starts(c), ["x = \"\"\"eins", "y = '''a''' + '''", "z = 1"]);
+        let c = "`a` + `\n\nb` + `🎉`\n\nc\n\n<!-- é\n\nd --> <\n\ne\n";
+        assert_eq!(starts(c), ["`a` + `", "c", "<!-- é", "e"]);
+        let many = format!("/* open\n{}", "\nline\n".repeat(400));
+        assert!(chunk_starts(&many).len() > 1, "never one endless chunk");
+        let stray = format!("g(\"src/*.rs\");\n{}", "\nitem();\n".repeat(300));
+        assert_eq!(
+            chunk_starts(&stray).len(),
+            1 + 151,
+            "an opener that never closes costs one forced cut"
+        );
     }
 
     #[test]

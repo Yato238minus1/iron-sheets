@@ -220,16 +220,19 @@ impl App {
         #[cfg(feature = "typst")]
         state.ui.typst_preview.fs_changed();
         for ev in &evs {
-            state.ui.newtab.fs_changed(match ev {
-                FsEvent::Changed(p) | FsEvent::Removed(p) => Some(p),
+            let path = match ev {
+                FsEvent::Changed(p) | FsEvent::Removed(p) => Some(p.as_path()),
                 FsEvent::Rescan => None,
-            });
+            };
+            state.ui.newtab.fs_changed(path);
+            state.ui.page_popup.fs_changed(path);
         }
         iron_sheets_app_core::change_history::on_fs(state, &evs);
         for ev in evs {
             match &ev {
                 FsEvent::Rescan => {
                     state.ui.editor.embed_changed(None);
+                    state.ui.md_preview.files_changed();
                     state.indexer.rescan();
                     state.tree.invalidate_all();
                     state.docs.prefetch.invalidate_all();
@@ -464,7 +467,11 @@ impl App {
         #[cfg(feature = "webview")]
         iron_sheets_app_core::webview::poll(st);
         #[cfg(feature = "terminal")]
-        iron_sheets_app_core::terminal::poll(st);
+        {
+            iron_sheets_app_core::terminal::poll(st);
+            let layout = &st.ui.dock.layout;
+            st.terms.release_hidden(|tab| layout.is_shown(tab));
+        }
         #[cfg(feature = "updater")]
         iron_sheets_app_core::update::poll(st);
         iron_sheets_app_core::restart::poll(st);

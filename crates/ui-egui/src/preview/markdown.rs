@@ -97,7 +97,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const MAX_W: f32 = 900.0;
+pub(crate) const MAX_W: f32 = 900.0;
 const MARGIN: f32 = 20.0;
 const TOP_PAD: f32 = 14.0;
 const BOTTOM_PAD: f32 = 60.0;
@@ -365,6 +365,7 @@ struct TabView {
     autoscroll: bool,
     stuck: Option<(usize, Rect)>,
     hoff: FxHashMap<usize, f32>,
+    embed_hoff: select::EmbedOffs,
     pending_x: Option<FxHashMap<usize, f32>>,
 }
 
@@ -410,6 +411,7 @@ pub struct MarkdownPreview {
     docs: FxHashMap<PathBuf, DocView>,
     carets: Vec<(usize, std::ops::Range<usize>, usize, Option<Color32>)>,
     hit: Option<(usize, std::ops::Range<usize>, std::ops::Range<usize>, f32)>,
+    find_hit: Option<(usize, std::ops::Range<usize>, std::ops::Range<usize>, f32)>,
     #[cfg(feature = "collab")]
     comment_bands: Vec<CommentBand>,
     #[cfg(feature = "collab")]
@@ -635,7 +637,7 @@ fn rebuild_heights(
         .enumerate()
         .map(|(i, b)| b.hash ^ u64::from(is_hidden(dv, i)).wrapping_mul(0x5851_F42D_4C95_7F2D))
         .collect();
-    let folds = folds(doc, &c.embeds.expanded);
+    let folds = folds(&doc.blocks, &c.embeds.open);
     let reuse = reuse && folds == dv.folds && dv.toggles == c.embeds.toggles;
     dv.toggles = c.embeds.toggles;
     dv.folds = folds;
@@ -722,6 +724,15 @@ fn apply_results(
         changed |= r.path == path;
     }
     changed
+}
+
+fn carry_fold(old: &[u64], new: &[u64], open: &mut FxHashMap<u64, bool>) {
+    let mut changed = old.iter().zip(new).filter(|(a, b)| a != b);
+    if let (true, Some((a, b)), None) = (old.len() == new.len(), changed.next(), changed.next())
+        && let Some(&state) = open.get(a)
+    {
+        open.insert(*b, state);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -925,7 +936,7 @@ struct Pc<'a> {
     scroll_to: &'a mut Option<f32>,
     painted: usize,
     math: MathKind,
-    toggle: Option<u64>,
+    toggle: Option<(u64, bool)>,
     sel: Option<(SelPos, SelPos)>,
     sel_color: Color32,
     cur: usize,
@@ -936,6 +947,7 @@ struct Pc<'a> {
     copied: &'a mut Option<(Id, Instant)>,
     hover: &'a mut Option<popup::LinkHover>,
     hoff: &'a mut FxHashMap<usize, f32>,
+    embed_hoff: &'a mut select::EmbedOffs,
     pending_x: &'a mut FxHashMap<usize, f32>,
     find: Option<&'a crate::editor::features::PreviewFind>,
     find_seen: (usize, usize),
@@ -1887,9 +1899,11 @@ fn paint_block(
     for (k, g, col) in &l.titles {
         let x = lxs.get(*k).map_or(x0 + l.indent, |x| x + 12.0);
         if let Some(Container {
-            kind: ContainerKind::Alert {
-                folded: Some(_), ..
-            },
+            kind:
+                ContainerKind::Alert {
+                    folded: Some(folded),
+                    ..
+                },
             ..
         }) = b.containers.get(*k)
         {
@@ -1903,7 +1917,7 @@ fn paint_block(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if rs.clicked() {
-                pc.toggle = Some(callout_key(b));
+                pc.toggle = Some((callout_key(b), !folded));
             }
         }
         ui.painter().galley(pos2(x, ty), g.clone(), *col);
@@ -1967,7 +1981,7 @@ fn paint_block(
             } else {
                 paint_table(ui, pc, pos2(bx, by), t, id);
             }
-            set_hoff(pc, i, dx);
+            set_hoff(pc, i, dx, t.cells.len());
         }
         Body::Rule => {
             plugin_under(ui, pc, pos2(bx, by));
@@ -2021,6 +2035,10 @@ fn paint_block(
         }
         Body::Embed(e) => {
             let (tid, ok, outer) = (pc.tab_id, pc.text_ok, pc.embed.take());
+            if outer.is_none() {
+                let host = pc.cur;
+                pc.embed_hoff.retain(|k, _| k.0 != host);
+            }
             pc.tab_id = tid.rotate_left(13) ^ (i as u64 + 1);
             pc.text_ok = false;
             pc.embed = Some(e.path.clone());
@@ -2341,8 +2359,14 @@ fn restore_x(pc: &mut Pc, i: usize, area: egui::ScrollArea) -> egui::ScrollArea 
     }
 }
 
-fn set_hoff(pc: &mut Pc, i: usize, dx: f32) {
+fn set_hoff(pc: &mut Pc, i: usize, dx: f32, segs: usize) {
     if pc.embed.is_some() {
+        let key = (pc.cur, pc.seg_off);
+        if dx == 0.0 {
+            pc.embed_hoff.remove(&key);
+        } else {
+            pc.embed_hoff.insert(key, (dx, segs));
+        }
         return;
     }
     if dx == 0.0 {
@@ -2427,7 +2451,7 @@ fn paint_code(
         paint_code_text(ui, at, galley, lines);
         find_marks(ui, pc, at, galley);
     }
-    set_hoff(pc, i, dx);
+    set_hoff(pc, i, dx, 1);
     let copy_id = ui.scope_id().with(("md-code-copy", pc.tab_id, i));
     let just_copied = pc
         .copied
@@ -2812,7 +2836,7 @@ fn heading_fold(
     (top, x0, col_w): (f32, f32, f32),
 ) {
     use crate::editor::fold::{FOLD_W, arrow, clicked, ellipsis};
-    use iron_sheets_app_core::fold::{FoldOp, has_body, heading_level};
+    use iron_sheets_app_core::fold::{FoldOp, has_body};
     let (BlockKind::Heading { .. }, true, Body::Text { tb, .. }) =
         (&b.kind, b.containers.is_empty(), &l.body)
     else {
@@ -2823,13 +2847,9 @@ fn heading_fold(
     };
     let text = d.text.as_str();
     let head = li.start_of(b.lines.start as usize).min(text.len());
-    let eol = text[head..].find('\n').map_or(text.len(), |k| head + k);
     let (Some(row), Some(last)) = (tb.galley.rows.first(), tb.galley.rows.last()) else {
         return;
     };
-    if heading_level(&text[head..eol]).is_none() {
-        return;
-    }
     let by = top + l.head_h;
     let toggle = Rect::from_min_size(
         pos2(x0 - FOLD_W - 4.0, by + row.min_y()),
@@ -2902,7 +2922,7 @@ fn fold_toggle(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     if rs.clicked() {
-        pc.toggle = Some(key);
+        pc.toggle = Some((key, open));
     }
 }
 
@@ -2939,9 +2959,7 @@ fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id:
             frame.width() - 2.0 * EMBED_PAD,
             l,
         );
-        if pc.sel.is_some() {
-            n += select::seg_count(l);
-        }
+        n += select::seg_count(l);
     }
     if let Some(m) = &e.more {
         let sel = pc.sel.take();
@@ -3052,6 +3070,12 @@ impl MarkdownPreview {
     pub(crate) fn file_changed(&mut self, path: &Path) {
         self.core.embeds.file_changed(path);
         if self.core.images.forget(path) {
+            self.core.embeds.bump_resolution();
+        }
+    }
+
+    pub(crate) fn files_changed(&mut self) {
+        if self.core.images.forget_files() {
             self.core.embeds.bump_resolution();
         }
     }
@@ -3185,6 +3209,11 @@ impl MarkdownPreview {
         } else {
             None
         };
+        let callouts = dv
+            .doc
+            .as_ref()
+            .filter(|_| dv.parsed_version != version && !self.core.embeds.open.is_empty())
+            .map(|d| layout::callout_keys(d));
         let doc_changed = update_parse(
             &mut self.worker,
             &mut self.docs,
@@ -3197,6 +3226,9 @@ impl MarkdownPreview {
             &mut self.parse_count,
             prefetched,
         );
+        if let (Some(old), Some(new)) = (callouts, dv.doc.as_ref().filter(|_| doc_changed)) {
+            carry_fold(&old, &layout::callout_keys(new), &mut self.core.embeds.open);
+        }
         let Some(docp) = dv.doc.clone() else {
             loading_skeleton(ui, state.config.animations);
             self.docs.insert(path, dv);
@@ -3213,7 +3245,10 @@ impl MarkdownPreview {
             svgfonts::warm_fonts();
         }
         if doc_changed {
-            dv.tabs.values_mut().for_each(|t| t.hoff.clear());
+            dv.tabs.values_mut().for_each(|t| {
+                t.hoff.clear();
+                t.embed_hoff.clear();
+            });
         }
         for t in dv.tabs.values_mut() {
             if t.sel_version != dv.parsed_version {
@@ -3339,6 +3374,7 @@ impl MarkdownPreview {
         let regeom = regeom || dv.rough;
         self.carets.clear();
         self.hit = None;
+        self.find_hit = None;
         let mut hit_reveal = None;
         #[cfg(feature = "collab")]
         {
@@ -3388,6 +3424,15 @@ impl MarkdownPreview {
                     let end = hit.range.end.clamp(at, src.end);
                     let p = crate::anim::hit_pulse_now(&ctx, hit, on);
                     self.hit = Some((i, src, at..end, p));
+                }
+                let found = self.find.as_ref().filter(|_| own_doc);
+                if let Some((r, since)) =
+                    found.and_then(|f| Some((f.source.clone()?, f.pulse_since)))
+                    && let Some((i, src, at)) = caret_spot(&docp, li, text, r.start.min(text.len()))
+                {
+                    let p = since.map_or(0.0, |t| crate::anim::hit_pulse_since(&ctx, t, true));
+                    let end = r.end.clamp(at, src.end);
+                    self.find_hit = Some((i, src, at..end, p));
                 }
             }
             #[cfg(feature = "collab")]
@@ -3548,12 +3593,12 @@ impl MarkdownPreview {
             };
             self.rich.start(&ctx, source, plain, tools);
         }
-        if let Some(h) = out.toggled {
+        if let Some((h, default)) = out.toggled {
             let top = docp.blocks.iter().any(|b| {
                 callout_key(b) == h
                     || (matches!(b.kind, BlockKind::Embed { .. }) && self.core.embeds.slot(b) == h)
             });
-            self.core.embeds.toggle(h, top);
+            self.core.embeds.toggle((h, default), top);
             rebuild_heights(&mut self.core, &mut dv, &docp, style, col_w, true, false);
             ctx.request_repaint();
         }
@@ -3683,6 +3728,9 @@ impl MarkdownPreview {
             self.core.nbsp_ratio = if r > 0.01 { r } else { 0.25 };
         }
         self.core.images.poll(ctx);
+        if self.core.images.take_resized() {
+            self.core.embeds.bump_resolution();
+        }
         self.core.mermaid = mermaid::Kinds::of(&state.config);
         #[cfg(feature = "codehl")]
         let hl_on = state.modules.enabled(iron_sheets_app_core::modules::CODEHL);
@@ -3852,7 +3900,10 @@ impl MarkdownPreview {
     ) -> Painted {
         let (col_w, left) = col;
         let caret_at = self.carets.clone();
-        let hit = self.hit.clone();
+        let ranges = [
+            (self.hit.clone(), "search-hit"),
+            (self.find_hit.clone(), "find-current"),
+        ];
         #[cfg(feature = "collab")]
         let (psels, pfollow, mut pshown) = (
             std::mem::take(&mut self.peers.sels),
@@ -3938,7 +3989,7 @@ impl MarkdownPreview {
                 .map(|&(i, x)| (i as usize, x))
                 .collect()
         });
-        let hoff = &mut tv.hoff;
+        let (hoff, embed_hoff) = (&mut tv.hoff, &mut tv.embed_hoff);
         let mut painted = 0usize;
         let diagram_open = self.diagram_full.is_some();
         let (hold, geom, folds) = (dv.hold, dv.geom, &dv.folds);
@@ -3972,6 +4023,7 @@ impl MarkdownPreview {
                 origin,
                 x0: origin.x + left,
                 hoff: &*hoff,
+                embed_hoff: &*embed_hoff,
                 stuck: stuck.filter(|(i, _)| {
                     docp.blocks
                         .get(*i)
@@ -4029,6 +4081,7 @@ impl MarkdownPreview {
                 copied,
                 hover,
                 hoff,
+                embed_hoff,
                 pending_x,
                 find,
                 find_seen: (usize::MAX, 0),
@@ -4129,7 +4182,10 @@ impl MarkdownPreview {
                         }
                     }
                 }
-                if let Some((_, src, r, p)) = hit.as_ref().filter(|h| h.0 == i) {
+                for (hit, kind) in &ranges {
+                    let Some((_, src, r, p)) = hit.as_ref().filter(|h| h.0 == i) else {
+                        continue;
+                    };
                     let dx = pc.hoff.get(&i).copied().unwrap_or(0.0);
                     let body = (x0 + l.indent - dx, top + l.head_h, x0 + col_w);
                     for rect in hit_rects(pc.text, &docp.blocks[i], src.clone(), &l, body, r) {
@@ -4138,7 +4194,7 @@ impl MarkdownPreview {
                             2.0,
                             crate::anim::HIT_FILL,
                         );
-                        pc.hits.push((rect, "search-hit".into()));
+                        pc.hits.push((rect, (*kind).into()));
                     }
                 }
                 #[cfg(feature = "collab")]
@@ -4476,7 +4532,7 @@ struct Painted {
     scroll_to: Option<f32>,
     missing: bool,
     pending_visible: bool,
-    toggled: Option<u64>,
+    toggled: Option<(u64, bool)>,
     opened: Option<(PathBuf, bool)>,
     open_diagram: Option<(u64, bool)>,
     copied: Option<(Sel, String, FxHashMap<usize, Arc<BlockLayout>>)>,

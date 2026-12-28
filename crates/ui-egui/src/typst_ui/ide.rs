@@ -1,7 +1,9 @@
+use super::math_popup::{StopKey, stop_key};
 use super::{EditorFrame, cursor_range};
 use crate::command::Command;
 use crate::state::AppState;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui};
+use iron_sheets_app_core::editor::math_complete::TabStops;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::FileKind;
 use iron_sheets_md::edit::EditOp;
@@ -42,6 +44,7 @@ pub struct TypstIde {
     rect: Option<Rect>,
     hover: Option<(Range<usize>, f64, bool)>,
     tip: Option<Tip>,
+    stops: Option<TabStops>,
 }
 
 fn word_char(c: char) -> bool {
@@ -142,11 +145,33 @@ impl TypstIde {
             }
             _ => self.close(),
         }
+        let stops: Vec<_> = it
+            .stops
+            .iter()
+            .map(|r| from + r.start..from + r.end)
+            .collect();
+        let select = stops.first()?.clone();
+        self.stops = TabStops::new(stops);
         Some(EditOp {
             range: from..caret.max(from),
             insert: it.insert,
-            select: from + it.select.start..from + it.select.end,
+            select,
         })
+    }
+
+    pub fn stop_key(&mut self, ui: &Ui, carets: usize) -> Option<Range<usize>> {
+        if self.active() {
+            return None;
+        }
+        let stops = self.stops.as_mut()?;
+        let step = match stop_key(ui, stops.at_first(), carets)? {
+            StopKey::Step { back } => Some(stops.step(back)),
+            StopKey::Leave => None,
+        };
+        if step.as_ref().is_none_or(|s| s.1) {
+            self.stops = None;
+        }
+        step.map(|s| s.0)
     }
 
     pub fn keys(&mut self, ui: &Ui, state: &AppState, ti: usize, manual: bool) -> Option<EditOp> {
@@ -232,6 +257,10 @@ impl TypstIde {
         if edited {
             self.tip = None;
         }
+        let since = prev.filter(|_| edited && self.skip != Some(version));
+        self.stops = self
+            .stops
+            .take_if(|s| since.is_none_or(|(v, _)| s.follow(doc, v)) && s.holds(caret.start));
 
         if let Some(reply) = state.typst.take_ide(tab_id) {
             self.waiting = false;
@@ -413,7 +442,7 @@ impl TypstIde {
                 });
         }
 
-        if self.active() && focused {
+        if (self.active() || self.stops.is_some()) && focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     out.response.id,
@@ -556,12 +585,14 @@ fn go_to(ctx: &egui::Context, state: &mut AppState, ti: usize, target: SourceTar
                 crate::editor::flash_line(ctx, &tab.path, line);
             }
         }
-        SourceTarget::File { path, line, .. } if state.workspace.root_of(&path).is_some() => {
+        SourceTarget::File { path, line, column } if state.workspace.root_of(&path).is_some() => {
             crate::editor::flash_line(ctx, &path, line);
-            state.commands.push(Command::OpenPath {
+            state.commands.push(Command::OpenHit {
                 path,
                 new_tab: true,
-                line: Some(line),
+                line,
+                col: column,
+                len: 0,
             });
         }
         SourceTarget::File { path, .. } => state.status.info(fill(
@@ -583,7 +614,7 @@ mod tests {
         IdeItem {
             label: label.into(),
             insert: label.into(),
-            select: label.len()..label.len(),
+            stops: std::iter::once(label.len()..label.len()).collect(),
             detail: None,
             kind: "fn",
             glyph: None,

@@ -122,3 +122,34 @@ fn ligature_arrows_in_a_task_bullet_do_not_trap_the_preview_caret() {
     );
     shot(&mut h, "u6-caret-ligature-arrow");
 }
+
+#[test]
+fn the_preview_caret_ignores_hidden_link_titles_and_failed_formulas() {
+    let fx = Fx::new();
+    let text = "see [a](b \"mid end\") mid end\n\nx $\\undefinedcmd{b$ y $N$ zü b\n\n|h|\n|-|\n|[a](b \"mid end\") mid end|\n";
+    let (mut h, _) = open_split(&fx, text, true);
+    let mut at = |k: usize| {
+        if let Some(t) = h.state_mut().app().state.tabs.active_tab_mut() {
+            t.pending_cursor = Some(k..k);
+        }
+        settle(&mut h);
+        caret(&mut h)
+    };
+    for line in ["see", "|[a]"] {
+        let from = text.find(line).expect("line");
+        let of = |s: &str| from + text[from..].find(s).expect("text");
+        let (url, mid, end) = (at(of("nd\")")), at(of(") mid") + 1), at(of(") mid") + 5));
+        assert_eq!(
+            url, mid,
+            "inside the hidden title the caret waits after the label"
+        );
+        assert!(end.left() > mid.left() + 15.0, "{line}: {mid:?} {end:?}");
+    }
+    let of = |s: &str| text.find(s).expect("text");
+    let xs: Vec<f32> = [" $\\", "{b$", "$ y", " $N", "$ z", "zü", " b\n"]
+        .iter()
+        .map(|s| at(of(s)).left())
+        .collect();
+    assert!(xs.windows(2).all(|w| w[1] > w[0] + 4.0), "{xs:?}");
+    shot(&mut h, "def2-caret-exact");
+}

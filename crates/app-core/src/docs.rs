@@ -180,6 +180,7 @@ fn reload_doc(doc: &mut Doc, l: iron_sheets_core::textio::LoadedText, derived: O
     #[cfg(not(feature = "collab"))]
     let shared = false;
     if !shared {
+        let folded = doc.folds.marks(&doc.text);
         doc.text = l.text;
         doc.shared.take();
         doc.version += 1;
@@ -189,6 +190,7 @@ fn reload_doc(doc: &mut Doc, l: iron_sheets_core::textio::LoadedText, derived: O
         }
         doc.history.clear();
         doc.folds.unfold_all();
+        doc.folds.restore(&doc.text, &folded);
         if let Some(d) = derived {
             doc.seed(d);
         }
@@ -541,7 +543,7 @@ impl Doc {
             .iter()
             .map(|e| (e.range.clone(), e.insert.len()))
             .collect();
-        self.folds.map(&edits, &self.text);
+        self.folds.map(&inverse.edits, &self.text);
         self.changes.push_back((from, edits));
         if let (Some((a, b)), Some((ow, oc))) = (window, before) {
             let e = (b as isize + tx.delta()) as usize;
@@ -677,6 +679,7 @@ pub struct DocStore {
     docs: FxHashMap<PathBuf, Doc>,
     pub untitled_dir: PathBuf,
     pub(crate) locks: PathBuf,
+    pub(crate) folded: FxHashMap<PathBuf, Vec<crate::fold::Mark>>,
     pub loads: usize,
     pub sync_loads: usize,
     pub prefetch: crate::prefetch::Prefetch,
@@ -759,6 +762,29 @@ impl DocStore {
             .collect()
     }
 
+    fn add(&mut self, path: &Path, mut doc: Doc) {
+        if let Some(marks) = self.folded.remove(path) {
+            doc.folds.restore(&doc.text, &marks);
+        }
+        self.docs.insert(path.to_path_buf(), doc);
+    }
+
+    fn drop_doc(&mut self, path: &Path) {
+        if let Some(doc) = self.docs.remove(path)
+            && !doc.folds.is_empty()
+        {
+            self.folded
+                .insert(path.to_path_buf(), doc.folds.marks(&doc.text));
+        }
+    }
+
+    pub fn fold_marks(&self, path: &Path) -> Vec<crate::fold::Mark> {
+        match self.docs.get(path) {
+            Some(d) => d.folds.marks(&d.text),
+            None => self.folded.get(path).cloned().unwrap_or_default(),
+        }
+    }
+
     pub fn open(&mut self, path: &Path) -> io::Result<&mut Doc> {
         if !self.docs.contains_key(path) {
             let kind = FileKind::from_path(path);
@@ -787,7 +813,7 @@ impl DocStore {
                     Err(e) => return Err(e.into()),
                 }
             };
-            self.docs.insert(path.to_path_buf(), doc);
+            self.add(path, doc);
             self.request_undo(path);
         }
         self.closing.remove(path);
@@ -827,7 +853,7 @@ impl DocStore {
             }
             Err(e) => return Some(Err(e)),
         };
-        self.docs.insert(path.to_path_buf(), doc);
+        self.add(path, doc);
         self.request_undo(path);
         Some(
             self.docs
@@ -923,7 +949,7 @@ impl DocStore {
         if closing && !self.saving.contains_key(&path) {
             self.closing.remove(&path);
             if error.is_none() {
-                self.docs.remove(&path);
+                self.drop_doc(&path);
             }
         }
         if flight.check && self.docs.contains_key(&path) {
@@ -1096,7 +1122,7 @@ impl DocStore {
         self.saving.clear();
         self.checks.clear();
         for p in std::mem::take(&mut self.closing) {
-            self.docs.remove(&p);
+            self.drop_doc(&p);
         }
     }
 
@@ -1262,7 +1288,7 @@ impl DocStore {
             return;
         }
         if self.docs.get(path).is_some_and(|d| !d.is_dirty()) {
-            self.docs.remove(path);
+            self.drop_doc(path);
         }
     }
 
@@ -1280,7 +1306,7 @@ impl DocStore {
             }
             self.closing.insert(path.to_path_buf());
         } else {
-            self.docs.remove(path);
+            self.drop_doc(path);
         }
         self.prefetch.forget(path);
         self.reloading.retain(|r| r.0 != path);
@@ -1372,6 +1398,17 @@ impl DocStore {
 
     pub fn rename(&mut self, from: &Path, to: &Path) {
         self.move_history(from, to);
+        let moved: Vec<PathBuf> = self
+            .folded
+            .keys()
+            .filter(|k| k.starts_with(from))
+            .cloned()
+            .collect();
+        for k in moved {
+            if let (Some(marks), Ok(rest)) = (self.folded.remove(&k), k.strip_prefix(from)) {
+                self.folded.insert(to.join(rest), marks);
+            }
+        }
         let keys: Vec<PathBuf> = self
             .docs
             .keys()
@@ -1396,6 +1433,30 @@ impl DocStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folds_find_their_heading_after_a_change_outside_and_a_rename() {
+        let d = tempfile::tempdir().expect("tmp");
+        let (dir, to) = (d.path().join("a"), d.path().join("b"));
+        std::fs::create_dir(&dir).expect("dir");
+        let note = dir.join("n.md");
+        std::fs::write(&note, "# A\na\n# Ö\no\n").expect("write");
+        let mut s = DocStore::default();
+        let doc = s.open(&note).expect("open");
+        let t = doc.text.clone();
+        assert!(doc.folds.toggle(&t, doc.version, 6));
+        std::fs::write(&note, "# A\na\n# New\nn\n# Ö\no\n").expect("write");
+        s.reload(&note).expect("reload");
+        assert_eq!(s.get(&note).expect("doc").folds.heads(), &[14]);
+        s.remove(&note);
+        std::fs::rename(&dir, &to).expect("rename");
+        s.rename(&dir, &to);
+        let note = to.join("n.md");
+        assert_eq!(s.open(&note).expect("open").folds.heads(), &[14]);
+        std::fs::write(&note, "# A\na\n# New\nn\n# P\no\n").expect("write");
+        s.reload(&note).expect("reload");
+        assert!(s.get(&note).expect("doc").folds.is_empty());
+    }
 
     #[test]
     fn undo_history_survives_a_new_store_unless_the_file_changed_outside() {

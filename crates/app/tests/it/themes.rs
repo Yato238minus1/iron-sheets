@@ -247,3 +247,28 @@ fn settings_split_theme_and_dark_mode_and_commands_keep_the_theme() {
     assert!(!st(&mut h).ui.theme.dark);
     assert_eq!(editor_bg(&mut h), Rgba::rgb(0xf4, 0xec, 0xd8));
 }
+
+#[test]
+fn the_colour_rows_show_the_chosen_themes_colours() {
+    let fx = Fx::new();
+    let dirs = fx.dirs();
+    std::fs::create_dir_all(themes_dir(&dirs)).expect("dir");
+    std::fs::write(
+        themes_dir(&dirs).join("dim.toml"),
+        "name = \"Dim\"\n[colors.dark]\npanel_bg = \"#202020\"\nlink = \"#303030\"\n",
+    )
+    .expect("write");
+    let mut h = ready(&fx, |_| {});
+    {
+        let s = st(&mut h);
+        s.settings.open = true;
+        s.settings.search = "Link colour".into();
+    }
+    settle(&mut h);
+    let low = |h: &H| h.query_all_by_label_contains("low contrast (1.").count();
+    let before = low(&h);
+    change(&mut h, |c| c.theme_file = "dim".into());
+    settle(&mut h);
+    assert!(low(&h) > before, "the theme's dark link colour is measured");
+    let _ = shot(&mut h, "themes_6_colour_rows");
+}

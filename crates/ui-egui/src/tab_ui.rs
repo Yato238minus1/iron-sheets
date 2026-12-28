@@ -68,6 +68,15 @@ pub fn shown_title<'a>(
     {
         return title.into();
     }
+    #[cfg(feature = "terminal")]
+    if t.term.is_some()
+        && let Some(title) = state
+            .terms
+            .get(t.id)
+            .and_then(iron_sheets_app_core::terminal::Session::title)
+    {
+        return title.into();
+    }
     tab_title(&state.tabs, t)
 }
 

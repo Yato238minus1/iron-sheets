@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-const MARK: char = '\u{2}';
+pub(crate) const MARK: char = '\u{2}';
 const SPACED_DEST_MAX: usize = 1024;
 const SPACED_EXTS: &str = "md markdown mdown mkd typ html htm xhtml excalidraw png jpg jpeg gif \
     webp bmp svg pdf avif txt csv json yaml yml toml xml bib doc docx odt rtf xls xlsx ods ppt \

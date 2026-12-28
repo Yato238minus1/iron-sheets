@@ -142,9 +142,10 @@ impl NewTabUi {
             self.quotes.dirty = true;
         }
         self.list.dirty = true;
-        if let Some(p) = path {
-            self.images.forget(p);
-        }
+        match path {
+            Some(p) => self.images.forget(p),
+            None => self.images.forget_files(),
+        };
     }
 
     pub fn textures(&self) -> usize {

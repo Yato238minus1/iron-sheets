@@ -2,7 +2,7 @@ use crate::preview::markdown::images::{ImageCache, ImgInfo};
 #[cfg(feature = "pdf-view")]
 use crate::preview::markdown::layout::percent_decode;
 use crate::preview::markdown::layout::{
-    color_rgba, image_by_name, image_size, math_pending_height, resolve_image_with, want_size,
+    color_rgba, image_by_name, image_size, math_pending_height, resolve_image_with,
 };
 use crate::preview::markdown::mermaid;
 use crate::preview::markdown::remote::{self, RemoteLook};
@@ -791,7 +791,7 @@ impl Live {
                 let busy = busy || matches!(l, Look::Pdf { pending: true, .. });
                 !busy
             }) && !(image
-                && self.image_gen.get(key) != Some(&(self.index_gen, env.images.remote.rev)))
+                && self.image_gen.get(key) != Some(&(self.index_gen, env.images.look_rev())))
                 && (!matches!(b.kind, BlockKind::Math { .. })
                     || self.held_at.contains(&(b.range.start, *key)))
             {
@@ -847,7 +847,7 @@ impl Live {
                     match image_look(&text[src.clone()], &text[alt.clone()], *wiki, *key, env) {
                         Some(l) => {
                             self.image_gen
-                                .insert(*key, (self.index_gen, env.images.remote.rev));
+                                .insert(*key, (self.index_gen, env.images.look_rev()));
                             l
                         }
                         None => continue,
@@ -1873,11 +1873,9 @@ fn image_look(src: &str, alt: &str, wiki: bool, key: u64, env: &mut LookEnv<'_>)
         Some((p, f)) => (p, Some(f)),
         None => (src, None),
     };
-    let want = want_size(
-        iron_sheets_md::imgsize::split(alt, wiki)
-            .size
-            .map(|(_, s)| s),
-    );
+    let want = iron_sheets_md::imgsize::split(alt, wiki)
+        .size
+        .map(|(_, s)| s);
     let remote = match env.images.remote_look(src, env.note) {
         Some(RemoteLook::Image(p)) => Some(p),
         Some(look) => return Some(Look::Remote(look, remote::box_size(want, env.width))),

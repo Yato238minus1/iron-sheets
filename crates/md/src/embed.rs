@@ -61,9 +61,9 @@ pub(crate) fn target(url: &str, alt: &str, size: Option<ImageSize>) -> Option<St
         out.push('#');
         out.push_str(&frag);
     }
-    if let Some(size) = size {
+    if let Some(size) = size.and_then(|s| s.text()) {
         out.push('|');
-        out.push_str(&size.text());
+        out.push_str(&size);
     } else if !alt.is_empty() && crate::imgsize::parse(alt).is_none() {
         out.push('|');
         out.push_str(alt);
