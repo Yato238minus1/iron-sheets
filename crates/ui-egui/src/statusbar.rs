@@ -224,7 +224,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     #[cfg(feature = "typst")]
     let msg = msg.or_else(|| {
         let exporting = state.ui.typst_preview.exports_running();
-        exporting.then(|| (tr("Exporting...").to_string(), false))
+        let text = match state.ui.typst_preview.export_stopping() {
+            true => tr("Stopping the export..."),
+            false => tr("Exporting..."),
+        };
+        exporting.then(|| (text.to_string(), false))
     });
     let action = state
         .status
@@ -234,9 +238,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let action_w = action.as_ref().map_or(0.0, |(l, _)| {
         text_w(ui, l) + 2.0 * ui.spacing().button_padding.x + GAP
     });
+    #[cfg(feature = "typst")]
+    let cancel = {
+        let preview = &state.ui.typst_preview;
+        preview.exports_running() && !preview.export_stopping()
+    };
+    #[cfg(not(feature = "typst"))]
+    let cancel = false;
+    let cancel_w = if cancel {
+        text_w(ui, tr("Cancel export")) + pad + ui.spacing().item_spacing.x
+    } else {
+        0.0
+    };
     let msg_w = msg.as_ref().map_or(0.0, |(t, err)| {
         text_w(ui, t) + if *err { 22.0 } else { 0.0 }
     }) + action_w;
+    let msg_min = msg_w.min(120.0) + cancel_w;
     let watch_limit = state.watch_limit_hit();
     let watch_w = if watch_limit {
         text_w(ui, tr(WATCH_LIMIT_LABEL))
@@ -319,7 +336,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         order.push((Seg::Watch, watch_w));
     }
     if msg.is_some() {
-        order.push((Seg::Msg, msg_w.min(120.0)));
+        order.push((Seg::Msg, msg_min));
     }
     if state.config.professional {
         order.push((Seg::Pro, pro_w));
@@ -417,11 +434,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             } else {
                 0.0
             };
-            let msg_reserve = if shown(Seg::Msg) {
-                msg_w.min(120.0) + GAP
-            } else {
-                0.0
-            };
+            let msg_reserve = if shown(Seg::Msg) { msg_min + GAP } else { 0.0 };
             let badge_reserve = [
                 #[cfg(feature = "typst")]
                 (Seg::Errors, errors_w),
@@ -577,7 +590,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.spacing().interact_size.y + ui.spacing().item_spacing.x + action_w
                 } else {
                     0.0
-                };
+                } + cancel_w;
                 let max_lbl_w = (ui.available_width() - btn_reserve).max(0.0);
                 let shown_text =
                     crate::elide::elide_end(text, max_lbl_w, |t| text_w_cached(ui, font_gen, t));
@@ -602,6 +615,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     {
                         dismiss_error = true;
                     }
+                }
+                #[cfg(feature = "typst")]
+                if cancel && ui.small_button(tr("Cancel export")).clicked() {
+                    crate::preview::typst::cancel_exports(state);
                 }
                 if let Some(d) = state.status.next_expiry() {
                     ctx.request_repaint_after(d);

@@ -619,7 +619,7 @@ fn main() {
     {
         let path = out.join("doc.pdf");
         let t = Instant::now();
-        engine.export_pdf(1, path);
+        engine.export_pdf(1, path, Arc::new(|p, b| std::fs::write(p, b)));
         let r = wait_for(&waker, Duration::from_secs(60), || {
             engine.take_export_result(1)
         });

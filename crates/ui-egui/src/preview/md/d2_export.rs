@@ -862,7 +862,7 @@ pub fn export(r: &Request) -> Result<Exported, String> {
     stopped(r)?;
     for (path, bytes) in &files {
         iron_sheets_core::textio::atomic_write(path, bytes)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| format!("{e}: {}", path.display()))?;
     }
     let files = files.into_iter().map(|f| f.0).collect();
     Ok(Exported { files, note })

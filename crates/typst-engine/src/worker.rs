@@ -225,15 +225,23 @@ pub(crate) fn render_worker(inner: Arc<Inner>) {
                 inner.docs.lock().jumps.insert(id, (click, found));
                 inner.notify();
             }
-            Task::Action(Action::Export { id, out, format }) => {
+            Task::Action(Action::Export {
+                id,
+                out,
+                format,
+                write,
+                stops,
+            }) => {
                 let good = inner.docs.lock().map.get(&id).and_then(|e| e.good.clone());
+                let mut job = export::Job::new(&inner, write, stops);
                 let result = match good {
                     None => Err("nothing to export: the document has not compiled yet".to_string()),
                     Some(good) => catch_unwind(AssertUnwindSafe(|| {
-                        export::export(&inner, &good, &out, &format)
+                        export::export(&mut job, &good, &out, &format)
                     }))
                     .unwrap_or_else(|p| Err(format!("internal error: {}", panic_message(&*p)))),
                 };
+                let result = result.map_err(|e| job.error(e));
                 inner.docs.lock().exports.insert(id, result);
                 inner.notify();
             }

@@ -15,20 +15,79 @@ use typst_layout::PagedDocument;
 
 use crate::doc::Good;
 use crate::world::DocWorld;
-use crate::{ExportFormat, Inner, PdfStandardChoice};
+use crate::{ExportError, ExportFormat, Inner, PdfStandardChoice, WriteFile};
 
 const MAX_PNG_PIXELS: f64 = 256.0e6;
 
+pub(crate) struct Job<'a> {
+    inner: &'a Inner,
+    write: WriteFile,
+    stops: usize,
+    written: usize,
+    files: usize,
+}
+
+impl<'a> Job<'a> {
+    pub(crate) fn new(inner: &'a Inner, write: WriteFile, stops: usize) -> Self {
+        Job {
+            inner,
+            write,
+            stops,
+            written: 0,
+            files: 1,
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.inner.export_stops.load(Ordering::SeqCst) != self.stops
+    }
+
+    fn go_on(&self) -> Result<(), String> {
+        if self.stopped() {
+            return Err("cancelled".to_string());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn error(&self, reason: String) -> ExportError {
+        ExportError {
+            reason: (!self.stopped()).then_some(reason),
+            written: self.written,
+            files: self.files,
+        }
+    }
+
+    fn save(&mut self, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+        let _writing = self.inner.writing.lock();
+        self.go_on()?;
+        for (path, bytes) in files {
+            (self.write)(path, bytes).map_err(|e| at(&e, path))?;
+            self.written += 1;
+        }
+        Ok(())
+    }
+
+    fn save_one(&mut self, out: &Path, bytes: Vec<u8>) -> Result<PathBuf, String> {
+        self.save(&[(out.to_path_buf(), bytes)])?;
+        Ok(out.to_path_buf())
+    }
+}
+
+fn at(e: &std::io::Error, path: &Path) -> String {
+    format!("{e}: {}", path.display())
+}
+
 pub(crate) fn export(
-    inner: &Inner,
+    job: &mut Job,
     good: &Good,
     out: &Path,
     format: &ExportFormat,
 ) -> Result<PathBuf, String> {
+    job.go_on()?;
     match format {
         ExportFormat::Pdf { standard, pages } => {
             let bytes = pdf_bytes(good, *standard, *pages)?;
-            write(out, bytes.as_slice())
+            job.save_one(out, bytes)
         }
         ExportFormat::Png { ppi, pages } => {
             if !(ppi.is_finite() && *ppi > 0.0) {
@@ -39,7 +98,7 @@ pub(crate) fn export(
                 pixel_per_pt: typst::utils::Scalar::new(ppp),
                 render_bleed: false,
             };
-            write_pages(out, &selected(&good.doc, *pages)?, |i| {
+            write_pages(job, out, &selected(&good.doc, *pages)?, |i| {
                 let page = &good.doc.pages()[i];
                 let size = page.frame.size();
                 if size.x.to_pt() * size.y.to_pt() * ppp * ppp > MAX_PNG_PIXELS {
@@ -62,36 +121,44 @@ pub(crate) fn export(
                     let doc = PagedDocument::new(subset.collect(), good.doc.info().clone());
                     typst_svg::svg_merged(&doc, &opts, Abs::zero())
                 };
-                write(out, svg.as_bytes())
+                job.save_one(out, svg.into_bytes())
             } else {
-                write_pages(out, &pages, |i| {
+                write_pages(job, out, &pages, |i| {
                     Ok(typst_svg::svg(&good.doc.pages()[i], &opts).into_bytes())
                 })
             }
         }
         ExportFormat::Html => {
-            let (doc, _) = html_document(inner, good, false)?;
+            let (doc, _) = html_document(job.inner, good, false)?;
             let html = typst_html::html(&doc, &typst_html::HtmlOptions::default())
                 .map_err(|e| first_error(&e))?;
-            write(out, html.as_bytes())
+            job.save_one(out, html.into_bytes())
         }
         ExportFormat::Markdown => {
-            let (doc, world) = html_document(inner, good, true)?;
+            let (doc, world) = html_document(job.inner, good, true)?;
             let stem = out.file_stem().unwrap_or_default().to_string_lossy();
             let assets = format!("{stem}-assets");
             let mut md = Markdown {
                 doc: &doc,
                 world: &world,
+                job,
                 dir: out.with_file_name(&assets),
                 rel: assets,
-                equations: 0,
+                files: Vec::new(),
             };
             let body = body(doc.root()).unwrap_or(doc.root());
             let mut text = md.blocks(&body.children, "\n\n")?;
             text.push('\n');
-            write(out, text.as_bytes())
+            let (dir, mut files) = (md.dir, md.files);
+            if !files.is_empty() {
+                std::fs::create_dir_all(&dir).map_err(|e| at(&e, &dir))?;
+            }
+            files.push((out.to_path_buf(), text.into_bytes()));
+            job.files = files.len();
+            job.save(&files)?;
+            Ok(out.to_path_buf())
         }
-        ExportFormat::Text => write(out, plain_text(&good.doc).as_bytes()),
+        ExportFormat::Text => job.save_one(out, plain_text(&good.doc).into_bytes()),
     }
 }
 
@@ -170,11 +237,6 @@ fn first_error(errors: &[SourceDiagnostic]) -> String {
         .map_or_else(|| "export failed".to_string(), |e| e.message.to_string())
 }
 
-fn write(out: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
-    std::fs::write(out, bytes).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
-    Ok(out.to_path_buf())
-}
-
 fn selected(doc: &PagedDocument, pages: Option<(u32, u32)>) -> Result<Vec<usize>, String> {
     let n = doc.pages().len();
     let (a, b) = pages.unwrap_or((1, n as u32));
@@ -189,22 +251,25 @@ fn selected(doc: &PagedDocument, pages: Option<(u32, u32)>) -> Result<Vec<usize>
 }
 
 fn write_pages(
+    job: &mut Job,
     out: &Path,
     pages: &[usize],
     mut bytes: impl FnMut(usize) -> Result<Vec<u8>, String>,
 ) -> Result<PathBuf, String> {
     if let [one] = pages {
-        return write(out, &bytes(*one)?);
+        return job.save_one(out, bytes(*one)?);
     }
+    job.files = pages.len();
     let mut first = None;
     for &i in pages {
+        job.go_on()?;
         let mut name = OsString::from(out.file_stem().unwrap_or_default());
         name.push(format!("-{}", i + 1));
         if let Some(ext) = out.extension() {
             name.push(".");
             name.push(ext);
         }
-        let path = write(&out.with_file_name(name), &bytes(i)?)?;
+        let path = job.save_one(&out.with_file_name(name), bytes(i)?)?;
         first.get_or_insert(path);
     }
     first.ok_or_else(|| "no pages to export".to_string())
@@ -364,11 +429,12 @@ fn indent(text: &str, first: &str, rest: &str) -> String {
 }
 
 struct Markdown<'a> {
+    job: &'a Job<'a>,
     doc: &'a HtmlDocument,
     world: &'a DocWorld,
     dir: PathBuf,
     rel: String,
-    equations: usize,
+    files: Vec<(PathBuf, Vec<u8>)>,
 }
 
 impl Markdown<'_> {
@@ -592,7 +658,7 @@ impl Markdown<'_> {
     }
 
     fn frame(&mut self, frame: &HtmlFrame) -> Result<String, String> {
-        self.equations += 1;
+        self.job.go_on()?;
         let resolver = LateLinkResolver::new(None, self.doc.introspector().as_ref());
         let svg = typst_svg::svg_in_html(
             &frame.inner,
@@ -603,10 +669,8 @@ impl Markdown<'_> {
             &[],
             resolver.track(),
         );
-        std::fs::create_dir_all(&self.dir)
-            .map_err(|e| format!("cannot create {}: {e}", self.dir.display()))?;
-        let name = format!("eq-{}.svg", self.equations);
-        write(&self.dir.join(&name), svg.as_bytes())?;
+        let name = format!("eq-{}.svg", self.files.len() + 1);
+        self.files.push((self.dir.join(&name), svg.into_bytes()));
         let alt = frame_source(self.world, &frame.inner).unwrap_or_default();
         Ok(format!(
             "![{}]({})",

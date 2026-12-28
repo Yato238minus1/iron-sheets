@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use iron_sheets_typst::{
-    DocSnapshot, Engine, EngineConfig, ExportFormat, IdeAnswer, IdeAsk, IdeReply, IdeRequest,
-    MathRequest, MathState, PageState, SourceTarget, TypTok, highlight, symbols,
+    DocSnapshot, Engine, EngineConfig, ExportError, ExportFormat, IdeAnswer, IdeAsk, IdeReply,
+    IdeRequest, MathRequest, MathState, PageState, SourceTarget, TypTok, WriteFile, highlight,
+    symbols,
 };
 
 pub(crate) struct Harness {
@@ -75,14 +76,29 @@ impl Harness {
     }
 }
 
-pub(crate) fn tmp_dir(name: &str) -> PathBuf {
+pub(crate) struct TmpDir(PathBuf);
+
+impl std::ops::Deref for TmpDir {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn tmp_dir(name: &str) -> TmpDir {
     let dir = std::env::temp_dir().join(format!(
         "iron-sheets-typst-test-{}-{name}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    std::fs::create_dir(&dir).unwrap();
+    TmpDir(dir)
 }
 
 #[test]
@@ -395,7 +411,6 @@ fn every_part_of_a_project_gets_its_place_in_the_main_file() {
         assert!((w[0].page, w[0].y_pt) <= (w[0].end_page, w[0].end_y_pt));
         assert!((w[0].end_page, w[0].end_y_pt) <= (w[1].page, w[1].y_pt));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -557,17 +572,21 @@ fn click_on_included_content_jumps_into_the_other_file() {
     assert_eq!(target, SourceTarget::Nothing, "far from any text");
 }
 
+fn to_disk() -> WriteFile {
+    Arc::new(iron_sheets_core::textio::atomic_write)
+}
+
 #[cfg(feature = "pdf")]
 #[test]
 fn pdf_export() {
     let h = harness(false);
     let dir = tmp_dir("pdf");
-    h.engine.export_pdf(9, dir.join("none.pdf"));
+    h.engine.export_pdf(9, dir.join("none.pdf"), to_disk());
     assert!(h.wait(|| h.engine.take_export_result(9)).is_err());
     h.engine.set_document(1, None, None, DOC.to_string(), 1);
     h.doc(1, 1);
     let out = dir.join("out.pdf");
-    h.engine.export_pdf(1, out.clone());
+    h.engine.export_pdf(1, out.clone(), to_disk());
     let result = h.wait(|| h.engine.take_export_result(1));
     assert_eq!(result.unwrap(), out);
     let bytes = std::fs::read(&out).unwrap();
@@ -637,7 +656,7 @@ fn project_files_are_read_and_reread_when_changed() {
 
     std::fs::remove_file(dir.join("part.typ")).unwrap();
     h.engine
-        .set_document(1, Some(main), Some(dir), text.to_string(), 3);
+        .set_document(1, Some(main), Some(dir.clone()), text.to_string(), 3);
     let snap = h.doc(1, 3);
     assert!(!snap.ok);
     let err = snap.diagnostics.iter().find(|d| d.error).unwrap();
@@ -753,7 +772,7 @@ fn pdf_bytes_follow_the_compiled_version() {
 const EXPORT_DOC: &str = "= Intro\n\nSome *bold* and _emph_ text with a #link(\"https://example.com\")[link].\n\n- one\n- two\n  - nested\n\n#table(columns: 2, [a], [b], [c], [d])\n\n$ x^2 + y^2 = z^2 $\n\n#pagebreak()\n\n= Second\n\nInline $a + b$ math.\n\n```rust\nfn main() {}\n```\n";
 
 fn exported(h: &Harness, id: u64, out: PathBuf, format: ExportFormat) -> PathBuf {
-    h.engine.export(id, out, format);
+    h.engine.export(id, out, format, to_disk());
     h.wait(|| h.engine.take_export_result(id))
         .expect("export works")
 }
@@ -765,8 +784,7 @@ fn markdown_export_escapes_text_that_would_start_a_block() {
     h.engine
         .set_document(1, None, None, text.replace("#1", "\\#1"), 1);
     h.doc(1, 1);
-    let dir = std::env::temp_dir().join(format!("isheets-md-starts-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
+    let dir = tmp_dir("md-starts");
     let out = exported(&h, 1, dir.join("t.md"), ExportFormat::Markdown);
     let md = std::fs::read_to_string(out).expect("markdown");
     for want in [
@@ -837,6 +855,167 @@ fn export_png_writes_one_file_per_page_or_one_for_a_single_page() {
     assert!(!dir.join("one-1.png").exists());
 }
 
+fn export_error(h: &Harness, id: u64) -> ExportError {
+    h.wait(|| h.engine.take_export_result(id))
+        .expect_err("the export ends with an error")
+}
+
+fn png(pages: Option<(u32, u32)>) -> ExportFormat {
+    ExportFormat::Png { ppi: 36.0, pages }
+}
+
+fn old_files(dir: &Path, names: &[&str]) {
+    for name in names {
+        std::fs::write(dir.join(name), "old").unwrap();
+    }
+}
+
+fn is_old(dir: &Path, name: &str) -> bool {
+    std::fs::read(dir.join(name)).unwrap() == b"old"
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn full_after(files: usize) -> WriteFile {
+    let calls = AtomicUsize::new(0);
+    Arc::new(move |path, bytes| {
+        if calls.fetch_add(1, Ordering::SeqCst) < files {
+            return iron_sheets_core::textio::atomic_write(path, bytes);
+        }
+        Err(std::io::Error::other("disk full"))
+    })
+}
+
+const FOUR_PAGES: &str = "1\n#pagebreak()\n2\n#pagebreak()\n3\n#pagebreak()\n4\n";
+const FOUR_FILES: [&str; 4] = ["d-1.png", "d-2.png", "d-3.png", "d-4.png"];
+
+fn four_pages(name: &str) -> (Harness, TmpDir) {
+    let h = harness(false);
+    h.engine
+        .set_document(1, None, None, FOUR_PAGES.to_string(), 1);
+    assert_eq!(h.doc(1, 1).pages.len(), 4);
+    let dir = tmp_dir(name);
+    old_files(&dir, &FOUR_FILES);
+    (h, dir)
+}
+
+#[test]
+fn a_failed_export_says_why_first_and_keeps_the_pages_it_did_not_reach() {
+    let (h, dir) = four_pages("export-full");
+    h.engine
+        .export(1, dir.join("d.png"), png(None), full_after(2));
+    let e = export_error(&h, 1);
+    assert_eq!((e.written, e.files), (2, 4));
+    let why = e.reason.expect("a reason");
+    assert!(why.starts_with("disk full: "), "{why}");
+    assert!(why.ends_with("d-3.png"), "{why}");
+    let old = FOUR_FILES.map(|f| is_old(&dir, f));
+    assert_eq!(old, [false, false, true, true]);
+    assert_eq!(names_in(&dir), FOUR_FILES);
+}
+
+#[test]
+fn a_failed_markdown_export_leaves_the_old_text_and_its_equations() {
+    let h = harness(false);
+    let text = "$ a $\n\n$ b $\n".to_string();
+    h.engine.set_document(1, None, None, text, 1);
+    h.doc(1, 1);
+    let dir = tmp_dir("export-md-full");
+    let assets = dir.join("d-assets");
+    std::fs::create_dir(&assets).unwrap();
+    old_files(&dir, &["d.md"]);
+    old_files(&assets, &["eq-1.svg", "eq-2.svg"]);
+    h.engine.export(
+        1,
+        dir.join("d.md"),
+        ExportFormat::Markdown,
+        Arc::new(|_, _| Err(std::io::Error::other("disk full"))),
+    );
+    let e = export_error(&h, 1);
+    assert_eq!((e.written, e.files), (0, 3));
+    assert!(is_old(&dir, "d.md") && is_old(&assets, "eq-1.svg"));
+}
+
+fn held_at(file: &'static str) -> (WriteFile, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (reached, at) = mpsc::channel();
+    let (go, wait) = mpsc::channel();
+    let hold = Mutex::new((reached, wait));
+    let write: WriteFile = Arc::new(move |path, bytes| {
+        if path.ends_with(file) {
+            let hold = hold.lock().unwrap();
+            hold.0.send(()).unwrap();
+            hold.1.recv().unwrap();
+        }
+        iron_sheets_core::textio::atomic_write(path, bytes)
+    });
+    (write, at, go)
+}
+
+#[test]
+fn a_cancelled_export_ends_after_the_file_it_writes() {
+    let (h, dir) = four_pages("export-cancel");
+    let (write, reached, go) = held_at("d-2.png");
+    h.engine.export(1, dir.join("d.png"), png(None), write);
+    reached.recv().unwrap();
+    h.engine.cancel_exports();
+    go.send(()).unwrap();
+    let e = export_error(&h, 1);
+    assert_eq!((e.reason, e.written, e.files), (None, 2, 4));
+    let old = FOUR_FILES.map(|f| is_old(&dir, f));
+    assert_eq!(old, [false, false, true, true]);
+    assert_eq!(names_in(&dir), FOUR_FILES);
+    let again = exported(&h, 1, dir.join("d.png"), png(None));
+    assert_eq!(again, dir.join("d-1.png"), "the next export runs");
+    assert!(!is_old(&dir, "d-4.png"));
+}
+
+#[test]
+fn quitting_waits_for_the_file_that_is_written_but_not_for_ever() {
+    let (h, dir) = four_pages("export-quit");
+    let (write, reached, go) = held_at("d-1.png");
+    h.engine.export(1, dir.join("d.png"), png(None), write);
+    reached.recv().unwrap();
+    let short = Duration::from_millis(50);
+    let start = Instant::now();
+    h.engine.finish_exports(short);
+    assert!(start.elapsed() >= short, "the file is not there yet");
+    go.send(()).unwrap();
+    h.engine.finish_exports(Duration::from_secs(60));
+    let old = FOUR_FILES.map(|f| is_old(&dir, f));
+    assert_eq!(old, [false, true, true, true]);
+    let start = Instant::now();
+    h.engine.finish_exports(Duration::from_secs(60));
+    assert!(start.elapsed() < Duration::from_secs(30), "nothing runs");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_export_to_a_read_only_folder_keeps_the_old_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, dir) = four_pages("export-locked");
+    let mode = |m| std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let root = std::fs::write(dir.join("probe"), "").is_ok();
+    h.engine
+        .export(1, dir.join("d-1.png"), png(Some((1, 1))), to_disk());
+    let result = h.wait(|| h.engine.take_export_result(1));
+    mode(0o755);
+    if root {
+        return;
+    }
+    let why = result.expect_err("no new file here").reason;
+    assert!(why.is_some_and(|w| w.starts_with("Permission denied")));
+    assert_eq!(names_in(&dir), FOUR_FILES);
+    assert!(is_old(&dir, "d-1.png"));
+}
+
 #[test]
 fn export_png_rejects_an_empty_page_range() {
     let h = export_harness();
@@ -848,6 +1027,7 @@ fn export_png_rejects_an_empty_page_range() {
             ppi: 72.0,
             pages: Some((5, 9)),
         },
+        to_disk(),
     );
     assert!(h.wait(|| h.engine.take_export_result(1)).is_err());
 }
@@ -1321,7 +1501,7 @@ fn each_include_line_gets_its_own_copy_of_a_file() {
 #[test]
 fn a_document_reads_open_buffers_and_reports_lines_and_errors_per_file() {
     let h = harness(false);
-    let dir = tmp_dir("files");
+    let dir = tmp_dir("files-seen");
     let main = dir.join("main.typ");
     let ch = dir.join("ch").join("a.typ");
     let other = dir.join("other.typ");
@@ -1380,7 +1560,6 @@ fn a_document_reads_open_buffers_and_reports_lines_and_errors_per_file() {
     let snap = set(4, None, "ok\n");
     assert!(!snap.ok && snap.diagnostics.iter().any(|d| d.error));
     assert_eq!(h.engine.compiles(), 4);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1430,7 +1609,6 @@ fn an_export_has_the_open_buffers_and_alt_text_from_every_file() {
         assert!(md.contains(want), "missing {want:?} in:\n{md}");
     }
     assert!(!md.contains("Disk"), "{md}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1446,7 +1624,7 @@ fn the_line_map_of_a_long_document_is_a_small_part_of_the_compile() {
     assert!(map < all * 0.25, "the map took {map} of {all} ms");
 }
 
-fn project(h: &Harness, id: u64, files: &[(&str, &str)]) -> (std::path::PathBuf, Arc<DocSnapshot>) {
+fn project(h: &Harness, id: u64, files: &[(&str, &str)]) -> (TmpDir, Arc<DocSnapshot>) {
     let dir = tmp_dir(&format!("project-{id}"));
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
@@ -1490,7 +1668,6 @@ fn a_file_that_is_only_imported_has_no_part_of_the_book() {
     assert_eq!(lines("ch.typ"), [[1, 3]], "a path in a variable");
     assert_eq!(lines("both.typ"), [[0, 1, 2]], "imported and included");
     assert_eq!(lines("lets.typ"), [[0]]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1536,7 +1713,6 @@ fn a_chapter_ends_in_itself_and_not_in_the_lists_at_the_ends_of_the_book() {
         assert!(b.1 + 2 < pages, "{end:?}: {b:?} of {pages}");
         let line = |l: u32| snap.anchors.iter().find(|a| a.line == l).unwrap();
         assert_eq!((line(5).page, line(5).end_page), a, "the include line");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1581,7 +1757,7 @@ fn a_chapter_that_ends_in_generated_output_ends_on_its_last_page() {
             let alone = format!("{head}#include \"a.typ\"\n");
             let key = 200 + 10 * n as u64 + 2 * k as u64;
             let files = [("a.typ", chapter.as_str()), ("d.csv", csv.as_str())];
-            let (bare, one) = project(&h, key, &[("main.typ", &alone), files[0], files[1]]);
+            let (_bare, one) = project(&h, key, &[("main.typ", &alone), files[0], files[1]]);
             let (dir, snap) = project(&h, key + 1, &[("main.typ", &text), files[0], files[1]]);
             let flow = snap.files[&dir.join("a.typ")][0].iter().rfind(|a| a.flow);
             let got = flow.unwrap().end_page;
@@ -1591,8 +1767,6 @@ fn a_chapter_that_ends_in_generated_output_ends_on_its_last_page() {
             if got != want {
                 wrong.push((*end, *what, got, want));
             }
-            let _ = std::fs::remove_dir_all(&dir);
-            let _ = std::fs::remove_dir_all(&bare);
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1616,5 +1790,4 @@ fn a_chapter_written_as_a_let_has_its_part() {
     assert_eq!(part.len(), 1);
     assert!(part[0][0].page == 1 && part[0][part[0].len() - 1].end_page > 1);
     assert!(snap.files[&dir.join("t.typ")].is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
 }

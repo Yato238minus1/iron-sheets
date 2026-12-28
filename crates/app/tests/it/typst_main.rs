@@ -817,6 +817,9 @@ fn an_export_says_that_it_runs_and_how_it_ended() {
     let id = st.tabs.active_tab().expect("tab").id;
     let good = fx.dir.path().join("out.pdf");
     let nowhere = fx.dir.path().join("missing").join("out.pdf");
+    std::fs::write(&good, "old").expect("write");
+    #[cfg(unix)]
+    let old = std::fs::File::open(&good).expect("open");
     for (out, end) in [(&good, "Exported: "), (&nowhere, "Export failed: ")] {
         let pdf = ExportFormat::Pdf {
             standard: None,
@@ -833,7 +836,129 @@ fn an_export_says_that_it_runs_and_how_it_ended() {
         assert!(h.query_by_label("Exporting...").is_none());
         shot(&mut h, &format!("export-{}", out == &good));
     }
-    assert!(good.is_file());
+    let said = status(&mut h);
+    let why = said.find("(os error").expect("the reason");
+    assert!(why < said.find("out.pdf").expect("the path"), "{said}");
+    assert!(std::fs::read(&good).expect("read").starts_with(b"%PDF"));
+    #[cfg(unix)]
+    assert_eq!(
+        std::io::read_to_string(old).expect("read"),
+        "old",
+        "replaced by a rename, not written over"
+    );
+}
+
+fn status(h: &mut H) -> String {
+    let st = &h.state_mut().app().state;
+    st.status
+        .current()
+        .map(|m| m.text.clone())
+        .unwrap_or_default()
+}
+
+fn png(ppi: f32) -> ExportFormat {
+    ExportFormat::Png { ppi, pages: None }
+}
+
+fn open_typst(fx: &Fx, name: &str, text: &str) -> (H, u64) {
+    let note = fx.notes().join(name);
+    std::fs::write(&note, text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let st = &mut h.state_mut().app().state;
+    st.config.md_preview_engine = iron_sheets_core::config::MdPreviewEngine::Typst;
+    st.indexer.wait_idle(Duration::from_secs(10));
+    open(&mut h, &note, true);
+    let st = &mut h.state_mut().app().state;
+    let id = st.tabs.active_tab().expect("tab").id;
+    st.commands.push(Command::SetViewMode(ViewMode::Split));
+    snap(&mut h, 0);
+    (h, id)
+}
+
+#[test]
+fn a_running_export_can_be_cancelled_in_the_status_bar() {
+    const PAGES: usize = 200;
+    let fx = Fx::new();
+    let text = "A line of text.\n#pagebreak()\n".repeat(PAGES) + "End.\n";
+    let (mut h, id) = open_typst(&fx, "Long.typ", &text);
+    let dir = fx.dir.path().join("out");
+    std::fs::create_dir(&dir).expect("dir");
+    let p = &h.state_mut().app().state.ui.typst_preview;
+    p.export(id, dir.join("page.png"), png(300.0));
+    let files = || std::fs::read_dir(&dir).expect("dir").count();
+    until(&mut h, "some pages are there", |_| files() > 1);
+    shot(&mut h, "export-running");
+    h.get_by_label("Cancel export").click();
+    h.step();
+    h.step();
+    until(&mut h, "it ends", |h| {
+        status(h).starts_with("Export cancelled")
+    });
+    shot(&mut h, "export-cancelled");
+    let n = files();
+    assert!(n < PAGES, "{n}");
+    let said = format!("Export cancelled after {n} of {} files", PAGES + 1);
+    assert_eq!(status(&mut h), said);
+    assert!(h.query_by_label("Cancel export").is_none());
+    for f in std::fs::read_dir(&dir).expect("dir") {
+        let bytes = std::fs::read(f.expect("entry").path()).expect("read");
+        assert!(bytes.starts_with(b"\x89PNG") && bytes.ends_with(b"IEND\xaeB`\x82"));
+    }
+}
+
+#[test]
+fn an_export_after_a_cancelled_one_can_be_cancelled_too() {
+    let fx = Fx::new();
+    let (mut h, first) = open_typst(&fx, "First.typ", "One page.\n");
+    let long = fx.notes().join("Long.typ");
+    std::fs::write(&long, "A line of text.\n#pagebreak()\n".repeat(200)).expect("write");
+    open(&mut h, &long, true);
+    let tab = h.state_mut().app().state.tabs.active_tab();
+    let second = tab.expect("tab").id;
+    snap(&mut h, 0);
+    let dir = fx.dir.path().join("out");
+    std::fs::create_dir(&dir).expect("dir");
+    let one = fx.dir.path().join("one.png");
+    let p = &h.state_mut().app().state.ui.typst_preview;
+    p.export(first, one.clone(), png(1200.0));
+    until(&mut h, "the first runs", |h| {
+        h.query_by_label("Cancel export").is_some()
+    });
+    h.get_by_label("Cancel export").click();
+    until(&mut h, "it stops", |h| {
+        h.state_mut().app().state.ui.typst_preview.export_stopping()
+    });
+    let p = &h.state_mut().app().state.ui.typst_preview;
+    p.export(second, dir.join("page.png"), png(300.0));
+    let files = || std::fs::read_dir(&dir).expect("dir").count();
+    h.step();
+    h.step();
+    assert!(!one.exists() && files() == 0, "the first is in its step");
+    assert!(h.query_by_label("Cancel export").is_some());
+    until(&mut h, "the second writes", |_| files() > 1);
+    h.get_by_label("Cancel export").click();
+    until(&mut h, "it ends", |h| {
+        status(h).starts_with("Export cancelled after")
+    });
+    assert!(files() < 200);
+    assert!(!one.exists());
+}
+
+#[test]
+fn an_export_names_the_pictures_it_did_not_find() {
+    let fx = Fx::new();
+    let text = "# Pics\n\n![](img/gone.png)\n\n![](img/gone.png) ![[lost.svg]]\n";
+    let (mut h, id) = open_typst(&fx, "Pics.md", text);
+    let out = fx.dir.path().join("pics.txt");
+    let p = &h.state_mut().app().state.ui.typst_preview;
+    p.export(id, out.clone(), ExportFormat::Text);
+    until(&mut h, "it ends", |h| status(h).starts_with("Exported"));
+    let want = format!(
+        "Exported, 2 pictures not found (first: gone.png): {}",
+        out.display()
+    );
+    assert_eq!(status(&mut h), want);
+    shot(&mut h, "export-missing-pictures");
 }
 
 #[test]

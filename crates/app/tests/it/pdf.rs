@@ -2317,3 +2317,61 @@ fn a_link_past_the_old_end_waits_for_the_new_page_count() {
     settle(&mut h);
     assert_eq!(page_number(&h).as_deref(), Some("12"));
 }
+
+#[test]
+fn a_page_that_cannot_be_drawn_says_so_and_is_drawn_after_a_retry() {
+    let titles: Vec<String> = (1..=3).map(|i| format!("Page {i}")).collect();
+    let (_fx, mut h, path, tab) = open_book(&titles);
+    wait_until(&mut h, "the first page", |h| {
+        let pdf = &h.state_mut().app().state.ui.pdf_preview;
+        pdf.page_text(&path, 0).is_some() && pdf.in_flight() == 0
+    });
+    fn pdf(h: &mut H) -> &mut iron_sheets::pdf::PdfPreview {
+        &mut h.state_mut().app().state.ui.pdf_preview
+    }
+    let left = |h: &mut H| {
+        let pdf = pdf(h);
+        (pdf.in_flight(), pdf.page_text(&path, 0).is_some())
+    };
+    pdf(&mut h).fail_page(&path, 0, true);
+    for _ in 0..10 {
+        h.step();
+        assert_eq!(left(&mut h), (0, false), "not asked for again");
+    }
+    shot(&mut h, "pdf-page-failed");
+    h.get_by_label("Retry").click();
+    wait_until(&mut h, "drawn after the retry", |h| left(h) == (0, true));
+    assert!(h.query_by_label("Retry").is_none());
+
+    pdf(&mut h).fail_page(&path, 0, false);
+    let page = pdf(&mut h).tab_page_rect(tab, 0).expect("page");
+    h.event(egui::Event::PointerMoved(
+        page.left_top() + egui::vec2(60.0, 60.0),
+    ));
+    for _ in 0..10 {
+        h.step();
+        assert_eq!(left(&mut h), (0, false), "not asked for again");
+    }
+    assert!(
+        h.query_by_label("The text of this page cannot be read")
+            .is_some()
+    );
+    shot(&mut h, "pdf-text-failed");
+    link_to(&mut h, 2);
+    wait_until(&mut h, "the next page", |h| {
+        pdf(h).page_text(&path, 1).is_some()
+    });
+    link_to(&mut h, 1);
+    h.step();
+    let next = pdf(&mut h).page_text(&path, 1).expect("text");
+    wait_until(&mut h, "the note again", |h| {
+        h.query_by_label("Retry").is_some()
+    });
+    h.get_by_label("Retry").click();
+    wait_until(&mut h, "read after the retry", |h| left(h) == (0, true));
+    link_to(&mut h, 2);
+    wait_until(&mut h, "the whole file is read again", |h| {
+        let now = pdf(h).page_text(&path, 1);
+        now.is_some_and(|t| !std::sync::Arc::ptr_eq(&t, &next))
+    });
+}

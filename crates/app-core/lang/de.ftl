@@ -2348,6 +2348,17 @@ typst-s-html-export-compiled-again = Typsts HTML-Export (wird dafür erneut komp
 vector-pages-one-file-per-page = Vektorseiten, eine Datei pro Seite, sofern nicht zusammengefasst
 an-export-of-this-note-is = Ein Export dieser Notiz läuft noch
 export-cancelled-the-note-was-closed = Export abgebrochen: die Notiz wurde geschlossen
+export-cancelled-after-n-of-m = Export nach { $n } von { $m } Dateien abgebrochen
+export-failed-after-n-of-m = Export nach { $n } von { $m } Dateien fehlgeschlagen: { $error }
+cancel-export = Export abbrechen
+stopping-the-export = Export wird abgebrochen...
+exported-n-pictures-not-found-first =
+    { $n ->
+        [one] Exportiert, { $n } Bild nicht gefunden ({ $name }): { $path }
+       *[other] Exportiert, { $n } Bilder nicht gefunden (zuerst: { $name }): { $path }
+    }
+this-page-cannot-be-drawn = Diese Seite kann nicht gezeichnet werden
+the-text-of-this-page-cannot = Der Text dieser Seite kann nicht gelesen werden
 export-stopped-the-note-has-compile = Export angehalten: die Notiz hat Kompilierfehler (siehe Vorschau)
 back-alt-left = Zurück (Alt+Links)
 forward-alt-right = Vorwärts (Alt+Rechts)

@@ -8,9 +8,10 @@ use egui::{Color32, Key, Rect, Sense, TextureHandle, TextureOptions, pos2, vec2}
 use iron_sheets_app_core::command::Command;
 use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tabs::PdfTarget;
+use iron_sheets_app_core::tr_noop;
 use iron_sheets_core::links::format_pdf_wikilink;
 use render::{PdfError, PdfMeta, PdfWorker, RenderKey, SearchJobSpec, WantedRender, WorkerMsg};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use state::{
     LruCache, MAX_PAGE_TEXTS, MAX_PAGE_TEXTURES, MAX_THUMB_TEXTURES, MAX_ZOOM, MIN_ZOOM,
     PAGE_MARGIN, PageLayout, THUMB_LABEL_H, THUMB_STRIP_WIDTH, THUMB_WIDTH, ZOOM_DEBOUNCE_MS,
@@ -32,6 +33,7 @@ const KEY_LINE_STEP: f32 = 40.0;
 const REREAD_AGAIN: Duration = Duration::from_secs(1);
 const TEXTURE_BYTES: usize = 192 << 20;
 const MIN_PAGE_TEXTURES: usize = 16;
+const PAGE_FAILED: &str = tr_noop!("This page cannot be drawn");
 
 pub enum PdfEmbedStatus {
     Loading,
@@ -67,7 +69,27 @@ struct PdfDoc {
     stale: LruCache<usize, TextureHandle>,
     reread: Reread,
     embeds: LruCache<RenderKey, ()>,
+    failed: Failed,
     seen: std::cell::Cell<u64>,
+}
+
+#[derive(Default)]
+struct Failed {
+    drawings: FxHashSet<RenderKey>,
+    texts: FxHashSet<usize>,
+    read_again: bool,
+}
+
+impl Failed {
+    fn drawing(&self, page: usize) -> bool {
+        (self.drawings.iter()).any(|k| k.page_idx == page && !k.is_thumb)
+    }
+
+    fn retry(&mut self, page: usize) {
+        self.drawings.retain(|k| k.page_idx != page);
+        self.texts.remove(&page);
+        self.read_again = true;
+    }
 }
 
 enum Reread {
@@ -90,6 +112,7 @@ pub struct SyncIo {
 
 struct Extra<'a> {
     stale: &'a LruCache<usize, TextureHandle>,
+    failed: &'a mut Failed,
     sync: Option<&'a mut SyncIo>,
     doc_gen: u64,
     sized: bool,
@@ -111,6 +134,7 @@ impl PdfDoc {
             stale: LruCache::new(MAX_PAGE_TEXTURES),
             reread: Reread::No,
             embeds: LruCache::new(MAX_PAGE_TEXTURES),
+            failed: Failed::default(),
             seen: std::cell::Cell::new(0),
         }
     }
@@ -144,6 +168,7 @@ impl PdfDoc {
     fn read_again(&mut self, generation: u64) {
         self.generation = generation;
         self.meta_requested = false;
+        self.failed = Failed::default();
         self.keep_as_stale();
         if matches!(self.state, PdfDocState::Ready(_)) {
             self.reread = Reread::Asked;
@@ -397,7 +422,7 @@ pub struct PdfPreview {
     next_gen: u64,
     pub prune_again: bool,
     frame: u64,
-    typ_wanted: rustc_hash::FxHashSet<PathBuf>,
+    typ_wanted: FxHashSet<PathBuf>,
     typ_failed: FxHashMap<PathBuf, String>,
     spots: FxHashMap<PathBuf, (egui::Pos2, ZoomMode)>,
     #[cfg(feature = "collab")]
@@ -545,6 +570,9 @@ impl PdfPreview {
     }
 
     pub fn invalidate(&mut self, path: &Path) {
+        if let Some(doc) = self.docs.get_mut(&typ_key(path)) {
+            doc.failed = Failed::default();
+        }
         if iron_sheets_core::FileKind::from_path(path) != iron_sheets_core::FileKind::Pdf {
             return;
         }
@@ -681,7 +709,9 @@ impl PdfPreview {
                     Some(t)
                 } else {
                     let max_side = ctx.input(|i| i.max_texture_side) as u32;
-                    if let Some(w) = self.worker.as_ref().filter(|_| doc.sized()) {
+                    let failed = doc.failed.drawings.contains(&key);
+                    let ask = doc.sized() && !failed;
+                    if let Some(w) = self.worker.as_ref().filter(|_| ask) {
                         w.sync_wanted(
                             slot_key,
                             path,
@@ -695,9 +725,12 @@ impl PdfPreview {
                             ctx,
                         );
                     }
-                    find_fallback_texture(&doc.page_textures, page_idx, dark_invert)
-                        .or(doc.stale.peek(&page_idx))
-                        .cloned()
+                    let old = find_fallback_texture(&doc.page_textures, page_idx, dark_invert)
+                        .or(doc.stale.peek(&page_idx));
+                    if failed && old.is_none() {
+                        return PdfEmbedStatus::Failed(tr(PAGE_FAILED).into());
+                    }
+                    old.cloned()
                 };
                 PdfEmbedStatus::Ready {
                     page_idx,
@@ -835,6 +868,9 @@ impl PdfPreview {
                     if !key.is_thumb {
                         doc.stale.retain(|p| *p != key.page_idx);
                     }
+                    if res.is_err() {
+                        doc.failed.drawings.insert(key);
+                    }
                     if let Ok(image) = res {
                         let name = format!(
                             "pdf_{}_{}_{}_{}",
@@ -869,6 +905,7 @@ impl PdfPreview {
                         doc.page_texts.insert(page_idx, pt);
                         continue;
                     }
+                    doc.failed.texts.insert(page_idx);
                     for tab in self.tabs.values_mut() {
                         if tab.shown.as_ref() != Some(&path) {
                             continue;
@@ -910,6 +947,21 @@ impl PdfPreview {
                     }
                 }
             }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn fail_page(&mut self, path: &Path, page: usize, drawing: bool) {
+        let Some(doc) = self.docs.get_mut(path) else {
+            return;
+        };
+        doc.page_texts.retain(|p| *p != page);
+        doc.failed.texts.insert(page);
+        for textures in [&mut doc.page_textures, &mut doc.thumb_textures] {
+            let of_page = textures.peek_iter().map(|(k, _)| *k);
+            let keys = of_page.filter(|k| drawing && k.page_idx == page);
+            doc.failed.drawings.extend(keys);
+            textures.retain(|k| !doc.failed.drawings.contains(k));
         }
     }
 
@@ -1098,6 +1150,7 @@ impl PdfPreview {
             tab_st.pending_target = Some(target);
         }
         let mut retry_requested = false;
+        let mut read_again = false;
         let mut commands = Vec::new();
         let mut copy_page_link = false;
         let mut copy_sel_link = false;
@@ -1277,6 +1330,7 @@ impl PdfPreview {
                             sync: memory.as_mut().map(|m| &mut *m.1),
                             doc_gen,
                             sized: doc.sized(),
+                            failed: &mut doc.failed,
                             #[cfg(feature = "collab")]
                             talk: &mut talk,
                         };
@@ -1302,6 +1356,7 @@ impl PdfPreview {
                             &mut copy_sel_link,
                             &mut extra,
                         );
+                        read_again = std::mem::take(&mut doc.failed.read_again);
                         if let Some((offset, pos, x)) = again {
                             tab_st.pending_offset = offset;
                             tab_st.pending_pos = pos;
@@ -1313,6 +1368,9 @@ impl PdfPreview {
             }
         }
 
+        if read_again {
+            self.invalidate(&path);
+        }
         if retry_requested {
             self.worker_error = None;
             let _ = self.ensure_worker();
@@ -1891,6 +1949,8 @@ fn show_ready_pdf(
                 });
                 tab_st.pending_scroll_selection = Some((sel_page, a..b));
             }
+        } else if extra.failed.texts.contains(&sel_page) {
+            tab_st.pending_selection = None;
         } else {
             wanted_text.push((sel_page, 0));
         }
@@ -1970,6 +2030,8 @@ fn show_ready_pdf(
                                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                         Color32::WHITE,
                                     );
+                                } else if extra.failed.drawings.contains(&thumb_key) {
+                                    draw_page_failed(ui, thumb_rect, bg);
                                 } else {
                                     wanted.push(WantedRender {
                                         key: thumb_key,
@@ -2207,7 +2269,7 @@ fn draw_main_pages(
             .map_or((0.0, 0.0), |v| (v.min.y, v.max.y));
         let text = page_texts.peek(&m.page_idx);
         let page = m.page_idx;
-        if text.is_none() {
+        if text.is_none() && !extra.failed.texts.contains(&page) {
             tab_st.find.pending_scroll_match = Some(m.clone());
             tab_st.find.waits_for_text = true;
         }
@@ -2292,6 +2354,7 @@ fn draw_main_pages(
         }
     }
     let stale = extra.stale;
+    let failed = &mut *extra.failed;
     #[cfg(feature = "collab")]
     let talk = &mut *extra.talk;
     let mut click = None;
@@ -2492,6 +2555,17 @@ fn draw_main_pages(
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+            } else if failed.drawing(i) {
+                let end = draw_page_failed(ui, page_rect, paper_bg);
+                let at = Rect::from_center_size(
+                    end + vec2(0.0, 20.0),
+                    vec2(130.0, ui.spacing().interact_size.y),
+                );
+                ui.push_id(("pdf_retry", tab_id, i), |ui| {
+                    if ui.put(at, egui::Button::new(tr("Retry"))).clicked() {
+                        failed.retry(i);
+                    }
+                });
             } else {
                 let pulse = ui.style().animation_time > 0.0 && animations;
                 let skel_fill = crate::skeleton::fill(ui, pulse);
@@ -2531,6 +2605,23 @@ fn draw_main_pages(
                         ui.painter().rect_filled(r_scr, 1.0, sel_col);
                     }
                 }
+            } else if failed.texts.contains(&i)
+                && !failed.drawing(i)
+                && ui.rect_contains_pointer(page_rect)
+            {
+                let seen = page_rect.intersect(ui.clip_rect()).shrink(8.0);
+                let mut note = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("pdf_text_failed", tab_id, i))
+                        .max_rect(seen)
+                        .layout(egui::Layout::right_to_left(egui::Align::Min)),
+                );
+                egui::Frame::popup(note.style()).show(&mut note, |ui| {
+                    if ui.button(tr("Retry")).clicked() {
+                        failed.retry(i);
+                    }
+                    ui.label(tr("The text of this page cannot be read"));
+                });
             }
 
             #[cfg(feature = "collab")]
@@ -2637,14 +2728,14 @@ fn draw_main_pages(
                 invert: tab_st.dark_invert,
                 is_thumb: false,
             };
-            if page_textures.get(&key).is_none() {
+            if page_textures.get(&key).is_none() && !failed.drawings.contains(&key) {
                 wanted.push(WantedRender {
                     key,
                     scale: bucket_scale(active_bucket),
                     priority: u8::from(!is_vis),
                 });
             }
-            if !page_texts.contains(&i) {
+            if !page_texts.contains(&i) && !failed.texts.contains(&i) {
                 wanted_text.push((i, u8::from(!is_vis)));
             }
         }
@@ -2876,6 +2967,24 @@ fn find_fallback_texture(
         .filter(|(k, _)| k.page_idx == page_idx && k.invert == invert && !k.is_thumb)
         .max_by_key(|(k, _)| k.zoom_bucket)
         .map(|(_, tex)| tex)
+}
+
+fn draw_page_failed(ui: &egui::Ui, page: Rect, paper: Color32) -> egui::Pos2 {
+    let color = match paper == Color32::WHITE {
+        true => Color32::from_gray(60),
+        false => Color32::from_gray(200),
+    };
+    let clip = page.intersect(ui.clip_rect());
+    let seen = if clip.height() > 80.0 { clip } else { page };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = (seen.width() - 8.0).max(16.0);
+    let mut job = egui::text::LayoutJob::simple(tr(PAGE_FAILED).into(), font, color, width);
+    job.halign = egui::Align::Center;
+    let text = ui.painter().layout_job(job);
+    let half = vec2(0.0, text.size().y / 2.0);
+    let painter = ui.painter().with_clip_rect(clip);
+    painter.galley(seen.center() - half, text, color);
+    seen.center() + half
 }
 
 fn draw_loading_placeholder(ui: &mut egui::Ui, animations: bool) {
@@ -3176,6 +3285,63 @@ mod tests {
         };
         answered(&mut p, &ctx, msg);
         assert!(left(&p).is_empty());
+    }
+
+    #[test]
+    fn a_failed_page_is_remembered_until_a_retry_or_a_new_version() {
+        let ctx = egui::Context::default();
+        let mut p = PdfPreview::default();
+        let path = Path::new("a.pdf");
+        let mut doc = PdfDoc::new((0, None), 1);
+        doc.meta_requested = true;
+        doc.sized = 1;
+        doc.state = PdfDocState::Ready(PdfMeta {
+            page_sizes_pt: vec![[100.0, 100.0]; 3],
+        });
+        p.docs.insert(path.into(), doc);
+        p.ensure_worker();
+        let ask = |p: &mut PdfPreview| p.request_embed(1, path, 1, None, 100.0, false, &ctx);
+        let PdfEmbedStatus::Ready { zoom_bucket, .. } = ask(&mut p) else {
+            panic!("not ready");
+        };
+        p.worker = None;
+        let key = RenderKey {
+            page_idx: 0,
+            zoom_bucket,
+            invert: false,
+            is_thumb: false,
+        };
+        let draw = WorkerMsg::Page {
+            path: path.into(),
+            generation: 1,
+            key,
+            res: Err("broken".into()),
+        };
+        answered(&mut p, &ctx, draw);
+        let text = WorkerMsg::PageText {
+            path: path.into(),
+            generation: 1,
+            page_idx: 0,
+            res: Err("broken".into()),
+        };
+        answered(&mut p, &ctx, text);
+        assert!(matches!(ask(&mut p), PdfEmbedStatus::Failed(_)));
+        assert_eq!(p.in_flight(), 0, "not asked for again");
+        let doc = p.docs.get_mut(path).expect("doc");
+        assert!(doc.failed.texts.contains(&0) && doc.failed.drawing(0));
+        doc.failed.retry(1);
+        assert!(doc.failed.drawing(0), "another page");
+        doc.failed.retry(0);
+        assert!(doc.failed.texts.is_empty() && !doc.failed.drawing(0));
+        doc.failed.drawings.insert(key);
+        p.invalidate(path);
+        assert!(!p.docs[path].failed.drawing(0), "a new version");
+        let mut typ = PdfDoc::new((0, None), 1);
+        typ.failed.drawings.insert(key);
+        let note = Path::new("a.typ");
+        p.docs.insert(typ_key(note), typ);
+        p.invalidate(note);
+        assert!(!p.docs[&typ_key(note)].failed.drawing(0), "a Typst embed");
     }
 
     #[test]

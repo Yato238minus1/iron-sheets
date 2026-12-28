@@ -604,5 +604,4 @@ fn a_dropped_file_compiles_wherever_it_lands() {
             assert!(snap.ok, "{now:?}\n{:?}", snap.diagnostics);
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }

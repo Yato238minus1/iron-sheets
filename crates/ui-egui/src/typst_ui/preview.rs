@@ -8,10 +8,11 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Color32, Rect, Sense, TextureHandle, TextureOptions, pos2, vec2};
 use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::tabs::Tab;
-use iron_sheets_core::FileKind;
 use iron_sheets_core::config::{SyncAlign, ViewMode};
+use iron_sheets_core::{FileKind, textio};
 use iron_sheets_typst::{
-    Anchor, DocSnapshot, Engine, ExportFormat, PageState, PdfStandardChoice, SourceTarget, Stamp,
+    Anchor, DocSnapshot, Engine, ExportError, ExportFormat, PageState, PdfStandardChoice,
+    SourceTarget, Stamp,
 };
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -466,12 +467,18 @@ fn line_count(d: &crate::docs::Doc) -> usize {
 
 type Picked = (u64, Option<PathBuf>, ExportFormat);
 
+struct Sent {
+    doc: u64,
+    missing: Vec<String>,
+    stopping: bool,
+}
+
 struct Export {
     tx: Sender<Picked>,
     rx: Receiver<Picked>,
     dialog_open: bool,
     waiting: Vec<(u64, PathBuf, ExportFormat)>,
-    sent: Vec<u64>,
+    sent: Vec<Sent>,
     form: Option<Form>,
 }
 
@@ -543,6 +550,12 @@ impl Form {
             Fmt::Markdown => ExportFormat::Markdown,
             Fmt::Text => ExportFormat::Text,
         })
+    }
+}
+
+impl Export {
+    fn sent(&self, doc: u64) -> bool {
+        self.sent.iter().any(|s| s.doc == doc)
     }
 }
 
@@ -920,9 +933,13 @@ impl TypstPreview {
 
     pub fn exporting(&self, tab: u64) -> bool {
         let doc = self.doc_id(tab);
-        doc.is_some_and(|d| self.export.sent.contains(&d))
+        doc.is_some_and(|d| self.export.sent(d))
             || (self.export.waiting.iter())
                 .any(|w| w.0 == tab || (doc.is_some() && self.doc_id(w.0) == doc))
+    }
+
+    pub fn export_stopping(&self) -> bool {
+        self.export.waiting.is_empty() && self.export.sent.iter().all(|s| s.stopping)
     }
 
     pub fn exports_running(&self) -> bool {
@@ -1859,7 +1876,7 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
             .views
             .values()
             .any(|v| v.main.as_ref().is_ok_and(|m| m == main))
-            || me.export.sent.contains(&s.id);
+            || me.export.sent(s.id);
         if !keep {
             me.md.forget(s.id);
             engine.close_document(s.id);
@@ -1899,6 +1916,22 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
             me.export.waiting.push((id, p, format));
         }
     }
+    let mut sent = std::mem::take(&mut me.export.sent);
+    sent.retain(|s| match engine.take_export_result(s.doc) {
+        Some(Ok(p)) => {
+            state.status.info(exported(&p, &s.missing));
+            false
+        }
+        Some(Err(e)) => {
+            match e.reason {
+                Some(_) => state.status.error(export_ended(&e)),
+                None => state.status.info(export_ended(&e)),
+            }
+            false
+        }
+        None => true,
+    });
+    me.export.sent = sent;
     let mut waiting = std::mem::take(&mut me.export.waiting);
     waiting.retain(|(id, path, format)| {
         let _ = me.feed_tab(*id, &env, Duration::ZERO, false);
@@ -1918,10 +1951,19 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
             return false;
         };
         match engine.document(doc) {
-            _ if me.export.sent.contains(&doc) => true,
+            _ if me.export.sent(doc) => true,
             Some(snap) if snap.version >= fed && snap.ok => {
-                engine.export(doc, path.clone(), format.clone());
-                me.export.sent.push(doc);
+                let out = path.clone();
+                let write = Arc::new(move |p: &Path, bytes: &[u8]| match p == out {
+                    true => textio::atomic_write(p, bytes),
+                    false => textio::atomic_write_unflushed(p, bytes),
+                });
+                engine.export(doc, path.clone(), format.clone(), write);
+                me.export.sent.push(Sent {
+                    doc,
+                    missing: me.md.missing(doc),
+                    stopping: false,
+                });
                 false
             }
             Some(snap) if snap.version >= fed => {
@@ -1934,24 +1976,6 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
         }
     });
     me.export.waiting = waiting;
-    let mut sent = std::mem::take(&mut me.export.sent);
-    sent.retain(|id| match engine.take_export_result(*id) {
-        Some(Ok(p)) => {
-            state.status.info(fill(
-                tr("Exported: {path}"),
-                &[("path", &p.display().to_string())],
-            ));
-            false
-        }
-        Some(Err(e)) => {
-            state
-                .status
-                .error(fill(tr("Export failed: {error}"), &[("error", &e)]));
-            false
-        }
-        None => true,
-    });
-    me.export.sent = sent;
     if me.exports_running() {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
@@ -1968,6 +1992,45 @@ pub fn poll(state: &mut AppState, ctx: &egui::Context) {
         Some(None) => state.ui.typst_preview.export.form = None,
         None => {}
     }
+}
+
+fn exported(path: &Path, missing: &[String]) -> String {
+    let path = path.display().to_string();
+    let Some(first) = missing.first() else {
+        return fill(tr("Exported: {path}"), &[("path", &path)]);
+    };
+    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    let count = missing.iter().collect::<rustc_hash::FxHashSet<_>>().len();
+    let text = trn(
+        "Exported, {n} picture not found ({name}): {path}",
+        "Exported, {n} pictures not found (first: {name}): {path}",
+        count,
+    );
+    fill(&text, &[("name", name), ("path", &path)])
+}
+
+fn export_ended(e: &ExportError) -> String {
+    let (n, m) = (e.written.to_string(), e.files.to_string());
+    let error = e.reason.as_deref().unwrap_or_default();
+    let text = match (e.written, &e.reason) {
+        (0, Some(_)) => tr("Export failed: {error}"),
+        (0, None) => tr("Export cancelled"),
+        (_, Some(_)) => tr("Export failed after {n} of {m} files: {error}"),
+        (_, None) => tr("Export cancelled after {n} of {m} files"),
+    };
+    fill(text, &[("n", &n), ("m", &m), ("error", error)])
+}
+
+pub fn cancel_exports(state: &mut AppState) {
+    let export = &mut state.ui.typst_preview.export;
+    export.waiting.clear();
+    if export.sent.is_empty() {
+        state.status.info(tr("Export cancelled"));
+        return;
+    }
+    export.sent.iter_mut().for_each(|s| s.stopping = true);
+    state.status.info(tr("Stopping the export..."));
+    state.typst.cancel_exports();
 }
 
 fn export_form(ctx: &egui::Context, f: &mut Form) -> Option<Option<ExportFormat>> {
