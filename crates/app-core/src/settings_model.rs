@@ -3963,8 +3963,18 @@ pub fn matching_commands(query: &str) -> usize {
     let q = query.trim().to_lowercase();
     all_commands()
         .iter()
-        .filter(|c| c.title.to_lowercase().contains(&q) || tr(c.title).to_lowercase().contains(&q))
+        .map(|c| c.title)
+        .chain(crate::keymap::EDITOR_KEYS.iter().map(|e| e.title))
+        .filter(|t| t.to_lowercase().contains(&q) || tr(t).to_lowercase().contains(&q))
         .count()
+}
+
+pub fn shortcut_words(query: &str) -> String {
+    let words: Vec<&str> = query
+        .split_whitespace()
+        .filter(|w| !means_keyboard(w))
+        .collect();
+    words.join(" ")
 }
 
 pub fn means_keyboard(query: &str) -> bool {
@@ -5090,6 +5100,8 @@ mod tests {
         found("bilder ordner", "Attachment location");
         found("verborgen", "Show hidden files");
         assert!(means_keyboard("Tastatur") && means_keyboard("hotkey"));
+        assert_eq!(shortcut_words("shortcut Bold"), "Bold");
+        assert_eq!(matching_commands("bold"), 1);
         assert!(means_keyboard("key bind") && means_keyboard("Kürzel"));
         assert!(!means_keyboard("dark") && !means_keyboard(" "));
         assert!(!means_keyboard("cut") && !means_keyboard("ding"));

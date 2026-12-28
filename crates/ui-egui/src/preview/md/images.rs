@@ -1341,9 +1341,9 @@ impl ImageCache {
     }
 }
 
-fn is_network(p: &Path) -> bool {
-    let s = p.to_string_lossy();
-    s.starts_with("\\\\") || s.starts_with("//")
+pub(crate) fn is_network(p: &Path) -> bool {
+    let s = p.as_os_str().as_encoded_bytes();
+    matches!(s, [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
 fn prober(rx: Receiver<PathBuf>, tx: Sender<Probe>, waker: Arc<std::sync::OnceLock<Context>>) {
@@ -1603,6 +1603,21 @@ fn render_excalidraw(key: &Path, job: &ExcalidrawEmbedJob, tx: &Sender<Msg>, ctx
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn network_paths_are_known_in_every_spelling() {
+        for p in [
+            "//host/a.md",
+            "\\\\host\\a.md",
+            "/\\host/a.md",
+            "\\/host/a.md",
+        ] {
+            assert!(is_network(Path::new(p)), "{p}");
+        }
+        for p in ["/home/a.md", "C:\\a.md", "a//b.md", "/", ""] {
+            assert!(!is_network(Path::new(p)), "{p}");
+        }
+    }
+
     #[test]
     fn only_the_most_recently_shown_textures_are_kept() {
         let mut c = ImageCache::default();

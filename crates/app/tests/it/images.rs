@@ -213,7 +213,7 @@ fn pasting_an_image_writes_the_file_inserts_the_embed_and_shows_in_the_preview()
 }
 
 #[test]
-fn pasting_into_an_untitled_note_is_refused() {
+fn pasting_into_an_untitled_note_waits_for_saving() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
     let fx = Fx::new();
@@ -234,10 +234,9 @@ fn pasting_into_an_untitled_note_is_refused() {
     settle(&mut h);
     let st = &h.state_mut().app().state;
     assert!(
-        st.status
-            .msgs
-            .iter()
-            .any(|m| m.text.contains("Save the note first"))
+        st.notice
+            .as_ref()
+            .is_some_and(|n| n.text.contains("Save the note first"))
     );
     assert!(!fx.notes().join("assets").exists() && !fx.home().join("assets").exists());
 }

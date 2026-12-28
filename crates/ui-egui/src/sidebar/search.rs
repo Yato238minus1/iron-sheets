@@ -14,8 +14,10 @@ pub struct SearchPanel {
     last_frame: u64,
     scroll_y: f32,
     view_h: f32,
+    row_h: f32,
     scroll_to: Option<f32>,
     pending_focus_row: Option<usize>,
+    keyboard_on_row: bool,
     pub painted_rows: usize,
     roots: Vec<std::path::PathBuf>,
 }
@@ -35,7 +37,7 @@ impl DerefMut for SearchPanel {
 
 impl SearchPanel {
     fn reveal(&mut self, row: usize) {
-        let top = row as f32 * ROW_H;
+        let top = row as f32 * self.row_h;
         let vh = self.view_h.max(ROW_H);
         if top < self.scroll_y {
             self.scroll_to = Some(top);
@@ -96,7 +98,12 @@ impl SearchPanel {
         if let Some(d) = self.model.schedule(state, run_now, Instant::now()) {
             ctx.request_repaint_after(d);
         }
+        let was = self.model.selected();
         self.model.poll(&state.workspace.roots);
+        let now = self.model.selected();
+        if self.keyboard_on_row && now != was {
+            self.pending_focus_row = now;
+        }
 
         if self.model.error().is_some() {
             ui.colored_label(ui.visuals().error_fg_color, self.model.status_text());
@@ -112,6 +119,9 @@ impl SearchPanel {
             self.step(row_step);
         }
         let (clicked, row_had_focus) = self.results(ui, n);
+        let left = ui.memory(|m| m.focused().is_some()) || ui.input(|i| i.pointer.any_pressed());
+        let waits = self.keyboard_on_row && self.model.selected().is_none() && !left;
+        self.keyboard_on_row = row_had_focus || waits || self.pending_focus_row.is_some();
         if row_had_focus {
             self.row_keys(ui, state, n, input_id, &mut cmds);
         }
@@ -253,7 +263,7 @@ impl SearchPanel {
                 enter = Some(false);
             }
         });
-        let page = ((self.view_h / ROW_H).floor() as isize).max(1);
+        let page = ((self.view_h / self.row_h.max(ROW_H)).floor() as isize).max(1);
         let step = isize::from(down) - isize::from(up) + if pgdn { page } else { 0 }
             - if pgup { page } else { 0 };
         let mut cleared = false;
@@ -278,7 +288,7 @@ impl SearchPanel {
         let mut clicked: Option<(usize, bool)> = None;
         let mut painted = 0;
         let mut row_had_focus = false;
-        let pending_focus_row = self.pending_focus_row.take();
+        let mut pending_focus_row = self.pending_focus_row.take();
         let out = area.show_rows(ui, ROW_H, n, |ui, range| {
             let model = &self.model;
             let rows = model.rows();
@@ -289,6 +299,7 @@ impl SearchPanel {
                 let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW_H));
                 let resp = ui.interact(rect, row_id, Sense::click());
                 if pending_focus_row == Some(i) {
+                    pending_focus_row = None;
                     resp.request_focus();
                 }
                 if resp.has_focus() {
@@ -314,8 +325,14 @@ impl SearchPanel {
             }
         });
         self.painted_rows = painted;
+        self.row_h = ROW_H + ui.spacing().item_spacing.y;
         self.scroll_y = out.state.clamped_offset().y;
         self.view_h = out.inner_rect.height();
+        if let Some(row) = pending_focus_row.filter(|&row| row < n) {
+            self.reveal(row);
+            self.pending_focus_row = self.scroll_to.map(|_| row);
+            ui.ctx().request_repaint();
+        }
         (clicked, row_had_focus)
     }
 
@@ -332,7 +349,7 @@ impl SearchPanel {
         let mut renter: Option<bool> = None;
         let mut esc = false;
         ui.input_mut(|i| {
-            let page = ((self.view_h / ROW_H).floor() as isize).max(1);
+            let page = ((self.view_h / self.row_h.max(ROW_H)).floor() as isize).max(1);
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 rstep += 1;
             }

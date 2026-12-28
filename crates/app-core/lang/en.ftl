@@ -346,6 +346,7 @@ about-iron-sheets = About iron sheets
 add-folder-by-path = Add folder by path...
 add-folder-to-workspace = Add folder to workspace...
 back = Back
+backlinks = Backlinks
 binary-file-not-opened = binary file, not opened
 cannot-open-path-error-2 = Cannot open { $path }: { $error }
 cannot-reload-path-error = Cannot reload { $path }: { $error }
@@ -369,15 +370,18 @@ copy-note-as-rich-text = Copy note as rich text
 copy-path = Copy path
 cut = Cut
 cycle-view-mode = Cycle view mode
+daily-note = Daily note
 dark-mode-dark = Dark mode: dark
 dark-mode-follow-the-system = Dark mode: follow the system
 dark-mode-light = Dark mode: light
 delete-workspace = Delete workspace...
+duplicate = Duplicate
 export = Export...
 export-d2-diagram = Export D2 diagram...
 export-pdf = Export PDF...
 export-settings = Export settings...
 file-is-too-large-to-open = file is too large to open
+find-and-replace = Find and replace
 find-in-note = Find in note
 fix-spelling-at-the-caret = Fix spelling at the caret
 focus-next-pane = Focus next pane
@@ -500,6 +504,7 @@ show-plugins = Show plugins
 show-recent-messages = Show recent messages
 show-search = Show search
 show-symbols = Show symbols
+side-by-side = Side by side
 sidebar = Sidebar
 smaller-editor-and-preview-font = Smaller editor and preview font
 source-mode = Source mode
@@ -720,6 +725,7 @@ the-save-thread-is-not-running = the save thread is not running
 ## crates/app-core/src/editor/find_model.rs
 
 bad-regex = bad regex
+n-replaced = { $n } replaced
 no-matches = No matches
 
 ## crates/app-core/src/editor/surfaces.rs
@@ -932,6 +938,7 @@ editor-move-line-down = Editor: move line down
 editor-move-line-up = Editor: move line up
 editor-select-all-occurrences = Editor: select all occurrences
 editor-select-next-occurrence = Editor: select next occurrence
+editor-toggle-checkbox = Editor: toggle checkbox
 editor-trigger-completion = Editor: trigger completion
 editor-undo-last-cursor = Editor: undo last cursor
 enter = Enter
@@ -939,7 +946,7 @@ enter-shift-enter-in-the-replace = Enter / Shift+Enter in the replace field
 escape-with-several-carets = Escape with several carets
 find-bar-replace-all = Find bar: replace all
 follow-link-under-the-pointer-shift = Follow link under the pointer (Shift flips the new-tab choice)
-indent-outdent-list-item = Indent / outdent list item
+indent-outdent-list-item-next-previous = Indent / outdent list item, next / previous table cell
 keep-only-the-primary-caret = Keep only the primary caret
 replace-and-go-to-the-next = Replace and go to the next match / go to the previous match
 tab-shift-tab = Tab / Shift+Tab
@@ -1643,7 +1650,6 @@ your-own-d2-program-draws-diagrams = Your own d2 program draws diagrams; it cann
 
 ## crates/app-core/src/sidebar/links_model.rs
 
-backlinks = Backlinks
 backlinks-n = Backlinks ({ $n })
 finding-backlinks = Finding backlinks…
 indexing-workspace = Indexing workspace...
@@ -2125,6 +2131,8 @@ save-the-note-first-to-paste = Save the note first to paste images
 saved-name-but-its-note-is = Saved { $name }, but its note is gone or read-only: link not inserted
 saved-name-but-the-link-could = Saved { $name }, but the link could not be inserted
 the-attachment-folder-is-outside-the = The attachment folder is outside the workspace: the image link will not resolve in the preview
+the-note-has-changed-paste-the = The note has changed: paste the picture again after saving
+until-the-note-is-saved-only = Until the note is saved, only the last picture is kept
 
 ## crates/ui-egui/src/editor/find.rs
 
@@ -3025,6 +3033,11 @@ git-unavailable = Git unavailable
 keep-mine = Keep mine
 keep-my-version-and-ignore-the = Keep my version and ignore the change on disk
 keep-my-version-undo-shows-the = Keep my version; undo shows the one on disk
+n-errors =
+    { $n ->
+        [one] { $n } error
+       *[other] { $n } errors
+    }
 n-pages =
     { $n ->
         [one] { $n } page
@@ -3053,6 +3066,7 @@ take-the-version-on-disk-undo = Take the version on disk; undo brings mine back
 this-file-changed-on-disk = This file changed on disk
 this-file-was-deleted-on-disk = This file was deleted on disk
 try-saving-again = Try saving again
+typst-errors-click-to-go-to = Typst errors: click to go to the first one
 upstream-upstream-sync = Upstream: { $upstream } ({ $sync })
 working-tree-clean = working tree clean
 workspace-name-switch-or-manage-workspaces = Workspace "{ $name }": switch or manage workspaces
@@ -3067,7 +3081,6 @@ browser-tabs-are-not-in-this = Browser tabs are not in this build
 can-t-open-name = Can't open { $name }
 can-t-open-this-file-click = Can't open this file: click for details
 click-to-edit = Click to edit
-click-to-open = Click to open
 click-to-view = Click to view
 close-all = Close all
 close-others = Close others
@@ -3186,11 +3199,6 @@ export-stopped-the-note-has-compile = Export stopped: the note has compile error
 export-works-on-typst-and-markdown = Export works on Typst and Markdown notes
 fit-the-width-of-the-pane = Fit the width of the pane
 markdown-from-the-html-export-equations = Markdown from the HTML export; equations as SVG files next to it
-n-errors =
-    { $n ->
-        [one] { $n } error
-       *[other] { $n } errors
-    }
 n-warnings =
     { $n ->
         [one] { $n } warning

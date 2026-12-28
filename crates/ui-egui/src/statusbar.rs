@@ -277,8 +277,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let collab: Option<(String, String)> = None;
     let collab_w = collab.as_ref().map_or(0.0, |(l, _)| text_w(ui, l) + pad);
 
+    #[cfg(feature = "typst")]
+    let errors = (state.ui.typst_preview.first_error(state)).map(|(n, go)| {
+        (
+            iron_sheets_app_core::i18n::trn("{n} error", "{n} errors", n),
+            go,
+        )
+    });
+    #[cfg(feature = "typst")]
+    let errors_w = errors.as_ref().map_or(0.0, |(l, _)| text_w(ui, l) + pad);
+
     #[derive(Clone, Copy, PartialEq)]
     enum Seg {
+        #[cfg(feature = "typst")]
+        Errors,
         Ext,
         Badge,
         Watch,
@@ -293,6 +305,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut order: Vec<(Seg, f32)> = Vec::new();
     if let Some((_, w)) = &badge {
         order.push((Seg::Badge, *w));
+    }
+    #[cfg(feature = "typst")]
+    if errors.is_some() {
+        order.push((Seg::Errors, errors_w));
     }
     if watch_limit {
         order.push((Seg::Watch, watch_w));
@@ -401,11 +417,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             } else {
                 0.0
             };
-            let badge_reserve = [(Seg::Pro, pro_w), (Seg::Collab, collab_w)]
-                .iter()
-                .filter(|(s, _)| shown(*s))
-                .map(|(_, w)| w + GAP)
-                .sum::<f32>();
+            let badge_reserve = [
+                #[cfg(feature = "typst")]
+                (Seg::Errors, errors_w),
+                (Seg::Pro, pro_w),
+                (Seg::Collab, collab_w),
+            ]
+            .iter()
+            .filter(|(s, _)| shown(*s))
+            .map(|(_, w)| w + GAP)
+            .sum::<f32>();
             let ws_avail = (left_rect.width()
                 - reserve
                 - git_reserve
@@ -473,6 +494,24 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 let r = item(ui, idx_text.as_str());
                 if state.config.status_notes {
                     crate::tab_ui::hide_button_menu(&r, "Status bar: note count", &mut out);
+                }
+            }
+            #[cfg(feature = "typst")]
+            if let (true, Some((label, go))) = (shown(Seg::Errors), errors) {
+                if need_gap {
+                    ui.add_space(GAP - ui.spacing().item_spacing.x);
+                }
+                need_gap = true;
+                let color = ui.visuals().error_fg_color;
+                if ui
+                    .small_button(egui::RichText::new(label).color(color))
+                    .on_hover_text(tr("Typst errors: click to go to the first one"))
+                    .clicked()
+                {
+                    match go {
+                        Ok(go) => out.push(go),
+                        Err(why) => state.status.info(why),
+                    }
                 }
             }
             if shown(Seg::Watch) {

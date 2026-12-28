@@ -71,7 +71,8 @@ pub(super) fn execute(state: &mut CoreMut<'_>, cmd: Command) {
             state.config.sidebar_visible = true;
             *state.search_request = Some(query.unwrap_or_default());
         }
-        FindInNote => *state.find_request = true,
+        FindInNote => (*state.find_request, *state.find_replace) = (true, false),
+        ReplaceInNote => (*state.find_request, *state.find_replace) = (true, true),
         SetTheme(p) => {
             state.config.theme = p;
             state.touch_config();

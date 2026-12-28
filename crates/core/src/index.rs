@@ -169,6 +169,7 @@ pub struct Index {
     n_notes: usize,
     generation: u64,
     link_generation: u64,
+    name_generation: u64,
     changes: u64,
     backlink_cache: Mutex<Option<(u64, Arc<BacklinkMap>)>>,
     tag_cache: Mutex<Option<(u64, TagList)>>,
@@ -328,6 +329,10 @@ impl Index {
         self.link_generation
     }
 
+    pub fn name_generation(&self) -> u64 {
+        self.name_generation
+    }
+
     #[doc(hidden)]
     pub fn insert_plain_file(&mut self, path: PathBuf, root: u16, rel: String) {
         let kind = FileKind::from_path(&path);
@@ -469,6 +474,10 @@ impl Index {
                 .and_then(|id| self.get(id))
                 .is_some_and(|m| m.links == n.slot.meta.links && m.aliases == n.slot.meta.aliases);
             self.link_generation += u64::from(!same_links);
+            let same_names = old
+                .and_then(|id| self.get(id))
+                .is_some_and(|m| m.aliases == n.slot.meta.aliases);
+            self.name_generation += u64::from(!same_names);
             if let Some(id) = old {
                 self.unlink_names(id);
                 self.n_notes -= 1;
@@ -495,6 +504,7 @@ impl Index {
             self.n_notes += 1;
         }
         if self.files.insert(path, file).is_none() {
+            self.name_generation += 1;
             match self.by_fname.entry(fname) {
                 Entry::Vacant(b) => {
                     b.insert(fname_bucket);
@@ -530,6 +540,7 @@ impl Index {
         let Some(f) = self.files.remove(path) else {
             return false;
         };
+        self.name_generation += 1;
         let fname = f.rel_lc.rsplit('/').next().unwrap_or("").to_string();
         if let Some(v) = self.by_fname.get_mut(&fname) {
             v.retain(|p| **p != *path);
@@ -2357,6 +2368,7 @@ impl Worker {
                         || guard.roots() != fresh.roots();
                     fresh.generation = guard.generation + 1;
                     fresh.link_generation = guard.link_generation + 1;
+                    fresh.name_generation = guard.name_generation + 1;
                     fresh.changes = guard.changes + 1;
                     (notes_changed, std::mem::replace(&mut *guard, fresh))
                 };

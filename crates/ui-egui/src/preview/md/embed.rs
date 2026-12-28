@@ -214,24 +214,42 @@ pub struct EmbedCache {
     jobs: Option<(Sender<Job>, Receiver<Reply>)>,
     ctx: Option<Context>,
     res_epoch: u64,
+    names: Option<u64>,
+    flips: u64,
     last_gen: u64,
     last_scan: Option<Instant>,
 }
 
 fn any_image(b: &Block) -> bool {
-    let inl = |i: &Inlines| {
-        i.objects
-            .iter()
-            .any(|o| matches!(o.kind, ObjectKind::Image { .. }))
+    let image = |o: &InlineObject| matches!(o.kind, ObjectKind::Image { .. });
+    matches!(b.kind, BlockKind::Image { .. }) || any_inlines(b, |i| i.objects.iter().any(image))
+}
+
+pub fn local_url(u: &str) -> bool {
+    !u.starts_with('#') && !u.contains(':')
+}
+
+fn any_file_link(b: &Block) -> bool {
+    let file = |l: &Link| match &l.target {
+        LinkTarget::Wiki { note, .. } => !note.is_empty(),
+        LinkTarget::Url(u) => local_url(u),
+        _ => false,
     };
+    any_inlines(b, |i| i.links.iter().any(file))
+}
+
+fn any_inlines(b: &Block, inl: impl Fn(&Inlines) -> bool) -> bool {
     match &b.kind {
-        BlockKind::Image { .. } => true,
         BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => inl(i),
         BlockKind::Table { header, rows, .. } => {
             header.iter().chain(rows.iter().flatten()).any(inl)
         }
         _ => false,
     }
+}
+
+fn flips(old: Option<u64>, new: u64) -> u64 {
+    u64::from((old == Some(0)) != (new == 0))
 }
 
 impl EmbedCache {
@@ -243,8 +261,19 @@ impl EmbedCache {
         let slot = self.slot(b);
         let tracked = self.targets.get(&slot);
         let embed = matches!(b.kind, BlockKind::Embed { .. });
-        if !embed && tracked.is_none() && !any_image(b) {
-            return b.hash;
+        let image = any_image(b);
+        let names = match self.names {
+            Some(n) if embed || image || any_file_link(b) => {
+                let k = 0xD6E8_FEB8_6659_FD93;
+                (n + 1)
+                    .wrapping_mul(k)
+                    .wrapping_add(self.flips)
+                    .wrapping_mul(k)
+            }
+            _ => 0,
+        };
+        if !embed && tracked.is_none() && !image {
+            return b.hash ^ names;
         }
         let epoch = match tracked {
             Some(Some(p)) => self.watch.get(p).map_or(0, |w| w.1) << 2 | 1,
@@ -270,6 +299,7 @@ impl EmbedCache {
             ^ self.host.rotate_left(17)
             ^ settings
             ^ nested
+            ^ names
             ^ epoch.wrapping_mul(0x9E37_79B9_7F4A_7C15)
     }
 
@@ -316,6 +346,7 @@ impl EmbedCache {
     fn set_stamp(&mut self, path: PathBuf, s: u64) {
         let w = self.watch.entry(path).or_insert((None, 0));
         if w.0 != Some(s) {
+            self.flips += flips(w.0, s);
             *w = (Some(s), w.1 + 1);
         }
     }
@@ -333,6 +364,7 @@ impl EmbedCache {
                 }
                 self.docs.insert(p.clone(), (s, d, self.tick));
                 let w = self.watch.entry(p).or_insert((None, 0));
+                self.flips += flips(w.0, s);
                 *w = (Some(s), w.1 + 1);
             }
         }
@@ -415,6 +447,14 @@ impl EmbedCache {
         typ_source(path, self.typ_source)
     }
 
+    pub fn set_names(&mut self, generation: u64) {
+        self.names = Some(generation);
+    }
+
+    pub fn names_known(&self) -> bool {
+        self.names.is_some()
+    }
+
     pub fn bump_resolution(&mut self) {
         self.res_epoch += 1;
     }
@@ -437,7 +477,9 @@ impl EmbedCache {
         for (p, w) in &mut self.watch {
             match (open.get(p), w.0) {
                 (Some(d), s) if s != Some(open_stamp(d, on_save)) => {
-                    *w = (Some(open_stamp(d, on_save)), w.1 + 1);
+                    let new = open_stamp(d, on_save);
+                    self.flips += flips(s, new);
+                    *w = (Some(new), w.1 + 1);
                 }
                 (None, Some(s)) if s & 1 << 63 != 0 => {
                     w.0 = None;

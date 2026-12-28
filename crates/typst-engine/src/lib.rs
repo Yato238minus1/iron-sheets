@@ -355,6 +355,7 @@ struct Docs {
     exports: FxHashMap<DocId, Result<PathBuf, String>>,
     pdfs: FxHashMap<DocId, PdfBytes>,
     pdf_pending: FxHashSet<DocId>,
+    all_closed: bool,
     ide_queue: VecDeque<(DocId, u64, Box<IdeRequest>)>,
     ide_seq: u64,
     ide_latest: FxHashMap<DocId, u64>,
@@ -395,6 +396,7 @@ struct Inner {
     cv_math: Condvar,
     evict_counter: AtomicUsize,
     html_compiles: AtomicUsize,
+    cache_clears: AtomicUsize,
     compiles: AtomicUsize,
 }
 
@@ -529,6 +531,7 @@ impl Engine {
                     exports: FxHashMap::default(),
                     pdfs: FxHashMap::default(),
                     pdf_pending: FxHashSet::default(),
+                    all_closed: false,
                     ide_queue: VecDeque::new(),
                     ide_seq: 0,
                     ide_latest: FxHashMap::default(),
@@ -546,6 +549,7 @@ impl Engine {
                 cv_math: Condvar::new(),
                 evict_counter: AtomicUsize::new(0),
                 html_compiles: AtomicUsize::new(0),
+                cache_clears: AtomicUsize::new(0),
                 compiles: AtomicUsize::new(0),
             }),
         }
@@ -719,7 +723,10 @@ impl Engine {
 
     pub fn close_document(&self, id: DocId) {
         let mut docs = self.inner.docs.lock();
-        docs.map.remove(&id);
+        if docs.map.remove(&id).is_some() && docs.map.is_empty() {
+            docs.all_closed = true;
+            self.inner.cv_compile.notify_one();
+        }
         docs.pages.retain(|k| k.0 != id);
         docs.page_queue.retain(|k| k.0 != id);
         docs.page_pending.retain(|k| k.0 != id);
@@ -858,6 +865,11 @@ impl Engine {
     #[doc(hidden)]
     pub fn compiles(&self) -> usize {
         self.inner.compiles.load(Ordering::Relaxed)
+    }
+
+    #[doc(hidden)]
+    pub fn cache_clears(&self) -> usize {
+        self.inner.cache_clears.load(Ordering::Relaxed)
     }
 
     #[doc(hidden)]

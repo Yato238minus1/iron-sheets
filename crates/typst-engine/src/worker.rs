@@ -59,6 +59,17 @@ pub(crate) fn math_worker(inner: Arc<Inner>) {
     }
 }
 
+fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc's malloc_trim takes no pointer and may be called from any thread.
+        unsafe { malloc_trim(0) };
+    }
+}
+
 pub(crate) fn compile_worker(inner: Arc<Inner>) {
     inner.wait_fonts(FONT_WAIT);
     loop {
@@ -67,6 +78,14 @@ pub(crate) fn compile_worker(inner: Arc<Inner>) {
             loop {
                 if inner.shutdown.load(Ordering::SeqCst) {
                     return;
+                }
+                if std::mem::take(&mut docs.all_closed) && docs.map.is_empty() {
+                    drop(docs);
+                    comemo::evict(0);
+                    give_back_memory();
+                    inner.cache_clears.fetch_add(1, Ordering::Relaxed);
+                    docs = inner.docs.lock();
+                    continue;
                 }
                 let next = docs
                     .map

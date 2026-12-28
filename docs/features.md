@@ -799,6 +799,34 @@ Of the 237 MB a 5 MB note adds in Preview (sampled allocations, before): block l
 different formulas 63 (their caches have limits), row heights and positions 22, the text twice 10. Which notes still wait
 for the whole parse: [issues/ui-preview-big-note-start.md](issues/ui-preview-big-note-start.md).
 
+Typst errors outside Split and Preview (2026-12-27): the note is compiled on the Typst worker 0.5 s after the last
+change, nothing is rendered. Perf profile, one letter changed in the middle, median of nine compiles
+(CPU time is the same: one thread):
+
+|Typst note|first compile|compile after an edit|RSS of the engine|
+|-|-|-|-|
+|11 KB, 7 pages|25 ms|6 ms|55 MB|
+|116 KB, 67 pages|234 ms|80 ms|about 330 MB|
+|471 KB, 267 pages|977 ms|377 ms|about 1.3 GB|
+
+Because of the last row Source compiles and counts only notes up to 128 KB, stops after a result with more than 100
+pages, and compiles a main file for one of its parts only when that main file was shown before. The rest:
+[issues/ui-typst-source-errors-limits.md](issues/ui-typst-source-errors-limits.md).
+
+When the last Typst document is closed, the worker empties the compiler cache and gives the memory back to the system
+(glibc `malloc_trim`; on Windows only the cache is emptied). Before and after in turn, five runs each:
+
+|Typst engine alone|before|after|
+|-|-|-|
+|RSS after closing five 110 KB notes|408 MB|57 MB|
+|RSS after closing a note of 3000 pages|1475 MB|67 MB|
+|compile while switching between two open notes, median|89 ms|87 ms|
+|the same 110 KB note opened again after everything was closed|92 ms|219 ms|
+
+Tab in a table in Source view looks for the table in the whole note, once per key press: 12 ms in a 1 MB note, 48 ms in a
+5 MB note (medians of nine). On a line with a `|` outside a table (code, list) the lines nearby decide: 47 -> 0.0001 ms in
+the 5 MB note.
+
 ### Workspace search, daily notes, saves and presence off the UI thread
 
 Regular expressions in workspace search (`.*` toggle beside Match case and Whole word; unlike them it is saved
@@ -1468,3 +1496,15 @@ What a new user meets, played headless in English and German: [guide.md](guide.m
 - Known file errors are shown in plain, translated words (`command::error_text`); others keep the text of the system.
 - The workspace search runs again when the folders of the workspace change: what is
   indexed is searched at once, and once more when the new folder is indexed; the selected hit stays selected.
+
+## An everyday session
+
+Second pass over the findings (2026-12-27, tests in `crates/app/tests/it/everyday_use.rs`):
+
+- Links and pictures to missing files are grey like a missing wiki link. The index answers first, then a stamp taken in
+  the background; blocks with such links are laid out again only when `Index::name_generation` changes.
+- Every pane that shows a note after a restart loads it in the background, after the active one.
+- "Find and replace" is a command; Replace all tells the number. Everyday words in `TITLE_ALIASES` lead to their command.
+- Before -> after, medians of three alternating runs (`--profile perf`): 600 KB note in Split keystroke 0.45 -> 0.45 ms,
+  idle 0.23 -> 0.23 ms; 100 KB in Preview keystroke 0.28 -> 0.27 ms; first frame 4.77 -> 4.77 ms; idle frame with 3
+  panes and 60 tabs 0.36 -> 0.38 ms.

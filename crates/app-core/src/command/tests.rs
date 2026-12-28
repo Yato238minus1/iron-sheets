@@ -1874,6 +1874,22 @@ fn a_save_that_works_again_ends_the_error_about_the_note() {
 }
 
 #[test]
+fn the_message_about_a_changed_file_goes_when_the_file_is_deleted() {
+    let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&p, "theirs").unwrap();
+    state.docs.verify(&p);
+    wait_reloads(&mut state);
+    tell_stuck(&mut state);
+    let said = |state: &AppState| state.status.current().map(|m| m.text.clone());
+    assert!(said(&state).is_some_and(|t| t.contains("changed on disk")));
+    std::fs::remove_file(&p).unwrap();
+    state.docs.get_mut(&p).unwrap().deleted = true;
+    tell_stuck(&mut state);
+    assert_eq!(said(&state), None);
+}
+
+#[test]
 fn a_conflict_can_be_solved_from_the_palette() {
     let (_d, mut state, p) = dirty_doc(&[("a.md", "one")], "a.md", "mine ");
     open_and_wait(&mut state, &p);

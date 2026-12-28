@@ -210,6 +210,23 @@ impl Canvas<'_> {
         self.cursor_at(pos).map(|c| c.0)
     }
 
+    fn over_text(&self, pos: Pos2) -> bool {
+        let local = pos - self.origin;
+        let Some(i) = self.lines.paragraph_at_y(local.y) else {
+            return false;
+        };
+        let (Some(r), Some((y, g))) = (self.lines.range(i), self.lines.paragraph(i)) else {
+            return false;
+        };
+        let at = local - egui::Vec2::Y * y;
+        let in_row = |row: &egui::epaint::text::PlacedRow| {
+            let slack = egui::vec2(row.size.y * 0.5, 1.0);
+            row.rect().expand2(slack).contains(at.to_pos2())
+        };
+        let grid = |l: &Live| l.grid_hit(self.text, r.start, at).is_some();
+        self.live.is_some_and(grid) || g.rows.iter().any(in_row)
+    }
+
     pub fn cursor_at(&self, pos: Pos2) -> Option<(usize, bool)> {
         let local = pos - self.origin;
         let i = self.lines.paragraph_at_y(local.y)?;
@@ -724,7 +741,7 @@ impl Locate for Canvas<'_> {
     }
 
     fn spot(&self, pos: Pos2) -> Option<usize> {
-        Canvas::byte_at(self, pos)
+        Canvas::byte_at(self, pos).filter(|_| self.over_text(pos))
     }
 
     fn caret_rect(&self, byte: usize, _: &str) -> Option<Rect> {
@@ -745,6 +762,7 @@ pub struct TabView {
     origin: Pos2,
     clip: Option<Rect>,
     show_x: Option<f32>,
+    pub(super) run: Option<&'static str>,
     #[cfg(feature = "collab")]
     followed_at: Option<(usize, f32)>,
     x_offset: f32,
@@ -1228,8 +1246,10 @@ fn take_input(
             } = &e
             {
                 let alt_only = modifiers.alt && !modifiers.ctrl && !modifiers.command;
-                if let Some(a) = bound_key(km, *key, *modifiers, markdown) {
-                    out.push(Input::Do(a));
+                if let Some((_, a)) =
+                    text_keys(markdown).find(|(id, _)| bound(km, id, *key, *modifiers))
+                {
+                    out.push(a);
                     alt_text = alt_only;
                     continue;
                 }
@@ -1300,37 +1320,35 @@ fn take_input(
     })
 }
 
-fn bound_key(
-    km: &crate::keymap::Keymap,
-    key: egui::Key,
-    m: egui::Modifiers,
-    markdown: bool,
-) -> Option<EditAction> {
+fn text_keys(markdown: bool) -> impl Iterator<Item = (&'static str, Input)> {
     [
         (
             "editor.dup_up",
-            EditAction::DuplicateLines { up: true },
-            false,
+            Input::Do(EditAction::DuplicateLines { up: true }),
         ),
         (
             "editor.dup_down",
-            EditAction::DuplicateLines { up: false },
-            false,
+            Input::Do(EditAction::DuplicateLines { up: false }),
         ),
-        ("editor.line_up", EditAction::MoveLines { up: true }, false),
+        (
+            "editor.line_up",
+            Input::Do(EditAction::MoveLines { up: true }),
+        ),
         (
             "editor.line_down",
-            EditAction::MoveLines { up: false },
-            false,
+            Input::Do(EditAction::MoveLines { up: false }),
         ),
-        ("editor.bold", EditAction::Format(Format::Bold), true),
-        ("editor.italic", EditAction::Format(Format::Italic), true),
-        ("editor.link", EditAction::Format(Format::Link), true),
-        ("editor.code", EditAction::Format(Format::Code), true),
+        ("editor.bold", Input::Do(EditAction::Format(Format::Bold))),
+        (
+            "editor.italic",
+            Input::Do(EditAction::Format(Format::Italic)),
+        ),
+        ("editor.link", Input::Do(EditAction::Format(Format::Link))),
+        ("editor.code", Input::Do(EditAction::Format(Format::Code))),
+        ("editor.task", Input::Do(EditAction::Format(Format::Task))),
     ]
     .into_iter()
-    .find(|(id, _, md_only)| (markdown || !md_only) && bound(km, id, key, m))
-    .map(|(_, a, _)| a)
+    .filter(move |(id, _)| markdown || !crate::keymap::markdown_only(id))
 }
 
 fn bound(km: &crate::keymap::Keymap, id: &str, key: egui::Key, m: egui::Modifiers) -> bool {
@@ -1818,6 +1836,9 @@ pub(super) fn show_tab(
     let prev_ver = doc.version;
     sync_sel(tab, doc);
     let id = focus_id(tab.id, tab.nav_gen);
+    if nested.is_none() && ui.memory(|m| m.has_focus(id)) {
+        editor.last_typed_in = Some(id);
+    }
     let kind = match doc.kind {
         FileKind::Svg | FileKind::Html | FileKind::D2 => FileKind::Other,
         k => k,
@@ -1900,6 +1921,7 @@ pub(super) fn show_tab(
     }
     let coloured = kind == FileKind::Markdown || entry.lang.is_some();
     note_context_menu(ui, &tab.cursor, entry, doc);
+    entry.view.run = editor.run.take_if(|r| r.0 == id).map(|r| r.1);
     let passive = editor.passive && nested.is_none();
     let pending = jump(
         ui,
@@ -2459,9 +2481,17 @@ fn run_input(p: &mut Pass<'_>, jumped: bool) -> Typed {
     } else {
         p.entry.view.deferred.clear();
     }
+    let markdown = env.kind == FileKind::Markdown;
+    let asked = p.entry.view.run.take();
+    if asked.is_some() && env.read_only {
+        p.status.info(tr("The note is read-only"));
+    }
+    if let Some(run) = asked.and_then(|id| text_keys(markdown).find(|k| k.0 == id)) {
+        ui.memory_mut(|m| m.request_focus(id));
+        p.entry.view.deferred.push(run.1);
+    }
     out.has_focus = ui.memory(|m| m.has_focus(id));
     let middle = take_middle(p, out.has_focus);
-    let markdown = env.kind == FileKind::Markdown;
     if jumped {
         let own = |pos: Pos2| {
             Canvas {
@@ -3011,7 +3041,9 @@ fn key_edit(
     }
     entry.view.closers.observe(doc);
     let cell = grid_cell(entry.live.as_ref().filter(|_| fresh), p.sel).is_some();
-    let a = match in_cell(entry.live.as_ref().filter(|_| fresh), &doc.text, p.sel, &a) {
+    let moved = in_cell(entry.live.as_ref().filter(|_| fresh), &doc.text, p.sel, &a)
+        .or_else(|| source_cell(&doc.text, p.sel, &a).filter(|_| markdown));
+    let a = match moved {
         Some(Ok(c)) => {
             *p.sel = Selections::caret(c);
             entry.view.pref = None;
@@ -4486,6 +4518,12 @@ fn grid_cell(live: Option<&Live>, sel: &Selections) -> Option<Range<usize>> {
     (l.grid_cell(s.range().end).as_ref() == Some(&c)).then_some(c)
 }
 
+fn ends_open_row(text: &str, at: usize) -> bool {
+    let row = &text[iron_sheets_md::edit::line_start(text, at)..at];
+    let rest = &text[at..iron_sheets_md::edit::line_end(text, at)];
+    rest.trim().is_empty() && row.trim_start_matches(['>', ' ']).starts_with('|')
+}
+
 fn in_cell(
     live: Option<&Live>,
     text: &str,
@@ -4511,6 +4549,10 @@ fn in_cell(
     }
     let c = grid_cell(live, sel)?;
     let s = sel.primary().range();
+    if matches!(a, EditAction::Insert(x) if x == "|") && s.is_empty() && ends_open_row(text, s.end)
+    {
+        return None;
+    }
     let gfm = match a {
         EditAction::Paste(p) => table::tsv_of_gfm(&action::normalize_paste(p)),
         _ => None,
@@ -4569,10 +4611,30 @@ fn in_cell(
         ),
         _ => return None,
     };
-    Some(match mv {
+    Some(cell_move(mv, origin))
+}
+
+fn cell_move(mv: table::Move, origin: Origin) -> Result<usize, EditAction> {
+    match mv {
         table::Move::Caret(c) => Ok(c),
         table::Move::Edit(e) => Err(EditAction::Edits(e, origin)),
-    })
+    }
+}
+
+fn source_cell(text: &str, sel: &Selections, a: &EditAction) -> Option<Result<usize, EditAction>> {
+    let (EditAction::Tab { outdent, .. }, [s]) = (a, sel.ranges()) else {
+        return None;
+    };
+    let r = s.range();
+    let from = iron_sheets_md::edit::line_start(text, r.start);
+    let row = text.get(from..iron_sheets_md::edit::line_end(text, r.end))?;
+    if row.contains('\n') || !row.contains('|') {
+        return None;
+    }
+    let t = action::table_at(text, r.end)?;
+    table::cell_at(&t, r.end)?;
+    let mv = table::next_cell(text, &t, r.end, *outdent);
+    Some(cell_move(mv, Origin::Command))
 }
 
 fn on_cell_block(

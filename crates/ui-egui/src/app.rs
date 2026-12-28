@@ -830,7 +830,9 @@ impl App {
             st.ui.typed_early.clear();
         }
         crate::menu::remember_focus(ctx, st);
-        st.ui.editor.commands_ran();
+        if let Some(key) = st.ui.editor.commands_ran(st.tabs.active_tab()) {
+            command::not_here(st, key);
+        }
         if let Some(a) =
             anchor.filter(|_| sizes0 != (st.config.editor_font_size, st.config.preview_font_size))
         {

@@ -2271,6 +2271,9 @@ impl TreeFrame {
                 o.paste = Some(dir_for_new.clone());
                 ui.close();
             }
+            if !e.is_dir && items.len() == 1 {
+                item(ui, o, tr("Duplicate"), Command::Duplicate(e.path.clone()));
+            }
             ui.menu_button(tr("Copy as"), |ui| {
                 item(ui, o, tr("Path"), Command::CopyPath(e.path.clone()));
                 if !e.is_dir {

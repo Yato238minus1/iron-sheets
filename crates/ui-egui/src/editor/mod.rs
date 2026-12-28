@@ -19,7 +19,9 @@ use crate::state::AppState;
 use crate::theme::EditorStyle;
 use features::EditorFrame;
 use iron_sheets_app_core::i18n::{fill, tr};
+use iron_sheets_app_core::tabs::Tab;
 use iron_sheets_core::FileKind;
+use iron_sheets_core::config::ViewMode;
 use iron_sheets_core::typst_paths;
 use iron_sheets_md::WindowHighlighter;
 use rustc_hash::FxHashMap;
@@ -85,10 +87,18 @@ pub struct PluginEditorSnap {
     pub hovered_link: Option<iron_sheets_app_core::plugins::HoveredLink>,
 }
 
+type Shown = (u64, u64, ViewMode, (ViewMode, ViewMode), (bool, bool));
+
+fn shown(t: &Tab) -> Shown {
+    (t.id, t.nav_gen, t.view, t.split_modes, t.split_shown)
+}
+
 #[derive(Default)]
 pub struct EditorState {
+    run: Option<(egui::Id, &'static str, Shown)>,
     cache: FxHashMap<u64, Cached>,
     focused: Option<(u64, u64)>,
+    last_typed_in: Option<egui::Id>,
     pub passive: bool,
     pub beside_preview: bool,
     caret: crate::caret::Caret,
@@ -198,8 +208,26 @@ impl EditorState {
         self.focused_embed.as_deref()
     }
 
-    pub fn commands_ran(&mut self) {
+    pub(crate) fn run_key(
+        &mut self,
+        key: &'static str,
+        focus: Option<egui::Id>,
+        tab: &Tab,
+        right: Option<&Tab>,
+    ) {
+        let id = |t: &Tab| view::focus_id(t.id, t.nav_gen);
+        let to = (self.embeds.values().map(|s| &s.tab))
+            .chain(right)
+            .find(|t| focus == Some(id(t)))
+            .or(right.filter(|t| focus != Some(id(tab)) && self.last_typed_in == Some(id(t))))
+            .unwrap_or(tab);
+        self.run = Some((id(to), key, shown(tab)));
+    }
+
+    pub fn commands_ran(&mut self, tab: Option<&Tab>) -> Option<&'static str> {
         self.focused_embed = None;
+        let lost = self.run.take_if(|r| tab.map(shown) != Some(r.2))?;
+        Some(lost.1)
     }
 
     pub fn embed_views(&self) -> Vec<(u64, &std::path::Path, Option<std::ops::Range<usize>>)> {

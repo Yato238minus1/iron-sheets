@@ -238,6 +238,7 @@ pub struct FindModel {
     select_from: Option<(usize, u64)>,
     shown: Option<Key>,
     sent: Option<Key>,
+    replaced: Option<(usize, Key)>,
     worker: Option<Worker>,
 }
 
@@ -567,12 +568,28 @@ impl FindModel {
         if n == 0 {
             return None;
         }
+        self.replaced = None;
         self.cur = (self.cur as isize + step).rem_euclid(n as isize) as usize;
         self.current().map(|m| m.b.clone())
     }
 
+    fn replaced(&self) -> Option<usize> {
+        let (n, key) = self.replaced.as_ref()?;
+        let now = self.shown.as_ref()?;
+        let scope = now.scope.clone();
+        let same = *now
+            == Key {
+                scope,
+                ..key.clone()
+            };
+        same.then_some(*n)
+    }
+
     pub fn no_match(&self) -> bool {
-        !self.query.is_empty() && self.error().is_none() && self.matches.is_empty()
+        !self.query.is_empty()
+            && self.error().is_none()
+            && self.matches.is_empty()
+            && self.replaced().is_none()
     }
 
     pub fn label(&self) -> String {
@@ -580,6 +597,8 @@ impl FindModel {
             "-/-".to_string()
         } else if self.error().is_some() {
             crate::i18n::tr("bad regex").to_string()
+        } else if let Some(n) = self.replaced() {
+            crate::i18n::fill(crate::i18n::tr("{n} replaced"), &[("n", &n.to_string())])
         } else if self.matches.is_empty() {
             crate::i18n::tr("No matches").to_string()
         } else {
@@ -661,11 +680,11 @@ impl FindModel {
         true
     }
 
-    pub fn replace_all<U>(&self, state: &mut AppState<U>, ti: usize) -> bool {
+    pub fn replace_all<U>(&mut self, state: &mut AppState<U>, ti: usize) -> bool {
         self.replace_all_parts(&mut state.tabs, &mut state.docs, ti)
     }
 
-    fn replace_all_parts(&self, tabs: &mut Tabs, docs: &mut DocStore, ti: usize) -> bool {
+    fn replace_all_parts(&mut self, tabs: &mut Tabs, docs: &mut DocStore, ti: usize) -> bool {
         let (Some(first), Some(last)) = (self.matches.first(), self.matches.last()) else {
             return false;
         };
@@ -691,6 +710,9 @@ impl FindModel {
         }
         if doc.apply_edit(s..e, &new) {
             tabs.tabs[ti].pending_cursor = Some(s..s);
+            let version = doc.version;
+            let key = self.shown.clone().map(|k| Key { version, ..k });
+            self.replaced = key.map(|k| (self.matches.len(), k));
             return true;
         }
         false
@@ -1073,7 +1095,7 @@ mod tests {
         #[test]
         fn replace_all_is_one_edit() {
             let (_d, mut state) = setup("a-b-a-b-a");
-            let f = model(&state, "a", "xyz");
+            let mut f = model(&state, "a", "xyz");
             let v0 = state
                 .docs
                 .get(&state.vault_path("n.md"))
@@ -1081,6 +1103,12 @@ mod tests {
                 .version;
             assert!(f.replace_all(&mut state, 0));
             assert_eq!(text(&state), "xyz-b-xyz-b-xyz");
+            settle(&mut f, &state);
+            assert_eq!(f.label(), "3 replaced");
+            assert!(!f.no_match());
+            f.query = "nothing".into();
+            settle(&mut f, &state);
+            assert_eq!(f.label(), "No matches");
             let v1 = state
                 .docs
                 .get(&state.vault_path("n.md"))
@@ -1088,8 +1116,14 @@ mod tests {
                 .version;
             assert_eq!(v1, v0 + 1, "a single version bump, a single undo step");
             assert_eq!(state.tabs.tabs[0].pending_cursor, Some(0..0));
-            let none = model(&state, "nothing", "x");
+            let mut none = model(&state, "nothing", "x");
             assert!(!none.replace_all(&mut state, 0));
+            let mut longer = model(&state, "xyz", "xyzs");
+            assert!(longer.replace_all(&mut state, 0));
+            settle(&mut longer, &state);
+            assert_eq!(longer.label(), "3 replaced");
+            longer.go(1);
+            assert_eq!(longer.label(), "2/3");
         }
 
         fn settle<U>(f: &mut FindModel, state: &AppState<U>) -> bool {
@@ -1152,7 +1186,7 @@ mod tests {
         #[test]
         fn plain_replace_keeps_dollar_literal() {
             let (_d, mut state) = setup("(a)");
-            let f = rmodel(&state, "(a)", "$1", false);
+            let mut f = rmodel(&state, "(a)", "$1", false);
             assert!(f.replace_all(&mut state, 0));
             assert_eq!(text(&state), "$1");
         }
@@ -1188,7 +1222,7 @@ mod tests {
         #[test]
         fn read_only_documents_are_not_edited() {
             let (_d, mut state) = setup("aaa");
-            let f = model(&state, "a", "b");
+            let mut f = model(&state, "a", "b");
             let p = state.vault_path("n.md");
             state.docs.get_mut(&p).expect("doc").read_only = true;
             assert!(!f.replace_current(&mut state, 0));

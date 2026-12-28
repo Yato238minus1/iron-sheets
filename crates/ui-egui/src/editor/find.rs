@@ -463,6 +463,12 @@ impl Find {
         if close_btn.clicked() {
             a.close = true;
         }
+        if let Some(reason) = self.model.error()
+            && ui.available_width() > COUNT_MAX
+        {
+            let reason = egui::RichText::new(reason).color(ui.visuals().error_fg_color);
+            ui.add(egui::Label::new(reason).truncate());
+        }
         (field, w)
     }
 

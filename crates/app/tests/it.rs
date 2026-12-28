@@ -412,6 +412,8 @@ mod wiki_nonblock;
 
 #[path = "e2e/driver.rs"]
 mod driver;
+#[path = "it/everyday_use.rs"]
+mod everyday_use;
 #[path = "it/first_use.rs"]
 mod first_use;
 #[path = "it/pipe_image.rs"]
@@ -424,5 +426,7 @@ mod tier1_excalidraw_m3;
 mod tier1_git_m4;
 #[path = "e2e/tier1_ux_m2.rs"]
 mod tier1_ux_m2;
+#[path = "it/writing.rs"]
+mod writing;
 #[path = "it/zoom_anchor.rs"]
 mod zoom_anchor;

@@ -1,13 +1,16 @@
-use crate::command::{CommandInfo, all_commands};
+use crate::command::{Command, CommandInfo, all_commands};
 use crate::keys::{Key, Mods, Shortcut};
 pub use crate::keys::{bindable, format_shortcut, parse_shortcut, shortcut_label};
+use crate::tabs::Tabs;
+use iron_sheets_core::FileKind;
+use iron_sheets_core::config::ViewMode;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
 pub struct EditorKey {
     pub id: &'static str,
     pub title: &'static str,
-    pub default: Shortcut,
+    pub default: Option<Shortcut>,
     pub extra: Option<Shortcut>,
 }
 
@@ -16,127 +19,133 @@ pub static EDITOR_KEYS: &[EditorKey] = &[
     EditorKey {
         id: "editor.bold",
         title: crate::tr_noop!("Editor: bold"),
-        default: Shortcut::new(C.plus(Mods::SHIFT), Key::B),
+        default: Some(Shortcut::new(C.plus(Mods::SHIFT), Key::B)),
         extra: None,
     },
     EditorKey {
         id: "editor.italic",
         title: crate::tr_noop!("Editor: italic"),
-        default: Shortcut::new(C, Key::I),
+        default: Some(Shortcut::new(C, Key::I)),
         extra: None,
     },
     EditorKey {
         id: "editor.link",
         title: crate::tr_noop!("Editor: insert link"),
-        default: Shortcut::new(C, Key::K),
+        default: Some(Shortcut::new(C, Key::K)),
         extra: None,
     },
     EditorKey {
         id: "editor.code",
         title: crate::tr_noop!("Editor: inline code"),
-        default: Shortcut::new(C, Key::Backtick),
+        default: Some(Shortcut::new(C, Key::Backtick)),
+        extra: None,
+    },
+    EditorKey {
+        id: "editor.task",
+        title: crate::tr_noop!("Editor: toggle checkbox"),
+        default: None,
         extra: None,
     },
     EditorKey {
         id: "editor.line_up",
         title: crate::tr_noop!("Editor: move line up"),
-        default: Shortcut::new(C.plus(Mods::SHIFT), Key::ArrowUp),
+        default: Some(Shortcut::new(C.plus(Mods::SHIFT), Key::ArrowUp)),
         extra: Some(Shortcut::new(Mods::ALT, Key::ArrowUp)),
     },
     EditorKey {
         id: "editor.line_down",
         title: crate::tr_noop!("Editor: move line down"),
-        default: Shortcut::new(C.plus(Mods::SHIFT), Key::ArrowDown),
+        default: Some(Shortcut::new(C.plus(Mods::SHIFT), Key::ArrowDown)),
         extra: Some(Shortcut::new(Mods::ALT, Key::ArrowDown)),
     },
     EditorKey {
         id: "editor.dup_up",
         title: crate::tr_noop!("Editor: copy line up"),
-        default: Shortcut::new(Mods::ALT.plus(Mods::SHIFT), Key::ArrowUp),
+        default: Some(Shortcut::new(Mods::ALT.plus(Mods::SHIFT), Key::ArrowUp)),
         extra: None,
     },
     EditorKey {
         id: "editor.dup_down",
         title: crate::tr_noop!("Editor: copy line down"),
-        default: Shortcut::new(Mods::ALT.plus(Mods::SHIFT), Key::ArrowDown),
+        default: Some(Shortcut::new(Mods::ALT.plus(Mods::SHIFT), Key::ArrowDown)),
         extra: None,
     },
     EditorKey {
         id: "editor.cut",
         title: crate::tr_noop!("Editor: cut selection or line (Alt)"),
-        default: Shortcut::new(Mods::ALT, Key::X),
+        default: Some(Shortcut::new(Mods::ALT, Key::X)),
         extra: None,
     },
     EditorKey {
         id: "editor.copy",
         title: crate::tr_noop!("Editor: copy selection or line (Alt)"),
-        default: Shortcut::new(Mods::ALT, Key::C),
+        default: Some(Shortcut::new(Mods::ALT, Key::C)),
         extra: None,
     },
     EditorKey {
         id: "editor.find_next",
         title: crate::tr_noop!("Editor: find next"),
-        default: Shortcut::new(Mods::NONE, Key::F3),
+        default: Some(Shortcut::new(Mods::NONE, Key::F3)),
         extra: None,
     },
     EditorKey {
         id: "editor.replace",
         title: crate::tr_noop!("Editor: find and replace"),
-        default: Shortcut::new(C, Key::H),
+        default: Some(Shortcut::new(C, Key::H)),
         extra: None,
     },
     EditorKey {
         id: "editor.replace_all",
         title: crate::tr_noop!("Find bar: replace all"),
-        default: Shortcut::new(C.plus(Mods::ALT), Key::Enter),
+        default: Some(Shortcut::new(C.plus(Mods::ALT), Key::Enter)),
         extra: None,
     },
     EditorKey {
         id: "editor.find_prev",
         title: crate::tr_noop!("Editor: find previous"),
-        default: Shortcut::new(Mods::SHIFT, Key::F3),
+        default: Some(Shortcut::new(Mods::SHIFT, Key::F3)),
         extra: None,
     },
     EditorKey {
         id: "editor.caret_above",
         title: crate::tr_noop!("Editor: add caret above"),
-        default: Shortcut::new(C.plus(Mods::ALT), Key::ArrowUp),
+        default: Some(Shortcut::new(C.plus(Mods::ALT), Key::ArrowUp)),
         extra: None,
     },
     EditorKey {
         id: "editor.caret_below",
         title: crate::tr_noop!("Editor: add caret below"),
-        default: Shortcut::new(C.plus(Mods::ALT), Key::ArrowDown),
+        default: Some(Shortcut::new(C.plus(Mods::ALT), Key::ArrowDown)),
         extra: None,
     },
     EditorKey {
         id: "editor.select_next",
         title: crate::tr_noop!("Editor: select next occurrence"),
-        default: Shortcut::new(C, Key::D),
+        default: Some(Shortcut::new(C, Key::D)),
         extra: None,
     },
     EditorKey {
         id: "editor.select_all",
         title: crate::tr_noop!("Editor: select all occurrences"),
-        default: Shortcut::new(C.plus(Mods::SHIFT), Key::L),
+        default: Some(Shortcut::new(C.plus(Mods::SHIFT), Key::L)),
         extra: None,
     },
     EditorKey {
         id: "editor.undo_caret",
         title: crate::tr_noop!("Editor: undo last cursor"),
-        default: Shortcut::new(C, Key::U),
+        default: Some(Shortcut::new(C, Key::U)),
         extra: None,
     },
     EditorKey {
         id: "editor.complete",
         title: crate::tr_noop!("Editor: trigger completion"),
-        default: Shortcut::new(C, Key::Space),
+        default: Some(Shortcut::new(C, Key::Space)),
         extra: None,
     },
     EditorKey {
         id: "editor.follow_link",
         title: crate::tr_noop!("Editor: follow the link at the caret (Shift: new tab)"),
-        default: Shortcut::new(Mods::ALT, Key::Enter),
+        default: Some(Shortcut::new(Mods::ALT, Key::Enter)),
         extra: None,
     },
 ];
@@ -152,7 +161,7 @@ pub const FIXED_KEYS: &[(&str, &str)] = &[
     ),
     (
         crate::tr_noop!("Tab / Shift+Tab"),
-        crate::tr_noop!("Indent / outdent list item"),
+        crate::tr_noop!("Indent / outdent list item, next / previous table cell"),
     ),
     (
         crate::tr_noop!("Ctrl+click"),
@@ -164,6 +173,48 @@ pub const FIXED_KEYS: &[(&str, &str)] = &[
         crate::tr_noop!("Keep only the primary caret"),
     ),
 ];
+
+pub fn markdown_only(id: &str) -> bool {
+    matches!(
+        id,
+        "editor.bold" | "editor.italic" | "editor.link" | "editor.code" | "editor.task"
+    )
+}
+
+pub fn changes_text(id: &str) -> bool {
+    markdown_only(id)
+        || matches!(
+            id,
+            "editor.line_up" | "editor.line_down" | "editor.dup_up" | "editor.dup_down"
+        )
+}
+
+pub fn id_and_title(entry: usize) -> (&'static str, &'static str) {
+    let cmds = all_commands();
+    match cmds.get(entry) {
+        Some(c) => (c.id, c.title),
+        None => {
+            let e = &EDITOR_KEYS[entry - cmds.len()];
+            (e.id, e.title)
+        }
+    }
+}
+
+pub fn command_of(entry: usize, tabs: &Tabs) -> Option<Command> {
+    if let Some(c) = all_commands().get(entry) {
+        return (c.make)(tabs);
+    }
+    let (id, _) = id_and_title(entry);
+    let tab = tabs.active_tab()?;
+    let kind = FileKind::from_path(&tab.path);
+    let fits = !kind.is_viewed() && (kind == FileKind::Markdown || !markdown_only(id));
+    let editor = match tab.view {
+        ViewMode::Preview => false,
+        ViewMode::Split => tab.split_shown.0,
+        _ => true,
+    };
+    (fits && editor).then_some(Command::EditorKey(id))
+}
 
 pub fn editor_index(id: &str) -> Option<usize> {
     EDITOR_KEYS.iter().position(|e| e.id == id)
@@ -251,7 +302,7 @@ impl Keymap {
             id: e.id,
             title: e.title,
             scope: Scope::Editor(i),
-            default: Defaults::new(Some(e.default), e.extra),
+            default: Defaults::new(e.default, e.extra),
         }));
         let mut warnings = Vec::new();
         let mut bindings: Vec<Vec<Shortcut>> = Vec::with_capacity(entries.len());

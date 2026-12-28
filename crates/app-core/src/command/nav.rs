@@ -156,6 +156,24 @@ pub(super) fn open_path_ex(
     Some(o.index)
 }
 
+pub fn open_shown<U>(state: &mut AppState<U>, i: usize) {
+    let t = &mut state.tabs.tabs[i];
+    let taking_over = t.replaced.is_some() || t.replaced_hist.is_some();
+    if t.is_empty() || taking_over || t.load_error.is_some() || state.docs.get(&t.path).is_some() {
+        return;
+    }
+    match state.docs.take_open(&t.path) {
+        Some(Ok(_)) => {}
+        Some(Err(e)) => t.load_error = Some(e.to_string()),
+        None => {
+            let path = t.path.clone();
+            if !state.is_active_tab_loading() {
+                state.docs.prefetch.request_open(&path, state.waker.clone());
+            }
+        }
+    }
+}
+
 pub fn prefetch_restored_tabs<U>(state: &mut AppState<U>) -> bool {
     prefetch_restored_tabs_inner(&mut state.core_mut())
 }

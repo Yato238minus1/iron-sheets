@@ -1,6 +1,8 @@
 use super::clash::Clash;
+use super::{save_path_inner, wait_for_saves};
 use crate::command::Command;
 use crate::dialogs::Dialog;
+use crate::docs::Doc;
 use crate::i18n::{fill, tr, trn};
 use crate::sidebar::moves::waiting;
 use crate::state::{AppState, CoreMut};
@@ -184,6 +186,19 @@ pub(super) fn copy_into(
             &[("error", &e.to_string())],
         ));
     }
+}
+
+pub(super) fn duplicate(state: &mut CoreMut<'_>, path: PathBuf) {
+    let Some(dir) = path.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    if wait_for_saves(state, &path, Command::Duplicate(path.clone())) {
+        return;
+    }
+    if state.docs.get(&path).is_some_and(Doc::is_dirty) && !save_path_inner(state, &path, false) {
+        return;
+    }
+    copy_into(state, dir, vec![path], CopyHow::Keep, None);
 }
 
 fn copy_one(p: &Path, out: &mut Done, tick: &mut dyn FnMut(u64)) -> std::io::Result<()> {

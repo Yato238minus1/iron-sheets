@@ -45,7 +45,7 @@ pub(crate) use files::trash_untitled;
 pub use files::{clean_ext, name_problem, poll_trash};
 pub(crate) use nav::open_created;
 pub use nav::{
-    LinkPrefetch, PendingLink, new_link_dir, poll_open, prefetch_link_targets,
+    LinkPrefetch, PendingLink, new_link_dir, open_shown, poll_open, prefetch_link_targets,
     prefetch_restored_tabs,
 };
 use nav::{create_linked_note, open_hit, open_link, open_path};
@@ -188,6 +188,7 @@ pub enum Command {
         path: PathBuf,
     },
     TrashMany(Vec<PathBuf>),
+    Duplicate(PathBuf),
     CopyInto {
         dir: PathBuf,
         paths: Vec<PathBuf>,
@@ -195,6 +196,7 @@ pub enum Command {
     },
     AnswerClash(Vec<Clash>, Option<iron_sheets_core::config::NameConflict>),
     SetNameConflict(iron_sheets_core::config::NameConflict),
+    EditorKey(&'static str),
     DropFolders(Vec<PathBuf>),
     DropExternal {
         doc: PathBuf,
@@ -254,6 +256,7 @@ pub enum Command {
         query: Option<String>,
     },
     FindInNote,
+    ReplaceInNote,
     GoToLine,
     AddRootDialog,
     AddRootByPath,
@@ -491,6 +494,10 @@ pub const TITLE_ALIASES: &[(&str, &str)] = &[
     ),
     ("view.sidebar", crate::tr_noop!("Toggle sidebar")),
     ("pane.toggle_right", crate::tr_noop!("Toggle right sidebar")),
+    ("pane.split_right", crate::tr_noop!("Side by side")),
+    ("view.links", crate::tr_noop!("Backlinks")),
+    #[cfg(feature = "calendar")]
+    ("calendar.today", crate::tr_noop!("Daily note")),
 ];
 
 macro_rules! cmd {
@@ -751,6 +758,13 @@ static COMMANDS: &[CommandInfo] = &[
         |s| active_real(s).map(Command::OpenExternal)
     ),
     cmd!(
+        "file.duplicate",
+        crate::tr_noop!("Duplicate"),
+        Some("File"),
+        None,
+        |s| active_real(s).map(Command::Duplicate)
+    ),
+    cmd!(
         "file.copy_path",
         crate::tr_noop!("Copy path"),
         Some("File"),
@@ -968,6 +982,13 @@ static COMMANDS: &[CommandInfo] = &[
         Some("Edit"),
         sc(C, Key::F),
         |s| s.active.is_some().then_some(Command::FindInNote)
+    ),
+    cmd!(
+        "edit.replace",
+        crate::tr_noop!("Find and replace"),
+        Some("Edit"),
+        None,
+        |s| active_text(s).map(|_| Command::ReplaceInNote)
     ),
     cmd!(
         "edit.go_to_line",
@@ -1945,6 +1966,7 @@ fn execute_inner(
         | Command::Export
         | Command::CopyAsFile(_)
         | Command::CopyRich
+        | Command::EditorKey(_)
         | Command::RegexHelp
         | Command::Dock(_)) => Some(c),
         #[cfg(feature = "collab")]
@@ -2169,6 +2191,7 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         Trash { path } => files::trash(state, vec![path]),
         TrashMany(paths) => files::trash(state, paths),
         CopyInto { dir, paths, how } => copy::copy_into(state, dir, paths, how, None),
+        Duplicate(path) => copy::duplicate(state, path),
         AnswerClash(group, answer) => clash::answer(state, group, answer),
         SetNameConflict(c) => {
             state.config.name_conflict = c;

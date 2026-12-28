@@ -931,12 +931,7 @@ fn split(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
         (true, true)
     };
     if narrow {
-        with_view(
-            state,
-            i,
-            if l == ViewMode::Preview { r } else { l },
-            |state| crate::editor::show(ui, state, i),
-        );
+        show_mode(ui, state, i, shown);
         return;
     }
     let div_w = 7.0;
@@ -1184,6 +1179,7 @@ pub fn show_passive(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
         crate::terminal::show(ui, state, i, false);
         return;
     }
+    iron_sheets_app_core::command::open_shown(state, i);
     let t = &state.tabs.tabs[i];
     let note = if t.web.is_some() {
         Some(tr("Browser tab: click to show it"))
@@ -1193,7 +1189,7 @@ pub fn show_passive(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
         Some(tr("Can't open this file: click for details"))
     } else {
         match state.docs.get(&t.path).map(|d| d.kind) {
-            None => Some(tr("Click to open")),
+            None => Some(tr("Loading...")),
             Some(FileKind::Other) => Some(tr("Click to edit")),
             #[cfg(not(feature = "excalidraw"))]
             Some(FileKind::Excalidraw) => Some(tr("Click to view")),

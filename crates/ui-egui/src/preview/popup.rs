@@ -55,6 +55,7 @@ pub fn internal_target(t: &LinkTarget) -> Option<(String, Option<String>)> {
 }
 
 struct Cur {
+    tab: Option<(u64, u64)>,
     hover: LinkHover,
     since: Instant,
     delay: Duration,
@@ -172,6 +173,10 @@ impl PagePopup {
             self.dismissed = None;
             return false;
         }
+        let tab = state.tabs.active_tab().map(|t| (t.id, t.nav_gen));
+        if self.cur.as_ref().is_some_and(|c| c.tab != tab) {
+            self.close();
+        }
         let mode = state.config.page_preview;
         let ctrl = ctx.input(|i| i.modifiers.command);
         let allowed = mode == PagePreview::Always || (mode == PagePreview::WithCtrl && ctrl);
@@ -197,6 +202,7 @@ impl PagePopup {
                         Duration::ZERO
                     };
                     self.cur = Some(Cur {
+                        tab,
                         goto: h.heading.clone(),
                         hover: h,
                         since: now,
