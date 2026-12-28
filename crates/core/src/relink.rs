@@ -51,23 +51,24 @@ pub fn rel_path(from_dir: &Path, to: &Path) -> Option<String> {
 }
 
 impl Plan {
-    pub fn build(index: &Index, from: &Path, to: &Path) -> Plan {
+    pub fn build(index: &Index, wanted: &[(PathBuf, PathBuf)]) -> Plan {
+        let to_of: FxHashMap<&Path, &Path> = wanted.iter().map(|(a, b)| (&**a, &**b)).collect();
         let moves: FxHashMap<PathBuf, PathBuf> = index
             .files()
-            .filter(|f| f.path.starts_with(from))
-            .map(|f| {
-                let new = if f.path == from {
+            .filter_map(|f| {
+                let (from, to) = f.path.ancestors().find_map(|a| to_of.get_key_value(a))?;
+                let new = if f.path == *from {
                     to.to_path_buf()
                 } else {
                     to.join(f.path.strip_prefix(from).unwrap_or(Path::new("")))
                 };
-                (f.path.to_path_buf(), new)
+                Some((f.path.to_path_buf(), new))
             })
             .collect();
         let olds: FxHashSet<PathBuf> = moves
             .keys()
             .cloned()
-            .chain(std::iter::once(to.to_path_buf()))
+            .chain(wanted.iter().map(|(_, to)| to.clone()))
             .collect();
         let names: FxHashSet<String> = moves
             .keys()
@@ -81,9 +82,22 @@ impl Plan {
                 ]
             })
             .collect();
+        let link_name = |p: &Path| {
+            let note = FileKind::from_path(p).is_note();
+            let stem = FileKind::note_stem(p).filter(|_| note);
+            let name = stem.map_or_else(|| lc(p.file_name()), |s| fold(s.trim()));
+            (note, name)
+        };
+        let mut same: FxHashMap<_, usize> = FxHashMap::default();
+        if wanted.len() > 1 {
+            for new in moves.values() {
+                *same.entry(link_name(new)).or_default() += 1;
+            }
+        }
+        let twice = |new: &Path| same.get(&link_name(new)).is_some_and(|n| *n > 1);
         let taken = moves
             .values()
-            .filter(|n| index.name_taken(n, &olds))
+            .filter(|n| twice(n) || index.name_taken(n, &olds))
             .cloned()
             .collect();
         let mut plan = Plan {
@@ -125,7 +139,7 @@ impl Plan {
     }
 
     pub fn links_to(index: &Index, path: &Path) -> FxHashSet<(PathBuf, String)> {
-        Plan::build(index, path, path)
+        Plan::build(index, &[(path.into(), path.into())])
             .resolved
             .into_iter()
             .filter(|((note, _), file)| note != path && file == path)
@@ -135,6 +149,10 @@ impl Plan {
 
     pub fn leave(&mut self, links: &FxHashSet<(PathBuf, String)>) {
         self.resolved.retain(|link, _| !links.contains(link));
+    }
+
+    pub fn stays(&mut self, from: &Path) {
+        self.moves.retain(|p, _| !p.starts_with(from));
     }
 
     fn may_change(&self, target: &str, old: &Path) -> bool {
@@ -376,6 +394,14 @@ pub fn changed_lines(text: &str, note_old: &Path, plan: &Plan) -> Vec<(usize, St
 }
 
 pub fn rewrite_file(note_old: &Path, plan: &Plan) -> io::Result<(usize, usize)> {
+    rewrite_file_with(note_old, plan, || ())
+}
+
+fn rewrite_file_with(
+    note_old: &Path,
+    plan: &Plan,
+    before_swap: impl FnOnce(),
+) -> io::Result<(usize, usize)> {
     let path = plan.new_of(note_old);
     let stamp = |m: &std::fs::Metadata| (m.modified().ok(), m.len());
     let meta = std::fs::symlink_metadata(&path)?;
@@ -399,12 +425,15 @@ pub fn rewrite_file(note_old: &Path, plan: &Plan) -> io::Result<(usize, usize)> 
     let Some(text) = r.text else {
         return Ok((0, r.skipped));
     };
-    if std::fs::symlink_metadata(&path).map(|m| stamp(&m)).ok() != Some(stamp(&meta))
-        || l.mtime != meta.modified().ok()
-    {
-        return Err(io::Error::other("changed meanwhile"));
-    }
-    textio::save_text(&path, &text, l.line_ending, l.bom)?;
+    let bytes = textio::encode_text(&text, l.line_ending, l.bom);
+    textio::write_checked(&path, &bytes, |file| {
+        before_swap();
+        let now = std::fs::symlink_metadata(file).map(|m| stamp(&m)).ok();
+        if now != Some(stamp(&meta)) || l.mtime != meta.modified().ok() {
+            return Err(io::Error::other("changed meanwhile"));
+        }
+        Ok(())
+    })?;
     Ok((r.links, r.skipped))
 }
 
@@ -431,12 +460,16 @@ mod tests {
         ix
     }
 
+    fn build(index: &Index, from: &Path, to: &Path) -> Plan {
+        Plan::build(index, &[(from.into(), to.into())])
+    }
+
     fn p(rel: &str) -> PathBuf {
         Path::new(R).join(rel)
     }
 
     fn run(files: &[(&str, &str)], from: &str, to: &str, note: &str) -> Option<(String, usize)> {
-        let plan = Plan::build(&ix(files), &p(from), &p(to));
+        let plan = build(&ix(files), &p(from), &p(to));
         let text = files.iter().find(|f| f.0 == note).unwrap().1;
         let r = rewrite(text, &p(note), &plan);
         r.text.map(|t| (t, r.links))
@@ -452,7 +485,7 @@ mod tests {
             ("old.md", ""),
             ("n.md", "top\n  see [[old]] now\nmid\n[[old|x]]\n"),
         ];
-        let plan = Plan::build(&ix(&f), &p("old.md"), &p("new.md"));
+        let plan = build(&ix(&f), &p("old.md"), &p("new.md"));
         assert_eq!(
             changed_lines(f[1].1, &p("n.md"), &plan),
             [
@@ -534,6 +567,29 @@ mod tests {
             out(&h, "a/old.md", "b/old.md", "n.md"),
             "[[b/old]] [[c/old]]"
         );
+    }
+
+    #[test]
+    fn moved_notes_of_one_name_see_each_other() {
+        let f = [
+            ("z/index.md", ""),
+            ("work/a/index.md", ""),
+            ("n.md", "[[index]]"),
+        ];
+        let to = |rel: &str, new: &str| (p(rel), p(new));
+        let both = [to("z", "archive/z"), to("work/a", "archive/a")];
+        let mut plan = Plan::build(&ix(&f), &both);
+        let new = |plan: &Plan| rewrite(f[2].1, &p("n.md"), plan).text;
+        assert_eq!(new(&plan).as_deref(), Some("[[archive/z/index]]"));
+        plan.stays(&p("work/a"));
+        assert_eq!(new(&plan).as_deref(), Some("[[archive/z/index]]"));
+
+        let one = [("d/index.md", ""), ("d/s/index.md", ""), f[2]];
+        assert_eq!(out(&one, "d", "archive/d", "n.md"), "UNCHANGED");
+        let two = [("z/a.md", ""), ("work/a.png", ""), ("n.md", "[[a]]")];
+        let both = [to("z", "archive/z"), to("work", "archive/work")];
+        let plan = Plan::build(&ix(&two), &both);
+        assert_eq!(rewrite(two[2].1, &p("n.md"), &plan).text, None);
     }
 
     #[test]
@@ -679,12 +735,12 @@ mod tests {
             ("a/y.md", ""),
             ("b/z.md", ""),
         ];
-        let plan = Plan::build(&ix(&f), &p("a/x.md"), &p("c/x.md"));
+        let plan = build(&ix(&f), &p("a/x.md"), &p("c/x.md"));
         assert_eq!(
             rewrite(f[0].1, &p("a/x.md"), &plan).text.unwrap(),
             "[t](../a/y.md) [[y]] [[../b/z]]"
         );
-        let plan = Plan::build(&ix(&f), &p("a"), &p("c/a"));
+        let plan = build(&ix(&f), &p("a"), &p("c/a"));
         assert_eq!(
             rewrite(f[0].1, &p("a/x.md"), &plan).text.unwrap(),
             "[t](y.md) [[y]] [[../../b/z]]"
@@ -695,7 +751,7 @@ mod tests {
     #[test]
     fn plan_does_not_count_links_that_stay() {
         let f = [("a/old.md", ""), ("n.md", "[[old]]"), ("m.md", "[[a/old]]")];
-        let plan = Plan::build(&ix(&f), &p("a/old.md"), &p("b/old.md"));
+        let plan = build(&ix(&f), &p("a/old.md"), &p("b/old.md"));
         assert_eq!(plan.linking, 1);
     }
 
@@ -707,19 +763,16 @@ mod tests {
             ("b.md", "[[old]] [[old]]"),
             ("c.md", "[[zzz]]"),
         ];
-        let plan = Plan::build(&ix(&f), &p("old.md"), &p("new.md"));
+        let plan = build(&ix(&f), &p("old.md"), &p("new.md"));
         assert_eq!((plan.linking, plan.notes.len()), (2, 2));
     }
 
-    #[test]
-    fn rewrite_file_keeps_crlf_and_bom() {
-        let t = tempfile::tempdir().unwrap();
-        let (old, new) = (t.path().join("old.md"), t.path().join("new.md"));
-        let n = t.path().join("n.md");
-        std::fs::write(&n, b"\xEF\xBB\xBFa [[old]]\r\nb\r\n").unwrap();
+    fn renamed(dir: &Path, note: &[u8]) -> (PathBuf, Plan) {
+        let (old, new, n) = (dir.join("old.md"), dir.join("new.md"), dir.join("n.md"));
         std::fs::write(&old, "x").unwrap();
+        std::fs::write(&n, note).unwrap();
         let mut index = Index::new();
-        index.set_roots(vec![t.path().to_path_buf()]);
+        index.set_roots(vec![dir.to_path_buf()]);
         for path in [&old, &n] {
             let scan = scan_markdown(&std::fs::read_to_string(path).unwrap());
             index.insert(
@@ -734,8 +787,15 @@ mod tests {
                 }),
             );
         }
-        let plan = Plan::build(&index, &old, &new);
+        let plan = build(&index, &old, &new);
         std::fs::rename(&old, &new).unwrap();
+        (n, plan)
+    }
+
+    #[test]
+    fn rewrite_file_keeps_crlf_and_bom() {
+        let t = tempfile::tempdir().unwrap();
+        let (n, plan) = renamed(t.path(), b"\xEF\xBB\xBFa [[old]]\r\nb\r\n");
         assert_eq!(rewrite_file(&n, &plan).unwrap(), (1, 0));
         assert_eq!(
             std::fs::read(&n).unwrap(),
@@ -750,11 +810,11 @@ mod tests {
             ("old.md", ""),
             ("n.md", "[[old]] [t](old.md) ![i](<old.md>)"),
         ];
-        let plan = Plan::build(&ix(&f), &p("old.md"), &p("a#b|c.md"));
+        let plan = build(&ix(&f), &p("old.md"), &p("a#b|c.md"));
         let r = rewrite(f[1].1, &p("n.md"), &plan);
         assert_eq!((r.skipped, r.links), (1, 2));
         assert_eq!(r.text.unwrap(), "[[old]] [t](a%23b|c.md) ![i](<a#b|c.md>)");
-        let plan = Plan::build(&ix(&f), &p("old.md"), &p("a>b.md"));
+        let plan = build(&ix(&f), &p("old.md"), &p("a>b.md"));
         let r = rewrite(f[1].1, &p("n.md"), &plan);
         assert_eq!((r.skipped, r.links), (1, 2));
         assert!(r.text.unwrap().contains("[t](a%3Eb.md)"));
@@ -772,7 +832,7 @@ mod tests {
     #[test]
     fn spans_that_do_not_fit_never_panic() {
         let f = [("old.md", ""), ("n.md", "[[old]] äöü [[old]]")];
-        let plan = Plan::build(&ix(&f), &p("old.md"), &p("new.md"));
+        let plan = build(&ix(&f), &p("old.md"), &p("new.md"));
         assert_eq!(rewrite("[[old]]", &p("n.md"), &plan).links, 1);
         assert_eq!(rewrite("", &p("n.md"), &plan).links, 0);
         assert_eq!(
@@ -782,33 +842,21 @@ mod tests {
     }
 
     #[test]
+    fn a_note_written_or_deleted_right_before_the_swap_is_left_alone() {
+        let t = tempfile::tempdir().unwrap();
+        let (n, plan) = renamed(t.path(), b"[[old]]");
+        let e = rewrite_file_with(&n, &plan, || std::fs::write(&n, "typed [[old]]").unwrap());
+        assert_eq!(e.unwrap_err().to_string(), "changed meanwhile");
+        assert_eq!(std::fs::read_to_string(&n).unwrap(), "typed [[old]]");
+        assert!(rewrite_file_with(&n, &plan, || std::fs::remove_file(&n).unwrap()).is_err());
+        assert!(!n.exists(), "not created again");
+        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn rewrite_file_refuses_read_only_and_symlinks() {
         let t = tempfile::tempdir().unwrap();
-        let (old, new, n) = (
-            t.path().join("old.md"),
-            t.path().join("new.md"),
-            t.path().join("n.md"),
-        );
-        std::fs::write(&old, "x").unwrap();
-        std::fs::write(&n, "[[old]]").unwrap();
-        let mut index = Index::new();
-        index.set_roots(vec![t.path().to_path_buf()]);
-        for path in [&old, &n] {
-            let scan = scan_markdown(&std::fs::read_to_string(path).unwrap());
-            index.insert(
-                path.clone(),
-                0,
-                path.file_name().unwrap().to_string_lossy().into_owned(),
-                FileKind::Markdown,
-                Some(crate::index::NoteData {
-                    mtime_ms: 1,
-                    size: 1,
-                    scan,
-                }),
-            );
-        }
-        let plan = Plan::build(&index, &old, &new);
-        std::fs::rename(&old, &new).unwrap();
+        let (n, plan) = renamed(t.path(), b"[[old]]");
         let mut perm = std::fs::metadata(&n).unwrap().permissions();
         perm.set_readonly(true);
         std::fs::set_permissions(&n, perm.clone()).unwrap();
@@ -843,14 +891,14 @@ mod tests {
             .collect();
         let index = ix(&refs);
         let t = std::time::Instant::now();
-        let plan = Plan::build(&index, &p("d1/note 1.md"), &p("d1/renamed.md"));
+        let plan = build(&index, &p("d1/note 1.md"), &p("d1/renamed.md"));
         eprintln!(
             "Plan::build file: {:?}, {} linking",
             t.elapsed(),
             plan.linking
         );
         let t = std::time::Instant::now();
-        let plan = Plan::build(&index, &p("d1"), &p("e1"));
+        let plan = build(&index, &p("d1"), &p("e1"));
         eprintln!(
             "Plan::build folder of 100 notes: {:?}, {} notes",
             t.elapsed(),
@@ -869,7 +917,7 @@ mod tests {
                 "![[diagram]] [[diagram.excalidraw]] [[diagram.excalidraw.md]] ![[raw]] ![[raw.excalidraw]]",
             ),
         ]);
-        let plan = Plan::build(
+        let plan = build(
             &index,
             &p("diagram.excalidraw.md"),
             &p("arch.excalidraw.md"),
@@ -887,7 +935,7 @@ mod tests {
             )
         );
 
-        let plan_raw = Plan::build(&index, &p("raw.excalidraw"), &p("shape.excalidraw"));
+        let plan_raw = build(&index, &p("raw.excalidraw"), &p("shape.excalidraw"));
         let r2 = rewrite("![[raw]] ![[raw.excalidraw]]", &p("host.md"), &plan_raw);
         assert_eq!(r2.text.as_deref(), Some("![[shape]] ![[shape.excalidraw]]"));
     }

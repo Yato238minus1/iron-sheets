@@ -1,12 +1,13 @@
 use super::clash::Clash;
 use crate::command::Command;
+use crate::dialogs::Dialog;
 use crate::i18n::{fill, tr, trn};
 use crate::state::{AppState, CoreMut};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use iron_sheets_core::ops;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,12 +33,20 @@ pub(super) type OpenError = (String, Option<Command>);
 
 pub struct CopyJobs {
     pub(super) clashes: Vec<Clash>,
+    pub(crate) trashed: Vec<PathBuf>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
     pub(super) open_errors: (Sender<OpenError>, Receiver<OpenError>),
     pending: usize,
     done: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
+    relinking: usize,
+    links_left: Arc<AtomicUsize>,
+    pub(crate) index_behind: bool,
+    pub(crate) index_wait: Option<Instant>,
+    pub(super) leave: bool,
+    pub(crate) failed: Option<String>,
+    pub(crate) moving: usize,
 }
 
 impl Default for CopyJobs {
@@ -45,12 +54,20 @@ impl Default for CopyJobs {
         let (tx, rx) = unbounded();
         CopyJobs {
             clashes: Vec::new(),
+            trashed: Vec::new(),
             tx,
             rx,
             open_errors: unbounded(),
             pending: 0,
             done: Arc::default(),
             total: Arc::default(),
+            relinking: 0,
+            links_left: Arc::default(),
+            index_behind: false,
+            index_wait: None,
+            leave: false,
+            failed: None,
+            moving: 0,
         }
     }
 }
@@ -60,13 +77,37 @@ impl CopyJobs {
         self.pending > 0
     }
 
-    pub fn progress_text(&self) -> Option<String> {
-        if !self.busy() {
-            return None;
+    pub(crate) fn relinking(&self) -> bool {
+        self.relinking > 0
+    }
+
+    pub(crate) fn start_relink(&mut self, notes: usize) -> Arc<AtomicUsize> {
+        self.relinking += 1;
+        self.links_left.fetch_add(notes, Ordering::Relaxed);
+        self.links_left.clone()
+    }
+
+    pub(crate) fn relinked(&mut self) {
+        self.relinking = self.relinking.saturating_sub(1);
+        if self.relinking == 0 {
+            self.links_left.store(0, Ordering::Relaxed);
         }
-        let total = self.total.load(Ordering::Relaxed).max(1);
-        let pct = (self.done.load(Ordering::Relaxed).min(total) * 100 / total).to_string();
-        Some(fill(tr("Copying files… {percent}%"), &[("percent", &pct)]))
+    }
+
+    pub fn progress_text(&self) -> Option<String> {
+        if self.busy() {
+            let total = self.total.load(Ordering::Relaxed).max(1);
+            let pct = (self.done.load(Ordering::Relaxed).min(total) * 100 / total).to_string();
+            return Some(fill(tr("Copying files… {percent}%"), &[("percent", &pct)]));
+        }
+        let left = self.links_left.load(Ordering::Relaxed);
+        self.relinking().then(|| {
+            trn(
+                "Updating links… {n} note left",
+                "Updating links… {n} notes left",
+                left,
+            )
+        })
     }
 }
 
@@ -172,14 +213,113 @@ pub fn poll_copies<U>(state: &mut AppState<U>) {
     poll_copies_inner(&mut state.core_mut());
 }
 
-const QUIT_WAIT: Duration = Duration::from_secs(10);
+const QUIT_WAIT: Duration = Duration::from_secs(1);
 
-pub(super) fn finish_copies(state: &mut CoreMut<'_>) {
+pub fn finish_jobs<U>(state: &mut AppState<U>) {
+    jobs_finished(&mut state.core_mut());
+}
+
+fn unfinished(state: &CoreMut<'_>) -> bool {
+    let jobs = &*state.copies;
+    let held = |c: &Command| matches!(c, Command::Move { .. } | Command::MoveMany { .. });
+    !jobs.leave
+        && (jobs.busy()
+            || jobs.relinking()
+            || jobs.moving > 0
+            || state.journal.restoring > 0
+            || state.after_saves.iter().any(held))
+}
+
+fn jobs_finished(state: &mut CoreMut<'_>) -> bool {
     let end = Instant::now() + QUIT_WAIT;
-    while state.copies.busy()
-        && let Ok(d) = state.copies.rx.recv_deadline(end)
-    {
-        landed(state, d);
+    while unfinished(state) {
+        while let Ok(d) = state.copies.rx.try_recv() {
+            landed(state, d);
+        }
+        crate::sidebar::moves::poll_inner(state);
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+pub(super) fn wait_for_jobs(state: &mut CoreMut<'_>, go_on: Command) -> bool {
+    state.copies.failed = None;
+    let asked = state.dialogs.current.is_some();
+    let done = jobs_finished(state);
+    if !asked && state.dialogs.current.is_some() {
+        return false;
+    }
+    if done {
+        return !tell_failed(state, &go_on);
+    }
+    state.dialogs.confirm_safe(
+        tr("Not finished yet"),
+        waiting_text(state),
+        tr("Quit anyway"),
+        vec![Command::LeaveJobs, go_on],
+    );
+    false
+}
+
+fn waiting_text(state: &CoreMut<'_>) -> String {
+    let progress = state.copies.progress_text();
+    let other = match state.journal.restoring {
+        0 => tr("A file is still being moved."),
+        _ => tr("Restoring from the trash…"),
+    };
+    format!(
+        "{}\n{}",
+        progress.unwrap_or_else(|| other.into()),
+        tr(
+            "The window closes by itself when this is done. If you quit now, the rest is left undone: files are not copied, links keep the old name."
+        )
+    )
+}
+
+fn tell_failed(state: &mut CoreMut<'_>, go_on: &Command) -> bool {
+    let Some(why) = state.copies.failed.take() else {
+        return false;
+    };
+    let title = tr("Not finished yet");
+    let go_on = vec![go_on.clone()];
+    let message = tr("Not everything could be done.").into();
+    state
+        .dialogs
+        .confirm_safe(title, message, tr("Quit anyway"), go_on);
+    state.dialogs.set_details(why);
+    true
+}
+
+pub(crate) fn asks_to_wait(dialog: Option<&Dialog>) -> Option<&Command> {
+    match dialog {
+        Some(Dialog::Confirm { on_ok, .. }) => match on_ok.as_slice() {
+            [Command::LeaveJobs, go_on] => Some(go_on),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn poll_quit(state: &mut CoreMut<'_>) {
+    let idle = state.commands.is_empty() && state.after_saves.is_empty();
+    if let Some(go_on) = asks_to_wait(state.dialogs.current.as_ref()).cloned() {
+        if unfinished(state) || !idle {
+            let text = waiting_text(state);
+            if let Some(Dialog::Confirm { message, .. }) = &mut state.dialogs.current {
+                *message = text;
+            }
+            return;
+        }
+        state.dialogs.current = None;
+        if !tell_failed(state, &go_on) {
+            state.commands.push(go_on);
+        }
+        state.waker.wake();
+    } else if idle && state.dialogs.current.is_none() && !state.dialogs.picking && !*state.quit_ok {
+        state.copies.leave = false;
     }
 }
 
@@ -187,6 +327,7 @@ fn poll_copies_inner(state: &mut CoreMut<'_>) {
     while let Ok(d) = state.copies.rx.try_recv() {
         landed(state, d);
     }
+    poll_quit(state);
     super::clash::poll(state);
 }
 
@@ -233,6 +374,7 @@ fn landed(state: &mut CoreMut<'_>, d: Done) {
                 tr("Cannot copy {name} into {folder}: {error}"),
                 &[("name", &name_of(p)), ("folder", &folder), ("error", e)],
             );
+            state.copies.failed = Some(msg.clone());
             state.status.error(msg.clone());
             let retry = Command::CopyInto {
                 dir: d.dir.clone(),

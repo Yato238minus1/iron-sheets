@@ -528,6 +528,67 @@ fn startup_first_frame() {
 }
 
 #[test]
+fn a_frame_with_5000_removed_files() {
+    use iron_sheets_core::watch::FsEvent;
+    for remembered in [100, 2000] {
+        let fx = Fx::new();
+        let dir = fx.notes().join("many");
+        std::fs::create_dir(&dir).expect("mkdir");
+        let files: Vec<_> = (0..5000).map(|i| dir.join(format!("n{i}.md"))).collect();
+        for f in &files {
+            std::fs::write(f, "text\n").expect("write");
+        }
+        let mut h = harness(fx.opts(vec![fx.notes()]));
+        let st = &mut h.state_mut().app().state;
+        assert!(st.indexer.wait_idle(Duration::from_secs(60)));
+        for path in files[..10].iter().cloned() {
+            let st = &mut h.state_mut().app().state;
+            st.commands.push(Command::OpenPath {
+                path,
+                new_tab: true,
+                line: None,
+            });
+            settle(&mut h);
+        }
+        quiet(&mut h);
+        let st = &mut h.state_mut().app().state;
+        st.watcher = None;
+        st.tabs.recent = files[..50].to_vec();
+        st.tabs.closed = files[50..80].iter().map(|f| f.clone().into()).collect();
+        let spots = files.iter().map(|f| (f.clone(), Default::default()));
+        st.tabs.spots.extend(spots.take(remembered));
+        std::fs::remove_dir_all(&dir).expect("remove");
+        let evs = files.iter().cloned().chain([dir]).map(FsEvent::Removed);
+        let evs: Vec<_> = evs.collect();
+        let t = Instant::now();
+        iron_sheets::App::handle_fs(&mut h.state_mut().app().state, evs);
+        let handled = t.elapsed();
+        let next = frame(&mut h, vec![]);
+        for _ in wait_frames() {
+            frame(&mut h, vec![]);
+            let st = &h.state_mut().app().state;
+            let listed = st.journal.entries().len() >= files.len();
+            if listed && st.tabs.closed.is_empty() && st.tabs.spots.is_empty() {
+                break;
+            }
+        }
+        let st = &mut h.state_mut().app().state;
+        assert!(st.docs.iter().all(|d| d.deleted));
+        assert!(st.tabs.closed.is_empty() && st.tabs.spots.is_empty());
+        assert!(st.journal.entries().len() >= files.len());
+        let evs = files.iter().cloned().map(FsEvent::Changed).collect();
+        let t = Instant::now();
+        iron_sheets::App::handle_fs(st, evs);
+        eprintln!(
+            "5000 files removed, {remembered} remembered: handled in {:.1} ms, next frame {:.1} ms; back again: {:.1} ms",
+            ms(handled),
+            ms(next),
+            ms(t.elapsed())
+        );
+    }
+}
+
+#[test]
 fn startup_index_ready_20k() {
     let fx = Fx::new();
     for d in 0..200 {

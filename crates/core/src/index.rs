@@ -1170,10 +1170,14 @@ impl Indexer {
         self.shared.reads.load(Ordering::Relaxed)
     }
 
+    pub fn idle(&self) -> bool {
+        self.shared.pending.load(Ordering::SeqCst) == 0
+    }
+
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
         while Instant::now() < end {
-            if self.shared.pending.load(Ordering::SeqCst) == 0 {
+            if self.idle() {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(1));

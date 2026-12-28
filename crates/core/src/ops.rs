@@ -54,9 +54,18 @@ fn same_entry(a: &Path, b: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = (a, b);
-        true
+        let (Some(dir), Some(name)) = (a.parent(), a.file_name()) else {
+            return a == b;
+        };
+        let names = std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name()));
+        names.is_ok_and(|names| spellings(names, name) < 2)
     }
+}
+
+#[cfg(any(test, not(unix)))]
+fn spellings(names: impl Iterator<Item = std::ffi::OsString>, name: &std::ffi::OsStr) -> usize {
+    let lc = |n: &std::ffi::OsStr| n.to_string_lossy().to_lowercase();
+    names.filter(|n| lc(n) == lc(name)).count()
 }
 
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
@@ -85,6 +94,12 @@ pub fn trash(path: &Path) -> io::Result<()> {
     })
 }
 
+pub fn restore_from_trash(path: &Path) -> io::Result<()> {
+    restore_all_from_trash(std::slice::from_ref(&path.to_path_buf()))
+        .pop()
+        .unwrap_or(Ok(()))
+}
+
 #[cfg(any(
     windows,
     all(
@@ -94,30 +109,61 @@ pub fn trash(path: &Path) -> io::Result<()> {
         not(target_os = "android")
     )
 ))]
-pub fn restore_from_trash(path: &Path) -> io::Result<()> {
-    if path.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "a file with this name exists",
-        ));
-    }
+pub fn restore_all_from_trash(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+    let trashed = trash::os_limited::list();
     let place = |p: &Path| {
         let dir = p
             .parent()
             .map(|d| (d.canonicalize().ok(), d.to_path_buf()))?;
         Some((dir.0.unwrap_or(dir.1), p.file_name()?.to_os_string()))
     };
-    let wanted = place(path);
-    let item = trash::os_limited::list()
-        .map_err(io::Error::other)?
-        .into_iter()
-        .filter(|i| {
-            let from = i.original_path();
-            from == path || (from.file_name() == path.file_name() && place(&from) == wanted)
-        })
-        .max_by_key(|i| i.time_deleted)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not in the trash"))?;
-    trash::os_limited::restore_all([item]).map_err(io::Error::other)
+    let restore = |path: &PathBuf| {
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "a file with this name exists",
+            ));
+        }
+        let trashed = trashed
+            .as_ref()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let wanted = place(path);
+        let item = trashed
+            .iter()
+            .filter(|i| {
+                let from = i.original_path();
+                from == *path || (from.file_name() == path.file_name() && place(&from) == wanted)
+            })
+            .max_by_key(|i| i.time_deleted)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not in the trash"))?;
+        put_back(item)
+            .map_err(|e| io::Error::new(e.kind(), format!("{e}; it is still in the trash")))
+    };
+    paths.iter().map(restore).collect()
+}
+
+#[cfg(windows)]
+fn put_back(item: &trash::TrashItem) -> io::Result<()> {
+    trash::os_limited::restore_all([item.clone()]).map_err(io::Error::other)
+}
+
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(target_os = "ios"),
+    not(target_os = "android")
+))]
+fn put_back(item: &trash::TrashItem) -> io::Result<()> {
+    let info = Path::new(&item.id);
+    let (Some(trash), Some(name)) = (info.parent().and_then(Path::parent), info.file_stem()) else {
+        return Err(invalid("invalid file name"));
+    };
+    let file = trash.join("files").join(name);
+    move_back(&file, &item.original_path(), &|a, b| std::fs::rename(a, b))?;
+    if std::fs::symlink_metadata(&file).is_err() {
+        let _ = std::fs::remove_file(info);
+    }
+    Ok(())
 }
 
 #[cfg(not(any(
@@ -129,11 +175,99 @@ pub fn restore_from_trash(path: &Path) -> io::Result<()> {
         not(target_os = "android")
     )
 )))]
-pub fn restore_from_trash(_: &Path) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "restoring from the trash is not supported on this system",
-    ))
+pub fn restore_all_from_trash(paths: &[PathBuf]) -> Vec<io::Result<()>> {
+    let no = |_| {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "restoring from the trash is not supported on this system",
+        ))
+    };
+    paths.iter().map(no).collect()
+}
+
+#[cfg(unix)]
+type Rename<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
+
+#[cfg(unix)]
+fn move_back(from: &Path, to: &Path, rename: Rename<'_>) -> io::Result<()> {
+    let dirs = to.ancestors().skip(1);
+    let made = dirs.clone().take_while(|d| !d.exists()).count();
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    match take_name(from, to, rename) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+        r => return r,
+    }
+    let tmp = temp_path(to);
+    copy_whole(from, &tmp)
+        .and_then(|()| take_name(&tmp, to, &|a, b| std::fs::rename(a, b)))
+        .inspect_err(|_| remove_whole(&tmp))?;
+    if dirs.take(made + 1).all(|d| flush(d).is_ok()) {
+        remove_whole(from);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn flush(path: &Path) -> io::Result<()> {
+    match std::fs::File::open(path)?.sync_all() {
+        Err(e) if !crate::textio::cannot_flush(&e) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn take_name(from: &Path, to: &Path, rename: Rename<'_>) -> io::Result<()> {
+    let is_dir = std::fs::symlink_metadata(from)?.is_dir();
+    if is_dir {
+        std::fs::create_dir(to)?;
+    } else {
+        std::fs::File::create_new(to)?;
+    }
+    rename(from, to).inspect_err(|_| {
+        let _ = if is_dir {
+            std::fs::remove_dir(to)
+        } else {
+            std::fs::remove_file(to)
+        };
+    })
+}
+
+#[cfg(unix)]
+fn remove_whole(path: &Path) {
+    let _ = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        _ => std::fs::remove_file(path),
+    };
+}
+
+#[cfg(unix)]
+fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_symlink() {
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+    }
+    if meta.is_dir() {
+        std::fs::create_dir(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy_whole(&e.path(), &to.join(e.file_name()))?;
+        }
+        flush(to)?;
+    } else if meta.is_file() {
+        copy_file(from, to, &mut |_| {})?;
+        let copy = std::fs::File::options().write(true).open(to)?;
+        match copy.sync_all() {
+            Err(e) if !crate::textio::cannot_flush(&e) => return Err(e),
+            _ => {}
+        }
+        let _ = meta.modified().and_then(|m| copy.set_modified(m));
+    } else {
+        return Err(invalid("not a regular file or folder"));
+    }
+    let _ = std::fs::set_permissions(to, meta.permissions());
+    Ok(())
 }
 
 fn numbered(name: &str, is_dir: bool, n: u32) -> String {
@@ -616,6 +750,16 @@ mod tests {
     }
 
     #[test]
+    fn two_names_that_differ_only_in_case_are_two_files() {
+        let on_disk = |names: &[&str]| {
+            let names = names.iter().map(std::ffi::OsString::from);
+            spellings(names, "a.md".as_ref())
+        };
+        assert_eq!(on_disk(&["A.md", "b.md"]), 1);
+        assert_eq!(on_disk(&["A.md", "a.md", "b.md"]), 2);
+    }
+
+    #[test]
     fn an_occupied_name_is_found_in_the_spelling_on_disk() {
         let names = ["Note.md".into(), "other.md".into(), "NOTE.txt".into()];
         assert_eq!(spelled(&names, "note.md".as_ref()), "Note.md");
@@ -655,6 +799,65 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_restore_leaves_nothing_at_the_old_place() {
+        let t = tempfile::tempdir().unwrap();
+        let (file, dir) = (t.path().join("note"), t.path().join("folder"));
+        std::fs::write(&file, "text").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.md"), "a").unwrap();
+        let pipe = std::process::Command::new("mkfifo")
+            .arg(dir.join("pipe"))
+            .status();
+        assert!(pipe.unwrap().success());
+        let to = t.path().join("home").join("back");
+        for (from, why) in [
+            (&file, io::ErrorKind::PermissionDenied),
+            (&dir, io::ErrorKind::PermissionDenied),
+            (&dir, io::ErrorKind::CrossesDevices),
+        ] {
+            assert!(move_back(from, &to, &|_, _| Err(why.into())).is_err());
+            let left = std::fs::read_dir(t.path().join("home")).unwrap().count();
+            assert_eq!(left, 0, "{why:?} leaves something behind");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "text");
+        assert_eq!(std::fs::read_to_string(dir.join("a.md")).unwrap(), "a");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restore_to_another_file_system_brings_everything_back() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let home = tempfile::tempdir().unwrap();
+        let shm = Path::new("/dev/shm");
+        let other = tempfile::tempdir_in(if shm.is_dir() { shm } else { home.path() }).unwrap();
+        let crossing = |_: &Path, _: &Path| Err(io::ErrorKind::CrossesDevices.into());
+        for rename in [&crossing as Rename<'_>, &|a, b| std::fs::rename(a, b)] {
+            let from = home.path().join("folder");
+            std::fs::create_dir_all(from.join("sub")).unwrap();
+            let note = from.join("sub").join("a.md");
+            std::fs::write(&note, "text").unwrap();
+            std::fs::set_permissions(&note, PermissionsExt::from_mode(0o640)).unwrap();
+            let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+            let f = std::fs::File::options().write(true).open(&note).unwrap();
+            f.set_modified(time).unwrap();
+            symlink("gone.md", from.join("dead")).unwrap();
+            let to = other.path().join("new").join("folder");
+            move_back(&from, &to, rename).unwrap();
+            assert!(!from.exists(), "it has left the trash");
+            let back = to.join("sub").join("a.md");
+            assert_eq!(std::fs::read_to_string(&back).unwrap(), "text");
+            let meta = std::fs::metadata(&back).unwrap();
+            assert_eq!(meta.modified().unwrap(), time);
+            assert_eq!(meta.permissions().mode() & 0o777, 0o640);
+            let link = std::fs::read_link(to.join("dead")).unwrap();
+            assert_eq!(link, Path::new("gone.md"));
+            assert_eq!(std::fs::read_dir(to.parent().unwrap()).unwrap().count(), 1);
+            std::fs::remove_dir_all(&to).unwrap();
+        }
     }
 
     #[cfg(unix)]

@@ -592,7 +592,7 @@ fn action(e: &FileEvent) -> (&'static str, Command) {
     match e {
         FileEvent::Trashed(p) | FileEvent::Removed(p) => (
             tr("Restore from trash"),
-            Command::RestoreFromTrash(p.clone()),
+            Command::RestoreFromTrash(vec![p.clone()]),
         ),
         FileEvent::Renamed(from, to) => (
             tr("Rename back"),

@@ -311,6 +311,7 @@ pub(super) fn rescan(state: &mut CoreMut<'_>) {
     state
         .modules
         .on_fs_event(&[iron_sheets_core::watch::FsEvent::Rescan]);
+    state.docs.verify_all();
     state.status.info(tr("Rescanning..."));
 }
 

@@ -205,7 +205,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let msg = state
         .status
         .current()
-        .map(|m| (message_text(m).into_owned(), m.error))
+        .map(|m| (cut(&message_text(m)), m.error))
         .or_else(|| {
             #[cfg(feature = "typst")]
             let typst = state.typst.warming();
@@ -215,6 +215,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 .is_loading();
             activity_text(state.pending_link.is_some(), typst, syntax)
                 .map(|t| (t.to_string(), false))
+        })
+        .or_else(|| {
+            let restoring = state.journal.restoring > 0;
+            restoring.then(|| (tr("Restoring from the trash…").to_string(), false))
         })
         .or_else(|| state.copies.progress_text().map(|t| (t, false)));
     let action = state
@@ -591,7 +595,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         },
     );
     if dismiss_error {
-        state.status.msgs.retain(|m| !m.error);
+        state.status.end(|m| m.error);
     }
 
     let on_stroke = state.ui.theme.controls.on_stroke;
@@ -618,6 +622,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         tr("This file changed on disk")
                     });
                 }
+                let shared = state
+                    .docs
+                    .get(path)
+                    .and_then(iron_sheets_app_core::docs::Doc::peer_id)
+                    .is_some();
                 let (a_label, a_tip, a_cmd) = if ext_deleted {
                     (
                         tr("Save again"),
@@ -627,7 +636,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 } else {
                     (
                         tr("Reload"),
-                        tr("Reload the file from disk and discard my changes"),
+                        if shared {
+                            tr("Reload the file from disk and discard my changes")
+                        } else {
+                            tr("Take the version on disk; undo brings mine back")
+                        },
                         Command::ReloadDoc(path.clone()),
                     )
                 };
@@ -639,10 +652,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     })
                     .stroke(on_stroke),
                 );
-                if ext_compact {
-                    first.clone().on_hover_text(a_tip);
-                }
-                if first.clicked() {
+                if first.on_hover_text(a_tip).clicked() {
                     out.push(a_cmd);
                 }
                 let (b_label, b_tip, b_cmd) = if ext_deleted {
@@ -654,15 +664,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         } else {
                             tr("Keep mine")
                         },
-                        tr("Keep my version and ignore the change on disk"),
+                        if shared {
+                            tr("Keep my version and ignore the change on disk")
+                        } else {
+                            tr("Keep my version; undo shows the one on disk")
+                        },
                         Command::KeepMine(path.clone()),
                     )
                 };
                 let second = ui.add(egui::Button::new(b_label).stroke(on_stroke));
-                if ext_compact {
-                    second.clone().on_hover_text(b_tip);
-                }
-                if second.clicked() {
+                if second.on_hover_text(b_tip).clicked() {
                     out.push(b_cmd);
                 }
                 ui.add_space(GAP - ui.spacing().item_spacing.x);
@@ -675,7 +686,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         )
                         .frame(false),
                     );
-                    if retry.on_hover_text(tr("Try saving again")).clicked() {
+                    let why = state
+                        .active_path()
+                        .and_then(|p| state.docs.get(&p)?.save_error.clone())
+                        .unwrap_or_default();
+                    let tip = format!("{why}\n{}", tr("Try saving again"));
+                    if retry.on_hover_text(tip).clicked() {
                         out.push(Command::Save);
                     }
                 } else {
@@ -807,9 +823,75 @@ fn toast(ui: &Ui, state: &mut AppState, out: &mut Vec<Command>) {
                 });
             });
         });
-    if clicked {
-        state.notice = None;
+    if clicked && let Some(n) = state.notice.take() {
+        state.status.end(|m| m.text == n.text);
     }
+}
+
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(500) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+pub fn recent_messages(ctx: &egui::Context, state: &mut AppState) {
+    if !state.status.listed {
+        return;
+    }
+    let title = tr("Recent messages");
+    let room = ctx.content_rect().shrink(20.0).size();
+    let height = (room.y - 100.0).clamp(60.0, 420.0);
+    let mut focus = ctx.memory(|m| m.focused().is_none());
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::unique("recent_messages")).show(ctx, |ui| {
+        ui.set_max_size(room);
+        ui.set_width(room.x.min(560.0));
+        ui.heading(title);
+        ui.separator();
+        let list = egui::ScrollArea::vertical().max_height(height);
+        list.show(ui, |ui| {
+            let pages = ui.input_mut(|i| {
+                let mut pressed = |key| f32::from(i.consume_key(egui::Modifiers::NONE, key));
+                pressed(egui::Key::PageUp) - pressed(egui::Key::PageDown)
+            });
+            ui.scroll_with_delta(vec2(0.0, pages * height));
+            if state.status.msgs.is_empty() {
+                ui.weak(tr("No messages yet."));
+            }
+            for m in state.status.msgs.iter().rev() {
+                let color = if m.error {
+                    ui.visuals().error_fg_color
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.colored_label(color, message_text(m));
+                if let Some((label, cmd)) = &m.action {
+                    let r = ui.button(tr(label));
+                    if focus && ui.is_rect_visible(r.rect) {
+                        focus = false;
+                        r.request_focus();
+                    }
+                    if r.gained_focus() {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        state.commands.push(cmd.clone());
+                        close = true;
+                    }
+                }
+                ui.separator();
+            }
+        });
+        let r = ui.button(tr("Close"));
+        if focus && ui.is_visible() {
+            r.request_focus();
+        }
+        close |= r.clicked();
+    });
+    let named = || egui::WidgetInfo::labeled(egui::Role::Dialog, true, title);
+    modal.response.widget_info(named);
+    state.status.listed = !(close || modal.should_close());
 }
 
 pub fn close_toast(ui: &mut Ui) -> bool {

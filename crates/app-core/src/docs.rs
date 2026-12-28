@@ -12,7 +12,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct Applied {
     pub version: u64,
@@ -93,6 +93,8 @@ pub(crate) fn count_text_raw(text: &str) -> (usize, usize) {
 pub(crate) struct Derived {
     pub(crate) counts: (usize, usize),
     pub(crate) lines: LineIndex,
+    pub(crate) hash: u64,
+    pub(crate) back: Option<(u64, Option<Transaction>)>,
 }
 
 impl Derived {
@@ -100,6 +102,15 @@ impl Derived {
         Derived {
             counts: count_text_raw(text),
             lines: LineIndex::new(text),
+            hash: hash_text(text),
+            back: None,
+        }
+    }
+
+    fn back_to(&mut self, version: u64, from: &str, to: &str) -> Option<Transaction> {
+        match self.back.take() {
+            Some((v, back)) if v == version => back,
+            _ => edit_between(from, to),
         }
     }
 }
@@ -140,6 +151,7 @@ pub struct Doc {
     pub read_only: bool,
     pub disk_mtime: Option<SystemTime>,
     pub last_edit: Instant,
+    pub unsaved_since: Instant,
     pub edited_at: Option<Instant>,
     pub indexed_version: u64,
     pub external_change: bool,
@@ -147,6 +159,7 @@ pub struct Doc {
     pub deleted: bool,
     pub save_error: Option<String>,
     pub last_save_fail: Option<Instant>,
+    pub(crate) told_stuck: bool,
     counts: std::cell::Cell<Counts>,
     shared: std::cell::Cell<Option<(u64, Arc<str>)>>,
     lines: (u64, LineIndex),
@@ -166,6 +179,8 @@ pub struct Doc {
 type Change = (u64, Box<[(Range<usize>, usize)]>);
 
 const CHANGE_LOG: usize = 64;
+const SAVE_BACKOFF: Duration = Duration::from_secs(5);
+const UNSAVED_MAX: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct ReloadPoll {
@@ -174,33 +189,43 @@ pub struct ReloadPoll {
     pub kept: bool,
 }
 
-fn reload_doc(doc: &mut Doc, l: iron_sheets_core::textio::LoadedText, derived: Option<Derived>) {
+pub(crate) fn edit_between(from: &str, to: &str) -> Option<Transaction> {
+    let (p, s) = iron_sheets_md::diff_texts(from, to);
+    let (range, insert) = (p..from.len() - s, &to[p..to.len() - s]);
+    (!range.is_empty() || !insert.is_empty()).then(|| Transaction::one(range, insert, Origin::Undo))
+}
+
+fn reload_doc(doc: &mut Doc, l: textio::LoadedText, mut derived: Derived) {
     #[cfg(feature = "collab")]
     let shared = doc.collab.is_some() && crate::collab::reload(doc, &l);
     #[cfg(not(feature = "collab"))]
     let shared = false;
+    let hash = derived.hash;
     if !shared {
         let folded = doc.folds.marks(&doc.text);
-        doc.text = l.text;
+        let old = std::mem::replace(&mut doc.text, l.text);
         doc.shared.take();
-        doc.version += 1;
-        doc.lines.0 = 0;
-        if doc.history.undo_groups() + doc.history.redo_groups() > 0 {
-            doc.history_dropped = Some(crate::editor::history::wall_ms());
+        let from = doc.version;
+        if doc.read_only || l.lossy {
+            doc.version += 1;
+            if doc.history.undo_groups() + doc.history.redo_groups() > 0 {
+                doc.history_dropped = Some(crate::editor::history::wall_ms());
+            }
+            doc.history.clear();
+        } else if let Some(back) = derived.back_to(from, &doc.text, &old) {
+            doc.version += 1;
+            doc.record_replace(from, back);
         }
-        doc.history.clear();
         doc.folds.unfold_all();
         doc.folds.restore(&doc.text, &folded);
-        if let Some(d) = derived {
-            doc.seed(d);
-        }
+        doc.seed(derived);
     }
     doc.line_ending = l.line_ending;
     doc.bom = l.bom;
     doc.read_only = l.lossy;
     doc.disk_mtime = l.mtime;
     doc.reloads += 1;
-    doc.mark_saved();
+    doc.mark_saved_as(hash);
     doc.last_edit = Instant::now();
     doc.edited_at = None;
     doc.external_change = false;
@@ -261,7 +286,7 @@ impl Doc {
 
     pub fn mark_unsaved_if_clean(&mut self) {
         if !self.is_dirty() {
-            self.version += 1;
+            self.saved_version = self.version.wrapping_sub(1);
         }
     }
 
@@ -273,6 +298,27 @@ impl Doc {
 
     pub fn autosave_blocked(&self) -> bool {
         self.external_change || self.deleted
+    }
+
+    pub fn autosave_wait(&self, delay: Duration, now: Instant) -> Option<Duration> {
+        if !self.is_dirty() || self.read_only || self.autosave_blocked() {
+            return None;
+        }
+        let left =
+            |from: Instant, d: Duration| d.saturating_sub(now.saturating_duration_since(from));
+        let pause = self.last_save_fail.map(|t| left(t, SAVE_BACKOFF));
+        let limit = left(self.unsaved_since, delay.max(UNSAVED_MAX));
+        Some(
+            left(self.last_edit, delay)
+                .min(limit)
+                .max(pause.unwrap_or_default()),
+        )
+    }
+
+    pub fn is_stuck(&self) -> bool {
+        !self.read_only
+            && !self.kind.is_viewed()
+            && (self.autosave_blocked() || self.save_error.is_some())
     }
 
     pub fn line_index(&mut self) -> &LineIndex {
@@ -558,29 +604,73 @@ impl Doc {
     }
 
     pub fn shared_text(&self) -> Arc<str> {
-        let text = match self.shared.take() {
-            Some((v, t)) if v == self.version => t,
-            _ => Arc::from(self.text.as_str()),
-        };
+        let text = self
+            .shared_now()
+            .map_or_else(|| Arc::from(self.text.as_str()), |s| s.1);
         self.shared.set(Some((self.version, text.clone())));
         text
     }
 
+    fn shared_now(&self) -> crate::prefetch::Base {
+        let now = self.shared.take().filter(|s| s.0 == self.version);
+        self.shared.set(now.clone());
+        now
+    }
+
     pub fn touch(&mut self) {
         self.shared.take();
+        let now = Instant::now();
+        if !self.is_dirty() {
+            self.unsaved_since = now;
+        }
         self.version += 1;
         if self.text.len() == self.saved_len && hash_text(&self.text) == self.saved_hash {
             self.saved_version = self.version;
         }
-        let now = Instant::now();
         self.last_edit = now;
         self.edited_at = Some(now);
     }
 
     pub(crate) fn mark_saved(&mut self) {
+        self.mark_saved_as(hash_text(&self.text));
+    }
+
+    fn mark_saved_as(&mut self, hash: u64) {
         self.saved_version = self.version;
         self.saved_len = self.text.len();
-        self.saved_hash = hash_text(&self.text);
+        self.saved_hash = hash;
+    }
+
+    fn record_replace(&mut self, from: u64, back: Transaction) {
+        let forward = Transaction {
+            edits: Vec::new(),
+            select: None,
+            origin: Origin::Replace,
+        };
+        self.record(from, &forward, back, None, Instant::now());
+    }
+
+    fn keep_over(&mut self, theirs: io::Result<(textio::LoadedText, Derived)>) {
+        self.external_change = false;
+        self.save_error = None;
+        self.last_save_fail = None;
+        let Ok((theirs, mut derived)) = theirs else {
+            self.disk_mtime = std::fs::metadata(&self.path)
+                .and_then(|m| m.modified())
+                .ok();
+            return;
+        };
+        #[cfg(feature = "collab")]
+        let shared = self.collab.is_some();
+        #[cfg(not(feature = "collab"))]
+        let shared = false;
+        if !shared && let Some(to_mine) = derived.back_to(self.version, &theirs.text, &self.text) {
+            let to_theirs = to_mine.invert(&theirs.text);
+            self.record_replace(self.version, to_mine);
+            self.record_replace(self.version, to_theirs);
+        }
+        self.mark_written(0, theirs.text.len(), derived.hash);
+        self.disk_mtime = theirs.mtime;
     }
 
     fn expect(&self) -> Expect {
@@ -599,6 +689,7 @@ impl Doc {
         } else if self.saved_version == self.version {
             self.saved_version = self.version.wrapping_sub(1);
         }
+        self.unsaved_since = Instant::now();
     }
 
     #[cfg(test)]
@@ -647,6 +738,7 @@ impl Doc {
             read_only: l.lossy,
             disk_mtime: l.mtime,
             last_edit: Instant::now(),
+            unsaved_since: Instant::now(),
             edited_at: None,
             indexed_version: version,
             external_change: false,
@@ -654,6 +746,7 @@ impl Doc {
             deleted: false,
             save_error: None,
             last_save_fail: None,
+            told_stuck: false,
             counts: Default::default(),
             shared: Default::default(),
             lines: (0, LineIndex::new("")),
@@ -690,10 +783,17 @@ pub struct DocStore {
     checks: std::collections::VecDeque<u64>,
     sync_saves: u64,
     finished: Vec<SaveFinished>,
-    reloading: Vec<(PathBuf, Option<u64>)>,
+    reloading: Vec<(PathBuf, Want)>,
     undo: Option<crate::undo_store::UndoStore>,
     pub(crate) undo_gate: crate::undo_store::Gate,
     hist_reported: FxHashSet<PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    IfClean,
+    Discard(u64, bool),
+    KeepMine { save: bool },
 }
 
 #[derive(Default)]
@@ -713,7 +813,8 @@ struct Next {
 pub struct SaveFinished {
     pub path: PathBuf,
     pub announce: bool,
-    pub error: Option<String>,
+    pub error: Option<io::Error>,
+    pub repeated: bool,
     pub reopen: bool,
     pub hist_error: Option<String>,
 }
@@ -897,8 +998,7 @@ impl DocStore {
             mkdir: untitled,
             remove: untitled && doc.text.is_empty(),
             expect: (!shared).then(|| doc.expect()),
-            lock: (!self.locks.as_os_str().is_empty())
-                .then(|| iron_sheets_core::instance::save_lock(&self.locks, path).into()),
+            locks: (!self.locks.as_os_str().is_empty()).then(|| self.locks.as_path().into()),
         })
     }
 
@@ -925,6 +1025,15 @@ impl DocStore {
         }
     }
 
+    fn apply_told(&mut self, d: SaveDone) -> (Option<io::Error>, bool) {
+        let before = self.docs.get(&d.path).and_then(|d| d.save_error.clone());
+        let error = self.apply_done(d).err();
+        let repeated = error
+            .as_ref()
+            .is_some_and(|e| before == Some(e.to_string()));
+        (error, repeated)
+    }
+
     fn finish_background(&mut self, d: SaveDone) {
         let path = d.path.clone();
         let flight = self.saving.remove(&path).unwrap_or_default();
@@ -932,23 +1041,25 @@ impl DocStore {
             .hist_error
             .clone()
             .filter(|_| self.hist_reported.insert(path.clone()));
-        let error = self.apply_done(d).err().map(|e| e.to_string());
+        let (error, repeated) = self.apply_told(d);
+        let failed = error.is_some();
         let closing = self.closing.contains(&path);
         self.finished.push(SaveFinished {
             path: path.clone(),
             announce: flight.announce,
-            error: error.clone(),
-            reopen: closing && error.is_some(),
+            error,
+            repeated,
+            reopen: closing && failed,
             hist_error,
         });
-        if let (None, Some(next), Some(w)) = (&error, flight.next, self.waker.clone()) {
+        if let (false, Some(next), Some(w)) = (failed, flight.next, self.waker.clone()) {
             if next.force || !self.docs.get(&path).is_some_and(Doc::autosave_blocked) {
                 self.save_async(&path, next.force, next.announce, &w);
             }
         }
         if closing && !self.saving.contains_key(&path) {
             self.closing.remove(&path);
-            if error.is_none() {
+            if !failed {
                 self.drop_doc(&path);
             }
         }
@@ -974,11 +1085,17 @@ impl DocStore {
         }
     }
 
+    pub fn verify_all(&mut self) {
+        let open: Vec<_> = self.docs.keys().cloned().collect();
+        open.iter().for_each(|p| self.verify(p));
+    }
+
     pub fn checks_pending(&self) -> usize {
         self.checks.len()
     }
 
-    fn on_checked(&mut self, path: PathBuf, mtime: Option<std::time::SystemTime>, changed: bool) {
+    fn on_checked(&mut self, path: PathBuf, mtime: io::Result<SystemTime>, changed: bool) {
+        let untitled = self.is_untitled(&path);
         let Some(doc) = self.docs.get_mut(&path) else {
             return;
         };
@@ -986,9 +1103,18 @@ impl DocStore {
         if doc.is_guest() {
             return;
         }
-        let Some(m) = mtime.filter(|m| doc.disk_mtime != Some(*m)) else {
-            return;
+        let m = match mtime {
+            Ok(m) => m,
+            Err(e) => {
+                let gone = e.kind() == io::ErrorKind::NotFound;
+                doc.deleted |= gone && !untitled && doc.disk_mtime.is_some();
+                return;
+            }
         };
+        doc.deleted = false;
+        if doc.disk_mtime == Some(m) {
+            return;
+        }
         if !changed || !has_text(doc.kind) {
             doc.disk_mtime = Some(m);
         } else if doc.is_dirty() {
@@ -1027,13 +1153,28 @@ impl DocStore {
         }
     }
 
+    fn waits_for_keep(&mut self, path: &Path, then_save: bool) -> bool {
+        match self.reloading.iter_mut().find(|r| r.0 == path) {
+            Some((_, Want::KeepMine { save })) => {
+                *save |= then_save;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn save_async(&mut self, path: &Path, force: bool, announce: bool, waker: &Arc<dyn Waker>) {
         if self.closing.contains(path) {
             return;
         }
+        if self.waits_for_keep(path, force) {
+            return;
+        }
         if let Some(doc) = self.docs.get(path).filter(|d| d.is_dirty()) {
-            let discarding = (path.to_path_buf(), Some(doc.version));
-            if !force && self.reloading.contains(&discarding) {
+            let discarding = |r: &(PathBuf, Want)| {
+                r.0 == path && matches!(r.1, Want::Discard(v, _) if v == doc.version)
+            };
+            if !force && self.reloading.iter().any(discarding) {
                 return;
             }
             self.cancel_reload(path);
@@ -1061,24 +1202,22 @@ impl DocStore {
                 );
             }
             Err(job) => {
-                let error = self
-                    .apply_done(SaveDone {
-                        path: job.path,
-                        version: job.version,
-                        len: 0,
-                        hash: 0,
-                        hist_error: None,
-                        conflict: false,
-                        result: Err(io::Error::other(crate::i18n::tr(
-                            "the save thread is not running",
-                        ))),
-                    })
-                    .err()
-                    .map(|e| e.to_string());
+                let (error, repeated) = self.apply_told(SaveDone {
+                    path: job.path,
+                    version: job.version,
+                    len: 0,
+                    hash: 0,
+                    hist_error: None,
+                    conflict: false,
+                    result: Err(io::Error::other(crate::i18n::tr(
+                        "the save thread is not running",
+                    ))),
+                });
                 self.finished.push(SaveFinished {
                     path: path.to_path_buf(),
                     announce,
                     error,
+                    repeated,
                     reopen: false,
                     hist_error: None,
                 });
@@ -1165,7 +1304,7 @@ impl DocStore {
     }
 
     pub fn save(&mut self, path: &Path) -> io::Result<bool> {
-        if self.closing.contains(path) {
+        if self.closing.contains(path) || self.waits_for_keep(path, true) {
             return Ok(false);
         }
         if let Some(flight) = self.saving.get_mut(path) {
@@ -1194,8 +1333,9 @@ impl DocStore {
             return Ok(());
         }
         let l = load_file(path, doc.kind, &Default::default())?;
+        let derived = Derived::of(&l.text);
         self.loads += 1;
-        reload_doc(doc, l, None);
+        reload_doc(doc, l, derived);
         Ok(())
     }
 
@@ -1203,18 +1343,27 @@ impl DocStore {
         let Some(doc) = self.docs.get_mut(path) else {
             return;
         };
+        let conflict = match self.reloading.iter().find(|r| r.0 == path) {
+            Some((_, Want::Discard(_, before))) => *before,
+            _ => doc.external_change,
+        };
         doc.external_change |= doc.is_dirty();
         let version = doc.version;
         if let Some(flight) = self.saving.get_mut(path) {
             flight.next = None;
         }
-        self.reload_async(path, waker);
-        if let Some(r) = self.reloading.iter_mut().find(|r| r.0 == path) {
-            r.1 = Some(version);
-        }
+        self.request_reload(path, Want::Discard(version, conflict), waker);
+    }
+
+    pub fn keep_mine(&mut self, path: &Path, waker: Arc<dyn Waker>) {
+        self.request_reload(path, Want::KeepMine { save: false }, waker);
     }
 
     pub fn reload_async(&mut self, path: &Path, waker: Arc<dyn Waker>) {
+        self.request_reload(path, Want::IfClean, waker);
+    }
+
+    fn request_reload(&mut self, path: &Path, want: Want, waker: Arc<dyn Waker>) {
         let Some(doc) = self.docs.get_mut(path) else {
             return;
         };
@@ -1224,10 +1373,13 @@ impl DocStore {
             self.verify(path);
             return;
         }
-        if !self.reloading.iter().any(|r| r.0 == path) {
-            self.reloading.push((path.to_path_buf(), None));
+        let base = doc.shared_now();
+        match self.reloading.iter_mut().find(|r| r.0 == path) {
+            Some(r) if want != Want::IfClean => r.1 = want,
+            Some(_) => {}
+            None => self.reloading.push((path.to_path_buf(), want)),
         }
-        self.prefetch.request_open(path, waker);
+        self.prefetch.request_reload(path, waker, base);
     }
 
     pub fn reloading(&self) -> usize {
@@ -1236,12 +1388,13 @@ impl DocStore {
 
     pub fn poll_reloads(&mut self, waker: &Arc<dyn Waker>) -> ReloadPoll {
         let mut out = ReloadPoll::default();
-        for (path, discard) in std::mem::take(&mut self.reloading) {
+        for (path, want) in std::mem::take(&mut self.reloading) {
             let Some(doc) = self.docs.get(&path) else {
                 continue;
             };
-            let forced = discard == Some(doc.version);
-            if doc.is_dirty() && !forced {
+            let forced = matches!(want, Want::Discard(v, _) if v == doc.version);
+            let mine = matches!(want, Want::KeepMine { .. });
+            if doc.is_dirty() && !forced && !mine {
                 if let Some(doc) = self.docs.get_mut(&path) {
                     doc.external_change = true;
                 }
@@ -1251,27 +1404,54 @@ impl DocStore {
             }
             if self.saving.contains_key(&path) {
                 self.prefetch.invalidate(&path);
-                self.reloading.push((path, discard));
+                self.reloading.push((path, want));
                 continue;
             }
             let known = doc.disk_mtime;
             match self.prefetch.take_open_with_derived(&path) {
+                Some(Err(e))
+                    if mine
+                        && e.raw_os_error().is_some()
+                        && e.kind() != io::ErrorKind::NotFound =>
+                {
+                    out.failed.push((path, e));
+                }
+                Some(read) if mine => {
+                    if let Some(doc) = self.docs.get_mut(&path) {
+                        doc.keep_over(read);
+                    }
+                    out.kept = true;
+                    if want == (Want::KeepMine { save: true }) {
+                        self.save_async(&path, true, true, waker);
+                    }
+                }
+                Some(Ok((l, _))) if l.lossy && doc.is_dirty() => {
+                    let e = crate::i18n::tr("the file is not valid UTF-8 text, your version stays");
+                    out.failed.push((path, io::Error::other(e)));
+                }
                 Some(Ok((l, derived))) => {
                     let Some(doc) = self.docs.get_mut(&path) else {
                         continue;
                     };
                     if forced || known.is_none() || l.mtime != known {
                         self.loads += 1;
-                        reload_doc(doc, l, Some(derived));
+                        reload_doc(doc, l, derived);
                         out.reloaded.push(path);
                     }
                 }
-                Some(Err(e)) => out.failed.push((path, e)),
+                Some(Err(e)) => {
+                    if want == (Want::Discard(doc.version, false))
+                        && let Some(doc) = self.docs.get_mut(&path)
+                    {
+                        doc.external_change = false;
+                    }
+                    out.failed.push((path, e));
+                }
                 None => {
                     if !self.prefetch.has_pending_open(&path) {
                         self.prefetch.request_open(&path, waker.clone());
                     }
-                    self.reloading.push((path, discard));
+                    self.reloading.push((path, want));
                 }
             }
         }
@@ -1415,6 +1595,15 @@ impl DocStore {
             .filter(|k| k.starts_with(from))
             .cloned()
             .collect();
+        for (p, _) in &mut self.reloading {
+            if let Ok(rest) = p.strip_prefix(from) {
+                *p = if rest.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(rest)
+                };
+            }
+        }
         for k in keys {
             if let Some(mut d) = self.docs.remove(&k) {
                 let new = if k == from {
@@ -1433,6 +1622,39 @@ impl DocStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_without_a_pause_is_saved_after_ten_seconds() {
+        let ms = Duration::from_millis;
+        let mut d = Doc::scratch("a");
+        let start = Instant::now();
+        let mut type_at = |after: u64, delay: u64| {
+            let first = !d.is_dirty();
+            assert!(d.apply_edit(0..0, "x"));
+            if first {
+                d.unsaved_since = start;
+            }
+            d.last_edit = start + ms(after);
+            let version = d.version;
+            (d.autosave_wait(ms(delay), start + ms(after)), version)
+        };
+        for after in (0..10_000).step_by(500) {
+            let wait = type_at(after, 1000).0.expect("unsaved");
+            assert_eq!(wait, ms(1000.min(10_000 - after)));
+        }
+        let (due, version) = type_at(10_000, 1000);
+        assert_eq!(due, Some(Duration::ZERO));
+        assert_eq!(type_at(10_500, 60_000).0, Some(ms(49_500)), "a long delay");
+        d.mark_written(version, 0, 0);
+        assert!(d.is_dirty(), "edited while it was written");
+        d.unsaved_since = start + ms(10_500);
+        let wait = |d: &Doc, after| d.autosave_wait(ms(1000), start + ms(after));
+        assert_eq!(wait(&d, 10_600), Some(ms(900)), "counts from the write");
+        d.last_save_fail = Some(start + ms(20_500));
+        assert_eq!(wait(&d, 20_600), Some(ms(4900)), "pause after a failure");
+        d.external_change = true;
+        assert_eq!(wait(&d, 90_000), None);
+    }
 
     #[test]
     fn folds_find_their_heading_after_a_change_outside_and_a_rename() {

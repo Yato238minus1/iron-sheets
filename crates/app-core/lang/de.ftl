@@ -4,6 +4,7 @@
 ## crates/app-core/src/docs.rs
 
 the-save-thread-is-not-running = der Speicher-Thread läuft nicht
+the-file-is-not-valid-utf = die Datei ist kein gültiger UTF-8-Text, deine Version bleibt
 
 ## crates/app-core/src/palette_model.rs
 
@@ -151,6 +152,9 @@ editor-mode = Editormodus
 insert-table = Tabelle einfügen
 make-github-compatible = GitHub-kompatibel machen
 convert-virtual-link-to-real-link = Virtuellen Link in echten Link umwandeln
+keep-my-version = Meine Version behalten
+reload-from-disk = Von der Festplatte neu laden
+show-recent-messages = Letzte Meldungen anzeigen
 
 ## crates/app-core/src/settings_model.rs (virtual links)
 
@@ -278,6 +282,15 @@ copied-n-items-into-folder =
 *[other] { $n } Elemente nach { $folder } kopiert
 }
 copying-files-percent = Dateien werden kopiert … { $percent } %
+updating-links-n-notes-left =
+    { $n ->
+        [one] Links werden aktualisiert … noch { $n } Notiz
+       *[other] Links werden aktualisiert … noch { $n } Notizen
+    }
+not-finished-yet = Noch nicht fertig
+not-everything-could-be-done = Nicht alles konnte erledigt werden.
+a-file-is-still-being-moved = Eine Datei wird noch verschoben.
+the-window-closes-by-itself-when = Das Fenster schließt sich von selbst, sobald das fertig ist. Wenn du jetzt beendest, bleibt der Rest liegen: Dateien werden nicht kopiert, Links behalten den alten Namen.
 
 ## crates/app-core/src/command/edit.rs
 
@@ -318,6 +331,11 @@ new-folder = Neuer Ordner
 new-name = Neuer Name
 new-note = Neue Notiz
 rename = Umbenennen
+moved-n-items-to-trash =
+    { $n ->
+        [one] { $n } Element in den Papierkorb verschoben
+       *[other] { $n } Elemente in den Papierkorb verschoben
+    }
 
 ## crates/app-core/src/command/mod.rs
 
@@ -459,6 +477,11 @@ this-file-cannot-be-written-back = Diese Datei kann nicht zurückgeschrieben wer
 this-file-was-opened-read-only = Diese Datei wurde schreibgeschützt geöffnet (ungültiges UTF-8)
 untitled-notes-are-not-kept-because = Unbenannte Notizen werden nicht behalten, weil „Sitzung wiederherstellen“ aus ist. Vor dem Beenden speichern?
 you-have-unsaved-changes-save-before = Es gibt ungespeicherte Änderungen. Vor dem Beenden speichern?
+name-changed-on-disk-and-is = { $name } wurde auf der Festplatte geändert und wird nicht mehr gespeichert
+name-was-deleted-on-disk-and = { $name } wurde auf der Festplatte gelöscht und wird nicht mehr gespeichert
+this-note-did-not-change-on = Diese Notiz hat sich auf der Festplatte nicht geändert
+unsaved-text-is-kept-as-untitled = Ungespeicherter Text bleibt als unbenannte Notizen erhalten und wird beim nächsten Start angeboten:
+these-notes-could-not-be-saved-2 = Diese Notizen konnten nicht gespeichert werden. Deinen Text vor dem Verschieben in den Papierkorb unter einem anderen Namen speichern?
 
 ## crates/app-core/src/command/tabs.rs
 
@@ -768,7 +791,6 @@ and-n-more-notes =
        *[other] … und { $n } weitere Notizen
     }
 cannot-move-a-folder-into-itself = Ein Ordner kann nicht in sich selbst verschoben werden
-cannot-move-error = Verschieben nicht möglich: { $error }
 could-not-edit = konnte nicht bearbeitet werden
 could-not-update-links-in-n =
     { $n ->
@@ -794,6 +816,15 @@ update-links-in-n-notes =
        *[other] Links in { $n } Notizen aktualisieren?
     }
 updated-links-in-notes = { $links } in { $notes } aktualisiert
+internal-error = interner Fehler
+waiting-until-the-index-has-read = Warten, bis der Index die letzten Änderungen gelesen hat…
+waiting-until-the-links-of-the = Warten, bis die Links der letzten Verschiebung aktualisiert sind…
+moved-n-items = 
+    { $n ->
+        [one] { $n } Element verschoben
+       *[other] { $n } Elemente verschoben
+    }
+cannot-move-name-error = { $name } kann nicht verschoben werden: { $error }
 
 ## crates/app-core/src/sidebar/search_model.rs
 
@@ -1298,6 +1329,7 @@ no-native-file-dialog-available-using = Kein Dateidialog des Systems verfügbar;
 no-native-file-dialog-available-using-2 = Kein Dateidialog des Systems verfügbar; Schnellöffnen wird verwendet
 no-system-font-for-script-installed = Keine Systemschrift für { $script } installiert
 rescan = Neu einlesen
+unsaved-text-could-not-be-kept = Ungespeicherter Text konnte nicht aufbewahrt werden.
 
 ## crates/ui-egui/src/aux_window.rs
 
@@ -1984,6 +2016,10 @@ upstream-upstream-sync = Upstream: { $upstream } ({ $sync })
 working-tree-clean = Arbeitsverzeichnis sauber
 workspace-name-switch-or-manage-workspaces = Arbeitsbereich „{ $name }“: Arbeitsbereiche wechseln oder verwalten
 write-the-file-again-from-my = Die Datei erneut aus meiner Version schreiben
+keep-my-version-undo-shows-the = Meine Version behalten; Rückgängig zeigt die auf der Festplatte
+take-the-version-on-disk-undo = Die Version von der Festplatte nehmen; Rückgängig holt meine zurück
+recent-messages = Letzte Meldungen
+no-messages-yet-2 = Noch keine Meldungen.
 
 ## crates/ui-egui/src/tab_ui.rs
 
@@ -2511,6 +2547,13 @@ cannot-store-the-undo-history-error = Der Rückgängig-Verlauf kann nicht gespei
 deletes-stored-undo-histories-open-notes = Löscht gespeicherte Verläufe, die Rückgängig-Schritte offener Notizen und die Dateiänderungen
 keep-undo-history-after-closing = Rückgängig-Verlauf nach dem Schließen behalten
 undo-works-after-a-restart-unless-2 = Rückgängig geht auch nach einem Neustart, wenn kein anderes Programm die Notiz änderte; aus löscht ihn
+from-is-now-to-another-program = { $from } ist jetzt { $to }: von einem anderen Programm umbenannt oder verschoben
+restored-n-items-from-the-trash =
+    { $n ->
+        [one] { $n } Element aus dem Papierkorb wiederhergestellt
+       *[other] { $n } Elemente aus dem Papierkorb wiederhergestellt
+    }
+
 ## crates/ui-egui/src/sidebar/history.rs
 
 changes-by = Änderungen von
@@ -3077,3 +3120,7 @@ it-is-shared-live-stop-sharing = es wird gerade live geteilt, zuerst die Freigab
 too-large-for-this-clipboard = zu groß für diese Zwischenablage
 the-clipboard-thread-stopped = die Zwischenablage antwortet nicht mehr
 the-clipboard-cannot-be-read = die Zwischenablage lässt sich nicht lesen
+
+## crates/ui-egui/src/dock/area.rs
+
+title-not-saved-any-more = { $title }, wird nicht mehr gespeichert

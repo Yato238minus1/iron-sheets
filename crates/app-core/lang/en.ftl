@@ -56,6 +56,7 @@ collaborator = Collaborator
 command = Command
 d = d
 edit-refused-error = Edit refused: { $error }
+from-is-now-to-another-program = { $from } is now { $to }: another program renamed or moved it
 h = h
 in-a-shared-note-you-can = In a shared note you can undo only your own changes and take back what the host undid of them
 later-changes-by-others-touched-the = Later changes by others touched the same text: undo is not possible without undoing theirs
@@ -66,6 +67,11 @@ n-unit-ago = { $n } { $unit } ago
 nothing-to-undo-the-text-is = Nothing to undo: the text is unchanged
 paste = Paste
 replace-2 = Replace
+restored-n-items-from-the-trash =
+    { $n ->
+        [one] Restored { $n } item from the trash
+       *[other] Restored { $n } items from the trash
+    }
 restored-name-from-the-trash = Restored { $name } from the trash
 restored-this-version = Restored this version
 the-note-changed-meanwhile-pick-the = The note changed meanwhile: pick the step again
@@ -215,6 +221,7 @@ replace-moves-the-old-file-to = Replace moves the old file to the trash.
 
 ## crates/app-core/src/command/copy.rs
 
+a-file-is-still-being-moved = A file is still being moved.
 add = Add
 add-the-folders-names-to-the =
     { $n ->
@@ -238,9 +245,19 @@ copy-names-into-folder-and-link =
 copying-files-percent = Copying files… { $percent }%
 invalid-attachment-subfolder-name-using-assets = Invalid attachment subfolder name; using assets
 link-the-original = Link the original
+not-everything-could-be-done = Not everything could be done.
+not-finished-yet = Not finished yet
+quit-anyway = Quit anyway
+restoring-from-the-trash = Restoring from the trash…
 the-attachment-folder-must-be-an = The attachment folder must be an absolute path; using assets
 the-link-could-not-be-inserted = The link could not be inserted
 the-note-is-gone-or-read = The note is gone or read-only: link not inserted
+the-window-closes-by-itself-when = The window closes by itself when this is done. If you quit now, the rest is left undone: files are not copied, links keep the old name.
+updating-links-n-notes-left =
+    { $n ->
+        [one] Updating links… { $n } note left
+       *[other] Updating links… { $n } notes left
+    }
 
 ## crates/app-core/src/command/edit.rs
 
@@ -269,6 +286,11 @@ move-n-items-to-the-trash =
     }
 move-name-to-the-trash = Move "{ $name }" to the trash?
 move-to-trash = Move to trash
+moved-n-items-to-trash =
+    { $n ->
+        [one] Moved { $n } item to trash
+       *[other] Moved { $n } items to trash
+    }
 moved-name-to-trash = Moved { $name } to trash
 name = Name
 new-folder = New folder
@@ -279,6 +301,7 @@ not-allowed-in-a-name-chars = Not allowed in a name: { $chars }
 opening-the-file-manager = Opening the file manager...
 reserved-name-on-windows = Reserved name on Windows
 reveal-in-file-manager = Reveal in file manager
+undo = Undo
 untitled = Untitled
 
 ## crates/app-core/src/command/github.rs
@@ -350,6 +373,7 @@ import-settings = Import settings...
 index-busy-try-again = Index busy: try again
 insert-table = Insert table
 join-shared-note = Join shared note...
+keep-my-version = Keep my version
 keyboard-shortcuts = Keyboard shortcuts
 larger-editor-and-preview-font = Larger editor and preview font
 line-wrap = Line wrap
@@ -403,6 +427,7 @@ quick-search = Quick search...
 quit = Quit
 redo = Redo
 regex-help = Regex help
+reload-from-disk = Reload from disk
 reload-themes-and-snippets = Reload themes and snippets
 rename-file = Rename file...
 rename-workspace = Rename workspace...
@@ -415,6 +440,7 @@ restart-iron-sheets = Restart iron sheets
 reveal-active-note-in-file-tree = Reveal active note in file tree
 right-sidebar = Right sidebar
 save = Save
+save-again = Save again
 save-all = Save all
 save-as = Save as...
 search-file-names-and-contents = Search file names and contents
@@ -435,6 +461,7 @@ show-only-the-active-note-s = Show only the active note's folder in the file tre
 show-outline = Show outline
 show-plugin-panels = Show plugin panels
 show-plugins = Show plugins
+show-recent-messages = Show recent messages
 show-search = Show search
 show-symbols = Show symbols
 sidebar = Sidebar
@@ -473,7 +500,6 @@ toggle-sidebar = Toggle sidebar
 toggle-synchronized-scrolling = Toggle synchronized scrolling
 toggle-typewriter-mode = Toggle typewriter mode
 typewriter-mode = Typewriter mode
-undo = Undo
 undo-histories-and-the-file-change = Undo histories and the file-change list cleared
 undo-remove-folder = Undo remove folder
 unfold-all-headings = Unfold all headings
@@ -518,17 +544,21 @@ cannot-save-path-error = Cannot save { $path }: { $error }
 cannot-store-the-undo-history-error = Cannot store the undo history: { $error }
 current-folder = Current folder
 home-folder = Home folder
+name-changed-on-disk-and-is = { $name } changed on disk and is not saved any more
 name-was-changed-elsewhere-or-cannot = { $name } was changed elsewhere or cannot be saved; "Save" opens it.
+name-was-deleted-on-disk-and = { $name } was deleted on disk and is not saved any more
 path-already-exists-pick-another-name = { $path } already exists; pick another name
-quit-anyway = Quit anyway
 save-note-as = Save note as
 saved = Saved
 saved-as-path = Saved as { $path }
 the-folder-does-not-exist = The folder does not exist
 the-untitled-notes-of-this-window = The untitled notes of this window are not kept. Save before quitting?
 these-notes-could-not-be-saved = These notes could not be saved. Save them somewhere else before quitting?
+these-notes-could-not-be-saved-2 = These notes could not be saved. Save your text under another name before moving them to the trash?
 this-file-cannot-be-written-back = This file cannot be written back
 this-file-was-opened-read-only = This file was opened read-only (invalid UTF-8)
+this-note-did-not-change-on = This note did not change on disk
+unsaved-text-is-kept-as-untitled = Unsaved text is kept as untitled notes, offered at the next start:
 untitled-notes-are-not-kept-because = Untitled notes are not kept because "Restore session" is off. Save before quitting?
 waiting-for-a-save-to-finish = Waiting for a save to finish...
 you-have-unsaved-changes-save-before = You have unsaved changes. Save before quitting?
@@ -596,6 +626,7 @@ cannot-start-directory-reader = cannot start directory reader
 ## crates/app-core/src/docs.rs
 
 the-file-is-damaged-error = The file is damaged: { $error }
+the-file-is-not-valid-utf = the file is not valid UTF-8 text, your version stays
 the-file-is-password-protected = The file is password-protected
 the-file-is-too-large-to = The file is too large to show here
 the-save-thread-is-not-running = the save thread is not running
@@ -1527,7 +1558,7 @@ and-n-more-notes =
        *[other] … and { $n } more notes
     }
 cannot-move-a-folder-into-itself = Cannot move a folder into itself
-cannot-move-error = Cannot move: { $error }
+cannot-move-name-error = Cannot move { $name }: { $error }
 could-not-edit = could not edit
 could-not-update-links-in-n =
     { $n ->
@@ -1535,7 +1566,13 @@ could-not-update-links-in-n =
        *[other] Could not update links in { $n } notes: { $list }
     }
 don-t-update = Don't update
+internal-error = internal error
 links-not-checked-still-indexing = Links not checked: still indexing
+moved-n-items =
+    { $n ->
+        [one] Moved { $n } item
+       *[other] Moved { $n } items
+    }
 moved-name-to-folder = Moved { $name } to { $folder }
 moving-name = Moving { $name }…
 n-links =
@@ -1547,6 +1584,7 @@ not-moved-the-workspace-changed-meanwhile = Not moved: the workspace changed mea
 opened-and-edited-meanwhile-its-file = opened and edited meanwhile; its file changed on disk
 read-only = read-only
 reading-the-notes = Reading the notes…
+renamed-from-to-to = Renamed { $from } to { $to }
 update = Update
 update-links = Update links
 update-links-in-n-notes =
@@ -1555,6 +1593,8 @@ update-links-in-n-notes =
        *[other] Update links in { $n } notes?
     }
 updated-links-in-notes = Updated { $links } in { $notes }
+waiting-until-the-index-has-read = Waiting until the index has read the last changes…
+waiting-until-the-links-of-the = Waiting until the links of the last move are updated…
 
 ## crates/app-core/src/sidebar/search_model.rs
 
@@ -1706,6 +1746,7 @@ no-native-file-dialog-available-using-2 = No native file dialog available; using
 no-system-font-for-script-installed = No system font for { $script } installed
 nothing-to-copy-the-note-is = Nothing to copy: the note is empty
 rescan = Rescan
+unsaved-text-could-not-be-kept = Unsaved text could not be kept.
 
 ## crates/ui-egui/src/collab.rs
 
@@ -1876,6 +1917,7 @@ move-to = Move to
 new-window = New window
 not-saved-to-a-folder-yet = Not saved to a folder yet (Ctrl+S)
 resize-the-panes = Resize the panes
+title-not-saved-any-more = { $title }, not saved any more
 title-shared-live = { $title }, shared live
 view-panel = { $view } panel
 
@@ -2708,12 +2750,10 @@ older-steps-discarded-the-file-was = Older steps discarded: the file was changed
 rebuilding-this-step = Rebuilding this step…
 redo-up-to-here = Redo up to here
 rename-back = Rename back
-renamed-from-to-to = Renamed { $from } to { $to }
 restore-from-trash = Restore from trash
 restore-the-note-to-this-step = Restore the note to this step (one new edit)
 restore-this-version = Restore this version
 restored-name = Restored { $name }
-restoring-from-the-trash = Restoring from the trash…
 someone-else-s-step-only-the = Someone else's step: only the host or its author can undo it
 timeline = Timeline
 undo-name-s-last-change = Undo { $name }'s last change
@@ -2788,6 +2828,7 @@ git-not-found-install-it-for = git not found: install it for branch and file sta
 git-unavailable = Git unavailable
 keep-mine = Keep mine
 keep-my-version-and-ignore-the = Keep my version and ignore the change on disk
+keep-my-version-undo-shows-the = Keep my version; undo shows the one on disk
 n-pages =
     { $n ->
         [one] { $n } page
@@ -2806,11 +2847,13 @@ n-uncommitted-changes =
 name-not-read = { $name } (not read)
 name-second-window = { $name } (second window)
 no-commits-yet = {" "}(no commits yet)
+no-messages-yet-2 = No messages yet.
+recent-messages = Recent messages
 reload-the-file-from-disk-and = Reload the file from disk and discard my changes
-save-again = Save again
 save-failed-retry = Save failed – retry
 scan-the-workspace-and-register-the = Scan the workspace and register the folders again
 switch-git-branch = Switch Git branch
+take-the-version-on-disk-undo = Take the version on disk; undo brings mine back
 this-file-changed-on-disk = This file changed on disk
 this-file-was-deleted-on-disk = This file was deleted on disk
 try-saving-again = Try saving again

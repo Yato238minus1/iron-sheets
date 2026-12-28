@@ -1171,6 +1171,23 @@ impl AppConfig {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_config_file_stays_a_link() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::at(t.path());
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        let (file, real) = (AppConfig::file(&dirs), t.path().join("dotfile.json"));
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        let (mut c, mut base, _) = AppConfig::load_with_base(&dirs);
+        for _ in 0..2 {
+            c.tab_width += 1;
+            c.save_merged(&dirs, &mut base).unwrap();
+            assert!(file.is_symlink() && real.is_file());
+            assert_eq!(AppConfig::load(&dirs).tab_width, c.tab_width);
+        }
+    }
+
     #[test]
     fn two_programs_on_one_config_file_keep_each_others_changes() {
         let t = tempfile::tempdir().unwrap();

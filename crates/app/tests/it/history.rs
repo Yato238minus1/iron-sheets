@@ -182,7 +182,7 @@ fn files_view_lists_a_rename_and_enter_renames_it_back() {
         s.journal.state == iron_sheets_app_core::change_history::LoadState::Ready
     });
     assert!(
-        h.query_by_label_contains("Renamed Old.md to New.md")
+        h.query_by_label_contains("· Renamed Old.md to New.md")
             .is_some()
     );
     shot(&mut h, "history_files");

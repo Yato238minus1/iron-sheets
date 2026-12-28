@@ -107,7 +107,11 @@ fn main() -> iron_sheets::RunResult {
         let reason = match &r {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(e.to_string()),
-            Err(panic) => Some(iron_sheets_core::crash::panic_text(panic.as_ref())),
+            Err(panic) => {
+                let why = iron_sheets_core::crash::panic_text(panic.as_ref());
+                let kept = iron_sheets::app::take_rescued();
+                Some(format!("{why}\n\n{kept}").trim_end().to_string())
+            }
         };
         if let Some(reason) = reason {
             iron_sheets::dialogs::show_stopped(&reason, &crash_log);

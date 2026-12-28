@@ -341,12 +341,14 @@ mod tests {
             error: false,
             until: now,
             action: None,
+            note: None,
         };
         let bad = StatusMsg {
             text: "boom".into(),
             error: true,
             until: now,
             action: None,
+            note: None,
         };
         assert_eq!(message_text(&ok), "saved");
         assert!(matches!(message_text(&ok), Cow::Borrowed(_)));

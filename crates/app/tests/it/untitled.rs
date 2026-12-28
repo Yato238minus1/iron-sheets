@@ -580,6 +580,26 @@ fn save_as_browse_result_saves_and_closes_the_prompt_or_reports_no_dialog() {
 }
 
 #[test]
+fn a_taken_name_from_the_system_dialog_is_refused_and_the_prompt_stays() {
+    let fx = Fx::new();
+    let mut h = open_save_prompt_indexed(&fx, "my text");
+    let taken = fx.notes().join("Welcome.md");
+    let before = std::fs::read_to_string(&taken).expect("read");
+    let pick = iron_sheets::dialogs::SavePick::To {
+        from: st(&mut h).tabs.tabs[0].path.clone(),
+        to: taken.clone(),
+        after: iron_sheets::dialogs::AfterSave::Nothing,
+    };
+    st(&mut h).dialogs.save_tx.send(pick).expect("send");
+    settle(&mut h);
+    assert_eq!(std::fs::read_to_string(&taken).expect("read"), before);
+    assert_eq!(active_text(&mut h), "my text");
+    assert!(dialog_is_save_prompt(&mut h), "waits for another name");
+    let said = st(&mut h).status.current().expect("a message");
+    assert!(said.error && said.text.contains("Welcome.md already exists"));
+}
+
+#[test]
 fn closing_an_untitled_note_with_text_asks_and_discard_deletes_the_file() {
     let fx = Fx::new();
     let mut h = start(&fx, vec![fx.notes()], 50);

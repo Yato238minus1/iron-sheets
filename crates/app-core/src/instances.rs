@@ -233,10 +233,7 @@ pub fn focused<U>(st: &mut AppState<U>) {
     if let Some(Ok(s)) = &st.link_server {
         s.prefer();
     }
-    let open: Vec<_> = st.docs.iter().map(|d| d.path.clone()).collect();
-    for p in open {
-        st.docs.verify(&p);
-    }
+    st.docs.verify_all();
     let name = st.workspace.name.clone();
     if st.instance.session_elsewhere
         && !st.instance.unread
