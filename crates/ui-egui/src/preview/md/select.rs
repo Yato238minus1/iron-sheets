@@ -1,7 +1,7 @@
 use super::layout::*;
 use crate::services::MathBitmap;
 use egui::epaint::text::Galley;
-use egui::{PointerButton, Pos2, Rect, Response, Ui, pos2, vec2};
+use egui::{Color32, PointerButton, Pos2, Rect, Response, Ui, pos2, vec2};
 use iron_sheets_md::model::*;
 use std::ops::Range;
 use std::sync::Arc;
@@ -125,9 +125,12 @@ pub fn seg_range(lo: Pos, hi: Pos, blk: usize, seg: usize) -> Option<Range<usize
     (a < b).then_some(a..b)
 }
 
-pub fn sel_rects<'a>(g: &'a Galley, r: &'a Range<usize>) -> impl Iterator<Item = Rect> + 'a {
+pub fn sel_rects<'a>(
+    g: &'a Galley,
+    r: &'a Range<usize>,
+) -> impl Iterator<Item = (usize, Rect)> + 'a {
     let mut base = 0usize;
-    g.rows.iter().filter_map(move |row| {
+    g.rows.iter().enumerate().filter_map(move |(i, row)| {
         let start = base;
         let n = row.char_count_including_newline().0;
         base += n;
@@ -136,11 +139,30 @@ pub fn sel_rects<'a>(g: &'a Galley, r: &'a Range<usize>) -> impl Iterator<Item =
             return None;
         }
         let x = |c: usize| row.pos.x + row.glyphs.get(c - start).map_or(row.size.x, |gl| gl.pos.x);
-        Some(Rect::from_min_max(
-            pos2(x(a), row.pos.y),
-            pos2(x(b), row.pos.y + row.size.y),
-        ))
+        let min = pos2(x(a), row.pos.y);
+        let max = pos2(x(b), row.pos.y + row.size.y);
+        Some((i, Rect::from_min_max(min, max)))
     })
+}
+
+pub fn selected(g: &Arc<Galley>, r: &Range<usize>, color: Color32) -> Arc<Galley> {
+    let mut out = g.clone();
+    let galley = Arc::make_mut(&mut out);
+    for (i, rect) in sel_rects(g, r) {
+        let row = &mut galley.rows[i];
+        let rect = rect.translate(-row.pos.to_vec2());
+        let visuals = &mut Arc::make_mut(&mut row.row).visuals;
+        let v = visuals.mesh.vertices.len() as u32;
+        visuals.mesh.add_colored_rect(rect, color);
+        let quad = visuals.mesh.indices.len() - 6;
+        visuals.mesh.indices.truncate(quad);
+        let at = visuals.glyph_index_start;
+        let corners = [v, v + 1, v + 2, v + 2, v + 1, v + 3];
+        visuals.mesh.indices.splice(at..at, corners);
+        visuals.glyph_index_start += corners.len();
+        visuals.mesh_bounds |= rect;
+    }
+    out
 }
 
 pub fn math_min(bx: f32, by: f32) -> Pos2 {

@@ -2078,6 +2078,7 @@ the-drawing-reader-stopped = das Lesen der Zeichnung wurde beendet
 defined-in-name = Definiert in { $name }
 name-is-part-of-typst-s = { $name } gehört zur Standardbibliothek von Typst
 no-definition-found = Keine Definition gefunden
+opening-path = { $path } wird geöffnet …
 path-is-outside-the-workspace = { $path } liegt außerhalb des Arbeitsbereichs
 
 ## crates/ui-egui/src/typst_ui/preview.rs
@@ -2350,9 +2351,7 @@ its-path-leaves-the-workspace-folder = sein Pfad verlässt den Arbeitsbereichsor
 no-home-folder = kein Home-Ordner
 not-supported-on-this-system = auf diesem System nicht unterstützt
 path-is-not-in-a-workspace = { $path } liegt in keinem Arbeitsbereichsordner
-show-folder = Ordner zeigen
 the-link-needs-a-workspace-folder = Der Link braucht einen Arbeitsbereichsordner namens { $root }: füge ihn hinzu und öffne den Link dann erneut
-the-linked-file-does-not-exist = Die verlinkte Datei gibt es hier nicht: { $path }
 the-worker-stopped = der Hintergrundprozess wurde beendet
 this-link-joins-a-live-share = Dieser Link tritt einer Live-Freigabe bei: dieser Build von iron sheets hat keine Live-Freigabe
 copy-iron-sheets-link = iron-sheets-Link kopieren

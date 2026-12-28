@@ -1205,10 +1205,14 @@ fn click_link(pc: &mut Pc, l: &LinkSpan, new_tab: bool) {
     }
 }
 
-fn highlight(ui: &egui::Ui, pc: &Pc, pos: Pos2, g: &Galley, seg: usize) {
-    let Some((lo, hi)) = pc.sel else { return };
-    if let Some(r) = select::seg_range(lo, hi, pc.cur, pc.seg_off + seg) {
-        for rect in select::sel_rects(g, &r) {
+fn selection(pc: &Pc, seg: usize) -> Option<Range<usize>> {
+    let (lo, hi) = pc.sel?;
+    select::seg_range(lo, hi, pc.cur, pc.seg_off + seg)
+}
+
+fn code_selection(ui: &egui::Ui, pc: &Pc, pos: Pos2, g: &Galley) {
+    if let Some(r) = selection(pc, 0) {
+        for (_, rect) in select::sel_rects(g, &r) {
             ui.painter()
                 .rect_filled(rect.translate(pos.to_vec2()), 0.0, pc.sel_color);
         }
@@ -1339,9 +1343,11 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
         );
         pc.hits.push((r, "kbd".into()));
     }
-    highlight(ui, pc, pos, &tb.galley, seg);
-    ui.painter()
-        .galley(pos, tb.galley.clone(), Color32::PLACEHOLDER);
+    let galley = match selection(pc, seg) {
+        Some(r) => select::selected(&tb.galley, &r, pc.sel_color),
+        None => tb.galley.clone(),
+    };
+    ui.painter().galley(pos, galley, Color32::PLACEHOLDER);
     let rect = Rect::from_min_size(pos, tb.size());
     let resp = (!tb.links.is_empty()).then(|| ui.interact(rect, id, Sense::hover()));
     let mut over_image = false;
@@ -2338,7 +2344,7 @@ fn paint_code(
                     ui.allocate_exact_size(vec2(text_w + 2.0 * CODE_PAD, body_h), Sense::hover());
                 plugin_under(ui, pc, rr.min);
                 let at = rr.min + vec2(CODE_PAD, CODE_PAD);
-                highlight(ui, pc, at, galley, 0);
+                code_selection(ui, pc, at, galley);
                 paint_code_text(ui, at, galley, lines);
                 find_marks(ui, pc, at, galley);
                 rr.min
@@ -2348,7 +2354,7 @@ fn paint_code(
     } else {
         plugin_under(ui, pc, r.min);
         let at = r.min + vec2(CODE_PAD, CODE_PAD);
-        highlight(ui, pc, at, galley, 0);
+        code_selection(ui, pc, at, galley);
         paint_code_text(ui, at, galley, lines);
         find_marks(ui, pc, at, galley);
     }

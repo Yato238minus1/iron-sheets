@@ -381,6 +381,7 @@ enum F {
     Math,
     Tag,
     Highlight,
+    HighlightCode,
     Keyword,
     Str,
     Number,
@@ -665,6 +666,9 @@ impl Formats {
         let mut hl = plain(style.text);
         hl.background = style.selection_bg;
         set(F::Highlight, hl);
+        let mut hl_code = code.clone();
+        hl_code.background = style.selection_bg;
+        set(F::HighlightCode, hl_code);
         set(F::Keyword, plain(style.keyword));
         set(F::Str, plain(style.string));
         set(F::Number, plain(style.number));
@@ -721,10 +725,15 @@ fn md_slot(tok: Tok) -> F {
         Tok::QuoteMark => F::Quote,
         Tok::Rule | Tok::Escape | Tok::TableSep | Tok::MarkupPunct => F::Marker,
         Tok::Html | Tok::FrontMatter => F::Comment,
+        Tok::HtmlTag => F::Keyword,
+        Tok::HtmlAttr => F::Func,
+        Tok::HtmlValue => F::Str,
+        Tok::HtmlEntity => F::Number,
         Tok::Comment => F::CommentItalic,
         Tok::Math => F::Math,
         Tok::Tag => F::Tag,
         Tok::Highlight => F::Highlight,
+        Tok::HighlightCode => F::HighlightCode,
     }
 }
 

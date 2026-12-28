@@ -41,7 +41,7 @@ fn open_doc(h: &mut H) {
 
 fn snapshot_pages(h: &mut H) -> Option<(usize, bool, usize)> {
     let st = &h.state_mut().app().state;
-    let id = st.tabs.active_tab()?.id;
+    let id = st.ui.typst_preview.doc_id(st.tabs.active_tab()?.id)?;
     st.typst
         .document(id)
         .map(|s| (s.pages.len(), s.ok, s.diagnostics.len()))
@@ -580,7 +580,11 @@ fn a_markdown_note_previews_through_typst_when_chosen() {
     );
     let diags: Vec<String> = {
         let st = &h.state_mut().app().state;
-        let id = st.tabs.active_tab().map(|t| t.id).expect("tab");
+        let id = st
+            .tabs
+            .active_tab()
+            .and_then(|t| st.ui.typst_preview.doc_id(t.id))
+            .expect("a document");
         st.typst
             .document(id)
             .map(|s| s.diagnostics.iter().map(|d| d.message.clone()).collect())

@@ -662,7 +662,7 @@ impl PdfPreview {
         let mut removed = Vec::new();
         let spots = &mut self.spots;
         self.tabs.retain(|id, st| {
-            let keep = open_tab_ids.contains(id);
+            let keep = open_tab_ids.contains(&(id & !EMBED_SLOT_BIT));
             if !keep {
                 removed.push(*id);
                 if let (Some(p), Some(vp)) = (st.shown.take(), st.last_viewport) {
@@ -681,9 +681,10 @@ impl PdfPreview {
         }
         if self.docs.len() > 8 {
             let embed_slots = &self.embed_slots;
-            let worker = &self.worker;
+            let (worker, tabs) = (&self.worker, &self.tabs);
             self.docs.retain(|p, _| {
                 let keep = open_paths.contains(&p.as_path())
+                    || tabs.values().any(|t| t.shown.as_ref() == Some(p))
                     || embed_slots.values().any(|(ep, _)| ep == p);
                 if !keep && let Some(w) = worker {
                     w.set_bytes(p, None);
@@ -897,15 +898,45 @@ impl PdfPreview {
         self.show_with(ui, state, tab_index, None);
     }
 
+    pub fn adopt(
+        &mut self,
+        tab: u64,
+        path: &Path,
+        at: iron_sheets_core::workspace::PdfView,
+        thumbs: bool,
+    ) {
+        let st = self.tabs.entry(tab).or_default();
+        st.shown = Some(path.to_path_buf());
+        st.zoom = at.zoom;
+        st.dark_invert = at.invert;
+        st.show_thumbs = thumbs;
+        st.pending_offset = None;
+        st.pending_pos = Some(at.page);
+        st.pending_x = Some(at.x);
+    }
+
+    pub fn shows_thumbs(&self, tab: u64) -> bool {
+        self.tabs.get(&tab).is_some_and(|t| t.show_thumbs)
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        if self.docs.remove(path).is_some()
+            && let Some(w) = &self.worker
+        {
+            w.set_bytes(path, None);
+        }
+    }
+
     pub fn show_memory(
         &mut self,
         ui: &mut egui::Ui,
         state: &mut AppState,
         tab_index: usize,
+        path: &Path,
         pdf: MemoryPdf,
         sync: &mut SyncIo,
     ) {
-        self.show_with(ui, state, tab_index, Some((pdf, sync)));
+        self.show_with(ui, state, tab_index, Some((path, pdf, sync)));
     }
 
     fn show_with(
@@ -913,7 +944,7 @@ impl PdfPreview {
         ui: &mut egui::Ui,
         state: &mut AppState,
         tab_index: usize,
-        mut memory: Option<(MemoryPdf, &mut SyncIo)>,
+        memory: Option<(&Path, MemoryPdf, &mut SyncIo)>,
     ) {
         let (tab_id, path, is_active, pending_pdf, saved) = {
             let Some(tab) = state.tabs.tabs.get_mut(tab_index) else {
@@ -921,12 +952,15 @@ impl PdfPreview {
             };
             (
                 tab.id,
-                tab.path.clone(),
+                memory
+                    .as_ref()
+                    .map_or_else(|| tab.path.clone(), |m| m.0.to_path_buf()),
                 state.tabs.active == Some(tab_index),
                 tab.pending_pdf.take(),
                 tab.pdf,
             )
         };
+        let mut memory = memory.map(|(_, pdf, sync)| (pdf, sync));
         let modal_open =
             state.settings.open || state.palette.open || state.dialogs.current.is_some();
         let version_key = match &memory {
@@ -1154,6 +1188,11 @@ impl PdfPreview {
                             #[cfg(feature = "collab")]
                             talk: &mut talk,
                         };
+                        let again = ui.ctx().will_discard().then_some((
+                            tab_st.pending_offset,
+                            tab_st.pending_pos,
+                            tab_st.pending_x,
+                        ));
                         show_ready_pdf(
                             ui,
                             tab_id,
@@ -1171,6 +1210,11 @@ impl PdfPreview {
                             &mut copy_sel_link,
                             &mut extra,
                         );
+                        if let Some((offset, pos, x)) = again {
+                            tab_st.pending_offset = offset;
+                            tab_st.pending_pos = pos;
+                            tab_st.pending_x = x;
+                        }
                     }
                 }
                 _ => {}
@@ -1271,7 +1315,8 @@ fn toolbar(
     (copy_page_link, copy_sel_link): (&mut bool, &mut bool),
     professional: bool,
 ) {
-    let compact = tab_st.bar_w > ui.available_width();
+    let avail = ui.available_width();
+    let compact = tab_st.bar_w > avail;
     ui.horizontal(|ui| {
         ui.add_space(4.0);
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1464,7 +1509,7 @@ fn toolbar(
                 .on_hover_text(tr("Open in the default app"))
                 .clicked();
             tab_st.bar_w = ui.min_rect().width();
-            if tab_st.bar_w > ui.max_rect().width() {
+            if tab_st.bar_w > avail {
                 ui.ctx().request_discard("pdf toolbar overflow");
             }
         }
@@ -2744,6 +2789,24 @@ fn draw_failed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_shown_for_another_file_is_not_pruned() {
+        let mut p = PdfPreview::default();
+        for i in 0..10 {
+            let path = PathBuf::from(format!("{i}.typ"));
+            p.docs.insert(path, PdfDoc::new((1, None), 1));
+        }
+        p.tabs.insert(
+            7,
+            PdfTabState {
+                shown: Some("3.typ".into()),
+                ..PdfTabState::default()
+            },
+        );
+        p.prune_tabs(&[7], &[Path::new("chapter.typ")]);
+        assert_eq!(p.docs.keys().collect::<Vec<_>>(), [Path::new("3.typ")]);
+    }
 
     #[test]
     fn no_text_needs_every_page_read() {

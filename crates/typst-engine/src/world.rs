@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use ecow::eco_format;
 use parking_lot::Mutex;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
@@ -50,7 +50,8 @@ pub struct DocWorld {
     fonts: Arc<Fonts>,
     main: FileId,
     main_source: Source,
-    focus: Option<Source>,
+    overlays: Arc<FxHashMap<FileId, Source>>,
+    read: Mutex<FxHashSet<FileId>>,
     root: Option<FsRoot>,
     files: Arc<DocFiles>,
     epoch: u64,
@@ -72,7 +73,8 @@ impl DocWorld {
             fonts,
             main: main_source.id(),
             main_source,
-            focus: None,
+            overlays: Arc::default(),
+            read: Mutex::default(),
             root: root.map(FsRoot::new),
             files,
             epoch,
@@ -87,7 +89,8 @@ impl DocWorld {
             fonts: self.fonts.clone(),
             main: self.main,
             main_source: Source::new(self.main, text),
-            focus: self.focus.clone(),
+            overlays: self.overlays.clone(),
+            read: Mutex::default(),
             root: self.root.clone(),
             files: self.files.clone(),
             epoch: self.epoch,
@@ -100,17 +103,16 @@ impl DocWorld {
         &self.main_source
     }
 
-    pub fn with_focus(mut self, focus: Option<Source>) -> Self {
-        self.focus = focus.filter(|f| f.id() != self.main);
+    pub fn with_overlays(mut self, overlays: FxHashMap<FileId, Source>) -> Self {
+        self.overlays = Arc::new(overlays);
         self
     }
 
-    pub fn focus_source(&self) -> &Source {
-        self.focus.as_ref().unwrap_or(&self.main_source)
-    }
-
-    fn focused(&self, id: FileId) -> Option<&Source> {
-        self.focus.as_ref().filter(|f| f.id() == id)
+    pub fn files_read(&self) -> Vec<FileId> {
+        std::iter::once(self.main)
+            .chain(self.read.lock().iter().copied())
+            .filter(|id| matches!(id.root(), VirtualRoot::Project))
+            .collect()
     }
 
     pub fn display_path(&self, id: FileId) -> PathBuf {
@@ -137,7 +139,7 @@ impl DocWorld {
             return SourceTarget::Nothing;
         };
         let (line, column) = (line as u32, column as u32);
-        if id == self.focus_source().id() {
+        if id == self.main {
             return SourceTarget::Main { line, column };
         }
         match (id.root(), &self.root) {
@@ -232,7 +234,8 @@ impl World for DocWorld {
         if id == self.main {
             return Ok(self.main_source.clone());
         }
-        if let Some(f) = self.focused(id) {
+        self.read.lock().insert(id);
+        if let Some(f) = self.overlays.get(&id) {
             return Ok(f.clone());
         }
         let mut slots = self.files.slots.lock();
@@ -259,7 +262,8 @@ impl World for DocWorld {
         if id == self.main {
             return Ok(Bytes::from_string(self.main_source.clone()));
         }
-        if let Some(f) = self.focused(id) {
+        self.read.lock().insert(id);
+        if let Some(f) = self.overlays.get(&id) {
             return Ok(Bytes::from_string(f.clone()));
         }
         let mut slots = self.files.slots.lock();
@@ -375,5 +379,38 @@ impl World for MathWorld {
 
     fn today(&self, _: Option<Duration>) -> Option<Datetime> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_world_keeps_its_reads_when_another_one_moves_the_epoch() {
+        let dir = std::env::temp_dir().join(format!("is-world-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(dir.join("a.typ"), "a").expect("write");
+        let id = |name: &str| {
+            let path = VirtualPath::virtualize(&dir, &dir.join(name)).expect("path");
+            RootedPath::new(VirtualRoot::Project, path).intern()
+        };
+        let shared = Arc::new(Shared::new());
+        let files = Arc::new(DocFiles::default());
+        let world = |epoch: u64| {
+            let main = Source::new(id("main.typ"), String::new());
+            let (shared, fonts) = (shared.clone(), shared.fonts());
+            DocWorld::new(shared, fonts, main, Some(dir.clone()), files.clone(), epoch)
+        };
+        let (first, second) = (world(1), world(2));
+        assert!(first.source(id("a.typ")).is_ok());
+        assert!(second.source(id("a.typ")).is_ok());
+        assert!(first.files_read().contains(&id("a.typ")));
+        assert_eq!(
+            world(2).files_read(),
+            [id("main.typ")],
+            "nobody else's reads"
+        );
+        fs::remove_dir_all(&dir).ok();
     }
 }

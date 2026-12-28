@@ -1,3 +1,4 @@
+use super::html::{entity, tag_end};
 use super::{Hl, SPECIAL, State, Tok, combine, is_alnum_or_high, is_ws};
 
 struct Memo {
@@ -151,6 +152,14 @@ impl Hl<'_, '_> {
                 b'#' => self.tag(i, s, e, base),
                 b'%' => self.percent_comment(i, e, base),
                 b'h' => self.bare_url(i, s, e, base),
+                b'&' => match entity(b, i, e) {
+                    Some(end) => {
+                        self.emit(i, base);
+                        self.emit(end, Tok::HtmlEntity);
+                        end
+                    }
+                    None => i + 1,
+                },
                 b'|' => {
                     if self.in_table {
                         self.emit(i, base);
@@ -183,7 +192,7 @@ impl Hl<'_, '_> {
         match self.code_closer(i + n, n, e, fail) {
             Some(q) => {
                 self.emit(i, base);
-                self.emit(q + n, Tok::Code);
+                self.emit(q + n, combine(base, Tok::Code));
                 q + n
             }
             None => i + n,
@@ -291,24 +300,28 @@ impl Hl<'_, '_> {
         if !(nx.is_ascii_alphabetic() || nx == b'/' || nx == b'!') || *gt_fail {
             return i + 1;
         }
-        match memchr::memchr(b'>', &b[i..(i + 1024).min(e)]) {
-            Some(p) => {
-                let q = i + p + 1;
-                let tag = &b[i..q];
-                let url = (tag.starts_with(b"<http") || tag.starts_with(b"<mailto:"))
-                    && !tag.iter().any(|&c| is_ws(c));
-                let tok = if url { Tok::LinkUrl } else { Tok::Html };
-                self.emit(i, base);
-                self.emit(q, tok);
-                q
-            }
-            None => {
-                if memchr::memchr(b'>', &b[i..e]).is_none() {
-                    *gt_fail = true;
+        let limit = (i + 1024).min(e);
+        let Some(p) = memchr::memchr(b'>', &b[i..limit]) else {
+            if memchr::memchr(b'>', &b[i..e]).is_none() {
+                *gt_fail = true;
+                let opens = base == Tok::Text && e == self.line_end && !self.in_table;
+                if opens && nx.is_ascii_alphabetic() && self.open_html_tag(i, e) {
+                    return e;
                 }
-                i + 1
             }
+            return i + 1;
+        };
+        let end = i + p + 1;
+        self.emit(i, base);
+        let url = (b[i..end].starts_with(b"<http") || b[i..end].starts_with(b"<mailto:"))
+            && !b[i..end].iter().any(|&c| is_ws(c));
+        if url || nx == b'!' {
+            self.emit(end, if url { Tok::LinkUrl } else { Tok::Html });
+            return end;
         }
+        let end = tag_end(b, i, limit, None).unwrap_or(end);
+        self.html_tag(i, end);
+        end
     }
 
     fn math(&mut self, i: usize, e: usize, base: Tok) -> usize {

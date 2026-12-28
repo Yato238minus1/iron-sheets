@@ -91,24 +91,11 @@ fn open<U>(st: &mut AppState<U>, url: &str) -> Option<Command> {
             );
             None
         }
-        Err(Unresolved::NoFile(p)) => {
-            let shown = p.display().to_string();
-            let action = p.ancestors().skip(1).find(|a| a.is_dir()).map(|d| {
-                (
-                    tr("Show folder"),
-                    Command::RevealInFileManager(d.to_path_buf()),
-                )
-            });
-            st.notify(
-                fill(
-                    tr("The linked file does not exist here: {path}"),
-                    &[("path", &shown)],
-                ),
-                action,
-                12,
-            );
-            None
-        }
+        Err(Unresolved::NoFile(path)) => Some(Command::OpenPath {
+            path,
+            new_tab: true,
+            line: link.line.map(|l| l - 1),
+        }),
     }
 }
 
@@ -659,19 +646,13 @@ mod tests {
         let n = st.notice.take().expect("notice");
         assert!(n.text.contains("Work"), "{}", n.text);
         assert!(matches!(n.action, Some((_, Command::AddRootDialog))));
-        assert!(
+        assert!(matches!(
             open(
                 &mut st,
                 &mut clip,
-                "iron-sheets://open?root=Notes&path=gone.md"
-            )
-            .is_none()
-        );
-        let n = st.notice.take().expect("notice");
-        assert!(n.text.contains("gone.md"), "{}", n.text);
-        assert!(matches!(
-            n.action,
-            Some((_, Command::RevealInFileManager(_)))
+                "iron-sheets://open?root=Notes&path=gone.md&line=3"
+            ),
+            Some(Command::OpenPath { path, new_tab: true, line: Some(2) }) if path.ends_with("gone.md")
         ));
         assert!(
             open(

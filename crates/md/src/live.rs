@@ -162,7 +162,7 @@ fn marks_with(line: &str, toks: &[(u32, Tok)], html: bool, out: &mut Vec<(Range<
                     push(r, Mark::Hide);
                 }
             }
-            Tok::Code => {
+            Tok::Code | Tok::HighlightCode => {
                 let s = &b[r.clone()];
                 let open = s.iter().take_while(|&&c| c == b'`').count();
                 let close = s.iter().rev().take_while(|&&c| c == b'`').count();
@@ -199,10 +199,12 @@ fn marks_with(line: &str, toks: &[(u32, Tok)], html: bool, out: &mut Vec<(Range<
             Tok::Rule => push(r, Mark::Glyph('─')),
             Tok::Escape if r.len() > 1 => push(r.start..r.start + 1, Mark::Hide),
             Tok::Html if html => {
-                let mut at = r.start;
-                while let Some((tag, len)) = crate::html::parse_tag(&line[at..r.end]) {
-                    let t = at..at + len;
-                    at = t.end;
+                for p in memchr::memchr_iter(b'<', &b[r.clone()]) {
+                    let open = r.start + p;
+                    let Some((tag, len)) = crate::html::parse_tag(&line[open..]) else {
+                        continue;
+                    };
+                    let t = open..open + len;
                     let Some(style) = crate::html::inline_style(&tag.name) else {
                         continue;
                     };

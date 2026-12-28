@@ -184,6 +184,17 @@ impl Prefetch {
         self.shared.wake.notify_one();
     }
 
+    pub fn is_ready(&self, path: &Path) -> bool {
+        self.has(path)
+            || self
+                .shared
+                .cache
+                .lock()
+                .open_results
+                .iter()
+                .any(|(p, _)| p == path)
+    }
+
     pub fn set_open_paused(&self, paused: bool) {
         let mut q = self.shared.queue.lock();
         q.open_paused = paused;

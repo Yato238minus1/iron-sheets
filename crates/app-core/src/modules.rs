@@ -75,19 +75,19 @@ pub fn skipped(tok: Tok) -> bool {
     matches!(
         tok,
         Tok::Code
+            | Tok::HighlightCode
             | Tok::CodeFence
             | Tok::CodeBlock
             | Tok::LinkUrl
             | Tok::WikiLink
             | Tok::Image
-            | Tok::Html
             | Tok::Math
             | Tok::Tag
             | Tok::FrontMatter
             | Tok::Footnote
             | Tok::Escape
             | Tok::Comment
-    )
+    ) || tok.is_html()
 }
 
 pub fn skip_ranges(

@@ -162,6 +162,8 @@ pub struct DocSnapshot {
     pub pages: Vec<[f32; 2]>,
     pub diagnostics: Vec<Diagnostic>,
     pub anchors: Vec<Anchor>,
+    pub files: Arc<FxHashMap<PathBuf, Vec<Anchor>>>,
+    pub no_main: bool,
     pub compile_ms: f32,
 }
 
@@ -173,6 +175,19 @@ pub struct Diagnostic {
     pub file: Option<PathBuf>,
     pub line: u32,
     pub column: u32,
+}
+
+impl Diagnostic {
+    fn plain(message: String) -> Diagnostic {
+        Diagnostic {
+            error: true,
+            message,
+            hints: Vec::new(),
+            file: None,
+            line: 0,
+            column: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -289,7 +304,7 @@ struct DocEntry {
     snapshot: Option<Arc<DocSnapshot>>,
     good: Option<Arc<Good>>,
     files: Arc<DocFiles>,
-    sources: [Option<typst::syntax::Source>; 2],
+    sources: FxHashMap<typst::syntax::FileId, typst::syntax::Source>,
     epoch: u64,
     fonts_gen: u64,
 }
@@ -297,6 +312,7 @@ struct DocEntry {
 enum Action {
     Jump {
         id: DocId,
+        click: u64,
         page: u32,
         x: f32,
         y: f32,
@@ -323,7 +339,8 @@ struct Docs {
     page_queue: VecDeque<PageKey>,
     page_failed: FxHashSet<(PageKey, u64)>,
     actions: VecDeque<Action>,
-    jumps: FxHashMap<DocId, SourceTarget>,
+    jumps: FxHashMap<DocId, (u64, SourceTarget)>,
+    clicks: u64,
     exports: FxHashMap<DocId, Result<PathBuf, String>>,
     pdfs: FxHashMap<DocId, PdfBytes>,
     pdf_pending: FxHashSet<DocId>,
@@ -367,6 +384,7 @@ struct Inner {
     cv_math: Condvar,
     evict_counter: AtomicUsize,
     html_compiles: AtomicUsize,
+    compiles: AtomicUsize,
 }
 
 impl Inner {
@@ -496,6 +514,7 @@ impl Engine {
                     page_failed: FxHashSet::default(),
                     actions: VecDeque::new(),
                     jumps: FxHashMap::default(),
+                    clicks: 0,
                     exports: FxHashMap::default(),
                     pdfs: FxHashMap::default(),
                     pdf_pending: FxHashSet::default(),
@@ -516,6 +535,7 @@ impl Engine {
                 cv_math: Condvar::new(),
                 evict_counter: AtomicUsize::new(0),
                 html_compiles: AtomicUsize::new(0),
+                compiles: AtomicUsize::new(0),
             }),
         }
     }
@@ -637,24 +657,24 @@ impl Engine {
         text: String,
         version: u64,
     ) {
-        self.set_document_focus(id, path, root, text, version, None);
+        self.set_document_files(id, path, root, Some(text), version, Vec::new());
     }
 
-    pub fn set_document_focus(
+    pub fn set_document_files(
         &self,
         id: DocId,
         path: Option<PathBuf>,
         root: Option<PathBuf>,
-        text: String,
+        text: Option<String>,
         version: u64,
-        focus: Option<(PathBuf, String)>,
+        files: Vec<(PathBuf, String)>,
     ) {
         let input = Arc::new(Input {
             path,
             root,
             text,
             version,
-            focus,
+            files,
         });
         {
             let mut docs = self.inner.docs.lock();
@@ -671,7 +691,7 @@ impl Engine {
                 snapshot: None,
                 good: None,
                 files: Arc::new(DocFiles::default()),
-                sources: [None, None],
+                sources: FxHashMap::default(),
                 epoch: 0,
                 fonts_gen: 0,
             });
@@ -751,19 +771,29 @@ impl Engine {
         }
     }
 
-    pub fn jump_from_click(&self, id: DocId, page: u32, x_pt: f32, y_pt: f32) {
-        self.inner.docs.lock().actions.push_back(Action::Jump {
+    pub fn jump_from_click(&self, id: DocId, page: u32, x_pt: f32, y_pt: f32) -> u64 {
+        let mut docs = self.inner.docs.lock();
+        docs.clicks += 1;
+        let click = docs.clicks;
+        docs.actions.push_back(Action::Jump {
             id,
+            click,
             page,
             x: x_pt,
             y: y_pt,
         });
+        drop(docs);
         self.start_render();
         self.inner.cv_render.notify_one();
+        click
     }
 
-    pub fn take_jump(&self, id: DocId) -> Option<SourceTarget> {
-        self.inner.docs.lock().jumps.remove(&id)
+    pub fn take_jump(&self, id: DocId, click: u64) -> Option<SourceTarget> {
+        let mut docs = self.inner.docs.lock();
+        if docs.jumps.get(&id)?.0 != click {
+            return None;
+        }
+        docs.jumps.remove(&id).map(|j| j.1)
     }
 
     pub fn ide(&self, id: DocId, req: IdeRequest) {
@@ -808,6 +838,11 @@ impl Engine {
             .push_back(Action::Export { id, out, format });
         self.start_render();
         self.inner.cv_render.notify_one();
+    }
+
+    #[doc(hidden)]
+    pub fn compiles(&self) -> usize {
+        self.inner.compiles.load(Ordering::Relaxed)
     }
 
     #[doc(hidden)]

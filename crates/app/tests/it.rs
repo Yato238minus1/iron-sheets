@@ -29,6 +29,8 @@ mod calendar;
 mod caret_anim;
 #[path = "it/caret_width.rs"]
 mod caret_width;
+#[path = "it/code_marks.rs"]
+mod code_marks;
 #[cfg(feature = "codehl")]
 #[path = "it/codehl.rs"]
 mod codehl;
