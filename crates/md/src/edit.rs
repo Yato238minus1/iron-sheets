@@ -769,6 +769,79 @@ pub fn link_paste(text: &str, sel: Range<usize>, paste: &str) -> Option<String> 
     })
 }
 
+pub fn paste_in_item(text: &str, sel: Range<usize>, paste: &str) -> Option<String> {
+    let (ls, le) = (line_start(text, sel.start), line_end(text, sel.end));
+    let item = parse_line(text, ls, le);
+    let marker = item.marker?;
+    let (head, rest) = match paste.split_once('\n') {
+        Some((head, rest)) => (head, Some(rest)),
+        None => (paste, None),
+    };
+    let first = parse_line(head, 0, head.len());
+    let (start, from) = match (marker, first.marker?) {
+        (Marker::Bullet(_), Marker::Bullet(_)) => (0, 0),
+        (Marker::Ordered { num, .. }, Marker::Ordered { num: n, .. }) if n == 1 || n == num => {
+            (num, n)
+        }
+        _ => return None,
+    };
+    let before = text.get(item.marker_end..sel.start).unwrap_or("");
+    let to_end = text.get(sel.end..le)?.trim().is_empty();
+    let at_text = !before.is_empty() && sel.start <= item.content;
+    if first.quoted || !at_text || !to_end || is_rule(head) {
+        return None;
+    }
+    let head_from = match before.trim() {
+        "" => skip_blank(head.as_bytes(), first.marker_end, head.len()),
+        b if b.ends_with(']') && !head[..first.content].contains(['x', 'X']) => first.content,
+        _ => return None,
+    };
+    let (own, lead) = (&head[..first.marker_start], &text[ls..item.marker_start]);
+    let mut out = head[head_from..].to_owned();
+    let mut pad =
+        (item.marker_end - item.marker_start).saturating_sub(first.marker_end - first.marker_start);
+    let mut nth = Some(1);
+    for l in rest.into_iter().flat_map(|r| r.split('\n')) {
+        out.push('\n');
+        if l.is_empty() {
+            out.push_str(lead.trim_end());
+            continue;
+        }
+        out.push_str(lead);
+        let l = l.strip_prefix(own).unwrap_or(l);
+        if l.starts_with([' ', '\t']) {
+            out.extend(std::iter::repeat_n(' ', pad));
+            out.push_str(l);
+            continue;
+        }
+        let p = parse_line(l, 0, l.len());
+        let new = nth
+            .filter(|_| !p.quoted)
+            .and_then(|k| match (marker, p.marker?) {
+                (Marker::Bullet(c), Marker::Bullet(_)) if !is_rule(l) => {
+                    Some((c as char).to_string())
+                }
+                (Marker::Ordered { delim, .. }, Marker::Ordered { num, .. }) if num == from + k => {
+                    Some(format!("{}{}", start.saturating_add(k), delim as char))
+                }
+                _ => None,
+            });
+        nth = nth.filter(|_| new.is_some()).map(|k| k + 1);
+        let new = new.unwrap_or_else(|| l[..p.marker_end].to_owned());
+        pad = new.len().saturating_sub(p.marker_end);
+        out.push_str(&new);
+        out.push_str(&l[p.marker_end..]);
+    }
+    Some(out)
+}
+
+fn is_rule(line: &str) -> bool {
+    let mut marks = line.bytes().filter(|b| !b.is_ascii_whitespace());
+    marks.next().is_some_and(|c| {
+        matches!(c, b'-' | b'*' | b'_') && marks.clone().count() >= 2 && marks.all(|b| b == c)
+    })
+}
+
 pub fn paste_on_line(text: &str, sel: Range<usize>, paste: &str) -> Option<String> {
     if !block_start(paste) {
         return None;

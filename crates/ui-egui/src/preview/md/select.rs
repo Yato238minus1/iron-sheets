@@ -203,36 +203,10 @@ pub fn glyph_text<'a>(bm: &'a MathBitmap, r: &Range<usize>) -> Option<&'a str> {
 }
 
 pub fn word_range(text: &str, ch: usize) -> Range<usize> {
-    let class = |c: char| {
-        if c.is_alphanumeric() || c == '_' {
-            0
-        } else if c.is_whitespace() {
-            1
-        } else {
-            2
-        }
-    };
-    let n = text.chars().count();
-    if n == 0 {
-        return 0..0;
-    }
-    let target = ch.min(n - 1);
-    let (mut start, mut end) = (0, n);
-    let mut hit = false;
-    let mut k_prev = u8::MAX;
-    for (i, c) in text.chars().enumerate() {
-        let k = class(c);
-        if k != k_prev {
-            if hit {
-                end = i;
-                break;
-            }
-            start = i;
-        }
-        k_prev = k;
-        hit |= i == target;
-    }
-    start..end
+    let at = (text.char_indices().nth(ch)).map_or(text.len(), |(i, _)| i);
+    let w = iron_sheets_app_core::editor::motion::word_at(text, at);
+    let start = text[..w.start].chars().count();
+    start..start + text[w].chars().count()
 }
 
 pub fn slice_text(text: &str, slots: &[Slot], r: &Range<usize>) -> String {
@@ -333,6 +307,10 @@ pub fn selected_text(
 ) -> String {
     let (lo, hi) = sel.ordered();
     let mut out = String::new();
+    let last = hi.blk.min(doc.blocks.len().saturating_sub(1));
+    let depths = (doc.blocks.get(lo.blk..=last).unwrap_or_default().iter())
+        .map(|b| b.containers.iter().filter(|c| is_item(c)).count());
+    let level = depths.filter(|&n| n > 0).min().filter(|_| lo.blk < last);
     for i in lo.blk..=hi.blk.min(doc.blocks.len().saturating_sub(1)) {
         let Some(b) = doc.blocks.get(i) else { break };
         let l = if i == lo.blk || i == hi.blk || matches!(b.kind, BlockKind::Embed { .. }) {
@@ -367,19 +345,58 @@ pub fn selected_text(
             s
         };
         if !t.is_empty() {
+            let goes_on = i > lo.blk && b.continues_line_of(&doc.blocks[i - 1]);
+            let (marker, indent) = level.map(|n| item_lead(b, n - 1)).unwrap_or_default();
             if !out.is_empty() {
-                out.push_str(if i > 0 && b.continues_line_of(&doc.blocks[i - 1]) {
+                out.push_str(if goes_on {
                     ""
-                } else if b.spacing == Spacing::None {
+                } else if matches!(b.spacing, Spacing::None | Spacing::Tight) {
                     "\n"
                 } else {
                     "\n\n"
                 });
             }
-            out.push_str(&t);
+            if !goes_on {
+                out.push_str(if out.is_empty() {
+                    marker.trim_start()
+                } else {
+                    &marker
+                });
+            }
+            out.push_str(&t.replace('\n', &format!("\n{indent}")));
         }
     }
     out
+}
+
+fn is_item(c: &Container) -> bool {
+    matches!(c.kind, ContainerKind::ListItem { .. })
+}
+
+fn item_lead(b: &Block, skip: usize) -> (String, String) {
+    let (mut lead, mut indent) = (String::new(), String::new());
+    for c in b.containers.iter().filter(|c| is_item(c)).skip(skip) {
+        let ContainerKind::ListItem {
+            ordered,
+            bullet,
+            task,
+            ..
+        } = &c.kind
+        else {
+            continue;
+        };
+        let marker = match ordered {
+            Some(n) => format!("{n}. "),
+            None => format!("{} ", *bullet as char),
+        };
+        let blank = " ".repeat(marker.len());
+        indent.push_str(&blank);
+        lead.push_str(if c.first { &marker } else { &blank });
+        if let Some(t) = task.as_ref().filter(|_| c.first) {
+            lead.push_str(if t.checked { "[x] " } else { "[ ] " });
+        }
+    }
+    (lead, indent)
 }
 
 pub struct Geo<'a> {
@@ -576,6 +593,38 @@ mod tests {
         assert_eq!(match_block(&starts, &ms, 5), None);
     }
 
+    #[test]
+    fn a_copied_list_stays_the_list_it_was() {
+        let copied = |text: &str| {
+            let doc = iron_sheets_md::parse(text);
+            let sel = Sel {
+                anchor: p(0, 0, 0),
+                cursor: p(doc.blocks.len() - 1, 0, usize::MAX),
+            };
+            selected_text(&doc, &sel, |_| None)
+        };
+        for text in [
+            "para\n\n- first\n- second\n  - third\n\nend",
+            "- first\n\n- second",
+            "1. one\n2. two\n   - [x] three\n   - [ ] four",
+        ] {
+            assert_eq!(copied(text), text);
+        }
+        let part = |text: &str, a: usize| {
+            let doc = iron_sheets_md::parse(text);
+            let sel = Sel {
+                anchor: p(a, 0, 0),
+                cursor: p(doc.blocks.len() - 1, 0, usize::MAX),
+            };
+            selected_text(&doc, &sel, |_| None)
+        };
+        let nested = "- a\n  - b\n  - c";
+        assert_eq!(part(nested, 1), "- b\n- c", "from the inner list only");
+        assert_eq!(part(nested, 2), "c", "one item is its text");
+        let wide = "10. a\n\n    more\n\n11. b";
+        assert_eq!(part(wide, 1), "more\n\n11. b", "no indented code");
+    }
+
     fn p(blk: usize, seg: usize, ch: usize) -> Pos {
         Pos { blk, seg, ch }
     }
@@ -599,7 +648,8 @@ mod tests {
     #[test]
     fn words() {
         assert_eq!(word_range("hello big_world!", 7), 6..15);
-        assert_eq!(word_range("hello big", 5), 5..6);
+        assert_eq!(word_range("hello big", 5), 0..5, "its right side");
+        assert_eq!(word_range("é, x", 3), 3..4);
         assert_eq!(word_range("ab", 99), 0..2);
         assert_eq!(word_range("", 0), 0..0);
     }

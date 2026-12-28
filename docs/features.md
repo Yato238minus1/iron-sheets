@@ -1659,3 +1659,24 @@ Measured headless with `crates/app/tests/perf/pdf_perf.rs` (`--profile perf`, fi
   pointer is on it. Neither is asked for again until Retry, another zoom (drawing only) or a new version of the file. Retry reads the file from the disk again.
 
 What is left: [issues/ui-pdf-pictures-export-gaps.md](issues/ui-pdf-pictures-export-gaps.md).
+
+## A day of writing (2026-12-27)
+
+- Completion lists (wiki links and tags, math, Typst, D2) open above the line when less than 300 px are free below it and
+  there is more room above, and are never higher than the free side, down to a window 300 px high. Before, at the end of a note they covered the line being written and the status bar
+  (`writing_day::a_completion_list_never_covers_the_line_being_written`).
+- A find match is marked on every row it stands on. A match at the start of a wrapped row was an empty mark at the end of
+  the row above (`writing_day::a_find_hit_is_marked_where_its_words_stand_when_the_line_wraps`).
+- A double-click selects one word, wherever on the word it lands, also in the preview; its first and last letter took the
+  space or the next word along (`writing_day::a_double_click_on_any_part_of_a_word_selects_that_word`).
+- List items pasted into an empty list item continue the list (`writing_day::list_items_pasted_into_a_new_item_join_its_list`).
+- Tab in a table row that is still short goes to its missing cell instead of adding a row.
+- Several list items copied from the preview are a list in the plain text too (markers, numbers, task boxes, nesting,
+  empty lines only where the list has them), so pasted into a note they are the list they were. One item is only its text.
+- Typst completion: names that begin as typed (upper or lower case) come first, the shorter one before the longer one
+  (`#te`: `text` before `terms`; `al`: `alpha` before `Alpha`).
+- Measured with a 3,700-word Markdown note and a 23-page Typst note (perf profile, headless, without the graphics card,
+  medians of 5 alternating runs, the same before and after these changes): a key takes 0.3-0.7 ms in Source and Live,
+  0.9-1.2 ms in Split with the Markdown preview in the same frame, 0.7-1.1 ms in a Typst note; 200 pasted lines 0.7-2.0 ms;
+  longest frame 7.8 ms (zoom in Split). A Typst note is compiled anew about 63 ms after a key, of which 60 ms are the
+  pause the preview waits for by design (`DEBOUNCE`).

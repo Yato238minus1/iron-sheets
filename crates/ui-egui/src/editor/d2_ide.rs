@@ -1,7 +1,7 @@
 use super::{EditorFrame, cursor_range};
 use crate::preview::markdown::D2Files as _;
 use crate::state::AppState;
-use egui::{Color32, Id, Key, Modifiers, Pos2, Rect, Ui};
+use egui::{Color32, Id, Key, Modifiers, Rect, Ui};
 use iron_sheets_app_core::d2::{self, Item, Opener, Problem};
 use iron_sheets_core::FileKind;
 use iron_sheets_core::index::Index;
@@ -555,11 +555,8 @@ impl D2Ide {
         let moved = std::mem::take(&mut self.moved);
         let mut clicked = None;
         let (list, sel) = (self.list.as_ref()?, self.sel);
-        let area = egui::Area::new(Id::NULL.with("d2_complete"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(caret.left(), caret.bottom() + 2.0))
-            .constrain(true)
-            .show(ui.ctx(), |ui| {
+        let area =
+            crate::editor::show_beside_caret(ui, Id::NULL.with("d2_complete"), caret, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(220.0);
                     ui.set_max_width(420.0);

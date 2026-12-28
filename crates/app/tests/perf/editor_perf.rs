@@ -162,6 +162,7 @@ fn measure(mb: usize, mode: ViewMode) {
         std::thread::sleep(Duration::from_millis(20));
     }
     let paste = "pasted line of text with some words in it\n".repeat(250);
+    h.state_mut().app().state.ui.editor.clip_html = None;
     let mut pasted = Vec::new();
     let mut pafter = Vec::new();
     for _ in 0..5 {

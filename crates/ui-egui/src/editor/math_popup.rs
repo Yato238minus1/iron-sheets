@@ -141,72 +141,64 @@ impl MathPopup {
         }
         let mut clicked = None;
         let moved = std::mem::take(&mut self.moved);
-        let area = egui::Area::new(Id::NULL.with("math_popup"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(caret.left(), caret.bottom() + 2.0))
-            .constrain(true)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(220.0);
-                    let sel = self.model.selected();
-                    let n = self.model.items().len();
-                    let body = egui::TextStyle::Body.resolve(ui.style());
-                    let glyph_font = egui::FontId::new(body.size, crate::theme::families().math);
-                    let row_h = ui.text_style_height(&egui::TextStyle::Body)
-                        + ui.spacing().button_padding.y * 2.0;
-                    egui::ScrollArea::vertical()
-                        .max_height(240.0)
-                        .auto_shrink([true, true])
-                        .show_rows(ui, row_h, n, |ui, range| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            let (txt, weak) =
-                                (ui.visuals().text_color(), ui.visuals().weak_text_color());
-                            for i in range.clone() {
-                                let Some(it) = self.model.item(i) else {
-                                    continue;
-                                };
-                                let mut job = egui::text::LayoutJob::default();
-                                let mut g = [0u8; 4];
-                                let glyph = it.glyph.map_or("  ", |c| &*c.encode_utf8(&mut g));
+        let area = crate::editor::show_beside_caret(ui, Id::NULL.with("math_popup"), caret, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(220.0);
+                let sel = self.model.selected();
+                let n = self.model.items().len();
+                let body = egui::TextStyle::Body.resolve(ui.style());
+                let glyph_font = egui::FontId::new(body.size, crate::theme::families().math);
+                let row_h = ui.text_style_height(&egui::TextStyle::Body)
+                    + ui.spacing().button_padding.y * 2.0;
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .auto_shrink([true, true])
+                    .show_rows(ui, row_h, n, |ui, range| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        let (txt, weak) =
+                            (ui.visuals().text_color(), ui.visuals().weak_text_color());
+                        for i in range.clone() {
+                            let Some(it) = self.model.item(i) else {
+                                continue;
+                            };
+                            let mut job = egui::text::LayoutJob::default();
+                            let mut g = [0u8; 4];
+                            let glyph = it.glyph.map_or("  ", |c| &*c.encode_utf8(&mut g));
+                            job.append(
+                                glyph,
+                                0.0,
+                                egui::TextFormat::simple(glyph_font.clone(), txt),
+                            );
+                            job.append(&it.label, 8.0, egui::TextFormat::simple(body.clone(), txt));
+                            if it.snippet.is_some() {
                                 job.append(
-                                    glyph,
-                                    0.0,
-                                    egui::TextFormat::simple(glyph_font.clone(), txt),
-                                );
-                                job.append(
-                                    &it.label,
+                                    "( )",
                                     8.0,
-                                    egui::TextFormat::simple(body.clone(), txt),
-                                );
-                                if it.snippet.is_some() {
-                                    job.append(
-                                        "( )",
-                                        8.0,
-                                        egui::TextFormat::simple(body.clone(), weak),
-                                    );
-                                }
-                                let r = ui.selectable_label(i == sel, job);
-                                if i == sel && moved {
-                                    r.scroll_to_me(None);
-                                }
-                                if r.clicked() {
-                                    clicked = Some(i);
-                                }
-                            }
-                            if moved && sel < n && !range.contains(&sel) {
-                                let stride = row_h + ui.spacing().item_spacing.y;
-                                let y = ui.min_rect().top() + sel as f32 * stride;
-                                ui.scroll_to_rect(
-                                    Rect::from_min_size(
-                                        Pos2::new(ui.min_rect().left(), y),
-                                        egui::vec2(ui.available_width(), row_h),
-                                    ),
-                                    None,
+                                    egui::TextFormat::simple(body.clone(), weak),
                                 );
                             }
-                        });
-                });
+                            let r = ui.selectable_label(i == sel, job);
+                            if i == sel && moved {
+                                r.scroll_to_me(None);
+                            }
+                            if r.clicked() {
+                                clicked = Some(i);
+                            }
+                        }
+                        if moved && sel < n && !range.contains(&sel) {
+                            let stride = row_h + ui.spacing().item_spacing.y;
+                            let y = ui.min_rect().top() + sel as f32 * stride;
+                            ui.scroll_to_rect(
+                                Rect::from_min_size(
+                                    Pos2::new(ui.min_rect().left(), y),
+                                    egui::vec2(ui.available_width(), row_h),
+                                ),
+                                None,
+                            );
+                        }
+                    });
             });
+        });
         let op = clicked.and_then(|i| self.model.accept(i));
         self.rect = op.is_none().then_some(area.response.rect);
         op

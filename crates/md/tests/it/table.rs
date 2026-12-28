@@ -363,6 +363,19 @@ fn tab_and_enter_walk_the_cells_and_add_a_row_at_the_end() {
 }
 
 #[test]
+fn tab_in_a_row_that_is_still_being_written_goes_to_its_next_cell() {
+    for row in ["| c", "| c |", "| c | "] {
+        let text = format!("| a | b |\n| - | - |\n{row}");
+        let t = tab(&text);
+        let Move::Edit(e) = next_cell(&text, &t, text.rfind('c').unwrap_or(0) + 1, false) else {
+            panic!("{row}: the missing cell")
+        };
+        let shown = show(&text, &e);
+        assert!(shown.ends_with("\n| c   | ‸    |"), "{row}: {shown}");
+    }
+}
+
+#[test]
 fn row_and_column_ops() {
     let t = tab(F);
     let at = |s: &str| F.find(s).unwrap_or(0);

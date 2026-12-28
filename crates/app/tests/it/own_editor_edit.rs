@@ -152,7 +152,7 @@ fn own_editor_types_deletes_breaks_lines_and_pastes() {
     let end = text(&mut h, &p).len() - 1;
     select(&mut h, end..end);
     h.event(Event::Paste("a\r\nb\rc".into()));
-    h.step();
+    settle(&mut h);
     assert_eq!(text(&mut h, &p), "- items\n- tw\n- é text\nhello a\nb\nc\n");
     invariants(&mut h, &p);
     let at = text(&mut h, &p).find("é text").expect("é");
@@ -176,7 +176,7 @@ fn own_editor_undo_and_redo_go_through_the_history() {
     }
     assert_eq!(text(&mut h, &p), "abcdef\n");
     h.event(Event::Paste("PASTE".into()));
-    h.step();
+    settle(&mut h);
     assert_eq!(text(&mut h, &p), "abcdefPASTE\n");
     key(&mut h, Key::Z, Modifiers::COMMAND);
     assert_eq!(
@@ -436,7 +436,7 @@ fn own_editor_edit_sequences_agree_with_a_string_reference() {
                 }
                 10 => {
                     h.event(Event::Paste("p\r\nq".into()));
-                    h.step();
+                    settle(&mut h);
                     EditAction::Paste("p\r\nq".into())
                 }
                 _ => {
@@ -515,7 +515,7 @@ fn own_editor_edits_nothing_in_a_read_only_note_and_pastes_stay_below_the_cap() 
     );
     st(&mut h).docs.get_mut(&p).expect("doc").read_only = false;
     h.event(Event::Paste("x".repeat(action::MAX_PASTE + 1)));
-    h.step();
+    settle(&mut h);
     assert_eq!(text(&mut h, &p), NOTE);
     assert!(
         st(&mut h)

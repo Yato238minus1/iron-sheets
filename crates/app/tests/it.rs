@@ -434,5 +434,7 @@ mod tier1_git_m4;
 mod tier1_ux_m2;
 #[path = "it/writing.rs"]
 mod writing;
+#[path = "it/writing_day.rs"]
+mod writing_day;
 #[path = "it/zoom_anchor.rs"]
 mod zoom_anchor;

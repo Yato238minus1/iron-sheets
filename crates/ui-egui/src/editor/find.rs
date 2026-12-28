@@ -585,28 +585,17 @@ impl Find {
                 if m.b.start >= r.end {
                     break;
                 }
-                let (Some(a), Some(b)) = (at(m.b.start.max(r.start)), at(m.b.end.min(r.end)))
-                else {
-                    continue;
-                };
-                let right = if (a.top() - b.top()).abs() < 1.0 {
-                    b.left()
-                } else {
-                    clip.right()
-                };
                 let col = if n == cur {
                     Color32::from_rgba_unmultiplied(255, 140, 0, 110)
                 } else {
                     Color32::from_rgba_unmultiplied(255, 210, 0, 80)
                 };
-                painter.rect_filled(
-                    Rect::from_min_max(
-                        egui::pos2(a.left(), a.top()),
-                        egui::pos2(right.max(a.left() + 2.0), a.bottom()),
-                    ),
-                    2.0,
-                    col,
-                );
+                let hit = m.b.clone();
+                let first =
+                    super::super::view::paint_range(&painter, canvas, i..i + 1, hit, col, 0.0);
+                if let Some(r) = first.filter(|r| r.width() < 1.0) {
+                    painter.rect_filled(r.with_max_x(r.left() + 2.0), 0.0, col);
+                }
             }
         }
     }

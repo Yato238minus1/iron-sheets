@@ -95,6 +95,9 @@ pub(crate) fn filter(items: &[IdeItem], prefix: &str) -> Vec<usize> {
         label.starts_with(start) && label != in_folder
     };
     let mut out: Vec<usize> = (0..items.len()).filter(|i| fits(i, &p)).collect();
+    if !p.is_empty() && !p.starts_with('"') {
+        out.sort_by_key(|&i| (!items[i].label.starts_with(prefix), items[i].label.len()));
+    }
     if p.chars().count() >= 2 {
         let mut taken = vec![false; items.len()];
         for &i in &out {
@@ -500,11 +503,8 @@ impl TypstIde {
         let moved = std::mem::take(&mut self.moved);
         let sel = self.sel;
         let n = self.shown.len();
-        let area = egui::Area::new(Id::NULL.with("typst_complete"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(caret.left(), caret.bottom() + 2.0))
-            .constrain(true)
-            .show(ui.ctx(), |ui| {
+        let area =
+            crate::editor::show_beside_caret(ui, Id::NULL.with("typst_complete"), caret, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(260.0);
                     ui.set_max_width(420.0);
@@ -512,8 +512,23 @@ impl TypstIde {
                     let glyph_font = egui::FontId::new(body.size, crate::theme::families().math);
                     let row_h = ui.text_style_height(&egui::TextStyle::Body)
                         + ui.spacing().button_padding.y * 2.0;
+                    let room = ui.available_height();
+                    let gap = 6.0 + 2.0 * ui.spacing().item_spacing.y;
+                    let help = self
+                        .item(sel)
+                        .and_then(|it| it.detail.as_deref())
+                        .map(|d| {
+                            egui::WidgetText::from(egui::RichText::new(d).weak()).into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Wrap),
+                                ui.available_width(),
+                                egui::TextStyle::Body,
+                            )
+                        })
+                        .filter(|g| g.size().y + gap + 2.0 * row_h <= room);
+                    let below = help.as_ref().map_or(0.0, |g| g.size().y + gap);
                     egui::ScrollArea::vertical()
-                        .max_height(240.0)
+                        .max_height((room - below).min(240.0))
                         .auto_shrink([true, true])
                         .show_rows(ui, row_h, n, |ui, range| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -561,9 +576,9 @@ impl TypstIde {
                                 );
                             }
                         });
-                    if let Some(d) = self.item(sel).and_then(|it| it.detail.as_deref()) {
+                    if let Some(help) = help {
                         ui.separator();
-                        ui.add(egui::Label::new(egui::RichText::new(d).weak()).wrap());
+                        ui.label(help);
                     }
                 });
             });
@@ -631,6 +646,9 @@ mod tests {
         assert_eq!(filter(&items, "im"), vec![0, 2]);
         assert_eq!(filter(&items, ""), vec![0, 1, 2, 3]);
         assert_eq!(filter(&items, "sk").first(), Some(&3), "fuzzy after prefix");
+        let items = ["Alpha", "terms", "text", "alpha.alt", "alpha"].map(item);
+        assert_eq!(filter(&items, "te"), vec![2, 1], "the shorter one first");
+        assert_eq!(filter(&items, "al"), vec![4, 3, 0], "as it was typed first");
         let items = ["\"a/", "\"a/x.png\"", "\"b/a/x.png\""].map(item);
         assert_eq!(filter(&items, "\"a/"), vec![1], "only what is inside");
         assert_eq!(filter(&items, "\"a/x"), vec![1]);

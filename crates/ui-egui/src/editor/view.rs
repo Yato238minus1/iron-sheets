@@ -14,7 +14,6 @@ use crate::scrollsync_egui::scroll_pane_viewport;
 use crate::state::AppState;
 use crate::theme::EditorStyle;
 use egui::text::{CCursor, CCursorRange};
-use egui::text_selection::text_cursor_state::{ccursor_next_word, ccursor_previous_word};
 use egui::text_selection::visuals::paint_text_selection;
 use egui::{Color32, Galley, Pos2, Rect, Response, Role, Sense, Ui, WidgetInfo};
 use iron_sheets_app_core::docs::Doc;
@@ -416,6 +415,11 @@ fn pending_paste_id() -> egui::Id {
     egui::Id::NULL.with("iron_sheets_pending_paste")
 }
 
+pub fn paste_pending(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<PendingPaste>(pending_paste_id()))
+        .is_some()
+}
+
 fn paste_replay_id() -> egui::Id {
     egui::Id::NULL.with("iron_sheets_paste_replay")
 }
@@ -466,7 +470,7 @@ fn finish_paste(
     ui: &Ui,
     here: &mut Here<'_>,
     status: &mut Status,
-    fit: impl FnOnce(&str, &Selections) -> Option<String>,
+    paste: impl FnOnce(Option<String>, &str, &Selections) -> Option<String>,
     files: &mut Vec<PathBuf>,
 ) -> bool {
     let Some(mut p) = ui.data(|d| d.get_temp::<PendingPaste>(pending_paste_id())) else {
@@ -525,9 +529,7 @@ fn finish_paste(
         ));
     }
     files.extend(saved.files);
-    let md = md
-        .or_else(|| iron_sheets_md::plain_bullets(&p.text))
-        .map_or(p.text, |md| fit(&md, here.sel).unwrap_or(md));
+    let md = paste(md, &p.text, here.sel).unwrap_or(p.text);
     p.held.extend(take_typed(ui));
     if !p.held.is_empty() {
         ui.data_mut(|d| d.insert_temp(paste_replay_id(), (p.id, p.held)));
@@ -545,8 +547,15 @@ fn rich_paste(
     (html, images): (ClipHtml, Option<(PathBuf, PathBuf)>),
     as_text: impl FnOnce() -> bool,
     link: impl FnOnce(&str) -> Option<String>,
-    fit: impl Fn(&str, &Selections) -> Option<String>,
+    item: impl Fn(&str, &Selections) -> Option<String>,
+    line: impl Fn(&str, &Selections) -> Option<String>,
 ) -> Vec<PathBuf> {
+    let paste = |md: Option<String>, text: &str, s: &Selections| match md
+        .or_else(|| iron_sheets_md::plain_bullets(text))
+    {
+        Some(md) => Some(item(&md, s).or_else(|| line(&md, s)).unwrap_or(md)),
+        None => item(&action::normalize_paste(text), s),
+    };
     let mut files = Vec::new();
     type Replay = (egui::Id, Vec<egui::Event>);
     if let Some((rid, events)) = ui.data_mut(|d| {
@@ -557,7 +566,8 @@ fn rich_paste(
     {
         ui.input_mut(|i| i.events.splice(0..0, events).for_each(drop));
     }
-    if finish_paste(ui, &mut here, status, &fit, &mut files) || !ui.memory(|m| m.has_focus(here.id))
+    if finish_paste(ui, &mut here, status, paste, &mut files)
+        || !ui.memory(|m| m.has_focus(here.id))
     {
         return files;
     }
@@ -589,8 +599,7 @@ fn rich_paste(
         None if plain || as_text() => return files,
         None => {
             let Some(f) = html else {
-                if let Some(md) = iron_sheets_md::plain_bullets(&pasted) {
-                    let md = fit(&md, here.sel).unwrap_or(md);
+                if let Some(md) = paste(None, &pasted, here.sel) {
                     ui.input_mut(|i| i.events[at] = egui::Event::Paste(md));
                 }
                 return files;
@@ -940,14 +949,6 @@ impl TabView {
     }
 }
 
-fn word_at(text: &str, c: usize) -> Range<usize> {
-    if text.is_empty() {
-        return c..c;
-    }
-    let at = CCursor::new(c);
-    ccursor_previous_word(text, at).index.0..ccursor_next_word(text, at).index.0
-}
-
 fn clicked(canvas: &Canvas<'_>, granularity: Granularity, at: usize) -> Range<usize> {
     let unit = unit_at(canvas, granularity, at);
     match canvas.live.and_then(|l| l.grid_cell(at)) {
@@ -968,9 +969,8 @@ fn unit_at(canvas: &Canvas<'_>, granularity: Granularity, at: usize) -> Range<us
     match granularity {
         Granularity::Char => at..at,
         Granularity::Word => {
-            let t = &canvas.text[r.clone()];
-            let w = word_at(t, canvas.text[r.start..at.min(r.end)].chars().count());
-            r.start + byte_of(t, w.start)..r.start + byte_of(t, w.end)
+            let w = motion::word_at(&canvas.text[r.clone()], at.min(r.end) - r.start);
+            r.start + w.start..r.start + w.end
         }
         Granularity::Line => {
             let adjacent = |a: usize, b: usize| matches!((canvas.lines.range(a), canvas.lines.range(b)), (Some(p), Some(n)) if p.end == n.start);
@@ -1861,6 +1861,10 @@ pub(super) fn show_tab(
             (editor.clip_html, images),
             || iron_sheets_md::paste_as_text(text, at, source),
             |p| iron_sheets_md::link_paste(text, sel.clone()?, p),
+            |md, s| {
+                let one = (s.ranges().len() == 1).then(|| s.primary_range())?;
+                iron_sheets_md::paste_in_item(text, one, md)
+            },
             |md, s| {
                 let one = (source && s.ranges().len() == 1).then(|| s.primary_range())?;
                 iron_sheets_md::paste_on_line(text, one, md)
@@ -4407,14 +4411,14 @@ pub(super) fn paint_range(
         else {
             continue;
         };
-        let at = |b: usize| {
-            g.layout_from_cursor(CCursor::new(
-                t[..floor_boundary(t, b.clamp(u.start, u.end) - u.start)]
-                    .chars()
-                    .count(),
-            ))
+        let at = |b: usize, prefer_next_row| {
+            let head = &t[..floor_boundary(t, b.clamp(u.start, u.end) - u.start)];
+            g.layout_from_cursor(CCursor {
+                prefer_next_row,
+                ..CCursor::new(head.chars().count())
+            })
         };
-        let (a, b) = (at(r.start), at(r.end));
+        let (a, b) = (at(r.start, true), at(r.end, false));
         for ri in a.row..=b.row {
             let Some(row) = g.rows.get(ri) else { break };
             let left = if ri == a.row {
@@ -5245,7 +5249,7 @@ mod tests {
     }
 
     #[test]
-    fn word_and_line_clicks_follow_eguis_rules_and_span_chunks() {
+    fn word_and_line_clicks_take_whole_words_and_lines_over_chunks() {
         let text = format!(
             "Some **bold** text, a.b_c and déjà vu\n{}",
             "longword ".repeat(2600)
@@ -5260,11 +5264,7 @@ mod tests {
                 "a word without its markup"
             );
             let word = |at: usize| text[clicked(c, Granularity::Word, at)].to_string();
-            assert_eq!(
-                word(a),
-                " a",
-                "the first char of a word: with the space before it"
-            );
+            assert_eq!(word(a), "a", "without the space before it");
             assert_eq!(word(a + 3), "b_c", "`_` is a word char, `.` a boundary");
             let ls = text.find('\n').expect("break") as usize + 1;
             assert_eq!(
