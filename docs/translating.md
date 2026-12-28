@@ -1,7 +1,7 @@
 # Translating iron sheets
 
 The interface is English in the code; translations are [Project Fluent](https://projectfluent.org) files in
-`crates/app-core/lang/`. Today there is German (`de.ftl`). Decision and numbers: [adr/appcore-i18n.md](adr/appcore-i18n.md).
+`crates/app-core/lang/`. Today there is German (`de.ftl`).
 
 ## The two files
 
@@ -98,5 +98,5 @@ Address the user with "du", as the existing texts do.
 ## A new language
 
 Add a `xx.ftl`, a `Lang` variant and its id in `crates/app-core/src/i18n/`, the catalogue in `catalog.rs`, and a row in
-`settings_model::LANGUAGES` (the language's own name). Languages with right-to-left script or CJK need the font and
-layout work in [plans/i18n.md](plans/i18n.md) first.
+`settings_model::LANGUAGES` (the language's own name). Languages with right-to-left script or CJK need additional font and
+layout support first.

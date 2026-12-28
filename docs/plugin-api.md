@@ -2,7 +2,7 @@
 
 This document describes the complete JSON + WebAssembly + OpenGL/GLSL plugin API implemented across `iron-sheets-core`, `iron-sheets-app-core`, `iron-sheets-ui-egui`, and `iron-sheets-plugin-sdk`.
 
-For packaging, building, installing, and the `sample-wordcount` / `sample-chess` walkthroughs, see [plugins.md](plugins.md). For architectural decisions, see [adr/plugins-extensible-api.md](adr/plugins-extensible-api.md) and [adr/plugins-one-surface-api.md](adr/plugins-one-surface-api.md).
+For packaging, building, installing, and the `sample-wordcount` / `sample-chess` walkthroughs, see [plugins.md](plugins.md). For architectural decisions, see [adr/plugins-extensible-api.md](adr/plugins-extensible-api.md).
 
 ### Versions
 

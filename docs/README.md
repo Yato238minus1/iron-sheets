@@ -1,36 +1,28 @@
-# docs
+# Documentation
 
-| Folder / file | What it is | Kept current? |
-|-|-|-|
-| `plans/` | forward-looking plans, cut into slices | yes: status line and a `Status` column per slice table |
-| `issues/` | known limits and unstated contracts of the code, one file per root cause | yes: a fixed issue is deleted |
-| `adr/` | decisions and why (`Status: accepted`) | yes: changed with the decision |
-| `notes/` | dated research, measurements, reviews | never updated; open TODOs move to `issues/` |
-| `guide.md`, `features.md`, `extensions.md`, `optional-syntaxes.md` | how things work today | yes |
+| Document | Contents |
+|-|-|
+| [guide.md](guide.md) | User guide: editing, Markdown, Typst, shortcuts, workspaces, collaboration, settings |
+| [features.md](features.md) | Implementation details, feature capabilities, and performance benchmarks |
+| [extensions.md](extensions.md) | Compile-time cargo features, runtime modules, and settings switches |
+| [plugins.md](plugins.md) | Writing, building, and installing sandboxed WASM plugins |
+| [plugin-api.md](plugin-api.md) | Full plugin ABI reference (`api = 1`, `api_minor = 1`) |
+| [adr/plugins-extensible-api.md](adr/plugins-extensible-api.md) | Architecture record for the extensible plugin API |
+| [optional-syntaxes.md](optional-syntaxes.md) | Adding extra syntect syntax definitions |
+| [spell.md](spell.md) | Spell-checking dictionaries and configuration |
+| [themes.md](themes.md) | Custom themes and colour tokens |
+| [translating.md](translating.md) | Localization with Project Fluent (`crates/app-core/lang/`) |
+| [release.md](release.md) | Release workflow, packaging, and in-app updater |
 
-## Status vocabulary
+## Local issue and plan tracking (`scripts/open-work.py`)
 
-Issues: one line right after the `Where:` line(s).
+When local `docs/issues/` or `docs/plans/` notes are present in a checkout, `scripts/open-work.py --check` validates their status headers:
 
-- `Status: open` - can be done now; UI-thread and frame-time costs count as open (AGENTS.md rule).
-- `Status: deferred (<trigger>)` - done only when the trigger happens (`when asked`, `if reported`).
-- `Status: needs-user` - waits on a decision by the user.
-- `Status: needs-hardware` - needs a machine or setup the agents lack (Windows, a screen reader, native windows).
-- `Status: contract` - an unstated contract of the code, not a defect.
-
-A file with several limits (`*-shortcuts.md`, and any issue that tags one bullet) tags each Problem bullet:
-`- [open] ...`, `- [deferred: when asked] ...`, `- [needs-user] ...`, `- [needs-hardware] ...`; its `Status:` line is the
-most urgent tag (open, needs-user, needs-hardware, deferred). There is no `fixed`: fixing an issue deletes its file, or
-its bullet and the matching Fix bullet.
-
-Plans: line 3 is `Status YYYY-MM-DD: done | partial | not started | closed` and at most one sentence. Slice tables carry
-a `Status` column: `done`, `open`, `dropped`, `needs-user` or `needs-hardware`. Update both in the commit that lands a
-slice.
-
-## What is open
+- **Issues (`docs/issues/*.md`)**: one `Status:` line immediately after `Where:` — `open`, `deferred (<trigger>)`, `needs-user`, `needs-hardware`, or `contract`. Multi-item files may tag bullets with `- [open]`, `- [deferred: <trigger>]`, `- [needs-user]`, or `- [needs-hardware]`.
+- **Plans (`docs/plans/*.md`)**: line 3 is `Status YYYY-MM-DD: done | partial | not started | closed` (optional short summary). Slice tables carry a `Status` column (`done`, `open`, `dropped`, `needs-user`, `needs-hardware`).
 
 ```sh
-scripts/open-work.py            # open issues by status and crate, then unfinished plans and slices
-scripts/open-work.py --count    # one line per status
-scripts/open-work.py --check    # fails when a status line or bullet tag is missing or invalid (run before committing)
+scripts/open-work.py            # list open issues and unfinished plans (when present)
+scripts/open-work.py --count    # summary count per status
+scripts/open-work.py --check    # validate status headers (run by CI)
 ```

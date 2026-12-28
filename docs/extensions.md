@@ -8,9 +8,8 @@ iron sheets has three extension layers. They differ in when the choice is made a
 | b. Runtime module | per user, in Settings (`module_*`) | not built: no struct, thread or channel | `app-core/src/modules.rs` |
 | c. Settings-only switch | per user, in Settings | one `if` | `core/src/config.rs`, `settings_model.rs` |
 
-Third-party code runs only as sandboxed WASM plugins behind the `plugins` feature (off by default; one runtime module,
-`docs/plans/plugins.md`; author guide `docs/plugins.md`, sample `plugins/sample-wordcount/`); see
-`docs/plans/extensibility.md` for why there is no native plugin API.
+Third-party code runs only as sandboxed WASM plugins behind the `plugins` feature (off by default; one runtime module;
+author guide [docs/plugins.md](plugins.md), API reference [docs/plugin-api.md](plugin-api.md), sample `plugins/sample-wordcount/`).
 
 ## a. Cargo features (compile time)
 
@@ -67,7 +66,7 @@ Marker-only modules (no hooks, the code checks `Registry::enabled`): `kanban`, `
 | `ligatures` | on | none | ligature glyphs in editor and preview |
 | `spell` | off | `spell` | spell-check squiggles in the editor |
 | `plugins` | on | `plugins` (off) | WASM plugin host |
-| `vlinks` | off | none (`aho-corasick` is already linked) | virtual links: note names, titles, aliases (and headings) shown as links in the editor and preview, Convert to real link; `vlinks.rs`, [adr](adr/appcore-vlinks.md) |
+| `vlinks` | off | none (`aho-corasick` is already linked) | virtual links: note names, titles, aliases (and headings) shown as links in the editor and preview, Convert to real link (`vlinks.rs`) |
 Modules never call each other; they push `Command`s.
 
 ## c. Settings-only switches
@@ -109,7 +108,7 @@ override it). Examples: new-tab background image, caret trail, autosave, auto-cl
 
 ## Candidates for default-off features (assessed, not done)
 
-From `docs/plans/minimal-build.md`; all are features already, so flipping the default is a one-line change in `default`.
+All are features already, so flipping a default is a one-line change in `default`.
 
 | Candidate | Recommendation |
 |---|---|

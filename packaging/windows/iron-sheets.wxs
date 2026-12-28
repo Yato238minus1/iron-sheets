@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Per-user MSI for iron sheets (WiX v5, built by .github/workflows/release.yml; manual steps in docs/guide.md and
-  docs/issues/release-windows-msi-unverified.md).
+  Per-user MSI for iron sheets (WiX v5, built by .github/workflows/release.yml; manual steps in docs/guide.md).
   wix build packaging/windows/iron-sheets.wxs -arch x64 -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext
     -d Version=0.2.0 -d Exe=target/release/iron-sheets.exe -o dist/iron-sheets-0.2.0-x86_64-pc-windows-msvc.msi
   The iron-sheets:// keys match crates/app-core/src/applink.rs (REG_KEY, reg_commands), so the in-app

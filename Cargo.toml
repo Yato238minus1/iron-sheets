@@ -523,7 +523,7 @@ opt-level = "s"
 [profile.release.package.merman-unicode-linebreak]
 opt-level = "s"
 
-# Size-first release for builds without Typst (docs/plans/minimal-build.md slice 6):
+# Size-first release for builds without Typst:
 # `cargo build -p iron-sheets --profile release-min --no-default-features --features ui-egui,wayland,x11`.
 [profile.release-min]
 inherits = "release"

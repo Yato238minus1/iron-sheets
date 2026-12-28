@@ -1,5 +1,5 @@
 #!/bin/bash
-# Release size and first-frame time of one feature set (docs/plans/minimal-build.md).
+# Release size and first-frame time of one feature set.
 # usage: scripts/size-matrix.sh default | scripts/size-matrix.sh <cargo features list, e.g. ui-egui,wayland,x11>
 # CARGO picks the cargo command (default `cargo`), CARGO_TARGET_DIR the build directory, CARGO_BUILD_JOBS the number of jobs.
 # Fat LTO, ~10 min: run one feature set at a time.

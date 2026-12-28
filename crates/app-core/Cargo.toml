@@ -46,9 +46,9 @@ opinionated = []
 quotes = []
 # Browser tabs: pages in a separate helper window process (the app binary in helper mode); this crate links no WebKit. Off by default.
 webview = ["dep:serde_json"]
-# Live collaboration on one note: a yrs (Yjs CRDT) mirror of the document (docs/plans/collaboration.md). Off by default.
+# Live collaboration on one note: a yrs (Yjs CRDT) mirror of the document. Off by default.
 collab = ["dep:yrs", "dep:iroh", "dep:tokio", "dep:getrandom", "dep:ring", "dep:roxmltree"]
-# Sandboxed WASM plugins from `<config>/plugins` (docs/plans/plugins.md). Off by default.
+# Sandboxed WASM plugins from `<config>/plugins`. Off by default.
 plugins = ["dep:wasmi", "dep:serde_json", "dep:ureq", "dep:chrono"]
 # Integrated terminal tabs: VT emulation, scrollback and the PTY (ConPTY on Windows) from alacritty_terminal.
 terminal = ["dep:alacritty_terminal", "dep:libc"]
