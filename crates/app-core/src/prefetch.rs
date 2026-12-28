@@ -1,7 +1,7 @@
 use crate::docs::Derived;
 use crate::platform::Waker;
 use iron_sheets_core::FileKind;
-use iron_sheets_core::textio::{self, LineEnding, LoadedText};
+use iron_sheets_core::textio::{self, LoadedText};
 use iron_sheets_md::Document;
 use parking_lot::{Condvar, Mutex};
 use std::hash::BuildHasher;
@@ -33,6 +33,8 @@ struct OpenEntry {
     parse: Option<(u64, Arc<Document>)>,
 }
 
+pub(crate) type Stop = Arc<std::sync::atomic::AtomicBool>;
+
 type Check = (PathBuf, u64, Option<SystemTime>, Arc<dyn Waker>);
 
 #[derive(Default)]
@@ -40,6 +42,7 @@ struct Queue {
     pending_open: Option<(PathBuf, Arc<dyn Waker>)>,
     in_flight_open: Option<PathBuf>,
     in_flight_open_invalidated: bool,
+    documents: Vec<(PathBuf, Stop)>,
     pending_prefetch: Option<PathBuf>,
     in_flight_prefetch: Option<PathBuf>,
     in_flight_prefetch_invalidated: bool,
@@ -82,9 +85,20 @@ impl Default for Prefetch {
     }
 }
 
+impl Queue {
+    fn stop_documents(&mut self, which: impl Fn(&Path) -> bool) {
+        self.documents.retain(|(p, stop)| {
+            let hit = which(p);
+            stop.fetch_or(hit, std::sync::atomic::Ordering::Relaxed);
+            !hit
+        });
+    }
+}
+
 impl Drop for Prefetch {
     fn drop(&mut self) {
-        let _guard = self.shared.queue.lock();
+        let mut q = self.shared.queue.lock();
+        q.stop_documents(|_| true);
         self.shared
             .closed
             .store(true, std::sync::atomic::Ordering::Release);
@@ -112,7 +126,7 @@ fn size_estimate(l: &LoadedText, parsed: bool) -> usize {
 }
 
 fn prefetchable(path: &Path) -> bool {
-    !matches!(FileKind::from_path(path), FileKind::Image | FileKind::Pdf)
+    !FileKind::from_path(path).is_viewed()
 }
 
 impl Prefetch {
@@ -159,7 +173,9 @@ impl Prefetch {
         }
         {
             let mut q = self.shared.queue.lock();
-            if q.in_flight_open.as_deref() == Some(path) && !q.in_flight_open_invalidated {
+            if q.in_flight_open.as_deref() == Some(path) && !q.in_flight_open_invalidated
+                || q.documents.iter().any(|(p, _)| p == path)
+            {
                 return;
             }
             if let Some((p, w)) = q.pending_open.as_mut() {
@@ -207,6 +223,11 @@ impl Prefetch {
         let q = self.shared.queue.lock();
         (!q.in_flight_open_invalidated && q.in_flight_open.as_deref() == Some(path))
             || q.pending_open.as_ref().is_some_and(|(p, _)| p == path)
+            || q.documents.iter().any(|(p, _)| p == path)
+    }
+
+    pub(crate) fn stop_document(&self, path: &Path) {
+        self.shared.queue.lock().stop_documents(|p| p == path);
     }
 
     fn start(&self) -> bool {
@@ -308,6 +329,7 @@ impl Prefetch {
 
     pub fn invalidate(&self, path: &Path) {
         let mut q = self.shared.queue.lock();
+        q.stop_documents(|p| p == path);
         if q.pending_open.as_ref().is_some_and(|(p, _)| p == path) {
             q.pending_open = None;
         }
@@ -332,6 +354,7 @@ impl Prefetch {
 
     pub fn invalidate_all(&self) {
         let mut q = self.shared.queue.lock();
+        q.stop_documents(|_| true);
         q.pending_open = None;
         q.pending_prefetch = None;
         if q.in_flight_open.is_some() {
@@ -441,6 +464,7 @@ fn trim(c: &mut Cache) {
 
 enum Work {
     Open(PathBuf, Arc<dyn Waker>),
+    Document(PathBuf, Arc<dyn Waker>, Stop),
     Prefetch(PathBuf),
     Check(PathBuf, u64, Option<SystemTime>, Arc<dyn Waker>),
 }
@@ -458,27 +482,12 @@ fn maybe_parse_markdown(path: &Path, text: &str, cancel: bool) -> Option<(u64, A
     }
 }
 
-fn load_for_open(sh: &Shared, path: &Path) -> io::Result<OpenEntry> {
+fn load_for_open(sh: &Shared, path: &Path, stop: &Stop) -> io::Result<OpenEntry> {
     if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(io::Error::other(crate::i18n::tr("is a folder")));
     }
     let kind = FileKind::from_path(path);
-    if matches!(kind, FileKind::Image | FileKind::Pdf) {
-        let meta = std::fs::metadata(path)?;
-        let loaded = LoadedText {
-            text: String::new(),
-            line_ending: LineEnding::Lf,
-            bom: false,
-            lossy: false,
-            mtime: meta.modified().ok(),
-        };
-        return Ok(OpenEntry {
-            loaded,
-            derived: Derived::of(""),
-            parse: None,
-        });
-    }
-    let loaded = textio::load_text_bounded(path, crate::docs::MAX_TEXT_BYTES)?;
+    let loaded = crate::docs::load_file(path, kind, stop)?;
     let derived = Derived::of(&loaded.text);
     let newer_open = sh.queue.lock().pending_open.is_some();
     let parse = maybe_parse_markdown(path, &loaded.text, newer_open);
@@ -487,6 +496,31 @@ fn load_for_open(sh: &Shared, path: &Path) -> io::Result<OpenEntry> {
         derived,
         parse,
     })
+}
+
+fn load_document(sh: &Arc<Shared>, path: PathBuf, waker: Arc<dyn Waker>, stop: Stop) {
+    let done = {
+        let (sh, path, stop) = (sh.clone(), path.clone(), stop.clone());
+        move |res| {
+            let mut q = sh.queue.lock();
+            let n = q.documents.len();
+            q.documents.retain(|(_, s)| !Arc::ptr_eq(s, &stop));
+            if q.documents.len() < n {
+                sh.cache.lock().push_open_result(path.clone(), res);
+            }
+            drop(q);
+            sh.busy.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            waker.wake();
+        }
+    };
+    let failed = done.clone();
+    let sh = sh.clone();
+    let spawned = std::thread::Builder::new()
+        .name("iron-sheets-document".into())
+        .spawn(move || done(load_for_open(&sh, &path, &stop)));
+    if let Err(e) = spawned {
+        failed(Err(e));
+    }
 }
 
 fn worker(sh: Arc<Shared>) {
@@ -499,6 +533,12 @@ fn worker(sh: Arc<Shared>) {
                 }
                 if !q.open_paused {
                     if let Some((path, waker)) = q.pending_open.take() {
+                        if FileKind::from_path(&path) == FileKind::Document {
+                            let stop = Stop::default();
+                            q.documents.push((path.clone(), stop.clone()));
+                            sh.busy.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                            break Work::Document(path, waker, stop);
+                        }
                         q.in_flight_open = Some(path.clone());
                         q.in_flight_open_invalidated = false;
                         sh.busy.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -528,9 +568,10 @@ fn worker(sh: Arc<Shared>) {
                 }
                 sh.busy.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
+            Work::Document(path, waker, stop) => load_document(&sh, path, waker, stop),
             Work::Open(path, waker) => {
                 let kind = FileKind::from_path(&path);
-                let res = load_for_open(&sh, &path);
+                let res = load_for_open(&sh, &path, &Stop::default());
                 {
                     let mut q = sh.queue.lock();
                     let invalidated = q.in_flight_open_invalidated;
@@ -540,7 +581,7 @@ fn worker(sh: Arc<Shared>) {
                     }
                     if !invalidated {
                         let mut c = sh.cache.lock();
-                        if res.is_ok() && !matches!(kind, FileKind::Image | FileKind::Pdf) {
+                        if res.is_ok() && !kind.is_viewed() {
                             c.reads += 1;
                         }
                         c.push_open_result(path, res);
@@ -870,6 +911,50 @@ mod tests {
         assert!(!pf.has(&c));
         assert!(pf.take_open(&b).is_none());
         assert!(pf.take_open(&c).is_none());
+    }
+}
+
+#[cfg(all(test, unix, feature = "office"))]
+mod document_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_slow_document_blocks_no_note_and_a_closed_one_is_dropped() {
+        let t = tempfile::tempdir().expect("dir");
+        let slow = t.path().join("slow.docx");
+        let made = std::process::Command::new("mkfifo").arg(&slow).status();
+        assert!(made.expect("mkfifo").success());
+        let note = t.path().join("a.md");
+        std::fs::write(&note, "x").expect("write");
+        let pf = Prefetch::default();
+        let waker: Arc<dyn Waker> = Arc::new(crate::test_support::NoopWaker);
+        let start = Instant::now();
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        pf.request_open(&slow, waker.clone());
+        wait("started", &|| !pf.shared.queue.lock().documents.is_empty());
+        assert!(pf.has_pending_open(&slow));
+        pf.request_open(&slow, waker.clone());
+        pf.request_open(&note, waker.clone());
+        wait("the note", &|| pf.is_ready(&note));
+        assert!(!pf.is_idle(), "the overlay shows the document");
+        pf.stop_document(&slow);
+        assert!(!pf.has_pending_open(&slow));
+        std::fs::write(&slow, b"").expect("let the reader go");
+        wait("the end", &|| pf.is_idle());
+        assert!(pf.take_open(&slow).is_none());
+
+        std::fs::remove_file(&slow).expect("remove");
+        std::fs::write(&slow, b"no zip").expect("write");
+        pf.request_open(&slow, waker);
+        wait("the error", &|| pf.is_ready(&slow));
+        assert!(pf.take_open(&slow).expect("done").is_err());
+        assert!(!pf.has_pending_open(&slow));
     }
 }
 

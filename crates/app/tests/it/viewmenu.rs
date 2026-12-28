@@ -285,7 +285,7 @@ fn edit_menu_cut_copy_paste_use_the_focused_find_field() {
         out
     };
     edit_menu(&mut h, "Select all");
-    assert_eq!(copied_after(&mut h, "Copy").as_deref(), Some("wel"));
+    assert_eq!(copied_after(&mut h, "Copy Ctrl+C").as_deref(), Some("wel"));
     assert_eq!(copied_after(&mut h, "Cut").as_deref(), Some("wel"));
     assert_eq!(h.get_by_label("Find in note").value().as_deref(), Some(""));
     edit_menu(&mut h, "Paste");

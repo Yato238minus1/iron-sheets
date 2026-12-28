@@ -83,6 +83,8 @@ terminal = ["iron-sheets-app-core/terminal", "iron-sheets-ui-egui?/terminal"]
 graph = ["iron-sheets-app-core/graph", "iron-sheets-ui-egui?/graph"]
 # Built-in PDF viewer tab.
 pdf-view = ["iron-sheets-core/pdf-view", "iron-sheets-app-core/pdf-view", "iron-sheets-ui-egui?/pdf-view"]
+# Office files (.xlsx .xls .ods .docx .odt .pptx) in a read-only tab; off by default.
+office = ["iron-sheets-core/office", "iron-sheets-app-core/office", "iron-sheets-ui-egui?/office"]
 # `.svg` files open as XML source with a live rendered preview; SVG images in Markdown previews (resvg).
 svg = ["iron-sheets-core/svg", "iron-sheets-app-core/svg", "iron-sheets-ui-egui?/svg"]
 
@@ -119,6 +121,8 @@ pollster = "1"
 egui = { version = "=0.38.0", default-features = false, features = ["default_fonts"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 tempfile = "3"
+# Writes the office files of the `office` tests; the version calamine locks.
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 criterion = { workspace = true }
 # WAT text fixtures for the plugin UI tests (not shipped; same version as app-core's).
 wat = { version = "=1.239.0", default-features = false }

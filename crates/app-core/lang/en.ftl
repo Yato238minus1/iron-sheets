@@ -314,6 +314,7 @@ convert-drawing-to-math = Convert drawing to math
 convert-virtual-link-to-real-link = Convert virtual link to real link
 copy = Copy
 copy-iron-sheets-link = Copy iron-sheets link
+copy-note-as-rich-text = Copy note as rich text
 copy-path = Copy path
 cut = Cut
 cycle-view-mode = Cycle view mode
@@ -594,6 +595,9 @@ cannot-start-directory-reader = cannot start directory reader
 
 ## crates/app-core/src/docs.rs
 
+the-file-is-damaged-error = The file is damaged: { $error }
+the-file-is-password-protected = The file is password-protected
+the-file-is-too-large-to = The file is too large to show here
 the-save-thread-is-not-running = the save thread is not running
 
 ## crates/app-core/src/editor/find_model.rs
@@ -1687,6 +1691,7 @@ installed-plugin-name-turn-plugins-on = Installed plugin { $name }; turn Plugins
 no-native-file-dialog-available-using = No native file dialog available; using the built-in folder browser
 no-native-file-dialog-available-using-2 = No native file dialog available; using Quick Open
 no-system-font-for-script-installed = No system font for { $script } installed
+nothing-to-copy-the-note-is = Nothing to copy: the note is empty
 rescan = Rescan
 
 ## crates/ui-egui/src/collab.rs
@@ -2156,6 +2161,12 @@ new-tab-background-image-file-error = New-tab background image { $file }: { $err
 new-tab-image-folder-folder-error = New-tab image folder { $folder }: { $error }
 reading-a-new-tab-file-failed = Reading a new-tab file failed
 
+## crates/ui-egui/src/os_clip.rs
+
+the-clipboard-cannot-be-read = the clipboard cannot be read
+the-clipboard-thread-stopped = the clipboard thread stopped
+too-large-for-this-clipboard = too large for this clipboard
+
 ## crates/ui-egui/src/palette.rs
 
 not-available = not available
@@ -2253,6 +2264,10 @@ simplified-preview-no-scripts-styles-or = Simplified preview: no scripts, styles
 the-preview-could-not-be-built = The preview could not be built; Source view shows the file
 too-large-for-the-simplified-preview = Too large for the simplified preview ({ $size } MB); open it in the browser
 
+## crates/ui-egui/src/preview/md/images.rs
+
+the-image-has-too-many-pixels = the image has too many pixels
+
 ## crates/ui-egui/src/preview/md/layout.rs
 
 embed-cycle = (embed cycle)
@@ -2284,7 +2299,17 @@ loading-the-image-from-host = Loading the image from { $host }
 name-load-from-host = { $name } (load from { $host })
 name-loading = { $name } (loading)
 name-retry = { $name } (retry)
-the-image-has-too-many-pixels = the image has too many pixels
+
+## crates/ui-egui/src/preview/md/rich.rs
+
+copied = Copied
+copied-n-pictures-left-out =
+    { $n ->
+        [one] Copied, { $n } picture left out
+       *[other] Copied, { $n } pictures left out
+    }
+copied-without-formatting-error = Copied without formatting: { $error }
+copying-with-formatting-and-images = Copying with formatting and images…
 
 ## crates/ui-egui/src/preview/mod.rs
 
@@ -2482,6 +2507,18 @@ wants-permissions = wants: { $permissions }
 with-forms-the-word-a-slash = With forms: the word, a slash and the endings, e.g. zeilenbasiert/e,es,en,er,em
 write = write
 write-notes = write notes
+
+## crates/ui-egui/src/sheet_view.rs
+
+n-sheets =
+    { $n ->
+        [one] { $n } sheet
+       *[other] { $n } sheets
+    }
+spreadsheet = Spreadsheet
+the-selection-is-too-large-to = The selection is too large to copy
+this-sheet-is-empty = This sheet is empty
+too-many-cells-the-rest-is = Too many cells: the rest is not shown
 
 ## crates/ui-egui/src/sidebar/calendar.rs
 

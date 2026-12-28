@@ -18,6 +18,9 @@ mod general;
 mod graph_perf;
 #[path = "perf/newtab_perf.rs"]
 mod newtab_perf;
+#[cfg(feature = "office")]
+#[path = "perf/office_perf.rs"]
+mod office_perf;
 #[path = "perf/palette_perf.rs"]
 mod palette_perf;
 #[cfg(feature = "plugins")]
@@ -27,6 +30,8 @@ mod plugins_perf;
 mod preview_perf;
 #[path = "perf/resize_perf.rs"]
 mod resize_perf;
+#[path = "perf/rich_perf.rs"]
+mod rich_perf;
 #[cfg(feature = "svg")]
 #[path = "perf/svg_perf.rs"]
 mod svg_perf;

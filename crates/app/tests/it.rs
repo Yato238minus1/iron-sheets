@@ -181,6 +181,9 @@ mod new_note_focus;
 mod newnote;
 #[path = "it/newtab.rs"]
 mod newtab;
+#[cfg(feature = "office")]
+#[path = "it/office.rs"]
+mod office;
 #[path = "it/open_big.rs"]
 mod open_big;
 #[path = "it/open_failed.rs"]
@@ -240,6 +243,8 @@ mod remote_images;
 mod render;
 #[path = "it/restore_prefetch.rs"]
 mod restore_prefetch;
+#[path = "it/rich_copy.rs"]
+mod rich_copy;
 #[path = "it/rich_paste.rs"]
 mod rich_paste;
 #[path = "it/roots_manage.rs"]

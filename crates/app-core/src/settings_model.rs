@@ -4950,7 +4950,7 @@ mod tests {
         }
         let seen = Arc::new(Mutex::new(MathSyntax::Typst));
         let (_dir, mut st) = crate::test_support::state_with(&[("a.md", "x")]);
-        st.math = Box::new(Rec(seen.clone()));
+        st.math = std::sync::Arc::new(Rec(seen.clone()));
         apply(&mut st, true);
         assert_eq!(*seen.lock().unwrap(), MathSyntax::Auto);
         st.config.math_syntax = MathSyntax::Latex;

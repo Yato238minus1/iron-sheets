@@ -810,17 +810,17 @@ fn prober(rx: Receiver<PathBuf>, tx: Sender<Probe>, waker: Arc<std::sync::OnceLo
 }
 
 fn header(p: &Path) -> Result<[u32; 2], String> {
-    if !std::fs::metadata(p).map_err(|e| e.to_string())?.is_file() {
-        return Err("not a regular file".into());
-    }
     #[cfg(feature = "svg")]
     if iron_sheets_core::FileKind::from_path(p) == iron_sheets_core::FileKind::Svg {
+        reader(p).map_err(|e| e.to_string())?;
         return crate::preview::excalidraw::svg_file_dims(p);
     }
-    let mut d = image::ImageReader::open(p)
-        .map_err(|e| e.to_string())?
-        .into_decoder()
-        .map_err(|e| e.to_string())?;
+    let mut d = decoder(p).map_err(|e| match e {
+        image::ImageError::Limits(_) => {
+            iron_sheets_app_core::i18n::tr("the image has too many pixels").to_string()
+        }
+        e => e.to_string(),
+    })?;
     let (w, h) = image::ImageDecoder::dimensions(&d);
     Ok(if turned(image::ImageDecoder::orientation(&mut d)) {
         [h, w]
@@ -835,6 +835,26 @@ fn turned(o: image::ImageResult<image::metadata::Orientation>) -> bool {
         o,
         Ok(O::Rotate90 | O::Rotate270 | O::Rotate90FlipH | O::Rotate270FlipH)
     )
+}
+
+trait Source: std::io::BufRead + std::io::Seek {}
+impl<T: std::io::BufRead + std::io::Seek> Source for T {}
+
+fn reader(p: &Path) -> std::io::Result<image::ImageReader<Box<dyn Source>>> {
+    #[cfg(feature = "office")]
+    if let Some(data) = iron_sheets_core::office::media(p) {
+        let data: Box<dyn Source> = Box::new(std::io::Cursor::new(data?));
+        return image::ImageReader::new(data).with_guessed_format();
+    }
+    if !std::fs::metadata(p)?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let file: Box<dyn Source> = Box::new(std::io::BufReader::new(std::fs::File::open(p)?));
+    let mut r = image::ImageReader::new(file);
+    if let Ok(f) = image::ImageFormat::from_path(p) {
+        r.set_format(f);
+    }
+    Ok(r)
 }
 
 const MAX_DECODED_BYTES: u64 = 1 << 30;
@@ -852,15 +872,27 @@ fn too_big([w, h]: [u32; 2], bytes: u64, p: &Path, shared: Option<&Path>) -> boo
         || (foreign && pixels > MAX_FOREIGN_PIXELS)
 }
 
-pub(crate) fn open(p: &Path) -> image::ImageResult<image::DynamicImage> {
-    let mut d = image::ImageReader::open(p)?.into_decoder()?;
+fn decoder(p: &Path) -> image::ImageResult<impl image::ImageDecoder> {
+    let d = reader(p)?.into_decoder()?;
     let (w, h) = image::ImageDecoder::dimensions(&d);
     let bytes = image::ImageDecoder::total_bytes(&d);
-    if too_big([w, h], bytes, p, SHARED.get().map(PathBuf::as_path)) {
+    let foreign = SHARED.get().map(PathBuf::as_path);
+    #[cfg(feature = "office")]
+    let foreign = if iron_sheets_core::office::is_inside(p) {
+        Some(p)
+    } else {
+        foreign
+    };
+    if too_big([w, h], bytes, p, foreign) {
         use image::error::{LimitError, LimitErrorKind};
         let kind = LimitErrorKind::DimensionError;
         return Err(image::ImageError::Limits(LimitError::from_kind(kind)));
     }
+    Ok(d)
+}
+
+pub(crate) fn open(p: &Path) -> image::ImageResult<image::DynamicImage> {
+    let mut d = decoder(p)?;
     let o = image::ImageDecoder::orientation(&mut d);
     let mut img = image::DynamicImage::from_decoder(d)?;
     img.apply_orientation(o.unwrap_or(image::metadata::Orientation::NoTransforms));
@@ -1060,8 +1092,10 @@ mod tests {
         ] {
             let p = png_claiming("bomb", side, kind);
             let got = open(&p);
+            let size = header(&p);
             let _ = std::fs::remove_file(&p);
             assert!(matches!(got, Err(image::ImageError::Limits(_))), "{got:?}");
+            assert!(size.is_err(), "the preview must show the failure: {size:?}");
         }
     }
 

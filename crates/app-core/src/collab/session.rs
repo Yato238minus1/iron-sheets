@@ -890,10 +890,7 @@ fn scan_folder(root: &Path, limit: usize) -> Scan {
 }
 
 pub fn shareable(p: &Path) -> bool {
-    !matches!(
-        iron_sheets_core::FileKind::from_path(p),
-        iron_sheets_core::FileKind::Image | iron_sheets_core::FileKind::Pdf
-    )
+    !iron_sheets_core::FileKind::from_path(p).is_viewed()
 }
 
 fn share_folder<U>(st: &mut AppState<U>, dir: PathBuf) {

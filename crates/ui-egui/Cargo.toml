@@ -25,7 +25,7 @@ pdf = ["typst", "iron-sheets-app-core/pdf"]
 font-lilex = []
 
 # Cargo-only switches, forwarded to eframe and image: Linux windowing backends, the screen-reader tree, more image formats.
-wayland = ["eframe/wayland"]
+wayland = ["eframe/wayland", "dep:wl-clipboard-rs"]
 x11 = ["eframe/x11"]
 # Lazy system fallback fonts (CJK, Arabic, ...): fontique, nothing is read before an uncovered char is laid out.
 system-fonts = ["dep:egui_system_font_provider", "dep:unicode-script"]
@@ -62,6 +62,8 @@ terminal = ["iron-sheets-app-core/terminal"]
 graph = ["iron-sheets-app-core/graph"]
 # Built-in PDF viewer tab (pure-Rust hayro rasterizer).
 pdf-view = ["iron-sheets-core/pdf-view", "iron-sheets-app-core/pdf-view", "dep:hayro"]
+# Read-only view of spreadsheets and text documents (calamine, zip, roxmltree in the core crate). Off by default.
+office = ["iron-sheets-core/office", "iron-sheets-app-core/office"]
 # `.svg` files as source + live preview, SVG images in Markdown (resvg, already used by mermaid/excalidraw).
 svg = ["iron-sheets-core/svg", "iron-sheets-app-core/svg", "dep:resvg"]
 
@@ -76,7 +78,7 @@ egui = { version = "=0.38.0", default-features = false, features = ["default_fon
 egui-phosphor = { version = "=0.15.0", default-features = false, features = ["subset"] }
 rfd = "0.18"
 # "Copy as file" (file list on the clipboard); the same crate and features eframe's clipboard already pulls in.
-arboard = { version = "3.7", default-features = false }
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 # Same version eframe's `system_fonts` feature would pull (that feature stays off: it installs its provider eagerly).
 egui_system_font_provider = { version = "=0.38.0", optional = true }
 unicode-script = { version = "0.5", optional = true }
@@ -124,6 +126,10 @@ required-features = ["codehl"]
 [[example]]
 name = "syntax_licenses"
 required-features = ["codehl"]
+
+# A copied picture as image/png, HTML and text at once (arboard sets one kind only); the version arboard already pulls in.
+[target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs = { version = "0.9", optional = true }
 
 # Windows browser tabs: the page is a WebView2 child window of the app window (src/webtab_win.rs); no helper process there.
 [target.'cfg(windows)'.dependencies]

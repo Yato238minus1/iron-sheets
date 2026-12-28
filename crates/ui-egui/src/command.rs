@@ -131,7 +131,10 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
         Command::ExportPdf => crate::preview::typst::export_pdf(state, &w),
         Command::Export => crate::preview::typst::export_dialog(state),
         Command::CopyAsFile(p) => match crate::os_clip::copy_files(&[p]) {
-            Ok(()) => state.status.info(tr("Copied as file")),
+            Ok(()) => {
+                state.ui.md_preview.rich.cancel();
+                state.status.info(tr("Copied as file"));
+            }
             Err(e) => state.status.error(fill(
                 tr("Cannot copy to the clipboard: {error}"),
                 &[("error", &e)],

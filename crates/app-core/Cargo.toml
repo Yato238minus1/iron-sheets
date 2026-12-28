@@ -56,6 +56,8 @@ terminal = ["dep:alacritty_terminal", "dep:libc"]
 graph = ["dep:rayon"]
 # Built-in PDF viewer classification (forwarded to iron-sheets-core).
 pdf-view = ["iron-sheets-core/pdf-view"]
+# Read-only view of office files: documents load as Markdown text, spreadsheets in the frontend. Off by default.
+office = ["iron-sheets-core/office"]
 # `.svg` files as text notes with a rendered preview (forwarded to iron-sheets-core; the renderer is in the egui frontend).
 svg = ["iron-sheets-core/svg"]
 

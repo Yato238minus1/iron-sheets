@@ -22,6 +22,8 @@ pub mod instance;
 pub mod kind;
 pub mod links;
 mod merge;
+#[cfg(feature = "office")]
+pub mod office;
 pub mod ops;
 pub mod overrides;
 pub mod paths;

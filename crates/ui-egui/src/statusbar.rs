@@ -99,12 +99,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut counts: Option<(String, f32)> = None;
     let mut pos: Option<(String, f32)> = None;
     let ws_floor = 90.0_f32.min(text_w(ui, &state.workspace.name) + pad + 14.0);
-    if let Some(path) = state.active_path().filter(|p| {
-        !matches!(
-            iron_sheets_core::kind::FileKind::from_path(p),
-            iron_sheets_core::kind::FileKind::Image | iron_sheets_core::kind::FileKind::Pdf
-        )
-    }) {
+    if let Some(path) = state
+        .active_path()
+        .filter(|p| !iron_sheets_core::kind::FileKind::from_path(p).is_viewed())
+    {
         if let Some(doc) = state.docs.get_mut(&path) {
             state.stats.update(
                 &path,
@@ -769,6 +767,8 @@ fn media_text(state: &AppState, p: &std::path::Path) -> Option<String> {
                 iron_sheets_app_core::i18n::trn("{n} page", "{n} pages", n)
             ))
         }
+        #[cfg(feature = "office")]
+        FileKind::Sheet => state.ui.sheets.summary(p),
         _ => None,
     }
 }

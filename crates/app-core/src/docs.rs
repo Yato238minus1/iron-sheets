@@ -39,6 +39,49 @@ fn fresh_version() -> u64 {
 
 pub(crate) const MAX_TEXT_BYTES: u64 = 64 * 1024 * 1024;
 
+fn has_text(kind: FileKind) -> bool {
+    kind == FileKind::Document || !kind.is_viewed()
+}
+
+pub(crate) fn load_file(
+    path: &Path,
+    kind: FileKind,
+    stop: &crate::prefetch::Stop,
+) -> io::Result<textio::LoadedText> {
+    if !kind.is_viewed() {
+        return Ok(textio::load_text_bounded(path, MAX_TEXT_BYTES)?);
+    }
+    let mtime = std::fs::metadata(path)?.modified().ok();
+    #[cfg(feature = "office")]
+    let text = if kind == FileKind::Document {
+        iron_sheets_core::office::document::load(path, stop)
+            .map_err(|e| io::Error::other(office_error(&e)))?
+    } else {
+        String::new()
+    };
+    #[cfg(not(feature = "office"))]
+    let (text, _) = (String::new(), stop);
+    Ok(textio::LoadedText {
+        lossy: kind == FileKind::Document,
+        text,
+        line_ending: LineEnding::Lf,
+        bom: false,
+        mtime,
+    })
+}
+
+#[cfg(feature = "office")]
+pub fn office_error(e: &iron_sheets_core::office::Error) -> String {
+    use crate::i18n::{fill, tr};
+    use iron_sheets_core::office::Error;
+    match e {
+        Error::Io(e) => e.to_string(),
+        Error::TooLarge => tr("The file is too large to show here").into(),
+        Error::Encrypted => tr("The file is password-protected").into(),
+        Error::Damaged(e) => fill(tr("The file is damaged: {error}"), &[("error", e)]),
+    }
+}
+
 pub fn count_text(s: &str) -> (usize, usize) {
     count_text_raw(s)
 }
@@ -711,10 +754,9 @@ impl DocStore {
     pub fn open(&mut self, path: &Path) -> io::Result<&mut Doc> {
         if !self.docs.contains_key(path) {
             let kind = FileKind::from_path(path);
-            let doc = if matches!(kind, FileKind::Image | FileKind::Pdf) {
-                let meta = std::fs::metadata(path)?;
+            let doc = if kind.is_viewed() {
                 self.prefetch.invalidate(path);
-                Doc::empty_with_mtime(path, kind, meta.modified().ok())
+                Doc::from_loaded(path, kind, load_file(path, kind, &Default::default())?)
             } else if let Some((loaded, derived)) = self.prefetch.take_with_derived(path) {
                 self.loads += 1;
                 self.verify(path);
@@ -761,7 +803,7 @@ impl DocStore {
         let kind = FileKind::from_path(path);
         let doc = match res {
             Ok((loaded, derived)) => {
-                if !matches!(kind, FileKind::Image | FileKind::Pdf) {
+                if !kind.is_viewed() {
                     self.loads += 1;
                 }
                 let mut d = Doc::from_loaded(path, kind, loaded);
@@ -769,7 +811,7 @@ impl DocStore {
                 d
             }
             Err(e)
-                if !matches!(kind, FileKind::Image | FileKind::Pdf)
+                if !kind.is_viewed()
                     && e.kind() == io::ErrorKind::NotFound
                     && self.is_untitled(path) =>
             {
@@ -788,7 +830,7 @@ impl DocStore {
 
     fn snapshot(&self, path: &Path) -> Option<SaveJob> {
         let doc = self.docs.get(path)?;
-        if !doc.is_dirty() || doc.read_only || matches!(doc.kind, FileKind::Image | FileKind::Pdf) {
+        if !doc.is_dirty() || doc.read_only || doc.kind.is_viewed() {
             return None;
         }
         let untitled = self.is_untitled(path);
@@ -890,7 +932,7 @@ impl DocStore {
             let expect = self
                 .docs
                 .get(path)
-                .filter(|d| !matches!(d.kind, FileKind::Image | FileKind::Pdf))
+                .filter(|d| !d.kind.is_viewed())
                 .map(Doc::expect);
             if self.saver.check(path.to_path_buf(), expect, &w) {
                 self.checks.push_back(self.sync_saves);
@@ -913,7 +955,7 @@ impl DocStore {
         let Some(m) = mtime.filter(|m| doc.disk_mtime != Some(*m)) else {
             return;
         };
-        if !changed || matches!(doc.kind, FileKind::Image | FileKind::Pdf) {
+        if !changed || !has_text(doc.kind) {
             doc.disk_mtime = Some(m);
         } else if doc.is_dirty() {
             doc.external_change = true;
@@ -1113,11 +1155,11 @@ impl DocStore {
             return Ok(());
         };
         self.prefetch.invalidate(path);
-        if matches!(doc.kind, FileKind::Image | FileKind::Pdf) {
+        if !has_text(doc.kind) {
             doc.disk_mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
             return Ok(());
         }
-        let l = textio::load_text_bounded(path, MAX_TEXT_BYTES)?;
+        let l = load_file(path, doc.kind, &Default::default())?;
         self.loads += 1;
         reload_doc(doc, l, None);
         Ok(())
@@ -1143,7 +1185,7 @@ impl DocStore {
             return;
         };
         self.prefetch.invalidate(path);
-        if matches!(doc.kind, FileKind::Image | FileKind::Pdf) {
+        if !has_text(doc.kind) {
             self.waker = Some(waker);
             self.verify(path);
             return;
@@ -1206,6 +1248,7 @@ impl DocStore {
         if used(path) {
             return;
         }
+        self.prefetch.stop_document(path);
         #[cfg(feature = "collab")]
         if self.docs.get(path).is_some_and(Doc::is_shared) {
             return;
@@ -1275,7 +1318,7 @@ impl DocStore {
         let (Some(u), Some(d)) = (self.undo.as_mut(), self.docs.get(path)) else {
             return;
         };
-        if !untitled && !matches!(d.kind, FileKind::Image | FileKind::Pdf) {
+        if !untitled && !d.kind.is_viewed() {
             u.request(path, d.version, d.history.lost(), d.shared_text());
         }
     }

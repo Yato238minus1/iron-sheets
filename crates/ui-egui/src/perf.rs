@@ -111,4 +111,8 @@ pub fn collect_inflight(st: &mut crate::state::AppState) {
                 + st.journal.planning,
         ),
     ];
+    #[cfg(feature = "office")]
+    st.perf
+        .inflight
+        .push(("spreadsheet loads", st.ui.sheets.in_flight()));
 }
