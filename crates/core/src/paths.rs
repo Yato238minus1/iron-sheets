@@ -26,6 +26,11 @@ impl AppDirs {
         self.config.join("untitled")
     }
 
+    pub fn shared_dir(&self) -> PathBuf {
+        let dir = self.config.join("shared");
+        std::path::absolute(&dir).unwrap_or(dir)
+    }
+
     pub fn crash_log(&self) -> PathBuf {
         self.cache.join("crash.log")
     }

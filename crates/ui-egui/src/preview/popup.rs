@@ -340,6 +340,9 @@ impl PagePopup {
                         ui.label(tr("No preview for this file type"));
                     }
                     (Some(Some(p)), Some((text, v))) => {
+                        #[cfg(feature = "remote-images")]
+                        self.preview
+                            .sync_remote(&state.remote_images, &state.config, &state.dirs);
                         let n = state.commands.len();
                         hover = self.preview.show_doc(
                             ui,

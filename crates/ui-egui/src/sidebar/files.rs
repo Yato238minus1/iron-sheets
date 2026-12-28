@@ -6,6 +6,7 @@ use iron_sheets_app_core::docs::DocStore;
 use iron_sheets_app_core::i18n::{fill, tr, trn};
 use iron_sheets_app_core::sidebar::tree_select;
 use iron_sheets_core::FileKind;
+use iron_sheets_core::config::by_others;
 use iron_sheets_core::tree::{SortKey, TreeEntry, TreeRow, TreeSort};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -233,6 +234,7 @@ struct TreeFrame {
     indent: f32,
     folder_tips: bool,
     trust: (bool, Vec<String>),
+    shared: PathBuf,
     rename_key: String,
     #[cfg(feature = "git")]
     git_snap: Option<std::sync::Arc<iron_sheets_app_core::git::GitSnapshot>>,
@@ -408,6 +410,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             state.config.trust_remote,
             state.config.trusted_folders.clone(),
         ),
+        shared: state.dirs.shared_dir(),
         #[cfg(feature = "collab")]
         collab: crate::collab::marks(state),
         #[cfg(feature = "git")]
@@ -2229,7 +2232,7 @@ impl TreeFrame {
                         }
                     });
                 }
-                if !self.trust.0 {
+                if !self.trust.0 && !by_others(&self.shared, &e.path) {
                     self.trust_item(ui, &e.path, o);
                 }
                 if let Some(i) = root_idx.filter(|i| *i > 0) {

@@ -1310,3 +1310,152 @@ fn list_items_keep_their_bullet_char() {
         .collect();
     assert_eq!(digits, [4, 4, 4, 0, 1]);
 }
+
+#[test]
+fn hand_written_paths_with_spaces_are_links_and_images() {
+    let d = parse_checked(
+        "![x](./assets/Datenmodell · Entitäten.png)\n\n![](a b.png \"my t\")\n\nsee [n](My Note.md#Part two) `[c](d e.md)` $a$\n\n```\n[c](d e.md)\n```\n\n[w](see this) x](a b.md) \\[y](a b.md)\n",
+    );
+    let img = |i: usize| match &d.blocks[i].kind {
+        BlockKind::Image { src, title, .. } => (src.clone(), title.clone()),
+        k => panic!("{k:?}"),
+    };
+    assert_eq!(img(0).0, "./assets/Datenmodell · Entitäten.png");
+    assert_eq!(img(1), ("a b.png".into(), Some("my t".into())));
+    let BlockKind::Paragraph(t) = &d.blocks[2].kind else {
+        panic!("{:?}", d.blocks[2].kind)
+    };
+    assert_eq!(t.text, "see n [c](d e.md) \u{fffc}");
+    assert!(
+        matches!(&t.links[0].target, LinkTarget::Url(u) if u == "My Note.md#Part two"),
+        "{:?}",
+        t.links
+    );
+    let BlockKind::Code { text, .. } = &d.blocks[3].kind else {
+        panic!("{:?}", d.blocks[3].kind)
+    };
+    assert_eq!(text.trim(), "[c](d e.md)");
+    let BlockKind::Paragraph(t) = &d.blocks[4].kind else {
+        panic!("{:?}", d.blocks[4].kind)
+    };
+    assert_eq!(t.text, "[w](see this) x](a b.md) [y](a b.md)");
+}
+
+#[test]
+fn a_title_keeps_the_text_that_was_typed() {
+    let typed = "see [x](c d.md) and $ a + b $";
+    let d = parse_checked(&format!(
+        "![](a.png \"{typed}\")\n\n[l](b.md \"{typed}\") ![](a.png \"{typed}\")\n"
+    ));
+    let BlockKind::Image { title, .. } = &d.blocks[0].kind else {
+        panic!("{:?}", d.blocks[0].kind)
+    };
+    assert_eq!(title.as_deref(), Some(typed));
+    let BlockKind::Paragraph(t) = &d.blocks[1].kind else {
+        panic!("{:?}", d.blocks[1].kind)
+    };
+    assert_eq!(t.links[0].title.as_deref(), Some(typed));
+    assert!(
+        matches!(&t.objects[0].kind, ObjectKind::Image { title: Some(s), .. } if s == typed),
+        "{:?}",
+        t.objects
+    );
+}
+
+#[test]
+fn prose_after_a_reference_or_footnote_stays_text() {
+    let d = parse_checked(
+        "[foo](see also bar.md) a[^1](see a.txt) [x](approx. 3.5mm) [3](at 1.5GB) [sic](cf. p.12b)\n\n[foo]: https://x.org\n[^1]: note\n",
+    );
+    let BlockKind::Paragraph(t) = &d.blocks[0].kind else {
+        panic!("{:?}", d.blocks[0].kind)
+    };
+    let targets: Vec<_> = t.links.iter().map(|l| &l.target).collect();
+    assert_eq!(targets.len(), 2, "{targets:?}");
+    assert_eq!(targets[0], &LinkTarget::Url("https://x.org".into()));
+    assert!(matches!(targets[1], LinkTarget::Footnote(_)));
+    assert!(t.text.contains("(see also bar.md)") && t.text.contains("(see a.txt)"));
+}
+
+#[test]
+fn live_shows_an_image_whose_path_has_spaces() {
+    let t = "![x](my pics/a b.png \"t\")\n";
+    let mut h = IncrementalHighlighter::new();
+    h.update(t);
+    let got: Vec<_> = live::blocks(&h)
+        .into_iter()
+        .filter_map(|b| match b.kind {
+            live::BlockKind::Image { src, .. } => Some(t[src].to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, ["my pics/a b.png"]);
+}
+
+#[test]
+fn a_markdown_image_of_a_note_or_page_is_an_embed_like_the_wiki_form() {
+    let d = parse_checked(
+        "![](Note.md)\n\n![my alias](sub/My%20Note.md#Part%20two)\n\n![](<a b.md#^id>)\n\n![|300](../x.pdf#page=2)\n\n![](a b.typ)\n\ntext\n![](Note)\nmore ![](n.md) inline\n",
+    );
+    let got: Vec<_> = d
+        .blocks
+        .iter()
+        .map(|b| match &b.kind {
+            BlockKind::Embed { target } => target.as_str(),
+            BlockKind::Paragraph(_) => "p",
+            k => panic!("{k:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "./Note.md",
+            "./sub/My Note.md#Part two|my alias",
+            "./a b.md#^id",
+            "../x.pdf#page=2|300",
+            "./a b.typ",
+            "p",
+            "./Note",
+            "p"
+        ]
+    );
+    for t in [
+        "![](a.png)",
+        "![](https://x.org/a)",
+        "![](data:image/png;base64,AA)",
+        "![](a%23b.md)",
+    ] {
+        assert!(
+            matches!(
+                parse(t).blocks[0].kind,
+                BlockKind::Image { wiki: false, .. }
+            ),
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn live_shows_a_markdown_image_of_a_note_as_an_embed_box() {
+    let t = "![](My%20Note.md#Part)\n![x](<a b.md>)\n![](n.md#^id)\n";
+    let mut h = IncrementalHighlighter::new();
+    h.update(t);
+    let got: Vec<_> = live::blocks(&h)
+        .into_iter()
+        .map(|b| match b.kind {
+            live::BlockKind::Embed {
+                name,
+                heading,
+                wiki,
+            } => (&t[name], heading.map(|h| &t[h]), wiki),
+            k => panic!("{k:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("My%20Note.md", Some("Part"), false),
+            ("a b.md", None, false)
+        ]
+    );
+}

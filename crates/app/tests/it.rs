@@ -146,6 +146,8 @@ mod math_select;
 #[cfg(feature = "typst")]
 #[path = "it/math_syntax.rs"]
 mod math_syntax;
+#[path = "it/md_embeds.rs"]
+mod md_embeds;
 #[path = "it/md_fixes.rs"]
 mod md_fixes;
 #[path = "it/md_preview.rs"]
@@ -231,6 +233,9 @@ mod r1;
 mod readable_width;
 #[path = "it/remote_html.rs"]
 mod remote_html;
+#[cfg(feature = "remote-images")]
+#[path = "it/remote_images.rs"]
+mod remote_images;
 #[path = "it/render.rs"]
 mod render;
 #[path = "it/restore_prefetch.rs"]

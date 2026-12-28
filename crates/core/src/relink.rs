@@ -1,4 +1,4 @@
-use crate::index::{Index, fold};
+use crate::index::{Index, fold, lexical_join};
 use crate::kind::FileKind;
 use crate::links::{LinkSpan, scan_markdown_spans};
 use crate::textio;
@@ -253,6 +253,29 @@ pub struct Rewrite {
     pub skipped: usize,
 }
 
+fn names_file(target: &str, note: &Path, file: &Path) -> bool {
+    let slashed = |s: &str| fold(&s.replace('\\', "/"));
+    let file = slashed(&file.to_string_lossy());
+    let t = slashed(target.trim());
+    let beside = lexical_join(note.parent().unwrap_or(Path::new("")), &t);
+    if slashed(&beside.to_string_lossy()) == file {
+        return true;
+    }
+    let mut t = t.as_str();
+    while let Some(r) = t.strip_prefix("../").or_else(|| t.strip_prefix("./")) {
+        t = r;
+    }
+    file.strip_suffix(t).is_some_and(|dir| dir.ends_with('/'))
+}
+
+fn encode_fragment(s: &str) -> String {
+    s.replace("\\(", "(")
+        .replace("\\)", ")")
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
+
 pub fn rewrite(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
     let scan = scan_markdown_spans(text);
     let note_new = plan.new_of(note_old);
@@ -272,6 +295,9 @@ pub fn rewrite(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
         else {
             continue;
         };
+        if sp.spaced_end.is_some() && !names_file(&l.target, note_old, old) {
+            continue;
+        }
         let Ok(r) = plan.retarget(sp, &l.target, old, note_old, &note_new) else {
             skipped += 1;
             continue;
@@ -291,7 +317,11 @@ pub fn rewrite(text: &str, note_old: &Path, plan: &Plan) -> Rewrite {
         let Some(at) = starts.get(sp.line as usize) else {
             continue;
         };
-        let (s, e) = (at + sp.start, at + sp.end);
+        let (s, mut e) = (at + sp.start, at + sp.end);
+        if let Some(end) = sp.spaced_end.map(|end| at + end) {
+            r.push_str(&encode_fragment(text.get(e..end).unwrap_or_default()));
+            e = end;
+        }
         if text.get(s..e).is_some_and(|old| old != r) {
             edits.push((s, e, r));
         }
@@ -505,6 +535,62 @@ mod tests {
         assert_eq!(
             out(&f, "d/old.md", "e/old.md", "d/n.md"),
             "[t](../e/old.md) [u](../e/old.md#h) ![i](<../e/old.md>) [e](https://x/old.md)"
+        );
+    }
+
+    #[test]
+    fn a_hand_written_link_with_spaces_is_rewritten_encoded() {
+        let f = [
+            ("d/Datenmodell · Entitäten.md", ""),
+            (
+                "n.md",
+                "[t](./d/Datenmodell · Entitäten.md#Teil zwei \"x\") ![](<d/Datenmodell · Entitäten.md>)",
+            ),
+        ];
+        assert_eq!(
+            out(&f, "d/Datenmodell · Entitäten.md", "d/Neu · Ä.md", "n.md"),
+            "[t](./d/Neu%20·%20Ä.md#Teil%20zwei \"x\") ![](<d/Neu · Ä.md>)"
+        );
+    }
+
+    #[test]
+    fn a_guessed_link_with_spaces_is_never_rewritten() {
+        let f = [
+            ("notes/Old.md", ""),
+            (
+                "n.md",
+                "[a](see notes/Old.md) [b](notes/Old.md) [c](../see notes/Old.md)",
+            ),
+        ];
+        assert_eq!(
+            out(&f, "notes/Old.md", "notes/New.md", "n.md"),
+            "[a](see notes/Old.md) [b](notes/New.md) [c](../see notes/Old.md)"
+        );
+        let f = [
+            ("My Dir/Old File.md", ""),
+            (
+                "x/n.md",
+                "[a](My Dir/old file.md) [b](../My Dir/Old File.md) [c](Old File.md)",
+            ),
+        ];
+        assert_eq!(
+            out(&f, "My Dir/Old File.md", "My Dir/New.md", "x/n.md"),
+            "[a](../My%20Dir/New.md) [b](../My%20Dir/New.md) [c](../My%20Dir/New.md)"
+        );
+    }
+
+    #[test]
+    fn the_heading_of_a_link_with_spaces_is_encoded_too() {
+        let f = [
+            ("a b.md", ""),
+            (
+                "n.md",
+                "[t](a b.md#Part (x)) [u](a b.md#50% done 'y') [v](a%20b.md#Part)",
+            ),
+        ];
+        assert_eq!(
+            out(&f, "a b.md", "Neu.md", "n.md"),
+            "[t](Neu.md#Part%20%28x%29) [u](Neu.md#50%%20done 'y') [v](Neu.md#Part)"
         );
     }
 

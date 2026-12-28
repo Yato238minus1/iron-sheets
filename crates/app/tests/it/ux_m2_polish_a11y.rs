@@ -110,7 +110,7 @@ fn accessibility_check_passes_across_main_shell_find_palette_settings_and_dialog
         message: "Note 'A11yTest' does not exist.".into(),
         ok_label: "Create".into(),
         on_ok: Vec::new(),
-        alt: None,
+        alt: Vec::new(),
         dont_ask: None,
         details: String::new(),
         focus: true,

@@ -208,7 +208,7 @@ impl W<'_, '_> {
             BlockKind::Image { src, alt, wiki, .. } => self.image(src, alt, *wiki, false, out),
             BlockKind::Embed { target } => {
                 let (note, _, _) = crate::inline::split_wiki(target);
-                self.link_to(&note, |o| esc(target, o), out);
+                self.link_to(&note, |o| esc(crate::embed::shown(target), o), out);
             }
             BlockKind::Html { text } => raw_block("html", text, out),
             BlockKind::FrontMatter { .. } => {}
@@ -463,7 +463,7 @@ impl W<'_, '_> {
         let target = if wiki {
             src.to_owned()
         } else {
-            percent_decode(src)
+            crate::embed::relative(&crate::embed::percent_decode(src))
         };
         let Some(path) = (self.hooks.resolve)(&target) else {
             out.push_str("#md-missing[");
@@ -728,26 +728,4 @@ fn typst_image(path: &str) -> bool {
             .iter()
             .any(|x| e.eq_ignore_ascii_case(x))
     })
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut v = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        if b[i] == b'%'
-            && let (Some(h), Some(l)) = (
-                b.get(i + 1).and_then(|&c| hex(c)),
-                b.get(i + 2).and_then(|&c| hex(c)),
-            )
-        {
-            v.push((h * 16 + l) as u8);
-            i += 3;
-        } else {
-            v.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(v).unwrap_or_else(|_| s.to_owned())
 }

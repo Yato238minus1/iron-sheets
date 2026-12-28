@@ -295,6 +295,7 @@ pub enum BlockKind {
     Embed {
         name: Range<usize>,
         heading: Option<Range<usize>>,
+        wiki: bool,
     },
     Callout {
         group: u8,
@@ -353,7 +354,7 @@ impl Block {
                 mv(src);
                 mv(alt);
             }
-            BlockKind::Embed { name, heading } => {
+            BlockKind::Embed { name, heading, .. } => {
                 mv(name);
                 if let Some(h) = heading {
                     mv(h);
@@ -879,7 +880,11 @@ fn image(b: &[u8], r: Range<usize>) -> Option<BlockKind> {
             if n.is_empty() || heading.as_ref().is_some_and(|h| b[h.start] == b'^') {
                 return None;
             }
-            return Some(BlockKind::Embed { name: n, heading });
+            return Some(BlockKind::Embed {
+                name: n,
+                heading,
+                wiki: true,
+            });
         }
         let src = memchr::memchr(b'#', &b[src.clone()])
             .map_or(src.clone(), |p| trimmed(b, src.start..src.start + p));
@@ -907,11 +912,34 @@ fn image(b: &[u8], r: Range<usize>) -> Option<BlockKind> {
         inner.start..close
     } else {
         inner.start
-            ..b[inner.clone()]
-                .iter()
-                .position(u8::is_ascii_whitespace)
+            ..std::str::from_utf8(&b[inner.start..r.end])
+                .ok()
+                .and_then(crate::spaced::spaced_dest)
+                .or_else(|| b[inner.clone()].iter().position(u8::is_ascii_whitespace))
                 .map_or(inner.end, |p| inner.start + p)
     };
+    let bare = if b.get(src.start) == Some(&b'<') {
+        src.start + 1..src.end.saturating_sub(1).max(src.start + 1)
+    } else {
+        src.clone()
+    };
+    let hash = memchr::memchr(b'#', &b[bare.clone()]).map(|p| bare.start + p);
+    let name = bare.start..hash.unwrap_or(bare.end);
+    if std::str::from_utf8(&b[name.clone()])
+        .ok()
+        .and_then(crate::embed::note_path)
+        .is_some_and(|p| !p.to_ascii_lowercase().ends_with(".excalidraw"))
+    {
+        let heading = hash.map(|h| h + 1..bare.end).filter(|h| !h.is_empty());
+        if heading.as_ref().is_some_and(|h| b[h.start] == b'^') {
+            return None;
+        }
+        return Some(BlockKind::Embed {
+            name,
+            heading,
+            wiki: false,
+        });
+    }
     Some(BlockKind::Image {
         src,
         alt: r.start + 2..mid,
@@ -1239,7 +1267,7 @@ mod tests {
                     BlockKind::Code { closed } => {
                         if closed { "code" } else { "open code" }.to_string()
                     }
-                    BlockKind::Embed { name, heading } => format!(
+                    BlockKind::Embed { name, heading, .. } => format!(
                         "embed {}{}",
                         &text[name],
                         heading.map_or(String::new(), |h| format!("#{}", &text[h]))

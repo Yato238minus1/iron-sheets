@@ -273,9 +273,16 @@ fn strip_note_ext(name: &str) -> (&str, bool) {
     (name, false)
 }
 
-fn lexical_join(base: &Path, rel: &str) -> PathBuf {
-    let mut out = base.to_path_buf();
-    for c in Path::new(rel).components() {
+pub fn lexical_join(base: &Path, rel: &str) -> PathBuf {
+    push_lexical(base.to_path_buf(), Path::new(rel))
+}
+
+pub fn lexical(path: &Path) -> PathBuf {
+    push_lexical(PathBuf::new(), path)
+}
+
+fn push_lexical(mut out: PathBuf, rel: &Path) -> PathBuf {
+    for c in rel.components() {
         match c {
             Component::ParentDir => {
                 out.pop();
@@ -1184,7 +1191,7 @@ fn build_pool() -> Option<rayon::ThreadPool> {
 }
 
 const CACHE_MAGIC: &[u8; 8] = b"MDXIDX\0\x01";
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 const MAX_NOTE_BYTES: u64 = 16 * 1024 * 1024;
 const NOTIFY_INTERVAL: Duration = Duration::from_millis(50);
 const SECTION: usize = 1024;

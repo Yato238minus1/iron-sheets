@@ -599,11 +599,21 @@ pub struct PluginGrant {
     pub network_domains: Vec<String>,
 }
 
-pub fn remote_trusted(all: bool, folders: &[String], p: &std::path::Path) -> bool {
-    all || trusted_by(folders, p).is_some()
+pub fn remote_trusted(
+    all: bool,
+    folders: &[String],
+    shared: &std::path::Path,
+    p: &std::path::Path,
+) -> bool {
+    !by_others(shared, p) && (all || trusted_by(folders, p).is_some())
+}
+
+pub fn by_others(shared: &std::path::Path, p: &std::path::Path) -> bool {
+    trusted_by(&[shared.to_string_lossy().into_owned()], p).is_some()
 }
 
 pub fn trusted_by<'a>(folders: &'a [String], p: &std::path::Path) -> Option<&'a str> {
+    let p = crate::index::lexical(p);
     let p = p.to_string_lossy();
     folders
         .iter()
@@ -635,8 +645,13 @@ pub fn trusted_folder_matches(entry: &str, path: &str, windows: bool) -> bool {
 }
 
 impl AppConfig {
-    pub fn remote_trusted(&self, note: &std::path::Path) -> bool {
-        remote_trusted(self.trust_remote, &self.trusted_folders, note)
+    pub fn remote_trusted(&self, dirs: &AppDirs, note: &std::path::Path) -> bool {
+        remote_trusted(
+            self.trust_remote,
+            &self.trusted_folders,
+            &dirs.shared_dir(),
+            note,
+        )
     }
 
     pub fn view_allowed(&self, kind: crate::FileKind, m: ViewMode) -> bool {
@@ -1101,23 +1116,46 @@ mod tests {
     #[test]
     fn remote_content_is_trusted_only_inside_a_trusted_folder_or_with_trust_on() {
         let base = std::env::temp_dir().join("trust");
+        let dirs = AppDirs::at(&base.join("home"));
         let note = base.join("web").join("a.md");
         let (c, _) = AppConfig::from_json(b"{}", "t");
         assert!(!c.trust_remote && c.trusted_folders.is_empty());
-        assert!(!c.remote_trusted(&note));
+        assert!(!c.remote_trusted(&dirs, &note));
         let mut c = c;
         c.trusted_folders = vec![String::new(), base.join("we").to_string_lossy().into()];
         assert!(
-            !c.remote_trusted(&note),
+            !c.remote_trusted(&dirs, &note),
             "a prefix of a name is not a parent"
         );
         c.trusted_folders
             .push(base.join("web").to_string_lossy().into_owned());
-        assert!(c.remote_trusted(&note));
-        assert!(!c.remote_trusted(&base.join("other.md")));
+        assert!(c.remote_trusted(&dirs, &note));
+        assert!(!c.remote_trusted(&dirs, &base.join("other.md")));
         c.trusted_folders.clear();
         c.trust_remote = true;
-        assert!(c.remote_trusted(&base.join("other.md")));
+        assert!(c.remote_trusted(&dirs, &base.join("other.md")));
+        let mine = dirs.shared_dir().join("Team").join("a.md");
+        c.trusted_folders = vec![base.to_string_lossy().into_owned()];
+        assert!(!c.remote_trusted(&dirs, &mine), "written by others");
+        assert!(!c.remote_trusted(
+            &dirs,
+            &base.join("x").join("..").join("home/config/shared/a.md")
+        ));
+        assert!(c.remote_trusted(&dirs, &dirs.config.join("sharedx").join("a.md")));
+    }
+
+    #[test]
+    fn dots_in_a_path_do_not_reach_trust() {
+        let base = std::env::temp_dir().join("trust");
+        let web = base.join("web");
+        let folders = [web.to_string_lossy().into_owned()];
+        let trusted = |p: PathBuf| trusted_by(&folders, &p).is_some();
+        assert!(!trusted(web.join("..").join("Downloads").join("evil.md")));
+        assert!(!trusted(
+            web.join("a").join("..").join("..").join("evil.md")
+        ));
+        assert!(trusted(web.join(".").join("a").join("..").join("n.md")));
+        assert!(trusted(base.join("x").join("..").join("web").join("n.md")));
     }
 
     #[test]

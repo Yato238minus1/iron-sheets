@@ -1,6 +1,6 @@
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use iron_sheets_core::config::MathSyntax;
-use iron_sheets_core::index::Index;
+use iron_sheets_core::index::{Index, lexical_join};
 use iron_sheets_typst::Engine;
 use parking_lot::{Mutex, RwLock};
 use rustc_hash::FxHashMap;
@@ -146,13 +146,18 @@ pub fn markdown_source(
 ) -> (String, Vec<u32>) {
     let dir = path.parent().unwrap_or(Path::new(""));
     let resolve = |target: &str| -> Option<String> {
-        let found = md
-            .index
-            .resolve(target, Some(path))
-            .and_then(|id| md.index.get(id))
-            .map(|m| m.path.clone())
-            .or_else(|| md.index.resolve_file(target, Some(path)))
-            .or_else(|| Some(dir.join(target)).filter(|p| p.is_file()))?;
+        let near = Some(target)
+            .filter(|t| t.starts_with("./") || t.starts_with("../"))
+            .map(|t| lexical_join(dir, t))
+            .filter(|p| p.is_file());
+        let found = near.or_else(|| {
+            md.index
+                .resolve(target, Some(path))
+                .and_then(|id| md.index.get(id))
+                .map(|m| m.path.clone())
+                .or_else(|| md.index.resolve_file(target, Some(path)))
+                .or_else(|| Some(lexical_join(dir, target)).filter(|p| p.is_file()))
+        })?;
         let rel = std::path::absolute(&found).ok()?;
         let rel = rel.strip_prefix(root?).ok()?;
         let mut out = String::new();
@@ -215,6 +220,39 @@ mod tests {
             out.contains("\\alpha"),
             "kept as Typst like the editor and the badge"
         );
+    }
+
+    #[test]
+    fn a_path_that_goes_up_from_the_note_is_found() {
+        let root = std::env::temp_dir().join(format!("iron-sheets-feed-up-{}", std::process::id()));
+        let root = root.as_path();
+        for d in ["sub", "assets"] {
+            std::fs::create_dir_all(root.join(d)).expect("mkdir");
+        }
+        for f in [
+            "assets/p.png",
+            "assets/my pic.png",
+            "sub/q.png",
+            "Other.typ",
+        ] {
+            std::fs::write(root.join(f), "x").expect("write");
+        }
+        let index = Index::default();
+        let md = MdSource {
+            index: &index,
+            math: MathSyntax::Auto,
+        };
+        let text = "![](../assets/p.png)\n\n![](../sub/../assets/my pic.png)\n\n![](./q.png)\n\n![[../Other.typ]]\n";
+        let note = root.join("sub").join("Host.md");
+        let (out, _) = markdown_source(text, &note, Some(root), &md, &|_| true);
+        for want in [
+            "/assets/p.png",
+            "/assets/my pic.png",
+            "/sub/q.png",
+            "/Other.typ",
+        ] {
+            assert!(out.contains(&format!("\"{want}\"")), "{want}: {out}");
+        }
     }
 
     #[test]

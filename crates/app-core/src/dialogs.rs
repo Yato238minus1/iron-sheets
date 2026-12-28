@@ -62,7 +62,7 @@ pub enum Dialog {
         message: String,
         ok_label: String,
         on_ok: Vec<Command>,
-        alt: Option<(String, Vec<Command>)>,
+        alt: Vec<(String, Vec<Command>)>,
         dont_ask: Option<(bool, Vec<Command>, Vec<Command>)>,
         details: String,
         focus: bool,
@@ -368,7 +368,7 @@ impl Dialogs {
             message,
             ok_label: ok_label.into(),
             on_ok,
-            alt: None,
+            alt: Vec::new(),
             dont_ask: None,
             details: String::new(),
             focus: true,
@@ -388,6 +388,12 @@ impl Dialogs {
         self.confirm(title, message, ok_label, on_ok);
         if let Some(Dialog::Confirm { safe, .. }) = &mut self.current {
             *safe = true;
+        }
+    }
+
+    pub fn also(&mut self, label: &str, cmds: Vec<Command>) {
+        if let Some(Dialog::Confirm { alt, .. }) = &mut self.current {
+            alt.push((label.into(), cmds));
         }
     }
 
@@ -416,7 +422,7 @@ impl Dialogs {
             message,
             ok_label: ok_label.into(),
             on_ok,
-            alt: None,
+            alt: Vec::new(),
             dont_ask: Some((false, if_checked, Vec::new())),
             details: String::new(),
             focus: true,
@@ -439,7 +445,7 @@ impl Dialogs {
             message,
             ok_label: ok_label.into(),
             on_ok,
-            alt: Some((alt_label.into(), alt)),
+            alt: vec![(alt_label.into(), alt)],
             dont_ask: Some((false, remember_ok, remember_alt)),
             details: String::new(),
             focus: true,
@@ -463,7 +469,7 @@ impl Dialogs {
             message,
             ok_label: ok_label.into(),
             on_ok,
-            alt: Some((alt_label.into(), alt)),
+            alt: vec![(alt_label.into(), alt)],
             dont_ask: None,
             details: String::new(),
             focus: true,

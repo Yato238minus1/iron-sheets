@@ -51,6 +51,8 @@ const PIECES: &[&str] = &[
     "\\",
     "#tag ",
     "[[Note]]",
+    "[t](my note.md)",
+    "![](a b.png \"t\")",
     "![[img.png]]",
     "\t",
     "    ",

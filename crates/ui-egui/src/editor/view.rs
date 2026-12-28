@@ -1766,6 +1766,7 @@ struct Painted {
     live_edit: Option<(usize, bool)>,
     table_op: Option<(usize, iron_sheets_md::table::Op)>,
     resize: Option<super::live::ImageResize>,
+    remote: Vec<iron_sheets_app_core::command::Command>,
     #[cfg(feature = "pdf-view")]
     open_pdf: Option<super::live::OpenPdf>,
     #[cfg(feature = "collab")]
@@ -2109,6 +2110,7 @@ pub(super) fn show_tab(
                 iron_sheets_app_core::collab::session::Op::ShowComment(s, c),
             ));
     }
+    state.commands.append(&mut p.remote);
     editor.live_painted = p.live_painted;
     editor.math_labels = std::mem::take(&mut p.math_labels);
     #[cfg(feature = "pdf-view")]
@@ -3577,6 +3579,7 @@ fn pane(
         live_edit: None,
         table_op: None,
         resize: None,
+        remote: Vec::new(),
         #[cfg(feature = "pdf-view")]
         open_pdf: None,
         #[cfg(feature = "collab")]
@@ -3703,6 +3706,8 @@ fn paint(
     let memo = std::mem::take(&mut vs.sel_galleys);
     let mut sel_galleys = Vec::new();
     let mut blocks = live.as_ref().map(|_| Painting {
+        note: &doc.path,
+        text: &doc.text,
         painter: &painter,
         textures: live_tex,
         images,
@@ -3714,6 +3719,7 @@ fn paint(
         edit: None,
         table_op: None,
         resize: None,
+        remote: Vec::new(),
         grid_rows: Vec::new(),
         labels: Vec::new(),
         #[cfg(feature = "pdf-view")]
@@ -3807,6 +3813,7 @@ fn paint(
         out.live_edit = p.edit;
         out.table_op = p.table_op;
         out.resize = p.resize;
+        out.remote = p.remote;
         #[cfg(feature = "pdf-view")]
         {
             out.open_pdf = p.open_pdf;

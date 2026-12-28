@@ -11,6 +11,7 @@
 )]
 
 pub mod edit;
+pub mod embed;
 #[cfg(feature = "excalidraw")]
 pub mod excalidraw;
 mod from_html;
@@ -27,6 +28,7 @@ pub mod math;
 pub mod model;
 pub mod parse;
 mod sections;
+mod spaced;
 pub mod table;
 pub mod typst_out;
 
@@ -43,3 +45,4 @@ pub use imgsize::ImageSize;
 pub use model::*;
 pub use parse::parse;
 pub use sections::IncrementalParser;
+pub use spaced::spaced_dest;

@@ -618,8 +618,8 @@ mod tests {
         mv(&mut st, old.clone(), new.clone(), None, false);
         assert!(
             matches!(
-                st.dialogs.current,
-                Some(crate::dialogs::Dialog::Confirm { alt: Some(_), .. })
+                &st.dialogs.current,
+                Some(crate::dialogs::Dialog::Confirm { alt, .. }) if !alt.is_empty()
             ),
             "asks first"
         );

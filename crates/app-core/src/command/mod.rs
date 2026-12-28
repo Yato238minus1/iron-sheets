@@ -56,6 +56,13 @@ use tabs::{close_tabs, do_close, drop_untitled, release_doc, request_close, unti
 pub(crate) use view::open_folder;
 use workspace::{add_root, switch_workspace};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent {
+    Auto,
+    Ask,
+    Given,
+}
+
 #[derive(Debug, Clone)]
 pub enum Command {
     Module {
@@ -251,10 +258,17 @@ pub enum Command {
         url: String,
         from: PathBuf,
     },
+    #[cfg(feature = "remote-images")]
+    LoadRemoteImage {
+        url: String,
+        from: PathBuf,
+        consent: Consent,
+    },
     TrustRemote {
         dir: PathBuf,
         on: bool,
     },
+    TrustRemoteWorkspace,
     HideButton(&'static str),
     SwitchWorkspace(String),
     SwitchWorkspaceForce(String),
@@ -2021,7 +2035,12 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         HideFolder(dir) => files::hide_folder(state, &dir, false),
         ExcludeFolder(dir) => files::hide_folder(state, &dir, true),
         LoadRemote { url, from } => nav::load_remote(state, &url, &from),
+        #[cfg(feature = "remote-images")]
+        LoadRemoteImage { url, from, consent } => {
+            nav::load_remote_image(state, &url, &from, consent);
+        }
         TrustRemote { dir, on } => nav::trust_remote(state, &dir, on),
+        TrustRemoteWorkspace => nav::trust_remote_workspace(state),
         HideButton(label) => crate::settings_model::hide_button(state, label),
         SwitchWorkspace(n) => switch_workspace(state, &n, false),
         SwitchWorkspaceForce(n) => switch_workspace(state, &n, true),

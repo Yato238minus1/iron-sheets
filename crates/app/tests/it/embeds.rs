@@ -767,9 +767,13 @@ fn a_plain_click_on_an_embedded_page_does_not_open_it_ctrl_click_does() {
     );
     assert_eq!(
         super::own_editor::sel(&mut h).0,
-        0..0,
-        "and is inert like a formula"
+        7..7,
+        "caret on the embed line, as for the wiki form"
     );
+    if let Some(t) = st(&mut h).tabs.active_tab_mut() {
+        t.pending_cursor = Some(0..0);
+    }
+    settle(&mut h);
     let tabs = st(&mut h).tabs.tabs.len();
     mod_click(&mut h, page, primary, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(

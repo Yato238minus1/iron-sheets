@@ -2,9 +2,10 @@ use crate::preview::markdown::images::{ImageCache, ImgInfo};
 #[cfg(feature = "pdf-view")]
 use crate::preview::markdown::layout::percent_decode;
 use crate::preview::markdown::layout::{
-    color_rgba, image_size, math_pending_height, resolve_image_with, want_size,
+    color_rgba, image_by_name, image_size, math_pending_height, resolve_image_with, want_size,
 };
 use crate::preview::markdown::mermaid;
+use crate::preview::markdown::remote::{self, RemoteLook};
 use crate::services::{MathBitmap, MathRenderer, MathResult};
 use crate::theme::EditorStyle;
 use egui::{Color32, Rect, Vec2};
@@ -28,8 +29,12 @@ fn touched_key(key: u64, start: usize) -> u64 {
 fn block_key(text: &str, b: &Block) -> u64 {
     let mut k = rustc_hash::FxHasher::default();
     match &b.kind {
-        BlockKind::Embed { name, heading } => {
-            (&text[name.clone()], heading.clone().map(|h| &text[h])).hash(&mut k);
+        BlockKind::Embed {
+            name,
+            heading,
+            wiki,
+        } => {
+            (&text[name.clone()], heading.clone().map(|h| &text[h]), wiki).hash(&mut k);
         }
         _ => text[b.range.clone()].hash(&mut k),
     }
@@ -65,6 +70,7 @@ pub(super) enum Look {
         texture: Option<egui::TextureHandle>,
         pending: bool,
     },
+    Remote(RemoteLook, Vec2),
     Failed(Arc<str>),
     Embed(f32),
     Table(Box<super::live_table::TableLook>),
@@ -110,6 +116,7 @@ impl PartialEq for Look {
                         == tb.as_ref().map(egui::TextureHandle::id)
                     && pda == pdb
             }
+            (Look::Remote(a, s), Look::Remote(b, t)) => a == b && s == t,
             (Look::Failed(a), Look::Failed(b)) => a == b,
             (Look::Embed(a), Look::Embed(b)) => a == b,
             _ => false,
@@ -123,6 +130,7 @@ impl Look {
             Look::Waiting(s)
             | Look::Math(_, s, ..)
             | Look::Image(_, s)
+            | Look::Remote(_, s)
             | Look::Diagram(_, s, _) => Some(s.y + 2.0 * PAD),
             #[cfg(feature = "pdf-view")]
             Look::Pdf { size, .. } => Some(size.y + 2.0 * PAD),
@@ -167,7 +175,7 @@ pub(super) struct Live {
     gc_at: usize,
     looks: FxHashMap<u64, Look>,
     folded: FxHashMap<(u64, usize), f32>,
-    image_gen: FxHashMap<u64, u64>,
+    image_gen: FxHashMap<u64, (u64, u64)>,
     index_gen: u64,
     row_h: f32,
     pub waiting: bool,
@@ -782,7 +790,8 @@ impl Live {
                 #[cfg(feature = "pdf-view")]
                 let busy = busy || matches!(l, Look::Pdf { pending: true, .. });
                 !busy
-            }) && !(image && self.image_gen.get(key) != Some(&self.index_gen))
+            }) && !(image
+                && self.image_gen.get(key) != Some(&(self.index_gen, env.images.remote.rev)))
                 && (!matches!(b.kind, BlockKind::Math { .. })
                     || self.held_at.contains(&(b.range.start, *key)))
             {
@@ -837,7 +846,8 @@ impl Live {
                 BlockKind::Image { src, alt, wiki } => {
                     match image_look(&text[src.clone()], &text[alt.clone()], *wiki, *key, env) {
                         Some(l) => {
-                            self.image_gen.insert(*key, self.index_gen);
+                            self.image_gen
+                                .insert(*key, (self.index_gen, env.images.remote.rev));
                             l
                         }
                         None => continue,
@@ -1016,7 +1026,12 @@ impl Live {
             p.painter.rect_filled(rect, 0.0, p.placeholder);
             return None;
         }
-        if let BlockKind::Embed { name, heading } = &b.kind {
+        if let BlockKind::Embed {
+            name,
+            heading,
+            wiki,
+        } = &b.kind
+        {
             if let (Some(Look::Embed(h)), true) = (self.looks.get(key), start == b.range.start) {
                 let top = rect.top() + PAD + if self.source { self.row_h } else { 0.0 };
                 let nth = self.nth(b, *key);
@@ -1029,6 +1044,7 @@ impl Live {
                     block: b.range.clone(),
                     name: name.clone(),
                     heading: heading.clone(),
+                    wiki: *wiki,
                     key: *key,
                     nth,
                 });
@@ -1100,6 +1116,15 @@ impl Live {
                 if let Some(g) = grip {
                     crate::image_grip::paint(p.painter, g);
                 }
+                None
+            }
+            (BlockKind::Image { src, alt, wiki }, Some(Look::Remote(look, size))) => {
+                let id = ui.scope_id().with(("live_remote", start));
+                let alt = &p.text[alt.clone()];
+                let name = &alt[iron_sheets_md::imgsize::split(alt, *wiki).alt];
+                let shown = (look, &p.text[src.clone()], name);
+                let r = Rect::from_min_size(left, *size);
+                p.remote.extend(remote::paint(ui, r, id, shown, p.note));
                 None
             }
             (_, Some(Look::Diagram(path, size, pending))) => {
@@ -1504,6 +1529,8 @@ fn paint_keycaps(
 }
 
 pub(super) struct Painting<'a> {
+    pub note: &'a Path,
+    pub text: &'a str,
     pub painter: &'a egui::Painter,
     pub textures: &'a mut FxHashMap<u64, egui::TextureHandle>,
     pub images: &'a mut ImageCache,
@@ -1515,6 +1542,7 @@ pub(super) struct Painting<'a> {
     pub edit: Option<(usize, bool)>,
     pub table_op: Option<(usize, TableOp)>,
     pub resize: Option<ImageResize>,
+    pub remote: Vec<iron_sheets_app_core::command::Command>,
     pub grid_rows: Vec<(usize, usize, Rect)>,
     pub labels: Vec<(Rect, String)>,
     #[cfg(feature = "pdf-view")]
@@ -1838,19 +1866,36 @@ fn image_look(src: &str, alt: &str, wiki: bool, key: u64, env: &mut LookEnv<'_>)
         Some((p, f)) => (p, Some(f)),
         None => (src, None),
     };
-    let made = env.images.created(path_src.trim()).filter(|_| wiki);
-    let ix = match wiki {
-        true => env.index.try_read(),
-        false => None,
+    let want = want_size(
+        iron_sheets_md::imgsize::split(alt, wiki)
+            .size
+            .map(|(_, s)| s),
+    );
+    let remote = match env.images.remote_look(src, env.note) {
+        Some(RemoteLook::Image(p)) => Some(p),
+        Some(look) => return Some(Look::Remote(look, remote::box_size(want, env.width))),
+        None => None,
     };
-    if wiki && ix.is_none() && made.is_none() {
+    let made = env.images.created(path_src.trim()).filter(|_| wiki);
+    let ix = env.index.try_read();
+    if wiki && ix.is_none() && made.is_none() && remote.is_none() {
         return None;
     }
-    let Some(path) = resolve_image_with(ix.as_deref(), made, env.note, path_src, wiki)
+    let is_remote = remote.is_some();
+    let Some(mut path) = remote
+        .or_else(|| resolve_image_with(ix.as_deref(), made, env.note, path_src, wiki))
         .or_else(|| resolve_image_with(ix.as_deref(), made, env.note, src, wiki))
     else {
         return Some(Look::Source);
     };
+    if !wiki
+        && !is_remote
+        && let Some(ix) = ix.as_deref()
+        && let Some(other) = image_by_name(ix, env.note, &path, path_src)
+        && matches!(env.images.info(&path), ImgInfo::Failed(_))
+    {
+        path = other;
+    }
     drop(ix);
     #[cfg(feature = "pdf-view")]
     if crate::pdf::is_embedded_pdf(&path) {
@@ -1905,11 +1950,6 @@ fn image_look(src: &str, alt: &str, wiki: bool, key: u64, env: &mut LookEnv<'_>)
     }
     #[cfg(not(feature = "pdf-view"))]
     let _ = (frag_str, key);
-    let want = want_size(
-        iron_sheets_md::imgsize::split(alt, wiki)
-            .size
-            .map(|(_, s)| s),
-    );
     Some(match env.images.info(&path) {
         ImgInfo::Known(dims) => {
             let size = image_size(dims, want, env.width);

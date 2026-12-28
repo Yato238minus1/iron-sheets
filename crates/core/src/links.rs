@@ -1,3 +1,4 @@
+use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +127,8 @@ pub struct NoteScan {
     pub spans: Vec<LinkSpan>,
     #[serde(skip)]
     pub want_spans: bool,
+    #[serde(skip)]
+    pub spaced: Vec<(usize, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +138,7 @@ pub struct LinkSpan {
     pub end: usize,
     pub wiki: bool,
     pub angle: bool,
+    pub spaced_end: Option<usize>,
 }
 
 fn percent_decode(s: &str) -> String {
@@ -453,10 +457,71 @@ fn wikilink(line: &str, start: usize, ln: u32, embed: bool, out: &mut NoteScan) 
                 end: start + raw.trim_end().len(),
                 wiki: true,
                 angle: false,
+                spaced_end: None,
             });
         }
     }
     Some(start + end + 2)
+}
+
+const SPACED_DEST_MAX: usize = 1024;
+const SPACED_EXTS: &str = "md markdown mdown mkd typ html htm xhtml excalidraw png jpg jpeg gif \
+    webp bmp svg pdf avif txt csv json yaml yml toml xml bib doc docx odt rtf xls xlsx ods ppt \
+    pptx odp epub zip mp3 wav ogg m4a flac mp4 webm mov mkv";
+
+pub fn spaced_dest(s: &str) -> Option<usize> {
+    let b = &s.as_bytes()[..s.len().min(SPACED_DEST_MAX)];
+    let (mut end, mut depth, mut spaced) = (0, 0usize, false);
+    loop {
+        match *b.get(end)? {
+            b'\\' => end += 1,
+            b'(' => depth += 1,
+            b')' if depth == 0 => break,
+            b')' => depth -= 1,
+            b'<' | b'>' | b'\n' | b'\r' => return None,
+            b' ' => spaced = true,
+            _ => {}
+        }
+        end += 1;
+    }
+    if !spaced {
+        return None;
+    }
+    let mut dest = s[..end].trim_end();
+    for (close, open) in [('"', " \""), ('\'', " '")] {
+        if let Some(at) = dest.strip_suffix(close).and_then(|d| d.rfind(open)) {
+            dest = dest[..at].trim_end();
+            break;
+        }
+    }
+    let (_, rest) = dest.split_once(' ')?;
+    let rest = rest.trim_start();
+    if dest.starts_with(char::is_whitespace)
+        || dest.contains('"')
+        || dest.contains("://")
+        || (rest.starts_with('(') && rest.ends_with(')'))
+    {
+        return None;
+    }
+    let path = dest.split(['#', '?']).next().unwrap_or(dest);
+    let (stem, ext) = path.rsplit(['/', '\\']).next()?.rsplit_once('.')?;
+    (!stem.is_empty() && SPACED_EXTS.split(' ').any(|e| e.eq_ignore_ascii_case(ext)))
+        .then_some(dest.len())
+}
+
+fn defined_refs(text: &str) -> FxHashSet<String> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim_start_matches([' ', '\t', '>', '-', '*', '+']);
+            let (label, _) = l.strip_prefix('[')?.split_once("]:")?;
+            (!label.starts_with('^') && !label.contains(']')).then(|| ref_key(label))
+        })
+        .collect()
+}
+
+fn ref_key(label: &str) -> String {
+    let words: Vec<&str> = label.split_whitespace().collect();
+    words.join(" ").to_lowercase()
 }
 
 fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) -> Option<usize> {
@@ -485,11 +550,19 @@ fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) ->
     }
     let ds = close + 2;
     let mut k = ds;
+    let mut spaced_end = None;
     let dest: &str;
     if b.get(ds) == Some(&b'<') {
         let e = line[ds + 1..].find('>')?;
         dest = &line[ds + 1..ds + 1 + e];
         k = ds + 1 + e + 1;
+    } else if let Some(n) = spaced_dest(&line[ds..]) {
+        if line[open + 1..].starts_with('^') {
+            return None;
+        }
+        dest = &line[ds..ds + n];
+        k = ds + n;
+        spaced_end = Some(k);
     } else {
         let mut pd = 0;
         while k < b.len() {
@@ -519,6 +592,10 @@ fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) ->
         d = &d[..p];
     }
     if !d.is_empty() && !has_scheme(d) && !d.starts_with("//") {
+        if spaced_end.is_some() {
+            let label = ref_key(&line[open + 1..close]);
+            out.spaced.push((out.links.len(), label));
+        }
         out.links.push(OutLink {
             target: percent_decode(d),
             line: ln,
@@ -531,6 +608,7 @@ fn md_link(line: &str, open: usize, ln: u32, embed: bool, out: &mut NoteScan) ->
                 end: dest_start + d.len(),
                 wiki: false,
                 angle: b.get(ds) == Some(&b'<'),
+                spaced_end,
             });
         }
     }
@@ -600,6 +678,7 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
             for sp in &mut scan.spans[from..] {
                 sp.start += skip;
                 sp.end += skip;
+                sp.spaced_end = sp.spaced_end.map(|e| e + skip);
             }
             para = None;
             continue;
@@ -639,6 +718,7 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
         }
         scan_inline(line, ln, &mut scan);
     }
+    drop_references(text, &mut scan);
     scan.title = fm_title.or_else(|| {
         scan.headings
             .iter()
@@ -646,6 +726,21 @@ fn scan_markdown_with(text: &str, want_spans: bool) -> NoteScan {
             .map(|h| h.text.clone())
     });
     scan
+}
+
+fn drop_references(text: &str, scan: &mut NoteScan) {
+    let mut spaced = std::mem::take(&mut scan.spaced);
+    if spaced.is_empty() {
+        return;
+    }
+    let refs = defined_refs(text);
+    spaced.retain(|(_, label)| refs.contains(label));
+    for (i, _) in spaced.into_iter().rev() {
+        scan.links.remove(i);
+        if scan.want_spans {
+            scan.spans.remove(i);
+        }
+    }
 }
 
 pub fn scan_typst(text: &str) -> NoteScan {
@@ -723,6 +818,31 @@ mod tests {
                 ("p.png", 1, true)
             ]
         );
+    }
+
+    #[test]
+    fn hand_written_paths_with_spaces_are_links() {
+        let t = "![x](./assets/Datenmodell · Entitäten.png) [b](My Note.md#Part two \"t\") [c](a.png \"b c\") [d](see this)";
+        let s = scan_markdown_spans(t);
+        assert_eq!(
+            targets(&s),
+            [
+                ("./assets/Datenmodell · Entitäten.png", 0, true),
+                ("My Note.md", 0, false),
+                ("a.png", 0, false),
+                ("see", 0, false),
+            ]
+        );
+        assert_eq!(&t[s.spans[1].start..s.spans[1].end], "My Note.md");
+    }
+
+    #[test]
+    fn prose_in_parentheses_is_no_path() {
+        let t = "[^1](see a.txt) ![^1](see a.txt) [x](approx. 3.5mm) [3](at 1.5GB) [sic](cf. p.12b) [Foo  Bar](see also bar.md) [real](my bar.md)\n\n[foo bar]: https://x.org\n";
+        let s = scan_markdown_spans(t);
+        let names: Vec<_> = s.links.iter().map(|l| l.target.as_str()).collect();
+        assert_eq!(names, ["approx.", "at", "cf.", "my bar.md"]);
+        assert_eq!(s.links.len(), s.spans.len());
     }
 
     #[test]

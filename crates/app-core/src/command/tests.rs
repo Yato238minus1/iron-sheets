@@ -508,7 +508,7 @@ fn about_shows_the_version_with_a_readme_link() {
         ),
         "no file next to the test binary: the online copy"
     );
-    let (label, copy) = alt.expect("copy version");
+    let (label, copy) = alt.into_iter().next().expect("copy version");
     assert_eq!(label, "Copy version");
     let _ = execute(&mut state, &mut TestPlatform, copy[0].clone());
     assert!(
@@ -2476,7 +2476,7 @@ fn an_external_file_dropped_into_a_note_is_copied_or_linked() {
     let _ = execute(&mut state, &mut TestPlatform, drop(None));
     let Some(Dialog::Confirm {
         on_ok,
-        alt: Some((_, alt)),
+        alt,
         dont_ask: Some((_, ok_remember, alt_remember)),
         ..
     }) = &state.dialogs.current
@@ -2491,7 +2491,7 @@ fn an_external_file_dropped_into_a_note_is_copied_or_linked() {
         }]
     ));
     assert!(matches!(
-        alt.as_slice(),
+        alt[0].1.as_slice(),
         [Command::DropExternal {
             copy: Some(false),
             ..
@@ -3079,7 +3079,8 @@ fn remote_content_asks_outside_trusted_folders_and_opens_at_once_inside() {
     };
     assert!(message.contains("www.youtube.com"), "{message}");
     assert!(on_ok.iter().any(opens));
-    let trust = alt.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
+    assert_eq!(alt.len(), 2, "folder or workspace");
+    let trust = alt[0].1.clone();
     assert!(matches!(&trust[0], Command::TrustRemote { on: true, .. }));
     for c in trust {
         let _ = execute(&mut state, &mut TestPlatform, c);
@@ -3261,4 +3262,141 @@ fn save_as_of_a_saved_note_keeps_its_bom_and_crlf() {
     let bytes = std::fs::read(&to).unwrap();
     assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "{bytes:?}");
     assert!(bytes.windows(2).any(|w| w == b"\r\n"), "{bytes:?}");
+}
+
+#[test]
+fn trusting_the_workspace_is_a_workspace_setting() {
+    let (_d, mut state) = crate::test_support::state_with(&[("web/a.md", "x")]);
+    let note = state.vault_path("web/a.md");
+    let _ = execute(
+        &mut state,
+        &mut TestPlatform,
+        Command::LoadRemote {
+            url: "https://x.org/".into(),
+            from: note.clone(),
+        },
+    );
+    let Some(Dialog::Confirm { ok_label, alt, .. }) = state.dialogs.current.take() else {
+        panic!("asks first");
+    };
+    let want = if cfg!(feature = "webview") {
+        "Open"
+    } else {
+        "Open in browser"
+    };
+    assert_eq!(ok_label, want);
+    for c in alt[1].1.clone() {
+        let _ = execute(&mut state, &mut TestPlatform, c);
+    }
+    assert!(state.config.remote_trusted(&state.dirs, &note));
+    assert!(!state.config_global.trust_remote);
+    assert!(state.config.trusted_folders.is_empty());
+    assert_eq!(
+        state.workspace.settings.get("trust_remote"),
+        Some(&true.into())
+    );
+}
+
+#[test]
+fn content_written_by_others_is_never_trusted() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x")]);
+    let shared = state.dirs.config.join("shared").join("Team");
+    let note = shared.join("Plan.md");
+    state.config.trust_remote = true;
+    state.config.trusted_folders = vec![state.dirs.config.to_string_lossy().into_owned()];
+    let url = format!("https://x.org/{}", "a".repeat(5000));
+    let _ = execute(
+        &mut state,
+        &mut TestPlatform,
+        Command::LoadRemote { url, from: note },
+    );
+    assert!(
+        state.commands.is_empty(),
+        "nothing opened: {:?}",
+        state.commands
+    );
+    let Some(Dialog::Confirm { alt, message, .. }) = state.dialogs.current.take() else {
+        panic!("asks first");
+    };
+    assert!(alt.is_empty(), "no trust offered: {alt:?}");
+    assert!(message.len() < 500 && message.contains("https://x.org/aaa"));
+    let n = state.config.trusted_folders.len();
+    let _ = execute(
+        &mut state,
+        &mut TestPlatform,
+        Command::TrustRemote {
+            dir: shared,
+            on: true,
+        },
+    );
+    assert_eq!(state.config.trusted_folders.len(), n);
+}
+
+#[test]
+fn a_path_with_dots_opens_the_tab_of_the_file() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "x"), ("sub/b.md", "y")]);
+    let a = state.vault_path("a.md");
+    for path in [a.clone(), state.vault_path("sub").join("..").join("a.md")] {
+        let _ = execute(
+            &mut state,
+            &mut TestPlatform,
+            Command::OpenPath {
+                path,
+                new_tab: false,
+                line: None,
+            },
+        );
+    }
+    assert_eq!(state.tabs.active_tab().map(|t| t.path.clone()), Some(a));
+}
+
+#[cfg(feature = "remote-images")]
+#[test]
+fn a_remote_image_is_not_fetched_before_the_user_agrees() {
+    let (_d, mut state) = crate::test_support::state_with(&[("web/a.md", "x")]);
+    let note = state.vault_path("web/a.md");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    server.set_nonblocking(true).expect("nonblocking");
+    let url = format!("http://{}/p.png", server.local_addr().expect("addr"));
+    let ask = |state: &mut crate::state::AppState| {
+        state.dialogs.current = None;
+        let _ = execute(
+            state,
+            &mut TestPlatform,
+            Command::LoadRemoteImage {
+                url: url.clone(),
+                from: note.clone(),
+                consent: Consent::Ask,
+            },
+        );
+    };
+    let auto = Command::LoadRemoteImage {
+        url: url.clone(),
+        from: note.clone(),
+        consent: Consent::Auto,
+    };
+    let _ = execute(&mut state, &mut TestPlatform, auto);
+    assert!(state.dialogs.current.is_none(), "only a click asks");
+    ask(&mut state);
+    assert_eq!(state.remote_images.get(&url), None);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(server.accept().is_err(), "no connection");
+    let Some(Dialog::Confirm { on_ok, .. }) = state.dialogs.current.take() else {
+        panic!("asks first");
+    };
+    for c in on_ok {
+        let _ = execute(&mut state, &mut TestPlatform, c);
+    }
+    assert!(state.remote_images.get(&url).is_some());
+    assert!(
+        !state.config.remote_trusted(&state.dirs, &note),
+        "once is not trust"
+    );
+    let file = Command::LoadRemoteImage {
+        url: "file:///etc/passwd".into(),
+        from: note.clone(),
+        consent: Consent::Given,
+    };
+    let _ = execute(&mut state, &mut TestPlatform, file);
+    assert_eq!(state.remote_images.get("file:///etc/passwd"), None);
 }

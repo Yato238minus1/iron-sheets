@@ -49,6 +49,10 @@ Full GitHub-flavoured support. In the preview a single newline inside a paragrap
 
 Settings > Editor > "Readable line length in editor" wraps the Source, Live and Split editors in the same centred 900 px column as the preview ("Toggle preview full width" turns both off), and "Code block background in Source view: Whole line" fills code rows as Live does: [features.md](features.md#readable-line-length-in-the-editor-whole-line-code-background).
 
+**`![](…)` embeds like `![[…]]`.** Alone on a line, `![](Note.md)`, `![](Note.md#Heading)`, `![](file.pdf#page=2)`, `![](Doc.typ)` and drawings are embeds as in the wiki form. A path is taken relative to the note first; when no file is there, the name is looked up in the workspace. Paths with spaces work as typed (`![](./assets/Data model · v2.png)`), in links too, when they end in a common file extension (`.md`, `.png`, `.pdf`, `.docx`, `.zip` and so on); the app itself writes `%20` or `<...>`.
+
+**Link completion.** In `[[`, `[t](` and `![t](` the popup also offers folders: Enter, Tab or a click puts `folder/` into the link and lists that folder. After a typed `folder/` only what is in that folder is offered.
+
 **Image sizes.** `![[pic.png|300]]` / `![[pic.png|300x200]]`, `![alt|300](pic.png)` / `![|300x200](pic.png)` (the last `|` part of the alt text) and `<img src="pic.png" width="300" height="200">` set the shown width (and height) in points, in the preview and for whole-line images in Live preview; one number keeps the aspect ratio, the column width is the limit. Hovering an image alone on its line in Live preview or the preview (in the preview also inside a quote or list item, and an `<img>` tag) shows a handle at its bottom-right corner: dragging it resizes the image (aspect kept) and on release writes the width into the source (`|260`, or `|260x130` when the source gave a height) as one undo step. Images are decoded at the width they are shown at (the fullscreen viewer asks for the full image). In the image and diagram viewers (fullscreen or in their own window) the wheel zooms at the pointer and the side wheel (or Shift+wheel) pans sideways. [features.md](features.md#image-sizes-resize-handle-and-display-size-decode)
 
 Inline HTML (module "Inline HTML", Settings > Modules, on by default): `<kbd>Ctrl</kbd>` shows as a key, and `<sup>`, `<sub>`, `<mark>`, `<u>`/`<ins>`, `<s>`/`<del>`, `<b>`, `<i>`, `<code>` as formatting, in the preview and in Live preview (a tag pair on one line; the tags hidden while no caret is on the line). Off shows the tags as written. One table (`iron_sheets_md::inline_style`) lists the tags, so another one is a single row there. In the preview also: `<span style="color:...">` and `<font color="...">` colour text (hex, `rgb()` or a basic colour name), `<small>` is smaller, `<abbr title="...">` shows its title on hover, `<q>` adds quotes. HTML blocks: `<details>` folds its content under the `<summary>` (a click toggles it; closed unless it has `open`; it may span Markdown blocks until `</details>`), `<ul>` / `<ol start>` / `<li>` show as Markdown lists, a `<table>` with `<tr>` / `<th>` / `<td>` (first row the header, `align` per column) as a table, and `align="center|right"` on `<p>`, `<div>`, `<h1>`..`<h6>` and `<center>` aligns text and images (the whole block; a `<div align>` also aligns the Markdown blocks inside it). Other HTML blocks show as their source.
@@ -142,16 +146,22 @@ with the `svg` feature (default on), `.svg` files open in split view: the XML so
 `.html`, `.htm` and `.xhtml` files open like a note: the source (coloured as HTML with `codehl`) and a read-only
 simplified preview in Split and Preview views (no Live). The preview is the page converted to Markdown: headings,
 paragraphs, lists, tables, links, local images; scripts, styles and remote content are never run or loaded (remote
-images show as links). It follows your typing; the source stays the file. "Open in browser" opens the file in the
+images wait for a click, as in notes). It follows your typing; the source stays the file. "Open in browser" opens the file in the
 system's default app. Files over 8 MB show a message instead of a preview.
 
 ### Remote content in notes
 An `<iframe>`, `<video>`, `<audio>`, `<embed>` or `<object>` block with a web address shows as a box of its size with
-"iframe from <host>, not loaded" and a Load button; opening a note never contacts a server. Load asks first, then
+"iframe from <host>, not loaded" and a Load button ("Open in browser" without the `webview` feature); opening a note never contacts a server. Load asks first, then
 opens the page in a browser tab (with the `webview` feature) or your browser. To skip the question: "Trust this folder
 and open" in that question, the folder menu "Trust remote content in this folder" (and "Stop trusting remote
 content"), Settings > Preview "Trusted folders", or "Trust remote content" (set it under This workspace to trust one
-workspace). Remote images (`![](https://...)`) are links, trusted or not.
+workspace; "Trust this workspace and open" in the question does the same).
+
+Images from the internet (`![](https://...)`, also as reference, inside a link or as `<img>`) show as a box with Load,
+or as "name (load from host)" inside text and tables, in the preview and in Live. Load asks with the same choices; in a
+trusted folder or workspace images load by themselves when they come into view. Loaded images are kept on disk for a
+week (at most 200 MB). A failed one says why and has Retry. Limits: 20 MB, 64 megapixels; PNG, JPEG, SVG, and GIF, WebP
+and BMP with `image-extra`. Notes other people share with you (live share) always ask, also in a trusted workspace.
 
 ### Optional syntaxes
 code blocks are colored for the languages that ship with syntect (Rust, Bash, Python, XML and many more; ```` ```svg ```` is XML) and for Mermaid (```` ```mermaid ````, `.mmd` and `.mermaid` files: diagram keywords, directions, arrows, strings, numbers and `%%` comments) and D2 (```` ```d2 ````: all reserved keywords like `shape`, `style.stroke-width` and `layers`, connectors, labels after `:`, strings, block strings `|md ...|`, numbers, `${var}`, imports, globs and `#` / `"""` comments), visible in the preview when the diagram is not rendered and always in the editor. any other language is strictly opt-in and never bundled by default, since grammars are third-party files: you build a dump from a `.sublime-syntax`, drop it into `crates/ui-egui/assets/syntax/` (gitignored) and rebuild. how to do that: [optional-syntaxes.md](optional-syntaxes.md)
