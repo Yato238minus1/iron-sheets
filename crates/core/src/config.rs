@@ -118,6 +118,10 @@ choice!(
     D2ProgramUse { Never = "", Unsupported = "unsupported", Always = "always" }
 );
 choice!(
+    #[derive(Hash)]
+    D2Layout { Elk = "", Dagre = "dagre", Tala = "tala" }
+);
+choice!(
     MdPreviewEngine { Builtin = "", Typst = "typst" }
 );
 choice!(
@@ -415,6 +419,12 @@ pub struct AppConfig {
     pub math_in_markdown: bool,
     pub render_mermaid: bool,
     pub render_d2: bool,
+    pub d2_autoplay: bool,
+    pub d2_speed: f32,
+    pub d2_layout: D2Layout,
+    pub d2_theme: String,
+    pub d2_dark_theme: String,
+    pub d2_sketch: bool,
     pub d2_program: D2ProgramUse,
     pub d2_program_path: String,
     pub mermaid_render: MermaidRender,
@@ -747,6 +757,12 @@ impl Default for AppConfig {
             math_in_markdown: true,
             render_mermaid: true,
             render_d2: true,
+            d2_autoplay: false,
+            d2_speed: 1.0,
+            d2_layout: D2Layout::default(),
+            d2_theme: String::new(),
+            d2_dark_theme: String::new(),
+            d2_sketch: false,
             d2_program: D2ProgramUse::default(),
             d2_program_path: String::new(),
             mermaid_render: MermaidRender::default(),

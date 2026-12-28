@@ -15,6 +15,7 @@ use d2_rs_render::SvgPlaybackOptions;
 use d2_rs_render::target::TargetDiagram;
 use d2_rs_scene::{AnimationProperty, Node};
 use iron_sheets_app_core::child::{Limits, run};
+use iron_sheets_app_core::d2::own::Defaults;
 use iron_sheets_app_core::i18n::tr;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -95,6 +96,7 @@ pub struct Request {
     pub source: String,
     pub files: Arc<dyn Files>,
     pub format: Format,
+    pub defaults: Defaults,
     pub out: PathBuf,
     pub ffmpeg: Option<PathBuf>,
     pub cancel: CancellationToken,
@@ -118,6 +120,7 @@ fn drawing(r: &Request, board: &str, moving: bool, boards: Boards) -> Result<Dra
         boards,
         poses: Some(0),
         words: r.format == Format::Text,
+        defaults: r.defaults,
         file: true,
         ..Default::default()
     };
@@ -549,6 +552,7 @@ fn played(r: &Request, boards: Boards) -> Result<Film, String> {
         moving: true,
         file: true,
         boards,
+        defaults: r.defaults,
         ..Default::default()
     };
     let ((d, _), note) = d2_picture::film(&r.source, view, &r.files, (&r.cancel, &r.cancel))?;

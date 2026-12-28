@@ -405,6 +405,7 @@ fn draw(
             (true, false) => Boards::Auto,
             (true, true) => Boards::All,
         },
+        defaults: cx.defaults,
         ..View::default()
     };
     let ((d, player), note) = film(&job.source, view, &shared, cancel)?;

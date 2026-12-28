@@ -18,6 +18,8 @@ pub enum Syntax {
 pub struct Kinds {
     pub mermaid: bool,
     pub d2: bool,
+    #[cfg(feature = "d2")]
+    pub defaults: iron_sheets_app_core::d2::own::Defaults,
 }
 
 impl Kinds {
@@ -25,6 +27,8 @@ impl Kinds {
         Kinds {
             mermaid: cfg!(feature = "mermaid") && c.render_mermaid,
             d2: cfg!(feature = "d2") && c.render_d2,
+            #[cfg(feature = "d2")]
+            defaults: iron_sheets_app_core::d2::own::Defaults::of(c),
         }
     }
 
@@ -80,6 +84,8 @@ pub struct Context {
     pub play: bool,
     #[cfg(feature = "d2")]
     pub program: Option<iron_sheets_app_core::d2::own::Program>,
+    #[cfg(feature = "d2")]
+    pub defaults: iron_sheets_app_core::d2::own::Defaults,
 }
 
 #[derive(Clone)]
@@ -224,7 +230,7 @@ pub fn job(
             context.play,
         )),
         #[cfg(feature = "d2")]
-        &context.program,
+        (&context.program, context.defaults),
     ));
     let job = Job {
         syntax,
@@ -271,7 +277,12 @@ mod tests {
 
     #[test]
     fn fence_names_pick_the_renderer_the_settings_allow() {
-        let k = |mermaid, d2| Kinds { mermaid, d2 };
+        let k = |mermaid, d2| Kinds {
+            mermaid,
+            d2,
+            #[cfg(feature = "d2")]
+            defaults: Default::default(),
+        };
         let all = k(true, true);
         assert_eq!(all.syntax("Mermaid"), Some(Syntax::Mermaid));
         assert_eq!(all.syntax("d2"), Some(Syntax::D2));

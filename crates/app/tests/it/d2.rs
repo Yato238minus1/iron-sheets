@@ -2,7 +2,7 @@ use crate::common::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use iron_sheets::command::Command;
-use iron_sheets_core::config::{ThemePref, ViewMode};
+use iron_sheets_core::config::{AppConfig, D2Layout, ThemePref, ViewMode};
 use std::time::Duration;
 
 type H = Harness<'static, Slot>;
@@ -24,13 +24,21 @@ fn open_with(
     animations: bool,
     ready: fn(&mut H) -> bool,
 ) -> (Fx, H) {
+    let set = |c: &mut AppConfig| {
+        c.animations = animations;
+        c.theme = theme;
+        c.render_d2 = d2;
+        c.d2_autoplay = true;
+    };
+    open_set(note, set, ready)
+}
+
+fn open_set(note: &str, set: impl FnOnce(&mut AppConfig), ready: fn(&mut H) -> bool) -> (Fx, H) {
     let fx = Fx::new();
     let p = fx.notes().join("D.md");
     std::fs::write(&p, note).expect("write");
     let mut o = fx.opts(vec![fx.notes()]);
-    o.config.animations = animations;
-    o.config.theme = theme;
-    o.config.render_d2 = d2;
+    set(&mut o.config);
     let mut h = harness_dt(o, 0.05);
     let st = &mut h.state_mut().app().state;
     st.commands.push(Command::OpenPath {
@@ -844,4 +852,89 @@ fn the_caret_finds_the_shape_and_a_click_finds_the_line() {
             .any(|(r, l)| l == "preview-caret" && r.expand(2.0).intersects(lowest))
     });
     shot(&mut h, "d2-caret");
+}
+
+#[test]
+fn a_diagram_that_only_moves_waits_for_play_and_can_be_paused() {
+    let note = "```d2\na -> b: {style.animated: true}\n```\n\n```d2\na -> b\n```\n";
+    let light = |c: &mut AppConfig| c.theme = ThemePref::Light;
+    let (_fx, mut h) = open_set(note, light, |h| count(h, "diagram") == 2);
+    still(&mut h, "before play");
+    assert_eq!(
+        count(&mut h, "diagram-board-play"),
+        1,
+        "only where it moves"
+    );
+    assert_eq!(count(&mut h, "diagram-board-1"), 0, "no boards to turn");
+    shot(&mut h, "d2-play-button");
+    h.get_by_label("Play").click();
+    moves(&mut h, "after play");
+    shot(&mut h, "d2-pause-button");
+    h.get_by_label("Pause").click();
+    run(&mut h, 0.2);
+    still(&mut h, "after pause");
+}
+
+#[test]
+fn a_tour_waits_for_play_and_starts_with_the_autoplay_setting() {
+    let (_fx, mut h) = open_set(TOUR, |_| {}, |h| count(h, "diagram-scrub") == 1);
+    still(&mut h, "before play");
+    assert_eq!(board_text(&mut h), 1, "the first board");
+    h.get_by_label("Play the boards").click();
+    until(&mut h, "the second board", |h| board_text(h) == 2);
+    h.get_by_label("Pause").click();
+    run(&mut h, 0.2);
+    still(&mut h, "after pause");
+    h.state_mut().app().state.config.d2_autoplay = true;
+    until(&mut h, "autoplay", |h| h.query_by_label("Pause").is_some());
+    until(&mut h, "the third board", |h| board_text(h) == 3);
+}
+
+#[test]
+fn the_defaults_for_layout_theme_and_sketch_are_drawn_but_the_diagram_wins() {
+    let own = "```d2\nvars: {d2-config: {layout-engine: elk; theme-id: 0; sketch: false}}\na -> b -> c; a -> c\n```\n";
+    let free = "```d2\na -> b -> c; a -> c\n```\n";
+    for (note, changes) in [(free, true), (own, false)] {
+        let light = |c: &mut AppConfig| c.theme = ThemePref::Light;
+        let (_fx, mut h) = open_set(note, light, |h| count(h, "diagram") == 1);
+        let mut last = diagram_pixels(&mut h, &of_test("start"));
+        type Set = fn(&mut AppConfig);
+        let sets: [(&str, Set); 3] = [
+            ("layout", |c| c.d2_layout = D2Layout::Dagre),
+            ("theme", |c| c.d2_theme = "300".into()),
+            ("sketch", |c| c.d2_sketch = true),
+        ];
+        for (name, set) in sets {
+            set(&mut h.state_mut().app().state.config);
+            let mut now = Vec::new();
+            for _ in 0..100 {
+                run(&mut h, 0.1);
+                if !changes && !h.state_mut().app().state.ui.md_preview.images_mut().busy() {
+                    run(&mut h, 0.1);
+                    now = diagram_pixels(&mut h, &of_test(name));
+                    break;
+                }
+                now = diagram_pixels(&mut h, &of_test(name));
+                if now != last {
+                    break;
+                }
+            }
+            assert_eq!(now != last, changes, "{name}, {note}");
+            last = now;
+        }
+    }
+}
+
+#[test]
+fn the_settings_page_lists_the_d2_rows() {
+    let (_fx, mut h) = open_set("# D\n", |_| {}, |_| true);
+    let st = &mut h.state_mut().app().state;
+    st.settings.open = true;
+    st.settings.section = iron_sheets_app_core::settings_model::Section::Preview;
+    st.settings.search = "D2".into();
+    run(&mut h, 0.5);
+    for row in ["Autoplay D2 animations", "D2 animation speed"] {
+        assert!(h.query_all_by_label_contains(row).next().is_some(), "{row}");
+    }
+    shot(&mut h, "d2-settings");
 }

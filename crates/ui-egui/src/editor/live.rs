@@ -2212,7 +2212,12 @@ mod tests {
                 range: 0..text.len(),
                 kind: BlockKind::Code { closed },
             },
-            mermaid::Kinds { mermaid: true, d2 },
+            mermaid::Kinds {
+                mermaid: true,
+                d2,
+                #[cfg(feature = "d2")]
+                defaults: Default::default(),
+            },
         )
     }
 

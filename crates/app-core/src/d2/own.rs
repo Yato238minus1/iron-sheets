@@ -1,6 +1,6 @@
 use crate::child::{Limits, find, run};
 use crate::i18n::{fill, tr};
-use iron_sheets_core::config::{AppConfig, D2ProgramUse};
+use iron_sheets_core::config::{AppConfig, D2Layout, D2ProgramUse};
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::process::Command;
@@ -24,6 +24,25 @@ pub struct Program {
 pub struct Wish {
     pub dark: bool,
     pub moving: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Defaults {
+    pub layout: D2Layout,
+    pub theme: Option<i64>,
+    pub dark_theme: Option<i64>,
+    pub sketch: bool,
+}
+
+impl Defaults {
+    pub fn of(c: &AppConfig) -> Self {
+        Defaults {
+            layout: c.d2_layout,
+            theme: c.d2_theme.parse().ok(),
+            dark_theme: c.d2_dark_theme.parse().ok(),
+            sketch: c.d2_sketch,
+        }
+    }
 }
 
 pub fn chosen(c: &AppConfig) -> Option<Program> {

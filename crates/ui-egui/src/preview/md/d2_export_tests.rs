@@ -24,6 +24,7 @@ fn request(dir: &Path, source: &str, format: Format) -> Request {
         source: source.into(),
         files: Arc::new(None_),
         format,
+        defaults: Default::default(),
         out: dir.join(format!("pic.{}", format.extension())),
         ffmpeg: iron_sheets_app_core::child::find("ffmpeg"),
         cancel: CancellationToken::default(),

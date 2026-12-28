@@ -721,6 +721,8 @@ impl Assets<'_> {
                     .unwrap_or_default(),
                 index: Some(self.tools.index.clone()),
                 remote,
+                #[cfg(feature = "d2")]
+                defaults: self.tools.diagrams.defaults,
                 ..Default::default()
             };
             let scale = (1.0, context);

@@ -114,6 +114,7 @@ pub struct ImageCache {
     slots: FxHashMap<u64, Slot>,
     boards: FxHashMap<u64, String>,
     pressed: FxHashSet<u64>,
+    sources: FxHashMap<u64, Box<str>>,
     revs: FxHashMap<u64, u64>,
     wants: FxHashMap<u64, Vec<String>>,
     failed_files: FxHashMap<PathBuf, Vec<PathBuf>>,
@@ -121,6 +122,8 @@ pub struct ImageCache {
     motion: bool,
     #[cfg(feature = "d2")]
     program: Option<iron_sheets_app_core::d2::own::Program>,
+    #[cfg(feature = "d2")]
+    defaults: iron_sheets_app_core::d2::own::Defaults,
     pub(crate) plays: Plays,
     zooms: FxHashMap<(u64, usize), (PathBuf, Zoom)>,
     portals: FxHashMap<(u64, String), egui::Rect>,
@@ -161,6 +164,7 @@ impl Default for ImageCache {
             slots: Default::default(),
             boards: Default::default(),
             pressed: Default::default(),
+            sources: Default::default(),
             revs: Default::default(),
             wants: Default::default(),
             failed_files: Default::default(),
@@ -168,6 +172,8 @@ impl Default for ImageCache {
             motion: true,
             #[cfg(feature = "d2")]
             program: None,
+            #[cfg(feature = "d2")]
+            defaults: Default::default(),
             plays: Default::default(),
             zooms: Default::default(),
             portals: Default::default(),
@@ -240,9 +246,12 @@ impl ImageCache {
     }
 
     #[cfg(feature = "d2")]
-    pub fn set_program(&mut self, program: Option<iron_sheets_app_core::d2::own::Program>) {
-        if program != self.program {
-            self.program = program;
+    pub fn set_d2(&mut self, c: &iron_sheets_core::config::AppConfig) {
+        use iron_sheets_app_core::d2::own::{Defaults, chosen};
+        let (program, defaults) = (chosen(c), Defaults::of(c));
+        let played = self.plays.set(c.d2_autoplay, c.d2_speed);
+        if played || program != self.program || defaults != self.defaults {
+            (self.program, self.defaults) = (program, defaults);
             self.look_rev += 1;
         }
     }
@@ -683,6 +692,7 @@ impl ImageCache {
         (note, index): (&Path, &Arc<RwLock<Index>>),
         (dark, w, ppp, scale): (bool, f32, f32, f32),
     ) -> Mer {
+        self.meet(slot, src);
         for _ in 0..3 {
             let context = self.diagram_context(syntax, slot, note, index);
             let board = self.board(slot).to_string();
@@ -701,12 +711,31 @@ impl ImageCache {
                     continue;
                 }
             }
+            if !m.pending && m.path == key && extras.film.is_none() {
+                self.plays.forget(slot);
+            }
             return m;
         }
         let context = self.diagram_context(syntax, slot, note, index);
         let board = self.board(slot).to_string();
         let (key, job) = mermaid::job(syntax, (src, &board), dark, w, ppp, (scale, context));
         self.mermaid(&key, slot, hold, || job)
+    }
+
+    fn meet(&mut self, slot: u64, src: &str) {
+        let old = self.sources.get(&slot);
+        if old.is_some_and(|old| **old == *src) {
+            return;
+        }
+        if old.is_some_and(|old| !same_diagram(old, src)) {
+            self.plays.forget(slot);
+            self.pressed.remove(&slot);
+            self.boards.remove(&slot);
+        }
+        if self.sources.len() > 1024 {
+            self.sources.clear();
+        }
+        self.sources.insert(slot, src.into());
     }
 
     fn keep_board(&mut self, slot: u64, key: &Path) -> bool {
@@ -756,6 +785,8 @@ impl ImageCache {
             play: self.pressed.contains(&slot),
             #[cfg(feature = "d2")]
             program: self.program.clone(),
+            #[cfg(feature = "d2")]
+            defaults: self.defaults,
         }
     }
 
@@ -782,7 +813,7 @@ impl ImageCache {
                 remote.then_some(self.remote.rev),
                 self.motion,
                 #[cfg(feature = "d2")]
-                &self.program,
+                (&self.program, self.defaults),
                 self.pressed.contains(&slot),
                 self.plays.stop(slot),
                 self.plays.troubled(slot),
@@ -837,7 +868,7 @@ impl ImageCache {
         let at = boards.iter().position(|b| b == self.board(slot));
         let (playing, trouble) = match film {
             Some(b) => (b.playing, b.trouble),
-            None => (self.motion.then_some(false), None),
+            None => (self.motion.then_some(self.plays.begun(slot)), None),
         };
         Some(BarState {
             at: at.unwrap_or(0),
@@ -850,6 +881,21 @@ impl ImageCache {
 
     pub fn act(&mut self, slot: u64, bar: &BarState, act: Act) {
         self.look_rev += 1;
+        if self.plays.begun(slot) {
+            self.plays.forget(slot);
+            if act == Act::Toggle {
+                self.pressed.remove(&slot);
+                return;
+            }
+        }
+        let tour = act == Act::Toggle && bar.playing == Some(false);
+        if tour && bar.boards.len() > 1 && self.plays.board(slot).is_none() {
+            self.pressed.insert(slot);
+            if !self.plays.known(slot) {
+                let board = self.board(slot).to_owned();
+                self.plays.begin(slot, &board);
+            }
+        }
         if self.plays.act(slot, act) {
             return;
         }
@@ -859,10 +905,7 @@ impl ImageCache {
                     self.set_board(slot, b.clone());
                 }
             }
-            Act::Toggle => {
-                self.pressed.insert(slot);
-            }
-            Act::Seek(_) => {}
+            Act::Toggle | Act::Seek(_) => {}
         }
     }
 
@@ -911,7 +954,7 @@ impl ImageCache {
                 inward,
                 seconds: match own {
                     0 => ZOOM_SECONDS,
-                    ms => ms as f64 / 1000.0,
+                    ms => ms as f64 / 1000.0 / self.plays.speed(),
                 },
                 start: None,
                 seen: (ctx.viewport_id(), ctx.cumulative_pass_nr()),
@@ -1493,6 +1536,14 @@ fn shrink(img: image::DynamicImage, k: u32) -> image::DynamicImage {
 
 fn split(img: ColorImage, ctx: &Context) -> Tiled<ColorImage> {
     tiles::split(img, ctx.input(|i| i.max_texture_side))
+}
+
+fn same_diagram(old: &str, new: &str) -> bool {
+    let (old, new) = (old.as_bytes(), new.as_bytes());
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let ends = old[start..].iter().rev().zip(new[start..].iter().rev());
+    let end = ends.take_while(|(a, b)| a == b).count();
+    2 * (start + end) >= old.len().max(new.len())
 }
 
 fn render_mermaid(key: &Path, job: &mermaid::Job, tx: &Sender<Msg>, ctx: &Context) {
@@ -2572,7 +2623,7 @@ mod tests {
             shown(&ctx, &mut c, (1, 0), &a);
             let bar = c.bar(1, &a).unwrap();
             assert_eq!((bar.at, bar.boards.len()), (0, 2));
-            assert_eq!((bar.trouble.is_some(), bar.playing), (fails, Some(false)));
+            assert_eq!((bar.trouble.is_some(), bar.playing), (fails, Some(!fails)));
             if by_link {
                 c.follow((1, 0), &a, "layers.x", egui::Rect::ZERO, &ctx);
             } else {
@@ -2691,5 +2742,71 @@ mod tests {
         assert_ne!(c.slot_key(1), Some(key.as_path()), "play is a new picture");
         c.motion = false;
         assert_eq!(c.bar(1, &a).unwrap().playing, None, "nothing to play");
+    }
+
+    #[test]
+    fn a_diagram_that_takes_the_place_of_a_playing_one_does_not_play() {
+        for (next, plays) in [
+            ("aaaa -> bbbb: more", true),
+            ("x: { shape: circle }", false),
+        ] {
+            let mut c = ImageCache::default();
+            c.plays.set(false, 1.0);
+            let a = diagram(&mut c, "aaaa -> bbbb").path;
+            filmed(&mut c, &a, &[""], false);
+            let bar = c.bar(1, &a).unwrap();
+            assert_eq!(bar.playing, Some(false));
+            c.act(1, &bar, Act::Toggle);
+            assert_eq!(c.bar(1, &a).unwrap().playing, Some(true));
+            diagram(&mut c, next);
+            let b = c.slot_key(1).map(Path::to_path_buf).unwrap();
+            filmed(&mut c, &b, &[""], false);
+            let m = diagram(&mut c, next);
+            assert_eq!(c.bar(1, &m.path).unwrap().playing, Some(plays), "{next}");
+        }
+    }
+
+    #[test]
+    fn a_tour_that_is_still_being_drawn_can_be_stopped_or_turned() {
+        for board in [false, true] {
+            let mut c = ImageCache::default();
+            c.plays.set(false, 1.0);
+            let a = diagram(&mut c, "a").path;
+            drawn(&mut c, &a, &[], &["", "layers.x"]);
+            let bar = c.bar(1, &a).unwrap();
+            c.act(1, &bar, Act::Toggle);
+            let bar = c.bar(1, &a).unwrap();
+            assert_eq!(bar.playing, Some(true), "it says so at once");
+            if board {
+                c.act(1, &bar, Act::Board(1));
+                diagram(&mut c, "a");
+                let b = c.slot_key(1).map(Path::to_path_buf).unwrap();
+                filmed(&mut c, &b, &["", "layers.x"], false);
+                let bar = c.bar(1, &b).unwrap();
+                assert_eq!((bar.at, bar.playing), (1, Some(false)));
+            } else {
+                c.act(1, &bar, Act::Toggle);
+                assert_eq!(c.bar(1, &a).unwrap().playing, Some(false));
+                assert_eq!(diagram(&mut c, "a").path, a, "the first picture again");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tour_that_ends_as_one_still_picture_does_not_claim_to_play() {
+        let mut c = ImageCache::default();
+        c.plays.set(false, 1.0);
+        let boards = ["", "layers.x"];
+        let a = diagram(&mut c, "a").path;
+        drawn(&mut c, &a, &[], &boards);
+        let bar = c.bar(1, &a).unwrap();
+        c.act(1, &bar, Act::Toggle);
+        diagram(&mut c, "a");
+        assert_eq!(c.bar(1, &a).unwrap().playing, Some(true), "being drawn");
+        let b = c.slot_key(1).map(Path::to_path_buf).unwrap();
+        drawn(&mut c, &b, &[], &boards);
+        let m = diagram(&mut c, "a");
+        assert_eq!((&m.path, m.pending), (&b, false));
+        assert_eq!(c.bar(1, &b).unwrap().playing, Some(false));
     }
 }

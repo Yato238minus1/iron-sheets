@@ -942,6 +942,8 @@ impl App {
             Self::sidebar(ui, ctx, st, Area::Left);
             Self::sidebar(ui, ctx, st, Area::Right);
         }
+        #[cfg(feature = "d2")]
+        st.ui.md_preview.images_mut().set_d2(&st.config);
         egui::CentralPanel::default().show(ui, |ui| {
             crate::dock::show(ui, st);
         });
@@ -972,11 +974,7 @@ impl App {
         crate::git_hunk::show(ctx, st);
         crate::regex_help::show(ctx, &mut st.ui.regex_help);
         #[cfg(feature = "d2")]
-        {
-            let program = iron_sheets_app_core::d2::own::chosen(&st.config);
-            st.ui.md_preview.images_mut().set_program(program);
-            crate::d2_export::show(ctx, st);
-        }
+        crate::d2_export::show(ctx, st);
         #[cfg(all(feature = "excalidraw", feature = "typst"))]
         crate::to_math::show(ctx, st);
         #[cfg(feature = "collab")]

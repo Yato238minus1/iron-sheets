@@ -160,6 +160,58 @@ pub const MERMAID_RENDER: &[(&str, &str)] = &[
 ];
 
 #[cfg(feature = "d2")]
+pub const D2_LAYOUTS: &[(&str, &str)] = &[("", "ELK"), ("dagre", "dagre"), ("tala", "TALA")];
+
+#[cfg(feature = "d2")]
+pub const D2_THEMES: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("D2 default")),
+    ("0", "Neutral Default"),
+    ("1", "Neutral Grey"),
+    ("3", "Flagship Terrastruct"),
+    ("4", "Cool Classics"),
+    ("5", "Mixed Berry Blue"),
+    ("6", "Grape Soda"),
+    ("7", "Aubergine"),
+    ("8", "Colorblind Clear"),
+    ("100", "Vanilla Nitro Cola"),
+    ("101", "Orange Creamsicle"),
+    ("102", "Shirley Temple"),
+    ("103", "Earth Tones"),
+    ("104", "Everglade Green"),
+    ("105", "Buttered Toast"),
+    ("300", "Terminal"),
+    ("301", "Terminal Grayscale"),
+    ("302", "Origami"),
+    ("303", "C4"),
+    ("200", "Dark Mauve"),
+    ("201", "Dark Flagship Terrastruct"),
+];
+
+#[cfg(feature = "d2")]
+pub const D2_DARK_THEMES: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Dark Mauve (default)")),
+    ("201", "Dark Flagship Terrastruct"),
+    ("0", "Neutral Default"),
+    ("1", "Neutral Grey"),
+    ("3", "Flagship Terrastruct"),
+    ("4", "Cool Classics"),
+    ("5", "Mixed Berry Blue"),
+    ("6", "Grape Soda"),
+    ("7", "Aubergine"),
+    ("8", "Colorblind Clear"),
+    ("100", "Vanilla Nitro Cola"),
+    ("101", "Orange Creamsicle"),
+    ("102", "Shirley Temple"),
+    ("103", "Earth Tones"),
+    ("104", "Everglade Green"),
+    ("105", "Buttered Toast"),
+    ("300", "Terminal"),
+    ("301", "Terminal Grayscale"),
+    ("302", "Origami"),
+    ("303", "C4"),
+];
+
+#[cfg(feature = "d2")]
 pub const D2_PROGRAM_USES: &[(&str, &str)] = &[
     ("", crate::tr_noop!("Never")),
     (
@@ -551,10 +603,21 @@ pub static LAYOUT: &[(Section, &[Heading])] = &[
             ),
             (
                 crate::tr_noop!("Diagrams"),
+                &["Render Mermaid diagrams", "Re-render diagrams"],
+            ),
+            (
+                crate::tr_noop!("D2 diagrams"),
                 &[
-                    "Render Mermaid diagrams",
-                    "Re-render diagrams",
                     "Render D2 diagrams",
+                    "Autoplay D2 animations",
+                    "D2 animation speed",
+                    "D2 layout engine",
+                    "D2 theme (light)",
+                    "D2 theme (dark)",
+                    "Hand-drawn D2 diagrams",
+                    MORE,
+                    "D2 program",
+                    "D2 program file",
                 ],
             ),
         ],
@@ -1789,6 +1852,56 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("```d2 blocks as images; off shows the code"),
         false,
         Kind::Bool(|c| &mut c.render_d2),
+    ),
+    #[cfg(feature = "d2")]
+    item(
+        S::Preview,
+        crate::tr_noop!("Autoplay D2 animations"),
+        crate::tr_noop!("Off: a diagram moves only after you press its play button"),
+        false,
+        Kind::Bool(|c| &mut c.d2_autoplay),
+    ),
+    #[cfg(feature = "d2")]
+    item(
+        S::Preview,
+        crate::tr_noop!("D2 animation speed"),
+        crate::tr_noop!(
+            "2 = twice as fast, 0.5 = half as fast; exported files keep the speed of the diagram"
+        ),
+        false,
+        Kind::F32(|c| &mut c.d2_speed, 0.1, 5.0),
+    ),
+    #[cfg(feature = "d2")]
+    item(
+        S::Preview,
+        crate::tr_noop!("D2 layout engine"),
+        crate::tr_noop!("For diagrams that name none; TALA is slow on big diagrams"),
+        false,
+        Kind::Choice(|c| &mut c.d2_layout, D2_LAYOUTS),
+    ),
+    #[cfg(feature = "d2")]
+    item(
+        S::Preview,
+        crate::tr_noop!("D2 theme (light)"),
+        crate::tr_noop!("For diagrams that name none"),
+        false,
+        Kind::Choice(|c| &mut c.d2_theme, D2_THEMES),
+    ),
+    #[cfg(feature = "d2")]
+    item(
+        S::Preview,
+        crate::tr_noop!("D2 theme (dark)"),
+        crate::tr_noop!("For diagrams that name none, while the app is dark"),
+        false,
+        Kind::Choice(|c| &mut c.d2_dark_theme, D2_DARK_THEMES),
+    ),
+    #[cfg(feature = "d2")]
+    item(
+        S::Preview,
+        crate::tr_noop!("Hand-drawn D2 diagrams"),
+        crate::tr_noop!("Sketch look for diagrams that do not choose one"),
+        false,
+        Kind::Bool(|c| &mut c.d2_sketch),
     ),
     #[cfg(feature = "d2")]
     item(
@@ -4042,7 +4155,7 @@ mod tests {
     #[test]
     fn rows_of_the_per_workspace_sections_map_to_workspace_keys_and_others_stay_global() {
         use iron_sheets_core::overrides::WORKSPACE_KEYS;
-        const FEATURE_ROWS: [&str; 11] = [
+        const FEATURE_ROWS: [&str; 17] = [
             "newtab_quotes",
             "newtab_quotes_file",
             "newtab_quote",
@@ -4051,6 +4164,12 @@ mod tests {
             "render_mermaid",
             "mermaid_render",
             "render_d2",
+            "d2_autoplay",
+            "d2_speed",
+            "d2_layout",
+            "d2_theme",
+            "d2_dark_theme",
+            "d2_sketch",
             "md_preview_engine",
             "typst_embed",
             "hide_os_hidden_files",

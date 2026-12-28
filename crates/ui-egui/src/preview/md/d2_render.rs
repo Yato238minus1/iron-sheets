@@ -16,8 +16,10 @@ use d2_rs_render::target::TargetDiagram;
 use d2_rs_tala::board_continuity;
 use d2_rs_target::Diagram;
 use d2_rs_text::measure::TrueTypeFont;
+use iron_sheets_app_core::d2::own::Defaults;
 use iron_sheets_app_core::d2::{self, newer::Newer};
 use iron_sheets_app_core::i18n::{fill, tr};
+use iron_sheets_core::config::D2Layout;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -55,6 +57,7 @@ pub struct View<'a> {
     pub boards: Boards,
     pub poses: Option<u32>,
     pub known: Option<&'a Pictures>,
+    pub defaults: Defaults,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -735,13 +738,15 @@ fn compile_text(
     let config = compiler::extract_config_checked(&compiler, root)
         .map_err(|e| e.first().map(ToString::to_string).unwrap_or_default())?
         .unwrap_or_default();
+    let known = |id: &i64| d2_rs_core::theme::palette(*id).is_some();
     let theme = if view.dark {
         config
             .dark_theme_id
             .or(config.theme_id)
+            .or(view.defaults.dark_theme.filter(known))
             .or(Some(DARK_THEME))
     } else {
-        config.theme_id
+        config.theme_id.or(view.defaults.theme.filter(known))
     };
     if let Some(id) = theme
         && d2_rs_core::theme::palette(id).is_none()
@@ -756,7 +761,7 @@ fn compile_text(
     } else {
         &config.theme_overrides
     };
-    let sketch = config.sketch.unwrap_or(false);
+    let sketch = config.sketch.unwrap_or(view.defaults.sketch);
     let rules = theme
         .and_then(d2_rs_core::theme::palette)
         .map(|p| p.special_rules);
@@ -766,7 +771,11 @@ fn compile_text(
     let engine = match config.layout_engine.as_deref() {
         Some(n) => n.parse().map_err(|e| format!("{e}"))?,
         None if newer.needs_tala.is_some() => EngineKind::Tala,
-        None => EngineKind::Elk,
+        None => match view.defaults.layout {
+            D2Layout::Elk => EngineKind::Elk,
+            D2Layout::Dagre => EngineKind::Dagre,
+            D2Layout::Tala => EngineKind::Tala,
+        },
     };
     let targets = compiler::board_targets(&compiler, root);
     let names: Vec<String> = targets.iter().map(|(n, _)| n.clone()).collect();

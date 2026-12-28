@@ -3897,9 +3897,7 @@ impl MarkdownPreview {
             self.core.nbsp_ratio = if r > 0.01 { r } else { 0.25 };
         }
         #[cfg(feature = "d2")]
-        self.core
-            .images
-            .set_program(iron_sheets_app_core::d2::own::chosen(&state.config));
+        self.core.images.set_d2(&state.config);
         self.core.images.poll(ctx);
         if self.core.images.take_resized() {
             self.core.embeds.bump_resolution();

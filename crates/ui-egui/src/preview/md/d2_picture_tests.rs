@@ -447,6 +447,32 @@ fn dashes_run_towards_the_arrowheads() {
 }
 
 #[test]
+fn the_themes_of_the_settings_count_only_where_the_diagram_names_none() {
+    let files: Arc<dyn Files> = Arc::new(NoteFiles::new(&Context::default()));
+    let theme = |src: &str, dark, light_id, dark_id| {
+        let view = View {
+            dark,
+            defaults: iron_sheets_app_core::d2::own::Defaults {
+                theme: light_id,
+                dark_theme: dark_id,
+                ..Default::default()
+            },
+            ..View::default()
+        };
+        let d = d2_render::compile(src, view, &files, &CancellationToken::default()).unwrap();
+        d.options.theme_id
+    };
+    let own = "vars: {d2-config: {theme-id: 4}}\na";
+    assert_eq!(theme("a", false, Some(300), Some(201)), Some(300));
+    assert_eq!(theme("a", true, Some(300), Some(201)), Some(201));
+    assert_eq!(theme("a", true, Some(300), None), Some(200));
+    assert_eq!(theme("a", false, Some(999), None), None, "no such theme");
+    assert_eq!(theme("a", true, None, Some(-1)), Some(200));
+    assert_eq!(theme(own, false, Some(300), Some(201)), Some(4));
+    assert_eq!(theme(own, true, Some(300), Some(201)), Some(4));
+}
+
+#[test]
 fn all_motion_in_a_diagram_follows_one_clock() {
     let both = "{style.animated: true; icon.style.animated: true}";
     for sketch in [false, true] {
