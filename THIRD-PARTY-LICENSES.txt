@@ -38,10 +38,11 @@ accesskit_unix 0.24.2  MIT  [std:MIT]
 accesskit_windows 0.35.3  MIT  [std:MIT]
 accesskit_winit 0.34.3  Apache-2.0  [std:Apache-2.0]
 adler2 2.0.1  MIT  [ce3a260309]
-aead 0.5.2  MIT  [00abd49634]
-aes 0.8.4  MIT  [d4fd358c14]
-aes-gcm 0.10.3  MIT  [538b8b17dc]
-ahash 0.8.16  MIT  [2646b6d245]
+adler32furious 0.1.2  MIT  [bb76ee864d]
+aead 0.6.1  MIT  [1513d91de6]
+aes 0.9.4  MIT  [cf8d062c8b]
+aes-gcm 0.11.1  MIT  [b2175545e7]
+ahash 0.8.17  MIT  [2646b6d245]
 aho-corasick 1.1.5  MIT  [dd445710e6, 4c8990add9]
 alacritty_terminal 0.26.0  Apache-2.0  [5d9548e684]
 alloc-no-stdlib 2.0.4  BSD-3-Clause  [e8857b6d9a]
@@ -58,13 +59,13 @@ ash 0.38.0+1.3.281  MIT  [4a0152dbe3]
 async-broadcast 0.7.2  MIT  [2df5d31b2f]
 async-channel 2.5.0  MIT  [ce3a260309]
 async-executor 1.14.1  MIT  [ce3a260309]
-async-io 2.6.0  MIT  [ce3a260309]
+async-io 2.7.0  MIT  [ce3a260309]
 async-lock 3.5.0  MIT  [ce3a260309]
 async-process 2.6.0  MIT  [ce3a260309]
 async-recursion 1.2.0  MIT  [ce3a260309]
 async-signal 0.2.15  MIT  [ce3a260309]
 async-task 4.8.0  MIT  [ce3a260309]
-async-trait 0.1.92  MIT  [ce3a260309]
+async-trait 0.1.95  MIT  [ce3a260309]
 atk 0.19.0  MIT  [954d187b36, 43c5faf310]
 atk-sys 0.19.0  MIT  [43c5faf310]
 atoi_simd 0.18.1  MIT  [0ea475779a]
@@ -72,9 +73,9 @@ atomic-waker 1.1.2  MIT  [ce3a260309, 709be9d07c]
 atspi 0.29.0  MIT  [d6f3f48a59]
 atspi-common 0.13.0  MIT  [d6f3f48a59]
 atspi-proxies 0.13.0  MIT  [d6f3f48a59]
-autocfg 1.5.1  MIT  [e6d32072ef]
+autocfg 1.5.2  MIT  [e6d32072ef]
 az 1.3.0  MIT  [50324df4ef]
-backon 1.7.0  Apache-2.0  [5297f0406e]
+backon 1.7.1  Apache-2.0  [5297f0406e]
 base16ct 1.0.0  MIT  [d3efa522ca]
 base64 0.22.1  MIT  [b716916e6b]
 base64 0.23.1  MIT  [46d0f4d1e7]
@@ -88,7 +89,7 @@ bit-vec 0.9.1  MIT  [fcbf534c2f]
 bitflags 2.13.2  MIT  [9f3c36d2b7]
 blake3 1.8.9  CC0-1.0  [82da472f6d]
 block-buffer 0.10.4  MIT  [aca18f6eeb]
-block-buffer 0.12.2  MIT  [3faf171d26]
+block-buffer 0.12.3  MIT  [3faf171d26]
 blocking 1.7.0  MIT  [ce3a260309]
 brotli-decompressor 5.0.3  MIT  [std:MIT]
 bumpalo 3.20.4  MIT  [0a1e89ac22]
@@ -100,13 +101,13 @@ byteorder-lite 0.1.0  MIT  [4c8990add9]
 bytes 1.12.2  MIT  [2510927d07]
 cairo-rs 0.22.11  MIT  [954d187b36, 43c5faf310]
 cairo-sys-rs 0.22.9  MIT  [43c5faf310]
-calamine 0.40.0  MIT  [b2d9c65590]
+calamine 0.41.0  MIT  [b2d9c65590]
 calloop 0.13.0  MIT  [26133cf38e]
 calloop 0.14.5  MIT  [26133cf38e]
 calloop-wayland-source 0.3.0  MIT  [69a400a9ba]
 calloop-wayland-source 0.4.2  MIT  [69a400a9ba]
 caseless 0.2.2  MIT  [d6157f93a2]
-cc 1.13.0  MIT  [3b042d3d97]
+cc 1.16.0  MIT  [3b042d3d97]
 cfb 0.17.0  MIT  [8cb127c082]
 cfg-expr 0.20.11  MIT  [0dce8bdb8d]
 cfg-if 1.0.5  MIT  [3b042d3d97]
@@ -114,13 +115,13 @@ cfg_aliases 0.2.2  MIT  [39806df769, 955a53991c]
 chacha20 0.10.2  MIT  [b2175545e7]
 chinese-number 0.7.8  MIT  [9f349a9cd6]
 chinese-variant 1.1.6  MIT  [9f349a9cd6]
-chrono 0.4.45  MIT  [0180260f54]
+chrono 0.4.46  MIT  [0180260f54]
 ciborium 0.2.2  Apache-2.0  [7df0595970]
 ciborium-io 0.2.2  Apache-2.0  [7df0595970]
 ciborium-ll 0.2.2  Apache-2.0  [7df0595970]
-cipher 0.4.4  MIT  [708e756c91]
+cipher 0.5.3  MIT  [ac12b0a646]
 citationberg 0.7.0  MIT  [ce3a260309, 8b096c0b74]
-clipboard-win 5.5.0  BSL-1.0  [std:BSL-1.0]
+clipboard-win 5.5.1  BSL-1.0  [std:BSL-1.0]
 cmov 0.5.4  MIT  [44256e8076]
 cobs 0.3.0  MIT  [b478f62f88]
 codepage 0.1.3  MIT  [3dc53a857f, b4872d72eb]
@@ -130,17 +131,18 @@ color 0.3.3  MIT  [218fc8c155]
 color_quant 1.1.0  MIT  [70a3eec542]
 comemo 0.5.1  MIT  [218fc8c155]
 comemo-macros 0.5.1  MIT  [std:MIT]
-comrak 1.4.0  BSD-2-Clause  [067e103a44]
+comrak 1.5.0  BSD-2-Clause  [067e103a44]
 concurrent-queue 2.5.0  MIT  [ce3a260309]
 const-oid 0.10.3  MIT  [b902d13846]
 constant_time_eq 0.6.2  MIT-0  [71ff9ae3da]
 convert_case 0.10.0  MIT  [dc112f5cc0]
-cookie 0.18.3  MIT  [d5987bc16c]
+cookie 0.18.4  MIT  [d5987bc16c]
 cordyceps 0.3.5  MIT  [48f4a8323f]
 core_detect 1.0.0  MIT  [97d7715a7e]
 core_maths 0.1.1  MIT  [38c1f5da45]
+cpubits 0.1.1  MIT  [6463791827]
 cpufeatures 0.2.17  MIT  [d9f4b30aad]
-cpufeatures 0.3.1  MIT  [b902d13846]
+cpufeatures 0.3.2  MIT  [b902d13846]
 crc32fast 1.5.6  MIT  [8f178d4cc5]
 crossbeam-channel 0.5.17  MIT  [144111aa0f, ca40acd247]
 crossbeam-deque 0.8.8  MIT  [144111aa0f]
@@ -152,10 +154,10 @@ cssparser 0.38.0  MPL-2.0  [d22157abc0]
 cssparser-macros 0.7.1  MPL-2.0  [d22157abc0]
 csv 1.4.0  MIT  [dd445710e6, 4c8990add9]
 csv-core 0.1.13  MIT  [dd445710e6, 4c8990add9]
-ctr 0.9.2  MIT  [f42d34de86]
+ctr 0.10.1  MIT  [f42d34de86]
 ctutils 0.4.9  MIT  [67c70f29db]
 cursor-icon 1.2.0  MIT  [7cb149c01d]
-curve25519-dalek 5.1.0  BSD-3-Clause  [2a769b0b9e]
+curve25519-dalek 5.1.1  BSD-3-Clause  [2c203ea61c]
 curve25519-dalek-derive 0.1.1  MIT  [ce3a260309]
 d2-rs-core 0.1.14  MPL-2.0  [std:MPL-2.0]
 d2-rs-dagre 0.1.14  MPL-2.0  [std:MPL-2.0]
@@ -200,39 +202,39 @@ downcast-rs 1.2.1  MIT  [2b8224e60a]
 dpi 0.1.2  Apache-2.0 AND MIT  [92a74693f0, 10a23e8db0]
 dtoa 1.0.11  MIT  [ce3a260309]
 dtoa-short 0.3.5  MPL-2.0  [d22157abc0]
-dugong 0.13.1  MIT  [71f4a6e979]
-dugong-graphlib 0.13.1  MIT  [71f4a6e979]
+dugong 0.14.0  MIT  [71f4a6e979]
+dugong-graphlib 0.14.0  MIT  [71f4a6e979]
 dunce 1.0.5  MIT-0  [std:MIT-0]
-ecolor 0.38.0  MIT  [std:MIT]
+ecolor 0.38.1  MIT  [std:MIT]
 ecow 0.2.6  MIT  [218fc8c155]
 ed25519 3.0.0  MIT  [6fb77a7b4f]
 ed25519-dalek 3.0.0  BSD-3-Clause  [772a266067]
-eframe 0.38.0  MIT  [std:MIT]
-egui 0.38.0  MIT  [std:MIT]
+eframe 0.38.1  MIT  [std:MIT]
+egui 0.38.1  MIT  [std:MIT]
 egui-phosphor 0.15.0  MIT  [f9dcf7d331]
-egui-wgpu 0.38.0  MIT  [std:MIT]
-egui-winit 0.38.0  MIT  [std:MIT]
-egui_glow 0.38.0  MIT  [std:MIT]
-egui_system_font_provider 0.38.0  MIT  [std:MIT]
+egui-wgpu 0.38.1  MIT  [std:MIT]
+egui-winit 0.38.1  MIT  [std:MIT]
+egui_glow 0.38.1  MIT  [std:MIT]
+egui_system_font_provider 0.38.1  MIT  [std:MIT]
 either 1.19.0  MIT  [3a86cfdfa5]
-emath 0.38.0  MIT  [std:MIT]
+emath 0.38.1  MIT  [std:MIT]
 embedded-io 0.4.0  MIT  [22fe2c96dd]
 embedded-io 0.6.1  MIT  [af141fdffa]
 emojis 0.9.1  MIT AND Unicode-3.0  [43c5faf310, 30281f9e52]
 encoding_rs 0.8.44  BSD-3-Clause AND MIT  [3798695cf3, b4872d72eb, 1e35cd39af]
 endi 1.1.1  MIT  [ce3a260309]
 entities 1.0.1  MIT  [a5e50efd94]
-enum-assoc 1.4.2  MIT  [std:MIT]
+enum-assoc 1.5.0  MIT  [std:MIT]
 enum-ordinalize 4.4.2  MIT  [e6d0d8a6fc]
 enum-ordinalize-derive 4.4.2  MIT  [e6d0d8a6fc]
 enumflags2 0.7.12  MIT  [a2e7dc468f]
 enumflags2_derive 0.7.12  MIT  [8aa7ac03b1]
 env_proxy 0.4.1  MIT  [2bf5cac862]
-epaint 0.38.0  MIT  [std:MIT]
-epaint_default_fonts 0.38.0  MIT AND OFL-1.1 AND Ubuntu-font-1.0  [std:MIT, std:OFL-1.1, std:Ubuntu-font-1.0]
+epaint 0.38.1  MIT  [std:MIT]
+epaint_default_fonts 0.38.1  MIT AND OFL-1.1 AND Ubuntu-font-1.0  [std:MIT, std:OFL-1.1, std:Ubuntu-font-1.0]
 equivalent 1.0.3  MIT  [c371f0a7cb]
 errno 0.3.15  MIT  [7a842f34e1]
-error-code 3.4.0  BSL-1.0  [3cba29011b]
+error-code 3.4.1  BSL-1.0  [3cba29011b]
 euclid 0.22.14  MIT  [ae2558de54, 6c2945f449]
 event-listener 5.4.2  MIT  [ce3a260309]
 event-listener-strategy 0.5.4  MIT  [ce3a260309]
@@ -243,14 +245,14 @@ fastrand 2.5.0  MIT  [ce3a260309]
 fax 0.2.7  MIT  [bf0c3faaf8]
 fdeflate 0.3.7  MIT  [391aa8dcaf]
 fearless_simd 0.4.1  MIT  [1fdeca7ab0]
-fearless_simd 1.3.0  MIT  [1fdeca7ab0]
+fearless_simd 1.4.0  MIT  [1fdeca7ab0]
 fearless_simd_macros 0.1.0  MIT  [ac4b55e2c5]
-field-offset 0.3.6  MIT  [35285d4b7e]
+field-offset 0.3.8  MIT  [35285d4b7e]
 filetime 0.2.30  MIT  [3b042d3d97]
-find-msvc-tools 0.1.17  MIT  [3b042d3d97]
+find-msvc-tools 0.1.18  MIT  [3b042d3d97]
 finl_unicode 1.5.1  MIT AND Unicode-DFS-2016  [ce3a260309, 30281f9e52]
 fixedbitset 0.5.9  MIT  [0c160db99d]
-flate2 1.1.11  MIT  [67d0c65de2]
+flate2 1.2.0  MIT  [67d0c65de2]
 float-cmp 0.9.0  MIT  [82c40cb8ef]
 fluent-bundle 0.16.0  MIT  [fdfbda78ad]
 fluent-langneg 0.13.1  MIT  [std:MIT]
@@ -287,7 +289,7 @@ generic-array 0.14.7  MIT  [798c383126]
 gethostname 1.1.0  Apache-2.0  [5798832c31]
 getrandom 0.2.17  MIT  [c8eef3d34d]
 getrandom 0.4.4  MIT  [694aac3396]
-ghash 0.5.1  MIT  [5b8db2678e]
+ghash 0.6.0  MIT  [b2175545e7]
 gif 0.13.3  MIT  [029181306a]
 gif 0.14.2  MIT  [029181306a]
 gio 0.22.11  MIT  [954d187b36, 43c5faf310]
@@ -335,24 +337,23 @@ heck 0.5.0  MIT  [60c3522081]
 hex 0.4.3  MIT  [b916da1887]
 home 0.5.12  MIT  [ce3a260309]
 html5ever 0.40.1  MIT  [7f358d75b6]
-htmlize 1.1.0  MIT  [574b72395b]
 http 1.6.0  MIT  [fa284d19a6]
 http-body 1.1.0  MIT  [f61382c67f]
 http-body-util 0.1.5  MIT  [f61382c67f]
 httparse 1.10.1  MIT  [dc10a5ea59]
-httpdate 1.0.3  MIT  [f516ded200]
-hybrid-array 0.4.15  MIT  [44256e8076]
+httpdate 1.0.4  MIT  [f516ded200]
+hybrid-array 0.4.16  MIT  [44256e8076]
 hyper 1.13.1  MIT  [7d818b5186]
-hyper-rustls 0.27.10  MIT  [5d605c07e6]
-hyper-util 0.1.21  MIT  [4254248435]
+hyper-rustls 0.27.11  MIT  [5d605c07e6]
+hyper-util 0.1.22  MIT  [4254248435]
 hypher 0.1.8  MIT  [218fc8c155]
 iana-time-zone 0.1.65  MIT  [d3f4001d9d]
 icu_collator 2.4.1  Unicode-3.0  [22a4bc7551]
 icu_collator_data 2.4.0  Unicode-3.0  [22a4bc7551]
 icu_collections 2.4.0  Unicode-3.0  [22a4bc7551]
-icu_locale 2.4.0  Unicode-3.0  [22a4bc7551]
+icu_locale 2.4.1  Unicode-3.0  [22a4bc7551]
 icu_locale_core 2.4.0  Unicode-3.0  [22a4bc7551]
-icu_locale_data 2.4.0  Unicode-3.0  [22a4bc7551]
+icu_locale_data 2.4.1  Unicode-3.0  [22a4bc7551]
 icu_locale_fallback 2.4.0  Unicode-3.0  [22a4bc7551]
 icu_locale_fallback_data 2.4.0  Unicode-3.0  [22a4bc7551]
 icu_normalizer 2.4.0  Unicode-3.0  [22a4bc7551]
@@ -370,38 +371,38 @@ image 0.25.10  MIT  [391aa8dcaf]
 image-webp 0.2.5  MIT  [391aa8dcaf]
 imagesize 0.14.0  MIT  [1c51508245]
 imagesize 0.15.0  MIT  [1c51508245]
-indexmap 2.14.2  MIT  [7e5936a6fa]
+indexmap 2.15.0  MIT  [7e5936a6fa]
 infer 0.19.0  MIT  [c26e67226a]
 inotify 0.11.5  ISC  [1ae671f984]
 inotify-sys 0.1.8  ISC  [1ae671f984]
-inout 0.1.4  MIT  [e03b48c8e0]
+inout 0.2.6  MIT  [bb8c1f021e]
 intl-memoizer 0.5.3  MIT  [fdfbda78ad]
 intl_pluralrules 7.0.2  MIT  [std:MIT]
-ipconfig 0.3.4  MIT  [a614ea9626]
+ipconfig 0.3.5  MIT  [a614ea9626]
 ipnet 2.12.3  MIT  [4f8ab673f6]
-iroh 1.6.0  MIT  [std:MIT]
-iroh-base 1.6.0  MIT  [std:MIT]
-iroh-dns 1.6.0  MIT  [std:MIT]
+iroh 1.7.0  MIT  [std:MIT]
+iroh-base 1.7.0  MIT  [std:MIT]
+iroh-dns 1.7.0  MIT  [std:MIT]
 iroh-metrics 1.0.3  MIT  [1e779a83bf]
 iroh-metrics-derive 1.0.1  MIT  [std:MIT]
-iroh-relay 1.6.0  MIT  [std:MIT]
+iroh-relay 1.7.0  MIT  [std:MIT]
 is-docker 0.2.0  MIT  [37b792e1e8]
 is-wsl 0.4.0  MIT  [37b792e1e8]
 itertools 0.15.0  MIT  [3a86cfdfa5]
 itoa 1.0.19  MIT  [ce3a260309]
 javascriptcore-rs 2.1.0  MIT  [98b5e261d3]
 javascriptcore-rs-sys 2.1.0  MIT  [23f772e5d7]
-jiff 1.1.0  MIT  [dd445710e6, 4c8990add9]
-jiff-core 1.1.0  MIT  [dd445710e6, 4c8990add9]
-jobserver 0.1.35  MIT  [3b042d3d97]
-json5 1.3.8  MIT  [26072d4876]
+jiff 1.1.1  MIT  [dd445710e6, 4c8990add9]
+jiff-core 1.1.1  MIT  [dd445710e6, 4c8990add9]
+jobserver 0.1.36  MIT  [3b042d3d97]
+json5 1.3.9  MIT  [26072d4876]
 kamadak-exif 0.6.2  BSD-2-Clause  [1d1ef73417]
 khronos-egl 6.0.0  MIT  [ce3a260309]
 khronos_api 3.1.0  Apache-2.0  [std:Apache-2.0]
 krilla 0.8.2  MIT  [std:MIT]
 krilla-svg 0.8.1  MIT  [std:MIT]
-kurbo 0.13.1  MIT  [1fdeca7ab0]
-libc 0.2.191  MIT  [2a33c3c570]
+kurbo 0.13.2  MIT  [1fdeca7ab0]
+libc 0.2.192  MIT  [2a33c3c570]
 libloading 0.8.9  ISC  [4ad37fc99f]
 libm 0.2.16  MIT  [da0c9b5721]
 linebender_resource_handle 0.1.1  MIT  [218fc8c155]
@@ -414,45 +415,47 @@ litrs 1.1.0  MIT  [4c2a7e200b]
 lock_api 0.4.14  MIT  [9a2b6b4ad5]
 log 0.4.35  MIT  [9f3c36d2b7]
 lru 0.18.5  MIT  [edaa5ded09]
-lru 0.19.2  MIT  [edaa5ded09]
+lru 0.19.3  MIT  [edaa5ded09]
 lru-slab 0.1.3  MIT  [cffd0efc67]
 mac-addr 0.3.0  MIT  [9df643afa7]
+manyhow 0.14.1  MIT  [17e7566912]
+manyhow-macros 0.14.1  MIT  [2d32dbf5f7]
 markup5ever 0.40.0  MIT  [7f358d75b6]
 memchr 2.8.4  MIT  [dd445710e6, 4c8990add9]
 memchr-n 0.1.10  MIT  [17be82b6e1]
 memmap2 0.9.12  MIT  [d5c0c6beed]
 memoffset 0.9.1  MIT  [2547cc1d6b]
-merman 0.13.1  MIT  [71f4a6e979]
-merman-analysis 0.13.1  MIT  [71f4a6e979]
-merman-ascii 0.13.1  MIT  [71f4a6e979]
-merman-ascii-core 0.13.1  MIT  [71f4a6e979]
-merman-ascii-graph 0.13.1  MIT  [71f4a6e979]
-merman-ascii-sequence 0.13.1  MIT  [71f4a6e979]
-merman-ascii-structured 0.13.1  MIT  [71f4a6e979]
-merman-core 0.13.1  MIT  [71f4a6e979]
-merman-core-flow 0.13.1  MIT  [71f4a6e979]
-merman-core-graph 0.13.1  MIT  [71f4a6e979]
-merman-core-preprocess 0.13.1  MIT  [71f4a6e979]
-merman-core-sequence 0.13.1  MIT  [71f4a6e979]
-merman-core-structured 0.13.1  MIT  [71f4a6e979]
-merman-editor-core 0.13.1  MIT  [71f4a6e979]
-merman-layout-shoal 0.13.1  MIT  [71f4a6e979]
-merman-markup 0.13.1  MIT  [71f4a6e979]
-merman-model 0.13.1  MIT  [71f4a6e979]
-merman-render 0.13.1  MIT  [71f4a6e979]
-merman-render-charts 0.13.1  MIT  [71f4a6e979]
-merman-render-core 0.13.1  MIT  [71f4a6e979]
-merman-render-flow 0.13.1  MIT  [71f4a6e979]
-merman-render-graph 0.13.1  MIT  [71f4a6e979]
-merman-render-sequence 0.13.1  MIT  [71f4a6e979]
-merman-render-structured 0.13.1  MIT  [71f4a6e979]
-merman-theme-contract 0.13.1  MIT  [71f4a6e979]
-merman-unicode-linebreak 0.13.1  Apache-2.0  [7df0595970]
+merman 0.14.0  MIT  [71f4a6e979]
+merman-analysis 0.14.0  MIT  [71f4a6e979]
+merman-ascii 0.14.0  MIT  [71f4a6e979]
+merman-ascii-core 0.14.0  MIT  [71f4a6e979]
+merman-ascii-graph 0.14.0  MIT  [71f4a6e979]
+merman-ascii-sequence 0.14.0  MIT  [71f4a6e979]
+merman-ascii-structured 0.14.0  MIT  [71f4a6e979]
+merman-core 0.14.0  MIT  [71f4a6e979]
+merman-core-flow 0.14.0  MIT  [71f4a6e979]
+merman-core-graph 0.14.0  MIT  [71f4a6e979]
+merman-core-preprocess 0.14.0  MIT  [71f4a6e979]
+merman-core-sequence 0.14.0  MIT  [71f4a6e979]
+merman-core-structured 0.14.0  MIT  [71f4a6e979]
+merman-editor-core 0.14.0  MIT  [71f4a6e979]
+merman-layout-shoal 0.14.0  MIT  [71f4a6e979]
+merman-markup 0.14.0  MIT  [71f4a6e979]
+merman-model 0.14.0  MIT  [71f4a6e979]
+merman-render 0.14.0  MIT  [71f4a6e979]
+merman-render-charts 0.14.0  MIT  [71f4a6e979]
+merman-render-core 0.14.0  MIT  [71f4a6e979]
+merman-render-flow 0.14.0  MIT  [71f4a6e979]
+merman-render-graph 0.14.0  MIT  [71f4a6e979]
+merman-render-sequence 0.14.0  MIT  [71f4a6e979]
+merman-render-structured 0.14.0  MIT  [71f4a6e979]
+merman-theme-contract 0.14.0  MIT  [71f4a6e979]
+merman-unicode-linebreak 0.14.0  Apache-2.0  [7df0595970]
 miniz_oxide 0.8.9  MIT  [e15c19df6e, 8d2f4567f7]
 miniz_oxide 0.9.1  MIT  [e15c19df6e, 8d2f4567f7]
-mio 1.2.5  MIT  [27541df8e6]
+mio 1.2.6  MIT  [27541df8e6]
 miow 0.6.1  MIT  [3b042d3d97]
-moxcms 0.8.1  BSD-3-Clause  [acaffd515b]
+moxcms 0.8.2  BSD-3-Clause  [acaffd515b]
 multiversion_no_op 1.0.0  MIT  [b0979e4bea, b4872d72eb]
 mutate_once 0.1.2  BSD-2-Clause  [856ebaf0a0]
 n0-dns-resolver 0.1.2  MIT  [bb632906d0]
@@ -472,29 +475,28 @@ netwatch 0.20.3  MIT  [std:MIT]
 new_debug_unreachable 1.0.6  MIT  [108bb98fdf]
 nohash-hasher 0.2.0  MIT  [9c09d6dfea]
 nom 8.0.0  MIT  [27ea6989d4]
-noq 1.6.0  MIT  [fca0048d6c]
-noq-proto 1.6.0  MIT  [fca0048d6c]
-noq-udp 1.6.0  MIT  [fca0048d6c]
-notify 9.0.0  CC0-1.0  [da1f013055]
+noq 1.7.0  MIT  [fca0048d6c]
+noq-proto 1.7.0  MIT  [fca0048d6c]
+noq-udp 1.7.0  MIT  [fca0048d6c]
+notify 9.0.1  CC0-1.0  [da1f013055]
 notify-types 2.3.1  MIT  [1404004339]
 num-bigint 0.4.8  MIT  [9f3c36d2b7]
 num-conv 0.2.2  MIT  [fb9bac1798]
 num-integer 0.1.47  MIT  [9f3c36d2b7]
 num-rational 0.4.2  MIT  [9f3c36d2b7]
 num-traits 0.2.19  MIT  [9f3c36d2b7]
-num_enum 0.7.6  MIT  [ce3a260309]
-num_enum_derive 0.7.6  MIT  [ce3a260309]
+num_enum 0.7.7  MIT  [ce3a260309]
+num_enum_derive 0.7.7  MIT  [ce3a260309]
 object 0.39.1  MIT  [dd2f4bd6d8]
 once_cell 1.21.4  MIT  [ce3a260309]
-opaque-debug 0.3.1  MIT  [ff86155689]
 open 5.4.5  MIT  [018be976a6]
-openssl 0.10.82  Apache-2.0  [ffd5a0caea, 92170cdc03]
-openssl-macros 0.1.1  MIT  [245c1d51cc]
+openssl 0.10.83  Apache-2.0  [ffd5a0caea, 92170cdc03]
+openssl-macros 0.1.2  MIT  [245c1d51cc]
 openssl-probe 0.2.2  MIT  [3b042d3d97]
-openssl-sys 0.9.118  MIT  [3b042d3d97]
+openssl-sys 0.9.119  MIT  [3b042d3d97]
 option-ext 0.2.0  MPL-2.0  [d7e3ed5ac1]
 ordered-float 5.5.1  MIT  [108bb98fdf]
-ordered-stream 0.2.0  MIT  [ce3a260309]
+ordered-stream 0.2.1  MIT  [ce3a260309]
 os_pipe 1.2.4  MIT  [4d1fd76d48]
 palette 0.7.7  MIT  [3703f0c70c]
 palette_derive 0.7.7  MIT  [3703f0c70c]
@@ -507,7 +509,6 @@ parking_lot 0.12.5  MIT  [9a2b6b4ad5]
 parking_lot_core 0.9.12  MIT  [9a2b6b4ad5]
 parlance 0.1.1  MIT  [5b0e460a07]
 paste 1.0.15  MIT  [ce3a260309]
-pastey 0.1.1  MIT  [ce3a260309]
 pdf-writer 0.15.0  MIT  [218fc8c155]
 pem-rfc7468 1.0.0  MIT  [26183a6fce]
 peniko 0.6.1  MIT  [1fdeca7ab0]
@@ -516,7 +517,6 @@ petgraph 0.8.3  MIT  [3a86cfdfa5]
 phf 0.11.3  MIT  [2198c24a33]
 phf 0.13.1  MIT  [2198c24a33]
 phf 0.14.0  MIT  [2198c24a33]
-phf_codegen 0.13.1  MIT  [2198c24a33]
 phf_codegen 0.14.0  MIT  [2198c24a33]
 phf_generator 0.11.3  MIT  [2198c24a33]
 phf_generator 0.13.1  MIT  [2198c24a33]
@@ -527,7 +527,7 @@ phf_macros 0.14.0  MIT  [2198c24a33]
 phf_shared 0.11.3  MIT  [2198c24a33]
 phf_shared 0.13.1  MIT  [2198c24a33]
 phf_shared 0.14.0  MIT  [2198c24a33]
-pic-scale 0.7.15  BSD-3-Clause  [acaffd515b]
+pic-scale 0.7.19  BSD-3-Clause  [acaffd515b]
 pico-args 0.5.0  MIT  [797d6e118d]
 pin-project 1.2.0  MIT  [ce3a260309]
 pin-project-internal 1.2.0  MIT  [ce3a260309]
@@ -536,13 +536,13 @@ piper 0.2.5  MIT  [ce3a260309]
 pixglyph 0.6.1  Apache-2.0  [6e5c4711bc, d15a750c24]
 pkcs8 0.11.0  MIT  [b902d13846]
 pkg-config 0.3.34  MIT  [3b042d3d97]
-plist 1.10.5  MIT  [7c282cc546]
+plist 1.11.0  MIT  [7c282cc546]
 png 0.18.1  MIT  [f218d448a9]
 poll-promise 0.3.0  MIT  [0dce8bdb8d]
 polling 3.12.0  MIT  [ce3a260309]
 pollster 1.0.3  MIT  [0ac6cd1593]
 polycool 0.4.0  MIT  [1fdeca7ab0]
-polyval 0.6.2  MIT  [f804c88468]
+polyval 0.7.3  MIT  [b2175545e7]
 portable-atomic 1.15.0  MIT  [ce3a260309]
 postcard 1.2.0  MIT  [f1c5d60a0e]
 postcard-derive 0.2.3  MIT  [f1c5d60a0e]
@@ -553,11 +553,12 @@ precomputed-hash 0.1.1  MIT  [afcd08e00b]
 presser 0.3.1  MIT  [0dce8bdb8d]
 proc-macro-crate 3.5.0  MIT  [ce3a260309]
 proc-macro-hack 0.5.20+deprecated  MIT  [594599b254]
-proc-macro2 1.0.107  MIT  [ce3a260309]
+proc-macro-utils 0.10.0  MIT  [17e7566912]
+proc-macro2 1.0.113  MIT  [ce3a260309]
 profiling 1.0.18  MIT  [std:MIT]
 psm 0.1.32  MIT  [484cc3dce0]
 pulldown-cmark 0.13.6  MIT  [b44e4603b5]
-pxfm 0.1.30  BSD-3-Clause  [acaffd515b]
+pxfm 0.2.5  BSD-3-Clause  [acaffd515b]
 quick-error 2.0.1  MIT  [1a00693a4e]
 quick-xml 0.36.2  MIT  [b2d9c65590]
 quick-xml 0.38.4  MIT  [b2d9c65590]
@@ -567,7 +568,7 @@ quinn 0.11.12  MIT  [bc85b1f6a2]
 quinn-proto 0.11.19  MIT  [bc85b1f6a2]
 quinn-udp 0.5.16  MIT  [bc85b1f6a2]
 quote 1.0.47  MIT  [ce3a260309]
-rand 0.10.4  MIT  [f14afa20ed, d74ad13f14]
+rand 0.10.5  MIT  [00f17b223d, d74ad13f14]
 rand 0.8.8  MIT  [f14afa20ed, d74ad13f14]
 rand_chacha 0.3.1  MIT  [f14afa20ed, d74ad13f14]
 rand_core 0.10.1  MIT  [32a25e9c99, 80ab5b0c6f]
@@ -590,15 +591,15 @@ rfd 0.18.0  MIT  [99a9924d60]
 rgb 0.8.53  MIT  [48acb35590]
 ring 0.17.14  Apache-2.0 AND ISC  [479d0dc06e, c85fd6bbea, aef03272b0]
 roman-numerals-rs 3.1.0  0BSD  [std:0BSD]
-roxmltree 0.21.2  MIT  [2ac7dbfded]
+roxmltree 0.21.3  MIT  [2ac7dbfded]
 rust_decimal 1.43.0  MIT  [0a7ee62442]
 rustc-hash 1.1.0  MIT  [ce3a260309]
-rustc-hash 2.1.4  MIT  [ce3a260309]
+rustc-hash 2.1.5  MIT  [ce3a260309]
 rustc_version 0.4.1  MIT  [9a2b6b4ad5]
 rustix 0.38.44  MIT  [617b37512d, ce3a260309]
-rustix 1.1.6  MIT  [617b37512d, ce3a260309]
+rustix 1.1.7  MIT  [617b37512d, ce3a260309]
 rustix-openpty 0.2.0  MIT  [60fe278fed, ce3a260309]
-rustls 0.23.48  MIT  [5d605c07e6]
+rustls 0.23.49  MIT  [5d605c07e6]
 rustls-native-certs 0.8.5  MIT  [5d605c07e6]
 rustls-pki-types 1.16.0  MIT  [2af290ba6a]
 rustls-platform-verifier 0.7.1  MIT  [855facc66f]
@@ -630,25 +631,26 @@ sha1_smol 1.0.1  BSD-3-Clause  [d997a6a378]
 sha2 0.10.9  MIT  [1741e55968]
 sha2 0.11.3  MIT  [cf08580bc0]
 shlex 2.0.1  MIT  [64e8197cb5]
-signal-hook 0.4.6  MIT  [8e31d76c10]
+signal-hook 0.4.7  MIT  [8e31d76c10]
 signal-hook-registry 1.4.9  MIT  [8e31d76c10]
 signature 3.0.0  MIT  [6fb77a7b4f]
 simd-adler32 0.3.10  MIT  [469d0508b2]
 simdutf8 0.1.5  MIT  [218fc8c155]
 simple-dns 0.13.1  MIT  [3b409ab4be]
 simplecss 0.2.2  MIT  [8c861dd282]
-siphasher 1.0.4  MIT  [43c5faf310]
+siphasher 1.0.6  MIT  [43c5faf310]
+sirocco 0.4.3  MIT  [3bf94371bd]
 skrifa 0.42.1  MIT  [bf2e8d8653]
 skrifa 0.49.0  MIT  [a14737d831]
 slab 0.4.12  MIT  [96f019e8ab]
 slotmap 1.1.1  Zlib  [ecf1536e34]
 smallstr 0.3.1  MIT  [26c7bcef21]
-smallvec 1.16.6  MIT  [c61640f6c2]
+smallvec 1.16.7  MIT  [c61640f6c2]
 smithay-client-toolkit 0.19.2  MIT  [26133cf38e]
 smithay-client-toolkit 0.20.0  MIT  [26133cf38e]
 smithay-clipboard 0.7.3  MIT  [3c7a654542]
 smol_str 0.2.2  MIT  [ce3a260309]
-socket2 0.6.5  MIT  [3b042d3d97]
+socket2 0.6.7  MIT  [3b042d3d97]
 soup3 0.9.0  MIT  [23f772e5d7]
 soup3-sys 0.9.0  MIT  [23f772e5d7]
 spellbook 0.4.2  MPL-2.0  [d22157abc0]
@@ -672,23 +674,23 @@ subsetter 0.2.6  MIT  [218fc8c155, cc800cd4d4]
 subtle 2.6.1  BSD-3-Clause  [7432c82fbb]
 svgtypes 0.16.2  MIT  [de68d3c39e]
 syn 2.0.119  MIT  [ce3a260309]
-syn 3.0.10  MIT  [ce3a260309]
+syn 3.0.12  MIT  [ce3a260309]
 sync_wrapper 1.0.3  Apache-2.0  [a6a5418b4d]
 synstructure 0.14.0  MIT  [df44885e4a]
 syntect 5.3.0  MIT  [29c7d4dcc5]
 sys-locale 0.3.2  MIT  [473b37547e]
 system-deps 7.0.8  MIT  [ce3a260309]
 system-deps 9.0.1  MIT  [ce3a260309]
-tar 0.4.46  MIT  [2c61ff79c0]
+tar 0.4.47  MIT  [2c61ff79c0]
 target-lexicon 0.13.5  Apache-2.0 WITH LLVM-exception  [fbe6db8db8]
 tendril 0.5.1  MIT  [6fc7897021]
 termcolor 1.4.1  MIT  [dd445710e6, 4c8990add9]
 tex2typst-rs 0.4.1  GPL-3.0-or-later  [31a3d460bb]
 thin-vec 0.2.21  MIT  [ce3a260309]
 thiserror 1.0.69  MIT  [ce3a260309]
-thiserror 2.0.21  MIT  [ce3a260309]
+thiserror 2.0.27  MIT  [ce3a260309]
 thiserror-impl 1.0.69  MIT  [ce3a260309]
-thiserror-impl 2.0.21  MIT  [ce3a260309]
+thiserror-impl 2.0.27  MIT  [ce3a260309]
 tiff 0.11.3  MIT  [497b84ccb1]
 time 0.3.55  MIT  [c0943116e0]
 time-core 0.1.9  MIT  [c0943116e0]
@@ -697,18 +699,18 @@ tiny-skia 0.12.0  BSD-3-Clause  [b615539c3f]
 tiny-skia-path 0.12.0  BSD-3-Clause  [b615539c3f]
 tinystr 0.8.5  Unicode-3.0  [22a4bc7551]
 tinyvec 1.13.3  MIT  [a9f37c2bae]
-tokio 1.54.1  MIT  [76af2051c1]
+tokio 1.55.1  MIT  [76af2051c1]
 tokio-macros 2.7.2  MIT  [f4b578f96a]
 tokio-rustls 0.26.6  MIT  [3a8ebfb7ef]
 tokio-stream 0.1.19  MIT  [76af2051c1]
 tokio-util 0.7.20  MIT  [76af2051c1]
-tokio-websockets 0.13.3  MIT  [9a714427af]
+tokio-websockets 0.13.4  MIT  [9a714427af]
 toml 0.8.23  MIT  [4dbe8833d0]
 toml 1.2.3+spec-1.1.0  MIT  [4dbe8833d0]
 toml_datetime 0.6.11  MIT  [4dbe8833d0]
 toml_datetime 1.1.3+spec-1.1.0  MIT  [4dbe8833d0]
 toml_edit 0.22.27  MIT  [4dbe8833d0]
-toml_edit 0.25.21+spec-1.1.0  MIT  [4dbe8833d0]
+toml_edit 0.25.22+spec-1.1.0  MIT  [4dbe8833d0]
 toml_parser 1.1.7+spec-1.1.0  MIT  [4dbe8833d0]
 toml_write 0.1.2  MIT  [4dbe8833d0]
 toml_writer 1.2.0+spec-1.1.0  MIT  [4dbe8833d0]
@@ -716,9 +718,9 @@ tower 0.5.3  MIT  [e91bf1be86]
 tower-http 0.6.11  MIT  [5967c00d5d]
 tower-layer 0.3.3  MIT  [e91bf1be86]
 tower-service 0.3.3  MIT  [e91bf1be86]
-tracing 0.1.44  MIT  [3c8e7847ca]
-tracing-attributes 0.1.31  MIT  [3c8e7847ca]
-tracing-core 0.1.36  MIT  [3c8e7847ca]
+tracing 0.1.45  MIT  [3c8e7847ca]
+tracing-attributes 0.1.32  MIT  [3c8e7847ca]
+tracing-core 0.1.37  MIT  [3c8e7847ca]
 trash 5.4.2  MIT  [650d868fcf]
 tree_magic_mini 3.2.2  MIT  [7d22620478]
 try-lock 0.2.5  MIT  [51910b946b]
@@ -763,7 +765,7 @@ unicode-segmentation 1.14.0  MIT  [5ed5306141, 60c3522081]
 unicode-vo 0.1.0  MIT  [8c861dd282]
 unicode-width 0.2.3  MIT  [5ed5306141, 60c3522081]
 unicode-xid 0.2.6  MIT  [5ed5306141, 60c3522081]
-universal-hash 0.5.1  MIT  [3010a4acf5]
+universal-hash 0.6.1  MIT  [6a3c6c233a]
 unsafe-libyaml 0.2.11  MIT  [ce3a260309]
 unscanny 0.1.0  MIT  [218fc8c155]
 untrusted 0.9.0  ISC  [09fc8491f1]
@@ -774,14 +776,14 @@ usvg 0.47.0  MIT  [4f467d9448]
 utf16_iter 1.1.0  MIT  [546556f156, b4872d72eb]
 utf8_iter 1.1.0  MIT  [bd6283568f, b4872d72eb]
 utf_types 1.0.0  MIT  [d8ac3378f8, b4872d72eb]
-uuid 1.29.3  MIT  [459ceba57b]
+uuid 1.30.0  MIT  [459ceba57b]
 vcpkg 0.2.15  MIT  [ea64987275]
 vello_common 0.0.8  MIT  [006e1704b0]
 vello_common 0.0.9  MIT  [006e1704b0]
 vello_common 0.4.0  MIT  [006e1704b0]
 vello_cpu 0.0.8  MIT  [006e1704b0]
 vello_cpu 0.4.0  MIT  [006e1704b0]
-version-compare 0.2.1  MIT  [9da3c3aca5]
+version-compare 0.2.2  MIT  [9da3c3aca5]
 version_check 0.9.5  MIT  [cfcb552ef0]
 vte 0.15.0  MIT  [93074692b8]
 walkdir 2.5.1  MIT  [dd445710e6, 4c8990add9]
@@ -828,8 +830,10 @@ windows-interface 0.59.3  MIT  [689ec06818]
 windows-link 0.101.0  MIT  [689ec06818]
 windows-link 0.2.1  MIT  [689ec06818]
 windows-numerics 0.3.1  MIT  [689ec06818]
-windows-registry 0.6.1  MIT  [689ec06818]
+windows-registry 0.101.0  MIT  [689ec06818]
+windows-result 0.101.0  MIT  [689ec06818]
 windows-result 0.4.1  MIT  [689ec06818]
+windows-strings 0.101.0  MIT  [689ec06818]
 windows-strings 0.5.1  MIT  [689ec06818]
 windows-sys 0.101.0  MIT  [689ec06818]
 windows-sys 0.52.0  MIT  [689ec06818]
@@ -858,17 +862,17 @@ xkbcommon-dl 0.4.2  MIT  [7fbfb77e0a]
 xkeysym 0.2.1  MIT  [6f606a6773]
 xml-rs 0.8.29  MIT  [8318ca6678]
 xmlwriter 0.1.0  MIT  [3b742ee731]
-xmp-writer 0.3.3  MIT  [218fc8c155]
+xmp-writer 0.3.4  MIT  [218fc8c155]
 xxhash-rust 0.8.21  BSL-1.0  [3cba29011b]
 yaml-rust 0.4.5  MIT  [c1cda7c65e]
 yeslogic-fontconfig-sys 6.0.2  MIT  [6ad52ea8fe]
 yoke 0.8.4  Unicode-3.0  [22a4bc7551]
 yoke-derive 0.8.4  Unicode-3.0  [22a4bc7551]
 yrs 0.28.2  MIT  [std:MIT]
-zbus 5.19.0  MIT  [7664013072]
+zbus 5.19.1  MIT  [7664013072]
 zbus-lockstep 0.5.2  MIT  [ce3a260309]
 zbus-lockstep-macros 0.5.2  MIT  [ce3a260309]
-zbus_macros 5.19.0  MIT  [7664013072]
+zbus_macros 5.19.1  MIT  [7664013072]
 zbus_names 4.3.5  MIT  [7664013072]
 zbus_xml 5.2.1  MIT  [7664013072]
 zcheapstr 1.4.0  MIT  [3ac31c7aee]
@@ -882,11 +886,11 @@ zerotrie 0.2.5  Unicode-3.0  [22a4bc7551]
 zerovec 0.11.9  Unicode-3.0  [22a4bc7551]
 zerovec-derive 0.11.7  Unicode-3.0  [22a4bc7551]
 zip 9.10.1  MIT  [0956f8ac49]
-zlib-rs 0.6.9  Zlib  [6831df3595]
+zlib-rs 0.6.10  Zlib  [6831df3595]
 zmij 1.0.23  MIT  [ce3a260309]
 zopfli 0.8.4  Apache-2.0  [6d182cfd7e]
-zune-core 0.5.4  MIT  [76023cddb6]
-zune-jpeg 0.5.15  MIT  [76023cddb6]
+zune-core 0.5.6  MIT  [76023cddb6]
+zune-jpeg 0.5.19  MIT  [76023cddb6]
 zvariant 5.15.1  MIT  [7664013072]
 zvariant_derive 5.15.1  MIT  [7664013072]
 zvariant_utils 4.2.0  MIT  [ce3a260309]
@@ -894,7 +898,7 @@ zvariant_utils 4.2.0  MIT  [ce3a260309]
 License texts
 -------------
 
-=== [std:MIT] used by: accesskit 0.25.2 (Copyright The AccessKit contributors), accesskit_atspi_common 0.21.2 (Copyright The AccessKit contributors), accesskit_consumer 0.39.3 (Copyright The AccessKit contributors), accesskit_unix 0.24.2 (Copyright The AccessKit contributors), accesskit_windows 0.35.3 (Copyright The AccessKit contributors), brotli-decompressor 5.0.3 (Copyright Daniel Reiter Horn <danielrh@dropbox.com>, The Brotli Authors), comemo-macros 0.5.1 (Copyright Laurenz <laurmaedje@gmail.com>), ecolor 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Andreas Reich <reichandreas@gmx.de>), eframe 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui-wgpu 0.38.0 (Copyright Nils Hasenbanck <nils@hasenbanck.de>, embotech <opensource@embotech.com>, Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui-winit 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui_glow 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui_system_font_provider 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), emath 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), enum-assoc 1.4.2 (Copyright Griffin O'Neill <gsoneill1003@gmail.com>), epaint 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), epaint_default_fonts 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), fluent-langneg 0.13.1 (Copyright Zibi Braniecki <gandalf@mozilla.com>), glidesort 0.1.2 (Copyright Orson Peters <orsonpeters@gmail.com>), granit-parser 3.1.1 (Copyright Ethiraric <ethiraric@gmail.com>, David Aguilar <davvid@gmail.com>, Yuheng Chen <yuhengchen@sensetime.com>, Bourumir Wyngs <bourumir-wyngs@gmail.com>), intl_pluralrules 7.0.2 (Copyright Kekoa Riggin <kekoariggin@gmail.com>, Zibi Braniecki <zbraniecki@mozilla.com>), iroh 1.6.0 (Copyright dignifiedquire <me@dignifiedquire.com>, n0 team), iroh-base 1.6.0 (Copyright n0 team), iroh-dns 1.6.0 (Copyright n0 team), iroh-metrics-derive 1.0.1 (Copyright Frando <franz@n0.computer>, n0 team), iroh-relay 1.6.0 (Copyright n0 team), krilla 0.8.2 (Copyright Laurenz Stampfl <laurenz.stampfl@gmail.com>), krilla-svg 0.8.1 (Copyright Laurenz Stampfl <laurenz.stampfl@gmail.com>), n0-error-macros 1.0.3 (Copyright Frando <franz@n0.computer>, n0 team), netwatch 0.20.3 (Copyright n0 team), profiling 1.0.18 (Copyright Philip Degarmo <aclysma@gmail.com>), wasmi 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_collections 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_core 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_ir 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmparser 0.239.0 (Copyright Yury Delendik <ydelendik@mozilla.com>), webview2-com 0.39.1 (Copyright the webview2-com authors), webview2-com-macros 0.8.1 (Copyright the webview2-com-macros authors), webview2-com-sys 0.39.1 (Copyright the webview2-com-sys authors), yrs 0.28.2 (Copyright Kevin Jahns <kevin.jahns@pm.me>, Bartosz Sypytkowski <b.sypytkowski@gmail.com>)
+=== [std:MIT] used by: accesskit 0.25.2 (Copyright The AccessKit contributors), accesskit_atspi_common 0.21.2 (Copyright The AccessKit contributors), accesskit_consumer 0.39.3 (Copyright The AccessKit contributors), accesskit_unix 0.24.2 (Copyright The AccessKit contributors), accesskit_windows 0.35.3 (Copyright The AccessKit contributors), brotli-decompressor 5.0.3 (Copyright Daniel Reiter Horn <danielrh@dropbox.com>, The Brotli Authors), comemo-macros 0.5.1 (Copyright Laurenz <laurmaedje@gmail.com>), ecolor 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Andreas Reich <reichandreas@gmx.de>), eframe 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui-wgpu 0.38.1 (Copyright Nils Hasenbanck <nils@hasenbanck.de>, embotech <opensource@embotech.com>, Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui-winit 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui_glow 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), egui_system_font_provider 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), emath 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), enum-assoc 1.5.0 (Copyright Griffin O'Neill <gsoneill1003@gmail.com>), epaint 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), epaint_default_fonts 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>), fluent-langneg 0.13.1 (Copyright Zibi Braniecki <gandalf@mozilla.com>), glidesort 0.1.2 (Copyright Orson Peters <orsonpeters@gmail.com>), granit-parser 3.1.1 (Copyright Ethiraric <ethiraric@gmail.com>, David Aguilar <davvid@gmail.com>, Yuheng Chen <yuhengchen@sensetime.com>, Bourumir Wyngs <bourumir-wyngs@gmail.com>), intl_pluralrules 7.0.2 (Copyright Kekoa Riggin <kekoariggin@gmail.com>, Zibi Braniecki <zbraniecki@mozilla.com>), iroh 1.7.0 (Copyright dignifiedquire <me@dignifiedquire.com>, n0 team), iroh-base 1.7.0 (Copyright n0 team), iroh-dns 1.7.0 (Copyright n0 team), iroh-metrics-derive 1.0.1 (Copyright Frando <franz@n0.computer>, n0 team), iroh-relay 1.7.0 (Copyright n0 team), krilla 0.8.2 (Copyright Laurenz Stampfl <laurenz.stampfl@gmail.com>), krilla-svg 0.8.1 (Copyright Laurenz Stampfl <laurenz.stampfl@gmail.com>), n0-error-macros 1.0.3 (Copyright Frando <franz@n0.computer>, n0 team), netwatch 0.20.3 (Copyright n0 team), profiling 1.0.18 (Copyright Philip Degarmo <aclysma@gmail.com>), wasmi 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_collections 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_core 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmi_ir 1.1.0 (Copyright Robin Freyler <robin.freyler@gmail.com>), wasmparser 0.239.0 (Copyright Yury Delendik <ydelendik@mozilla.com>), webview2-com 0.39.1 (Copyright the webview2-com authors), webview2-com-macros 0.8.1 (Copyright the webview2-com-macros authors), webview2-com-sys 0.39.1 (Copyright the webview2-com-sys authors), yrs 0.28.2 (Copyright Kevin Jahns <kevin.jahns@pm.me>, Bartosz Sypytkowski <b.sypytkowski@gmail.com>)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -1081,7 +1085,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-=== [ce3a260309] used by: adler2 2.0.1, allocator-api2 0.2.22, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atomic-waker 1.1.2, biblatex 0.12.0, blocking 1.7.0, citationberg 0.7.0, concurrent-queue 2.5.0, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, dtoa 1.0.11, endi 1.1.1, event-listener 5.4.2, event-listener-strategy 0.5.4, fast-float2 0.2.4, fastrand 2.5.0, finl_unicode 1.5.1, futures-lite 2.7.0, glow 0.17.0, hayagriva 0.10.1, home 0.5.12, itoa 1.0.19, khronos-egl 6.0.0, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, paste 1.0.15, pastey 0.1.1, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, portable-atomic 1.15.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, rustc-hash 1.1.0, rustc-hash 2.1.4, rustix 0.38.44, rustix 1.1.6, rustix-openpty 0.2.0, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_repr 0.1.21, serde_yaml 0.9.34+deprecated, smol_str 0.2.2, syn 2.0.119, syn 3.0.10, system-deps 7.0.8, system-deps 9.0.1, thin-vec 0.2.21, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.13.0, unic-langid 0.9.6, unic-langid-impl 0.9.6, unic-langid-macros 0.9.6, unic-langid-macros-impl 0.9.6, unicode-ident 1.0.27, unsafe-libyaml 0.2.11, wmi 0.18.4, x11 2.21.0, x11-dl 2.21.0, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zmij 1.0.23, zvariant_utils 4.2.0
+=== [ce3a260309] used by: adler2 2.0.1, allocator-api2 0.2.22, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.95, atomic-waker 1.1.2, biblatex 0.12.0, blocking 1.7.0, citationberg 0.7.0, concurrent-queue 2.5.0, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, dtoa 1.0.11, endi 1.1.1, event-listener 5.4.2, event-listener-strategy 0.5.4, fast-float2 0.2.4, fastrand 2.5.0, finl_unicode 1.5.1, futures-lite 2.7.0, glow 0.17.0, hayagriva 0.10.1, home 0.5.12, itoa 1.0.19, khronos-egl 6.0.0, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, num_enum 0.7.7, num_enum_derive 0.7.7, once_cell 1.21.4, ordered-stream 0.2.1, parking 2.2.1, paste 1.0.15, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, portable-atomic 1.15.0, proc-macro-crate 3.5.0, proc-macro2 1.0.113, quote 1.0.47, rustc-hash 1.1.0, rustc-hash 2.1.5, rustix 0.38.44, rustix 1.1.7, rustix-openpty 0.2.0, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_repr 0.1.21, serde_yaml 0.9.34+deprecated, smol_str 0.2.2, syn 2.0.119, syn 3.0.12, system-deps 7.0.8, system-deps 9.0.1, thin-vec 0.2.21, thiserror 1.0.69, thiserror 2.0.27, thiserror-impl 1.0.69, thiserror-impl 2.0.27, typed-path 0.13.0, unic-langid 0.9.6, unic-langid-impl 0.9.6, unic-langid-macros 0.9.6, unic-langid-macros-impl 0.9.6, unicode-ident 1.0.27, unsafe-libyaml 0.2.11, wmi 0.18.4, x11 2.21.0, x11-dl 2.21.0, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zmij 1.0.23, zvariant_utils 4.2.0
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1107,9 +1111,37 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [00abd49634] used by: aead 0.5.2
+=== [bb76ee864d] used by: adler32furious 0.1.2
 
-Copyright (c) 2019 The RustCrypto Project Developers
+MIT License
+
+Copyright 2026 adler32furious contributors
+Copyright 2016 Eric Biggers
+Copyright 2024 Google LLC
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=== [1513d91de6] used by: aead 0.6.1
+
+Copyright (c) 2019-2026 The RustCrypto Project Developers
 Copyright (c) 2019 MobileCoin, LLC
 
 Permission is hereby granted, free of charge, to any
@@ -1136,8 +1168,9 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [d4fd358c14] used by: aes 0.8.4
+=== [cf8d062c8b] used by: aes 0.9.4
 
+Copyright (c) 2018-2024 The RustCrypto Project Developers
 Copyright (c) 2018 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
@@ -1164,9 +1197,9 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [538b8b17dc] used by: aes-gcm 0.10.3
+=== [b2175545e7] used by: aes-gcm 0.11.1, chacha20 0.10.2, ghash 0.6.0, polyval 0.7.3, zeroize_derive 1.5.0
 
-Copyright (c) 2019 The RustCrypto Project Developers
+Copyright (c) 2019-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1192,7 +1225,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [2646b6d245] used by: ahash 0.8.16
+=== [2646b6d245] used by: ahash 0.8.17
 
 Copyright (c) 2018 Tom Kaitchuck
 
@@ -1220,13 +1253,13 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [dd445710e6] used by: aho-corasick 1.1.5, byteorder 1.5.1, csv 1.4.0, csv-core 0.1.13, jiff 1.1.0, jiff-core 1.1.0, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.1, winapi-util 0.1.11
+=== [dd445710e6] used by: aho-corasick 1.1.5, byteorder 1.5.1, csv 1.4.0, csv-core 0.1.13, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.1, winapi-util 0.1.11
 
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
-=== [4c8990add9] used by: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, csv 1.4.0, csv-core 0.1.13, jiff 1.1.0, jiff-core 1.1.0, memchr 2.8.4, termcolor 1.4.1, ucd-trie 0.1.8, walkdir 2.5.1
+=== [4c8990add9] used by: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, csv 1.4.0, csv-core 0.1.13, jiff 1.1.1, jiff-core 1.1.1, memchr 2.8.4, termcolor 1.4.1, ucd-trie 0.1.8, walkdir 2.5.1
 
 The MIT License (MIT)
 
@@ -1496,7 +1529,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-=== [7df0595970] used by: approx 0.5.1, ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2, codespan-reporting 0.13.1, d2-rs-math 0.1.14 (mathjax-go-LICENSE.txt), merman-unicode-linebreak 0.13.1, self_cell 1.3.0
+=== [7df0595970] used by: approx 0.5.1, ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2, codespan-reporting 0.13.1, d2-rs-math 0.1.14 (mathjax-go-LICENSE.txt), merman-unicode-linebreak 0.14.0, self_cell 1.3.0
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2127,7 +2160,7 @@ executables that link to those libraries may be subject to terms of the GNU
 LGPL or other licenses. For more information check the license of each GNOME
 library.
 
-=== [43c5faf310] used by: atk 0.19.0, atk-sys 0.19.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, emojis 0.9.1, gdk 0.19.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk-sys 0.19.0, gdkx11 0.19.0, gdkx11-sys 0.19.0, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, gobject-sys 0.22.9, gtk 0.19.0, gtk-sys 0.19.0, gtk3-macros 0.19.0, pango 0.22.9, pango-sys 0.22.11, siphasher 1.0.4
+=== [43c5faf310] used by: atk 0.19.0, atk-sys 0.19.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, emojis 0.9.1, gdk 0.19.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk-sys 0.19.0, gdkx11 0.19.0, gdkx11-sys 0.19.0, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, gobject-sys 0.22.9, gtk 0.19.0, gtk-sys 0.19.0, gtk3-macros 0.19.0, pango 0.22.9, pango-sys 0.22.11, siphasher 1.0.6
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2245,7 +2278,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-=== [e6d32072ef] used by: autocfg 1.5.1
+=== [e6d32072ef] used by: autocfg 1.5.2
 
 Copyright (c) 2018 Josh Stone
 
@@ -2301,7 +2334,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [5297f0406e] used by: backon 1.7.0
+=== [5297f0406e] used by: backon 1.7.1
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2871,7 +2904,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [3faf171d26] used by: block-buffer 0.12.2
+=== [3faf171d26] used by: block-buffer 0.12.3
 
 Copyright (c) 2018-2025 The RustCrypto Project Developers
 
@@ -2995,7 +3028,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [b2d9c65590] used by: calamine 0.40.0, quick-xml 0.36.2, quick-xml 0.38.4, quick-xml 0.41.0, quick-xml 0.42.0
+=== [b2d9c65590] used by: calamine 0.41.0, quick-xml 0.36.2, quick-xml 0.38.4, quick-xml 0.41.0, quick-xml 0.42.0
 
 The MIT License (MIT)
 
@@ -3090,7 +3123,7 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== [3b042d3d97] used by: cc 1.13.0, cfg-if 1.0.5, filetime 0.2.30, find-msvc-tools 0.1.17, jobserver 0.1.35, miow 0.6.1, openssl-probe 0.2.2, openssl-sys 0.9.118, pkg-config 0.3.34, scoped-tls 1.0.1, socket2 0.6.5, stacker 0.1.25
+=== [3b042d3d97] used by: cc 1.16.0, cfg-if 1.0.5, filetime 0.2.30, find-msvc-tools 0.1.18, jobserver 0.1.36, miow 0.6.1, openssl-probe 0.2.2, openssl-sys 0.9.119, pkg-config 0.3.34, scoped-tls 1.0.1, socket2 0.6.7, stacker 0.1.25
 
 Copyright (c) 2014 Alex Crichton
 
@@ -3211,34 +3244,6 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
     SOFTWARE.
 ---
 
-=== [b2175545e7] used by: chacha20 0.10.2, zeroize_derive 1.5.0
-
-Copyright (c) 2019-2026 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
 === [9f349a9cd6] used by: chinese-number 0.7.8, chinese-variant 1.1.6
 
 MIT License
@@ -3263,7 +3268,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [0180260f54] used by: chrono 0.4.45
+=== [0180260f54] used by: chrono 0.4.46
 
 Rust-chrono is dual-licensed under The MIT License [1] and
 Apache 2.0 License [2]. Copyright (c) 2014--2026, Kang Seonghoon and
@@ -3505,9 +3510,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-=== [708e756c91] used by: cipher 0.4.4
+=== [ac12b0a646] used by: cipher 0.5.3
 
-Copyright (c) 2016-2020 RustCrypto Developers
+Copyright (c) 2016-2025 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3545,11 +3550,11 @@ The Creative Commons BY-SA 3.0 DEED License applies to:
 
 https://creativecommons.org/licenses/by-sa/3.0/
 
-=== [std:BSL-1.0] used by: clipboard-win 5.5.0 (Copyright Douman <douman@gmx.se>)
+=== [std:BSL-1.0] used by: clipboard-win 5.5.1 (Copyright Douman <douman@gmx.se>)
 
 This license requires no notice in binary distributions.
 
-=== [44256e8076] used by: cmov 0.5.4, hybrid-array 0.4.15
+=== [44256e8076] used by: cmov 0.5.4, hybrid-array 0.4.16
 
 Copyright (c) 2022-2026 The RustCrypto Project Developers
 
@@ -3818,7 +3823,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-=== [218fc8c155] used by: color 0.3.3, comemo 0.5.1, ecow 0.2.6, half 2.7.1, hypher 0.1.8, linebender_resource_handle 0.1.1, papaya 0.2.5, pdf-writer 0.15.0, simdutf8 0.1.5, subsetter 0.2.6, unicode-math-class 0.1.0, unscanny 0.1.0, widestring 1.2.1, xmp-writer 0.3.3
+=== [218fc8c155] used by: color 0.3.3, comemo 0.5.1, ecow 0.2.6, half 2.7.1, hypher 0.1.8, linebender_resource_handle 0.1.1, papaya 0.2.5, pdf-writer 0.15.0, simdutf8 0.1.5, subsetter 0.2.6, unicode-math-class 0.1.0, unscanny 0.1.0, widestring 1.2.1, xmp-writer 0.3.4
 
 MIT License
 
@@ -3864,7 +3869,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [067e103a44] used by: comrak 1.4.0
+=== [067e103a44] used by: comrak 1.5.0
 
 Copyright (c) 2017–2025, Comrak contributors
 
@@ -4070,7 +4075,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-=== [b902d13846] used by: const-oid 0.10.3, cpufeatures 0.3.1, der 0.8.3, pkcs8 0.11.0
+=== [b902d13846] used by: const-oid 0.10.3, cpufeatures 0.3.2, der 0.8.3, pkcs8 0.11.0
 
 Copyright (c) 2020-2026 The RustCrypto Project Developers
 
@@ -4139,7 +4144,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [d5987bc16c] used by: cookie 0.18.3
+=== [d5987bc16c] used by: cookie 0.18.4
 
 Copyright (c) 2017 Sergio Benitez
 Copyright (c) 2014 Alex Crichton
@@ -4243,6 +4248,34 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+=== [6463791827] used by: cpubits 0.1.1
+
+Copyright (c) 2023-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 === [d9f4b30aad] used by: cpufeatures 0.2.17
 
@@ -5354,7 +5387,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
-=== [f42d34de86] used by: ctr 0.9.2
+=== [f42d34de86] used by: ctr 0.10.1
 
 Copyright (c) 2018-2022 RustCrypto Developers
 Copyright (c) 2018 Artyom Pavlov
@@ -5433,10 +5466,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [2a769b0b9e] used by: curve25519-dalek 5.1.0
+=== [2c203ea61c] used by: curve25519-dalek 5.1.1
 
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2022-2026 Tony Arcieri. All rights reserved.
+Copyright (c) 2022-2026 Michael Rosenberg. All rights reserved.
 Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
@@ -6667,7 +6702,7 @@ and labelled as such in comments in the individual source files. All
 have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
-=== [71f4a6e979] used by: dugong 0.13.1, dugong-graphlib 0.13.1, merman 0.13.1, merman-analysis 0.13.1, merman-ascii 0.13.1, merman-ascii-core 0.13.1, merman-ascii-graph 0.13.1, merman-ascii-sequence 0.13.1, merman-ascii-structured 0.13.1, merman-core 0.13.1, merman-core-flow 0.13.1, merman-core-graph 0.13.1, merman-core-preprocess 0.13.1, merman-core-sequence 0.13.1, merman-core-structured 0.13.1, merman-editor-core 0.13.1, merman-layout-shoal 0.13.1, merman-markup 0.13.1, merman-model 0.13.1, merman-render 0.13.1, merman-render-charts 0.13.1, merman-render-core 0.13.1, merman-render-flow 0.13.1, merman-render-graph 0.13.1, merman-render-sequence 0.13.1, merman-render-structured 0.13.1, merman-theme-contract 0.13.1
+=== [71f4a6e979] used by: dugong 0.14.0, dugong-graphlib 0.14.0, merman 0.14.0, merman-analysis 0.14.0, merman-ascii 0.14.0, merman-ascii-core 0.14.0, merman-ascii-graph 0.14.0, merman-ascii-sequence 0.14.0, merman-ascii-structured 0.14.0, merman-core 0.14.0, merman-core-flow 0.14.0, merman-core-graph 0.14.0, merman-core-preprocess 0.14.0, merman-core-sequence 0.14.0, merman-core-structured 0.14.0, merman-editor-core 0.14.0, merman-layout-shoal 0.14.0, merman-markup 0.14.0, merman-model 0.14.0, merman-render 0.14.0, merman-render-charts 0.14.0, merman-render-core 0.14.0, merman-render-flow 0.14.0, merman-render-graph 0.14.0, merman-render-sequence 0.14.0, merman-render-structured 0.14.0, merman-theme-contract 0.14.0
 
 MIT License
 
@@ -7082,11 +7117,11 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [std:OFL-1.1] used by: epaint_default_fonts 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>)
+=== [std:OFL-1.1] used by: epaint_default_fonts 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>)
 
 Font license; the full text is in the bundled fonts section below.
 
-=== [std:Ubuntu-font-1.0] used by: epaint_default_fonts 0.38.0 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>)
+=== [std:Ubuntu-font-1.0] used by: epaint_default_fonts 0.38.1 (Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>)
 
 Font license; the full text is in the bundled fonts section below.
 
@@ -7146,7 +7181,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [3cba29011b] used by: error-code 3.4.0, ryu 1.0.23, ryu-js 1.0.4, xxhash-rust 0.8.21
+=== [3cba29011b] used by: error-code 3.4.1, ryu 1.0.23, ryu-js 1.0.4, xxhash-rust 0.8.21
 
 Boost Software License - Version 1.0 - August 17th, 2003
 
@@ -7270,7 +7305,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [1fdeca7ab0] used by: fearless_simd 0.4.1, fearless_simd 1.3.0, kurbo 0.13.1, peniko 0.6.1, polycool 0.4.0
+=== [1fdeca7ab0] used by: fearless_simd 0.4.1, fearless_simd 1.4.0, kurbo 0.13.2, peniko 0.6.1, polycool 0.4.0
 
 Copyright (c) 2018 Raph Levien
 
@@ -7326,7 +7361,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [35285d4b7e] used by: field-offset 0.3.6
+=== [35285d4b7e] used by: field-offset 0.3.8
 
 MIT License
 
@@ -7378,7 +7413,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [67d0c65de2] used by: flate2 1.1.11
+=== [67d0c65de2] used by: flate2 1.2.0
 
 Copyright (c) 2014-2026 Alex Crichton
 
@@ -8021,34 +8056,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [5b8db2678e] used by: ghash 0.5.1
-
-Copyright (c) 2019 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
 === [029181306a] used by: gif 0.13.3, gif 0.14.2
 
 The MIT License (MIT)
@@ -8516,30 +8523,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [574b72395b] used by: htmlize 1.1.0
-
-MIT License
-
-Copyright (c) 2019 Daniel Parks
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
 === [fa284d19a6] used by: http 1.6.0
 
 Copyright (c) 2017 http-rs authors
@@ -8618,7 +8601,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-=== [f516ded200] used by: httpdate 1.0.3
+=== [f516ded200] used by: httpdate 1.0.4
 
 Copyright (c) 2016 Pyfisch
 
@@ -8662,7 +8645,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-=== [5d605c07e6] used by: hyper-rustls 0.27.10, rustls 0.23.48, rustls-native-certs 0.8.5
+=== [5d605c07e6] used by: hyper-rustls 0.27.11, rustls 0.23.49, rustls-native-certs 0.8.5
 
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
 
@@ -8690,7 +8673,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [4254248435] used by: hyper-util 0.1.21
+=== [4254248435] used by: hyper-util 0.1.22
 
 Copyright (c) 2023-2025 Sean McArthur
 
@@ -8740,7 +8723,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [22a4bc7551] used by: icu_collator 2.4.1, icu_collator_data 2.4.0, icu_collections 2.4.0, icu_locale 2.4.0, icu_locale_core 2.4.0, icu_locale_data 2.4.0, icu_locale_fallback 2.4.0, icu_locale_fallback_data 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, icu_provider_blob 2.4.0, icu_segmenter 2.4.0, icu_segmenter_data 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, yoke-derive 0.8.4, zerofrom 0.1.8, zerofrom-derive 0.1.8, zerotrie 0.2.5, zerovec 0.11.9, zerovec-derive 0.11.7
+=== [22a4bc7551] used by: icu_collator 2.4.1, icu_collator_data 2.4.0, icu_collections 2.4.0, icu_locale 2.4.1, icu_locale_core 2.4.0, icu_locale_data 2.4.1, icu_locale_fallback 2.4.0, icu_locale_fallback_data 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, icu_provider_blob 2.4.0, icu_segmenter 2.4.0, icu_segmenter_data 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, yoke-derive 0.8.4, zerofrom 0.1.8, zerofrom-derive 0.1.8, zerotrie 0.2.5, zerovec 0.11.9, zerovec-derive 0.11.7
 
 UNICODE LICENSE V3
 
@@ -8863,7 +8846,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [7e5936a6fa] used by: indexmap 2.14.2
+=== [7e5936a6fa] used by: indexmap 2.15.0
 
 Copyright (c) 2016--2017
 
@@ -8931,9 +8914,9 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
-=== [e03b48c8e0] used by: inout 0.1.4
+=== [bb8c1f021e] used by: inout 0.2.6
 
-Copyright (c) 2022 The RustCrypto Project Developers
+Copyright (c) 2022-2025 The RustCrypto Project Developers
 Copyright (c) 2022 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
@@ -8960,7 +8943,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [a614ea9626] used by: ipconfig 0.3.4
+=== [a614ea9626] used by: ipconfig 0.3.5
 
 Copyright (c) 2017 Liran Ringel
 
@@ -9099,7 +9082,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [26072d4876] used by: json5 1.3.8
+=== [26072d4876] used by: json5 1.3.9
 
 MIT License
 
@@ -9149,7 +9132,7 @@ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
 
-=== [2a33c3c570] used by: libc 0.2.191
+=== [2a33c3c570] used by: libc 0.2.192
 
 Copyright (c) The Rust Project Developers
 
@@ -9565,7 +9548,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [edaa5ded09] used by: lru 0.18.5, lru 0.19.2
+=== [edaa5ded09] used by: lru 0.18.5, lru 0.19.3
 
 MIT License
 
@@ -9604,6 +9587,54 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 MIT License
 
 Copyright (c) 2025 shellrow
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=== [17e7566912] used by: manyhow 0.14.1, proc-macro-utils 0.10.0
+
+MIT License
+
+Copyright (c) 2023 Roland Fredenhagen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=== [2d32dbf5f7] used by: manyhow-macros 0.14.1
+
+MIT License
+
+Copyright (c) 2022 Roland Fredenhagen
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -9753,7 +9784,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [27541df8e6] used by: mio 1.2.5
+=== [27541df8e6] used by: mio 1.2.6
 
 Copyright (c) 2014 Carl Lerche and other MIO contributors
 
@@ -9775,7 +9806,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-=== [acaffd515b] used by: moxcms 0.8.1, pic-scale 0.7.15, pxfm 0.1.30
+=== [acaffd515b] used by: moxcms 0.8.2, pic-scale 0.7.19, pxfm 0.2.5
 
 Copyright (c) Radzivon Bartoshyk. All rights reserved.
 
@@ -10094,7 +10125,7 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== [fca0048d6c] used by: noq 1.6.0, noq-proto 1.6.0, noq-udp 1.6.0
+=== [fca0048d6c] used by: noq 1.7.0, noq-proto 1.7.0, noq-udp 1.7.0
 
 Copyright (c) 2018-2025 The quinn Developers
 Copyright (c) 2025 N0, Inc.
@@ -10105,7 +10136,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== [da1f013055] used by: notify 9.0.0
+=== [da1f013055] used by: notify 9.0.1
 
 Creative Commons CC0 1.0 Universal
 
@@ -10227,34 +10258,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [ff86155689] used by: opaque-debug 0.3.1
-
-Copyright (c) 2018-2024 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
 === [018be976a6] used by: open 5.4.5
 
 The MIT License (MIT)
@@ -10283,7 +10286,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
-=== [ffd5a0caea] used by: openssl 0.10.82
+=== [ffd5a0caea] used by: openssl 0.10.83
 
 Copyright 2011-2017 Google Inc.
           2013 Jack Lloyd
@@ -10301,7 +10304,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-=== [92170cdc03] used by: openssl 0.10.82, unicode-general-category 1.1.0
+=== [92170cdc03] used by: openssl 0.10.83, unicode-general-category 1.1.0
 
                                  Apache License
                            Version 2.0, January 2004
@@ -10505,7 +10508,7 @@ limitations under the License.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-=== [245c1d51cc] used by: openssl-macros 0.1.1
+=== [245c1d51cc] used by: openssl-macros 0.1.2
 
 Copyright (c) 2022 Steven Fackler
 
@@ -11005,7 +11008,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [2198c24a33] used by: phf 0.11.3, phf 0.13.1, phf 0.14.0, phf_codegen 0.13.1, phf_codegen 0.14.0, phf_generator 0.11.3, phf_generator 0.13.1, phf_generator 0.14.0, phf_macros 0.11.3, phf_macros 0.13.1, phf_macros 0.14.0, phf_shared 0.11.3, phf_shared 0.13.1, phf_shared 0.14.0
+=== [2198c24a33] used by: phf 0.11.3, phf 0.13.1, phf 0.14.0, phf_codegen 0.14.0, phf_generator 0.11.3, phf_generator 0.13.1, phf_generator 0.14.0, phf_macros 0.11.3, phf_macros 0.13.1, phf_macros 0.14.0, phf_shared 0.11.3, phf_shared 0.13.1, phf_shared 0.14.0
 
 The MIT License (MIT)
 
@@ -11180,7 +11183,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ================================================================================
 
-=== [7c282cc546] used by: plist 1.10.5
+=== [7c282cc546] used by: plist 1.11.0
 
 Copyright (c) 2015 Edward Barnard
 
@@ -11233,34 +11236,6 @@ DEALINGS IN THE SOFTWARE.
 === [0ac6cd1593] used by: pollster 1.0.3
 
 Copyright (c) 2020-2021 Joshua Barretto
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-=== [f804c88468] used by: polyval 0.6.2
-
-Copyright (c) 2019-2023 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -11491,7 +11466,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== [f14afa20ed] used by: rand 0.10.4, rand 0.8.8, rand_chacha 0.3.1, rand_core 0.6.4, rand_pcg 0.10.3
+=== [00f17b223d] used by: rand 0.10.5
 
 Copyrights in the Rand project are retained by their contributors. No
 copyright assignment is required to contribute to the Rand project.
@@ -11500,13 +11475,13 @@ For full authorship information, see the version control history.
 
 Except as otherwise noted (below and/or in individual files), Rand is
 licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
-<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
-<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+<https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <https://opensource.org/license/mit>, at your option.
 
 The Rand project includes code from the Rust project
 published under these same licenses.
 
-=== [d74ad13f14] used by: rand 0.10.4, rand 0.8.8, rand_chacha 0.3.1, rand_core 0.6.4
+=== [d74ad13f14] used by: rand 0.10.5, rand 0.8.8, rand_chacha 0.3.1, rand_core 0.6.4
 
 Copyright 2018 Developers of the Rand project
 Copyright (c) 2014 The Rust Project Developers
@@ -11534,6 +11509,21 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+=== [f14afa20ed] used by: rand 0.8.8, rand_chacha 0.3.1, rand_core 0.6.4, rand_pcg 0.10.3
+
+Copyrights in the Rand project are retained by their contributors. No
+copyright assignment is required to contribute to the Rand project.
+
+For full authorship information, see the version control history.
+
+Except as otherwise noted (below and/or in individual files), Rand is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+
+The Rand project includes code from the Rust project
+published under these same licenses.
 
 === [32a25e9c99] used by: rand_core 0.10.1
 
@@ -12106,7 +12096,7 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 This license requires no notice in binary distributions.
 
-=== [2ac7dbfded] used by: roxmltree 0.21.2
+=== [2ac7dbfded] used by: roxmltree 0.21.3
 
 The MIT License (MIT)
 
@@ -12154,7 +12144,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [617b37512d] used by: rustix 0.38.44, rustix 1.1.6
+=== [617b37512d] used by: rustix 0.38.44, rustix 1.1.7
 
 Short version for non-lawyers:
 
@@ -12379,7 +12369,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [4dbe8833d0] used by: serde_spanned 0.6.9, serde_spanned 1.1.3, toml 0.8.23, toml 1.2.3+spec-1.1.0, toml_datetime 0.6.11, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.22.27, toml_edit 0.25.21+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_write 0.1.2, toml_writer 1.2.0+spec-1.1.0
+=== [4dbe8833d0] used by: serde_spanned 0.6.9, serde_spanned 1.1.3, toml 0.8.23, toml 1.2.3+spec-1.1.0, toml_datetime 0.6.11, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.22.27, toml_edit 0.25.22+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_write 0.1.2, toml_writer 1.2.0+spec-1.1.0
 
 Copyright (c) Individual contributors
 
@@ -12601,7 +12591,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-=== [8e31d76c10] used by: signal-hook 0.4.6, signal-hook-registry 1.4.9
+=== [8e31d76c10] used by: signal-hook 0.4.7, signal-hook-registry 1.4.9
 
 Copyright (c) 2017 tokio-jsonrpc developers
 
@@ -12701,6 +12691,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+=== [3bf94371bd] used by: sirocco 0.4.3
+
+MIT License
+
+Copyright 2016 Eric Biggers
+Copyright 2024 Google LLC
+Copyright 2026 sirocco contributors
+(the first two from libdeflate, from which parts of this are derived)
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 === [96f019e8ab] used by: slab 0.4.12
 
 Copyright (c) 2019 Carl Lerche
@@ -12779,7 +12798,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [c61640f6c2] used by: smallvec 1.16.6
+=== [c61640f6c2] used by: smallvec 1.16.7
 
 Copyright (c) 2018 The Servo Project Developers
 
@@ -13856,7 +13875,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [2c61ff79c0] used by: tar 0.4.46
+=== [2c61ff79c0] used by: tar 0.4.47
 
 Copyright (c) The tar-rs Project Contributors
 
@@ -14897,7 +14916,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-=== [76af2051c1] used by: tokio 1.54.1, tokio-stream 0.1.19, tokio-util 0.7.20
+=== [76af2051c1] used by: tokio 1.55.1, tokio-stream 0.1.19, tokio-util 0.7.20
 
 MIT License
 
@@ -14974,7 +14993,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [9a714427af] used by: tokio-websockets 0.13.3
+=== [9a714427af] used by: tokio-websockets 0.13.4
 
 Copyright (c) 2021 Jens Reidel
 
@@ -15052,7 +15071,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [3c8e7847ca] used by: tracing 0.1.44, tracing-attributes 0.1.31, tracing-core 0.1.36
+=== [3c8e7847ca] used by: tracing 0.1.45, tracing-attributes 0.1.32, tracing-core 0.1.37
 
 Copyright (c) 2019 Tokio Contributors
 
@@ -16910,9 +16929,9 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [3010a4acf5] used by: universal-hash 0.5.1
+=== [6a3c6c233a] used by: universal-hash 0.6.1
 
-Copyright (c) 2019-2020 RustCrypto Developers
+Copyright (c) 2019-2025 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -17114,7 +17133,7 @@ limitations under the Licenses.
 Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 
-=== [459ceba57b] used by: uuid 1.29.3
+=== [459ceba57b] used by: uuid 1.30.0
 
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
@@ -17199,7 +17218,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [9da3c3aca5] used by: version-compare 0.2.1
+=== [9da3c3aca5] used by: version-compare 0.2.2
 
 Copyright (c) 2017 Tim Visée
 
@@ -17471,7 +17490,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [689ec06818] used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
+=== [689ec06818] used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-registry 0.101.0, windows-result 0.101.0, windows-result 0.4.1, windows-strings 0.101.0, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.59.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
 
     MIT License
 
@@ -17793,7 +17812,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-=== [7664013072] used by: zbus 5.19.0, zbus_macros 5.19.0, zbus_names 4.3.5, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
+=== [7664013072] used by: zbus 5.19.1, zbus_macros 5.19.1, zbus_names 4.3.5, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -17905,7 +17924,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-=== [6831df3595] used by: zlib-rs 0.6.9
+=== [6831df3595] used by: zlib-rs 0.6.10
 
 (C) 2024 Trifecta Tech Foundation
 
@@ -18131,7 +18150,7 @@ freely, subject to the following restrictions:
    See the License for the specific language governing permissions and
    limitations under the License.
 
-=== [76023cddb6] used by: zune-core 0.5.4, zune-jpeg 0.5.15
+=== [76023cddb6] used by: zune-core 0.5.6, zune-jpeg 0.5.19
 
 MIT License
 

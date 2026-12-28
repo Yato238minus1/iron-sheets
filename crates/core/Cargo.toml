@@ -40,7 +40,7 @@ trash = "5.4.2"
 unicode-normalization = "0.1.26"
 regex = "1.13"
 # Feature `office`. cfb, quick-xml and zip are the versions calamine locks, roxmltree the one usvg locks.
-calamine = { version = "0.40", optional = true }
+calamine = { version = "0.41", optional = true }
 cfb = { version = "0.17", optional = true }
 quick-xml = { version = "0.42", optional = true }
 roxmltree = { version = "0.21", optional = true }
