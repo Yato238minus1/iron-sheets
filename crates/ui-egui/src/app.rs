@@ -85,10 +85,23 @@ pub fn take_rescued() -> String {
 impl Drop for App {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            let kept = catch_unwind(AssertUnwindSafe(|| command::rescue(&mut self.state)));
-            *RESCUED.lock() =
-                kept.unwrap_or_else(|_| tr("Unsaved text could not be kept.").to_string());
+            self.rescue();
         }
+    }
+}
+
+impl App {
+    pub fn end(&mut self) {
+        self.on_quit();
+        if !self.state.quit_ok {
+            self.rescue();
+        }
+    }
+
+    fn rescue(&mut self) {
+        let kept = catch_unwind(AssertUnwindSafe(|| command::rescue(&mut self.state)));
+        *RESCUED.lock() =
+            kept.unwrap_or_else(|_| tr("Unsaved text could not be kept.").to_string());
     }
 }
 
@@ -1716,7 +1729,7 @@ impl eframe::App for App {
         }
         #[cfg(not(feature = "plugins"))]
         let _ = gl;
-        self.on_quit();
+        self.end();
     }
 }
 

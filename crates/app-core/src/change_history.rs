@@ -522,7 +522,8 @@ fn follow<U>(state: &mut AppState<U>, from: &Path, to: &Path) {
         .is_some_and(crate::docs::Doc::is_shared);
     #[cfg(not(feature = "collab"))]
     let shared = false;
-    if shared || state.tabs.is_open(to) || state.docs.get(to).is_some() {
+    let taken = state.docs.get(to).is_some_and(|d| !d.gives_way());
+    if shared || state.tabs.is_open(to) || taken {
         return state.docs.move_history(from, to);
     }
     let open = state.tabs.is_open(from);

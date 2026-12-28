@@ -385,6 +385,7 @@ pub(crate) fn sync_claims(state: &mut CoreMut<'_>) {
         .iter()
         .map(|t| &t.path)
         .chain(parked.map(|t| &t.path))
+        .chain(state.docs.iter().map(|d| &d.path))
         .filter_map(|p| number_of(dir, p))
         .chain(state.instance.trashing.iter().copied())
         .collect();

@@ -1527,7 +1527,7 @@ the last File row with Ctrl+Q by default (rebindable). Edit > Undo, Redo, Cut, C
 widget that had the keyboard focus before the menu opened (the find field, a dialog field, or else the editor; its
 text selection is restored first) and are greyed when neither exists (Preview, PDF, image tabs). Destructive confirms
 (Clear undo histories, Delete workspace, close a busy terminal, Git delete branch / remove remote / discard) focus
-Cancel; Enter does nothing harmful. Status-bar errors of a failed save (Retry = Save all) and
+Cancel; Enter does nothing harmful. Status-bar errors of a failed save (Retry = Save all; Save as... when the file is read-only or its folder is gone) and
 a missing workspace folder (Add folder...) carry an action button. Settings: "Changed only" lists every option off its
 default across all pages (breadcrumb "Changed settings"); settings window frame with 200 pointer moves, perf profile:
 Changed only off 0.34 ms median (p90 0.35), on 0.32 ms (p90 0.37) (`settings_changed_only_frame_cost`), so the

@@ -434,7 +434,15 @@ fn replace_still_works_when_the_open_old_note_is_already_seen_as_deleted() {
         over: Over::Replace,
     };
     run(&mut st, replace);
+    let t = Instant::now();
+    while to.exists() {
+        assert!(t.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(1));
+    }
     st.docs.get_mut(&to).unwrap().deleted = true;
+    while let Some(left) = crate::command::tell_stuck(&mut st) {
+        std::thread::sleep(left);
+    }
     wait(&mut st, idle);
     assert_eq!(read(&st, "b/other.md"), "y");
     assert_eq!(read(&st, "a/y.md"), "-");

@@ -592,11 +592,13 @@ cannot-read-the-untitled-note = Cannot read the untitled note
 cannot-save-path-error = Cannot save { $path }: { $error }
 cannot-store-the-undo-history-error = Cannot store the undo history: { $error }
 current-folder = Current folder
+deleted-on-disk-save-writes-them = Deleted on disk; "Save" writes them again:
 home-folder = Home folder
 name-changed-on-disk-and-is = { $name } changed on disk and is not saved any more
 name-was-changed-elsewhere-or-cannot = { $name } was changed elsewhere or cannot be saved; "Save" opens it.
 name-was-deleted-on-disk-and = { $name } was deleted on disk and is not saved any more
 path-already-exists-pick-another-name = { $path } already exists; pick another name
+save-before-quitting = Save before quitting?
 save-note-as = Save note as
 saved = Saved
 saved-as-path = Saved as { $path }
@@ -620,6 +622,8 @@ n-tabs-with-unsaved-changes-were =
         [one] { $n } tab with unsaved changes was kept
        *[other] { $n } tabs with unsaved changes were kept
     }
+name-was-deleted-on-disk-save = { $name } was deleted on disk. Save it again before closing?
+save-before-closing = Save before closing?
 save-changes-to-name = Save changes to { $name }?
 save-name-before-closing = Save "{ $name }" before closing?
 still-loading-note = Still loading note…

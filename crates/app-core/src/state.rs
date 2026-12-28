@@ -1470,8 +1470,9 @@ impl CoreMut<'_> {
     pub(crate) fn next_untitled(&mut self) -> PathBuf {
         let dir = &self.tabs.untitled_dir;
         let n = iron_sheets_core::untitled::next_number(dir, |n| {
-            self.tabs
-                .is_open(&iron_sheets_core::untitled::path_for(dir, n))
+            let path = iron_sheets_core::untitled::path_for(dir, n);
+            self.tabs.is_open(&path)
+                || self.docs.get(&path).is_some()
                 || !self.instance.claims.take(n)
         });
         iron_sheets_core::untitled::path_for(dir, n)

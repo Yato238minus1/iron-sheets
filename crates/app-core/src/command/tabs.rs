@@ -1,4 +1,5 @@
 use super::*;
+use crate::docs::Doc;
 
 pub(super) fn release_doc(state: &mut CoreMut<'_>, path: &Path) {
     let tabs = &*state.tabs;
@@ -58,8 +59,17 @@ fn drop_file(state: &mut CoreMut<'_>, path: &Path, ours: bool) {
 
 pub(super) fn close_tabs(state: &mut CoreMut<'_>, pick: impl Fn(usize) -> bool) {
     let mut skipped = 0;
+    let stays: Vec<PathBuf> = (0..state.tabs.tabs.len())
+        .filter(|&j| !pick(j))
+        .map(|j| state.tabs.tabs[j].path.clone())
+        .collect();
+    let mut gone = Vec::new();
     for j in (0..state.tabs.tabs.len()).rev().filter(|&j| pick(j)) {
         let p = state.tabs.tabs[j].path.clone();
+        if !stays.contains(&p) && state.docs.get(&p).is_some_and(Doc::is_last_copy) {
+            gone.push(p);
+            continue;
+        }
         if state.tabs.is_untitled(&p) {
             if untitled_is_empty(state, &p)
                 || (state.docs.get(&p).is_none() && state.tabs.tabs[j].load_error.is_some())
@@ -76,11 +86,7 @@ pub(super) fn close_tabs(state: &mut CoreMut<'_>, pick: impl Fn(usize) -> bool) 
         if state.config.autosave {
             autosave_path_inner(state, &p);
         }
-        if state
-            .docs
-            .get(&p)
-            .is_some_and(super::super::docs::Doc::is_dirty)
-        {
+        if state.docs.get(&p).is_some_and(Doc::is_dirty) {
             skipped += 1;
         } else {
             do_close(state, j, false);
@@ -92,6 +98,25 @@ pub(super) fn close_tabs(state: &mut CoreMut<'_>, pick: impl Fn(usize) -> bool) 
             "{n} tabs with unsaved changes were kept",
             skipped,
         ));
+    }
+    if !gone.is_empty() {
+        gone.sort();
+        let close = |discard| {
+            let close = |path: &PathBuf| Command::CloseTabByPath {
+                path: path.clone(),
+                discard,
+            };
+            gone.iter().map(close).collect()
+        };
+        let (save, discard) = (close(false), close(true));
+        gone.dedup();
+        let mut message = tr("Save before closing?").to_string();
+        save::add_deleted(state, &mut message, &gone);
+        state.dialogs.current = Some(Dialog::Unsaved {
+            message,
+            save,
+            discard,
+        });
     }
 }
 
@@ -152,17 +177,20 @@ pub(super) fn request_close(state: &mut CoreMut<'_>, i: usize) {
     if state.config.autosave {
         autosave_path_inner(state, &path);
     }
-    if state
-        .docs
-        .get(&path)
-        .is_some_and(super::super::docs::Doc::is_dirty)
-    {
+    let twice = state.tabs.tabs.iter().filter(|t| t.path == path).count() > 1;
+    let gone = state.docs.get(&path).is_some_and(Doc::is_last_copy);
+    if gone && !twice || state.docs.get(&path).is_some_and(Doc::is_dirty) {
+        let question = if gone {
+            tr("{name} was deleted on disk. Save it again before closing?")
+        } else {
+            tr("Save changes to {name}?")
+        };
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         state.dialogs.current = Some(Dialog::Unsaved {
-            message: fill(tr("Save changes to {name}?"), &[("name", &name)]),
+            message: fill(question, &[("name", &name)]),
             save: vec![Command::CloseTabByPath {
                 path: path.clone(),
                 discard: false,
@@ -238,8 +266,13 @@ pub(super) fn cycle(state: &mut CoreMut<'_>, next: bool) {
 }
 
 pub(super) fn close_by_path(state: &mut CoreMut<'_>, path: &Path, discard: bool) {
-    if !discard && !save_path_inner(state, path, false) {
-        return;
+    if !discard {
+        if let Some(d) = state.docs.get_mut(path) {
+            d.mark_unsaved_if_clean_when_deleted();
+        }
+        if !save_path_inner(state, path, false) {
+            return;
+        }
     }
     if let Some(i) = state.tabs.find(path) {
         do_close(state, i, discard);

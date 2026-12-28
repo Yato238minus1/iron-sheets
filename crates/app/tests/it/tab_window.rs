@@ -658,6 +658,36 @@ fn a_question_of_a_closed_window_goes_to_the_main_window() {
     nothing_waits(&mut w);
 }
 
+#[test]
+fn closing_a_window_of_deleted_notes_asks_once_for_all() {
+    use iron_sheets_app_core::dialogs::Dialog;
+    let fx = Fx::new();
+    let mut w = start(&fx);
+    let math = fx.notes().join("Math.md");
+    open(&mut w.h, math.clone());
+    let (tab, path) = (w.tab, w.path.clone());
+    let st = &w.h.state_mut().app().state;
+    let other = st.tabs.active_tab().map(|t| t.id).expect("tab");
+    assert_eq!(area_of(&mut w.h, other), area_of(&mut w.h, tab));
+    for p in [&path, &math] {
+        std::fs::remove_file(p).expect("remove");
+        let docs = &mut w.h.state_mut().app().state.docs;
+        docs.get_mut(p).expect("doc").deleted = true;
+    }
+    pass_with(&mut w, vec![], |v| {
+        v.events.push(egui::ViewportEvent::Close);
+    });
+    for _ in 0..6 {
+        w.h.step();
+    }
+    let st = &w.h.state_mut().app().state;
+    let Some(Dialog::Unsaved { message, .. }) = &st.dialogs.current else {
+        panic!("asks");
+    };
+    assert!(message.ends_with("again:\nIdeas.md\nMath.md"), "{message}");
+    assert!(st.status.msgs.iter().all(|m| !m.text.contains("kept")));
+}
+
 fn wheel_down(h: &mut H) {
     for y in [60.0, 90.0, 120.0, 150.0, 180.0] {
         h.event(Event::PointerMoved(egui::pos2(40.0, y)));
