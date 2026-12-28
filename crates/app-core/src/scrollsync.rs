@@ -199,7 +199,7 @@ impl PageLines {
             let ends = between(lines, &y);
             ends.is_some_and(|(from, to)| from < shown.end && to > shown.start)
         };
-        if self.copies.len() < 2 || self.copies.get(self.copy).is_some_and(&seen) {
+        if self.copies.len() < 2 || self.copies.get(self.copy).is_some_and(seen) {
             return false;
         }
         let Some(copy) = self.copies.iter().position(seen) else {
