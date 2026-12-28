@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Compile times of the dev build: cold, no-op, and one edit per workspace crate (build and `cargo check`).
-# Usage: scripts/build-times.sh [--no-cold] [dir]   (dir: target directory to use; default target/agents/build-times)
+# Usage: scripts/build-times.sh [--no-cold] [dir]   (dir: target directory to use; default target/build-times)
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 cold=1
 [ "${1:-}" = "--no-cold" ] && { cold=0; shift; }
-export CARGO_TARGET_DIR="${1:-target/agents/build-times}"
+export CARGO_TARGET_DIR="${1:-target/build-times}"
 if [ "$cold" = 1 ] && [ -e "$CARGO_TARGET_DIR" ]; then
     echo "$CARGO_TARGET_DIR exists: remove it for a cold build or pass --no-cold" >&2
     exit 1

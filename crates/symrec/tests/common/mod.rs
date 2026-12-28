@@ -56,20 +56,34 @@ pub struct QueryFont {
     pub data: Vec<u8>,
 }
 
+fn installed_font(file: &str) -> Option<Vec<u8>> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut dirs = vec![
+        "/usr/share/fonts".into(),
+        "/usr/local/share/fonts".into(),
+        std::path::Path::new(&home).join(".local/share/fonts"),
+        "C:/Windows/Fonts".into(),
+    ];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => dirs.push(e.path()),
+                _ if e.file_name() == file => return std::fs::read(e.path()).ok(),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 pub fn query_fonts() -> Vec<QueryFont> {
     [
-        (
-            "NotoSansMath",
-            "/usr/share/fonts/noto/NotoSansMath-Regular.ttf",
-        ),
-        (
-            "DejaVuMathTeXGyre",
-            "/usr/share/fonts/TTF/DejaVuMathTeXGyre.ttf",
-        ),
-        ("DejaVuSans", "/usr/share/fonts/TTF/DejaVuSans.ttf"),
+        ("NotoSansMath", "NotoSansMath-Regular.ttf"),
+        ("DejaVuMathTeXGyre", "DejaVuMathTeXGyre.ttf"),
+        ("DejaVuSans", "DejaVuSans.ttf"),
     ]
     .into_iter()
-    .filter_map(|(name, p)| std::fs::read(p).ok().map(|data| QueryFont { name, data }))
+    .filter_map(|(name, file)| installed_font(file).map(|data| QueryFont { name, data }))
     .collect()
 }
 

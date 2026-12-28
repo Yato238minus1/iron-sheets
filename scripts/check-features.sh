@@ -2,7 +2,7 @@
 # cargo check of every optional feature of iron-sheets: each one left out of the full set, then each one alone on top
 # of the minimal set + typst. The feature list lives only here.
 # usage: scripts/check-features.sh [feature...]   (no arguments: all features)
-# CARGO picks the cargo command (default `cargo`, e.g. CARGO=target/agents/mcargo); CARGO_TARGET_DIR passes through.
+# CARGO picks the cargo command (default `cargo`, e.g. a wrapper that limits memory); CARGO_TARGET_DIR passes through.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ALL=typst,pdf,typst-packages,font-lilex,kanban,git,excalidraw,pdf-view,office,calendar,mermaid,d2,codehl,wayland,x11,accesskit,image-extra,system-fonts,spell,spell-download,updater,remote-images,quotes,webview,collab,plugins,terminal,i18n,graph,svg
