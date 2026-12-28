@@ -2,9 +2,9 @@
 
 Native Markdown + Typst note editor written in Rust.
 
-Where to look: how things work today `docs/guide.md` and `docs/features.md`, why they are that way `docs/adr/`, known limits and unstated contracts `docs/issues/` (read the ones of the module you touch), status vocabulary `docs/README.md`. When this file and the code disagree, the code is right: fix this file in the same change.
+Where to look: [docs/README.md](docs/README.md) indexes the documentation (`docs/guide.md` for user-facing behaviour, `docs/features.md` for implementation details and benchmarks). If `docs/adr/` or `docs/issues/` exist in your checkout, check the files for the module you touch. When this file and the code disagree, the code is right: fix this file in the same change.
 
-This file holds for every checkout. Settings of one computer (paths, memory limits, launch scripts, build slots) go to `AGENTS.local.md`, which git ignores; read it too if it exists.
+This file holds for every checkout. Machine- or workflow-specific overrides (paths, memory limits, launch scripts, multi-agent setups) go in `AGENTS.local.md`, which git ignores; read it too if it exists.
 
 ## Goals (acceptance criteria)
 
@@ -27,7 +27,7 @@ This file holds for every checkout. Settings of one computer (paths, memory limi
 |typst-engine|iron-sheets-typst|Typst world, compile/render workers, math snippets, symbol table, .typ highlighting
 |app-core|iron-sheets-app-core|no GUI deps: `AppState<U>`, `Command` + `execute`, docs, tabs, scroll contract, keymap, settings/palette/find/search/links/outline/statusbar/theme models; optional `typst` feature|
 |ui-egui|iron-sheets-ui-egui|egui/eframe frontend: frame loop, all widgets, editor, previews, Typst UI, theme-to-egui, native dialogs (rfd), syntect highlighting; optional extra syntaxes via `assets/syntax/*.packdump` (not committed; embedded by `crates/ui-egui/build.rs`, built by `examples/mksyntax.rs`, guide: `docs/optional-syntaxes.md`)|
-|app|iron-sheets|thin: binary + lib over the egui frontend (cargo feature `ui-egui`, default and required) that re-exports it; holds the kittest UI tests (test binaries `it`, `perf`, `tabset`; `collab` and `webview` need their feature). Optional modules are cargo features (README Features table, `scripts/check-features.sh`); tabs, sidebar views, splits and windows share one layout model (`crates/app-core/src/layout.rs`) and one widget (`crates/ui-egui/src/dock/`; bar controls and tab content in `tab_ui.rs`; `docs/adr/ui-one-dock.md`); with `webview` (off by default) a browser tab on Linux is drawn by a helper process: this binary started as `iron-sheets --webview-helper` (`src/webview_helper.rs`, WebKitGTK 4.1; `main` checks that argument before anything else), one process per tab, line protocol `crates/app-core/src/webview/protocol.rs`; Windows shows the page in-process as a WebView2 child window (`crates/ui-egui/src/webtab_win.rs`)|
+|app|iron-sheets|thin: binary + lib over the egui frontend (cargo feature `ui-egui`, default and required) that re-exports it; holds the kittest UI tests (test binaries `it`, `perf`, `tabset`; `collab` and `webview` need their feature). Optional modules are cargo features (README Features table, `scripts/check-features.sh`); tabs, sidebar views, splits and windows share one layout model (`crates/app-core/src/layout.rs`) and one widget (`crates/ui-egui/src/dock/`; bar controls and tab content in `tab_ui.rs`); with `webview` (off by default) a browser tab on Linux is drawn by a helper process: this binary started as `iron-sheets --webview-helper` (`src/webview_helper.rs`, WebKitGTK 4.1; `main` checks that argument before anything else), one process per tab, line protocol `crates/app-core/src/webview/protocol.rs`; Windows shows the page in-process as a WebView2 child window (`crates/ui-egui/src/webtab_win.rs`)|
 
 Crates do not depend on each other except `app-core` (depends on core, md and optionally typst-engine), `ui-egui` (app-core, core, md, symrec, typst-engine) and `app` (app-core, ui-egui). Versions in use: egui/eframe 0.38, Typst 0.15.1, comrak 1.4. Read the crate sources in the cargo registry instead of trusting memory; these versions are recent.
 
@@ -61,8 +61,8 @@ Code
 - A new capability with a heavy dependency gets a cargo feature (on in `default`, off in the minimal build). A `#[cfg(feature)]` comes with its one-line row in the README Features table (detail in `docs/features.md`), its name in the `ALL` list of `scripts/check-features.sh`, and tests that carry the same cfg. Config fields never disappear (old configs must load); only their Settings rows and effect do.
 - Keep dependency versions aligned with the ones `typst` already pulls in (see the root `Cargo.toml` comment).
 - After a dependency or bundled-asset change (Cargo.lock, fonts, syntaxes), run `scripts/third-party-licenses.py` and commit `THIRD-PARTY-LICENSES.txt`; a new license outside its GPL-3.0 compatible list needs the user's decision, not an edit of the list.
-- No comments in Rust code (only `// SAFETY:`). Decisions go to `docs/adr/`, known limits and unstated contracts to `docs/issues/`. `scripts/check-comments.py` enforces it as a ratchet against `scripts/comment-baseline.txt`; the `/delete-comment` skill removes the old ones.
-- Docs status: every docs/issues file and docs/plans file carries a status line (`Status:` after `Where:` in issues, `Status YYYY-MM-DD:` on line 3 of plans; docs/README.md); fixing an issue deletes it; `scripts/open-work.py --check` must pass.
+- No comments in Rust code (only `// SAFETY:`). Design rationale and known limits belong in `docs/` or commit messages, not inline comments. `scripts/check-comments.py` enforces this as a ratchet against `scripts/comment-baseline.txt`.
+- Docs status: when `docs/issues/` or `docs/plans/` files exist in a checkout, each carries a status line per `docs/README.md` and `scripts/open-work.py --check` must pass.
 - `iron-sheets-core` stays free of GUI and Typst dependencies and is unit-tested.
 
 ## Commands
@@ -104,7 +104,13 @@ cargo check -p iron-sheets --target x86_64-pc-windows-msvc
 
 On Windows itself a plain `cargo check` is enough.
 
-Commits: nobody commits to `main` or pushes unless the user asked for it. An implementation agent commits only on its own `batch/<name>` branch, and only when its brief says so.
+Commits: do not commit to `main` or push unless explicitly asked.
+
+## Engineering style
+
+- Keep changes minimal and focused; reuse existing patterns and avoid speculative options.
+- Write a failing test first for new logic and bug fixes; measure before and after for anything on the frame or keystroke path.
+- Review and simplify your own diff before finishing, and remove temporary files.
 
 ## Definition of done
 
@@ -128,35 +134,6 @@ Run what applies, read the whole output, and report each as passed, failed or no
 - On Linux, UI tests and app-core unit tests keep temp files and trash in one folder `.ist-*` in the temp directory (`crates/app-core/src/run_folder.rs`) and remove it at the end; only a killed run leaves one, which the next UI test run removes. Tests of other crates remove their own folders.
 - Input from files can be hostile: give new parsers and layouts a limit on size, depth and time, and a test with an extreme file.
 
-## Working with several agents
-
-- Run only as many building agents at once as the memory allows: a full build with tests takes several GB of RAM and well over 10 GB of disk per build directory. Limit jobs with `CARGO_BUILD_JOBS` and `--test-threads`. Agents that only read may run beside them.
-- Each implementation agent gets its own git worktree on its own branch, so a half-edited file never breaks another agent's build: `git worktree add target/agents/<name>/repo -b batch/<name>` (`target/` is ignored, so the worktrees never show up in `git status`).
-- Build output goes to a few fixed, reused directories, one per concurrently running agent (`CARGO_TARGET_DIR`), never a new one per agent. Worktrees that share one can get each other's program without a warning: touch the sources before the first build and compare the files before measuring.
-- Each agent keeps `target/agents/<name>/PROGRESS.md` while working (done, half done, next step with its command, what was tested on which commit), so that someone else can go on at any time, and ends with a report (in `target/agents/<name>/REPORT.md` or its final message).
-- The orchestrator keeps `target/agents/RESUME.md`: packages, branches, states, decisions, open questions to the user. When the user says stop: agents save and commit on their branch, nothing keeps running, RESUME.md is brought up to date. Work goes on only when the user says so.
-- A report is a claim: check the commit, the diff and the test output before you build on it or tell the user.
-- Merge: commit the agent's worktree on its branch, bring it up to date with main, run the checks on that state, then merge it into main with `--no-ff`.
-- Do not run `cargo clean`: `target/agents/` holds the agent worktrees, progress files and reports.
-
-## Working style for implementation agents
-
-- Smallest complete change, reuse what exists, no speculative options. Known limits get an issue in `docs/issues/` (problem, where, fix), never a code comment.
-- Work in thin slices, build and test each; test-driven development for new logic and bug fixes (failing test first); measure first for anything on the frame or keystroke path.
-- The report lists what the review of the own diff found and what was fixed.
-- Before every merge into main, the orchestrator has the diff reviewed by a fresh-context reviewer and fixes confirmed findings first. One feature branch per work package, `--no-ff` merge, verified gates before each commit.
-
-## Rules for subagents
-
-- You own only the files named in your brief. Do not edit other crates, the root `Cargo.toml`, or `AGENTS.md`; if you need a change there, say so in your report.
-- Several agents may build at the same time. Always use the build directory and job limit from your brief, and run from your worktree root. After editing a `Cargo.toml`, run `cargo metadata --no-deps >/dev/null` at once so a broken manifest is found right away.
-- Never wait for a process with a loop like `until ! pgrep -f "cargo test"`: `pgrep -f` matches the loop's own command line, so it never ends. Run the long command in the background and wait for its notification. If you must poll a file, give the loop a time limit (`timeout 1800 bash -c 'until ...; do sleep 15; done'`) and start at most one such loop per job.
-- No network use other than cargo fetching crates. No system package installs. No commits outside your own branch, no push, no bare `git stash` (worktrees share it).
-- Stop only processes you started. On a stop message: save PROGRESS.md, commit on your branch, end.
-- Verify before reporting: the Definition of done above. If a check cannot run in your environment (no Windows target, no C toolchain), say so in the report instead of skipping it silently.
-- The API in your brief is a contract. Keep the names and shapes; add what you need; list every deviation in the report.
-- Report format: public API as implemented (signatures only), deviations, test and measurement results with numbers, known gaps. Be exact about what you verified and what you did not.
-
 ## UX rules (function & layout only; visual design is out of scope)
 
 - Every async crossing (file IO, indexing, Typst compile, decode, highlighting) has a designed state: idle / waiting (lightweight placeholder, final geometry) / ready / empty / failed. No blank panes, no lone spinners, no silent failure.
@@ -166,4 +143,4 @@ Run what applies, read the whole output, and report each as passed, failed or no
 - Errors surface in the UI (statusbar/toast pattern) with a retry or next action; dead wiki-links and unreadable files get designed states; no unwrap/expect.
 - Repaint only while work is pending or the caret blinks; idle repaints ≈ 0.
 - A toggleable debug overlay shows fps, frame ms and in-flight jobs; every performance change on the frame/keystroke path ships with before/after numbers in the report and in `docs/features.md`.
-- egui/eframe APIs are verified against the registry sources before use; pattern code is ported from `claude-egui-ux-kit/reference/feeling-fast-demo/` (adapted to `AppState<U>` + `state.commands`), not reinvented.
+- Verify egui/eframe APIs against the crate sources in the cargo registry before use; follow existing `AppState<U>` and `state.commands` patterns rather than reinventing them.
