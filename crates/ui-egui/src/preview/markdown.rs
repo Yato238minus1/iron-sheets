@@ -425,6 +425,7 @@ struct DocView {
     tops_dirty: bool,
     urgent: bool,
     last_off: f32,
+    last_vh: f32,
     hashes: Vec<u64>,
     used: u64,
     hold: bool,
@@ -1004,6 +1005,13 @@ fn get_layout(
             ..dv.geom
         };
         let state = (g, c.embeds.names_key());
+        c.cells.theme = dv.geom.theme;
+        c.cells.near = if keep {
+            let (top, vh) = (dv.last_off - dv.tops[i], dv.last_vh);
+            egui::Rangef::new(top - vh / 2.0, top + 1.5 * vh)
+        } else {
+            egui::Rangef::NOTHING
+        };
         c.cells.state = std::hash::BuildHasher::hash_one(&rustc_hash::FxBuildHasher, state);
         let mut env = Env {
             ctx,
@@ -1462,6 +1470,9 @@ impl FindCache {
         let id = Arc::as_ptr(g) as usize;
         if let Some((_, m)) = self.map.get(&id) {
             return m.clone();
+        }
+        if g.text().len() > KEEP_LINES_FROM {
+            self.map.retain(|_, (g, _)| Arc::strong_count(g) > 1);
         }
         let mut row_chars = Vec::with_capacity(g.rows.len());
         let mut at = 0;
@@ -2155,6 +2166,7 @@ fn paint_block(
             lang,
             text_w,
             literal_lines,
+            ..
         } => {
             let bw = match b.align {
                 iron_sheets_md::Align::Center | iron_sheets_md::Align::Right => {
@@ -4095,7 +4107,7 @@ impl MarkdownPreview {
         if dv.tops_dirty && (had_force || (off - dv.last_off).abs() > vh) {
             recompute_tops(dv, docp, size);
         }
-        dv.last_off = off;
+        (dv.last_off, dv.last_vh) = (off, vh);
         let r = find_range(dv, off - 100.0, off + vh + 100.0);
         let anchor = r.start;
         let anchor_top = dv.tops.get(anchor).copied().unwrap_or(0.0);
@@ -5087,6 +5099,30 @@ mod tests {
         );
         let r = pixel_snap(Rect::from_min_size(pos2(10.3, 4.5), vec2(20.2, 7.9)), 2.0);
         assert_eq!((r.min, r.size()), (pos2(10.5, 4.5), vec2(20.0, 8.0)));
+    }
+
+    #[test]
+    fn find_marks_do_not_keep_a_layout_that_is_gone() {
+        use super::{Arc, FindCache, Galley, KEEP_LINES_FROM};
+        let mut model = iron_sheets_app_core::editor::find_model::FindModel::default();
+        (model.open, model.query) = (true, "a".into());
+        let hl = model.highlighter().expect("a query");
+        let one = || {
+            let job = egui::text::LayoutJob {
+                text: format!("a b a{}", " ".repeat(KEEP_LINES_FROM)),
+                ..Default::default()
+            };
+            Arc::new(Galley::concat(Arc::new(job), &[], 1.0))
+        };
+        let mut c = FindCache::default();
+        let shown = one();
+        let marks = c.marks(&hl, &shown);
+        assert_eq!(marks.ranges, [0..1, 4..5]);
+        for _ in 0..20 {
+            c.marks(&hl, &one());
+        }
+        assert!(c.map.len() <= 2, "{}", c.map.len());
+        assert!(Arc::ptr_eq(&marks, &c.marks(&hl, &shown)));
     }
 
     #[test]

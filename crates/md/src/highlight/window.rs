@@ -80,11 +80,9 @@ fn step(h: &mut Hl, ls: usize, st: LineState) -> (usize, LineState) {
     )
 }
 
-fn table_at(h: &mut Hl, from: usize, to: usize, init: bool) -> bool {
+fn table_at(h: &Hl, from: usize, to: usize, init: bool) -> bool {
     let b = h.b;
     let mut e = to;
-    let mut replay_from = from;
-    let mut tbl = init;
     while e > from {
         let ls = if e - 1 > from {
             prev_line_start(b, e).max(from)
@@ -93,27 +91,15 @@ fn table_at(h: &mut Hl, from: usize, to: usize, init: bool) -> bool {
         };
         let (le, _) = line_bounds(b, ls);
         if resets_table(b, ls, le) {
-            replay_from = line_bounds(b, ls).1;
-            tbl = false;
-            break;
+            return false;
+        }
+        let first = b[h.skip_ws(ls, le)];
+        if first == b'|' || (matches!(first, b'-' | b':') && h.is_delim_row(ls, le)) {
+            return true;
         }
         e = ls;
     }
-    let mut pos = replay_from;
-    while pos < to {
-        let (end, st) = step(
-            h,
-            pos,
-            LineState {
-                state: State::Normal,
-                in_table: tbl,
-                ..LINE_START
-            },
-        );
-        tbl = st.in_table;
-        pos = end;
-    }
-    tbl
+    init
 }
 
 pub(super) const CANDIDATE_WINDOW: usize = 64 * 1024;

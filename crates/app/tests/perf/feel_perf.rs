@@ -516,6 +516,7 @@ fn a_long_code_block_opened_scrolled_and_typed_in() {
     opened_scrolled_and_typed_in(&[
         ("code of 1000 lines", long_code(1000)),
         ("code of 5000 lines", long_code(5000)),
+        ("code of 50000 lines", long_code(50_000)),
     ]);
 }
 

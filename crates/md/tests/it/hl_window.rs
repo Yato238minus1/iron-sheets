@@ -278,6 +278,38 @@ fn windows_front_matter_tables_fences() {
     run(HTML.repeat(12), 2500, 13, true);
 }
 
+const TABLES: &str = "| a | b |\n|---|---|\n| 1 | 2 |\n| `x` | <b |\n===\n| $y$ | 4 |\n\na | b\n- | -\n1 | ~~~\n~~~ | 3\n2 | <i\n\n> | q | r |\n> |:-:|---|\n> | 1 | ``` |\n\n- | l | m |\n  |---|---|\n  | 1 | %%c%% |\n\nno | table\nx | <a\n~~~ | y\n~~~\n\n";
+
+#[test]
+fn windows_long_tables() {
+    for seed in 1..=60u64 {
+        run(TABLES.repeat(6), 200, seed * 104_729, seed % 2 == 0);
+    }
+    let rows = "| 1 | `2` | <br> |\n".repeat(300);
+    run(format!("| a | b | c |\n|-|-|-|\n{rows}"), 400, 17, true);
+    let rows = "1 | `2` | *x*\n".repeat(300);
+    run(format!("a | b | c\n-|-|-\n{rows}"), 400, 19, true);
+}
+
+#[test]
+fn a_window_low_in_a_table_does_not_highlight_the_rows_above() {
+    let rows = "| some *words* | `code` and [[Link]] |\n".repeat(20_000);
+    let text = format!("| a | b |\n|---|---|\n{rows}");
+    let mut w = WindowHighlighter::new();
+    w.update(None, &text);
+    let t = std::time::Instant::now();
+    let want = per_byte(&text);
+    let full = t.elapsed();
+    let ls = text[..text.len() - 1].rfind('\n').map_or(0, |p| p + 1);
+    let t = std::time::Instant::now();
+    for _ in 0..200 {
+        let (_, got) = window_bytes(&w, &text, ls, text.len());
+        assert_eq!(got[..], want[ls..]);
+    }
+    let windows = t.elapsed();
+    assert!(windows < full * 5, "200 windows {windows:?}, all {full:?}");
+}
+
 #[test]
 fn unterminated_fence_reaches_the_end_and_closing_fixes_it() {
     let mut text = String::from("intro\n\n");

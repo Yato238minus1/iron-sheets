@@ -936,7 +936,45 @@ Equal cells share one layout: a table of 1000 columns and 500 rows with one writ
 Pictures in rows up to one pane height away are loaded ahead, no longer those of the whole table: 60 rows with a
 picture of 900x600 each, 6 instead of 60 pictures decoded after opening, wheel frame 0.28 -> 0.23 ms
 (`feel_perf::a_table_of_60_pictures_scrolled`, 5 runs each).
-What is left: `docs/issues/ui-preview-long-blocks.md`, `docs/issues/md-highlight-long-table-replay.md`.
+What is left: `docs/issues/ui-preview-long-blocks.md`.
+
+### Typing low in a long table
+
+The editor asks for each line it draws whether the line is in a table, and highlighted every table row above it again to
+find out. Going back over the rows now stops at the first one that decides it, mostly the row directly above. Table of
+5000 rows, caret in the middle, old and new program in turn, medians (and range) of 5 runs, perf profile
+(`feel_perf::a_long_table_opened_scrolled_and_typed_in`):
+
+|what|mode|before|after|
+|-|-|-|-|
+|key frame|Split|43.1 ms (43.0-43.5)|0.93 ms (0.92-0.94)|
+|key frame|Live|83.54 ms (83.48-83.85)|0.89 ms (0.89-0.90)|
+|wheel frame|Split|3.2 ms (3.1-3.2)|1.9 ms (1.9-1.9)|
+|wheel frame|Live|5.59 ms (5.57-5.73)|2.51 ms (2.47-2.52)|
+
+In a table whose rows do not start with `|` it goes back to the delimiter row: 0.55 -> 0.065 ms per asked line below
+2500 rows (one run, 1000 repeats).
+
+### Long code blocks in the preview
+
+Over 95 % of the time of a long code block went into shaping its lines, all of them again after every change. Now an
+unchanged line keeps its layout, and lines outside the view are laid out over the next frames, 4 ms each (or as long as
+splitting the block into lines takes, if that is more); until then they take their exact place, so the page does not
+move (`docs/adr/ui-preview-layout.md`). Lines of about 65 characters; the block of 1000 lines is coloured, the longer
+ones are above the limit for colours. Old and new program in turn, medians of 5 runs
+(`feel_perf::a_long_code_block_opened_scrolled_and_typed_in`), Preview / Split:
+
+|lines|what|before|after|
+|-|-|-|-|
+|1000|longest frame while opening|63 / 69 ms|12 / 14 ms|
+|1000|longest frame after typing|76 / 78 ms|5.6 / 6.7 ms|
+|5000|longest frame while opening|118 / 113 ms|18 / 13 ms|
+|5000|longest frame after typing|148 / 114 ms|2.8 / 2.9 ms|
+|50 000|longest frame while opening|1479 / 1130 ms|189 / 74 ms|
+|50 000|longest frame after typing|1575 / 1216 ms|28 / 29 ms|
+
+The other frames did not change. A block of 50 000 lines takes at least 3 s of frames of about 43 ms until all its
+lines are laid out, where it used to be one freeze.
 
 ### Applying an edit to the text of a big note
 

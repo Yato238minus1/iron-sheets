@@ -13,7 +13,9 @@ use crate::services::{
 use crate::theme::{PreviewLigatureMode, PreviewStyle, families};
 use egui::epaint::text::Galley;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Color32, Context, FontFamily, FontId, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{
+    Align, Color32, Context, FontFamily, FontId, Pos2, Rangef, Rect, Stroke, Vec2, pos2, vec2,
+};
 use iron_sheets_app_core::docs::DocStore;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_core::FileKind;
@@ -25,6 +27,7 @@ use rustc_hash::FxHashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 pub const NBSP: char = '\u{A0}';
 pub const OBJ: char = '\u{FFFC}';
@@ -190,10 +193,30 @@ pub struct Cell {
 
 pub type CellMap = FxHashMap<u64, Cell>;
 
-#[derive(Default)]
 pub struct CellCache {
     pub state: u64,
+    pub theme: u64,
+    pub near: Rangef,
     tables: Vec<Weak<CellMap>>,
+    codes: Vec<Weak<CodeLines>>,
+}
+
+pub struct CodeLines {
+    key: Option<u64>,
+    galley: Arc<Galley>,
+    lines: FxHashMap<u64, Arc<Galley>>,
+}
+
+impl Default for CellCache {
+    fn default() -> Self {
+        CellCache {
+            state: 0,
+            theme: 0,
+            near: Rangef::EVERYTHING,
+            tables: Vec::new(),
+            codes: Vec::new(),
+        }
+    }
 }
 
 impl CellCache {
@@ -237,6 +260,7 @@ pub enum Body {
     },
     Code {
         galley: Arc<Galley>,
+        made: Option<Arc<CodeLines>>,
         lang: String,
         text_w: f32,
         literal_lines: Vec<usize>,
@@ -1600,6 +1624,10 @@ fn code_font(env: &Env, len: usize) -> (FontFamily, bool) {
 const SPLIT_MAX: usize = 8 * 1024;
 
 fn mono_galley(env: &Env, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+    layout_job(env.ctx, mono_job(env, text, size, color, width))
+}
+
+fn mono_job(env: &Env, text: &str, size: f32, color: Color32, width: f32) -> LayoutJob {
     let text = if text.is_empty() { " " } else { text };
     let mut job = LayoutJob::default();
     let (family, lit) = code_font(env, text.len());
@@ -1614,7 +1642,7 @@ fn mono_galley(env: &Env, text: &str, size: f32, color: Color32, width: f32) -> 
         lit,
     );
     job.wrap.max_width = width;
-    layout_job(env.ctx, job)
+    job
 }
 
 fn plain_text(env: &mut Env, s: &str, o: &TextOpts) -> TextBox {
@@ -1782,11 +1810,25 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
         BlockKind::Typst { source } => highlighted(env, "typst", source, w, &mut pending),
         BlockKind::Html { text } => match iron_sheets_md::remote_embed(text) {
             Some(e) => remote_body(env, &e, w, &base),
-            None => code_body(env, text, "html", dim(st.text, st.dark), w, None),
+            None => code_body(
+                env,
+                text,
+                "html",
+                dim(st.text, st.dark),
+                w,
+                None,
+                &mut pending,
+            ),
         },
-        BlockKind::FrontMatter { text } => {
-            code_body(env, text, "front matter", dim(st.text, st.dark), w, None)
-        }
+        BlockKind::FrontMatter { text } => code_body(
+            env,
+            text,
+            "front matter",
+            dim(st.text, st.dark),
+            w,
+            None,
+            &mut pending,
+        ),
         BlockKind::Math { source } => {
             let pt = size * 0.75 * 1.2;
             let held = env.math.math_in_slot(
@@ -1905,7 +1947,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
                         h + 8.0,
                     )
                 }
-                _ => code_body(env, source, "math", st.text, w, None),
+                _ => code_body(env, source, "math", st.text, w, None, &mut pending),
             }
         }
         BlockKind::Table {
@@ -2175,7 +2217,7 @@ fn mermaid_body(
             )
         }
         ImgInfo::Failed(e) => {
-            let (body, h) = code_body(env, src, lang, env.style.text, w, None);
+            let (body, h) = code_body(env, src, lang, env.style.text, w, None, pending);
             (body, h, Some(e))
         }
     }
@@ -2255,7 +2297,7 @@ fn remote_line(env: &Env, url: String, look: RemoteLook, w: f32) -> TextBox {
     }
 }
 
-fn highlighted(env: &Env, lang: &str, text: &str, w: f32, pending: &mut bool) -> (Body, f32) {
+fn highlighted(env: &mut Env, lang: &str, text: &str, w: f32, pending: &mut bool) -> (Body, f32) {
     let runs = match env.hl.get(lang, text) {
         CodeHl::Runs(r) => Some(r),
         CodeHl::Pending(prev) => {
@@ -2264,7 +2306,7 @@ fn highlighted(env: &Env, lang: &str, text: &str, w: f32, pending: &mut bool) ->
         }
         CodeHl::Plain => None,
     };
-    code_body(env, text, lang, env.style.text, w, runs.as_deref())
+    code_body(env, text, lang, env.style.text, w, runs.as_deref(), pending)
 }
 
 pub(crate) fn remote_size(e: &iron_sheets_md::RemoteEmbed, w: f32) -> Vec2 {
@@ -2318,17 +2360,18 @@ fn remote_body(
 }
 
 fn code_body(
-    env: &Env,
+    env: &mut Env,
     text: &str,
     lang: &str,
     color: Color32,
     _w: f32,
     runs: Option<&[CodeRun]>,
+    pending: &mut bool,
 ) -> (Body, f32) {
     let size = env.style.body_size * 0.9;
     let text = text.trim_end_matches('\n');
-    let g = match runs.filter(|r| !r.is_empty() && !text.is_empty()) {
-        None => mono_galley(env, text, size, color, f32::INFINITY),
+    let job = match runs.filter(|r| !r.is_empty() && !text.is_empty()) {
+        None => mono_job(env, text, size, color, f32::INFINITY),
         Some(runs) => {
             let (family, lit) = code_font(env, text.len());
             let font_id = FontId::new(size, family);
@@ -2381,8 +2424,14 @@ fn code_body(
                     lit,
                 );
             }
-            layout_job(env.ctx, job)
+            job
         }
+    };
+    let (g, made) = if job.text.len() > KEEP_LINES_FROM {
+        let made = code_lines(env, job, pending);
+        (made.galley.clone(), Some(made))
+    } else {
+        (layout_job(env.ctx, job), None)
     };
     let h = g.size().y + 2.0 * CODE_PAD;
     let text_w = g.size().x;
@@ -2396,12 +2445,137 @@ fn code_body(
     (
         Body::Code {
             galley: g,
+            made,
             lang: lang.to_string(),
             text_w,
             literal_lines,
         },
         h,
     )
+}
+
+pub const KEEP_LINES_FROM: usize = 4 * 1024;
+
+const LINES_BUDGET: Duration = Duration::from_millis(4);
+
+fn code_lines(env: &mut Env, job: LayoutJob, pending: &mut bool) -> Arc<CodeLines> {
+    let begun = Instant::now();
+    let state = (env.cells.theme, env.ppp.to_bits());
+    let key = egui::util::hash((state, &job));
+    env.cells.codes.retain(|c| c.strong_count() > 0);
+    let newest = env.cells.codes.iter().rev();
+    let old: Vec<_> = newest.filter_map(Weak::upgrade).collect();
+    if let Some(same) = old.iter().find(|c| c.key == Some(key)) {
+        return same.clone();
+    }
+    let mut lines = FxHashMap::default();
+    let mut galleys: Vec<Option<Arc<Galley>>> = Vec::new();
+    let mut missing = Vec::new();
+    for (i, line) in split_lines(&job).enumerate() {
+        let k = egui::util::hash((state, &line));
+        let kept = lines
+            .get(&k)
+            .or_else(|| old.iter().find_map(|c| c.lines.get(&k)));
+        let kept = kept.cloned();
+        match &kept {
+            Some(g) => drop(lines.insert(k, g.clone())),
+            None => missing.push((0.0, i, k, line)),
+        }
+        galleys.push(kept);
+    }
+    let mut left = false;
+    if let Some(format) = job.sections.first().map(|s| &s.format)
+        && !missing.is_empty()
+    {
+        let blank = LayoutJob::single_section("0".into(), format.clone());
+        let blank = layout_job(env.ctx, blank);
+        let near = match env.stack.is_empty() {
+            true => env.cells.near,
+            false => Rangef::EVERYTHING,
+        };
+        for (away, i, ..) in &mut missing {
+            let y = *i as f32 * blank.size().y;
+            *away = (y - near.max).max(near.min - y - blank.size().y).max(0.0);
+        }
+        missing.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (start, budget) = (Instant::now(), LINES_BUDGET.max(begun.elapsed()));
+        let mut blanks = FxHashMap::default();
+        for (away, i, k, line) in missing {
+            let wait = away == f32::INFINITY || (away > 0.0 && start.elapsed() > budget);
+            galleys[i] = Some(if wait {
+                left = true;
+                let n = line.text.chars().count();
+                let g = blanks.entry(n).or_insert_with(|| blank_line(&blank, n));
+                g.clone()
+            } else {
+                let g = lines.entry(k).or_insert_with(|| layout_job(env.ctx, line));
+                g.clone()
+            });
+        }
+    }
+    if left {
+        *pending = true;
+        if env.cells.near != Rangef::NOTHING {
+            env.ctx.request_repaint();
+        }
+    }
+    let galleys: Vec<_> = galleys.into_iter().flatten().collect();
+    let made = Arc::new(CodeLines {
+        key: (!left).then_some(key),
+        galley: Arc::new(Galley::concat(Arc::new(job), &galleys, env.ppp)),
+        lines,
+    });
+    env.cells.codes.push(Arc::downgrade(&made));
+    made
+}
+
+fn split_lines(job: &LayoutJob) -> impl Iterator<Item = LayoutJob> + '_ {
+    let (mut start, mut first) = (0, 0);
+    job.text.split('\n').map(move |text| {
+        let (from, end) = (start, start + text.len());
+        start = end + 1;
+        let secs = &job.sections;
+        while secs.get(first).is_some_and(|s| s.byte_range.end.0 <= from) {
+            first += 1;
+        }
+        let at = |i: usize| egui::text::ByteIndex(i.clamp(from, end) - from);
+        let touching = secs[first..]
+            .iter()
+            .take_while(|s| s.byte_range.start.0 <= end);
+        LayoutJob {
+            text: text.to_owned(),
+            sections: touching
+                .map(|s| egui::text::LayoutSection {
+                    byte_range: at(s.byte_range.start.0)..at(s.byte_range.end.0),
+                    ..s.clone()
+                })
+                .collect(),
+            wrap: job.wrap,
+            ..Default::default()
+        }
+    })
+}
+
+fn blank_line(one: &Galley, chars: usize) -> Arc<Galley> {
+    let mut g = one.clone();
+    if let Some(placed) = g.rows.first_mut() {
+        let row = Arc::make_mut(&mut placed.row);
+        row.visuals = Default::default();
+        let glyph = row.glyphs.first().copied();
+        let step = glyph.map_or(0.0, |g| g.advance_width);
+        row.glyphs = (0..chars)
+            .filter_map(|i| glyph.map(|g| (i, g)))
+            .map(|(i, mut g)| {
+                g.pos.x += i as f32 * step;
+                g
+            })
+            .collect();
+        row.size.x = chars as f32 * step;
+        g.rect.max.x = row.size.x;
+    }
+    g.mesh_bounds = Rect::NOTHING;
+    (g.num_vertices, g.num_indices) = (0, 0);
+    Arc::new(g)
 }
 
 fn hash_of(v: &impl std::hash::Hash) -> u64 {
@@ -3623,6 +3797,276 @@ pub(super) mod tests {
         assert!(kept(0, 3, 1, 3) && kept(0, 4, 1, 4) && kept(0, 5, 1, 5));
         assert!(kept(1, 4, 2, 6), "a row that moved keeps its cells");
         assert!(kept(0, 6, 0, 7), "equal cells share one layout");
+    }
+
+    struct Words(u32);
+    impl CodeHighlighter for Words {
+        fn get(&self, _: &str, text: &str) -> CodeHl {
+            use crate::services::CodeClass::*;
+            let mut at = 0;
+            let mut runs = Vec::new();
+            for (i, w) in text.split_inclusive([' ', '=']).enumerate() {
+                let class = [Kw, Str, Num][(i + self.0 as usize) % 3];
+                let (start, end) = (at as u32, (at + w.len()) as u32);
+                runs.extend((i % 4 != 3).then_some(CodeRun { start, end, class }));
+                at += w.len();
+            }
+            CodeHl::Runs(runs.into())
+        }
+    }
+
+    fn code_of(l: &BlockLayout) -> (&Arc<Galley>, &Arc<CodeLines>) {
+        match &l.body {
+            Body::Code { galley, made, .. } => (galley, made.as_ref().expect("kept lines")),
+            _ => panic!("not a code body"),
+        }
+    }
+
+    fn forget_galleys(ctx: &Context) {
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+            out.textures_delta.clear();
+        }
+    }
+
+    fn code_note(edit: &str) -> String {
+        let mut s = String::from("```rust\n\n");
+        for i in 0..200 {
+            s.push_str(&match i % 5 {
+                0 => format!("fn part{i}(x: u32) -> u32 {{\n"),
+                1 => format!("\tlet y = \"ä 日本 🎉 {i}\"; // != ==> x\r\n"),
+                2 => "    }\n".into(),
+                3 => "\n".into(),
+                _ => format!("{} end {i}\n", "long ".repeat(i)),
+            });
+        }
+        s = s.replacen("fn part100", edit, 1);
+        s + "last line\n\n```\n"
+    }
+
+    #[test]
+    fn a_code_block_laid_out_line_by_line_is_the_same_as_in_one_piece() {
+        let note = code_note("fn part100");
+        for (runs, split) in [(false, false), (true, false), (true, true), (false, true)] {
+            laid_with(
+                &["x"],
+                |_| {},
+                |env, _, _| {
+                    let style = PreviewStyle {
+                        split_code: split,
+                        ..env.style.clone()
+                    };
+                    let b = iron_sheets_md::parse(&note).blocks.swap_remove(0);
+                    let mut env = Env {
+                        hl: if runs {
+                            &Words(0)
+                        } else {
+                            &crate::services::NoHighlight
+                        },
+                        style: &style,
+                        ..sub(env)
+                    };
+                    let l = layout_block(&mut env, &b, 800.0, None);
+                    let (g, _) = code_of(&l);
+                    let one = layout_job(env.ctx, (*g.job).clone());
+                    assert!(!Arc::ptr_eq(g, &one));
+                    assert_eq!((g.rect, g.mesh_bounds), (one.rect, one.mesh_bounds));
+                    assert_eq!(g.rows, one.rows, "runs {runs} split {split}");
+                    assert_eq!(g.job.sections.len() > 100, runs);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_code_block_laid_out_again_keeps_its_unchanged_lines() {
+        laid_with(
+            &["x"],
+            |_| {},
+            |env, _, _| {
+                let lay = |env: &mut Env, note: &str| {
+                    forget_galleys(env.ctx);
+                    let b = iron_sheets_md::parse(note).blocks.swap_remove(0);
+                    layout_block(env, &b, 800.0, None)
+                };
+                let kept = |a: &BlockLayout, b: &BlockLayout| {
+                    let (a, b) = (&code_of(a).0.rows, &code_of(b).0.rows);
+                    let same = |r: &egui::epaint::text::PlacedRow| {
+                        a.iter().any(|x| Arc::ptr_eq(&x.row, &r.row))
+                    };
+                    (b.iter().filter(|r| same(r)).count(), b.len())
+                };
+                let note = code_note("fn part100");
+                let first = lay(env, &note);
+                let others: Vec<_> = (0..6)
+                    .map(|i| lay(env, &code_note(&format!("a{i}")).replace("end", "fin")))
+                    .collect();
+                let edited = lay(env, &code_note("line\nfn partX"));
+                let (same, all) = kept(&first, &edited);
+                assert_eq!(same + 2, all, "two new lines");
+                let again = lay(env, &note);
+                assert!(Arc::ptr_eq(code_of(&first).0, code_of(&again).0));
+                drop(others);
+
+                let none = |env: &mut Env, what: &str| {
+                    assert_eq!(kept(&first, &lay(env, &note)).0, 0, "{what}");
+                };
+                env.cells.theme += 1;
+                none(env, "a new theme or an emptied glyph atlas");
+                env.cells.theme -= 1;
+                env.ppp = 1.5;
+                none(env, "another pixel density");
+                env.ppp = 1.0;
+                let mut style = env.style.clone();
+                style.body_size += 1.0;
+                none(
+                    &mut Env {
+                        style: &style,
+                        ..sub(env)
+                    },
+                    "another size",
+                );
+                let mut style = env.style.clone();
+                style.text = Color32::RED;
+                none(
+                    &mut Env {
+                        style: &style,
+                        ..sub(env)
+                    },
+                    "another colour",
+                );
+                let coloured = lay(
+                    &mut Env {
+                        hl: &Words(0),
+                        ..sub(env)
+                    },
+                    &note,
+                );
+                assert!(kept(&first, &coloured).0 < 90, "only blank lines stay");
+                let other = lay(
+                    &mut Env {
+                        hl: &Words(1),
+                        ..sub(env)
+                    },
+                    &note,
+                );
+                assert!(kept(&coloured, &other).0 < 90, "other colours");
+
+                drop((first, edited, again, coloured, other));
+                assert!(
+                    env.cells.codes.iter().all(|c| c.strong_count() == 0),
+                    "released"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_long_code_block_waits_with_lines_of_the_right_size_outside_the_view() {
+        let line = "let value = compute(1, \"text\"); // words and more words\n";
+        let note = format!(
+            "```rust\n{}{}```\n",
+            "\n日本 🎉\t\n".repeat(3),
+            line.repeat(4000)
+        );
+        let note = note.lines().enumerate();
+        let note: String = note
+            .map(|(i, l)| match l.starts_with("let") {
+                true => format!("{l}{i}\n"),
+                false => format!("{l}\n"),
+            })
+            .collect();
+        laid_with(
+            &["x"],
+            |_| {},
+            |env, _, _| {
+                let b = iron_sheets_md::parse(&note).blocks.swap_remove(0);
+                env.stack.push(PathBuf::from("host.md"));
+                env.cells.near = Rangef::NOTHING;
+                let embedded = layout_block(env, &b, 800.0, None);
+                assert!(!embedded.pending, "an embed is complete at once");
+                let whole = code_of(&embedded).0.clone();
+                let height = embedded.height;
+                drop(embedded);
+                forget_galleys(env.ctx);
+                env.stack.clear();
+
+                let same_size = |l: &BlockLayout| {
+                    let g = code_of(l).0;
+                    assert_eq!((l.height, g.rows.len()), (height, whole.rows.len()));
+                    for (a, b) in g.rows.iter().zip(&whole.rows) {
+                        assert_eq!((a.pos, a.size.y), (b.pos, b.size.y));
+                        assert_eq!(
+                            a.char_count_including_newline(),
+                            b.char_count_including_newline()
+                        );
+                    }
+                };
+                let done = |l: &BlockLayout| {
+                    let rows = code_of(l).0.rows.iter().zip(&whole.rows);
+                    rows.filter(|(a, b)| a == b).count()
+                };
+                let far = layout_block(env, &b, 800.0, None);
+                assert!(far.pending && done(&far) < 10, "nothing is near");
+                assert!(
+                    !env.ctx.has_requested_repaint(),
+                    "no frames for a far block"
+                );
+                same_size(&far);
+                drop(far);
+
+                let row = whole.rows[1].pos.y;
+                env.cells.near = Rangef::new(2000.0 * row, 2100.0 * row);
+                let mut last = layout_block(env, &b, 800.0, None);
+                assert_eq!(code_of(&last).0.rows[2000..2100], whole.rows[2000..2100]);
+                for far in [1, 3999] {
+                    let rows = &code_of(&last).0.rows;
+                    assert_ne!(rows[far], whole.rows[far], "nearest first");
+                }
+                for _ in 0..4000 {
+                    assert!(last.pending && env.ctx.has_requested_repaint());
+                    same_size(&last);
+                    let next = layout_block(env, &b, 800.0, None);
+                    assert!(done(&next) > done(&last), "goes on");
+                    last = next;
+                    if !last.pending {
+                        break;
+                    }
+                }
+                assert_eq!(code_of(&last).0.rows, whole.rows);
+                forget_galleys(env.ctx);
+                let again = layout_block(env, &b, 800.0, None);
+                assert!(Arc::ptr_eq(code_of(&last).0, code_of(&again).0));
+                assert!(!env.ctx.has_requested_repaint(), "quiet at the end");
+            },
+        );
+    }
+
+    fn sub<'a>(e: &'a mut Env) -> Env<'a> {
+        Env {
+            ctx: e.ctx,
+            style: e.style,
+            math: e.math,
+            hl: e.hl,
+            index: e.index,
+            note: e.note,
+            images: &mut *e.images,
+            mermaid: e.mermaid,
+            mermaid_hold: false,
+            mermaid_ordinal: 0,
+            block_index: 0,
+            blocks: e.blocks,
+            nbsp_ratio: e.nbsp_ratio,
+            ppp: e.ppp,
+            embeds: &mut *e.embeds,
+            #[cfg(feature = "pdf-view")]
+            pdf: &mut *e.pdf,
+            open: e.open,
+            stack: Vec::new(),
+            budget: &mut *e.budget,
+            vlinks: e.vlinks,
+            cells: &mut *e.cells,
+        }
     }
 
     #[test]
