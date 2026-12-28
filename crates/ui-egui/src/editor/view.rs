@@ -210,6 +210,23 @@ impl Canvas<'_> {
         self.cursor_at(pos).map(|c| c.0)
     }
 
+    fn over_text(&self, pos: Pos2) -> bool {
+        let local = pos - self.origin;
+        let Some(i) = self.lines.paragraph_at_y(local.y) else {
+            return false;
+        };
+        let (Some(r), Some((y, g))) = (self.lines.range(i), self.lines.paragraph(i)) else {
+            return false;
+        };
+        let at = local - egui::Vec2::Y * y;
+        let in_row = |row: &egui::epaint::text::PlacedRow| {
+            let slack = egui::vec2(row.size.y * 0.5, 1.0);
+            row.rect().expand2(slack).contains(at.to_pos2())
+        };
+        let grid = |l: &Live| l.grid_hit(self.text, r.start, at).is_some();
+        self.live.is_some_and(grid) || g.rows.iter().any(in_row)
+    }
+
     pub fn cursor_at(&self, pos: Pos2) -> Option<(usize, bool)> {
         let local = pos - self.origin;
         let i = self.lines.paragraph_at_y(local.y)?;
@@ -724,7 +741,7 @@ impl Locate for Canvas<'_> {
     }
 
     fn spot(&self, pos: Pos2) -> Option<usize> {
-        Canvas::byte_at(self, pos)
+        Canvas::byte_at(self, pos).filter(|_| self.over_text(pos))
     }
 
     fn caret_rect(&self, byte: usize, _: &str) -> Option<Rect> {

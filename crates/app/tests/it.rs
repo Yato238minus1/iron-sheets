@@ -412,6 +412,8 @@ mod wiki_nonblock;
 
 #[path = "e2e/driver.rs"]
 mod driver;
+#[path = "it/everyday_use.rs"]
+mod everyday_use;
 #[path = "it/first_use.rs"]
 mod first_use;
 #[path = "it/pipe_image.rs"]

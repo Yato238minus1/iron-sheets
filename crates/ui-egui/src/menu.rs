@@ -77,6 +77,7 @@ const EDIT: &[E] = &[
     C("edit.select_all"),
     Sep,
     C("edit.find"),
+    C("edit.replace"),
     C("edit.go_to_line"),
     C("edit.search"),
     C("file.search_all"),

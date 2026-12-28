@@ -3285,7 +3285,7 @@ impl MarkdownPreview {
         &mut self.core.embeds
     }
 
-    pub(crate) fn file_changed(&mut self, path: &Path) {
+    pub fn file_changed(&mut self, path: &Path) {
         self.core.embeds.file_changed(path);
         if self.core.images.forget(path) {
             self.core.embeds.bump_resolution();
@@ -4001,7 +4001,14 @@ impl MarkdownPreview {
         e.page_w = state.config.page_embed_width;
         e.page_h = state.config.page_embed_height;
         e.poll();
-        if let Some(g) = index.try_read().map(|ix| ix.generation()) {
+        let complete = !state.indexer.partial() && !state.indexer.status().scanning;
+        let generations = index
+            .try_read()
+            .map(|ix| (ix.generation(), ix.name_generation()));
+        if let Some((g, names)) = generations {
+            if complete {
+                e.set_names(names);
+            }
             if e.refresh(&state.docs, g) {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }

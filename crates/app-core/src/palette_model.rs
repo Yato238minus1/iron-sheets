@@ -2080,6 +2080,23 @@ mod tests {
     }
 
     #[test]
+    fn everyday_words_find_their_command_first() {
+        let (_d, state) = state_with(VAULT);
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Commands);
+        for (word, name) in [
+            ("side by side", "Split right"),
+            ("backlinks", "Show links"),
+            #[cfg(feature = "calendar")]
+            ("daily", "Open today's daily note"),
+        ] {
+            m.query = word.into();
+            m.refresh(&state);
+            assert_eq!(m.rows()[0].name, name, "{word}");
+        }
+    }
+
+    #[test]
     fn a_setting_row_run_from_the_palette_comes_first_next_time() {
         let (_d, mut state) = state_with(VAULT);
         let mut m = PaletteModel::default();

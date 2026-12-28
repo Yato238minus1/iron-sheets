@@ -1468,3 +1468,15 @@ What a new user meets, played headless in English and German: [guide.md](guide.m
 - Known file errors are shown in plain, translated words (`command::error_text`); others keep the text of the system.
 - The workspace search runs again when the folders of the workspace change: what is
   indexed is searched at once, and once more when the new folder is indexed; the selected hit stays selected.
+
+## An everyday session
+
+Second pass over the findings (2026-12-27, tests in `crates/app/tests/it/everyday_use.rs`):
+
+- Links and pictures to missing files are grey like a missing wiki link. The index answers first, then a stamp taken in
+  the background; blocks with such links are laid out again only when `Index::name_generation` changes.
+- Every pane that shows a note after a restart loads it in the background, after the active one.
+- "Find and replace" is a command; Replace all tells the number. Everyday words in `TITLE_ALIASES` lead to their command.
+- Before -> after, medians of three alternating runs (`--profile perf`): 600 KB note in Split keystroke 0.45 -> 0.45 ms,
+  idle 0.23 -> 0.23 ms; 100 KB in Preview keystroke 0.28 -> 0.27 ms; first frame 4.77 -> 4.77 ms; idle frame with 3
+  panes and 60 tabs 0.36 -> 0.38 ms.

@@ -778,9 +778,10 @@ fn content(
                     ui.label(tr("No option differs from its default"));
                 }
                 if searching {
-                    let kb = matching_commands(&ui_state.search);
                     let whole = means_keyboard(&ui_state.search);
-                    if shown == 0 && !changed_only && !whole {
+                    let words = shortcut_words(&ui_state.search);
+                    let kb = matching_commands(&words);
+                    if shown == 0 && !changed_only && !whole && kb == 0 {
                         ui.label(tr("No matching option"));
                     }
                     let link = if whole {
@@ -794,7 +795,7 @@ fn content(
                         )
                     };
                     if (kb > 0 || whole) && ui.link(link).clicked() {
-                        let q = if whole { "" } else { ui_state.search.trim() }.to_string();
+                        let q = if whole { String::new() } else { words };
                         ui_state.go(Section::Keyboard, None, ui.input(|i| i.time));
                         ui_state.search = q;
                     }
@@ -1652,7 +1653,8 @@ fn item_row_inner(
                         roots: &state.workspace.roots,
                         index: &state.index,
                     };
-                    if let Some(n) = (!r.has_focus())
+                    let preset = cur == *f(&mut AppConfig::default());
+                    if let Some(n) = (!r.has_focus() && !preset)
                         .then(|| path_hint(ui, ui_state, &at, &cur, *k))
                         .flatten()
                     {

@@ -1,8 +1,8 @@
 use super::diagram;
-use super::embed::{EmbedCache, Lookup, Mode, Part, parse_target, slice};
+use super::embed::{EmbedCache, Lookup, Mode, Part, local_url, parse_target, slice};
 #[cfg(feature = "excalidraw")]
 use super::images::ExcalidrawEmbedJob;
-use super::images::{ImageCache, ImgInfo};
+use super::images::{ImageCache, ImgInfo, is_network};
 use super::mermaid;
 use super::remote::RemoteLook;
 #[cfg(feature = "pdf-view")]
@@ -738,12 +738,7 @@ pub(crate) fn append_code(job: &mut LayoutJob, text: &str, fmt: &TextFormat, lit
     }
 }
 
-fn span_format(
-    env: &Env,
-    style: Style,
-    o: &TextOpts,
-    link: Option<(&LinkTarget, bool)>,
-) -> TextFormat {
+fn span_format(env: &Env, style: Style, o: &TextOpts, link: Option<bool>) -> TextFormat {
     let st = env.style;
     let bold = o.bold || style.contains(Style::BOLD);
     let italic = o.italic || style.contains(Style::ITALIC);
@@ -808,9 +803,9 @@ fn span_format(
         f.underline = Stroke::new(1.0, color);
     }
     f.italics = italic && !crate::theme::has_italic_face(style.contains(Style::CODE));
-    if let Some((t, unresolved)) = link {
-        color = if unresolved && matches!(t, LinkTarget::Wiki { .. }) {
-            st.text.gamma_multiply(0.5)
+    if let Some(unresolved) = link {
+        color = if unresolved {
+            missing_color(st)
         } else {
             st.link
         };
@@ -916,8 +911,40 @@ pub(crate) fn resolve_image_with(
 
 pub use iron_sheets_md::embed::percent_decode;
 
+fn missing_color(st: &PreviewStyle) -> Color32 {
+    st.text.gamma_multiply(0.5)
+}
+
+fn file_missing(env: &mut Env, path: &Path, pending: &mut bool) -> bool {
+    let foreign = is_network(path) && !is_network(env.note);
+    if foreign || !env.embeds.names_known() {
+        return false;
+    }
+    let Some(known) = env.index.try_read().map(|ix| ix.has_file(path)) else {
+        *pending = true;
+        return false;
+    };
+    if known {
+        return false;
+    }
+    let stamp = env.embeds.stamp_of(path, env.open, env.ctx);
+    *pending |= stamp.is_none();
+    stamp == Some(0)
+}
+
+fn url_missing(env: &mut Env, url: &str, pending: &mut bool) -> bool {
+    let file = percent_decode(url.split('#').next().unwrap_or_default());
+    if !local_url(url) || file.is_empty() {
+        return false;
+    }
+    let base = env.note.parent().unwrap_or_else(|| Path::new(""));
+    let path = iron_sheets_core::index::lexical_join(base, &file);
+    file_missing(env, &path, pending)
+        && !wiki_resolved(env, file.strip_suffix(".md").unwrap_or(&file))
+}
+
 fn wiki_resolved(env: &Env, note: &str) -> bool {
-    if note.is_empty() {
+    if note.is_empty() || !env.embeds.names_known() {
         return true;
     }
     match env.index.try_read() {
@@ -974,6 +1001,7 @@ fn build_text_with(
         let link = sp.link.and_then(|i| inl.links.get(i as usize));
         let unresolved = match link.map(|l| &l.target) {
             Some(LinkTarget::Wiki { note, .. }) => !wiki_resolved(env, note),
+            Some(LinkTarget::Url(u)) => url_missing(env, u, pending),
             _ => false,
         };
         let abbr = link.filter(|l| l.target == LinkTarget::Abbr);
@@ -981,8 +1009,7 @@ fn build_text_with(
             env,
             sp.style,
             o,
-            link.filter(|_| abbr.is_none())
-                .map(|l| (&l.target, unresolved)),
+            link.filter(|_| abbr.is_none()).map(|_| unresolved),
         );
         if let Some([r, g, b]) = sp.color
             && (link.is_none() || abbr.is_some())
@@ -1254,6 +1281,7 @@ fn virtual_links(env: &Env, inl: &Inlines) -> Option<Inlines> {
 
 fn link_tip(target: &LinkTarget, unresolved: bool) -> String {
     match target {
+        LinkTarget::Url(u) if unresolved => format!("{u} (not found)"),
         LinkTarget::Url(u) => u.clone(),
         LinkTarget::Wiki { note, heading, .. } => {
             let mut t = note.clone();
@@ -1300,12 +1328,16 @@ fn push_alt_link(
     env: &Env,
     out: &mut Out,
     links: &mut Vec<LinkSpan>,
-    src: &str,
+    (src, missing): (&str, bool),
     alt: &str,
     fmt: &TextFormat,
 ) {
     let mut f = fmt.clone();
-    f.color = env.style.link;
+    f.color = if missing {
+        missing_color(env.style)
+    } else {
+        env.style.link
+    };
     f.underline = Stroke::new(1.0, f.color);
     let a = *out.chars;
     push(
@@ -1316,8 +1348,8 @@ fn push_alt_link(
     );
     links.push(LinkSpan {
         chars: a..*out.chars,
+        tip: link_tip(&LinkTarget::Url(src.to_string()), missing),
         action: LinkAction::Target(LinkTarget::Url(src.to_string())),
-        tip: src.to_string(),
     });
 }
 
@@ -1413,6 +1445,10 @@ fn push_image(
     pending: &mut bool,
 ) {
     let info = local.as_ref().map(|p| env.images.info(p));
+    let missing = matches!(info, Some(ImgInfo::Failed(_)))
+        && local
+            .as_ref()
+            .is_some_and(|p| file_missing(env, p, pending));
     match (local, info) {
         (Some(p), Some(ImgInfo::Known([iw, ih]))) => {
             let maxw = o.width.clamp(20.0, 900.0);
@@ -1442,7 +1478,7 @@ fn push_image(
             *pending = true;
             out.text(if alt.is_empty() { "image" } else { alt }, fmt);
         }
-        _ => push_alt_link(env, out, links, src, alt, fmt),
+        _ => push_alt_link(env, out, links, (src, missing), alt, fmt),
     }
 }
 
@@ -1521,7 +1557,7 @@ fn push_excalidraw(
             *pending = true;
             out.text(if alt.is_empty() { "drawing" } else { alt }, fmt);
         }
-        ImgInfo::Failed(_) => push_alt_link(env, out, links, src, alt, fmt),
+        ImgInfo::Failed(_) => push_alt_link(env, out, links, (src, false), alt, fmt),
     }
 }
 
@@ -2897,20 +2933,21 @@ fn image_block(
                 80.0,
             )
         }
-        _ => {
+        found => {
+            let missing = found.is_some_and(|(p, _)| file_missing(env, p, pending));
             let label = if alt.is_empty() { src } else { alt };
             let mut tb = plain_text(
                 env,
                 label,
                 &TextOpts {
-                    color: st.link,
+                    color: if missing { missing_color(st) } else { st.link },
                     ..*base
                 },
             );
             tb.links.push(LinkSpan {
                 chars: 0..label.chars().count(),
                 action: LinkAction::Target(LinkTarget::Url(src.to_string())),
-                tip: src.to_string(),
+                tip: link_tip(&LinkTarget::Url(src.to_string()), missing),
             });
             let h = tb.size().y;
             (

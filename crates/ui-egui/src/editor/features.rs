@@ -41,10 +41,18 @@ pub struct EditorFeatures {
     #[cfg(feature = "d2")]
     d2: d2_ide::D2Ide,
     pasting: paste_image::Pasting,
+    paste_when_saved: Option<Paste>,
     menu_at: usize,
     #[cfg(feature = "spell")]
     pub spell_fix: ctxmenu::SpellFix,
     probe: Option<(std::path::PathBuf, u64, usize, Option<Link>, egui::Vec2)>,
+}
+
+struct Paste {
+    tab: u64,
+    img: std::sync::Arc<egui::ColorImage>,
+    at: Range<usize>,
+    version: u64,
 }
 
 pub trait Locate {
@@ -493,6 +501,18 @@ impl EditorFeatures {
         let Some(doc) = state.docs.get(&tab.path) else {
             return;
         };
+        let untitled = state.docs.is_untitled(&tab.path);
+        if let Some(p) = self
+            .paste_when_saved
+            .take_if(|p| p.tab == tab_id && (p.version != doc.version || !untitled))
+        {
+            if p.version == doc.version {
+                let path = tab.path.clone();
+                return self.paste(ui.ctx(), state, path, p);
+            }
+            let text = tr("The note has changed: paste the picture again after saving");
+            state.status.info(text);
+        }
         let on_link = |pos: Pos2| {
             state
                 .ui
@@ -544,8 +564,12 @@ impl EditorFeatures {
                 .cursor
                 .clone()
                 .and_then(|r| Some((r.clone(), doc.text.get(r)?)));
-            self.find
-                .open_for(tab_id, sel, doc.version, state.config.find_regex);
+            let regex = state.config.find_regex;
+            if std::mem::take(&mut state.find_replace) {
+                self.find.open_replace(tab_id, sel, doc.version, regex);
+            } else {
+                self.find.open_for(tab_id, sel, doc.version, regex);
+            }
         }
         if ui.input_mut(|i| crate::keys_egui::editor_pressed(&state.keymap, i, "editor.replace")) {
             let sel = tab
@@ -583,31 +607,13 @@ impl EditorFeatures {
             }
         });
         if let Some(img) = pasted {
-            if !matches!(kind, FileKind::Markdown | FileKind::Typst) {
-                let text = tr("Images can be pasted into Markdown and Typst notes only");
-                return state.status.info(text);
-            }
-            if state.docs.is_untitled(&path) {
-                state.status.info(tr("Save the note first to paste images"));
-                return;
-            }
-            let (dir, warn) =
-                paste_image::attachment_dir(&state.config, &path, &state.workspace.roots);
-            if let Some(w) = warn {
-                state.status.info(w);
-            }
-            let roots = &state.workspace.roots;
-            let shown = if kind == FileKind::Typst {
-                typst_paths::reaches(&dir, &path, roots)
-            } else {
-                roots.iter().any(|r| dir.starts_with(r))
+            let paste = Paste {
+                tab: tab_id,
+                img,
+                at: sel,
+                version: doc.version,
             };
-            if !shown {
-                state.status.info(tr("The attachment folder is outside the workspace: the image link will not resolve in the preview"));
-            }
-            self.pasting
-                .start(ui.ctx(), img, dir, path, sel, doc.version);
-            return;
+            return self.paste(ui.ctx(), state, path, paste);
         }
         #[cfg(feature = "typst")]
         if kind == FileKind::Typst {
@@ -663,6 +669,43 @@ impl EditorFeatures {
             self.wiki.note_doc(&path, ver);
         }
         self.math_keys(ui, state, ti, manual);
+    }
+
+    fn paste(&mut self, ctx: &egui::Context, state: &mut AppState, path: PathBuf, p: Paste) {
+        let kind = FileKind::from_path(&path);
+        if !matches!(kind, FileKind::Markdown | FileKind::Typst) {
+            let text = tr("Images can be pasted into Markdown and Typst notes only");
+            return state.status.info(text);
+        }
+        if state.docs.is_untitled(&path) {
+            let save = Command::SaveAs {
+                path,
+                after: iron_sheets_app_core::dialogs::AfterSave::Nothing,
+            };
+            let text = tr("Save the note first to paste images");
+            state.notify(text, Some((tr("Save as..."), save)), 12);
+            if let Some(old) = self.paste_when_saved.replace(p)
+                && state.tabs.tabs.iter().any(|t| t.id == old.tab)
+            {
+                let text = tr("Until the note is saved, only the last picture is kept");
+                state.status.info(text);
+            }
+            return;
+        }
+        let (dir, warn) = paste_image::attachment_dir(&state.config, &path, &state.workspace.roots);
+        if let Some(w) = warn {
+            state.status.info(w);
+        }
+        let roots = &state.workspace.roots;
+        let shown = if kind == FileKind::Typst {
+            typst_paths::reaches(&dir, &path, roots)
+        } else {
+            roots.iter().any(|r| dir.starts_with(r))
+        };
+        if !shown {
+            state.status.info(tr("The attachment folder is outside the workspace: the image link will not resolve in the preview"));
+        }
+        self.pasting.start(ctx, p.img, dir, path, p.at, p.version);
     }
 
     fn math_keys(&mut self, ui: &mut Ui, state: &mut AppState, ti: usize, manual: bool) {

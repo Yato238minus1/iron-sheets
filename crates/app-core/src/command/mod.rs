@@ -45,7 +45,7 @@ pub(crate) use files::trash_untitled;
 pub use files::{clean_ext, name_problem, poll_trash};
 pub(crate) use nav::open_created;
 pub use nav::{
-    LinkPrefetch, PendingLink, new_link_dir, poll_open, prefetch_link_targets,
+    LinkPrefetch, PendingLink, new_link_dir, open_shown, poll_open, prefetch_link_targets,
     prefetch_restored_tabs,
 };
 use nav::{create_linked_note, open_hit, open_link, open_path};
@@ -254,6 +254,7 @@ pub enum Command {
         query: Option<String>,
     },
     FindInNote,
+    ReplaceInNote,
     GoToLine,
     AddRootDialog,
     AddRootByPath,
@@ -491,6 +492,10 @@ pub const TITLE_ALIASES: &[(&str, &str)] = &[
     ),
     ("view.sidebar", crate::tr_noop!("Toggle sidebar")),
     ("pane.toggle_right", crate::tr_noop!("Toggle right sidebar")),
+    ("pane.split_right", crate::tr_noop!("Side by side")),
+    ("view.links", crate::tr_noop!("Backlinks")),
+    #[cfg(feature = "calendar")]
+    ("calendar.today", crate::tr_noop!("Daily note")),
 ];
 
 macro_rules! cmd {
@@ -968,6 +973,13 @@ static COMMANDS: &[CommandInfo] = &[
         Some("Edit"),
         sc(C, Key::F),
         |s| s.active.is_some().then_some(Command::FindInNote)
+    ),
+    cmd!(
+        "edit.replace",
+        crate::tr_noop!("Find and replace"),
+        Some("Edit"),
+        None,
+        |s| active_text(s).map(|_| Command::ReplaceInNote)
     ),
     cmd!(
         "edit.go_to_line",

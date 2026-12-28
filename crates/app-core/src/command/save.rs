@@ -1,5 +1,6 @@
 use super::*;
 use crate::docs::Doc;
+use crate::state::StatusMsg;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -35,13 +36,18 @@ fn cannot_save(path: &Path, error: &str) -> String {
     )
 }
 
+fn changed_text(d: &Doc) -> String {
+    let text = tr("{name} changed on disk and is not saved any more");
+    fill(text, &[("name", &super::copy::name_of(&d.path))])
+}
+
 pub fn stuck_text(d: &Doc) -> Option<String> {
     let text = if !d.is_stuck() {
         return None;
     } else if d.deleted {
         tr("{name} was deleted on disk and is not saved any more")
     } else if d.external_change {
-        tr("{name} changed on disk and is not saved any more")
+        return Some(changed_text(d));
     } else {
         return d.save_error.as_ref().map(|e| cannot_save(&d.path, e));
     };
@@ -90,6 +96,9 @@ pub fn tell_stuck<U>(state: &mut AppState<U>) -> Option<Duration> {
     let docs = &state.docs;
     let solved = |p: &Path| docs.get(p).is_some_and(|d| !d.is_stuck());
     state.status.end(|m| m.note.as_deref().is_some_and(solved));
+    let deleted = |p: &Path| docs.get(p).filter(|d| d.deleted).map(changed_text);
+    let outdated = |m: &StatusMsg| m.note.as_deref().and_then(deleted) == Some(m.text.clone());
+    state.status.end(outdated);
     wait
 }
 

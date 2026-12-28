@@ -163,6 +163,7 @@ impl SearchModel {
                 self.defer_after_scan(indexer.handle(), notify, open);
                 return;
             }
+            self.after_scan |= scanning;
             self.start_with(paths, open, notify);
         } else {
             self.defer_after_scan(indexer.handle(), notify, open);
@@ -283,6 +284,7 @@ impl SearchModel {
                     drop(ix);
                     if (!paths.is_empty() && !handle.partial()) || !scanning {
                         let open = std::mem::take(&mut self.pending_open);
+                        self.after_scan |= scanning;
                         self.start_with(paths, open, notify);
                     }
                 }
