@@ -969,3 +969,21 @@ fn the_settings_page_lists_the_d2_rows() {
     }
     shot(&mut h, "d2-settings");
 }
+
+#[test]
+fn one_click_stops_a_line_that_moves_by_itself_and_the_next_starts_the_boards() {
+    let note =
+        "```d2\na: Aaa\na -> a2: {style.animated: true}\nlayers: {\n  x: { b: Bbb }\n}\n```\n";
+    let (_fx, mut h) = open_note(note, ThemePref::Dark, true, |h| board_text(h) == 2);
+    moves(&mut h, "the line moves by itself");
+    h.get_by_label("Pause").click();
+    run(&mut h, 0.2);
+    still(&mut h, "one click stops the line");
+    h.get_by_label("Play the boards").click();
+    until(&mut h, "the other board", |h| board_text(h) == 1);
+    h.get_by_label("Pause").click();
+    run(&mut h, 0.2);
+    still(&mut h, "after pause");
+    h.get_by_label("Play the boards").click();
+    until(&mut h, "the first board again", |h| board_text(h) == 2);
+}

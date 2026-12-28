@@ -1,15 +1,18 @@
 use super::d2_images::{at_rest, drawn, png};
-use super::d2_motion::Motion;
+use super::d2_motion::{Motion, measured};
 use super::d2_moving::{Budget, Moving};
 use super::d2_sheet::{Declared, Flat, Sheet, declared, flat, parsed, sheet};
 use super::d2_smil::{Smil, resolve};
-use super::d2_values::{Ease, Value, clock, filled, split, transform};
+use super::d2_values::{
+    Ease, Value, clock, filled, filters, flat as flattened, shaded, split, transform, unfiltered,
+    worked_out,
+};
 use super::mermaid_render::usvg_options;
 use super::svgfonts;
 use resvg::usvg::{self, roxmltree};
 use roxmltree::{Document, Node, NodeId};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,7 +25,7 @@ const MAX_NAMES: usize = 64;
 const MAX_VARS: usize = 32;
 const MAX_VAR: usize = 1024;
 const MAX_TRACKS: usize = 1000;
-const MAX_WEIGHT: usize = 4 << 20;
+pub const MAX_WEIGHT: usize = 4 << 20;
 const MAX_SAMPLES: f64 = 600.0;
 const RATE: f64 = 30.0;
 const POSES: f64 = 60.0;
@@ -35,11 +38,12 @@ const NS_PER_MS: f64 = 1e6;
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 const MARKS: [&str; 3] = ["<animate", "<set", "@keyframes"];
 const COLORS: [&str; 4] = ["fill", "stroke", "stop-color", "color"];
-const STYLES: [(&str, &str, bool); 15] = [
+const STYLES: [(&str, &str, bool); 16] = [
     ("color", "black", true),
     ("display", "inline", false),
     ("fill", "black", true),
     ("fill-opacity", "1", true),
+    ("filter", "none", false),
     ("opacity", "1", false),
     ("stop-color", "black", false),
     ("stop-opacity", "1", false),
@@ -53,6 +57,13 @@ const STYLES: [(&str, &str, bool); 15] = [
     ("visibility", "visible", true),
 ];
 const SHAPES: [&str; 9] = ["cx", "cy", "height", "r", "rx", "ry", "width", "x", "y"];
+const SINGLES: [(&str, &str, &str); 4] = [
+    ("translate", "css-translate", "0 0"),
+    ("rotate", "css-rotate", "0"),
+    ("scale", "css-scale", "1"),
+    ("offset-distance", "motion", "0%"),
+];
+const DASHES: [&str; 2] = ["stroke-dasharray", "stroke-dashoffset"];
 const PARTS: [(&str, &str); 8] = [
     ("-name", "none"),
     ("-duration", "0s"),
@@ -65,11 +76,19 @@ const PARTS: [(&str, &str); 8] = [
 ];
 
 type Edits = BTreeMap<usize, BTreeMap<String, String>>;
+type Area = Option<[f64; 4]>;
+type Pivot = ([f64; 2], Area);
 
 pub struct Key {
     pub at: f64,
     pub value: Value,
     pub ease: Ease,
+}
+
+impl Key {
+    pub fn weight(&self) -> usize {
+        self.value.weight() + size_of::<Self>()
+    }
 }
 
 pub struct Track {
@@ -84,28 +103,33 @@ pub struct Track {
     pub count: f64,
     pub back: [bool; 2],
     pub fill: [bool; 2],
-    pub starts: Vec<f64>,
+    pub starts: Vec<(f64, f64)>,
     pub speed: f64,
 }
 
 impl Track {
     fn period(&self) -> Option<f64> {
         let turn = self.span * if self.back[1] { 2.0 } else { 1.0 };
-        (self.count.is_infinite() && turn.is_finite() && !self.starts.is_empty()).then_some(turn)
+        let on = self.starts.last().is_some_and(|s| s.1.is_infinite());
+        (self.count.is_infinite() && turn.is_finite() && on).then_some(turn)
     }
 
     fn at(&self, t: f64) -> Option<(f64, f64)> {
-        let begun = self.starts.partition_point(|s| *s <= t + 1e-6);
-        let from = self.starts.get(begun.saturating_sub(1))?;
-        let gone = (t - from) * self.speed / self.span + 1e-9;
+        let begun = self.starts.partition_point(|s| s.0 <= t + 1e-6);
+        let (from, long) = self.starts.get(begun.saturating_sub(1))?;
+        let gone = (t - from) * self.speed;
         let (turn, part) = if begun == 0 {
             self.fill[0].then_some((0.0, 0.0))?
-        } else if gone < self.count {
-            (gone.floor(), gone.fract())
-        } else if self.count.fract() == 0.0 {
-            self.fill[1].then_some((self.count - 1.0, 1.0))?
+        } else if gone + 1e-6 < *long {
+            let turns = gone / self.span + 1e-9;
+            (turns.floor(), turns.fract())
         } else {
-            self.fill[1].then_some((self.count.floor(), self.count.fract()))?
+            let turns = self.fill[1].then_some(long / self.span)?;
+            if turns >= 0.5 && (turns - turns.round()).abs() < 1e-6 {
+                (turns.round() - 1.0, 1.0)
+            } else {
+                (turns.floor(), turns.fract())
+            }
         };
         let back = self.back[0] != (self.back[1] && turn % 2.0 == 1.0);
         let part = if back { 1.0 - part } else { part };
@@ -130,6 +154,21 @@ impl Track {
             }
             None => a.value.clone(),
         })
+    }
+
+    fn hold(&mut self) {
+        let shown = self.at(0.0).and_then(|(_, part)| self.value(part, None));
+        let ease = Ease::HOLD;
+        self.keys = shown
+            .map(|value| Key {
+                at: 0.0,
+                value,
+                ease,
+            })
+            .into_iter()
+            .collect();
+        (self.span, self.count) = (f64::INFINITY, 1.0);
+        self.starts = vec![(0.0, f64::INFINITY)];
     }
 
     fn steps(&self) -> bool {
@@ -175,6 +214,9 @@ struct Reader<'a, 'i> {
     doc: &'a Document<'i>,
     sheet: &'a Sheet<'a>,
     known: RefCell<BTreeMap<usize, Rc<Declared<'a>>>>,
+    pivots: RefCell<BTreeMap<usize, Option<Pivot>>>,
+    fixed: Edits,
+    dashed: Vec<(NodeId, f64)>,
     options: usvg::Options<'static>,
     budget: &'a Budget,
     tracks: Vec<Track>,
@@ -203,7 +245,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         let mut said = said.to_owned();
         for _ in 0..MAX_VARS {
             let Some(at) = said.rfind("var(") else {
-                return Some(said);
+                return worked_out(&said);
             };
             self.budget.goes_on().then_some(())?;
             let mut open = 0;
@@ -229,7 +271,9 @@ impl<'a, 'i> Reader<'a, 'i> {
     fn base(&self, n: Node<'a, 'i>, name: &str) -> Option<String> {
         let Some((_, usual, inherited)) = STYLES.iter().find(|s| s.0 == name) else {
             let usual = SHAPES.contains(&name).then_some("0");
-            return n.attribute(name).or(usual).map(str::to_owned);
+            let styled = usual.and_then(|_| self.said(n, name));
+            let own = styled.or_else(|| n.attribute(name).map(str::to_owned));
+            return own.or(usual.map(str::to_owned));
         };
         let far = if *inherited { usize::MAX } else { 1 };
         let mut near = n.ancestors().take(far);
@@ -244,17 +288,20 @@ impl<'a, 'i> Reader<'a, 'i> {
         found.or(Some((*usual).to_owned()))
     }
 
+    fn weigh(&mut self, more: usize) -> Option<()> {
+        self.weight += more;
+        (self.weight <= MAX_WEIGHT).then_some(())
+    }
+
     fn push(&mut self, mut track: Track) -> Option<()> {
-        if track.count > 0.0 && track.span > 0.0 {
+        if track.count > 0.0 && track.span > 0.0 && !track.keys.is_empty() {
             let mut units = track.keys.iter().filter_map(|k| k.value.unit());
             if let Some(unit) = units.find(|u| !u.is_empty()).map(str::to_owned) {
                 track.keys.iter_mut().for_each(|k| k.value.in_unit(&unit));
             }
-            let weight = track.keys.iter().map(|k| k.value.weight());
-            self.weight += weight.sum::<usize>();
             self.tracks.push(track);
         }
-        (self.tracks.len() <= MAX_TRACKS && self.weight <= MAX_WEIGHT).then_some(())
+        (self.tracks.len() <= MAX_TRACKS).then_some(())
     }
 
     fn view_box(&self) -> Option<[f64; 4]> {
@@ -283,6 +330,79 @@ impl<'a, 'i> Reader<'a, 'i> {
         Some([b.x(), b.y(), b.width(), b.height()].map(f64::from))
     }
 
+    fn pivot(&self, n: Node<'a, 'i>) -> Option<Pivot> {
+        let id = n.id().get_usize();
+        if let Some(known) = self.pivots.borrow().get(&id) {
+            return *known;
+        }
+        let find = || {
+            let root = n == self.doc.root_element();
+            let area = match self.said(n, "transform-box").as_deref() {
+                _ if root => self.view_box(),
+                Some("fill-box" | "content-box") => Some(self.fill_box(n)?),
+                None | Some("view-box" | "border-box") => {
+                    self.view_box().map(|[_, _, w, h]| [0.0, 0.0, w, h])
+                }
+                _ => return None,
+            };
+            let said = self.said(n, "transform-origin");
+            let usual = if root { "center" } else { "0 0" };
+            Some((origin(said.as_deref().unwrap_or(usual), area)?, area))
+        };
+        let found = find();
+        self.pivots.borrow_mut().insert(id, found);
+        found
+    }
+
+    fn prepare(&mut self) -> Option<()> {
+        for n in self.doc.descendants().filter(Node::is_element) {
+            self.budget.goes_on().then_some(())?;
+            let own = self.declared(n);
+            let ours = self.sheet.ours(n);
+            let mut edits = BTreeMap::new();
+            for (name, value) in own.iter() {
+                let written = ["var(", "calc("].iter().any(|w| value.contains(w));
+                let shape = SHAPES.contains(name);
+                let style = STYLES.iter().any(|s| s.0 == *name) && !name.starts_with("transform");
+                if shape || (style && (ours || written)) {
+                    if let Some(value) = self.said(n, name) {
+                        let value = if shape {
+                            value.trim_end_matches("px")
+                        } else {
+                            &value
+                        };
+                        edits.insert((*name).to_owned(), value.to_owned());
+                    }
+                } else if *name == "transform"
+                    && let Some((at, area)) = self.pivot(n)
+                    && let Some(value) = self.said(n, name)
+                    && let Some(value) = transform(&value, area.map(|a| [a[2], a[3]]))
+                {
+                    edits.insert("transform".into(), flattened(&about(at, &value)));
+                    edits.insert("transform-origin".into(), "0 0".into());
+                } else if let Some((_, own, _)) = SINGLES[..3].iter().find(|s| s.0 == *name)
+                    && let Some((at, area)) = self.pivot(n)
+                    && let Some(value) = self.said(n, name)
+                    && let Some(value) =
+                        transform(&single(name, &value), area.map(|a| [a[2], a[3]]))
+                {
+                    edits.insert((*own).to_owned(), flattened(&about(at, &value)));
+                }
+            }
+            self.weigh(edits.values().map(String::len).sum())?;
+            if !edits.is_empty() {
+                self.fixed.insert(n.id().get_usize(), edits);
+            }
+            if let Some(said) = n.attribute("pathLength")
+                && let Some(said) = said.trim().parse::<f64>().ok().filter(|l| *l > 0.0)
+                && let Some(long) = measured(n)
+            {
+                self.dashed.push((n.id(), long / said));
+            }
+        }
+        Some(())
+    }
+
     fn animations(&mut self, n: Node<'a, 'i>) -> Option<()> {
         let own = self.declared(n);
         let mut lists = PARTS.map(|p| vec![p.1.to_owned()]);
@@ -295,9 +415,10 @@ impl<'a, 'i> Reader<'a, 'i> {
             if name.is_empty() {
                 let all: Vec<_> = parts.into_iter().map(shorthand).collect();
                 lists = std::array::from_fn(|k| all.iter().map(|a| a[k].clone()).collect());
-            } else {
-                let k = PARTS.iter().position(|p| p.0 == name)?;
+            } else if let Some(k) = PARTS.iter().position(|p| p.0 == name) {
                 lists[k] = parts.into_iter().map(str::to_owned).collect();
+            } else if name == "-timeline" && value != "auto" {
+                return None;
             }
         }
         (lists[0].len() <= MAX_NAMES).then_some(())?;
@@ -313,98 +434,158 @@ impl<'a, 'i> Reader<'a, 'i> {
 
     fn animation(&mut self, n: Node<'a, 'i>, parts: &[String]) -> Option<()> {
         self.budget.goes_on().then_some(())?;
-        let usual = Ease::new(&parts[3])?;
-        let mut cost = 0;
-        let mut found: BTreeMap<String, Vec<(f64, String, Ease)>> = BTreeMap::new();
-        for (at, declared) in self.sheet.frames.get(&*parts[0])? {
-            let ease = declared
-                .iter()
-                .rfind(|d| d.0 == "animation-timing-function");
-            let ease = ease.map_or(Some(usual), |d| Ease::new(d.1))?;
-            let plain = |d: &&(&str, &str)| !d.0.starts_with("animation") && !d.0.starts_with('-');
-            for (name, value) in declared.iter().filter(plain) {
-                let known = STYLES.iter().any(|s| s.0 == *name) || SHAPES.contains(name);
-                let value = self.resolved(n, value).filter(|v| !v.contains("calc("))?;
-                (known && *name != "transform-origin" && parts[7] == "running").then_some(())?;
-                cost += at.len() * (value.len() + 64);
-                (cost <= MAX_WEIGHT).then_some(())?;
-                let keys = found.entry((*name).to_owned()).or_default();
-                keys.extend(at.iter().map(|at| (*at, value.clone(), ease)));
-            }
-        }
-        if let Some(keys) = found.get_mut("transform") {
-            let root = n == self.doc.root_element();
-            let area = match self.said(n, "transform-box").as_deref() {
-                _ if root => self.view_box(),
-                Some("fill-box" | "content-box") => Some(self.fill_box(n)?),
-                None | Some("view-box" | "border-box") => {
-                    self.view_box().map(|[_, _, w, h]| [0.0, 0.0, w, h])
-                }
-                _ => return None,
-            };
-            let said = self.said(n, "transform-origin");
-            let usual_origin = if root { "center" } else { "0 0" };
-            let [x, y] = origin(said.as_deref().unwrap_or(usual_origin), area)?;
-            for at in [0.0, 1.0] {
-                if !keys.iter().any(|k| k.0 == at) {
-                    keys.push((at, self.base(n, "transform")?, usual));
-                }
-            }
-            for k in keys.iter_mut() {
-                k.1 = transform(&k.1, area.map(|a| [a[2], a[3]]))?;
-            }
-            let longest = keys.iter().map(|k| split(&k.1, char::is_whitespace));
-            let longest = longest.max_by_key(Vec::len).unwrap_or_default().join(" ");
-            for (_, v, _) in keys {
-                let turned = filled(v, &longest);
-                *v = format!("translate({x} {y}) {turned} translate({} {})", -x, -y);
-            }
-            let fixed = [0.0, 1.0].map(|at| (at, "0 0".into(), usual));
-            found.insert("transform-origin".into(), fixed.into());
-        }
         let count = match &*parts[4] {
             "infinite" => f64::INFINITY,
             c => c.parse().ok()?,
         };
-        for (name, mut raw) in found {
+        let (span, delay) = (clock(&parts[1])?, clock(&parts[2])?);
+        let usual = Ease::new(&parts[3]).unwrap_or(Ease::Even);
+        let mut cost = 0;
+        let mut found: BTreeMap<&str, Vec<(f64, String, Ease)>> = BTreeMap::new();
+        for (at, declared) in self.sheet.frames.get(&*parts[0])? {
+            let ease = declared
+                .iter()
+                .rfind(|d| d.0 == "animation-timing-function");
+            let ease = ease.and_then(|d| Ease::new(d.1));
+            let ease = ease.unwrap_or_else(|| usual.clone());
+            for (name, value) in declared {
+                let known = STYLES.iter().any(|s| s.0 == *name)
+                    || SHAPES.contains(name)
+                    || SINGLES.iter().any(|s| s.0 == *name)
+                    || *name == "d";
+                let moves = known || name.starts_with("offset-") || name.starts_with("--");
+                let unused = || {
+                    let mut uses = self.doc.input_text().split("var(").skip(1);
+                    name.starts_with("--") && !uses.any(|u| u.trim_start().starts_with(name))
+                };
+                self.budget.goes_on().then_some(())?;
+                if !moves || unused() {
+                    continue;
+                }
+                if *name == "transform-origin" {
+                    (self.resolved(n, value) == self.said(n, name)).then_some(())?;
+                    continue;
+                }
+                let value = self.resolved(n, value).filter(|_| known)?;
+                cost += at.len() * (value.len() + 64);
+                (cost <= MAX_WEIGHT).then_some(())?;
+                let keys = found.entry(name).or_default();
+                keys.extend(at.iter().map(|at| (*at, value.clone(), ease.clone())));
+            }
+        }
+        let mut tracks: BTreeMap<String, Vec<(f64, String, Ease)>> = BTreeMap::new();
+        let mut motion = None;
+        for (name, mut keys) in found {
+            let single = SINGLES.iter().find(|s| s.0 == name);
             for at in [0.0, 1.0] {
-                if !raw.iter().any(|k| k.0 == at) {
-                    raw.push((at, self.base(n, &name)?, usual));
+                if !keys.iter().any(|k| k.0 == at) {
+                    let base = match single {
+                        Some(s) => self.said(n, name).unwrap_or(s.2.to_owned()),
+                        None => self.base(n, name)?,
+                    };
+                    keys.push((at, base, usual.clone()));
                 }
             }
+            let longest = keys.iter().map(|k| k.1.len()).max()?;
+            (keys.len() * longest <= MAX_WEIGHT).then_some(())?;
+            match name {
+                "transform" | "translate" | "rotate" | "scale" => {
+                    self.turned(n, name, &mut keys)?;
+                }
+                "offset-distance" => {
+                    let way = self.offset(n)?;
+                    self.weigh(way.weight())?;
+                    changed(&mut keys, |v| {
+                        let (n, whole) = match v.strip_suffix('%') {
+                            Some(n) => (n, 100.0),
+                            None => (v.trim_end_matches("px"), f64::from(way.long)),
+                        };
+                        Some((n.trim().parse::<f64>().ok()? / whole).to_string())
+                    })?;
+                    motion = Some(way);
+                }
+                "filter" => {
+                    let ink = self.base(n, "color")?;
+                    changed(&mut keys, |v| filters(v, &ink))?;
+                    let longest = keys.iter().map(|k| &k.1).filter(|v| *v != "none");
+                    let longest = longest.max_by_key(|v| v.len()).cloned();
+                    let nothing = longest.map_or("none".into(), |l| unfiltered(&l));
+                    let empty = keys.iter_mut().filter(|k| k.1 == "none");
+                    empty.for_each(|k| k.1.clone_from(&nothing));
+                }
+                "d" => changed(&mut keys, |v| Some(path(v).unwrap_or(v).to_owned()))?,
+                _ => {}
+            }
+            self.budget.goes_on().then_some(())?;
+            if name == "transform" {
+                let fixed = [0.0, 1.0].map(|at| (at, "0 0".into(), usual.clone()));
+                tracks.insert("transform-origin".into(), fixed.into());
+            }
+            tracks.insert(single.map_or(name, |s| s.1).to_owned(), keys);
+        }
+        for (name, mut raw) in tracks {
             raw.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let keys = raw.into_iter().map(|(at, v, ease)| Key {
-                at,
-                value: read(&name, &v),
-                ease,
-            });
-            self.push(Track {
+            let mut keys = Vec::new();
+            for (at, v, ease) in raw {
+                let value = read(&name, &v);
+                let key = Key { at, value, ease };
+                self.weigh(key.weight())?;
+                keys.push(key);
+            }
+            let mut track = Track {
                 node: n.id(),
-                keys: keys.collect(),
+                keys,
+                motion: motion.take_if(|_| name == "motion"),
                 name,
                 css: true,
                 sum: false,
                 on: false,
-                motion: None,
-                span: clock(&parts[1])?,
+                span,
                 count,
                 back: [
                     parts[5].ends_with("reverse"),
                     parts[5].starts_with("alternate"),
                 ],
                 fill: ["backwards", "forwards"].map(|f| parts[6] == f || parts[6] == "both"),
-                starts: vec![clock(&parts[2])?],
+                starts: vec![(delay, span * count)],
                 speed: 1.0,
-            })?;
+            };
+            if parts[7] == "paused" {
+                track.hold();
+            }
+            self.push(track)?;
         }
         Some(())
+    }
+
+    fn turned(&self, n: Node<'a, 'i>, name: &str, keys: &mut [(f64, String, Ease)]) -> Option<()> {
+        let (at, area) = self.pivot(n)?;
+        for k in keys.iter_mut() {
+            if name != "transform" {
+                k.1 = single(name, &k.1);
+            }
+            k.1 = transform(&k.1, area.map(|a| [a[2], a[3]]))?;
+        }
+        let longest = keys.iter().map(|k| split(&k.1, char::is_whitespace));
+        let longest = longest.max_by_key(Vec::len).unwrap_or_default().join(" ");
+        for k in keys {
+            k.1 = about(at, &filled(&k.1, &longest));
+        }
+        Some(())
+    }
+
+    fn offset(&self, n: Node<'a, 'i>) -> Option<Motion> {
+        let said = self.said(n, "offset-path")?;
+        let rotate = self.said(n, "offset-rotate").unwrap_or("auto".into());
+        let at = self.pivot(n)?.0;
+        Some(Motion::along(path(&said)?, &rotate)?.0.from(at))
     }
 
     fn smil(&mut self) -> Option<Option<f64>> {
         let ids = self.doc.descendants().rev();
         let ids: BTreeMap<&str, Node<'a, 'i>> =
             ids.filter_map(|n| Some((n.attribute("id")?, n))).collect();
-        let mut found = Vec::new();
+        let (mut found, mut broken) = (Vec::new(), BTreeSet::new());
         for n in self.doc.descendants().filter(Node::is_element) {
             let kind = n.tag_name().name();
             if kind != "set" && !kind.starts_with("animate") {
@@ -419,25 +600,28 @@ impl<'a, 'i> Reader<'a, 'i> {
             let path = path.map(|p| linked(p).flatten());
             if let Some(target) = linked(n).unwrap_or_else(|| n.parent_element()) {
                 let base = |name: &str| self.base(target, name);
-                let one = Smil::new(n, target.id(), path, &base)?;
-                let motion = one.as_ref().and_then(|s| s.track.motion.as_ref());
-                let turned = motion.is_some_and(Motion::turns);
-                (!turned || self.said(target, "transform-origin").is_none()).then_some(())?;
-                self.weight += motion.map_or(0, Motion::weight);
-                (self.weight <= MAX_WEIGHT).then_some(())?;
-                found.extend(one);
+                let Some(one) = Smil::new(n, target.id(), path, &base) else {
+                    broken.extend(n.attribute("id"));
+                    continue;
+                };
+                let one = one?;
+                let keys = one.track.keys.iter().map(Key::weight).sum::<usize>();
+                self.weigh(keys + one.track.motion.as_ref().map_or(0, Motion::weight))?;
+                found.push(one);
             }
         }
+        (!found.iter().any(|s: &Smil| s.waits_for(&broken))).then_some(())?;
         let cycle = resolve(&mut found)?;
         found.into_iter().try_for_each(|s| self.push(s.track))?;
         Some(cycle)
     }
 
-    fn edits(&self, t: f64) -> Option<Edits> {
-        let now = self.tracks.iter().filter_map(|k| Some((k.at(t)?, k)));
+    fn edits(&self, t: Option<f64>) -> Option<Edits> {
+        let now = self.tracks.iter().filter_map(|k| Some((k.at(t?)?, k)));
         let mut now: Vec<((f64, f64), &Track)> = now.collect();
         now.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
         let mut mixed: BTreeMap<(usize, &str), Value> = BTreeMap::new();
+        let mut added = 0;
         for ((_, part), track) in now {
             self.budget.goes_on().then_some(())?;
             let key = (track.node.get_usize(), track.name.as_str());
@@ -458,28 +642,86 @@ impl<'a, 'i> Reader<'a, 'i> {
             }
             if let Some(below) = below.filter(|_| track.sum) {
                 v = below.plus(&v);
+                added += v.weight();
+                (added <= MAX_WEIGHT).then_some(())?;
             }
             mixed.insert(key, v);
         }
-        let mut out = Edits::new();
+        let mut out = self.fixed.clone();
         for ((node, name), v) in mixed {
             let edits = out.entry(node).or_default();
-            edits.insert(name.to_owned(), v.to_string());
+            if name == "transform" {
+                edits.remove("transform-origin");
+            }
+            let text = match name {
+                "filter" => shaded(&v.to_string()),
+                _ => flattened(&v.to_string()),
+            };
+            edits.insert(name.to_owned(), text);
         }
         for (node, edits) in &mut out {
-            if let Some(moved) = edits.remove("motion") {
-                let own = match edits.remove("transform") {
-                    Some(own) => own,
-                    None => {
-                        let n = self.doc.get_node(NodeId::from(*node))?;
-                        transform(&self.base(n, "transform")?, None)?
-                    }
-                };
-                edits.insert("transform".into(), format!("{moved} {own}"));
+            let before = SINGLES.iter().filter_map(|s| edits.remove(s.1));
+            let before: Vec<String> = before.collect();
+            if before.is_empty() {
+                continue;
+            }
+            let n = self.doc.get_node(NodeId::from(*node))?;
+            let own = match edits.remove("transform") {
+                Some(own) => own,
+                None => transform(&self.base(n, "transform")?, None)?,
+            };
+            let own = match edits.contains_key("transform-origin") {
+                true => own,
+                false => about(self.pivot(n)?.0, &own),
+            };
+            edits.insert("transform".into(), format!("{} {own}", before.join(" ")));
+            edits.insert("transform-origin".into(), "0 0".into());
+        }
+        let mut long = 0;
+        for (id, by) in &self.dashed {
+            self.budget.goes_on().then_some(())?;
+            let n = self.doc.get_node(*id)?;
+            for name in DASHES {
+                let edited = |a: Node<'a, 'i>| out.get(&a.id().get_usize())?.get(name).cloned();
+                let own = |a: Node<'a, 'i>| edited(a).or_else(|| self.said(a, name));
+                if let Some(said) = n.ancestors().find_map(own) {
+                    let scaled = Value::new(&said).times(*by).to_string();
+                    long += scaled.len();
+                    (long <= MAX_WEIGHT).then_some(())?;
+                    let edits = out.entry(id.get_usize()).or_default();
+                    edits.insert(name.to_owned(), scaled);
+                }
             }
         }
         Some(out)
     }
+}
+
+fn changed(keys: &mut [(f64, String, Ease)], by: impl Fn(&str) -> Option<String>) -> Option<()> {
+    keys.iter_mut().try_for_each(|k| by(&k.1).map(|v| k.1 = v))
+}
+
+fn about([x, y]: [f64; 2], turned: &str) -> String {
+    format!("translate({x} {y}) {turned} translate({} {})", -x, -y)
+}
+
+fn single(name: &str, said: &str) -> String {
+    let words = split(said, char::is_whitespace);
+    match (name, &words[..]) {
+        (_, ["none"]) => "none".to_owned(),
+        ("rotate", [axis @ ("x" | "y"), angle]) => {
+            format!("rotate{}({angle})", axis.to_uppercase())
+        }
+        ("rotate", [x, y, z, angle]) => format!("rotate3d({x},{y},{z},{angle})"),
+        ("rotate", ["z", angle] | [angle]) => format!("rotate({angle})"),
+        ("rotate", _) => String::from("rotate(?)"),
+        _ => format!("{name}({})", words.join(",")),
+    }
+}
+
+fn path(said: &str) -> Option<&str> {
+    let inner = said.trim().strip_prefix("path(")?.strip_suffix(')')?;
+    Some(inner.trim().trim_matches(['"', '\'']))
 }
 
 fn origin(said: &str, area: Option<[f64; 4]>) -> Option<[f64; 2]> {
@@ -556,11 +798,11 @@ fn plan(tracks: &mut [Track], cycle: Option<f64>) -> Option<Plan> {
         let Some(last) = t.starts.last() else {
             continue;
         };
-        let ends = last + t.span * t.count;
+        let (last, ends) = (last.0, last.0 + last.1);
         lead = lead.max(match cycle {
-            Some(c) if last + c > HORIZON => t.starts[0],
+            Some(c) if last + c > HORIZON => t.starts[0].0,
             _ if ends.is_finite() => ends,
-            _ => *last,
+            _ => last,
         });
     }
     let periods: Vec<f64> = tracks.iter().filter_map(Track::period).collect();
@@ -617,7 +859,7 @@ pub fn film(data: &[u8], side: f64, budget: &Budget) -> Option<Moving> {
     }
     let mut rules = Flat::default();
     flat(&css, 0, &mut rules)?;
-    let sheet = Sheet::new(&rules, &doc)?;
+    let sheet = Sheet::new(&rules, &doc, budget)?;
     let fonts = if tagged("text") {
         svgfonts::fonts()
     } else {
@@ -628,12 +870,16 @@ pub fn film(data: &[u8], side: f64, budget: &Budget) -> Option<Moving> {
         doc: &doc,
         sheet: &sheet,
         known: RefCell::default(),
+        pivots: RefCell::default(),
+        fixed: Edits::new(),
+        dashed: Vec::new(),
         options: usvg_options(fonts),
         budget,
         tracks: Vec::new(),
         weight: 0,
     };
     let cycle = reader.smil()?;
+    reader.prepare()?;
     if !sheet.frames.is_empty() {
         for n in doc.descendants().filter(Node::is_element) {
             budget.goes_on().then_some(())?;
@@ -646,7 +892,7 @@ pub fn film(data: &[u8], side: f64, budget: &Budget) -> Option<Moving> {
 
 fn shot(reader: &Reader<'_, '_>, plan: &Plan, side: f64) -> Option<Moving> {
     let budget = reader.budget;
-    let page = |t: f64| rewritten(reader.text, reader.doc, &reader.edits(t)?);
+    let page = |t| rewritten(reader.text, reader.doc, &reader.edits(t)?);
     let paint = |page: &str| {
         let tree = usvg::Tree::from_str(page, &reader.options).ok()?;
         let img = drawn(&tree, side)?;
@@ -658,7 +904,7 @@ fn shot(reader: &Reader<'_, '_>, plan: &Plan, side: f64) -> Option<Moving> {
     let cost = |t: f64| {
         budget.goes_on().then_some(())?;
         let began = Instant::now();
-        paint(&page(t)?)?;
+        paint(&page(Some(t))?)?;
         Some(began.elapsed().as_secs_f64())
     };
     let cost = cost(0.0)?.max(cost(whole * 0.4)?).max(1e-6);
@@ -678,13 +924,13 @@ fn shot(reader: &Reader<'_, '_>, plan: &Plan, side: f64) -> Option<Moving> {
         size: [0; 2],
         ends: Vec::new(),
         turns: plan.turn.is_none().then_some(1),
-        still: Some(at_rest(reader.text, side)?),
+        still: Some(at_rest(&page(None)?, side)?),
         lead: plan.turn.map_or(0, |_| ns(lead)),
     };
     let (mut shown, mut bytes) = (String::new(), 0);
     for i in 0..last as u32 {
         budget.goes_on().then_some(())?;
-        let (end, page) = (ns(f64::from(i) + 1.0), page(f64::from(i) * step)?);
+        let (end, page) = (ns(f64::from(i) + 1.0), page(Some(f64::from(i) * step))?);
         if page == shown
             && let Some(last) = out.ends.last_mut()
         {

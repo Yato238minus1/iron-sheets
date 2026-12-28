@@ -1,4 +1,6 @@
-use super::super::d2_values::{Ease, Value, clock, transform};
+use super::super::d2_motion::Motion;
+use super::super::d2_sheet::{Flat, Sheet, flat as rules};
+use super::super::d2_values::{Ease, Value, clock, transform, worked_out};
 use super::*;
 use d2_rs_core::CancellationToken;
 use image::RgbaImage;
@@ -237,10 +239,6 @@ fn what_cannot_be_played_stands_still() {
             rect(&format!(
                 "<animate id='a' {go} begin='b.end'/><animate id='b' {go} begin='a.end'/>"
             )),
-        ),
-        (
-            "sums up",
-            rect(&format!("<animate {go} accumulate='sum' repeatCount='3'/>")),
         ),
         (
             "no time",
@@ -916,30 +914,6 @@ fn new_ways_to_be_hostile_end_quickly() {
             format!("<style>{k} rect{{animation:k var(--a)}}</style>{R}/>"),
         ),
         (
-            "calc",
-            format!("<style>{k} rect{{animation:k calc(1s * 2)}}</style>{R}/>"),
-        ),
-        (
-            "not",
-            format!("<style>{k} rect:not(.b){{animation:k 1s}}</style>{R}/>"),
-        ),
-        (
-            "after",
-            format!(
-                "<style>{k} rect{{animation:k 1s infinite}} g ~ rect{{animation-delay:1s}}</style>{R}/>"
-            ),
-        ),
-        (
-            "begins with",
-            format!(
-                "<style>{k} rect{{animation:k 1s infinite}} [id^=a]{{animation-delay:1s}}</style>{R}/>"
-            ),
-        ),
-        (
-            "restart",
-            format!("{R}><animate attributeName='x' to='9' restart='never' {go}/></rect>"),
-        ),
-        (
             "media",
             format!(
                 "<style>{}{k}{}</style>{R}/>",
@@ -1036,18 +1010,757 @@ fn what_blinks_is_hidden_only_at_the_end() {
     assert_eq!(seen, [1.0, 1.0, 1.0, 1.0, 0.0]);
 }
 
+const GO: &str = "dur='1s' repeatCount='indefinite'";
+const BAR: &str = "<rect y='45' width='10' height='10'";
+
 #[test]
-fn a_turn_along_a_path_with_an_origin_of_its_own_stands_still() {
-    let go = |rotate: &str| {
+fn turns_add_up() {
+    let m = play(
+        "adds",
+        &format!(
+            "{BAR}><animate attributeName='x' from='0' to='20' dur='.5s' accumulate='sum' repeatCount='3' fill='freeze'/></rect>"
+        ),
+    );
+    for (ms, x) in [(250, 15.0), (750, 35.0), (1250, 55.0), (5000, 65.0)] {
+        at(&m, ms, [x, 50.0]);
+    }
+    let m = play(
+        "adds-steps",
+        &format!(
+            "{BAR}><animate attributeName='x' values='0;10;20' calcMode='discrete' dur='.6s' accumulate='sum' repeatCount='2'/></rect>"
+        ),
+    );
+    at(&m, 300, [15.0, 50.0]);
+    at(&m, 900, [35.0, 50.0]);
+    let m = play(
+        "adds-turns",
+        "<g transform='translate(50 50)'><rect x='20' y='-5' width='20' height='10'><animateTransform attributeName='transform' type='rotate' from='0' to='90' dur='.5s' accumulate='sum' repeatCount='indefinite'/></rect></g>",
+    );
+    assert_eq!(m.turn(), 2000 * MS);
+    at(&m, 500, [50.0, 80.0]);
+    at(&m, 1000, [20.0, 50.0]);
+    at(&m, 3500, [50.0, 20.0]);
+}
+
+#[test]
+fn an_end_a_limit_and_a_rule_for_new_starts_count() {
+    let run = |name: &str, rest: &str| {
+        play(
+            name,
+            &format!("{BAR}><animate attributeName='x' from='0' to='80' {rest}/></rect>"),
+        )
+    };
+    let m = run("end", "dur='1s' end='0.5s' fill='freeze'");
+    near(&m, 250, [25.0, 50.0]);
+    near(&m, 3000, [45.0, 50.0]);
+    let m = run(
+        "end-back",
+        "dur='1s' repeatCount='indefinite' end='click;1.5s'",
+    );
+    near(&m, 1250, [25.0, 50.0]);
+    near(&m, 1600, [5.0, 50.0]);
+    let m = run("max", "dur='1s' max='0.5s' fill='freeze'");
+    near(&m, 3000, [45.0, 50.0]);
+    let m = run("min", "dur='1s' min='0.5s' fill='freeze'");
+    near(&m, 3000, [85.0, 50.0]);
+    for (rule, x, late) in [
+        ("always", 25.0, 85.0),
+        ("whenNotActive", 75.0, 45.0),
+        ("never", 75.0, 85.0),
+    ] {
+        let m = run(
+            "restart",
+            &format!("dur='1s' begin='0;0.625s;1.5s' restart='{rule}' fill='freeze'"),
+        );
+        near(&m, 875, [x, 50.0]);
+        if rule != "always" {
+            near(&m, 2000, [late, 50.0]);
+        }
+    }
+    let grows = format!("{BAR}><animate attributeName='x' by='9' accumulate='sum' {GO}/></rect>");
+    assert!(made(&page(&grows)).is_none());
+    let waits = format!("{BAR}><animate attributeName='x' to='9' end='a.end' {GO}/></rect>");
+    assert!(made(&page(&waits)).is_none());
+}
+
+#[test]
+fn an_even_pace_needs_no_times() {
+    let m = play(
+        "even",
+        &format!(
+            "{BAR}><animate attributeName='x' values='0;20;80' keyTimes='0;.9;1' calcMode='paced' {GO}/></rect>"
+        ),
+    );
+    at(&m, 100, [13.0, 50.0]);
+    at(&m, 500, [45.0, 50.0]);
+}
+
+#[test]
+fn a_path_may_have_several_pieces() {
+    let m = play(
+        "pieces",
+        &format!(
+            "<rect x='-5' y='-2' width='10' height='4'><animateMotion path='M10 10H50M50 90V50' rotate='auto' {GO}/></rect>"
+        ),
+    );
+    at(&m, 200, [26.0, 10.0]);
+    close(long(&m, 200, 10), 10.0, 0.1);
+    at(&m, 700, [50.0, 74.0]);
+    close(long(&m, 700, 74), 4.0, 0.1);
+}
+
+#[test]
+fn a_turn_along_a_path_keeps_to_it_with_an_origin_of_its_own() {
+    for origin in ["", "transform-origin:50px 50px", "transform-origin:center"] {
+        let m = play(
+            "origin",
+            &format!(
+                "<rect x='-10' y='-3' width='20' height='6' style='{origin}'><animateMotion path='M10 10H90V90' dur='2s' rotate='auto' repeatCount='indefinite'/></rect>"
+            ),
+        );
+        at(&m, 500, [50.0, 10.0]);
+        at(&m, 1500, [90.0, 50.0]);
+        close(long(&m, 1500, 50), 6.0, 0.1);
+    }
+}
+
+#[test]
+fn sums_in_css_are_worked_out() {
+    let m = play(
+        "calc",
+        &format!(
+            "<style>@keyframes k{{to{{transform:translateX(calc(var(--far) * 2 + (10px - 5px) * 4))}}}} rect{{--far:30px;animation:k calc(500ms + .5s) linear infinite;animation-delay:calc(var(--i) * -0.25s)}}</style>{BAR} style='--i:1'/>"
+        ),
+    );
+    at(&m, 300, [49.0, 50.0]);
+}
+
+#[test]
+fn rules_find_their_shapes_like_a_browser() {
+    let shown = |rule: &str| -> Vec<usize> {
+        let ids = ["one", "two", "two-b", "last"];
+        let dots = ids.iter().enumerate().map(|(i, id)| {
+            let class = if i % 2 == 0 { "d even" } else { "d" };
+            let x = 10 + 20 * i;
+            format!("<circle id='{id}' class='{class}' cx='{x}' cy='50' r='5'/>")
+        });
+        let dots: String = dots.collect();
+        let css = format!(
+            "@keyframes k{{from,to{{opacity:0}}}} @keyframes z{{to{{x:9px}}}} {rule}{{animation:k 1s infinite}} .z{{animation:z 1s infinite}}"
+        );
+        let m = play(
+            "rules",
+            &format!("<style>{css}</style><g>{dots}</g><rect class='z' width='1' height='1'/>"),
+        );
+        let hidden = |i: &usize| alpha(&m, 500, 10 + 20 * *i as u32) < 0.5;
+        (0..4).filter(hidden).collect()
+    };
+    for (rule, want) in [
+        (".d:not(.even)", vec![1, 3]),
+        (".d:not(.even):not(#last)", vec![1]),
+        (".d:not(:first-child, .even)", vec![1, 3]),
+        ("g > :is(#one, #last)", vec![0, 3]),
+        (":where(svg g) .even", vec![0, 2]),
+        ("#two ~ .d", vec![2, 3]),
+        ("#one ~ .even ~ circle", vec![3]),
+        ("svg #one ~ .d:not(.even)", vec![1, 3]),
+        ("[id^='two']", vec![1, 2]),
+        ("[id$=b]", vec![2]),
+        ("[id*=\"o\"]", vec![0, 1, 2]),
+        ("[class~=even]", vec![0, 2]),
+        ("#one, .d::before, .d:after", vec![0]),
+    ] {
+        assert_eq!(shown(rule), want, "{rule}");
+    }
+}
+
+#[test]
+fn what_is_paused_keeps_its_pose_while_the_rest_plays() {
+    let m = play(
+        "paused",
+        &format!(
+            "<style>@keyframes k{{to{{transform:translate(80px)}}}} rect{{animation:k 1s linear infinite}} .p{{animation-delay:-.5s;animation-play-state:paused}}</style><rect y='15' width='10' height='10'/><g transform='translate(0 30)'>{BAR} class='p'/></g>"
+        ),
+    );
+    for ms in [100, 600] {
+        let img = shot(&m, ms);
+        assert!(img.get_pixel(45, 80)[3] == 255 && img.get_pixel(5, 80)[3] == 0);
+    }
+    close(long(&m, 500, 20), 10.0, 0.2);
+    let all = format!("<style>{TURN} rect{{animation:t 1s infinite paused}}</style>{R}/>");
+    assert!(made(&page(&all)).is_none());
+}
+
+#[test]
+fn what_a_browser_supports_counts() {
+    let go = "rect{transform-origin:50px 50px;animation:t 1s linear infinite}";
+    let off = "rect{animation:none}";
+    for css in [
+        format!("@supports (transform: rotate(1deg)) {{ {TURN} {go} }}"),
+        format!("{TURN} {go} @supports not (display: grid) {{ {off} }}"),
+        format!("{TURN} {go} @supports (-moz-appearance: none) {{ {off} }}"),
+        format!("@supports (x:y) and (not (-ms-high-contrast:none)) {{ {TURN} {go} }}"),
+    ] {
+        let m = play(
+            "supports",
+            &format!("<style>{css}</style><rect x='70' y='45' width='20' height='10'/>"),
+        );
+        at(&m, 500, [20.0, 50.0]);
+    }
+}
+
+#[test]
+fn css_changes_the_form_of_a_path() {
+    let m = play(
+        "css-d",
+        "<style>@keyframes k{to{d:path('M40 0H60V20H40z')}} path{animation:k 1s linear infinite}</style><path d='M 0 0 H 20 V 20 H 0 z'/>",
+    );
+    at(&m, 500, [30.0, 10.0]);
+}
+
+#[test]
+fn css_filters_run_through_what_lies_between() {
+    let m = play(
+        "filter",
+        "<style>@keyframes k{to{filter:blur(8px)}} rect{animation:k 1s linear infinite}</style><rect x='30' y='30' width='40' height='40'/>",
+    );
+    let soft = [50, 500, 950].map(|ms| alpha(&m, ms, 26));
+    assert!(
+        soft[0] < 0.05 && soft[0] < soft[1] && soft[1] < soft[2],
+        "{soft:?}"
+    );
+    let m = play(
+        "glow",
+        "<style>@keyframes k{50%{filter:drop-shadow(0 0 6px #ff0000) brightness(1)}} rect{animation:k 1s linear infinite}</style><rect x='30' y='30' width='40' height='40'/>",
+    );
+    let glow = [10, 250, 500].map(|ms| shot(&m, ms).get_pixel(27, 50).0);
+    assert!(glow[0][3] < 10 && glow[1][3] > 20, "{glow:?}");
+    assert!(glow[2][0] > 250 && glow[2][3] > glow[1][3], "{glow:?}");
+}
+
+#[test]
+fn a_property_we_cannot_draw_does_not_stop_the_others() {
+    let m = play(
+        "others",
+        &format!(
+            "<style>@keyframes k{{from{{clip-path:inset(0 100% 0 0);transform:translate(0)}}to{{clip-path:inset(0);transform:translate(80px)}}}} @keyframes b{{to{{box-shadow:0 0 2px red}}}} rect{{animation:k 1s linear infinite}} g{{animation:b 3s infinite}}</style><g>{BAR}/></g>"
+        ),
+    );
+    assert_eq!(m.turn(), 1000 * MS);
+    at(&m, 500, [45.0, 50.0]);
+    let bad = [
+        "attributeName='opacity' values='1;0;1' keyTimes='0;1'",
+        "attributeName='xlink:href' values='#a;#b'",
+        "attributeName='y' to='9' keySplines='x' calcMode='spline'",
+        "values='1;0'",
+    ];
+    for bad in bad {
+        let m = play(
+            "broken-one",
+            &format!(
+                "{BAR}><animate {bad} {GO}/><animate attributeName='x' values='0;80' {GO}/></rect>"
+            ),
+        );
+        at(&m, 500, [45.0, 50.0]);
+        let waits = format!(
+            "{BAR}><animate id='a' {bad} {GO}/><animate attributeName='x' values='0;80' begin='a.begin' {GO}/></rect>"
+        );
+        assert!(made(&page(&waits)).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn single_transform_properties_and_flips_play() {
+    let shape = "<rect x='50' y='45' width='30' height='10'/>";
+    let run = |name: &str, frames: &str| {
+        play(
+            name,
+            &format!(
+                "<style>@keyframes k{{{frames}}} rect{{transform-origin:50px 50px;animation:k 1s linear infinite}}</style>{shape}"
+            ),
+        )
+    };
+    let m = run("rotate", "to{rotate:360deg}");
+    at(&m, 500, [35.0, 50.0]);
+    let m = run("move", "to{translate:20px 40px}");
+    at(&m, 500, [75.0, 70.0]);
+    let m = run("scale", "to{scale:2;opacity:1}");
+    close(long(&m, 500, 50), 45.0, 0.2);
+    let m = run(
+        "scale-turn",
+        "from{rotate:180deg;scale:1}to{rotate:180deg;scale:1.6}",
+    );
+    at(&m, 500, [30.5, 50.0]);
+    let m = run(
+        "flip",
+        "from{transform:perspective(400px) rotateY(0)}to{transform:perspective(400px) rotateY(360deg)}",
+    );
+    close(long(&m, 167, 50), 15.0, 1.0);
+    at(&m, 500, [35.0, 50.0]);
+    let m = run("flat", "to{transform:translateZ(0) rotateZ(360deg)}");
+    at(&m, 500, [35.0, 50.0]);
+}
+
+#[test]
+fn css_moves_a_shape_along_a_path() {
+    let m = play(
+        "offset",
+        "<style>@keyframes k{0%{offset-distance:0%}100%{offset-distance:100%}} rect{offset-path:path('M10 10H90V90');animation:k 2s linear infinite} .r{offset-rotate:0deg}</style><g><rect x='-10' y='-3' width='20' height='6'/></g>",
+    );
+    at(&m, 500, [50.0, 10.0]);
+    at(&m, 1500, [90.0, 50.0]);
+    close(long(&m, 1500, 50), 6.0, 0.1);
+    let m = play(
+        "offset-flat",
+        "<style>@keyframes k{to{offset-distance:100%}}</style><rect x='-10' y='-3' width='20' height='6' style=\"offset-path:path('M10 10H90V90');offset-rotate:0deg;animation:k 2s linear infinite\"/>",
+    );
+    at(&m, 1500, [90.0, 50.0]);
+    close(long(&m, 1500, 50), 20.0, 0.1);
+}
+
+#[test]
+fn a_line_with_a_length_of_its_own_is_drawn_whole() {
+    let draw = |shape: &str| {
+        play(
+            "path-length",
+            &format!(
+                "<style>@keyframes k{{to{{stroke-dashoffset:0}}}} .l{{fill:none;stroke:red;stroke-width:8;stroke-dasharray:1;stroke-dashoffset:1;animation:k 1s linear forwards}}</style>{shape}"
+            ),
+        )
+    };
+    let m = draw("<path class='l' pathLength='1' d='M0 50C20 50 80 50 100 50'/>");
+    for (ms, want) in [(250, 25.0), (500, 50.0), (3000, 100.0)] {
+        close(long(&m, ms, 50), want, 4.0);
+    }
+    let m = draw("<g><circle class='l' pathLength='1' cx='50' cy='50' r='40'/></g>");
+    let ink = |ms| {
+        let img = shot(&m, ms);
+        img.pixels().map(|p| f64::from(p[3]) / 255.0).sum::<f64>()
+    };
+    close(ink(500) / ink(3000), 0.5, 0.05);
+    let round = 2.0 * std::f64::consts::PI * 40.0 * 8.0;
+    close(ink(3000) / round, 1.0, 0.01);
+}
+
+#[test]
+fn what_stands_still_beside_a_motion_has_its_own_look() {
+    let m = play(
+        "look",
+        "<style>:root{--ink:#00ff00} @keyframes k{to{opacity:.5}} .z{animation:k 1s infinite} .a{fill:var(--ink)} rect:not(.a):not(.z){fill:#0000ff}</style><rect class='a' width='50' height='100'/><rect x='50' width='50' height='100'/><rect class='z' width='1' height='1'/>",
+    );
+    let img = shot(&m, 500);
+    assert_eq!(img.get_pixel(25, 50).0, [0, 255, 0, 255]);
+    assert_eq!(img.get_pixel(75, 50).0, [0, 0, 255, 255]);
+}
+
+#[test]
+fn springs_written_as_a_list_of_points_play() {
+    let m = play(
+        "points-ease",
+        &format!(
+            "<style>@keyframes k{{to{{transform:translate(80px)}}}} rect{{animation:k 1s linear(0, 0.75 25%, 1) infinite}}</style>{BAR}/>"
+        ),
+    );
+    at(&m, 100, [29.0, 50.0]);
+    at(&m, 800, [79.7, 50.0]);
+}
+
+fn in_one_piece(svg: &str, kind: &str) -> Option<Option<Smil>> {
+    let doc = parsed(svg).unwrap();
+    let n = doc.descendants().find(|n| n.tag_name().name() == kind)?;
+    Smil::new(n, n.id(), None, &|_| None)
+}
+
+fn ruled(css: &str, body: &str, budget: &Budget) -> bool {
+    let svg = page(body);
+    let mut all = Flat::default();
+    rules(css, 0, &mut all).is_some() && Sheet::new(&all, &parsed(&svg).unwrap(), budget).is_some()
+}
+
+#[test]
+fn turns_that_add_up_are_weighed_before_they_are_copied() {
+    let adds = |numbers: usize, turns: usize| {
+        let v = "1 ".repeat(numbers);
+        let svg = page(&format!(
+            "<animate attributeName='stroke-dasharray' values='{v};{v}' dur='1s' repeatCount='{turns}' accumulate='sum'/>"
+        ));
+        in_one_piece(&svg, "animate").unwrap().is_some()
+    };
+    assert!(adds(1000, 10) && adds(1, 200));
+    assert!(!adds(1000, 200) && !adds(1, 60_000));
+}
+
+#[test]
+fn the_values_of_all_animations_are_weighed_together() {
+    let many = |n: usize| {
+        let one = format!(
+            "{R}><animate attributeName='x' values='0;1' dur='.05s' accumulate='sum' repeatCount='100'/></rect>"
+        );
+        made(&page(&one.repeat(n))).is_some()
+    };
+    assert!(many(20));
+    assert!(!many(400));
+}
+
+#[test]
+fn a_long_value_is_not_copied_to_every_key_or_shape() {
+    let names = |n: usize| (0..n).map(|_| "1%,").collect::<String>();
+    let turn = |n: usize| {
+        format!(
+            "<style>@keyframes k{{{}2%{{transform:none}}to{{transform:{}}}}} rect{{animation:k 1s}}</style>{R}/>",
+            names(n),
+            "scaleX(1)".repeat(1000)
+        )
+    };
+    assert!(made(&page(&turn(3))).is_some());
+    assert!(made(&page(&turn(1500))).is_none());
+    let k = "@keyframes k{to{opacity:0}} .k{animation:k .1s}";
+    let go = "<rect class='k' width='9' height='9'/>";
+    let long = |n: usize| "1 ".repeat(n);
+    let fixed = |n: usize| {
+        let all = "<rect width='9' height='9'/>".repeat(9000);
+        let css = format!("{k} rect:not(b){{stroke-dasharray:{}}}", long(n));
+        page(&format!("<style>{css}</style>{go}{all}"))
+    };
+    assert!(made(&fixed(10)).is_some() && made(&fixed(300)).is_none());
+    let dashed = |n: usize| {
+        let all = "<path pathLength='1' d='M0 0H9'/>".repeat(9000);
+        let line = format!("<g stroke-dasharray='{}'>{all}</g>", long(n));
+        page(&format!("<style>{k}</style>{go}{line}"))
+    };
+    assert!(made(&dashed(10)).is_some() && made(&dashed(300)).is_none());
+}
+
+#[test]
+fn every_limit_of_a_style_sheet_holds() {
+    let calm = Budget::new(&CancellationToken::default());
+    let k = "@keyframes k{to{opacity:0}}";
+    let nested = |n: usize| {
+        format!(
+            "rect{}a{}{{animation:k 1s}}",
+            ":not(".repeat(n),
+            ")".repeat(n)
+        )
+    };
+    let inside = |n: usize| {
+        format!(
+            "{}rect{{animation:k 1s}}{}",
+            "@supports (x:y){".repeat(n),
+            "}".repeat(n)
+        )
+    };
+    let parts = |n: usize| format!("{}rect{{animation:k 1s}}", "g ".repeat(n - 1));
+    let shapes = |n: usize| format!("{R}/>").repeat(n);
+    let listed = |n: usize| format!("rect:not({}b){{animation:k 1s}}", "b,".repeat(n - 1));
+    let ok = |css: String, body: &str| ruled(&(k.to_owned() + &css), body, &calm);
+    assert!(ok(nested(3), "") && !ok(nested(4), ""));
+    assert!(ok(inside(4), "") && !ok(inside(5), ""));
+    assert!(ok(parts(3), "") && !ok(parts(4), ""));
+    assert!(ok(listed(4), &shapes(200)) && !ok(listed(4000), &shapes(200)));
+}
+
+#[test]
+fn every_limit_of_a_value_holds() {
+    let sum = |n: usize| worked_out(&format!("calc({}1s{})", "(".repeat(n), ")".repeat(n)));
+    assert!(sum(30).is_some() && sum(40).is_none());
+    let sums = |n: usize| worked_out(&"calc(1px) ".repeat(n));
+    assert!(sums(30).is_some() && sums(40).is_none());
+    let points = |n: usize| Ease::new(&format!("linear({}1)", "0.5,".repeat(n - 1)));
+    assert!(points(200).is_some() && points(300).is_none());
+    let path = |n: usize| "M0 0".to_owned() + &"L9 9L0 0".repeat(n);
+    assert!(Motion::along(&path(7000), "0").is_some() && Motion::along(&path(9000), "0").is_none());
+    let length = |n: usize| {
+        let svg = page(&format!("<path d='{}'/>", path(n)));
+        measured(parsed(&svg).unwrap().root_element().first_child().unwrap())
+    };
+    assert!(length(7000).is_some() && length(9000).is_none());
+}
+
+#[test]
+fn slow_rules_and_flips_stop_in_time() {
+    let stop = CancellationToken::default();
+    stop.cancel();
+    let one = "rect:not(g){animation:k 1s}";
+    assert!(!ruled(one, &format!("{R}/>"), &Budget::new(&stop)));
+    let deep = "<g>".repeat(60) + &format!("{R}/>").repeat(9000) + &"</g>".repeat(60);
+    let slow = ":not(y * *){fill:red}".repeat(25);
+    refused(
+        "slow not",
+        &format!(
+            "<style>@keyframes k{{to{{opacity:0}}}} rect{{animation:k 1s}} {slow}</style>{deep}"
+        ),
+    );
+    let began = Instant::now();
+    let flips = flattened(&"rotateY(60) x rotate(1) ".repeat(20_000));
+    assert!(
+        flips.starts_with("scale(0.5 1) x rotate(1) scale(0.5 1)"),
+        "{}",
+        &flips[..50]
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+    let kind = |k: &str| {
+        let svg = page(&format!(
+            "<animateTransform attributeName='transform' type='{k}' values='1;2' dur='1s'/>"
+        ));
+        in_one_piece(&svg, "animateTransform").is_some()
+    };
+    assert!(kind("scale") && !kind("rotateY(1) rotate"));
+}
+
+#[test]
+fn odd_rules_and_times_do_not_break_the_reading() {
+    let k = "@keyframes k{to{opacity:0}} rect{animation:k 1s infinite}";
+    for body in [
+        format!(
+            "<style>{k} rect[{{x:1}} rect:is(({{x:1}} ~{{x:1}} :{{x:1}} [^=]{{x:1}} é~é:not(){{x:1}}</style>{R}/>"
+        ),
+        format!(
+            "<style>@keyframes k{{to{{filter:drop-shadow( é;rotate:x;scale:;translate:none;offset-distance:é%;d:path(;transform:rotateY(1e999deg) rotate3d()}}}} rect{{animation:k 1s infinite}}</style>{R}/>"
+        ),
+        format!("{R}><animate attributeName='x' to='9' dur='1s' begin='-1e300s' end='1s'/></rect>"),
+        format!(
+            "{R}><animate attributeName='x' to='9' dur='1s' begin='-1e300s;0s;a.end' id='a'/></rect>"
+        ),
+    ] {
+        let _ = made_in_time(&page(&body));
+    }
+}
+
+const SWAP: &str = "@keyframes out{to{opacity:0}} @keyframes in{to{opacity:1}} .o{animation:out 1s forwards} .i{opacity:0}";
+const PAIR: &str = "<rect class='o' y='40' width='20' height='20'/><rect class='i' x='60' y='40' width='20' height='20'/>";
+
+#[test]
+fn an_animation_that_cannot_be_read_never_empties_the_picture() {
+    let steps = |s: &str, p: f64| Ease::new(s).unwrap().at(p);
+    close(steps("steps(4, jump-none)", 0.3), 1.0 / 3.0, 1e-9);
+    close(steps("steps(4, jump-both)", 0.3), 0.4, 1e-9);
+    assert!(Ease::new("steps(1, jump-none)").is_none());
+    for ease in [
+        "steps(4,jump-none)",
+        "steps(4,jump-both)",
+        "steps(4,sideways)",
+    ] {
+        let m = play(
+            "swap",
+            &format!("<style>{SWAP} .i{{animation:in 1s {ease} forwards}}</style>{PAIR}"),
+        );
+        assert!(
+            alpha(&m, 1000, 70) > 0.9 && alpha(&m, 1000, 10) < 0.1,
+            "{ease}"
+        );
+    }
+    for unread in [
+        "animation:in calc(1s + 1px) forwards",
+        "animation:in 1s forwards;animation-timeline:view()",
+        "animation:own 1s forwards",
+        "animation:far 1s forwards",
+        "animation:way 1s forwards",
+        "opacity:var(--o);animation:var 1s forwards",
+    ] {
+        let more = "@keyframes own{to{opacity:calc(1px + 1%)}} @keyframes far{from{transform:matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)}} @keyframes var{to{--o:1}} @keyframes way{to{offset-path:path('M0 0H9')}}";
+        let svg = page(&format!(
+            "<style>{SWAP} {more} .i{{{unread}}}</style>{PAIR}"
+        ));
+        assert!(made(&svg).is_none(), "{unread}");
+    }
+}
+
+#[test]
+fn a_smil_element_that_is_not_whole_never_empties_the_picture() {
+    let out = "<animate attributeName='opacity' to='0' dur='1s' fill='freeze'/>";
+    let body = |inner: &str| {
+        format!(
+            "<rect y='40' width='20' height='20'>{out}</rect><rect x='60' y='40' width='20' height='20' opacity='0'>{inner}</rect>"
+        )
+    };
+    for inner in [
+        "<animate attributeName='opacity' values='1;1'/>",
+        "<animate attributeName='opacity' values='1;1' dur='soon'/>",
+        "<animate attributeName='opacity' values='1;1' dur='1s' repeatCount='x' fill='freeze'/>",
+    ] {
+        let m = play("not-whole", &body(inner));
+        assert!(
+            alpha(&m, 1000, 70) > 0.9 && alpha(&m, 1000, 10) < 0.1,
+            "{inner}"
+        );
+    }
+    for inner in [
+        "<animateTransform attributeName='transform' by='9' dur='1s'/>",
+        "<set attributeName='opacity' to='1' repeatDur='2s'/>",
+    ] {
+        assert!(made(&page(&body(inner))).is_none(), "{inner}");
+    }
+}
+
+#[test]
+fn a_share_of_a_scale_is_a_factor() {
+    let area = Some([100.0, 200.0]);
+    assert_eq!(transform("scale(50%)", area).unwrap(), "scale(0.5 0.5)");
+    assert_eq!(transform("scaleY(50%)", area).unwrap(), "scale(1 0.5)");
+    assert_eq!(
+        transform("translate(50%, 50%)", area).unwrap(),
+        "translate(50 100)"
+    );
+}
+
+#[test]
+fn the_weight_of_a_rule_is_that_of_a_browser() {
+    let shape =
+        "<circle r='1'/><g/><rect id='i' class='a b' x='20' y='20' width='60' height='60'/>";
+    for (first, second, wins) in [
+        (":where(.a)", "rect", 2),
+        (":not(circle)", "rect", 2),
+        ("g ~ rect", "svg > rect", 2),
+        (":is(#i)", ".a", 1),
+        ("rect:not(#x)", "rect.a", 1),
+        (":is(.a.b)", ".a", 1),
+        (":is(circle, .a.b)", ".a", 1),
+        ("circle ~ g ~ rect", "svg > rect", 1),
+        (":not(:is(#x))", ".a.b", 1),
+    ] {
+        let css = format!("{first}{{fill:#ff0000}} {second}{{fill:#0000ff}}");
+        let m = play(
+            "weight",
+            &format!(
+                "<style>@keyframes k{{to{{opacity:.5}}}} rect{{animation:k 1s infinite}} {css}</style>{shape}"
+            ),
+        );
+        let px = shot(&m, 0).get_pixel(50, 50).0;
+        assert_eq!(px[0] > px[2], wins == 1, "{first} {second}: {px:?}");
+    }
+}
+
+#[test]
+fn a_way_along_a_path_is_read_in_every_form() {
+    let run = |frames: &str, more: &str| {
+        play(
+            "way",
+            &format!(
+                "<style>@keyframes k{{{frames}}} rect{{offset-path:path('M10 50H90');animation:k 1s linear infinite;{more}}}</style><rect x='-10' y='-2' width='20' height='4'/>"
+            ),
+        )
+    };
+    for frames in [
+        "from{offset-distance:0}to{offset-distance:100%}",
+        "from{offset-distance:0px}to{offset-distance:80px}",
+    ] {
+        at(&run(frames, ""), 500, [50.0, 50.0]);
+    }
+    let all = "to{offset-distance:100%}";
+    for (turn, high) in [
+        ("auto 90deg", 20.0),
+        ("reverse", 4.0),
+        ("0.25turn", 20.0),
+        ("90deg auto", 20.0),
+    ] {
+        let m = run(all, &format!("offset-rotate:{turn}"));
+        let img = shot(&m, 500);
+        let column = (0..100).map(|y| f64::from(img.get_pixel(50, y)[3]) / 255.0);
+        close(column.sum(), high, 0.5);
+    }
+}
+
+#[test]
+fn single_properties_that_do_not_move_count_beside_one_that_does() {
+    let run = |own: &str, frames: &str| {
+        play(
+            "own-singles",
+            &format!(
+                "<style>@keyframes k{{to{{{frames}}}}} rect{{{own};animation:k 1s linear infinite}}</style><rect width='10' height='10'/>"
+            ),
+        )
+    };
+    at(
+        &run("translate:40px 40px", "rotate:360deg"),
+        500,
+        [35.0, 35.0],
+    );
+    let m = run("scale:2", "translate:40px 0");
+    at(&m, 500, [30.0, 10.0]);
+    close(long(&m, 500, 10), 20.0, 0.2);
+    at(
+        &run(
+            "translate:40px 40px;transform:translate(10px)",
+            "opacity:.5",
+        ),
+        500,
+        [55.0, 45.0],
+    );
+}
+
+#[test]
+fn a_shadow_takes_the_colour_of_its_shape() {
+    for ink in ["currentColor", ""] {
+        let m = play(
+            "ink",
+            &format!(
+                "<style>@keyframes k{{from,to{{filter:drop-shadow(20px 0 0 {ink})}}50%{{opacity:.9}}}} rect{{color:#00ff00;animation:k 1s infinite}}</style><rect x='30' y='30' width='20' height='40'/>"
+            ),
+        );
+        let px = shot(&m, 0).get_pixel(55, 50).0;
+        assert!(px[1] > 200 && px[0] < 50, "{ink}: {px:?}");
+    }
+}
+
+#[test]
+fn a_question_about_a_selector_is_not_a_no() {
+    let turn = "@keyframes t{to{transform:translate(80px)}} rect{animation:t 1s linear infinite}";
+    let ask = "@supports selector(:not(a))";
+    let m = play("ask", &format!("<style>{ask} {{ {turn} }}</style>{BAR}/>"));
+    at(&m, 500, [45.0, 50.0]);
+}
+
+#[test]
+fn a_turning_point_in_the_keyframes_counts_only_when_it_is_the_own_one() {
+    let turns = |own: &str, there: &str| {
+        let css = format!(
+            "@keyframes k{{from{{transform-origin:{there}}}to{{transform-origin:{there};transform:rotate(360deg)}}}} .k{{transform-origin:{own};animation:k 1s}}"
+        );
         page(&format!(
-            "{R} style='transform-origin:50px 50px'><animateMotion path='M10 10H90V90' dur='1s' rotate='{rotate}'/></rect>"
+            "<style>{css}</style><rect class='k' x='45' y='65' width='10' height='10'/>"
         ))
     };
-    assert!(made(&go("auto")).is_none() && made(&go("0")).is_some());
-    let within = |rule: &str| {
+    assert!(made(&turns("50px 50px", "50px 50px")).is_some());
+    assert!(made(&turns("0 0", "50px 50px")).is_none());
+}
+
+#[test]
+fn what_changes_nothing_does_not_stop_a_picture() {
+    for css in [
+        "@keyframes k{to{--a:1;opacity:.2}}",
+        "@keyframes k{from{transform:initial}to{transform:scale(2)}}",
+        "@keyframes k{from{transform:unset}to{transform:scale(2)}}",
+        "@-webkit-keyframes k{to{opacity:.2;-webkit-animation-timing-function:ease}} @keyframes k{to{opacity:.2}}",
+    ] {
+        let svg = |more: &str| {
+            page(&format!(
+                "<style>{css} .k{{animation:k 1s{more}}}</style><rect class='k' width='9' height='9'/>"
+            ))
+        };
+        assert!(made(&svg("")).is_some(), "{css}");
+        if css.contains("--a") {
+            assert!(made(&svg(";fill-opacity:var( --a, 1)")).is_none(), "{css}");
+        }
+    }
+}
+
+#[test]
+fn what_is_added_to_a_long_list_is_weighed() {
+    let added = |numbers: usize| {
+        let one = "<rect width='9' height='9'><animate attributeName='stroke-dasharray' additive='sum' values='a(1);a(2)' dur='.1s'/></rect>";
         page(&format!(
-            "<style>{TURN} {rule}{{rect{{animation:t 1s}}}}</style>{R}/>"
+            "<g stroke-dasharray='{}'>{}</g>",
+            "1 ".repeat(numbers),
+            one.repeat(10)
         ))
     };
-    assert!(made(&within("@supports (x:y)")).is_none());
+    assert!(made(&added(10)).is_some());
+    let mut budget = Budget::new(&CancellationToken::default());
+    budget.until += Duration::from_secs(10);
+    assert!(film(added(80_000).as_bytes(), 100.0, &budget).is_none());
+    assert!(budget.goes_on(), "refused by its weight, not by the clock");
 }

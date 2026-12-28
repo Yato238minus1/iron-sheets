@@ -409,7 +409,9 @@ fn draw(
         defaults: cx.defaults,
         ..View::default()
     };
-    let ((d, player), note) = film(&job.source, view, &shared, cancel)?;
+    let ((d, player), slower) = film(&job.source, view, &shared, cancel)?;
+    let notes: Vec<String> = d.missing.iter().cloned().chain(slower).collect();
+    let note = (!notes.is_empty()).then(|| notes.join(" "));
     let zoom_ms = d.tour.as_ref().map_or(0, |t| t.transition_ms);
     let extras = |film| Extras {
         film,

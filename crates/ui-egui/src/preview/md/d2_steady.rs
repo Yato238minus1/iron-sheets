@@ -3,7 +3,7 @@ use super::d2_render::{Laid, in_sequence};
 use super::d2_tie::stroke;
 use super::diagram::{on_path, path_at, path_length};
 use super::play::eased;
-use d2_rs_core::route_label::top_left;
+use d2_rs_core::connection_icon::{endpoint_insets, label_top_left};
 use d2_rs_core::{EdgeId, Graph, LayoutResult, NodeId, Point, Rect as Frame, ShapeKind, Size};
 use egui::emath::normalized_angle;
 use egui::{Pos2, Rect, Vec2, lerp, pos2, vec2};
@@ -220,7 +220,22 @@ fn center(laid: &Laid, id: EdgeId) -> Option<Pos2> {
     let (g, r) = (&laid.graph, &laid.result);
     let l = r.edge_labels.get(&id)?;
     let line = stroke(g, id);
-    let at = top_left(r.routes.get(&id)?, l.position, line, l.percentage, l.size)?;
+    let route = r.routes.get(&id)?;
+    let icon = g.connection_icon(id).moving_footprint();
+    let round = g.edge_style(id).border_radius.and_then(|b| b.parse().ok());
+    let curve = r.route_is_curve(g, id);
+    let insets = if route.len() > 2 {
+        let (a, b) = g.endpoint_stroke_widths(id);
+        let arrows = g.edge_arrows(id);
+        endpoint_insets(line, a, b, arrows.source, arrows.target)
+    } else {
+        [0.0; 2]
+    };
+    let (place, share) = (l.position, l.percentage);
+    let round = round.unwrap_or(10.0);
+    let at = label_top_left(
+        route, place, line, share, l.size, icon, round, curve, insets,
+    )?;
     let center = pos2(at.x as f32, at.y as f32) + size(&l.size) / 2.0;
     center.is_finite().then_some(center)
 }

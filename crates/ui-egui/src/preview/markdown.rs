@@ -40,6 +40,9 @@ mod d2_ends;
 #[path = "md/d2_export.rs"]
 mod d2_export;
 #[cfg(feature = "d2")]
+#[path = "md/d2_features.rs"]
+mod d2_features;
+#[cfg(feature = "d2")]
 #[path = "md/d2_files.rs"]
 mod d2_files;
 #[cfg(feature = "d2")]
