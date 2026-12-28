@@ -1,10 +1,10 @@
-use super::mermaid::{DiagramText, Edge, Flow, Job, Label, Link, Motion, Rendered};
+use super::mermaid::{DiagramText, Edge, Job, Label, Link, Rendered, Syntax};
 use egui::{ColorImage, Rect, pos2};
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-const VERSION: &str = "iron-sheets-mermaid-8 merman-0.13.1";
+const VERSION: &str = "iron-sheets-mermaid-9 merman-0.13.1";
 const MAX_FILES: usize = 400;
 const MAX_BYTES: u64 = 200 << 20;
 
@@ -17,9 +17,7 @@ pub fn set_dir(dir: PathBuf) {
 fn file(dir: &Path, job: &Job) -> PathBuf {
     let key = rustc_hash::FxBuildHasher.hash_one((
         VERSION,
-        job.syntax,
         &job.source,
-        &job.board,
         job.dark,
         job.w_pts.to_bits(),
         job.ppp.to_bits(),
@@ -28,12 +26,13 @@ fn file(dir: &Path, job: &Job) -> PathBuf {
 }
 
 pub fn load(job: &Job) -> Option<Rendered> {
-    load_from(DIR.get()?, job)
+    let dir = DIR.get().filter(|_| job.syntax == Syntax::Mermaid)?;
+    load_from(dir, job)
 }
 
 pub fn store(job: &Job, r: &Rendered) {
     let Some(dir) = DIR.get() else { return };
-    if job.px_w.is_some() {
+    if job.px_w.is_some() || job.syntax != Syntax::Mermaid {
         return;
     }
     let (dir, job, r) = (
@@ -43,6 +42,7 @@ pub fn store(job: &Job, r: &Rendered) {
             dims: r.dims,
             image: r.image.clone(),
             text: r.text.clone(),
+            extras: Default::default(),
         },
     );
     let _ = std::thread::Builder::new()
@@ -70,7 +70,7 @@ fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
         let shape = if r.u8()? == 1 { Some(r.rect()?) } else { None };
         let link = match r.u8()? {
             1 => Some(Link::Url(r.str()?)),
-            2 => Some(Link::Note(r.str()?)),
+            2 => Some(Link::Note(r.str()?, None)),
             _ => None,
         };
         let node = if r.u8()? == 1 { Some(r.str()?) } else { None };
@@ -83,6 +83,7 @@ fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
             shape,
             node,
             edge,
+            line: None,
         });
     }
     let n = r.u32()? as usize;
@@ -94,50 +95,12 @@ fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
         for _ in 0..k {
             points.push(pos2(r.f32()?, r.f32()?));
         }
-        edges.push(Edge { from, to, points });
-    }
-    let n = r.u32()? as usize;
-    let mut flows = Vec::with_capacity(n.min(1024));
-    for _ in 0..n {
-        let k = r.u32()? as usize;
-        let mut points = Vec::with_capacity(k.min(4096));
-        for _ in 0..k {
-            points.push(pos2(r.f32()?, r.f32()?));
-        }
-        let [cr, cg, cb, ca] = r.take::<4>()?;
-        flows.push(Flow {
+        edges.push(Edge {
+            from,
+            to,
             points,
-            color: egui::Color32::from_rgba_premultiplied(cr, cg, cb, ca),
-            width: r.f32()?,
-            dash: [r.f32()?, r.f32()?],
-            speed: r.f32()?,
+            at: None,
         });
-    }
-    let n = r.u32()? as usize;
-    let mut motions = Vec::with_capacity(n.min(1024));
-    for _ in 0..n {
-        let mut pts = || -> Option<Vec<egui::Pos2>> {
-            let k = r.u32()? as usize;
-            let mut v = Vec::with_capacity(k.min(4096));
-            for _ in 0..k {
-                v.push(pos2(r.f32()?, r.f32()?));
-            }
-            Some(v)
-        };
-        let (route, shape) = (pts()?, pts()?);
-        let [cr, cg, cb, ca] = r.take::<4>()?;
-        motions.push(Motion {
-            route,
-            shape,
-            color: egui::Color32::from_rgba_premultiplied(cr, cg, cb, ca),
-            travel: r.f32()?,
-            period: r.f32()?,
-        });
-    }
-    let n = r.u32()? as usize;
-    let mut boards = Vec::with_capacity(n.min(1024));
-    for _ in 0..n {
-        boards.push(r.str()?);
     }
     let n = r.u32()? as usize;
     let mut notes = Vec::with_capacity(n.min(1024));
@@ -158,11 +121,10 @@ fn load_from(dir: &Path, job: &Job) -> Option<Rendered> {
             size,
             labels,
             edges,
-            flows,
-            motions,
-            boards,
             notes,
+            ..Default::default()
         }),
+        extras: Default::default(),
     })
 }
 
@@ -199,11 +161,11 @@ fn store_to(dir: &Path, job: &Job, r: &Rendered) -> Option<()> {
                 b.push(1);
                 put_str(&mut b, u);
             }
-            Some(Link::Note(n)) => {
+            Some(Link::Note(n, _)) => {
                 b.push(2);
                 put_str(&mut b, n);
             }
-            None => b.push(0),
+            Some(Link::Board(_)) | None => b.push(0),
         }
         match &l.node {
             Some(n) => {
@@ -227,36 +189,9 @@ fn store_to(dir: &Path, job: &Job, r: &Rendered) -> Option<()> {
             put_f32(&mut b, p.y);
         }
     }
-    b.extend_from_slice(&(r.text.flows.len() as u32).to_le_bytes());
-    for f in &r.text.flows {
-        b.extend_from_slice(&(f.points.len() as u32).to_le_bytes());
-        for p in &f.points {
-            put_f32(&mut b, p.x);
-            put_f32(&mut b, p.y);
-        }
-        b.extend_from_slice(&f.color.to_array());
-        for v in [f.width, f.dash[0], f.dash[1], f.speed] {
-            put_f32(&mut b, v);
-        }
-    }
-    b.extend_from_slice(&(r.text.motions.len() as u32).to_le_bytes());
-    for m in &r.text.motions {
-        for pts in [&m.route, &m.shape] {
-            b.extend_from_slice(&(pts.len() as u32).to_le_bytes());
-            for p in pts {
-                put_f32(&mut b, p.x);
-                put_f32(&mut b, p.y);
-            }
-        }
-        b.extend_from_slice(&m.color.to_array());
-        put_f32(&mut b, m.travel);
-        put_f32(&mut b, m.period);
-    }
-    for list in [&r.text.boards, &r.text.notes] {
-        b.extend_from_slice(&(list.len() as u32).to_le_bytes());
-        for s in list {
-            put_str(&mut b, s);
-        }
+    b.extend_from_slice(&(r.text.notes.len() as u32).to_le_bytes());
+    for s in &r.text.notes {
+        put_str(&mut b, s);
     }
     let [w, h] = r.image.resolution();
     let rgba: Vec<u8> = r
@@ -391,6 +326,7 @@ mod tests {
             ppp: 2.0,
             px_w: None,
             board: String::new(),
+            context: Default::default(),
         };
         assert!(load_from(&dir, &job).is_none());
         let r = super::super::mermaid_render::render(&job).expect("renders");
@@ -445,28 +381,6 @@ mod tests {
             )
             .is_none()
         );
-        #[cfg(feature = "d2")]
-        {
-            let d2 = Job {
-                syntax: super::super::mermaid::Syntax::D2,
-                source: "a -> b: {style.animated: true}\nb -> c: {icon.style.animated: 2/s}\nlayers: { x: { c } }\n".into(),
-                ..job.clone()
-            };
-            let r = super::super::mermaid_render::render(&d2).expect("renders");
-            store_to(&dir, &d2, &r).expect("stored");
-            let c = load_from(&dir, &d2).expect("cached");
-            assert!(!r.text.flows.is_empty() && c.text.flows == r.text.flows);
-            assert!(!r.text.motions.is_empty() && c.text.motions == r.text.motions);
-            assert_eq!(c.text.boards, ["layers.x"]);
-            let other = Job {
-                board: "layers.x".into(),
-                ..d2
-            };
-            assert!(
-                load_from(&dir, &other).is_none(),
-                "the board is part of the key"
-            );
-        }
         let f = file(&dir, &job);
         let bytes = std::fs::read(&f).expect("file");
         std::fs::write(&f, &bytes[..bytes.len() / 2]).expect("truncate");

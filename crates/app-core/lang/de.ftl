@@ -57,6 +57,19 @@ n-more-lines-2 =
 
 target-loading = » { $target } (wird geladen)
 
+## crates/ui-egui/src/preview/md/play.rs
+
+board-n-of-count = Ansicht { $n } von { $count }
+next-board = Nächste Ansicht
+not-animated-error = Nicht animiert: { $error }
+pause = Anhalten
+paused-because-drawing-it-takes-too = Angehalten, weil das Zeichnen zu lange dauert
+play-the-boards = Ansichten abspielen
+position = Position
+previous-board = Vorherige Ansicht
+the-drawing-library-crashed = die Zeichenbibliothek ist abgestürzt
+the-drawing-thread-did-not-start = der Zeichen-Thread ist nicht gestartet
+
 ## crates/ui-egui/src/settings.rs
 
 reset-every-option-and-shortcut-to-3 = Alle Optionen und Tastenkürzel auf den Standard zurücksetzen und die eigenen Werte dieses Arbeitsbereichs löschen? Das lässt sich nicht rückgängig machen.
@@ -1724,12 +1737,42 @@ full-width = Volle Breite
 fullscreen = Vollbild
 image = Bild
 main-board = Hauptansicht
-next-board = Nächste Ansicht
 open-in-new-window = In neuem Fenster öffnen
-previous-board = Vorherige Ansicht
 rendered-as-name = Dargestellt als { $name }
 show-in-source = Im Quelltext zeigen
 updating-preview = Vorschau wird aktualisiert …
+
+## crates/ui-egui/src/preview/md/d2_files.rs
+
+the-workspace-folders-have-no-such = die Arbeitsbereichsordner haben keine solche Datei, oder sie ist größer als 1 MB
+
+## crates/ui-egui/src/preview/md/d2_limits.rs
+
+a-formula-in-the-diagram-is = eine Formel im Diagramm ist zu tief verschachtelt
+a-text-in-the-diagram-has = ein Text im Diagramm hat zu viele ineinander liegende Zitate oder Listen
+a-text-in-the-diagram-is = ein Text im Diagramm ist länger als 8 kB, 1000 Zeilen oder 20000 Tabellenzellen
+a-text-with-variables-cannot-itself = ein Text mit Variablen kann nicht selbst in einer Variable stehen
+a-text-with-variables-in-an = ein Text mit Variablen in einer importierten Datei kann nicht zu mehreren Formen oder Verbindungen gehören
+the-diagram-has-too-many-or = das Diagramm hat zu viele oder zu lange Namen
+the-diagram-is-nested-too-deeply = das Diagramm ist zu tief verschachtelt
+the-texts-and-tables-in-the = die Texte und Tabellen im Diagramm sind zusammen länger als 32 kB
+
+## crates/ui-egui/src/preview/md/d2_picture.rs
+
+drawing-it-takes-too-long = das Zeichnen dauert zu lange
+only-one-board-is-shown-without = Nur eine Ansicht ist zu sehen, ohne die Animation: { $error }
+the-boards-change-without-a-transition = Die Ansichten wechseln ohne Übergang: { $error }
+there-is-nothing-to-draw = es gibt nichts zu zeichnen
+
+## crates/ui-egui/src/preview/md/d2_render.rs
+
+a-diagram-can-import-64-files = ein Diagramm kann höchstens 64 Dateien importieren
+the-imported-files-are-larger-than = die importierten Dateien sind zusammen größer als 1 MB
+there-is-no-theme-id = es gibt kein Farbschema { $id }
+
+## crates/ui-egui/src/preview/md/d2_scene.rs
+
+the-diagram-is-too-large = das Diagramm ist zu groß
 
 ## crates/ui-egui/src/preview/md/diagram.rs
 

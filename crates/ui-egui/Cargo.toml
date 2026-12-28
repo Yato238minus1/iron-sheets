@@ -48,8 +48,8 @@ excalidraw = ["iron-sheets-core/excalidraw", "iron-sheets-md/excalidraw", "dep:r
 codehl = ["iron-sheets-app-core/codehl", "dep:syntect", "dep:two-face"]
 # Mermaid diagrams as images (merman, rasterised by resvg).
 mermaid = ["iron-sheets-app-core/mermaid", "dep:merman", "dep:resvg", "dep:serde_json"]
-# D2 diagrams (d2-rs, MPL-2.0, +24-29 MB, Rust >= 1.98.1) through the Mermaid render pipeline. Off by default.
-d2 = ["mermaid", "iron-sheets-app-core/d2", "dep:d2-rs-core", "dep:d2-rs-language", "dep:d2-rs-layout", "dep:d2-rs-render", "dep:d2-rs-text"]
+# D2 diagrams (d2-rs, MPL-2.0, ELK part EPL-2.0, about +35 MB, Rust >= 1.98.1), drawn by its own scene renderer. Off by default.
+d2 = ["mermaid", "iron-sheets-app-core/d2", "dep:d2-rs-core", "dep:d2-rs-export", "dep:d2-rs-language", "dep:d2-rs-layout", "dep:d2-rs-math", "dep:d2-rs-raster", "dep:d2-rs-render", "dep:d2-rs-scene", "dep:d2-rs-scenebuild", "dep:d2-rs-tala", "dep:d2-rs-target", "dep:d2-rs-text", "dep:subsetter", "dep:write-fonts"]
 # Browser tabs, the page in a separate helper window process (the app binary in helper mode); this crate links no WebKit.
 webview = ["iron-sheets-app-core/webview", "dep:wry"]
 # Shared notes: the "Shared notes" panel (sessions, tickets, join field).
@@ -104,17 +104,28 @@ merman = { version = "=0.13.1", default-features = false, features = [
     "parity-svg",
 ], optional = true }
 serde_json = { workspace = true, optional = true }
-# D2 diagrams (feature `d2`): parser/compiler, ELK/dagre/TALA layout, SVG target, bundled fonts; versions pinned together.
+# D2 diagrams (feature `d2`): parser/compiler, ELK/dagre/TALA layout, scene renderer, bundled fonts; versions pinned together.
 d2-rs-core = { version = "=0.1.14", optional = true }
+d2-rs-export = { version = "=0.1.14", optional = true }
 d2-rs-language = { version = "=0.1.14", optional = true }
 d2-rs-layout = { version = "=0.1.14", optional = true }
+d2-rs-math = { version = "=0.1.14", optional = true }
+d2-rs-raster = { version = "=0.1.14", optional = true }
 d2-rs-render = { version = "=0.1.14", optional = true }
+d2-rs-scene = { version = "=0.1.14", optional = true }
+d2-rs-scenebuild = { version = "=0.1.14", optional = true }
+d2-rs-tala = { version = "=0.1.14", optional = true }
+d2-rs-target = { version = "=0.1.14", optional = true }
 d2-rs-text = { version = "=0.1.14", optional = true }
+# System fonts in D2 diagrams, cut down to the characters in use; the versions typst-pdf pulls in.
+subsetter = { version = "0.2.6", optional = true }
+write-fonts = { version = "0.48.1", features = ["read"], optional = true }
 resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }
 # Pure-Rust PDF rasterizer (matches typst-render's hayro version; embeds the 14 standard PDF fonts).
 hayro = { version = "0.7.1", default-features = false, features = ["embed-fonts"], optional = true }
 
 [dev-dependencies]
+tempfile = "3"
 unicode-script = "0.5"
 # Only for `examples/mksyntax.rs` (builds optional syntax dumps).
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "yaml-load", "dump-create"] }

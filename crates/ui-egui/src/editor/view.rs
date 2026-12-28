@@ -3392,7 +3392,7 @@ fn lay_out(
 fn look_env<'a>(
     ui: &Ui,
     env: &'a Env<'a>,
-    index: &'a parking_lot::RwLock<iron_sheets_core::index::Index>,
+    index: &'a Arc<parking_lot::RwLock<iron_sheets_core::index::Index>>,
     sel: &Selections,
     has_focus: bool,
     images: &'a mut ImageCache,

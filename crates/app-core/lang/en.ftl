@@ -2292,17 +2292,47 @@ document-not-loaded = Document not loaded
 full-width = Full width
 fullscreen = Fullscreen
 image = Image
-main-board = Main board
-next-board = Next board
 open-in-new-window = Open in new window
-previous-board = Previous board
 rendered-as-name = Rendered as { $name }
 show-in-source = Show in source
 updating-preview = Updating preview…
 
+## crates/ui-egui/src/preview/md/d2_files.rs
+
+the-workspace-folders-have-no-such = the workspace folders have no such file, or it is larger than 1 MB
+
+## crates/ui-egui/src/preview/md/d2_limits.rs
+
+a-formula-in-the-diagram-is = a formula in the diagram is nested too deeply
+a-text-in-the-diagram-has = a text in the diagram has too many quotes or lists in each other
+a-text-in-the-diagram-is = a text in the diagram is longer than 8 kB, 1000 lines or 20000 table cells
+a-text-with-variables-cannot-itself = a text with variables cannot itself stand in a variable
+a-text-with-variables-in-an = a text with variables in an imported file cannot belong to several shapes or connections
+the-diagram-has-too-many-or = the diagram has too many or too long names
+the-diagram-is-nested-too-deeply = the diagram is nested too deeply
+the-texts-and-tables-in-the = the texts and tables in the diagram are longer than 32 kB in all
+
+## crates/ui-egui/src/preview/md/d2_picture.rs
+
+drawing-it-takes-too-long = drawing it takes too long
+only-one-board-is-shown-without = Only one board is shown, without the animation: { $error }
+the-boards-change-without-a-transition = The boards change without a transition: { $error }
+there-is-nothing-to-draw = there is nothing to draw
+
+## crates/ui-egui/src/preview/md/d2_render.rs
+
+a-diagram-can-import-64-files = a diagram can import 64 files at most
+the-imported-files-are-larger-than = the imported files are larger than 1 MB in all
+there-is-no-theme-id = there is no theme { $id }
+
+## crates/ui-egui/src/preview/md/d2_scene.rs
+
+the-diagram-is-too-large = the diagram is too large
+
 ## crates/ui-egui/src/preview/md/diagram.rs
 
 diagram = Diagram
+main-board = Main board
 
 ## crates/ui-egui/src/preview/md/embed.rs
 
@@ -2345,6 +2375,19 @@ d2-is-not-built-in-cargo = D2 is not built in (cargo feature `d2`)
 ## crates/ui-egui/src/preview/md/mermaid_svg.rs
 
 no-diagram = no diagram
+
+## crates/ui-egui/src/preview/md/play.rs
+
+board-n-of-count = Board { $n } of { $count }
+next-board = Next board
+not-animated-error = Not animated: { $error }
+pause = Pause
+paused-because-drawing-it-takes-too = Paused, because drawing it takes too long
+play-the-boards = Play the boards
+position = Position
+previous-board = Previous board
+the-drawing-library-crashed = the drawing library crashed
+the-drawing-thread-did-not-start = the drawing thread did not start
 
 ## crates/ui-egui/src/preview/md/remote.rs
 

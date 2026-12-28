@@ -456,6 +456,8 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.d2-rs-elk]
 opt-level = "s"
+[profile.release.package.d2-rs-export]
+opt-level = "s"
 [profile.release.package.d2-rs-fontface]
 opt-level = "s"
 [profile.release.package.d2-rs-goflate]
@@ -470,9 +472,13 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.d2-rs-rustybuzz]
 opt-level = "s"
+[profile.release.package.d2-rs-scenebuild]
+opt-level = "s"
 [profile.release.package.d2-rs-sketch]
 opt-level = "s"
 [profile.release.package.d2-rs-tala]
+opt-level = "s"
+[profile.release.package.d2-rs-target]
 opt-level = "s"
 [profile.release.package.d2-rs-text]
 opt-level = "s"

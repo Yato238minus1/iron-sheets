@@ -59,7 +59,7 @@ pub(super) enum Look {
     Waiting(Vec2),
     Math(Arc<MathBitmap>, Vec2, Option<Arc<str>>, bool),
     Image(PathBuf, Vec2),
-    Diagram(PathBuf, Vec2, bool),
+    Diagram(PathBuf, Vec2, bool, (u64, f32), Vec<(String, RemoteLook)>),
     #[cfg(feature = "pdf-view")]
     Pdf {
         path: PathBuf,
@@ -85,7 +85,9 @@ impl PartialEq for Look {
                 a.key == b.key && s == t && e == f && p == q
             }
             (Look::Image(a, s), Look::Image(b, t)) => a == b && s == t,
-            (Look::Diagram(a, s, p), Look::Diagram(b, t, q)) => a == b && s == t && p == q,
+            (Look::Diagram(a, s, p, k, m), Look::Diagram(b, t, q, l, n)) => {
+                a == b && s == t && p == q && k == l && m == n
+            }
             #[cfg(feature = "pdf-view")]
             (
                 Look::Pdf {
@@ -131,7 +133,7 @@ impl Look {
             | Look::Math(_, s, ..)
             | Look::Image(_, s)
             | Look::Remote(_, s)
-            | Look::Diagram(_, s, _) => Some(s.y + 2.0 * PAD),
+            | Look::Diagram(_, s, ..) => Some(s.y + 2.0 * PAD),
             #[cfg(feature = "pdf-view")]
             Look::Pdf { size, .. } => Some(size.y + 2.0 * PAD),
             Look::Embed(h) => Some(h + 2.0 * PAD),
@@ -224,7 +226,7 @@ pub(super) struct LookEnv<'a> {
     pub images: &'a mut ImageCache,
     #[cfg(feature = "pdf-view")]
     pub pdf: &'a mut crate::pdf::PdfPreview,
-    pub index: &'a parking_lot::RwLock<iron_sheets_core::index::Index>,
+    pub index: &'a Arc<parking_lot::RwLock<iron_sheets_core::index::Index>>,
     pub note: &'a Path,
     pub style: &'a EditorStyle,
     pub ppp: f32,
@@ -434,7 +436,9 @@ impl Live {
             Look::Math(_, size, ..) => Some(right_of(
                 rect.left() + ((rect.width() - size.x) / 2.0).max(0.0) + size.x,
             )),
-            Look::Diagram(_, size, _) => Some(right_of(rect.left() + size.x)),
+            Look::Diagram(_, size, _, (_, bar), _) => {
+                Some(right_of(rect.left() + size.x) + egui::vec2(0.0, *bar))
+            }
             #[cfg(feature = "pdf-view")]
             Look::Pdf { size, .. } => Some(right_of(rect.left() + size.x)),
             Look::Table(t) => Some(egui::pos2(
@@ -781,11 +785,11 @@ impl Live {
                 }
                 continue;
             }
-            let image = matches!(b.kind, BlockKind::Image { .. });
+            let image = matches!(b.kind, BlockKind::Image { .. } | BlockKind::Code { .. });
             if self.looks.get(key).is_some_and(|l| {
                 let busy = matches!(
                     l,
-                    Look::Waiting(_) | Look::Diagram(_, _, true) | Look::Math(.., true)
+                    Look::Waiting(_) | Look::Diagram(_, _, true, ..) | Look::Math(.., true)
                 );
                 #[cfg(feature = "pdf-view")]
                 let busy = busy || matches!(l, Look::Pdf { pending: true, .. });
@@ -801,11 +805,15 @@ impl Live {
                 BlockKind::Code { .. } if env.mermaid.any() && !self.source => {
                     match mermaid_source(text, b, env.mermaid) {
                         Some((syntax, src)) => {
-                            let nth = self.blocks[..i + j]
+                            let first = self.blocks.iter().position(|x| x.1 == *key);
+                            let nth = self.blocks[..first.unwrap_or(i + j)]
                                 .iter()
                                 .filter(|x| mermaid_source(text, &x.0, env.mermaid).is_some())
                                 .count();
-                            mermaid_look(syntax, src, nth, env)
+                            let look = mermaid_look(syntax, src, (nth, self.row_h), env);
+                            self.image_gen
+                                .insert(*key, (self.index_gen, env.images.look_rev()));
+                            look
                         }
                         None => continue,
                     }
@@ -1127,20 +1135,48 @@ impl Live {
                 p.remote.extend(remote::paint(ui, r, id, shown, p.note));
                 None
             }
-            (_, Some(Look::Diagram(path, size, pending))) => {
-                let r = Rect::from_min_size(left, *size);
-                let tex = p.images.tiles(path);
+            (_, Some(Look::Diagram(path, size, pending, (slot, bar), missing))) => {
+                let mut all = Rect::from_min_size(left, *size);
+                all.max.y -= self.row_h * missing.len() as f32;
+                let r = all.with_min_y(all.min.y + bar);
+                let mut tex = p.images.tiles(path);
+                if ui.clip_rect().intersects(r) {
+                    let px = r.width() * ui.ctx().pixels_per_point();
+                    tex = p.images.play((*slot, 0), path, tex, px, ui.ctx());
+                }
+                let state = p.images.bar(*slot, path).filter(|_| *bar > 0.0);
+                if let Some(state) = state {
+                    let v = ui.visuals();
+                    let look = crate::preview::markdown::play::Look {
+                        text: v.text_color(),
+                        fill: v.weak_text_color(),
+                    };
+                    let row = all.with_max_y(r.min.y);
+                    let row = row.with_max_x(row.max.x.max(row.min.x + bar * 6.0));
+                    let id = ui.scope_id().with(("live-diagram", start));
+                    let mut hits = Vec::new();
+                    let act =
+                        crate::preview::markdown::play::bar(ui, row, &state, id, &look, &mut hits);
+                    if let Some(a) = act {
+                        p.images.act(*slot, &state, a);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                for (k, (url, look)) in missing.iter().enumerate() {
+                    let row = Rect::from_min_size(
+                        all.left_bottom() + egui::vec2(0.0, self.row_h * k as f32),
+                        egui::vec2(rect.width(), self.row_h),
+                    );
+                    let id = ui.scope_id().with(("live-diagram-picture", start, k));
+                    p.remote
+                        .extend(remote::line(ui, row, id, (look, url), p.note));
+                }
                 let texts = p.images.texts(path);
-                let note = texts
-                    .as_ref()
-                    .and_then(|t| mermaid::incomplete_msg(&t.notes));
+                let note = texts.as_ref().and_then(|t| mermaid::incomplete_msg(t));
                 match &tex {
                     Some(t) => {
                         t.paint(p.painter, r);
                         p.painted += 1;
-                        if let Some(t) = &texts {
-                            crate::preview::markdown::paint_flows(p.painter, r, t);
-                        }
                         if note.is_some() {
                             crate::preview::markdown::error_badge(p.painter, r, self.row_h);
                         }
@@ -1149,7 +1185,7 @@ impl Live {
                         p.painter.rect_filled(r, 4.0, p.placeholder);
                     }
                 }
-                p.waiting |= *pending || tex.is_none();
+                p.waiting = true;
                 if *pending {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(100));
@@ -1965,23 +2001,41 @@ fn image_look(src: &str, alt: &str, wiki: bool, key: u64, env: &mut LookEnv<'_>)
     })
 }
 
-fn mermaid_look(syntax: mermaid::Syntax, src: &str, nth: usize, env: &mut LookEnv<'_>) -> Look {
+fn mermaid_look(
+    syntax: mermaid::Syntax,
+    src: &str,
+    (nth, row_h): (usize, f32),
+    env: &mut LookEnv<'_>,
+) -> Look {
     let (dark, ppp) = (env.ctx.global_style().visuals.dark_mode, env.ppp);
     let scale = mermaid::scale(env.style.font_id.size);
-    let (key, job) = mermaid::job(syntax, (src, ""), dark, env.width, ppp, scale);
     let slot = std::hash::BuildHasher::hash_one(
         &rustc_hash::FxBuildHasher,
         ("live", env.note, env.tab, nth),
     );
-    let m = env.images.mermaid(&key, slot, env.mermaid_hold, || job);
+    let m = env.images.diagram(
+        slot,
+        env.mermaid_hold,
+        (syntax, src),
+        (env.note, env.index),
+        (dark, env.width, ppp, scale),
+    );
+    let bar = match env.images.bar(slot, &m.path) {
+        Some(_) => env.style.font_id.size * crate::preview::markdown::layout::BOARD_BAR,
+        None => 0.0,
+    };
+    let missing = env.images.missing(slot, env.note);
+    let below = row_h * missing.len() as f32;
     match (m.err, m.info) {
         (Some(e), _) | (None, ImgInfo::Failed(e)) => {
             Look::Failed(Arc::from(mermaid::failed_msg(syntax, &e)))
         }
         (None, ImgInfo::Known(dims)) => Look::Diagram(
             m.path,
-            mermaid::shown_size(dims, env.width, scale),
+            mermaid::shown_size(dims, env.width, scale) + egui::vec2(0.0, bar + below),
             m.pending,
+            (slot, bar),
+            missing,
         ),
         (None, ImgInfo::Unknown) => Look::Waiting(egui::vec2(env.width.min(200.0), 80.0)),
     }

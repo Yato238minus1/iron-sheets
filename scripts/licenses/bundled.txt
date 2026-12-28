@@ -507,3 +507,14 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+=== Code inside the d2-rs crates 0.1.14 under other licenses than their own MPL-2.0 (feature `d2`)
+
+go-quantize, median cut (d2-rs-export, src/gif_quantize.rs): Copyright Eric Pauley, BSD-3-Clause, text as in
+[std:BSD-3-Clause].
+
+V8, fdlibm trigonometry (d2-rs-elk, src/js_trig.rs): Copyright 2014, the V8 project authors, BSD-3-Clause, text as in
+[std:BSD-3-Clause].
+
+Eclipse Layout Kernel by way of elk-go (d2-rs-elk, 38 source files): Copyright Kiel University and others, Copyright 2026
+The elk-go Authors, EPL-2.0 (https://www.eclipse.org/legal/epl-2.0). Source: https://crates.io/crates/d2-rs-elk.

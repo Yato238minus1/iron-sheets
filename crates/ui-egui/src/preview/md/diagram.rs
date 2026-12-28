@@ -1,15 +1,17 @@
 use super::images::ImageCache;
 use super::layout::{LinkAction, LinkSpan, TextBox, layout_job};
-use super::mermaid::{DiagramText, Flow, Label, Link, Motion};
+use super::mermaid::{DiagramText, Label, Link, Spot};
+use super::play::{self, Act, BarState};
+use super::remote::{self, RemoteLook};
 use super::select::{Pos, Sel, seg_range, sel_rects, slice_text, word_range};
-use crate::aux_window::AuxSpec;
+use crate::aux_window::{self, AuxSpec};
 use crate::command::Command;
 use crate::tiles::Tiled;
 use crate::viewer::{self, Shared, View};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Color32, Context, FontId, Id, PointerButton, Pos2, Rect, Response, TextureHandle, Ui, Vec2,
-    vec2,
+    Color32, Context, FontId, Id, PointerButton, Pos2, Rect, Response, Sense, TextureHandle, Ui,
+    Vec2, vec2,
 };
 use iron_sheets_app_core::i18n::tr;
 use iron_sheets_md::model::LinkTarget;
@@ -38,23 +40,11 @@ pub fn label_box(ctx: &Context, l: &Label, scale: f32) -> (Pos2, TextBox) {
         g = layout(l.size * scale * (target / w).clamp(0.5, 2.0));
     }
     let pos = l.rect.center() * scale - g.size() / 2.0;
-    let links = l.link.iter().map(|k| {
-        let (action, tip) = match k {
-            Link::Url(u) => (LinkAction::Target(LinkTarget::Url(u.clone())), u.clone()),
-            Link::Note(n) => (
-                LinkAction::Target(LinkTarget::Wiki {
-                    note: n.clone(),
-                    heading: None,
-                    block: None,
-                }),
-                n.clone(),
-            ),
-        };
-        LinkSpan {
+    let links = l.link.iter().filter_map(|k| {
+        Some(LinkSpan {
             chars: 0..l.text.chars().count(),
-            action,
-            tip,
-        }
+            ..link_span(k)?
+        })
     });
     (
         pos,
@@ -66,6 +56,77 @@ pub fn label_box(ctx: &Context, l: &Label, scale: f32) -> (Pos2, TextBox) {
             objs: vec![],
         },
     )
+}
+
+pub fn link_span(l: &Link) -> Option<LinkSpan> {
+    let (target, tip) = match l {
+        Link::Url(u) => (LinkTarget::Url(u.clone()), u.clone()),
+        Link::Note(note, heading) => (
+            LinkTarget::Wiki {
+                note: note.clone(),
+                heading: heading.clone(),
+                block: None,
+            },
+            match heading {
+                Some(h) => format!("{note}#{h}"),
+                None => note.clone(),
+            },
+        ),
+        Link::Board(_) => return None,
+    };
+    Some(LinkSpan {
+        chars: 0..0,
+        action: LinkAction::Target(target),
+        tip,
+    })
+}
+
+pub fn scaled_spots(t: &DiagramText, scale: f32) -> Vec<Spot> {
+    let at = |p: Pos2| (p.to_vec2() * scale).to_pos2();
+    t.spots
+        .iter()
+        .map(|s| Spot {
+            rect: Rect::from_min_max(at(s.rect.min), at(s.rect.max)),
+            route: s.route.iter().map(|p| at(*p)).collect(),
+            ..s.clone()
+        })
+        .collect()
+}
+
+pub fn spot_at(spots: &[Spot], p: Pos2, near: f32, on_text: bool) -> Option<usize> {
+    let line = spots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !on_text && s.route.len() > 1)
+        .map(|(k, s)| (near_path(&s.route, p), k))
+        .filter(|(d, _)| *d <= near)
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    line.map(|(_, k)| k).or_else(|| {
+        spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.route.is_empty() && s.rect.contains(p))
+            .min_by(|a, b| a.1.rect.area().total_cmp(&b.1.rect.area()))
+            .map(|(k, _)| k)
+    })
+}
+
+pub fn spot_tip(s: &Spot) -> Option<String> {
+    let link = match &s.link {
+        Some(Link::Board(b)) if b.is_empty() => Some(tr("Main board").to_string()),
+        Some(Link::Board(b)) => Some(b.clone()),
+        l => l.as_ref().and_then(link_span).map(|l| l.tip),
+    };
+    let tip = Some(s.tip.clone()).filter(|t| !t.is_empty());
+    match (tip, link) {
+        (Some(t), Some(l)) => Some(format!("{t}\n{l}")),
+        (t, l) => t.or(l),
+    }
+}
+
+pub fn portal(rect: Rect, size: Vec2) -> Rect {
+    let k = |p: Pos2| Pos2::new(p.x / size.x.max(1.0), p.y / size.y.max(1.0));
+    Rect::from_min_max(k(rect.min), k(rect.max))
 }
 
 pub fn label_boxes(ctx: &Context, t: &DiagramText, scale: f32) -> Vec<(Pos2, TextBox)> {
@@ -81,6 +142,16 @@ pub fn label_shapes(t: &DiagramText, scale: f32) -> Vec<(Rect, usize)> {
         .collect()
 }
 
+const WINDOW: &str = "mermaid-diagram";
+
+pub fn window(ctx: &Context) -> egui::ViewportId {
+    if aux_window::is_native(ctx) {
+        aux_window::viewport_id(WINDOW)
+    } else {
+        ctx.viewport_id()
+    }
+}
+
 pub struct DiagramView {
     slot: u64,
     path: PathBuf,
@@ -92,9 +163,19 @@ pub struct DiagramView {
     hot: Vec<Rect>,
     press_on_text: Option<bool>,
     tex: Option<Tiled<TextureHandle>>,
+    zoom: Option<play::Poses>,
     texts: Option<Arc<DiagramText>>,
     shown: Vec2,
     want_px: f32,
+    hidden: bool,
+    bar: Option<BarState>,
+    missing: Vec<(String, RemoteLook)>,
+    asks: Vec<Ask>,
+}
+
+enum Ask {
+    Act(Act),
+    Follow(String, Rect),
 }
 
 impl DiagramView {
@@ -110,9 +191,14 @@ impl DiagramView {
             hot: Vec::new(),
             press_on_text: None,
             tex: None,
+            zoom: None,
             texts: None,
             shown: Vec2::ZERO,
             want_px: 0.0,
+            hidden: false,
+            bar: None,
+            missing: Vec::new(),
+            asks: Vec::new(),
         }
     }
 
@@ -175,14 +261,16 @@ impl DiagramView {
 
     #[allow(clippy::too_many_arguments)]
     fn paint(&mut self, ui: &mut Ui, r: Rect, bg: &Response, size: Vec2, cmds: &mut Vec<Command>) {
-        match &self.tex {
-            Some(t) => {
-                t.paint(ui.painter(), r);
-                if let Some(d) = &self.texts {
-                    paint_flows(ui.painter(), r, d);
-                }
+        match (&self.zoom, &self.tex) {
+            (Some((from, inward, poses)), tex) => {
+                let poses = poses.map(|(p, alpha)| (play::within(r, p), alpha));
+                let zoom = (from.clone(), *inward, poses);
+                play::paint_zoom(ui.painter(), r, &zoom, tex.as_ref());
             }
-            None => {
+            (None, Some(t)) => {
+                t.paint(ui.painter(), r);
+            }
+            (None, None) => {
                 ui.painter().text(
                     r.center(),
                     egui::Align2::CENTER_CENTER,
@@ -192,6 +280,7 @@ impl DiagramView {
                 );
             }
         }
+        self.paint_bar(ui, bg.rect, cmds);
         if self.boxes.is_empty() {
             if let Some(t) = self.texts.clone() {
                 self.boxes = label_boxes(ui.ctx(), &t, 1.0);
@@ -212,6 +301,9 @@ impl DiagramView {
                         .map(|(_, k)| *k)
                 })
         };
+        let spots = self.texts.clone();
+        let spots = spots.as_ref().map_or(&[][..], |t| &t.spots);
+        let spot = |p: Pos2| spot_at(spots, to_svg(p), 6.0 / s, over(p).is_some());
         let (shift, origin) = ui.input(|i| (i.modifiers.shift, i.pointer.press_origin()));
         if bg.drag_started() {
             self.press_on_text = Some(origin.is_some_and(|o| over(o).is_some()));
@@ -267,6 +359,22 @@ impl DiagramView {
                 }
                 _ => self.sel = None,
             }
+            let link = bg
+                .interact_pointer_pos()
+                .and_then(spot)
+                .and_then(|k| Some((spots[k].rect, spots[k].link.as_ref()?)));
+            match link {
+                Some((r, Link::Board(b))) => {
+                    self.asks.push(Ask::Follow(b.clone(), portal(r, size)));
+                }
+                Some((_, l)) => {
+                    if let Some(LinkAction::Target(t)) = link_span(l).map(|l| l.action) {
+                        let new_tab = ui.input(|i| i.modifiers.command);
+                        cmds.extend(link_command(&t, &self.note, new_tab));
+                    }
+                }
+                None => {}
+            }
         }
         if let Some((lo, hi)) = self.sel.map(|s| s.ordered()) {
             let col = ui.visuals().selection.bg_fill.gamma_multiply(0.4);
@@ -299,7 +407,14 @@ impl DiagramView {
             .input(|i| i.pointer.hover_pos())
             .filter(|p| r.contains(*p) && bg.hovered() && !panning)
         {
-            if let Some(k) = link_at(hp).or_else(|| over(hp)) {
+            if let Some(tip) = spot(hp).and_then(|k| spot_tip(&spots[k])) {
+                egui::Tooltip::for_widget(bg).at_pointer().show(|ui| {
+                    crate::theme::tip_label(ui, tip);
+                });
+            }
+            if spot(hp).is_some_and(|k| spots[k].link.is_some()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            } else if let Some(k) = link_at(hp).or_else(|| over(hp)) {
                 let linked = !self.boxes[k].1.links.is_empty();
                 ui.ctx().set_cursor_icon(if linked {
                     egui::CursorIcon::PointingHand
@@ -315,6 +430,76 @@ impl DiagramView {
             }
         }
         self.hot = hot;
+    }
+
+    fn paint_bar(&mut self, ui: &Ui, area: Rect, cmds: &mut Vec<Command>) {
+        const LINE: f32 = 22.0;
+        let bar = if self.bar.is_some() { 34.0 } else { 0.0 };
+        let h = bar + LINE * self.missing.len() as f32;
+        if h == 0.0 {
+            return;
+        }
+        let w = (area.width() - 32.0).clamp(80.0, 420.0);
+        let r = Rect::from_min_size(
+            Pos2::new(area.center().x - w / 2.0, area.max.y - h - 12.0),
+            vec2(w, h),
+        );
+        let v = ui.visuals();
+        let id = ui.scope_id().with(("diagram-viewer-bar", self.slot));
+        ui.interact(r.expand(6.0), id, Sense::CLICK | Sense::DRAG);
+        ui.painter()
+            .rect_filled(r.expand(6.0), 6.0, v.window_fill.gamma_multiply(0.92));
+        for (k, (url, look)) in self.missing.iter().enumerate() {
+            let at = r.min + vec2(0.0, LINE * k as f32);
+            let row = Rect::from_min_size(at, vec2(w, LINE));
+            cmds.extend(remote::line(ui, row, id.with(k), (look, url), &self.note));
+        }
+        let Some(state) = &self.bar else { return };
+        let look = play::Look {
+            text: v.text_color(),
+            fill: v.weak_text_color(),
+        };
+        let row = r.with_min_y(r.max.y - bar);
+        let act = play::bar(ui, row, state, id, &look, &mut Vec::new());
+        self.asks.extend(act.map(Ask::Act));
+    }
+
+    fn feed(&mut self, images: &mut ImageCache, surface: usize, px: f32, ctx: &Context) {
+        let (slot, path) = (self.slot, self.path.clone());
+        for a in std::mem::take(&mut self.asks) {
+            match a {
+                Ask::Act(a) => {
+                    if let Some(b) = &self.bar {
+                        images.act(slot, b, a);
+                    }
+                }
+                Ask::Follow(b, portal) => {
+                    images.follow((slot, surface), &path, &b, portal, ctx);
+                }
+            }
+            ctx.request_repaint();
+        }
+        let base = images.tiles(&path);
+        self.tex = images.play((slot, surface), &path, base, px, ctx);
+        if !images.plays.known(slot) && px > 0.0 {
+            let sharp = images.zoom_texture(&path, px, surface - 1);
+            self.tex = sharp.or(self.tex.take());
+        }
+        let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+        self.zoom = images.zoom_poses((slot, surface), &path, unit, ctx);
+        self.bar = images.bar(slot, &path);
+        self.missing = images.missing(slot, &self.note);
+        let texts = images.slot_texts(slot, &path);
+        let same = match (&texts, &self.texts) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !same {
+            self.sel = None;
+            self.boxes.clear();
+            self.shapes.clear();
+        }
+        self.texts = texts;
     }
 
     fn pan_pred(&self) -> impl Fn(Pos2) -> bool + use<> {
@@ -343,9 +528,7 @@ impl DiagramView {
         let id = Id::NULL.with("md-diagram-viewer");
         let close = viewer::show_with(ctx, id, &mut view, size, 3.0, &pan, |ui, r, bg, _| {
             let px = r.width() * ui.ctx().pixels_per_point();
-            let base = images.tiles(&self.path);
-            self.tex = images.zoom_texture(&self.path, px, 0).or(base);
-            self.texts = images.texts(&self.path);
+            self.feed(images, 1, px, ui.ctx());
             self.paint(ui, r, bg, size, cmds);
         });
         self.view = view;
@@ -360,7 +543,7 @@ impl DiagramView {
         cmds: &mut Vec<Command>,
     ) -> bool {
         let spec = AuxSpec {
-            id: "mermaid-diagram",
+            id: WINDOW,
             title: tr("Diagram"),
             default_size: vec2(900.0, 650.0),
             min_size: vec2(320.0, 240.0),
@@ -372,9 +555,8 @@ impl DiagramView {
                 return true;
             }
             d.shown = d.size(images);
-            let base = images.tiles(&d.path);
-            d.tex = images.zoom_texture(&d.path, d.want_px, 1).or(base);
-            d.texts = images.texts(&d.path);
+            d.feed(images, 2, d.want_px, ctx);
+            d.hidden = play::hidden(window(ctx), ctx);
             let ids: Vec<_> = d
                 .tex
                 .iter()
@@ -391,6 +573,12 @@ impl DiagramView {
                     texts,
                     d.shown.x.to_bits(),
                     d.shown.y.to_bits(),
+                    images.plays.frames(d.slot, 2),
+                    d.zoom
+                        .as_ref()
+                        .map(|z| z.2.map(|(r, a)| (r.min.x.to_bits(), a.to_bits()))),
+                    d.bar.as_ref().map(play::BarState::stamp),
+                    &d.missing,
                 ),
             )
         };
@@ -406,7 +594,8 @@ impl DiagramView {
             d.paint(ui, r, bg, size, cmds);
         });
         d.view = view;
-        px != std::mem::replace(&mut d.want_px, px)
+        let back = std::mem::take(&mut d.hidden);
+        px != std::mem::replace(&mut d.want_px, px) || !d.asks.is_empty() || back
     }
 }
 
@@ -564,25 +753,22 @@ pub fn edge_lines<'a>(
         .collect()
 }
 
+pub fn on_path(points: &[Pos2], p: Pos2) -> Option<(f32, Pos2)> {
+    let mut gone = 0.0;
+    let near = points.windows(2).map(|w| {
+        let (a, ab) = (w[0], w[1] - w[0]);
+        let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+        gone += ab.length();
+        (gone - ab.length() * (1.0 - t), a + ab * t)
+    });
+    near.min_by(|a, b| p.distance(a.1).total_cmp(&p.distance(b.1)))
+}
+
 pub fn near_path(points: &[Pos2], p: Pos2) -> f32 {
-    points
-        .windows(2)
-        .map(|w| {
-            let (a, b) = (w[0], w[1]);
-            let ab = b - a;
-            let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-            p.distance(a + ab * t)
-        })
-        .fold(f32::INFINITY, f32::min)
+    on_path(points, p).map_or(f32::INFINITY, |n| p.distance(n.1))
 }
 
-pub fn path_middle(points: &[Pos2]) -> Option<Pos2> {
-    path_at(points, 0.5)
-}
-
-fn path_at(points: &[Pos2], frac: f32) -> Option<Pos2> {
-    let total: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
-    let mut left = total * frac;
+pub fn path_at(points: &[Pos2], mut left: f32) -> Option<Pos2> {
     for w in points.windows(2) {
         let d = w[0].distance(w[1]);
         if d >= left && d > 0.0 {
@@ -590,224 +776,21 @@ fn path_at(points: &[Pos2], frac: f32) -> Option<Pos2> {
         }
         left -= d;
     }
-    points.first().copied()
+    points.last().copied()
 }
 
-pub fn dashes(points: &[Pos2], dash: f32, gap: f32, phase: f32) -> Vec<Vec<Pos2>> {
-    let period = dash + gap;
-    let mut cum = vec![0.0f32];
-    for w in points.windows(2) {
-        cum.push(cum[cum.len() - 1] + w[0].distance(w[1]));
-    }
-    let total = cum[cum.len() - 1];
-    if points.len() < 2 || dash <= 0.0 || gap <= 0.0 || total / period > 5000.0 {
-        return vec![points.to_vec()];
-    }
-    let at = |s: f32| {
-        let i = cum.partition_point(|&c| c < s).clamp(1, points.len() - 1);
-        let seg = cum[i] - cum[i - 1];
-        let t = if seg > 0.0 {
-            (s - cum[i - 1]) / seg
-        } else {
-            0.0
-        };
-        points[i - 1].lerp(points[i], t.clamp(0.0, 1.0))
-    };
-    let mut out = Vec::new();
-    let mut a = -phase.rem_euclid(period);
-    while a < total {
-        let (s0, s1) = (a.max(0.0), (a + dash).min(total));
-        if s1 > s0 {
-            let mut d = vec![at(s0)];
-            d.extend(
-                cum.iter()
-                    .zip(points)
-                    .filter(|(c, _)| **c > s0 && **c < s1)
-                    .map(|(_, p)| *p),
-            );
-            d.push(at(s1));
-            out.push(d);
-        }
-        a += period;
-    }
-    out
+pub fn path_length(points: &[Pos2]) -> f32 {
+    points.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
-pub fn flow_dashes(f: &Flow, (min, s): (Pos2, f32), t: f64, holes: &[Rect]) -> Vec<Vec<Pos2>> {
-    let pts: Vec<Pos2> = f.points.iter().map(|p| min + p.to_vec2() * s).collect();
-    let (dash, gap) = (f.dash[0] * s, f.dash[1] * s);
-    let phase = (f64::from(f.speed * s) * t).rem_euclid(f64::from(dash + gap).max(1e-3));
-    let mut v = dashes(&pts, dash, gap, phase as f32);
-    v.retain(|d| path_middle(d).is_none_or(|m| !holes.iter().any(|h| h.contains(m))));
-    v
-}
-
-pub fn motion_spots(m: &Motion, t: f64) -> Vec<Pos2> {
-    let (travel, period) = (f64::from(m.travel), f64::from(m.period));
-    if travel <= 0.0 || period <= 0.0 {
-        return vec![];
-    }
-    let first = t.rem_euclid(period);
-    (0..64)
-        .map(|k| first + f64::from(k) * period)
-        .take_while(|age| *age < travel)
-        .filter_map(|age| path_at(&m.route, (age / travel) as f32))
-        .collect()
-}
-
-fn icon_spots(m: &Motion, now: Option<f64>, (min, s): (Pos2, f32), holes: &[Rect]) -> Vec<Pos2> {
-    let mut spots = match now {
-        Some(t) => motion_spots(m, t),
-        None => [0.5, 0.25, 0.75, 0.0]
-            .into_iter()
-            .filter_map(|k| path_at(&m.route, k))
-            .collect(),
-    };
-    spots.iter_mut().for_each(|p| *p = min + p.to_vec2() * s);
-    spots.retain(|p| !holes.iter().any(|h| h.contains(*p)));
-    if now.is_none() {
-        spots.truncate(1);
-    }
-    spots
-}
-
-pub fn paint_flows(painter: &egui::Painter, r: Rect, t: &DiagramText) {
-    if t.flows.is_empty() && t.motions.is_empty() {
-        return;
-    }
-    let ctx = painter.ctx();
-    let live = ctx.global_style().animation_time > 0.0;
-    let now = if live { ctx.input(|i| i.time) } else { 0.0 };
-    let s = r.width() / t.size[0].max(1.0);
-    let holes: Vec<Rect> = t
-        .labels
-        .iter()
-        .map(|l| {
-            Rect::from_min_max(
-                r.min + l.rect.min.to_vec2() * s,
-                r.min + l.rect.max.to_vec2() * s,
-            )
-            .expand(2.0 * s)
-        })
-        .collect();
-    for f in &t.flows {
-        let stroke = egui::Stroke::new(f.width * s, f.color);
-        for d in flow_dashes(f, (r.min, s), now, &holes) {
-            painter.line(d, stroke);
-        }
-    }
-    for m in &t.motions {
-        for c in icon_spots(m, live.then_some(now), (r.min, s), &holes) {
-            let pts = m.shape.iter().map(|q| c + q.to_vec2() * s).collect();
-            painter.add(egui::Shape::convex_polygon(
-                pts,
-                m.color,
-                egui::Stroke::NONE,
-            ));
-        }
-    }
-    if live && painter.clip_rect().intersects(r) {
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
-    }
+pub fn path_middle(points: &[Pos2]) -> Option<Pos2> {
+    path_at(points, path_length(points) * 0.5)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::pos2;
-
-    #[test]
-    fn a_forward_flow_moves_its_dashes_toward_the_last_point_and_skips_holes() {
-        let f = Flow {
-            points: vec![pos2(0.0, 0.0), pos2(100.0, 0.0)],
-            color: Color32::WHITE,
-            width: 1.0,
-            dash: [4.0, 6.0],
-            speed: -50.0,
-        };
-        let starts = |t: f64| {
-            flow_dashes(&f, (Pos2::ZERO, 1.0), t, &[])
-                .iter()
-                .map(|d| d[0].x)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(starts(0.0)[..2], [0.0, 10.0]);
-        assert_eq!(starts(0.04)[..2], [2.0, 12.0]);
-        let scaled = flow_dashes(&f, (pos2(5.0, 5.0), 2.0), 0.0, &[]);
-        assert_eq!((scaled[1][0], scaled.len()), (pos2(25.0, 5.0), 10));
-        let hole = Rect::from_min_max(pos2(30.0, -5.0), pos2(60.0, 5.0));
-        let holed = flow_dashes(&f, (Pos2::ZERO, 1.0), 0.0, &[hole]);
-        assert_eq!(holed.len(), 7);
-        assert!(
-            holed
-                .iter()
-                .all(|d| !hole.contains(path_middle(d).unwrap()))
-        );
-    }
-
-    #[test]
-    fn moving_icons_launch_every_period_and_vanish_at_the_end() {
-        let m = Motion {
-            route: vec![pos2(0.0, 0.0), pos2(40.0, 0.0), pos2(100.0, 0.0)],
-            shape: vec![],
-            color: Color32::WHITE,
-            travel: 1.0,
-            period: 0.5,
-        };
-        let xs = |t| motion_spots(&m, t).iter().map(|p| p.x).collect::<Vec<_>>();
-        assert_eq!(xs(0.0), [0.0, 50.0]);
-        assert_eq!(xs(0.25), [25.0, 75.0]);
-        assert_eq!(xs(1.75), [25.0, 75.0]);
-        let one = Motion {
-            travel: 0.2,
-            period: 0.2,
-            ..m
-        };
-        assert_eq!(motion_spots(&one, 0.1), [pos2(50.0, 0.0)]);
-        let label = |a: f32, b: f32| [Rect::from_min_max(pos2(a, -5.0), pos2(b, 5.0))];
-        let at = |now, holes: &[Rect]| icon_spots(&one, now, (pos2(10.0, 0.0), 2.0), holes);
-        assert_eq!(at(Some(0.1), &[]), [pos2(110.0, 0.0)]);
-        assert!(
-            at(Some(0.1), &label(100.0, 120.0)).is_empty(),
-            "under the label"
-        );
-        assert_eq!(at(None, &[]), [pos2(110.0, 0.0)], "still: at the middle");
-        assert_eq!(at(None, &label(100.0, 120.0)), [pos2(60.0, 0.0)]);
-        let sparse = Motion {
-            travel: 0.5,
-            period: 2.0,
-            ..one
-        };
-        assert!(
-            motion_spots(&sparse, 1.0).is_empty(),
-            "between launches nothing moves"
-        );
-    }
-
-    #[test]
-    fn dashes_follow_the_path_from_their_phase() {
-        let line = [pos2(0.0, 0.0), pos2(20.0, 0.0)];
-        let xs = |phase| {
-            dashes(&line, 4.0, 6.0, phase)
-                .iter()
-                .map(|d| (d[0].x, d[d.len() - 1].x))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(xs(0.0), [(0.0, 4.0), (10.0, 14.0)]);
-        assert_eq!(xs(2.0), [(0.0, 2.0), (8.0, 12.0), (18.0, 20.0)]);
-        assert_eq!(xs(12.0), xs(2.0));
-        assert_eq!(xs(-8.0), xs(2.0));
-        let corner = [pos2(0.0, 0.0), pos2(3.0, 0.0), pos2(3.0, 10.0)];
-        assert_eq!(
-            dashes(&corner, 5.0, 5.0, 0.0),
-            [
-                vec![pos2(0.0, 0.0), pos2(3.0, 0.0), pos2(3.0, 2.0)],
-                vec![pos2(3.0, 7.0), pos2(3.0, 10.0)]
-            ]
-        );
-        assert_eq!(dashes(&line, 4.0, 0.0, 1.0), [line.to_vec()]);
-        assert_eq!(dashes(&line[..1], 4.0, 6.0, 0.0), [line[..1].to_vec()]);
-    }
 
     #[test]
     fn each_edge_maps_to_the_line_that_declares_it() {
@@ -923,5 +906,12 @@ mod tests {
         assert_eq!(near_path(&p, pos2(5.0, 3.0)), 3.0);
         assert_eq!(near_path(&p, pos2(14.0, 20.0)), 4.0);
         assert_eq!(path_middle(&p), Some(pos2(10.0, 10.0)));
+        assert_eq!(
+            on_path(&p, pos2(14.0, 20.0)),
+            Some((30.0, pos2(10.0, 20.0)))
+        );
+        assert_eq!(path_at(&p, 5.0), Some(pos2(5.0, 0.0)));
+        assert_eq!(path_at(&p, 99.0), Some(pos2(10.0, 30.0)));
+        assert_eq!((on_path(&[], p[0]), path_middle(&[])), (None, None));
     }
 }
