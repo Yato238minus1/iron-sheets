@@ -229,6 +229,52 @@ fn a_text_with_variables_cannot_itself_stand_in_a_variable() {
         let got = outcome(&format!("{values}{src}")).map(|r| r.dims);
         assert_eq!(got, Err(why.into()), "{src}");
     }
+    for ends in [
+        "[vars.v.a; vars.v.c] -> vars.v.b",
+        "vars.v.b -> [vars.v.a; vars.v.c]",
+        "vars.v.p -> [\n  vars.v.a\n  vars.v.c\n]",
+        "vars.v.* -> vars.v.b",
+        "vars.v.b -> vars.v.*",
+        "vars.** -> vars.v.b",
+        "\"vars\".v.p -> VARS.v.b",
+        "v*rs.v.p -> vars.v.b",
+        "v*rs.v.p -> v*rs.v.b",
+        "*.v.p -> *.v.b",
+        "**.p -> **.b",
+        "***.p -> ***.b",
+        "(vars.v.p -> vars.v.b)[*]",
+        "(vars.v.* -> vars.v.*)[*]",
+        "(** -> **)[*]",
+        "(*** -> ***)[*]",
+        "v*rs.v.p",
+        "**.p",
+        "***.p",
+        "*.v.*",
+    ] {
+        for value in [
+            text.to_string(),
+            format!("{{label: {text}}}"),
+            format!("{{tooltip: {text}}}"),
+        ] {
+            let src =
+                format!("vars: {{v: {{p; b; p -> b}}}}\n{ends}: {value}\nx: {{...${{v}}}}\nw\n");
+            let got = outcome(&format!("{values}{src}")).map(|r| r.dims);
+            if ends.to_lowercase().contains("vars") {
+                assert_eq!(got, Err(why.into()), "{src}");
+            }
+            let wide = format!("{}\n{}\n", "|".repeat(1000), "|-".repeat(999) + "|");
+            let far = format!("vars: {{t: {wide:?}; h: {:?}}}\n", "|\n".repeat(2500));
+            let got = outcome(&format!(
+                "{far}{}",
+                src.replace("${h}", "${h}${h}${h}${h}${h}")
+            ));
+            let got = got.map(|r| r.dims);
+            assert!(
+                got == Err(why.into()) || got == Err(LONG.into()) || got.is_ok_and(|d| d[0] < 400),
+                "{src}"
+            );
+        }
+    }
     assert!(outcome("vars: {note: |md **bold** |}\na: ${note}\n").is_ok());
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("part.d2"), format!("label: {text}\n")).unwrap();
@@ -326,7 +372,8 @@ fn a_key_of_many_parts_is_refused_also_in_an_import() {
     let why = "the diagram is nested too deeply";
     let dots = |n: usize| vec!["a"; n].join(".");
     for src in [dots(FULL / 2), format!("{} -> b", dots(FULL / 2 - 4))] {
-        assert_eq!(outcome(&src).map(|r| r.dims), Err(why.into()));
+        let got = outcome(&src).map(|r| r.dims).unwrap_err();
+        assert!(got.ends_with(why), "{got}");
     }
     assert!(outcome(&dots(40)).is_ok());
     let d = tempfile::tempdir().unwrap();
@@ -443,4 +490,63 @@ fn imports_have_a_number_and_a_size() {
         e.contains("64 files at most"),
         "read before it was counted: {e}"
     );
+}
+
+#[test]
+fn a_diagram_with_far_too_many_lines_ends_when_it_is_stopped() {
+    let list = |n: usize, one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<String>();
+    let ports = list(2000, &|i| format!("p{i};"));
+    let tied = list(200, &|i| format!("x.p{i} -> b;"));
+    let own = "x -> x;".repeat(3000);
+    let lines = "x -> b;".repeat(3000);
+    let past = "a -> c;".repeat(6000);
+    let loops = "a -> a;".repeat(6000);
+    let sources = [
+        (
+            "own lines",
+            format!("grid-rows: 1\nx: {{*: {{shape: port; shape.side: right}}; {ports}}}\n{own}\n"),
+        ),
+        (
+            "lines",
+            format!(
+                "grid-rows: 1\nx: {{*: {{shape: port; shape.side: right}}; {ports}}}\n{lines}\n"
+            ),
+        ),
+        (
+            "lines on ports",
+            format!(
+                "grid-rows: 1\nx: {{*: {{shape: port; shape.side: right}}; {ports}}}\n{tied}\n{lines}\n"
+            ),
+        ),
+        (
+            "a shape between",
+            format!("layout: grid {{map: | a b c |}}\nb\n{past}\n"),
+        ),
+        (
+            "loops in a map",
+            format!("layout: grid {{map: | a b |}}\nb\n{loops}\n"),
+        ),
+    ];
+    let stopped = |what: &'static str, src: String| {
+        let cancel = CancellationToken::default();
+        let stop = cancel.clone();
+        let drawn = std::thread::Builder::new().stack_size(16 << 20);
+        let drawn = drawn.spawn(move || {
+            let job = job(&src);
+            let files = super::super::d2_files::with_roots(&job.context, Vec::new());
+            let _ = draw(&job, &Arc::new(files), (&stop, &stop), |_| 1.0);
+        });
+        (what, cancel, drawn.unwrap())
+    };
+    let all = sources.map(|(what, src)| stopped(what, src));
+    std::thread::sleep(Duration::from_secs(8));
+    all.iter().for_each(|(_, cancel, _)| cancel.expire());
+    let end = Instant::now() + Duration::from_secs(3);
+    for (what, _, drawn) in all {
+        while !drawn.is_finished() {
+            assert!(Instant::now() < end, "{what} goes on");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drawn.join().unwrap();
+    }
 }

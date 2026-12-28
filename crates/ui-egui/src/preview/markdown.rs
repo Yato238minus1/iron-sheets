@@ -31,6 +31,15 @@ pub mod codehl {
 #[path = "md/caret.rs"]
 mod caret;
 #[cfg(feature = "d2")]
+#[path = "md/d2_arrange.rs"]
+mod d2_arrange;
+#[cfg(feature = "d2")]
+#[path = "md/d2_ends.rs"]
+mod d2_ends;
+#[cfg(feature = "d2")]
+#[path = "md/d2_export.rs"]
+mod d2_export;
+#[cfg(feature = "d2")]
 #[path = "md/d2_files.rs"]
 mod d2_files;
 #[cfg(feature = "d2")]
@@ -40,11 +49,20 @@ mod d2_fonts;
 #[path = "md/d2_images.rs"]
 mod d2_images;
 #[cfg(feature = "d2")]
+#[path = "md/d2_ink.rs"]
+mod d2_ink;
+#[cfg(feature = "d2")]
 #[path = "md/d2_layers.rs"]
 mod d2_layers;
 #[cfg(feature = "d2")]
 #[path = "md/d2_limits.rs"]
 mod d2_limits;
+#[cfg(feature = "d2")]
+#[path = "md/d2_newer.rs"]
+mod d2_newer;
+#[cfg(feature = "d2")]
+#[path = "md/d2_own.rs"]
+mod d2_own;
 #[cfg(feature = "d2")]
 #[path = "md/d2_picture.rs"]
 mod d2_picture;
@@ -55,14 +73,32 @@ mod d2_play;
 #[path = "md/d2_render.rs"]
 mod d2_render;
 #[cfg(feature = "d2")]
+#[path = "md/d2_round.rs"]
+mod d2_round;
+#[cfg(feature = "d2")]
+#[path = "md/d2_route.rs"]
+mod d2_route;
+#[cfg(feature = "d2")]
 #[path = "md/d2_scene.rs"]
 mod d2_scene;
+#[cfg(feature = "d2")]
+#[path = "md/d2_sequence.rs"]
+mod d2_sequence;
+#[cfg(feature = "d2")]
+#[path = "md/d2_sizes.rs"]
+mod d2_sizes;
 #[cfg(feature = "d2")]
 #[path = "md/d2_slide.rs"]
 mod d2_slide;
 #[cfg(feature = "d2")]
 #[path = "md/d2_steady.rs"]
 mod d2_steady;
+#[cfg(feature = "d2")]
+#[path = "md/d2_tags.rs"]
+mod d2_tags;
+#[cfg(feature = "d2")]
+#[path = "md/d2_tie.rs"]
+mod d2_tie;
 #[cfg(feature = "d2")]
 #[path = "md/d2_tree.rs"]
 mod d2_tree;
@@ -71,6 +107,16 @@ mod d2_tree;
 mod d2_ways;
 #[path = "md/diagram.rs"]
 mod diagram;
+#[cfg(feature = "d2")]
+pub(crate) use d2_export::{
+    Exported as D2Exported, Format as D2Format, Request as D2Request, export as export_d2,
+};
+#[path = "md/d2_file.rs"]
+pub(crate) mod d2_file;
+#[cfg(feature = "d2")]
+pub(crate) use d2_file::note_files;
+#[cfg(feature = "d2")]
+pub(crate) use d2_render::Files as D2Files;
 #[path = "md/embed.rs"]
 pub(crate) mod embed;
 #[path = "md/html_file.rs"]
@@ -445,6 +491,7 @@ struct PeerMarks {
 
 #[derive(Default)]
 pub struct MarkdownPreview {
+    d2_file: Option<(PathBuf, u64, String)>,
     docs: FxHashMap<PathBuf, DocView>,
     carets: Vec<(usize, std::ops::Range<usize>, usize, Option<Color32>)>,
     hit: Option<(usize, std::ops::Range<usize>, std::ops::Range<usize>, f32)>,
@@ -3836,6 +3883,10 @@ impl MarkdownPreview {
             let r = ctx.fonts_mut(|f| f.glyph_width(&egui::FontId::new(100.0, fam), NBSP)) / 100.0;
             self.core.nbsp_ratio = if r > 0.01 { r } else { 0.25 };
         }
+        #[cfg(feature = "d2")]
+        self.core
+            .images
+            .set_program(iron_sheets_app_core::d2::own::chosen(&state.config));
         self.core.images.poll(ctx);
         if self.core.images.take_resized() {
             self.core.embeds.bump_resolution();

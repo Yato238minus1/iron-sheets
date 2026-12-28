@@ -49,7 +49,7 @@ codehl = ["iron-sheets-app-core/codehl", "dep:syntect", "dep:two-face"]
 # Mermaid diagrams as images (merman, rasterised by resvg).
 mermaid = ["iron-sheets-app-core/mermaid", "dep:merman", "dep:resvg", "dep:serde_json"]
 # D2 diagrams (d2-rs, MPL-2.0, ELK part EPL-2.0, about +35 MB, Rust >= 1.98.1), drawn by its own scene renderer. Off by default.
-d2 = ["mermaid", "iron-sheets-app-core/d2", "dep:d2-rs-core", "dep:d2-rs-export", "dep:d2-rs-language", "dep:d2-rs-layout", "dep:d2-rs-math", "dep:d2-rs-raster", "dep:d2-rs-render", "dep:d2-rs-scene", "dep:d2-rs-scenebuild", "dep:d2-rs-tala", "dep:d2-rs-target", "dep:d2-rs-text", "dep:subsetter", "dep:write-fonts"]
+d2 = ["mermaid", "image/gif", "iron-sheets-app-core/d2", "dep:d2-rs-core", "dep:d2-rs-dagre", "dep:d2-rs-export", "dep:d2-rs-language", "dep:d2-rs-layout", "dep:d2-rs-math", "dep:d2-rs-raster", "dep:d2-rs-render", "dep:d2-rs-scene", "dep:d2-rs-scenebuild", "dep:d2-rs-tala", "dep:d2-rs-target", "dep:d2-rs-text", "dep:serde", "dep:subsetter", "dep:write-fonts"]
 # Browser tabs, the page in a separate helper window process (the app binary in helper mode); this crate links no WebKit.
 webview = ["iron-sheets-app-core/webview", "dep:wry"]
 # Shared notes: the "Shared notes" panel (sessions, tickets, join field).
@@ -103,9 +103,11 @@ merman = { version = "=0.13.1", default-features = false, features = [
     "diagram-tree-view", "diagram-venn", "diagram-wardley", "diagram-zenuml", "svg", "layout-shoal",
     "parity-svg",
 ], optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 # D2 diagrams (feature `d2`): parser/compiler, ELK/dagre/TALA layout, scene renderer, bundled fonts; versions pinned together.
 d2-rs-core = { version = "=0.1.14", optional = true }
+d2-rs-dagre = { version = "=0.1.14", optional = true }
 d2-rs-export = { version = "=0.1.14", optional = true }
 d2-rs-language = { version = "=0.1.14", optional = true }
 d2-rs-layout = { version = "=0.1.14", optional = true }

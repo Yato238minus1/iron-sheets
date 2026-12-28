@@ -2,9 +2,11 @@
 #![doc = "Scene options and colours ported from d2-rs-export 0.1.14, src/paged_admission.rs."]
 
 use super::d2_fonts;
+use super::d2_ink;
 use super::d2_layers::{Bitmaps, Layers};
 use super::d2_limits::Code;
 use super::d2_render::Drawing;
+use super::d2_round;
 use d2_rs_core::CancellationToken;
 use d2_rs_export::VideoSceneBuilder;
 use d2_rs_raster::SceneDocument;
@@ -231,6 +233,12 @@ impl Builder {
             .write_gif_scene_json(&mut self.json)
             .map_err(|e| e.to_string())?;
         let mut diagram: Diagram = serde_json::from_slice(&self.json).map_err(|e| e.to_string())?;
+        d2_round::give_back(&mut diagram);
+        let lines = diagram.connections.iter_mut().flatten();
+        for c in lines.filter(|c| !c.has_label()) {
+            c.tooltip.clear();
+            c.link.clear();
+        }
         self.code.prepare(&mut diagram)?;
         let mut document = sb::build_playback_with_icons(
             &diagram,
@@ -249,6 +257,17 @@ impl Builder {
             }
         })?;
         document.links = None;
+        if let Some(root) = document.root.as_deref_mut() {
+            d2_round::trace(root, &diagram);
+            d2_ink::wash(root, d2_ink::wash_radius(self.options.theme_id));
+        }
+        let ink = d2_ink::of(diagram.root.classes.as_ref());
+        let mut shapes = diagram.shapes().iter();
+        if (ink.is_some() || shapes.any(|s| d2_ink::wanted(s.classes.as_ref())))
+            && let Some(root) = document.root.as_deref_mut()
+        {
+            d2_ink::paint(root, ink);
+        }
         self.node_bytes += document.root.as_deref_mut().map_or(0, trimmed);
         let assets = std::mem::take(&mut document.assets);
         let ids = assets.keys().cloned().collect();

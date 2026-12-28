@@ -1208,7 +1208,7 @@ fn default_view_for_cfg(config: &AppConfig, path: &Path, untitled: bool) -> View
         Image | Excalidraw | Pdf | Sheet | Document => ViewMode::Preview,
         Svg => ViewMode::Split,
         Other => ViewMode::Source,
-        k @ (Markdown | Typst | Html) => config.view_for(k, want),
+        k @ (Markdown | Typst | Html | D2) => config.view_for(k, want),
     }
 }
 

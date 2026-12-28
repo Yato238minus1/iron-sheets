@@ -7,6 +7,9 @@ mod bignote_perf;
 #[cfg(feature = "d2")]
 #[path = "perf/d2_perf.rs"]
 mod d2_perf;
+#[cfg(feature = "d2")]
+#[path = "perf/d2_typing_perf.rs"]
+mod d2_typing_perf;
 #[path = "perf/dock_perf.rs"]
 mod dock_perf;
 #[path = "perf/editor_perf.rs"]

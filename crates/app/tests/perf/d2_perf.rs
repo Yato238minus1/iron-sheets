@@ -76,6 +76,53 @@ fn d2_animated_edges_frame_time_shown_and_scrolled_away() {
     );
 }
 
+fn live_frames(note: &str, file: &str) -> Vec<Duration> {
+    let fx = Fx::new();
+    let p = fx.notes().join("live.md");
+    std::fs::write(&p, note).expect("write");
+    std::fs::write(fx.notes().join("anim.d2"), file).expect("write");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.render_d2 = true;
+    let mut h = harness(o);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Live));
+    let t = Instant::now();
+    let shown = |h: &mut crate::common::Slot| h.app().state.ui.editor.live_painted == 1;
+    while !shown(h.state_mut()) && t.elapsed() < Duration::from_secs(60) {
+        frame(&mut h, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(shown(h.state_mut()), "the diagram renders");
+    (0..120)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut h, vec![])
+        })
+        .collect()
+}
+
+#[test]
+fn d2_live_view_frame_time_of_a_fence_and_of_a_file() {
+    let chain: String = (0..12)
+        .map(|i| format!("n{i} -> n{}: {{style.animated: true}}\n", i + 1))
+        .collect();
+    let fence = live_frames(&format!("intro\n\n```d2\n{chain}```\n"), "x");
+    let file = live_frames("intro\n\n![[anim.d2]]\n", &chain);
+    let long = format!("{chain}{}", "# a comment that is not drawn\n".repeat(1900));
+    let long = live_frames("intro\n\n![[anim.d2]]\n", &long);
+    eprintln!(
+        "[d2, 12 animated edges, Live] fence {}; file {}; file of 58 kB {}",
+        stats(fence),
+        stats(file),
+        stats(long)
+    );
+}
+
 fn icon_frames(animations: bool) -> Vec<Duration> {
     let fx = Fx::new();
     let p = fx.notes().join("icons.md");

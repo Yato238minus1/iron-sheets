@@ -738,7 +738,7 @@ fn a_film_is_given_back_half_a_minute_after_it_was_last_shown() {
 
 #[test]
 fn a_view_button_keeps_its_click_from_the_shape_under_it() {
-    let note = "```d2\nvars: {d2-config: {pad: 0}}\ndirection: right\na -> b\nb.link: layers.x\nlayers: {\n  x: { c; d; e }\n}\n```\n";
+    let note = "```d2\nvars: {d2-config: {pad: 0}}\ndirection: right\na -> b\nb: {link: layers.x; width: 80}\nlayers: {\n  x: { c; d; e }\n}\n```\n";
     let (_fx, mut h) = open_note(note, ThemePref::Light, true, |h| board_text(h) == 2);
     let pic = hit(&mut h, "diagram");
     h.event(egui::Event::PointerMoved(pic.center()));

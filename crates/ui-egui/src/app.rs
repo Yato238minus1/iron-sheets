@@ -909,6 +909,12 @@ impl App {
         statusbar::recent_messages(ctx, st);
         dialogs::show(ctx, &mut st.dialogs, &mut st.commands);
         crate::regex_help::show(ctx, &mut st.ui.regex_help);
+        #[cfg(feature = "d2")]
+        {
+            let program = iron_sheets_app_core::d2::own::chosen(&st.config);
+            st.ui.md_preview.images_mut().set_program(program);
+            crate::d2_export::show(ctx, st);
+        }
         #[cfg(all(feature = "excalidraw", feature = "typst"))]
         crate::to_math::show(ctx, st);
         #[cfg(feature = "collab")]
@@ -1043,6 +1049,7 @@ impl App {
                         iron_sheets_core::FileKind::Excalidraw
                             | iron_sheets_core::FileKind::Svg
                             | iron_sheets_core::FileKind::Html
+                            | iron_sheets_core::FileKind::D2
                     )
                 {
                     let on = st.config.sync_scroll && d.kind != iron_sheets_core::FileKind::Typst;
@@ -1606,6 +1613,8 @@ impl App {
         if let Some(sp) = crate::settings::spell_module(&mut st.modules) {
             sp.finish(iron_sheets_app_core::spell::EXIT_BUDGET);
         }
+        #[cfg(feature = "d2")]
+        st.ui.d2_export.finish();
         #[cfg(feature = "collab")]
         iron_sheets_app_core::collab::session::shutdown(
             st,

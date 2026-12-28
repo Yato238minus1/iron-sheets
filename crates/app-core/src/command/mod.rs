@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 mod clash;
 mod copy;
+#[cfg(feature = "d2")]
+mod d2;
 mod edit;
 mod files;
 mod github;
@@ -308,6 +310,10 @@ pub enum Command {
     InsertTable,
     ConvertVirtualLink,
     MakeGithubCompatible,
+    #[cfg(feature = "d2")]
+    FormatD2,
+    #[cfg(feature = "d2")]
+    ExportD2,
     #[cfg(feature = "git")]
     GitHunk {
         path: PathBuf,
@@ -1073,6 +1079,22 @@ static COMMANDS: &[CommandInfo] = &[
             .active_path()
             .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
             .map(|_| Command::MakeGithubCompatible)
+    ),
+    #[cfg(feature = "d2")]
+    cmd!("d2.format", crate::tr_noop!("Format D2"), None, None, |s| s
+        .active_path()
+        .filter(|p| matches!(FileKind::from_path(p), FileKind::Markdown | FileKind::D2))
+        .map(|_| Command::FormatD2)),
+    #[cfg(feature = "d2")]
+    cmd!(
+        "d2.export",
+        crate::tr_noop!("Export D2 diagram..."),
+        Some("File"),
+        None,
+        |s| s
+            .active_path()
+            .filter(|p| matches!(FileKind::from_path(p), FileKind::Markdown | FileKind::D2))
+            .map(|_| Command::ExportD2)
     ),
     cmd!(
         "vlinks.convert",
@@ -1858,6 +1880,8 @@ fn execute_inner(
         c @ Command::Collab(_) => Some(c),
         #[cfg(feature = "graph")]
         c @ Command::OpenGraph => Some(c),
+        #[cfg(feature = "d2")]
+        c @ Command::ExportD2 => Some(c),
         #[cfg(feature = "typst")]
         c @ Command::ExcalidrawToMath => Some(c),
         #[cfg(feature = "spell")]
@@ -2180,6 +2204,8 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         InsertTable => edit::insert_table(state),
         ConvertVirtualLink => crate::vlinks::convert(state),
         MakeGithubCompatible => github::make_github_compatible(state),
+        #[cfg(feature = "d2")]
+        FormatD2 => d2::format_d2(state),
         ScrollToLine(l) => edit::scroll_to_line(state, l),
         Fold(op) => crate::fold::run(state, op),
         cmd => view::execute(state, cmd),

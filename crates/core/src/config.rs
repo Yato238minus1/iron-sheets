@@ -115,6 +115,9 @@ choice!(
     MermaidRender { WhileTyping = "", OnSave = "save" }
 );
 choice!(
+    D2ProgramUse { Never = "", Unsupported = "unsupported", Always = "always" }
+);
+choice!(
     MdPreviewEngine { Builtin = "", Typst = "typst" }
 );
 choice!(
@@ -412,6 +415,8 @@ pub struct AppConfig {
     pub math_in_markdown: bool,
     pub render_mermaid: bool,
     pub render_d2: bool,
+    pub d2_program: D2ProgramUse,
+    pub d2_program_path: String,
     pub mermaid_render: MermaidRender,
     pub md_preview_engine: MdPreviewEngine,
     pub typst_embed: TypstEmbed,
@@ -742,6 +747,8 @@ impl Default for AppConfig {
             math_in_markdown: true,
             render_mermaid: true,
             render_d2: true,
+            d2_program: D2ProgramUse::default(),
+            d2_program_path: String::new(),
             mermaid_render: MermaidRender::default(),
             md_preview_engine: MdPreviewEngine::default(),
             typst_embed: TypstEmbed::default(),

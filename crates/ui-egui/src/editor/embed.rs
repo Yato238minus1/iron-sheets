@@ -1,12 +1,14 @@
+use super::live;
 use super::view::{self, Nested};
 use crate::command::Command;
 #[cfg(feature = "pdf-view")]
 use crate::preview::markdown::layout::wiki_size;
+use crate::preview::markdown::{d2_file, mermaid};
 use crate::state::AppState;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::tabs::Tab;
 use iron_sheets_core::FileKind;
-use iron_sheets_core::config::{EmbedMode, ViewMode};
+use iron_sheets_core::config::{EmbedMode, MermaidRender, ViewMode};
 #[cfg(feature = "pdf-view")]
 use iron_sheets_core::links::parse_pdf_fragment;
 use std::ops::Range;
@@ -117,6 +119,7 @@ enum Shown {
     Loading,
     #[cfg(feature = "pdf-view")]
     Pdf(PathBuf),
+    Diagram(PathBuf),
     View(PathBuf, Nested),
 }
 
@@ -196,7 +199,7 @@ pub(super) fn show(
             egui::StrokeKind::Inside,
         );
         let file = match &shown {
-            Shown::View(p, _) => p.file_name(),
+            Shown::View(p, _) | Shown::Diagram(p) => p.file_name(),
             #[cfg(feature = "pdf-view")]
             Shown::Pdf(p) => p.file_name(),
             _ => None,
@@ -445,6 +448,14 @@ pub(super) fn show(
                     }
                 }
             }
+            Shown::Diagram(path) => {
+                let editor = &mut state.ui.editor;
+                let slot = editor.embeds.remove(&id).filter(|s| s.tab.path == path);
+                let mut slot = slot.unwrap_or_else(|| Slot::new(id, path.clone()));
+                slot.used = frame;
+                editor.embeds.insert(id, slot);
+                2.0 * PAD + row_h + diagram(ui, &painter, state, id, &path, pane)
+            }
             Shown::View(path, nested) => {
                 let mut slot = state
                     .ui
@@ -536,6 +547,72 @@ pub(super) fn show(
         Some((_, _, sel)) if !entered => Some(sel.head..sel.head),
         _ => back,
     }
+}
+
+fn diagram(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    state: &mut AppState,
+    id: u64,
+    path: &Path,
+    pane: egui::Rect,
+) -> f32 {
+    let Some(doc) = state.docs.get(path) else {
+        return 0.0;
+    };
+    let style = &state.ui.theme.editor;
+    let v = ui.visuals();
+    let said = |text: &str, color| {
+        let g = painter.layout(text.into(), style.font_id.clone(), color, pane.width());
+        let h = g.size().y;
+        painter.galley(pane.min, g, color);
+        h
+    };
+    if let Some(why) = d2_file::undrawn(&doc.text) {
+        return said(why, v.weak_text_color());
+    }
+    let hold = state.config.mermaid_render == MermaidRender::OnSave && doc.is_dirty();
+    let index = state.indexer.index();
+    let images = state.ui.md_preview.images_mut();
+    let look = live::diagram_look(
+        images,
+        (id, hold),
+        (mermaid::Syntax::D2, &doc.text),
+        (path, &index),
+        (v.dark_mode, pane.width(), ui.pixels_per_point()),
+        (style, style.line_height),
+    );
+    let h = match &look {
+        live::Look::Failed(e) => said(e, v.error_fg_color),
+        live::Look::Waiting(size) => {
+            painter.rect_filled(
+                egui::Rect::from_min_size(pane.min, *size),
+                4.0,
+                v.faint_bg_color,
+            );
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+            size.y
+        }
+        live::Look::Diagram(_, size, ..) => size.y,
+        _ => 0.0,
+    };
+    let spot = live::DiagramSpot {
+        left: pane.min,
+        width: pane.width(),
+        row_h: style.line_height,
+        id: egui::Id::NULL.with(("embed_diagram", id)),
+        note: path,
+    };
+    let (painted, note) =
+        live::paint_diagram(ui, painter, images, &look, &spot, &mut state.commands);
+    images.poll(ui.ctx());
+    state.ui.editor.live_painted += usize::from(painted);
+    if let Some(note) = note.filter(|_| ui.rect_contains_pointer(pane)) {
+        ui.interact(pane, spot.id.with("note"), egui::Sense::hover())
+            .on_hover_text(note);
+    }
+    h
 }
 
 fn fold(
@@ -648,16 +725,19 @@ fn what_shows(
             )),
         );
     };
-    let source = crate::preview::markdown::embed::typ_source(
-        &path,
-        state.config.typst_embed == iron_sheets_core::config::TypstEmbed::Source,
-    );
+    let d2 = FileKind::from_path(&path) == FileKind::D2;
+    let drawn = d2 && mermaid::Kinds::of(&state.config).d2;
+    let source = (d2 && !drawn)
+        || crate::preview::markdown::embed::typ_source(
+            &path,
+            state.config.typst_embed == iron_sheets_core::config::TypstEmbed::Source,
+        );
     #[cfg(feature = "pdf-view")]
     if !source && crate::pdf::is_embedded_pdf(&path) {
         state.ui.editor.pdf_embeds.insert(id, (path.clone(), frame));
         return Shown::Pdf(path);
     }
-    if FileKind::from_path(&path) != FileKind::Markdown && !source {
+    if FileKind::from_path(&path) != FileKind::Markdown && !d2 && !source {
         return Shown::Line(
             tr("Not a Markdown note: Ctrl+click the title to open it").into(),
             false,
@@ -702,6 +782,9 @@ fn what_shows(
     let Some(doc) = state.docs.get(&path) else {
         return Shown::Loading;
     };
+    if drawn {
+        return Shown::Diagram(path);
+    }
     let read_only = source
         || depth > state.config.embed_edit_depth.min(MAX_DEPTH)
         || doc.text.len() > MAX_EDIT_BYTES;

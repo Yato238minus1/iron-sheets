@@ -1,6 +1,6 @@
 use super::d2_picture::flattened;
 use super::d2_render::Laid;
-use super::diagram::{path_at, path_length};
+use super::diagram::{on_path, path_at, path_length};
 use super::play::eased;
 use d2_rs_core::{EdgeId, Graph, NodeId, Point, Rect as Frame, ShapeKind, Size};
 use egui::emath::normalized_angle;
@@ -56,13 +56,18 @@ pub fn steady(samples: &mut [Laid], end: &Laid) {
     };
     let shapes = (last.boxes.keys())
         .any(|id| jumps(&|a, b| boxes_apart(a, b, *id, inner.contains(id)).unwrap_or(0.0)));
-    let lines: Vec<EdgeId> = (last.lines.keys())
-        .filter(|id| {
-            let ends = end.graph.edge(**id).map(|e| [e.source, e.target]);
-            shapes || jumps(&|a, b| lines_apart(a, b, **id, ends).unwrap_or(0.0))
-        })
-        .copied()
-        .collect();
+    let mut all: Vec<EdgeId> = last.lines.keys().copied().collect();
+    all.sort_by_key(|id| end.rank(*id));
+    let mut lines: Vec<EdgeId> = Vec::new();
+    for id in all {
+        let ends = end.graph.edge(id).map(|e| [e.source, e.target]);
+        if shapes
+            || (0..2).any(|k| end.host(id, k).is_some_and(|h| lines.contains(&h)))
+            || jumps(&|a, b| lines_apart(a, b, id, ends).unwrap_or(0.0))
+        {
+            lines.push(id);
+        }
+    }
     if !shapes && lines.is_empty() {
         return;
     }
@@ -80,14 +85,16 @@ pub fn steady(samples: &mut [Laid], end: &Laid) {
                 }
             }
         }
-        let now = Places::of(sample).boxes;
+        let mut now = Places::of(sample);
         for id in &lines {
             let Some(route) = line(first, last, &now, end, *id, p) else {
                 continue;
             };
             let r = &mut sample.result;
             r.route_curves.insert(*id, false);
-            r.routes.insert(*id, route);
+            r.routes
+                .insert(*id, route.iter().copied().map(point).collect());
+            now.lines.insert(*id, route);
             if let Some(label) = r.edge_labels.get_mut(id)
                 && let Some(from) = start.result.edge_labels.get(id)
                 && let Some(to) = end.result.edge_labels.get(id)
@@ -180,21 +187,26 @@ fn moved(from: Rect, to: Rect, own: Option<Size>, p: f32) -> (Frame, Vec2) {
 fn line(
     first: &Places,
     last: &Places,
-    now: &BTreeMap<NodeId, Rect>,
+    now: &Places,
     board: &Laid,
     id: EdgeId,
     p: f32,
-) -> Option<Vec<Point>> {
+) -> Option<Vec<Pos2>> {
     let (a, b) = (first.lines.get(&id)?, last.lines.get(&id)?);
     let edge = board.graph.edge(id)?;
-    let end = |node: NodeId, a: Option<&Pos2>, b: Option<&Pos2>| {
+    let end = |k: usize, node: NodeId, a: Option<&Pos2>, b: Option<&Pos2>| {
+        if let Some(host) = board.host(id, k) {
+            let line = |places: &'_ Places| places.lines.get(&host).cloned();
+            return beside([line(first)?, line(last)?, line(now)?], [*a?, *b?], p);
+        }
         let shape = board.graph.node(node)?.shape;
         let (from, to) = (first.boxes.get(&node)?, last.boxes.get(&node)?);
-        Some(around(shape, (*from, *a?), (*to, *b?), *now.get(&node)?, p))
+        let now = now.boxes.get(&node)?;
+        Some(around(shape, (*from, *a?), (*to, *b?), *now, p))
     };
     let ends = [
-        end(edge.source, a.first(), b.first())?,
-        end(edge.target, a.last(), b.last())?,
+        end(0, edge.source, a.first(), b.first())?,
+        end(1, edge.target, a.last(), b.last())?,
     ];
     let mut out: Vec<Pos2> = Vec::new();
     for q in between(a, b, ends, p) {
@@ -202,7 +214,17 @@ fn line(
             out.push(q);
         }
     }
-    (out.len() > 1).then(|| out.into_iter().map(point).collect())
+    (out.len() > 1).then_some(out)
+}
+
+fn beside([a, b, now]: [Vec<Pos2>; 3], [from, to]: [Pos2; 2], p: f32) -> Option<Pos2> {
+    let part = |line: &[Pos2], end| {
+        let (at, on) = on_path(line, end)?;
+        Some((at / path_length(line).max(1e-3), end - on))
+    };
+    let (from, to) = (part(&a, from)?, part(&b, to)?);
+    let at = lerp(from.0..=to.0, p) * path_length(&now);
+    Some(path_at(&now, at)? + from.1 + (to.1 - from.1) * p)
 }
 
 fn between(a: &[Pos2], b: &[Pos2], ends: [Pos2; 2], p: f32) -> Vec<Pos2> {

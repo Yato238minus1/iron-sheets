@@ -128,6 +128,10 @@ pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) 
                 }
             }
         }
+        #[cfg(feature = "d2")]
+        Command::ExportD2 => crate::d2_export::open(state),
+        #[cfg(feature = "d2")]
+        Command::Export if crate::d2_export::handles(state) => crate::d2_export::open(state),
         Command::ExportPdf => crate::preview::typst::export_pdf(state, &w),
         Command::Export => crate::preview::typst::export_dialog(state),
         Command::CopyAsFile(p) => match crate::os_clip::copy_files(&[p]) {

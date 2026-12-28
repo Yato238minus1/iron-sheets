@@ -1,10 +1,12 @@
 use super::d2_images::{self, Pictures};
-use super::d2_limits::{self, Texts};
+use super::d2_limits::Texts;
+use super::d2_newer::{Look, Source};
 use super::d2_steady::steady;
+use super::d2_tags;
 use super::d2_tree;
 use d2_rs_core::ir::NodeId as Ir;
 use d2_rs_core::{
-    CancellationToken, Graph, LayoutError, LayoutOptions, LayoutResult, NodeId, Size,
+    CancellationToken, EdgeId, Graph, LayoutError, LayoutOptions, LayoutResult, NodeId, Size,
 };
 use d2_rs_language::compiler::{self, Compiler, GraphMeasurer, SourceNodeStyle};
 use d2_rs_layout::{EngineKind, LayoutDispatcher, layout_reuse};
@@ -14,6 +16,7 @@ use d2_rs_render::target::TargetDiagram;
 use d2_rs_tala::board_continuity;
 use d2_rs_target::Diagram;
 use d2_rs_text::measure::TrueTypeFont;
+use iron_sheets_app_core::d2::{self, newer::Newer};
 use iron_sheets_app_core::i18n::{fill, tr};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -23,9 +26,10 @@ use std::sync::{Arc, OnceLock};
 
 const DARK_THEME: i64 = 200;
 const PAD: f64 = 16.0;
+const FILE_PAD: f64 = 100.0;
+const SEQUENCE_PAD: f64 = 24.0;
 pub const MAX_PICTURE_BYTES: usize = 32 << 20;
-const MAX_IMPORTS: usize = 64;
-pub const MAX_IMPORT_BYTES: usize = 1 << 20;
+const TRAVEL: &str = "iconAnimation";
 pub const PRESSED_INTERVAL_MS: i64 = 1000;
 
 pub trait Files: Send + Sync {
@@ -46,6 +50,8 @@ pub struct View<'a> {
     pub board: &'a str,
     pub dark: bool,
     pub moving: bool,
+    pub words: bool,
+    pub file: bool,
     pub boards: Boards,
     pub poses: Option<u32>,
     pub known: Option<&'a Pictures>,
@@ -78,6 +84,7 @@ pub struct Drawing {
     pub scale: Option<f64>,
     pub tour: Option<Tour>,
     pub playing: bool,
+    pub about: [Option<String>; 2],
     #[cfg(test)]
     pub reference: Option<Vec<u8>>,
 }
@@ -134,7 +141,7 @@ fn faces() -> Result<&'static Faces, String> {
         .map_err(Clone::clone)
 }
 
-struct Measurer<'a> {
+pub(super) struct Measurer<'a> {
     text: &'static Fonts,
     mono: &'static Fonts,
     texts: &'a Texts,
@@ -327,6 +334,7 @@ pub struct Laid {
     pub result: LayoutResult,
     labels: BTreeMap<NodeId, String>,
     styles: BTreeMap<NodeId, SourceNodeStyle>,
+    look: Option<Look>,
 }
 
 impl Laid {
@@ -354,24 +362,45 @@ impl Laid {
         )
     }
 
-    fn json(&self, options: &RenderOptions, sketch: bool) -> Result<Vec<u8>, String> {
-        d2_rs_render::target_diagram_json_with_source_config(
-            &self.graph,
-            &self.result,
-            &self.labels,
-            &self.styles,
-            options,
-            sketch,
-            d2_rs_render::SourceRenderConfig::default(),
-        )
+    pub fn host(&self, e: EdgeId, end: usize) -> Option<EdgeId> {
+        self.look.as_ref()?.host(e, end)
+    }
+
+    pub fn rank(&self, e: EdgeId) -> usize {
+        self.look.as_ref().map_or(0, |l| l.rank(e))
+    }
+
+    fn json(
+        &self,
+        options: &RenderOptions,
+        sketch: bool,
+        sample: bool,
+        still: bool,
+    ) -> Result<Vec<u8>, String> {
+        let (g, r, l, s) = (&self.graph, &self.result, &self.labels, &self.styles);
+        let json = if sample {
+            d2_rs_render::target_tween_sample_json(g, r, l, s, options, sketch)?
+        } else {
+            let config = d2_rs_render::SourceRenderConfig::default();
+            d2_rs_render::target_diagram_json_with_source_config(
+                g, r, l, s, options, sketch, config,
+            )?
+        };
+        match &self.look {
+            Some(look) => look.dress(json, g, r, options, (still, sketch)),
+            None => Ok(json),
+        }
     }
 }
 
 struct Layouter<'a> {
+    arranged: &'a [d2::Arrange],
     compiler: &'a Compiler,
+    newer: Option<&'a Newer>,
     engine: EngineKind,
     measurer: Measurer<'a>,
     caps_lock: bool,
+    words: bool,
     mono: bool,
     theme: Option<i64>,
     seeds: Option<Result<Vec<i64>, String>>,
@@ -385,7 +414,7 @@ struct Layouter<'a> {
 impl Layouter<'_> {
     fn lay(&self, node: Ir, previous: Option<&Laid>) -> Result<Laid, String> {
         self.measurer.texts.next_picture();
-        let (mut graph, labels, styles) = compiler::lower_render_graph_with_measurer(
+        let (mut graph, mut labels, styles) = compiler::lower_render_graph_with_measurer(
             self.compiler,
             node,
             &self.measurer,
@@ -396,9 +425,23 @@ impl Layouter<'_> {
         self.measurer.refused.take().map_or(Ok(()), Err)?;
         graph.target_theme_id = self.theme;
         graph.tala_seed_data.clone_from(&self.seeds);
+        let look = self.newer.map(|n| {
+            let source = Source {
+                compiler: self.compiler,
+                board: node,
+                newer: n,
+                nested: self.engine == EngineKind::Tala,
+                caps: self.caps_lock,
+                words: self.words,
+                cancel: self.cancel,
+            };
+            Look::new(&source, &mut graph, &mut labels, &self.measurer, self.mono)
+        });
+        let mut look = look.transpose()?;
+        let plain = |l: &Option<Look>| l.as_ref().is_none_or(Look::plain);
         let engine = self.engine.as_str();
         let reused = previous
-            .filter(|_| self.engine != EngineKind::Tala)
+            .filter(|p| self.engine != EngineKind::Tala && plain(&look) && plain(&p.look))
             .and_then(|p| {
                 let now = layout_reuse::LayoutSignature::of(&graph, engine)?;
                 let before = layout_reuse::LayoutSignature::of(&p.graph, engine)?;
@@ -410,14 +453,22 @@ impl Layouter<'_> {
         LAYOUTS.set(LAYOUTS.get() + 1);
         let result = match reused {
             Some(r) => r,
-            None => LayoutDispatcher
-                .layout_compiled_with_cancellation(
-                    &graph,
-                    self.engine.clone(),
-                    &LayoutOptions::default(),
-                    Some(self.cancel),
-                )
-                .map_err(|e| e.to_string())?,
+            None => Look::lay_out(
+                look.as_mut(),
+                &mut graph,
+                self.arranged,
+                self.cancel,
+                &|g| {
+                    LayoutDispatcher
+                        .layout_compiled_with_cancellation(
+                            g,
+                            self.engine.clone(),
+                            &LayoutOptions::default(),
+                            Some(self.cancel),
+                        )
+                        .map_err(|e| e.to_string())
+                },
+            )?,
         };
         if self.engine == EngineKind::Dagre {
             let edges: Vec<_> = graph
@@ -427,6 +478,7 @@ impl Layouter<'_> {
             for (id, sequence) in edges {
                 if let Some(route) = result.routes.get(&id)
                     && !sequence
+                    && (self.arranged.is_empty() || !result.route_curves.contains_key(&id))
                 {
                     graph.set_edge_is_curve(id, route.len() >= 4);
                 }
@@ -437,6 +489,7 @@ impl Layouter<'_> {
             result,
             labels,
             styles,
+            look,
         })
     }
 
@@ -508,16 +561,16 @@ impl Layouter<'_> {
                 follow(
                     head.last().filter(|_| steps).unwrap_or(before),
                     &mut tail[0],
-                );
+                )?;
             }
-            follow(before, &mut board);
+            follow(before, &mut board)?;
         }
         steady(&mut samples, &board);
         Ok((board, samples))
     }
 }
 
-fn follow(before: &Laid, now: &mut Laid) {
+fn follow(before: &Laid, now: &mut Laid) -> Result<(), String> {
     now.graph.target_layout_continuity = board_continuity::continue_board(
         &before.continuity(),
         &before.result,
@@ -525,6 +578,10 @@ fn follow(before: &Laid, now: &mut Laid) {
         &now.graph,
         &mut now.result,
     );
+    match &mut now.look {
+        Some(look) => look.tie(&mut now.graph, &mut now.result),
+        None => Ok(()),
+    }
 }
 
 fn in_sequence(graph: &Graph, a: NodeId, b: NodeId) -> bool {
@@ -562,43 +619,34 @@ thread_local! {
 fn read(
     source: &str,
     files: &Arc<dyn Files>,
+    imports: &d2::Imports,
     cancel: &CancellationToken,
     animation: compiler::SourceAnimation,
     texts: &Texts,
-) -> Result<(Compiler, Ir, u64), String> {
+) -> Result<(Compiler, Ir, u64, Newer), String> {
     let parsed = d2_rs_language::parse("", source.as_bytes(), None);
     if let Some(e) = parsed.error {
         return Err(e.to_string());
     }
-    let mut reread = d2_limits::source(&parsed.map)?;
-    let opener = {
-        let files = files.clone();
-        let mut all = reread.for_imports();
-        let mut left = (MAX_IMPORTS, MAX_IMPORT_BYTES);
-        Box::new(
-            move |path: &str| -> Result<Box<dyn d2_rs_language::stream::ByteReader>, String> {
-                if left.0 == 0 {
-                    return Err(tr("a diagram can import 64 files at most").into());
-                }
-                let bytes = files.import(path)?;
-                if bytes.len() > left.1 {
-                    return Err(tr("the imported files are larger than 1 MB in all").into());
-                }
-                left = (left.0 - 1, left.1 - bytes.len());
-                let part = d2_rs_language::parse(path, &bytes, None);
-                if part.error.is_none() {
-                    all.import(&d2_limits::source(&part.map)?)?;
-                }
-                Ok(Box::new(std::io::Cursor::new(bytes)))
-            },
-        )
-    };
+    let mut reread = d2::limits::source(&parsed.map)?;
+    let files = files.clone();
+    let mut all = reread.for_imports();
+    let opener = imports.opener(
+        move |path| files.import(path),
+        move |path, bytes| {
+            let part = d2_rs_language::parse(path, bytes, None);
+            match part.error {
+                None => all.import(&d2::limits::source(&part.map)?),
+                Some(_) => Ok(()),
+            }
+        },
+    );
     let stop = cancel.clone();
     let context = move || {
         let text = || reread.check().err().map(LayoutError::D2GraphValidation);
         stop.error().or_else(text)
     };
-    let (compiler, root) = compiler::compile_ir_with_animation_sampling(
+    let (mut compiler, root) = compiler::compile_ir_with_animation_sampling(
         d2_rs_core::ast::Shared::new(parsed.map),
         compiler::CompileOptions {
             import_opener: Some(opener),
@@ -614,13 +662,20 @@ fn read(
     if let Some(e) = compiler.errors.first() {
         return Err(e.to_string());
     }
+    if d2::too_deep(&compiler, root) {
+        return Err(tr("the diagram is nested too deeply").into());
+    }
+    let newer = d2::newer::settle(&mut compiler, root, &|| cancel.is_cancelled());
+    if let Some(e) = cancel.error() {
+        return Err(e.to_string());
+    }
     texts.check(&compiler, root)?;
     let used = compiler.variable_expansion_usage().1;
     compiler
         .validate_graph_materialization(root)
         .map_err(|e| e.to_string())?;
     compiler.restore_variable_expansion_used(used);
-    Ok((compiler, root, used))
+    Ok((compiler, root, used, newer))
 }
 
 pub fn compile(
@@ -628,6 +683,44 @@ pub fn compile(
     view: View<'_>,
     files: &Arc<dyn Files>,
     cancel: &CancellationToken,
+) -> Result<Drawing, String> {
+    compile_as(source, view, files, cancel, true)
+}
+
+#[cfg(test)]
+pub fn compile_undressed(
+    source: &str,
+    view: View<'_>,
+    files: &Arc<dyn Files>,
+) -> Result<Drawing, String> {
+    compile_as(source, view, files, &CancellationToken::default(), false)
+}
+
+fn compile_as(
+    source: &str,
+    view: View<'_>,
+    files: &Arc<dyn Files>,
+    cancel: &CancellationToken,
+    dressed: bool,
+) -> Result<Drawing, String> {
+    let new = d2::prepare(source)?;
+    let imports = d2::Imports::default();
+    let mut out = compile_text(&new.text, view, (files, &imports), cancel, dressed)
+        .map_err(|e| imports.located(&new.located(source, &e)))?;
+    if matches!(new.text, std::borrow::Cow::Owned(_)) {
+        for o in out.boards.iter_mut().flat_map(|b| b.origins.values_mut()) {
+            (o.line, o.span) = new.original_place(source, o.line, &o.span);
+        }
+    }
+    Ok(out)
+}
+
+fn compile_text(
+    source: &str,
+    view: View<'_>,
+    (files, imports): (&Arc<dyn Files>, &d2::Imports),
+    cancel: &CancellationToken,
+    dressed: bool,
 ) -> Result<Drawing, String> {
     let animation = compiler::SourceAnimation {
         enabled: match (view.boards, view.poses) {
@@ -638,7 +731,7 @@ pub fn compile(
         duration_ms: view.poses.map(|n| i64::from(n) * 1000 / 60),
     };
     let texts = Texts::new(cancel);
-    let (compiler, root, used) = read(source, files, cancel, animation, &texts)?;
+    let (compiler, root, used, newer) = read(source, files, imports, cancel, animation, &texts)?;
     let config = compiler::extract_config_checked(&compiler, root)
         .map_err(|e| e.first().map(ToString::to_string).unwrap_or_default())?
         .unwrap_or_default();
@@ -667,8 +760,12 @@ pub fn compile(
     let rules = theme
         .and_then(d2_rs_core::theme::palette)
         .map(|p| p.special_rules);
+    if let Some(why) = newer.engine_missing(config.layout_engine.as_deref()) {
+        return Err(why);
+    }
     let engine = match config.layout_engine.as_deref() {
         Some(n) => n.parse().map_err(|e| format!("{e}"))?,
+        None if newer.needs_tala.is_some() => EngineKind::Tala,
         None => EngineKind::Elk,
     };
     let targets = compiler::board_targets(&compiler, root);
@@ -692,13 +789,16 @@ pub fn compile(
         wanted = vec![(view.board.to_owned(), selected)];
     }
     let mut lay = Layouter {
+        arranged: &newer.arranged,
         compiler: &compiler,
+        newer: dressed.then_some(&newer),
         seeds: (engine == EngineKind::Tala)
             .then(|| config.tala_seeds().transpose())
             .flatten(),
         engine,
         measurer: Measurer::new(sketch, &texts)?,
         caps_lock: rules.is_some_and(|r| r.caps_lock),
+        words: view.words,
         mono: rules.is_some_and(|r| r.mono),
         theme,
         cancel,
@@ -707,8 +807,14 @@ pub fn compile(
         all: playing,
         done: HashMap::new(),
     };
+    let sequence = names.is_empty() && newer.is_sequence(&compiler, root);
+    let margin = match view.file {
+        true if sequence => SEQUENCE_PAD,
+        true => FILE_PAD,
+        false => PAD,
+    };
     let mut options = RenderOptions {
-        pad: config.pad.map_or(PAD, |p| p as f64),
+        pad: config.pad.map_or(margin, |p| p as f64),
         theme_id: theme,
         theme_overrides: overrides.clone(),
         force_appendix: config.force_appendix.unwrap_or(false),
@@ -717,7 +823,8 @@ pub fn compile(
     let mut boards = Vec::with_capacity(wanted.len());
     let mut parts = Vec::with_capacity(wanted.len());
     let thinner = (view.poses).filter(|n| *n < d2_tree::all_poses(transition_ms));
-    let (mut bytes, mut marks) = (0, false);
+    let gliding = playing && transition_ms > 0 && view.poses != Some(0);
+    let (mut bytes, mut marks, mut tagged) = (0, false, false);
     let mut pictures = BTreeMap::new();
     for (path, node) in wanted {
         compiler.restore_variable_expansion_used(used);
@@ -726,19 +833,23 @@ pub fn compile(
                 .map_err(|e| e.to_string())?
                 .0;
         let (laid, samples) = lay.board(node)?;
+        if laid.graph.nodes().next().is_none() {
+            options.pad = options.pad.max(1.0);
+        }
         options.target_root_label = board_name(&compiler, root, node);
         options.include_config_in_hash = node == root;
-        let mut json = laid.json(&options, sketch)?;
+        let mut json = laid.json(&options, sketch, false, !gliding)?;
         if !view.moving {
             json = without_travel(json)?;
         }
-        let diagram: Diagram = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+        let flat = if gliding { d2_tags::hung(&json)? } else { None };
+        tagged |= flat.is_some();
+        let diagram = serde_json::from_slice(flat.as_deref().unwrap_or(&json));
+        let diagram: Diagram = diagram.map_err(|e| e.to_string())?;
         d2_images::collect(&diagram, &mut pictures);
         let mut poses = Vec::with_capacity(samples.len());
         for s in samples {
-            poses.push(d2_rs_render::target_tween_sample_json(
-                &s.graph, &s.result, &s.labels, &s.styles, &options, sketch,
-            )?);
+            poses.push(s.json(&options, sketch, true, false)?);
         }
         let marked = std::mem::replace(&mut marks, d2_tree::has_marks(&json));
         if let Some(n) = thinner
@@ -758,10 +869,12 @@ pub fn compile(
             drawn: renderable,
             graph: d2_rs_render::transition_graph(&laid.graph),
         });
+        let mut origins = origins(&compiler, node, &laid.graph);
+        origins.extend(laid.look.iter().flat_map(Look::origins));
         boards.push(Board {
             beside: lay.beside(node),
             path,
-            origins: origins(&compiler, node, &laid.graph),
+            origins,
             diagram,
             drawn: renderable,
         });
@@ -769,14 +882,16 @@ pub fn compile(
             return Err(e.to_string());
         }
     }
-    let gliding = playing && transition_ms > 0 && view.poses != Some(0);
     let transitions = gliding.then(|| d2_rs_render::BoardTransitions {
         duration_ms: transition_ms,
         sketch,
         structural: lay.engine == EngineKind::Tala,
         custom_fonts: Default::default(),
     });
-    let tree = d2_tree::tree(parts, transitions.as_ref(), thinner)?;
+    let mut tree = d2_tree::tree(parts, transitions.as_ref(), thinner)?;
+    if tagged {
+        tree = d2_tags::hang_tree(&tree)?;
+    }
     tree.validate_render_target()?;
     for b in boards.iter_mut().filter(|_| playing) {
         let board = tree.get_board(&d2_tree::keys(&b.path)?);
@@ -808,6 +923,7 @@ pub fn compile(
         });
     Ok(Drawing {
         playing,
+        about: d2::newer::about(&compiler, root),
         #[cfg(test)]
         reference,
         tree,
@@ -830,21 +946,19 @@ pub fn compile(
 }
 
 fn without_travel(json: Vec<u8>) -> Result<Vec<u8>, String> {
+    if !json.windows(TRAVEL.len()).any(|w| w == TRAVEL.as_bytes()) {
+        return Ok(json);
+    }
     let mut v: serde_json::Value = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
-    let mut changed = false;
     for c in v["connections"].as_array_mut().into_iter().flatten() {
-        changed |= c
-            .as_object_mut()
-            .is_some_and(|c| c.remove("iconAnimation").is_some());
+        if let Some(c) = c.as_object_mut() {
+            c.remove(TRAVEL);
+        }
     }
-    if changed {
-        serde_json::to_vec(&v).map_err(|e| e.to_string())
-    } else {
-        Ok(json)
-    }
+    serde_json::to_vec(&v).map_err(|e| e.to_string())
 }
 
-fn origin(r: &d2_rs_core::ast::Range) -> Option<Origin> {
+pub fn origin(r: &d2_rs_core::ast::Range) -> Option<Origin> {
     (r.path.is_empty() && r.end.line >= r.start.line).then(|| Origin {
         line: r.start.line as u32,
         span: r.start.column as usize..if r.one_line() {

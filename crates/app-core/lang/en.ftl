@@ -89,6 +89,15 @@ who-undid-your-change = { $who } undid your change
 you-undid-changes-by-names = You undid changes by { $names }
 you-undid-name-s-change = You undid { $name }'s change
 
+## crates/app-core/src/child.rs
+
+cancelled = Cancelled
+program-did-not-finish-its-output = { $program } did not finish its output
+program-does-not-start-error = { $program } does not start: { $error }
+program-error = { $program }: { $error }
+program-returned-too-much-data = { $program } returned too much data
+program-took-too-long-and-was = { $program } took too long and was stopped
+
 ## crates/app-core/src/collab.rs
 
 a-peer-s-change-does-not = a peer's change does not fit this note
@@ -259,6 +268,14 @@ updating-links-n-notes-left =
        *[other] Updating links… { $n } notes left
     }
 
+## crates/app-core/src/command/d2.rs
+
+d2-is-already-formatted = D2 is already formatted
+d2-not-formatted-error = D2 not formatted: { $error }
+no-d2-diagram-at-the-caret = No D2 diagram at the caret
+the-note-is-read-only-2 = The note is read-only
+too-large-to-format = Too large to format
+
 ## crates/app-core/src/command/edit.rs
 
 the-caret-is-not-in-a = The caret is not in a table
@@ -311,7 +328,6 @@ made-github-compatible-count-changes-undo-2 = Made GitHub compatible: { $count }
 the-index-is-busy-try-again = The index is busy: try again in a moment
 the-note-could-not-be-changed = The note could not be changed: { $error }
 the-note-is-already-github-compatible = The note is already GitHub compatible
-the-note-is-read-only-2 = The note is read-only
 
 ## crates/app-core/src/command/mod.rs
 
@@ -346,6 +362,7 @@ dark-mode-follow-the-system = Dark mode: follow the system
 dark-mode-light = Dark mode: light
 delete-workspace = Delete workspace...
 export = Export...
+export-d2-diagram = Export D2 diagram...
 export-pdf = Export PDF...
 export-settings = Export settings...
 find-in-note = Find in note
@@ -354,6 +371,7 @@ focus-next-pane = Focus next pane
 focus-previous-pane = Focus previous pane
 focus-sidebar = Focus sidebar
 fold-all-headings = Fold all headings
+format-d2 = Format D2
 forward = Forward
 full-screen = Full screen
 git-fetch = Git: fetch
@@ -618,6 +636,51 @@ the-workspace-is-open-in-another = The workspace is open in another window; clos
 workspace-name-2 = Workspace "{ $name }"
 workspace-name-not-found = Workspace "{ $name }" not found
 workspace-not-saved = Workspace not saved
+
+## crates/app-core/src/d2/arrange.rs
+
+the-map-of-a-grid-does = the map of a grid does not fit: { $name }
+the-maps-of-all-layouts-together = the maps of all layouts together are too large
+
+## crates/app-core/src/d2/check.rs
+
+a-diagram-can-import-64-files = a diagram can import 64 files at most
+the-diagram-is-nested-too-deeply = the diagram is nested too deeply
+the-imported-files-are-larger-than = the imported files are larger than 1 MB in all
+
+## crates/app-core/src/d2/ends.rs
+
+a-port-shows-its-label-as = a port shows its label as plain text
+
+## crates/app-core/src/d2/format.rs
+
+the-text-holds-signs-that-only = the text holds signs that only iron sheets writes
+
+## crates/app-core/src/d2/limits.rs
+
+a-text-in-the-diagram-has = a text in the diagram has too many quotes or lists in each other
+a-text-in-the-diagram-is = a text in the diagram is longer than 8 kB, 1000 lines or 20000 table cells
+a-text-with-variables-cannot-itself = a text with variables cannot itself stand in a variable
+a-text-with-variables-in-an = a text with variables in an imported file cannot belong to several shapes or connections
+
+## crates/app-core/src/d2/newer.rs
+
+what-the-built-in-d2-has = { $what }: the built-in D2 has no such setting, left out
+
+## crates/app-core/src/d2/own.rs
+
+no-d2-program-was-found-on = no d2 program was found on PATH
+the-chosen-program-does-not-answer = the chosen program does not answer like D2
+the-d2-program-is-version-version = the D2 program is version { $version }; 0.10 or newer is needed
+the-d2-program-returned-no-picture = the D2 program returned no picture
+the-path-of-the-d2-program = the path of the D2 program must be absolute
+
+## crates/app-core/src/d2/rewrite.rs
+
+a-list-has-to-be-a = a list has to be a whole end of a connection
+too-many-connections-from-lists = too many connections from lists
+what-d2-0-12-may-match = { $what }: D2 0.12 may match other shapes here than the built-in D2; write the value on the shape itself
+what-not-in-the-built-in = { $what }: not in the built-in D2 (new in D2 0.11 or 0.12)
 
 ## crates/app-core/src/dialogs.rs
 
@@ -1074,6 +1137,8 @@ custom-title-bar = Custom title bar
 cycle-view-mode-skips-modes-whose = Cycle view mode skips modes whose button is turned off
 cycling-skips-hidden-view-modes = Cycling skips hidden view modes
 d2-blocks-as-images-off-shows = ```d2 blocks as images; off shows the code
+d2-program = D2 program
+d2-program-file = D2 program file
 daily-note-name-2 = {"    "}Daily note name
 daily-note-template-2 = {"    "}Daily note template
 daily-notes-folder-2 = {"    "}Daily notes folder
@@ -1113,6 +1178,7 @@ embeds = Embeds
 embeds-hover = Embeds & hover
 embeds-inside-embeds-are-drawn-down = Embeds inside embeds are drawn down to this depth
 emphasis-colour = Emphasis colour
+empty-the-d2-found-on-path = Empty = the d2 found on PATH
 end-space-fraction-of-viewport = End space (fraction of viewport)
 exclude-patterns = Exclude patterns
 excluded-folders = {"    "}Excluded folders
@@ -1313,6 +1379,7 @@ offers-to-move-untitled-notes-to = Offers to move untitled notes to the trash th
 on-a-block-per-word-in = On: a block per word in its colour. Off: a bar per line
 on-save = On save
 on-tab-types-spaces-off-tab = On: Tab types spaces. Off: Tab types a tab character
+only-for-diagrams-the-built-in = Only for diagrams the built-in version cannot read
 only-these-folders = {"    "}Only these folders
 open-completion-when-typing-or-ctrl = Open completion when typing [[ or #; Ctrl+Space always opens it
 open-links-in-a-new-tab = Open links in a new tab
@@ -1533,6 +1600,7 @@ wrap-the-editor-in-a-centred = Wrap the editor in a centred 900 px column
 wrapped-line-spacing = {"    "}Wrapped line spacing
 wrapped-lines-use-the-same-spacing = {"    "}Wrapped lines use the same spacing
 your-caret-colour = Your caret colour
+your-own-d2-program-draws-diagrams = Your own d2 program draws diagrams; it cannot read local files, but it loads web pictures
 
 ## crates/app-core/src/sidebar/links_model.rs
 
@@ -1872,6 +1940,26 @@ cannot-copy-to-the-clipboard-error = Cannot copy to the clipboard: { $error }
 copied-as-file = Copied as file
 opening-the-system-dialog = Opening the system dialog...
 
+## crates/ui-egui/src/d2_export.rs
+
+a-diagram-is-still-being-exported = A diagram is still being exported
+export-2 = Export
+export-cancelled = Export cancelled
+export-d2-diagram-2 = Export D2 diagram
+export-failed-error = Export failed: { $error }
+exported-n-files-path-and-next = Exported { $n } files: { $path } and next to it
+exported-path = Exported: { $path }
+exporting-the-diagram = Exporting the diagram...
+moves-when-the-diagram-sets-animate = Moves when the diagram sets animate-interval; else one file per board
+mp4-and-webm-need-ffmpeg-which = MP4 and WebM need ffmpeg, which was not found
+not-in-the-file-because-they = Not in the file, because they are not loaded: { $names }
+one-file-per-board = One file per board
+one-page-per-board-with-links = One page per board, with links
+plain-text = Plain text
+plays-all-boards-and-moving-edges = Plays all boards and moving edges
+stop-the-export = Stop the export
+the-export-stopped = the export stopped
+
 ## crates/ui-egui/src/dialogs.rs
 
 add-folder-to-workspace-2 = Add folder to workspace
@@ -2183,9 +2271,9 @@ rename-lane = Rename lane
 ## crates/ui-egui/src/menu.rs
 
 active-note = Active note
+d2-diagram = D2 diagram...
 edit = Edit
 editor-mode = Editor mode
-export-2 = Export
 file = File
 help = Help
 hide-sidebar = Hide sidebar
@@ -2297,6 +2385,18 @@ rendered-as-name = Rendered as { $name }
 show-in-source = Show in source
 updating-preview = Updating preview…
 
+## crates/ui-egui/src/preview/md/d2_export.rs
+
+ffmpeg-was-not-found-on-path = ffmpeg was not found on PATH
+the-animation-would-be-longer-than = The animation would be longer than 10 minutes
+too-large-to-be-drawn-as = Too large to be drawn as text
+too-short-to-be-seen-as = Too short to be seen as text: { $lines }
+
+## crates/ui-egui/src/preview/md/d2_file.rs
+
+empty-diagram-write-for-example-a = Empty diagram. Write for example: a -> b
+too-large-to-draw-as-a = Too large to draw as a diagram; Source view shows the file
+
 ## crates/ui-egui/src/preview/md/d2_files.rs
 
 the-workspace-folders-have-no-such = the workspace folders have no such file, or it is larger than 1 MB
@@ -2304,13 +2404,17 @@ the-workspace-folders-have-no-such = the workspace folders have no such file, or
 ## crates/ui-egui/src/preview/md/d2_limits.rs
 
 a-formula-in-the-diagram-is = a formula in the diagram is nested too deeply
-a-text-in-the-diagram-has = a text in the diagram has too many quotes or lists in each other
-a-text-in-the-diagram-is = a text in the diagram is longer than 8 kB, 1000 lines or 20000 table cells
-a-text-with-variables-cannot-itself = a text with variables cannot itself stand in a variable
-a-text-with-variables-in-an = a text with variables in an imported file cannot belong to several shapes or connections
 the-diagram-has-too-many-or = the diagram has too many or too long names
-the-diagram-is-nested-too-deeply = the diagram is nested too deeply
 the-texts-and-tables-in-the = the texts and tables in the diagram are longer than 32 kB in all
+
+## crates/ui-egui/src/preview/md/d2_newer.rs
+
+style-fill-pattern-color-color-is = style.fill-pattern.color: { $color } is not a colour
+
+## crates/ui-egui/src/preview/md/d2_own.rs
+
+error-your-d2-program-may-draw = { $error }. Your d2 program may draw it: Settings, D2 program
+the-animation-is-too-large = the animation is too large
 
 ## crates/ui-egui/src/preview/md/d2_picture.rs
 
@@ -2321,13 +2425,15 @@ there-is-nothing-to-draw = there is nothing to draw
 
 ## crates/ui-egui/src/preview/md/d2_render.rs
 
-a-diagram-can-import-64-files = a diagram can import 64 files at most
-the-imported-files-are-larger-than = the imported files are larger than 1 MB in all
 there-is-no-theme-id = there is no theme { $id }
 
 ## crates/ui-egui/src/preview/md/d2_scene.rs
 
 the-diagram-is-too-large = the diagram is too large
+
+## crates/ui-egui/src/preview/md/d2_tie.rs
+
+what-this-layout-draws-no-line = { $what }: this layout draws no line here
 
 ## crates/ui-egui/src/preview/md/diagram.rs
 
@@ -3029,10 +3135,8 @@ compiled-in-ms-ms = Compiled in { $ms } ms
 compiling = compiling...
 copy-message = Copy message
 export-cancelled-the-note-was-closed = Export cancelled: the note was closed
-export-failed-error = Export failed: { $error }
 export-stopped-the-note-has-compile = Export stopped: the note has compile errors (see the preview)
 export-works-on-typst-and-markdown = Export works on Typst and Markdown notes
-exported-path = Exported: { $path }
 fit-the-width-of-the-pane = Fit the width of the pane
 markdown-from-the-html-export-equations = Markdown from the HTML export; equations as SVG files next to it
 n-errors =
@@ -3052,7 +3156,6 @@ one-image-per-page-name-1 = One image per page (name-1.png, name-2.png, ...)
 opening-path = Opening { $path }...
 page-range = Page range
 pages-a-number-or-a-range = Pages: a number or a range like 2-5
-plain-text = Plain text
 png-images = PNG images
 resolution-ppi = Resolution (ppi)
 showing-last-good-pages = {" "}(showing last good pages)

@@ -1694,7 +1694,7 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
             )
         }
         BlockKind::Code { lang, text } if let Some(syntax) = env.mermaid.syntax(lang) => {
-            let (body, h, err) = mermaid_body(env, (syntax, lang), text, w, &mut pending);
+            let (body, h, err) = mermaid_body(env, env.note, (syntax, lang), text, w, &mut pending);
             if let Some(e) = err {
                 let note = mermaid::failed_msg(syntax, &e);
                 let o = TextOpts {
@@ -1967,6 +1967,7 @@ fn math_pending_size(source: &str, size: f32) -> (f32, f32) {
 
 fn mermaid_body(
     env: &mut Env,
+    note_path: &Path,
     (syntax, lang): (mermaid::Syntax, &str),
     src: &str,
     w: f32,
@@ -1976,12 +1977,12 @@ fn mermaid_body(
     let (dark, ppp) = (env.style.dark, env.ppp);
     let scale = mermaid::scale(env.style.body_size);
     let slot =
-        rustc_hash::FxBuildHasher.hash_one((env.note, env.mermaid_ordinal, !env.stack.is_empty()));
+        rustc_hash::FxBuildHasher.hash_one((note_path, env.mermaid_ordinal, !env.stack.is_empty()));
     let m = env.images.diagram(
         slot,
         env.mermaid_hold,
         (syntax, src),
-        (env.note, env.index),
+        (note_path, env.index),
         (dark, w, ppp, scale),
     );
     let bar_state = env.images.bar(slot, &m.path);
@@ -2061,7 +2062,7 @@ fn mermaid_body(
                 h += g.size().y + 4.0;
                 g
             });
-            let missing = env.images.missing(slot, env.note);
+            let missing = env.images.missing(slot, note_path);
             let asks: Vec<TextBox> = missing
                 .into_iter()
                 .map(|(url, look)| {
@@ -2112,6 +2113,55 @@ fn mermaid_body(
             let (body, h) = code_body(env, src, lang, env.style.text, w, None);
             (body, h, Some(e))
         }
+    }
+}
+
+fn d2_body(
+    env: &mut Env,
+    b: &Block,
+    file: &Path,
+    w: f32,
+    base: &TextOpts,
+    pending: &mut bool,
+) -> (Body, f32) {
+    use std::hash::BuildHasher;
+    if env.stack.is_empty() {
+        env.embeds.register(b, Some(file), env.open, env.ctx);
+    }
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let link = Some(LinkTarget::Url(file.to_string_lossy().into_owned()));
+    let d = match env.embeds.doc(file, env.open, env.ctx) {
+        Lookup::Ready(d) => d,
+        Lookup::Missing => return embed_row(env, &format!("\u{BB} {name}"), link, base),
+        Lookup::Waiting => {
+            *pending = true;
+            let label = fill(tr("» {target} (loading)"), &[("target", &name)]);
+            return embed_row(env, &label, link, base);
+        }
+    };
+    let Some(BlockKind::Code { lang, text }) = d.blocks.first().map(|b| &b.kind) else {
+        return embed_row(env, &format!("\u{BB} {name}"), link, base);
+    };
+    let Some(syntax) = env.mermaid.syntax(lang) else {
+        return highlighted(env, lang, text, w, pending);
+    };
+    let slot = rustc_hash::FxBuildHasher.hash_one((env.note, b.lines.start)) as u32 | 1 << 31;
+    let ordinal = std::mem::replace(&mut env.mermaid_ordinal, slot);
+    let (mut body, h, err) = mermaid_body(env, file, (syntax, lang), text, w, pending);
+    env.mermaid_ordinal = ordinal;
+    if let Body::Diagram(d) = &mut body {
+        d.edges.clear();
+        d.label_edges.fill(None);
+        d.spots.iter_mut().for_each(|s| s.line = None);
+    }
+    match err {
+        Some(e) => embed_row(
+            env,
+            &format!("\u{BB} {name}: {}", mermaid::failed_msg(syntax, &e)),
+            link,
+            base,
+        ),
+        None => (body, h),
     }
 }
 
@@ -2820,6 +2870,12 @@ fn image_block(
     }) {
         return excalidraw_body(env, b, p.clone(), want, w, pending);
     }
+    if let Some(p) = local
+        .as_ref()
+        .filter(|p| FileKind::from_path(p) == FileKind::D2)
+    {
+        return d2_body(env, b, p, w, base, pending);
+    }
     match local.as_ref().map(|p| (p, env.images.info(p))) {
         Some((p, ImgInfo::Known(dims))) => {
             let size = image_size(dims, want, w);
@@ -2995,6 +3051,15 @@ fn embed_body(
             env.ctx,
         );
         *env.budget = EMBED_MAX_BLOCKS;
+    }
+    if let Some(p) = env
+        .index
+        .try_read()
+        .filter(|_| found.is_none())
+        .and_then(|ix| ix.resolve_file(&t.name, Some(env.note)))
+        .filter(|p| FileKind::from_path(p) == FileKind::D2)
+    {
+        return d2_body(env, b, &p, w, base, pending);
     }
     #[cfg(feature = "excalidraw")]
     if let Some((path, FileKind::Excalidraw)) = found {

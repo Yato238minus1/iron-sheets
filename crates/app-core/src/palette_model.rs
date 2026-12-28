@@ -221,7 +221,7 @@ fn snapshot(ix: &Index, opts: &CandOpts) -> Vec<RawCand> {
     );
     cands.extend(ix.files().filter_map(|f| {
         let viewed = match FileKind::from_path(f.path) {
-            k if k.is_viewed() || k == FileKind::Svg => true,
+            k if k.is_viewed() || matches!(k, FileKind::Svg | FileKind::D2) => true,
             FileKind::Other | FileKind::Html if opts.other => false,
             _ => return None,
         };

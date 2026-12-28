@@ -96,6 +96,22 @@ impl ImageCache {
     pub(crate) fn remote_look(&mut self, _: &str, _: &Path) -> Option<RemoteLook> {
         None
     }
+
+    #[cfg(feature = "d2")]
+    pub(crate) fn web_pictures(
+        &mut self,
+        note: &Path,
+    ) -> std::collections::BTreeMap<String, PathBuf> {
+        #[cfg(feature = "remote-images")]
+        let known = self.remote.images.known();
+        #[cfg(not(feature = "remote-images"))]
+        let known = Vec::<String>::new();
+        let look = |u: String| match self.remote_look(&u, note)? {
+            RemoteLook::Image(p) => Some((u, p)),
+            _ => None,
+        };
+        known.into_iter().filter_map(look).collect()
+    }
 }
 
 impl RemoteLook {

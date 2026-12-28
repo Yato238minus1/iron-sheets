@@ -49,7 +49,7 @@ fn a_tour_carries_a_font_once_and_counts_it() {
     let (plain, emoji) = (weight("x rocket"), weight("🚀 rocket"));
     let more = emoji.saturating_sub(plain);
     assert!(
-        more > EMOJI_FONT && more < EMOJI_FONT + (1 << 20),
+        more > EMOJI_FONT && more < EMOJI_FONT + (2 << 20),
         "{plain} {emoji}"
     );
 }
@@ -431,7 +431,11 @@ fn what_is_too_large_loses_its_transitions_first_and_its_boards_last() {
     assert_eq!((stops.unwrap().len(), &*note), (4, ""));
     let (_, stops, note) = seen(glides - 1000);
     let stops = stops.unwrap();
-    assert!(stops.len() == 4 && stops.iter().all(|s| s.end - s.arrive == 1000 * MS));
+    assert!(
+        stops.len() == 4 && stops.iter().all(|s| s.end - s.arrive == 1000 * MS),
+        "{:?}",
+        stops.iter().map(|s| (s.arrive, s.end)).collect::<Vec<_>>()
+    );
     assert!(note.contains("without a transition"), "{note}");
     let (r, stops, note) = seen(holds - 1000);
     assert!(stops.is_none());

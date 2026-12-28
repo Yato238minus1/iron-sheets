@@ -374,6 +374,7 @@ pub(super) fn save_target(dir: &Path, value: &str, exts: &[String]) -> Result<Pa
             let p = Path::new(part);
             let ext_ok = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                 matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ")
+                    || iron_sheets_core::FileKind::from_ext(e) == iron_sheets_core::FileKind::D2
                     || exts.iter().any(|x| x.eq_ignore_ascii_case(e))
             });
             target.push(if ext_ok {

@@ -159,6 +159,16 @@ pub const MERMAID_RENDER: &[(&str, &str)] = &[
     ("save", crate::tr_noop!("On save")),
 ];
 
+#[cfg(feature = "d2")]
+pub const D2_PROGRAM_USES: &[(&str, &str)] = &[
+    ("", crate::tr_noop!("Never")),
+    (
+        "unsupported",
+        crate::tr_noop!("Only for diagrams the built-in version cannot read"),
+    ),
+    ("always", crate::tr_noop!("Always")),
+];
+
 #[cfg(all(feature = "pdf", feature = "pdf-view"))]
 pub const MD_PREVIEW_ENGINES: &[(&str, &str)] = &[
     ("", crate::tr_noop!("Built-in")),
@@ -1779,6 +1789,24 @@ pub static ITEMS: &[Item] = &[
         crate::tr_noop!("```d2 blocks as images; off shows the code"),
         false,
         Kind::Bool(|c| &mut c.render_d2),
+    ),
+    #[cfg(feature = "d2")]
+    item(
+        S::Preview,
+        crate::tr_noop!("D2 program"),
+        crate::tr_noop!(
+            "Your own d2 program draws diagrams; it cannot read local files, but it loads web pictures"
+        ),
+        false,
+        Kind::Choice(|c| &mut c.d2_program, D2_PROGRAM_USES),
+    ),
+    #[cfg(feature = "d2")]
+    item(
+        S::Preview,
+        crate::tr_noop!("D2 program file"),
+        crate::tr_noop!("Empty = the d2 found on PATH"),
+        false,
+        Kind::Path(|c| &mut c.d2_program_path, PathKind::File),
     ),
     #[cfg(all(feature = "pdf", feature = "pdf-view"))]
     item(

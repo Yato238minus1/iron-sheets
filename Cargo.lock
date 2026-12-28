@@ -1595,6 +1595,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "d2-rs-editor"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3c86a885ae3c81a0e307a8eeba4da085659d67f4e7ab13628ec1ed428dec279"
+dependencies = [
+ "d2-rs-core",
+ "d2-rs-language",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "d2-rs-elk"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4461,6 +4474,9 @@ dependencies = [
  "chrono",
  "criterion",
  "crossbeam-channel",
+ "d2-rs-core",
+ "d2-rs-editor",
+ "d2-rs-language",
  "fluent-bundle",
  "fluent-syntax",
  "getrandom 0.4.4",
@@ -4577,6 +4593,7 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "d2-rs-core",
+ "d2-rs-dagre",
  "d2-rs-export",
  "d2-rs-language",
  "d2-rs-layout",
@@ -4604,6 +4621,7 @@ dependencies = [
  "resvg",
  "rfd",
  "rustc-hash 2.1.4",
+ "serde",
  "serde_json",
  "subsetter",
  "syntect",

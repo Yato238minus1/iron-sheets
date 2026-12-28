@@ -394,6 +394,62 @@ fn a_web_picture_in_a_diagram_loads_from_the_preview_live_and_the_viewer() {
 
 #[cfg(feature = "d2")]
 #[test]
+fn an_export_holds_the_web_pictures_of_the_preview_and_names_the_others() {
+    let s = serve(64, 64);
+    let fx = Fx::new();
+    let url = format!("{}/logo.png", s.base);
+    let text = format!("Start\n\n```d2\na: Aaa {{icon: {url}}}\n```\n");
+    let (mut h, p) = open(&fx, &text, ViewMode::Preview, false);
+    let greens = |p: &Path| {
+        let img = image::open(p).expect("png").into_rgba8();
+        let green = |p: &&image::Rgba<u8>| p.0[..3] == [40, 160, 90];
+        img.pixels().filter(green).count()
+    };
+    let export = |h: &mut H, format: &str, file: &str| {
+        if let Some(t) = st(h).tabs.active_tab_mut() {
+            t.cursor = Some(20..20);
+        }
+        st(h).commands.push(Command::ExportD2);
+        wait(h, "dialog", |h| h.query_by_label(format).is_some());
+        settle(h);
+        h.get_by_label(format).click();
+        settle(h);
+        h.get_by_label("Export...").click();
+        let file = p.with_file_name(file);
+        wait(h, "message", |h| {
+            let said = |m: &str| m.contains("Exported") && m.contains(&*file.to_string_lossy());
+            st(h).status.msgs.iter().any(|m| said(&m.text))
+        });
+        let last = st(h).status.msgs.iter().rev();
+        let last = last
+            .map(|m| m.text.clone())
+            .find(|m| m.contains("Exported"));
+        (file, last.unwrap_or_default())
+    };
+    wait(&mut h, "the line", |h| hit(h, "diagram-ask").is_some());
+    let (png, said) = export(&mut h, "PNG", "Remote.png");
+    assert_eq!(greens(&png), 0);
+    assert!(said.contains(&url), "{said}");
+    let (_, said) = export(&mut h, "SVG", "Remote.svg");
+    assert!(said.contains(&url), "{said}");
+    assert_eq!(s.hits.load(Ordering::SeqCst), 0, "nothing is fetched");
+
+    let at = hit(&mut h, "diagram-ask").expect("a line");
+    click_at(&mut h, at.left_center() + egui::vec2(8.0, 0.0));
+    choose(&mut h, "Load");
+    wait(&mut h, "the picture", |h| ready(h, &url));
+    settle(&mut h);
+    let (png, said) = export(&mut h, "PNG", "Remote 1.png");
+    assert!(greens(&png) > 100);
+    assert!(!said.contains(&url), "{said}");
+    let (svg, said) = export(&mut h, "SVG", "Remote 1.svg");
+    let svg = std::fs::read_to_string(svg).expect("svg");
+    assert!(svg.contains("data:image/png;base64"), "{svg}");
+    assert!(!svg.contains(&url) && !said.contains(&url), "{said}");
+}
+
+#[cfg(feature = "d2")]
+#[test]
 fn a_diagram_in_live_keeps_its_shape_while_its_pictures_are_missing() {
     let fx = Fx::new();
     let icon = |i| format!("a{i}: {{icon: http://127.0.0.1:9/{i}.png}}\n");

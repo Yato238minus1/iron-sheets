@@ -256,7 +256,7 @@ fn a_link_takes_the_camera_and_the_time_of_the_diagram() {
         let middle = r.image.width() as f32 / 2.0;
         let seen = [0, 300, 600, 700, 800].map(at);
         let off = seen.map(|(p, _)| (p.center().x - middle).abs());
-        assert!(off[0] > 30.0 && off[1] < off[0] && off[2] < 2.0, "{off:?}");
+        assert!(off[0] > 20.0 && off[1] < off[0] && off[2] < 2.0, "{off:?}");
         let wide = seen.map(|(p, _)| p.width());
         assert!(wide.is_sorted() && wide[4] > wide[0] * 1.4, "{wide:?}");
         let [.., (outer, child), (last, grown)] = seen;

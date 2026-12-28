@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 const FRAME: f64 = 1.0 / 60.0;
 const SLACK: f64 = 0.1;
 const REST: f64 = 30.0;
-const MAX_FRAME_PIXELS: f64 = 8.0 * 1024.0 * 1024.0;
+pub const MAX_FRAME_PIXELS: f64 = 8.0 * 1024.0 * 1024.0;
 const MAX_MOVING_PIXELS: f64 = MAX_FRAME_PIXELS / 4.0;
 const SHORT: u64 = 250_000_000;
 const SLOW: f64 = 0.25;
@@ -383,7 +383,7 @@ fn is_open((window, pass): &(ViewportId, u64), ctx: &Context) -> bool {
     there && pass + 1 >= ctx.cumulative_pass_nr_for(*window) && !hidden(*window, ctx)
 }
 
-fn frame_width(want: f32, size: [f32; 2], side: usize, pixels: f64) -> u32 {
+pub fn frame_width(want: f32, size: [f32; 2], side: usize, pixels: f64) -> u32 {
     let [w, h] = size.map(|v| f64::from(v.max(1.0)));
     let side = side as f64;
     f64::from(want)

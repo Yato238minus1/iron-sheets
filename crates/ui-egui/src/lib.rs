@@ -17,6 +17,8 @@ pub mod caret;
 #[cfg(feature = "collab")]
 pub mod collab;
 pub mod command;
+#[cfg(feature = "d2")]
+pub mod d2_export;
 pub mod dialogs;
 pub mod dock;
 pub mod editor;

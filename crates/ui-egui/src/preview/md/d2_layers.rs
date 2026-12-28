@@ -1,6 +1,7 @@
 use d2_rs_raster::SceneDocument;
 use d2_rs_scene::{
-    AssetId, BlendMode, Bounds, Box as Area, Matrix, Node, Primitive, primitive_bounds,
+    AspectAlign, AspectFit, AssetId, BlendMode, Bounds, Box as Area, Matrix, Node, Primitive,
+    primitive_bounds,
 };
 use image::RgbaImage;
 use std::collections::HashMap;
@@ -81,7 +82,12 @@ fn lift(shape: &mut Node, bitmaps: &Bitmaps, out: &mut Vec<Lifted>) {
         let Some(Primitive::Image(p)) = n.primitive.as_ref().filter(|_| plain(n)) else {
             continue;
         };
-        let Some(size) = bitmaps.get(&p.asset).map(|l| l[0].dimensions()) else {
+        let whole = p.aspect.align == AspectAlign::X_MID_Y_MID && p.aspect.fit == AspectFit::MEET;
+        let Some(size) = bitmaps
+            .get(&p.asset)
+            .filter(|_| whole)
+            .map(|l| l[0].dimensions())
+        else {
             continue;
         };
         let area = p.r#box.bounds().transform(m.mul(n.transform)).to_box();

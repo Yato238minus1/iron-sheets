@@ -1,3 +1,4 @@
+use crate::child::kill_tree;
 use crate::i18n::{fill, tr};
 use crossbeam_channel::Receiver;
 use std::io;
@@ -91,19 +92,6 @@ fn drain(r: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
         });
     }
     rx
-}
-
-fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--"])
-            .arg(format!("-{}", child.id()))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
 }
 
 pub(super) fn run(cmd: &mut Command, timeout: Duration, stderr: bool) -> io::Result<Output> {

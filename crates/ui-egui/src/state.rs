@@ -68,6 +68,8 @@ pub struct EguiUi {
     pub md_preview: MarkdownPreview,
     pub page_popup: crate::preview::popup::PagePopup,
     pub typst_preview: TypstPreview,
+    #[cfg(feature = "d2")]
+    pub d2_export: crate::d2_export::D2Export,
     pub editor_features: EditorFeatures,
     pub editor: EditorState,
     pub files: FilesPanel,

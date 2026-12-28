@@ -570,6 +570,7 @@ pub(super) fn create_note(state: &mut CoreMut<'_>, dir: &Path, value: &str) {
     let p = Path::new(value);
     let known = |e: &str| {
         matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "typ")
+            || iron_sheets_core::FileKind::from_ext(e) == iron_sheets_core::FileKind::D2
             || state
                 .config
                 .note_exts

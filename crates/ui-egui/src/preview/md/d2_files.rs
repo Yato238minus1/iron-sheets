@@ -1,10 +1,11 @@
-use super::d2_render::{Files, MAX_IMPORT_BYTES, MAX_PICTURE_BYTES};
+use super::d2_render::{Files, MAX_PICTURE_BYTES};
 use super::mermaid::Context;
+use iron_sheets_app_core::d2::MAX_IMPORT_BYTES;
 use iron_sheets_app_core::i18n::tr;
 use iron_sheets_core::index::{lexical, lexical_join};
 use iron_sheets_md::embed::percent_decode;
 use parking_lot::Mutex;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +15,7 @@ pub struct NoteFiles {
     context: Context,
     roots: Vec<PathBuf>,
     used: Mutex<BTreeSet<PathBuf>>,
-    remote: Mutex<BTreeSet<String>>,
+    remote: Mutex<BTreeMap<String, bool>>,
 }
 
 fn followed(path: &Path) -> Option<PathBuf> {
@@ -93,7 +94,13 @@ impl NoteFiles {
     }
 
     pub fn remote(&self) -> Vec<String> {
-        self.remote.lock().iter().cloned().collect()
+        self.remote.lock().keys().cloned().collect()
+    }
+
+    pub fn missing(&self) -> Vec<String> {
+        let all = self.remote.lock();
+        let unread = all.iter().filter(|(_, read)| !**read);
+        unread.map(|(url, _)| url.clone()).collect()
     }
 
     fn read_inside(&self, path: &Path, max: usize) -> Option<Vec<u8>> {
@@ -125,8 +132,11 @@ impl Files for NoteFiles {
 
     fn picture(&self, source: &str) -> Option<Vec<u8>> {
         if source.starts_with("http://") || source.starts_with("https://") {
-            self.remote.lock().insert(source.to_owned());
-            return read(self.context.remote.get(source)?, MAX_PICTURE_BYTES, || true);
+            let path = self.context.remote.get(source);
+            let bytes = path.and_then(|p| read(p, MAX_PICTURE_BYTES, || true));
+            let mut remote = self.remote.lock();
+            remote.insert(source.to_owned(), bytes.is_some());
+            return bytes;
         }
         self.local(&percent_decode(source), MAX_PICTURE_BYTES)
     }
@@ -173,6 +183,22 @@ mod tests {
         assert_eq!(f.picture("full.png").unwrap().len(), MAX_PICTURE_BYTES);
         assert!(f.import("over.d2").is_err());
         assert!(f.picture("over.png").is_none());
+    }
+
+    #[test]
+    fn a_web_picture_that_cannot_be_read_any_more_is_missing() {
+        let t = tempfile::tempdir().unwrap();
+        let urls = ["https://a.b/here.png", "https://a.b/gone.png"];
+        let path = |u: &str| t.path().join(&u[12..]);
+        std::fs::write(path(urls[0]), "x").unwrap();
+        let context = Context {
+            remote: urls.map(|u| (u.to_owned(), path(u))).into(),
+            ..Default::default()
+        };
+        let f = NoteFiles::new(&context);
+        assert_eq!(urls.map(|u| f.picture(u).is_some()), [true, false]);
+        assert_eq!(f.missing(), [urls[1]]);
+        assert_eq!(f.remote().len(), 2);
     }
 
     #[cfg(unix)]

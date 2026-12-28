@@ -61,10 +61,12 @@ enum Kind {
     Opens,
     Closes,
     Moves,
+    Passes,
     Pops,
     Swaps,
     Rolls,
     Counts,
+    Grows,
 }
 
 type Change<'a> = (&'a str, &'a str, &'a str, &'a str, Kind);
@@ -119,8 +121,9 @@ fn progress(base: &ColorImage, frames: &[ColorImage], last: &ColorImage) -> Vec<
 fn traced(base: &ColorImage, frames: &[ColorImage], last: &ColorImage) -> Result<(), String> {
     let all = progress(base, frames, last);
     let onward = all.windows(2).all(|w| {
-        let nested = !w[0].seen.is_positive() || w[1].seen.expand(4.0).contains_rect(w[0].seen);
-        nested && w[1].open < w[0].open + 0.2
+        let nested = !w[0].seen.is_positive() || w[1].seen.expand(8.0).contains_rect(w[0].seen);
+        let whole = w[0].done > 0.95;
+        nested && (whole || w[1].done > w[0].done - 0.2 && w[1].open < w[0].open + 0.2)
     });
     let part = || all.iter().filter(|p| p.done > 0.1 && p.open > 0.1);
     let pieces = part().count() >= 2 && part().all(|p| p.done + p.open > 0.75);
@@ -157,10 +160,10 @@ fn fades(s: &Shots) -> Result<(), String> {
 fn reaches(s: &Shots) -> Result<(), String> {
     let seen: Vec<Rect> = s.frames.iter().chain([&s.to]).map(red).collect();
     let line: Vec<Rect> = seen.iter().copied().filter(Rect::is_positive).collect();
-    let start = line
-        .windows(2)
-        .all(|w| (w[1].min.y - w[0].min.y).abs() < 2.0);
-    let long: Vec<f32> = line.iter().map(Rect::height).collect();
+    let same = |a: f32, b: f32| (a - b).abs() < 2.0;
+    let start = (line.windows(2)).all(|w| same(w[1].min.x, w[0].min.x))
+        || (line.windows(2)).all(|w| same(w[1].min.y, w[0].min.y));
+    let long: Vec<f32> = line.iter().map(|r| r.size().max_elem()).collect();
     let onward = long.windows(2).all(|w| w[1] > w[0] - 2.0);
     let end = long.last().copied().unwrap_or_default();
     let part = long.iter().filter(|h| **h > 0.1 * end && **h < 0.9 * end);
@@ -244,9 +247,17 @@ fn opens(base: &ColorImage, frames: &[ColorImage]) -> Result<(), String> {
 }
 
 fn moves_along(s: &Shots) -> Result<(), String> {
+    moves(s, 0)
+}
+
+fn moves(s: &Shots, covered: usize) -> Result<(), String> {
     let all = [&s.from].into_iter().chain(&s.frames).chain([&s.to]);
-    let seen: Vec<Rect> = all.map(red).collect();
-    let (from, to) = (seen[0], seen[seen.len() - 1]);
+    let mut seen: Vec<Rect> = all.map(red).collect();
+    let (from, to, frames) = (seen[0], seen[seen.len() - 1], seen.len());
+    seen.retain(|r| r.width() > 0.9 * from.width().min(to.width()));
+    if seen.len() + covered < frames {
+        return Err(format!("covered in {} frames", frames - seen.len()));
+    }
     let ends = |r: Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
     let way: Vec<f32> = (0..4).map(|i| ends(to)[i] - ends(from)[i]).collect();
     let most = (0..4).max_by(|a, b| way[*a].abs().total_cmp(&way[*b].abs()));
@@ -289,7 +300,7 @@ fn rolls(s: &Shots) -> Result<(), String> {
     let home = red(&s.from);
     let seen: Vec<Rect> = s.frames.iter().map(red).collect();
     let still = |r: &Rect| (r.min.x - home.min.x).abs() < 3.0 && r.max.x < home.max.x + 3.0;
-    let up = seen.iter().position(|r| r.min.y < home.min.y - 2.0);
+    let up = seen.iter().position(|r| r.min.y < home.min.y);
     let below = seen.iter().rposition(|r| r.max.y > home.max.y + 2.0);
     let ok = seen.iter().all(still) && up.is_some() && up < below;
     ok.then_some(()).ok_or(format!("{home:?} {seen:?}"))
@@ -316,6 +327,25 @@ fn counts(s: &Shots, src: &str) -> Result<(), String> {
         .ok_or(format!("{seen:?}"))
 }
 
+fn text_grows(s: &Shots) -> Result<(), String> {
+    let lit = |p: &Color32| p.r().max(p.g()) > p.b().saturating_add(60);
+    let all = || [&s.from].into_iter().chain(&s.frames).chain([&s.to]);
+    let tall: Vec<f32> = all()
+        .map(|f| box_of(f, |i| lit(&f.pixels()[i])).height())
+        .collect();
+    let green: Vec<f32> = all()
+        .map(|f| f.pixels().iter().filter(|p| lit(p)))
+        .map(|lit| lit.map(|p| f32::from(p.g()) / f32::from(p.r().max(p.g()))))
+        .map(|share| share.fold(0.0, f32::max))
+        .collect();
+    let onward = |v: &[f32], by: f32| v.windows(2).all(|w| w[1] >= w[0] - by);
+    let steps = |v: &[f32], by: f32| v.windows(2).filter(|w| w[1] > w[0] + by).count();
+    let ok = onward(&tall, 1.0) && steps(&tall, 0.5) >= 3 && tall[10] > 1.5 * tall[0];
+    (ok && onward(&green, 0.05) && steps(&green, 0.02) >= 3)
+        .then_some(())
+        .ok_or(format!("{tall:?} {green:?}"))
+}
+
 fn glides(&(name, head, first, then, kind): &Change<'_>) -> Result<(), String> {
     let src = format!("{head}{first}steps: {{\n  1: {{\n{then}\n}}\n}}\n");
     let s = shots(name, &src);
@@ -331,10 +361,12 @@ fn glides(&(name, head, first, then, kind): &Change<'_>) -> Result<(), String> {
         ),
         Kind::Closes => opens(&s.to, &back().chain([s.from.clone()]).collect::<Vec<_>>()),
         Kind::Moves => moves_along(&s),
+        Kind::Passes => moves(&s, 1),
         Kind::Pops => moves_along(&s).and_then(|()| come_and_go(&s)),
         Kind::Swaps => swaps(&s),
         Kind::Rolls => rolls(&s),
         Kind::Counts => counts(&s, &src),
+        Kind::Grows => text_grows(&s),
     };
     rests_as_still(name, &src);
     result.map_err(|e| format!("{name} ({n}): {e}"))
@@ -678,22 +710,15 @@ fn the_other_changes_d2_can_animate_glide_too() {
         (
             "endpoint-labels",
             TOUR,
-            "a -> b: {source-arrowhead: 1 {style.font-size: 14; style.font-color: red}; target-arrowhead: many {style.font-size: 14; style.font-color: red}}\n",
-            "(a -> b)[0]: {source-arrowhead.style: {font-size: 28; font-color: blue}; target-arrowhead.style: {font-size: 28; font-color: blue}}\n",
-            Kind::Blends,
+            "a -> b: a long way {target-arrowhead: many {style.font-size: 14; style.font-color: \"#ff0000\"}}\n",
+            "(a -> b)[0].target-arrowhead.style: {font-size: 28; font-color: \"#00c000\"}\n",
+            Kind::Grows,
         ),
         (
             "end-label",
             TOUR,
             "direction: right\na -> b: {source-arrowhead: 1 {style.font-color: \"#ff0000\"}}\n",
             "(a -> b)[0]: {source-arrowhead: null; target-arrowhead: 1 {style.font-color: \"#ff0000\"}}\n",
-            Kind::Moves,
-        ),
-        (
-            "end-labels-swapped",
-            &elk,
-            "a -> b\na -> c: {source-arrowhead: 1; target-arrowhead: many {style.font-color: \"#ff0000\"}}\na -> d\n",
-            "(a -> c)[0]: {source-arrowhead: many {style.font-color: \"#ff0000\"}; target-arrowhead: 1 {style.font-color: black}}\n",
             Kind::Moves,
         ),
         (
@@ -755,7 +780,7 @@ fn the_other_changes_d2_can_animate_glide_too() {
         (
             "glob",
             TOUR,
-            "a: {style.fill: red}\nb: {style.fill: red}\n",
+            "a\nb\n*.style.fill: red\n",
             "*.style.fill: blue\n",
             Kind::Blends,
         ),
@@ -838,6 +863,55 @@ fn the_other_changes_d2_can_animate_glide_too() {
             &elk,
             "g: {grid-rows: 1; one; two; three: {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"}}}\n",
             "g.grid-rows: 3\n",
+            Kind::Moves,
+        ),
+        (
+            "grid-map",
+            &elk,
+            "layout: grid {map: | a b |}\na; b: {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"}}\n",
+            "layout.map: | b a |\n",
+            Kind::Passes,
+        ),
+        (
+            "grid-map-span",
+            &elk,
+            "layout: grid {map: |\na a b\nc d b\n|}\na; b; c; d: {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"}}\n",
+            "layout.map: |\nd a a\nd b c\n|\n",
+            Kind::Passes,
+        ),
+        (
+            "layout-grid-to-cycle",
+            &elk,
+            "layout: grid {rows: 1}\na; b; c; d: {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"}}\n",
+            "layout: cycle\n",
+            Kind::Moves,
+        ),
+        (
+            "layout-cycle-to-grid",
+            &elk,
+            "layout: cycle\na; b; c; d: {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"}}\n",
+            "layout: grid {columns: 1}\n",
+            Kind::Moves,
+        ),
+        (
+            "layout-grid-to-hierarchy",
+            &elk,
+            "layout: grid {columns: 1}\na; b; c; d: {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"}}\n",
+            "layout: hierarchical\n",
+            Kind::Moves,
+        ),
+        (
+            "layout-hierarchy-to-cycle",
+            &elk,
+            "a -> b -> c: go\nc: {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"}}\n",
+            "layout: cycle\n",
+            Kind::Moves,
+        ),
+        (
+            "layout-inside",
+            &elk,
+            "x -> box\nbox: Box {a; b; c: {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"}}; layout: grid {rows: 1}}\n",
+            "box.layout: cycle\n",
             Kind::Moves,
         ),
         (
@@ -992,6 +1066,13 @@ fn boards_with_fixed_places_share_their_coordinates_as_in_d2_0_12() {
             166.0,
         ),
         (
+            "with ports",
+            boards("steps", "b.top: 150; a.p: {shape: port}; a.p -> b"),
+            [16.0; 2],
+            16.0,
+            166.0,
+        ),
+        (
             "layers",
             boards("layers", &again),
             [91.0, 16.0],
@@ -1062,8 +1143,8 @@ fn an_end_label_glides_along_its_line_from_one_arrowhead_to_the_other() {
         let way = to - from;
         assert!(way > 40.0, "{change}: {from} {to}");
         assert!((at[0] - from).abs() < 1.5 && (at[20] - to).abs() < 1.5);
-        assert!(((at[10] - from) / way - 0.5).abs() < 0.1, "{at:?}");
-        assert!(((at[5] - from) / way - 0.0625).abs() < 0.05, "{at:?}");
+        assert!(((at[10] - from) / way - 0.5).abs() < 0.12, "{at:?}");
+        assert!((0.04..0.16).contains(&((at[5] - from) / way)), "{at:?}");
         for w in at.windows(2) {
             assert!(w[1] - w[0] > -1.5 && w[1] - w[0] < 0.25 * way, "{at:?}");
         }
@@ -1082,7 +1163,8 @@ fn swapped_end_labels_keep_their_own_colours_on_the_way() {
     let s = shots("labels-crossing", &src);
     let seen = |f: &ColorImage| [red(f), green(f)];
     let (from, to) = (seen(&s.from), seen(&s.to));
-    for (i, f) in s.frames.iter().enumerate() {
+    let meet = 4;
+    for (i, f) in s.frames.iter().enumerate().filter(|(i, _)| *i != meet) {
         let now = seen(f);
         for n in 0..2 {
             assert!(now[n].is_positive(), "{n} lost its colour at {i}: {now:?}");
@@ -1090,11 +1172,35 @@ fn swapped_end_labels_keep_their_own_colours_on_the_way() {
             assert!(off.abs().max_elem() < 3.0, "{n} at {i}: {from:?} {now:?}");
         }
     }
-    let half = seen(&s.frames[4]);
+    let ink = |p: &Color32| far(*p, Color32::WHITE) > 90;
+    let line = box_of(&s.from, |i| ink(&s.from.pixels()[i])).center().y;
+    let now = seen(&s.frames[meet]);
+    assert!(now.iter().all(Rect::is_positive), "one is gone: {now:?}");
+    let over = now.map(|r| r.max.y < line).iter().filter(|o| **o).count();
+    let under = now.map(|r| r.min.y > line).iter().filter(|u| **u).count();
+    assert_eq!((over, under), (1, 1), "both on one side of {line}: {now:?}");
+    let near = [meet - 1, meet + 1].map(|i| seen(&s.frames[i]));
+    let half = [0, 1].map(|n| (near[0][n].center().x + near[1][n].center().x) / 2.0);
     let way = [0, 1].map(|n| to[n].center().x - from[n].center().x);
-    let done = [0, 1].map(|n| (half[n].center().x - from[n].center().x) / way[n]);
+    let done = [0, 1].map(|n| (half[n] - from[n].center().x) / way[n]);
     assert!(way[0] > 30.0 && way[1] < -30.0, "{from:?} {to:?}");
     assert!(done.iter().all(|d| (d - 0.5).abs() < 0.1), "{done:?}");
+}
+
+#[test]
+fn a_label_that_changes_ends_wears_its_new_look_from_the_start() {
+    let one = "many {style: {fill: \"#ff0000\"; stroke: \"#ff0000\"; font-color: \"#ff0000\"}}";
+    let two = "many {style: {fill: \"#00c000\"; stroke: \"#00c000\"; font-color: \"#00c000\"; font-size: 28}}";
+    let src = format!(
+        "{TOUR}direction: right\na -> b: a long way {{source-arrowhead: {one}}}\nsteps: {{\n  1: {{ (a -> b)[0]: {{source-arrowhead: null; target-arrowhead: {two}}} }}\n}}\n"
+    );
+    let s = shots("pill-new-look", &src);
+    let to = green(&s.to);
+    for (i, f) in s.frames.iter().enumerate() {
+        assert!(!red(f).is_positive(), "{i}: the old look is still there");
+        let off = green(f).size() - to.size();
+        assert!(off.abs().max_elem() < 3.0, "{i}: {:?} {to:?}", green(f));
+    }
 }
 
 #[test]

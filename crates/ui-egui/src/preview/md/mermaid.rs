@@ -49,11 +49,11 @@ pub fn is_diagram_lang(lang: &str) -> bool {
 
 pub fn failed_msg(syntax: Syntax, error: &str) -> String {
     use iron_sheets_app_core::i18n::{fill, tr};
-    let msg = match syntax {
-        Syntax::Mermaid => tr("Mermaid diagram could not be rendered: {error}"),
-        Syntax::D2 => tr("D2 diagram could not be rendered: {error}"),
+    let (msg, max) = match syntax {
+        Syntax::Mermaid => (tr("Mermaid diagram could not be rendered: {error}"), SHORT),
+        Syntax::D2 => (tr("D2 diagram could not be rendered: {error}"), 3 * SHORT),
     };
-    fill(msg, &[("error", &short(error))])
+    fill(msg, &[("error", &first_line(error, max))])
 }
 
 pub fn incomplete_msg(text: &DiagramText) -> Option<String> {
@@ -78,6 +78,8 @@ pub struct Context {
     pub rev: u64,
     pub motion: bool,
     pub play: bool,
+    #[cfg(feature = "d2")]
+    pub program: Option<iron_sheets_app_core::d2::own::Program>,
 }
 
 #[derive(Clone)]
@@ -221,6 +223,8 @@ pub fn job(
             context.motion,
             context.play,
         )),
+        #[cfg(feature = "d2")]
+        &context.program,
     ));
     let job = Job {
         syntax,
@@ -245,10 +249,16 @@ pub fn shown_size([iw, ih]: [u32; 2], w: f32, scale: f32) -> egui::Vec2 {
     egui::vec2(iw * k, ih * k)
 }
 
+const SHORT: usize = 70;
+
 pub fn short(e: &str) -> String {
+    first_line(e, SHORT)
+}
+
+fn first_line(e: &str, max: usize) -> String {
     let l = e.lines().find(|l| !l.trim().is_empty()).unwrap_or(e).trim();
-    if l.chars().count() > 70 {
-        l.chars().take(70).collect::<String>() + "..."
+    if l.chars().count() > max {
+        l.chars().take(max).collect::<String>() + "..."
     } else {
         l.to_string()
     }

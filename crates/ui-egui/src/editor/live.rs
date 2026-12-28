@@ -1135,61 +1135,18 @@ impl Live {
                 p.remote.extend(remote::paint(ui, r, id, shown, p.note));
                 None
             }
-            (_, Some(Look::Diagram(path, size, pending, (slot, bar), missing))) => {
-                let mut all = Rect::from_min_size(left, *size);
-                all.max.y -= self.row_h * missing.len() as f32;
-                let r = all.with_min_y(all.min.y + bar);
-                let mut tex = p.images.tiles(path);
-                if ui.clip_rect().intersects(r) {
-                    let px = r.width() * ui.ctx().pixels_per_point();
-                    tex = p.images.play((*slot, 0), path, tex, px, ui.ctx());
-                }
-                let state = p.images.bar(*slot, path).filter(|_| *bar > 0.0);
-                if let Some(state) = state {
-                    let v = ui.visuals();
-                    let look = crate::preview::markdown::play::Look {
-                        text: v.text_color(),
-                        fill: v.weak_text_color(),
-                    };
-                    let row = all.with_max_y(r.min.y);
-                    let row = row.with_max_x(row.max.x.max(row.min.x + bar * 6.0));
-                    let id = ui.scope_id().with(("live-diagram", start));
-                    let mut hits = Vec::new();
-                    let act =
-                        crate::preview::markdown::play::bar(ui, row, &state, id, &look, &mut hits);
-                    if let Some(a) = act {
-                        p.images.act(*slot, &state, a);
-                        ui.ctx().request_repaint();
-                    }
-                }
-                for (k, (url, look)) in missing.iter().enumerate() {
-                    let row = Rect::from_min_size(
-                        all.left_bottom() + egui::vec2(0.0, self.row_h * k as f32),
-                        egui::vec2(rect.width(), self.row_h),
-                    );
-                    let id = ui.scope_id().with(("live-diagram-picture", start, k));
-                    p.remote
-                        .extend(remote::line(ui, row, id, (look, url), p.note));
-                }
-                let texts = p.images.texts(path);
-                let note = texts.as_ref().and_then(|t| mermaid::incomplete_msg(t));
-                match &tex {
-                    Some(t) => {
-                        t.paint(p.painter, r);
-                        p.painted += 1;
-                        if note.is_some() {
-                            crate::preview::markdown::error_badge(p.painter, r, self.row_h);
-                        }
-                    }
-                    None => {
-                        p.painter.rect_filled(r, 4.0, p.placeholder);
-                    }
-                }
+            (_, Some(look @ Look::Diagram(..))) => {
+                let spot = DiagramSpot {
+                    left,
+                    width: rect.width(),
+                    row_h: self.row_h,
+                    id: ui.scope_id().with(("live-diagram", start)),
+                    note: p.note,
+                };
+                let (painted, note) =
+                    paint_diagram(ui, p.painter, p.images, look, &spot, &mut p.remote);
+                p.painted += usize::from(painted);
                 p.waiting = true;
-                if *pending {
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(100));
-                }
                 note.map(Arc::from)
             }
             #[cfg(feature = "pdf-view")]
@@ -2007,24 +1964,40 @@ fn mermaid_look(
     (nth, row_h): (usize, f32),
     env: &mut LookEnv<'_>,
 ) -> Look {
-    let (dark, ppp) = (env.ctx.global_style().visuals.dark_mode, env.ppp);
-    let scale = mermaid::scale(env.style.font_id.size);
     let slot = std::hash::BuildHasher::hash_one(
         &rustc_hash::FxBuildHasher,
         ("live", env.note, env.tab, nth),
     );
-    let m = env.images.diagram(
-        slot,
-        env.mermaid_hold,
+    let dark = env.ctx.global_style().visuals.dark_mode;
+    diagram_look(
+        env.images,
+        (slot, env.mermaid_hold),
         (syntax, src),
         (env.note, env.index),
-        (dark, env.width, ppp, scale),
-    );
-    let bar = match env.images.bar(slot, &m.path) {
-        Some(_) => env.style.font_id.size * crate::preview::markdown::layout::BOARD_BAR,
+        (dark, env.width, env.ppp),
+        (env.style, row_h),
+    )
+}
+
+pub(super) fn diagram_look(
+    images: &mut ImageCache,
+    (slot, hold): (u64, bool),
+    (syntax, src): (mermaid::Syntax, &str),
+    (note, index): (
+        &Path,
+        &Arc<parking_lot::RwLock<iron_sheets_core::index::Index>>,
+    ),
+    (dark, width, ppp): (bool, f32, f32),
+    (style, row_h): (&EditorStyle, f32),
+) -> Look {
+    let scale = mermaid::scale(style.font_id.size);
+    let size = (dark, width, ppp, scale);
+    let m = images.diagram(slot, hold, (syntax, src), (note, index), size);
+    let bar = match images.bar(slot, &m.path) {
+        Some(_) => style.font_id.size * crate::preview::markdown::layout::BOARD_BAR,
         None => 0.0,
     };
-    let missing = env.images.missing(slot, env.note);
+    let missing = images.missing(slot, note);
     let below = row_h * missing.len() as f32;
     match (m.err, m.info) {
         (Some(e), _) | (None, ImgInfo::Failed(e)) => {
@@ -2032,13 +2005,80 @@ fn mermaid_look(
         }
         (None, ImgInfo::Known(dims)) => Look::Diagram(
             m.path,
-            mermaid::shown_size(dims, env.width, scale) + egui::vec2(0.0, bar + below),
+            mermaid::shown_size(dims, width, scale) + egui::vec2(0.0, bar + below),
             m.pending,
             (slot, bar),
             missing,
         ),
-        (None, ImgInfo::Unknown) => Look::Waiting(egui::vec2(env.width.min(200.0), 80.0)),
+        (None, ImgInfo::Unknown) => Look::Waiting(egui::vec2(width.min(200.0), 80.0)),
     }
+}
+
+pub(super) struct DiagramSpot<'a> {
+    pub left: egui::Pos2,
+    pub width: f32,
+    pub row_h: f32,
+    pub id: egui::Id,
+    pub note: &'a Path,
+}
+
+pub(super) fn paint_diagram(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    images: &mut ImageCache,
+    look: &Look,
+    at: &DiagramSpot<'_>,
+    commands: &mut Vec<iron_sheets_app_core::command::Command>,
+) -> (bool, Option<String>) {
+    let Look::Diagram(path, size, pending, (slot, bar), missing) = look else {
+        return (false, None);
+    };
+    let mut all = Rect::from_min_size(at.left, *size);
+    all.max.y -= at.row_h * missing.len() as f32;
+    let r = all.with_min_y(all.min.y + bar);
+    let mut tex = images.tiles(path);
+    if ui.clip_rect().intersects(r) {
+        let px = r.width() * ui.ctx().pixels_per_point();
+        tex = images.play((*slot, 0), path, tex, px, ui.ctx());
+    }
+    let state = images.bar(*slot, path).filter(|_| *bar > 0.0);
+    if let Some(state) = state {
+        let v = ui.visuals();
+        let look = crate::preview::markdown::play::Look {
+            text: v.text_color(),
+            fill: v.weak_text_color(),
+        };
+        let row = all.with_max_y(r.min.y);
+        let row = row.with_max_x(row.max.x.max(row.min.x + bar * 6.0));
+        let mut hits = Vec::new();
+        let act = crate::preview::markdown::play::bar(ui, row, &state, at.id, &look, &mut hits);
+        if let Some(a) = act {
+            images.act(*slot, &state, a);
+            ui.ctx().request_repaint();
+        }
+    }
+    for (k, (url, look)) in missing.iter().enumerate() {
+        let row = Rect::from_min_size(
+            all.left_bottom() + egui::vec2(0.0, at.row_h * k as f32),
+            egui::vec2(at.width, at.row_h),
+        );
+        let id = at.id.with(("picture", k));
+        commands.extend(remote::line(ui, row, id, (look, url), at.note));
+    }
+    let note = images.texts(path).and_then(|t| mermaid::incomplete_msg(&t));
+    if let Some(t) = &tex {
+        t.paint(painter, r);
+        if note.is_some() {
+            crate::preview::markdown::error_badge(painter, r, at.row_h);
+        }
+    } else {
+        painter.rect_filled(r, 4.0, ui.visuals().faint_bg_color);
+    }
+    if *pending {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    (tex.is_some(), note)
 }
 
 fn math_texture(

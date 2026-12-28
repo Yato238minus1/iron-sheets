@@ -26,7 +26,7 @@ typst-packages = ["typst", "iron-sheets-typst/packages"]
 # Mermaid diagrams (Settings rows only; the renderer is in the egui frontend).
 mermaid = []
 # D2 diagrams (Settings row only; the renderer is in the egui frontend). Off by default.
-d2 = ["mermaid"]
+d2 = ["mermaid", "iron-sheets-core/d2", "dep:d2-rs-core", "dep:d2-rs-editor", "dep:d2-rs-language", "dep:libc"]
 # Built-in modules that can be left out of the build (their Settings toggle goes with them).
 kanban = []
 codehl = []
@@ -73,6 +73,10 @@ regex = "1.13"
 aho-corasick = "1.1.5"
 # Line starts (`LineIndex::new`), 2x the plain byte scan; already in the tree through regex.
 memchr = { workspace = true }
+# D2 source (feature `d2`): parser, formatter, completion; the versions the frontend's renderer uses. MPL-2.0.
+d2-rs-core = { version = "=0.1.14", optional = true }
+d2-rs-editor = { version = "=0.1.14", optional = true }
+d2-rs-language = { version = "=0.1.14", optional = true }
 # Pure-Rust Hunspell (.dic/.aff) checker and suggester; MPL-2.0, used unmodified.
 spellbook = { version = "0.4.2", optional = true }
 # HTTPS for dictionary downloads; same version and TLS backend as typst-kit's package downloads, so nothing new is compiled.
@@ -111,13 +115,13 @@ fluent-syntax = { version = "0.12", optional = true }
 # The system language for Settings > Language "Automatic" (already in the tree through egui_system_font_provider).
 sys-locale = { version = "0.3.2", optional = true }
 
-# The terminal's busy check (`tcgetpgrp` on the PTY); already in the tree through alacritty_terminal and std users.
+# The terminal's busy check (`tcgetpgrp` on the PTY) and the end of started programs (`waitid`); already in the tree through alacritty_terminal and std users.
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
 # "Reveal in file manager" through the running Explorer; the version ui-egui uses.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 
 [dev-dependencies]
 tempfile = "3"

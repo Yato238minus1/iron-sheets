@@ -119,6 +119,8 @@ pub struct ImageCache {
     failed_files: FxHashMap<PathBuf, Vec<PathBuf>>,
     late: FxHashMap<PathBuf, Vec<Option<PathBuf>>>,
     motion: bool,
+    #[cfg(feature = "d2")]
+    program: Option<iron_sheets_app_core::d2::own::Program>,
     pub(crate) plays: Plays,
     zooms: FxHashMap<(u64, usize), (PathBuf, Zoom)>,
     portals: FxHashMap<(u64, String), egui::Rect>,
@@ -164,6 +166,8 @@ impl Default for ImageCache {
             failed_files: Default::default(),
             late: Default::default(),
             motion: true,
+            #[cfg(feature = "d2")]
+            program: None,
             plays: Default::default(),
             zooms: Default::default(),
             portals: Default::default(),
@@ -233,6 +237,14 @@ impl ImageCache {
 
     pub fn set_wait(&mut self, wait: Duration) {
         self.wait_left = wait;
+    }
+
+    #[cfg(feature = "d2")]
+    pub fn set_program(&mut self, program: Option<iron_sheets_app_core::d2::own::Program>) {
+        if program != self.program {
+            self.program = program;
+            self.look_rev += 1;
+        }
     }
 
     pub fn poll(&mut self, ctx: &Context) -> bool {
@@ -742,6 +754,8 @@ impl ImageCache {
             rev: self.revs.get(&slot).copied().unwrap_or(0),
             motion: self.motion,
             play: self.pressed.contains(&slot),
+            #[cfg(feature = "d2")]
+            program: self.program.clone(),
         }
     }
 
@@ -767,6 +781,8 @@ impl ImageCache {
                 self.revs.get(&slot),
                 remote.then_some(self.remote.rev),
                 self.motion,
+                #[cfg(feature = "d2")]
+                &self.program,
                 self.pressed.contains(&slot),
                 self.plays.stop(slot),
                 self.plays.troubled(slot),

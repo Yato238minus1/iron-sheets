@@ -8,7 +8,7 @@ use super::play::{Film, Open, Stop, Way};
 use d2_rs_core::CancellationToken;
 use d2_rs_layout::EngineKind;
 use d2_rs_raster::SceneDocument;
-use d2_rs_scene::{Matrix, Node, Nrgba, Paint, Primitive};
+use d2_rs_scene::{Matrix, Node, Primitive};
 use d2_rs_target::Connection;
 use egui::{Color32, ColorImage, Pos2, Rect, pos2, vec2};
 use iron_sheets_app_core::i18n::{fill, tr};
@@ -69,11 +69,10 @@ fn picture(player: &Player, at: u64, width: u32) -> Result<ColorImage, String> {
     Ok(ColorImage::from_rgba_unmultiplied(f.size, &f.rgba))
 }
 
-pub struct Run {
-    pub owner: String,
-    pub rect: Rect,
-    pub text: String,
-    pub fill: Option<Nrgba>,
+struct Run {
+    owner: String,
+    rect: Rect,
+    text: String,
     size: f32,
 }
 
@@ -88,7 +87,7 @@ fn times(a: Matrix, b: Matrix) -> Matrix {
     }
 }
 
-pub fn runs(node: &Node, (m, owner): (Matrix, &str), out: &mut Vec<Run>) {
+fn runs(node: &Node, (m, owner): (Matrix, &str), out: &mut Vec<Run>) {
     if node.opacity <= 0.0 || out.len() >= MAX_LABELS {
         return;
     }
@@ -110,12 +109,8 @@ pub fn runs(node: &Node, (m, owner): (Matrix, &str), out: &mut Vec<Run>) {
         out.push(Run {
             owner: owner.to_owned(),
             rect,
-            text: t.text.clone(),
+            text: t.text.trim_start_matches('\u{a0}').to_owned(),
             size: (t.font.size() * (m.a * m.d - m.b * m.c).abs().sqrt()) as f32,
-            fill: match t.fill {
-                Some(Paint::SolidPaint { color }) => Some(color),
-                _ => None,
-            },
         });
     }
     for c in node.children.iter().flatten() {
@@ -175,7 +170,7 @@ fn link(l: &str, boards: &HashSet<&str>) -> Option<Link> {
     super::mermaid_render::safe_url(l).then(|| Link::Url(l.to_owned()))
 }
 
-fn text(
+pub(super) fn text(
     board: &Board,
     (names, known): Names<'_>,
     (doc, origin): (&SceneDocument, [f64; 2]),
@@ -192,7 +187,10 @@ fn text(
     if let Some(root) = &doc.root {
         runs(root, (Matrix::identity(), ""), &mut found);
     }
-    let line = |id: &str| board.origins.get(id).map(|o| o.line);
+    let line = |id: &str| {
+        let tagged = || board.origins.get(id.rsplit_once(':')?.0);
+        board.origins.get(id).or_else(tagged).map(|o| o.line)
+    };
     let mut spots: Vec<(Spot, &str)> = Vec::new();
     let mut edges = Vec::new();
     for s in board.diagram.shapes() {
@@ -363,9 +361,30 @@ pub fn render(
     scale: impl Fn([f32; 2]) -> f32,
 ) -> Result<Rendered, Fail> {
     let files = Arc::new(NoteFiles::new(&job.context));
-    draw(job, &files, cancel, scale).map_err(|msg| Fail {
-        files: files.used(),
-        ..fail(msg)
+    let program = job.context.program.as_ref();
+    if let Some(p) = program.filter(|p| p.always) {
+        return super::d2_own::render(p, job, cancel.0, scale).map_err(fail);
+    }
+    let broken = || {
+        let new = iron_sheets_app_core::d2::prepare(&job.source);
+        new.is_ok_and(|r| {
+            let parsed = d2_rs_language::parse("", r.text.as_bytes(), None);
+            parsed.error.is_some()
+        })
+    };
+    let program = |_: &String| program.filter(|_| cancel.0.error().is_none() && !broken());
+    draw(job, &files, cancel, &scale).or_else(|msg| match program(&msg) {
+        Some(p) => super::d2_own::render(p, job, cancel.0, scale).map_err(|e| {
+            fail(if super::d2_own::refused(&job.source) {
+                e
+            } else {
+                msg
+            })
+        }),
+        None => Err(Fail {
+            files: files.used(),
+            ..fail(super::d2_own::offered(&job.source, msg))
+        }),
     })
 }
 
@@ -386,8 +405,7 @@ fn draw(
             (true, false) => Boards::Auto,
             (true, true) => Boards::All,
         },
-        poses: None,
-        known: None,
+        ..View::default()
     };
     let ((d, player), note) = film(&job.source, view, &shared, cancel)?;
     let zoom_ms = d.tour.as_ref().map_or(0, |t| t.transition_ms);

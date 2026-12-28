@@ -39,6 +39,9 @@ mod compact;
 #[cfg(feature = "d2")]
 #[path = "it/d2.rs"]
 mod d2;
+#[cfg(feature = "d2")]
+#[path = "it/d2_files.rs"]
+mod d2_files;
 #[path = "it/dead_links.rs"]
 mod dead_links;
 #[path = "it/deleted_open.rs"]
