@@ -21,10 +21,12 @@ Syntax definitions (two-face): see the section at the end.
 Code ported into iron sheets
 ----------------------------
 
-D2 boards in motion (feature `d2`; crates/ui-egui/src/preview/md/d2_play.rs, d2_scene.rs and d2_tree.rs): MPL-2.0.
-Changed ports of src/video_display.rs (crate d2-rs 0.1.14), src/paged_admission.rs (d2-rs-export 0.1.14) and src/lib.rs
-(d2-rs-render 0.1.14). Copyright 2022 Terrastruct Inc. (D2), Copyright 2026 Nelson Chen (d2-rs). The changed source is
-those three files in the iron sheets repository; the license text is [std:MPL-2.0] below.
+D2 diagrams (feature `d2`; crates/ui-egui/src/preview/md/d2_play.rs, d2_features.rs, d2_scene.rs, d2_tree.rs and
+d2_sizes.rs): MPL-2.0. Changed ports of src/video_display.rs and src/layout_features.rs (crate d2-rs 0.1.14),
+src/paged_admission.rs (d2-rs-export 0.1.14), src/lib.rs (d2-rs-render 0.1.14), and fit_source_shape in
+src/compiler/graph.rs (d2-rs-language 0.1.14) with Arrowhead.Dimensions of d2target (D2). Copyright 2022 Terrastruct
+Inc. (D2), Copyright 2026 Nelson Chen (d2-rs). The changed source is those five files in the iron sheets repository; the
+license text is [std:MPL-2.0] below.
 
 Rust crates
 -----------

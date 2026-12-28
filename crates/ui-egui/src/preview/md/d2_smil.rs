@@ -1,4 +1,4 @@
-use super::d2_film::{HORIZON, Key, Track, read};
+use super::d2_film::{HORIZON, Key, MAX_WEIGHT, Track, read};
 use super::d2_motion::Motion;
 use super::d2_values::{Ease, Value, clock, transform};
 use resvg::usvg::roxmltree::{Node, NodeId};
@@ -13,11 +13,21 @@ struct Begin {
     offset: i64,
 }
 
+#[derive(PartialEq)]
+enum Again {
+    Always,
+    Idle,
+    Never,
+}
+
 pub struct Smil {
     pub track: Track,
     id: Option<String>,
     begins: Vec<Begin>,
-    starts: Vec<i64>,
+    ends: Vec<i64>,
+    most: f64,
+    again: Again,
+    starts: Vec<(i64, i64)>,
 }
 
 fn time(s: &str) -> Option<f64> {
@@ -65,31 +75,45 @@ impl Smil {
         let own = |k: &str| n.attribute(k).map(str::trim);
         let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
         let (name, motion) = match kind {
-            "animateMotion" => ("motion", Some(Motion::new(n, path)?)),
+            "animateMotion" => {
+                let Some(motion) = Motion::new(n, path)? else {
+                    return Some(None);
+                };
+                ("motion", Some(motion))
+            }
             _ => (own("attributeName")?, None),
         };
         name.bytes().all(plain).then_some(())?;
-        let strange = ["end", "min", "max"].iter().any(|k| own(k).is_some());
-        let strange = strange || own("restart").is_some_and(|r| r != "always");
-        if strange || own("accumulate") == Some("sum") {
-            return None;
+        let mut ends = Vec::new();
+        let said = own("end").unwrap_or_default().split(';');
+        for end in said.filter(|e| !e.trim().is_empty()) {
+            ends.push(match begin(end) {
+                Some(Begin { after: Some(_), .. }) => return Some(None),
+                Some(one) => one.offset,
+                None => i64::MAX,
+            });
         }
+        let again = match own("restart") {
+            Some("never") => Again::Never,
+            Some("whenNotActive") => Again::Idle,
+            _ => Again::Always,
+        };
         let begins = own("begin").filter(|b| !b.is_empty()).unwrap_or("0");
         let begins = begins.split(';').filter(|b| !b.trim().is_empty());
         let begins: Vec<Begin> = begins.filter_map(begin).collect();
         let endless = |k: &str| own(k) == Some("indefinite");
-        let span = match own("dur").filter(|d| *d != "indefinite") {
-            Some(d) => time(d)?,
-            None if kind == "set" => f64::INFINITY,
-            None => return Some(None),
-        };
+        let span = own("dur").and_then(time).filter(|d| *d > 0.0);
+        let span = span.unwrap_or(f64::INFINITY);
         let count = match (own("repeatCount"), own("repeatDur")) {
             _ if endless("repeatCount") || endless("repeatDur") => f64::INFINITY,
-            (Some(c), _) => c.parse().ok()?,
-            (None, Some(d)) => time(d)? / span,
+            (None, Some(_)) if span.is_infinite() => return Some(None),
+            (Some(c), _) => c.parse().unwrap_or(1.0),
+            (None, Some(d)) => time(d).map_or(1.0, |d| d / span),
             _ => 1.0,
         };
         let kind_of = own("type").unwrap_or("translate");
+        let known = ["translate", "scale", "rotate", "skewX", "skewY"].contains(&kind_of);
+        (known || kind != "animateTransform").then_some(())?;
         let text = |v: &str| match kind {
             "animateTransform" => transform(&format!("{kind_of}({v})"), None),
             _ => Some(v.to_owned()),
@@ -125,7 +149,10 @@ impl Smil {
             (_, Some(from), Some(to), _) => vec![from, to],
             (_, None, Some(to), _) if kind == "animate" => {
                 (sum, on) = (false, true);
-                vec![read(name, &base(name)?), to]
+                let Some(base) = base(name) else {
+                    return Some(None);
+                };
+                vec![read(name, &base), to]
             }
             (_, Some(from), None, Some(by)) if kind == "animate" => {
                 vec![from.clone(), from.plus(&by)]
@@ -134,7 +161,8 @@ impl Smil {
                 sum = true;
                 vec![by.zero(), by]
             }
-            _ => return None,
+            (_, None, None, None) => return None,
+            _ => return Some(None),
         };
         (!values.is_empty()).then_some(())?;
         let numbers = |k: &str| {
@@ -143,7 +171,6 @@ impl Smil {
         };
         let steps = values.windows(2).any(|w| !w[0].alike(&w[1]));
         let mode = match own("calcMode").unwrap_or("linear") {
-            "paced" if values.len() > 2 => return None,
             "discrete" => "discrete",
             _ if steps || kind == "set" => "discrete",
             mode => mode,
@@ -153,7 +180,19 @@ impl Smil {
         } else {
             values.len() - 1
         };
+        let paced = (mode == "paced" && motion.is_none()).then(|| {
+            let mut gone = vec![0.0];
+            for w in values.windows(2) {
+                gone.push(gone[gone.len() - 1] + w[0].apart(&w[1]));
+            }
+            gone
+        });
+        let paced = paced.filter(|gone| gone[gone.len() - 1] > 0.0);
         let times: Vec<f64> = match numbers("keyTimes") {
+            _ if let Some(gone) = paced => {
+                let all = gone[gone.len() - 1];
+                gone.iter().map(|g| g / all).collect()
+            }
             Some(t) => t.iter().map(|t| t.parse().ok()).collect::<Option<_>>()?,
             None => (0..values.len())
                 .map(|i| i as f64 / parts.max(1) as f64)
@@ -178,14 +217,44 @@ impl Smil {
             let ease = ease(i)?;
             Some(Key { at, value, ease })
         });
+        let mut keys: Vec<Key> = keys.collect::<Option<_>>()?;
+        let (mut span, mut count) = (span, count);
+        if own("accumulate") == Some("sum") && !on && kind != "set" && count > 1.0 {
+            let last = keys[keys.len() - 1].value.clone();
+            let turns = match count.is_finite() {
+                true => Some(count.ceil() as usize),
+                false => last.turns_to_close(),
+            };
+            let weight: usize = keys.iter().map(Key::weight).sum();
+            let fits = |n: &usize| n.saturating_mul(weight) <= MAX_WEIGHT;
+            let Some(turns) = turns.filter(|n| motion.is_none() && !steps && fits(n)) else {
+                return Some(None);
+            };
+            let all = (0..turns).flat_map(|turn| {
+                keys.iter().map({
+                    let last = &last;
+                    move |k| Key {
+                        at: (turn as f64 + k.at) / turns as f64,
+                        value: k.value.turned(turn, last),
+                        ease: k.ease.clone(),
+                    }
+                })
+            });
+            keys = all.collect();
+            (span, count) = (span * turns as f64, count / turns as f64);
+        }
+        let most = own("max").filter(|m| *m != "indefinite").and_then(time);
         Some(Some(Self {
             id: own("id").map(str::to_owned),
             begins,
+            ends,
+            most: most.filter(|m| *m > 0.0).unwrap_or(f64::INFINITY),
+            again,
             starts: Vec::new(),
             track: Track {
                 node,
                 name: name.to_owned(),
-                keys: keys.collect::<Option<_>>()?,
+                keys,
                 css: false,
                 sum,
                 on,
@@ -198,6 +267,28 @@ impl Smil {
                 speed: 1.0,
             },
         }))
+    }
+
+    pub fn waits_for(&self, ids: &BTreeSet<&str>) -> bool {
+        let mut after = self.begins.iter().filter_map(|b| b.after.as_ref());
+        after.any(|a| ids.contains(&*a.0))
+    }
+
+    fn long(&self, t: i64) -> Option<i64> {
+        let running = |s: &(i64, i64)| s.0.saturating_add(s.1) > t;
+        let again = match self.again {
+            Again::Always => true,
+            Again::Idle => !self.starts.last().is_some_and(running),
+            Again::Never => self.starts.is_empty(),
+        };
+        let cut = match self.ends.iter().copied().filter(|e| *e > t).min() {
+            Some(i64::MAX) => i64::MAX,
+            Some(end) => end.saturating_sub(t),
+            None if self.ends.is_empty() => i64::MAX,
+            None => return None,
+        };
+        let own = (self.track.span * self.track.count).min(self.most) * 1000.0;
+        again.then(|| cut.min(own as i64))
     }
 }
 
@@ -217,17 +308,13 @@ pub fn resolve(all: &mut [Smil]) -> Option<Option<f64>> {
         }
         count += 1;
         (count <= MAX_STARTS).then_some(())?;
-        all[i].starts.push(t);
-        let long = all[i].track.span * all[i].track.count * 1000.0;
+        let Some(long) = all[i].long(t) else { continue };
+        all[i].starts.push((t, long));
         for (j, other) in all.iter().enumerate() {
             for b in &other.begins {
                 let Some((id, end)) = &b.after else { continue };
-                if Some(id) == all[i].id.as_ref() && (!end || long.is_finite()) {
-                    let from = if *end {
-                        t.saturating_add(long as i64)
-                    } else {
-                        t
-                    };
+                if Some(id) == all[i].id.as_ref() && (!end || long < i64::MAX) {
+                    let from = if *end { t.saturating_add(long) } else { t };
                     next.insert((from.saturating_add(b.offset).max(t), j));
                 }
             }
@@ -235,26 +322,30 @@ pub fn resolve(all: &mut [Smil]) -> Option<Option<f64>> {
     }
     for s in all.iter_mut() {
         s.starts.dedup();
-        s.track.starts = s.starts.iter().map(|t| *t as f64 / 1000.0).collect();
+        let ms = |t: i64| match t {
+            i64::MAX => f64::INFINITY,
+            t => t as f64 / 1000.0,
+        };
+        s.track.starts = s.starts.iter().map(|s| (ms(s.0), ms(s.1))).collect();
     }
     if !open {
         return Some(None);
     }
     let busy = &all.iter().max_by_key(|s| s.starts.len())?.starts;
-    let last = *busy.last()?;
+    let last = busy.last()?.0;
     let round = busy
         .iter()
         .rev()
         .skip(1)
         .take(MAX_ROUND)
-        .map(|s| last.saturating_sub(*s));
+        .map(|s| last.saturating_sub(s.0));
     let again = |p: i64| {
         all.iter().all(|s| {
-            let has = |t: i64| s.starts.binary_search(&t).is_ok();
-            let mut later = s.starts.iter().filter(|t| **t >= p);
-            later.all(|t| (t + p > LATEST || has(t + p)) && (*t < 2 * p || has(t - p)))
+            let has = |t: i64| s.starts.binary_search_by_key(&t, |s| s.0).is_ok();
+            let mut later = s.starts.iter().map(|s| s.0).filter(|t| *t >= p);
+            later.all(|t| (t + p > LATEST || has(t + p)) && (t < 2 * p || has(t - p)))
         })
     };
-    let mut fits = round.filter(|p| *p > 0 && 2 * p <= LATEST && again(*p));
+    let mut fits = round.filter(|p| *p > 0 && *p <= LATEST / 2 && again(*p));
     Some(Some(fits.next()? as f64 / 1000.0))
 }

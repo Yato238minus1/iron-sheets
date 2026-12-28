@@ -2455,6 +2455,13 @@ the-animation-would-be-longer-than = The animation would be longer than 10 minut
 too-large-to-be-drawn-as = Too large to be drawn as text
 too-short-to-be-seen-as = Too short to be seen as text: { $lines }
 
+## crates/ui-egui/src/preview/md/d2_features.rs
+
+name-has-a-fixed-place-top = { $name } has a fixed place (top, left). The layout engine { $engine } cannot keep it, only tala can.
+name-holds-other-shapes-and-has = { $name } holds other shapes and has a fixed width or height. The layout engine { $engine } cannot keep it, elk and tala can.
+name-is-to-stand-near-another = { $name } is to stand near another shape. The layout engine { $engine } cannot do that, only tala can.
+name-joins-a-shape-that-holds = { $name } joins a shape that holds others with itself or with one of them. The layout engine { $engine } cannot draw that well, elk and tala can.
+
 ## crates/ui-egui/src/preview/md/d2_file.rs
 
 empty-diagram-write-for-example-a = Empty diagram. Write for example: a -> b

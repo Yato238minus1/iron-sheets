@@ -1,3 +1,4 @@
+use super::d2_features;
 use super::d2_images::{self, Pictures};
 use super::d2_limits::Texts;
 use super::d2_newer::{Look, Source};
@@ -89,6 +90,7 @@ pub struct Drawing {
     pub tour: Option<Tour>,
     pub playing: bool,
     pub about: [Option<String>; 2],
+    pub missing: Option<String>,
     #[cfg(test)]
     pub reference: Option<Vec<u8>>,
 }
@@ -340,6 +342,7 @@ pub struct Laid {
     labels: BTreeMap<NodeId, String>,
     styles: BTreeMap<NodeId, SourceNodeStyle>,
     look: Option<Look>,
+    missing: Option<String>,
 }
 
 impl Laid {
@@ -408,7 +411,6 @@ impl Laid {
         let lines = v["connections"].as_array_mut().into_iter().flatten();
         for (c, id) in lines.zip(drawn) {
             if let Some(p) = self.captions.get(&id)
-                && c["iconAnimation"].is_null()
                 && c["label"].as_str().is_some_and(|l| !l.is_empty())
             {
                 let [x, y] = [p.x, p.y].map(|v| v.round() as i64);
@@ -450,6 +452,7 @@ impl Layouter<'_> {
         self.measurer.refused.take().map_or(Ok(()), Err)?;
         graph.target_theme_id = self.theme;
         graph.tala_seed_data.clone_from(&self.seeds);
+        let missing = d2_features::missing(&self.engine, &graph);
         let look = self.newer.map(|n| {
             let source = Source {
                 compiler: self.compiler,
@@ -516,6 +519,7 @@ impl Layouter<'_> {
             labels,
             styles,
             look,
+            missing,
         })
     }
 
@@ -858,6 +862,7 @@ fn compile_text(
     let gliding = playing && transition_ms > 0 && view.poses != Some(0);
     let (mut bytes, mut marks, mut tagged) = (0, false, false);
     let mut pictures = BTreeMap::new();
+    let mut missing = None;
     for (path, node) in wanted {
         compiler.restore_variable_expansion_used(used);
         let renderable = !playing
@@ -865,6 +870,7 @@ fn compile_text(
                 .map_err(|e| e.to_string())?
                 .0;
         let (laid, samples) = lay.board(node)?;
+        missing = missing.or_else(|| laid.missing.clone());
         if laid.graph.nodes().next().is_none() {
             options.pad = options.pad.max(1.0);
         }
@@ -957,6 +963,7 @@ fn compile_text(
     Ok(Drawing {
         playing,
         about: d2::newer::about(&compiler, root),
+        missing,
         #[cfg(test)]
         reference,
         tree,

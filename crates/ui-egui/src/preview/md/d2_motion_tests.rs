@@ -1,4 +1,4 @@
-use super::tests::{MS, PIXEL, TOUR, changed, draw, film, ink, save, still, texts};
+use super::tests::{MS, PIXEL, TOUR, changed, draw, film, ink, job, save, still, texts};
 use super::*;
 use egui::Vec2;
 
@@ -1154,6 +1154,31 @@ fn an_end_label_glides_along_its_line_from_one_arrowhead_to_the_other() {
 }
 
 #[test]
+fn a_label_beside_a_moving_icon_glides_to_the_other_side_too() {
+    let slow = TOUR.replace("400", "2000");
+    for icon in [
+        "",
+        "; icon: {shape: circle; style.animated: true; style.fill: \"#00a000\"}",
+    ] {
+        let src = format!(
+            "{slow}a: {{top: 0; left: 0}}\nb: {{top: 0; left: 200}}\na -> b: red one {{style.font-color: \"#ff0000\"{icon}}}\nsteps: {{\n  1: {{ b.top: 200 }}\n}}\n"
+        );
+        shots("label-and-icon", &src);
+        let (r, f) = film(&src, false);
+        let s = f.stops().to_vec();
+        let at = |t: u64| red(&f.paint(t, r.image.width() as u32).unwrap()).center();
+        let time = s[1].arrive - s[0].end;
+        let seen: Vec<Pos2> = (0..=120).map(|i| at(s[0].end + time * i / 120)).collect();
+        let steps: Vec<f32> = seen.windows(2).map(|w| w[0].distance(w[1])).collect();
+        let (way, most) = (
+            steps.iter().sum::<f32>(),
+            steps.iter().copied().fold(0.0, f32::max),
+        );
+        assert!(way > 50.0 && most < 0.04 * way, "{icon}: {most} of {way}");
+    }
+}
+
+#[test]
 fn swapped_end_labels_keep_their_own_colours_on_the_way() {
     let one = "1 {style.font-color: \"#ff0000\"}";
     let two = "2 {style.font-color: \"#00a000\"}";
@@ -1395,5 +1420,47 @@ fn dashes_and_animated_shapes_run_on_from_board_to_board_and_into_the_next_round
             let far = differ(s.end - off * MS, next);
             assert!(step * 4 < far, "{name} after {i}: {step} of {far}");
         }
+    }
+}
+
+#[test]
+fn what_the_layout_engine_cannot_do_is_said_under_the_picture() {
+    let near = "a; b: {near: a}";
+    let sized = "box: {width: 400; a; b}";
+    let own = "box: {a}\nbox -> box.a";
+    let fixed = "a: {top: 30; left: 40}; b";
+    for (engine, src, want) in [
+        ("dagre", near, "b is to stand near"),
+        ("elk", near, "b is to stand near"),
+        ("tala", near, ""),
+        ("dagre", sized, "box holds other shapes"),
+        ("elk", sized, ""),
+        ("dagre", own, "(box -> box.a)[0] joins"),
+        ("dagre", "box: {a}\nbox -> box", "(box -> box)[0] joins"),
+        ("elk", own, ""),
+        ("elk", fixed, "a has a fixed place"),
+        ("tala", fixed, ""),
+        (
+            "dagre",
+            "a; b: {near: top-center}; g: {grid-rows: 1; width: 400; c}",
+            "",
+        ),
+        (
+            "dagre",
+            "s: {shape: sequence_diagram; a -> a; a.x -> a}",
+            "",
+        ),
+        ("dagre", "g: {layout: grid; width: 400; c; d}\na -> a", ""),
+        ("dagre", "a: {p: {shape: port}}\na.p -> b", ""),
+        ("dagre", "layers: {x: {a; b: {near: a}}}", ""),
+    ] {
+        let src = format!("vars: {{d2-config: {{layout-engine: {engine}}}}}\n{src}\n");
+        let note = draw(&job(&src)).text.note.clone().unwrap_or_default();
+        let fits = if want.is_empty() {
+            note.is_empty()
+        } else {
+            note.starts_with(want)
+        };
+        assert!(fits, "{engine}: {src}: {note:?}");
     }
 }

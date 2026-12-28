@@ -1,6 +1,9 @@
 use egui::lerp;
 use std::fmt::{Display, Formatter, Result as Written};
+use std::rc::Rc;
 
+const MAX_CALCS: usize = 32;
+const MAX_POINTS: usize = 256;
 const COMMANDS: &str = "MmLlHhVvCcSsQqTtZz";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +86,10 @@ impl Value {
         }
     }
 
+    pub fn times(&self, by: f64) -> Self {
+        self.with(self, |a, _| a * by)
+    }
+
     pub fn zero(&self) -> Self {
         self.with(self, |_, _| 0.0)
     }
@@ -108,6 +115,22 @@ impl Value {
             true => self.with(to, |a, b| lerp(a..=b, p)),
             false => if p < 0.5 { self } else { to }.clone(),
         }
+    }
+
+    pub fn apart(&self, other: &Self) -> f64 {
+        let nums = self.nums.iter().zip(&other.nums);
+        nums.map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt()
+    }
+
+    pub fn turned(&self, turns: usize, by: &Self) -> Self {
+        self.with(by, |a, b| a + turns as f64 * b)
+    }
+
+    pub fn turns_to_close(&self) -> Option<usize> {
+        let angle = self.nums.first()?;
+        let rest = self.nums[1..].iter().all(|n| *n == 0.0);
+        let whole = |n: &usize| (angle * *n as f64 / 360.0).fract() == 0.0;
+        (self.text[0] == "rotate(" && rest).then(|| (1..=360).find(whole))?
     }
 
     pub fn plus(&self, more: &Self) -> Self {
@@ -167,6 +190,155 @@ pub fn split(s: &str, at: impl Fn(char) -> bool) -> Vec<&str> {
     parts.map(str::trim).filter(|p| !p.is_empty()).collect()
 }
 
+struct Sum<'a>(&'a str);
+
+impl<'a> Sum<'a> {
+    fn sign(&mut self, wanted: [char; 2]) -> Option<char> {
+        let found = self.0.trim_start().chars().next();
+        let found = found.filter(|c| wanted.contains(c))?;
+        self.0 = &self.0.trim_start()[1..];
+        Some(found)
+    }
+
+    fn sum(&mut self, deep: usize) -> Option<(f64, &'a str)> {
+        let mut all = self.product(deep)?;
+        while let Some(c) = self.sign(['+', '-']) {
+            let more = self.product(deep)?;
+            (all.1 == more.1).then_some(())?;
+            all.0 += if c == '+' { more.0 } else { -more.0 };
+        }
+        Some(all)
+    }
+
+    fn product(&mut self, deep: usize) -> Option<(f64, &'a str)> {
+        let mut all = self.one(deep)?;
+        while let Some(c) = self.sign(['*', '/']) {
+            let by = self.one(deep)?;
+            all = match (c, all.1, by.1) {
+                ('*', "", unit) | ('*', unit, "") => (all.0 * by.0, unit),
+                ('/', unit, "") if by.0 != 0.0 => (all.0 / by.0, unit),
+                _ => return None,
+            };
+        }
+        Some(all)
+    }
+
+    fn one(&mut self, deep: usize) -> Option<(f64, &'a str)> {
+        if self.sign(['(', '(']).is_some() {
+            let inner = self.sum(deep.checked_sub(1)?)?;
+            self.sign([')', ')'])?;
+            return Some(inner);
+        }
+        self.0 = self.0.trim_start();
+        let (n, rest) = self.0.split_at(number(self.0));
+        let unit = |c: char| c.is_ascii_alphabetic() || c == '%';
+        let end = rest.find(|c| !unit(c)).unwrap_or(rest.len());
+        let (unit, rest) = rest.split_at(end);
+        self.0 = rest;
+        let n: f64 = n.parse().ok()?;
+        Some(if unit == "s" {
+            (n * 1000.0, "ms")
+        } else {
+            (n, unit)
+        })
+    }
+}
+
+pub fn worked_out(s: &str) -> Option<String> {
+    let mut out = s.to_owned();
+    for _ in 0..MAX_CALCS {
+        let Some(at) = out.rfind("calc(") else {
+            return Some(out);
+        };
+        let mut sum = Sum(&out[at + 5..]);
+        let (n, unit) = sum.sum(MAX_CALCS)?;
+        sum.sign([')', ')'])?;
+        out = format!("{}{n}{unit}{}", &out[..at], sum.0);
+    }
+    None
+}
+
+pub fn filters(s: &str, ink: &str) -> Option<String> {
+    let parts = split(s, char::is_whitespace).into_iter().map(|part| {
+        let Some(inner) = part.strip_prefix("drop-shadow(") else {
+            return Some(part.to_owned());
+        };
+        let words = split(inner.strip_suffix(')')?, char::is_whitespace);
+        let color = |w: &&str| {
+            let own = w.eq_ignore_ascii_case("currentcolor");
+            d2_rs_math::svg_color::parse_rgba(if own { ink } else { w })
+        };
+        let (colors, sizes): (Vec<_>, Vec<_>) = words.iter().partition(|w| color(w).is_some());
+        let color = color(colors.first().map_or(&"currentcolor", |w| w)).unwrap_or([0, 0, 0, 255]);
+        let soft = sizes.get(2).map_or("0", |s| s);
+        let [x, y] = [sizes.first()?, sizes.get(1)?];
+        Some(format!(
+            "drop-shadow({x} {y} {soft} {})",
+            Value::color(color)
+        ))
+    });
+    Some(parts.collect::<Option<Vec<_>>>()?.join(" "))
+}
+
+pub fn unfiltered(s: &str) -> String {
+    let parts = split(s, char::is_whitespace).into_iter().map(|part| {
+        let name = part.split('(').next().unwrap_or_default();
+        match name {
+            "drop-shadow" => {
+                let color = part.find("rgba(").map_or("", |at| &part[at..]);
+                let ink = color.rsplit_once(',').map_or("", |c| c.0);
+                format!("drop-shadow(0 0 0 {ink},0))")
+            }
+            "brightness" | "contrast" | "opacity" | "saturate" if part.contains('%') => {
+                format!("{name}(100%)")
+            }
+            "brightness" | "contrast" | "opacity" | "saturate" => format!("{name}(1)"),
+            _ => {
+                let unit = part.trim_end_matches(')').trim_start_matches(|c| c != '(');
+                let unit = unit.trim_start_matches(|c: char| !c.is_ascii_alphabetic() && c != '%');
+                format!("{name}(0{unit})")
+            }
+        }
+    });
+    parts.collect::<Vec<_>>().join(" ")
+}
+
+fn swapped(s: &str, name: &str, by: impl Fn(&str) -> Option<String>) -> String {
+    let mut parts = s.split(name);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let new = part
+            .split_once(')')
+            .and_then(|(args, rest)| Some((by(args)?, rest)));
+        match new {
+            Some((new, rest)) => out.extend([&*new, rest]),
+            None => out.extend([name, part]),
+        }
+    }
+    out
+}
+
+pub fn shaded(s: &str) -> String {
+    swapped(s, "rgba(", |args| {
+        let color = d2_rs_math::svg_color::parse_rgba(&format!("rgba({args})"));
+        let [r, g, b, a] = color.unwrap_or([0; 4]);
+        Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+    })
+}
+
+pub fn flat(s: &str) -> String {
+    swapped(s, "rotate", |args| {
+        let (axis, angle) = args.split_once('(')?;
+        let angle: f64 = angle.trim().parse().unwrap_or(0.0);
+        let seen = (angle.to_radians().cos() * 1e4).round() / 1e4;
+        match axis {
+            "X" => Some(format!("scale(1 {seen})")),
+            "Y" => Some(format!("scale({seen} 1)")),
+            _ => None,
+        }
+    })
+}
+
 pub fn clock(s: &str) -> Option<f64> {
     let (n, unit) = match s.strip_suffix("ms") {
         Some(n) => (n, 1.0),
@@ -183,7 +355,7 @@ fn call(s: &str) -> Option<(&str, Vec<&str>)> {
 }
 
 pub fn transform(s: &str, area: Option<[f64; 2]>) -> Option<String> {
-    if s.trim() == "none" {
+    if ["none", "initial", "unset"].contains(&s.trim()) {
         return Some(String::new());
     }
     let mut out = Vec::new();
@@ -198,7 +370,12 @@ pub fn transform(s: &str, area: Option<[f64; 2]>) -> Option<String> {
                 ("px", 1.0),
             ];
             if let Some(share) = a.strip_suffix('%') {
-                return Some(share.parse::<f64>().ok()? / 100.0 * area?[k]);
+                let whole = if name.starts_with("scale") {
+                    1.0
+                } else {
+                    area?[k]
+                };
+                return Some(share.parse::<f64>().ok()? / 100.0 * whole);
             }
             let found = units
                 .iter()
@@ -219,6 +396,14 @@ pub fn transform(s: &str, area: Option<[f64; 2]>) -> Option<String> {
             "scale" | "scale3d" => format!("scale({first} {})", n(1, first)?),
             "scaleX" => format!("scale({first} 1)"),
             "scaleY" => format!("scale(1 {first})"),
+            "translateZ" | "scaleZ" | "perspective" => continue,
+            "rotateX" | "rotateY" => format!("{name}({first})"),
+            "rotate3d" => match [n(0, 0.0)?, n(1, 0.0)?, n(2, 0.0)?] {
+                [x, 0.0, 0.0] if x > 0.0 => format!("rotateX({})", n(3, 0.0)?),
+                [0.0, y, 0.0] if y > 0.0 => format!("rotateY({})", n(3, 0.0)?),
+                [0.0, 0.0, z] if z > 0.0 => format!("rotate({} 0 0)", n(3, 0.0)?),
+                _ => return None,
+            },
             "rotate" | "rotateZ" => format!("rotate({first} {} {})", n(1, 0.0)?, n(2, 0.0)?),
             "skewX" | "skewY" => format!("{name}({first})"),
             "matrix" if args.len() == 6 => {
@@ -252,15 +437,16 @@ pub fn filled(shape: &str, longest: &str) -> String {
     own.join(" ")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ease {
     Even,
     Curve([f64; 4]),
-    Steps(f64, bool),
+    Steps(f64, f64, f64),
+    Points(Rc<[[f64; 2]]>),
 }
 
 impl Ease {
-    pub const HOLD: Self = Self::Steps(1.0, false);
+    pub const HOLD: Self = Self::Steps(1.0, 0.0, 1.0);
 
     pub fn new(s: &str) -> Option<Self> {
         Some(match s.trim() {
@@ -269,24 +455,60 @@ impl Ease {
             "ease-in" => Self::Curve([0.42, 0.0, 1.0, 1.0]),
             "ease-out" => Self::Curve([0.0, 0.0, 0.58, 1.0]),
             "ease-in-out" => Self::Curve([0.42, 0.0, 0.58, 1.0]),
-            "step-start" => Self::Steps(1.0, true),
+            "step-start" => Self::Steps(1.0, 1.0, 1.0),
             "step-end" => Self::HOLD,
+            s if s.starts_with("linear(") => Self::points(s)?,
             s => {
                 let (name, args) = call(s)?;
                 match (name, &args[..]) {
                     ("cubic-bezier", all) => Self::curve(all)?,
                     ("steps", [n, side @ ..]) => {
-                        let start = match side {
-                            [] | ["end" | "jump-end"] => false,
-                            ["start" | "jump-start"] => true,
+                        let n = f64::from(n.parse::<u16>().ok()?.max(1));
+                        let (first, parts) = match side {
+                            [] | ["end" | "jump-end"] => (0.0, n),
+                            ["start" | "jump-start"] => (1.0, n),
+                            ["jump-none"] if n > 1.0 => (0.0, n - 1.0),
+                            ["jump-both"] => (1.0, n + 1.0),
                             _ => return None,
                         };
-                        Self::Steps(f64::from(n.parse::<u16>().ok()?.max(1)), start)
+                        Self::Steps(n, first, parts)
                     }
                     _ => return None,
                 }
             }
         })
+    }
+
+    fn points(s: &str) -> Option<Self> {
+        let all = s.strip_prefix("linear(")?.strip_suffix(')')?.split(',');
+        let mut known: Vec<(Option<f64>, f64)> = Vec::new();
+        for one in all {
+            let share = |w: &str| Some(w.strip_suffix('%')?.parse::<f64>().ok()? / 100.0);
+            let words = one.split_whitespace();
+            let (places, values): (Vec<_>, Vec<_>) = words.partition(|w| w.ends_with('%'));
+            let [value] = values[..] else { return None };
+            let value: f64 = value.parse().ok().filter(|v: &f64| v.is_finite())?;
+            let places: Vec<f64> = places.into_iter().map(share).collect::<Option<_>>()?;
+            if places.is_empty() {
+                known.push((None, value));
+            }
+            known.extend(places.into_iter().map(|at| (Some(at), value)));
+            (known.len() <= MAX_POINTS).then_some(())?;
+        }
+        (known.len() > 1).then_some(())?;
+        known.first_mut()?.0.get_or_insert(0.0);
+        known.last_mut()?.0.get_or_insert(1.0);
+        let mut out: Vec<[f64; 2]> = Vec::with_capacity(known.len());
+        for (i, (at, value)) in known.iter().enumerate() {
+            let before = out.last().map_or(f64::MIN, |p| p[0]);
+            let at = at.or_else(|| {
+                let next = known[i..].iter().position(|p| p.0.is_some())?;
+                let to = known[i + next].0?;
+                Some(before + (to - before) / (next + 1) as f64)
+            })?;
+            out.push([at.max(before), *value]);
+        }
+        Some(Self::Points(out.into()))
     }
 
     pub fn curve(parts: &[&str]) -> Option<Self> {
@@ -296,10 +518,16 @@ impl Ease {
         (fits && all.iter().all(|v| v.is_finite())).then_some(Self::Curve(all))
     }
 
-    pub fn at(self, p: f64) -> f64 {
-        match self {
+    pub fn at(&self, p: f64) -> f64 {
+        match *self {
             Self::Even => p,
-            Self::Steps(n, start) => (((p * n).floor() + f64::from(u8::from(start))) / n).min(1.0),
+            Self::Points(ref all) => {
+                let next = all.partition_point(|a| a[0] <= p).clamp(1, all.len() - 1);
+                let ([x1, y1], [x2, y2]) = (all[next - 1], all[next]);
+                let along = if x2 > x1 { (p - x1) / (x2 - x1) } else { 1.0 };
+                y1 + (y2 - y1) * along.clamp(0.0, 1.0)
+            }
+            Self::Steps(n, first, parts) => (((p * n).floor() + first) / parts).min(1.0),
             Self::Curve([x1, y1, x2, y2]) => {
                 let on = |a: f64, b: f64, t: f64| {
                     let s = 1.0 - t;
