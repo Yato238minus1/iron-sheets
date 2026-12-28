@@ -133,6 +133,12 @@ pub static EDITOR_KEYS: &[EditorKey] = &[
         default: Shortcut::new(C, Key::Space),
         extra: None,
     },
+    EditorKey {
+        id: "editor.follow_link",
+        title: crate::tr_noop!("Editor: follow the link at the caret (Shift: new tab)"),
+        default: Shortcut::new(Mods::ALT, Key::Enter),
+        extra: None,
+    },
 ];
 
 pub const FIXED_KEYS: &[(&str, &str)] = &[

@@ -723,8 +723,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.add_space(GAP - ui.spacing().item_spacing.x);
             }
             if let (true, Some((t, _))) = (shown(Seg::Pos), pos.as_ref()) {
-                let r = item(ui, t.as_str());
+                let label = egui::Label::new(t.as_str()).selectable(false);
+                let r = ui.add(label.sense(egui::Sense::CLICK));
                 crate::tab_ui::hide_button_menu(&r, "Status bar: cursor position", &mut out);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t));
+                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.on_hover_text(tr("Go to line...")).clicked() {
+                    out.push(Command::GoToLine);
+                }
                 #[cfg(feature = "plugins")]
                 if !plugin_right.is_empty() {
                     ui.add_space(GAP - ui.spacing().item_spacing.x);

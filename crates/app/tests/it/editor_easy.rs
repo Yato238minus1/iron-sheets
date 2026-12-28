@@ -358,3 +358,51 @@ fn tab_on_a_numbered_item_starts_a_sub_list_at_one_and_shift_tab_rejoins() {
     settle(&mut h);
     assert_eq!(doc_text(&mut h, "N.md"), "1. a\n2. b\n3. c\n");
 }
+
+#[test]
+fn alt_enter_follows_the_link_at_the_caret() {
+    let (fx, mut h) = open("T.md", "plain\n[[Ideas]]\n");
+    let t = fx.notes().join("T.md");
+    let mut press = |at: usize, m: Modifiers| {
+        let st = &mut h.state_mut().app().state;
+        let i = st.tabs.tabs.iter().position(|x| x.path == t).expect("tab");
+        st.tabs.active = Some(i);
+        st.tabs.tabs[i].pending_cursor = Some(at..at);
+        settle(&mut h);
+        h.key_press_modifiers(m, Key::Enter);
+        settle(&mut h);
+        let st = &mut h.state_mut().app().state;
+        assert_eq!(st.docs.get(&t).expect("doc").text, "plain\n[[Ideas]]\n");
+        (st.active_path().expect("active"), st.tabs.tabs.len())
+    };
+    assert_eq!(press(2, Modifiers::ALT), (t.clone(), 1), "no link here");
+    let ideas = fx.notes().join("Ideas.md");
+    assert_eq!(press(10, Modifiers::ALT | Modifiers::SHIFT), (ideas, 2));
+}
+
+#[test]
+fn a_held_alt_enter_opens_a_web_link_once() {
+    let (_fx, mut h) = open("W.md", "https://example.org/x\n");
+    let st = &mut h.state_mut().app().state;
+    st.tabs.active_tab_mut().expect("tab").pending_cursor = Some(12..12);
+    st.focus_editor = true;
+    settle(&mut h);
+    let mut opened = 0;
+    for _ in 0..3 {
+        h.event(egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        });
+        h.step();
+        let cmds = &h.state_mut().app().state.commands;
+        opened += cmds
+            .iter()
+            .filter(|c| matches!(c, iron_sheets::command::Command::OpenUrl(_)))
+            .count();
+    }
+    assert_eq!(opened, 1);
+    assert_eq!(doc_text(&mut h, "W.md"), "https://example.org/x\n");
+}

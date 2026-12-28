@@ -3250,7 +3250,7 @@ fn a_search_hit_jump_marks_the_match_until_the_caret_moves_or_the_text_changes()
                 new_tab: false,
                 line: 1,
                 col: 3,
-                len: 5,
+                text: "alpha".into(),
             },
         );
         let t0 = std::time::Instant::now();
@@ -3312,6 +3312,90 @@ fn a_search_hit_jump_marks_the_match_until_the_caret_moves_or_the_text_changes()
         .map(|t| t.path.clone())
         .collect();
     assert_eq!(marked, [a], "another jump replaces the mark");
+}
+
+#[test]
+fn a_search_hit_opens_at_its_text_after_lines_were_added_above() {
+    let (_d, mut state) =
+        crate::test_support::state_with(&[("a.md", "- beta\n- alpha\n- x\n- alpha\n")]);
+    let a = state.vault_path("a.md");
+    let jump = |state: &mut AppState<()>, line| {
+        let _ = execute(
+            state,
+            &mut TestPlatform,
+            Command::OpenHit {
+                path: a.clone(),
+                new_tab: false,
+                line,
+                col: 2,
+                text: "alpha".into(),
+            },
+        );
+        while state.is_active_tab_loading() {
+            poll_open(state);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let text = &state.docs.get(&a).expect("doc").text;
+        let r = &state
+            .tabs
+            .active_tab()
+            .expect("tab")
+            .hit
+            .as_ref()
+            .expect("hit")
+            .range;
+        (
+            text[r.clone()].to_string(),
+            text[..r.start].matches('\n').count(),
+        )
+    };
+    std::fs::write(&a, "new\n- beta\n- alpha\n- x\n- alpha\n").expect("changed on disk");
+    assert_eq!(jump(&mut state, 1), ("alpha".into(), 2), "not open yet");
+    state
+        .docs
+        .get_mut(&a)
+        .expect("doc")
+        .apply_edit(0..0, "say alpha\n");
+    assert_eq!(jump(&mut state, 3), ("alpha".into(), 3));
+    state.docs.get_mut(&a).expect("doc").apply_edit(0..0, "\n");
+    assert_eq!(jump(&mut state, 3), ("alpha".into(), 4));
+    let doc = state.docs.get_mut(&a).expect("doc");
+    let len = doc.text.len();
+    doc.apply_edit(0..len, "x\n- alpha\nx\nx\nx\n    - alpha\n");
+    assert_eq!(jump(&mut state, 5), ("alpha".into(), 5), "its own line");
+}
+
+#[test]
+fn go_to_line_moves_the_caret_of_the_active_tab_of_two_with_the_same_note() {
+    let (_d, mut state) = crate::test_support::state_with(&[("a.md", "1\n2\n3\n")]);
+    let a = state.vault_path("a.md");
+    let _ = state.docs.open(&a);
+    for id in [901, 902] {
+        state.tabs.tabs.push(crate::tabs::Tab::new(id, a.clone()));
+    }
+    let i = state.tabs.tabs.len() - 1;
+    state.tabs.active = Some(i);
+    let action = PromptAction::GoToLine { path: a };
+    let cmd = Command::PromptSubmit(action, "3".into());
+    let _ = execute(&mut state, &mut TestPlatform, cmd);
+    assert_eq!(state.tabs.active, Some(i));
+    assert_eq!(state.tabs.tabs[i].pending_cursor, Some(4..4));
+}
+
+#[test]
+fn the_folder_of_a_saved_note_is_not_offered_when_it_is_home_or_a_drive() {
+    let home = Path::new("/home/me");
+    let fits = |d: &str| save::fits_as_root(Path::new(d), Some(home));
+    assert!(fits("/home/me/notes") && fits("/data"));
+    assert!(!fits("/home/me") && !fits("/home") && !fits("/"));
+}
+
+#[test]
+fn move_to_folder_without_workspace_folders_asks_for_a_folder_first() {
+    let (_d, mut state) = crate::test_support::state_with_roots(&[], &[]);
+    let cmd = Command::MoveTo(vec![PathBuf::from("/x/Note.md")]);
+    let _ = execute(&mut state, &mut TestPlatform, cmd);
+    assert!(state.dialogs.current.is_none());
 }
 
 #[test]

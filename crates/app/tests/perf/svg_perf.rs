@@ -1,6 +1,7 @@
 use crate::common::*;
 use crate::general::{frame, stats};
 use egui::Event;
+use egui_kittest::kittest::Queryable;
 use iron_sheets::command::Command;
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,7 @@ fn svg_200kb_typing_and_render() {
         frame(&mut h, vec![]);
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(ready(h.state_mut()), "no picture");
     let first_render = t.elapsed();
     let mid = text[text.len() / 2..]
         .find("item ")
@@ -96,6 +98,7 @@ fn svg_200kb_typing_and_render() {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(started && ready(h.state_mut()), "not drawn again");
     let rerender = t.elapsed();
     eprintln!(
         "[200 KB .svg, split] open 2 frames {:.2} ms; first render ready {:.0} ms; key frame {}; next frame {}; re-render after typing (incl. 300 ms debounce) {:.0} ms",
@@ -104,5 +107,28 @@ fn svg_200kb_typing_and_render() {
         stats(typed),
         stats(after),
         rerender.as_secs_f64() * 1e3
+    );
+    h.step();
+    for _ in 0..3 {
+        h.get_by_label("+").click();
+        h.step();
+    }
+    h.step();
+    assert!(h.query_by_label("195%").is_some(), "zoomed in three times");
+    let t = Instant::now();
+    let mut started = false;
+    while t.elapsed() < Duration::from_secs(30) {
+        frame(&mut h, vec![]);
+        let busy = h.state_mut().app().state.ui.excalidraw_preview.in_flight() > 0;
+        if started && !busy {
+            break;
+        }
+        started |= busy;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(started && ready(h.state_mut()), "no sharp picture");
+    eprintln!(
+        "[200 KB .svg] sharp picture after a zoom (incl. 250 ms pause) {:.0} ms",
+        t.elapsed().as_secs_f64() * 1e3
     );
 }

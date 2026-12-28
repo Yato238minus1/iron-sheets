@@ -511,10 +511,19 @@ pub(super) fn save_untitled_as(state: &mut CoreMut<'_>, from: &Path, to: &Path, 
     state.modules.on_save(to);
     state.tree.reveal(to);
     *state.reveal_request = Some(to.to_path_buf());
-    state.status.info(fill(
+    let saved = fill(
         tr("Saved as {path}"),
         &[("path", &to.display().to_string())],
-    ));
+    );
+    if state.workspace.root_of(to).is_some()
+        || matches!(after, AfterSave::Quit)
+        || !fits_as_root(&dir, home_dir().as_deref())
+    {
+        state.status.info(saved);
+    } else {
+        let add = (tr("Add its folder"), Command::AddRoot(dir));
+        state.notify(saved, Some(add), 10);
+    }
     match after {
         AfterSave::Nothing => super::focus_editor_on(state, to),
         AfterSave::CloseTab => {
@@ -670,11 +679,19 @@ pub(super) fn save_folders<'a>(
         .collect()
 }
 
-pub(super) fn save_as_dirs(cwd: std::io::Result<PathBuf>) -> Vec<(String, PathBuf)> {
-    let home = std::env::var_os("HOME")
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
+        .map(PathBuf::from)
+}
+
+pub(super) fn fits_as_root(dir: &Path, home: Option<&Path>) -> bool {
+    dir.parent().is_some() && home.is_none_or(|h| !h.starts_with(dir))
+}
+
+pub(super) fn save_as_dirs(cwd: std::io::Result<PathBuf>) -> Vec<(String, PathBuf)> {
+    let home = home_dir();
     let cwd = cwd.ok().filter(|d| Some(d) != home.as_ref());
     home.map(|h| (tr("Home folder").into(), h))
         .into_iter()

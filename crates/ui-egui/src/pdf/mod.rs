@@ -61,6 +61,8 @@ struct PdfDoc {
     thumb_textures: LruCache<RenderKey, TextureHandle>,
     page_texts: LruCache<usize, Arc<PageText>>,
     stale: FxHashMap<usize, TextureHandle>,
+    embeds: LruCache<RenderKey, ()>,
+    seen: std::cell::Cell<u64>,
 }
 
 pub struct SyncIo {
@@ -106,7 +108,16 @@ impl PdfDoc {
             thumb_textures: LruCache::new(MAX_THUMB_TEXTURES),
             page_texts: LruCache::new(MAX_PAGE_TEXTS),
             stale: FxHashMap::default(),
+            embeds: LruCache::new(MAX_PAGE_TEXTURES),
+            seen: std::cell::Cell::new(0),
         }
+    }
+
+    fn keep_only_embeds(&mut self) {
+        let embeds = &self.embeds;
+        self.page_textures.retain(|k| embeds.contains(k));
+        self.thumb_textures.clear();
+        self.page_texts.clear();
     }
 
     fn keep_as_stale(&mut self) {
@@ -346,6 +357,8 @@ pub struct PdfPreview {
     worker: Option<PdfWorker>,
     worker_error: Option<String>,
     next_gen: u64,
+    pub prune_again: bool,
+    frame: u64,
     typ_wanted: rustc_hash::FxHashSet<PathBuf>,
     typ_failed: FxHashMap<PathBuf, String>,
     spots: FxHashMap<PathBuf, (egui::Pos2, ZoomMode)>,
@@ -415,6 +428,10 @@ impl PdfPreview {
         };
     }
 
+    pub fn has_typ(&self, path: &Path) -> bool {
+        self.docs.contains_key(&typ_key(path))
+    }
+
     pub fn feed_typ(
         &mut self,
         path: &Path,
@@ -466,6 +483,7 @@ impl PdfPreview {
             None => {
                 let mut d = PdfDoc::new(version_key, generation);
                 d.meta_requested = true;
+                d.seen.set(self.frame);
                 self.docs.insert(path.to_path_buf(), d);
                 if let Some(w) = &self.worker {
                     w.request_meta(path, generation, ctx);
@@ -530,6 +548,7 @@ impl PdfPreview {
         let Some(doc) = self.docs.get(path) else {
             return false;
         };
+        doc.seen.set(self.frame);
         if doc.generation != doc_gen {
             return false;
         }
@@ -566,6 +585,9 @@ impl PdfPreview {
                 }
                 typ = typ_key(path);
                 if !self.docs.contains_key(&typ) {
+                    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+                    self.embed_slots
+                        .insert(slot_id | EMBED_SLOT_BIT, (typ, frame));
                     return PdfEmbedStatus::Loading;
                 }
                 typ.as_path()
@@ -584,6 +606,7 @@ impl PdfPreview {
             let generation = self.next_gen;
             let mut doc = PdfDoc::new((0, None), generation);
             doc.meta_requested = true;
+            doc.seen.set(frame);
             self.docs.insert(path.to_path_buf(), doc);
             if let Some(w) = &self.worker {
                 w.request_meta(path, generation, ctx);
@@ -599,6 +622,7 @@ impl PdfPreview {
                 w.request_meta(path, doc.generation, ctx);
             }
         }
+        doc.seen.set(frame);
         let doc_gen = doc.generation;
         match &doc.state {
             PdfDocState::Loading => PdfEmbedStatus::Loading,
@@ -621,6 +645,7 @@ impl PdfPreview {
                     invert: dark_invert,
                     is_thumb: false,
                 };
+                doc.embeds.insert(key, ());
                 let exact = doc.page_textures.get(&key).cloned();
                 let texture = if let Some(t) = exact {
                     if let Some(w) = &self.worker {
@@ -679,19 +704,34 @@ impl PdfPreview {
                 w.clear_tab(id);
             }
         }
-        if self.docs.len() > 8 {
-            let embed_slots = &self.embed_slots;
-            let (worker, tabs) = (&self.worker, &self.tabs);
-            self.docs.retain(|p, _| {
-                let keep = open_paths.contains(&p.as_path())
-                    || tabs.values().any(|t| t.shown.as_ref() == Some(p))
-                    || embed_slots.values().any(|(ep, _)| ep == p);
-                if !keep && let Some(w) = worker {
-                    w.set_bytes(p, None);
-                }
-                keep
-            });
-        }
+        use iron_sheets_core::FileKind;
+        let hosts = open_paths
+            .iter()
+            .map(|p| FileKind::from_path(p))
+            .any(|k| k.is_note() || k == FileKind::Html);
+        let few = hosts && self.docs.len() <= 8;
+        let recent = if hosts { EMBED_SLOT_KEEP_FRAMES } else { 2 };
+        self.prune_again = false;
+        let (worker, tabs, frame) = (&self.worker, &self.tabs, self.frame);
+        let next_gen = self.next_gen.wrapping_add(1);
+        let again = &mut self.prune_again;
+        self.docs.retain(|p, doc| {
+            if open_paths.contains(&p.as_path())
+                || tabs.values().any(|t| t.shown.as_ref() == Some(p))
+            {
+                return true;
+            }
+            let seen = doc.seen.get();
+            let on_screen = seen > 0 && seen + recent >= frame;
+            let keep = on_screen || (few && !doc.embeds.is_empty());
+            if keep {
+                *again |= !hosts;
+                doc.keep_only_embeds();
+            } else if let Some(w) = worker {
+                w.forget(p, next_gen);
+            }
+            keep
+        });
     }
 
     pub fn prune_embeds(&mut self, frame: u64) {
@@ -711,6 +751,7 @@ impl PdfPreview {
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         let Some(w) = &self.worker else {
             return;
         };
@@ -923,8 +964,18 @@ impl PdfPreview {
         if self.docs.remove(path).is_some()
             && let Some(w) = &self.worker
         {
-            w.set_bytes(path, None);
+            w.forget(path, self.next_gen.wrapping_add(1));
         }
+    }
+
+    pub fn prune(&mut self, tabs: &iron_sheets_app_core::tabs::Tabs, frame: u64) {
+        if self.docs.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = tabs.tabs.iter().map(|t| t.id).collect();
+        let paths: Vec<&Path> = tabs.tabs.iter().map(|t| t.path.as_path()).collect();
+        self.prune_embeds(frame);
+        self.prune_tabs(&ids, &paths);
     }
 
     pub fn show_memory(
@@ -972,11 +1023,8 @@ impl PdfPreview {
         };
         let animations = state.config.animations;
 
-        let open_ids: Vec<u64> = state.tabs.tabs.iter().map(|t| t.id).collect();
-        let open_paths: Vec<PathBuf> = state.tabs.tabs.iter().map(|t| t.path.clone()).collect();
-        let open_refs: Vec<&Path> = open_paths.iter().map(PathBuf::as_path).collect();
-        self.prune_tabs(&open_ids, &open_refs);
-        self.prune_embeds(ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT));
+        let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        self.prune(&state.tabs, frame);
 
         self.poll(ui.ctx());
 
@@ -2054,7 +2102,7 @@ fn draw_main_pages(
 
     let layout = compute_page_layout(page_sizes, eff_zoom);
     let horizontal = layout.max_width > pane_w + 1.0;
-    if is_active && ui.memory(|m| m.focused().is_none()) {
+    if is_active && ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx()) {
         key_nav(ui, tab_st, layout.pages.len(), horizontal);
     }
 
@@ -2814,6 +2862,34 @@ mod tests {
         );
         p.prune_tabs(&[7], &[Path::new("chapter.typ")]);
         assert_eq!(p.docs.keys().collect::<Vec<_>>(), [Path::new("3.typ")]);
+    }
+
+    #[test]
+    fn a_closed_document_keeps_only_the_pages_a_note_embeds() {
+        let ctx = egui::Context::default();
+        let mut p = PdfPreview::default();
+        let path = Path::new("a.pdf");
+        let mut doc = PdfDoc::new((1, None), 1);
+        let key = |page_idx| RenderKey {
+            page_idx,
+            zoom_bucket: 100,
+            invert: false,
+            is_thumb: false,
+        };
+        for i in 0..5 {
+            let image = egui::ColorImage::filled([4, 4], Color32::WHITE);
+            let t = ctx.load_texture("page", image, egui::TextureOptions::LINEAR);
+            doc.page_textures.insert(key(i), t);
+        }
+        doc.embeds.insert(key(2), ());
+        p.docs.insert(path.into(), doc);
+        p.prune_tabs(&[1], &[path]);
+        assert_eq!(p.docs[path].page_textures.len(), 5, "open in a tab");
+        p.prune_tabs(&[2], &[Path::new("note.md")]);
+        assert_eq!(p.docs[path].page_textures.len(), 1);
+        assert!(p.docs[path].page_textures.contains(&key(2)));
+        p.prune_tabs(&[3], &[Path::new("picture.png")]);
+        assert!(p.docs.is_empty(), "no note is open that could embed it");
     }
 
     #[test]

@@ -1526,6 +1526,7 @@ fn render_excalidraw(key: &Path, job: &ExcalidrawEmbedJob, tx: &Sender<Msg>, ctx
         px_w: job.px_w,
         index: job.index.clone(),
         svg: false,
+        parsed: std::sync::Arc::default(),
     };
     let _ = match excalidraw::rasterise_job(&rjob) {
         Ok(r) => {

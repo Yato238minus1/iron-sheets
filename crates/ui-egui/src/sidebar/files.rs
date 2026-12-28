@@ -582,6 +582,15 @@ fn trash_cmd(items: Vec<TreeEntry>, roots: &[PathBuf]) -> Option<Command> {
     }
 }
 
+fn move_cmd(items: &[TreeEntry], roots: &[PathBuf]) -> Option<Command> {
+    let paths: Vec<PathBuf> = items
+        .iter()
+        .map(|e| e.path.clone())
+        .filter(|p| !roots.contains(p))
+        .collect();
+    (!paths.is_empty()).then_some(Command::MoveTo(paths))
+}
+
 fn empty_workspace(ui: &mut egui::Ui, state: &mut AppState, take_focus: bool) {
     ui.add_space(8.0);
     ui.label(tr("No folders in this workspace yet."));
@@ -2174,6 +2183,9 @@ impl TreeFrame {
             }
             if root_idx.is_some() {
                 r.on_hover_text(tr("Renames it in the workspace only, not on disk"));
+            }
+            if let Some(c) = move_cmd(&items, &self.roots) {
+                item(ui, o, tr("Move to folder..."), c);
             }
             let copy = egui::Button::new(match items.len() {
                 1 => tr("Copy").to_string(),

@@ -1,5 +1,5 @@
-use crate::preview::PerTab;
 use crate::preview::markdown::images::DEBOUNCE;
+use crate::preview::{Held, PerTab};
 use crate::state::AppState;
 use crate::tiles::{self, Tiled};
 use crate::viewer::{self, View};
@@ -7,6 +7,7 @@ use crossbeam_channel::{Receiver, TryRecvError, unbounded};
 use egui::{ColorImage, Rect, Sense, TextureHandle, TextureOptions, Vec2};
 use iron_sheets_app_core::command::Command;
 use iron_sheets_app_core::i18n::{fill, tr};
+use iron_sheets_app_core::tabs::Tabs;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::config::ViewMode;
 use iron_sheets_core::index::Index;
@@ -16,7 +17,7 @@ use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 const MAX_SIDE: f32 = 2048.0;
@@ -46,6 +47,18 @@ enum ScaleMode {
     Actual,
 }
 
+const TREE_FACTOR: usize = 8;
+
+pub(crate) struct Parsed {
+    tree: resvg::usvg::Tree,
+    origin: [f32; 2],
+    bytes: usize,
+    linked: bool,
+    missing: Vec<String>,
+}
+
+type ParsedSlot = Arc<OnceLock<Parsed>>;
+
 #[derive(Clone)]
 #[cfg_attr(not(feature = "excalidraw"), allow(dead_code))]
 pub(crate) struct RasterJob {
@@ -57,6 +70,7 @@ pub(crate) struct RasterJob {
     pub px_w: Option<f32>,
     pub index: Arc<RwLock<Index>>,
     pub svg: bool,
+    pub parsed: ParsedSlot,
 }
 
 pub(crate) struct Rasterized {
@@ -233,6 +247,20 @@ fn rasterise_now(
     job: &RasterJob,
     fonts: Arc<resvg::usvg::fontdb::Database>,
 ) -> Result<Rasterized, RenderError> {
+    if job.parsed.get().is_none() {
+        let _ = job.parsed.set(parse(job, fonts)?);
+    }
+    let parsed = job
+        .parsed
+        .get()
+        .ok_or_else(|| failed("the drawing was not read"))?;
+    raster_tree(job, &parsed.tree, parsed.origin)
+}
+
+fn parse(
+    job: &RasterJob,
+    fonts: Arc<resvg::usvg::fontdb::Database>,
+) -> Result<Parsed, RenderError> {
     #[cfg(feature = "svg")]
     if job.svg {
         let source = job.source.as_deref().unwrap_or_default();
@@ -241,12 +269,18 @@ fn rasterise_now(
         }
         let opts = usvg_options(fonts, Arc::default());
         let tree = resvg::usvg::Tree::from_str(source, &opts).map_err(|e| failed(e.to_string()))?;
-        return raster_tree(job, &tree, [0.0, 0.0]);
+        return Ok(Parsed {
+            tree,
+            origin: [0.0, 0.0],
+            bytes: source.len() * TREE_FACTOR,
+            linked: false,
+            missing: Vec::new(),
+        });
     }
     #[cfg(not(feature = "svg"))]
     let _ = job.svg;
     #[cfg(feature = "excalidraw")]
-    return rasterise_drawing(job, fonts);
+    return parse_drawing(job, fonts);
     #[cfg(not(feature = "excalidraw"))]
     {
         let _ = fonts;
@@ -255,10 +289,10 @@ fn rasterise_now(
 }
 
 #[cfg(feature = "excalidraw")]
-fn rasterise_drawing(
+fn parse_drawing(
     job: &RasterJob,
     fonts: Arc<resvg::usvg::fontdb::Database>,
-) -> Result<Rasterized, RenderError> {
+) -> Result<Parsed, RenderError> {
     let owned_source;
     let source = match job.source.as_deref() {
         Some(s) => s,
@@ -291,18 +325,33 @@ fn rasterise_drawing(
         },
     })?;
 
+    let missing = {
+        let ix = job.index.read();
+        let targets = rendered.embedded_files.iter().map(|r| &r.target);
+        targets
+            .filter(|t| ix.resolve_file(t, Some(&job.path)).is_none())
+            .cloned()
+            .collect()
+    };
     let embeds = Arc::new(resolve_vault_embeds(
         &job.index,
         &job.path,
         &rendered.embedded_files,
     ));
+    let pictures: usize = embeds.values().map(|(_, b)| b.len()).sum();
     let opts = usvg_options(fonts, embeds);
     let tree =
         resvg::usvg::Tree::from_str(&rendered.svg, &opts).map_err(|e| RenderError::Failed {
             message: e.to_string(),
             transient: false,
         })?;
-    raster_tree(job, &tree, rendered.origin)
+    Ok(Parsed {
+        tree,
+        origin: rendered.origin,
+        bytes: rendered.svg.len() * TREE_FACTOR + pictures,
+        linked: !rendered.embedded_files.is_empty(),
+        missing,
+    })
 }
 
 fn raster_tree(
@@ -350,7 +399,7 @@ fn has_text(svg: &str) -> bool {
 
 pub(crate) fn rasterise_job(job: &RasterJob) -> Result<Rasterized, RenderError> {
     let textless = job.svg && job.source.as_deref().is_some_and(|s| !has_text(s));
-    let fonts = if textless {
+    let fonts = if textless || job.parsed.get().is_some() {
         Arc::default()
     } else {
         crate::preview::markdown::svgfonts::fonts()
@@ -386,6 +435,7 @@ pub(crate) fn svg_file_image(path: &Path, px_w: Option<u32>) -> Result<ColorImag
         px_w: px_w.map(|w| w as f32),
         index: Arc::default(),
         svg: true,
+        parsed: Arc::default(),
     };
     rasterise_job(&job).map(|r| r.image).map_err(message)
 }
@@ -453,7 +503,7 @@ type ZoomRx = Receiver<Result<Tiled<ColorImage>, RenderError>>;
 #[derive(Default)]
 struct Drawing {
     path: Option<PathBuf>,
-    doc_version: u64,
+    doc_version: (u64, Option<std::time::SystemTime>),
     dark: bool,
     ppp: f32,
     generation: u64,
@@ -465,6 +515,9 @@ struct Drawing {
     rx: Option<Receiver<Result<Rasterized, RenderError>>>,
     empty: bool,
     error: Option<String>,
+    parsed: ParsedSlot,
+    refresh: bool,
+    index_changes: u64,
 }
 
 #[derive(Default)]
@@ -486,7 +539,46 @@ pub struct ExcalidrawPreview {
     views: PerTab<DrawingView>,
 }
 
+impl Held for Drawing {
+    fn bytes(&self) -> usize {
+        let picture = self.base_tex.as_ref().map_or(0, |t| {
+            let [w, h] = t.resolution();
+            w * h * 4
+        });
+        picture + self.parsed.get().map_or(0, |p| p.bytes)
+    }
+}
+
+impl Held for DrawingView {
+    fn bytes(&self) -> usize {
+        self.zoom_tex.as_ref().map_or(0, |(_, t)| t.bytes())
+    }
+
+    fn free(&mut self) {
+        self.zoom_tex = None;
+        self.zoom_rx = None;
+    }
+}
+
 impl ExcalidrawPreview {
+    pub fn retain(&mut self, tabs: &Tabs) {
+        self.drawings.retain(|p| tabs.visits(p));
+        self.views
+            .retain(|id| tabs.tabs.iter().any(|t| t.id == *id));
+    }
+
+    pub fn files_changed(&mut self, path: Option<&Path>, removed: bool) {
+        let picture = |p: &Path| {
+            (removed && p.extension().is_none()) || FileKind::from_path(p) == FileKind::Image
+        };
+        if path.is_none_or(picture) {
+            let drawings = self.drawings.0.iter_mut();
+            for (_, d) in drawings.filter(|(p, _)| FileKind::from_path(p) != FileKind::Svg) {
+                d.value.refresh = true;
+            }
+        }
+    }
+
     pub fn in_flight(&self) -> usize {
         self.drawings
             .values()
@@ -497,6 +589,11 @@ impl ExcalidrawPreview {
                 .values()
                 .map(DrawingView::in_flight)
                 .sum::<usize>()
+    }
+
+    pub fn size_of(&self, path: &Path) -> Option<[f32; 2]> {
+        let d = &self.drawings.0.get(path)?.value;
+        d.base_tex.as_ref().map(|_| d.natural_size)
     }
 
     pub fn textures(&self) -> usize {
@@ -515,8 +612,8 @@ impl ExcalidrawPreview {
         else {
             return;
         };
-        let mut d = self.drawings.take(ui.ctx(), &path);
-        let mut v = self.views.take(ui.ctx(), &tab_id);
+        let mut d = self.drawings.take(&path);
+        let mut v = self.views.take(&tab_id);
         show_drawing(ui, state, tab_index, &path, &mut d, &mut v);
         self.drawings.put(ui.ctx(), path, d);
         self.views.put(ui.ctx(), tab_id, v);
@@ -524,6 +621,26 @@ impl ExcalidrawPreview {
 }
 
 impl Drawing {
+    fn pictures_changed(&mut self, path: &Path, index: &RwLock<Index>) -> bool {
+        self.rx.is_none()
+            && (std::mem::take(&mut self.refresh) && self.parsed.get().is_none_or(|p| p.linked)
+                || self.picture_found(path, index))
+    }
+
+    fn picture_found(&mut self, path: &Path, index: &RwLock<Index>) -> bool {
+        let missing = self.parsed.get().map_or(&[][..], |p| &p.missing);
+        if missing.is_empty() {
+            return false;
+        }
+        let Some(ix) = index.try_read() else {
+            return false;
+        };
+        std::mem::replace(&mut self.index_changes, ix.changes()) != ix.changes()
+            && missing
+                .iter()
+                .any(|t| ix.resolve_file(t, Some(path)).is_some())
+    }
+
     fn in_flight(&self) -> usize {
         usize::from(
             self.rx
@@ -538,14 +655,18 @@ impl Drawing {
         ctx: &egui::Context,
         path: &Path,
         source: String,
-        version: u64,
+        version: (u64, Option<std::time::SystemTime>),
         dark: bool,
         ppp: f32,
         px_w: Option<f32>,
         index: Arc<RwLock<Index>>,
     ) {
+        let hash = text_hash(&source);
+        if self.path.as_deref() != Some(path) || self.hash != hash || self.dark != dark {
+            self.parsed = Arc::default();
+        }
         self.path = Some(path.to_path_buf());
-        self.hash = text_hash(&source);
+        self.hash = hash;
         self.doc_version = version;
         self.dark = dark;
         self.ppp = ppp;
@@ -558,6 +679,7 @@ impl Drawing {
         let ctx_c = ctx.clone();
         let p_c = path.to_path_buf();
         let svg = FileKind::from_path(path) == FileKind::Svg;
+        let parsed = self.parsed.clone();
         let spawned = std::thread::Builder::new()
             .name("iron-sheets-excalidraw".into())
             .spawn(move || {
@@ -570,6 +692,7 @@ impl Drawing {
                     px_w,
                     index,
                     svg,
+                    parsed,
                 };
                 let res = rasterise_job(&job);
                 let _ = tx.send(res);
@@ -657,7 +780,11 @@ fn show_drawing(
         tab.preview_scroll.content_h = 0.0;
         tab.preview_scroll.viewport_h = 0.0;
     }
-    let Some((version, last_edit)) = state.docs.get(path).map(|d| (d.version, d.last_edit)) else {
+    let Some((version, last_edit)) = state
+        .docs
+        .get(path)
+        .map(|d| ((d.version, d.disk_mtime), d.last_edit))
+    else {
         return;
     };
     let svg = FileKind::from_path(path) == FileKind::Svg;
@@ -665,7 +792,10 @@ fn show_drawing(
     let ppp = ui.ctx().pixels_per_point();
     let index = state.indexer.index();
 
-    let restyle = d.path.as_deref() != Some(path) || d.dark != dark || (d.ppp - ppp).abs() > 0.01;
+    if d.pictures_changed(path, &index) {
+        d.path = None;
+    }
+    let restyle = d.path.as_deref() != Some(path) || d.dark != dark || ppp > d.ppp + 0.01;
     let px_w = (svg && v.path.as_deref() == Some(path) && v.shown_px > 0.0)
         .then(|| tiles::zoom_bucket(v.shown_px, d.natural_size) as f32);
     if restyle || d.doc_version != version {
@@ -696,6 +826,9 @@ fn show_drawing(
         }
     }
     d.poll(ui.ctx());
+    if d.refresh && d.rx.is_none() {
+        ui.ctx().request_repaint();
+    }
     if v.path.as_deref() != Some(path) {
         *v = DrawingView {
             path: Some(path.to_path_buf()),
@@ -811,6 +944,7 @@ fn show_drawing(
             base,
             index,
             svg,
+            &d.parsed,
             &|_p| {
                 #[cfg(all(feature = "excalidraw", feature = "typst"))]
                 return crate::to_math::pans(&math, path);
@@ -883,6 +1017,7 @@ impl DrawingView {
         bucket: u32,
         index: Arc<RwLock<Index>>,
         svg: bool,
+        parsed: ParsedSlot,
     ) {
         let (tx, rx) = unbounded();
         self.zoom_rx = Some((bucket, rx));
@@ -901,6 +1036,7 @@ impl DrawingView {
                     px_w: Some(bucket as f32),
                     index,
                     svg,
+                    parsed,
                 };
                 let res = rasterise_job(&job).map(|r| tiles::split(r.image, side));
                 let _ = tx.send(res);
@@ -1012,6 +1148,7 @@ impl DrawingView {
         base: &TextureHandle,
         index: Arc<RwLock<Index>>,
         svg: bool,
+        parsed: &ParsedSlot,
         pans: &dyn Fn(egui::Pos2) -> bool,
     ) -> (egui::Response, Rect) {
         let ppp = ui.ctx().pixels_per_point();
@@ -1057,6 +1194,7 @@ impl DrawingView {
                             bucket,
                             index,
                             svg,
+                            parsed.clone(),
                         );
                     } else {
                         ui.ctx()
@@ -1107,6 +1245,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_changed_picture_waits_for_the_drawing_that_is_being_made() {
+        let index = RwLock::new(Index::default());
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        let mut d = Drawing {
+            refresh: true,
+            rx: Some(rx),
+            ..Drawing::default()
+        };
+        let note = Path::new("a.excalidraw");
+        assert!(!d.pictures_changed(note, &index), "started over");
+        d.rx = None;
+        assert!(d.pictures_changed(note, &index));
+        assert!(!d.pictures_changed(note, &index), "once");
+    }
 
     #[test]
     fn disconnected_channel_sets_error_and_clears_rx() {
@@ -1168,6 +1322,7 @@ mod tests {
             px_w: None,
             index: Arc::new(RwLock::new(Index::new())),
             svg: false,
+            parsed: Arc::default(),
         };
         let out = rasterise_job(&job).unwrap_or_else(|_| panic!("expected valid raster"));
         assert!(out.dims[0] >= 100 && out.dims[1] >= 60);
@@ -1175,6 +1330,7 @@ mod tests {
 
         let empty_job = RasterJob {
             source: Some(r#"{"type":"excalidraw","elements":[]}"#.into()),
+            parsed: Arc::default(),
             ..job
         };
         assert!(matches!(rasterise_job(&empty_job), Err(RenderError::Empty)));
@@ -1195,6 +1351,7 @@ mod tests {
             px_w: None,
             index: Arc::new(RwLock::new(Index::new())),
             svg: false,
+            parsed: Arc::default(),
         };
         let out = rasterise_job(&job).unwrap_or_else(|_| panic!("expected a raster"));
         assert!(
@@ -1353,12 +1510,40 @@ mod tests {
             px_w,
             index: Arc::default(),
             svg: true,
+            parsed: Arc::default(),
         }
     }
 
     #[cfg(feature = "svg")]
     fn alpha_at(img: &ColorImage, x: usize, y: usize) -> u8 {
         img[(x, y)].a()
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn a_zoom_draws_from_the_parsed_picture_and_an_edit_parses_again() {
+        let src = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>"#;
+        let job = svg_job(src, None);
+        assert!(rasterise_job(&job).is_ok());
+        let zoom = RasterJob {
+            source: Some("not read".into()),
+            px_w: Some(80.0),
+            ..job
+        };
+        let out = rasterise_job(&zoom).unwrap_or_else(|_| panic!("render"));
+        assert_eq!(out.image.resolution()[0], 80);
+
+        let ctx = egui::Context::default();
+        let mut d = Drawing::default();
+        let mut render = |text: &str, ppp| {
+            let index = Arc::default();
+            let path = Path::new("a.svg");
+            d.start_render_with_index(&ctx, path, text.into(), (1, None), false, ppp, None, index);
+            d.parsed.clone()
+        };
+        let first = render(src, 1.0);
+        assert!(Arc::ptr_eq(&first, &render(src, 2.0)), "another scale");
+        assert!(!Arc::ptr_eq(&first, &render("<svg/>", 2.0)), "another text");
     }
 
     #[cfg(feature = "svg")]

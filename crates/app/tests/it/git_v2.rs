@@ -644,6 +644,12 @@ fn git_remotes_dialog_adds_validates_fetches_renames_and_removes() {
     );
     settle(&mut h);
     shot(&mut h, "git_remotes_fetch_failed");
+    let id = egui::Id::NULL.with("iron_sheets_git_remotes");
+    let dialog = h.ctx.memory(|m| m.area_rect(id)).expect("dialog");
+    let inside = h
+        .query_all_by_label_contains("run `git fetch` in a terminal")
+        .any(|n| dialog.contains_rect(n.rect()));
+    assert!(inside, "the dialog grows with its last line");
 
     h.get_by_label("Rename remote origin").click();
     settle(&mut h);

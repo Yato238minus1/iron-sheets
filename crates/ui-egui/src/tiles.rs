@@ -9,6 +9,12 @@ pub struct Tiled<T> {
     pub parts: Vec<([usize; 4], T)>,
 }
 
+impl Tiled<TextureHandle> {
+    pub fn bytes(&self) -> usize {
+        self.size[0] * self.size[1] * 4
+    }
+}
+
 pub fn grid(w: usize, h: usize, side: usize) -> Vec<[usize; 4]> {
     let side = side.max(1);
     (0..h)

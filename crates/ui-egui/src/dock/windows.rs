@@ -21,7 +21,7 @@ pub(super) struct Native {
     pub raise: bool,
     pub focused: bool,
     failed_at: Option<f64>,
-    created: bool,
+    pub created: bool,
     sig: u64,
     wakes: u64,
     painted: u64,
@@ -147,6 +147,7 @@ impl Dock {
             self.layout.focused_tab(),
             self.drag.is_some(),
             self.target.is_some_and(|t| t.viewport == vid),
+            self.asks_elsewhere(state, vid),
         )
             .hash(&mut h);
         let f = state.ui.editor_features.find_model();

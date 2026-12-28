@@ -271,6 +271,8 @@ impl App {
                 FsEvent::Rescan => {
                     state.ui.editor.embed_changed(None);
                     state.ui.md_preview.files_changed();
+                    #[cfg(any(feature = "excalidraw", feature = "svg"))]
+                    state.ui.excalidraw_preview.files_changed(None, true);
                     state.indexer.rescan();
                     state.tree.invalidate_all();
                     state.docs.prefetch.invalidate_all();
@@ -281,6 +283,8 @@ impl App {
                     let p = p.clone();
                     state.ui.editor.embed_changed(Some(&p));
                     state.ui.md_preview.file_changed(&p);
+                    #[cfg(any(feature = "excalidraw", feature = "svg"))]
+                    state.ui.excalidraw_preview.files_changed(Some(&p), removed);
                     #[cfg(feature = "pdf-view")]
                     state.ui.pdf_preview.invalidate(&p);
                     state.docs.prefetch.invalidate(&p);
@@ -418,6 +422,10 @@ impl App {
                 .sync_remote(&st.remote_images, &st.config, &st.dirs);
         }
         self.update_title(&ctx);
+        let st = &self.state;
+        if st.ui.dock.asks_elsewhere(st, egui::ViewportId::ROOT) {
+            ui.disable();
+        }
         self.panels(ui, &ctx, root_focused);
         #[cfg(feature = "spell")]
         {
@@ -433,8 +441,48 @@ impl App {
         let ctx = ui.ctx().clone();
         crate::settings::reclaim(&mut self.state);
         ctx.input_mut(|i| crate::keys_egui::typing_presses(&mut i.events));
-        crate::dock::window_pass(ui, &mut self.state, id);
+        let st = &mut self.state;
+        let asks = st.ui.dock.asks_elsewhere(st, ctx.viewport_id());
+        st.ui.dock.take_keyboard(&ctx, asks);
+        let here = st.ui.dock.keyboard_at == ctx.viewport_id();
+        let waits = st.palette.open || st.dialogs.current.is_some();
+        if here && waits && !st.ui.modal_shown {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+        if st.ui.dock.asks_elsewhere(st, ctx.viewport_id()) {
+            ui.disable();
+        }
+        crate::dock::window_pass(ui, st, id);
+        if here {
+            Self::questions(&ctx, st);
+            Self::palette(&ctx, st);
+            menu::return_focus(&ctx, st);
+            if !st.commands.is_empty() {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        }
         crate::settings::lend(&ctx, &mut self.state);
+    }
+
+    fn questions(ctx: &egui::Context, st: &mut AppState) {
+        #[cfg(feature = "git")]
+        {
+            let mut gd = std::mem::take(&mut st.ui.git_dialogs);
+            gd.show(ctx, st);
+            st.ui.git_dialogs = gd;
+        }
+        statusbar::recent_messages(ctx, st);
+        dialogs::show(ctx, &mut st.dialogs, &mut st.commands);
+    }
+
+    fn palette(ctx: &egui::Context, st: &mut AppState) {
+        let mut pal = std::mem::take(&mut st.ui.palette);
+        pal.show(ctx, st);
+        st.ui.palette = pal;
     }
 
     fn refresh_theme(&mut self, ctx: &egui::Context) {
@@ -745,14 +793,12 @@ impl App {
             capture_anchor(st)
         };
         st.ui.dock.commands_ran |= !st.commands.is_empty();
-        let (mut quits, asked) = (false, st.dialogs.current.is_some());
         for _ in 0..8 {
             if st.commands.is_empty() {
                 break;
             }
             let mut platform = crate::platform_egui::EguiPlatform::new(ctx, st.waker.clone());
             for c in std::mem::take(&mut st.commands) {
-                quits |= matches!(c, Command::Quit | Command::QuitNow);
                 if matches!(c, Command::OpenSettings | Command::OpenSettingsAt(_))
                     && st.settings.open
                 {
@@ -775,9 +821,8 @@ impl App {
                 command::execute(st, &mut platform, c);
             }
         }
-        let asks = quits && !asked && st.dialogs.current.is_some();
-        if asks && st.ui.dock.in_own_window() && !ctx.embed_viewports() {
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        if !st.palette.open {
+            st.ui.typed_early.clear();
         }
         crate::menu::remember_focus(ctx, st);
         st.ui.editor.commands_ran();
@@ -789,6 +834,16 @@ impl App {
         if st.ui.editor.cached_tabs() > st.tabs.tabs.len() {
             let ids: Vec<u64> = st.tabs.tabs.iter().map(|t| t.id).collect();
             st.ui.editor.prune(&ids);
+        }
+        #[cfg(feature = "pdf-view")]
+        if st.ui.dock.commands_ran || st.ui.pdf_preview.prune_again {
+            let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+            st.ui.pdf_preview.prune(&st.tabs, frame);
+        }
+        if st.ui.dock.commands_ran {
+            st.ui.image_preview.retain(|p| st.tabs.visits(p));
+            #[cfg(any(feature = "excalidraw", feature = "svg"))]
+            st.ui.excalidraw_preview.retain(&st.tabs);
         }
         if iron_sheets_app_core::command::poll_open(st) {
             ctx.request_repaint();
@@ -899,15 +954,17 @@ impl App {
             st.modules.on_focus_gained();
         }
         st.had_focus = focused;
-        #[cfg(feature = "git")]
-        {
-            let mut gd = std::mem::take(&mut st.ui.git_dialogs);
-            gd.show(ctx, st);
-            st.ui.git_dialogs = gd;
-            crate::git_hunk::show(ctx, st);
+        st.ui.dock.find_keyboard(ctx);
+        let asks = st.ui.dock.asks_elsewhere(st, egui::ViewportId::ROOT);
+        if st.ui.dock.unanswered(ctx, asks) {
+            st.ui.dock.find_keyboard(ctx);
         }
-        statusbar::recent_messages(ctx, st);
-        dialogs::show(ctx, &mut st.dialogs, &mut st.commands);
+        let here = st.ui.dock.keyboard_at == egui::ViewportId::ROOT;
+        if here {
+            Self::questions(ctx, st);
+        }
+        #[cfg(feature = "git")]
+        crate::git_hunk::show(ctx, st);
         crate::regex_help::show(ctx, &mut st.ui.regex_help);
         #[cfg(feature = "d2")]
         {
@@ -930,10 +987,13 @@ impl App {
         if self.frames > 3 {
             crate::newtab::prefetch(ctx, st);
         }
-        let mut pal = std::mem::take(&mut st.ui.palette);
-        pal.show(ctx, st);
-        st.ui.palette = pal;
+        if here {
+            Self::palette(ctx, st);
+        }
         crate::preview::popup::PagePopup::show(ctx, st);
+        if here {
+            menu::return_focus(ctx, st);
+        }
         if st.perf.overlay && !(st.config.professional && st.config.pro_overlay) {
             crate::perf::collect_inflight(st);
             crate::perf::show_overlay(&st.perf, ctx);

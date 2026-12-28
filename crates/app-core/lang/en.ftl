@@ -301,7 +301,9 @@ move-n-items-to-the-trash =
         [one] Move { $n } item to the trash?
        *[other] Move { $n } items to the trash?
     }
+move-name-to = Move { $name } to:
 move-name-to-the-trash = Move "{ $name }" to the trash?
+move-to-folder = Move to folder
 move-to-trash = Move to trash
 moved-n-items-to-trash =
     { $n ->
@@ -309,6 +311,11 @@ moved-n-items-to-trash =
        *[other] Moved { $n } items to trash
     }
 moved-name-to-trash = Moved { $name } to trash
+n-items =
+    { $n ->
+        [one] { $n } item
+       *[other] { $n } items
+    }
 name = Name
 new-folder = New folder
 new-name = New name
@@ -318,6 +325,7 @@ not-allowed-in-a-name-chars = Not allowed in a name: { $chars }
 opening-the-file-manager = Opening the file manager...
 reserved-name-on-windows = Reserved name on Windows
 reveal-in-file-manager = Reveal in file manager
+there-is-no-other-folder-to = There is no other folder to move it to
 undo = Undo
 untitled = Untitled
 
@@ -386,6 +394,7 @@ git-show-the-change-at-the = Git: show the change at the caret
 git-stash = Git: stash...
 git-switch-branch = Git: switch branch...
 git-undo-last-discard = Git: undo last discard
+go-to-line = Go to line...
 graph-view = Graph view
 import-settings = Import settings...
 index-busy-try-again = Index busy: try again
@@ -398,6 +407,7 @@ line-wrap = Line wrap
 live-collaboration-panel = Live collaboration panel
 live-preview-mode = Live preview mode
 make-github-compatible = Make GitHub compatible
+move-file-to-folder = Move file to folder...
 move-file-to-trash = Move file to trash
 move-tab-to-new-window = Move tab to new window
 move-tab-to-next-pane = Move tab to next pane
@@ -532,7 +542,9 @@ create = Create
 create-note = Create note
 created-path = Created { $path }
 folder-is-still-trusted-trust-remote = { $folder } is still trusted: "Trust remote content" or a parent folder trusts it
+go-to-line-2 = Go to line
 index-busy-link-to-note-not = Index busy: link to "{ $note }" not opened, click it again
+line-number-1-to-last = Line number (1 to { $last })
 load = Load
 load-remote-content = Load remote content?
 load-the-image-url-nothing-from = Load the image { $url }? Nothing from { $host } is loaded until you do.
@@ -555,6 +567,7 @@ trust-this-workspace-and-open = Trust this workspace and open
 
 ## crates/app-core/src/command/save.rs
 
+add-its-folder = Add its folder
 also-unsaved = Also unsaved:
 another-program-or-window-changed-these = Another program or window changed these notes. Save yours under another name before quitting?
 cannot-read-the-untitled-note = Cannot read the untitled note
@@ -901,6 +914,7 @@ editor-cut-selection-or-line-alt = Editor: cut selection or line (Alt)
 editor-find-and-replace = Editor: find and replace
 editor-find-next = Editor: find next
 editor-find-previous = Editor: find previous
+editor-follow-the-link-at-the = Editor: follow the link at the caret (Shift: new tab)
 editor-inline-code = Editor: inline code
 editor-insert-link = Editor: insert link
 editor-italic = Editor: italic
@@ -1983,6 +1997,7 @@ go-to-this-folder = Go to this folder
 in-folder-folder = In folder: { $folder }
 iron-sheets-had-to-stop-error = iron sheets had to stop: { $error }{"\u000A"}{"\u000A"}If this happens at every start, update the graphics driver. Details are in { $path }
 loading = Loading...
+move = Move
 name-must-not-be-empty = Name must not be empty
 no-folder-matches-the-filter = No folder matches the filter
 no-native-file-dialog-available-pick = No native file dialog available; pick a folder from the list
@@ -1992,6 +2007,7 @@ open-file-2 = Open file
 other-extension = Other extension
 select-folder = Select folder
 select-this-folder = Select this folder
+type-a-line-number = Type a line number
 unsaved-changes = Unsaved changes
 
 ## crates/ui-egui/src/dock/area.rs
@@ -2280,6 +2296,7 @@ hide-sidebar = Hide sidebar
 import-export-settings = Import / export settings
 leave-share = Leave share
 move-tab-to = Move tab to
+move-to-folder-2 = Move to folder...
 no-folders = No folders
 other-formats = Other formats...
 outline = Outline

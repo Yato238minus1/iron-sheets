@@ -499,6 +499,84 @@ fn two_leaves_on_one_image_share_one_decode() {
 }
 
 #[test]
+fn going_back_to_an_image_tab_shows_it_at_once_and_closing_it_frees_it() {
+    let fx = Fx::new();
+    let mut h = harness_dt(fx.opts(vec![fx.notes(), fx.journal()]), 0.05);
+    let img = fx.journal().join("picture.png");
+    for p in [img.clone(), fx.notes().join("Ideas.md")] {
+        let st = &mut h.state_mut().app().state;
+        st.commands.push(Command::OpenPath {
+            path: p,
+            new_tab: true,
+            line: None,
+        });
+        st.commands.push(Command::SetViewMode(ViewMode::Preview));
+        settle(&mut h);
+        wait(&mut h, "image decoded", |h| {
+            h.state_mut()
+                .app()
+                .state
+                .ui
+                .image_preview
+                .size_of(&img)
+                .is_some()
+        });
+    }
+    let st = &mut h.state_mut().app().state;
+    let i = st
+        .tabs
+        .tabs
+        .iter()
+        .position(|t| t.path == img)
+        .expect("tab");
+    st.commands.push(Command::ActivateTab(i));
+    h.step();
+    let st = &mut h.state_mut().app().state;
+    assert_eq!(st.tabs.active_path(), Some(img.as_path()));
+    assert_eq!(st.ui.image_preview.in_flight(), 0, "no new decoding");
+    assert_eq!(st.ui.image_preview.size_of(&img), Some([64, 48]));
+    st.commands.push(Command::OpenPath {
+        path: fx.notes().join("Welcome.md"),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    assert_ne!(st.tabs.active_path(), Some(img.as_path()));
+    st.commands.push(Command::HistoryBack);
+    for _ in 0..3 {
+        h.step();
+        let st = &h.state_mut().app().state;
+        assert_eq!(st.tabs.active_path(), Some(img.as_path()));
+        assert_eq!(st.ui.image_preview.in_flight(), 0, "back in the same tab");
+        assert_eq!(st.ui.image_preview.size_of(&img), Some([64, 48]));
+    }
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::CloseTab(i));
+    h.step();
+    assert!(
+        h.state_mut()
+            .app()
+            .state
+            .ui
+            .image_preview
+            .texture_sizes()
+            .is_empty(),
+        "a closed tab keeps no picture"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    image::RgbaImage::new(24, 16).save(&img).expect("png");
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::ReopenClosedTab);
+    wait(&mut h, "the new picture", |h| {
+        let st = &h.state_mut().app().state;
+        let size = st.ui.image_preview.size_of(&img);
+        assert_ne!(size, Some([64, 48]), "no stale picture");
+        st.tabs.active_path() == Some(img.as_path()) && size == Some([24, 16])
+    });
+}
+
+#[test]
 fn an_image_changed_on_disk_is_decoded_again() {
     let fx = Fx::new();
     let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);

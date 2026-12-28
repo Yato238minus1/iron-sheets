@@ -20,6 +20,7 @@ use super::gutter::DiffMark;
 use crate::command::Command;
 use crate::state::AppState;
 use egui::{Id, Pos2, Rect, Response, Ui};
+use iron_sheets_app_core::docs::Doc;
 use iron_sheets_app_core::i18n::{fill, tr};
 use iron_sheets_app_core::modules::VLINKS;
 use iron_sheets_app_core::vlinks::VLinks;
@@ -27,6 +28,7 @@ use iron_sheets_core::FileKind;
 use iron_sheets_core::config::PagePreview;
 use iron_sheets_md::edit::EditOp;
 use std::ops::Range;
+use std::path::PathBuf;
 
 #[derive(Default)]
 pub struct EditorFeatures {
@@ -331,6 +333,41 @@ pub fn note_link_at(text: &str, at: usize) -> Option<String> {
     }
 }
 
+fn any_link_at(state: &AppState, doc: &Doc, byte: usize) -> Option<Link> {
+    link_at(&doc.text, byte).or_else(|| {
+        if doc.kind != FileKind::Markdown {
+            return None;
+        }
+        if let Some(l) = md_link_at(&doc.text, byte) {
+            return Some(l);
+        }
+        let v = state.modules.get::<VLinks>(VLINKS)?;
+        let (_, t) = v.link_in(&doc.path, &doc.text, byte)?;
+        Some(Link::Wiki {
+            note: t.note,
+            heading: t.heading,
+        })
+    })
+}
+
+fn follow(link: Link, path: PathBuf, new_tab: bool) -> Command {
+    match link {
+        Link::Url(u) => Command::OpenUrl(u),
+        Link::Wiki { note, heading } => Command::OpenLink {
+            note: if note.is_empty() {
+                path.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                note
+            },
+            heading,
+            from: Some(path),
+            new_tab,
+        },
+    }
+}
+
 impl EditorFeatures {
     #[cfg(feature = "d2")]
     pub fn d2_problems(&self, version: u64) -> &[iron_sheets_app_core::d2::Problem] {
@@ -460,6 +497,25 @@ impl EditorFeatures {
                 |e| !matches!(e, egui::Event::MiddleClickPaste { pos, .. } if on_link(*pos)),
             );
         });
+        let followed = ui.memory(|m| m.has_focus(id)).then(|| {
+            ui.input_mut(|i| {
+                let shift = i.modifiers.shift;
+                let held = i
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Key { repeat: true, .. }));
+                (crate::keys_egui::editor_pressed(&state.keymap, i, "editor.follow_link") && !held)
+                    .then_some(shift)
+            })
+        });
+        if let Some(new_tab) = followed.flatten()
+            && !matches!(doc.kind, FileKind::Other | FileKind::Svg | FileKind::Html)
+            && let Some(link) = any_link_at(state, doc, tab.sel.primary().head)
+        {
+            let cmd = follow(link, tab.path.clone(), new_tab);
+            state.commands.push(cmd);
+            return;
+        }
         if doc.read_only {
             self.wiki.close();
             self.math.close();
@@ -787,20 +843,7 @@ impl EditorFeatures {
             let Some(byte) = out.at.byte_at(pos, &doc.text) else {
                 return;
             };
-            let link = link_at(&doc.text, byte).or_else(|| {
-                if doc.kind != FileKind::Markdown {
-                    return None;
-                }
-                if let Some(l) = md_link_at(&doc.text, byte) {
-                    return Some(l);
-                }
-                let v = state.modules.get::<VLinks>(VLINKS)?;
-                let (_, t) = v.link_in(&path, &doc.text, byte)?;
-                Some(Link::Wiki {
-                    note: t.note,
-                    heading: t.heading,
-                })
-            });
+            let link = any_link_at(state, doc, byte);
             self.probe = Some((path.clone(), doc.version, spot, link, in_content));
         }
         let Some(link) = self.probe.as_ref().and_then(|p| p.3.clone()) else {
@@ -831,25 +874,7 @@ impl EditorFeatures {
         if !clicked && !middle {
             return;
         }
-        let cmd = match link {
-            Link::Url(u) => Command::OpenUrl(u),
-            Link::Wiki { note, heading } => {
-                let note = if note.is_empty() {
-                    path.file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                } else {
-                    note
-                };
-                Command::OpenLink {
-                    note,
-                    heading,
-                    from: Some(path),
-                    new_tab: shift || middle,
-                }
-            }
-        };
-        state.commands.push(cmd);
+        state.commands.push(follow(link, path, shift || middle));
     }
 }
 

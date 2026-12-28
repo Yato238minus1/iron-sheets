@@ -257,7 +257,7 @@ fn uxperf_search_hit_pulse_100k_words() {
             new_tab: false,
             line,
             col,
-            len: 8,
+            text: "task 300".into(),
         });
         frame(&mut h, vec![]);
         let pulse: Vec<_> = (0..45).map(|_| frame(&mut h, vec![])).collect();

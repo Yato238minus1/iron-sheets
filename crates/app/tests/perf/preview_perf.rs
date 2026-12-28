@@ -579,7 +579,7 @@ fn preview_media_note_ui_thread() {
     }
     let st = &mut h.state_mut().app().state;
     st.commands.push(Command::OpenPath {
-        path: p,
+        path: p.clone(),
         new_tab: true,
         line: None,
     });
@@ -590,7 +590,7 @@ fn preview_media_note_ui_thread() {
         frames.push(frame(&mut h, vec![], 1100.0));
         let md = &h.state_mut().app().state.ui.md_preview;
         let idle = md.unlaid == 0
-            && md.parse_count > 0
+            && md.parsed(&p).is_some()
             && md.in_flight_decodes() == 0
             && md.in_flight_parses() == 0;
         quiet_for = if idle { quiet_for + 1 } else { 0 };
@@ -599,6 +599,7 @@ fn preview_media_note_ui_thread() {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    assert!(quiet_for >= 20, "the note never came to rest");
     let total: Duration = frames.iter().sum();
     let max = frames.iter().max().copied().unwrap_or_default();
     eprintln!(
@@ -619,7 +620,7 @@ fn preview_caret_1mb() {
     let mut h = harness(fx.opts(vec![fx.notes()]));
     let st = &mut h.state_mut().app().state;
     st.commands.push(Command::OpenPath {
-        path: p,
+        path: p.clone(),
         new_tab: true,
         line: None,
     });
@@ -628,11 +629,12 @@ fn preview_caret_1mb() {
     for _ in crate::common::wait_frames() {
         frame(&mut h, vec![], 1100.0);
         let md = &h.state_mut().app().state.ui.md_preview;
-        if md.parse_count > 0 && md.unlaid == 0 && md.in_flight_parses() == 0 {
+        if md.parsed(&p).is_some() && md.unlaid == 0 && md.in_flight_parses() == 0 {
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    all_laid(&mut h, &p);
     let at = text.len() - 20;
     let mut res = Vec::new();
     for on in [false, true, false, true] {
@@ -806,11 +808,12 @@ fn huge_paragraph(text: &str, at: usize, label: &str) {
     for _ in crate::common::wait_frames() {
         open.push(frame(&mut h, vec![], 1100.0));
         let md = &h.state_mut().app().state.ui.md_preview;
-        if md.parse_count > 0 && md.unlaid == 0 && md.in_flight_parses() == 0 {
+        if md.parsed(&p).is_some() && md.unlaid == 0 && md.in_flight_parses() == 0 {
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    all_laid(&mut h, &p);
     let first = layout_max(&mut h);
     let blocks = h
         .state_mut()
@@ -874,4 +877,46 @@ fn huge_paragraph_frames() {
     spans.push_str("\nAfter.\n");
     let at = spans.find("line 00010").unwrap_or(0);
     huge_paragraph(&spans, at, "300 KB, code spans across lines");
+}
+
+#[test]
+fn wide_table_with_one_pipe_rows() {
+    let columns = 1000;
+    let mut text = format!("|{}\n|{}\n", "a|".repeat(columns), "-|".repeat(columns));
+    text.push_str(&"|\n".repeat(500));
+    let fx = Fx::new();
+    let p = fx.notes().join("Wide.md");
+    std::fs::write(&p, &text).expect("write");
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    let (t, mut worst) = (Instant::now(), Duration::ZERO);
+    for _ in crate::common::wait_frames() {
+        worst = worst.max(frame(&mut h, vec![], 1100.0));
+        let md = &h.state_mut().app().state.ui.md_preview;
+        if md.parsed(&p).is_some() && md.unlaid == 0 && md.in_flight_parses() == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    all_laid(&mut h, &p);
+    eprintln!(
+        "[wide table, {} bytes] shown after {:.0} ms, longest frame {:.1} ms",
+        text.len(),
+        ms(t.elapsed()),
+        ms(worst)
+    );
+}
+
+fn all_laid(h: &mut egui_kittest::Harness<'static, Slot>, p: &std::path::Path) {
+    let md = &h.state_mut().app().state.ui.md_preview;
+    assert!(
+        md.parsed(p).is_some() && md.unlaid == 0 && md.in_flight_parses() == 0,
+        "the wait ended before the note was laid out"
+    );
 }

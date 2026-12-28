@@ -457,3 +457,36 @@ fn move_graph_to_sidebar(zoom: bool) {
         "what was in view in the dock is in view in the sidebar {side:?}"
     );
 }
+
+#[test]
+fn the_graph_moves_only_while_its_window_has_the_focus() {
+    let fx = Fx::new();
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.graph_animate = true;
+    let mut h = harness(o);
+    st(&mut h).commands.push(Command::OpenGraph);
+    wait(&mut h, "graph settled", |s| {
+        s.ui.graph.graph().is_some_and(|g| !g.nodes.is_empty()) && !s.ui.graph.busy()
+    });
+    let note = fx.notes().join("Ideas.md");
+    let moves = |h: &mut H| {
+        let was = at(h, &note);
+        for _ in 0..40 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        at(h, &note) != was
+    };
+    assert!(moves(&mut h), "it moves in the focused window");
+    h.input_mut().focused = false;
+    let t = Instant::now();
+    while moves(&mut h) {
+        assert!(t.elapsed() < Duration::from_secs(20), "it never rests");
+    }
+    assert!(!moves(&mut h), "it stays at rest");
+    h.input_mut().focused = true;
+    let t = Instant::now();
+    while !moves(&mut h) {
+        assert!(t.elapsed() < Duration::from_secs(20), "it never wakes");
+    }
+}

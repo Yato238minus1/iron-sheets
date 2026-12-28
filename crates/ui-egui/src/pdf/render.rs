@@ -195,6 +195,11 @@ impl PdfWorker {
         };
     }
 
+    pub fn forget(&self, path: &Path, next_generation: u64) {
+        self.set_bytes(path, None);
+        self.invalidate(path, next_generation);
+    }
+
     pub fn request_meta(&self, path: &Path, generation: u64, ctx: &egui::Context) {
         let mut q = self.shared.queue.lock();
         if q.in_flight_meta

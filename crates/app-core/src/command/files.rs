@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::trn;
 use crate::sidebar::moves::Over;
 use std::ops::Range;
 
@@ -132,12 +133,9 @@ pub(super) fn poll_trash_inner(state: &mut CoreMut<'_>) {
 
 pub(super) fn new_note_prompt(state: &mut CoreMut<'_>, dir: Option<PathBuf>) {
     let Some(dir) = dir.or_else(|| state.default_note_dir()) else {
-        state.status.error_with(
-            tr("Add a folder to the workspace first"),
-            crate::tr_noop!("Add folder..."),
-            Command::AddRootDialog,
-        );
-        return;
+        return state.commands.push(Command::StartUntitled {
+            text: String::new(),
+        });
     };
     let want = Some(dir.clone());
     name_prompt(state, want, tr("Untitled"), PromptAction::NewNote { dir });
@@ -292,12 +290,50 @@ pub(super) fn new_folder_prompt(state: &mut CoreMut<'_>, parent: Option<PathBuf>
             );
             state.dialogs.set_hint(tr("New folder"), None);
         }
-        None => state.status.error_with(
-            tr("Add a folder to the workspace first"),
-            crate::tr_noop!("Add folder..."),
-            Command::AddRootDialog,
-        ),
+        None => no_folder(state),
     }
+}
+
+fn no_folder(state: &mut CoreMut<'_>) {
+    state.status.error_with(
+        tr("Add a folder to the workspace first"),
+        crate::tr_noop!("Add folder..."),
+        Command::AddRootDialog,
+    );
+}
+
+pub(super) fn move_prompt(state: &mut CoreMut<'_>, paths: Vec<PathBuf>) {
+    if state.workspace.roots.is_empty() {
+        return no_folder(state);
+    }
+    let (mut dirs, _) = super::save::folder_choices(state, None);
+    dirs.retain(|(_, d)| paths.iter().any(|p| crate::sidebar::moves::can_drop(p, d)));
+    if dirs.is_empty() {
+        return state
+            .status
+            .info(tr("There is no other folder to move it to"));
+    }
+    let what = match paths.as_slice() {
+        [one] => one.file_name().unwrap_or_default().to_string_lossy().into(),
+        many => trn("{n} item", "{n} items", many.len()),
+    };
+    let label = fill(tr("Move {name} to:"), &[("name", &what)]);
+    let dir = PathBuf::new();
+    let action = PromptAction::MoveTo { paths, dir };
+    let title = tr("Move to folder");
+    state
+        .dialogs
+        .prompt_in_folders(title, &label, "", action, dirs, 0);
+}
+
+pub(super) fn move_into(state: &mut CoreMut<'_>, paths: &[PathBuf], dir: &Path) {
+    let names: Vec<_> = paths
+        .iter()
+        .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
+        .collect();
+    let items = paths.iter().zip(&names).map(|(p, n)| (p.as_path(), &**n));
+    let moves = crate::sidebar::moves::drop_moves(items, dir, None);
+    state.commands.extend(moves);
 }
 
 pub(super) fn rename_prompt(state: &mut CoreMut<'_>, path: PathBuf) {

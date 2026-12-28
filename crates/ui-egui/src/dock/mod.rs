@@ -66,6 +66,9 @@ pub struct Dock {
     closing: Vec<TabId>,
     asks: Vec<(TabId, DockOp)>,
     ask_in_main: Option<String>,
+    pub(crate) keyboard_at: ViewportId,
+    asked: egui::ViewportIdMap<(ViewportId, u64, f64)>,
+    silent: Option<(ViewportId, u64)>,
     geom_revision: u64,
     exported: Option<(u64, u64, u64)>,
     pub(crate) host: Option<crate::app::Host>,
@@ -455,8 +458,83 @@ impl Dock {
         }
     }
 
-    pub(crate) fn in_own_window(&self) -> bool {
-        self.windows.iter().any(|n| n.focused)
+    pub(crate) fn find_keyboard(&mut self, ctx: &Context) {
+        let old = self.keyboard_at;
+        let info = |id, is: fn(&egui::ViewportInfo) -> bool| {
+            ctx.input(|i| i.raw.viewports.get(&id).map(is))
+        };
+        let focused = |id| info(id, |v| v.focused == Some(true));
+        let silent = self.silent;
+        let hidden = |id| {
+            info(id, |v| v.visible() == Some(false)) == Some(true)
+                || silent == Some((id, ctx.cumulative_pass_nr_for(id)))
+        };
+        let mut windows = self.windows.iter().filter(|n| n.created);
+        self.keyboard_at = if self.host.is_none()
+            || ctx.embed_viewports()
+            || focused(ViewportId::ROOT) == Some(true)
+            || ctx.input(|i| i.viewport().close_requested())
+        {
+            ViewportId::ROOT
+        } else if let Some(n) = windows
+            .clone()
+            .find(|n| focused(n.vid).unwrap_or(n.focused) && !hidden(n.vid))
+        {
+            n.vid
+        } else if windows.any(|n| n.vid == old && !hidden(old)) {
+            old
+        } else {
+            ViewportId::ROOT
+        };
+        if self.keyboard_at != old {
+            ctx.request_repaint_of(old);
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn unanswered(&mut self, ctx: &Context, asks: bool) -> bool {
+        let (here, at) = (ctx.viewport_id(), self.keyboard_at);
+        if !asks {
+            self.asked.remove(&here);
+            return false;
+        }
+        let (pass, now) = (ctx.cumulative_pass_nr_for(at), ctx.input(|i| i.time));
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        match self.asked.get(&here) {
+            Some(&(v, _, t)) if v == at && now - t < 0.45 => return false,
+            Some(&(v, p, _)) if v == at && p == pass => {
+                self.silent = Some((at, pass));
+                return true;
+            }
+            _ => {}
+        }
+        self.asked.insert(here, (at, pass, now));
+        ctx.request_repaint_of(at);
+        false
+    }
+
+    pub(crate) fn take_keyboard(&mut self, ctx: &Context, asks: bool) {
+        let (here, old) = (ctx.viewport_id(), self.keyboard_at);
+        let focused = ctx.input(|i| i.viewport().focused == Some(true));
+        if here != old && (focused || self.unanswered(ctx, asks)) {
+            self.keyboard_at = here;
+            self.asked.remove(&here);
+            ctx.request_repaint_of(old);
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn asks_elsewhere(&self, state: &AppState, here: ViewportId) -> bool {
+        self.keyboard_at != here
+            && (state.ui.modal_shown || state.palette.open || state.dialogs.current.is_some())
+    }
+
+    pub(crate) fn window_of(&self, tab: TabId) -> ViewportId {
+        let area = self.layout.area_of(tab);
+        let mut windows = self.windows.iter();
+        windows
+            .find(|n| area == Some(Area::Window(n.id)))
+            .map_or(ViewportId::ROOT, |n| n.vid)
     }
 
     fn move_focus(&mut self, ctx: &Context, state: &mut AppState, tab: TabId) {
@@ -808,7 +886,9 @@ impl Dock {
         if acted {
             ctx.request_repaint();
         }
-        if let Some(name) = self.ask_in_main.take() {
+        self.find_keyboard(ctx);
+        let ask = self.ask_in_main.take();
+        if let Some(name) = ask.filter(|_| self.keyboard_at == ViewportId::ROOT) {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Focus);
             state.status.info(fill(
                 tr("Unsaved changes in {name}: answer in the main window"),

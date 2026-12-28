@@ -859,3 +859,60 @@ fn the_save_prompt_saves_under_the_shown_name_and_comes_back_from_browse() {
     assert_eq!(p.file_name().expect("name"), "My plan.md");
     assert_eq!(std::fs::read_to_string(p).expect("read"), "My plan");
 }
+
+#[test]
+fn without_folders_ctrl_n_starts_a_note_and_saving_it_offers_its_folder() {
+    let fx = Fx::new();
+    let mut h = start(&fx, vec![], 400);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    assert!(st(&mut h).active_path().is_some(), "Ctrl+N alone starts it");
+    type_text(&mut h, "first words");
+    assert_eq!(active_text(&mut h), "first words");
+    let from = st(&mut h).active_path().expect("untitled note");
+    let to = fx.dir.path().join("First.md");
+    st(&mut h).commands.push(Command::SaveAsTo {
+        from,
+        to: to.clone(),
+        after: iron_sheets::dialogs::AfterSave::Nothing,
+    });
+    settle(&mut h);
+    assert!(to.exists());
+    shot(&mut h, "untitled_saved_outside");
+    h.get_by_label("Add its folder").click();
+    settle(&mut h);
+    assert_eq!(st(&mut h).workspace.roots, [fx.dir.path().to_path_buf()]);
+}
+
+#[test]
+fn go_to_line_opens_by_key_and_by_a_click_on_the_status_bar() {
+    let fx = Fx::new();
+    let path = fx.notes().join("Long.md");
+    std::fs::write(&path, "line\n".repeat(200)).expect("note");
+    let mut h = start(&fx, vec![fx.notes()], 400);
+    st(&mut h).commands.push(Command::OpenPath {
+        path,
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    st(&mut h).focus_editor = true;
+    settle(&mut h);
+    key_with(&mut h, Modifiers::COMMAND, Key::G);
+    type_text(&mut h, "x");
+    key_with(&mut h, Modifiers::NONE, Key::Enter);
+    h.get_by_label("Type a line number");
+    shot(&mut h, "go_to_line");
+    key_with(&mut h, Modifiers::COMMAND, Key::A);
+    type_text(&mut h, "150");
+    key_with(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(st(&mut h).dialogs.current.is_none());
+    let place = h.get_by_role_and_label(egui::accesskit::Role::Button, "Ln 150, Col 1");
+    place.click();
+    settle(&mut h);
+    type_text(&mut h, "999");
+    key_with(&mut h, Modifiers::NONE, Key::Enter);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Ln 201, Col 1");
+    type_text(&mut h, "end");
+    assert!(active_text(&mut h).ends_with("end"));
+}

@@ -894,6 +894,7 @@ fn paint_preview_overlay(ui: &egui::Ui, state: &AppState, rect: Rect) {
 }
 
 pub const SPLIT_MIN_WIDTH: f32 = 450.0;
+const KEY_STEP: f32 = 24.0;
 
 pub fn split_narrow_id() -> Id {
     Id::NULL.with("iron_sheets_split_narrow")
@@ -946,9 +947,24 @@ fn split(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
     let right = Rect::from_min_max(pos2(x + div_w, rect.top()), rect.max);
     let tab_id = state.tabs.tabs[i].id;
     let resp = ui.interact(div, Id::NULL.with(("split_divider", tab_id)), Sense::drag());
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Slider, true, tr("Split divider")));
+    let percent = f64::from((ratio * 100.0).round());
+    resp.widget_info(|| WidgetInfo::slider(true, percent, tr("Split divider")));
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if resp.has_focus() {
+        let filter = egui::EventFilter {
+            horizontal_arrows: true,
+            ..Default::default()
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
+        let pressed = |k| f32::from(ui.input(|i| i.key_pressed(k)));
+        let step = pressed(egui::Key::ArrowRight) - pressed(egui::Key::ArrowLeft);
+        if step != 0.0 {
+            state.tabs.tabs[i].split_ratio =
+                (ratio + step * KEY_STEP / (rect.width() - div_w)).clamp(0.1, 0.9);
+            ui.ctx().request_repaint();
+        }
     }
     if resp.dragged() {
         if let Some(p) = ui.ctx().pointer_latest_pos() {
@@ -956,7 +972,7 @@ fn split(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
                 ((p.x - rect.left() - div_w / 2.0) / (rect.width() - div_w)).clamp(0.1, 0.9);
         }
     }
-    let line_color = if resp.hovered() || resp.dragged() {
+    let line_color = if resp.hovered() || resp.dragged() || resp.has_focus() {
         ui.visuals().widgets.hovered.fg_stroke.color
     } else {
         ui.visuals().widgets.noninteractive.bg_stroke.color

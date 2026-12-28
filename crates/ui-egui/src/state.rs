@@ -95,6 +95,12 @@ pub struct EguiUi {
     pub graph: crate::graph::GraphUi,
     pub settings_win: Option<crate::settings::SettingsWindow>,
     pub menu_focus: Option<(egui::Id, Option<egui::text_edit::TextEditState>)>,
+    pub return_focus: Option<egui::Id>,
+    pub modal_shown: bool,
+    pub focus_tab: Option<(u64, u64)>,
+    pub modals_at: egui::ViewportId,
+    pub modal_focus: Option<egui::Id>,
+    pub typed_early: String,
 }
 
 pub type AppState = iron_sheets_app_core::state::AppState<EguiUi>;
