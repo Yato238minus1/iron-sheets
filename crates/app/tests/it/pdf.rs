@@ -1345,6 +1345,8 @@ fn professional_mode_shows_pdfs_in_their_own_colours() {
     assert!(h.query_by_label("Invert").is_some());
 }
 
+type H = egui_kittest::Harness<'static, Slot>;
+
 type Opened = (
     Fx,
     egui_kittest::Harness<'static, Slot>,
@@ -1775,4 +1777,213 @@ fn a_narrow_pdf_toolbar_moves_its_last_buttons_into_a_more_menu() {
     h.get_by_label("Find in PDF").click();
     settle(&mut h);
     assert!(h.query_by_label("\u{2026}").is_some() && h.query_by_label("Find in PDF").is_some());
+}
+
+#[test]
+fn a_closed_pdf_gives_its_pages_back_except_the_one_a_note_embeds() {
+    let pages: Vec<_> = (0..12).map(|_| ("Page", "text", (0.3, 0.5, 0.8))).collect();
+    let (fx, mut h, pdf, _) = open_pdf("Big.pdf", &pages);
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, "# Host\n\n![[Big.pdf#page=2&height=240]]\n").expect("note");
+    for _ in 0..4 {
+        h.key_press(egui::Key::PageDown);
+        settle(&mut h);
+    }
+    wait_background_idle(&mut h);
+    let textures = |h: &mut egui_kittest::Harness<'static, Slot>| {
+        let st = &h.state_mut().app().state;
+        st.ui.pdf_preview.cached_page_textures(&pdf)
+    };
+    let full = textures(&mut h);
+    assert!(full > 2, "{full} pages drawn");
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path: host,
+        new_tab: true,
+        line: None,
+    });
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::SetViewMode(ViewMode::Preview));
+    wait_until(&mut h, "the embed is drawn", |h| {
+        let st = &h.state_mut().app().state;
+        st.ui.pdf_preview.in_flight() == 0
+            && st.ui.md_preview.hits.iter().any(|(_, k)| k == "pdf-embed")
+    });
+    wait_background_idle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    let i = st.tabs.find(&pdf).expect("the pdf tab");
+    st.commands.push(Command::CloseTab(i));
+    settle(&mut h);
+    wait_background_idle(&mut h);
+    assert_eq!(textures(&mut h), 1, "the embedded page stays");
+    shot(&mut h, "pdf_closed_embed_stays");
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::CloseActiveTab);
+    settle(&mut h);
+    assert_eq!(textures(&mut h), 0);
+}
+
+fn many_pdfs_in(host: &str, link: impl Fn(usize) -> String) -> (Fx, H, Vec<std::path::PathBuf>) {
+    let fx = Fx::new();
+    let pdfs: Vec<_> = (0..9)
+        .map(|i| fx.notes().join(format!("P{i}.pdf")))
+        .collect();
+    let page = [("Page", "text", (0.3, 0.5, 0.8))];
+    for p in &pdfs {
+        std::fs::write(p, custom_pdf_bytes(&page, [612.0, 792.0])).expect("pdf");
+    }
+    let host = fx.notes().join(host);
+    std::fs::write(&host, (0..9).map(link).collect::<String>()).expect("host");
+    let mut h = harness_dt(fx.opts(vec![fx.notes()]), 0.05);
+    h.set_size(egui::vec2(1100.0, 1400.0));
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: host,
+        new_tab: false,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    (fx, h, pdfs)
+}
+
+fn pages_of(h: &mut H, pdfs: &[std::path::PathBuf]) -> Vec<usize> {
+    let p = &h.state_mut().app().state.ui.pdf_preview;
+    pdfs.iter().map(|x| p.cached_page_textures(x)).collect()
+}
+
+#[test]
+fn pdfs_a_note_shows_stay_loaded_however_long_they_are_shown() {
+    let (_fx, mut h, pdfs) = many_pdfs_in("Host.md", |i| format!("![[P{i}.pdf#height=60]]\n\n"));
+    wait_until(&mut h, "nine pages", |h| pages_of(h, &pdfs) == [1; 9]);
+    wait_background_idle(&mut h);
+    for _ in 0..310 {
+        h.step();
+    }
+    let sidebar = Command::ToggleSidebar;
+    h.state_mut().app().state.commands.push(sidebar);
+    for i in 0..5 {
+        h.step();
+        assert_eq!(pages_of(&mut h, &pdfs), [1; 9], "frame {i}");
+    }
+}
+
+#[test]
+fn pdfs_a_web_page_shows_are_not_loaded_again_by_every_command() {
+    let (_fx, mut h, pdfs) = many_pdfs_in("page.html", |i| match i {
+        0 => "<p>One</p>\n<img src=\"P0.pdf\">\n".into(),
+        _ => String::new(),
+    });
+    wait_until(&mut h, "the page", |h| pages_of(h, &pdfs[..1]) == [1]);
+    wait_background_idle(&mut h);
+    for i in 0..10 {
+        let sidebar = Command::ToggleSidebar;
+        h.state_mut().app().state.commands.push(sidebar);
+        for _ in 0..4 {
+            h.step();
+            assert_ne!(pages_of(&mut h, &pdfs[..1]), [0], "command {i}");
+        }
+    }
+}
+
+#[test]
+fn a_pdf_opened_from_the_palette_gets_the_keys_and_not_the_tree_row() {
+    let pages: Vec<_> = (0..12).map(|_| ("Page", "text", (0.3, 0.5, 0.8))).collect();
+    let (_fx, mut h, pdf, tab) = open_pdf("Big.pdf", &pages);
+    h.get_by_label("Ideas.md").focus();
+    settle(&mut h);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::QuickOpen);
+    settle(&mut h);
+    h.event(egui::Event::Text("Big".into()));
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    let top = |h: &mut H| {
+        let p = &h.state_mut().app().state.ui.pdf_preview;
+        p.last_viewport(tab).expect("shown").min.y
+    };
+    let before = top(&mut h);
+    for key in [egui::Key::PageDown, egui::Key::Space, egui::Key::Delete] {
+        h.key_press(key);
+        settle(&mut h);
+    }
+    assert!(top(&mut h) > before + 100.0, "the pages scrolled");
+    let st = &h.state_mut().app().state;
+    assert_eq!(st.tabs.active_path(), Some(pdf.as_path()));
+    assert!(st.dialogs.current.is_none(), "Delete asked for the row");
+}
+
+#[cfg(all(feature = "typst", feature = "pdf"))]
+#[test]
+fn a_typst_embed_opened_late_beside_a_pdf_gets_its_page() {
+    let page = [("Page", "text", (0.3, 0.5, 0.8))];
+    let (fx, mut h, _, pdf_tab) = open_pdf("Beside.pdf", &page);
+    let typ = fx.notes().join("x.typ");
+    std::fs::write(&typ, "= Embedded\n").expect("typ");
+    let host = fx.notes().join("Host.md");
+    std::fs::write(&host, "# Host\n\n![[x.typ]]\n").expect("note");
+    for _ in 0..310 {
+        h.step();
+    }
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: host.clone(),
+        new_tab: true,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    wait_until(&mut h, "the note's text", |h| {
+        h.state_mut().app().state.docs.get(&host).is_some()
+    });
+    let st = &mut h.state_mut().app().state;
+    let note = st.tabs.active_tab().expect("tab").id;
+    assert_ne!(note, pdf_tab);
+    st.ui.dock.layout.show(pdf_tab);
+    crate::common::split_off(st, note);
+    let t = Instant::now();
+    while h
+        .state_mut()
+        .app()
+        .state
+        .ui
+        .pdf_preview
+        .typ_page_textures(&typ)
+        == 0
+    {
+        assert!(t.elapsed() < Duration::from_secs(20), "still a placeholder");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn arrow_keys_in_a_menu_over_a_pdf_leave_its_pages() {
+    let pages: Vec<_> = (0..12).map(|_| ("Page", "text", (0.3, 0.5, 0.8))).collect();
+    let (_fx, mut h, _, tab) = open_pdf("Big.pdf", &pages);
+    let view = |h: &mut H| {
+        let p = &h.state_mut().app().state.ui.pdf_preview;
+        p.last_viewport(tab).expect("shown").min.y
+    };
+    let at = egui::pos2(700.0, 300.0);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    settle(&mut h);
+    assert!(egui::Popup::is_any_open(&h.ctx), "a menu is open");
+    let before = view(&mut h);
+    h.key_press(egui::Key::ArrowDown);
+    settle(&mut h);
+    assert_eq!(view(&mut h), before);
 }

@@ -25,6 +25,13 @@ pub struct SearchHit {
     pub match_range: Range<u32>,
 }
 
+impl SearchHit {
+    pub fn matched(&self) -> &str {
+        let r = self.match_range.start as usize..self.match_range.end as usize;
+        self.line_text.get(r).unwrap_or_default()
+    }
+}
+
 const WINDOW_BEFORE: usize = 80;
 const WINDOW_TOTAL: usize = 240;
 const FIRST_CHUNK: usize = 8;

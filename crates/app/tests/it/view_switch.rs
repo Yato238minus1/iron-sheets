@@ -1,6 +1,7 @@
 use crate::common::*;
 use egui::Event;
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use iron_sheets::command::Command;
 use iron_sheets::state::AppState;
 use iron_sheets_core::config::ViewMode;
@@ -213,6 +214,102 @@ fn back_after_creating_a_note_restores_both_split_panes() {
         (e1 - e0).abs() <= 1.0 && (p1 - p0).abs() <= 1.0,
         "Back shows editor {e1} / preview {p1}, left at {e0} / {p0}"
     );
+}
+
+fn open_long(h: &mut H, fx: &Fx, view: ViewMode) {
+    let a = fx.notes().join("Long.md");
+    std::fs::write(&a, long_note()).expect("write");
+    st(h).commands.push(Command::OpenPath {
+        path: a,
+        new_tab: false,
+        line: None,
+    });
+    st(h).commands.push(Command::SetViewMode(view));
+    quiet(h);
+    wait_map(h, true);
+}
+
+#[test]
+fn keys_scroll_the_markdown_reading_view() {
+    use egui::{Key, Modifiers};
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.set_size(egui::vec2(1100.0, 700.0));
+    open_long(&mut h, &fx, ViewMode::Preview);
+    let press = |h: &mut H, m: Modifiers, k: Key| {
+        h.key_press_modifiers(m, k);
+        quiet(h);
+        let s = &st(h).tabs.active_tab().expect("tab").preview_scroll;
+        (s.offset, s.viewport_h, s.max_offset())
+    };
+    let (line, page, _) = press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert!(line > 10.0 && line < 100.0, "one line: {line}");
+    let (down, ..) = press(&mut h, Modifiers::NONE, Key::PageDown);
+    assert!(down > line + page * 0.7 && down < line + page, "{down}");
+    let (space, ..) = press(&mut h, Modifiers::NONE, Key::Space);
+    assert!(space > down + page * 0.7, "{space}");
+    let (back, ..) = press(&mut h, Modifiers::SHIFT, Key::Space);
+    assert!((back - down).abs() < 1.0, "{back} {down}");
+    let (up, ..) = press(&mut h, Modifiers::NONE, Key::PageUp);
+    assert!((up - line).abs() < 1.0, "{up} {line}");
+    let (end, _, max) = press(&mut h, Modifiers::NONE, Key::End);
+    assert!(end > space && (end - max).abs() < 1.0, "{end} {max}");
+    assert_eq!(press(&mut h, Modifiers::NONE, Key::Home).0, 0.0);
+    let at = egui::pos2(700.0, 300.0);
+    for pressed in [true, false] {
+        h.event(Event::PointerMoved(at));
+        h.event(Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    quiet(&mut h);
+    assert!(egui::Popup::is_any_open(&h.ctx), "a menu is open");
+    assert_eq!(press(&mut h, Modifiers::NONE, Key::ArrowDown).0, 0.0);
+}
+
+#[test]
+fn in_split_view_the_editor_follows_a_preview_scrolled_by_key() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    h.set_size(egui::vec2(1100.0, 700.0));
+    open_long(&mut h, &fx, ViewMode::Split);
+    let at = h.ctx.memory(egui::Memory::focused);
+    if let Some(id) = at {
+        h.ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    h.key_press(egui::Key::PageDown);
+    quiet(&mut h);
+    let (editor, preview) = (top_line(&mut h, false), top_line(&mut h, true));
+    assert!(preview > 5.0, "the preview turned a page: {preview}");
+    assert!((editor - preview).abs() <= 1.5, "{editor} {preview}");
+}
+
+#[test]
+fn the_line_between_editor_and_preview_takes_the_arrow_keys() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    open_long(&mut h, &fx, ViewMode::Split);
+    h.get_by_label("Split divider").focus();
+    settle(&mut h);
+    let value = h
+        .get_by_label("Split divider")
+        .accesskit_node()
+        .numeric_value();
+    assert_eq!(value, Some(50.0), "in percent for screen readers");
+    let ratio = |h: &mut H| st(h).tabs.active_tab().expect("tab").split_ratio;
+    let start = ratio(&mut h);
+    h.key_press(egui::Key::ArrowRight);
+    settle(&mut h);
+    let right = ratio(&mut h);
+    assert!(right > start, "{start} -> {right}");
+    h.key_press(egui::Key::ArrowLeft);
+    h.key_press(egui::Key::ArrowLeft);
+    settle(&mut h);
+    assert!(ratio(&mut h) < start);
 }
 
 #[cfg(feature = "typst")]

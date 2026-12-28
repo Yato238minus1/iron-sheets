@@ -501,7 +501,8 @@ fn feed_embeds(me: &mut TypstPreview, state: &mut AppState, ctx: &egui::Context)
         }
         match engine.pdf(e.id) {
             Some((v, Ok(bytes))) => {
-                if e.shown != Some(v) {
+                let dropped = e.used == frame && !state.ui.pdf_preview.has_typ(path);
+                if e.shown != Some(v) || dropped {
                     state.ui.pdf_preview.feed_typ(path, v, bytes, ctx);
                     state.ui.pdf_preview.set_typ_failed(path, None);
                     e.shown = Some(v);

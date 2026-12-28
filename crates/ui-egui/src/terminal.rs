@@ -141,7 +141,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, i: usize, interactive: bool
         state.terms.ensure(tab, || s);
     }
     let id = id_of(tab);
-    if interactive {
+    if interactive && ui.is_enabled() {
         let frame = ui.ctx().cumulative_frame_nr();
         let seen = ui.data(|d| d.get_temp::<u64>(id.with("shown")));
         ui.data_mut(|d| d.insert_temp(id.with("shown"), frame));

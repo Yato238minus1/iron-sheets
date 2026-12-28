@@ -28,12 +28,23 @@ pub enum PromptAction {
     Rename {
         path: PathBuf,
     },
+    GoToLine {
+        path: PathBuf,
+    },
+    MoveTo {
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+    },
     Clash(crate::command::Clash),
     NewWorkspace,
     RenameWorkspace,
     RenameRoot {
         root: PathBuf,
     },
+}
+
+pub fn line_number(text: &str) -> Option<u32> {
+    text.trim().parse().ok().filter(|n| *n > 0)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -648,3 +648,97 @@ fn excalidraw_ctrl_e_and_split_idle_repaint_zero() {
         ViewMode::Split
     );
 }
+
+fn colour(h: &mut egui_kittest::Harness<'static, Slot>, want: [u8; 3]) -> usize {
+    let img = h.render().expect("render");
+    let near = |p: &image::Rgba<u8>| (0..3).all(|i| p[i].abs_diff(want[i]) < 30);
+    img.pixels().filter(|p| near(p)).count()
+}
+
+#[test]
+fn a_drawing_shows_the_embedded_picture_that_is_on_disk() {
+    let fx = Fx::new();
+    let p = fx.notes().join("Pic.excalidraw.md");
+    let img = fx.notes().join("img");
+    std::fs::create_dir(&img).expect("folder");
+    let photo = img.join("photo.png");
+    let text = r##"---
+excalidraw-plugin: parsed
+---
+# Excalidraw Data
+## Embedded Files
+abc123: [[photo.png]]
+
+## Drawing
+```json
+{"type":"excalidraw","version":2,"elements":[
+{"id":"i1","type":"image","x":0,"y":0,"width":200,"height":150,"fileId":"abc123"},
+{"id":"r1","type":"rectangle","x":220,"y":0,"width":80,"height":80,"strokeColor":"#1971c2","seed":1}
+],"appState":{"viewBackgroundColor":"#ffffff"}}
+```
+"##;
+    std::fs::write(&p, text).expect("drawing");
+    let mut o = fx.opts(vec![fx.notes()]);
+    o.config.theme = ThemePref::Light;
+    let mut h = harness(o);
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: p,
+        new_tab: false,
+        line: None,
+    });
+    st.commands.push(Command::SetViewMode(ViewMode::Preview));
+    settle(&mut h);
+    wait_background_idle(&mut h);
+    let (red, green) = ([230, 20, 20], [20, 200, 20]);
+    assert_eq!(colour(&mut h, red), 0, "no picture yet");
+    let put = |h: &mut egui_kittest::Harness<'static, Slot>, [r, g, b]: [u8; 3]| {
+        image::RgbaImage::from_pixel(40, 30, image::Rgba([r, g, b, 255]))
+            .save(&photo)
+            .expect("png");
+        let ev = iron_sheets_core::watch::FsEvent::Changed(photo.clone());
+        iron_sheets::App::handle_fs(&mut h.state_mut().app().state, vec![ev]);
+    };
+    let until = |h: &mut egui_kittest::Harness<'static, Slot>, want, what: &str| {
+        let t = Instant::now();
+        while colour(h, want) < 1000 {
+            assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+            settle(h);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    put(&mut h, red);
+    until(&mut h, red, "a picture that was missing appears");
+    put(&mut h, green);
+    until(&mut h, green, "a changed picture is shown");
+    let st = &mut h.state_mut().app().state;
+    st.commands.push(Command::OpenPath {
+        path: fx.notes().join("Ideas.md"),
+        new_tab: true,
+        line: None,
+    });
+    settle(&mut h);
+    put(&mut h, red);
+    h.state_mut()
+        .app()
+        .state
+        .commands
+        .push(Command::CloseActiveTab);
+    until(&mut h, red, "changed while the drawing was hidden");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(1500) {
+        settle(&mut h);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::rename(&img, fx.notes().with_file_name("moved")).expect("move");
+    let ev = iron_sheets_core::watch::FsEvent::Removed(img);
+    iron_sheets::App::handle_fs(&mut h.state_mut().app().state, vec![ev]);
+    let t = Instant::now();
+    while colour(&mut h, red) > 0 {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "its folder was moved away"
+        );
+        settle(&mut h);
+    }
+}

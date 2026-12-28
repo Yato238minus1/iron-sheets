@@ -476,6 +476,38 @@ fn remotes_dialog_rows_use_icon_actions() {
         has_tooltip(&mut h, name, name);
     }
     let _ = shot(&mut h, "compact_git_remotes_dialog");
+    let title = h.get_by_label_contains("Remotes of").rect();
+    let fetch = control(&h, "Fetch origin").rect();
+    assert!(title.bottom() <= fetch.top(), "{title:?} over {fetch:?}");
+    h.set_size(vec2(320.0, 200.0));
+    settle(&mut h);
+    let _ = shot(&mut h, "smallest_git_remotes");
+    let small = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 200.0));
+    for name in row.into_iter().chain(["Remote URL"]) {
+        let r = h.get_by_label(name).rect();
+        let across = small.x_range();
+        assert!(
+            across.contains(r.left()) && across.contains(r.right()),
+            "{name}: {r:?}"
+        );
+    }
+    for y in [60.0, 100.0, 140.0, 180.0] {
+        h.event(egui::Event::PointerMoved(egui::pos2(40.0, y)));
+        for _ in 0..10 {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -60.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            h.step();
+        }
+    }
+    settle(&mut h);
+    let _ = shot(&mut h, "smallest_git_remotes_end");
+    let close = h.get_by_label("Close").rect();
+    assert!(small.contains_rect(close), "{close:?}");
 }
 
 #[test]

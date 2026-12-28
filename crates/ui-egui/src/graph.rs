@@ -266,8 +266,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     let want = opts(state, &g.applied);
     request(ui, state, &mut g, &want);
+    let focused = ui.input(|i| i.focused);
+    let animate = state.config.graph_animate && focused;
     if let Some(w) = g.worker.as_mut() {
-        w.shown();
+        if focused || w.busy() {
+            w.shown();
+        }
         w.poll();
     }
     let rect = ui.available_rect_before_wrap();
@@ -317,7 +321,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let adj = g.adj.take().map(|a| a.1).unwrap_or_default();
     let snap_pos = pos.clone();
     let mut pos = pos.to_vec();
-    let animate = state.config.graph_animate;
     if animate {
         ease(ui, &mut g, &mut pos);
     }

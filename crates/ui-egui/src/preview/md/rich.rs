@@ -830,6 +830,7 @@ impl Assets<'_> {
                     px_w: None,
                     index: self.tools.index.clone(),
                     svg: false,
+                    parsed: std::sync::Arc::default(),
                 };
                 let r = crate::preview::excalidraw::rasterise_job(&job).ok()?;
                 (image::DynamicImage::ImageRgba8(rgba(&r.image)?), r.dims)

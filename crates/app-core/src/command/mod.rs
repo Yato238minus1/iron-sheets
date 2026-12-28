@@ -92,7 +92,7 @@ pub enum Command {
         new_tab: bool,
         line: u32,
         col: u32,
-        len: u32,
+        text: String,
     },
     OpenLink {
         note: String,
@@ -168,6 +168,7 @@ pub enum Command {
     NewFolder {
         parent: Option<PathBuf>,
     },
+    MoveTo(Vec<PathBuf>),
     Rename {
         path: PathBuf,
     },
@@ -253,6 +254,7 @@ pub enum Command {
         query: Option<String>,
     },
     FindInNote,
+    GoToLine,
     AddRootDialog,
     AddRootByPath,
     AddRoot(PathBuf),
@@ -667,6 +669,13 @@ static COMMANDS: &[CommandInfo] = &[
         |s| active_real(s).map(|path| Command::Rename { path })
     ),
     cmd!(
+        "file.move",
+        crate::tr_noop!("Move file to folder..."),
+        Some("File"),
+        None,
+        |s| active_real(s).map(|path| Command::MoveTo(vec![path]))
+    ),
+    cmd!(
         "file.trash",
         crate::tr_noop!("Move file to trash"),
         Some("File"),
@@ -921,6 +930,15 @@ static COMMANDS: &[CommandInfo] = &[
         Some("Edit"),
         sc(C, Key::F),
         |s| s.active.is_some().then_some(Command::FindInNote)
+    ),
+    cmd!(
+        "edit.go_to_line",
+        crate::tr_noop!("Go to line..."),
+        Some("Edit"),
+        sc(C, Key::G),
+        |s| active_text(s)
+            .filter(|p| FileKind::from_path(p) != FileKind::Excalidraw)
+            .map(|_| Command::GoToLine)
     ),
     cmd!(
         "edit.search",
@@ -1833,6 +1851,21 @@ fn prompt_submit(state: &mut CoreMut<'_>, action: PromptAction, value: String) {
         PromptAction::NewNote { dir } => files::create_note(state, &dir, &value),
         PromptAction::NewFolder { parent } => files::create_folder(state, &parent, &value),
         PromptAction::Rename { path } => files::rename(state, path, value),
+        PromptAction::GoToLine { path } => {
+            if let Some(line) = crate::dialogs::line_number(&value) {
+                let doc = state.docs.get(&path);
+                let tab = state.tabs.active_tab_mut().filter(|t| t.path == path);
+                if let (Some(doc), Some(tab)) = (doc, tab) {
+                    let at = nth_line_start(&doc.text, line - 1);
+                    tab.drop_restore();
+                    tab.pending_cursor = Some(at..at);
+                } else {
+                    nav::open_path(state, path.clone(), false, Some(line - 1));
+                }
+                files::focus_editor_on(state, &path);
+            }
+        }
+        PromptAction::MoveTo { paths, dir } => files::move_into(state, &paths, &dir),
         PromptAction::Clash(c) => clash::named(state, c, value),
         PromptAction::NewWorkspace => workspace::create(state, value),
         PromptAction::RenameWorkspace => workspace::rename(state, value),
@@ -1951,8 +1984,8 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
             new_tab,
             line,
             col,
-            len,
-        } => open_hit(state, path, new_tab, line, (col, len)),
+            text,
+        } => open_hit(state, path, new_tab, line, (col, text)),
         OpenLink {
             note,
             heading,
@@ -2081,7 +2114,9 @@ fn execute_core(state: &mut CoreMut<'_>, platform: &mut dyn Platform, cmd: Comma
         RecentMessages => state.status.listed = true,
         NewNote { dir } => files::new_note_prompt(state, dir),
         NewFolder { parent } => files::new_folder_prompt(state, parent),
-        Rename { .. } if state.dialogs.current.is_some() => {}
+        Rename { .. } | MoveTo(_) | GoToLine if state.dialogs.current.is_some() => {}
+        MoveTo(paths) => files::move_prompt(state, paths),
+        GoToLine => nav::go_to_line_prompt(state),
         Rename { path } => files::rename_prompt(state, path),
         Move {
             from,

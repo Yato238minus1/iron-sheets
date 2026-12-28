@@ -24,6 +24,7 @@ const EXPORT: &[E] = &[
 ];
 const ACTIVE_NOTE: &[E] = &[
     L("file.rename", tr_noop!("Rename...")),
+    L("file.move", tr_noop!("Move to folder...")),
     C("file.copy_path"),
     C("file.copy_app_link"),
     Sep,
@@ -76,6 +77,7 @@ const EDIT: &[E] = &[
     C("edit.select_all"),
     Sep,
     C("edit.find"),
+    C("edit.go_to_line"),
     C("edit.search"),
     C("file.search_all"),
     Sep,
@@ -552,6 +554,60 @@ pub(crate) fn remember_focus(ctx: &egui::Context, state: &mut AppState) {
         state.ui.menu_focus = ctx
             .memory(egui::Memory::focused)
             .map(|id| (id, egui::text_edit::TextEditState::load(ctx, id)));
+    }
+}
+
+pub(crate) fn return_focus(ctx: &egui::Context, state: &mut AppState) {
+    let tab = state.tabs.active_tab().map(|t| (t.id, t.nav_gen));
+    let focused = ctx.memory(egui::Memory::focused);
+    if state.commands.iter().any(|c| {
+        matches!(
+            c,
+            Command::OpenPath { .. } | Command::OpenHit { .. } | Command::OpenLink { .. }
+        )
+    }) {
+        state.ui.return_focus = None;
+    }
+    if state.palette.open
+        || state.dialogs.current.is_some()
+        || ctx.memory(|m| m.top_modal_layer().is_some())
+    {
+        state.ui.modal_shown = true;
+        let here = ctx.viewport_id();
+        let moved = std::mem::replace(&mut state.ui.modals_at, here) != here;
+        if let Some(id) = state.ui.modal_focus.filter(|_| moved) {
+            ctx.memory_mut(|m| m.request_focus(id));
+            ctx.request_repaint();
+        } else {
+            state.ui.modal_focus = focused;
+        }
+    } else if state.ui.modal_shown {
+        if !state.commands.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            return ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        state.ui.modal_shown = false;
+        state.ui.modal_focus = None;
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        let same = state.ui.focus_tab == tab;
+        if let Some((id, _)) = tab.filter(|_| !same && ctx.viewport_id() != egui::ViewportId::ROOT)
+        {
+            let shown = state.ui.dock.window_of(id);
+            if shown != ctx.viewport_id() {
+                ctx.send_viewport_cmd_to(shown, egui::ViewportCommand::Focus);
+            }
+        }
+        if let Some(id) = state.ui.return_focus.filter(|id| {
+            same && focused.is_none() && !state.focus_editor && ctx.read_response(*id).is_some()
+        }) {
+            ctx.memory_mut(|m| m.request_focus(id));
+            ctx.request_repaint();
+        }
+    } else if !(egui::Popup::is_any_open(ctx)
+        || ctx.input(|i| i.pointer.any_down())
+        || !state.commands.is_empty())
+    {
+        (state.ui.return_focus, state.ui.focus_tab) = (focused, tab);
     }
 }
 

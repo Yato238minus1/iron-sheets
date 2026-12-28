@@ -290,6 +290,10 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         evicted
     }
 
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        self.map.retain(|k, _| keep(k));
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.tick = 0;

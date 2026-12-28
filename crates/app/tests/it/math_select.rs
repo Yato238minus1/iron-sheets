@@ -35,7 +35,7 @@ fn open(fx: &Fx, syntax: MathSyntax, text: &str) -> H {
     });
     st.commands.push(Command::SetViewMode(ViewMode::Preview));
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(40) && glyphs(&mut h).len() < 10 {
+    while t.elapsed() < Duration::from_secs(40) && glyphs(&mut h).is_empty() {
         h.step();
         std::thread::sleep(Duration::from_millis(15));
     }

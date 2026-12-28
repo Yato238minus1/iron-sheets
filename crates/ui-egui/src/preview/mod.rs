@@ -15,7 +15,30 @@ use std::path::PathBuf;
 
 const MAX_PIXELS: f64 = 16.0 * 1024.0 * 1024.0;
 
-pub struct PerTab<T, K = u64>(rustc_hash::FxHashMap<K, (egui::ViewportId, u64, T)>);
+const KEEP_BYTES: usize = 192 << 20;
+
+pub trait Held: Default {
+    fn bytes(&self) -> usize;
+    fn free(&mut self) {
+        *self = Self::default();
+    }
+}
+
+struct Kept<T> {
+    viewport: egui::ViewportId,
+    pass: u64,
+    used: std::time::Instant,
+    value: T,
+}
+
+impl<T> Kept<T> {
+    fn shown(&self, ctx: &egui::Context) -> bool {
+        let now = ctx.cumulative_pass_nr_for(self.viewport);
+        now > 0 && self.pass + 1 >= now
+    }
+}
+
+pub struct PerTab<T, K = u64>(rustc_hash::FxHashMap<K, Kept<T>>);
 
 impl<T, K> Default for PerTab<T, K> {
     fn default() -> Self {
@@ -23,28 +46,53 @@ impl<T, K> Default for PerTab<T, K> {
     }
 }
 
-impl<T: Default, K: std::hash::Hash + Eq> PerTab<T, K> {
-    pub fn take(&mut self, ctx: &egui::Context, key: &K) -> T {
-        let here = ctx.viewport_id();
-        let pass = ctx.cumulative_pass_nr();
-        self.0.retain(|_, (vp, seen, _)| {
-            if *vp == here {
-                *seen + 1 >= pass
-            } else {
-                let now = ctx.cumulative_pass_nr_for(*vp);
-                now > 0 && *seen + 1 >= now
-            }
-        });
-        self.0.remove(key).map_or_else(T::default, |e| e.2)
+impl<T: Held, K: std::hash::Hash + Eq> PerTab<T, K> {
+    pub fn take(&mut self, key: &K) -> T {
+        self.0.remove(key).map_or_else(T::default, |e| e.value)
     }
 
-    pub fn put(&mut self, ctx: &egui::Context, key: K, v: T) {
-        self.0
-            .insert(key, (ctx.viewport_id(), ctx.cumulative_pass_nr(), v));
+    pub fn put(&mut self, ctx: &egui::Context, key: K, value: T) {
+        let kept = Kept {
+            viewport: ctx.viewport_id(),
+            pass: ctx.cumulative_pass_nr(),
+            used: std::time::Instant::now(),
+            value,
+        };
+        self.0.insert(key, kept);
+        self.fit(ctx, KEEP_BYTES);
+    }
+
+    pub fn retain(&mut self, wanted: impl Fn(&K) -> bool) {
+        self.0.retain(|k, _| wanted(k));
+    }
+
+    fn fit(&mut self, ctx: &egui::Context, limit: usize) {
+        let mut hidden = Vec::new();
+        let mut held = 0;
+        for e in self.0.values_mut() {
+            let bytes = e.value.bytes();
+            held += bytes;
+            if e.shown(ctx) {
+                continue;
+            }
+            if bytes == 0 {
+                e.value.free();
+            } else {
+                hidden.push((bytes, e));
+            }
+        }
+        hidden.sort_by_key(|(_, e)| e.used);
+        for (bytes, e) in hidden {
+            if held <= limit {
+                break;
+            }
+            e.value.free();
+            held -= bytes;
+        }
     }
 
     fn values(&self) -> impl Iterator<Item = &T> {
-        self.0.values().map(|e| &e.2)
+        self.0.values().map(|e| &e.value)
     }
 }
 
@@ -54,7 +102,7 @@ impl PerTab<ImagePreview, PathBuf> {
     }
 
     pub fn size_of(&self, key: &std::path::Path) -> Option<[usize; 2]> {
-        self.0.get(key)?.2.dims
+        self.0.get(key)?.value.dims
     }
 
     pub fn texture_sizes(&self) -> Vec<[usize; 2]> {
@@ -74,6 +122,12 @@ pub struct ImagePreview {
     dims: Option<[usize; 2]>,
     rx: Option<crossbeam_channel::Receiver<Result<Decoded, String>>>,
     error: Option<String>,
+}
+
+impl Held for ImagePreview {
+    fn bytes(&self) -> usize {
+        self.texture.as_ref().map_or(0, Tiled::bytes)
+    }
 }
 
 impl ImagePreview {
@@ -240,8 +294,11 @@ pub(crate) fn show_image_file(
     let version = state
         .docs
         .get(path)
-        .map_or((0, None), |d| (d.version, d.disk_mtime));
-    let mut p = state.ui.image_preview.take(ui.ctx(), &path.to_path_buf());
+        .map_or((0, None), |d| match d.disk_mtime {
+            Some(m) => (0, Some(m)),
+            None => (d.version, None),
+        });
+    let mut p = state.ui.image_preview.take(&path.to_path_buf());
     let mut view = tab
         .and_then(|id| state.tabs.tabs.iter().find(|t| t.id == id))
         .map(|t| {
@@ -381,7 +438,13 @@ mod tests {
 
 #[cfg(test)]
 mod per_tab_tests {
-    use super::PerTab;
+    use super::{Held, PerTab};
+
+    impl Held for u32 {
+        fn bytes(&self) -> usize {
+            *self as usize
+        }
+    }
 
     fn pass(ctx: &egui::Context, id: egui::ViewportId, show: bool, f: impl FnOnce(&egui::Context)) {
         let input = egui::RawInput {
@@ -404,7 +467,7 @@ mod per_tab_tests {
     }
 
     #[test]
-    fn a_window_entry_stays_while_the_window_lives_and_goes_with_it() {
+    fn an_entry_a_window_shows_is_not_freed_by_the_main_window() {
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
         let (root, win) = (
@@ -415,27 +478,28 @@ mod per_tab_tests {
         pass(&ctx, root, true, |c| cache.put(c, 1, 10));
         pass(&ctx, win, false, |c| cache.put(c, 2, 20));
         for _ in 0..5 {
-            pass(&ctx, root, true, |c| {
-                let v = cache.take(c, &1);
-                cache.put(c, 1, v);
-            });
+            pass(&ctx, root, true, |c| cache.fit(c, 20));
         }
-        pass(&ctx, win, false, |c| {
-            assert_eq!(
-                cache.take(c, &2),
-                20,
-                "kept while the main window drew alone"
-            );
-            cache.put(c, 2, 20);
-        });
-        pass(&ctx, root, false, |_| {});
+        assert_eq!((cache.take(&1), cache.take(&2)), (0, 20));
+        pass(&ctx, root, false, |c| cache.put(c, 3, 10));
+        cache.retain(|k| *k != 3);
+        assert_eq!(cache.take(&3), 0, "an entry nobody wants goes");
+    }
+
+    #[test]
+    fn hidden_entries_over_the_byte_limit_go_oldest_first() {
+        let ctx = egui::Context::default();
+        let root = egui::ViewportId::ROOT;
+        let mut cache: PerTab<u32> = PerTab::default();
+        for k in 1..=4 {
+            pass(&ctx, root, false, |c| cache.put(c, k, 10));
+            pass(&ctx, root, false, |_| {});
+        }
         pass(&ctx, root, false, |c| {
-            assert_eq!(
-                cache.take(c, &1),
-                0,
-                "an entry the main window skipped goes"
-            );
-            assert!(cache.0.is_empty(), "the closed window's entry goes");
+            cache.put(c, 1, 10);
+            cache.fit(c, 20);
         });
+        let left: Vec<u32> = (1..=4).map(|k| cache.take(&k)).collect();
+        assert_eq!(left, [10, 0, 0, 10], "the shown and the newest stay");
     }
 }

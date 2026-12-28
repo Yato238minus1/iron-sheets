@@ -6,12 +6,27 @@ pub(super) fn open_path(state: &mut CoreMut<'_>, path: PathBuf, new_tab: bool, l
     let _ = open_path_ex(state, path, new_tab, line, false);
 }
 
+pub(super) fn go_to_line_prompt(state: &mut CoreMut<'_>) {
+    let Some(path) = state.active_path() else {
+        return;
+    };
+    let Some(doc) = state.docs.get_mut(&path) else {
+        return;
+    };
+    let label = fill(
+        tr("Line number (1 to {last})"),
+        &[("last", &doc.line_index().lines().to_string())],
+    );
+    let action = PromptAction::GoToLine { path };
+    state.dialogs.prompt(tr("Go to line"), &label, "", action);
+}
+
 pub(super) fn open_hit(
     state: &mut CoreMut<'_>,
     path: PathBuf,
     new_tab: bool,
     line: u32,
-    hit: (u32, u32),
+    hit: (u32, String),
 ) {
     let Some(i) = open_path_ex(state, path, new_tab, Some(line), false) else {
         return;
@@ -29,9 +44,9 @@ fn mark_hit(
     text: &str,
     version: u64,
     line: u32,
-    (col, len): (u32, u32),
+    (col, want): (u32, String),
 ) {
-    let r = crate::tabs::hit_range(text, line, col, len);
+    let r = crate::tabs::hit_range(text, line, col, &want);
     tabs.mark_hit(i, r.clone(), r.start..r.start, version);
 }
 

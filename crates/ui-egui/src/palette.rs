@@ -101,6 +101,11 @@ impl Palette {
             self.seen = model.open_seq;
             self.focus = true;
             self.scroll_to = Some(0.0);
+            let typed = std::mem::take(&mut state.ui.typed_early);
+            if !typed.is_empty() {
+                model.query.push_str(&typed);
+                model.query_changed();
+            }
         }
         model.poll_rebind(state);
         if model.rebind.is_some() {
@@ -213,6 +218,12 @@ impl Palette {
                 if self.focus {
                     r.request_focus();
                     self.focus = false;
+                    let mut st =
+                        egui::text_edit::TextEditState::load(ctx, r.id).unwrap_or_default();
+                    let end = egui::text::CCursor::new(model.query.chars().count());
+                    st.cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    st.store(ctx, r.id);
                 }
                 if r.changed() {
                     model.query_changed();

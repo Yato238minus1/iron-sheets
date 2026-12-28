@@ -276,7 +276,7 @@ fn peer_row(ui: &mut egui::Ui, st: &AppState, s: &Session, p: &Peer, out: &mut V
                 new_tab: false,
                 line,
                 col,
-                len: 0,
+                text: String::new(),
             },
             None => Command::OpenPath {
                 path: it.path.clone(),

@@ -348,3 +348,122 @@ fn row_menus_put_delete_last_with_its_key_and_group_the_rest() {
     );
     shot(&mut h, "tree_menu_root_after");
 }
+
+fn shift_f10(h: &mut egui_kittest::Harness<'static, Slot>) {
+    h.key_press_modifiers(Modifiers::SHIFT, egui::Key::F10);
+    settle(h);
+}
+
+#[test]
+fn the_keyboard_opens_a_row_menu_and_escape_returns_to_the_row() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    settle(&mut h);
+    h.get_by_label("Reading.md").focus();
+    settle(&mut h);
+    let row = h
+        .ctx
+        .memory(egui::Memory::focused)
+        .expect("the row has the focus");
+    shift_f10(&mut h);
+    shot(&mut h, "tree_menu_by_key");
+    assert!(
+        h.get_by_label("Open in new tab")
+            .accesskit_node()
+            .is_focused(),
+        "the first entry is selected"
+    );
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label("Open in new tab").is_none());
+    assert_eq!(h.ctx.memory(egui::Memory::focused), Some(row));
+    h.key_press(egui::Key::Menu);
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    let st = &h.state_mut().app().state;
+    assert_eq!(
+        st.tabs.active_path(),
+        Some(fx.notes().join("Reading.md").as_path())
+    );
+}
+
+#[test]
+fn the_keyboard_opens_the_editor_menu_at_the_caret_and_the_editor_gets_the_keys_back() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    settle(&mut h);
+    let path = fx.notes().join("Ideas.md");
+    h.state_mut().app().state.commands.push(Command::OpenPath {
+        path,
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    h.state_mut().app().state.focus_editor = true;
+    settle(&mut h);
+    let editor = h.ctx.memory(egui::Memory::focused).expect("the editor");
+    shift_f10(&mut h);
+    shot(&mut h, "editor_menu_by_key");
+    h.get_by_label_contains("Select all");
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Select all").is_none());
+    assert_eq!(h.ctx.memory(egui::Memory::focused), Some(editor));
+}
+
+#[test]
+fn move_to_folder_picks_the_folder_by_typing_its_name() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    settle(&mut h);
+    right_click(&mut h, "Reading.md");
+    h.get_by_label("Move to folder...").click();
+    settle(&mut h);
+    h.event(Event::Text("proj".into()));
+    settle(&mut h);
+    shot(&mut h, "move_to_folder");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    for _ in wait_frames() {
+        if fx.notes().join("Projects/Reading.md").exists() {
+            break;
+        }
+        settle(&mut h);
+        if h.query_by_label("Update links").is_some() {
+            h.get_by_label("Update links").click();
+        }
+    }
+    assert!(fx.notes().join("Projects/Reading.md").exists());
+    assert!(!fx.notes().join("Reading.md").exists());
+}
+
+#[test]
+fn escape_from_a_dialog_of_a_menu_opened_by_key_returns_to_where_the_menu_was_opened() {
+    let fx = Fx::new();
+    let mut h = harness(fx.opts(vec![fx.notes()]));
+    settle(&mut h);
+    let pick = |h: &mut egui_kittest::Harness<'static, Slot>, entry: &str| {
+        h.get_by_label_contains(entry).focus();
+        settle(h);
+        h.key_press(egui::Key::Enter);
+        settle(h);
+        assert!(h.state_mut().app().state.dialogs.current.is_some());
+        h.key_press(egui::Key::Escape);
+        settle(h);
+        assert!(h.state_mut().app().state.dialogs.current.is_none());
+    };
+    for entry in ["Rename...", "Move to folder...", "Move to trash"] {
+        h.get_by_label("Reading.md").focus();
+        settle(&mut h);
+        shift_f10(&mut h);
+        pick(&mut h, entry);
+        assert!(h.get_by_label("Reading.md").is_focused(), "{entry}");
+    }
+    h.get_by_label("Workspace").focus();
+    settle(&mut h);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    pick(&mut h, "New workspace");
+    assert!(h.get_by_label("Workspace").is_focused(), "the menu bar");
+}

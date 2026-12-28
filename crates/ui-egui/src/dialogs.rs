@@ -341,89 +341,92 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
         ));
         ui.heading(&title);
         ui.separator();
-        close = match &mut dlg {
-            Dialog::Prompt {
-                label,
-                value,
-                hint,
-                ext,
-                action,
-                error,
-                focus,
-                dirs,
-                dir_sel,
-                dir_filter,
-                dir_shown,
-                ..
-            } => {
-                let can_browse = d.native_ok && matches!(action, PromptAction::SaveUntitled { .. });
-                let mut picking = d.picking;
-                let close = prompt(
-                    ui,
-                    (field_w, list_h),
+        scrolled(ui, room.height(), |ui| {
+            close = match &mut dlg {
+                Dialog::Prompt {
                     label,
-                    (value, hint, ext),
+                    value,
+                    hint,
+                    ext,
                     action,
                     error,
                     focus,
-                    (dirs, dir_sel, dir_filter, dir_shown),
-                    can_browse.then_some(&mut picking),
-                    out,
-                );
-                if picking && !d.picking {
-                    if let PromptAction::SaveUntitled { path, after, .. } = action {
-                        let start = dirs.get(*dir_sel).map(|x| x.1.clone());
-                        let name = typed_name(value, hint, ext.as_ref());
-                        browse = Some((path.clone(), *after, name, start));
+                    dirs,
+                    dir_sel,
+                    dir_filter,
+                    dir_shown,
+                    ..
+                } => {
+                    let can_browse =
+                        d.native_ok && matches!(action, PromptAction::SaveUntitled { .. });
+                    let mut picking = d.picking;
+                    let close = prompt(
+                        ui,
+                        (field_w, list_h),
+                        label,
+                        (value, hint, ext),
+                        action,
+                        error,
+                        focus,
+                        (dirs, dir_sel, dir_filter, dir_shown),
+                        can_browse.then_some(&mut picking),
+                        out,
+                    );
+                    if picking && !d.picking {
+                        if let PromptAction::SaveUntitled { path, after, .. } = action {
+                            let start = dirs.get(*dir_sel).map(|x| x.1.clone());
+                            let name = typed_name(value, hint, ext.as_ref());
+                            browse = Some((path.clone(), *after, name, start));
+                        }
                     }
+                    close
                 }
-                close
-            }
-            Dialog::Confirm {
-                message,
-                ok_label,
-                on_ok,
-                alt,
-                dont_ask,
-                details,
-                focus,
-                safe,
-                cancel_label,
-                link,
-                ..
-            } => confirm(
-                ui,
-                (message, details, link.as_ref()),
-                (ok_label, cancel_label),
-                on_ok,
-                alt,
-                dont_ask,
-                (focus, *safe),
-                out,
-            ),
-            Dialog::Unsaved {
-                message,
-                save,
-                discard,
-            } => unsaved(ui, message, save, discard, just_opened, out),
-            Dialog::FolderBrowser {
-                path_text,
-                dir,
-                error,
-                listing,
-            } => {
-                let mut fb = FolderBrowser {
+                Dialog::Confirm {
+                    message,
+                    ok_label,
+                    on_ok,
+                    alt,
+                    dont_ask,
+                    details,
+                    focus,
+                    safe,
+                    cancel_label,
+                    link,
+                    ..
+                } => confirm(
+                    ui,
+                    (message, details, link.as_ref()),
+                    (ok_label, cancel_label),
+                    on_ok,
+                    alt,
+                    dont_ask,
+                    (focus, *safe),
+                    out,
+                ),
+                Dialog::Unsaved {
+                    message,
+                    save,
+                    discard,
+                } => unsaved(ui, message, save, discard, just_opened, out),
+                Dialog::FolderBrowser {
                     path_text,
                     dir,
                     error,
                     listing,
-                    field_w,
-                    list_h,
-                    just_opened,
-                };
-                fb.show(ui, &mut load, out)
+                } => {
+                    let mut fb = FolderBrowser {
+                        path_text,
+                        dir,
+                        error,
+                        listing,
+                        field_w,
+                        list_h,
+                        just_opened,
+                    };
+                    fb.show(ui, &mut load, out)
+                }
             }
-        };
+        });
     });
     modal_resp
         .response
@@ -456,6 +459,24 @@ pub fn show(ctx: &egui::Context, d: &mut Dialogs, out: &mut Vec<Command>) {
         }
         d.current = Some(dlg);
     }
+}
+
+pub(crate) fn scrolled(ui: &mut egui::Ui, room: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let used = ui.min_rect().height() + 2.0 * ui.spacing().item_spacing.y + 16.0;
+    egui::ScrollArea::vertical()
+        .id_salt("dialog_body")
+        .max_height((room - used).max(40.0))
+        .show(ui, |ui| {
+            add(ui);
+            let click = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
+            let focused = ui.memory(egui::Memory::focused).filter(|_| !click);
+            if let Some(r) = focused.and_then(|id| ui.ctx().read_response(id))
+                && r.layer_id == ui.layer_id()
+                && r.gained_focus()
+            {
+                r.scroll_to_me(None);
+            }
+        });
 }
 
 #[derive(Default)]
@@ -501,10 +522,13 @@ fn prompt(
         | PromptAction::Clash(_) => Some(false),
         PromptAction::NewWorkspace
         | PromptAction::RenameWorkspace
-        | PromptAction::RenameRoot { .. } => None,
+        | PromptAction::RenameRoot { .. }
+        | PromptAction::GoToLine { .. }
+        | PromptAction::MoveTo { .. } => None,
     };
+    let moving = matches!(action, PromptAction::MoveTo { .. });
     let problem = nested.and_then(|n| name_problem(value, n));
-    ui.label(label);
+    let heading = ui.label(label);
     let err = ui.visuals().error_fg_color;
     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
         let text = buf.as_str();
@@ -525,8 +549,10 @@ fn prompt(
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let mut refocus = false;
-    let r = ui
-        .horizontal(|ui| {
+    let r = if moving {
+        heading
+    } else {
+        ui.horizontal(|ui| {
             let ext_w = if ext.is_some() { 80.0 } else { 0.0 };
             let r = ui.add(
                 egui::TextEdit::singleline(value)
@@ -541,8 +567,11 @@ fn prompt(
             }
             r
         })
-        .inner;
-    crate::theme::name_field(&r, label);
+        .inner
+    };
+    if !moving {
+        crate::theme::name_field(&r, label);
+    }
     if problem.is_some() {
         ui.painter().rect_stroke(
             r.rect,
@@ -551,8 +580,11 @@ fn prompt(
             egui::StrokeKind::Outside,
         );
     }
+    let filter_id = egui::Id::NULL.with("iron_sheets_prompt_dir_filter");
     if *focus || refocus {
-        r.request_focus();
+        if !moving {
+            r.request_focus();
+        }
         if *focus && let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), name_id) {
             st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
                 egui::text::CCursor::new(0),
@@ -576,7 +608,6 @@ fn prompt(
             .on_hover_text(parent.display().to_string());
     }
     if !dirs.is_empty() {
-        let filter_id = egui::Id::NULL.with("iron_sheets_prompt_dir_filter");
         let sp = ui.spacing();
         let row_h = sp
             .interact_size
@@ -630,6 +661,9 @@ fn prompt(
                         .desired_width((field_w - 90.0).clamp(80.0, 260.0)),
                 );
                 crate::theme::name_field(&r, tr("Filter folders"));
+                if moving && reveal_dirs {
+                    r.request_focus();
+                }
                 if r.changed() {
                     *dir_shown = filter_dirs(dirs, dir_filter);
                     if !dir_filter.trim().is_empty() {
@@ -696,12 +730,17 @@ fn prompt(
         PromptAction::NewNote { .. } => tr("Create note"),
         PromptAction::NewFolder { .. } => tr("Create folder"),
         PromptAction::NewWorkspace => tr("Create workspace"),
+        PromptAction::MoveTo { .. } => tr("Move"),
+        PromptAction::GoToLine { .. } => tr("Go"),
         PromptAction::Rename { .. }
         | PromptAction::Clash(_)
         | PromptAction::RenameWorkspace
         | PromptAction::RenameRoot { .. } => tr("Rename"),
     };
-    let ok_enabled = problem.is_none() && !(value.trim().is_empty() && hint.is_empty());
+    let nameless = !moving && value.trim().is_empty() && hint.is_empty();
+    let no_line = matches!(action, PromptAction::GoToLine { .. })
+        && iron_sheets_app_core::dialogs::line_number(value).is_none();
+    let ok_enabled = problem.is_none() && !nameless && !no_line;
     ui.horizontal(|ui| {
         if ui
             .add_enabled(ok_enabled, egui::Button::new(ok_label))
@@ -712,13 +751,18 @@ fn prompt(
                 *error = Some(tr("Finish or cancel the system file dialog first").into());
             } else if problem.is_some() {
                 r.request_focus();
-            } else if value.trim().is_empty() && hint.is_empty() {
+            } else if no_line {
+                *error = Some(tr("Type a line number").into());
+                r.request_focus();
+            } else if nameless {
                 *error = Some(tr("Name must not be empty").into());
             } else if !dirs.is_empty() && !dir_shown.contains(dir_sel) {
                 *error = Some(tr("No folder matches the filter").into());
             } else {
                 if let (
-                    PromptAction::SaveUntitled { dir, .. } | PromptAction::NewNote { dir },
+                    PromptAction::SaveUntitled { dir, .. }
+                    | PromptAction::NewNote { dir }
+                    | PromptAction::MoveTo { dir, .. },
                     Some((_, chosen)),
                 ) = (&mut *action, dirs.get(*dir_sel))
                 {
@@ -905,7 +949,7 @@ fn unsaved(
 ) -> bool {
     let mut close = false;
     ui.label(message);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let save_r = ui.button(tr("Save"));
         if just_opened {
             save_r.request_focus();

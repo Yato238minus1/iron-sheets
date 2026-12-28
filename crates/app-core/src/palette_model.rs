@@ -57,7 +57,7 @@ pub enum RowKind {
         path: PathBuf,
         line: u32,
         col: u32,
-        len: u32,
+        text: String,
     },
 }
 
@@ -379,6 +379,17 @@ fn open_rows(ix: Option<&Index>, opts: &CandOpts, tabs: &Tabs) -> Vec<Row> {
     rows
 }
 
+fn outside_rows(roots: &[PathBuf], tabs: &Tabs) -> Vec<Row> {
+    let mut seen = rustc_hash::FxHashSet::default();
+    let open = tabs.tabs.iter().filter(|t| !t.is_empty());
+    open.map(|t| (&t.path, tr("open")))
+        .chain(tabs.recent.iter().map(|p| (p, tr("recent"))))
+        .chain(tabs.closed.iter().rev().map(|c| (&c.path, tr("closed"))))
+        .filter(|(p, _)| !roots.iter().any(|r| p.starts_with(r)) && seen.insert(*p))
+        .map(|(p, hint)| row_for_path(None, p, hint, tabs.is_untitled(p)))
+        .collect()
+}
+
 type RankKey = (Effective, String, u64, u64, bool, Lang);
 
 const REBUILD_EVERY: std::time::Duration = std::time::Duration::from_millis(150);
@@ -417,7 +428,7 @@ fn hit_rows(content: &SearchModel) -> Vec<Row> {
                     path: grp.path.to_path_buf(),
                     line: hit.line,
                     col: hit.col,
-                    len: hit.match_range.len() as u32,
+                    text: hit.matched().to_string(),
                 },
                 name: format!("{}:{}", grp.name, hit.line + 1),
                 dir,
@@ -438,6 +449,7 @@ struct Job {
     opts: CandOpts,
     roots: Vec<PathBuf>,
     loaded: Option<Loaded>,
+    outside: Vec<Row>,
 }
 
 #[derive(Default)]
@@ -505,6 +517,7 @@ impl Ranker {
         self.update_pool(qt);
         self.sync_unindexed(job);
         let mut rows = Vec::new();
+        let mut scores = Vec::new();
         let nq = NameQuery::new(qt);
         for (c, m) in fuzzy_rank_words(
             qt,
@@ -520,7 +533,32 @@ impl Ranker {
                 (RowKind::Folder(c.path.clone()), tr("Folder"))
             };
             rows.push(match_row(kind, &c.rel, c.name_off, &m.positions, hint));
+            scores.push(m.score);
         }
+        let outside: Vec<(&Row, String)> = job
+            .outside
+            .iter()
+            .map(|r| {
+                let stem = Path::new(&r.name).file_stem().map(|s| s.to_string_lossy());
+                (r, joined_words(stem.as_deref().unwrap_or("")))
+            })
+            .collect();
+        let found = outside
+            .iter()
+            .map(|(r, words)| (*r, r.name.as_str(), nq.bonus(words)));
+        for (r, m) in fuzzy_rank_words(qt, found, LIMIT) {
+            let at = scores.partition_point(|s| *s > m.score);
+            let name_pos = m.positions.to_vec();
+            scores.insert(at, m.score);
+            rows.insert(
+                at,
+                Row {
+                    name_pos,
+                    ..r.clone()
+                },
+            );
+        }
+        rows.truncate(LIMIT);
         if job.loaded.is_some() && rows.len() < LIMIT {
             let hint = tr("not indexed");
             for ((p, rel), m) in fuzzy_rank_words(
@@ -1075,6 +1113,7 @@ impl PaletteModel {
                     opts: self.opts.clone(),
                     roots: roots.clone(),
                     loaded: self.loaded.clone(),
+                    outside: outside_rows(roots, tabs),
                 };
                 if empty {
                     if self.large && ix.is_some() && !indexer.partial() {
@@ -1428,13 +1467,13 @@ impl PaletteModel {
                 path,
                 line,
                 col,
-                len,
+                text,
             } => commands.push(Command::OpenHit {
                 path: path.clone(),
                 new_tab,
                 line: *line,
                 col: *col,
-                len: *len,
+                text: text.clone(),
             }),
         }
         self.close();
@@ -2164,6 +2203,31 @@ mod tests {
     }
 
     #[test]
+    fn an_open_or_recent_note_outside_the_folders_is_found_by_its_name() {
+        let (d, mut state) = state_with(VAULT);
+        let (open, recent) = (d.path().join("Shopping.md"), d.path().join("Trips.md"));
+        state
+            .tabs
+            .tabs
+            .push(crate::tabs::Tab::new(77, open.clone()));
+        state.tabs.recent.push(recent.clone());
+        let mut m = PaletteModel::default();
+        m.begin(PaletteMode::Files);
+        for (q, path) in [("shopping", open), ("trips", recent)] {
+            m.query = q.into();
+            m.refresh(&state);
+            assert_eq!(m.rows()[0].kind, RowKind::File(path));
+            assert!(!m.rows()[0].name_pos.is_empty(), "the match is marked");
+            assert!(
+                m.rows()
+                    .iter()
+                    .any(|r| matches!(r.kind, RowKind::Create(_))),
+                "a note of that name can still be created in the workspace"
+            );
+        }
+    }
+
+    #[test]
     fn shows_an_indexing_status_and_the_open_tabs_while_the_first_scan_holds_the_lock() {
         let (_d, mut state) = state_with(VAULT);
         activate_tab(&mut state, "Ideas.md");
@@ -2619,7 +2683,7 @@ mod tests {
                 path: state.vault_path("Plan.md"),
                 line: 3,
                 col: 4,
-                len: 5
+                text: "zebra".into()
             }
         );
         let other = hits
@@ -2651,8 +2715,8 @@ mod tests {
         assert!(!m.open);
         assert!(matches!(
             state.commands.pop(),
-            Some(Command::OpenHit { path, line: 0, col: 11, len: 9, new_tab: false })
-                if path == state.vault_path("Other.md")
+            Some(Command::OpenHit { path, line: 0, col: 11, text, new_tab: false })
+                if path == state.vault_path("Other.md") && text == "ZEBRACORN"
         ));
     }
 

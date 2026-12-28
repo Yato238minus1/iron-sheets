@@ -189,3 +189,123 @@ fn a_new_note_in_a_preview_tab_takes_no_keyboard_focus() {
         "no focus request waits for an editor"
     );
 }
+
+#[test]
+fn escape_from_the_palette_and_from_dialogs_gives_the_keyboard_back_to_the_note() {
+    let fx = Fx::new();
+    let mut h = ready(&fx);
+    let p = fx.notes().join("Math.md");
+    st(&mut h).commands.push(Command::OpenPath {
+        path: p.clone(),
+        new_tab: false,
+        line: None,
+    });
+    wait_open(&mut h, &p);
+    type_text(&mut h, "a");
+    for (i, open) in [
+        Command::QuickOpen,
+        Command::CommandPalette,
+        Command::NewNote { dir: None },
+        Command::Rename { path: p.clone() },
+        Command::Trash {
+            path: fx.notes().join("Ideas.md"),
+        },
+        Command::RecentMessages,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("{open:?}");
+        st(&mut h).commands.push(open);
+        settle(&mut h);
+        h.key_press(Key::Escape);
+        settle(&mut h);
+        let word = format!("typed{i}");
+        type_text(&mut h, &word);
+        let text = st(&mut h)
+            .docs
+            .get(&p)
+            .map(|d| d.text.clone())
+            .unwrap_or_default();
+        assert!(text.contains(&word), "{name}: got {text:?}");
+    }
+}
+
+#[test]
+fn escape_from_a_rename_leaves_the_keyboard_on_the_tree_row() {
+    let fx = Fx::new();
+    let mut h = ready(&fx);
+    h.get_by_label("Ideas.md").focus();
+    settle(&mut h);
+    for key in [Key::F2, Key::Delete] {
+        h.key_press(key);
+        settle(&mut h);
+        assert!(st(&mut h).dialogs.current.is_some(), "{key:?} asks");
+        h.key_press(Key::Escape);
+        settle(&mut h);
+        assert!(st(&mut h).dialogs.current.is_none());
+        assert!(h.get_by_label("Ideas.md").is_focused(), "after {key:?}");
+    }
+}
+
+#[test]
+fn a_note_opened_from_the_palette_gets_the_keyboard_wherever_it_was_before() {
+    let fx = Fx::new();
+    let mut h = ready(&fx);
+    let math = fx.notes().join("Math.md");
+    st(&mut h).commands.push(Command::OpenPath {
+        path: math.clone(),
+        new_tab: false,
+        line: None,
+    });
+    wait_open(&mut h, &math);
+    for (from_tree, name) in [(false, "Ideas"), (true, "Reading")] {
+        if from_tree {
+            h.get_by_label("Welcome.md").focus();
+            settle(&mut h);
+        }
+        h.key_press_modifiers(Modifiers::COMMAND, Key::O);
+        settle(&mut h);
+        type_text(&mut h, name);
+        enter(&mut h);
+        typing_goes_into(&mut h, &fx.notes().join(format!("{name}.md")), name);
+    }
+}
+
+#[test]
+fn a_reading_view_opened_from_the_palette_gets_the_keys_and_not_the_tree_row() {
+    let fx = Fx::new();
+    let long = fx.notes().join("Long.md");
+    std::fs::write(&long, "line\n\n".repeat(300)).expect("note");
+    let mut h = ready(&fx);
+    st(&mut h).config.default_view = iron_sheets_core::config::ViewMode::Preview;
+    let offset = |h: &mut H| st(h).tabs.active_tab().expect("tab").preview_scroll.offset;
+    for again in [false, true] {
+        h.get_by_label("Ideas.md").focus();
+        settle(&mut h);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::O);
+        settle(&mut h);
+        type_text(&mut h, "Long");
+        enter(&mut h);
+        wait_open(&mut h, &long);
+        let before = offset(&mut h);
+        h.key_press(Key::Space);
+        settle(&mut h);
+        assert_eq!(st(&mut h).active_path(), Some(long.clone()), "{again}");
+        assert!(offset(&mut h) > before + 100.0, "Space scrolls, {again}");
+        h.key_press(Key::Delete);
+        settle(&mut h);
+        assert!(st(&mut h).dialogs.current.is_none(), "Delete, {again}");
+    }
+    h.get_by_label("Ideas.md").focus();
+    settle(&mut h);
+    st(&mut h).commands.push(Command::CommandPalette);
+    settle(&mut h);
+    type_text(&mut h, "Toggle sidebar");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(
+        h.get_by_label("Ideas.md").is_focused(),
+        "nothing was opened"
+    );
+}

@@ -161,6 +161,8 @@ settings-plugins = Einstellungen > Plugins
 
 ## crates/app-core/src/command/mod.rs
 
+move-file-to-folder = Datei in Ordner verschieben …
+go-to-line = Gehe zu Zeile …
 editor-mode = Editormodus
 insert-table = Tabelle einfügen
 make-github-compatible = GitHub-kompatibel machen
@@ -320,6 +322,14 @@ the-note-is-read-only-2 = Die Notiz ist schreibgeschützt
 
 ## crates/app-core/src/command/files.rs
 
+n-items =
+    { $n ->
+        [one] { $n } Eintrag
+       *[other] { $n } Einträge
+    }
+there-is-no-other-folder-to = Es gibt keinen anderen Ordner als Ziel
+move-to-folder = In Ordner verschieben
+move-name-to = { $name } verschieben nach:
 cannot-create-folder-error = Ordner kann nicht erstellt werden: { $error }
 cannot-create-note-error = Notiz kann nicht erstellt werden: { $error }
 cannot-move-to-trash-error = Verschieben in den Papierkorb nicht möglich: { $error }
@@ -466,6 +476,8 @@ zoom-out = Verkleinern
 
 ## crates/app-core/src/command/nav.rs
 
+line-number-1-to-last = Zeilennummer (1 bis { $last })
+go-to-line-2 = Gehe zu Zeile
 iron-sheets-had-to-stop-error = iron sheets musste beendet werden: { $error }{"\u000A"}{"\u000A"}Wenn das bei jedem Start passiert, aktualisiere den Grafiktreiber. Einzelheiten stehen in { $path }
 cannot-open-url-error = URL kann nicht geöffnet werden: { $error }
 create = Erstellen
@@ -477,6 +489,7 @@ path-is-a-folder = { $path } ist ein Ordner
 
 ## crates/app-core/src/command/save.rs
 
+add-its-folder = Ordner hinzufügen
 cannot-read-the-untitled-note = Die unbenannte Notiz kann nicht gelesen werden
 cannot-save-path-error = { $path } kann nicht gespeichert werden: { $error }
 current-folder = Aktueller Ordner
@@ -690,6 +703,7 @@ the-staged-version-is-a-binary = Die gestagte Version ist eine Binärdatei
 
 ## crates/app-core/src/keymap.rs
 
+editor-follow-the-link-at-the = Editor: Link an der Schreibmarke öffnen (Umschalt: neuer Tab)
 add-a-caret = Schreibmarke hinzufügen
 alt-click = Alt+Klick
 continue-list-quote-or-accept-autocomplete = Liste / Zitat fortsetzen oder Vorschlag übernehmen
@@ -1371,6 +1385,8 @@ copied-as-file = Als Datei kopiert
 
 ## crates/ui-egui/src/dialogs.rs
 
+type-a-line-number = Gib eine Zeilennummer ein
+move = Verschieben
 cancel = Abbrechen
 do-not-show-again = Nicht mehr anzeigen
 folder = Ordner
@@ -1658,6 +1674,7 @@ rename-lane = Spalte umbenennen
 
 ## crates/ui-egui/src/menu.rs
 
+move-to-folder-2 = In Ordner verschieben …
 edit = Bearbeiten
 file = Datei
 help = Hilfe

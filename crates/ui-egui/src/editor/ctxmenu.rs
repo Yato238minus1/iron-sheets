@@ -129,7 +129,11 @@ pub fn show(
     out: &super::EditorFrame,
     at: &mut usize,
 ) {
+    if crate::anim::menu_key(&out.response) {
+        on_menu_key(ui, state, ti, out, at);
+    }
     if !out.response.secondary_clicked() && !out.response.context_menu_opened() {
+        crate::anim::key_menu(&out.response);
         return;
     }
     let Some(tab) = state.tabs.tabs.get(ti) else {
@@ -414,28 +418,59 @@ fn on_right_click(
     state.tabs.tabs[ti].pending_cursor = Some(keep.unwrap_or(*at..*at));
     ui.data_mut(|d| d.insert_temp(no_scroll_id(), true));
     #[cfg(feature = "spell")]
-    {
-        let big = state
-            .ui
-            .editor
-            .cache
-            .get(&state.tabs.tabs[ti].id)
-            .and_then(|e| e.big.as_ref());
-        let target = state
-            .modules
-            .enabled(iron_sheets_app_core::modules::SPELL)
-            .then(|| {
-                state
-                    .modules
-                    .get::<iron_sheets_app_core::spell::SpellModule>(
-                        iron_sheets_app_core::modules::SPELL,
-                    )
-                    .and_then(|m| spell_target(&doc.text, *at, big, m.joins_formatted()))
-            })
-            .flatten();
-        ui.data_mut(|d| d.insert_temp(spell_target_id(), target));
-    }
+    remember_word(ui, state, ti, b);
     true
+}
+
+fn on_menu_key(
+    ui: &egui::Ui,
+    state: &AppState,
+    ti: usize,
+    out: &super::EditorFrame,
+    at: &mut usize,
+) {
+    let Some(tab) = state.tabs.tabs.get(ti) else {
+        return;
+    };
+    let Some(doc) = state.docs.get(&tab.path) else {
+        return;
+    };
+    *at = crate::editor::floor_boundary(&doc.text, tab.sel.primary().head);
+    let live = state.ui.editor.cache.get(&tab.id);
+    let table = live
+        .filter(|e| e.ver.is_some_and(|v| v.1 == doc.version))
+        .and_then(|e| e.live.as_ref())
+        .is_some_and(|l| l.table_at(&doc.text, *at).is_some());
+    ui.data_mut(|d| d.insert_temp(in_table_id(), table));
+    #[cfg(feature = "spell")]
+    remember_word(ui, state, ti, *at);
+    let caret = out.at.caret_rect(*at, &doc.text);
+    let pos = caret.map_or(out.response.rect.left_top(), |r| r.left_bottom());
+    let clip = ui.clip_rect();
+    crate::anim::open_by_key(&out.response, pos.min(clip.max).max(clip.min));
+}
+
+#[cfg(feature = "spell")]
+fn remember_word(ui: &egui::Ui, state: &AppState, ti: usize, at: usize) {
+    let tab = &state.tabs.tabs[ti];
+    let Some(doc) = state.docs.get(&tab.path) else {
+        return;
+    };
+    let big = state.ui.editor.cache.get(&tab.id);
+    let big = big.and_then(|e| e.big.as_ref());
+    let target = state
+        .modules
+        .enabled(iron_sheets_app_core::modules::SPELL)
+        .then(|| {
+            state
+                .modules
+                .get::<iron_sheets_app_core::spell::SpellModule>(
+                    iron_sheets_app_core::modules::SPELL,
+                )
+                .and_then(|m| spell_target(&doc.text, at, big, m.joins_formatted()))
+        })
+        .flatten();
+    ui.data_mut(|d| d.insert_temp(spell_target_id(), target));
 }
 
 #[cfg(feature = "spell")]

@@ -513,10 +513,13 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
     let mut out: Vec<Command> = Vec::new();
     let mut close = false;
     let resp = egui::Modal::new(id).show(ctx, |ui| {
+        let room = ctx.content_rect().height();
+        ui.set_max_height(room);
         ui.set_width(560.0_f32.min((ctx.content_rect().width() - 40.0).max(160.0)));
         ui.heading(fill(tr("Remotes of {repo}"), &[("repo", &repo_name(&r.root))]));
         ui.add_space(4.0);
         let fetching = busy == Some("Fetch");
+        crate::dialogs::scrolled(ui, room, |ui| {
         match &list {
             None => {
                 ui.weak(tr("Loading remotes..."));
@@ -529,6 +532,7 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
             }
             Some(Ok(l)) => {
                 let row_h = ui.spacing().interact_size.y;
+                let url_w = (ui.available_width() - 200.0).clamp(40.0, 220.0);
                 egui::ScrollArea::vertical().id_salt("git_remote_list").max_height(row_h * 6.0 + 20.0).auto_shrink([false, true]).show_rows(
                     ui,
                     row_h,
@@ -538,7 +542,7 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
                             let rm = &l[i];
                             ui.horizontal(|ui| {
                                 ui.add_sized([90.0, row_h], egui::Label::new(egui::RichText::new(&rm.name).strong()).truncate());
-                                ui.add_sized([220.0, row_h], egui::Label::new(egui::RichText::new(&rm.url).weak()).truncate()).on_hover_text(&rm.url);
+                                ui.add_sized([url_w, row_h], egui::Label::new(egui::RichText::new(&rm.url).weak()).truncate()).on_hover_text(&rm.url);
                                 if named_button(ui, crate::icons::Icon::Fetch, fill(tr("Fetch {name}"), &[("name", &rm.name)]), !fetching && busy.is_none()).clicked() {
                                     out.push(Command::Module { id: "git.fetch", path: r.root.clone(), arg: String::from(&rm.name) });
                                 }
@@ -566,7 +570,7 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
         let mut cancel_rename = false;
         if let Some((from, to)) = &mut r.rename {
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(fill(tr("Rename {name} to"), &[("name", from)]));
                 let te = ui.add(egui::TextEdit::singleline(to).desired_width(140.0));
                 crate::theme::name_field(&te, tr("New remote name"));
@@ -591,7 +595,8 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
         ui.strong(tr("New remote"));
         let (name_err, url_err) = (remote_name_error(&r.name), remote_url_error(&r.url));
         let mut submit = false;
-        ui.horizontal(|ui| {
+        let url_w = (ui.available_width() - 60.0).min(260.0);
+        ui.horizontal_wrapped(|ui| {
             ui.label(tr("Name"));
             let n = ui.add(egui::TextEdit::singleline(&mut r.name).hint_text("origin").desired_width(110.0));
             crate::theme::name_field(&n, tr("Remote name"));
@@ -599,7 +604,7 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
                 n.request_focus();
             }
             ui.label("URL");
-            let u = ui.add(egui::TextEdit::singleline(&mut r.url).hint_text("https://host/user/repo.git").desired_width(260.0));
+            let u = ui.add(egui::TextEdit::singleline(&mut r.url).hint_text("https://host/user/repo.git").desired_width(url_w));
             crate::theme::name_field(&u, tr("Remote URL"));
             submit = u.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         });
@@ -608,7 +613,7 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let ok = name_err.is_none() && url_err.is_none() && busy.is_none();
             if ui.add_enabled(ok, egui::Button::new(tr("Add remote"))).clicked() || (submit && ok) {
                 out.push(Command::Module { id: "git.remote_add", path: r.root.clone(), arg: format!("{}\0{}", r.name, r.url.trim()) });
@@ -644,6 +649,7 @@ fn show_remotes(r: &mut Remotes, ctx: &egui::Context, state: &mut AppState) -> b
                 ui.weak("");
             }
         }
+        });
     });
     state.commands.extend(out);
     !(close || resp.should_close())

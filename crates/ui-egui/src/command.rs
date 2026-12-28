@@ -26,6 +26,15 @@ pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let in_terminal = crate::terminal::focused(ctx, state);
     #[cfg(not(feature = "terminal"))]
     let in_terminal = false;
+    let waits = opens_palette(&state.commands) || (state.palette.open && !state.ui.modal_shown);
+    let is_text = |e: &egui::Event| typed(e).is_some();
+    let later = ctx.input(|i| {
+        let ctrl = |e: &egui::Event| {
+            matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.command)
+        };
+        let at = i.events.iter().rposition(ctrl).unwrap_or(i.events.len());
+        i.events[at..].iter().filter(|e| is_text(e)).count()
+    });
     let hits = crate::keys_egui::dispatch_with(&state.keymap, ctx, |h| {
         !in_terminal || crate::keys_egui::passes_terminal(&h.binding)
     });
@@ -45,6 +54,42 @@ pub fn collect_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             state.commands.push(c);
         }
     }
+    if waits || opens_palette(&state.commands) {
+        ctx.input_mut(|i| {
+            let all = i.events.iter().filter(|e| is_text(e)).count();
+            let mut stay = if waits { 0 } else { all - later.min(all) };
+            i.events.retain(|e| match typed(e) {
+                Some(t) if stay == 0 => {
+                    let early = &mut state.ui.typed_early;
+                    early.extend(t.chars().map(|c| if c.is_control() { ' ' } else { c }));
+                    false
+                }
+                Some(_) => {
+                    stay -= 1;
+                    true
+                }
+                None => true,
+            });
+        });
+    }
+}
+
+fn typed(e: &egui::Event) -> Option<&str> {
+    match e {
+        egui::Event::Text(t)
+        | egui::Event::Paste(t)
+        | egui::Event::Ime(egui::ImeEvent::Commit(t)) => Some(t),
+        _ => None,
+    }
+}
+
+fn opens_palette(commands: &[Command]) -> bool {
+    commands.iter().any(|c| {
+        matches!(
+            c,
+            Command::QuickOpen | Command::SearchAll | Command::CommandPalette
+        )
+    })
 }
 
 pub fn execute(state: &mut AppState, platform: &mut dyn Platform, cmd: Command) {

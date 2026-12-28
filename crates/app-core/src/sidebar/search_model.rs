@@ -405,7 +405,7 @@ impl SearchModel {
                     new_tab,
                     line: hit.line,
                     col: hit.col,
-                    len: hit.match_range.len() as u32,
+                    text: hit.matched().to_string(),
                 }
             }
         })
@@ -513,11 +513,11 @@ mod tests {
                 new_tab,
                 line,
                 col,
-                len,
+                text,
             }) => {
                 assert_eq!(path, d.path().join("b.md"));
                 assert!(new_tab);
-                assert_eq!((line, col, len), (1, 5, 5));
+                assert_eq!((line, col, text.as_str()), (1, 5, "alpha"));
             }
             other => panic!("unexpected {other:?}"),
         }

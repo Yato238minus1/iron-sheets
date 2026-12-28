@@ -592,7 +592,7 @@ fn go_to(ctx: &egui::Context, state: &mut AppState, ti: usize, target: SourceTar
                 new_tab: true,
                 line,
                 col: column,
-                len: 0,
+                text: String::new(),
             });
         }
         SourceTarget::File { path, .. } => state.status.info(fill(

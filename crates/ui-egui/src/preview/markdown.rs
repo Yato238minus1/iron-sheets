@@ -3293,6 +3293,10 @@ impl MarkdownPreview {
             d.folds.reveal(&d.text, d.version, at);
         }
         let mut scroll = std::mem::take(&mut state.tabs.tabs[tab_index].preview_scroll);
+        let paged = state.tabs.active == Some(tab_index)
+            && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ui.ctx())
+            && key_scroll(ui, &mut scroll);
         let hover = self.show_doc(
             ui,
             state,
@@ -3303,6 +3307,10 @@ impl MarkdownPreview {
             split && state.config.sync_scroll,
             None,
         );
+        if paged {
+            scroll.user_scrolled = true;
+            scroll.touched = true;
+        }
         if let Some(t) = state.tabs.tabs.get_mut(tab_index) {
             t.preview_scroll = scroll;
         }
@@ -4711,6 +4719,33 @@ type PluginCtx = (
     iron_sheets_app_core::plugins::ContextMenuItem,
     Option<String>,
 );
+
+const KEY_LINE: f32 = 40.0;
+
+fn key_scroll(ui: &egui::Ui, scroll: &mut PaneScroll) -> bool {
+    use egui::{Key, Modifiers};
+    let page = (scroll.viewport_h - KEY_LINE).max(KEY_LINE);
+    let steps = [
+        (Modifiers::NONE, Key::ArrowUp, -KEY_LINE),
+        (Modifiers::NONE, Key::ArrowDown, KEY_LINE),
+        (Modifiers::NONE, Key::PageUp, -page),
+        (Modifiers::SHIFT, Key::Space, -page),
+        (Modifiers::NONE, Key::PageDown, page),
+        (Modifiers::NONE, Key::Space, page),
+        (Modifiers::NONE, Key::Home, f32::NEG_INFINITY),
+        (Modifiers::NONE, Key::End, f32::INFINITY),
+    ];
+    let step = ui.input_mut(|i| {
+        steps
+            .into_iter()
+            .find(|(m, k, _)| i.modifiers == *m && i.consume_key(*m, *k))
+    });
+    let Some((.., dy)) = step else {
+        return false;
+    };
+    scroll.force = Some((scroll.offset + dy).clamp(0.0, scroll.max_offset()));
+    true
+}
 
 pub(crate) fn user_input(ctx: &egui::Context) -> bool {
     ctx.input(|i| {

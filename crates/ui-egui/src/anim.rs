@@ -164,6 +164,61 @@ pub fn icon_menu<R>(
     (resp, inner)
 }
 
+#[derive(Clone, Copy)]
+struct KeyMenu {
+    popup: Id,
+    at: egui::Pos2,
+    entry: Option<Id>,
+    pass: u64,
+}
+
+pub fn menu_key(resp: &egui::Response) -> bool {
+    resp.has_focus()
+        && resp.ctx.input(|i| {
+            i.key_pressed(egui::Key::Menu) || (i.modifiers.shift && i.key_pressed(egui::Key::F10))
+        })
+}
+
+pub fn open_by_key(resp: &egui::Response, at: egui::Pos2) {
+    let (ctx, popup) = (&resp.ctx, egui::Popup::default_response_id(resp));
+    resp.surrender_focus();
+    egui::Popup::open_id(ctx, popup);
+    let pass = ctx.cumulative_pass_nr();
+    let menu = KeyMenu {
+        popup,
+        at,
+        entry: None,
+        pass,
+    };
+    ctx.data_mut(|d| d.insert_temp(Id::NULL.with("key_menu"), menu));
+    ctx.request_repaint();
+}
+
+pub fn key_menu(resp: &egui::Response) -> Option<egui::Pos2> {
+    let (ctx, popup) = (&resp.ctx, egui::Popup::default_response_id(resp));
+    let id = Id::NULL.with("key_menu");
+    let mut menu = ctx
+        .data(|d| d.get_temp::<KeyMenu>(id))
+        .filter(|m| m.popup == popup)?;
+    let (pass, focused) = (ctx.cumulative_pass_nr(), ctx.memory(egui::Memory::focused));
+    let left = pass > menu.pass + 1 || resp.secondary_clicked();
+    if left || !egui::Popup::is_id_open(ctx, popup) {
+        ctx.data_mut(|d| d.remove::<KeyMenu>(id));
+        if !left && (focused.is_none() || focused == menu.entry) {
+            resp.request_focus();
+        }
+        return None;
+    }
+    if focused.is_some() {
+        menu.entry = focused;
+    } else if menu.entry.is_none() {
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::Down));
+    }
+    menu.pass = pass;
+    ctx.data_mut(|d| d.insert_temp(id, menu));
+    Some(menu.at)
+}
+
 pub fn context_menu(
     resp: &egui::Response,
     close: PopupCloseBehavior,
@@ -174,9 +229,14 @@ pub fn context_menu(
     } else {
         close
     };
-    egui::Popup::context_menu(resp)
-        .close_behavior(close)
-        .show(content);
+    if menu_key(resp) {
+        open_by_key(resp, resp.rect.left_bottom());
+    }
+    let mut menu = egui::Popup::context_menu(resp).close_behavior(close);
+    if let Some(at) = key_menu(resp) {
+        menu = menu.at_position(at);
+    }
+    menu.show(content);
 }
 
 pub fn popup_fade(ui: &Ui, id: Id) -> f32 {

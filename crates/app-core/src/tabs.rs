@@ -33,7 +33,7 @@ pub struct Tab {
     pub resync: bool,
     pub pending_cursor: Option<Range<usize>>,
     pub pending_line: Option<u32>,
-    pub pending_hit: Option<(u32, u32)>,
+    pub pending_hit: Option<(u32, String)>,
     pub hit: Option<HitMark>,
     #[cfg(feature = "pdf-view")]
     pub pending_pdf: Option<PdfTarget>,
@@ -74,14 +74,32 @@ pub struct HitMark {
     pub since: Option<f64>,
 }
 
-pub fn hit_range(text: &str, line: u32, col: u32, len: u32) -> Range<usize> {
+pub fn hit_range(text: &str, line: u32, col: u32, want: &str) -> Range<usize> {
     let ls = crate::command::nth_line_start(text, line);
     let le = text[ls..].find('\n').map_or(text.len(), |i| ls + i);
     let s = text[ls..le]
         .char_indices()
         .nth(col as usize)
         .map_or(le, |(i, _)| ls + i);
-    s..crate::editor::floor_boundary(text, (s + len as usize).min(le))
+    let r = s..crate::editor::floor_boundary(text, (s + want.len()).min(le));
+    if text[r.clone()] == *want {
+        return r;
+    }
+    nearest(text, line, col, want).map_or(r, |s| s..s + want.len())
+}
+
+fn nearest(text: &str, line: u32, col: u32, want: &str) -> Option<usize> {
+    let (mut from, mut l, mut c) = (0, 0u32, 0u32);
+    text.match_indices(want)
+        .map(|(at, _)| {
+            for ch in text[from..at].chars() {
+                (l, c) = if ch == '\n' { (l + 1, 0) } else { (l, c + 1) };
+            }
+            from = at;
+            ((l != line && c != col, l.abs_diff(line)), at)
+        })
+        .min()
+        .map(|(_, at)| at)
 }
 
 fn seed_for(id: u64) -> u64 {
@@ -414,6 +432,12 @@ impl Tabs {
             untitled_dir,
             ..Default::default()
         }
+    }
+
+    pub fn visits(&self, path: &Path) -> bool {
+        self.tabs
+            .iter()
+            .any(|t| t.path == path || t.history.iter().any(|h| h == path))
     }
 
     pub fn is_untitled(&self, path: &Path) -> bool {

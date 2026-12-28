@@ -2367,7 +2367,9 @@ fn jump(
         entry.view.gesture = None;
         a
     });
-    if top_level && !passive && (take_focus || *focused != Some((tab.id, tab.nav_gen))) {
+    if top_level && !passive && !ui.is_enabled() {
+        *focused = None;
+    } else if top_level && !passive && (take_focus || *focused != Some((tab.id, tab.nav_gen))) {
         if ui.memory(|m| m.allows_interaction(ui.layer_id())) {
             *focused = Some((tab.id, tab.nav_gen));
             ui.memory_mut(|m| m.request_focus(id));

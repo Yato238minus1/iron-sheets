@@ -428,3 +428,41 @@ fn hiding_a_terminal_releases_the_button_held_in_it() {
         t.contains("^[[<0;") && t.trim_end().ends_with('m')
     });
 }
+
+#[test]
+fn a_note_opened_from_the_palette_takes_the_keys_from_a_terminal_beside_it() {
+    let fx = Fx::new();
+    let long = fx.notes().join("Long.md");
+    std::fs::write(&long, "line\n\n".repeat(300)).expect("note");
+    let mut h = ready(&fx, "/bin/sh");
+    st(&mut h).config.default_view = iron_sheets_core::config::ViewMode::Preview;
+    st(&mut h).commands.push(Command::OpenPath {
+        path: fx.notes().join("Ideas.md"),
+        new_tab: false,
+        line: None,
+    });
+    settle(&mut h);
+    let note = active_tab(&mut h);
+    let term = open_terminal(&mut h);
+    split_off(st(&mut h), note);
+    settle(&mut h);
+    let i = st(&mut h).tabs.tabs.iter().position(|t| t.id == term);
+    st(&mut h)
+        .commands
+        .push(Command::ActivateTab(i.expect("tab")));
+    settle(&mut h);
+    let ctx = h.ctx.clone();
+    assert!(iron_sheets::terminal::focused(&ctx, st(&mut h)));
+    st(&mut h).commands.push(Command::QuickOpen);
+    settle(&mut h);
+    h.event(Event::Text("Long".into()));
+    settle(&mut h);
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    wait_background_idle(&mut h);
+    assert_eq!(st(&mut h).active_path(), Some(long));
+    h.key_press(Key::PageDown);
+    settle(&mut h);
+    let tab = st(&mut h).tabs.active_tab().expect("tab");
+    assert!(tab.preview_scroll.offset > 100.0, "PageDown scrolls");
+}
