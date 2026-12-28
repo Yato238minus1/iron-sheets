@@ -721,7 +721,7 @@ pub fn show_content(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     };
     let view = match kind {
-        FileKind::Image | FileKind::Pdf => ViewMode::Preview,
+        k if k.is_viewed() => ViewMode::Preview,
         FileKind::Other => ViewMode::Source,
         _ => state.tabs.tabs[i].view,
     };
@@ -1183,7 +1183,7 @@ pub fn show_passive(ui: &mut egui::Ui, state: &mut AppState, i: usize) {
     let preview_only = state
         .docs
         .get(&state.tabs.tabs[i].path)
-        .is_some_and(|d| matches!(d.kind, FileKind::Image | FileKind::Pdf));
+        .is_some_and(|d| d.kind.is_viewed());
     let n = state.commands.len();
     state.ui.editor.passive = true;
     match state.tabs.tabs[i].view {

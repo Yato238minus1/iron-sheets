@@ -126,6 +126,7 @@ pub struct TextBox {
     pub links: Vec<LinkSpan>,
     pub slots: Vec<Slot>,
     pub kbds: Vec<Kbd>,
+    pub objs: Vec<Range<usize>>,
 }
 
 #[derive(Debug, Clone)]
@@ -462,26 +463,6 @@ pub fn folds(doc: &Document, toggled: &rustc_hash::FxHashSet<u64>) -> Vec<Option
 
 pub fn fold_hidden(b: &Block, fold: Option<usize>) -> bool {
     fold.is_some_and(|k| b.containers.get(k).is_some_and(|c| !c.first))
-}
-
-pub fn alert_title(kind: &AlertKind, title: &Option<String>) -> String {
-    if let Some(t) = title.as_ref().filter(|t| !t.is_empty()) {
-        return t.clone();
-    }
-    let name = match kind {
-        AlertKind::Note => "Note",
-        AlertKind::Tip => "Tip",
-        AlertKind::Important => "Important",
-        AlertKind::Warning => "Warning",
-        AlertKind::Caution => "Caution",
-        AlertKind::Details => "Details",
-        AlertKind::Other(o) => o.as_str(),
-    };
-    let mut cs = name.chars();
-    match cs.next() {
-        Some(c) => c.to_uppercase().chain(cs).collect(),
-        None => String::new(),
-    }
 }
 
 fn heading_scale(level: u8) -> f32 {
@@ -946,6 +927,12 @@ fn build_text_with(
     let mut links: Vec<LinkSpan> = Vec::new();
     let mut slots: Vec<Slot> = Vec::new();
     let mut kbd_runs: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let mut objs: Vec<Range<usize>> = Vec::new();
+    let end_obj = |objs: &mut Vec<Range<usize>>, at: usize| {
+        if let Some(o) = objs.last_mut().filter(|o| o.end == usize::MAX) {
+            o.end = at;
+        }
+    };
     let mut oi = 0usize;
     let text = inl.text.as_str();
     let mut spans: &[Span] = &inl.spans;
@@ -992,6 +979,7 @@ fn build_text_with(
         let (start_chars, start_bytes) = (chars, job.text.len());
         let mut pos = s;
         while pos < e {
+            end_obj(&mut objs, chars);
             while oi < inl.objects.len() && (inl.objects[oi].at as usize) < pos {
                 oi += 1;
             }
@@ -1023,6 +1011,7 @@ fn build_text_with(
             let Some(ob) = obj else { break };
             pos = ob.at as usize + OBJ.len_utf8();
             oi += 1;
+            objs.push(chars..usize::MAX);
             let mut out = Out {
                 job: &mut job,
                 chars: &mut chars,
@@ -1100,6 +1089,7 @@ fn build_text_with(
                 }
             }
         }
+        end_obj(&mut objs, chars);
         if sp.style.contains(Style::KBD) && chars > start_chars {
             kbd_runs.push((start_bytes..job.text.len(), start_chars..chars));
         }
@@ -1158,6 +1148,7 @@ fn build_text_with(
         links,
         slots,
         kbds,
+        objs,
     }
 }
 
@@ -1597,7 +1588,10 @@ pub fn layout_block(env: &mut Env, b: &Block, width: f32, fold: Option<usize>) -
             };
             let tb = plain_text(
                 env,
-                &format!("{arrow}{}", alert_title(kind, title)),
+                &format!(
+                    "{arrow}{}",
+                    iron_sheets_md::to_html::alert_title(kind, title.as_deref())
+                ),
                 &TextOpts {
                     size: st.body_size,
                     bold: true,
@@ -3203,10 +3197,10 @@ pub fn gap_at(doc: &Document, i: usize, size: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn laid(texts: &[&str], edit: impl Fn(&mut Block)) -> Vec<(Block, BlockLayout)> {
+    pub fn laid(texts: &[&str], edit: impl Fn(&mut Block)) -> Vec<(Block, BlockLayout)> {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx, &crate::theme::FontChoice::default());
         ctx.run_ui(egui::RawInput::default(), |_| {})
@@ -3224,14 +3218,11 @@ mod tests {
         let docs = DocStore::new(PathBuf::new());
         let mut out = Vec::new();
         for t in texts {
-            let doc = iron_sheets_md::parse(t);
-            let Some(mut b) = doc
-                .blocks
-                .into_iter()
-                .find(|b| matches!(b.kind, BlockKind::Table { .. }))
-            else {
-                panic!("no table in {t}");
-            };
+            let mut found = iron_sheets_md::parse(t).blocks;
+            let at = found
+                .iter()
+                .position(|b| matches!(b.kind, BlockKind::Table { .. }));
+            let mut b = found.swap_remove(at.unwrap_or(0));
             edit(&mut b);
             let blocks = [b.clone()];
             let mut env = Env {

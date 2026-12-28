@@ -11,6 +11,8 @@ pub enum FileKind {
     Other,
     Svg,
     Html,
+    Sheet,
+    Document,
 }
 
 fn strip_excalidraw_md(name: &str) -> Option<&str> {
@@ -72,8 +74,19 @@ impl FileKind {
             b"svg" => FileKind::Image,
             #[cfg(feature = "pdf-view")]
             b"pdf" => FileKind::Pdf,
+            #[cfg(feature = "office")]
+            b"xlsx" | b"xlsm" | b"xls" | b"ods" => FileKind::Sheet,
+            #[cfg(feature = "office")]
+            b"docx" | b"odt" | b"pptx" => FileKind::Document,
             _ => FileKind::Other,
         }
+    }
+
+    pub fn is_viewed(self) -> bool {
+        matches!(
+            self,
+            FileKind::Image | FileKind::Pdf | FileKind::Sheet | FileKind::Document
+        )
     }
 
     pub fn is_note(self) -> bool {
@@ -172,6 +185,26 @@ mod tests {
             FileKind::Pdf
         );
         assert!(!FileKind::Pdf.is_note());
+    }
+
+    #[test]
+    fn office_kinds_need_the_feature() {
+        let on = cfg!(feature = "office");
+        let pick = |k| if on { k } else { FileKind::Other };
+        for (p, k) in [
+            ("a.XLSX", FileKind::Sheet),
+            ("a.xls", FileKind::Sheet),
+            ("a.ods", FileKind::Sheet),
+            ("a.docx", FileKind::Document),
+            ("a.odt", FileKind::Document),
+            ("a.pptx", FileKind::Document),
+            ("a.xlsb", FileKind::Other),
+            ("a.doc", FileKind::Other),
+        ] {
+            let got = FileKind::from_path(Path::new(p));
+            assert_eq!(got, if k == FileKind::Other { k } else { pick(k) }, "{p}");
+            assert_eq!(got.is_viewed(), got != FileKind::Other);
+        }
     }
 
     #[test]

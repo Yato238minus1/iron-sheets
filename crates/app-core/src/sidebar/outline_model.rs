@@ -61,7 +61,9 @@ impl OutlineModel {
         }
         let scan = match kind {
             FileKind::Typst => scan_typst(text),
-            FileKind::Image | FileKind::Pdf | FileKind::Svg | FileKind::Html => Default::default(),
+            FileKind::Image | FileKind::Pdf | FileKind::Svg | FileKind::Html | FileKind::Sheet => {
+                Default::default()
+            }
             FileKind::Excalidraw if !FileKind::is_excalidraw_md(path) => Default::default(),
             _ => scan_markdown(text),
         };

@@ -57,6 +57,8 @@ pub mod preview;
 pub mod regex_help;
 pub mod scrollsync_egui;
 pub mod settings;
+#[cfg(feature = "office")]
+pub mod sheet_view;
 pub mod sidebar;
 pub(crate) mod skeleton;
 pub mod state;

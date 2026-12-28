@@ -4,7 +4,7 @@ The README lists each cargo feature in one line. This page has the detail: what 
 
 ## Cargo features
 
-All on by default except `quotes`, `webview`, `collab`, `plugins` and the `opinionated` alias; `--no-default-features --features ui-egui,...` picks a subset. `scripts/check-features.sh` type-checks every feature alone and left out.
+All on by default except `quotes`, `webview`, `collab`, `plugins`, `office` and the `opinionated` alias; `--no-default-features --features ui-egui,...` picks a subset. `scripts/check-features.sh` type-checks every feature alone and left out.
 
 ### `ui-egui`
 
@@ -251,6 +251,23 @@ Setting "Typst embeds show" (Settings > Preview > Embeds & hover): Pages (defaul
 A page link copied from a `.typ` preview keeps the extension (`[[Doc.typ#page=3]]`) so it cannot resolve to a `Doc.md`; following it opens the note with its preview at that page.
 
 Without it: `.pdf` files are plain other files and open externally
+
+### `office`
+
+`.xlsx`, `.xlsm`, `.xls` and `.ods` open as a read-only grid: sheet tabs, only the visible cells are laid out, cell text as
+the spreadsheet shows it (number and date formats; `.ods` uses the stored text), selection with mouse, keyboard and
+the row and column headers, copy as tab-separated text. `.docx`, `.odt` and `.pptx` open in the Markdown preview (headings,
+bold, italic, strikethrough, lists, tables, links, pictures, footnotes), so find, zoom and copy with formatting work.
+Files load on a background thread and are never written; a damaged, encrypted or oversized file shows the error with
+"Open in default app". Decision and limits: [adr/core-office-files.md](adr/core-office-files.md),
+[issues/core-office-limits.md](issues/core-office-limits.md).
+
+Measured 2026-12-23 (`cargo test -p iron-sheets --features office --profile perf --test perf -- --nocapture --test-threads 1 office_perf`): a workbook with 400 000 rows and 8 columns
+(12.9 MB) is on screen after 2.4 s, worst frame while loading 1.6 ms; scrolling it takes 0.88 ms per frame (median, p99 1.2 ms);
+copying all 3.2 million cells takes 63 ms on the UI thread (27 MB of text). A document of 20 000 paragraphs converts in 48 ms.
+Binary size (release, Linux x86-64): 82 094 248 bytes without, 82 940 520 with `office` (+0.8 MiB).
+
+Without it: these files are plain other files and open externally
 
 ### `webview`
 
@@ -1280,3 +1297,16 @@ of 55 tabs with 30 history entries each, 49 KB):
 
 Another window that holds the save lock delays a save by its own save time, at most 2 s. The search for unused untitled
 notes starts after frame 3 on its own thread.
+
+### Copy with formatting (2026-12-23)
+
+Copy in the Markdown preview puts HTML next to the plain text, pictures, diagrams and formulas embedded as `data:` URLs;
+"Copy note as rich text" (palette `edit.copy_rich`) does it for the whole note. Decision:
+[adr/ui-rich-copy.md](adr/ui-rich-copy.md), limits: [issues/uiegui-rich-copy-limits.md](issues/uiegui-rich-copy-limits.md).
+
+Measured (same command with `rich_perf`): a note of 381 KB with 200 formulas and 10 photos. The frame that copies takes
+0.40 ms, the worst frame while the copy is built 1.1 ms (idle 0.49 ms). The plain text is there at once, the HTML after
+1.5 s: 4.1 MB with all ten photos (3000 x 2000 with gradient and grain, half JPEG, half opaque PNG, scaled to 1600 px),
+within the 11 MiB for X11; Wayland and Windows allow 32 MiB. A note with 1 400 different formulas took 9.4 s in the
+background: each is rendered at print colour and size once.
+What a program makes of the pasted HTML is its own matter; no word processor or mail program has been tried yet.

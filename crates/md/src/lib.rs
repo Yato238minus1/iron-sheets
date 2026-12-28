@@ -30,6 +30,7 @@ pub mod parse;
 mod sections;
 mod spaced;
 pub mod table;
+pub mod to_html;
 pub mod typst_out;
 
 pub use edit::*;

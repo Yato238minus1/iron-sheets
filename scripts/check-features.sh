@@ -5,7 +5,7 @@
 # CARGO picks the cargo command (default `cargo`, e.g. CARGO=target/agents/mcargo); CARGO_TARGET_DIR passes through.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ALL=typst,pdf,typst-packages,font-lilex,kanban,git,excalidraw,pdf-view,calendar,mermaid,d2,codehl,wayland,x11,accesskit,image-extra,system-fonts,spell,spell-download,updater,remote-images,quotes,webview,collab,plugins,terminal,i18n,graph,svg
+ALL=typst,pdf,typst-packages,font-lilex,kanban,git,excalidraw,pdf-view,office,calendar,mermaid,d2,codehl,wayland,x11,accesskit,image-extra,system-fonts,spell,spell-download,updater,remote-images,quotes,webview,collab,plugins,terminal,i18n,graph,svg
 cargo=${CARGO:-cargo}
 features=("$@")
 [ $# -gt 0 ] || IFS=, read -ra features <<<"$ALL"

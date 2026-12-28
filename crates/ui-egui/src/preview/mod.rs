@@ -167,7 +167,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
         return;
     }
     match kind {
-        FileKind::Markdown => {
+        FileKind::Markdown | FileKind::Document => {
             let mut feats = std::mem::take(&mut state.ui.editor_features);
             let find = feats.preview_find(ui, state, tab_index);
             state.ui.editor_features = feats;
@@ -214,6 +214,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, tab_index: usize) {
             p.show_html(ui, state, tab_index);
             state.ui.md_preview = p;
         }
+        #[cfg(feature = "office")]
+        FileKind::Sheet => {
+            let mut p = std::mem::take(&mut state.ui.sheets);
+            p.show(ui, state, tab_index);
+            state.ui.sheets = p;
+        }
+        #[cfg(not(feature = "office"))]
+        FileKind::Sheet => {}
         FileKind::Other => {}
     }
 }

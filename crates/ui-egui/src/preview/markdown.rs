@@ -61,6 +61,8 @@ mod plugin_decos;
 #[path = "md/remote.rs"]
 #[cfg_attr(not(feature = "remote-images"), allow(dead_code))]
 pub(crate) mod remote;
+#[path = "md/rich.rs"]
+pub mod rich;
 #[path = "md/select.rs"]
 mod select;
 pub(crate) use select::{find_text, match_block};
@@ -436,6 +438,7 @@ pub struct MarkdownPreview {
     find_cache: FindCache,
     find_follow: Option<(usize, u8)>,
     html: FxHashMap<PathBuf, html_file::Conv>,
+    pub rich: rich::RichCopy,
     #[cfg(feature = "plugins")]
     pub plugin_snap: Option<crate::editor::PluginEditorSnap>,
     #[cfg(feature = "plugins")]
@@ -2948,6 +2951,21 @@ fn paint_embed(ui: &mut egui::Ui, pc: &mut Pc, e: &EmbedLayout, frame: Rect, id:
     pc.seg_off = base;
 }
 
+#[cfg(feature = "remote-images")]
+fn remote_files(state: &AppState) -> rich::Remote {
+    use iron_sheets_app_core::remote_images::RemoteImage;
+    let images = state.remote_images.clone();
+    Box::new(move |url| match images.get(url.trim())? {
+        RemoteImage::Ready(p) => Some(p),
+        _ => None,
+    })
+}
+
+#[cfg(not(feature = "remote-images"))]
+fn remote_files(_: &AppState) -> rich::Remote {
+    Box::new(|_| None)
+}
+
 impl MarkdownPreview {
     #[cfg(feature = "collab")]
     fn peer_marks(
@@ -3395,6 +3413,8 @@ impl MarkdownPreview {
         let docs = &state.docs;
         let config = &state.config;
         let math = &state.math;
+        let state_math = math;
+        let remote = remote_files(state);
         let style = &state.ui.theme.preview;
         #[cfg(feature = "pdf-view")]
         let pdf = &mut state.ui.pdf_preview;
@@ -3519,6 +3539,15 @@ impl MarkdownPreview {
         if popup.is_some() {
             self.show_viewers(&ctx, state.config_gen, &mut out.cmds);
         }
+        if let Some((sel, plain, layouts)) = out.copied.take() {
+            let tools = self.rich_tools(state_math, config, &index, &path, remote);
+            let source = rich::Source::Selection {
+                doc: docp.clone(),
+                sel,
+                layouts,
+            };
+            self.rich.start(&ctx, source, plain, tools);
+        }
         if let Some(h) = out.toggled {
             let top = docp.blocks.iter().any(|b| {
                 callout_key(b) == h
@@ -3583,6 +3612,42 @@ impl MarkdownPreview {
             }
         }
         out.hover
+    }
+
+    fn rich_tools(
+        &self,
+        math: &Arc<dyn crate::services::MathRenderer>,
+        config: &iron_sheets_core::config::AppConfig,
+        index: &Arc<parking_lot::RwLock<iron_sheets_core::index::Index>>,
+        note: &Path,
+        remote: rich::Remote,
+    ) -> rich::Tools {
+        rich::Tools {
+            note: note.to_path_buf(),
+            index: index.clone(),
+            math: config.math_in_markdown.then(|| math.clone()),
+            hl: self.core.hl.clone(),
+            diagrams: mermaid::Kinds::of(config),
+            remote,
+            soft_breaks: config.preview_soft_breaks,
+        }
+    }
+
+    pub fn copy_note(&mut self, ctx: &Context, state: &AppState, path: &Path) -> bool {
+        let doc = state.docs.get(path);
+        let Some(d) = doc.filter(|d| !d.text.trim().is_empty()) else {
+            return false;
+        };
+        let tools = self.rich_tools(
+            &state.math,
+            &state.config,
+            &state.indexer.index(),
+            path,
+            remote_files(state),
+        );
+        self.rich
+            .start(ctx, rich::Source::Note, d.text.clone(), tools);
+        true
     }
 
     fn begin_frame(&mut self, ctx: &Context, state: &AppState) -> bool {
@@ -3886,6 +3951,7 @@ impl MarkdownPreview {
             toggled,
             opened,
             open_diagram,
+            copied: copied_sel,
             ..
         } = &mut out;
         scroll_pane(ui, (tab_id, "md_preview"), scroll, |ui| {
@@ -4181,7 +4247,7 @@ impl MarkdownPreview {
                         .map(|e| e.layout.clone())
                 })
             };
-            copy_menu(
+            let picked = copy_menu(
                 ui,
                 &bg,
                 sel,
@@ -4193,6 +4259,14 @@ impl MarkdownPreview {
                 (host, &mut plugin_click),
                 sel_text,
             );
+            *copied_sel = picked.map(|(s, plain)| {
+                let l = rich::layouts(docp, &s, |i| {
+                    lcache
+                        .get(&block_key(embeds, hold, geom, folds, docp, i))
+                        .map(|e| e.layout.clone())
+                });
+                (s, plain, l)
+            });
         });
         #[cfg(feature = "plugins")]
         if own {
@@ -4405,6 +4479,7 @@ struct Painted {
     toggled: Option<u64>,
     opened: Option<(PathBuf, bool)>,
     open_diagram: Option<(u64, bool)>,
+    copied: Option<(Sel, String, FxHashMap<usize, Arc<BlockLayout>>)>,
     #[cfg(feature = "plugins")]
     plugin_ctx: Option<PluginCtx>,
 }
@@ -4504,7 +4579,7 @@ fn copy_menu(
         &mut Option<PluginCtx>,
     ),
     text: impl Fn(&Sel) -> String,
-) {
+) -> Option<(Sel, String)> {
     let has_sel = sel.is_some_and(|s| s.anchor != s.cursor);
     let mut menu_copy = false;
     crate::anim::context_menu(bg, egui::PopupCloseBehavior::CloseOnClick, |ui| {
@@ -4540,9 +4615,7 @@ fn copy_menu(
     if copy {
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
     }
-    if let Some(s) = sel.filter(|_| copy || menu_copy) {
-        ui.ctx().copy_text(text(&s));
-    }
+    sel.filter(|_| copy || menu_copy).map(|s| (s, text(&s)))
 }
 
 fn stale_badge(ui: &mut egui::Ui, ctx: &Context, dv: &DocView, pane_rect: Rect) {

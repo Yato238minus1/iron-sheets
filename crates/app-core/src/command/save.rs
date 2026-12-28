@@ -107,10 +107,12 @@ pub(super) fn save_one_parts(state: &mut CoreMut<'_>, p: PathBuf) {
             path: p,
             after: AfterSave::Nothing,
         });
-    } else if state.docs.get(&p).is_some_and(|d| d.read_only) {
-        state
-            .status
-            .error(tr("This file was opened read-only (invalid UTF-8)"));
+    } else if let Some(d) = state.docs.get(&p).filter(|d| d.read_only) {
+        state.status.error(if d.kind.is_viewed() {
+            tr("This file cannot be written back")
+        } else {
+            tr("This file was opened read-only (invalid UTF-8)")
+        });
     } else {
         if let Some(d) = state.docs.get_mut(&p) {
             d.mark_unsaved_if_clean_when_deleted();
@@ -587,13 +589,7 @@ pub(super) fn reload(state: &mut CoreMut<'_>, p: PathBuf) {
 
 pub(super) fn save_again(state: &mut CoreMut<'_>, p: &Path) {
     match state.docs.get_mut(p) {
-        Some(d)
-            if d.read_only
-                || matches!(
-                    d.kind,
-                    iron_sheets_core::FileKind::Image | iron_sheets_core::FileKind::Pdf
-                ) =>
-        {
+        Some(d) if d.read_only || d.kind.is_viewed() => {
             state.status.error(tr("This file cannot be written back"));
         }
         Some(d) => {

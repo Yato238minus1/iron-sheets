@@ -225,7 +225,7 @@ fn snapshot(ix: &Index, opts: &CandOpts) -> Vec<RawCand> {
                 .filter(|f| {
                     matches!(
                         FileKind::from_path(f.path),
-                        FileKind::Other | FileKind::Html
+                        FileKind::Other | FileKind::Html | FileKind::Sheet | FileKind::Document
                     ) && !hidden.matches_within(f.rel)
                 })
                 .map(|f| RawCand {

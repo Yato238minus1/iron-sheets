@@ -62,6 +62,7 @@ pub fn label_box(ctx: &Context, l: &Label, scale: f32) -> (Pos2, TextBox) {
             links: links.collect(),
             slots: vec![],
             kbds: vec![],
+            objs: vec![],
         },
     )
 }

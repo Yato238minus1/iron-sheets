@@ -2996,6 +2996,28 @@ offers-to-move-untitled-notes-to = Bietet an, unbenannte Notizen, die so lange n
 select-folder = Ordner auswählen
 unsaved-changes = Nicht gespeicherte Änderungen
 name-second-window = { $name } (zweites Fenster)
+copy-note-as-rich-text = Notiz formatiert kopieren
+the-file-is-damaged-error = Die Datei ist beschädigt: { $error }
+the-file-is-password-protected = Die Datei ist mit einem Passwort geschützt
+the-file-is-too-large-to = Die Datei ist zu groß, um sie hier anzuzeigen
+copied = Kopiert
+copied-without-formatting-error = Ohne Formatierung kopiert: { $error }
+copying-with-formatting-and-images = Kopiere mit Formatierung und Bildern …
+n-sheets =
+    { $n ->
+        [one] { $n } Tabellenblatt
+       *[other] { $n } Tabellenblätter
+    }
+spreadsheet = Tabelle
+this-sheet-is-empty = Dieses Blatt ist leer
+too-many-cells-the-rest-is = Zu viele Zellen: der Rest wird nicht angezeigt
+the-selection-is-too-large-to = Die Auswahl ist zu groß zum Kopieren
+nothing-to-copy-the-note-is = Nichts zu kopieren: die Notiz ist leer
+copied-n-pictures-left-out =
+    { $n ->
+        [one] Kopiert, { $n } Bild ausgelassen
+       *[other] Kopiert, { $n } Bilder ausgelassen
+    }
 
 ## crates/app-core/src/collab/session/blobs.rs
 
@@ -3042,3 +3064,6 @@ the-host-sends-files-faster-than = der Host sendet Dateien schneller, als dieser
 you-changed-this-file-so-the = die Datei wurde hier geändert, die Fassung des Hosts wird nicht übernommen
 sharing-a-folder-also-sends-the = Beim Teilen eines Ordners werden auch die Bilder und PDFs darin und in Unterordnern gesendet
 it-is-shared-live-stop-sharing = es wird gerade live geteilt, zuerst die Freigabe beenden
+too-large-for-this-clipboard = zu groß für diese Zwischenablage
+the-clipboard-thread-stopped = die Zwischenablage antwortet nicht mehr
+the-clipboard-cannot-be-read = die Zwischenablage lässt sich nicht lesen

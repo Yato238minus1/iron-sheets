@@ -70,6 +70,7 @@ const EDIT: &[E] = &[
     Sep,
     C("edit.cut"),
     C("edit.copy"),
+    C("edit.copy_rich"),
     C("edit.paste"),
     C("edit.select_all"),
     Sep,

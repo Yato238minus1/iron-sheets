@@ -194,6 +194,7 @@ pub enum Command {
         copy: Option<bool>,
     },
     CopyAsFile(PathBuf),
+    CopyRich,
     RevealInFileManager(PathBuf),
     RevealInTree(PathBuf),
     ShowOnlyFolder(PathBuf),
@@ -427,7 +428,7 @@ fn active_real(s: &Tabs) -> Option<PathBuf> {
 
 fn active_text(s: &Tabs) -> Option<PathBuf> {
     s.active_path()
-        .filter(|p| !matches!(FileKind::from_path(p), FileKind::Image | FileKind::Pdf))
+        .filter(|p| !FileKind::from_path(p).is_viewed())
         .map(Path::to_path_buf)
 }
 
@@ -845,6 +846,16 @@ static COMMANDS: &[CommandInfo] = &[
         Some("Edit"),
         None,
         |s| s.active_path().map(|_| Command::EditMenu(EditMenuOp::Copy))
+    ),
+    cmd!(
+        "edit.copy_rich",
+        crate::tr_noop!("Copy note as rich text"),
+        Some("Edit"),
+        None,
+        |s| s
+            .active_path()
+            .filter(|p| FileKind::from_path(p) == FileKind::Markdown)
+            .map(|_| Command::CopyRich)
     ),
     cmd!(
         "edit.paste",
@@ -1799,6 +1810,7 @@ fn execute_inner(
         | Command::ExportPdf
         | Command::Export
         | Command::CopyAsFile(_)
+        | Command::CopyRich
         | Command::RegexHelp
         | Command::Dock(_)) => Some(c),
         #[cfg(feature = "collab")]

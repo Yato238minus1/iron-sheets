@@ -277,7 +277,7 @@ pub struct AppState<U = ()> {
     pub dialogs: Dialogs,
     pub sidebar_view: SidebarView,
     pub perf: Perf,
-    pub math: Box<dyn MathRenderer>,
+    pub math: Arc<dyn MathRenderer>,
     #[cfg(feature = "typst")]
     pub typst: Arc<iron_sheets_typst::Engine>,
     pub keymap: crate::keymap::Keymap,
@@ -694,7 +694,7 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) dialogs: &'a mut Dialogs,
     pub(crate) sidebar_view: &'a mut SidebarView,
     pub(crate) perf: &'a mut Perf,
-    pub(crate) math: &'a mut dyn MathRenderer,
+    pub(crate) math: &'a dyn MathRenderer,
     pub(crate) keymap: &'a mut crate::keymap::Keymap,
     pub(crate) settings: &'a mut SettingsUi,
     pub(crate) palette: &'a mut PaletteModel,
@@ -845,9 +845,9 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         sidebar_view: SidebarView::Files,
         perf,
         #[cfg(feature = "typst")]
-        math: Box::new(crate::services::TypstMath::new(typst.clone())),
+        math: Arc::new(crate::services::TypstMath::new(typst.clone())),
         #[cfg(not(feature = "typst"))]
-        math: Box::new(NoMath),
+        math: Arc::new(NoMath),
         #[cfg(feature = "typst")]
         typst,
         keymap: crate::keymap::Keymap::defaults(),
@@ -1168,7 +1168,7 @@ fn default_view_for_cfg(config: &AppConfig, path: &Path, untitled: bool) -> View
         v => v,
     };
     match iron_sheets_core::FileKind::from_path(path) {
-        Image | Excalidraw | Pdf => ViewMode::Preview,
+        Image | Excalidraw | Pdf | Sheet | Document => ViewMode::Preview,
         Svg => ViewMode::Split,
         Other => ViewMode::Source,
         k @ (Markdown | Typst | Html) => config.view_for(k, want),
@@ -1701,7 +1701,7 @@ impl<U> AppState<U> {
             dialogs: &mut self.dialogs,
             sidebar_view: &mut self.sidebar_view,
             perf: &mut self.perf,
-            math: &mut *self.math,
+            math: &*self.math,
             keymap: &mut self.keymap,
             settings: &mut self.settings,
             palette: &mut self.palette,

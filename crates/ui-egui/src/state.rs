@@ -80,6 +80,8 @@ pub struct EguiUi {
     pub excalidraw_preview: ExcalidrawPreview,
     #[cfg(all(feature = "excalidraw", feature = "typst"))]
     pub to_math: crate::to_math::ToMath,
+    #[cfg(feature = "office")]
+    pub sheets: crate::sheet_view::Sheets,
     #[cfg(feature = "pdf-view")]
     pub pdf_preview: crate::pdf::PdfPreview,
     pub dock: crate::dock::Dock,

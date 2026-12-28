@@ -376,6 +376,8 @@ impl App {
         Self::poll_background(&mut self.state, &ctx);
         let root_focused = self.window_input(&ctx);
         Self::poll_modules(&mut self.state, &ctx);
+        let st = &mut self.state;
+        st.ui.md_preview.rich.poll(&ctx, &mut st.status);
         self.run_commands(&ctx);
         #[cfg(feature = "remote-images")]
         {
@@ -614,6 +616,8 @@ impl App {
             st.ui.pdf_preview.professional = st.config.professional;
             st.ui.pdf_preview.poll(ctx);
         }
+        #[cfg(feature = "office")]
+        st.ui.sheets.poll(&st.docs, &mut st.tabs, &mut st.status);
         if st.modules.any() {
             iron_sheets_app_core::vlinks::feed(st);
             let doc = st
@@ -719,6 +723,16 @@ impl App {
                 }
                 if let Command::EditMenu(op) = c {
                     crate::menu::edit_menu(ctx, st, op);
+                    continue;
+                }
+                if matches!(c, Command::CopyRich) {
+                    if let Some(p) = st.tabs.active_path().map(std::path::Path::to_path_buf) {
+                        let mut preview = std::mem::take(&mut st.ui.md_preview);
+                        if !preview.copy_note(ctx, st, &p) {
+                            st.status.info(tr("Nothing to copy: the note is empty"));
+                        }
+                        st.ui.md_preview = preview;
+                    }
                     continue;
                 }
                 command::execute(st, &mut platform, c);
@@ -1697,6 +1711,10 @@ pub fn run(args: RunArgs) -> RunResult {
             iron_sheets_app_core::keys::set_key_labels(crate::keys_egui::layout_labels());
             app.state.keymap.relabel();
             app.state.ui.editor.clip_html = Some(crate::os_clip::html);
+            app.state.ui.md_preview.rich.sink = Some(crate::preview::markdown::rich::Sink {
+                room: crate::os_clip::rich_room,
+                upgrade: std::sync::Arc::new(crate::os_clip::copy_rich),
+            });
             app.bench = bench;
             app.bench_full = bench_full;
             app.screenshot = screenshot;
