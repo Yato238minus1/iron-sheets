@@ -1211,7 +1211,16 @@ Nothing on the frame path changed beyond one config read per frame, so no timing
 |a file appears outside, 4,900 marked|612 (571-620)|5.2 (4.9-5.9)|
 |every frame, 4,900 marked (median frame)|7.1 (7.1-7.1)|0.27 (0.26-0.27)|
 
-The marks are a list with a set of its paths (`tree_select::Marks`), and a group move reveals only its last item. What is left of the last two long frames: [issues/appcore-trash-thread-per-file.md](issues/appcore-trash-thread-per-file.md).
+The marks are a list with a set of its paths (`tree_select::Marks`), and a group move reveals only its last item.
+
+Then the file work itself was cut up, same test, five interleaved runs, load below 2, median (range) in ms:
+
+|1,000 files|longest frame before|after|all done before|after|
+|-|-|-|-|-|
+|move to another folder|106 (104-112)|15 (14-18)|131 (128-137)|89 (83-92)|
+|to the trash|35 (33-41)|9 (7-11)|50 (46-54)|157 (152-194)|
+
+A group move renames for at most 8 ms per frame (`move_some`); most of the old frame was not the renames but a copy of the whole list per file. The trash has one thread per batch instead of one per file (`start_trash`), so all files take longer and no frame does. Why the renames are not on a worker: [adr/appcore-sidebar-models.md](adr/appcore-sidebar-models.md). Limits: [issues/appcore-group-move-limits.md](issues/appcore-group-move-limits.md). Tests: `sidebar::moves::group_tests::*`.
 
 ### Quick search (Ctrl+Alt+O)
 
@@ -1588,6 +1597,12 @@ What a new user meets, played headless in English and German: [guide.md](guide.m
 - Known file errors are shown in plain, translated words (`command::error_text`); others keep the text of the system.
 - The workspace search runs again when the folders of the workspace change: what is
   indexed is searched at once, and once more when the new folder is indexed; the selected hit stays selected.
+- While the workspace search is shown, its results follow the notes (`SearchModel::refresh`): 500 ms after the last change,
+  typed text included, the search runs again on its thread and the new results replace the old ones in one step.
+  A key typed beside 5,000 results in 17,014 notes, median of 120 (range of five interleaved runs, load below 1.2, `big_search_typing`):
+  before 0.51 ms (0.50-0.52), after 0.52 (0.50-0.53) with pauses in which a search starts; the frame that swaps 5,000 results
+  takes 2.7 ms (2.6-2.9). A hidden panel searches nothing.
+  Tests: kittest `search_fresh::*`.
 
 ## An everyday session
 

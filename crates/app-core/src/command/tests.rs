@@ -4693,7 +4693,11 @@ fn a_group_move_reveals_the_last_item_that_moved() {
 fn run_moves(st: &mut AppState, moves: Vec<Command>) {
     st.commands.extend(moves);
     let t = std::time::Instant::now();
-    while !st.commands.is_empty() || !st.after_saves.is_empty() || st.copies.relinking() {
+    while !st.commands.is_empty()
+        || !st.after_saves.is_empty()
+        || st.copies.relinking()
+        || st.copies.moving > 0
+    {
         assert!(t.elapsed() < std::time::Duration::from_secs(20));
         run_queued(st);
         crate::sidebar::moves::poll(st);

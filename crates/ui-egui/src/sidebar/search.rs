@@ -98,9 +98,23 @@ impl SearchPanel {
         if let Some(d) = self.model.schedule(state, run_now, Instant::now()) {
             ctx.request_repaint_after(d);
         }
+        if let Some(d) = self.model.refresh(state, Instant::now()) {
+            ctx.request_repaint_after(d);
+        }
         let was = self.model.selected();
+        let rev = self.model.rev();
+        let top = Some((self.scroll_y / self.row_h.max(ROW_H)) as usize);
+        let top = top
+            .filter(|&t| t > 0)
+            .and_then(|t| Some((t, self.model.place(t)?)));
         self.model.poll(&state.workspace.roots);
         let now = self.model.selected();
+        if let Some((old, place)) = top.filter(|_| self.model.rev() != rev)
+            && let Some(new) = self.model.find(&place).filter(|&new| new != old)
+        {
+            self.scroll_y += (new as f32 - old as f32) * self.row_h;
+            self.scroll_to = Some(self.scroll_y);
+        }
         if self.keyboard_on_row && now != was {
             self.pending_focus_row = now;
         }

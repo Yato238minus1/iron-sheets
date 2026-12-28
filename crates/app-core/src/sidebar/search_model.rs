@@ -12,6 +12,22 @@ use std::time::{Duration, Instant};
 
 pub const MAX_HITS: usize = 5000;
 pub const DEBOUNCE: Duration = Duration::from_millis(150);
+pub const REFRESH: Duration = Duration::from_millis(500);
+const BUSY: Duration = Duration::from_millis(50);
+
+type Seen = (u64, u64);
+
+pub struct Place {
+    row: usize,
+    path: Arc<Path>,
+    hit: Option<(usize, String)>,
+}
+
+fn seen_now(indexer: &Indexer, docs: &DocStore) -> Option<Seen> {
+    let unsaved = docs.iter().filter(|d| d.is_dirty());
+    let typed = unsaved.map(|d| d.version).fold(0, u64::wrapping_add);
+    Some((indexer.index().try_read()?.changes(), typed))
+}
 
 pub struct Group {
     pub path: Arc<Path>,
@@ -57,7 +73,8 @@ pub struct SearchModel {
     pending_after_scan: bool,
     after_scan: bool,
     again: bool,
-    keep: Option<(Arc<Path>, Option<usize>)>,
+    seen: Option<Seen>,
+    changed: Option<(Seen, Instant)>,
     pending_handle: Option<(IndexHandle, Arc<dyn Fn() + Send + Sync>)>,
     pending_open: OpenTexts,
     groups: Vec<Group>,
@@ -116,7 +133,6 @@ impl SearchModel {
     }
 
     pub fn set_selected(&mut self, row: Option<usize>) {
-        self.keep = None;
         self.sel = row;
     }
 
@@ -129,7 +145,6 @@ impl SearchModel {
         self.finished = false;
         self.sel = None;
         self.again = false;
-        self.keep = None;
         self.rev += 1;
     }
 
@@ -149,6 +164,7 @@ impl SearchModel {
     fn start_parts(&mut self, waker: &Arc<dyn Waker>, indexer: &Indexer, docs: &DocStore) {
         let w = waker.clone();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w.wake());
+        self.seen = seen_now(indexer, docs);
         let ix_arc = indexer.index();
         let scanning = indexer.status().scanning;
         let open: OpenTexts = docs
@@ -275,6 +291,62 @@ impl SearchModel {
         None
     }
 
+    pub fn refresh<U>(&mut self, state: &AppState<U>, now: Instant) -> Option<Duration> {
+        let done = self.finished && self.error.is_none() && !self.query.is_empty();
+        if !done || self.pending_since.is_some() || self.pending_after_scan || self.after_scan {
+            return None;
+        }
+        let seen = seen_now(&state.indexer, &state.docs).filter(|_| state.indexer.idle());
+        let Some(seen) = seen else {
+            return Some(BUSY);
+        };
+        if self.seen == Some(seen) {
+            self.changed = None;
+            return None;
+        }
+        let since = match self.changed {
+            Some((s, since)) if s == seen => since,
+            _ => now,
+        };
+        self.changed = Some((seen, since));
+        let left = REFRESH.saturating_sub(now.saturating_duration_since(since));
+        if !left.is_zero() {
+            return Some(left);
+        }
+        self.again = true;
+        self.start(state);
+        None
+    }
+
+    pub fn place(&self, row: usize) -> Option<Place> {
+        let (g, hit) = match *self.rows.get(row)? {
+            SearchRow::File(g) => (g, None),
+            SearchRow::Hit(g, h) => (g, Some((h, self.groups[g].hits[h].line_text.clone()))),
+        };
+        let path = self.groups[g].path.clone();
+        Some(Place { row, path, hit })
+    }
+
+    pub fn find(&self, place: &Place) -> Option<usize> {
+        let g = *self.index.get(&place.path)?;
+        let file = self.rows.iter().position(|r| *r == SearchRow::File(g))?;
+        let Some((h, line)) = &place.hit else {
+            return Some(file);
+        };
+        let hits = &self.groups[g].hits;
+        let same = (0..hits.len()).filter(|&i| hits[i].line_text == *line);
+        let hit = same.min_by_key(|i| i.abs_diff(*h));
+        Some(file + 1 + hit.unwrap_or_else(|| (*h).min(hits.len() - 1)))
+    }
+
+    fn nearest_hit(&self, row: usize) -> Option<usize> {
+        let row = row.min(self.rows.len());
+        let is_hit = |i: &usize| matches!(self.rows[*i], SearchRow::Hit(..));
+        (row..self.rows.len())
+            .find(is_hit)
+            .or_else(|| (0..row).rev().find(is_hit))
+    }
+
     pub fn poll(&mut self, roots: &[PathBuf]) {
         if self.pending_after_scan && self.job.is_none() {
             if let Some((handle, notify)) = self.pending_handle.clone() {
@@ -292,6 +364,9 @@ impl SearchModel {
         }
         let Some(job) = &self.job else { return };
         let done = job.finished();
+        if self.again && !done {
+            return;
+        }
         if let Some(e) = job.failed().filter(|_| done) {
             self.error = Some(match e {
                 JobError::Regex(e) => {
@@ -302,18 +377,12 @@ impl SearchModel {
         }
         let new = job.poll();
         let changed = !new.is_empty();
-        let finishing = done && (self.again || self.keep.is_some());
+        let finishing = self.again;
         self.finished |= done;
         if !changed && !finishing {
             return;
         }
-        let sel = self.keep.take().or_else(|| {
-            let row = self.rows.get(self.sel?)?;
-            Some(match *row {
-                SearchRow::File(g) => (self.groups[g].path.clone(), None),
-                SearchRow::Hit(g, h) => (self.groups[g].path.clone(), Some(h)),
-            })
-        });
+        let sel = self.sel.and_then(|row| self.place(row));
         if self.again {
             let job = self.job.take();
             self.clear();
@@ -334,18 +403,10 @@ impl SearchModel {
         }
         self.rev += 1;
         self.rebuild();
-        if let Some((path, h)) = sel {
-            let row = self.index.get(&path).map(|&g| match h {
-                Some(h) => SearchRow::Hit(g, h),
-                None => SearchRow::File(g),
-            });
-            self.sel = row.and_then(|want| self.rows.iter().position(|r| *r == want));
-            if self.sel.is_none() && !done {
-                self.keep = Some((path, h));
-            }
-        }
-        if (first_rows || finishing) && self.sel.is_none() && self.keep.is_none() {
-            self.sel = (self.rows.iter()).position(|r| matches!(r, SearchRow::Hit(..)));
+        if let Some(place) = sel {
+            self.sel = self.find(&place).or_else(|| self.nearest_hit(place.row));
+        } else if first_rows || finishing {
+            self.sel = self.nearest_hit(0);
         }
     }
 
@@ -459,7 +520,7 @@ impl SearchModel {
             "...".into()
         } else if self.pending_after_scan {
             tr("indexing workspace...").into()
-        } else if self.total == 0 && self.finished {
+        } else if self.total == 0 && (self.finished || self.again) {
             fill(tr("No results for '{query}'"), &[("query", &self.query)])
         } else {
             let mut s = fill(
@@ -475,7 +536,7 @@ impl SearchModel {
                     &[("n", &self.limit().to_string())],
                 ));
             }
-            if !self.finished {
+            if !self.finished && !self.again {
                 s.push_str(tr(", searching..."));
             }
             s

@@ -50,6 +50,9 @@ pub struct CopyJobs {
     pub(super) leave: bool,
     pub(crate) failed: Option<String>,
     pub(crate) moving: usize,
+    pub(crate) group: Option<crate::sidebar::moves::Running>,
+    pub(crate) trash: Option<Sender<PathBuf>>,
+    pub(crate) trashing: rustc_hash::FxHashSet<PathBuf>,
 }
 
 impl Default for CopyJobs {
@@ -71,6 +74,9 @@ impl Default for CopyJobs {
             leave: false,
             failed: None,
             moving: 0,
+            group: None,
+            trash: None,
+            trashing: Default::default(),
         }
     }
 }
@@ -102,6 +108,13 @@ impl CopyJobs {
             let total = self.total.load(Ordering::Relaxed).max(1);
             let pct = (self.done.load(Ordering::Relaxed).min(total) * 100 / total).to_string();
             return Some(fill(tr("Copying files… {percent}%"), &[("percent", &pct)]));
+        }
+        let left = |text, n: usize| Some(fill(text, &[("n", &n.to_string())]));
+        if let Some(group) = &self.group {
+            return left(tr("Moving files… {n} left"), group.left());
+        }
+        if self.trashing.len() > 1 {
+            return left(tr("Moving to the trash… {n} left"), self.trashing.len());
         }
         let left = self.links_left.load(Ordering::Relaxed);
         self.relinking().then(|| {
@@ -237,7 +250,7 @@ pub fn finish_jobs<U>(state: &mut AppState<U>) {
 
 fn working(state: &CoreMut<'_>) -> bool {
     let jobs = &*state.copies;
-    let moving = jobs.relinking() || jobs.moving > 0;
+    let moving = jobs.relinking() || jobs.moving > 0 || *state.pending_trash > 0;
     !jobs.leave && (jobs.busy() || moving || state.journal.restoring > 0)
 }
 
@@ -251,7 +264,11 @@ fn jobs_finished(state: &mut CoreMut<'_>) -> bool {
         while let Ok(d) = state.copies.rx.try_recv() {
             landed(state, d);
         }
+        if state.after_saves.is_empty() {
+            super::save::poll_saves_inner(state);
+        }
         crate::sidebar::moves::poll_inner(state);
+        super::files::poll_trash_inner(state);
         if Instant::now() > end {
             return false;
         }

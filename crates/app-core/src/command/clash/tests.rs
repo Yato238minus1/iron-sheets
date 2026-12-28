@@ -40,6 +40,7 @@ fn run(st: &mut AppState, c: Command) {
         st.commands.is_empty()
             && st.after_saves.is_empty()
             && !st.has_pending_copies()
+            && st.copies.moving == 0
             && st.docs.reloading() == 0
     };
     pump(st, idle);

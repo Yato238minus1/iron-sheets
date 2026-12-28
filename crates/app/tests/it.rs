@@ -272,6 +272,8 @@ mod scroll_jump;
 mod scroll_memory;
 #[path = "it/scroll_up.rs"]
 mod scroll_up;
+#[path = "it/search_fresh.rs"]
+mod search_fresh;
 #[path = "it/search_pulse.rs"]
 mod search_pulse;
 #[path = "it/settings.rs"]
