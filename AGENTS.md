@@ -2,6 +2,8 @@
 
 Native Markdown + Typst note editor written in Rust.
 
+Where to look: how things work today `docs/guide.md` and `docs/features.md`, why they are that way `docs/adr/`, known limits and unstated contracts `docs/issues/` (read the ones of the module you touch), status vocabulary `docs/README.md`. When this file and the code disagree, the code is right: fix this file in the same change.
+
 ## Goals (acceptance criteria)
 
 - **Performance first, everywhere**: app start, opening notes, typing. Function and layout matter; visual design does not.
@@ -23,15 +25,15 @@ Native Markdown + Typst note editor written in Rust.
 |typst-engine|iron-sheets-typst|Typst world, compile/render workers, math snippets, symbol table, .typ highlighting
 |app-core|iron-sheets-app-core|no GUI deps: `AppState<U>`, `Command` + `execute`, docs, tabs, scroll contract, keymap, settings/palette/find/search/links/outline/statusbar/theme models; optional `typst` feature|
 |ui-egui|iron-sheets-ui-egui|egui/eframe frontend: frame loop, all widgets, editor, previews, Typst UI, theme-to-egui, native dialogs (rfd), syntect highlighting; optional extra syntaxes via `assets/syntax/*.packdump` (not committed; embedded by `crates/ui-egui/build.rs`, built by `examples/mksyntax.rs`, guide: `docs/optional-syntaxes.md`)|
-|app|iron-sheets|thin: binary + lib over the egui frontend (cargo feature `ui-egui`, default and required) that re-exports it; holds the kittest UI tests (test binaries `it`, `perf`, `tabset`; `collab` and `webview` need their feature). Optional modules are cargo features (README Features table, `scripts/check-features.sh`); tabs, sidebar views, splits and windows share one layout model (`crates/app-core/src/layout.rs`) and one widget (`crates/ui-egui/src/dock/`; bar controls and tab content in `tab_ui.rs`; `docs/adr/ui-one-dock.md`); with `webview` (off by default) the binary is also the browser helper: `iron-sheets --webview-helper` runs `src/webview_helper.rs` (tao + wry, WebKitGTK 4.1 / WebView2; `main` checks that argument before anything else), one process per browser tab, line protocol `crates/app-core/src/webview/protocol.rs`|
+|app|iron-sheets|thin: binary + lib over the egui frontend (cargo feature `ui-egui`, default and required) that re-exports it; holds the kittest UI tests (test binaries `it`, `perf`, `tabset`; `collab` and `webview` need their feature). Optional modules are cargo features (README Features table, `scripts/check-features.sh`); tabs, sidebar views, splits and windows share one layout model (`crates/app-core/src/layout.rs`) and one widget (`crates/ui-egui/src/dock/`; bar controls and tab content in `tab_ui.rs`; `docs/adr/ui-one-dock.md`); with `webview` (off by default) a browser tab on Linux is drawn by a helper process: this binary started as `iron-sheets --webview-helper` (`src/webview_helper.rs`, WebKitGTK 4.1; `main` checks that argument before anything else), one process per tab, line protocol `crates/app-core/src/webview/protocol.rs`; Windows shows the page in-process as a WebView2 child window (`crates/ui-egui/src/webtab_win.rs`)|
 
-Crates do not depend on each other except `app-core` (depends on core, md and optionally typst-engine), `ui-egui` (app-core, core, md, symrec, typst-engine) and `app` (app-core, ui-egui). Versions in use: egui/eframe 0.38, Typst 0.15.1, comrak 1.4. Read Crate sources for reading APIs instead of trusting memory, these versions are recent.
+Crates do not depend on each other except `app-core` (depends on core, md and optionally typst-engine), `ui-egui` (app-core, core, md, symrec, typst-engine) and `app` (app-core, ui-egui). Versions in use: egui/eframe 0.38, Typst 0.15.1, comrak 1.4. Read the crate sources in the cargo registry instead of trusting memory; these versions are recent.
 
 ## App architecture (crates/app-core, crates/ui-egui, crates/app)
 
 - Renderer: glow. 
 - `iron_sheets_app_core::state::AppState<U>` is a plain struct with public fields; `U` is the frontend's module state in `state.ui`. ui-egui defines `EguiUi` (theme, panels, editor, previews) and `type AppState = AppState<EguiUi>`; widgets take `&mut AppState` and read `state.ui.editor` etc. (take a module's state out with `std::mem::take`, call the module, put it back). Model data the core needs (palette model, dialogs, settings state, search/find/reveal requests, symbol insert mode) is a plain core field. No `Deref` wrapper (it would break disjoint borrows).
-- Frontend seam for commands: `iron_sheets_app_core::command::execute` runs every framework-free command and hands back the ones that need the frontend (`AddRootDialog`, `OpenFileDialog`, `ExportPdf`) as `Some(cmd)`; `iron_sheets_ui_egui::command::execute` wraps it and finishes those. `collect_shortcuts` (egui key input) lives in ui-egui. `CommandInfo::make` takes `&Tabs`.
+- Frontend seam for commands: `iron_sheets_app_core::command::execute` runs every framework-free command and hands back the ones that need the frontend (dialogs, exports, dock) as `Some(cmd)`; `iron_sheets_ui_egui::command::execute` wraps it and finishes those. `collect_shortcuts` (egui key input) lives in ui-egui. `CommandInfo::make` takes `&Tabs`.
 - Modules never call each other for side effects. They push `Command`s onto `state.commands`; `command::execute` runs the queue at the start of the next frame.
 - Documents: `DocStore` holds one `Doc` per path (text buffer, version counter, save state). Tabs reference docs by path; a tab restored from a session loads its file only when first shown.
 - Scrolling contract: each tab has `editor_scroll` and `preview_scroll` of type `PaneScroll` (`offset`, `viewport_h`, `content_h`, `force: Option<f32>`, `user_scrolled`, `map: ScrollMap` = source line -> y in that pane). A pane fills only its own `PaneScroll`; `scrollsync::sync` couples the two. Panes never reach into each other.
@@ -64,7 +66,7 @@ Code
 ## Commands
 
 ```sh
-cargo run -p iron-sheets                       # dev build (deps optimised, own code opt-level 1)
+cargo run -p iron-sheets                       # dev build (opt-level 1, hot dependencies 3)
 cargo run -p iron-sheets --release             # optimised build
 cargo test --workspace                     # all tests
 cargo fmt --all && cargo clippy --workspace --all-targets --all-features -- -D warnings   # both checked by CI
@@ -73,11 +75,12 @@ cargo check -p iron-sheets --target x86_64-pc-windows-msvc   # Windows type-chec
 cargo check -p iron-sheets --no-default-features --features ui-egui,wayland,x11   # minimal (Linux needs a windowing backend)
 cargo check -p iron-sheets-app-core --no-default-features     # core alone
 cargo check -p iron-sheets-ui-egui --no-default-features --features wayland   # egui frontend without Typst
-cargo test -p iron-sheets --test it          # UI tests (kittest, screenshots in target/ui-shots/); also `tabset`
+cargo test -p iron-sheets --test it          # UI tests (kittest, screenshots in target/ui-shots/); also `tabset`; `--features d2,git,office,plugins` for the tests of those
 cargo test -p iron-sheets-md --test it        # core, md and typst-engine each have one `it` binary
 scripts/check-features.sh [feature...]        # each optional feature left out of the full set, then alone on minimal + typst; CARGO=<cmd> picks cargo
 scripts/check-comments.py                     # comment ratchet; --update lowers the baseline, --list shows comments, --same-code proves comment-only edits
 scripts/third-party-licenses.py [--check]     # regenerate (or verify) THIRD-PARTY-LICENSES.txt and the GPL-3.0 license compatibility
+I18N_BLESS=1 cargo test -p iron-sheets-app-core --lib i18n   # regenerate en.ftl after new `tr()` texts; add the German to de.ftl by hand
 scripts/open-work.py [--check|--count]        # open work from docs/issues and docs/plans
 ```
 
@@ -99,14 +102,39 @@ cargo check -p iron-sheets --target x86_64-pc-windows-msvc
 
 On Windows itself a plain `cargo check` is enough.
 
-Agents do not commit unless asked.
+Commits: nobody commits to `main` or pushes unless the user asked for it. An implementation agent commits only on its own `batch/<name>` branch, and only when its brief says so.
+
+## Definition of done
+
+Run what applies, read the whole output, and report each as passed, failed or not run (with the reason):
+
+- [ ] a new test fails without the change and passes with it
+- [ ] tests of every crate you touched, `--test it` once in full at the end, with `--no-fail-fast`
+- [ ] `cargo fmt --all --check`; clippy with `--workspace --all-targets`, with and without `--all-features`, `-D warnings`
+- [ ] minimal build and Windows type-check; `scripts/check-features.sh <feature>` for a feature you touched
+- [ ] `scripts/check-comments.py`, `scripts/open-work.py --check` (one error per line, never only the last line), `scripts/third-party-licenses.py --check`
+- [ ] UI change: you looked at the screenshot; frame or keystroke path: numbers before and after
+- [ ] docs: guide and features when behaviour changed, new texts through `tr()` with German, a renamed command keeps its old title in `command::TITLE_ALIASES`
+- [ ] your own diff read once more and simplified; temporary files removed
+
+## Test traps
+
+- A timing test or a slow number under load proves nothing. Run it again alone, before and after interleaved, and never drop or weaken a change because of one slow run.
+- `cargo test -p iron-sheets-app-core` needs `--features pdf-view`; without it a palette test fails on an unchanged tree.
+- Run a new perf test in the debug profile too: only there egui's `debug_assert`s fire.
+- Tests never touch the user's clipboard, screen, browser or config; programs and links open through `opener::launch`, which stays off in tests.
+- UI tests leave `/tmp/.tmp??????`, `/tmp/iron-sheets-newtab-*` and entries in `/tmp/.Trash-<uid>`. Look at them, then remove what your run made.
+- Input from files can be hostile: give new parsers and layouts a limit on size, depth and time, and a test with an extreme file.
 
 ## Orchestrating feature agents
 
-- Run at most two implementation agents at once and keep orchestrator turns few.
+- Run at most two building agents at once and keep orchestrator turns few. Agents that only read may run beside them.
+- Memory is the limit, not the processor: an uncapped build can take the desktop down. If `target/agents/capped.sh` exists on this machine, every cargo call and every other heavy program (image tools, scripts on large files) goes through it. Never use a small kernel memory limit (`MemoryMax`) to stop a test program: the desktop reports each such kill to the user as a memory shortage.
 - Each implementation agent gets its own git worktree on its own branch, so a half-edited file never breaks another agent's build: `git worktree add target/agents/<name>/repo -b batch/<name>` (`target/` is ignored, so the worktrees never show up in `git status`).
 - Build output goes to a few fixed, reused directories, one per concurrently running agent (`CARGO_TARGET_DIR=<repo>/target/agents/slot-a`, `slot-b`, ...), never a new directory per agent: a full build with tests takes well over 10 GB.
-- Each agent keeps `target/agents/<name>/PROGRESS.md` while working and ends with a report (in `target/agents/<name>/REPORT.md` or its final message).
+- Each agent keeps `target/agents/<name>/PROGRESS.md` while working (done, half done, next step with its command, what was tested on which commit), so that someone else can go on at any time, and ends with a report (in `target/agents/<name>/REPORT.md` or its final message).
+- The orchestrator keeps `target/agents/RESUME.md`: packages, branches, states, decisions, open questions to the user. When the user says stop: agents save and commit on their branch, nothing keeps running, RESUME.md is brought up to date. Work goes on only when the user says so.
+- A report is a claim: check the commit, the diff and the test output before you build on it or tell the user.
 - Merge: commit the agent's worktree on its branch, merge it into main with `--no-ff`, resolve conflicts, then build and test in the main tree before committing the merge.
 - Do not run `cargo clean`: `target/agents/` holds the agent worktrees, progress files and reports.
 
@@ -114,16 +142,17 @@ Agents do not commit unless asked.
 
 - Smallest complete change, reuse what exists, no speculative options. Known limits get an issue in `docs/issues/` (problem, where, fix), never a code comment.
 - Work in thin slices, build and test each; test-driven development for new logic and bug fixes (failing test first); measure first for anything on the frame or keystroke path.
-- Before reporting, an agent reviews its own diff and simplifies what it wrote; the report lists what the review found and what was fixed.
+- The report lists what the review of the own diff found and what was fixed.
 - Before every merge into main, the orchestrator has the diff reviewed by a fresh-context reviewer and fixes confirmed findings first. One feature branch per work package, `--no-ff` merge, verified gates before each commit.
 
 ## Rules for subagents
 
 - You own only the files named in your brief. Do not edit other crates, the root `Cargo.toml`, or `AGENTS.md`; if you need a change there, say so in your report.
-- Several agents build at the same time. Always use the build directory from your brief and a job limit: `CARGO_TARGET_DIR=<build dir> cargo <cmd> -p <your-crate> -j <N>`, run from your worktree root. After editing a `Cargo.toml`, run `cargo metadata --no-deps >/dev/null` at once so a broken manifest never blocks the others.
+- Several agents build at the same time. Always use the build directory from your brief and a job limit: `CARGO_TARGET_DIR=<build dir> cargo <cmd> -p <your-crate> -j <N>`, run from your worktree root, through `target/agents/capped.sh` if it exists. After editing a `Cargo.toml`, run `cargo metadata --no-deps >/dev/null` at once so a broken manifest never blocks the others.
 - Never wait for a process with a loop like `until ! pgrep -f "cargo test"`: `pgrep -f` matches the loop's own command line, so it never ends. Run the long command in the background and wait for its notification. If you must poll a file, give the loop a time limit (`timeout 1800 bash -c 'until ...; do sleep 15; done'`) and start at most one such loop per job.
-- No network use other than cargo fetching crates. No system package installs. No commits.
-- Verify before reporting: `cargo test -p <crate>`, `cargo clippy -p <crate>` without warnings you introduced, `scripts/check-comments.py`, `scripts/third-party-licenses.py --check`, `scripts/open-work.py --check`, and the Windows type-check above. If a check cannot run in your environment (no Windows target, no C toolchain), say so in the report instead of skipping it silently.
+- No network use other than cargo fetching crates. No system package installs. No commits outside your own branch, no push, no bare `git stash` (worktrees share it).
+- Stop only processes you started. On a stop message: save PROGRESS.md, commit on your branch, end.
+- Verify before reporting: the Definition of done above. If a check cannot run in your environment (no Windows target, no C toolchain), say so in the report instead of skipping it silently.
 - The API in your brief is a contract. Keep the names and shapes; add what you need; list every deviation in the report.
 - Report format: public API as implemented (signatures only), deviations, test and measurement results with numbers, known gaps. Be exact about what you verified and what you did not.
 
