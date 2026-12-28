@@ -1,13 +1,12 @@
 /target
+/dist
 **/*.rs.bk
 *.snap.new
 *.orig
 *.rej
 crates/ui-egui/assets/syntax/
 
-# Agent worktrees and settings of one computer (never committed)
+# Local worktrees and per-machine overrides (never committed)
 .claude/worktrees/
 .zcode/
-AGENTS.local.md
-CLAUDE.local.md
-/dist
+*.local.md
