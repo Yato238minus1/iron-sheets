@@ -1702,14 +1702,18 @@ pub static ITEMS: &[Item] = &[
     item(
         S::Preview,
         crate::tr_noop!("Trust remote content"),
-        crate::tr_noop!("Embedded pages (iframes, videos) open with one click, without asking"),
+        crate::tr_noop!(
+            "Embedded pages (iframes, videos) open with one click and images from the internet load by themselves, without asking"
+        ),
         false,
         Kind::Bool(|c| &mut c.trust_remote),
     ),
     item(
         S::Preview,
         crate::tr_noop!("Trusted folders"),
-        crate::tr_noop!("Embedded pages in notes in these folders open without asking"),
+        crate::tr_noop!(
+            "Embedded pages and images from the internet in notes in these folders load without asking"
+        ),
         false,
         Kind::Lines(|c| &mut c.trusted_folders, Some(PathKind::Folder)),
     ),
@@ -3755,7 +3759,7 @@ fn keywords(label: &str) -> &'static str {
         | "Math syntax"
         | "Lenient inline math"
         | "Fallback math syntax for empty blocks" => "typst latex formula equation",
-        "Trust remote content" | "Trusted folders" => "iframe video youtube network privacy",
+        "Trust remote content" | "Trusted folders" => "iframe video youtube image network privacy",
         "Embeds" | "Maximum embed depth" | "Maximum embed height (rows)" => {
             "transclusion embed note"
         }

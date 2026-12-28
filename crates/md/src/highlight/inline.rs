@@ -481,9 +481,8 @@ impl Hl<'_, '_> {
                     self.emit(i + 1, Tok::MarkupPunct);
                     self.emit(cj, Tok::LinkText);
                     self.emit(cj + 2, Tok::MarkupPunct);
-                    let url_end = b[cj + 2..pj]
-                        .iter()
-                        .position(|&c| is_ws(c))
+                    let url_end = crate::spaced::spaced_dest(&self.s[cj + 2..=pj])
+                        .or_else(|| b[cj + 2..pj].iter().position(|&c| is_ws(c)))
                         .map_or(pj, |p| cj + 2 + p);
                     self.emit(url_end, Tok::LinkUrl);
                     self.emit(pj, base);

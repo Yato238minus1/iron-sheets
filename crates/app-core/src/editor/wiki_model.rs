@@ -4,9 +4,11 @@ use crate::platform::Waker;
 use crate::state::AppState;
 use iron_sheets_core::FileKind;
 use iron_sheets_core::fuzzy::{fuzzy_match, fuzzy_rank_scores};
-use iron_sheets_core::index::{Index, Indexer, fold};
+use iron_sheets_core::index::{Index, Indexer, fold, lexical_join};
 use iron_sheets_md::edit::{EditOp, in_math, md_link_context, tag_context_with, wikilink_context};
 use parking_lot::RwLock;
+use rustc_hash::FxHashSet;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
@@ -24,6 +26,7 @@ const PAR_MIN: usize = 50_000;
 const FLAG_NOTE: u8 = 1;
 const FLAG_DUP: u8 = 2;
 const FLAG_HAS_FILE: u8 = 4;
+const FLAG_DIR: u8 = 8;
 
 struct Cand {
     label: String,
@@ -34,7 +37,14 @@ struct Cand {
 }
 
 impl Cand {
+    fn is_dir(&self) -> bool {
+        self.flags & FLAG_DIR != 0
+    }
+
     fn insert_target(&self) -> String {
+        if self.is_dir() {
+            return format!("{}/", self.rel.replace('\\', "/"));
+        }
         let note = self.flags & FLAG_NOTE != 0;
         let dup = self.flags & FLAG_DUP != 0;
         let has_file = self.flags & FLAG_HAS_FILE != 0;
@@ -57,6 +67,7 @@ impl Cand {
             dim: dir,
             insert: self.insert_target(),
             rel: Some((self.root, self.rel.clone())),
+            dir: self.is_dir(),
         }
     }
 }
@@ -137,6 +148,123 @@ fn snapshot(ix: &Index) -> Vec<Raw> {
     out
 }
 
+fn dir_set(raw: &[Raw]) -> FxHashSet<(u16, &str)> {
+    let mut seen: FxHashSet<(u16, &str)> = FxHashSet::default();
+    for (rel, _, root) in raw {
+        let mut dir = &**rel;
+        while let Some(i) = dir.rfind(['/', '\\']) {
+            dir = &dir[..i];
+            if !seen.insert((*root, dir)) {
+                break;
+            }
+        }
+    }
+    seen
+}
+
+fn dirs_of(raw: &[Raw], chunk: usize) -> Vec<Entry> {
+    let seen: FxHashSet<(u16, &str)> = if raw.len() <= chunk {
+        dir_set(raw)
+    } else {
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = raw.chunks(chunk).map(|c| s.spawn(|| dir_set(c))).collect();
+            jobs.into_iter()
+                .filter_map(|j| j.join().ok())
+                .flatten()
+                .collect()
+        })
+    };
+    seen.into_iter()
+        .map(|(root, dir)| {
+            let name = dir.rsplit(['/', '\\']).next().unwrap_or(dir);
+            let label = format!("{name}/");
+            let key = fold(label.trim());
+            Entry {
+                head: head(&key),
+                key,
+                label,
+                rel: dir.into(),
+                root,
+                note: false,
+                dir: true,
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Folder {
+    at: Vec<(u16, String)>,
+    named: Option<String>,
+}
+
+impl Folder {
+    fn new(typed: &str, from: &Path, roots: &[PathBuf], md: bool) -> Folder {
+        let typed = typed.replace('\\', "/");
+        let dotted =
+            typed == "." || typed == ".." || typed.starts_with("./") || typed.starts_with("../");
+        let mut at = Vec::new();
+        if (md || dotted)
+            && let Some(base) = from.parent()
+        {
+            let dir = lexical_join(base, &typed);
+            at.extend(roots.iter().zip(0u16..).filter_map(|(r, i)| {
+                let rel = dir.strip_prefix(r).ok()?.to_str()?;
+                Some((i, rel.to_string()))
+            }));
+        }
+        let named = (!dotted).then(|| typed.trim_matches('/').to_string());
+        if let Some(n) = named.as_ref().filter(|_| !md) {
+            at.extend(roots.iter().zip(0u16..).map(|(_, i)| (i, n.clone())));
+        }
+        Folder { at, named }
+    }
+
+    fn children<'a>(&self, ix: &'a CandIndex) -> Vec<&'a Cand> {
+        let pick = |hit: &dyn Fn(&Cand, &str) -> bool| -> Vec<&'a Cand> {
+            ix.cands
+                .iter()
+                .filter(|c| hit(c, c.rel.rfind(['/', '\\']).map_or("", |i| &c.rel[..i])))
+                .collect()
+        };
+        let direct = pick(&|c, dir| {
+            self.at
+                .iter()
+                .any(|(r, d)| *r == c.root && same_path(d, dir))
+        });
+        match &self.named {
+            Some(n) if direct.is_empty() && !n.is_empty() => pick(&|_, dir| {
+                dir.len().checked_sub(n.len()).is_some_and(|i| {
+                    dir.is_char_boundary(i)
+                        && same_path(n, &dir[i..])
+                        && (i == 0 || dir[..i].ends_with(['/', '\\']))
+                })
+            }),
+            _ => direct,
+        }
+    }
+
+    fn items(&self, ix: &CandIndex, query: &str) -> Vec<Item> {
+        let mut found = self.children(ix);
+        if is_empty_query(query) {
+            found.sort_by_key(|c| !c.is_dir());
+            return found.into_iter().take(LIMIT).map(Cand::to_item).collect();
+        }
+        rank_items(found.into_iter(), query)
+    }
+}
+
+fn same_path(a: &str, b: &str) -> bool {
+    let norm = |c: u8| {
+        if c == b'\\' {
+            b'/'
+        } else {
+            c.to_ascii_lowercase()
+        }
+    };
+    a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| norm(x) == norm(y))
+}
+
 struct Entry {
     head: u128,
     label: String,
@@ -144,6 +272,7 @@ struct Entry {
     root: u16,
     key: String,
     note: bool,
+    dir: bool,
 }
 
 fn head(key: &str) -> u128 {
@@ -162,6 +291,7 @@ fn entry((rel, stem, root): Raw) -> Option<Entry> {
             rel,
             root,
             note: true,
+            dir: false,
         }),
         None if FileKind::from_path(Path::new(&*rel)).is_note() => None,
         None => {
@@ -173,6 +303,7 @@ fn entry((rel, stem, root): Raw) -> Option<Entry> {
                 rel,
                 root,
                 note: false,
+                dir: false,
             })
         }
     }
@@ -188,6 +319,7 @@ fn entry_cmp(a: &Entry, b: &Entry) -> std::cmp::Ordering {
 fn sorted_entries(mut raw: Vec<Raw>) -> Vec<Entry> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let chunk = raw.len().div_ceil(threads).max(PAR_MIN);
+    let dirs = dirs_of(&raw, chunk);
     let mut parts: Vec<Vec<Raw>> = Vec::new();
     while raw.len() > chunk {
         parts.push(raw.split_off(raw.len() - chunk));
@@ -218,7 +350,7 @@ fn sorted_entries(mut raw: Vec<Raw>) -> Vec<Entry> {
                 .collect()
         })
     };
-    let mut all: Vec<Entry> = runs.into_iter().flatten().collect();
+    let mut all: Vec<Entry> = runs.into_iter().flatten().chain(dirs).collect();
     all.sort_by(entry_cmp);
     all
 }
@@ -237,12 +369,13 @@ fn cands_of(all: &mut [Entry]) -> CandIndex {
         }
         let dup = j - i > 1;
         for e in &mut all[i..j] {
-            if bad(if dup { &e.rel } else { &e.label }) {
+            if bad(if dup || e.dir { &e.rel } else { &e.label }) {
                 continue;
             }
             let flags = (u8::from(e.note) * FLAG_NOTE)
                 | (u8::from(dup) * FLAG_DUP)
-                | (u8::from(has_file) * FLAG_HAS_FILE);
+                | (u8::from(has_file) * FLAG_HAS_FILE)
+                | (u8::from(e.dir) * FLAG_DIR);
             let label = std::mem::take(&mut e.label);
             let key = std::mem::take(&mut e.key);
             let ascii_exact = label.is_ascii() && label.trim().len() == label.len();
@@ -338,7 +471,12 @@ fn same_folded(a: &str, b: &str) -> bool {
 }
 
 fn top_items(ix: &CandIndex) -> Vec<Item> {
-    ix.cands.iter().take(LIMIT).map(Cand::to_item).collect()
+    ix.cands
+        .iter()
+        .filter(|c| !c.is_dir())
+        .take(LIMIT)
+        .map(Cand::to_item)
+        .collect()
 }
 
 fn sort_key_cmp(c: &Cand, q_key: &str) -> std::cmp::Ordering {
@@ -414,7 +552,9 @@ fn narrow(ix: &CandIndex, base: Option<&Pool>, ql: &[char]) -> Pool {
 }
 
 fn rank_items<'a>(cands: impl Iterator<Item = &'a Cand>, query: &str) -> Vec<Item> {
-    fuzzy_rank_scores(query, cands.map(|c| (c, c.label.as_str())), LIMIT)
+    let q = fold_label(query.trim());
+    let shown = cands.filter(|c| !c.is_dir() || c.label_folded.contains(&q));
+    fuzzy_rank_scores(query, shown.map(|c| (c, c.label.as_str())), LIMIT)
         .into_iter()
         .map(|(c, _)| c.to_item())
         .collect()
@@ -429,6 +569,7 @@ struct Request {
     prefetch: bool,
     cands: Arc<CandIndex>,
     pool: Arc<Pool>,
+    folder: Option<Folder>,
     query: String,
 }
 
@@ -441,6 +582,7 @@ struct Done {
     top_items: Option<Vec<Item>>,
     tags: Option<(u64, TagList)>,
     key: Option<(u64, usize)>,
+    folder: Option<Folder>,
     query: String,
     items: Vec<Item>,
     pool: Arc<Pool>,
@@ -506,6 +648,8 @@ fn spawn_worker() -> Option<Worker> {
             };
         let (items, pool) = if req.prefetch {
             (Vec::new(), Arc::default())
+        } else if let Some(f) = &req.folder {
+            (f.items(&cands, &req.query), Arc::default())
         } else if is_empty_query(&req.query) {
             let top = if let Some(t) = top_out.as_ref() {
                 t.clone()
@@ -542,6 +686,7 @@ fn spawn_worker() -> Option<Worker> {
             top_items: top_out,
             tags: tags_out,
             key,
+            folder: req.folder,
             query: req.query,
             items,
             pool,
@@ -579,6 +724,7 @@ pub struct Item {
     pub dim: String,
     pub insert: String,
     rel: Option<(u16, Arc<str>)>,
+    dir: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -590,7 +736,13 @@ struct Ctx {
     md: Option<(bool, usize)>,
 }
 
-fn md_end(text: &str, cursor: usize, angle: bool) -> (usize, usize) {
+fn md_end(text: &str, start: usize, cursor: usize, angle: bool) -> (usize, usize) {
+    if let Some(end) = iron_sheets_md::spaced_dest(&text[start..])
+        .map(|n| start + n)
+        .filter(|&end| !angle && end >= cursor && text[end..].starts_with(')'))
+    {
+        return (end, 1);
+    }
     let rest = &text[cursor..];
     let close = if angle { '>' } else { ')' };
     let i = rest
@@ -616,23 +768,6 @@ fn md_dest(path: &str, angle: bool) -> String {
         .replace('?', "%3F")
         .replace('<', "%3C")
         .replace('>', "%3E")
-}
-
-fn percent_decoded(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |j: usize| b.get(j).and_then(|&c| (c as char).to_digit(16));
-        if let (b'%', Some(h), Some(l)) = (b[i], hex(i + 1), hex(i + 2)) {
-            out.push((h * 16 + l) as u8);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn target_end(text: &str, cursor: usize) -> Option<(usize, bool)> {
@@ -663,6 +798,14 @@ const TAG_KEY: &str = "#";
 
 type RankKey = (u64, usize);
 
+struct Pending {
+    seq: u64,
+    key: RankKey,
+    folder: Option<Folder>,
+    query: String,
+    rebuild: bool,
+}
+
 #[derive(Default)]
 pub struct WikiModel {
     gen_key: Option<(u64, usize)>,
@@ -673,12 +816,13 @@ pub struct WikiModel {
     pool_stack: Vec<Arc<Pool>>,
     worker: Option<Worker>,
     next_seq: u64,
-    pending: Option<(u64, RankKey, String, bool)>,
+    pending: Option<Pending>,
     prefetch_pending: Option<(u64, RankKey)>,
     ranked_for: Option<RankKey>,
     ranked_query: String,
     ranked_note: Option<String>,
     ranked_md: bool,
+    ranked_folder: Option<Folder>,
     tags: TagList,
     tags_gen: Option<u64>,
     items: Vec<Item>,
@@ -857,6 +1001,7 @@ impl WikiModel {
             prefetch: true,
             cands: self.cands.clone(),
             pool: Arc::default(),
+            folder: None,
             query: String::new(),
         };
         w.request(req, None);
@@ -920,27 +1065,50 @@ impl WikiModel {
         self.index_partial = indexer.partial();
         self.md_from = from.to_path_buf();
         let Some(g) = idx.try_read() else {
-            self.keep_matching(note, query);
+            let (folder, query) = self.split_folder(note, query);
+            self.keep_matching(note, folder.as_ref(), &query);
             return;
         };
         self.note_md_roots(&g);
+        let (folder, query) = self.split_folder(note, query);
         let key = (g.generation(), g.file_count());
         if note.is_some() || key.1 <= SYNC_MAX {
             self.pending = None;
-            self.rank(&g, note, query, from);
+            self.rank(&g, note, folder, &query, from);
             return;
         }
         drop(g);
-        self.rank_bg(idx, key, query, waker);
+        self.rank_bg(idx, key, folder, &query, waker);
     }
 
-    fn same_note(&self, note: Option<&str>) -> bool {
+    fn split_folder<'a>(
+        &self,
+        note: Option<&str>,
+        query: &'a str,
+    ) -> (Option<Folder>, Cow<'a, str>) {
+        if note.is_some() {
+            return (None, Cow::Borrowed(query));
+        }
+        let md = self.ctx.is_some_and(|c| c.md.is_some());
+        let query = match md {
+            true => Cow::Owned(iron_sheets_md::embed::percent_decode(query)),
+            false => Cow::Borrowed(query),
+        };
+        let Some(i) = query.rfind(['/', '\\']) else {
+            return (None, query);
+        };
+        let folder = Folder::new(&query[..i], &self.md_from, &self.md_roots, md);
+        (Some(folder), Cow::Owned(query[i + 1..].to_string()))
+    }
+
+    fn same_note(&self, note: Option<&str>, folder: Option<&Folder>) -> bool {
         self.ranked_note.as_deref() == note
+            && self.ranked_folder.as_ref() == folder
             && (note.is_none() || self.ranked_md == self.ctx.is_some_and(|c| c.md.is_some()))
     }
 
-    fn keep_matching(&mut self, note: Option<&str>, query: &str) {
-        if !self.same_note(note) {
+    fn keep_matching(&mut self, note: Option<&str>, folder: Option<&Folder>, query: &str) {
+        if !self.same_note(note, folder) {
             self.items.clear();
             self.ranked_for = None;
         } else if self.ranked_query != query {
@@ -1000,10 +1168,7 @@ impl WikiModel {
         let Some(done) = latest else {
             return;
         };
-        let is_current = self
-            .pending
-            .as_ref()
-            .is_some_and(|(seq, ..)| done.seq == *seq);
+        let is_current = self.pending.as_ref().is_some_and(|p| done.seq == p.seq);
         if is_current {
             self.pending = None;
         } else if self.pending.is_none() || !self.items.is_empty() {
@@ -1021,15 +1186,23 @@ impl WikiModel {
             .filter(|_| self.chosen)
             .map(|i| i.insert.clone());
         let key = (self.gen_key.map_or(0, |k| k.0), self.cands.len());
-        self.apply_items(key, &done.query, done.items, picked);
+        self.apply_items(key, done.folder, &done.query, done.items, picked);
         if Arc::ptr_eq(&self.cands, &done.cands) {
             push_pool(&mut self.pool_stack, done.pool);
         }
     }
 
-    fn apply_items(&mut self, key: RankKey, query: &str, items: Vec<Item>, picked: Option<String>) {
+    fn apply_items(
+        &mut self,
+        key: RankKey,
+        folder: Option<Folder>,
+        query: &str,
+        items: Vec<Item>,
+        picked: Option<String>,
+    ) {
         self.ranked_for = Some(key);
         self.ranked_note = None;
+        self.ranked_folder = folder;
         self.ranked_query.clear();
         self.ranked_query.push_str(query);
         self.items = items;
@@ -1042,6 +1215,7 @@ impl WikiModel {
         &mut self,
         idx: Arc<RwLock<Index>>,
         key: (u64, usize),
+        folder: Option<Folder>,
         query: &str,
         waker: &Arc<dyn Waker>,
     ) {
@@ -1049,17 +1223,19 @@ impl WikiModel {
             && (self.cands.is_empty()
                 || self.cands_at.is_none_or(|t| t.elapsed() >= REBUILD_EVERY));
         if !rebuild
+            && folder.is_none()
             && is_empty_query(query)
             && (self.gen_key == Some(key) || !self.cands.is_empty())
         {
             self.pending = None;
             let cur_key = (self.gen_key.map_or(0, |k| k.0), self.cands.len());
             if self.ranked_for != Some(cur_key)
-                || self.ranked_note.is_some()
+                || !self.same_note(None, None)
                 || self.ranked_query != query
             {
                 self.ranked_for = Some(cur_key);
                 self.ranked_note = None;
+                self.ranked_folder = None;
                 self.ranked_query.clear();
                 self.ranked_query.push_str(query);
                 self.sel = 0;
@@ -1068,13 +1244,37 @@ impl WikiModel {
             }
             return;
         }
-        let ql = (!is_empty_query(query)).then(|| fold_query(query));
+        let rebuilding = self.pending.as_ref().is_some_and(|p| p.rebuild);
+        let picked = |m: &WikiModel| {
+            m.items
+                .get(m.sel)
+                .filter(|_| m.chosen)
+                .map(|i| i.insert.clone())
+        };
+        if let Some(f) = &folder
+            && !rebuild
+            && !rebuilding
+            && (1..=SYNC_POOL_MAX).contains(&self.cands.len())
+        {
+            self.pending = None;
+            let cur_key = (self.gen_key.map_or(0, |k| k.0), self.cands.len());
+            if self.ranked_for != Some(cur_key)
+                || !self.same_note(None, Some(f))
+                || self.ranked_query != query
+            {
+                let items = f.items(&self.cands, query);
+                let picked = picked(self);
+                self.apply_items(cur_key, folder, query, items, picked);
+            }
+            return;
+        }
+        let ql = (folder.is_none() && !is_empty_query(query)).then(|| fold_query(query));
         let base = ql
             .as_deref()
             .filter(|_| !rebuild)
             .and_then(|ql| best_pool(&self.pool_stack, ql));
         if !rebuild
-            && !self.pending.as_ref().is_some_and(|(_, _, _, pr)| *pr)
+            && !rebuilding
             && !self.cands.is_empty()
             && let Some(ql) = ql.as_deref()
         {
@@ -1083,7 +1283,7 @@ impl WikiModel {
                 self.pending = None;
                 let cur_key = (self.gen_key.map_or(0, |k| k.0), self.cands.len());
                 if self.ranked_for == Some(cur_key)
-                    && self.ranked_note.is_none()
+                    && self.same_note(None, None)
                     && self.ranked_query == query
                 {
                     return;
@@ -1097,22 +1297,18 @@ impl WikiModel {
                     next_pool.1.iter().map(|&i| &self.cands.cands[i as usize]),
                     query,
                 );
-                let picked = self
-                    .items
-                    .get(self.sel)
-                    .filter(|_| self.chosen)
-                    .map(|i| i.insert.clone());
-                self.apply_items(cur_key, query, next_items, picked);
+                let picked = picked(self);
+                self.apply_items(cur_key, None, query, next_items, picked);
                 push_pool(&mut self.pool_stack, next_pool);
                 return;
             }
         }
-        let stale =
-            self.ranked_for.is_none() || self.ranked_note.is_some() || self.ranked_query != query;
-        let already_dispatched = self
-            .pending
-            .as_ref()
-            .is_some_and(|(_, pk, pq, pr)| *pk == key && pq == query && (!rebuild || *pr));
+        let stale = self.ranked_for.is_none()
+            || !self.same_note(None, folder.as_ref())
+            || self.ranked_query != query;
+        let already_dispatched = self.pending.as_ref().is_some_and(|p| {
+            p.key == key && p.query == query && p.folder == folder && (!rebuild || p.rebuild)
+        });
         if (rebuild || stale) && !already_dispatched {
             if rebuild {
                 self.cands_at = Some(Instant::now());
@@ -1132,14 +1328,22 @@ impl WikiModel {
                     prefetch: false,
                     cands: self.cands.clone(),
                     pool: base.cloned().unwrap_or_default(),
+                    folder: folder.clone(),
                     query: query.to_string(),
                 };
                 w.request(req, Some(waker.clone()));
-                self.pending = Some((seq, key, query.to_string(), rebuild));
+                self.pending = Some(Pending {
+                    seq,
+                    key,
+                    folder: folder.clone(),
+                    query: query.to_string(),
+                    rebuild,
+                });
             }
         }
-        self.keep_matching(None, query);
-        if (self.items.is_empty() || self.ranked_query.is_empty())
+        self.keep_matching(None, folder.as_ref(), query);
+        if folder.is_none()
+            && (self.items.is_empty() || self.ranked_query.is_empty())
             && !self.cands.is_empty()
             && !is_empty_query(query)
         {
@@ -1168,7 +1372,8 @@ impl WikiModel {
         if let Some((note, query)) = self.enter(text, cursor, trigger) {
             self.md_from = from.to_path_buf();
             self.note_md_roots(ix);
-            self.rank(ix, note, query, from);
+            let (folder, query) = self.split_folder(note, query);
+            self.rank(ix, note, folder, &query, from);
         }
     }
 
@@ -1216,13 +1421,9 @@ impl WikiModel {
         {
             let (start, note, query) = match c.heading {
                 Some((h, q)) => (h, Some(c.path), q),
-                None => (
-                    c.start,
-                    None,
-                    c.path.rsplit(['/', '\\']).next().unwrap_or(c.path),
-                ),
+                None => (c.start, None, c.path),
             };
-            let (end, skip) = md_end(text, cursor, c.angle);
+            let (end, skip) = md_end(text, c.start, cursor, c.angle);
             (
                 Ctx {
                     start,
@@ -1290,7 +1491,14 @@ impl WikiModel {
         Some((note, query))
     }
 
-    fn rank(&mut self, ix: &Index, note: Option<&str>, query: &str, from: &Path) {
+    fn rank(
+        &mut self,
+        ix: &Index,
+        note: Option<&str>,
+        folder: Option<Folder>,
+        query: &str,
+        from: &Path,
+    ) {
         let tag = note == Some(TAG_KEY);
         if note.is_none() {
             self.refresh_cands(ix);
@@ -1301,10 +1509,11 @@ impl WikiModel {
             self.ranked_for = None;
         }
         let key = (ix.generation(), self.cands.len());
-        if self.ranked_for == Some(key) && self.ranked_query == query && self.same_note(note) {
+        let same = self.ranked_query == query && self.same_note(note, folder.as_ref());
+        if self.ranked_for == Some(key) && same {
             return;
         }
-        let picked = (self.ranked_query == query && self.same_note(note))
+        let picked = same
             .then(|| self.items.get(self.sel).filter(|_| self.chosen))
             .flatten()
             .map(|i| i.insert.clone());
@@ -1316,7 +1525,11 @@ impl WikiModel {
         self.sel = 0;
         self.chosen = false;
         self.items.clear();
-        self.rank_items(ix, note, tag, query, from);
+        match &folder {
+            Some(f) => self.items = f.items(&self.cands, query),
+            None => self.rank_items(ix, note, tag, query, from),
+        }
+        self.ranked_folder = folder;
         if let Some(i) = picked.and_then(|p| self.items.iter().position(|i| i.insert == p)) {
             self.sel = i;
             self.chosen = true;
@@ -1333,6 +1546,7 @@ impl WikiModel {
                         dim: format!("{n} {}", if *n == 1 { "note" } else { "notes" }),
                         insert: t.clone(),
                         rel: None,
+                        dir: false,
                     });
                 }
             }
@@ -1348,7 +1562,7 @@ impl WikiModel {
                 let target = if n.is_empty() {
                     None
                 } else if md {
-                    ix.resolve_file(&percent_decoded(n), Some(from))
+                    ix.resolve_file(&iron_sheets_md::embed::percent_decode(n), Some(from))
                         .and_then(|p| ix.by_path(&p))
                 } else {
                     ix.resolve(n, Some(from))
@@ -1374,6 +1588,7 @@ impl WikiModel {
                                 h.text.clone()
                             },
                             rel: None,
+                            dir: false,
                         });
                     }
                 }
@@ -1382,7 +1597,7 @@ impl WikiModel {
     }
 
     fn note_md_roots(&mut self, ix: &Index) {
-        if self.ctx.is_some_and(|c| c.md.is_some()) && self.md_roots.as_slice() != ix.roots() {
+        if self.md_roots.as_slice() != ix.roots() {
             self.md_roots = ix.roots().to_vec();
         }
     }
@@ -1399,6 +1614,27 @@ impl WikiModel {
     pub fn accept(&mut self, i: usize) -> Option<EditOp> {
         let ctx = self.ctx?;
         let item = self.items.get(i)?;
+        if item.dir {
+            let mut insert = match (&ctx.md, &item.rel) {
+                (Some((angle, _)), Some((root, rel))) => {
+                    match self.md_target(*root, rel, *angle).as_str() {
+                        "" | "." => "./".to_string(),
+                        p => format!("{p}/"),
+                    }
+                }
+                _ => item.insert.clone(),
+            };
+            let at = ctx.start + insert.len();
+            if ctx.md.is_none() && !ctx.rest_follows {
+                insert.push_str("]]");
+            }
+            self.dismissed = None;
+            return Some(EditOp {
+                range: ctx.start..ctx.end,
+                insert,
+                select: at..at,
+            });
+        }
         if let Some((angle, skip)) = ctx.md {
             let mut insert = match &item.rel {
                 Some((root, rel)) => self.md_target(*root, rel, angle),
@@ -1882,7 +2118,7 @@ mod tests {
             assert!(m.active(), "{text:?}");
             m.accept(0).expect("edit").apply(text)
         };
-        assert_eq!(run(&mut m, "see [it](./Readi"), "see [it](../Reading.md)");
+        assert_eq!(run(&mut m, "see [it](../Readi"), "see [it](../Reading.md)");
         assert_eq!(run(&mut m, "[it](Tas"), "[it](Tasks.md)");
         assert_eq!(
             run(&mut m, "![p](Pasted"),
@@ -1921,9 +2157,133 @@ mod tests {
         let op = m.accept(0).expect("edit");
         assert_eq!(op.apply(text), "[a](<../Reading.md>) more");
         assert_eq!(op.select, 20..20);
+        let text = "[t](My No 2.md) more";
+        m.update(&state, text, "[t](My No".len(), &from);
+        let op = m.accept(0).expect("edit");
+        assert_eq!(op.apply(text), "[t](../My%20Note%202.md) more");
         let text = "[t](Missing.md#ta";
         m.update(&state, text, text.len(), &from);
         assert!(labels(&m).is_empty(), "{:?}", labels(&m));
+    }
+
+    #[test]
+    fn a_typed_folder_lists_only_that_folder_and_a_folder_row_opens_it() {
+        let (_d, state) = state_with(&[
+            ("Welcome.md", ""),
+            ("Projects/Tasks.md", ""),
+            ("assets/pic.png", ""),
+            ("assets/My shots/a (1).png", ""),
+            ("assets/My shots/deep/z.png", ""),
+            ("other/pic2.png", ""),
+            ("Projects/assets/near.png", ""),
+        ]);
+        let from = state.vault_path("Projects/Tasks.md");
+        let top = state.vault_path("Welcome.md");
+        let mut m = WikiModel::default();
+        let list = |m: &mut WikiModel, text: &str, from: &Path| {
+            m.update(&state, text, text.len(), from);
+            m.items()
+                .iter()
+                .map(|i| i.label.clone())
+                .collect::<Vec<_>>()
+        };
+        for t in [
+            "![](./assets/",
+            "![](assets/",
+            "![[assets/",
+            "![[./assets/",
+            "![](<assets/",
+        ] {
+            assert_eq!(list(&mut m, t, &top), ["My shots/", "pic.png"], "{t}");
+        }
+        assert_eq!(list(&mut m, "![](assets/", &from), ["near.png"]);
+        assert_eq!(
+            list(&mut m, "![](../assets/", &from),
+            ["My shots/", "pic.png"]
+        );
+        assert_eq!(list(&mut m, "![](../", &from).len(), 4, "the root");
+        assert_eq!(list(&mut m, "![](./assets/pi", &top), ["pic.png"]);
+        assert_eq!(
+            list(&mut m, "![](other/pic", &from),
+            ["pic2.png"],
+            "by name"
+        );
+        assert_eq!(list(&mut m, "![[My shots/", &top), ["deep/", "a (1).png"]);
+        assert!(list(&mut m, "![](./nope/", &top).is_empty());
+
+        let step = |m: &mut WikiModel, text: &str, at: usize, row: &str| {
+            m.update_for(&state, text, at, &from, Trigger::Edit { on_type: false });
+            let i = m.items().iter().position(|i| i.label == row);
+            let op = m
+                .accept(i.unwrap_or_else(|| panic!("{row} in {:?}", labels(m))))
+                .expect("op");
+            (op.apply(text), op.select.start)
+        };
+        for (start, folder, inner, file) in [
+            (
+                "![](ass)",
+                "![](../assets/)",
+                "![](../assets/My%20shots/)",
+                "![](../assets/My%20shots/a%20%281%29.png)",
+            ),
+            (
+                "![](<ass>)",
+                "![](<../assets/>)",
+                "![](<../assets/My shots/>)",
+                "![](<../assets/My shots/a (1).png>)",
+            ),
+            (
+                "![[ass]]",
+                "![[assets/]]",
+                "![[assets/My shots/]]",
+                "![[a (1).png]]",
+            ),
+        ] {
+            let at = start.find("ass").expect("ass") + 3;
+            m.update(&state, start, at, &from);
+            let i = m
+                .items()
+                .iter()
+                .position(|i| i.insert == "assets/")
+                .expect("the folder row");
+            let op = m.accept(i).expect("op");
+            let (t, at) = (op.apply(start), op.select.start);
+            assert_eq!(t, folder);
+            assert!(t[..at].ends_with("assets/"));
+            let (t, at) = step(&mut m, &t, at, "My shots/");
+            assert_eq!(t, inner);
+            assert_eq!(step(&mut m, &t, at, "a (1).png").0, file);
+        }
+    }
+
+    #[test]
+    fn a_big_workspace_lists_a_typed_folder_in_the_background() {
+        let (_d, state) = state_with(&[("Welcome.md", "")]);
+        add_files(
+            &state,
+            (0..6000)
+                .map(|i| format!("bulk/f{i}.txt"))
+                .chain(["assets/pic.png".to_string()]),
+        );
+        let from = state.vault_path("Welcome.md");
+        let mut m = WikiModel::default();
+        let mut wait = |text: &str| {
+            for _ in 0..2000 {
+                m.update(&state, text, text.len(), &from);
+                if m.pending.is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            labels(&m)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(wait("![](./assets/"), ["pic.png"]);
+        assert_eq!(wait("![](./bulk/").len(), LIMIT);
+        assert_eq!(wait("![](./bulk/f5999"), ["f5999.txt"]);
+        assert_eq!(wait("![](ass")[0], "assets/");
     }
 
     #[test]
@@ -2082,20 +2442,21 @@ mod tests {
             ("Gamma.md".into(), Some("Gamma".into()), 0),
         ];
         let cands = build_cands(raw);
-        assert_eq!(cands.cands[2].label_folded, "cafe.png");
+        assert_eq!(cands.cands[1].insert_target(), "assets/");
+        assert_eq!(cands.cands[3].label_folded, "cafe.png");
         let empty = top_items(&cands);
         assert_eq!(
             empty.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
             ["Alpha", "beta", "Café.png", "Gamma"]
         );
         let p1 = narrow(&cands, None, &fold_query("cá"));
-        assert_eq!(p1.1, vec![2], "accents are ignored");
+        assert_eq!(p1.1, vec![3], "accents are ignored");
         let p2 = narrow(&cands, None, &fold_query("ca"));
-        assert_eq!(p2.1, vec![2]);
+        assert_eq!(p2.1, vec![3]);
         let p3 = narrow(&cands, Some(&p2), &fold_query("café"));
-        assert_eq!(p3.1, vec![2]);
+        assert_eq!(p3.1, vec![3]);
         let p4 = narrow(&cands, None, &fold_query("ga"));
-        assert_eq!(p4.1, vec![3]);
+        assert_eq!(p4.1, vec![4]);
     }
 
     #[test]
@@ -2576,5 +2937,61 @@ mod tests {
             shown.contains(&"Zebra.png") && shown.contains(&"Zenith.png"),
             "frame 0 must show prefix matches immediately: {shown:?}"
         );
+    }
+
+    #[test]
+    fn the_parser_and_the_index_agree_on_hand_written_paths() {
+        const DEST: &[&str] = &[
+            "a", "b c", " ", " ", ".md", ".PNG", ".5mm", ".txt", "/", "./", "../", "(", ")", "[",
+            "]", "#H i", "?q", "\"t\"", " \"t u\"", " 'x'", "<", ">", "\\(", "\\)", "http://",
+            "ä · é", "%20", ":", "\n", "|300",
+        ];
+        const LABEL: &[&str] = &["foo", "^1", "Foo  Bar", "x [y]", "^", "ß a"];
+        const DEFS: &[&str] = &[
+            "",
+            "\n\n[foo]: /x",
+            "\n\n[^1]: note",
+            "\n\n[foo bar]: /x",
+            "\n\n> [FOO]: /x",
+            "\n\n- [foo]: /x",
+            "\n\ntext [foo]: /x",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut pick = |l: &[&'static str]| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            l[(seed % l.len() as u64) as usize]
+        };
+        let (mut links, mut none) = (0, 0);
+        for _ in 0..200_000 {
+            let n = pick(&["11", "111", "1111", "11111"]).len();
+            let dest: String = (0..n).map(|_| pick(DEST)).collect();
+            let rest = format!("{dest})");
+            let end = iron_sheets_md::spaced_dest(&rest);
+            assert_eq!(end, iron_sheets_core::links::spaced_dest(&rest), "{rest:?}");
+            let Some(end) = end.filter(|_| !dest.contains(['[', ']', '\\', '%', '?'])) else {
+                continue;
+            };
+            let path = rest[..end].split('#').next().unwrap_or_default();
+            if path.contains(':') || path.starts_with("//") {
+                continue;
+            }
+            let text = format!("[{}]({rest}{}", pick(LABEL), pick(DEFS));
+            let doc = iron_sheets_md::parse(&text);
+            let shown = doc.blocks.iter().any(|b| {
+                match &b.kind {
+                iron_sheets_md::BlockKind::Paragraph(i) => i.links.iter().any(|l| {
+                    matches!(&l.target, iron_sheets_md::LinkTarget::Url(u) if *u == rest[..end])
+                }),
+                _ => false,
+            }
+            });
+            let scan = iron_sheets_core::links::scan_markdown(&text);
+            let indexed = scan.links.iter().any(|l| l.target == path);
+            assert_eq!(shown, indexed, "{text:?}");
+            *(if shown { &mut links } else { &mut none }) += 1;
+        }
+        assert!(links > 500 && none > 300, "{links} links, {none} not");
     }
 }

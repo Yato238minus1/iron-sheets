@@ -133,7 +133,7 @@ fn markdown_link_autocomplete_inserts_a_relative_path() {
     });
     settle(&mut h);
     h.get_by_role(Role::MultilineTextInput)
-        .type_text("see [it](./Ide");
+        .type_text("see [it](../Ide");
     settle(&mut h);
     assert!(
         h.get_all_by_label("Ideas").count() >= 1,

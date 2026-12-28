@@ -771,10 +771,11 @@ fn md_link_ctx() {
             angle: false
         })
     );
+    assert_eq!(at("[a](my no").map(|c| c.path), Some("my no"));
     assert_eq!(at("[a](#to").map(|c| c.heading), Some(Some((5, "to"))));
     for t in [
         "[a](b) c",
-        "[a](b c",
+        "[a](b.md \"c",
         "](x",
         "[a](https://x",
         "[a](x#y#z",

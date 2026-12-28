@@ -303,6 +303,9 @@ pub(crate) fn display_blocks(text: &str) -> Vec<DisplayBlock> {
 }
 
 pub(crate) fn unmask(s: &str) -> Cow<'_, str> {
+    if let Some(s) = crate::spaced::unwrap(s) {
+        return Cow::Owned(s.replace(MASK as char, " "));
+    }
     if memchr::memchr(MASK, s.as_bytes()).is_some() {
         Cow::Owned(s.replace(MASK as char, " "))
     } else {

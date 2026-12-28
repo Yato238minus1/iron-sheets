@@ -4,6 +4,7 @@ use super::embed::{EmbedCache, Lookup, Mode, Part, parse_target, slice};
 use super::images::ExcalidrawEmbedJob;
 use super::images::{ImageCache, ImgInfo};
 use super::mermaid;
+use super::remote::RemoteLook;
 #[cfg(feature = "pdf-view")]
 use crate::pdf::{PdfEmbedStatus, PdfPreview};
 use crate::services::{
@@ -57,6 +58,7 @@ pub struct Env<'a> {
 #[derive(Debug, Clone)]
 pub enum LinkAction {
     Target(LinkTarget),
+    Remote { url: String, look: RemoteLook },
     Tip,
 }
 
@@ -230,6 +232,12 @@ pub enum Body {
     Pdf(Box<PdfBody>),
     Embed(Box<EmbedLayout>),
     Remote(Box<RemoteBody>),
+    RemoteImage {
+        url: String,
+        alt: String,
+        size: Vec2,
+        look: RemoteLook,
+    },
 }
 
 pub struct RemoteBody {
@@ -850,9 +858,35 @@ fn push_gap(
     (l, a)
 }
 
-pub fn resolve_image(env: &Env, src: &str, wiki: bool) -> Option<PathBuf> {
+fn resolve_image(env: &mut Env, src: &str, wiki: bool, pending: &mut bool) -> Option<PathBuf> {
     let made = env.images.created(src.trim()).filter(|_| wiki);
-    resolve_image_with(env.index.try_read().as_deref(), made, env.note, src, wiki)
+    let p = resolve_image_with(env.index.try_read().as_deref(), made, env.note, src, wiki)?;
+    if wiki {
+        return Some(p);
+    }
+    let other = env
+        .index
+        .try_read()
+        .and_then(|ix| image_by_name(&ix, env.note, &p, src));
+    let Some(other) = other else {
+        return Some(p);
+    };
+    match env.embeds.stamp_of(&p, env.open, env.ctx) {
+        Some(0) => Some(other),
+        Some(_) => Some(p),
+        None => {
+            *pending = true;
+            Some(p)
+        }
+    }
+}
+
+pub(crate) fn image_by_name(ix: &Index, note: &Path, path: &Path, src: &str) -> Option<PathBuf> {
+    if ix.has_file(path) {
+        return None;
+    }
+    let dec = percent_decode(src.trim().trim_start_matches('<').trim_end_matches('>'));
+    ix.resolve_file(&dec, Some(note)).filter(|p| p != path)
 }
 
 pub(crate) fn resolve_image_with(
@@ -875,31 +909,11 @@ pub(crate) fn resolve_image_with(
         }
     }
     let dec = percent_decode(s.trim_start_matches('<').trim_end_matches('>'));
-    let rel = Path::new(&dec);
     let base = note.parent().unwrap_or_else(|| Path::new(""));
-    Some(base.join(rel))
+    Some(iron_sheets_core::index::lexical_join(base, &dec))
 }
 
-pub fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (
-                (b[i + 1] as char).to_digit(16),
-                (b[i + 2] as char).to_digit(16),
-            ) {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
-}
+pub use iron_sheets_md::embed::percent_decode;
 
 fn wiki_resolved(env: &Env, note: &str) -> bool {
     if note.is_empty() {
@@ -1042,7 +1056,14 @@ fn build_text_with(
                     size,
                     ..
                 } => {
-                    let local = resolve_image(env, src, *wiki);
+                    let local = match env.images.remote_look(src, env.note) {
+                        Some(RemoteLook::Image(p)) => Some(p),
+                        Some(look) => {
+                            push_remote(env, &mut out, &mut links, (src, alt), look, &fmt);
+                            continue;
+                        }
+                        None => resolve_image(env, src, *wiki, pending),
+                    };
                     #[cfg(feature = "excalidraw")]
                     let is_exc = local.as_ref().is_some_and(|p| {
                         FileKind::from_path(p) == FileKind::Excalidraw
@@ -1239,6 +1260,29 @@ fn link_tip(target: &LinkTarget, unresolved: bool) -> String {
         LinkTarget::Tag(t) => format!("#{t}"),
         LinkTarget::Abbr => String::new(),
     }
+}
+
+fn push_remote(
+    env: &Env,
+    out: &mut Out,
+    links: &mut Vec<LinkSpan>,
+    (url, alt): (&str, &str),
+    look: RemoteLook,
+    fmt: &TextFormat,
+) {
+    let mut f = fmt.clone();
+    f.color = env.style.link;
+    f.underline = Stroke::new(1.0, f.color);
+    let a = *out.chars;
+    push(out.job, &look.inline_text(url, alt), f, out.chars);
+    links.push(LinkSpan {
+        chars: a..*out.chars,
+        tip: look.tip(url),
+        action: LinkAction::Remote {
+            url: url.to_string(),
+            look,
+        },
+    });
 }
 
 fn push_alt_link(
@@ -2684,7 +2728,24 @@ fn image_block(
         Some((p, f)) => (p, Some(f)),
         None => (src, None),
     };
-    let local = resolve_image(env, path_src, wiki).or_else(|| resolve_image(env, src, wiki));
+    let local = match env.images.remote_look(src, env.note) {
+        Some(RemoteLook::Image(p)) => Some(p),
+        Some(look) => {
+            let size = super::remote::box_size(want, w);
+            let (url, alt) = (src.to_string(), alt.to_string());
+            return (
+                Body::RemoteImage {
+                    url,
+                    alt,
+                    size,
+                    look,
+                },
+                size.y,
+            );
+        }
+        None => resolve_image(env, path_src, wiki, pending)
+            .or_else(|| resolve_image(env, src, wiki, pending)),
+    };
     #[cfg(feature = "pdf-view")]
     if let Some(p) = local.as_ref().filter(|p| crate::pdf::is_embedded_pdf(p)) {
         let frag = frag_str
@@ -2843,6 +2904,21 @@ fn embed_body(
         })?;
         env.embeds.shows_source(&p).then_some((p, FileKind::Typst))
     });
+    let (near, waiting) = env.embeds.relative_first(
+        env.note,
+        &t.name,
+        found.as_ref().map(|(p, _)| p.clone()),
+        env.open,
+        env.ctx,
+    );
+    *pending |= waiting;
+    let found = near.map_or(found, |p| {
+        let k = FileKind::from_path(&p);
+        let shows =
+            matches!(k, FileKind::Markdown | FileKind::Excalidraw) || env.embeds.shows_source(&p);
+        shows.then_some((p, k))
+    });
+    let shown = iron_sheets_md::embed::shown(target);
     if env.stack.is_empty() {
         env.embeds.register(
             b,
@@ -2876,7 +2952,16 @@ fn embed_body(
             Part::Whole | Part::Block(_) => Default::default(),
         };
         let want = target.split_once('|').and_then(|(_, a)| wiki_size(a));
-        return page_embed(env, b, (&t.name, path), frag, want, w, base, pending);
+        return page_embed(
+            env,
+            b,
+            (iron_sheets_md::embed::shown(&t.name), path),
+            frag,
+            want,
+            w,
+            base,
+            pending,
+        );
     }
     let Some((path, _)) = found else {
         let file = env
@@ -2887,12 +2972,17 @@ fn embed_body(
             || wiki(&t),
             |p| LinkTarget::Url(p.to_string_lossy().into_owned()),
         );
-        return embed_row(env, &format!("\u{BB} {}", t.name), Some(action), base);
+        return embed_row(
+            env,
+            &format!("\u{BB} {}", iron_sheets_md::embed::shown(&t.name)),
+            Some(action),
+            base,
+        );
     };
     if path == env.note || env.stack.contains(&path) {
         return embed_row(env, tr("(embed cycle)"), None, base);
     }
-    let link = |env: &mut Env| embed_row(env, &format!("\u{BB} {target}"), Some(wiki(&t)), base);
+    let link = |env: &mut Env| embed_row(env, &format!("\u{BB} {shown}"), Some(wiki(&t)), base);
     if env.embeds.mode == Mode::Link || env.stack.len() as u32 >= env.embeds.max_depth {
         return link(env);
     }
@@ -2901,7 +2991,7 @@ fn embed_body(
         Lookup::Missing => return link(env),
         Lookup::Waiting => {
             *pending = true;
-            let label = fill(tr("» {target} (loading)"), &[("target", target)]);
+            let label = fill(tr("» {target} (loading)"), &[("target", shown)]);
             return embed_row(env, &label, Some(wiki(&t)), base);
         }
     };
@@ -2913,7 +3003,7 @@ fn embed_body(
     if range.is_empty() {
         return embed_row(
             env,
-            &format!("\u{BB} {target} (not found)"),
+            &format!("\u{BB} {shown} (not found)"),
             Some(wiki(&t)),
             base,
         );
@@ -2923,7 +3013,7 @@ fn embed_body(
     let inner_w = (w - 2.0 * EMBED_PAD).max(60.0);
     let mut title = plain_text(
         env,
-        &format!("{} \u{BB} {target}", fold_mark(expanded)),
+        &format!("{} \u{BB} {shown}", fold_mark(expanded)),
         &TextOpts {
             color: env.style.link,
             width: inner_w,
@@ -2931,9 +3021,9 @@ fn embed_body(
         },
     );
     title.links.push(LinkSpan {
-        chars: 4..target.chars().count() + 4,
+        chars: 4..shown.chars().count() + 4,
         action: LinkAction::Target(wiki(&t)),
-        tip: target.to_string(),
+        tip: shown.to_string(),
     });
     let mut items = Vec::new();
     let (mut y, mut more) = (0.0f32, None);

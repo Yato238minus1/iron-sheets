@@ -43,6 +43,8 @@ pub mod platform;
 #[cfg(feature = "plugins")]
 pub mod plugins;
 pub mod prefetch;
+#[cfg(feature = "remote-images")]
+pub mod remote_images;
 pub mod restart;
 mod saver;
 pub mod scrollsync;

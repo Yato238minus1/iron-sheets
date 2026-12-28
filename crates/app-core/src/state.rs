@@ -303,6 +303,8 @@ pub struct AppState<U = ()> {
     pub link_prefetch: crate::command::LinkPrefetch,
     pub dock_layout: Option<DockLayout>,
     pub dock_restore: Option<DockLayout>,
+    #[cfg(feature = "remote-images")]
+    pub remote_images: crate::remote_images::RemoteImages,
     #[cfg(feature = "webview")]
     pub web: crate::webview::Browser,
     #[cfg(feature = "terminal")]
@@ -688,6 +690,8 @@ pub(crate) struct CoreMut<'a> {
     pub(crate) pending_link: &'a mut Option<crate::command::PendingLink>,
     pub(crate) dock_layout: &'a mut Option<DockLayout>,
     pub(crate) dock_restore: &'a mut Option<DockLayout>,
+    #[cfg(feature = "remote-images")]
+    pub(crate) remote_images: &'a crate::remote_images::RemoteImages,
 }
 
 fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
@@ -840,6 +844,8 @@ fn new_unit(waker: Arc<dyn Waker>, opts: AppOptions) -> AppState<()> {
         link_prefetch: Default::default(),
         dock_layout: None,
         dock_restore: None,
+        #[cfg(feature = "remote-images")]
+        remote_images: Default::default(),
         #[cfg(feature = "webview")]
         web: crate::webview::Browser::new(dirs_cache_webview),
         #[cfg(feature = "terminal")]
@@ -957,6 +963,8 @@ impl AppState<()> {
             link_prefetch: self.link_prefetch,
             dock_layout: self.dock_layout,
             dock_restore: self.dock_restore,
+            #[cfg(feature = "remote-images")]
+            remote_images: self.remote_images,
             #[cfg(feature = "webview")]
             web: self.web,
             #[cfg(feature = "terminal")]
@@ -1579,6 +1587,8 @@ impl<U> AppState<U> {
             pending_link: &mut self.pending_link,
             dock_layout: &mut self.dock_layout,
             dock_restore: &mut self.dock_restore,
+            #[cfg(feature = "remote-images")]
+            remote_images: &self.remote_images,
         }
     }
 

@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 
 type H = Harness<'static, Slot>;
 
+const LOAD: &str = if cfg!(feature = "webview") {
+    "Load"
+} else {
+    "Open in browser"
+};
 const URL: &str = "https://www.youtube.com/embed/x";
 
 fn wait(h: &mut H, what: &str, mut cond: impl FnMut(&mut H) -> bool) {
@@ -49,7 +54,7 @@ fn note(fx: &Fx) -> PathBuf {
     std::fs::write(
         &p,
         format!(
-            "# Embeds\n\n<iframe width=\"560\" height=\"315\" src=\"{URL}\"></iframe>\n<p>Caption under the video</p>\n\n![remote](https://example.com/pic.png)\n"
+            "# Embeds\n\n<iframe width=\"560\" height=\"315\" src=\"{URL}\"></iframe>\n<p>Caption under the video</p>\n"
         ),
     )
     .expect("write");
@@ -73,9 +78,7 @@ fn remote_embeds_show_a_placeholder_and_load_nothing_until_clicked() {
         #[cfg(feature = "webview")]
         assert!(st.tabs.tabs.iter().all(|t| t.web.is_none()));
     }
-    wait(&mut h, "placeholder", |h| {
-        h.query_by_label("Load").is_some()
-    });
+    wait(&mut h, "placeholder", |h| h.query_by_label(LOAD).is_some());
     settle(&mut h);
     let shown = &h.state_mut().app().state.ui.md_preview.hits;
     let r = shown
@@ -89,7 +92,7 @@ fn remote_embeds_show_a_placeholder_and_load_nothing_until_clicked() {
     );
     shot(&mut h, "remote-embed-placeholder");
 
-    h.get_by_label("Load").click();
+    h.get_by_label(LOAD).click();
     wait(&mut h, "question", |h| {
         h.state_mut().app().state.dialogs.current.is_some()
     });
@@ -109,11 +112,9 @@ fn remote_embeds_in_a_trusted_folder_open_with_one_click() {
     h.state_mut().app().state.config.trusted_folders =
         vec![fx.notes().join("web").to_string_lossy().into_owned()];
     open(&mut h, &p, ViewMode::Preview);
-    wait(&mut h, "placeholder", |h| {
-        h.query_by_label("Load").is_some()
-    });
+    wait(&mut h, "placeholder", |h| h.query_by_label(LOAD).is_some());
     settle(&mut h);
-    h.get_by_label("Load").click();
+    h.get_by_label(LOAD).click();
     let mut clicked = false;
     for _ in 0..6 {
         h.step();

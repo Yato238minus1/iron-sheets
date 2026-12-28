@@ -25,6 +25,7 @@ pub struct EmbedBox {
     pub block: Range<usize>,
     pub name: Range<usize>,
     pub heading: Option<Range<usize>>,
+    pub wiki: bool,
     pub key: u64,
     pub nth: usize,
 }
@@ -145,15 +146,24 @@ pub(super) fn show(
         }) else {
             continue;
         };
+        let (target, heading) = match b.wiki {
+            true => (name, heading),
+            false => (
+                iron_sheets_md::embed::note_path(&name).unwrap_or(name),
+                heading.map(|h| iron_sheets_md::embed::percent_decode(&h)),
+            ),
+        };
+        let name = iron_sheets_md::embed::shown(&target).to_string();
         let id = slot_id(parent.id, b.key, b.nth);
         let shown = what_shows(
+            ui.ctx(),
             state,
             id,
             frame,
             host,
             parent.chain,
             depth,
-            &name,
+            &target,
             heading.as_deref(),
         );
         #[cfg(feature = "pdf-view")]
@@ -208,7 +218,7 @@ pub(super) fn show(
         if link.clicked() {
             if ui.input(|i| i.modifiers.command) {
                 state.commands.push(Command::OpenLink {
-                    note: name.clone(),
+                    note: target.clone(),
                     heading: heading.clone(),
                     from: Some(host.clone()),
                     new_tab: true,
@@ -574,6 +584,7 @@ fn slot_id(parent: u64, key: u64, nth: usize) -> u64 {
 
 #[allow(clippy::too_many_arguments)]
 fn what_shows(
+    ctx: &egui::Context,
     state: &mut AppState,
     id: u64,
     frame: u64,
@@ -610,12 +621,21 @@ fn what_shows(
             }
         },
     };
+    let embeds = state.ui.md_preview.embeds_mut();
+    embeds.poll();
+    let (found, waiting) = embeds.relative_first(host, name, found, &state.docs, ctx);
+    if waiting {
+        return Shown::Loading;
+    }
     let Some(path) = found else {
         if state.indexer.partial() || state.indexer.status().scanning {
             return Shown::Loading;
         }
         return Shown::Line(
-            fill(tr("\"{name}\" not found"), &[("name", name)]),
+            fill(
+                tr("\"{name}\" not found"),
+                &[("name", iron_sheets_md::embed::shown(name))],
+            ),
             true,
             Some((
                 tr("Create"),

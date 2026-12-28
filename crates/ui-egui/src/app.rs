@@ -376,6 +376,13 @@ impl App {
         let root_focused = self.window_input(&ctx);
         Self::poll_modules(&mut self.state, &ctx);
         self.run_commands(&ctx);
+        #[cfg(feature = "remote-images")]
+        {
+            let st = &mut self.state;
+            st.ui
+                .md_preview
+                .sync_remote(&st.remote_images, &st.config, &st.dirs);
+        }
         self.update_title(&ctx);
         self.panels(ui, &ctx, root_focused);
         #[cfg(feature = "spell")]

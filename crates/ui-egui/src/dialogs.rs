@@ -799,7 +799,7 @@ fn confirm(
     (message, details, link): (&str, &str, Option<&(String, Vec<Command>)>),
     (ok_label, cancel_label): (&str, &str),
     on_ok: &mut Vec<Command>,
-    alt: &mut Option<(String, Vec<Command>)>,
+    alt: &mut Vec<(String, Vec<Command>)>,
     dont_ask: &mut Option<(bool, Vec<Command>, Vec<Command>)>,
     (focus, safe): (&mut bool, bool),
     out: &mut Vec<Command>,
@@ -826,7 +826,7 @@ fn confirm(
         };
         ui.checkbox(checked, label);
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let ok_r = ui.button(ok_label);
         if *focus && !safe {
             ok_r.request_focus();
@@ -839,7 +839,7 @@ fn confirm(
             }
             close = true;
         }
-        if let Some((label, cmds)) = alt {
+        for (label, cmds) in alt {
             if ui.button(label.as_str()).clicked() {
                 out.append(cmds);
                 if let Some((true, _, remember)) = dont_ask {

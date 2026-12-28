@@ -25,6 +25,8 @@ impl Pre {
         let display = crate::math::display_blocks(text);
         let fenced = (!display.is_empty())
             .then(|| fence_display(masked.as_deref().unwrap_or(text), &display));
+        let fenced =
+            crate::spaced::wrap(fenced.as_deref().or(masked.as_deref()).unwrap_or(text)).or(fenced);
         Pre {
             line_count,
             masked,
@@ -666,7 +668,7 @@ impl Cx<'_> {
             match &data.value {
                 NodeValue::Document => Act::Descend,
                 NodeValue::FrontMatter(s) => {
-                    let t = strip_front_matter(s);
+                    let t = strip_front_matter(&crate::math::unmask(s));
                     self.emit(BlockKind::FrontMatter { text: t }, lines_of(sp));
                     Act::Leaf
                 }
@@ -685,7 +687,10 @@ impl Cx<'_> {
                     self.push_frame(
                         ContainerKind::Alert {
                             kind,
-                            title: a.title.clone(),
+                            title: a
+                                .title
+                                .as_deref()
+                                .map(|t| crate::math::unmask(t).into_owned()),
                             folded: None,
                         },
                         sp,
@@ -1004,7 +1009,7 @@ impl Cx<'_> {
             n.is_none_or(|n| matches!(n.data().value, NodeValue::SoftBreak | NodeValue::LineBreak))
         };
         let embed_line = |n: Node<'a>| {
-            matches!(&n.data().value, NodeValue::WikiLink(w) if w.embed && !is_image_target(&w.url))
+            matches!(embed_kind(n), Some(BlockKind::Embed { .. }))
                 && is_break(n.previous_sibling())
                 && is_break(n.next_sibling())
         };
@@ -1173,10 +1178,14 @@ fn embed_kind(node: Node<'_>) -> Option<BlockKind> {
     match &node.data().value {
         NodeValue::Image(l) => {
             let (alt, size) = crate::imgsize::strip(&plain_text(node), false);
+            let url = crate::math::unmask(&l.url);
+            if let Some(target) = crate::embed::target(&url, &alt, size) {
+                return Some(BlockKind::Embed { target });
+            }
             Some(BlockKind::Image {
-                src: l.url.clone(),
+                src: url.into_owned(),
                 alt,
-                title: (!l.title.is_empty()).then(|| l.title.clone()),
+                title: (!l.title.is_empty()).then(|| crate::math::unmask(&l.title).into_owned()),
                 wiki: false,
                 size,
             })

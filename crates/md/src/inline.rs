@@ -120,11 +120,12 @@ impl Builder {
     }
 
     pub fn push_str_with(&mut self, s: &str, extra: Style) {
+        let s = crate::math::unmask(s);
         if s.is_empty() {
             return;
         }
         let start = self.text.len();
-        self.text.push_str(&crate::math::unmask(s));
+        self.text.push_str(&s);
         self.extend_span(start, extra);
     }
 
@@ -386,7 +387,10 @@ pub(crate) fn plain_text(node: Node<'_>) -> String {
             _ => {}
         }
     }
-    s
+    match crate::math::unmask(&s) {
+        std::borrow::Cow::Owned(s) => s,
+        std::borrow::Cow::Borrowed(_) => s,
+    }
 }
 
 pub(crate) fn is_image_target(target: &str) -> bool {
@@ -532,10 +536,11 @@ fn enter(b: &mut Builder, node: Node<'_>) -> bool {
         }
         NodeValue::Code(c) => b.push_str_with(&c.literal, Style::CODE),
         NodeValue::HtmlInline(h) => {
+            let h = crate::math::unmask(h);
             if !h.starts_with("<!--")
-                && let Some((tag, _)) = html::parse_tag(h)
+                && let Some((tag, _)) = html::parse_tag(&h)
             {
-                b.html_tag(&tag, h);
+                b.html_tag(&tag, &h);
             }
         }
         NodeValue::ShortCode(sc) => b.push_str(&sc.emoji),
@@ -545,9 +550,9 @@ fn enter(b: &mut Builder, node: Node<'_>) -> bool {
         NodeValue::Image(l) => {
             let (alt, size) = crate::imgsize::strip(&plain_text(node), false);
             b.push_object(ObjectKind::Image {
-                src: l.url.clone(),
+                src: crate::math::unmask(&l.url).into_owned(),
                 alt,
-                title: nonempty(&l.title),
+                title: nonempty(&crate::math::unmask(&l.title)),
                 wiki: false,
                 size,
             });
@@ -605,7 +610,10 @@ fn enter(b: &mut Builder, node: Node<'_>) -> bool {
             return false;
         }
         NodeValue::Link(l) => {
-            b.push_link(LinkTarget::Url(l.url.clone()), nonempty(&l.title));
+            b.push_link(
+                LinkTarget::Url(crate::math::unmask(&l.url).into_owned()),
+                nonempty(&crate::math::unmask(&l.title)),
+            );
             return true;
         }
         NodeValue::Emph(_) => {

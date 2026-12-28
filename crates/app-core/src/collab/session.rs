@@ -853,7 +853,7 @@ fn join<U>(st: &mut AppState<U>, ticket: &str, password: Option<&str>) -> Result
     if st.collab.key == [0; 32] {
         st.collab.key = wire::random()?;
     }
-    let dir = st.dirs.config.join("shared");
+    let dir = st.dirs.shared_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| failed(tr("cannot create {path}: {error}"), &dir, &e))?;
     let mut s = if t.folder {

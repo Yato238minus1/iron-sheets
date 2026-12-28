@@ -87,6 +87,7 @@ On by default unless marked off. Build a subset with `--no-default-features --fe
 | `quotes` | a random quote on the empty tab (off) |
 | `spell` | spell check |
 | `spell-download` | download dictionaries in Settings |
+| `remote-images` | images from the internet in notes, loaded after you agree |
 | `updater` | check for and install new releases |
 | `wayland`, `x11` | Linux windowing; a Linux build needs one |
 | `accesskit` | screen-reader support |

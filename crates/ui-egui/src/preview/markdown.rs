@@ -55,6 +55,9 @@ mod mermaid_render;
 #[cfg(feature = "plugins")]
 #[path = "md/plugin_decos.rs"]
 mod plugin_decos;
+#[path = "md/remote.rs"]
+#[cfg_attr(not(feature = "remote-images"), allow(dead_code))]
+pub(crate) mod remote;
 #[path = "md/select.rs"]
 mod select;
 pub(crate) use select::{find_text, match_block};
@@ -1161,6 +1164,10 @@ fn url_command(note: &Path, u: &str, new_tab: bool) -> Option<Command> {
 }
 
 fn click_link(pc: &mut Pc, l: &LinkSpan, new_tab: bool) {
+    if let LinkAction::Remote { url, look } = &l.action {
+        let asked = look.clicked(url, pc.note());
+        pc.cmds.extend(asked);
+    }
     let LinkAction::Target(t) = &l.action else {
         return;
     };
@@ -1436,6 +1443,10 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
     }
     let Some(resp) = resp else { return };
     for l in &tb.links {
+        if let LinkAction::Remote { url, look } = &l.action {
+            let auto = look.auto_load(url, pc.note());
+            pc.cmds.extend(auto);
+        }
         if let Some(r) = char_rect(&tb.galley, l.chars.start) {
             pc.hits
                 .push((r.translate(pos.to_vec2()), format!("link:{}", l.tip)));
@@ -1449,7 +1460,7 @@ fn paint_tb(ui: &mut egui::Ui, pc: &mut Pc, pos: Pos2, tb: &TextBox, id: Id, seg
     }) {
         if let Some(ci) = char_at_pos(&tb.galley, hp - pos) {
             if let Some(l) = tb.links.iter().find(|l| l.chars.contains(&ci)) {
-                if matches!(l.action, LinkAction::Target(_)) {
+                if !matches!(l.action, LinkAction::Tip) {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if let LinkAction::Target(t) = &l.action {
@@ -1996,11 +2007,13 @@ fn paint_block(
                 r.label.clone(),
                 st.text,
             );
+            let (label, width) = match cfg!(feature = "webview") {
+                true => (tr("Load"), 80.0),
+                false => (tr("Open in browser"), 160.0),
+            };
             let br =
-                Rect::from_center_size(pos2(rect.center().x, top + g.y + 18.0), vec2(80.0, 24.0));
-            let load = ui
-                .put(br, egui::Button::new(tr("Load")))
-                .on_hover_text(&r.url);
+                Rect::from_center_size(pos2(rect.center().x, top + g.y + 18.0), vec2(width, 24.0));
+            let load = ui.put(br, egui::Button::new(label)).on_hover_text(&r.url);
             if load.clicked() {
                 pc.cmds.push(Command::LoadRemote {
                     url: r.url.clone(),
@@ -2012,6 +2025,19 @@ fn paint_block(
                 ui.painter()
                     .galley(pos2(bx, rect.bottom() + 8.0), g.clone(), st.text);
             }
+        }
+        Body::RemoteImage {
+            url,
+            alt,
+            size,
+            look,
+        } => {
+            let rect = Rect::from_min_size(pos2(bx, by), *size);
+            plugin_under(ui, pc, pos2(bx, by));
+            let (id, note) = (id.with("remote-image"), pc.note().to_path_buf());
+            let asked = remote::paint(ui, rect, id, (look, url, alt), &note);
+            pc.cmds.extend(asked);
+            pc.hits.push((rect, "remote-image".into()));
         }
         Body::Diagram(d) => paint_diagram(ui, pc, d, (pos2(bx, by), b.lines.start + 1), id),
         #[cfg(feature = "excalidraw")]
@@ -2957,13 +2983,29 @@ impl MarkdownPreview {
         self.core.images.keep_recent(n);
     }
 
-    pub(crate) fn images_mut(&mut self) -> &mut ImageCache {
+    pub fn images_mut(&mut self) -> &mut ImageCache {
         &mut self.core.images
+    }
+
+    pub(crate) fn embeds_mut(&mut self) -> &mut EmbedCache {
+        &mut self.core.embeds
     }
 
     pub(crate) fn file_changed(&mut self, path: &Path) {
         self.core.embeds.file_changed(path);
         if self.core.images.forget(path) {
+            self.core.embeds.bump_resolution();
+        }
+    }
+
+    #[cfg(feature = "remote-images")]
+    pub(crate) fn sync_remote(
+        &mut self,
+        images: &iron_sheets_app_core::remote_images::RemoteImages,
+        config: &iron_sheets_core::config::AppConfig,
+        dirs: &iron_sheets_core::paths::AppDirs,
+    ) {
+        if self.core.images.sync_remote(images, config, dirs) {
             self.core.embeds.bump_resolution();
         }
     }

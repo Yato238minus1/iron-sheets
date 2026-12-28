@@ -213,31 +213,24 @@ pub struct EmbedCache {
     jobs: Option<(Sender<Job>, Receiver<Reply>)>,
     ctx: Option<Context>,
     res_epoch: u64,
-    img_epoch: u64,
     last_gen: u64,
     last_scan: Option<Instant>,
 }
 
-fn any_image(b: &Block, mut f: impl FnMut(&str, bool) -> bool) -> bool {
-    let mut inl = |i: &Inlines| {
-        i.objects.iter().any(|o| match &o.kind {
-            ObjectKind::Image { src, wiki, .. } => f(src, *wiki),
-            _ => false,
-        })
+fn any_image(b: &Block) -> bool {
+    let inl = |i: &Inlines| {
+        i.objects
+            .iter()
+            .any(|o| matches!(o.kind, ObjectKind::Image { .. }))
     };
     match &b.kind {
-        BlockKind::Image { src, wiki, .. } => f(src, *wiki),
+        BlockKind::Image { .. } => true,
         BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => inl(i),
         BlockKind::Table { header, rows, .. } => {
             header.iter().chain(rows.iter().flatten()).any(inl)
         }
         _ => false,
     }
-}
-
-fn is_drawing(src: &str) -> bool {
-    iron_sheets_core::FileKind::from_path(Path::new(src.split('#').next().unwrap_or(src)))
-        == iron_sheets_core::FileKind::Excalidraw
 }
 
 impl EmbedCache {
@@ -249,14 +242,11 @@ impl EmbedCache {
         let slot = self.slot(b);
         let tracked = self.targets.get(&slot);
         let embed = matches!(b.kind, BlockKind::Embed { .. });
-        if !embed && tracked.is_none() && !any_image(b, |_, _| true) {
+        if !embed && tracked.is_none() && !any_image(b) {
             return b.hash;
         }
         let epoch = match tracked {
             Some(Some(p)) => self.watch.get(p).map_or(0, |w| w.1) << 2 | 1,
-            None if !embed && !any_image(b, |src, wiki| wiki || is_drawing(src)) => {
-                self.img_epoch << 2 | 2
-            }
             _ => self.res_epoch << 2,
         };
         let settings = std::hash::BuildHasher::hash_one(
@@ -369,6 +359,29 @@ impl EmbedCache {
         s
     }
 
+    pub fn relative_first(
+        &mut self,
+        note: &Path,
+        target: &str,
+        found: Option<PathBuf>,
+        open: &DocStore,
+        ctx: &Context,
+    ) -> (Option<PathBuf>, bool) {
+        if !target.starts_with("./") && !target.starts_with("../") {
+            return (found, false);
+        }
+        let base = note.parent().unwrap_or_else(|| Path::new(""));
+        let near = iron_sheets_core::index::lexical_join(base, target);
+        if found.as_ref() == Some(&near) {
+            return (found, false);
+        }
+        match self.stamp_of(&near, open, ctx) {
+            Some(0) => (found, false),
+            Some(_) => (Some(near), false),
+            None => (found, true),
+        }
+    }
+
     pub fn register(&mut self, b: &Block, target: Option<&Path>, open: &DocStore, ctx: &Context) {
         let slot = self.slot(b);
         self.targets.insert(slot, target.map(Path::to_path_buf));
@@ -399,7 +412,6 @@ impl EmbedCache {
     }
 
     pub fn bump_resolution(&mut self) {
-        self.img_epoch += 1;
         self.res_epoch += 1;
     }
 
@@ -636,30 +648,18 @@ mod tests {
     }
 
     #[test]
-    fn only_wiki_and_drawing_images_follow_the_index_epoch() {
+    fn every_block_with_an_image_follows_the_index_epoch() {
         let d = iron_sheets_md::parse(
-            "![](pic.png)\n\n![[pic.png]]\n\n![[draw.excalidraw]]\n\ntext ![[b.png]] here\n",
+            "![](pic.png)\n\n![[pic.png]]\n\n![[draw.excalidraw]]\n\ntext ![[b.png]] here\n\ntext\n",
         );
-        let mut c = EmbedCache {
-            res_epoch: 1,
-            ..Default::default()
-        };
+        let mut c = EmbedCache::default();
         let before: Vec<u64> = d.blocks.iter().map(|b| c.hash(b)).collect();
-        c.res_epoch += 1;
+        c.bump_resolution();
         let after: Vec<u64> = d.blocks.iter().map(|b| c.hash(b)).collect();
-        assert_eq!(
-            after[0], before[0],
-            "a path image does not depend on the index"
-        );
-        for i in 1..4 {
+        for i in 0..4 {
             assert_ne!(after[i], before[i], "block {i} resolves through the index");
         }
-        c.bump_resolution();
-        assert_ne!(
-            c.hash(&d.blocks[0]),
-            after[0],
-            "a rewritten image file re-lays out"
-        );
+        assert_eq!(after[4], before[4], "a text block keeps its layout");
     }
 
     #[test]

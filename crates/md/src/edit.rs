@@ -871,7 +871,7 @@ pub fn md_link_context(text: &str, cursor: usize) -> Option<MdLinkCtx<'_>> {
     start += usize::from(angle);
     let typed = &seg[start..];
     if typed.contains([')', '<', '>'])
-        || (!angle && typed.contains(char::is_whitespace))
+        || (!angle && (typed.contains([' ', '\t']) && typed.contains(['"', '\''])))
         || typed.contains(':')
     {
         return None;

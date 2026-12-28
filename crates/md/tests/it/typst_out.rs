@@ -1,6 +1,7 @@
 use iron_sheets_md::typst_out::{Hooks, TypstOut, to_typst};
 
 fn resolve(t: &str) -> Option<String> {
+    let t = t.strip_prefix("./").unwrap_or(t);
     (!t.starts_with("missing")).then(|| format!("sub/{t}"))
 }
 

@@ -36,6 +36,8 @@ calendar = ["dep:chrono"]
 spell = ["dep:spellbook"]
 # Settings > Extensions: download Hunspell dictionaries from a pinned LibreOffice dictionaries tag (ureq, as typst-kit uses it).
 spell-download = ["spell", "dep:ureq"]
+# Remote images in notes: download after the user agrees or in trusted places, disk cache (ureq, as typst-kit uses it).
+remote-images = ["dep:ureq"]
 # Update check against the latest GitHub release, download with SHA-256 check and in-place replacement of the executable.
 updater = ["dep:ureq", "dep:serde_json"]
 # Marks the "opinionated" release build so the updater fetches its asset (enabled by the app's `opinionated` alias).

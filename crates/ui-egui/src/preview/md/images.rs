@@ -127,6 +127,7 @@ pub struct ImageCache {
     bytes: usize,
     tick: u64,
     created: FxHashMap<String, PathBuf>,
+    pub(crate) remote: super::remote::Remote,
 }
 
 impl Default for ImageCache {
@@ -160,6 +161,7 @@ impl Default for ImageCache {
             bytes: 0,
             tick: 0,
             created: Default::default(),
+            remote: Default::default(),
         }
     }
 }
@@ -342,6 +344,14 @@ impl ImageCache {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "remote-images")]
+    pub(crate) fn info_from_header(&mut self, path: &Path) -> ImgInfo {
+        if is_network(path) && !self.entries.contains_key(path) {
+            self.probe(path.to_path_buf());
+        }
+        self.info(path)
     }
 
     fn probed(&mut self, (p, r): Probe) {

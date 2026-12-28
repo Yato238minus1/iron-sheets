@@ -1,4 +1,6 @@
 use super::*;
+use iron_sheets_core::config::by_others;
+use iron_sheets_core::index::lexical;
 
 pub(super) fn open_path(state: &mut CoreMut<'_>, path: PathBuf, new_tab: bool, line: Option<u32>) {
     let _ = open_path_ex(state, path, new_tab, line, false);
@@ -66,7 +68,7 @@ pub(super) fn open_path_ex(
     line: Option<u32>,
     sync: bool,
 ) -> Option<usize> {
-    let path = std::path::absolute(&path).unwrap_or(path);
+    let path = lexical(&std::path::absolute(&path).unwrap_or(path));
     if sync && path.is_dir() {
         state.status.error(fill(
             tr("{path} is a folder"),
@@ -551,41 +553,141 @@ fn open_remote(url: &str) -> Command {
     Command::OpenUrl(url.to_string())
 }
 
-pub(super) fn load_remote(state: &mut CoreMut<'_>, url: &str, from: &Path) {
+fn is_http(state: &mut CoreMut<'_>, url: &str) -> bool {
     let l = url.trim_start().to_ascii_lowercase();
-    if !(l.starts_with("http://") || l.starts_with("https://")) {
+    let ok = l.starts_with("http://") || l.starts_with("https://");
+    if !ok {
         state
             .status
             .error(tr("Only http and https content can be loaded"));
+    }
+    ok
+}
+
+fn shortened(url: &str) -> std::borrow::Cow<'_, str> {
+    let n = url.chars().count();
+    if n <= 200 {
+        return url.into();
+    }
+    let head: String = url.chars().take(140).collect();
+    let tail: String = url.chars().skip(n - 50).collect();
+    format!("{head}\u{2026}{tail}").into()
+}
+
+fn ask_remote(
+    state: &mut CoreMut<'_>,
+    (url, from): (&str, &Path),
+    message: &str,
+    labels: [&str; 3],
+    load: Command,
+) {
+    let host = shortened(iron_sheets_md::url_host(url));
+    let title = tr("Load remote content?");
+    let message = fill(message, &[("url", &shortened(url)), ("host", &host)]);
+    if by_others(&state.dirs.shared_dir(), from) {
+        state.dialogs.confirm(title, message, labels[0], vec![load]);
+        return;
+    }
+    let dir = from.parent().unwrap_or(from).to_path_buf();
+    state.dialogs.confirm_alt(
+        title,
+        message,
+        labels[0],
+        vec![load.clone()],
+        labels[1],
+        vec![Command::TrustRemote { dir, on: true }, load.clone()],
+    );
+    state
+        .dialogs
+        .also(labels[2], vec![Command::TrustRemoteWorkspace, load]);
+}
+
+pub(super) fn load_remote(state: &mut CoreMut<'_>, url: &str, from: &Path) {
+    if !is_http(state, url) {
         return;
     }
     let open = open_remote(url);
-    if state.config.remote_trusted(from) {
+    if state.config.remote_trusted(state.dirs, from) {
         state.commands.push(open);
         return;
     }
-    let host = iron_sheets_md::url_host(url);
-    let dir = from.parent().unwrap_or(from).to_path_buf();
-    state.dialogs.confirm_alt(
-        tr("Load remote content?"),
-        fill(
+    let (message, ok) = if cfg!(feature = "webview") {
+        (
             tr("Open {url}? Nothing from {host} is loaded until you do."),
-            &[("url", url), ("host", host)],
-        ),
-        tr("Open"),
-        vec![open.clone()],
+            tr("Open"),
+        )
+    } else {
+        (
+            tr("Open {url} in the browser? Nothing from {host} is loaded until you do."),
+            tr("Open in browser"),
+        )
+    };
+    let labels = [
+        ok,
         tr("Trust this folder and open"),
-        vec![Command::TrustRemote { dir, on: true }, open],
+        tr("Trust this workspace and open"),
+    ];
+    ask_remote(state, (url, from), message, labels, open);
+}
+
+#[cfg(feature = "remote-images")]
+pub(super) fn load_remote_image(state: &mut CoreMut<'_>, url: &str, from: &Path, consent: Consent) {
+    if !is_http(state, url) {
+        return;
+    }
+    if consent != Consent::Given && state.remote_images.get(url).is_some() {
+        return;
+    }
+    if consent == Consent::Given || state.config.remote_trusted(state.dirs, from) {
+        state
+            .remote_images
+            .load(url, &state.dirs.cache, state.waker);
+        return;
+    }
+    if consent == Consent::Auto {
+        return;
+    }
+    ask_remote(
+        state,
+        (url, from),
+        tr("Load the image {url}? Nothing from {host} is loaded until you do."),
+        [
+            tr("Load"),
+            tr("Trust this folder and load"),
+            tr("Trust this workspace and load"),
+        ],
+        Command::LoadRemoteImage {
+            url: url.to_string(),
+            from: from.to_path_buf(),
+            consent: Consent::Given,
+        },
     );
 }
 
+pub(super) fn trust_remote_workspace(state: &mut CoreMut<'_>) {
+    state.route_config(false);
+    state.config.trust_remote = true;
+    state.route_config(true);
+    state.touch_config();
+    state.status.info(tr(
+        "Remote content in this workspace loads without asking (Settings > Preview)",
+    ));
+}
+
 pub(super) fn trust_remote(state: &mut CoreMut<'_>, dir: &Path, on: bool) {
-    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir = lexical(&std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    let shared = state.dirs.shared_dir();
+    if on && by_others(&shared, &dir) {
+        state.status.info(tr(
+            "Notes shared by others always ask before they load remote content",
+        ));
+        return;
+    }
     let name = dir.to_string_lossy().into_owned();
     let list = &mut state.config.trusted_folders;
     let had = list.len();
     if on {
-        if !iron_sheets_core::config::remote_trusted(false, list, &dir) {
+        if iron_sheets_core::config::trusted_by(list, &dir).is_none() {
             list.push(name.clone());
         }
     } else {
@@ -596,7 +698,7 @@ pub(super) fn trust_remote(state: &mut CoreMut<'_>, dir: &Path, on: bool) {
     }
     let msg = if on {
         tr("Remote content in {folder} opens without asking (Settings > Preview)")
-    } else if state.config.remote_trusted(&dir) {
+    } else if state.config.remote_trusted(state.dirs, &dir) {
         tr("{folder} is still trusted: \"Trust remote content\" or a parent folder trusts it")
     } else {
         tr("Remote content in {folder} asks again before it opens")

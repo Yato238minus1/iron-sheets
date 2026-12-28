@@ -449,16 +449,25 @@ create-note = Create note
 created-path = Created { $path }
 folder-is-still-trusted-trust-remote = { $folder } is still trusted: "Trust remote content" or a parent folder trusts it
 index-busy-link-to-note-not = Index busy: link to "{ $note }" not opened, click it again
+load = Load
 load-remote-content = Load remote content?
+load-the-image-url-nothing-from = Load the image { $url }? Nothing from { $host } is loaded until you do.
 note-name-does-not-exist-create-2 = Note '{ $name }' does not exist. Create { $file } in { $folder }?
+notes-shared-by-others-always-ask = Notes shared by others always ask before they load remote content
 only-http-and-https-content-can = Only http and https content can be loaded
 only-http-https-and-mailto-links = Only http, https and mailto links can be opened
 open-2 = Open
+open-in-browser = Open in browser
+open-url-in-the-browser-nothing = Open { $url } in the browser? Nothing from { $host } is loaded until you do.
 open-url-nothing-from-host-is = Open { $url }? Nothing from { $host } is loaded until you do.
 path-is-a-folder = { $path } is a folder
 remote-content-in-folder-asks-again = Remote content in { $folder } asks again before it opens
 remote-content-in-folder-opens-without = Remote content in { $folder } opens without asking (Settings > Preview)
+remote-content-in-this-workspace-loads = Remote content in this workspace loads without asking (Settings > Preview)
+trust-this-folder-and-load = Trust this folder and load
 trust-this-folder-and-open = Trust this folder and open
+trust-this-workspace-and-load = Trust this workspace and load
+trust-this-workspace-and-open = Trust this workspace and open
 
 ## crates/app-core/src/command/save.rs
 
@@ -792,6 +801,16 @@ review = Review
 cannot-start-background-reader = cannot start background reader
 is-a-folder = is a folder
 
+## crates/app-core/src/remote_images.rs
+
+the-image-is-larger-than-20 = the image is larger than 20 MB
+the-server-answered-code = the server answered { $code }
+the-server-did-not-send-an = the server did not send an image
+the-server-redirects-to-an-address = the server redirects to an address that is not https
+the-server-redirects-to-an-address-2 = the server redirects to an address in the local network
+the-worker-crashed = the worker crashed
+too-many-redirects = too many redirects
+
 ## crates/app-core/src/restart.rs
 
 cannot-restart-error = Cannot restart: { $error }
@@ -943,8 +962,8 @@ editor-font-file = Editor font file
 editor-font-size = Editor font size
 editor-text = Editor text
 ellipsis-position = Ellipsis position (%)
-embedded-pages-iframes-videos-open-with-2 = Embedded pages (iframes, videos) open with one click, without asking
-embedded-pages-in-notes-in-these = Embedded pages in notes in these folders open without asking
+embedded-pages-and-images-from-the = Embedded pages and images from the internet in notes in these folders load without asking
+embedded-pages-iframes-videos-open-with = Embedded pages (iframes, videos) open with one click and images from the internet load by themselves, without asking
 embeds = Embeds
 embeds-hover = Embeds & hover
 embeds-inside-embeds-are-drawn-down = Embeds inside embeds are drawn down to this depth
@@ -2095,7 +2114,6 @@ document-not-loaded = Document not loaded
 full-width = Full width
 fullscreen = Fullscreen
 image = Image
-load = Load
 main-board = Main board
 next-board = Next board
 open-in-new-window = Open in new window
@@ -2119,7 +2137,6 @@ n-more-lines-2 =
 ## crates/ui-egui/src/preview/md/html_file.rs
 
 no-text-in-this-page-source = No text in this page; Source view shows the file
-open-in-browser = Open in browser
 simplified-preview-no-scripts-styles-or = Simplified preview: no scripts, styles or remote content
 the-preview-could-not-be-built = The preview could not be built; Source view shows the file
 too-large-for-the-simplified-preview = Too large for the simplified preview ({ $size } MB); open it in the browser
@@ -2141,6 +2158,16 @@ mermaid-is-not-built-in-cargo = Mermaid is not built in (cargo feature `mermaid`
 ## crates/ui-egui/src/preview/md/mermaid_render.rs
 
 d2-is-not-built-in-cargo = D2 is not built in (cargo feature `d2`)
+
+## crates/ui-egui/src/preview/md/remote.rs
+
+cannot-load-the-image-error = Cannot load the image: { $error }
+image-2 = image
+loading-the-image-from-host = Loading the image from { $host }
+name-load-from-host = { $name } (load from { $host })
+name-loading = { $name } (loading)
+name-retry = { $name } (retry)
+the-image-has-too-many-pixels = the image has too many pixels
 
 ## crates/ui-egui/src/preview/mod.rs
 
